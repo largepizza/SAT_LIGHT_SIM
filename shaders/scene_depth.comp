@@ -69,6 +69,33 @@ layout(set = 0, binding = 7) uniform sampler2D seedDepthTex;
 #include "terrain_detail.glsl"
 
 
+// The water map's G is the level of the nearest water by the DEM, whose coarse texels hold a valley's walls (Lake Geneva: 635 m
+// for 372). The streamed ground has the lake itself: over the map's water the ground there, on the shore the ground a few steps
+// down the map's shore distance.
+float lakeLevelAtEye()
+{
+    vec3 eX, eY, eZ;
+    enuBasis(pc.obsECEFDir.xyz, eX, eY, eZ);
+    vec2  wm  = textureLod(earthSpecTex, tdUV(vec3(0.0), eX, eY, eZ), 0.0).rg;
+    float lev = max(wm.g * kElevRange - kElevOffset, 0.0);
+    if (wm.g <= 15.5 / 255.0) return 0.0;                       // (the sea's level byte is 15)
+#ifdef TD_STREAM
+    vec3 q = vec3(0.0);
+    [[dont_unroll]] for (int i = 0; i < 4; ++i) {
+        float r = textureLod(earthSpecTex, tdUV(q, eX, eY, eZ), 0.0).r;
+        if (r > 0.52) break;
+        const float e = 1500.0;
+        vec2  g = vec2(textureLod(earthSpecTex, tdUV(q + vec3(e, 0.0, 0.0), eX, eY, eZ), 0.0).r - textureLod(earthSpecTex, tdUV(q - vec3(e, 0.0, 0.0), eX, eY, eZ), 0.0).r,
+                       textureLod(earthSpecTex, tdUV(q + vec3(0.0, e, 0.0), eX, eY, eZ), 0.0).r - textureLod(earthSpecTex, tdUV(q - vec3(0.0, e, 0.0), eX, eY, eZ), 0.0).r);
+        if (dot(g, g) < 1e-8) break;
+        q.xy += normalize(g) * ((0.52 - r) * 2.0 * kShoreSdfMaxM + 300.0);
+        q.z   = -dot(q.xy, q.xy) / (2.0 * R_EARTH);
+    }
+    lev = max(tsGround(earthElevTex, earthSpecTex, q, eX, eY, eZ, 64.0), 0.05);
+#endif
+    return lev;
+}
+
 void main() {
     ivec2 size  = imageSize(sceneDepth);
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
@@ -86,9 +113,10 @@ void main() {
         if (coord == ivec2(0))
             // .xyz only: .w is the rain rate at the eye, written by cloud_v2_march.comp (read on the host
             // for the rain ambience).
+            // .z = the drawn level of the lake at or nearest the eye (0: the sea), for the lights mirrored in it (lakeLevelAtEye).
             terrainFrame.xyz = vec3(observerEffHeightDetailed(earthElevTex, earthSpecTex, pc.obsECEFDir),
                                     observerEffHeightDetailed(earthElevTex, earthSpecTex, vec4(pc.obsECEFDir.xyz, 0.0)),
-                                    0.0);
+                                    lakeLevelAtEye());
         return;
     }
 
@@ -191,7 +219,7 @@ void main() {
         vec3  pE  = q.x * enuX + q.y * enuY + (R_EARTH + q.z) * enuZ;
         float wSdf = textureLod(earthSpecTex, posToUV(pE), 0.0).r;
         float h0d, hM3;
-        tdDemAt(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, h0d, hM3);
+        tdSurfAt(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, tdGeomLodM(tHit, pc.fovYRad / float(2 * size.y)), h0d, hM3);
         if (trueSurface && hM3 <= kTdWaterMark && h0d <= 0.0) {
             // Open ocean hit on un-lifted raster mesh: treat as analytic sea sphere so OCEAN_ONLY stencil works.
             tHit = -1.0;

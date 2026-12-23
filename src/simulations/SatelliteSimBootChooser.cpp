@@ -199,6 +199,87 @@ void SatelliteSim::ensureFullSkyPipelines(VulkanContext &ctx)
     Log::line(msg);
 }
 
+#ifdef __EMSCRIPTEN__
+extern "C" int vkwPipelinesLeft(int rounds); // web/vkwgpu/resources.cpp
+
+// A full mode is wanted (the chooser's pick, a saved setting, Settings > Display) and its shaders are not built yet: make
+// its pipelines, so that the browser compiles them in the background, and draw Planetarium until the last is back. Once
+// a session. Not in a harness run (its first use of a pipeline waits) unless SATLIGHTSIM_WEB_HOLD is set.
+void SatelliteSim::webHoldFullGraphics(VulkanContext &ctx)
+{
+    if (webHold.done)
+        return;
+    if (harness::active() && !std::getenv("SATLIGHTSIM_WEB_HOLD"))
+    {
+        webHold.done = true;
+        return;
+    }
+    float *const fields[] = {&renderScale, &cloudCoverage, &cv2MaxIters, &cv2LightSteps, &cv2StepGrowth, &viewSamplesMin,
+                             &viewSamplesMax, &lightSamples, &oceanSeaOctaves, &oceanDetailOctaves, &oceanReflSamples,
+                             &terrainDistFadeStartM, &terrainDistFadeEndM, &cloudDistFadeStartM, &cloudDistFadeEndM,
+                             &cv2AdaptiveRate, &cv2SparseWhenStill, &cv2FullRes, &cv2CdcMaxRate, &cv2SunVolumeMaxStepS,
+                             &cv2DeepLightT, &cv2OpacityStopT, &cv2GodrayReads, &cv2GodrayFroxels, &cv2CdcSkip, &terrainRaster,
+                             &terrainDetailStrength, &terrainShadowStrength, &terrainMaterialStrength, &terrainTextureStrength};
+    const int rounds = 2; // web/page/warm.json: Planetarium's, Low's first frame
+    if (!webHold.active)
+    {
+        if (bootModeOf((int)graphicsPreset, debugDisableMask) != kBootFull)
+            return;
+        ensureFullSkyPipelines(ctx);
+        if (skyTaaTilePipes[0] == VK_NULL_HANDLE)
+            createSkyTaaTilePipelines(ctx); // (first: the longest compile is one of these)
+        ensureCloudsV2Full(ctx);
+        ensureCv2BeamVol(ctx); // (else its shaders are first asked for, and waited for, when the mode starts)
+        webHold.total = vkwPipelinesLeft(rounds);
+        if (webHold.total == 0)
+        {
+            webHold.done = true;
+            return;
+        }
+        webHold.preset = graphicsPreset;
+        webHold.mask = debugDisableMask;
+        webHold.follows = computeFollowsRenderScale;
+        webHold.f.clear();
+        for (float *p : fields)
+            webHold.f.push_back(*p);
+        webHold.applying = true;
+        applyGraphicsPreset(GraphicsPreset::Planetarium);
+        webHold.applying = false;
+        webHold.active = true;
+        Log::line("web: " + std::to_string(webHold.total) + " pipelines to go for " +
+                  kGraphicsPresetNames[(int)webHold.preset] + ", Planetarium until then");
+    }
+    const int left = vkwPipelinesLeft(rounds);
+    if (left > 0)
+    {
+        webHold.total = std::max(webHold.total, left);
+        snprintf(graphicsAutoNoticeText, sizeof(graphicsAutoNoticeText), tx(Txt::FmtWebHoldFullGraphics),
+                 webHold.total - left, webHold.total);
+        graphicsAutoNoticeTimer = std::max(graphicsAutoNoticeTimer, 2.0f);
+        return;
+    }
+    webHold.applying = true;
+    applyGraphicsPreset(webHold.preset); // (a Custom only takes its name; the fields below are what it was)
+    webHold.applying = false;
+    for (size_t i = 0; i < webHold.f.size(); ++i)
+        *fields[i] = webHold.f[i];
+    debugDisableMask = webHold.mask;
+    computeFollowsRenderScale = webHold.follows;
+    ctx.drainFrames();
+    destroySkyLowResResources(ctx.device);
+    createSkyLowResResources(ctx);
+    webHold.active = false;
+    webHold.done = true;
+    graphicsAutoNoticeTimer = 0.0f;
+    // The slow-frame check starts over: it has only seen Planetarium.
+    bootSafetyDone = false;
+    bootSafetyPrevT = 0.0;
+    bootSafetyWarm = 0;
+    bootSafetyMs.clear();
+    Log::line(std::string("web: running ") + kGraphicsPresetNames[(int)graphicsPreset]);
+}
+#endif
+
 // The automatic step down: if the first frames after loading run slower than 250 ms each (median of 10,
 // after ~2 s of warm-up for the first-frame pipeline compiles), drop one tier — a full tier to Planetarium,
 // Planetarium to Potato — and say so. Once per launch, wall clock. Off in a harness run unless

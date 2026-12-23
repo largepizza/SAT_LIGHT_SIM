@@ -1,0 +1,90 @@
+// Run a harness script in the web app in headless Chrome and collect what it wrote.
+//   node web/tools/run.js <script.satcmd | -c "cmd; cmd"> [--out dir] [--size WxH] [--timeout s] [--gpu] [--shot s,s] [--build dir]
+// The commands are the desktop harness's (docs/HARNESS.md); results.jsonl and captures/ land in the out folder.
+// Chrome's software adapter is the default: slow, but it leaves the graphics card alone. --gpu uses the real one.
+// (--gpu keeps its browser profile, and so the compiled shaders, from run to run; --cold starts with none.)
+// --live keeps the app open for batches from `node web/tools/live.js` (its address goes to <out>/live.json).
+// --timers (with --gpu) turns on the browser's developer features: GPU times per pass for `perf`, which no visitor's browser has.
+// --free runs the app as a visitor sees it (no harness), for `node web/tools/input.js`.
+// --mem <MB> ends the run when the browser's graphics process holds more (default 9000).
+// --shot takes page screenshots at those seconds, for when the app does not get far enough to capture itself.
+const fs = require('fs'), path = require('path'), http = require('http');
+const { launch, gpuMemory } = require('./chrome.js'), { serve } = require('./serve.js');
+const opt = { out: '', size: '1280x720', timeout: 100, mem: 9000, build: path.join(__dirname, '..', 'build'), shot: '' };
+let cmds = '';
+for (let i = 2; i < process.argv.length; i++) {
+  const a = process.argv[i];
+  if (a === '-c') cmds = process.argv[++i].split(';').map(s => s.trim()).join('\n');
+  else if (a === '--gpu') opt.gpu = true;
+  else if (a === '--cold') opt.cold = true;
+  else if (a === '--live') opt.live = true;
+  else if (a === '--free') opt.free = true;
+  else if (a === '--timers') opt.timers = true;
+  else if (a.startsWith('--')) opt[a.slice(2)] = process.argv[++i];
+  else cmds = fs.readFileSync(a, 'utf8');
+}
+opt.out = path.resolve(opt.out || path.join(process.env.WEB_TMP || '.', 'web_run'));
+fs.mkdirSync(opt.out, { recursive: true });
+const logf = fs.createWriteStream(path.join(opt.out, 'browser.log'));
+const t0 = Date.now(), since = () => ((Date.now() - t0) / 1000).toFixed(1);
+let chrome, srv, files = 0, over = false, nBatch = 0;
+const sent = [];                                       // what the page fetched: fetched.txt, biggest first
+const queue = [], waiting = new Map(), idle = [];      // live: batches to run, clients to answer, the page's open request
+const give = () => { while (queue.length && idle.length) idle.shift().end(JSON.stringify(queue.shift())); };
+const finish = async code => {
+  if (over) return; over = true;
+  for (const r of waiting.values()) r.end(JSON.stringify({ error: `the app ended (${code})` }));
+  if (chrome) await chrome.close();
+  srv && srv.server.close(); logf.end();
+  const mb = n => (n / 1e6).toFixed(2);
+  fs.writeFileSync(path.join(opt.out, 'fetched.txt'), [`${mb(sent.reduce((s, x) => s + x[0], 0))} MB in ${sent.length} files`,
+    ...sent.sort((a, b) => b[0] - a[0]).map(([n, t, u]) => `${mb(n)} MB  ${t} s  ${u}`)].join('\n') + '\n');
+  console.log(`exit ${code} after ${since()} s, ${files} files -> ${opt.out}`);
+  setTimeout(() => process.exit(code), 200);
+};
+// one DevTools command over a WebSocket (screenshots)
+async function cdp(port, method, params) {
+  const tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+  const ws = new WebSocket(tabs.find(t => t.type === 'page').webSocketDebuggerUrl);
+  await new Promise(r => ws.onopen = r);
+  const res = await new Promise((r, x) => { ws.onmessage = m => r(JSON.parse(m.data)); setTimeout(() => x(new Error('no answer')), 15000); ws.send(JSON.stringify({ id: 1, method, params })); });
+  ws.close();
+  return res.result;
+}
+(async () => {
+  const keep = opt.gpu && !opt.cold;
+  srv = await serve(path.resolve(opt.build), keep ? 8791 : 0, {
+    log: s => logf.write(s.split('\n').map(l => `${since()} ${l}`).join('\n') + '\n'),
+    file: (p, b) => { const f = path.join(opt.out, path.normalize(p).replace(/^(\.\.[\\/])+/, '')); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, b); files++; },
+    exit: finish,
+    sent: (url, n) => sent.push([n, since(), url]),
+    send: (text, r) => { const id = String(++nBatch).padStart(4, '0'); waiting.set(id, r); queue.push({ id, text }); give(); },
+    next: r => { idle.push(r); give(); setTimeout(() => { const i = idle.indexOf(r); if (i >= 0) { idle.splice(i, 1); r.statusCode = 204; r.end(); } }, 20000); },
+    answer: (id, body) => { const r = waiting.get(id); waiting.delete(id); r && r.end(body); },
+  });
+  const q = new URLSearchParams({ test: 1, size: opt.size });
+  if (opt.live) q.set('live', 1);
+  if (opt.free) q.set('keep', 1);       // settings stay in the browser, as for a visitor
+  if (cmds) q.set('cmds', cmds);
+  if (opt.args) q.set('args', opt.args);
+  if (opt.env) q.set('env', opt.env);
+  if (opt.trace) q.set('trace', opt.trace);
+  if (opt.textures) q.set('textures', opt.textures);
+  if (opt.first) q.set('first', opt.first);
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  if (opt.live || opt.free) fs.writeFileSync(path.join(opt.out, 'live.json'), JSON.stringify({ url: srv.url, pid: process.pid, port }));
+  chrome = launch(srv.url + '?' + q, { software: !opt.gpu, size: opt.size.replace('x', ','), port, keep: keep ? 'satweb_gpu' : '',
+    args: opt.timers ? ['--enable-unsafe-webgpu', '--enable-webgpu-developer-features'] : [] });
+  for (const s of opt.shot.split(',').filter(Boolean).map(Number))
+    setTimeout(async () => {
+      try { const r = await cdp(port, 'Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(opt.out, `page_${s}s.png`), Buffer.from(r.data, 'base64')); console.log(`screenshot at ${s} s`); }
+      catch (e) { console.log(`screenshot at ${s} s failed: ${e.message}`); }
+    }, s * 1000);
+  setTimeout(() => { console.log('timed out'); finish(124); }, opt.timeout * 1000);
+  setInterval(async () => {
+    try {
+      const mb = await gpuMemory(port);
+      if (mb > opt.mem) { logf.write(`${since()} E [run] the graphics process holds ${Math.round(mb)} MB: stopped\n`); console.log(`stopped: ${Math.round(mb)} MB`); finish(125); }
+    } catch (e) {}
+  }, 8000);
+})().catch(e => { console.error(e); finish(2); });

@@ -49,6 +49,10 @@ layout(location = 0) out vec3 vRel;   // eye-relative, camera axes (m)
 // as the march does where it can reach the surface: its bound is tens of metres, and lifted by that the mesh stood
 // over the eye on any slope). amp0 = its octave-0 amplitude.
 float rasterHeight(vec3 q0, vec3 enuX, vec3 enuY, vec3 enuZ, float lodM, out float amp0) {
+#ifdef TD_STREAM
+    amp0 = 0.0;
+    return max(tsGround(earthElevTex, earthSpecTex, q0, enuX, enuY, enuZ, lodM), 0.0);
+#else
     float h0, hMip3;
     tdDemAt(earthElevTex, earthSpecTex, q0, enuX, enuY, enuZ, h0, hMip3);
     amp0 = 0.0;
@@ -61,6 +65,7 @@ float rasterHeight(vec3 q0, vec3 enuX, vec3 enuY, vec3 enuZ, float lodM, out flo
         h += st.hEro;
     }
     return h;
+#endif
 }
 
 // The sea-level point at ground distance s, bearing (c, sn) from the observer's, observer-relative (ENU), and its up.
@@ -141,6 +146,9 @@ void main() {
             float eroFine = kTdBaseCellM * exp2(-float(tdErosionK() + kTdErosionOctaves - 1));
             if (eroFine < 4.0 * lod && 2.0 * eroFine > 2.0 * 0.012 * tSl) lift += tdErosionBound(ampMax);
         }
+#ifdef TD_STREAM
+        lift += 0.35 * lod;   // what the streamed ground can rise between the vertices beyond the samples
+#endif
         lift += pc.proj.w * cell + 0.25;
         H = max(hMax, 0.0) + lift;
     }

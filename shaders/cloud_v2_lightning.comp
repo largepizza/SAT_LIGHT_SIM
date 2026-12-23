@@ -105,6 +105,28 @@ shared float sStvOd[256];
 const uint kCv2RzG = 24u, kCv2RzF = 64u, kCv2RzWg0 = 5u + 13u * kCv2StvG + 4u;
 shared uint sZoneReg[16];
 
+// One call of cv2Field is ~11,000 operations once a compiler has written every function out where it is called, and the
+// time a driver takes to build a pipeline follows that size (~2 ms per 1000 on a D3D12 card with six at a time). So each
+// job of this pass reads the field from ONE call in its loop (2026-12-22: 13 calls, 149k, became 6). In the browser each
+// job is its own pipeline as well (CV2_LT_PART, web/tools/build_shaders.py): they build side by side.
+//   0 the flashes and the probes at the eye, 1 the rain map, 2 the Sun transmittance volume, 3 the cloud over the
+//   ground, 4 the heavy rain's zones. Undefined: all of them, by workgroup.
+#ifndef CV2_LT_PART
+#define CV2_LT_PART -1
+#endif
+#define CV2_LT(n) (CV2_LT_PART < 0 || CV2_LT_PART == n)
+#if CV2_LT_PART == 1
+const uint kLtWg0 = 1u;
+#elif CV2_LT_PART == 2
+const uint kLtWg0 = 5u;
+#elif CV2_LT_PART == 3
+const uint kLtWg0 = 5u + 13u * kCv2StvG;
+#elif CV2_LT_PART == 4
+const uint kLtWg0 = kCv2RzWg0;
+#else
+const uint kLtWg0 = 0u;
+#endif
+
 vec3 cv2UndriftL(vec3 v)
 {
     return vec3(v.x * cv2.cover.z + v.y * cv2.cover.w, -v.x * cv2.cover.w + v.y * cv2.cover.z, v.z);
@@ -159,17 +181,18 @@ uint cv2RainZoneProbe(vec3 d, float rb, mat3 ecefToEnu, mat3 enuToEcef, vec3 eye
     float hR   = gnd + 0.25 * (hHi - 1500.0 - gnd);
     float kR   = clamp(ceil((hR - gnd - 150.0) / max(hHi - gnd - 150.0, 1.0) * 16.0 - 0.5), 0.0, 15.0);
     float h0   = mix(gnd + 150.0, hHi, (kR + 0.5) / 16.0);
-    CV2_CNT(12);
-    CV2Field c0 = cv2Field(cv2Pos(oE * (R_EARTH + h0) - eye, eyeH, enuToEcef), -1.0, 400.0);
-    if (c0.sigma * max(1.0 - c0.thin, 0.0) <= 4e-4) return 0u;
     float runB = -1.0, runCB = -1.0, topC = -1.0;
     bool  prevC = false;
-    [[dont_unroll]] for (int k = 0; k < 16; ++k) {
-        float h  = mix(gnd + 150.0, hHi, (float(k) + 0.5) / 16.0);
+    [[dont_unroll]] for (int k = -1; k < 16; ++k) {   // (-1: the one at the height the run must reach)
+        float h  = k < 0 ? h0 : mix(gnd + 150.0, hHi, (float(k) + 0.5) / 16.0);
         CV2_CNT(12);
         CV2Field cf = cv2Field(cv2Pos(oE * (R_EARTH + h) - eye, eyeH, enuToEcef), -1.0, 400.0);
         float sc = cf.sigma * max(1.0 - cf.thin - cf.rain, 0.0);
         bool  cl = cf.sigma * max(1.0 - cf.thin, 0.0) > 4e-4;
+        if (k < 0) {
+            if (!cl) return 0u;
+            continue;
+        }
         if (cl) {
             if (!prevC) { runB = h; runCB = -1.0; }   // (the base of the run this sample is in)
             if (runCB < 0.0 && sc > 4e-4) runCB = h;  // (... and of the cloud in it, not its rain)
@@ -185,6 +208,8 @@ uint cv2RainZoneProbe(vec3 d, float rb, mat3 ecefToEnu, mat3 enuToEcef, vec3 eye
 void main()
 {
     uint li = gl_LocalInvocationIndex;
+    uint wgI = gl_WorkGroupID.x + kLtWg0;
+#if CV2_LT(4)
     // The heavy rain's LIGHTNING ZONES (2026-11-23, wave c32; the last kCv2RzG workgroups): c31's source drew its candidates
     // over all the map's rain and probed each one's column, and nearly all failed (the map's rain is mostly a ~1-km deck):
     // ~0.37 ms per unit of its rate from 3780 km over the Andes. Here each storm bin (4 x 4 a region, ~39 km) of the
@@ -192,8 +217,8 @@ void main()
     // first column that passes the deep gate (cv2RainZoneProbe); a bin outside the reach or without one holds 0. A 16th of
     // the globe a frame (the whole map in kCv2RzF frames): no frame builds more. The flash workgroup (0, below) draws its
     // rain candidates only in zone bins, at the rate per ZONE area, and tests one sample of each.
-    if (gl_WorkGroupID.x >= kCv2RzWg0) {
-        uint slice = (uint(cv2.frame.x) % kCv2RzF) * kCv2RzG + (gl_WorkGroupID.x - kCv2RzWg0);
+    if (wgI >= kCv2RzWg0) {
+        uint slice = (uint(cv2.frame.x) % kCv2RzF) * kCv2RzG + (wgI - kCv2RzWg0);
         uint reg   = slice * 16u + li / 16u;     // (6 x 64 x 64 regions = kCv2RzF x kCv2RzG x 16)
         uint sub   = li & 15u;
         if (li < 16u) sZoneReg[li] = 0u;
@@ -238,14 +263,16 @@ void main()
         if (li < 16u) cv2RainZoneReg[slice * 16u + li] = sZoneReg[li];
         return;
     }
+#endif
+#if CV2_LT(3)
     // The cloud over the ground (2026-10-26, cloud_lightning.glsl cv2Vt; the last 4 workgroups): one of the kCv2VtL levels a
     // frame; per cell two columns a visit at jittered points (R2 by the frame), from the sea-level sphere to 14 km in 20
     // steps crowded low ((k / 20)^1.6: ~380 m under 3 km), the field read at an eighth of the cell (>= 100 m); each column's
     // transmissions averaged, then a running mean over visits (1, 1/2, 1/3, then 0.15; a cell restarts when it enters the
     // window, the whole level when it is re-anchored or stale). The sky pass's ground light reads it (sat_sky.frag, cv2.gnd.x).
-    if (gl_WorkGroupID.x >= 5u + 13u * kCv2StvG) {
+    if (wgI >= 5u + 13u * kCv2StvG) {
         if (cv2.gnd.x < 0.5) return;
-        uint  cell = (gl_WorkGroupID.x - (5u + 13u * kCv2StvG)) * 256u + li;
+        uint  cell = (wgI - (5u + 13u * kCv2StvG)) * 256u + li;
         int   lv   = int(uint(cv2.frame.x) % uint(kCv2VtL));
         vec3  enuZ = normalize(pc.obsECEFDir.xyz);
         vec3  enuX = normalize(cross(vec3(0.0, 0.0, 1.0), enuZ));
@@ -329,11 +356,13 @@ void main()
         cv2VtUp[ci] = fresh ? accU : mix(cv2VtUp[ci], accU, wNew);
         return;
     }
+#endif
+#if CV2_LT(2)
     // Review 22: workgroups 1-4 fill the rain map around the eye (cloud_lightning.glsl): the rain rate at each
     // cell, from the same field and the same formula as the march's rate at the eye, so the drops in each depth
     // layer (the rain particles, rain_particles.vert) follow the rain volume — walking toward a shaft, its drops appear in
     // the far layers first. They used to come from the rate at the eye alone: none until inside, then all.
-    if (gl_WorkGroupID.x > 4u) {
+    if (wgI > 4u) {
         vec3  enuZ = normalize(pc.obsECEFDir.xyz);
         vec3  enuX = normalize(cross(vec3(0.0, 0.0, 1.0), enuZ));
         mat3  enuToEcef = mat3(enuX, cross(enuZ, enuX), enuZ);
@@ -349,8 +378,8 @@ void main()
         {
             if (cv2.stvH.z < 0.5 && cv2.stvKey.w < 0.5) return;
             // The logical bake workgroup (5..17) and ray (0..255) this thread works on, and its share of the ray's knots.
-            uint wgL = 5u + (gl_WorkGroupID.x - 5u) / kCv2StvG;
-            uint liR = ((gl_WorkGroupID.x - 5u) % kCv2StvG) * (256u / kCv2StvG) + li / kCv2StvG;
+            uint wgL = 5u + (wgI - 5u) / kCv2StvG;
+            uint liR = ((wgI - 5u) % kCv2StvG) * (256u / kCv2StvG) + li / kCv2StvG;
             uint gK  = li % kCv2StvG;
             const int  kPer = kCv2StvK / int(kCv2StvG);
             int  kHi = kCv2StvK - 1 - int(gK) * kPer;   // its knots kHi .. kHi - kPer + 1 (from the top down)
@@ -480,8 +509,10 @@ void main()
             return;
         }
     }
-    if (gl_WorkGroupID.x > 0u) {
-        uint  cell = (gl_WorkGroupID.x - 1u) * 256u + li;
+#endif
+#if CV2_LT(1)
+    if (wgI > 0u) {
+        uint  cell = (wgI - 1u) * 256u + li;
         float rr = 0.0;
         if (cv2.rain.x > 0.0 && cell < uint(kCv2RainMapN * kCv2RainMapN)) {
             vec3  enuZ = normalize(pc.obsECEFDir.xyz);
@@ -491,16 +522,16 @@ void main()
             if (eyeH < 6000.0) {
                 vec2 en = (vec2(float(cell % uint(kCv2RainMapN)), float(cell / uint(kCv2RainMapN)))
                            - 0.5 * float(kCv2RainMapN) + 0.5) * kCv2RainCellM;
-                CV2_CNT(11);
-                CV2Field fe = cv2Field(cv2Pos(vec3(en, 0.0), eyeH, mat3(enuX, enuY, enuZ)), -1.0, kCv2RainCellM);
                 // The rain's own extinction (2026-10-22: inside a cloud's base the sample is cloud + a rain share).
-                rr = clamp(fe.rain * fe.sigma / 0.0012, 0.0, 1.0);
                 // Deeper in a raining cloud than its rain floor reaches (cv2FieldLow's kCv2RainIntoM): the rain
-                // there is the column's rain under it (issue 20261022_174757: drops up to and into the cloud).
-                if (fe.rain < 0.99 && fe.sigma > 0.0 && eyeH > 700.0) {
+                // there is the column's rain under it (issue 20261022_174757: drops up to and into the cloud), the
+                // second sample, 600 m down.
+                [[dont_unroll]] for (int dn = 0; dn < 2; ++dn) {
                     CV2_CNT(11);
-                    CV2Field fb = cv2Field(cv2Pos(vec3(en, 0.0), eyeH - 600.0, mat3(enuX, enuY, enuZ)), -1.0, kCv2RainCellM);
-                    rr = max(rr, 0.7 * clamp(fb.rain * fb.sigma / 0.0012, 0.0, 1.0));
+                    CV2Field fe = cv2Field(cv2Pos(vec3(en, 0.0), eyeH - 600.0 * float(dn), mat3(enuX, enuY, enuZ)), -1.0, kCv2RainCellM);
+                    float rs = clamp(fe.rain * fe.sigma / 0.0012, 0.0, 1.0);
+                    rr = dn == 0 ? rs : max(rr, 0.7 * rs);
+                    if (!(fe.rain < 0.99 && fe.sigma > 0.0 && eyeH > 700.0)) break;
                 }
             }
         }
@@ -511,9 +542,11 @@ void main()
             if (li < s) sRainMax[li] = max(sRainMax[li], sRainMax[li + s]);
             barrier();
         }
-        if (li == 0u && gl_WorkGroupID.x <= 4u) cv2RainWgMax[gl_WorkGroupID.x - 1u] = sRainMax[0];
+        if (li == 0u && wgI <= 4u) cv2RainWgMax[wgI - 1u] = sRainMax[0];
         return;
     }
+#endif
+#if CV2_LT(0)
     if (li == 0u) sFlashN = 0u;
     barrier();
 
@@ -797,20 +830,17 @@ void main()
                         // Heavy rain (wave c32): its zone bin's column passed the deep gate (cv2RainZoneProbe); the
                         // candidate's own column reads ONE sample, half way up that run: cloud or rain there, and the flash
                         // takes the bin's base and top (no 16-sample probe a candidate: c31's cost).
-                        if (rainS) {
-                            float zB = float(zd & 1023u) * 64.0, zT = float((zd >> 10u) & 1023u) * 64.0;
-                            CV2_CNT(12);
-                            CV2Field cf = cv2Field(cv2Pos(oE * (R_EARTH + 0.5 * (zB + zT)) - eye, eyeH, enuToEcef), -1.0, 400.0);
-                            if (cf.sigma * max(1.0 - cf.thin, 0.0) <= 4e-4) break;
-                            base = zB; topC = zT; okC = true;
-                            break;
-                        }
+                        float zB = float(zd & 1023u) * 64.0, zT = float((zd >> 10u) & 1023u) * 64.0;
                         float runB = -1.0;
                         bool  prevC = false;
                         [[dont_unroll]] for (int k = 0; k < 16; ++k) {
-                            float h  = mix(gnd + 150.0, hHi, (float(k) + 0.5) / 16.0);
+                            float h  = rainS ? 0.5 * (zB + zT) : mix(gnd + 150.0, hHi, (float(k) + 0.5) / 16.0);
                             CV2_CNT(12);
                             CV2Field cf = cv2Field(cv2Pos(oE * (R_EARTH + h) - eye, eyeH, enuToEcef), -1.0, 400.0);
+                            if (rainS) {
+                                if (cf.sigma * max(1.0 - cf.thin, 0.0) > 4e-4) { base = zB; topC = zT; okC = true; }
+                                break;
+                            }
                             // (Under the anvil its plate counts as cloud: the thin high layer's share is the anvil's there.)
                             float sc = cf.sigma * max(1.0 - (anvil ? 0.0 : cf.thin) - cf.rain, 0.0);
                             bool  cl = sc > 4e-4;
@@ -821,6 +851,7 @@ void main()
                             }
                             prevC = cl;
                         }
+                        if (rainS) break;
                         // A storm region's flash is in ONE deep cloud that reaches the mixed-phase heights (over half the
                         // cumulonimbus' height): the run of cloud under the column's top, not a cumulus under an anvil with
                         // clear air between (its origin would hang in that air), nor the storm's congestus field.
@@ -888,6 +919,57 @@ void main()
     memoryBarrierBuffer();   // thread 1 reads the flashes (the light they throw on the rain at the eye)
     barrier();
     if (li == 0u) cv2FlashCount = min(sFlashN, kCv2FlashMax);
+    // The columns the threads 1-5 read, each from the ONE field call of its loop: thread 1 the Sun's path from the eye and
+    // the column over the eye (their optical depths: prOd, prUp), threads 2-5 a tornado's column (its cloud's base prBase,
+    // -1 = none, and the optical depth over it, prOd). What each is for: at its reader below.
+    float prOd = 0.0, prUp = 0.0, prBase = -1.0, prSunL = 0.0;
+    if (li >= 1u && li < 6u) {
+        vec3  enuZ = normalize(pc.obsECEFDir.xyz);
+        vec3  enuX = normalize(cross(vec3(0.0, 0.0, 1.0), enuZ));
+        mat3  enuToEcef = mat3(enuX, cross(enuZ, enuX), enuZ);
+        float eyeH = terrainFrame.x + 2.0;
+        vec3  eye  = vec3(0.0, 0.0, R_EARTH + eyeH);
+        vec3  sunENU = transpose(enuToEcef) * cv2.sunE.xyz;
+        bool  tor  = li >= 2u;
+        // Thread 1: steps 0-31 the Sun, 32-43 the zenith. Threads 2-5: 0-23 up from the ground to the first cloud, 24-28
+        // the bisections, 29-40 the column over the base.
+        int   nA = tor ? 24 : 32, nB = tor ? 5 : 0, nQ = tor ? 41 : 44;
+        vec3  oE = vec3(0.0);
+        float gnd = 0.0, lo = -1.0, hi = -1.0, colL = max(cv2.shell.y - eyeH, 0.0);
+        if (tor) {
+            uint k  = li - 2u;
+            vec3 dE = vec3(cv2SunProf[8u + 3u * k], cv2SunProf[9u + 3u * k], cv2SunProf[10u + 3u * k]);
+            if (dot(dE, dE) > 0.5) {
+                dE  = normalize(dE);
+                oE  = transpose(enuToEcef) * dE;
+                gnd = max(cv2Ground(dE), 0.0);
+            } else nQ = 0;
+        } else if (sunENU.z > -0.1 && eyeH < cv2.shell.y) prSunL = cv2SunGridLen(sunENU, cv2.shell.y);
+        [[dont_unroll]] for (int q = 0; q < nQ; ++q) {
+            bool  scan = tor && q < nA, bis = tor && !scan && q < nA + nB, up = q >= nA + nB;
+            if (scan && hi >= 0.0) continue;
+            if (!tor && !up && (prSunL <= 0.0 || prOd >= 8.0)) continue;
+            if (!tor && up && colL <= 0.0) break;
+            if (tor && !scan) {
+                if (hi <= 0.0) break;              // no cloud over the ground there
+                if (q == nA && lo < 0.0) lo = gnd;
+                if (q == nA + nB) { prBase = 0.5 * (lo + hi); colL = max(cv2.shell.y - prBase, 0.0); }
+            }
+            // (Steps crowded near the start: a path's or a column's.)
+            float n  = up ? 12.0 : 32.0, i = float(up ? q - nA - nB : q);
+            float u0 = i / n, u1 = (i + 1.0) / n, Lq = up ? colL : prSunL;
+            float t  = Lq * (0.5 * (u0 + u1)) * (0.5 * (u0 + u1));
+            float dt = Lq * (u1 * u1 - u0 * u0);
+            float h  = scan ? gnd + 120.0 + 250.0 * float(q) : bis ? 0.5 * (lo + hi) : prBase + t;
+            vec3  p  = tor ? oE * (R_EARTH + h) - eye : up ? vec3(0.0, 0.0, t) : sunENU * t;
+            CV2_CNT(13);
+            CV2Field cf = cv2Field(cv2Pos(p, eyeH, enuToEcef), 0.0, scan ? 100.0 : bis ? 60.0 : max(tor ? 60.0 : 30.0, dt * 0.5));
+            if (scan || bis) {
+                if (cf.sigma * max(1.0 - cf.thin - cf.rain, 0.0) > 1e-3) hi = h; else lo = h;
+            } else if (up && !tor) prUp += cf.sigma * dt;
+            else prOd += cf.sigma * dt;
+        }
+    }
     // For the drops and crystals at the eye (review 4): the Sun's transmittance from the eye through the
     // clouds (24 steps, crowded near the eye), and the ice fog's extinction at the eye.
     if (li == 1u) {
@@ -902,7 +984,6 @@ void main()
         // own clouds, and a ray toward a Sun on the horizon from under a storm runs out past the march's clouds: the
         // Sun shone through the overcast (user snap 2). Above the shell the half-res composite handles it (1).
         float sunT = 0.0, discT = 1.0;
-        cv2SunProf[0] = 0.0;
         // The lattices' axes across the Sun, EVERY frame (2026-10-21, issue 20261021_002345): the cascade (on while the
         // march draws clouds, i.e. from orbit too), the shaft rings and the sky's god rays all read them. They were
         // written only with the eye inside the shell, so from orbit every lookup used the axes of the last place the
@@ -915,19 +996,8 @@ void main()
             cv2SunProf[2] = ga.x; cv2SunProf[3] = ga.y; cv2SunProf[4] = ga.z;
             cv2SunProf[5] = gb.x; cv2SunProf[6] = gb.y; cv2SunProf[7] = gb.z;
         }
-        if (sunENU.z > -0.1 && eyeH < cv2.shell.y) {
-            float L  = cv2SunGridLen(sunENU, cv2.shell.y);
-            float od = 0.0;
-            cv2SunProf[0] = L;
-            for (int i = 0; i < 32 && od < 8.0; ++i) {
-                float u0 = float(i) / 32.0, u1 = float(i + 1) / 32.0;
-                float t  = L * (0.5 * (u0 + u1)) * (0.5 * (u0 + u1));
-                float dt = L * (u1 * u1 - u0 * u0);
-                CV2_CNT(13);
-                od += cv2Field(cv2Pos(sunENU * t, eyeH, enuToEcef), 0.0, max(30.0, dt * 0.5)).sigma * dt;
-            }
-            discT = exp(-od);
-        }
+        cv2SunProf[0] = prSunL;
+        discT = exp(-prOd);
         if (sunENU.z > -0.02) sunT = discT * smoothstep(-0.02, 0.03, sunENU.z);
         float dS, fT, fH, dA, iceS = 0.0;
         cv2FogDust(cv2Pos(vec3(0.0), eyeH, enuToEcef), 1.0, dS, fT, fH, dA, iceS);
@@ -950,17 +1020,7 @@ void main()
             float sunVis  = smoothstep(horizS - 0.004, horizS + 0.004, sunUp);
             float dayness = clamp((sunUp + 0.2) / 0.5, 0.0, 1.0);
             float nightK  = 1.0 - min(dayness * 3.0, 1.0);
-            float tauUp = 0.0;
-            if (eyeH < cv2.shell.y) {
-                float Lu = cv2.shell.y - eyeH;
-                for (int i = 0; i < 12; ++i) {
-                    float u0 = float(i) / 12.0, u1 = float(i + 1) / 12.0;
-                    float t  = Lu * (0.5 * (u0 + u1)) * (0.5 * (u0 + u1));
-                    float dt = Lu * (u1 * u1 - u0 * u0);
-                    CV2_CNT(13);
-                    tauUp += cv2Field(cv2Pos(vec3(0.0, 0.0, t), eyeH, enuToEcef), 0.0, max(30.0, dt * 0.5)).sigma * dt;
-                }
-            }
+            float tauUp = prUp;
             const vec3 kMoonCol = vec3(0.92, 0.95, 1.0);   // == kMoonColor (cloud_v2_march.comp)
             vec3  moonKey = kMoonCol * cloud.moonTint.rgb * pc.moonDirENU.w * cloud.moonGain * cv2.misc.y;
             vec3  key = vec3(0.0), kDir = sunENU;
@@ -1040,43 +1100,8 @@ void main()
     // above it (12 steps to the shell top). Packed into cv2RainMisc[k]: the base's altitude (m above sea level, 16 bits; 0xFFFF none) |
     // optical depth x 64 (16 bits). The funnel reaches into that base and is lit through that column.
     if (li >= 2u && li < 6u) {
-        uint  k  = li - 2u;
-        vec3  dE = vec3(cv2SunProf[8u + 3u * k], cv2SunProf[9u + 3u * k], cv2SunProf[10u + 3u * k]);
-        uint  res = 0xFFFFu;
-        if (dot(dE, dE) > 0.5) {
-            dE = normalize(dE);
-            vec3  enuZ = normalize(pc.obsECEFDir.xyz);
-            vec3  enuX = normalize(cross(vec3(0.0, 0.0, 1.0), enuZ));
-            mat3  enuToEcef = mat3(enuX, cross(enuZ, enuX), enuZ);
-            float eyeH = terrainFrame.x + 2.0;
-            vec3  eye  = vec3(0.0, 0.0, R_EARTH + eyeH);
-            vec3  oE   = transpose(enuToEcef) * dE;
-            float gnd  = max(cv2Ground(dE), 0.0);
-            float lo = -1.0, hi = -1.0;
-            [[dont_unroll]] for (int s = 0; s < 24 && hi < 0.0; ++s) {
-                float h = gnd + 120.0 + 250.0 * float(s);
-                CV2Field cf = cv2Field(cv2Pos(oE * (R_EARTH + h) - eye, eyeH, enuToEcef), 0.0, 100.0);
-                if (cf.sigma * max(1.0 - cf.thin - cf.rain, 0.0) > 1e-3) hi = h; else lo = h;
-            }
-            if (hi > 0.0) {
-                if (lo < 0.0) lo = gnd;
-                [[dont_unroll]] for (int s = 0; s < 5; ++s) {
-                    float h = 0.5 * (lo + hi);
-                    CV2Field cf = cv2Field(cv2Pos(oE * (R_EARTH + h) - eye, eyeH, enuToEcef), 0.0, 60.0);
-                    if (cf.sigma * max(1.0 - cf.thin - cf.rain, 0.0) > 1e-3) hi = h; else lo = h;
-                }
-                float base = 0.5 * (lo + hi);
-                float L = max(cv2.shell.y - base, 0.0), od = 0.0;
-                [[dont_unroll]] for (int s = 0; s < 12; ++s) {
-                    float u0 = float(s) / 12.0, u1 = float(s + 1) / 12.0;
-                    float t  = L * (0.5 * (u0 + u1)) * (0.5 * (u0 + u1));
-                    float dt = L * (u1 * u1 - u0 * u0);
-                    CV2Field cf = cv2Field(cv2Pos(oE * (R_EARTH + base + t) - eye, eyeH, enuToEcef), 0.0, max(60.0, dt * 0.5));
-                    od += cf.sigma * dt;
-                }
-                res = uint(clamp(base, 0.0, 65534.0)) | (uint(clamp(od * 64.0, 0.0, 65535.0)) << 16u);
-            }
-        }
-        cv2RainMisc[k] = res;
+        cv2RainMisc[li - 2u] = prBase >= 0.0 ? uint(clamp(prBase, 0.0, 65534.0)) | (uint(clamp(prOd * 64.0, 0.0, 65535.0)) << 16u)
+                                             : 0xFFFFu;
     }
+#endif
 }

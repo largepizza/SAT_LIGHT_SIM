@@ -121,8 +121,7 @@ const float kMirrorFlare = 1.2;   // effectFlare (mag ~0.5): the least light one
 // y = the shore: where on the line, as a share of it from the eye, the last water before the lamp lies (1 = its flat mirror
 // point is water). Only facets that mirror it nearer than that show it. z = about how many of the waves' facets do.
 vec3 lampSeenFromWater(vec3 lamp, float hLamp, float hEye, vec3 eX, vec3 eY, vec3 eZ) {
-    vec2  wO = textureLod(earthSpecTex, tdUV(vec3(0.0), eX, eY, eZ), 0.0).rg;   // (G: the nearest water's level)
-    float L  = max(wO.g * kElevRange - kElevOffset, 0.0);
+    float L  = terrainFrame.z;   // (the drawn lake's: scene_depth.comp lakeLevelAtEye; 0 the sea)
     float h  = max(hEye - L, 1.0), hl = max(hLamp - L, 1.0);
     float len = length(lamp.xy);
     float f   = h / (h + hl), vis = 1.0;
@@ -148,8 +147,13 @@ vec3 lampSeenFromWater(vec3 lamp, float hLamp, float hEye, vec3 eX, vec3 eY, vec
         float s  = (float(i) + 0.5) / 14.5;
         vec2  xy = lamp.xy * mix(f, 1.0, s);
         float hp = L + hl * s - drop * s * (1.0 - s);
+        vec3  qG = vec3(xy, -dot(xy, xy) / (2.0 * R_EARTH));
         float g, m3;
-        tdDemAt(earthElevTex, earthSpecTex, vec3(xy, -dot(xy, xy) / (2.0 * R_EARTH)), eX, eY, eZ, g, m3);
+#ifdef TD_STREAM
+        g = max(tsGround(earthElevTex, earthSpecTex, qG, eX, eY, eZ, 64.0), 0.0);   // (the ground the lamp stands on)
+#else
+        tdDemAt(earthElevTex, earthSpecTex, qG, eX, eY, eZ, g, m3);
+#endif
         float dE = min(s, 1.0 - s) * (1.0 - f) * len;
         // (The DEM's heights go in steps of 35 m, so a low shore stands as a bank: half a step is no hill.)
         vis = min(vis, smoothstep(-25.0 - 0.012 * dE, -5.0, hp - g));
@@ -216,6 +220,10 @@ void main() {
     // Terrain knocked out (Planetarium: bit 1): the ground is drawn as the sea-level sphere, so the lights sit on it
     // (at the DEM's height they floated over the flat Earth, 2026-10-04).
     if ((cloud.dbgDisableMask & 1u) != 0u) h0 = 0.0;
+#ifdef TD_STREAM
+    // On the ground as drawn (streamed elevation): the DEM's ground is up to hundreds of metres off it in the hills.
+    else h0 = max(tsGround(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, 32.0), 0.0);
+#endif
     // Not above the city's contour or ~4.5 km (terrain.glsl, the surface's own rule).
     if (fract(r2.x * 7.13 + r2.y * 3.7) > cityTerrainLimit(earthElevTex, uv, h0, smoothstep(0.004, 0.12, lum))) return;
     vec3  up   = normalize(vec3(q.xy, R_EARTH + q.z));                // q is on the sea-level sphere

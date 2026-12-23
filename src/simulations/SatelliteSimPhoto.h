@@ -54,7 +54,11 @@ constexpr uint32_t kSensorSlots = 16u;    // sub-step boundaries per frame (sat_
 constexpr uint32_t kSensorCap = 65536u;   // satellite records per boundary (SENSOR_CAP): 37k lit in a 57-deg cone seen
 constexpr uint32_t kMirrorBit = 0x80000000u; // SensorRec::satIdx: the satellite's image in the water (SENSOR_MIRROR)
 constexpr uint32_t kInstCap = 262144u;    // splat instances drawn per frame
+#ifdef __EMSCRIPTEN__
+constexpr uint32_t kMaxSide = 3200u;      // a page has 4 GB in all, and an exposure holds its frame about five times over
+#else
 constexpr uint32_t kMaxSide = 4096u;      // the target's long side
+#endif
 constexpr int kBgGx = 32, kBgGy = 20;     // the background grid's cells
 constexpr VkFormat kSensorFormat = VK_FORMAT_R32G32B32A32_SFLOAT; // never a half-float: a dark sky is ~1e-2 e-/px/s
 // Photo mode's big images (the target, the image layers, the camera view, the scene render) at a lower residency priority

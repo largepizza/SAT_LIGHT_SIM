@@ -27,6 +27,9 @@
 #include <cstdint>
 
 struct VulkanContext;
+#ifdef __EMSCRIPTEN__
+extern "C" int webPipelineMade(VkPipeline p); // web/vkwgpu/resources.cpp: whether the browser has compiled it
+#endif
 
 class SatEnvProbes
 {
@@ -51,6 +54,9 @@ public:
     void init(VulkanContext &ctx, VkPipelineLayout skyLayout);
     void cleanup(VkDevice device);
     bool ready() const { return envPipe != VK_NULL_HANDLE; }
+#ifdef __EMSCRIPTEN__
+    bool compiled() const { return webPipelineMade(envPipe) && webPipelineMade(shPipe); }
+#endif
 
     // sat_mesh.frag set 1: binding 0 = this probe's cube (samplerCube).
     VkDescriptorSetLayout probeSetLayout() const { return meshSetLayout; }

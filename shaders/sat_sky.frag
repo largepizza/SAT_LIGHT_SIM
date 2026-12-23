@@ -371,9 +371,10 @@ const float kSensorHazeTau   = 0.10;   // the fog / dust layer at its default am
 #endif
 // The eye's natural night sky (2026-12-16, issue_20261215_203134; sky-bodies.md "The eye's natural night sky"): the
 // natural sky's own light as a veil behind the clouds, the airglow bands and the tonemap in its colour. The eye's
-// own variants only: not SKY_LITE (its SPIR-V budget), not a probe / mirror, and not the sensor's (photo mode's
-// render and its `gains=eye` probe are as they were, byte for byte).
-#if defined(SKY_EYE_PHOTO_COLOURS) && !defined(SKY_SENSOR)
+// own variants only: not a probe / mirror, and not the sensor's (photo mode's render and its `gains=eye` probe are as
+// they were, byte for byte). SKY_LITE too since 2026-12-22 (Planetarium's night was olive where Low's is grey), without
+// the shares that belong to eye_photo_colours, which it has not got.
+#if (defined(SKY_EYE_PHOTO_COLOURS) && !defined(SKY_SENSOR)) || defined(SKY_LITE)
 #define SKY_NIGHT_VEIL 1
 #endif
 // The debug views (harness `debugview`, cloud.terrainDebugView) are compiled out of the sky TAA variant, the one players
@@ -410,6 +411,10 @@ layout(location = 1) out float outDepthCopy;
 #if defined(TD_CLIPMAP) && !defined(SKY_ENV) && !defined(SKY_LITE) && !defined(SKY_ONLY) && !defined(SKY_OCEAN_ONLY)
 #define SKY_TERRAIN_RASTER
 layout(set = TD_CLIP_SET, binding = 3, r32f) uniform readonly image2D tdRasterT;
+#ifdef TD_STREAM
+#define SKY_IMAGERY   // satellite pictures of the ground round the observer, over the day map
+#include "ground_imagery.glsl"
+#endif
 #endif
 #include "atmosphere.glsl" // line-of-sight extinction (atmExtinctionMag)
 #include "darksky.glsl"   // dark-sky exposure gate (Milky Way / zodiacal)
@@ -1783,6 +1788,29 @@ vec3 cityDayAlbedo(CityLayout L, float foot, float grey) {
 float gShoreSurgeShift = 0.0;   // how far the last shoreSignedDist's shore was moved inland by a storm surge (m)
 #endif
 float shoreSignedDist(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, vec2 uv, out vec2 wm) {
+#if defined(TD_CLIPMAP) && defined(TD_STREAM)
+    // The streamed coast is not the water map's (tdSurfAt): the distance to it from the ground round the point, eight
+    // bearings at three distances, the nearest that lies on the other side; 1e9 = none within 150 m, or a lake.
+    wm = textureLod(earthSpecTex, uv, 0.0).rg;
+    gShoreSurgeShift = 0.0;
+    if (wm.r <= 0.0 || wm.r >= 1.0 || wm.g < 14.5 / 255.0 || wm.g > 15.5 / 255.0) return 1e9;
+    float hS = tsGround(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, 1.0);
+    if (hS > 12.0) return 1e9;
+    // (One level holds the point and all of its neighbours: plain lookups in the anchor's plane.)
+    vec3  offS = tdSphereOffset(q);
+    vec2  dS   = tcPlane(offS.x * enuX + offS.y * enuY + offS.z * enuZ);
+    float fadeS;
+    int   jS   = tcLevelAt(dS + mix(vec2(-150.0), vec2(150.0), greaterThan(dS, vec2(0.0))), 1.0, fadeS);
+    if (jS >= kTcLevels) return 1e9;
+    float best = 1e9;
+    [[dont_unroll]] for (int i = 0; i < 24; ++i) {
+        float r = 150.0 / float(1 << (2 * (i >> 3)));                     // 150, 37.5, 9.4 m
+        float a = 0.7853982 * (float(i & 7) + 0.33 * float(i >> 3));
+        float hN = tcHeightAt(jS, dS + r * vec2(cos(a), sin(a)));
+        if ((hN > 0.0) != (hS > 0.0)) best = min(best, r * clamp(abs(hS) / max(abs(hS) + abs(hN), 1e-3), 0.1, 1.0));
+    }
+    return best > 1e8 ? 1e9 : (hS > 0.0 ? -best : best);
+#else
     if (tdExactNear(q)) {
         ivec2 wsz = textureSize(earthSpecTex, 0);
         vec2  tw  = uv * vec2(wsz) - 0.5;
@@ -1818,6 +1846,7 @@ float shoreSignedDist(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, vec2 uv, out vec2
 #endif
     if (d < -1500.0 || d > 1500.0) return 1e9;
     return d + tdShoreOffset(q, enuX, enuY, enuZ, wm) * (1.0 - 0.7 * cK);
+#endif
 }
 
 float beachAt(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, vec2 uv, float h, float nUp, out float dLand) {
@@ -4561,7 +4590,9 @@ void main() {
 #ifdef TD_EDGE_AA
     float edgeE = 1e30;   // terrain edge coverage: the closest crest pass, in pixel footprints (terrain_detail.glsl)
 #endif
-    float tSeaLvl   = (tBase.x > 0.0) ? tBase.x : -1.0;
+    // The near root from the far one (their product is h (2R + h)): -b - sqrt rounds to ~0.4 m, which drew bands in the
+    // lamps' pools on the ground seen from 2 m (2026-12-22).
+    float tSeaLvl   = (tBase.x > 0.0) ? (obsEffH + 2.0) * (2.0 * R_EARTH + obsEffH + 2.0) / tBase.y : -1.0;
     // Terrain v2 P2: a LAKE hit (the march met a water body's flat surface above sea level, see
     // terrain.glsl waterAdjustHeight) takes the ocean path at its own level: tSeaLvl becomes the
     // hit's distance and the wave code measures heights from waterLevelM instead of sea level.
@@ -4696,6 +4727,18 @@ void main() {
                             // also populating gTdHitEro/gTdHitEroQ so terrainDetailLinEro gets exact erosion normals.
                             vec3  q0 = vec3(0.0, 0.0, hEye) + t0 * dir;
                             float lod0 = tdGeomLodM(t0, pixAngle);
+#ifdef TD_STREAM
+                            float gap0 = tdAltitude(q0) - max(tsGround(earthElevTex, earthSpecTex, q0, enuX, enuY, enuZ, lod0), 0.0);
+                            if (abs(gap0) > 0.25 * lod0) {
+                                float dt = clamp(gap0 / max(abs(dir.z) + 0.35, 0.35), -0.04 * t0, 0.04 * t0);
+                                float t1 = clamp(t0 + dt, 0.25, tExit);
+                                vec3  q1 = vec3(0.0, 0.0, hEye) + t1 * dir;
+                                float gap1 = tdAltitude(q1) - max(tsGround(earthElevTex, earthSpecTex, q1, enuX, enuY, enuZ, lod0), 0.0);
+                                float den  = gap0 - gap1;
+                                if (abs(den) > 1e-3)
+                                    t0 = clamp(mix(t0, t1, clamp(gap0 / den, -0.5, 1.5)), 0.25, tExit);
+                            }
+#else
                             float h0a, hM3a;
                             tdDemAt(earthElevTex, earthSpecTex, q0, enuX, enuY, enuZ, h0a, hM3a);
                             float hE0 = 0.0;
@@ -4724,6 +4767,7 @@ void main() {
                                         t0 = clamp(mix(t0, t1, clamp(gap0 / den, -0.5, 1.5)), 0.25, tExit);
                                 }
                             }
+#endif
                         }
                         tHit = t0;
                     }
@@ -4762,7 +4806,7 @@ void main() {
             if (tHit < 0.0 && tSeaLvl > 0.0 && tSeaLvl <= tExit + 1.0) {
                 float hs0, hs3;
                 vec3 qs0 = vec3(0.0, 0.0, hEye) + tSeaLvl * dir;
-                tdDemAt(earthElevTex, earthSpecTex, qs0, enuX, enuY, enuZ, hs0, hs3);
+                tdSurfAt(earthElevTex, earthSpecTex, qs0, enuX, enuY, enuZ, tdGeomLodM(tSeaLvl, pixAngle), hs0, hs3);
                 if (hs3 > kTdWaterMark) {
 #ifndef SKY_ENV
                     // Unless the photo paints it sea (seaLevelDayDunk): then it is the sea, at the sea's level.
@@ -4777,7 +4821,7 @@ void main() {
                 vec3 phE = terrainQ.x * enuX + terrainQ.y * enuY + (R_EARTH + terrainQ.z) * enuZ;
                 hitUV = posToUV(phE);
                 float hMip3;
-                tdDemAt(earthElevTex, earthSpecTex, terrainQ, enuX, enuY, enuZ, terrainH0, hMip3);
+                tdSurfAt(earthElevTex, earthSpecTex, terrainQ, enuX, enuY, enuZ, tdGeomLodM(tHit, pixAngle), terrainH0, hMip3);
 
                 // ── The sea is not terrain ───────────────────────────────────────────────
                 // Over water tdDemAt reports h0 = 0 (its sea branch) and nothing the march adds on
@@ -4811,6 +4855,21 @@ void main() {
                 } else if (hitWater) {
                     tHit = -1.0;   // sea, not terrain: see above. Land at 0 m stays terrain (review 9)
                 } else {
+#if defined(TD_CLIPMAP) && defined(TD_STREAM)
+                    // Normal: the streamed ground's slope from the clipmap (everything the ground holds, down to the
+                    // level's texel), at the shading LOD.
+                    float shareT, shareD;
+                    vec4  slT  = tsSlope(terrainQ, enuX, enuY, enuZ, tdShadeLodM(tHit, pixAngle), shareT);
+                    vec3  slD  = tsSlope(terrainQ, enuX, enuY, enuZ, max(tdShadeLodM(tHit, pixAngle), 340.0), shareD).xyz;
+                    terrainUpE = normalize(phE);
+                    vec3 slopeE = slT.xyz;
+                    terrainDet.grad  = slT.xyz;
+                    terrainDet.h     = slT.w;
+                    terrainDet.amp   = 1.01;                                 // (h is already the share of it)
+                    terrainDet.rough = tdRoughness(terrainH0, hMip3);
+                    vec3 nD = normalize(terrainUpE - slD);
+                    terrainNormDem = vec3(dot(nD, enuX), dot(nD, enuY), dot(nD, enuZ));
+#else
                     // Normal: the DEM gradient over +-1 texel (bilinear central differences are
                     // continuous — the old +-0.69-texel offsets, written for a 21600-wide DEM, gave a
                     // gradient constant per texel, i.e. faceted shading), plus the detail gradient at
@@ -4841,6 +4900,7 @@ void main() {
                         terrainNormDem = vec3(dot(nD, enuX), dot(nD, enuY), dot(nD, enuZ));
                     }
 #endif
+#endif // !TD_STREAM
                     vec3 nECEF  = normalize(terrainUpE - slopeE);
 #if !defined(SKY_ENV) && !defined(SKY_LITE)
                     float padCoreT = cloud.padInfo.x > 0.5 ? padCoreAt(terrainQ) : 0.0;
@@ -4935,7 +4995,7 @@ void main() {
             if (tHit < 0.0 && waterPx < 0 && tSeaLvl > 0.0) {
                 vec3  qs = vec3(0.0, 0.0, hEye) + tSeaLvl * dir;
                 float hs0, hs3;
-                tdDemAt(earthElevTex, earthSpecTex, qs, enuX, enuY, enuZ, hs0, hs3);
+                tdSurfAt(earthElevTex, earthSpecTex, qs, enuX, enuY, enuZ, tdGeomLodM(tSeaLvl, pixAngle), hs0, hs3);
                 waterPx = (hs3 <= kTdWaterMark) ? 1 : 0;
 #ifndef SKY_ENV
                 if (waterPx == 0 && seaLevelDayDunk(hs0, hs3, qs, enuX, enuY, enuZ)) waterPx = 1;
@@ -5779,8 +5839,10 @@ void main() {
         // is behind Earth from here → no direct sunlight → no in-scatter contribution.
         // The step's share in the Earth's shadow (tShA/tShB above; it was the midpoint's all-or-nothing test).
         float tS0  = tSe0;
-        float ovSh = max(0.0, min(tS0 + segLen, tShB) - max(tS0, tShA));
-        float litF = clamp(1.0 - ovSh / segLen, 0.0, 1.0);
+        // From the lit pieces, so it is exactly 0 in full shadow: 1 - overlap / length left ~1e-7 there on metre-long
+        // steps ((t + l) - t rounds), and the step's "lit part" then began at the shadow's far end, where its light
+        // overflows (white rings on the ground at night, seen from 2 m; 2026-12-22).
+        float litF = clamp((max(0.0, tShA - tS0) + max(0.0, tS0 + segLen - tShB)) / segLen, 0.0, 1.0);
         // The air IN FRONT of the clouds (airFront: accumRF / MF, shRF / MF) takes the share fwC of the step the split
         // falls in, with that PIECE's own density, Earth shadow and (below) cloud shadow (2026-10-22, issues
         // 20261022_180506 / _175844: a band or line at the horizon's elevation across the clouds). It took the whole
@@ -5808,7 +5870,7 @@ void main() {
             hPF = hF;
             fRK = min(avF.x / max(stepAvg.x, 1e-30), 50.0);
             fMK = min(avF.y / max(stepAvg.y, 1e-30), 50.0);
-            litFF = clamp(1.0 - max(0.0, min(tS0 + lenF, tShB) - max(tS0, tShA)) / lenF, 0.0, 1.0);
+            litFF = clamp((max(0.0, tShA - tS0) + max(0.0, tS0 + lenF - tShB)) / lenF, 0.0, 1.0);
             // (the camera column: the steps before this one + half the piece's own, instead of + half the step's; not in
             //  SKY_LITE: no volumetric clouds there, and it is at its size budget)
 #ifndef SKY_LITE
@@ -6241,7 +6303,13 @@ void main() {
                       * ((1.0 - clamp((sA + 0.15) / 0.3, 0.0, 1.0)) * 0.6 * (1.0 - 0.727 * clamp(cloud.airglowCoverageGain, 0.0, 1.0))
                          * mix(cloud.skyGlareVisibility, 1.0, 1.0 - clamp((obsEffH - 40000.0) / 60000.0, 0.0, 1.0)));
     }
-    color += accumAirglow * kAirglowScale * cloud.airglowGain;
+    eyeAgV = accumAirglow * (kAirglowScale * cloud.airglowGain);
+    // In the air and against the sky, the colour the eye sees the natural sky in (the full sky's, below), so that no
+    // exposure turns the night olive; the limb from above the air keeps its lines. (No gate on sunlit air: the bands are
+    // grey light there too, and small beside it.)
+    vec3  eyeNatHue = mix(cloud.nightSkyTint.rgb, vec3(0.90, 1.00, 1.24), cloud.mwLook2.y);
+    float eyeNatK   = tSurface > 0.0 ? 0.0 : 1.0 - clamp((obsEffH - 40000.0) / 60000.0, 0.0, 1.0);
+    color += mix(eyeAgV, eyeNatHue * dot(eyeAgV, vec3(0.2126, 0.7152, 0.0722)), eyeNatK);
 #else
     // The Sun's glare gate above the air (2026-11-12), the Milky Way's and the zodiacal light's: with the Sun on screen
     // from orbit (or the eye sunlit, sunlitBgVisibility) the limb's airglow line stayed at full brightness beside the
@@ -6599,41 +6667,37 @@ void main() {
     // all-empty glowBuf already produces.
 #if !defined(SKY_LITE) && !defined(SKY_ENV)   // Planetarium-tier / env: drop the 64-iteration satellite sky-glow loop
     if ((cloud.dbgDisableMask & 65536u) == 0u) {
-        const float TWO_PI = 6.28318530718;
         vec3  flareAttn = exp(-(BETA_R * odR_cam + BETA_M * 1.1 * odM_cam));
-        const float kSig = 0.90;
-        for (int gi = 0; gi < 64; ++gi) {
-            uint fluxBits = glowBuf.bins[gi];
-            // (A bin summing at most kGlowRef below has intens 0: no glow. Skipped before its acos and exps, 2026-10-24.)
-            if (fluxBits <= 300u) continue;
-            float flux   = float(fluxBits);
-            // Derive bin-centre ENU direction from bin index.
-            // azBin=0 is North, increasing toward East (matches atan(x,y) convention).
-            float az     = (float(gi / 8) + 0.5) * (TWO_PI / 8.0);
-            float elSin  = (float(gi % 8) + 0.5) / 8.0; // z = sin(elevation)
-            float elCos  = sqrt(max(0.0, 1.0 - elSin * elSin));
-            vec3  fd     = vec3(sin(az) * elCos, cos(az) * elCos, elSin);
-            if (fd.z < limbZ - 0.05) continue;
-            float angle  = acos(clamp(dot(dir, fd), -1.0, 1.0));
-            float glow   = exp(-angle * angle / (2.0 * kSig * kSig)) * 0.01;
-            float gElev  = smoothstep(-0.08, 0.02, fd.z);
-            // Starts at a summed flux of kGlowRef (~magnitude -4.4 together) and saturates 64x past it: a Reflect site's
-            // ~150 mirrors at ~-3 in one bin (summed ~6000: 1.08), not one tumbling piece of debris (-4 = 80: 0). It was
-            // log2(the brightest flare) / 4, full at a single magnitude -3.5 (issue 20261016_162337).
-            const float kGlowRef = 300.0;
-            float intens = clamp(log2(max(flux / kGlowRef, 1.0)) / 4.0, 0.0, 1.5);
-            float atmosW = 1.0 - exp(-odR_cam / 5000.0);
-            // ...and by the air between the eye and the SATELLITE (review 6): the glow is its light
-            // scattered forward by that air. Weighted by the pixel's ray alone, from 40+ km up every ray
-            // grazing the limb crossed a huge air column, so each glaring satellite lit the whole
-            // horizon, with almost no air between the eye and it. Sea-level-equivalent column along the
-            // bin's direction: from the eye's height, or the tangent height of a path dipping below
-            // the local horizontal (Chapman airmass ~35 at the horizon for 8 km).
-            float hT     = (fd.z < 0.0) ? max((R_EARTH + obsEffH) * sqrt(1.0 - fd.z * fd.z) - R_EARTH, 0.0) : obsEffH;
-            float amS    = (fd.z < 0.0) ? 71.0 : min(1.0 / max(fd.z, 1e-3), 35.5);
-            float satW   = 1.0 - exp(-H_R * exp(-hT / H_R) * amS / 5000.0);
-            color += hClip * gElev * glow * intens * 0.06 * vec3(1.0, 0.96, 0.88) * flareAttn * min(atmosW, satW);
+        // Bin gi is the direction azimuth (gi / 8 + 0.5) x 45 deg from north through east, sin(elevation) (gi % 8 + 0.5) / 8.
+        // Taken a row of equal elevation at a time (2026-12-22, perf: 64 acos + 2 exp + a log2 each were 0.44 ms of the sky
+        // pass at 1600x900): the row's eight azimuths are four and their opposites, the air in front of the satellites is the
+        // row's, and the Gaussian exp(-angle^2 / (2 x 0.90^2)) is a quartic in the cosine to 0.0015 of its peak.
+        // Air (review 6): the glow is a satellite's light scattered forward by the air between the eye and it. Weighted by the
+        // pixel's ray alone, from 40+ km up every ray grazing the limb crossed a huge air column, so each glaring satellite lit
+        // the whole horizon, with almost no air between the eye and it. So also by the column along the bin's direction from
+        // the eye's height (sea-level-equivalent metres; every bin is above the horizontal).
+        // A bin starts at a summed flux of 300 (~magnitude -4.4 together) and saturates 64x past it: a Reflect site's ~150
+        // mirrors at ~-3 in one bin (summed ~6000: 1.08), not one tumbling piece of debris (-4 = 80: 0). It was log2(the
+        // brightest flare) / 4, full at a single magnitude -3.5 (issue 20261016_162337).
+        const float kGlowRef = 300.0;
+        float atmosW = 1.0 - exp(-odR_cam / 5000.0);
+        float colE   = H_R * exp(-obsEffH / H_R) / 5000.0;
+        vec4  azC    = vec4(0.3826834, 0.9238795, 0.9238795, 0.3826834) * dir.x + vec4(0.9238795, 0.3826834, -0.3826834, -0.9238795) * dir.y;
+        float gSum   = 0.0;
+        [[dont_unroll]] for (int er = 0; er < 8; ++er) {
+            vec4 f0 = vec4(uvec4(glowBuf.bins[er],      glowBuf.bins[er + 8],  glowBuf.bins[er + 16], glowBuf.bins[er + 24]));
+            vec4 f1 = vec4(uvec4(glowBuf.bins[er + 32], glowBuf.bins[er + 40], glowBuf.bins[er + 48], glowBuf.bins[er + 56]));
+            if (all(lessThanEqual(max(f0, f1), vec4(kGlowRef)))) continue;
+            float elSin = (float(er) + 0.5) / 8.0;
+            float elCos = sqrt(1.0 - elSin * elSin);
+            vec4  m0 = vec4(dir.z * elSin) + azC * elCos, m1 = vec4(dir.z * elSin) - azC * elCos;
+            vec4  k0 = 0.21801 + m0 * (0.422548 + m0 * (0.275835 + m0 * (0.0755059 + m0 * 0.00794964)));
+            vec4  k1 = 0.21801 + m1 * (0.422548 + m1 * (0.275835 + m1 * (0.0755059 + m1 * 0.00794964)));
+            vec4  i0 = min(log2(max(f0 / kGlowRef, vec4(1.0))) * 0.25, vec4(1.5));
+            vec4  i1 = min(log2(max(f1 / kGlowRef, vec4(1.0))) * 0.25, vec4(1.5));
+            gSum += (dot(i0, k0) + dot(i1, k1)) * min(atmosW, 1.0 - exp(-colE / elSin));
         }
+        color += (hClip * 0.01 * 0.06 * gSum) * vec3(1.0, 0.96, 0.88) * flareAttn;
     }
 #endif
 
@@ -6807,6 +6871,23 @@ void main() {
             }
         }
 #endif
+        // The ground as a satellite sees it (ground_imagery.glsl), over the day map wherever its tiles have arrived.
+        // imgA = its share: no invented fields there. imgK = that where the picture resolves the ground: what else is drawn
+        // below in place of detail the day map lacks (city plans, beaches, rock on slopes) stands back by it, and returns
+        // close up, where the picture's 10 m are a smear.
+        float imgA = 0.0, imgK = 0.0;
+        vec3  mapC = dayColor;   // the day map's own
+#ifdef SKY_IMAGERY
+        if (tHit > 0.0 || (tSeaLvl > 0.0 && waterPx != 1)) {
+            vec3  gQ = tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir;
+            vec3  gN = dot(terrainNormDem, terrainNormDem) > 0.5 && tHit > 0.0 ? terrainNormDem : normalize(hitPt);
+            float gFoot;
+            vec4  g  = giGround(gQ, dir, tHit > 0.0 ? tHit : tSeaLvl, gN, pixAngle, enuX, enuY, enuZ, gFoot);
+            dayColor = mix(dayColor, g.rgb, g.a);
+            imgA     = g.a;
+            imgK     = g.a * smoothstep(0.5, 1.2, gFoot);
+        }
+#endif
         // Launch pads (2026-10-19, padGroundAt): the flat parts of the sites near the observer. Inside a pad's exclusion
         // radius the night map is cut to its base, so no city grid, glitter, detail texture or farm is drawn there; the
         // pad's own lamps and floodlit concrete stand in for its light.
@@ -6832,7 +6913,7 @@ void main() {
                 float wet  = smoothstep(0.05, 0.22, (dayColor.b - 0.5 * (dayColor.r + dayColor.g)) / max(lumD, 0.02));
                 float nz   = 0.65 * padValueNoise(cP / 420.0) + 0.35 * padValueNoise(cP / 90.0 + 17.3);
                 vec3  land = cloud.coastCol[cI].rgb * (0.7 + 0.6 * nz);
-                dayColor   = mix(dayColor, land, max(wet, 0.75) * cK);   // (the 5-km map is a guess here anyway)
+                dayColor   = mix(dayColor, land, max(wet, 0.75) * cK * (1.0 - imgK));   // (the 5-km map is a guess here anyway)
             }
         }
         // Wildfire burn scars (2026-10-24, fireScarAt): the burnt ground behind the fronts, black with grey-white ash,
@@ -6989,7 +7070,7 @@ void main() {
                     // procedural street lamps/pools sit cleanly on the terrain without tiled seams.
                     dayColor   = mix(dayColor,   dayDetail,   cityMask * clamp(dayTex, 0.0, 1.0) * twilightFrac);
 #else
-                    dayColor   = mix(dayColor,   dayDetail,   cityMask * clamp(dayTex, 0.0, 1.0));
+                    dayColor   = mix(dayColor,   dayDetail,   cityMask * clamp(dayTex, 0.0, 1.0) * (1.0 - imgK));
                     nightColor = mix(nightColor, nightDetail, cityMask * (1.0 - cityPatStrength));
 #endif
                 }
@@ -7007,7 +7088,11 @@ void main() {
         if (cityLum > 1e-5) {
             // At the unjittered point (uvTaa0): the cut is 120 m of height wide, and from orbit the jitter
             // moved the sample a third of a DEM texel — 100-300 m of height on a slope.
+#ifdef TD_STREAM
+            float cH = tHit > 0.0 ? terrainHeightAtUV(earthElevTex, earthSpecTex, uvTaa0, 0.0) : 0.0;   // (the limit is the DEM's)
+#else
             float cH = tHit > 0.0 ? (taaUnj ? terrainHeightAtUV(earthElevTex, earthSpecTex, uvTaa0, 0.0) : terrainH0) : 0.0;
+#endif
             float cTerrK = cityTerrainLimit(earthElevTex, uvTaa0, cH, smoothstep(0.004, 0.12, cityLum));
             cityLights *= cTerrK;
             cityLum    *= cTerrK;
@@ -7042,7 +7127,7 @@ void main() {
                 if (abs(sd0) < 1.6 * kTdShoreNoiseM + length(taaDn) + 1000.0) {
                     vec3  q0 = (tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir) - taaDn;
                     float h0u, h3u;
-                    tdDemAt(earthElevTex, earthSpecTex, q0, enuX, enuY, enuZ, h0u, h3u);
+                    tdSurfAt(earthElevTex, earthSpecTex, q0, enuX, enuY, enuZ, tdGeomLodM(tHit > 0.0 ? tHit : tSeaLvl, pixAngle), h0u, h3u);
                     cityLand0 = h3u > kTdWaterMark && !seaLevelDayDunk(h0u, h3u, q0, enuX, enuY, enuZ);
                 }
             }
@@ -7146,11 +7231,13 @@ void main() {
                     cityL   = cityLayout(cQ, enuX, enuY, enuZ, cityLum, cFoot < cloud.cityLod.y);
                     cityLOk = true;
 #if !defined(SKY_ENV) && !defined(SKY_LITE)
-                    float presence = smoothstep(0.002, 0.03, cityLum) * cloud.cityLightsStrength;
+                    float presence = smoothstep(0.002, 0.03, cityLum) * cloud.cityLightsStrength * (1.0 - imgK)
+                                   * mix(1.0, smoothstep(0.12, 0.35, cityLum), imgA);   // (over a picture: a city's streets close up, not a village's)
                     // The city's base is the map's BRIGHTNESS, not its hue: its 5-km texels take the sea's blue
                     // along a coast and the fields' green inland, and every roof and street inherited it (user
                     // snapshot 6, a blue Tokyo). Faded with the pattern, so the unresolved hue is unchanged.
                     float cFade = 1.0 - smoothstep(0.5 * cloud.cityLod.w, 0.95 * cloud.cityLod.w, cFoot);
+                    dayColor = mix(dayColor, mapC, imgA * presence);   // (not the picture's real roofs under ours)
                     float dLum  = dot(dayColor, vec3(0.2126, 0.7152, 0.0722));
                     dayColor = mix(dayColor, dLum * vec3(1.03, 1.0, 0.95), 0.85 * presence * cFade);
                     dayColor *= mix(vec3(1.0), clamp(cityDayAlbedo(cityL, cFoot, 0.85 * cFade), vec3(0.0), vec3(4.0)), presence);
@@ -7159,7 +7246,7 @@ void main() {
 #if !defined(SKY_ENV) && !defined(SKY_LITE)
                 // Review 7: past the layout, the far day pattern (to a ~4-km footprint: from LEO too).
                 if (cFoot > 80.0 && cFoot < 4000.0) {
-                    float presence = smoothstep(0.002, 0.03, cityLum) * cloud.cityLightsStrength;
+                    float presence = smoothstep(0.002, 0.03, cityLum) * cloud.cityLightsStrength * (1.0 - imgK);
                     float wFar = smoothstep(80.0, 200.0, cFoot) * (1.0 - smoothstep(2000.0, 4000.0, cFoot));
                     float dLum = dot(dayColor, vec3(0.2126, 0.7152, 0.0722));
                     dayColor = mix(dayColor, dLum * vec3(1.03, 1.0, 0.95), 0.6 * presence * wFar);
@@ -7173,7 +7260,7 @@ void main() {
         float farmWet = 0.0;   // flooded paddies' open water (review 8): a sky reflection + sun glint below
         // ── Farmland (rural, where the day map is cultivated: not forest, desert, snow, steep, city) ──
 #if !defined(SKY_ENV) && !defined(SKY_LITE)   // tdEnabled() is false there: no farms, roof PV or beaches
-        if (cityLand && cloud.cityLightsStrength > 0.0 && tdEnabled()) {
+        if (cityLand && cloud.cityLightsStrength > 0.0 && tdEnabled() && imgA < 0.99) {
             float fT    = tHit > 0.0 ? tHit : tSeaLvl;
             float fFoot = pixAngle * fT / max(abs(dot(dir, shadingN)), 0.2);
             // Review 8: the range is a setting ("Ground pattern range (m/px)", groundPatternFootM, 400 as before).
@@ -7210,7 +7297,7 @@ void main() {
                     vec3  fr = farmDayAlbedo(fQ, enuX, enuY, enuZ, uvSurf.x * 360.0 - 180.0, 90.0 - uvSurf.y * 180.0,
                                              green, dry, fFoot, fWet);
                     float tFade = 1.0 - smoothstep(0.55 * gpR, 0.9 * gpR, fFoot);
-                    float fW    = farm * tFade * cloud.cityLightsStrength * (1.0 - solarParkK) * (1.0 - padG.excl);
+                    float fW    = farm * tFade * cloud.cityLightsStrength * (1.0 - solarParkK) * (1.0 - padG.excl) * (1.0 - imgA);
                     dayColor *= mix(vec3(1.0), clamp(fr, vec3(0.0), vec3(4.0)), fW);
                     farmWet = fWet * fW;
                 }
@@ -7275,7 +7362,7 @@ void main() {
                     // Waterline coverage (2026-09-30): the other half of the ocean side's blend — the pixel the
                     // line crosses is partly water (a dark albedo stands in for it).
                     sand = mix(sand, vec3(0.02, 0.045, 0.07), 0.5 * (1.0 - smoothstep(0.0, bFoot, dLand)));
-                    dayColor = mix(dayColor, sand, bw * cloud.terrainMaterialStrength * (1.0 - smoothstep(200.0, 350.0, bFoot)));
+                    dayColor = mix(dayColor, sand, bw * cloud.terrainMaterialStrength * (1.0 - smoothstep(200.0, 350.0, bFoot)) * (1.0 - imgK));
                 }
             }
         }
@@ -7309,10 +7396,11 @@ void main() {
                 vec3  rockBare = mix(vec3(lum), day, 0.35) * (0.72 + 0.18 * m);
                 vec3  rock     = mix(rockBare, vec3(0.20, 0.19, 0.17) * (0.85 + 0.25 * m), snowMap);
                 vec3  alb      = day * (1.0 + 0.32 * m) * (1.0 + 0.12 * dn);
+                vec3  albImg   = alb;   // a satellite's picture has its own rock and snow: the mottle alone
                 alb = mix(alb, rock, terrainMatSteep * 0.85);
                 terrainMatSnow = snowMap * (1.0 - smoothstep(0.22, 0.48, 1.0 - nUp + 0.12 * m - 0.06 * dn));
                 alb = mix(alb, vec3(0.80, 0.82, 0.86) * (0.96 + 0.06 * m), terrainMatSnow);
-                dayColor  = mix(dayColor, alb, ms);
+                dayColor  = mix(dayColor, mix(alb, albImg, imgA), ms);
                 terrainAO = mix(1.0, 0.68 + 0.32 * smoothstep(-0.9, 0.6, dn), ms * terrainDet.rough);
             }
         }
@@ -9397,6 +9485,8 @@ void main() {
         vec3 xe = exposure * color;
         if (cv2.tone.x > 0.5) {
             color = skyAgX(xe);   // (SKY_LITE too since 2026-11-21: Planetarium's light is the full sky's)
+#if defined(SKY_EYE_PHOTO_COLOURS) || defined(SKY_NIGHT_VEIL)
+            float hk = 0.0;
 #ifdef SKY_EYE_PHOTO_COLOURS
             // At night and in twilight the sky keeps its hue through the tonemap (photo mode's stretch is one curve
             // for all three bands): AgX's luminance, the scene's chromaticity. AgX's look (saturation 1.4 and a power
@@ -9404,8 +9494,9 @@ void main() {
             // sky's 1.35 : 1 : 0.80 left it 2.7 : 1 : 0.41 at a night exposure, twilight's 0.46 : 1 : 2.3 came out
             // 0.01 : 1 : 11. Clear sky only (not terrain, and weighted by cloudBlock so clouds keep AgX's look);
             // highlights past half of white go back to AgX's roll-off; off above Sun 0, full from Sun -2 deg.
-            float hk = eyePhotoK * (1.0 - smoothstep(-0.035, 0.0, sunDirENU.w)) * ((tSurface > 0.0) ? 0.0 : 1.0)
+            hk = eyePhotoK * (1.0 - smoothstep(-0.035, 0.0, sunDirENU.w)) * ((tSurface > 0.0) ? 0.0 : 1.0)
                      * clamp(cloudBlock, 0.0, 1.0);
+#endif
 #ifdef SKY_NIGHT_VEIL
             // The eye's natural night sky: the same for the airglow bands' part of the pixel's light (eyeNatK: 0 on
             // terrain, by day and in civil twilight). The rest (a city's dome, an aurora, lit cloud) keeps AgX's look.

@@ -859,6 +859,38 @@ float tdShadeLodM(float t, float pixAngle) { return max(3.0 * pixAngle * t, 0.25
 // texel (a baked erosion drew every gully soft and its low-Sun shading flat: harness_runs/cloudsky/tc, 2026-11-10),
 // and it was already evaluated once per march and taken as a plane round that point (terrainHeightLinEro).
 #include "terrain_clip.glsl"
+#ifdef TD_STREAM
+// ── The streamed ground (terrain_clip.glsl's TD_STREAM note) ──
+// The ground at q (m; below 0 in the sea) at the geometry LOD lodM: one lookup, the DEM's past the last level.
+float tsGround(sampler2D elevTex, sampler2D specTex, vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, float lodM) {
+    vec3  off = tdSphereOffset(q);
+    vec2  d   = tcPlane(off.x * enuX + off.y * enuY + off.z * enuZ);
+    float fade, h = 0.0;
+    int   j = tcLevelAt(d, lodM, fade);
+    if (j < kTcLevels) h = tcHeightAt(j, d);
+    if (j + 1 < kTcLevels) {
+        if (fade < 1.0) h = mix(tcHeightAt(j + 1, d), h, fade);
+    } else if (j >= kTcLevels || fade < 1.0) {
+        // (~600 km out, or a pixel of kilometres: the DEM itself and the water map's sea. tdDemAt's shores, coves, surge
+        // and pads are far under a pixel there, and its code was written out here at each of this function's ~14 calls.)
+        vec2  uv = tdUV(q, enuX, enuY, enuZ);
+        vec2  wm = textureLod(specTex, uv, 0.0).rg;
+        float hD = (wm.r > 0.5 && wm.g < 15.5 / 255.0) ? -1.0
+                 : max(0.0, textureLod(elevTex, uv, 0.0).r * kElevRange - kElevOffset);
+        h = j < kTcLevels ? mix(hD, h, fade) : hD;
+    }
+    return h;
+}
+// B at q, the slope turned to ECEF (tangent to the sphere there): xyz = the slope, w = the relief. share: streamed.
+vec4 tsSlope(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, float lodM, out float share) {
+    vec3  off = tdSphereOffset(q);
+    vec4  b   = tcSide(off.x * enuX + off.y * enuY + off.z * enuZ, lodM);
+    vec3  up  = tdUpECEF(q, enuX, enuY, enuZ);
+    float gU  = -(b.y * dot(tcAxE.xyz, up) + b.z * dot(tcAxN.xyz, up)) / max(dot(tcAxU.xyz, up), 0.5);
+    share = b.w;
+    return vec4(b.y * tcAxE.xyz + b.z * tcAxN.xyz + gU * tcAxU.xyz, b.x);
+}
+#endif
 // The value octaves' height at q (A): every octave in LOD range, damped by the slope the erosion added, as baked.
 float tdClipH(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, float lodM) {
     vec3 off = tdSphereOffset(q);
@@ -881,21 +913,31 @@ void tdClipErosion(sampler2D elevTex, inout TdState st, vec3 q, vec3 enuX, vec3 
 // (The observer's ground under the scene-depth knockout, and nothing else: the value octaves alone.)
 float terrainHeightDetailed(sampler2D elevTex, sampler2D specTex, vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ,
                             float lodM, int kEnd, out float h0) {
+#ifdef TD_STREAM
+    h0 = max(tsGround(elevTex, specTex, q, enuX, enuY, enuZ, lodM), 0.0);
+    return h0;
+#else
     float hMip3;
     tdDemAt(elevTex, specTex, q, enuX, enuY, enuZ, h0, hMip3);
     if (!tdEnabled()) return h0;
     return h0 + tdClipH(q, enuX, enuY, enuZ, lodM);
+#endif
 }
 // kEnd below the coarse octaves' count: the first three octaves (the terrain shadow's surface, B.x); else the value
 // octaves (the march's tail, which took the coarse ones).
 float terrainHeightCoarse(sampler2D elevTex, sampler2D specTex, vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ,
                           float lodM, int kEnd, out float h0) {
+#ifdef TD_STREAM
+    h0 = max(tsGround(elevTex, specTex, q, enuX, enuY, enuZ, lodM), 0.0);
+    return h0;
+#else
     float hMip3;
     tdDemAt(elevTex, specTex, q, enuX, enuY, enuZ, h0, hMip3);
     if (!tdEnabled()) return h0;
     if (kEnd >= kTdCoarseOctaves) return h0 + tdClipH(q, enuX, enuY, enuZ, lodM);
     vec3 off = tdSphereOffset(q);
     return h0 + tcSide(off.x * enuX + off.y * enuY + off.z * enuZ, lodM).x;
+#endif
 }
 #else
 float terrainHeightDetailed(sampler2D elevTex, sampler2D specTex, vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ,
@@ -1009,6 +1051,9 @@ float tdEdgeCoverage(sampler2D elevTex, sampler2D specTex, float hEye, vec3 dir,
         }
         float tt = (k < TD_EDGE_SCAN) ? a + float(k) * dS : (at1 ? x1 : x2);
         vec3  q  = vec3(0.0, 0.0, hEye) + tt * dir;
+#ifdef TD_STREAM
+        float g = tdAltitude(q) - max(tsGround(elevTex, specTex, q, enuX, enuY, enuZ, tdGeomLodM(tt, pixAngle)), 0.0);
+#else
         float h0, hMip3;
         tdDemAt(elevTex, specTex, q, enuX, enuY, enuZ, h0, hMip3);
         float g = tdAltitude(q) - h0;
@@ -1023,6 +1068,7 @@ float tdEdgeCoverage(sampler2D elevTex, sampler2D specTex, float hEye, vec3 dir,
             g -= st.h;
 #endif
         }
+#endif
         float gF = g / max(pixAngle * tt, 1e-6);       // in footprints
         if (gF < gBest) { gBest = gF; if (k < TD_EDGE_SCAN) tBest = tt; }
         if (k < TD_EDGE_SCAN) continue;
@@ -1055,7 +1101,54 @@ float tdEdgeCoverage(sampler2D elevTex, sampler2D specTex, float hEye, vec3 dir,
 // full-resolution march (it starts there) — and cheap. Consumers of the shared depth (cloud and
 // beam clamps, the cloud-shadow start point) see a surface at most that bound (~30 m on the most
 // rugged terrain) above the real one.
-#ifdef TD_CLIPMAP
+#if defined(TD_CLIPMAP) && defined(TD_STREAM)
+// The streamed ground's march: every sample is the ground itself (tsGround), so a step is 0.6 of the true gap and a sign
+// change closes by regula falsi (Illinois). The sea is no hit (the callers' sea sphere). The rest of the signature is
+// the other marches'.
+float terrainMarchDetailed(sampler2D elevTex, sampler2D specTex, float hEye, vec3 dir,
+                           vec3 enuX, vec3 enuY, vec3 enuZ, float tStart, float tExit, float pixAngle,
+                           int maxSteps, float lodScale, bool envelope, int coarseK, out int stepsUsed) {
+    stepsUsed = 0;
+    gTdHitEro = vec4(0.0);
+    float t = max(tStart, 2.0), tPrev = t, gPrev = 0.0;
+    float tail = 0.0;                                    // out of steps: the step that reaches tExit in 48 more
+    bool  atExit = false;
+    for (int i = 0; i < maxSteps + 48; ++i) {
+        if (t > tExit) {
+            if (atExit || tPrev >= tExit) break;
+            t = tExit;
+            atExit = true;
+        }
+        stepsUsed = i + 1;
+        vec3  q    = vec3(0.0, 0.0, hEye) + t * dir;
+        float rayH = tdAltitude(q);
+        if (rayH < -1.0) break;
+        float h   = tsGround(elevTex, specTex, q, enuX, enuY, enuZ, tdGeomLodM(t, pixAngle) * lodScale);
+        float gap = rayH - max(h, 0.0);
+        if (gap < 0.0) {
+            float tA = tPrev, gA = max(gPrev, 1e-3), tB = t, gB = gap;
+            for (int j = 0; j < 4; ++j) {
+                float tM = tA + (tB - tA) * gA / (gA - gB);
+                vec3  qm = vec3(0.0, 0.0, hEye) + tM * dir;
+                float gM = tdAltitude(qm) - max(tsGround(elevTex, specTex, qm, enuX, enuY, enuZ,
+                                                         tdGeomLodM(tM, pixAngle) * lodScale), 0.0);
+                if (gM < 0.0) { tB = tM; gB = gM; gA *= 0.5; }
+                else          { tA = tM; gA = max(gM, 1e-3); gB *= 0.5; }
+            }
+            return tA + (tB - tA) * gA / (gA - gB);
+        }
+        if (h > 0.0 && gap < pixAngle * t) return t;
+        if (i == maxSteps) tail = max((tExit - t) / 48.0, 50.0);
+        float grow    = min(float(i) / float(maxSteps), 1.0);
+        float minStep = tail > 0.0 ? 0.2 * tail : max(0.5, t * mix(0.015, 0.05, grow * grow));
+        float maxStep = tail > 0.0 ? tail : clamp(t * 0.3, 20.0, 12000.0);
+        tPrev = t;
+        gPrev = gap;
+        t += clamp(0.6 * gap, minStep, maxStep);
+    }
+    return -1.0;
+}
+#elif defined(TD_CLIPMAP)
 // The clipmap's march: the procedural march's steps and tests with the value octaves one lookup.
 //   - above the DEM + the bound on all the detail: step on that gap (DEM fetches only), as ever;
 //   - else read the value octaves; above them + the bound on the erosion: step on that gap;
@@ -1325,6 +1418,27 @@ float terrainMarchDetailed(sampler2D elevTex, sampler2D specTex, float hEye, vec
 }
 
 #endif // TD_CLIPMAP
+
+// The surface a hit or a sea-level crossing lies on, for the sky pass and the depth pass: h0 the height, hMip3 the DEM's
+// ~20 km mean or kTdWaterMark on water. TD_STREAM: the streamed ground decides (its coast is A's zero; a lake is the
+// water map's, where the ground is flat: the map's ~5-km outlines climb the banks).
+void tdSurfAt(sampler2D elevTex, sampler2D specTex, vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, float lodM,
+              out float h0, out float hMip3) {
+    tdDemAt(elevTex, specTex, q, enuX, enuY, enuZ, h0, hMip3);
+#if defined(TD_CLIPMAP) && defined(TD_STREAM)
+    if (h0 > 0.0 && h0 < 12.0 && hMip3 <= kTdWaterMark) return;                  // a storm surge's sea
+    bool  lake = hMip3 <= kTdWaterMark && h0 > 0.0;
+    float h    = tsGround(elevTex, specTex, q, enuX, enuY, enuZ, lodM);
+    if (lake) {
+        float share;
+        vec3  g = tsSlope(q, enuX, enuY, enuZ, max(lodM, 30.0), share).xyz;
+        if (dot(g, g) < 0.03 * 0.03) { h0 = max(h, 0.05); return; }
+    }
+    h0 = max(h, 0.0);
+    if (h <= 0.0)                    hMip3 = kTdWaterMark;
+    else if (hMip3 <= kTdWaterMark)  hMip3 = max(0.0, textureLod(elevTex, tdUV(q, enuX, enuY, enuZ), 3.0).r * kElevRange - kElevOffset);
+#endif
+}
 
 // Soft sun shadow from the terrain at q (a hit point): 0 = in shadow, 1 = lit. sunDir and n (the
 // shading normal) in ENU. Coarse octaves only (the fine ones are normal-mapped at shading distances

@@ -320,7 +320,7 @@ float cv2CdoShare(vec3 wF, float warp, bool fine)
             float fT  = cy.e.x + st, f = fract(fT), b = clamp(cv2.flowP.z, 0.01, 0.49);
             float wA  = smoothstep(0.0, b, f) * (1.0 - smoothstep(1.0 - b, 1.0, f));
 #if defined(CV2_FLOW_DITHER)
-            bool  pA  = fract(52.9829189 * fract(dot(vec2(gl_GlobalInvocationID.xy), vec2(0.06711056, 0.00583715))) + 0.6180340 * cv2.frame.x) < wA;
+            bool  pA  = fract(52.9829189 * fract(dot(vec2(CV2_RAY_ID), vec2(0.06711056, 0.00583715))) + 0.6180340 * cv2.frame.x) < wA;
 #else
             bool  pA  = wA >= 0.5;
 #endif

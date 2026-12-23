@@ -113,16 +113,18 @@ bool SatelliteSim::ensureWaterLand(VulkanContext &ctx)
     return waterLandPipeline != VK_NULL_HANDLE;
 }
 
-// Inside recordCloudsV2, after the sea's cloud reflection (marchSet: the march's descriptor set this frame).
-void SatelliteSim::recordWaterLand(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &pc, VkDescriptorSet marchSet)
+// Inside recordCloudsV2, after the sea's cloud reflection (marchSet: the march's descriptor set this frame). beside: with the
+// staged march's shading, whose slot has the barriers.
+void SatelliteSim::recordWaterLand(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &pc, VkDescriptorSet marchSet, bool beside)
 {
     if (waterLandNow_ <= 0.0f || !waterLandPipeline)
         return;
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     mb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    if (!beside)
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     const VkDescriptorSet sets[3] = {marchSet, tcSet, waterLandSet};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, waterLandPipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, waterLandPipeLayout, 0, 3, sets, 0, nullptr);
@@ -131,8 +133,9 @@ void SatelliteSim::recordWaterLand(VkCommandBuffer cmd, VulkanContext &ctx, cons
     vkCmdDispatch(cmd, (e.width + 7) / 8, (e.height + 7) / 8, 1);
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    if (!beside)
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     // (The march layout's set 0 stands for the passes after this one: sets 1 and 2 are not theirs.)
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2MarchPipeLayout, 0, 1, &marchSet, 0, nullptr);
     vkCmdPushConstants(cmd, cv2MarchPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);

@@ -86,6 +86,10 @@ bool settingsTabIsAdvanced(int i);   // behind Display > "Show advanced settings
 #include <future>
 #include <atomic>
 #include <mutex>
+#include <condition_variable>
+#ifndef SAT_TERRAIN_STREAM
+#define SAT_TERRAIN_STREAM 0   // 1 where ground tiles can be fetched: the browser build (web/CMakeLists.txt), Windows (CMakeLists.txt, src/TileFetch.cpp)
+#endif
 #include <chrono>
 
 // The UI kit's Clay types (clay.h itself is included by the .cpp files that build UI).
@@ -3264,6 +3268,7 @@ private:
     EnvProbeSlot envSlots[SatEnvProbes::kProbes];
     uint64_t envFrame = 0;
     bool envActive() const;
+    bool sharpReflActive() const; // the per-pixel mirror reflections, on top of envActive()
     // The sky's push constants for the env renderer at posEcef, camera rotation camToEcef (sky camera
     // space → ECEF axes).
     // viewExposure / glareVis: the exposure and sun-glare gate of the view that will SHOW the result (the
@@ -7644,7 +7649,6 @@ private:
     void initCloudsV2FullResources(VulkanContext &ctx);
     void ensureCloudsV2Full(VulkanContext &ctx);
     void ensureCv2BeamVol(VulkanContext &ctx);
-    void ensureCv2DustPipelines(VulkanContext &ctx);
     // Tier 2 bounced-ray Cloud v2 mirror reflection pass (shaders/cloud_refl.comp): dedicated lean descriptor set
     // (only 2 storage images — well under MoltenVK's 8-storage-image ceiling).
     VkDescriptorSetLayout cloudReflDescLayout = VK_NULL_HANDLE;
@@ -7664,6 +7668,51 @@ private:
     // tiles' classification (cloud_v2_tiles.comp kMode 1) and the sparse grid's fill (kMode 2).
     VkPipeline cv2MarchPassFPipeline = VK_NULL_HANDLE, cv2MarchPassFNoDustPipeline = VK_NULL_HANDLE;
     VkPipeline cv2TilesSmoothPipeline = VK_NULL_HANDLE, cv2TilesFillPipeline = VK_NULL_HANDLE;
+    // THE STAGED MARCH (2026-12-22, cloud_v2_march.comp CV2_STAGE 1-3, cv2_rays.glsl): the walk (passes A and B; F apart), the
+    // light march of the samples it kept (indirect, one thread a sample) and their shading, [0] without and [1] with the
+    // haboob code (built on first use). It runs in place of the one shader, which is built only when something asks for it: a
+    // debug view, a `shaders reload march=` variant, clouds_v2.march_stages 0.
+    float cv2MarchStages = 1.0f;
+    float cv2PassOverlap = 1.0f;                            // clouds_v2.pass_overlap: the small passes beside its stages (recordCloudsV2)
+    float cv2MarchMb = 0.0f;                                // clouds_v2.march_mb: a smaller budget for its rays (0 = kCv2RayMaxBytes)
+    VkPipeline cv2WalkPipelines[2][2] = {}, cv2LightPipelines[2] = {}, cv2ShadePipelines[2][2] = {};   // [dust][A / B, F]
+    struct GpuCv2RayHeader   // == CV2Rays' head (cv2_rays.glsl)
+    {
+        uint32_t argX, argY, argZ, chunks, lit, probe, capChunk, capLit, capProbe, oNext, oSmp, oLit, oGrp, row0, row1, kind;
+    };
+    static_assert(sizeof(GpuCv2RayHeader) == 64);
+    // Rays, samples and light list, march set binding 34. The grid goes through it in one round, or in several (bands of
+    // rows) when one round's need passes the budget; each round's header says how the buffer is split. What a ray keeps is
+    // taken from the last completed frame's headers (cv2EnsureRayBuffer), with room to spare.
+    VkBuffer cv2RayBuf = VK_NULL_HANDLE;
+    VmaAllocation cv2RayMem = VK_NULL_HANDLE;
+    VkDeviceSize cv2RayLimit_ = 0;                          // kCv2RayMaxBytes, or the device's storage range
+    VkDeviceSize cv2RayBytes = 0, cv2RayWantBytes = 0;      // what there is; what one round of the last grid would take
+    VkDeviceSize cv2RayPeakBytes = 0;                       // the most that was in the last kCv2RayPeakFrames: above twice that, it shrinks
+    uint32_t cv2RayPeakAge = 0;
+    static constexpr uint32_t kCv2RayPeakFrames = 900;
+#ifdef __EMSCRIPTEN__
+    static constexpr VkDeviceSize kCv2RayMaxBytes = 128ull << 20;   // WebGPU's default maxStorageBufferBindingSize
+#else
+    static constexpr VkDeviceSize kCv2RayMaxBytes = 256ull << 20;
+#endif
+    static constexpr uint32_t kCv2RayMaxRounds = 16;
+    int cv2RbRay = -1;                                      // the headers' readback (ctx.readbackCreate), a round each
+    void *cv2RayMapped = nullptr;
+    struct Cv2RayRun { uint32_t rounds = 0, rays = 0, raysB = 0; };   // the grid's rounds and rays, pass B's (0: did not run)
+    Cv2RayRun cv2RayRunS[VulkanContext::kMaxFramesInFlight];
+    // Per ray of the grid (A) and of pass B: chunks, light entries, probe entries; how much more the fullest round took than
+    // the mean one.
+    float cv2RayPer[2][3] = {{1.25f, 1.0f, 0.25f}, {0.5f, 0.4f, 0.1f}}, cv2RayUneven = 1.5f;
+    uint32_t cv2RayUsed[3] = {}, cv2RayRoundsNow = 0;       // (for `state`)
+    bool cv2StagedNow = false;
+    VkDeviceSize cv2RayLayout(uint32_t rays, const float per[3], float share, VkDeviceSize have, GpuCv2RayHeader &h) const;
+    void cv2EnsureRayBuffer(VulkanContext &ctx);
+    void cv2EnsureStagePipelines(VulkanContext &ctx, bool dust, bool smooth);
+    void cv2EnsureOneMarch(VulkanContext &ctx, bool dust);
+    bool recordCv2StagedMarch(VkCommandBuffer cmd, VulkanContext &ctx, uint32_t gw, uint32_t gh, bool dust, const std::function<void(int)> &beside);
+    void destroyCv2StagePipelines(VkDevice device);
+    std::string cv2StageSpv[3];                             // `shaders reload walk= light= shade=` overrides
     // Adaptive rate: the tiles pass A listed (header {pad, dispatch x, y, z}, 4096 tile ids, 4096 flags),
     // and pass B's full-rate targets.
     VkBuffer cv2TileBuf = VK_NULL_HANDLE;
@@ -7688,7 +7737,13 @@ private:
     // Lightning (include/cloud_lightning.glsl): cloud_v2_lightning.comp writes this frame's flashes
     // into cv2FlashBuf (host-visible: the host reads them back next frame for thunder), bound as
     // binding 12 of the march set and 21 of cloud_march's.
-    VkPipeline cv2LightningPipeline = VK_NULL_HANDLE;
+    // (The browser builds the pass's five jobs as a pipeline each, side by side: cloud_v2_lightning.comp CV2_LT_PART.)
+#ifdef __EMSCRIPTEN__
+    static constexpr int kCv2LtParts = 5;
+#else
+    static constexpr int kCv2LtParts = 1;
+#endif
+    std::array<VkPipeline, kCv2LtParts> cv2LightningPipelines{};
     VkPipeline cv2FroxPipeline = VK_NULL_HANDLE;   // the god rays' froxel volume (2026-10-22, cloud_v2_froxel.comp)
     // Phase 4: Hardware-filtered 3D RGBA16F aerial-perspective + orbital-limb LUT (18.05 MiB, down from 97 MiB SSBO).
     // Stacked into one 160x154x96 3D image (Y: 0..89 main, 90..153 limb; Z: 3 x 32 slices for A0, A1, B).
@@ -7746,7 +7801,7 @@ private:
     // Per-pass GPU time inside the cloud bucket (2026-10-21, .plans/CLOUD_REBUILD_PLAN.md S0): kCv2PassStamps timestamps
     // at fixed points of recordCloudsV2 + one after cloud_march.comp; a pass skipped this frame is a zero interval.
     // Harness `state` -> clouds_v2.pass_ms (eased over ~30 frames) / pass_ms_raw.
-    static constexpr uint32_t kCv2PassStamps = 13;
+    static constexpr uint32_t kCv2PassStamps = 15;
     VkQueryPool cv2PassQuery = VK_NULL_HANDLE;
     uint32_t cv2PassStampNext = kCv2PassStamps;   // the next stamp this frame writes (cv2PassStampTo)
     bool  cv2PassStampsWrittenS[VulkanContext::kMaxFramesInFlight] = {}; // per slot: that frame wrote all of them
@@ -7903,7 +7958,7 @@ private:
     // The procedural terrain detail baked into kTcLevels nested toroidal textures round the observer; the TD_CLIPMAP
     // variants of scene_depth.comp and sat_sky.frag read them (set 1 of their pipeline layouts) instead of evaluating
     // the octaves at every march step. "clouds.terrain_clipmap" 1 (0 = the procedural shaders).
-    static constexpr int kTcLevels = 11;
+    static constexpr int kTcLevels = SAT_TERRAIN_STREAM ? 13 : 11;   // (terrain_clip.glsl's TD_STREAM)
     static constexpr int kTcBFirst = 3;   // B (the shadow surface + the coarse gradient) has layers from this level
     static constexpr int kTcN = 1024;
     static constexpr double kTcLod0 = 1.0;
@@ -7912,6 +7967,12 @@ private:
         glm::vec4 axE, axN, axU, obs;
         glm::vec4 level[kTcLevels];
         glm::ivec4 cell[kTcLevels];
+#if SAT_TERRAIN_STREAM
+        glm::vec4 px[7];     // terrain_stream.glsl's windows: tsPx, tsWin
+        glm::ivec4 win[7];
+        glm::vec4 giPx[9];   // ground_imagery.glsl's
+        glm::ivec4 giWin[9];
+#endif
     };
     struct TerrainClipBakePC
     {
@@ -7945,6 +8006,88 @@ private:
     double tcPrevOx = 0.0, tcPrevOy = 0.0;
     int tcFinest = 0;                    // the finest level baked this frame (harness state)
     uint32_t tcBakedTexels = 0;          // texels baked this frame (harness state)
+    // ── Streamed elevation (SatelliteSimTerrainStream.cpp, shaders/include/terrain_stream.glsl) ──
+    // Public elevation tiles round the observer, baked into the clipmap in place of the DEM and its procedural detail.
+    // Compiled in where there is a tile source (SAT_TERRAIN_STREAM: the browser build, Windows). "clouds.terrain_stream" 1.
+    float terrainStream = 1.0f;
+    bool terrainStreamActive() const { return SAT_TERRAIN_STREAM && terrainClipActive() && terrainStream > 0.5f; }
+    nlohmann::json terrainStreamState() const;
+    // ── Streamed ground colour (SatelliteSimGroundImagery.cpp, shaders/include/ground_imagery.glsl) ──
+    // Satellite pictures round the observer over the day map, where there is a tile source. "clouds.ground_imagery" 1.
+    float groundImagery = 1.0f;
+    bool groundImageryActive() const { return SAT_TERRAIN_STREAM && terrainClipActive() && groundImagery > 0.5f; }
+#if SAT_TERRAIN_STREAM
+    static constexpr int kTsZooms = 7, kTsTiles = 6, kTsZoomMax = 13;
+    static constexpr float kTsCpuM = 1.0f / 6.5f;   // the CPU copy's step (m): 16 bits from -500 m
+    struct TsSlot
+    {
+        int x = INT32_MIN, y = INT32_MIN;      // the tile held
+        int want = -1, wantX = 0, wantY = 0;   // the request in flight
+        bool ready = false;
+        double retryAt = 0.0;
+        std::vector<uint16_t> h;               // for cpuTerrainHeightM
+    };
+    struct TsBytes { int id = -1, len = 0, z = 0, x = 0, y = 0; unsigned char *data = nullptr; };
+    struct TsTile { int id = -1; std::vector<float> h; };
+    struct GiTile { int id = -1, z = 0, x = 0, y = 0; std::vector<uint8_t> px; };
+    struct TcDirty { bool any = false; int64_t x0 = 0, y0 = 0, x1 = 0, y1 = 0; };   // absolute plane cells
+    TsSlot tsSlots[kTsZooms][kTsTiles * kTsTiles];
+    TcDirty tcDirty[kTcLevels];
+    int tcDirtyNext = 0;
+    int tsWinX[kTsZooms] = {}, tsWinY[kTsZooms] = {};
+    int tsSerial = 0, tsLoading = 0, tsLoaded = 0, tsFailed = 0, tsMissing = 0;
+    size_t tsBytesGot = 0;
+    double tsLastT = 0.0;
+    glm::dvec3 tsLastUp{0.0};
+    bool tsLastValid = false;
+    VkImage tsImg = VK_NULL_HANDLE;
+    VmaAllocation tsMem = VK_NULL_HANDLE;
+    VkImageView tsView = VK_NULL_HANDLE;
+    std::thread tsThread;
+    std::mutex tsMutex;
+    std::condition_variable tsCv;
+    std::deque<TsBytes> tsIn;
+    std::deque<TsTile> tsOut;
+    bool tsQuit = false;
+    double tsPixelsPerRad(int k) const;
+    const TsSlot *tsHeld(int k, int x, int y) const;
+    void tsDecodeLoop();
+    void tsBarrier(VkCommandBuffer cmd, VkImageLayout from, VkImageLayout to);
+    void createTerrainStream(VulkanContext &ctx);
+    void destroyTerrainStream(VulkanContext &ctx);
+    void updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, int finest, GpuTerrainClip &u);
+    bool terrainStreamHeightM(double latDeg, double lonDeg, float &out) const;
+    // The ground's colour tiles.
+    nlohmann::json groundImageryState() const;
+    static constexpr int kGiZooms = 9, kGiTiles = 8, kGiZoomMax = 14;
+    struct GiSlot
+    {
+        int x = INT32_MIN, y = INT32_MIN;      // the tile held
+        int want = -1, wantX = 0, wantY = 0;   // the request in flight
+        bool ready = false;
+        double retryAt = 0.0;
+    };
+    GiSlot giSlots[kGiZooms][kGiTiles * kGiTiles];
+    int giWinX[kGiZooms] = {}, giWinY[kGiZooms] = {};
+    int giSerial = 0, giLoading = 0, giLoaded = 0, giFailed = 0, giMissing = 0;
+    size_t giBytesGot = 0;
+    double giLastT = 0.0, giPause = 0.0, giPauseUntil = 0.0;
+    double giDecodeMs = 0.0;             // the last tile's (under tsMutex)
+    std::deque<GiTile> giOut;            // (under tsMutex)
+    bool giBc7 = false;
+    VkImage giImg = VK_NULL_HANDLE;
+    VmaAllocation giMem = VK_NULL_HANDLE;
+    VkImageView giView = VK_NULL_HANDLE;
+    VkSampler giSampler = VK_NULL_HANDLE;
+    double giPixelsPerRad(int k) const;
+    static bool giIsImagery(int id);
+    void giDecode(const TsBytes &in, GiTile &out);
+    void giBarrier(VkCommandBuffer cmd, VkImageLayout from, VkImageLayout to);
+    void createGroundImagery(VulkanContext &ctx);
+    void destroyGroundImagery(VulkanContext &ctx);
+    void updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, double speed, GpuTerrainClip &u);
+#endif
+    uint32_t tcBakes = 0;                // counts the frames that baked: what holds a frame's depth over checks it
     void createTerrainClip(VulkanContext &ctx);
     void destroyTerrainClip(VulkanContext &ctx);
     void recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, const glm::vec3 &obsDir, const GpuCloudParams &cp);
@@ -8988,7 +9131,7 @@ private:
     float cloudHgG = 0.99f;
     float cloudCirrusWindDeg = 40.0f;  // C13: cirrus streak wind azimuth (degrees, converted to radians for the UBO)
     float cloudCirrusStretch = 2.4f;   // C13: cirrus noise anisotropic elongation factor (1 = no stretch)
-    float airglowGain = 0.77f;         // C15: master airglow brightness multiplier (2026-11-12 bake; was 0.066)
+    float airglowGain = 0.25f;         // C15: master airglow brightness multiplier (2026-12-22, the user's own level; 0.77 read as a green sky)
     float airglowGreenGain = 0.053f;   // C15: green (557.7nm) band gain
     float airglowRedGain = 0.005f;     // C15: red (630.0nm) band gain — diffuse/broad, keep subtle
     float airglowSodiumGain = 0.095f;  // C15: sodium (589.3nm) band gain — kept dim relative to green
@@ -10904,7 +11047,7 @@ private:
     bool draggingPhoto[56] = {};
     // One slot count for all four per-slider arrays (and cloudBufs in buildCloudSliderRows), so they
     // cannot drift apart again. 112-151: the clouds v2 sliders (2026-09-27).
-    static constexpr int kCloudSliderSlots = 632;   // 631 (2026-12-22): land reflections (sea); was 631; 630 (2026-11-23): lightning rate: heavy rain (Weather > Lightning); was 630; 629 (2026-11-22): cloud-to-ground share (Weather > Lightning); was 629; 628 (2026-11-22): lightning glow colour; was 628; 531 FREE (2026-11-18: "Fractus" removed, issue_20261118_210125; not renumbered); 627 (2026-11-18): Sun size (x real) (Sky tab); was 627; 626 (2026-11-16): mouse sensitivity (Controls); was 626; 625 (2026-11-14): auto-level up to (km) (Controls); was 625; 624 (2026-11-14): Starship orbital vent (Launches); was 624; 616-623 (2026-11-12 wave, reserved per cluster): 616-619 ocean reflections, 620-621 model glare, 622-623 storm shape; was 616; 608-615 (2026-11-11 wave, reserved per cluster): 608-611 hurricane look, 612-613 smalls, 614-615 hurricane perf; was 608; 560-607 (2026-11-10 wave, reserved per cluster): 560-567 flowmaps, 568-575 storms, 576-579 horizon, 580-583 grain, 584-591 optics, 592-595 smalls, 596-599 rainperf, 600-607 hurricane shape; was 560; 549-550 (2026-11-08, pucks): shallow cumulus heaps / depth; 544-548 (2026-11-08): single-storm anvils, storm complex spacing, cirrus flow window, (547 free: the retired CDO plate), storm mass; 522-524 free (the CDO plate's top sliders, retired 2026-11-08); 553-555 (2026-11-05): cumulus core, bubble warp, head width; 552 (2026-11-05, envelope): cumulus tower spread (552-559 reserved); 544-551 (2026-11-05, storm-above): reserved, none used; 536-538 (2026-11-05, light3): AgX range, white balance from cloud sunlight, auto exposure target; 528-535 (2026-11-05, vertical): cloud base LCL / cell / regional spread, fractus, mid wisps, orographic amount / wind / direction; 496-498 (2026-11-05, shape2): bubble hierarchy / size / base; 504-511 (2026-11-05, storm3): anvil fibres, storm bubbles, anvil erosion; 512-513 (2026-11-05, light2): white balance reference / hold; 520-524 (2026-11-05, cirrus-hurr): cirrus fibres / hooks, hurricane top smoothing / streaks / density; 496-527: the 2026-11-05 night wave; 494-495 (2026-11-04): cumulus bubbles;   // 440-441 (2026-11-03): turbulence cell size / speed; 450-452: anvil formation / decay time, tower growth time; 455-461: hurricane shape; was 435;   // 428-434 (2026-10-30): the second stage's jellyfish (streaks, nucleus, staging cloud); was 428;   // 400-427 (2026-10-28): the settings round-up (Sky tab, Weather fires / haboobs, ocean motion filter, plume dispersal, TAA weights); was 357;   // 355-356 (2026-10-27): Moon relief / shadows; 354 (2026-10-27): the Sun's sea glitter; 353 (2026-10-26): the ground's light under cloud; 352 (2026-10-26): the sky's multiple scattering; 349-351 (2026-10-26): the tonemap; 346-348 (2026-10-26): the sky's light on the clouds; 342-345 (2026-10-26): delta-Eddington multiple scattering; 341: terrain shadows at half res; 339-340 (2026-10-25): smooth tiles; 330-334 (2026-10-23): rain / snow motion (fall, surface wind, storm outflow,
+    static constexpr int kCloudSliderSlots = 634;   // 633 (2026-12-22): streamed ground colour, 632: streamed elevation (Terrain); 631 (2026-12-22): land reflections (sea); 630 (2026-11-23): lightning rate: heavy rain (Weather > Lightning); was 630; 629 (2026-11-22): cloud-to-ground share (Weather > Lightning); was 629; 628 (2026-11-22): lightning glow colour; was 628; 531 FREE (2026-11-18: "Fractus" removed, issue_20261118_210125; not renumbered); 627 (2026-11-18): Sun size (x real) (Sky tab); was 627; 626 (2026-11-16): mouse sensitivity (Controls); was 626; 625 (2026-11-14): auto-level up to (km) (Controls); was 625; 624 (2026-11-14): Starship orbital vent (Launches); was 624; 616-623 (2026-11-12 wave, reserved per cluster): 616-619 ocean reflections, 620-621 model glare, 622-623 storm shape; was 616; 608-615 (2026-11-11 wave, reserved per cluster): 608-611 hurricane look, 612-613 smalls, 614-615 hurricane perf; was 608; 560-607 (2026-11-10 wave, reserved per cluster): 560-567 flowmaps, 568-575 storms, 576-579 horizon, 580-583 grain, 584-591 optics, 592-595 smalls, 596-599 rainperf, 600-607 hurricane shape; was 560; 549-550 (2026-11-08, pucks): shallow cumulus heaps / depth; 544-548 (2026-11-08): single-storm anvils, storm complex spacing, cirrus flow window, (547 free: the retired CDO plate), storm mass; 522-524 free (the CDO plate's top sliders, retired 2026-11-08); 553-555 (2026-11-05): cumulus core, bubble warp, head width; 552 (2026-11-05, envelope): cumulus tower spread (552-559 reserved); 544-551 (2026-11-05, storm-above): reserved, none used; 536-538 (2026-11-05, light3): AgX range, white balance from cloud sunlight, auto exposure target; 528-535 (2026-11-05, vertical): cloud base LCL / cell / regional spread, fractus, mid wisps, orographic amount / wind / direction; 496-498 (2026-11-05, shape2): bubble hierarchy / size / base; 504-511 (2026-11-05, storm3): anvil fibres, storm bubbles, anvil erosion; 512-513 (2026-11-05, light2): white balance reference / hold; 520-524 (2026-11-05, cirrus-hurr): cirrus fibres / hooks, hurricane top smoothing / streaks / density; 496-527: the 2026-11-05 night wave; 494-495 (2026-11-04): cumulus bubbles;   // 440-441 (2026-11-03): turbulence cell size / speed; 450-452: anvil formation / decay time, tower growth time; 455-461: hurricane shape; was 435;   // 428-434 (2026-10-30): the second stage's jellyfish (streaks, nucleus, staging cloud); was 428;   // 400-427 (2026-10-28): the settings round-up (Sky tab, Weather fires / haboobs, ocean motion filter, plume dispersal, TAA weights); was 357;   // 355-356 (2026-10-27): Moon relief / shadows; 354 (2026-10-27): the Sun's sea glitter; 353 (2026-10-26): the ground's light under cloud; 352 (2026-10-26): the sky's multiple scattering; 349-351 (2026-10-26): the tonemap; 346-348 (2026-10-26): the sky's light on the clouds; 342-345 (2026-10-26): delta-Eddington multiple scattering; 341: terrain shadows at half res; 339-340 (2026-10-25): smooth tiles; 330-334 (2026-10-23): rain / snow motion (fall, surface wind, storm outflow,
     // gust fronts, drop persistence); 326: "Tropical cyclones (x)"; 325: "Storm complexes"; 321-324 (2026-10-23): storm
     // objects (frequency, life, cloud field, moat);
     // was 321: 313-320 (2026-10-21, merged 10-22): the exhaust sliders (Launches);
@@ -11036,6 +11179,19 @@ private:
     void applyBootChoice(VulkanContext &ctx, bool crashDetected);
     bool fullSkyNeeded() const;
     void ensureFullSkyPipelines(VulkanContext &ctx);
+#ifdef __EMSCRIPTEN__
+    // The browser compiles the full modes' shaders for minutes on a first visit: Planetarium stands in until they are ready.
+    void webHoldFullGraphics(VulkanContext &ctx);
+    struct WebHold
+    {
+        bool active = false, done = false, applying = false;
+        int total = 0;
+        GraphicsPreset preset = GraphicsPreset::Custom;
+        std::vector<float> f;          // the settings a preset changes, as they were
+        uint32_t mask = 0;
+        bool follows = false;
+    } webHold;
+#endif
     void updateBootSafetyNet();
     bool hovRootFollowMusic = false;
     bool hovSatOcclusionChk = false, hovEnvReflChk = false, hovSharpReflChk = false;
@@ -11154,7 +11310,7 @@ private:
     float waterLandTopM();
     bool ensureWaterLand(VulkanContext &ctx);
     std::string buildWaterLandPipeline(VulkanContext &ctx);
-    void recordWaterLand(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &pc, VkDescriptorSet marchSet);
+    void recordWaterLand(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &pc, VkDescriptorSet marchSet, bool beside);
     void destroyWaterLand(VkDevice device);
     void destroyOrbitLines(VkDevice device);
     void recordOrbitLines(VkCommandBuffer cmd, VulkanContext &ctx);
@@ -11193,7 +11349,7 @@ private:
     void createCloudsV2Targets(VulkanContext &ctx); // swapchain-sized images + their descriptor writes
     void destroyCloudsV2Targets(VkDevice device);
     void destroyCloudsV2(VkDevice device);
-    void makeSmoothTilePipelines(VulkanContext &ctx, const char *marchSpv);
+    void makeSmoothTilePipelines(VulkanContext &ctx);
     // harness `shaders reload [march=<spv>]`; "" = ok, stats = the driver's statistics for the march
     // Harness `shaders reload weather=<spv>` (2026-10-25): the weather cube's bake from another SPV (an empty path = the
     // shipped one); every face is re-baked. Returns an error or "".
@@ -11654,6 +11810,9 @@ private:
     void computeReflectorTargetElevationRadius(int ti);
     void loadSettings(); // reads settings.json; silently uses defaults if missing
     void saveSettings(); // writes settings.json next to exe
+#ifdef __EMSCRIPTEN__
+    void webAutosave(); // a browser tab closes without cleanup(): saves what changed, every few seconds
+#endif
     // UC1: overwrites debugDisableMask/renderScale/advanced sliders per the named preset's table
     // (no-op data-wise for Custom — see GraphicsPreset comment). Recreates the render-scale
     // offscreen target since presets can change renderScale.

@@ -185,6 +185,10 @@ float cv2ZeroCoverLift(float covT)
 }
 float cv2BaseTopShift(vec2 bSh) { return min(bSh.y, 0.0) + 0.5 * max(bSh.y, 0.0) + 0.7 * bSh.x; }
 
+// The ray a thread works for (the cyclone maps' per-ray dither): the staged march sets it (cv2_rays.glsl).
+#ifndef CV2_RAY_ID
+#define CV2_RAY_ID gl_GlobalInvocationID.xy
+#endif
 struct CV2Field {
     float sigma;     // extinction (1/m)
     float hf;        // height fraction within this column's cloud (0 base .. 1 top)
@@ -385,7 +389,7 @@ vec4 cv2WeatherBilinear(vec3 d, float lodL)
 bool cv2ShapeUseB()
 {
     return cv2.shapeB[0].w > 0.0
-        && fract(52.9829189 * fract(dot(vec2(gl_GlobalInvocationID.xy), vec2(0.06711056, 0.00583715))) + 0.6180340 * cv2.frame.x)
+        && fract(52.9829189 * fract(dot(vec2(CV2_RAY_ID), vec2(0.06711056, 0.00583715))) + 0.6180340 * cv2.frame.x)
            < cv2.shapeB[0].w;
 }
 vec3 cv2CellRot(vec3 v)
@@ -514,7 +518,7 @@ vec3 cv2CycFlowAt(vec3 wd)
         float b     = clamp(cv2.flowP.z, 0.01, 0.49);
         float wA    = smoothstep(0.0, b, f) * (1.0 - smoothstep(1.0 - b, 1.0, f));
 #if defined(CV2_FLOW_DITHER)
-        bool  pA    = fract(52.9829189 * fract(dot(vec2(gl_GlobalInvocationID.xy), vec2(0.06711056, 0.00583715))) + 0.6180340 * cv2.frame.x) < wA;
+        bool  pA    = fract(52.9829189 * fract(dot(vec2(CV2_RAY_ID), vec2(0.06711056, 0.00583715))) + 0.6180340 * cv2.frame.x) < wA;
 #elif defined(CV2_FLOW_POINT_DITHER)
         // (The occupancy clipmap's bake: its cell is the max over 9 points, so a hash per POINT makes the cell cover both
         // phases through the blend; the dominant phase alone flipped whole cells' occupancy at wA = 0.5.)

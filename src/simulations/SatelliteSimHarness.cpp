@@ -204,7 +204,7 @@ json patchFor(const std::string &dotted, const json &value)
 }
 
 const char *kHelp =
-    "wait <frames> [maxs=2] | wait seconds <s> | wait settle [frames] [maxs=2] | wait settle auto [max=160] [min=40] [thr=0.1] [hold=4] [noise=1.5] [maxs=2]; "
+    "wait <frames> [maxs=2] | wait seconds <s> | wait settle [frames] [maxs=2] | wait settle auto [max=160] [min=40] [thr=0.1] [hold=4] [noise=1.5] [maxs=2] | wait terrain [maxs=30]; "
     "time [set <iso>|add <s>|sun <el deg|noon|midnight> [rising|setting]|pause|play|scale <label>|reverse on/off]; "
     "observer lat= lon= [agl=|alt=]; beams [list|vol] | beams go [rank=] [dist_km=] [bearing=] [agl=|alt=] [look=site|up|none]; snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]; report list [dir] | report info <issue dir> | report load <issue dir> [shot=1] [settings=on|off] [clamp=on] [trail=on|off] | report shot [note] [new=1] [title=] [bar=1] | report mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | report export [issue]; drift [default] [phase=] [rate=]; intro [state|play [at=<s>] [bench=1] [first=1]|skip|notice off]; camera [az= el= fov= roll=] | camera look|track <sun|moon|sel|planet name|off>; "
     "select sat <i> | select const <name> [n=<k>] | select planet <name> | select star <name> | select moon | select none; trace [refine=0|1] [at=<t>] [sweep=<s>] [step=0.02] [above=-5] [export=1]; follow [off] [offset=x,y,z]; track [on|off]; viewer [aim=free|observer|toward|sun] [light=live|studio] [glare=on|off] [shadows=on|off] [dist=<radii>]; "
@@ -212,8 +212,8 @@ const char *kHelp =
     "satstats [state|open|close|sweep <night|24h|solstice|live>|pin [clear]|export <csv|json>] [mag=<v>] [elev=0|10|20|30] [mode=phys|sky] [group=const|cat] [inst=rubin|wide|deep|allsky] [tab=counts|time|dist] [metric=counts|trails|nsb] [xaxis=time|sun]; "
     "const <name|all> on|off [highlight=on|off] | const list; roster list | sets | set <id>|main | remove <name> | add <name>; orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <a> | next <name> align|extreme; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
     "exposure [auto|hold|fast]; "
-    "preset <name>; vram [replace=0|1] [margin_mb=] [rebuild=1]; knockout <none|mask|+key|-key ...> | knockout list; capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]; photo <name> [scale=1-4] [frames=N]; "
-    "state [name]; probe <x> <y>; perf [frames=N] [name=]; hitches [clear|threshold <ms>] [top=] [list=]; sweep; shaders reload [march=<spv>] [composite=<spv>] [cdc=<spv>] [far=<spv>] [brick=<spv>] [nlc=<spv>] [smoke_layer=<spv>] [bolt=<spv>] [sky=<spv>] [sky_taa=<spv>] [sky_lite=<spv>] [wg=<X>x<Y>]; lightning [spawn kind= dist_km= az= ...|check [off]|rebuild|ground [level=] [line=] [point=] [rain=]|light [side=] [single=] [src_m=] [level=] [ncap=] [e_side=] [e_single=] [e_skin_m=] [e_level=] [e_od=] [e_od_light=] [e_view=]|color [gain=] [core=r,g,b] [sheath=r,g,b] [sheath_share=] [sheath_order=] [sheath_leader=] [sheath_m=] [sheath_taper=] [glow=r,g,b] [glow_share=] [wet=r,g,b] [wet_share=] [wet_wide=] [wet_floor=] [wet_gain=] [air=r,g,b] [cloud=r,g,b] [reset=1] [knock=<bits>]|stats on|off|reset|[name]|goto id=|t= [at=] [sync=1]|map [minutes=5] [range=] [rows=] [open=1] [strikes=0|1] [clear=1]] | lightning thunder log on|off|clear | state [name] | save <name> | load <file> | sim [name] [dt_ms=] [seconds=] [speed=] [hold_at=] [hold_s=] [jitter=]; eclipse solar|lunar; skyevents [state]|events|list <kind>|watch <solar|lunar|conjunction|occultation|moonglint|meteors|comet|supernova|cme|cometstorm|row|special <0-3>|aurora [t=]> [n=]|spaceweather; stars [state]|find <name>|select <name>|skymag [az= el=]; sensor [state]|list|use <id> [mode=window|binned] [bin=] [dx= dy=] [filter=<B|V|R|I|L|g|r|ha|oiii|sii|none>]|point [az= alt=|ra= dec=|sat=<i>|best lead=<s>] [roll=]|set [track=fixed|altaz|equatorial|sat] [sat=] [t=] [substep=] [seeing=] [extinction=] [sky=<mag>|model] [stars= planets= sats= bg= nebulae=] [underlay=] [satlimit=] [accum=auto|compute] [filter=] [scene= scenemw=counts|panorama|0|1 scenezod= occlude=0|1] [scenesplit=auto|0|1] [sceneframes=] [sceneage=<s>] [city=0|1] [mirror=0|1]|star ra= dec= mag=|maglim=<offset> [bv=]|star here mag=|maglim=|star clear|expose [t=] [live=1] [wait=1]|stats [x= y=|ra= dec=] [r=]|sats [n=]|dump [file=]|png [file=] [black= white= beta=]|stretch [auto] [black= white= beta=] [linked=0|1] [neutral=0|1]|view on|off|clear|off|psf [model=pupil|gaussian] [defocus=<waves>] [focus_um=] [mask=none|bahtinov|instrument] [maskrot=] [period=] [vanes=<n>|instrument] [vanewidth=] [vanerot=] [blades=<n>|instrument] [bladerot=] [floor=<sigma>] [budget=] [far=0|1] [wing=0|1] [smooth=0|1] [grid=] [reset=1] [ee=<r_px,..> [phase=<fx>,<fy>] [band=<i>]]; sensorscene [state]|render [id=<instrument>|fw= fh=] [az= alt= roll=] [g=<pre-gain>|auto] [gains=physical|eye] [bg= mw= zod=0|1] [airglow=0|1] [frames=]|probe [x= y=|az= alt=] [r=] [id=]|dump [file=]|png [file=] [black= white= beta=]|off; sensor cam [state]|on|off|set [seed= bias= hot= hotrate= shot= read= combine=mean|sigclip|live kappa= align=sky|sensor save= budget= starlimit=]|seq n= [t=] [gap=] [live=1] [wait=0] [save=]|stop|wait|recombine [combine=] [kappa=]|view electrons|raw|stack|rejected|live|live_rejected|export|stats [what=] [x= y= w= h=]|png [what=] [file=] [black= white= beta= linked=0|1]|bench [w= h=]|display [mode=camera|auto|manual|default] [black= mid= white=]|hist [bins=1]|save [fmt=png|jpg] [path=]; sensor sky [deep= fill= dso=0|1] [frac=<f>] [cap=<n>] [once=0|1] [path=0|1] [pathtol=<px>] [pathsig=<f>]|sky stars [file=]|sky objects|sky reload [dir=]; sensor nebula [on|off|list] [underlay=0|1] [nodes=0|1] [feather=<f>] [cache=<MB>] [flush=1]; moonbase [state]|windows [days=] [limit=] [jitter=]|base <i> [lean=] [jitter=]; meteors [state]|count [minutes=] [lm=] [shower=]|force [kind=meteor|fireball|bolide] [shower=] [mag=] [az=] [el=] [v=] [delay=]|go [shower=]; comets [state]|list [days=]|watch [k|great] [days=] [sun_max=] [orbit=1]; aurora [next <kp>|substorm|kp <v>|auto]; missions [state]|go <i|twilight|crew|fury|fury_night> [watch=1]|reflectors [row=<i>]|mitigation [focus=starmind|reflect]|watch <k>|watch ev=<i>|tab <name>; weather [state]|radar [range=50|150|400] [clouds=] [labels=] [loop=]|go <k> [list=near|world]|watch <k>|cyclones [basin=]|cyclone <name> [go=near|orbit|eye|landfall] [watch=1] [milestone=]|tab <name>; launch [state]|list [hours=]|next [when=any|twilight|day|night]|look [stage=]|select [kind=] [member=] [easing=1]|reentry|vent|ship|check|padstats [hours=]|range [hours=] [tracks=] [vehicle=] [file=]; deploy [state]|stats [from=] [to=] [step=]; bookmark add [name] [id=] [scale=] [paused=]|go <n>|update <n>|rename <n> <name>|delete <n>|restore|list; pad <a|b|x|y|start|view|up|down|left|right|...> [x= y=]; fps on|off|state; mouse move dx= dy= [frames=] | mouse click left|right [x= y=] | mouse scroll dy= | mouse aim <Id>[:i] [tol=] [frames=]; hints on|off|reset|state|set <gate> [0|1]|force <n>|gap [s=] [pad=0|1]; events list|state|on|off|fire <id> [total=0|1]|ack [choice=1|2|3] [soft=1]; debugview <off|normals|detail|steps|albedo|shadow|rough|elevzebra|distzebra|oceanrefl..|cloudairsplit..|mwskymag>; ui show|hide|scale <x> [auto=0|1] [dpi=<x>]|open <win> [tab=]|close <win|all>|click <Id>[:i]|hover <Id>[:i]|off|type <text>|key <name>; cine new|name|shot|key|play|export|preview <file> [shot=] [scale=] [fps=]|save|load|state|stop; "
+    "preset <name>; vram [replace=0|1] [margin_mb=] [rebuild=1] [list=<n>] [hog=<MB>]; knockout <none|mask|+key|-key ...> | knockout list; capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]; photo <name> [scale=1-4] [frames=N]; "
+    "state [name]; probe <x> <y>; perf [frames=N] [name=]; hitches [clear|threshold <ms>] [top=] [list=]; sweep; shaders reload [march=<spv>] [walk=<spv>] [light=<spv>] [shade=<spv>] [composite=<spv>] [cdc=<spv>] [far=<spv>] [brick=<spv>] [nlc=<spv>] [smoke_layer=<spv>] [bolt=<spv>] [sky=<spv>] [sky_taa=<spv>] [sky_lite=<spv>] [wg=<X>x<Y>]; lightning [spawn kind= dist_km= az= ...|check [off]|rebuild|ground [level=] [line=] [point=] [rain=]|light [side=] [single=] [src_m=] [level=] [ncap=] [e_side=] [e_single=] [e_skin_m=] [e_level=] [e_od=] [e_od_light=] [e_view=]|color [gain=] [core=r,g,b] [sheath=r,g,b] [sheath_share=] [sheath_order=] [sheath_leader=] [sheath_m=] [sheath_taper=] [glow=r,g,b] [glow_share=] [wet=r,g,b] [wet_share=] [wet_wide=] [wet_floor=] [wet_gain=] [air=r,g,b] [cloud=r,g,b] [reset=1] [knock=<bits>]|stats on|off|reset|[name]|goto id=|t= [at=] [sync=1]|map [minutes=5] [range=] [rows=] [open=1] [strikes=0|1] [clear=1]] | lightning thunder log on|off|clear | state [name] | save <name> | load <file> | sim [name] [dt_ms=] [seconds=] [speed=] [hold_at=] [hold_s=] [jitter=]; eclipse solar|lunar; skyevents [state]|events|list <kind>|watch <solar|lunar|conjunction|occultation|moonglint|meteors|comet|supernova|cme|cometstorm|row|special <0-3>|aurora [t=]> [n=]|spaceweather; stars [state]|find <name>|select <name>|skymag [az= el=]; sensor [state]|list|use <id> [mode=window|binned] [bin=] [dx= dy=] [filter=<B|V|R|I|L|g|r|ha|oiii|sii|none>]|point [az= alt=|ra= dec=|sat=<i>|best lead=<s>] [roll=]|set [track=fixed|altaz|equatorial|sat] [sat=] [t=] [substep=] [seeing=] [extinction=] [sky=<mag>|model] [stars= planets= sats= bg= nebulae=] [underlay=] [satlimit=] [accum=auto|compute] [filter=] [scene= scenemw=counts|panorama|0|1 scenezod= occlude=0|1] [scenesplit=auto|0|1] [sceneframes=] [sceneage=<s>] [city=0|1] [mirror=0|1]|star ra= dec= mag=|maglim=<offset> [bv=]|star here mag=|maglim=|star clear|expose [t=] [live=1] [wait=1]|stats [x= y=|ra= dec=] [r=]|sats [n=]|dump [file=]|png [file=] [black= white= beta=]|stretch [auto] [black= white= beta=] [linked=0|1] [neutral=0|1]|view on|off|clear|off|psf [model=pupil|gaussian] [defocus=<waves>] [focus_um=] [mask=none|bahtinov|instrument] [maskrot=] [period=] [vanes=<n>|instrument] [vanewidth=] [vanerot=] [blades=<n>|instrument] [bladerot=] [floor=<sigma>] [budget=] [far=0|1] [wing=0|1] [smooth=0|1] [grid=] [reset=1] [ee=<r_px,..> [phase=<fx>,<fy>] [band=<i>]]; sensorscene [state]|render [id=<instrument>|fw= fh=] [az= alt= roll=] [g=<pre-gain>|auto] [gains=physical|eye] [bg= mw= zod=0|1] [airglow=0|1] [frames=]|probe [x= y=|az= alt=] [r=] [id=]|dump [file=]|png [file=] [black= white= beta=]|off; sensor cam [state]|on|off|set [seed= bias= hot= hotrate= shot= read= combine=mean|sigclip|live kappa= align=sky|sensor save= budget= starlimit=]|seq n= [t=] [gap=] [live=1] [wait=0] [save=]|stop|wait|recombine [combine=] [kappa=]|view electrons|raw|stack|rejected|live|live_rejected|export|stats [what=] [x= y= w= h=]|png [what=] [file=] [black= white= beta= linked=0|1]|bench [w= h=]|display [mode=camera|auto|manual|default] [black= mid= white=]|hist [bins=1]|save [fmt=png|jpg] [path=]; sensor sky [deep= fill= dso=0|1] [frac=<f>] [cap=<n>] [once=0|1] [path=0|1] [pathtol=<px>] [pathsig=<f>]|sky stars [file=]|sky objects|sky reload [dir=]; sensor nebula [on|off|list] [underlay=0|1] [nodes=0|1] [feather=<f>] [cache=<MB>] [flush=1]; moonbase [state]|windows [days=] [limit=] [jitter=]|base <i> [lean=] [jitter=]; meteors [state]|count [minutes=] [lm=] [shower=]|force [kind=meteor|fireball|bolide] [shower=] [mag=] [az=] [el=] [v=] [delay=]|go [shower=]; comets [state]|list [days=]|watch [k|great] [days=] [sun_max=] [orbit=1]; aurora [next <kp>|substorm|kp <v>|auto]; missions [state]|go <i|twilight|crew|fury|fury_night> [watch=1]|reflectors [row=<i>]|mitigation [focus=starmind|reflect]|watch <k>|watch ev=<i>|tab <name>; weather [state]|radar [range=50|150|400] [clouds=] [labels=] [loop=]|go <k> [list=near|world]|watch <k>|cyclones [basin=]|cyclone <name> [go=near|orbit|eye|landfall] [watch=1] [milestone=]|tab <name>; launch [state]|list [hours=]|next [when=any|twilight|day|night]|look [stage=]|select [kind=] [member=] [easing=1]|reentry|vent|ship|check|padstats [hours=]|range [hours=] [tracks=] [vehicle=] [file=]; deploy [state]|stats [from=] [to=] [step=]; bookmark add [name] [id=] [scale=] [paused=]|go <n>|update <n>|rename <n> <name>|delete <n>|restore|list; pad <a|b|x|y|start|view|up|down|left|right|...> [x= y=]; fps on|off|state; mouse move dx= dy= [frames=] | mouse click left|right [x= y=] | mouse scroll dy= | mouse aim <Id>[:i] [tol=] [frames=]; hints on|off|reset|state|set <gate> [0|1]|force <n>|gap [s=] [pad=0|1]; events list|state|on|off|fire <id> [total=0|1]|ack [choice=1|2|3] [soft=1]; debugview <off|normals|detail|steps|albedo|shadow|rough|elevzebra|distzebra|oceanrefl..|cloudairsplit..|mwskymag>; ui show|hide|scale <x> [auto=0|1] [dpi=<x>]|open <win> [tab=]|close <win|all>|click <Id>[:i]|hover <Id>[:i]|off|type <text>|key <name>; cine new|name|shot|key|play|export|preview <file> [shot=] [scale=] [fps=]|save|load|state|stop; "
     "sensor set fnum=<N>|wide (a camera lens's stop); sensor set sunflare=0|1 (the Sun's flare for the instrument); sensor set solar=nd5|nd3.8|none (a solar filter on any instrument); sensor set track=sun [sunoff=<right>,<up> arcsec] (the disc centred, its axis up); sensor video [state]|start [mode=trails|lapse|realtime source=sensor|eye t= gap= subs= tail= stack=lighten|add speed= frames= seconds= fps= size=WxH iso= skye=r,g,b white= levels=night|asshot|auto|manual sky= gain= neutral= grain= scene= settle= mono= samples= eyegain= kbps= seed= out= keeptime= keep= wait=0]|set ...|wait|stop; sensor live [on|off]; sensor meter [mode=average|centre|highlight] [comp=<EV>] [auto=0|1] [frames=] [every=<s>] [read=0] [apply=1] [shoot=1 [n=] [gap=] [live=1] [wait=0] [check=1] [png=<name>]]; "
     "window <W>x<H>; path clear|key <t> ...|goto <t>|play [fps=] [record=] [frames=] [video=]; video start [name] [fps=] [scale=] [ui=on] [forced=on] [sound=all|ambience|off]|stop|state; overlay text|label|clear ...; "
     "audio [state [name]] | audio record <name> [seconds=] [bus=] [solo=<layer>[+<layer>]] | audio expect <layers> [absent=] | "
@@ -502,7 +502,7 @@ json SatelliteSim::harnessStateJson()
                      {"agl_m", eyeAsl - ground},
                      {"ground_m", ground},
                      {"terrain_clip", {{"active", terrainClipActive()}, {"supported", tcSupported}, {"finest_level", tcFinest},
-                                       {"baked_texels", tcBakedTexels}}},
+                                       {"baked_texels", tcBakedTexels}, {"stream", terrainStreamState()}}},
                      {"terrain_raster", {{"active", trActiveNow}, {"supported", trSupported}, {"env_off", trEnvOff},
                                          {"cells_of_256", trSectorsDrawn}, {"w", trW}, {"h", trH}}},
                      {"ground_source", gpuGround ? "gpu" : "cpu"},
@@ -970,7 +970,10 @@ json SatelliteSim::harnessStateJson()
     j["planets"] = planetsJson();
     // The v2 march's rate this frame: sparse (1 pixel in 4), full, half (checkerboard) or adaptive.
     j["clouds_v2"] = {{"rate", cv2AdaptiveNow ? "adaptive" : cv2HalfRateNow ? "half" : cv2FullRateNow ? "full" : cv2FullResHeldNow ? "sparse held" : "sparse"},
-                      {"still_frames", cv2StillFrames}, {"eye_still_frames", cv2EyeStillFrames}, {"history_valid", cv2HistoryValid}, {"cdc_active", cv2CdcActive}, {"orbit_block", cv2OrbitBlockNow}, {"orbit_gate", {{"on", cv2OrbitGate > 0.5f}, {"turn_px", cv2OrbitTurnPxNow}, {"debt_px", cv2OrbitDebtPx}, {"over", cv2OrbitOver}, {"still_frames", cv2OrbitStillFrames}, {"still_s", cv2OrbitStillS}, {"since_jump_frames", cv2OrbitSinceJumpFrames}, {"since_jump_s", cv2OrbitSinceJumpS}, {"since_zoom_frames", cv2OrbitSinceZoomFrames}, {"turn_load", cv2OrbitTurnLoad}, {"accum_now", cv2OrbitAccumNow}}}, {"sparse_block_now", cv2SparseBlockNow}, {"smooth_tiles_now", cv2SmoothNow}, {"sparse_block_now", cv2SparseBlockNow}, {"cdc_slow_frames", cv2CdcSlowFrames}, {"cdc_epoch", cv2CdcEpoch},
+                      {"still_frames", cv2StillFrames}, {"eye_still_frames", cv2EyeStillFrames}, {"history_valid", cv2HistoryValid}, {"cdc_active", cv2CdcActive}, {"orbit_block", cv2OrbitBlockNow}, {"orbit_gate", {{"on", cv2OrbitGate > 0.5f}, {"turn_px", cv2OrbitTurnPxNow}, {"debt_px", cv2OrbitDebtPx}, {"over", cv2OrbitOver}, {"still_frames", cv2OrbitStillFrames}, {"still_s", cv2OrbitStillS}, {"since_jump_frames", cv2OrbitSinceJumpFrames}, {"since_jump_s", cv2OrbitSinceJumpS}, {"since_zoom_frames", cv2OrbitSinceZoomFrames}, {"turn_load", cv2OrbitTurnLoad}, {"accum_now", cv2OrbitAccumNow}}}, {"sparse_block_now", cv2SparseBlockNow}, {"smooth_tiles_now", cv2SmoothNow},
+                      {"march_stages", {{"on", cv2StagedNow}, {"rounds", cv2RayRoundsNow}, {"chunks", cv2RayUsed[0]}, {"lit", cv2RayUsed[1]}, {"probe", cv2RayUsed[2]},
+                                        {"chunks_per_ray", cv2RayPer[0][0]}, {"chunks_per_ray_b", cv2RayPer[1][0]}, {"mb", (double)cv2RayBytes / 1048576.0}, {"want_mb", (double)cv2RayWantBytes / 1048576.0}}},
+                      {"sparse_block_now", cv2SparseBlockNow}, {"cdc_slow_frames", cv2CdcSlowFrames}, {"cdc_epoch", cv2CdcEpoch},
                       {"sun_cloud_t", sunCloudTEased}, {"fast_lod", cv2FastLodNow},
                       {"shape_frame", cv2ShapeFrame}};   // review 22: the Sun disc's cloud transmittance
     // The Sun transmittance volume (S3, cloud_lightning.glsl cv2Stv): each level's fill frames, cell and lattice, the knots'
@@ -1036,10 +1039,13 @@ json SatelliteSim::harnessStateJson()
     }
     {
         static const char *kPass[kCv2PassStamps - 1] = {"lut_far", "lightning", "sun_horizon", "froxels", "sky_ap",
-                                                        "layer_map", "tiles", "march_a", "march_b", "resolve_copy",
+                                                        "layer_map", "tiles", "march_walk", "march_light", "march_shade", "march_b", "resolve_copy",
                                                         "composite", "plume_shell"};
         json pm, pr;
         for (uint32_t i = 0; i + 1 < kCv2PassStamps; ++i) { pm[kPass[i]] = cv2PassMsEased[i]; pr[kPass[i]] = cv2PassMsRaw[i]; }
+        // (march_a: the march whole, the staged march's three passes together; the one shader is all in march_shade)
+        pm["march_a"] = cv2PassMsEased[7] + cv2PassMsEased[8] + cv2PassMsEased[9];
+        pr["march_a"] = cv2PassMsRaw[7] + cv2PassMsRaw[8] + cv2PassMsRaw[9];
         j["clouds_v2"]["pass_ms"] = pm;
         j["clouds_v2"]["pass_ms_raw"] = pr;
     }
@@ -1486,6 +1492,24 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             }
             r["message"] = "settled " + std::to_string(ran) + " frames" + (isAuto ? " (auto)" : "")
                          + (capped ? " (capped at " + std::to_string((int)maxS) + " s)" : "");
+            return Status::Done;
+        }
+        if (mode == "terrain")
+        {
+            // wait terrain [maxs=30]: until every elevation and ground-colour tile the view wants is here and baked (the
+            // browser build's streamed terrain; ends at once where there is none).
+            if (a.frame == 0)
+                a.scratch["t0"] = harness::nowS();
+            const nlohmann::json st = terrainStreamState();
+            const double maxS = c.num("maxs", 30.0), took = harness::nowS() - a.scratch["t0"].get<double>();
+            const auto here = [](const nlohmann::json &s) { return !s.value("active", false) || (s["missing"].get<int>() == 0 && s["loading"].get<int>() == 0); };
+            const nlohmann::json im = st.value("imagery", nlohmann::json::object());
+            const bool any = st["active"].get<bool>() || im.value("active", false);
+            const bool done = !any || (a.frame >= 3 && here(st) && here(im) && st.value("levels_to_bake", 0) == 0);
+            if (!done && (maxS <= 0.0 || took < maxS))
+                return Status::Pending;
+            r["stream"] = st;
+            r["capped"] = !done;
             return Status::Done;
         }
         if (mode == "seconds" || mode == "s")
@@ -4838,12 +4862,62 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         if (c.has("margin_mb")) vramMarginMb_ = (float)std::max(0.0, c.num("margin_mb", vramMarginMb_));
         if (ctx_ && c.num("rebuild", 0.0) > 0.5)
             recreateComputeScaledTargetsTracked(*ctx_);
+#ifndef __EMSCRIPTEN__
+        // hog=<MB>: hold this much video memory at the highest priority, as another app's use of the card does to the budget
+        // (hog=0 gives it back). In 128 MB pieces, so the driver can place each.
+        if (ctx_ && c.has("hog"))
+        {
+            static std::vector<VkDeviceMemory> hog;
+            for (VkDeviceMemory m : hog) vkFreeMemory(ctx_->device, m, nullptr);
+            hog.clear();
+            for (int k = 0, nk = std::min((int)c.num("hog", 0.0), 7000) / 128; k < nk; ++k)
+            {
+                VkMemoryPriorityAllocateInfoEXT pr{VK_STRUCTURE_TYPE_MEMORY_PRIORITY_ALLOCATE_INFO_EXT};
+                pr.priority = 1.0f;
+                VkMemoryAllocateInfo mi{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, ctx_->pageableMemoryEnabled ? &pr : nullptr};
+                mi.allocationSize = 128ull << 20;
+                mi.memoryTypeIndex = ctx_->findMemoryType(~0u, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                VkDeviceMemory m = VK_NULL_HANDLE;
+                if (vkAllocateMemory(ctx_->device, &mi, nullptr, &m) != VK_SUCCESS)
+                    break;
+                hog.push_back(m);
+            }
+            r["hog_mb"] = hog.size() * 128;
+        }
+#endif
         const VulkanContext::DeviceLocalBudget b = ctx_ ? ctx_->deviceLocalBudget() : VulkanContext::DeviceLocalBudget{};
         const double MB = 1.0 / (1024.0 * 1024.0);
         r["vram"] = {{"usage_mb", b.usage * MB}, {"budget_mb", b.budget * MB}, {"vma_alloc_mb", b.vmaBytes * MB},
                      {"vma_block_mb", b.vmaBlockBytes * MB}, {"replace", vramReplace_}, {"margin_mb", vramMarginMb_},
                      {"pressured", vramScaledPressured_}, {"pressured_builds", vramPressuredBuilds_},
                      {"scaled_targets_rebuilt", vramScaledRebuilds_}};
+#ifndef __EMSCRIPTEN__
+        // list=<n>: the largest allocations, those of one name (who made it, its size) as one row [MB, count, name].
+        if (const int nl = (int)c.num("list", 0.0); nl > 0 && ctx_)
+        {
+            char *txt = nullptr;
+            vmaBuildStatsString(ctx_->allocator, &txt, VK_TRUE);
+            const json all = json::parse(txt ? txt : "{}", nullptr, false);
+            vmaFreeStatsString(ctx_->allocator, txt);
+            std::map<std::string, std::pair<double, int>> by;
+            std::function<void(const json &)> walk = [&](const json &o) {
+                if (o.is_object() && o.contains("Size") && o.contains("Type") && o["Type"] != "FREE")
+                {
+                    auto &e = by[o.contains("Name") ? o["Name"].get<std::string>() : o["Type"].get<std::string>()];
+                    e.first += o["Size"].get<double>() * MB;
+                    ++e.second;
+                }
+                else if (o.is_structured())
+                    for (const auto &v : o) walk(v);
+            };
+            walk(all);
+            std::vector<std::pair<double, std::string>> v;
+            for (const auto &[k, e] : by) v.push_back({e.first, k});
+            std::sort(v.rbegin(), v.rend());
+            for (int i = 0; i < (int)v.size() && i < nl; ++i)
+                r["vram"]["list"].push_back({std::round(v[i].first * 10.0) / 10.0, by[v[i].second].second, v[i].second});
+        }
+#endif
         char m[160];
         snprintf(m, sizeof(m), "VRAM %.0f / %.0f MB (VMA %.0f)%s", b.usage * MB, b.budget * MB, b.vmaBytes * MB,
                  vramScaledPressured_ ? ", targets built under pressure" : "");
@@ -7071,6 +7145,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         if (!wg.empty() && sscanf(wg.c_str(), "%ux%u", &wgX, &wgY) != 2)
             fail("shaders reload: wg=<X>x<Y>");
         ctx_->capturePipelineStats = true;   // the statistics below need it; startup does not ask for it
+        cv2StageSpv[0] = c.str("walk"); cv2StageSpv[1] = c.str("light"); cv2StageSpv[2] = c.str("shade");   // the staged march's
         const std::string err = reloadCloudsV2Shaders(*ctx_, c.str("march"), stats, wgX, wgY, c.str("resolve"), c.str("lightning"),
                                                         c.str("composite"), c.str("cdc"), c.str("far"));
         ctx_->capturePipelineStats = false;

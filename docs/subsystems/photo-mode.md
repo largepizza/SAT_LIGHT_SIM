@@ -121,7 +121,8 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   slotted host memory copied into device-local buffers by the frame's own commands.
   `sensor set accum=compute` takes this path on a device that can blend (it rebuilds the GPU side): that is how
   it is tested, `sensor_gate.py --accum compute`. With neither feature `sensor` refuses with a message.
-- At most 4096 on the long side. `mode=window` is a crop at native scale (offset `dx`, `dy` in native pixels);
+- At most 4096 on the long side (3200 in the browser build: a page has 4 GB in all, and one 4096 x 4096 exposure takes
+  1.2 GB of it: readback, planes, calibration, display). `mode=window` is a crop at native scale (offset `dx`, `dy` in native pixels);
   `mode=binned` is the whole sensor at the smallest binning that fits. A 4096 x 4096 target is 256 MB of GPU
   memory, and `sensor stats / dump / png` map a host copy of the same size until the next exposure or `sensor off`.
 - The projection is gnomonic about the boresight: `x = cx + f xi`, `y = cy - f eta`, f = focal length / pixel.
@@ -2293,7 +2294,8 @@ command `sensorscene` (`hdoc.py sensorscene`).
   the window's aspect, below the camera's own 0.5 degree limit), pauses time, turns sky TAA and render scale off,
   marches the clouds at full rate and restarts their history; `recordPhotoScene` (top of `recordPrePass`) draws the
   variant into an R32G32B32A32_SFLOAT image at the swapchain extent each frame; `photoSceneFinish` reads it back and
-  restores everything. **The eye's picture is wrong for those frames** (physical gains, the sensor's camera).
+  restores everything. **The eye's picture is wrong for those frames** (physical gains, the sensor's camera), so the
+  Planetarium sky (`skyBgLitePipeline`) draws it: nothing reads it, and the full one doubled the frame's sky cost.
   Alpha = the surface's distance in metres where the ray ends on terrain or sea, else -(cloud transmittance).
 - **Neither render-scale controller may lower the scale while a render runs** (issue_20261213_014255 shots 2-3).
   `recordPhotoScene` draws only at `renderScaleNow` 1, and two controllers set the scale every frame:

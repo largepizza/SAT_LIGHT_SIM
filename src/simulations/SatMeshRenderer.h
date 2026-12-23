@@ -217,6 +217,7 @@ public:
     // Asking for them later or changing divisor re-creates the targets once.
     bool ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t h, uint32_t wantReflDiv = 0); // true if (re)created
     uint32_t reflDivisor() const { return reflDiv; }
+    VkPipeline reflPipeline() const { return reflPipe; }
     uint32_t reflWidth() const { return reflW; }
     uint32_t reflHeight() const { return reflH; }
     uint32_t sceneWidth() const { return sceneW; }

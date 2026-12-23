@@ -1563,6 +1563,9 @@ struct TopK
 void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
 {
     fprof::markReset();
+#ifdef __EMSCRIPTEN__
+    webHoldFullGraphics(ctx); // (after buildUI: a mode picked in it must not draw this frame)
+#endif
     applyPendingRosterSet(ctx); // (a roster rebuild: before anything records a roster buffer)
     applyConstMitigation(ctx); // a roster rebuild when the setting changed: before anything records a roster buffer
     applyStarmindBusPitch(ctx); // the live bus pitch: a few floats of the type table
@@ -1644,6 +1647,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             createSkyLowResResources(ctx);
         }
     }
+    // The staged march's rays: after what makes the clouds and their grid (above), so that their first frame, and the first
+    // after a resize, has it (without it the frame builds and runs the one-shader march: 20 s of compiling in a browser).
+    // Nothing that binds the march's sets is recorded yet.
+    cv2EnsureRayBuffer(ctx);
 
     // UC6: pick up a finished background screenshot encode, if any (see finalizeScreenshot()'s
     // comment for why the encode runs on a thread). Polled here (always runs, every frame)
@@ -3804,6 +3811,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             // The frame pass (quarterPass 2, 2026-11-10): one workgroup writes the observer's ground into terrainFrameBuf;
             // both depth passes read it instead of evaluating the detail at the observer in every texel.
             qpc.quarterPass = 2.0f;
+            if (SAT_TERRAIN_STREAM && tcOn)   // (the clipmap holds the ground under the eye too)
+            {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sceneDepthClipPipeline);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sceneDepthPipeLayout, 1, 1, &tcSet, 0, nullptr);
+            }
             vkCmdPushConstants(cmd, sceneDepthPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(qpc), &qpc);
             vkCmdDispatch(cmd, 1, 1, 1);
             {
@@ -3879,6 +3891,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             mixBytes(&dpc.obsECEFDir, sizeof(dpc.obsECEFDir));
             mixBytes(&dpc.debugDisableMask, sizeof(dpc.debugDisableMask));
             mixBytes(&terrainDetailStrength, sizeof(terrainDetailStrength));
+            mixBytes(&tcBakes, sizeof(tcBakes));
             mixBytes(&terrainDetailAmpM, sizeof(terrainDetailAmpM));
             mixBytes(&terrainDetailErode, sizeof(terrainDetailErode));
             mixBytes(&terrainDetailGain, sizeof(terrainDetailGain));
@@ -4776,6 +4789,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, citySpritePipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, citySpritePipeLayout, 0, 1, &citySpriteDescSet, 0,
                                 nullptr);
+        if (SAT_TERRAIN_STREAM && tcSupported)
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, citySpritePipeLayout, 1, 1, &tcSet, 0, nullptr);
         // Levels of cells growing with distance: 64 m to 8 km, 128 m to 16 km, ... 4096 m to 1024 km (the
         // last twice as wide: no cell may exceed the 4096-m anchor), each cross-faded in over the last
         // quarter of the one before — one on-screen density to the horizon. Only past a ground footprint of
@@ -6137,8 +6152,23 @@ bool SatelliteSim::envActive() const
 {
     // Not under Potato or Planetarium (the weak-hardware tiers: a probe is the full sky shader's render) or with the
     // mesh pass knocked out. Planetarium draws the meshes themselves, lit by the analytic fallback (kNoEnvBits).
-    return envReflections && meshRendererInit && envProbes.ready() &&
-           (debugDisableMask & kNoEnvBits) == 0u;
+    uint32_t off = kNoEnvBits;
+#ifdef __EMSCRIPTEN__
+    // Planetarium standing in for a full mode while the browser compiles that one (webHoldFullGraphics): the models have
+    // their environment as soon as its two shaders are there.
+    if (webHold.active) off = kNoMeshBits;
+    if (!envProbes.compiled()) return false;
+#endif
+    return envReflections && meshRendererInit && envProbes.ready() && (debugDisableMask & off) == 0u;
+}
+
+bool SatelliteSim::sharpReflActive() const
+{
+#ifdef __EMSCRIPTEN__
+    // Not in the stand-in (its clouds are not the ones cloud_refl.comp marches), nor before the browser has compiled them.
+    if (webHold.active || !webPipelineMade(cloudReflPipeline) || !webPipelineMade(meshRenderer.reflPipeline())) return false;
+#endif
+    return sharpReflections && envActive();
 }
 
 SatDrawPC SatelliteSim::envSkyPC(const glm::dvec3 &posEcef, const glm::dmat3 &camToEcef, float fovYRad,
@@ -6834,7 +6864,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         // On Low/Medium (renderScaleNow < 0.75) they run at half-res (1/4 VRAM, ~3.5x faster SKY_REFL + cloud_refl).
         uint32_t wantReflDiv = meshRenderer.reflDivisor();
         bool hasSharpVisible = false;
-        if (sharpReflections && envActive())
+        if (sharpReflActive())
             for (int t : types)
             {
                 const SatMeshRenderer::TypeMesh *tm = meshRenderer.typeMesh(t);
@@ -6939,7 +6969,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     // kMaxSharpReflInstances, the biggest on screen first, since the cost is a sky render of that area.
     // Queued here and executed by recordDeferredReflections() right after recordCloudsV2() so
     // cloud_refl.comp and SKY_REFL see the current frame's freshly baked Cloud v2 state & Sun LUT.
-    if (sharpReflections && envActive() && !insts.empty() && meshRenderer.reflDivisor() != 0u)
+    if (sharpReflActive() && !insts.empty() && meshRenderer.reflDivisor() != 0u)
     {
         const float W = (float)ctx.swapExtent.width, H = (float)ctx.swapExtent.height;
         struct Cand
@@ -9424,6 +9454,10 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
             VkPipeline skyPipe = (debugDisableMask & 262144u)   ? skyBgMinimalPipeline
                                  : (debugDisableMask & 524288u) ? skyBgLitePipeline
                                                                 : skyBgPipeline;
+            // A photo's scene render owns the camera and the gains: the eye's picture is wrong for those frames
+            // whatever draws it, so the cheap sky does (and the browser need not compile the full one for them).
+            if (photoSceneBusy() && skyBgLitePipeline)
+                skyPipe = skyBgLitePipeline;
             {
                 // Always-on breadcrumb (into satlight_log.txt) for the intermittent Potato
                 // slow-start bug — see [[potato-mode-intermittent-slow-start]]. Logs only on a
@@ -10564,6 +10598,11 @@ void SatelliteSim::finishIntro(bool cutShort)
 // `observer alt=` (height above sea level -> height above terrain).
 float SatelliteSim::cpuTerrainHeightM(float latDeg, float lonDeg) const
 {
+#if SAT_TERRAIN_STREAM
+    float tileM;
+    if (terrainStreamHeightM(latDeg, lonDeg, tileM))
+        return std::max(0.0f, tileM);
+#endif
     if (earthElevCpu.empty())
         return 0.0f;
     float latRad = glm::radians(latDeg);
@@ -13945,12 +13984,15 @@ void SatelliteSim::createCitySprites(VulkanContext &ctx)
 
     VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CitySpritePC)};
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pli.setLayoutCount = 1;
-    pli.pSetLayouts = &citySpriteDescLayout;
+    // (Streamed elevation: the lights stand on the clipmap's ground, set 1.)
+    const VkDescriptorSetLayout lays[2] = {citySpriteDescLayout, tcSetLayout};
+    const bool onClip = SAT_TERRAIN_STREAM && tcSupported;
+    pli.setLayoutCount = onClip ? 2 : 1;
+    pli.pSetLayouts = lays;
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pcr;
     vkCreatePipelineLayout(ctx.device, &pli, nullptr, &citySpritePipeLayout);
-    VkShaderModule mod = ctx.loadShader("shaders/city_sprites.comp.spv");
+    VkShaderModule mod = ctx.loadShader(onClip ? "shaders/city_sprites_clip.comp.spv" : "shaders/city_sprites.comp.spv");
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod,
                 "main", nullptr};
@@ -15392,6 +15434,12 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
             earthElevMips = (uint32_t)std::floor(std::log2((float)std::max(w, h))) + 1;
             earthElevW = w;
             earthElevH = h;
+#if defined(__EMSCRIPTEN__)
+            // A browser whose textures stop at 8192 keeps this map at half size: terrainObsTexel counts in the kept map's
+            // texels (the shader's textureSize), not the file's.
+            earthElevW >>= vkw_texture_shrink((uint32_t)w, (uint32_t)h);
+            earthElevH >>= vkw_texture_shrink((uint32_t)w, (uint32_t)h);
+#endif
             VkDeviceSize imgBytes = (VkDeviceSize)w * h * 1;
 
             VkBuffer stageBuf;
@@ -19818,6 +19866,8 @@ void SatelliteSim::loadDefinitions()
                 const std::streamsize n = f.gcount();
                 for (std::streamsize i = 0; i < n; ++i)
                 {
+                    if (buf[i] == '\r') // (a checkout's line endings are not a change of the model)
+                        continue;
                     h ^= (uint8_t)buf[i];
                     h *= 1099511628211ull;
                 }

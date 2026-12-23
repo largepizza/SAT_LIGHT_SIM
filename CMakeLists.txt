@@ -204,6 +204,15 @@ target_link_libraries(SatLightSim PRIVATE Vulkan::Vulkan glfw glm::glm nlohmann_
 if(WIN32)
     target_link_libraries(SatLightSim PRIVATE mfplat mfreadwrite mfuuid ole32)
 endif()
+# Real ground round the observer from public tiles (docs/subsystems/terrain.md "Streamed elevation", "Streamed ground
+# colour"): where there is a fetch (src/TileFetch.cpp; the browser build has its own). The shaders get -DTD_STREAM below.
+if(WIN32)
+    option(SAT_TERRAIN_STREAM "Stream real elevation and ground colour" ON)
+endif()
+if(SAT_TERRAIN_STREAM)
+    target_link_libraries(SatLightSim PRIVATE winhttp)
+    target_compile_definitions(SatLightSim PRIVATE SAT_TERRAIN_STREAM=1)
+endif()
 # The app icon (assets/icon.png, 16-256 px in app.ico): Explorer's file icon, and GLFW picks the GLFW_ICON
 # resource up for the window and the taskbar. Linux sets it at runtime from assets/icon.png (App::initWindow).
 # After changing assets/icon.png, regenerate app.ico with `python tools/make_app_ico.py`.
@@ -397,6 +406,10 @@ function(sat_add_shader SPV_OUT SRC_FILE COMMENT_STR)
     set(oneValueArgs MAX_BYTES TIER)
     set(multiValueArgs DEFINES)
     cmake_parse_arguments(ARG "" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+    # The streamed ground: every reader of the terrain clipmap, its bake and the raster mesh.
+    if(SAT_TERRAIN_STREAM AND ("-DTD_CLIPMAP" IN_LIST ARG_DEFINES OR SRC_FILE MATCHES "terrain_clip_bake.comp|terrain_raster.vert|water_land.comp"))
+        list(APPEND ARG_DEFINES -DTD_STREAM)
+    endif()
     set(_opt_cmd "")
     if(SPIRV_OPT)
         set(_opt_cmd COMMAND ${SPIRV_OPT} ${SAT_SPIRV_OPT_FLAGS} ${SPV_OUT} -o ${SPV_OUT})
@@ -459,6 +472,18 @@ sat_add_shader(${SKY_SENSOR_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compilin
                DEFINES -DSKY_SENSOR -DTD_CLIPMAP)
 list(APPEND SPV_FILES ${SKY_SENSOR_SPV} ${SKY_SENSOR_CLIP_SPV})
 
+# The cloud march in three passes (cloud_v2_march.comp CV2_STAGE, shaders/include/cv2_rays.glsl): walk, light march, shading.
+set(CV2_WALK_SPV "${SHADER_OUT_DIR}/cloud_v2_walk.comp.spv")
+sat_add_shader(${CV2_WALK_SPV} "${SHADER_SRC_DIR}/cloud_v2_march.comp" "Compiling shader: cloud_v2_march.comp (walk)"
+               DEFINES -DCV2_STAGE=1)
+set(CV2_LIGHT_SPV "${SHADER_OUT_DIR}/cloud_v2_light.comp.spv")
+sat_add_shader(${CV2_LIGHT_SPV} "${SHADER_SRC_DIR}/cloud_v2_march.comp" "Compiling shader: cloud_v2_march.comp (light)"
+               DEFINES -DCV2_STAGE=2)
+set(CV2_SHADE_SPV "${SHADER_OUT_DIR}/cloud_v2_shade.comp.spv")
+sat_add_shader(${CV2_SHADE_SPV} "${SHADER_SRC_DIR}/cloud_v2_march.comp" "Compiling shader: cloud_v2_march.comp (shade)"
+               DEFINES -DCV2_STAGE=3)
+list(APPEND SPV_FILES ${CV2_WALK_SPV} ${CV2_LIGHT_SPV} ${CV2_SHADE_SPV})
+
 # Second compile of sat_orbit.comp with -DSAT_CENSUS: the reflector-site census.
 set(SAT_CENSUS_SPV "${SHADER_OUT_DIR}/sat_orbit_census.comp.spv")
 sat_add_shader(${SAT_CENSUS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_CENSUS variant)"
@@ -510,6 +535,19 @@ set(DEPTH_CLIP_SPV "${SHADER_OUT_DIR}/scene_depth_clip.comp.spv")
 sat_add_shader(${DEPTH_CLIP_SPV} "${SHADER_SRC_DIR}/scene_depth.comp" "Compiling shader: scene_depth.comp (TD_CLIPMAP variant)"
                DEFINES -DTD_CLIPMAP)
 list(APPEND SPV_FILES ${DEPTH_CLIP_SPV})
+# What is stood on the ground reads the streamed ground too.
+if(SAT_TERRAIN_STREAM)
+    foreach(GROUND_USER city_sprites bolt_ground wildfire_ground)
+        set(GROUND_CLIP_SPV "${SHADER_OUT_DIR}/${GROUND_USER}_clip.comp.spv")
+        sat_add_shader(${GROUND_CLIP_SPV} "${SHADER_SRC_DIR}/${GROUND_USER}.comp" "Compiling shader: ${GROUND_USER}.comp (TD_CLIPMAP variant)"
+                       DEFINES -DTD_CLIPMAP)
+        list(APPEND SPV_FILES ${GROUND_CLIP_SPV})
+    endforeach()
+    set(CITY_SENSOR_CLIP_SPV "${SHADER_OUT_DIR}/city_sprites_sensor_clip.comp.spv")
+    sat_add_shader(${CITY_SENSOR_CLIP_SPV} "${SHADER_SRC_DIR}/city_sprites.comp" "Compiling shader: city_sprites.comp (CITY_SENSOR + TD_CLIPMAP variant)"
+                   DEFINES -DCITY_SENSOR -DTD_CLIPMAP -DTD_CLIP_SET=2)
+    list(APPEND SPV_FILES ${CITY_SENSOR_CLIP_SPV})
+endif()
 
 # Phase 2 + Phase 4: stencil-masked fullscreen sat_sky.frag variants for Sky TAA (classified per 32x32 tile
 # by sky_tile_classify.comp + stamped to S8 stencil by sky_tile.vert): pure sky, pure ocean, and mixed land
@@ -569,6 +607,10 @@ if(SAT_BUILD_FRESH_TARGET)
     if(WIN32)
         target_link_libraries(SatLightSimFresh PRIVATE mfplat mfreadwrite mfuuid ole32)
         target_sources(SatLightSimFresh PRIVATE resources/windows/app.rc)
+    endif()
+    if(SAT_TERRAIN_STREAM)
+        target_link_libraries(SatLightSimFresh PRIVATE winhttp)
+        target_compile_definitions(SatLightSimFresh PRIVATE SAT_TERRAIN_STREAM=1)
     endif()
     if(APPLE)
         target_link_libraries(SatLightSimFresh PRIVATE

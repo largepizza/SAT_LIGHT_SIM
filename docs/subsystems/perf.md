@@ -923,5 +923,30 @@ Tried and dropped: the fill / mass loops out of the light march's cv2Field copy 
   images (target, layers, camera view, scene render) are set to priority 0.25 (`kPhotoVramPriority`; the default is 0.5) so
   they leave video memory first. `setAllocationPriority` applies only to a dedicated VMA allocation (a shared block's
   priority would move its neighbours too). `SATLIGHT_NO_PAGEABLE_VRAM=1` leaves both extensions off (an A/B needs two launches).
+- **Every allocation has a priority** (2026-12-22, VulkanContext.h `kVramHot` / `kVramMid` / `kVramCold`, set where it is
+  made): images a shader or a pass writes and storage buffers 0.9, other buffers 0.6, big maps that are only read 0.35,
+  photo mode's 0.25. Images from 512 x 512 texels and buffers from 1 MB get their own memory object, since a priority
+  belongs to one. At one priority for all, the driver paged out whatever it liked, the orbit buffers and the cloud targets
+  included. `vram hog=<MB>` takes that much memory in the app at priority 1, as another program would: with 5.4 GB taken, at
+  a storm (issue_20261104_111947), GPU 112 ms at one priority for all and 17-18 with these (16.5 alone), and 56 against 16.3 two seconds after the memory was free again. `vram list=<n>` names the largest allocations and the line that made
+  them. `SATLIGHT_NO_VRAM_PRIORITY=1`: all at 0.5 (the A/B).
+
+### Cloud and sky audit for WebGPU (2026-12-22, `web-port`; 3070 Ti, 1600x900, the user's settings)
+
+- The march: `clouds.md` "The staged march" (-10 to -50% of the frame with cloud in view). The rule it leaves: **registers
+  set how many groups a GPU partition runs, so three shaders at 128 beat one at 255 although they pass a buffer between
+  them.** It holds for any pass whose shader is at 255; read the count in the answer of `shaders reload`.
+- What did not help: a workgroup made to fit 64 registers by `barrier()` or 32x32 threads (2-3x slower); ray compaction
+  (the walk's threads are already 83-92% busy).
+- The cloud resolve in 12x12 blocks with shared neighbourhoods: 1.76 -> 1.06 ms, every view.
+- The sky pass's light from satellites (sat_sky.frag, the sky-glow loop): its table packed as 8 rows of 2 vec4 instead of
+  an array a pixel indexes, -0.26 ms.
+- **What a frame costs with no cloud in view** (~10.5 ms), for the next pass over it: sky draw 3.9, orbit compute 1.8, cloud
+  resolve 1.0, the fog in the march's shading 0.9, lightning + Sun volume 0.7, composite 0.6, sky aerial perspective 0.45,
+  far cloud layer 0.4.
+- **Smooth tiles and three others were off from v1.2.6 to 2026-12-22.** They tested whether the dust march's pipelines
+  existed; those pipelines became deferred on 2026-11-29 and haboobs were already retired, so nothing ever built them. Off
+  with them: the sea's reflection of clouds, the adaptive cloud rate, the storms' unified rebuild from the UI. The gates now
+  test what they use (`cv2ResolvePipeline`). When a pipeline becomes deferred, grep for tests of its handle.
 
 ---

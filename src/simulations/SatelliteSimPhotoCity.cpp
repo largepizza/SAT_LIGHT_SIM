@@ -145,15 +145,17 @@ struct SatelliteSim::PhotoState::City
         VkDescriptorBufferInfo bi{out, 0, VK_WHOLE_SIZE};
         VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bi, nullptr};
         vkUpdateDescriptorSets(dev, 1, &w, 0, nullptr);
-        const VkDescriptorSetLayout sl[2] = {sim.citySpriteDescLayout, setLayout};
+        // (Streamed elevation: the lights stand on the clipmap's ground, set 2, as the eye's do.)
+        const bool onClip = SAT_TERRAIN_STREAM && sim.tcSupported;
+        const VkDescriptorSetLayout sl[3] = {sim.citySpriteDescLayout, setLayout, sim.tcSetLayout};
         VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CitySpritePC)};
         VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pli.setLayoutCount = 2;
+        pli.setLayoutCount = onClip ? 3 : 2;
         pli.pSetLayouts = sl;
         pli.pushConstantRangeCount = 1;
         pli.pPushConstantRanges = &pcr;
         vkCreatePipelineLayout(dev, &pli, nullptr, &layout);
-        VkShaderModule mod = ctx.loadShader("shaders/city_sprites_sensor.comp.spv");
+        VkShaderModule mod = ctx.loadShader(onClip ? "shaders/city_sprites_sensor_clip.comp.spv" : "shaders/city_sprites_sensor.comp.spv");
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
         ci.layout = layout;
@@ -358,6 +360,8 @@ struct SatelliteSim::PhotoState::CitySource final : SourceProvider
         const VkDescriptorSet sets[2] = {sim.citySpriteDescSet, C.set};
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, C.pipe);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, C.layout, 0, 2, sets, 0, nullptr);
+        if (SAT_TERRAIN_STREAM && sim.tcSupported)
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, C.layout, 2, 1, &sim.tcSet, 0, nullptr);
         CitySpritePC cpc{};
         cpc.obsECEFDir = glm::vec4(glm::vec3(sim.obsDir), 0.0f);
         cpc.gain = 1.0f;

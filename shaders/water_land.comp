@@ -5,8 +5,8 @@
 // docs/subsystems/terrain.md "Land mirrored in water".
 //
 // One texel per scene-depth texel (half the screen each way), over water only. From the water point the pass walks the
-// ground track of the view ray's flat-water mirror image over the DRAWN height (the DEM, the water map's shores, the baked
-// detail octaves) and stores two things:
+// ground track of the view ray's flat-water mirror image over the DRAWN height (the streamed ground of the clipmap, TD_STREAM;
+// without it the DEM, the water map's shores and the baked detail octaves) and stores two things:
 //   a   = the land's SKYLINE as this water point sees it in that azimuth: its elevation angle (radians), -1 = no land over
 //         the horizon. 0 = not a water texel (never written as a value).
 //   rgb = the land's light toward the water point (the sky pass's units, before the tonemap), at the point the mirrored
@@ -54,6 +54,9 @@ bool dbgSkipSunOD() { return false; }
 #include "sky_atmos.glsl"
 #include "terrain.glsl"
 #include "terrain_detail.glsl"
+#ifdef TD_STREAM
+#include "ground_imagery.glsl"
+#endif
 
 // The steps along the ground track: kGrow of the way so far, at most kStepM (from ~7 km, where the DEM alone is read: longer
 // steps passed over whole ridges, by other samples in every column, and the mirrored far skyline fell into blocks).
@@ -62,6 +65,12 @@ const float kStepM    = 1200.0;
 const int   kMaxSteps = 90;
 const float kReachM   = 60000.0;   // from the water point
 const float kFarM     = 180000.0;  // no water further than this from the eye (sat_sky.frag fades it out from 100 km)
+
+#ifdef TD_STREAM
+const float kShoreErrM = 2500.0;   // the water map's shore against the drawn one, at most
+#else
+const float kShoreErrM = 1.2 * kTdShoreNoiseM;
+#endif
 
 vec3 eX, eY, eZ;
 vec3 gBetaR; float gBetaM;
@@ -79,8 +88,24 @@ ivec2 wlTexel(ivec2 p, ivec2 hs, ivec2 full)
 
 // The drawn height at q (no erosion octaves: the two points shaded take them). dW > 0: water, with no shore nearer than that
 // (the drawn shore is the map's, moved by the coves' noise: up to 700 m, as steep as the distance itself).
+// TD_STREAM: the streamed ground, everything in it (h0 the same height): the sea is where it is below 0, a lake where the map has
+// one and the ground is flat (tdSurfAt). Its shores are up to a couple of km from the map's, which only bounds dW.
 float landH(vec3 q, float lod, out float h0, out float hM3, out float dW)
 {
+#ifdef TD_STREAM
+    vec2 wmS = textureLod(earthSpecTex, tdUV(q, eX, eY, eZ), 0.0).rg;
+    float hS = tsGround(earthElevTex, earthSpecTex, q, eX, eY, eZ, lod);
+    bool  wS = hS <= 0.0;
+    if (!wS && wmS.r > 0.5 && wmS.g > 15.5 / 255.0) {
+        float share;
+        vec3  g = tsSlope(q, eX, eY, eZ, max(lod, 30.0), share).xyz;
+        wS = dot(g, g) < 0.03 * 0.03;
+    }
+    h0  = max(hS, 0.0);
+    hM3 = wS ? kTdWaterMark : 0.0;
+    dW  = wS ? max((wmS.r - 0.5) * 2.0 * kShoreSdfMaxM - kShoreErrM, 1.0) : 0.0;
+    return h0;
+#else
     tdDemAt(earthElevTex, earthSpecTex, q, eX, eY, eZ, h0, hM3);
     dW = 0.0;
     if (hM3 <= kTdWaterMark) {
@@ -90,6 +115,7 @@ float landH(vec3 q, float lod, out float h0, out float hM3, out float dW)
         return h0;
     }
     return tdEnabled() ? h0 + tdClipH(q, eX, eY, eZ, lod) : h0;
+#endif
 }
 
 // The terrain's shadow from the Sun at q (terrainSunShadow's test with fewer, longer steps: a mirrored slope's shadow).
@@ -133,11 +159,19 @@ vec3 shadeLand(vec3 q, vec3 P, vec3 rd, float len, float foot, float h0, float h
     // The normal and the material.
     TdSample det;
     det.h = 0.0; det.grad = vec3(0.0); det.rough = 0.0; det.amp = 0.0; det.hEro = 0.0; det.hC3 = 0.0;
+#ifdef TD_STREAM
+    float share;
+    vec4  slS   = tsSlope(q, eX, eY, eZ, max(3.0 * foot, 0.25), share);
+    vec3  slope = slS.xyz;
+    det.h = slS.w; det.amp = 1.01;   // (h is already the share of it, as in sat_sky.frag)
+    det.rough = tdRoughness(h0, max(0.0, textureLod(earthElevTex, uv, 3.0).r * kElevRange - kElevOffset));
+#else
     vec3 slope = tdDemGrad(earthElevTex, upE);
     if (tdEnabled()) {
         det = terrainDetailLinEro(q, eX, eY, eZ, max(3.0 * foot, 0.25), h0, hM3);
         slope += det.grad;
     }
+#endif
     vec3  nE  = normalize(upE - slope);
     vec3  n   = vec3(dot(nE, eX), dot(nE, eY), dot(nE, eZ));
     float nUp = dot(nE, upE);
@@ -157,6 +191,13 @@ vec3 shadeLand(vec3 q, vec3 P, vec3 rd, float len, float foot, float h0, float h
             day = mix(day, best, wet * (1.0 - bw));
         }
     }
+#ifdef TD_STREAM
+    {   // the streamed ground colour, as over the water (its own filter takes the slope: the mirrored ray's footprint)
+        float gF;
+        vec4  g = giGround(q, rd, len, n, 2.0 * foot / max(len, 1.0), eX, eY, eZ, gF);
+        day = mix(day, g.rgb, g.a);
+    }
+#endif
     float ao = 1.0;
     float ms = cloud.terrainMaterialStrength * (1.0 - smoothstep(60.0, 400.0, foot));
     vec3  alb = day;
@@ -275,7 +316,7 @@ float marchTexel(ivec2 pix, ivec2 hs, out Seen seen)
     if (t < kFarM) dSh = (textureLod(earthSpecTex, tdUV(P, eX, eY, eZ), 0.0).r - 0.5) * 2.0 * kShoreSdfMaxM;
     vec3  up  = normalize(vec3(P.xy, R_EARTH + P.z));
     float sinD = -dot(d, up);
-    if (dSh < -(1.2 * kTdShoreNoiseM) || sinD < -0.01) return 0.0;
+    if (dSh < -kShoreErrM || sinD < -0.01) return 0.0;
     float h0, hM3, dW;
     landH(P, 0.0, h0, hM3, dW);
     if (dW <= 0.0) {   // a texel of land just over the water's edge stands for the water in front (the sky pass reads four round a pixel)
@@ -307,7 +348,12 @@ float marchTexel(ivec2 pix, ivec2 hs, out Seen seen)
     [[dont_unroll]] for (int k = 0; k < kMaxSteps; ++k) {
         vec3  q  = P + hD * s;
         float al = tdAltitude(q);
+#ifdef TD_STREAM
+        const bool far = false;   // (the streamed ground is one lookup at any distance)
+#else
         bool  far = kGrow * s > kStepM;
+#endif
+#ifndef TD_STREAM
         if (far) {   // the DEM alone, but near a shore: there the drawn land is not the DEM's (it holds the mountains' height
                      // out over the lake, a false skyline that hid the one behind it)
             vec2  uv = tdUV(q, eX, eY, eZ);
@@ -316,6 +362,7 @@ float marchTexel(ivec2 pix, ivec2 hs, out Seen seen)
             far = dW > 0.0 || dS < -2.0 * kShoreRampM;
             if (far) h0 = textureLod(earthElevTex, uv, 0.0).r * kElevRange - kElevOffset;
         }
+#endif
         if (!far) {
             float hq = landH(q, tdGeomLodM(t + s, pixA), h0, hM3, dW);
             h0 = hq;
@@ -366,11 +413,13 @@ float marchTexel(ivec2 pix, ivec2 hs, out Seen seen)
         float lod = tdGeomLodM(t + sk, pixA);
         float Hk  = landH(q, lod, h0, hM3, dW);
         gTdHitEro = vec4(0.0);
+#ifndef TD_STREAM   // (the streamed ground has its erosion in it)
         if (tdEnabled() && dW <= 0.0) {
             TdState st = tdBegin(q, eX, eY, eZ, h0, hM3);
             tdClipErosion(earthElevTex, st, q, eX, eY, eZ, lod);
             gTdHitEro = vec4(st.gEro, st.hEro);
         }
+#endif
         Hk += gTdHitEro.w;
         if (k == 0) tanSky += gTdHitEro.w / sB;
         q += normalize(vec3(q.xy, R_EARTH + q.z)) * (Hk - tdAltitude(q));   // onto the ground

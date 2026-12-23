@@ -2651,12 +2651,14 @@ void SatelliteSim::createWildfireGround(VulkanContext &ctx)
         vkAllocateDescriptorSets(ctx.device, &ai, &fireGroundDescSet);
         VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 48};
         VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pli.setLayoutCount = 1;
-        pli.pSetLayouts = &fireGroundDescLayout;
+        const VkDescriptorSetLayout lays[2] = {fireGroundDescLayout, tcSetLayout};   // (set 1: the streamed ground)
+        const bool onClip = SAT_TERRAIN_STREAM && tcSupported;
+        pli.setLayoutCount = onClip ? 2 : 1;
+        pli.pSetLayouts = lays;
         pli.pushConstantRangeCount = 1;
         pli.pPushConstantRanges = &pr;
         vkCreatePipelineLayout(ctx.device, &pli, nullptr, &fireGroundPipeLayout);
-        VkShaderModule mod = ctx.loadShader("shaders/wildfire_ground.comp.spv");
+        VkShaderModule mod = ctx.loadShader(onClip ? "shaders/wildfire_ground_clip.comp.spv" : "shaders/wildfire_ground.comp.spv");
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main",
                     nullptr};
@@ -2713,6 +2715,8 @@ void SatelliteSim::recordWildfireGround(VkCommandBuffer cmd, VulkanContext &ctx)
     static_assert(sizeof(pc) == 48);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fireGroundPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fireGroundPipeLayout, 0, 1, &fireGroundDescSet, 0, nullptr);
+    if (SAT_TERRAIN_STREAM && tcSupported)
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fireGroundPipeLayout, 1, 1, &tcSet, 0, nullptr);
     vkCmdPushConstants(cmd, fireGroundPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
     vkCmdDispatch(cmd, (firePtCount + flameCount + 63) / 64, 1, 1);
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};

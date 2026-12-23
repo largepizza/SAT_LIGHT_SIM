@@ -726,13 +726,16 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     // camera/observer/settings they change. A no-op outside a harness run.
     harnessUi_ = &ui;
     harnessTick();
+#ifdef __EMSCRIPTEN__
+    webAutosave();
+#endif
     if (ctx_) photoPoll(*ctx_); // photo mode: finish exposures, run sequences (SatelliteSimPhotoExport.cpp)
     photoWindowTick();          // ... and its window's share: the viewfinder, the export's result (SatelliteSimPhotoWindow.cpp)
     // ... and the scene renders an exposure waits for (SatelliteSimPhotoSceneHook.cpp). After the window's tick: an
     // exposure's start turns the viewfinder on, the window may turn it off again, and the render's hold reads it.
     if (ctx_) photoScenePoll(*ctx_);
     // clouds_v2.storm_unified is a specialization constant of the cloud pipelines: rebuild them when it changes.
-    if (ctx_ && cv2MarchPipeline && (cv2StormUnified > 0.5f ? 1u : 0u) != cv2StormSpecBuilt)
+    if (ctx_ && cv2ResolvePipeline && (cv2StormUnified > 0.5f ? 1u : 0u) != cv2StormSpecBuilt)
     {
         std::string st;
         const std::string err = reloadCloudsV2Shaders(*ctx_, cv2LastSpv[0], st, 0, 0, cv2LastSpv[1], cv2LastSpv[2], cv2LastSpv[3], cv2LastSpv[4], cv2LastSpv[5]);
@@ -8114,6 +8117,12 @@ void SatelliteSim::buildSettingsTerrainTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldTerrainFadeEndM), &terrainDistFadeEndM, 100000.0f, 4000000.0f, 25000.0f, "%.0f", 60},
         // Review 8: where the procedural fields stop (a pixel footprint): past it the plain day map.
         {tx(Txt::SldGroundPatternRangeMPx), &groundPatternRangeM, 100.0f, 3000.0f, 25.0f, "%.0f", 212},
+#if SAT_TERRAIN_STREAM
+        // Real elevation round the observer, fetched as it is needed (SatelliteSimTerrainStream.cpp).
+        {tx(Txt::SldTerrainStream01), &terrainStream, 0.0f, 1.0f, 1.0f, "%.0f", 632},
+        // Satellite pictures of the ground, the same way (SatelliteSimGroundImagery.cpp).
+        {tx(Txt::SldGroundImagery01), &groundImagery, 0.0f, 1.0f, 1.0f, "%.0f", 633},
+#endif
     };
 
     CloudSlider secSurface[] = {
@@ -8445,6 +8454,14 @@ void SatelliteSim::buildSettingsAttributionsTab(const UIInput &inp, UIRenderer &
           "ambientcg.com (CC0 1.0)");
     entry(i++, "Major roads, shorelines and launch-site coasts", "Natural Earth 1:10m: Roads; Land and Lakes", nullptr,
           "naturalearthdata.com (public domain)");
+#if SAT_TERRAIN_STREAM
+    entry(i++, "Streamed elevation: Terrain Tiles (Mapzen / Tilezen Joerd) on the Registry of Open Data on AWS",
+          "SRTM, GMTED2010 and 3DEP (USGS), ETOPO1 (NOAA), EU-DEM (Copernicus), ArcticDEM (NSF), CDEM (Canada),",
+          "LINZ (New Zealand), data.gov.uk, data.gv.at, Kartverket (Norway), INEGI (Mexico), Geoscience Australia",
+          "github.com/tilezen/joerd/blob/master/docs/attribution.md");
+    entry(i++, "Streamed ground colour: EOxCloudless by EOX IT Services GmbH", "Contains modified Copernicus Sentinel data 2016",
+          "Changed: brightness and tint fitted to the day map", "cloudless.eox.at (CC BY 4.0)");
+#endif
     entry(i++, "Music", "papereater", nullptr, nullptr);
     entry(i++, "Ambient sound recordings",
           "freesound.org: sengjinn, Mrthenoronha, priesjensen, SamsterBirdies, felix.blume,",
@@ -9813,6 +9830,9 @@ GraphicsPreset SatelliteSim::seedGraphicsPresetFromDevice(VulkanContext &ctx) co
 // Ultra deliberately keeps a much higher start (900000) — that is the "no fade until far" end.
 void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
 {
+#ifdef __EMSCRIPTEN__
+    if (!webHold.applying) webHold.active = false; // the person's own choice while Planetarium stands in: it wins
+#endif
     if (p == GraphicsPreset::Custom)
     {
         graphicsPreset = p;
@@ -10756,6 +10776,9 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2SkyApBandDeg = settingClamp(c.value("sky_ap_band_deg", cv2SkyApBandDeg), 0.0f, 10.0f);
         cv2SkyApBandSteps = settingClamp(c.value("sky_ap_band_steps", cv2SkyApBandSteps), 1.0f, 16.0f);
         cv2SkyApLimb = settingClamp(c.value("sky_ap_limb", cv2SkyApLimb), 0.0f, 1.0f);
+        cv2MarchStages = settingClamp(c.value("march_stages", cv2MarchStages), 0.0f, 1.0f);
+        cv2PassOverlap = settingClamp(c.value("pass_overlap", cv2PassOverlap), 0.0f, 1.0f);
+        cv2MarchMb = settingClamp(c.value("march_mb", cv2MarchMb), 0.0f, 1024.0f);
         cv2SmoothTiles = settingClamp(c.value("smooth_tiles", cv2SmoothTiles), 0.0f, 1.0f);
         cv2SmoothTileThresh = settingClamp(c.value("smooth_tile_threshold", cv2SmoothTileThresh), 0.5f, 32.0f);
         cv2TerrainGodrays = settingClamp(c.value("terrain_godrays", cv2TerrainGodrays), 0.0f, 1.0f);
@@ -11073,6 +11096,8 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         terrainShadowStrength = c.value("terrain_shadow_strength", terrainShadowStrength);
         terrainShadowHalfRes = settingClamp(c.value("terrain_shadow_half_res", terrainShadowHalfRes), 0.0f, 1.0f);
         terrainClipmap = settingClamp(c.value("terrain_clipmap", terrainClipmap), 0.0f, 1.0f);
+        terrainStream = settingClamp(c.value("terrain_stream", terrainStream), 0.0f, 1.0f);
+        groundImagery = settingClamp(c.value("ground_imagery", groundImagery), 0.0f, 1.0f);
         terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 5.0f);
         terrainRasterLift = settingClamp(c.value("terrain_raster_lift", terrainRasterLift), 0.0f, 1.0f);
         terrainRasterSamples = settingClamp(c.value("terrain_raster_samples", terrainRasterSamples), 1.0f, 5.0f);
@@ -11135,7 +11160,12 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         oceanGlintMinFlux = c.value("ocean_glint_min_flux", oceanGlintMinFlux);
         cloudCirrusWindDeg = c.value("cirrus_wind_deg", cloudCirrusWindDeg);
         cloudCirrusStretch = c.value("cirrus_stretch", cloudCirrusStretch);
-        airglowGain = c.value("airglow_gain", airglowGain);
+        {
+            const float was = airglowGain;
+            airglowGain = c.value("airglow_gain", airglowGain);
+            if (std::abs(airglowGain - 0.77f) < 1e-4f) // the default until 2026-12-22, saved without ever being chosen
+                airglowGain = was;
+        }
         airglowGreenGain = c.value("airglow_green_gain", airglowGreenGain);
         airglowRedGain = c.value("airglow_red_gain", airglowRedGain);
         airglowSodiumGain = c.value("airglow_sodium_gain", airglowSodiumGain);
@@ -11234,6 +11264,32 @@ void SatelliteSim::saveSettings()
         fprintf(stderr, "[SatelliteSim] Failed to save settings.json: %s\n", e.what());
     }
 }
+
+#ifdef __EMSCRIPTEN__
+void SatelliteSim::webAutosave()
+{
+    static double next = 0.0;
+    static size_t saved = 0;
+    const double now = glfwGetTime();
+    if (now < next || cineActive() || webHold.active) return;
+    next = now + 4.0;
+    // The crash sentinel (init): a tab is closed or reloaded without a word to the app, so every return would look like a
+    // crash and step the graphics down. Ten seconds of frames count as a session that works (page/boot.js removes it on
+    // `pagehide` before that).
+    static const double first = now;
+    static bool cleared = false;
+    if (!cleared && now - first > 10.0)
+    {
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::path(userDataDir_) / "session.lock", ec);
+        cleared = true;
+    }
+    const size_t h = std::hash<std::string>{}(buildSettingsJson().dump());
+    if (h == saved) return;
+    saved = h;
+    saveSettings();
+}
+#endif
 
 // Everything saveSettings persists, as one object. Also the harness's `get` (docs/HARNESS.md).
 nlohmann::json SatelliteSim::buildSettingsJson()
@@ -11422,6 +11478,8 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"terrain_shadow_strength", terrainShadowStrength},
         {"terrain_shadow_half_res", terrainShadowHalfRes},
         {"terrain_clipmap", terrainClipmap},
+        {"terrain_stream", terrainStream},
+        {"ground_imagery", groundImagery},
         {"terrain_raster", terrainRaster},
         {"terrain_raster_lift", terrainRasterLift},
         {"terrain_raster_samples", terrainRasterSamples},
@@ -11633,6 +11691,9 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"sky_ap_band_deg", cv2SkyApBandDeg},
         {"sky_ap_band_steps", cv2SkyApBandSteps},
         {"sky_ap_limb", cv2SkyApLimb},
+        {"march_stages", cv2MarchStages},
+        {"march_mb", cv2MarchMb},
+        {"pass_overlap", cv2PassOverlap},
         {"smooth_tiles", cv2SmoothTiles},
         {"smooth_tile_threshold", cv2SmoothTileThresh},
         {"terrain_godrays", cv2TerrainGodrays},

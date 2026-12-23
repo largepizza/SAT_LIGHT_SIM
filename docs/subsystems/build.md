@@ -24,6 +24,12 @@ reconfigure from the command line left the status bar's run target on the previo
 
 Shaders: auto-detected glob (`shaders/*.vert|.frag|.comp`), compiled by `glslc`, copied as `shaders/*.spv`. New shader files are picked up automatically on next build.
 
+**`SAT_TERRAIN_STREAM`** (CMake option, ON on Windows, not offered elsewhere): the streamed elevation and ground colour
+(terrain.md). It defines the macro of the same name, gives every shader variant with `-DTD_CLIPMAP` a `-DTD_STREAM`, adds the
+`*_clip` variants of what stands on the ground, and links WinHTTP for `src/TileFetch.cpp` (8 threads, a generic user agent, tiles
+kept in `%LOCALAPPDATA%/SatLightSim/tile_cache`, 1 GB at most, oldest out first). The browser build sets the macro itself and
+fetches in `web/vkwgpu/platform.cpp`. Another system needs only a `web_tile_*` of its own.
+
 Runtime files (`assets/`, `data/*.json`, `data/satellite_models/`, `THIRD_PARTY_NOTICES.txt`) land next
 to the exe via **two** mechanisms, and the second one is the one that matters day to day: the POST_BUILD
 copy steps (for a fresh build dir), and `sat_sync_runtime_sources()` — a stamp target that DEPENDS on

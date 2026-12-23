@@ -358,6 +358,80 @@ Read it at the start of any terrain-related session before making changes.
   29 (background-only, satellites/stars/UI always native res) — see "Subsystem: Resolution
   Scaling" below.
 
+### Streamed elevation (2026-12-22) — `shaders/include/terrain_stream.glsl`, `SatelliteSimTerrainStream.cpp`
+
+Real ground round the observer from public web-mercator elevation tiles (Terrain Tiles on AWS's open data: 256 px,
+terrarium PNG, zoom 7-13, ~13-19 m a pixel at the finest), baked into the terrain clipmap in place of the DEM and its
+procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM` where there is a fetch: the browser build
+(`web/vkwgpu/platform.cpp`) and Windows (`src/TileFetch.cpp`: WinHTTP, 8 threads, what was fetched kept in
+`%LOCALAPPDATA%/SatLightSim/tile_cache`, 1 GB at most, shared with harness runs; CMake option `SAT_TERRAIN_STREAM`).
+`clouds.terrain_stream` 1 = on. Without the define the shaders and the clipmap do what they did.
+
+- **Not south of 60 S** (`kTsSouth`): the tiles hold a coarse sea-floor model there (no Hut Point at McMurdo, the ice
+  shelves under the sea), so none is asked for and the global map stands in, as for any missing tile.
+- **One place reads the elevation tiles: the clipmap's bake.** The marches, the raster mesh and the sky pass read the clipmap as
+  before, so the tiles cost them nothing and need no texture binding of theirs (the sky pass has none to spare).
+- **A holds the GROUND, not the detail** (the difference from the desktop's clipmap): DEM, tiles, octaves and erosion in
+  one number, negative in the sea. `tsGround` is one gather where the desktop's march reads the DEM, the water map, A and
+  the erosion. Its zero is the coastline, so coasts are the tiles' 30-m ones, not the water map's 5-km ones. B holds the
+  whole ground's slope (the shading normal comes from it, no octave is evaluated at a hit), the relief's sign for the
+  materials, and the streamed share.
+- **Sea or land**: `ts.h` against a threshold moved by the water map's distance to shore: 0.3 m at the map's coast, 6 m
+  far out (noise in the sea's data is not an island), -12 m from 6 km inland (a polder is not the sea). Checked round
+  Amsterdam: Haarlemmermeer dry, the Wadden islands and the IJsselmeer right.
+- **Lakes** keep the water map's outline, only where the ground is flat (slope under 0.03): its outlines climb banks.
+- **Octaves**: cells of 128 m and up (what 13-19 m pixels resolve) and the erosion fade out by the tiles' share; 64, 32
+  and 16 m stay. Within 24 pixels of a missing tile or the window's edge the share fades to the next coarser zoom, last
+  to the DEM.
+- **A level reads the zoom whose pixel is at least 0.9 of its texel** (`tsZoomFor` = `tsSample`'s k0; keep the two equal: the
+  dirty rectangles depend on it). Cubic B-spline: bilinear drew 19-m facets in the normals.
+- **Pixel positions are differences from the observer** (longitude by atan2 of the small ECEF offset, mercator latitude by
+  atanh of the sine's change), added to the CPU's double pixel: an absolute zoom-13 pixel in a float steps by 1/8 pixel.
+- **Two more clipmap levels** (13, lod 4096 m) carry tiles out to ~600 km; past the last level the DEM itself and the
+  water map's sea (`tsGround`): not `tdDemAt`, whose shores, coves, surge and pads are far under a pixel there and whose
+  code a compiler writes out at each of `tsGround`'s ~14 calls (a fifth of the sky shader's size and build time).
+- **Tiles**: 6 x 6 per zoom, toroidal by tile number, near before far and coarse slightly before fine, 16 in flight, none
+  finer than the clipmap reads at this height, none whose window is crossed faster than ~1.5 tiles a second. A full set is
+  252 tiles, ~31 MB in the Alps. An arrival marks its footprint in each level that reads it or falls back to it; at most
+  3 M texels are baked a frame.
+- **`cpuTerrainHeightM` reads the same tiles** (16-bit copies), and an eye under 5 km keeps its height above ground when a
+  tile changes the ground under it. The GPU's ground under the eye comes from the clipmap (scene_depth's frame pass runs
+  the clipmap variant). A held depth (`sceneDepthHoldHash`) includes `tcBakes`.
+- The passes that stand things on the ground (`city_sprites`, `bolt_ground`, `wildfire_ground`) have `_clip` variants
+  that read the streamed ground (set 1 = `tcSet`), built and used in the browser only.
+- Known limits: the clouds' terrain sun (`cloud_v2_terrsun.comp`) and the weather cube's ground stay on the DEM.
+
+### Streamed ground colour (2026-12-22) — `shaders/include/ground_imagery.glsl`, `SatelliteSimGroundImagery.cpp`
+
+Satellite pictures round the observer over the 5-km day map: EOxCloudless 2016 (EOX, Sentinel-2, 10 m), web-mercator JPEG
+tiles of 256 px, zoom 14-6, fetched like the elevation (same `SAT_TERRAIN_STREAM`). `clouds.ground_imagery` 1 = on.
+
+- **The licence decides the year**: 2016 (world) and 2017 (Europe only) are CC BY 4.0; 2018 on are CC BY-NC-SA. The credit is
+  in Settings > Attributions. The service is free and slows down heavy users: 12 requests in flight, a pause that doubles
+  after a failure (2 s to 60 s). A busy public site needs its own copy of the tiles.
+- **Read by the sky shader itself** (`giGround`, set 1 binding 5), not baked into the clipmap: the sampler's own trilinear
+  and 8x anisotropic filtering on the original pixels is crisper at grazing angles than a resampled level, for one or two
+  fetches. The pixel's footprint on the map is worked out from the ray and the DEM's normal, not from `dFdx`: no seams at
+  silhouettes.
+- **One layer of 2048 x 2048 a zoom, toroidal by tile** (8 x 8 tiles), BC7, five mips made per tile: 50 MB. The encoder is mode
+  6 only (`bc7Block`), 3.5 ms a tile in the browser with the tone and the mips, on the elevation's decoder thread.
+- **Tone** (`assets/textures/imagery_tone.png`, `tools/imagery_tone.py`): the pictures are made for screens (steep, saturated),
+  the day map is what the lighting is tuned to. A pixel is c^(0.73, 0.78, 1.0) x the two maps' ratio over ~40 km of land;
+  brightness whole, tint whole at zoom 6 and half from zoom 11: the day map's deserts are pink. From orbit the change-over
+  to the day map (over the last 256 pixels of zoom 6's window) does not show.
+- **What stands back for it**: invented fields everywhere (`imgA`; they were drawn in the Grand Canyon); city plans, beaches
+  and the city texture where the picture resolves the ground (`imgK`, a pixel over ~0.5-1.2 m), so close up, where 10 m
+  are a smear, the procedural city returns on the day map's colour, and only where the night map says city (`cityLum` over
+  ~0.12-0.35; Grand Canyon Village's faint light drew parcels and roads over the cliffs). Rock and snow by slope never; the
+  fine mottle always.
+- **Cost** (3070 Ti, 1600x900, built-in settings, 3 interleaved reps of 60 frames, on / off): the canyon at 300 m 16.44 / 16.51 ms,
+  420 km up 17.13 / 17.08: none measurable.
+- **City lights are untouched**: the night map, the sprites and the street plan stay the authority at night.
+- Land only: the sea and the lakes are the app's. Not in Planetarium (its ground has no clipmap set), the environment probes
+  or the mirrors.
+- Known limits: the pictures have their own sunlight and shadows (mid-morning) baked in; south-west China and parts of the
+  tropics are hazy or cloudy in the 2016 mosaic.
+
 ### Procedural terrain detail (2026-09-25) — `shaders/include/terrain_detail.glsl`
 
 Built overnight with the automation harness (docs/HARNESS.md) as its first real client; the
@@ -1180,6 +1254,13 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   -> 1.05 (the pitch's own share 0.19 -> 0.10); with auto exposure 3.36 -> 4.39 (the exposure ratio 1.26 left in the AgX
   curve, larger on the higher-contrast sea). Still open: lightning in clouds is not reflected; the near sea under an
   overcast with a bright far gap glitters more than before (facets mirroring the gap).
+- **The reflection pass marches one texel in four a frame** (2026-12-22, `cloud_v2_searefl.comp` main): a thread has a 2x2
+  block, marches its texels in turn (weight 0.3, not 0.2 every frame) and carries the other three over from last frame by
+  the exact reprojection. The pass 0.36-0.49 -> 0.17-0.28 ms on the desktop (1600x900), 1.3-1.4 -> 0.45-0.6 in the browser at
+  Low. The same image: captures at the same point of the sky TAA's 8-frame jitter cycle differ by 0.45 levels, their
+  spread over time 0.25 either way (`-DSR_EVERY_TEXEL` = as it was). When comparing two variants by captures over
+  time, space them so both visit all 8 jitter phases: at an interval of 16 frames the TAA's own ripple does not show at
+  all, at 17 it does, and the slower variant looked cleaner for that alone.
 - **The sea reads its cloud reflection where the facets point on average, blurred to their spread** (2026-11-15, cluster c01
   "reflflicker", issue 20261115_014814). Read where each pixel's own facet points (its reflected ray mapped back to the flat
   sea), the near sea's facets read directions tens of texels apart (a 10-deg slope turns a reflection 20 deg), and from 43 m
@@ -1362,12 +1443,17 @@ No setting of its own: it runs with "Land reflections" and `clouds.ocean_point_r
   ~30 km is on the land side (New York 0.38-0.42, San Francisco 0.45, Milford 0.44, against 0.56 at Nice and 0.71 at Big Sur;
   a straight coast 0.5) and that is under 4-14 km offshore keeps 0.08 of the wave amplitude at night, all of it by day or in a storm.
   With the open sea's waves a harbour's lights were lone faint dots.
+- **A lake's level is the drawn one, `terrainFrame.z`** (`scene_depth.comp` `lakeLevelAtEye`, once a frame: 0 the sea, else the lake at
+  or nearest the eye). The map's level byte comes from the coarse DEM: Geneva 635 m there against 372 m of streamed ground, Tahoe
+  2,647 against 1,897. With the map's level every light round a lake stood under its mirror and none was drawn. `water_points.comp`
+  takes it for water whose level byte is within 2.5 steps of the eye's lake (`waterLevel`), the map's level for any other lake.
 - Water the 5-km map does not have cannot mirror: Victoria Harbour and the Bosphorus are land there.
 
 ### Land mirrored in water (2026-12-22) — `water_land.comp`, `sat_sky.frag` waterLandAt, `SatelliteSimWaterLand.cpp`
 
 "Land reflections" (`clouds.ocean_land_reflection`, slider id 631, 0-1, on; 0 on Low). A compute pass over the scene
-depth's half-resolution grid, water texels only, before the clouds' march (`lut_far` in the cloud pass timers).
+depth's half-resolution grid, water texels only, beside the clouds' shading (`recordLand` in `recordCloudsV2`; before the
+march, `lut_far` in the cloud pass timers, with `clouds_v2.pass_overlap` 0 or no staged march).
 
 - **What a texel stores is the skyline, not a picture of the reflection**: `a` = the elevation angle of the land's skyline
   as that water point sees it in the azimuth the flat water mirrors there (-1 no land, 0 no water), `rgb` = the land's light
@@ -1376,6 +1462,12 @@ depth's half-resolution grid, water texels only, before the clouds' march (`lut_
   pixel, so a silhouette on glass is sharp at full resolution, and the waves' vertical smear is a closed form, not a blur:
   facets seen at view elevation th mirror elevation e with weight (e + th) x a Gaussian about the drawn facet's, sd
   sqrt(2 x the slope variance below the drawn waves), integrated below the skyline. The colour is 2 reads across that spread.
+- **With streamed elevation (`TD_STREAM`, every desktop and browser build) the march reads the streamed ground**, one clipmap
+  lookup at any distance (`landH`): the DEM's special cases below (far steps on the DEM alone, the erosion at the two points)
+  are the other build's. Water is where that ground is below 0, or flat where the map has a lake (`tdSurfAt`'s rule); the
+  map's shore, up to `kShoreErrM` 2.5 km from the drawn one, only bounds the leaps over water. The land's slope is the
+  clipmap's and its colour the streamed pictures' (`giGround`), so the image matches the mountain above it. The city lights'
+  own test (`city_sprites.comp` lampSeenFromWater) looks along the same ground.
 - **The march is over the drawn height** (DEM + water map + the clipmap's detail octaves) to 60 km: steps of 0.16 of the way
   so far, at most 1.2 km (from ~7 km on, where the DEM alone is read, but not within 3 km of a shore), leaps over water by the shore distance, then 6
   samples refining the skyline and 5 bisecting the hit; the erosion octaves only at those two points. Longer steps (0.28)

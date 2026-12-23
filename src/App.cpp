@@ -1191,9 +1191,11 @@ void App::cbKey(GLFWwindow *w, int key, int, int action, int)
         }
         return;
     }
+#ifndef __EMSCRIPTEN__      // (in a browser Esc leaves full screen, and a page is closed by its tab)
     // Esc quits — unless a text field (the harness console) has the keyboard; it closes that instead.
     if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS && !app->sim->capturesKeyboard())
         glfwSetWindowShouldClose(w, GLFW_TRUE);
+#endif
     app->sim->onKey(w, key, action);
 }
 

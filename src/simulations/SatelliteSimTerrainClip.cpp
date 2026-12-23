@@ -116,6 +116,9 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
         si.magFilter = si.minFilter = VK_FILTER_LINEAR;
         vkCreateSampler(dev, &si, nullptr, &tcSamplerB);
     }
+#if SAT_TERRAIN_STREAM
+    createTerrainStream(ctx);
+#endif
     void *m = createMirrored(ctx, sizeof(GpuTerrainClip), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, tcUboBuf, tcUboMem, true,
                              "terrainClip");
     tcUboMapped = m;
@@ -124,33 +127,35 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
     // 3 the rasterized terrain's distance (sat_sky.frag's imageLoad), and 4 the Phase 4 3D sky_ap RGBA16F LUT.
     {
         const VkShaderStageFlags st = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
-        VkDescriptorSetLayoutBinding b[5] = {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, st, nullptr},
+        VkDescriptorSetLayoutBinding b[6] = {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, st, nullptr},
                                              {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr},
                                              {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr},
                                              {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-                                             {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+                                             {4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                                             {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};   // the ground's colour tiles (the sky pass, water_land.comp)
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.bindingCount = 5;
+        li.bindingCount = SAT_TERRAIN_STREAM ? 6 : 5;
         li.pBindings = b;
         vkCreateDescriptorSetLayout(dev, &li, nullptr, &tcSetLayout);
     }
     // The bake's set: 0 / 1 the elevation and water-class maps, 2 CloudParams, 3 / 4 A and B (storage), 5 the UBO.
     {
         const VkShaderStageFlags st = VK_SHADER_STAGE_COMPUTE_BIT;
-        VkDescriptorSetLayoutBinding b[6] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr},
+        VkDescriptorSetLayoutBinding b[7] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr},
                                              {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr},
                                              {2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, st, nullptr},
                                              {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, st, nullptr},
                                              {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, st, nullptr},
-                                             {5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, st, nullptr}};
+                                             {5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, st, nullptr},
+                                             {6, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, st, nullptr}};   // the elevation tiles
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.bindingCount = 6;
+        li.bindingCount = SAT_TERRAIN_STREAM ? 7 : 6;
         li.pBindings = b;
         vkCreateDescriptorSetLayout(dev, &li, nullptr, &tcBakeLayout);
     }
     {
         VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3},
-                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5},
+                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 7},
                                       {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.maxSets = 2;
@@ -203,6 +208,12 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
                                     W(tcBakeSet, 3, I, &aI, nullptr),    W(tcBakeSet, 4, I, &bI, nullptr),
                                     W(tcBakeSet, 5, U, nullptr, &ubo)};
         frameSafeUpdateDescriptorSets(dev, (uint32_t)(sizeof(w) / sizeof(w[0])), w, 0, nullptr);
+#if SAT_TERRAIN_STREAM
+        VkDescriptorImageInfo tiles{tcSamplerA, tsView, VK_IMAGE_LAYOUT_GENERAL};
+        VkDescriptorImageInfo colour{giSampler, giView, VK_IMAGE_LAYOUT_GENERAL};
+        const VkWriteDescriptorSet wt[2] = {W(tcBakeSet, 6, T, &tiles, nullptr), W(tcSet, 5, T, &colour, nullptr)};
+        frameSafeUpdateDescriptorSets(dev, 2, wt, 0, nullptr);
+#endif
     }
     {
         VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(TerrainClipBakePC)};
@@ -230,6 +241,9 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
 void SatelliteSim::destroyTerrainClip(VulkanContext &ctx)
 {
     VkDevice dev = ctx.device;
+#if SAT_TERRAIN_STREAM
+    destroyTerrainStream(ctx);
+#endif
     if (tcBakePipeline) vkDestroyPipeline(dev, tcBakePipeline, nullptr);
     if (tcBakePipeLayout) vkDestroyPipelineLayout(dev, tcBakePipeLayout, nullptr);
     if (tcPool) vkDestroyDescriptorPool(dev, tcPool, nullptr);
@@ -278,6 +292,7 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
     for (float v : {cp.terrainDetailStrength, cp.terrainDetailAmpM, cp.terrainDetailGain, cp.terrainDetailErode,
                     cp.terrainErosion.x, cp.terrainErosion.y, cp.envMainObsDir.w, cp.padInfo.w})
         ep = tcMix(ep, v);
+    ep = tcMix(ep, terrainStreamActive() ? 1.0f : 0.0f);
     for (int k = 0; k < (int)(cp.padInfo.w + 0.5f) && k < (int)(sizeof(cp.padAux) / sizeof(cp.padAux[0])); ++k)
     {
         ep = tcMix(ep, cp.padAux[k].x);
@@ -298,6 +313,10 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         for (int j = 0; j < kTcLevels; ++j)
             tcWinValid[j] = false;
         tcPrevValid = false;
+#if SAT_TERRAIN_STREAM
+        for (TcDirty &d : tcDirty)
+            d = TcDirty{};
+#endif
     }
     const double ox = R * glm::dot(up, tcAxE), oy = R * glm::dot(up, tcAxN), oz = R * glm::dot(up, tcAxU);
     const double moved = tcPrevValid ? std::max(std::abs(ox - tcPrevOx), std::abs(oy - tcPrevOy)) : 0.0;
@@ -355,12 +374,16 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         }
     }
     // (No bake without the detail: the readers do not look, and switching it on changes the epoch.)
-    const bool active = terrainClipActive() && cp.terrainDetailStrength > 0.0f;
+    // (With streamed elevation the clipmap holds the ground itself: baked whatever the detail.)
+    const bool active = terrainClipActive() && (SAT_TERRAIN_STREAM || cp.terrainDetailStrength > 0.0f);
     tcFinest = finest;
     u.axE = glm::vec4(glm::vec3(tcAxE), 0.0f);
     u.axN = glm::vec4(glm::vec3(tcAxN), 0.0f);
     u.axU = glm::vec4(glm::vec3(tcAxU), (float)finest);
     u.obs = glm::vec4((float)ox, (float)oy, (float)oz, 0.0f);
+#if SAT_TERRAIN_STREAM
+    updateTerrainStream(cmd, ctx, up, finest, u);
+#endif
     std::memcpy(tcUboMapped, &u, sizeof(u));
     if (!active)
     {
@@ -393,7 +416,12 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         const int64_t N = kTcN, x0 = cellX[j] - N / 2, y0 = cellY[j] - N / 2;
         const int64_t dx = x0 - tcWinX[j], dy = y0 - tcWinY[j];
         if (!tcWinValid[j] || std::abs(dx) >= N || std::abs(dy) >= N)
+        {
             bake(j, x0, y0, N, N);
+#if SAT_TERRAIN_STREAM
+            tcDirty[j] = TcDirty{};   // (just baked from the tiles as they are)
+#endif
+        }
         else
         {
             // The columns that came in, over the whole height; then the rows that came in, over the columns kept.
@@ -407,6 +435,28 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         tcWinX[j] = x0;
         tcWinY[j] = y0;
     }
+#if SAT_TERRAIN_STREAM
+    // What the tiles that arrived changed, a few million texels a frame, the levels in turn.
+    const int first = tcDirtyNext;
+    for (int n = 0; n < kTcLevels && tcBakedTexels < 3u * kTcN * kTcN; ++n)
+    {
+        const int j = (first + n) % kTcLevels;
+        TcDirty &d = tcDirty[j];
+        if (!d.any)
+            continue;
+        if (j >= finest)
+        {
+            const int64_t x0 = std::max(d.x0, tcWinX[j]), y0 = std::max(d.y0, tcWinY[j]);
+            bake(j, x0, y0, std::min(d.x1, tcWinX[j] + kTcN) - x0, std::min(d.y1, tcWinY[j] + kTcN) - y0);
+            tcDirtyNext = j + 1;
+        }
+        d = TcDirty{};   // (a level not in use is baked whole when it comes back)
+        if (j < finest)
+            tcWinValid[j] = false;
+    }
+#endif
+    if (bound)
+        ++tcBakes;
     if (bound)
         for (VkImage img : {tcImgA, tcImgB})
             tcArrayBarrier(cmd, img, (uint32_t)(img == tcImgA ? kTcLevels : kTcLevels - kTcBFirst), VK_ACCESS_SHADER_WRITE_BIT,

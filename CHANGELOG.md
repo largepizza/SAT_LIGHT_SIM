@@ -18,6 +18,11 @@
   columns by waves. "Land reflections" in the ocean settings; off on the Low preset.
 - **City lights are reflected in water**: shore towns stand on streaks of light in a calm lake or harbour, broken up by
   waves, in photo mode's exposures and videos too. They fade out between 300 m and 1 km over the water.
+- **Real terrain and real ground, streamed** (Windows and the browser): around you the elevation comes from public survey tiles
+  (down to ~10 m) and the ground's colour from Sentinel-2 satellite pictures (10 m), from street level to orbit. City
+  lights stay as they were. Both can be turned off in Settings > Terrain ("Real elevation, streamed", "Satellite imagery, streamed");
+  without a connection the built-in maps stand. Tiles come from Amazon's open data and EOX, and up to 1 GB of them is
+  kept on disk.
 
 ### Changed
 
@@ -25,9 +30,17 @@
   after another instead of in bursts, steer around cities on the way up, and share the pads. Returning ships wait for a
   pass that keeps them clear of cities, and come in one at a time.
 - **Lakes lie calm at night**, unless a storm is over them, and by day carry small waves instead of the open sea's. Harbours, sounds and fjords calm down at night too.
+- **The night sky's green is gone by default**: airglow is a third as strong, and Planetarium shows the natural night sky in
+  the same neutral colour as the other modes. A saved setting at the old default moves with it.
+- **Clouds cost much less to draw, and look the same**: a frame with clouds in view takes 10 to 35% less GPU time (a hurricane from
+  orbit 31 ms -> 21 on an RTX 3070 Ti, inside rain 18 -> 13, a cloudy city night 17 -> 13).
+- **The frame rate holds when another program fills the graphics card's memory** (a video editor, a browser with many
+  tabs): what every frame needs now stays on the card, and big maps leave it first.
 
 ### Fixed
 
+- **The sea reflects the clouds over it again**: under a grey sky the water is grey, not deep blue. This and Low's cheaper
+  cloud rate had been off since v1.2.6.
 - **Track holds a satellite still when you zoom in**: the aim was one frame behind the satellite, so at a narrow field of
   view it sat off centre and shook.
 - **Flying up close to a satellite no longer shakes it**, in free flight high above the Earth.

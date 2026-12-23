@@ -1,0 +1,67 @@
+#pragma once
+#include "vkwgpu.h"
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+
+namespace vkw
+{
+struct Caps
+{
+    bool float32Filterable = false, float32Blendable = false, tier1 = false, tier2 = false, bc = false, indirectFirst = false,
+         d32s8 = false;
+    WGPULimits lim{};
+};
+extern Caps caps;
+WGPUDevice dev();
+WGPUQueue queue();
+uint64_t nextId();
+extern "C" void vkw_yield(void);         // let the page run, then come back (platform.cpp)
+extern "C" int vkw_can_suspend(void);    // 0 inside an event handler that runs while main() waits
+extern "C" int vkw_timers(void);        // 1: the device has timestamps inside passes
+extern "C" int vkw_trace(void);          // ?trace=1: frames; 2: and every dispatch and pass, each waited for
+extern "C" void vkw_next_frame(void);    // the same, until the browser wants a frame
+WGPUStringView sv(const char *s);
+WGPUStringView sv(const std::string &s);
+
+struct FormatInfo
+{
+    WGPUTextureFormat f = WGPUTextureFormat_Undefined;
+    uint32_t bytes = 0;          // per texel, or per block
+    uint32_t block = 1;
+    bool renderable = false, storage = false, depth = false, stencil = false, filter = true, integer = false;
+    WGPUTextureFormat srgbPair = WGPUTextureFormat_Undefined;
+};
+FormatInfo formatInfo(VkFormat f);
+WGPUTextureFormat formatFromName(const std::string &n);
+
+void retire(WGPUBuffer b);                       // destroy and release
+WGPUBuffer gpuOf(VkBuffer b);                    // its GPU buffer, made on demand
+void syncHost(VkBuffer b);                       // push the CPU's changes to the GPU twin
+VkDescriptorSet_T::Group &bindGroup(VkDescriptorSet set, GroupLayout *gl);
+// Creation without waiting: started for everything a submit needs (commands.cpp, warmUp), so the browser compiles in
+// parallel. `pipelinesPending` counts what it still owes.
+extern bool pipelinesAsync;
+extern int pipelinesPending;
+// Started ahead of use: every pipeline the app creates queues here, and a few at a time go to the browser while the
+// loading screen draws. What a submit needs jumps the queue (warmUp). Off on a software adapter: it has no idle cores.
+void startQueued();
+std::string pipelineName(VkPipeline p);
+bool stillMade(VkPipeline p);                    // the browser owes this pipeline (any variant)
+bool prepare(VkPipeline p);                      // layout and (for compute) the pipeline itself
+WGPURenderPipeline renderPipeline(VkPipeline p, float bias, float clamp, float slope);
+void startEarly();                               // the first compiles, before the app asks
+VkPipeline standIn(VkPipeline p);                  // another pipeline that draws for p while p is compiled, or null
+WGPUBindGroupLayout pushLayout();
+WGPUBindGroup emptyGroup();
+void runLater();                        // frees what worker threads gave up (main thread)
+VkBuffer liveBuffer(uint64_t id);
+void onSubmitted();
+void takeReloads();
+void retireQueries(VkQueryPool p);                              // shaders the page wants replaced (testing)
+void waitSerial(uint64_t serial);
+extern uint64_t submitSerial, doneSerial;
+extern int readbacksPending;
+} // namespace vkw
