@@ -369,6 +369,14 @@ procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM` where t
 
 - **Not south of 60 S** (`kTsSouth`): the tiles hold a coarse sea-floor model there (no Hut Point at McMurdo, the ice
   shelves under the sea), so none is asked for and the global map stands in, as for any missing tile.
+- **North of 59.5 N the fine tiles are checked against zoom 10** (`tsBadShare`; the CPU's `terrainStreamHeightM` the same): zoom 11
+  and up are ArcticDEM there, stereo pairs, which match nothing over water (Anchorage's Knik Arm: 495 m rocks, -1,551 m pits,
+  under the reflector beams' best-known site). A height outside zoom 10's 4 x 4 pixels by more than 2 m (flat sea) or 10 m, plus half
+  their range, gives way to zoom 10's. Only Alaska's zoom 10 is good enough to judge the land too; elsewhere only where it and the
+  water map both have the sea. Tromso, Geiranger and the Matanuska valley: under 0.01 % of the ground changed. Not
+  corrected (measured against zoom 10, 2026-12-22): fine tiles that stand too high as a whole, probably heights over the ellipsoid
+  and not the geoid (Iceland ~79 m, the Faroes ~52 m, Lapland ~30 m, Nuuk ~165 m with a 500 m spread). So Reykjavik's shore is a
+  cliff with spires, and South Greenland shows a wall where two surveys meet. Bergen, Lerwick, Magadan and Alaska agree within 4 m.
 - **One place reads the elevation tiles: the clipmap's bake.** The marches, the raster mesh and the sky pass read the clipmap as
   before, so the tiles cost them nothing and need no texture binding of theirs (the sky pass has none to spare).
 - **A holds the GROUND, not the detail** (the difference from the desktop's clipmap): DEM, tiles, octaves and erosion in

@@ -162,8 +162,14 @@ wait 4
 def determinism():
     a, _, _ = run("det_a", SCENE + "capture x")
     b, _, _ = run("det_b", SCENE + "capture x")
-    ca, cb = png_pixels_crc(os.path.join(a, "captures", "x.png")), png_pixels_crc(os.path.join(b, "captures", "x.png"))
-    assert ca == cb, "two runs of the same script gave different pixels"
+    pa, pb = os.path.join(a, "captures", "x.png"), os.path.join(b, "captures", "x.png")
+    if png_pixels_crc(pa) == png_pixels_crc(pb):
+        return
+    # A single pixel one level apart is the GPU's rounding (2026-12-22: 1 of 1.44 M pixels in 3 of 8 runs, streamed ground on
+    # or off). A counter or an ease that a settle does not restart is a level over 1-4 % of the image.
+    d = [abs(x - y) for x, y in zip(png_pixels(pa)[3], png_pixels(pb)[3])]
+    n = sum(1 for v in d if v)
+    assert max(d) <= 1 and n <= 16, f"two runs of the same script gave different pixels ({n} values, up to {max(d)} levels)"
 
 
 @test

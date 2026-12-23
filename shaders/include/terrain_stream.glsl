@@ -48,24 +48,40 @@ float tsWeight(int k, vec2 p) {
 }
 
 // The cubic B-spline through layer k at window pixel p: x = the height, yz = its derivative per pixel (east, south).
-vec3 tsCubic(int k, vec2 p) {
+// lohi = the lowest and highest of the 16 pixels it is made of.
+vec3 tsCubic(int k, vec2 p, out vec2 lohi) {
     vec2 q = p - 0.5, b = floor(q), f = q - b, f2 = f * f, f3 = f2 * f, o = 1.0 - f;
     vec2 w[4] = vec2[4](o * o * o / 6.0, (3.0 * f3 - 6.0 * f2 + 4.0) / 6.0, (-3.0 * f3 + 3.0 * f2 + 3.0 * f + 1.0) / 6.0, f3 / 6.0);
     vec2 d[4] = vec2[4](-0.5 * o * o, 1.5 * f2 - 2.0 * f, -1.5 * f2 + f + 0.5, 0.5 * f2);
     vec3 r = vec3(0.0);
+    vec2 mm = vec2(1e9, -1e9);
     for (int j = 0; j < 4; ++j)
         for (int i = 0; i < 4; ++i) {
             ivec2 c = clamp(ivec2(b) + ivec2(i - 1, j - 1), ivec2(0), ivec2(int(kTsN) - 1)) + tsWin[k].xy * 256;
             c -= ivec2(greaterThanEqual(c, ivec2(int(kTsN)))) * int(kTsN);
             float h = texelFetch(tsTex, ivec3(c, k), 0).r;
             r += h * vec3(w[i].x * w[j].y, d[i].x * w[j].y, w[i].x * d[j].y);
+            mm = vec2(min(mm.x, h), max(mm.y, h));
         }
+    lohi = mm;
     return r;
 }
 
 // The streamed ground at a sea-level point: e = its ECEF offset (m) from the observer's sea-level point, uo = the
-// observer's up, texel = the level's texel (m).
-TsHit tsSample(vec3 e, vec3 uo, float texel) {
+// observer's up, texel = the level's texel (m), seaM = metres into the global map's water there.
+//
+// WHAT THE FINE TILES GET WRONG NORTH OF 60 N: zoom 11 and up are ArcticDEM there, stereo pairs, which over water match
+// nothing: Anchorage's harbour had rocks of 495 m and pits of -1551 m. Zoom 10 (kTsRefK) is another survey and clean, so
+// a fine height it cannot hold (tsBadShare) gives way to it. In Alaska zoom 10 is a real 60-m survey and judges the land
+// too; elsewhere (Greenland's is kilometres coarse, Iceland's fine tiles stand ~65 m high, ellipsoid for geoid) only
+// where it and the global map both have the sea.
+const int kTsRefK = 3;
+// The share of a fine height h to drop, by zoom 10's lowest and highest pixel about it. (== terrainStreamHeightM.)
+float tsBadShare(float h, vec2 lohi) {
+    float lim = (lohi.y < 1.5 ? 2.0 : 10.0) + 0.5 * (lohi.y - lohi.x);
+    return smoothstep(lim, 2.0 * lim, max(h - lohi.y, lohi.x - h));
+}
+TsHit tsSample(vec3 e, vec3 uo, float texel, float seaM) {
     TsHit r;
     r.h = 0.0; r.g = vec3(0.0); r.w = 0.0;
     vec3  O    = uo * R_EARTH;
@@ -79,11 +95,22 @@ TsHit tsSample(vec3 e, vec3 uo, float texel) {
     float cosR  = R_EARTH * sqrt(1.0 - s1 * s1);                                // metres per radian of longitude here
     int   k0    = clamp(int(ceil(log2(0.9 * texel / tsPx[0].w))), 0, kTsZooms - 1);
     float rem   = 1.0;
+    vec3  ref   = vec3(0.0);
+    vec2  refMM = vec2(0.0), mm;
+    float refW  = 0.0;
+    if (s1 > 0.8616 && k0 < kTsRefK) {                                          // (59.5 N)
+        vec2 p = tsPx[kTsRefK].xy + vec2(dLon, -dPsi) * tsPx[kTsRefK].z;
+        refW = tsWeight(kTsRefK, p);
+        if (refW > 0.0) ref = tsCubic(kTsRefK, p, refMM);
+        if (!(up.y < 0.0 && up.x < -0.643 * length(up.xy)))                     // (Alaska: west of 130 W)
+            refW *= refMM.y < 1.5 ? smoothstep(0.0, 500.0, seaM) : 0.0;
+    }
     for (int k = k0; k < kTsZooms && rem > 0.002; ++k) {
         vec2  p = tsPx[k].xy + vec2(dLon, -dPsi) * tsPx[k].z;
         float w = tsWeight(k, p);
         if (w <= 0.0) continue;
-        vec3  c = tsCubic(k, p);
+        vec3  c = tsCubic(k, p, mm);
+        if (refW > 0.0 && k < kTsRefK) c = mix(c, vec3(ref.x, ref.yz * (tsPx[kTsRefK].z / tsPx[k].z)), refW * tsBadShare(c.x, refMM));
         float a = rem * w, s = tsPx[k].z / cosR;
         r.h += a * c.x;
         r.g += (a * s) * (c.y * east - c.z * north);

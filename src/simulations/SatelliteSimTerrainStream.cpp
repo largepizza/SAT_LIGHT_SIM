@@ -155,13 +155,31 @@ const SatelliteSim::TsSlot *SatelliteSim::tsHeld(int k, int x, int y) const
     return s.ready && s.x == x && s.y == y ? &s : nullptr;
 }
 
-// The tiles' height at a point (bilinear), from the finest zoom held there; false = none.
+// The tiles' height at a point (bilinear), from the finest zoom held there; false = none. North of 59.5 N a fine height
+// that zoom 10 cannot hold is zoom 10's (terrain_stream.glsl tsSample: ArcticDEM over water).
 bool SatelliteSim::terrainStreamHeightM(double latDeg, double lonDeg, float &out) const
 {
     if (!terrainStreamActive() || std::abs(latDeg) > 85.0)
         return false;
+    int zoom = 0;
+    float lo = 0.0f, hi = 0.0f, h10 = 0.0f, lo10 = 0.0f, hi10 = 0.0f;
+    if (!tsHeightFrom(0, latDeg, lonDeg, out, zoom, lo, hi))
+        return false;
+    constexpr int kRef = 3; // zoom 10 (kTsRefK)
+    if (latDeg < 59.5 || zoom >= kRef || !tsHeightFrom(kRef, latDeg, lonDeg, h10, zoom, lo10, hi10) || zoom != kRef)
+        return true;
+    const double lonW = std::remainder(lonDeg, 360.0);
+    if (!(lonW < -130.0) && hi10 >= 1.5f)
+        return true;
+    const float lim = (hi10 < 1.5f ? 2.0f : 10.0f) + 0.5f * (hi10 - lo10);
+    out = glm::mix(out, h10, glm::smoothstep(lim, 2.0f * lim, std::max(out - hi10, lo10 - out)));
+    return true;
+}
+// The same from zoom index k0 on as the tiles have it; zoom = the index read, lo / hi = its four pixels' range.
+bool SatelliteSim::tsHeightFrom(int k0, double latDeg, double lonDeg, float &out, int &zoom, float &lo, float &hi) const
+{
     const double lon = glm::radians(lonDeg) + glm::pi<double>(), psi = std::asinh(std::tan(glm::radians(latDeg)));
-    for (int k = 0; k < kTsZooms; ++k)
+    for (int k = k0; k < kTsZooms; ++k)
     {
         const double K = tsPixelsPerRad(k), n = K * kTwoPi;
         double X = lon * K - 0.5;
@@ -185,6 +203,9 @@ bool SatelliteSim::terrainStreamHeightM(double latDeg, double lonDeg, float &out
         if (!ok)
             continue;
         out = (v[0] * (1.0f - fx) + v[1] * fx) * (1.0f - fy) + (v[2] * (1.0f - fx) + v[3] * fx) * fy;
+        zoom = k;
+        lo = std::min({v[0], v[1], v[2], v[3]});
+        hi = std::max({v[0], v[1], v[2], v[3]});
         return true;
     }
     return false;

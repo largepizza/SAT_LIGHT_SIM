@@ -8057,6 +8057,7 @@ private:
     void destroyTerrainStream(VulkanContext &ctx);
     void updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, int finest, GpuTerrainClip &u);
     bool terrainStreamHeightM(double latDeg, double lonDeg, float &out) const;
+    bool tsHeightFrom(int k0, double latDeg, double lonDeg, float &out, int &zoom, float &lo, float &hi) const;
     // The ground's colour tiles.
     nlohmann::json groundImageryState() const;
     static constexpr int kGiZooms = 9, kGiTiles = 8, kGiZoomMax = 14;
@@ -9453,6 +9454,7 @@ private:
     // so every eased quantity (sky glare, dark-sky dome, mesh fades, beam-light fades, env probes)
     // converges without the scene moving.
     int harnessSettleFrames_ = 0;
+    bool harnessGroundHold_ = false; // the settle waits for tiles: no time passes, or every ease would end where the network left it
     bool harnessSettleSavedPaused_ = false;
     // The height above the ground the last `observer agl=` asked for (0: none), while the eye is where that left it: tiles
     // of streamed ground move the ground under it (updateTerrainStream), and `wait settle` puts it back exactly.

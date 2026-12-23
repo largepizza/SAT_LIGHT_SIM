@@ -55,7 +55,9 @@ void main() {
     vec4  sd = vec4(0.0);
 #ifdef TD_STREAM
     // The whole ground (terrain_clip.glsl's TD_STREAM note). w = the tiles' share.
-    TsHit ts = tsSample(eE, pc.obsECEFDir.xyz, tcTexel(j));
+    vec2  wm  = textureLod(earthSpecTex, tdUV(q, enuX, enuY, enuZ), 0.0).rg;
+    float dW  = (wm.r - 0.5) * 2.0 * kShoreSdfMaxM;            // metres into the map's water
+    TsHit ts = tsSample(eE, pc.obsECEFDir.xyz, tcTexel(j), dW);
     float w  = ts.w * TD_PAD_LAST;                             // (a launch pad's graded ground stays the pad's)
     vec3  up = tdUpECEF(q, enuX, enuY, enuZ);
     // (The map's lakes are flat: the raw DEM's texels hold the banks' slope over them, and tdSurfAt tells a lake by its slope.)
@@ -85,8 +87,6 @@ void main() {
     }
     // The sea is below 0. Tiles: their own zero, moved by the water map so that neither a polder floods nor the sea's
     // noise stands up as islands; elsewhere the map's shore, at 1 cm a metre.
-    vec2  wm  = textureLod(earthSpecTex, tdUV(q, enuX, enuY, enuZ), 0.0).rg;
-    float dW  = (wm.r - 0.5) * 2.0 * kShoreSdfMaxM;             // metres into the map's water
     bool  mapSea = hMip3 <= kTdWaterMark && h0 <= 0.0;
     if (w > 0.5) {
         float thr = dW > 0.0 ? mix(0.3, 6.0, smoothstep(1500.0, 8000.0, dW)) : mix(0.3, -12.0, smoothstep(0.0, 6000.0, -dW));

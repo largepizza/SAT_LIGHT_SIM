@@ -339,6 +339,7 @@ void SatelliteSim::harnessAbortCmd(harness::Active &a)
     if ((n == "wait" || n == "settle") && harnessSettleFrames_ > 0)
     {
         harnessSettleFrames_ = 0;
+        harnessGroundHold_ = false;
         settleProbeWanted_ = false;
         timePaused = harnessSettleSavedPaused_;
     }
@@ -363,7 +364,7 @@ float SatelliteSim::frameDt(float realDt)
     if (harnessRunner_ && harnessFixedDtOverride_ > 0.0f)
         return harnessFixedDtOverride_;
     if (harnessRunner_ && harnessSettleFrames_ > 0)
-        return kHarnessSettleDt;
+        return harnessGroundHold_ ? 0.0f : kHarnessSettleDt;
     if (const float d = photoVideoDt(); d > 0.0f)
         return d; // photo mode's video of the eye's view: each frame a sample of the shutter
     if (videoForcedActive())
@@ -1438,11 +1439,15 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                     {
                         cv2HistoryValid = false;
                         skyTaaHistValid = false;
-                        skyTaaFrame = cv2Frame = 0;
+                        skyTaaFrame = cv2Frame = cv2FroxFrame = cv2BvFrame = 0;
                     }
                 }
                 const double tookG = harness::nowS() - a.scratch["ground_t0"].get<double>(), maxG = c.num("ground", 15.0);
-                if (any && maxG > 0.0 && a.scratch["idle"].get<int>() < still && tookG < maxG)
+                const bool waitG = any && maxG > 0.0 && a.scratch["idle"].get<int>() < still && tookG < maxG;
+                // (No time passes until then: the wait is as long as the network makes it, and the eased quantities, the
+                // sky's among them, would end a level apart. frameDt.)
+                harnessGroundHold_ = waitG && a.scratch["idle"].get<int>() < 4;
+                if (waitG)
                     return Status::Pending;
                 if (any)
                 {
@@ -1457,7 +1462,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 // depends on the settle alone, not on how many frames ran before it (boot length varies).
                 skyTaaHistValid = false;
                 skyTaaFrame = 0;
-                cv2Frame = 0;   // (the clouds' jitter and sparse lattice, likewise)
+                cv2Frame = 0;   // (the clouds' jitter and sparse lattice, likewise; the haze volume's and the beam volume's turns)
+                cv2FroxFrame = cv2BvFrame = 0;
                 harnessSettleFrames_ = frames;
                 // A wall-clock cap (2026-11-10, user: "it should not take > 5 seconds to settle"): on a slow or shared
                 // GPU, 160 frames ran 30+ s. `maxs=<s>` (default 2 since the user's 2-s rule; 0 = no cap) ends the settle early; the result says
