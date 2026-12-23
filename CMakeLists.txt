@@ -537,7 +537,7 @@ sat_add_shader(${DEPTH_CLIP_SPV} "${SHADER_SRC_DIR}/scene_depth.comp" "Compiling
 list(APPEND SPV_FILES ${DEPTH_CLIP_SPV})
 # What is stood on the ground reads the streamed ground too.
 if(SAT_TERRAIN_STREAM)
-    foreach(GROUND_USER city_sprites bolt_ground wildfire_ground)
+    foreach(GROUND_USER city_sprites bolt_ground wildfire_ground terrain_probe)
         set(GROUND_CLIP_SPV "${SHADER_OUT_DIR}/${GROUND_USER}_clip.comp.spv")
         sat_add_shader(${GROUND_CLIP_SPV} "${SHADER_SRC_DIR}/${GROUND_USER}.comp" "Compiling shader: ${GROUND_USER}.comp (TD_CLIPMAP variant)"
                        DEFINES -DTD_CLIPMAP)

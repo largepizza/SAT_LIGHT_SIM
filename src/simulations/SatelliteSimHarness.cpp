@@ -8391,12 +8391,15 @@ void SatelliteSim::createTerrainProbe(VulkanContext &ctx)
 
     VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(TerrainProbePC)};
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pli.setLayoutCount = 1;
-    pli.pSetLayouts = &probeDescLayout;
+    // (With the clipmap, the ground as drawn: the streamed tiles' where they are.)
+    const VkDescriptorSetLayout sl[2] = {probeDescLayout, tcSetLayout};
+    probeClip = SAT_TERRAIN_STREAM && tcSet && terrainClipActive();
+    pli.setLayoutCount = probeClip ? 2 : 1;
+    pli.pSetLayouts = sl;
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pr;
     vkCreatePipelineLayout(ctx.device, &pli, nullptr, &probePipeLayout);
-    VkShaderModule mod = ctx.loadShader("shaders/terrain_probe.comp.spv");
+    VkShaderModule mod = ctx.loadShader(probeClip ? "shaders/terrain_probe_clip.comp.spv" : "shaders/terrain_probe.comp.spv");
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main",
                 nullptr};
@@ -8437,7 +8440,8 @@ void SatelliteSim::recordTerrainProbe(VkCommandBuffer cmd, VulkanContext &ctx)
     pc.screen = glm::vec4((float)ctx.swapExtent.width, (float)ctx.swapExtent.height, 0.0f, 0.0f);
     pc.obsECEFDir = glm::vec4(obsDir, obsHeightOffset);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, probePipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, probePipeLayout, 0, 1, &probeDescSet, 0, nullptr);
+    const VkDescriptorSet sets[2] = {probeDescSet, tcSet};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, probePipeLayout, 0, probeClip ? 2 : 1, sets, 0, nullptr);
     vkCmdPushConstants(cmd, probePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
     vkCmdDispatch(cmd, 1, 1, 1);
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};

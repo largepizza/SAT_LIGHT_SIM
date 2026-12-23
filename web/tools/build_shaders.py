@@ -612,7 +612,7 @@ def main():
     # The passes that stand things on the ground read it there too (the desktop's evaluate the detail or take the DEM).
     clip = ("terrain_clip_bake.comp", "terrain_raster.vert", "water_land.comp")
     jobs += [(s.replace(".comp", "_clip.comp"), s, ["-DTD_CLIPMAP"])
-             for s in ("city_sprites.comp", "bolt_ground.comp", "wildfire_ground.comp")]
+             for s in ("city_sprites.comp", "bolt_ground.comp", "wildfire_ground.comp", "terrain_probe.comp")]
     jobs.append(("city_sprites_sensor_clip.comp", "city_sprites.comp", ["-DCITY_SENSOR", "-DTD_CLIPMAP", "-DTD_CLIP_SET=2"]))
     jobs = [(n, s, d + ["-DTD_STREAM"] if "-DTD_CLIPMAP" in d or n in clip else d) for n, s, d in jobs]
     # The lightning pass's five jobs, a pipeline each (cloud_v2_lightning.comp CV2_LT_PART).

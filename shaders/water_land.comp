@@ -439,7 +439,9 @@ void main()
     uint  id   = gl_LocalInvocationIndex;
     ivec2 pix  = ivec2(gl_GlobalInvocationID.xy);
     gEyeH = terrainFrame.x + 2.0;
-    enuBasis(pc.obsECEFDir.xyz, eX, eY, eZ);
+    vec3 bX, bY, bZ;   // (WGSL takes no pointer to a module's variable for an out argument)
+    enuBasis(pc.obsECEFDir.xyz, bX, bY, bZ);
+    eX = bX, eY = bY, eZ = bZ;
     gBetaR = BETA_R_BASE * cloud.atmosRayleighGain;
     gBetaM = BETA_M_BASE * cloud.atmosMieGain;
     gSeen[id].foot = -1.0;

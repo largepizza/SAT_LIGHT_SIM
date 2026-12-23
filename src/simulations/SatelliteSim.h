@@ -9564,6 +9564,7 @@ private:
     VkDescriptorSet probeDescSet = VK_NULL_HANDLE;
     VkPipelineLayout probePipeLayout = VK_NULL_HANDLE;
     VkPipeline probePipeline = VK_NULL_HANDLE;
+    bool probeClip = false;   // terrain_probe_clip.comp: the clipmap's (streamed) ground
     VkBuffer probeBuf = VK_NULL_HANDLE;
     VmaAllocation probeMem = VK_NULL_HANDLE;
     void *probeMapped = nullptr;
