@@ -41,7 +41,8 @@ const char *fpsPopupName(int k)
 bool SatelliteSim::fpsLogicLive() const
 {
     // (The opening is normal play: the mode is live from its first frame, the cursor captured for a player.)
-    if (!fpsMode || cineActive())
+    // (On a phone there is no mouse to capture: fingers look, SatelliteSimTouch.cpp.)
+    if (!fpsMode || cineActive() || phone::active())
         return false;
     // An HQ photo never captures the cursor: a player gets menu mode meanwhile (the harness's FPS mode is logic only,
     // so it carries on there). A player's own video recording (F6) is their session: the mode stays live.
@@ -85,6 +86,8 @@ uint32_t SatelliteSim::fpsWindowMask() const
 
 void SatelliteSim::fpsSet(bool on, FpsWhy why)
 {
+    if (phone::active())
+        on = false;
     if (on == fpsMode)
         return;
     fpsMode = on;

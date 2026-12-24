@@ -980,6 +980,11 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
         // (camera.azDeg follows the heading: the camera rig publishes it with every change.)
     }
     dmx = dmy = 0.0f;
+    if (phone::active())
+    {
+        fpsSet(false, FpsWhy::Settings);
+        touchTick(dt); // the view's fingers and the phone's attitude (SatelliteSimTouch.cpp)
+    }
 
     const UIInput &inp = ui.input();
     // Text fields (2026-10-03): their per-frame strings, and the end-of-frame commit / lost-focus check on every
