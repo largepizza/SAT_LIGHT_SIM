@@ -163,9 +163,10 @@
   for (let most = 65536; !wasmMemory; most /= 2)
     try { wasmMemory = new WebAssembly.Memory({ initial: num('heap', light ? 192 : 768) * 16, maximum: most, shared: true }); }
     catch (e) { if (most <= 16384) return fail('This browser gives the app no memory: ' + e.message); }
-  // The phone's own maps (web/tools/phone_maps.py): smaller ones, and ASTC, the compression phones have.
+  // The phone's own maps (web/tools/phone_maps.py): smaller ones; and ASTC for whatever has no BC (WebGPU promises one of the
+  // two everywhere, and a published site has no other form of these maps: pack.py).
   const has = f => device.features.has('texture-compression-' + f);
-  const over = phone && q.get('maps') !== '0' ? ['phone/'].concat(has('astc') && !has('bc') ? 'phone.astc/' : []) : [];
+  const over = q.get('maps') === '0' ? [] : [...phone ? ['phone/'] : [], ...has('astc') && !has('bc') ? ['phone.astc/'] : []];
   Diag.step('program');
   window.Module = {
     canvas, arguments: args, wasmMemory, phone, satSafe: Sat.safe, satWorkers: num('workers', light ? 14 : 36), satCores: light ? 4 : 8, preinitializedWebGPUDevice: device,

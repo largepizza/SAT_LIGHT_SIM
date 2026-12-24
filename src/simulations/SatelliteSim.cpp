@@ -9665,7 +9665,10 @@ void SatelliteSim::setAudio(AudioSystem *audio)
     // (city sprites on the first frame, the fireballs on the first re-entry: ~15 ms each from the pipeline cache).
     {
         const auto t0 = std::chrono::steady_clock::now();
-        launchPrewarm();
+        // (a phone builds them behind the running app, the most urgent first, as after any jump in time: on its few
+        // cores all of them are many seconds of loading screen)
+        if (!phone::active())
+            launchPrewarm();
         updateStorms();   // the storm catalog: its climatology table, calibration and first bins (~150 ms)
         glfwJoystickPresent(GLFW_JOYSTICK_1); // (the first joystick query initialises the platform's joystick input)
         if (ctx_ && kesslerBuf != VK_NULL_HANDLE)

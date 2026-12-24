@@ -1,4 +1,7 @@
-// The development server: node web/tools/serve.js [build dir] [port]
+// The development server: node web/tools/serve.js [build dir] [port] [address]
+// It listens for this computer only. A phone on a USB cable reaches it all the same: `adb reverse tcp:8080 tcp:8080`, then
+// http://127.0.0.1:8080/ on the phone (web/MOBILE.md, "Trying it on a phone"). Another address (a network's) only when asked
+// for: everyone on that network can then read the site, and a phone's Chrome gives WebGPU and threads to https or 127.0.0.1 alone.
 // Serves web/page, the build's satlightsim.js/.wasm, and the runtime files straight from the repository, with the
 // headers threads need (COOP + COEP; BARE=1 in the environment leaves them out, for a plain static host). A packed site
 // (web/tools/pack.py) is served as it is. ITCH=1 serves it as itch.io does: in a frame of a page on another site, below a
@@ -8,7 +11,7 @@ const fs = require('fs'), path = require('path'), http = require('http');
 const PAGE = path.join(__dirname, '..', 'page');
 const ITCH = '/html/1/';
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.png': 'image/png' };
-exports.serve = (build, port = 0, on = {}) => new Promise((ok, no) => {
+exports.serve = (build, port = 0, on = {}, address = '127.0.0.1') => new Promise((ok, no) => {
   const packed = fs.existsSync(path.join(build, 'index.html'));
   const sources = packed ? {} : JSON.parse(fs.readFileSync(path.join(build, 'sources.json'), 'utf8'));
   const server = http.createServer((q, r) => {
@@ -64,9 +67,13 @@ exports.serve = (build, port = 0, on = {}) => new Promise((ok, no) => {
     fs.createReadStream(f).pipe(r);
   });
   server.on('error', no);
-  server.listen(port, '127.0.0.1', () => ok({ server, url: `http://127.0.0.1:${server.address().port}/` }));
+  server.listen(port, address, () => ok({ server, url: `http://${address === '0.0.0.0' ? '127.0.0.1' : address}:${server.address().port}/` }));
 });
 if (require.main === module) {
   const build = path.resolve(process.argv[2] || path.join(__dirname, '..', 'build'));
-  exports.serve(build, Number(process.argv[3] || 8080)).then(s => console.log(`Sat Light Sim: ${s.url}  (Ctrl+C stops it)`));
+  exports.serve(build, Number(process.argv[3] || 8080), {}, process.argv[4]).then(s => {
+    console.log(`Sat Light Sim: ${s.url}  (Ctrl+C stops it)`);
+    if (process.argv[4]) console.log(`Others on the network of ${process.argv[4]} can open it too.`);
+    else console.log(`A phone on a USB cable: adb reverse tcp:${new URL(s.url).port} tcp:${new URL(s.url).port}, then the same address on the phone.`);
+  });
 }

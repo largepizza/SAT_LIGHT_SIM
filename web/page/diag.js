@@ -81,10 +81,10 @@
         if (!b) return;
         if (b.name === 'copy') {
           try { await navigator.clipboard.writeText(body); b.textContent = 'Copied'; }
-          catch {      // (no permission: select it, for the browser's own Copy)
+          catch {      // (not allowed, as in a frame of another site: the old way, which works on what is selected)
             box.querySelector('details').open = true;
             getSelection().selectAllChildren(box.querySelector('pre'));
-            b.textContent = 'Selected: copy it from there';
+            b.textContent = document.execCommand('copy') ? 'Copied' : 'Selected: copy it from there';
           }
           return;
         }

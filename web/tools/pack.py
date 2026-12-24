@@ -21,6 +21,10 @@ from concurrent.futures import ProcessPoolExecutor
 PART = 20 << 20
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOCAL_ONLY = ("test_noise/",)
+# The maps as pictures, for a device with neither BC nor ASTC textures: WebGPU has none. Left out (36 MB) where the other two
+# forms are there (phone.astc/: web/tools/phone_maps.py, with its encoder installed).
+BLOCKS = {"8k_earth_daymap.jpg": "bc7", "8k_earth_nightmap.jpg": "bc7", "8k_earth_clouds.jpg": "bc4", "city_day_detail.jpg": "bc7",
+          "city_night_detail.jpg": "bc7", "planet_maps.rgba8": "bc7"}
 FORMAT = "deflate-raw"                                                      # another one here packs everything anew
 ITCH_MB, ITCH_FILES, ITCH_FILE_MB, ITCH_PATH = 500, 1000, 200, 240          # https://itch.io/docs/creators/html5
 
@@ -50,6 +54,13 @@ def main():
     build, out = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
     with open(os.path.join(build, "sources.json")) as f:
         sources = {k: v for k, v in json.load(f).items() if not k.startswith(LOCAL_ONLY)}
+    for f, ext in BLOCKS.items():
+        other = "assets/textures/" + f.rsplit(".", 1)[0] + "." + ext
+        if other in sources and "phone.astc/" + other in sources:
+            for folder in ("", "phone/"):
+                sources.pop(folder + "assets/textures/" + f, None)
+    if not any(k.startswith("phone.astc/") for k in sources):
+        print("pack: no maps in ASTC (pip install astc-encoder-py archspec, then web/tools/build.py --only files): phones without BC get the .jpg ones")
     if not os.path.exists(os.path.join(HERE, "..", "fonts", "ui.ttf")):
         print("pack: web/fonts/ui.ttf is missing. The font lent for local tests must not be published.")
         if "--test" not in sys.argv:
