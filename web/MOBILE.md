@@ -61,7 +61,8 @@ The same phone with `mobile/boot`'s memory work (ee898a95), log `E:/mobiletmp/ph
   (`touchClaim`), and a sideways move starts on a `TouchZone::Slide` (sliders). `TouchZone::Press` presses at once. The
   stick and the climb, boost buttons own their fingers (`touchOwn`), so any number of them work beside a finger that looks.
 - **At rest** the time bar and the menu button fade 5 s after the last touch. A tap on empty sky closes the sheet, else
-  hides or brings back everything: whoever picks in the sky calls `phoneSkyTap(picked)`.
+  hides or brings back everything: whoever picks in the sky calls `phoneSkyTap(picked)`. It goes by how the bar stood when the
+  finger came down (a tap is known 0.3 s late). A tap where the faded bar was brings it back and picks nothing.
 - **The sheet** has one page at a time (menu, places, time, view, constellations, selection) and three heights; a flick goes
   to the next one, a downward flick at peek closes it. It is at the bottom in portrait, at the right in landscape. A new
   selection opens its page at peek; closing that leaves a chip with the name.
@@ -138,7 +139,8 @@ settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed ter
 **What makes it so** (a change that undoes one of these is felt on a phone only):
 
 - `Sat.phone` (`page/diag.js`) is known before the program starts; `phone::active()` reads it. 192 MB of wasm memory at the
-  start instead of 768, 14 workers instead of 36, 4 threads a burst instead of 8, 2 pipelines compiled at a time.
+  start instead of 768, 22 workers instead of 36 (the first frame asks for 19 at once: with 14 it logged "thread pool is exhausted", and a burst that is
+  joined while a worker is missing never ends), 4 threads a burst instead of 8, 2 pipelines compiled at a time.
 - **The phone's own maps** (`tools/phone_maps.py`, part of `build.py`; nothing committed): `phone/` lies over the app's files on a
   phone, one mip level smaller (elevation 7,500 wide: the streamed tiles have the detail); `phone.astc/` over that on a device
   without BC textures. The ASTC set needs `pip install astc-encoder-py archspec`. Streamed pictures of the ground are packed

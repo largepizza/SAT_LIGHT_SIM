@@ -114,7 +114,7 @@
       const caps = () => { try { return FS.readdir('/run/out/captures'); } catch (e) { return []; } };
       for (let i = 0; i < 200; i++) {
         const c = caps(), has = new Set(c);
-        if (c.every(f => !f.endsWith('.json') || f.endsWith('.state.json') || has.has(f.replace(/json$/, 'png')))) break;
+        if (c.every(f => !f.endsWith('.json') || /\.(state|layout)\.json$/.test(f) || has.has(f.replace(/json$/, 'png')))) break;
         await sleep(50);
       }
       await sleep(50);
@@ -173,7 +173,7 @@
   const over = q.get('maps') === '0' ? [] : [...phone ? ['phone/'] : [], ...has('astc') && !has('bc') ? ['phone.astc/'] : []];
   Diag.step('program');
   window.Module = {
-    canvas, arguments: args, wasmMemory, phone, satSafe: Sat.safe, satWorkers: num('workers', light ? 14 : 36), satCores: light ? 4 : 8, preinitializedWebGPUDevice: device,
+    canvas, arguments: args, wasmMemory, phone, satSafe: Sat.safe, satWorkers: num('workers', light ? 22 : 36), satCores: light ? 4 : 8, preinitializedWebGPUDevice: device,
     webgpuAdapterInfo: adapter.info, vkwTrace: +q.get('trace') || 0, vkwTextures: +q.get('textures') || 0,
     vkwPrewarm: q.has('prewarm') ? +q.get('prewarm') : software ? 0 : light ? 2 : Math.min(8, Math.max(4, Math.round((navigator.hardwareConcurrency || 8) / 2))),   // (more only slow each other down: README)
     // (below 23 textures a shader the app has no terrain clipmap, and runs the shaders without it)

@@ -72,6 +72,7 @@ struct SatelliteSim::PhoneUi
     float idle = 0;
     bool hidden = false;               // by a tap on the empty sky: everything goes, the flying controls too
     float barY = 0;                    // 0 shown .. 1 gone below the edge
+    bool touching = false, barWas = true; // a finger is down; the bar was up when it came down
     bool fly = false;
     // flying
     int stickId = -999;
@@ -152,6 +153,8 @@ void SatelliteSim::phoneBegin(const UIInput &inp, UIRenderer &ui, float dt)
     P.obs0 = glm::dvec3(obsDir); P.fwd0 = camFwd; P.ride0 = followActive; P.track0 = trackActive;
 
     const bool touching = !phone::touches().empty() || inp.lmbDown;
+    if (touching && !P.touching) P.barWas = P.barY < 0.5f;
+    P.touching = touching;
     P.idle = touching ? 0.0f : P.idle + dt;
 }
 
@@ -261,7 +264,19 @@ void SatelliteSim::phoneSkyTap(bool picked)
         return;
     }
     if (P.page != kNone && P.target > 0.0f) { P.target = 0.0f; return; } // the first tap on the sky puts the sheet away
-    P.hidden = P.barY < 0.5f;
+    P.hidden = P.barWas; // (not where it is now: a tap on the sky is known 0.3 s late, and the finger had called it back)
+}
+
+// A thumb goes to the menu button from memory: that must not select the star behind it.
+bool SatelliteSim::phoneFadedBarTap(float x, float y)
+{
+    PhoneUi &P = phoneUi();
+    const float room = P.W - P.L - P.R, w = std::min(room - 2 * kEdge, 440.0f), x0 = P.L + (room - w) * 0.5f;
+    if (P.barWas || !P.stack.empty() || (P.page != kNone && P.target > 0.0f) || x < x0 || x > x0 + w || y < P.H - P.B - kEdge - kBarH)
+        return false;
+    P.hidden = false;
+    P.idle = 0.0f;
+    return true;
 }
 
 void SatelliteSim::phoneSelection(const char (*lines)[kSelInfoLineLen], bool satellite, bool canTrack, bool onScreen)
@@ -814,7 +829,7 @@ void SatelliteSim::phonePageMenu(const UIInput &inp, UIRenderer &ui)
     static const int icons[] = {kIcSearch, kIcBookmark, kIcSkyEvents, kIcMissions, kIcTrack, kIcPlay, kIcView, kIcStats, kIcCamera, kIcPhoto, kIcWeather, kIcSettings};
     const char *labels[] = {tx(Txt::PhTilePlaces), tx(Txt::PhTileBookmarks), tx(Txt::PhTileSky), tx(Txt::PhTileMissions), tx(Txt::PhTileConst), tx(Txt::PhTileTime),
                             tx(Txt::PhTileView), tx(Txt::PhTileStats), tx(Txt::PhTilePicture), tx(Txt::PhTileHq), tx(Txt::PhTileWeather), tx(Txt::PhTileSettings)};
-    const int c = phoneGrid(inp, ui, "PhTile", icons, labels, 12, 3, 72.0f, -1, weatherUnavailable() ? 1u << 10 : 0u);
+    const int c = phoneGrid(inp, ui, "PhTile", icons, labels, 12, phoneUi().land ? 4 : 3, 72.0f, -1, /* (on its side all three rows fit) */ weatherUnavailable() ? 1u << 10 : 0u);
     const auto window = [&](WindowChrome &w) { w.open = true; phoneUi().target = 0.0f; };
     switch (c)
     {
@@ -981,7 +996,9 @@ void SatelliteSim::phonePageTime(const UIInput &inp, UIRenderer &ui)
 void SatelliteSim::phonePageView(const UIInput &inp, UIRenderer &ui)
 {
     PhoneUi &P = phoneUi();
-    phoneSlider(inp, ui, CLAY_ID("PhFov"), tx(Txt::PhLblFov), camera.fovYDeg, camera.kMinFovDeg, camera.kMaxFovDeg, 1.0f, "%.1f", true);
+    float fov = shortFov(camera.fovYDeg); // (the shorter side's, as it is saved: it stays when the phone is turned)
+    if (phoneSlider(inp, ui, CLAY_ID("PhFov"), tx(Txt::PhLblFov), fov, camera.kMinFovDeg, std::max(shortFov(camera.kMaxFovDeg), fov), 1.0f, "%.1f", true))
+        camera.fovYDeg = std::clamp(viewFov(fov), camera.kMinFovDeg, camera.kMaxFovDeg);
     phoneSlider(inp, ui, CLAY_ID("PhExposure"), tx(Txt::PhLblExposure), cv2ExposureEV, -3.0f, 3.0f, 0.1f, "%+.1f", false, 0.0f);
     bool autoOn = cv2AutoExposure > 0.01f;
     if (autoOn) hudAutoExpSaved_ = cv2AutoExposure;

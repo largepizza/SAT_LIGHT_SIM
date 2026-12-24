@@ -250,6 +250,11 @@ void SatelliteSim::touchTap(const glm::vec2 &p)
     TouchCam &t = touchCam();
     const double now = phone::clock();
     const float d = phone::density();
+    if (phoneFadedBarTap(p.x / d, p.y / d))
+    {
+        t.last = "bar";
+        return;
+    }
     const bool twice = now - t.tapT < kTwiceS && glm::length(p - t.tapAt) < 30.0f * d;
     t.tapT = now;
     t.tapAt = p;

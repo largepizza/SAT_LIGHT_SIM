@@ -12041,6 +12041,7 @@ private:
     // buildSelectedSatPanel hands over what it found instead of drawing its panel.
     void phoneSelection(const char (*lines)[kSelInfoLineLen], bool satellite, bool canTrack, bool onScreen);
     void phoneSkyTap(bool picked);     // a tap on the sky, after its pick: opens the selection, or tucks things away
+    bool phoneFadedBarTap(float x, float y); // (layout units) a tap where the faded time bar was: brings it back, picks nothing
     bool phoneBack();                  // the phone's Back: closes one thing; false: nothing was open
     bool phoneWindowRect(WindowChrome &chrome); // buildResizableWindow: fills the screen; false: another window is over it
     void phoneOpenPage(int page);
