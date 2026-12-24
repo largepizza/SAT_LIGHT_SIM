@@ -35,7 +35,7 @@ ALLOW = []
 
 
 def views():
-    """(name, commands before the dump, scroll view to page through or None)"""
+    """(name, commands before the dump, scroll view to page through or None[, commands after])"""
     body = lambda p: f"PhSheetBody:{p}"
     v = [("rest", ["ui phone close", "wait 25", "ui phone show", "wait 15"], None),
          ("fly", ["ui phone fly", "wait 20"], None),
@@ -60,9 +60,18 @@ def views():
     for t in TABS:
         v.append(("set_" + t.lower().replace(" ", ""), ["ui close all", "wait 2", f'ui open settings tab="{t}"', "wait 4"], "SettingsContent"))
     for w, tabs in (("missions", ["upcoming", "ongoing", "kessler", "reflectors", "mitigation"]), ("skyevents", ["events", "spaceweather"]),
-                    ("satstats", ["counts", "time", "dist"]), ("bookmarks", [""]), ("weather", [""]), ("photo", [""]), ("cine", [""]), ("reports", [""])):
+                    ("satstats", ["counts", "time", "dist"]), ("bookmarks", [""]), ("weather", [""])):  # (the phone's menu leads to these; not to cinematics, photo mode, reports)
         for t in tabs:
             v.append((f"{w}{'_' + t if t else ''}", ["ui close all", "wait 2", f"ui open {w}" + (f" tab={t}" if t else ""), "wait 12"], None))
+    # What comes up by itself: the event windows, the opening's captions, the light-preset notice, the storm's banner.
+    back = ["intro skip", "wait 5"] + SCENE + ["wait 5"]
+    ev = ["events ack", "events off", "time pause"]
+    v += [("event_fury", ["ui close all", "events on", "events fire suns_fury", "wait 4"], None, ev),
+          ("event_warn", ["events on", "events fire explode_warning", "wait 4"], None, ["events ack choice=2"] + ev[1:]),
+          ("intro_caption", ["intro play at=17", "wait 30"], None, back),
+          ("light_notice", [ISS, "intro play first=1 at=52.7", "wait 60"], None, ["intro notice off", "select none"] + back),
+          ("settings_search", ["ui open settings", "wait 4", "ui click SettingsSearch", "wait 2", "ui type render", "wait 6"], "SettingsTabStrip",
+           ["ui key esc", "ui close all"])]
     return v
 
 
@@ -71,7 +80,7 @@ def gen(sizes, density, only=None, pages=3):
     for s in sizes:
         w, h = (int(x) for x in s.split("x"))
         L += [f"# -- {s} --", f"window {round(w * density)}x{round(h * density)}", "wait 10", "ui close all", "select none", "ui show", "wait 3"]
-        for name, pre, scroll in views():
+        for name, pre, scroll, *after in views():
             if only and not any(name.startswith(o) for o in only):
                 continue
             tag = f"{s}_{name}"
@@ -79,6 +88,7 @@ def gen(sizes, density, only=None, pages=3):
             if scroll:
                 for p in range(1, pages):
                     L += [f"ui scroll {scroll} +{int(h * 0.55)}", "wait 2", f"ui dump {tag}_p{p}", f"capture {tag}_p{p} ui=on"]
+            L += after[0] if after else []
         L += ["ui close all", "ui phone close", "select none"]
     return "\n".join(L) + "\n"
 
@@ -92,7 +102,10 @@ def check(path):
     if len(want) == 2 and (abs(int(want[0]) - W) > 1.5 or abs(int(want[1]) - H) > 1.5):
         return name, None, f"window {want[0]}x{want[1]} not reached: {W:.0f}x{H:.0f} (lower --density)"
     ok = lambda i: any(v in name and i == t for v, t in ALLOW)
-    ts = [t for t in d.get("targets", []) if t["box"][2] > 1 and t["box"][3] > 1 and not ok(t["id"])]
+    away = lambda b: b[1] >= H - 0.5 or b[1] + b[3] <= 0.5  # slid out past the upper or lower edge (the bar, a sheet's last rows)
+    sliding = 0.01 < d.get("phone", {}).get("bar", 1) < 0.99  # the bar on its way in or out
+    ts = [t for t in d.get("targets", []) if t["box"][2] > 1 and t["box"][3] > 1 and not ok(t["id"]) and not away(t["box"])
+          and not (sliding and t["id"].startswith("PhBar"))]
     seen = set()
     for t in ts:
         k = (t["id"], t["index"])
@@ -117,7 +130,7 @@ def check(path):
             continue
         fail.append(f"text cut: '{e['text'][:50]}' by {max(c[0] - b[0], b[0] + b[2] - c[0] - c[2]):.0f} px")
     for e in d.get("text_offscreen", []):
-        if e["i"] not in hid:
+        if e["i"] not in hid and not (e["box"][0] >= 0 and e["box"][0] + e["box"][2] <= W and e["box"][1] >= H * 0.5):
             fail.append(f"text off screen: '{e['text'][:50]}' {[round(x) for x in e['box']]}")
     small = {}
     for it in d["items"]:

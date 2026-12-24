@@ -773,6 +773,8 @@ void SatelliteSim::buildKesslerTrackerTab(const UIInput &inp, UIRenderer &ui, fl
     const Clay_ElementData gd = Clay_GetElementData(gid);
     const bool gOk = gd.found && gd.boundingBox.width > 1.0f;
     trHoverMarker = -1;
+    if (phone::active())
+        ui.touchZone(UIRenderer::TouchZone::Slide, gd);
     if (gOk)
     {
         const float mx = (inp.mouseX - gd.boundingBox.x) / gd.boundingBox.width;

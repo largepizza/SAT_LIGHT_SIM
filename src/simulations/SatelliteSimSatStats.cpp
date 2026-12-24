@@ -1524,7 +1524,7 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
             // ── 1. Underline Tab Strip + Pin Baseline (and Export on Counts tab) ─────────
             constexpr const char *kTabs[3] = {"Counts", "Over Time", "Distribution"};
             if (int t = uiTabs(inp, ui, "SSTab", kTabs, 3, st.tab, [&]() {
-                    if (st.tab == 0)
+                    if (st.tab == 0 && !phone::active())
                     {
                         if (uiButton(inp, ui, "SSExpCsv", 0, "CSV",
                                      "Export snapshot CSV to user_data/exports/", false, st.hasLive))
@@ -1533,7 +1533,7 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                                      "Export full snapshot JSON to user_data/exports/", false, st.hasLive))
                             doJson = true;
                     }
-                    if (uiButton(inp, ui, "SSPinBtn", 0, st.hasBaseline ? "Unpin" : "Pin Base",
+                    if (!phoneNarrow() && uiButton(inp, ui, "SSPinBtn", 0, st.hasBaseline ? "Unpin" : "Pin Base",
                                  "Pin current snapshot & curve for A/B comparison deltas", st.hasBaseline, st.hasLive))
                         satStatsPinBaseline(st.hasBaseline);
                 }); t >= 0)
@@ -1546,7 +1546,7 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                  {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
                              .childGap = 6,
                              .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                             .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                             .layoutDirection = phoneNarrow() ? CLAY_TOP_TO_BOTTOM : CLAY_LEFT_TO_RIGHT}})
             {
                 constexpr const char *kModes[2] = {"Phys V", "Sky"};
                 constexpr const char *kModeTips[2] = {
@@ -1602,7 +1602,9 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                     }
                 }
                 const float magFrac = std::clamp((st.magThresh + 3.5f) / 15.0f, 0.0f, 1.0f);
-                const float barH = std::max(20.0f, (float)fs(20));
+                const float barH = touchMin(std::max(20.0f, (float)fs(20)));
+                if (phone::active() && md.found)
+                    ui.touchZone(UIRenderer::TouchZone::Slide, md.boundingBox.x, md.boundingBox.y, md.boundingBox.width, md.boundingBox.height);
                 CLAY(CLAY_ID("SSMagWrap"),
                      {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(barH)},
                                  .childGap = 2,
@@ -1679,7 +1681,7 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                      (st.hasLive && liveM.trailsPerExp[st.instIdx] >= 1.0) ? Pal::textWarn : Pal::volValue,
                      Pal::textDim, {0, 0, 0, 0}, true, true},
                 };
-                if (uiMetricStrip(inp, ui, "SSKpi", metrics, 4) == 3)
+                if (!(phone::active() && inp.screenH < 480.0f) && uiMetricStrip(inp, ui, "SSKpi", metrics, 4) == 3) // (no room on a phone's side)
                     st.instIdx = (st.instIdx + 1) % 4;
             }
 
@@ -1690,7 +1692,7 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                      {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
                                  .childGap = 8,
                                  .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                 .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                                 .layoutDirection = phoneNarrow() ? CLAY_TOP_TO_BOTTOM : CLAY_LEFT_TO_RIGHT}})
                 {
                     constexpr const char *kGrpLbl[2] = {"Constellation", "Category"};
                     if (int g = uiSegmented(inp, ui, "SSGrpSeg", kGrpLbl, nullptr, 2, st.groupMode); g >= 0)
@@ -1720,8 +1722,9 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                 cols[colCount++] = {"Lit", colW, true, true, true};
                 const int peakColIdx = colCount;
                 cols[colCount++] = {"Peak", colW, true, true, true};
-                const int medColIdx = colCount;
-                cols[colCount++] = {"Med", colW, true, true, true};
+                const int medColIdx = phoneNarrow() ? 99 : colCount;
+                if (!phoneNarrow())
+                    cols[colCount++] = {"Med", colW, true, true, true};
 
                 CLAY(CLAY_ID("SSCountsHdrWrap"),
                      {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .padding = {0, 8, 0, 0}}})
@@ -1777,7 +1780,7 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                         text("No enabled satellites above horizon.", Pal::textDim, 11);
                     else
                     {
-                        const int maxNameChars = std::max(14, (int)((satStatsChrome.w - (st.hasBaseline ? 290.0f : 245.0f)) / std::max(5.5f, (float)fs(11) * 0.56f)));
+                        const int maxNameChars = std::max(14, (int)((satStatsChrome.w - (st.hasBaseline ? 290.0f : phoneNarrow() ? 215.0f : 245.0f)) / std::max(5.5f, (float)fs(11) * 0.56f)));
                         for (int idx = 0; idx < (int)rows.size(); ++idx)
                         {
                             const TableRow &r = rows[(size_t)idx];
@@ -1801,7 +1804,8 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                             cells[ci++] = {uiKitStr("%u", r.sunlit), Pal::textDim, -1.0f, {}, true};
                             cells[ci++] = {std::isfinite(r.peakMag) ? uiKitStr("%.1f", r.peakMag) : "-",
                                            (std::isfinite(r.peakMag) && r.peakMag <= 0.0f) ? Pal::textWarn : Pal::volValue, -1.0f, {}, false};
-                            cells[ci++] = {std::isfinite(r.medianMag) ? uiKitStr("%.1f", r.medianMag) : "-", Pal::textDim, -1.0f, {}, true};
+                            if (!phoneNarrow())
+                                cells[ci++] = {std::isfinite(r.medianMag) ? uiKitStr("%.1f", r.medianMag) : "-", Pal::textDim, -1.0f, {}, true};
 
                             // Structured multi-line tooltip (zero pipe strings).
                             const char *p90s = std::isfinite(r.p90Mag) ? uiKitStr("%.1f", r.p90Mag) : "-";
@@ -1839,7 +1843,7 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                      {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
                                  .childGap = 6,
                                  .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                 .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                                 .layoutDirection = phoneNarrow() ? CLAY_TOP_TO_BOTTOM : CLAY_LEFT_TO_RIGHT}})
                 {
                     constexpr const char *kWinLbl[4] = {"Live", "Night", "24h", "Solstices"};
                     constexpr const char *kWinTip[4] = {
@@ -2157,10 +2161,11 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                     curveActs[nCurveActs++] = {"Rerun", "Re-run GPU time-window sweep at current observer & roster",
                                                nullptr, kUiIconRetrace, false, !st.sweepRunning, false};
                 }
-                const int csvActIdx = nCurveActs;
-                curveActs[nCurveActs++] = {"Csv", "Export time-series CSV to user_data/exports/", "CSV", kUiIconExport, false, st.hasLive, false};
-                const int jsonActIdx = nCurveActs;
-                curveActs[nCurveActs++] = {"Json", "Export full snapshot & sweep JSON", "JSON", -1, false, st.hasLive, false};
+                const bool exports = !phone::active(); // (files beside the app)
+                const int csvActIdx = exports ? nCurveActs : 98;
+                if (exports) curveActs[nCurveActs++] = {"Csv", "Export time-series CSV to user_data/exports/", "CSV", kUiIconExport, false, st.hasLive, false};
+                const int jsonActIdx = exports ? nCurveActs : 99;
+                if (exports) curveActs[nCurveActs++] = {"Json", "Export full snapshot & sweep JSON", "JSON", -1, false, st.hasLive, false};
 
                 PlotWidgetConfig pcfg{};
                 pcfg.idKey = "SSCurvePlotV2";
@@ -2201,8 +2206,8 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                 {
                     satStatsStartSweep(st.curveMode);
                 }
-                if (curveActs[csvActIdx].clicked)  doCsv = true;
-                if (curveActs[jsonActIdx].clicked) doJson = true;
+                if (exports && curveActs[csvActIdx].clicked)  doCsv = true;
+                if (exports && curveActs[jsonActIdx].clicked) doJson = true;
             }
 
             // ── Tab 2: Magnitude Distribution, Sky Zones & Instruments ───────────────────
@@ -2322,7 +2327,7 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                 dcfg.showLegend = false;
                 dcfg.icons = plotWidgetIcons();
                 dcfg.cornerActions = distActs;
-                dcfg.cornerActionCount = 2;
+                dcfg.cornerActionCount = phone::active() ? 0 : 2;
                 dcfg.onRefDrag = [&st](int refIdx, double newPos) {
                     if (refIdx == 1)
                         st.magThresh = std::clamp((float)std::round(newPos * 2.0) * 0.5f, -3.5f, 11.5f);

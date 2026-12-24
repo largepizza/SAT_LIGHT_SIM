@@ -545,7 +545,7 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                 CLAY(CLAY_ID("MsTabs"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
                                                     .childGap = 4,
                                                     .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                                    .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                                                    .layoutDirection = phoneNarrow(700.0f) ? CLAY_TOP_TO_BOTTOM : CLAY_LEFT_TO_RIGHT}})
                 {
                     static const char *kTabs[] = {tx(Txt::OptUpcoming), tx(Txt::OptOngoing), tx(Txt::OptKessler),
                                                   tx(Txt::OptMsTabReflectors), tx(Txt::OptMsTabMitigation)};
@@ -554,10 +554,15 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                                                   tx(Txt::TipMsTabKessler),
                                                   tx(Txt::TipMsTabReflectors),
                                                   tx(Txt::TipMsTabMitigation)};
-                    for (int i = 0; i < 5; ++i)
+                    if (phoneNarrow(700.0f))
+                    {
+                        if (const int t = phoneGrid(inp, ui, "MsTab", nullptr, kTabs, 5, 3, 44.0f, msTab); t >= 0)
+                            msTab = t;
+                    }
+                    else for (int i = 0; i < 5; ++i)
                         if (uiButton(inp, ui, "MsTab", i, kTabs[i], kTips[i], msTab == i))
                             msTab = i;
-                    CLAY(CLAY_ID("MsTabsGap"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}}) {}
+                    CLAY(CLAY_ID("MsTabsGap"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(0)}}}) {}
                     char u[48];
                     fmtUtcShort(now, u, sizeof(u));
                     text(msStr(tx(Txt::FmtNow), u), Pal::textDim, 11);
