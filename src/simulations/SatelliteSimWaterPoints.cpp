@@ -277,8 +277,8 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
 // Inside the glare sum's render pass.
 void SatelliteSim::recordWaterPointsDraw(VkCommandBuffer cmd, VulkanContext &ctx)
 {
-    const VkViewport vp{0, 0, (float)ctx.swapExtent.width, (float)ctx.swapExtent.height, 0, 1};
-    const VkRect2D sc{{0, 0}, ctx.swapExtent};
+    const VkViewport vp{0, 0, (float)glareExtent.width, (float)glareExtent.height, 0, 1}; // (glareAccumImg)
+    const VkRect2D sc{{0, 0}, glareExtent};
     const VkDescriptorSet sets[2] = {descSet, waterPointsSet};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, waterPointsDraw);
     vkCmdSetViewport(cmd, 0, 1, &vp);

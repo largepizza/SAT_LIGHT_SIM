@@ -18,13 +18,29 @@ EM_ASYNC_JS(void, vkw_next_frame_js, (), {
     await new Promise(r => { let done = false; const f = () => { if (!done) { done = true; r(); } };
         requestAnimationFrame(f); if (document.hidden) setTimeout(f, 100); });
 });
+// A phone's frames, once the app runs (App::mainLoop sets the interval; 0 before): the first of the display's frames that
+// is `ms` after the last one shown, so 30 a second is every second frame of a 60-Hz screen and every fourth of a 120-Hz one.
+// A touch takes the next one. Hidden, the page gets no frames and nothing runs until it is looked at again.
+EM_ASYNC_JS(void, vkw_paced_frame_js, (double ms), {
+    const M = Module;
+    if (!M.vkwPace) {
+        M.vkwPace = { last: 0, wake: false };
+        for (const e of ['pointerdown', 'touchstart', 'keydown', 'wheel']) addEventListener(e, () => { M.vkwPace.wake = true; }, { capture: true, passive: true });
+    }
+    await new Promise(r => { const p = M.vkwPace, f = t => {
+        if (!p.wake && t - p.last < ms - 4) { requestAnimationFrame(f); return; }
+        p.wake = false, p.last = t, r(); };
+        requestAnimationFrame(f); });
+});
 // Set while main()'s stack is suspended: whatever runs then is an event handler, which cannot suspend. Counted here, on
 // main()'s own stack: in JavaScript the count fell when the promise was settled, a moment before main() ran again, and a
 // handler in that gap took itself for main().
 static int suspended = 0;
 struct Suspend { Suspend() { ++suspended; } ~Suspend() { --suspended; } };
 extern "C" void vkw_yield() { Suspend s; vkw_yield_js(); }
-extern "C" void vkw_next_frame() { Suspend s; vkw_next_frame_js(); }
+static double paceMs = 0;
+extern "C" void vkw_frame_interval(double ms) { paceMs = ms; }
+extern "C" void vkw_next_frame() { Suspend s; if (paceMs > 0) vkw_paced_frame_js(paceMs); else vkw_next_frame_js(); }
 extern "C" int vkw_can_suspend() { return suspended == 0; }
 // Opening a file that is still to be fetched suspends too (page/files.js).
 extern "C" int __real___syscall_openat(int dirfd, intptr_t path, int flags, ...);

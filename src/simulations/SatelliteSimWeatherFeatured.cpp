@@ -503,7 +503,7 @@ bool SatelliteSim::weatherFeaturedAct(int slot, int act, std::string &msg)
         obsHeightOffset = std::max(0.0f, cpuTerrainHeightM(obsLatDeg, obsLonDeg)) + (float)altAglM;
         const glm::dvec3 oEast = glm::normalize(glm::cross(glm::dvec3(0, 0, 1), oe) + glm::dvec3(1e-12, 0, 0)), oNorth = glm::cross(oe, oEast);
         const glm::dvec3 to3 = target - oe * glm::dot(target, oe);
-        camera.fovYDeg = std::max(camera.fovYDeg, 60.0f);
+        camera.fovYDeg = std::max(camera.fovYDeg, viewFov(60.0f));
         aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(to3, oEast), glm::dot(to3, oNorth))), el);
         skyTaaHistValid = false;
         cv2HistoryValid = false;
@@ -549,7 +549,7 @@ bool SatelliteSim::weatherFeaturedAct(int slot, int act, std::string &msg)
         const double D = aloft ? 9000.0 : 6000.0;
         const glm::dvec3 oe = glm::normalize(q.dir + q.out * (D / kRe));
         placeLooking(oe, aloft ? 2000.0 : 2.0, q.dir, aloft ? -6.0f : 6.0f);
-        camera.fovYDeg = 70.0f;
+        camera.fovYDeg = viewFov(70.0f);
         updatePositions(tW);
         msg = std::string(tx(Txt::TxtAHaboobsDustWallOver)) + wx::biomeName(biomeMap.at(latOf(q.dir), lonOf(q.dir))) +
               (aloft ? tx(Txt::TxtKmAwaySeenFrom2) : tx(Txt::TxtKmAwayAndComingToward));

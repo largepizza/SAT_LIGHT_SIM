@@ -53,7 +53,7 @@ layout(push_constant) uniform PC {
     float glareThreshold;
     float modelGlareGain; // photometry.model_glare (0..4; 1.0 = exact sprite continuity)
     float exposure;
-    float pad0;
+    float invPxScale; // glare sizes are in monitor pixels (SatelliteSim::pxScale)
 } pc;
 
 float glareLogB(float flare)
@@ -102,7 +102,7 @@ void main()
     float cm = max(max(col.r, col.g), max(col.b, 1e-6));
     col /= cm;
 
-    float srcRadPx = sqrt(float(acc.areaPx) / 3.14159265);
+    float srcRadPx = sqrt(float(acc.areaPx) / 3.14159265) * pc.invPxScale;
     float packedA  = floor(clamp(srcRadPx, 0.0, 4095.0) + 0.5) + clamp(gainScale / 16.0, 1e-4, 0.999);
     float rangeM   = length(inst.origin.xyz);
 

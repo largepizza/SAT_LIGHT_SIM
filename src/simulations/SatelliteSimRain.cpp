@@ -263,7 +263,7 @@ void SatelliteSim::recordRainParticles(VkCommandBuffer cmd, VulkanContext &ctx, 
     // available — the sky TAA resolved this frame, so the frame the particles are drawn over is in
     // skyTaaHistColor[skyTaaHist] — and 8 which of the two history images that is.
     uint32_t bits = (mode == 2 ? 1u : 0u) | (manualDepth ? 2u : 0u);
-    if (skyTaaUsedThisFrame && skyTaaHistColorView[0] && skyTaaHistColorView[1])
+    if (skyTaaUsedThisFrame && skyTaaOutScale_ >= 0.999f && skyTaaHistColorView[0] && skyTaaHistColorView[1])
         bits |= 4u | (skyTaaHist ? 8u : 0u);
     pc.obsECEFDir = glm::vec4(obsDir, (float)bits);
 

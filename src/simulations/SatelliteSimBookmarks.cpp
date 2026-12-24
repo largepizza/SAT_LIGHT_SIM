@@ -261,7 +261,7 @@ void SatelliteSim::bookmarkUpdate(int i)
     b.heightM = obsHeightOffset;
     b.az = camera.azDeg;
     b.el = camera.elDeg;
-    b.fov = camera.fovYDeg;
+    b.fov = shortFov(camera.fovYDeg);
     b.hasDrift = true;
     b.driftPhase = cloudDriftPhase();
     b.driftRate = cloudDriftRate;
@@ -300,7 +300,7 @@ void SatelliteSim::bookmarkGo(int i)
     simSecInDay = b.simT - days * 86400.0;
     camSetEyeDir(glm::dvec3(b.obsDir));
     obsHeightOffset = b.heightM;
-    camera.fovYDeg = glm::clamp(b.fov, SkyCamera::kMinFovDeg, SkyCamera::kMaxFovDeg);
+    camera.fovYDeg = glm::clamp(viewFov(b.fov), SkyCamera::kMinFovDeg, SkyCamera::kMaxFovDeg);
     aimCameraAzEl(b.az, b.el);
     if (b.hasDrift)
     {

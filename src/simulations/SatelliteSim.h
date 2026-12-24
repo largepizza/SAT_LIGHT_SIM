@@ -422,8 +422,9 @@ struct OrbitLinePC
     glm::vec4 obsEci;     // xyz the observer (ECI, m), w the sun-synchronous node advance since the anchor (rad)
     glm::vec4 proj;       // tan(fovY / 2), aspect, target width, height (px)
     glm::vec4 misc;       // segments per ring, opacity, fade start (m), fade end (m; 0 = none)
+    glm::vec4 wide;       // x = half the line's width (px) where it is drawn as a ribbon (orbitLineRibbon_), else 0
 };
-static_assert(sizeof(OrbitLinePC) == 112, "OrbitLinePC layout mismatch");
+static_assert(sizeof(OrbitLinePC) == 128, "OrbitLinePC layout mismatch");
 
 // A roster set a player can switch to (Settings > Constellations, harness `roster set`): the main roster ("" id)
 // and one per file in <exe dir>/constellation_sets.
@@ -609,8 +610,9 @@ struct GpuPointStyle
     // stride 16). skyGate: x = on, y = the pristine limit as a magnitude, z = mu0, w = the elevation span.
     glm::vec4 skyGate;
     glm::vec4 skyGateGrid[207]; // ceil(25 x 33 / 4)
+    glm::vec4 px; // x = SatelliteSim::pxScale(), the pixels that cover one of a desktop monitor's
 };
-static_assert(sizeof(GpuPointStyle) == 48 + 207 * 16, "GpuPointStyle layout mismatch");
+static_assert(sizeof(GpuPointStyle) == 48 + 208 * 16, "GpuPointStyle layout mismatch");
 inline constexpr int kSkyGateGu = 24, kSkyGateGa = 32;
 static_assert((kSkyGateGu + 1) * (kSkyGateGa + 1) <= 207 * 4, "skyGateGrid too small");
 
@@ -1650,8 +1652,9 @@ static_assert(sizeof(FlareBlurPC) == 16, "FlareBlurPC layout mismatch");
 struct FlareCompositePC
 {
     float gain; // user-tunable overall glow gain (Settings > Display)
-}; // total: 4 bytes
-static_assert(sizeof(FlareCompositePC) == 4, "FlareCompositePC layout mismatch");
+    float glareScale; // glareAccumImg's pixel over the frame's (pxScale; 1 = the same size)
+}; // total: 8 bytes
+static_assert(sizeof(FlareCompositePC) == 8, "FlareCompositePC layout mismatch");
 
 // ── GPU orbital parameters (uploaded once per buildOrbits, device-local) ─────
 // 16 × 4-byte fields = 64 bytes (was 112 — the per-type reflectance fields moved to GpuSatType,
@@ -2695,6 +2698,8 @@ public:
         // front of the player (a 144 Hz display into a 60-fps video); the player's own cap would only slow it.
         if (videoForcedActive())
             return 1.0f / videoForcedDt_;
+        if (phoneIdleCap_ > 0.0f)
+            return phoneIdleCap_;
         switch (fpsCapMode)
         {
         case FpsCapMode::Cap30:
@@ -3172,7 +3177,7 @@ private:
     // over-white glints seed the bloom (recordBloom). Positions are CPU double: the satellite from
     // satOrbitStateAt, the observer from obsDir/radius (or followObsEcef), camera-relative floats.
     // (4d generalises this from one satellite to every satellite big enough on screen.)
-    static constexpr float kMeshFadeInPx = 1.5f, kMeshFullPx = 3.0f;
+    static constexpr float kMeshFadeInPx = 1.5f, kMeshFullPx = 3.0f; // (x pxScale())
     // The fade-in size actually used: kMeshFadeInPx, raised while more than kMaxMeshInstances satellites
     // are that big (the AI ring close up), so the ones past the cap stay sprites rather than popping
     // between the two (recordMeshScene). The mesh then spans meshFadePx..2x it.
@@ -5583,6 +5588,33 @@ private:
     float dynResGpuMs = 0.0f;       // eased GPU frame (ms)
     double dynResNextChangeS = 0.0; // steady-clock seconds: no change before this
     void updateDynamicResolution();
+    // A phone's own (SatelliteSimPhonePicture.cpp): the median of the last frames' GPU time against 80% of the frame,
+    // steps of 5% of the screen between dynResMinScale and kPhoneScaleMax, a failed step up tried again ever later.
+    static constexpr float kPhoneScaleMax = 0.5f;
+    static constexpr int kPhoneResWindow = 24;
+    struct PhoneRes
+    {
+        float ms[kPhoneResWindow] = {};
+        int   n = 0;                 // readings since the last step (negative: frames of the old size, not counted)
+        float medianMs = 0.0f;
+        double stepUpAt = -1e9, holdUntil = 0.0, backOffS = 3.0;
+        int   steps = 0;
+    } phoneRes_;
+    void updatePhoneResolution();
+    void phoneDefaults();            // before the settings load: what a phone starts with where the file says nothing
+    float phoneGpuMs() const;        // this frame's GPU time: the timers', or a browser's submit-to-done time
+    // The frame rate a phone needs now (0: no limit but the setting's): lower while nothing in the view moves.
+    void updatePhoneIdle();
+    float phoneIdleCap_ = 0.0f;
+    double phoneActiveAt_ = 0.0;
+    glm::dvec3 phoneLastEye_{0.0}, phoneLastFwd_{0.0}, phoneLastUp_{0.0};
+    float phoneLastFov_ = 0.0f, phoneLastHeight_ = 0.0f;
+    // THE FIELD OF VIEW ON A PHONE belongs to the shorter side of the screen (web/MOBILE.md): camera.fovYDeg stays the
+    // vertical angle everything projects with, and turning the phone changes it so that the focal length in pixels stays.
+    float viewFov(float shortDeg) const;   // the vertical angle for a shorter side's (itself with phone mode off)
+    float shortFov(float verticalDeg) const;
+    void updatePhoneFov(const VulkanContext &ctx);
+    float phoneAspect_ = 0.0f;       // width / height that camera.fovYDeg is for (0: not seen yet, or fresh from a file)
     VkRenderPass skyLowResRenderPass = VK_NULL_HANDLE; // color-only, CLEAR, finalLayout=TRANSFER_SRC_OPTIMAL
     VkImage skyLowResColorImg = VK_NULL_HANDLE;
     VmaAllocation skyLowResColorMem = VK_NULL_HANDLE;
@@ -6247,6 +6279,12 @@ private:
     // reconstructs the full-resolution frame from it and the history. Nothing is recreated on a scale
     // change (viewport/scissor are dynamic). skyTaaJitterNow = this frame's jitter (input px).
     VkExtent2D skyTaaInExtent(const VulkanContext &ctx) const;
+    // What the resolve writes: the screen on a desktop. On a phone a share of it (skyTaaOutWanted: 1.5 x the detail of a
+    // monitor per degree of sight), stretched to the screen by the blit: the resolve and its history then cost and hold
+    // (1.5 / pxScale)^2 of the full size. The input renders into images of this size, so a scale step allocates nothing.
+    VkExtent2D skyTaaOutExtent(const VulkanContext &ctx) const;
+    float skyTaaOutWanted() const;
+    float skyTaaOutScale_ = 1.0f;    // skyTaaOutWanted() when the images were made
     glm::vec2 skyTaaJitterNow{0.0f};
     bool skyTaaWanted() const;
     void createSkyTaaResources(VulkanContext &ctx);
@@ -8749,6 +8787,16 @@ private:
     float pointLimitMag = 8.0f;      // "Point limit mag": faintest drawn
     float pointSigmaPx = 0.4f;      // "Point size (px)": base PSF sigma (was 0.45, 2026-11-10 bake)
     float pointSigmaMaxPx = 6.0f;    // "Point max size (px)": PSF growth cap
+    // THE PIXEL SCALE (web/MOBILE.md "Points on a phone"): how many of this screen's pixels cover one of a desktop
+    // monitor's as the eye sees them. Every size given in pixels for the look of a point of light (point, bloom, glare,
+    // orbit lines, the sizes at which a point becomes a model or a planet's disc) is in the monitor's pixels and is
+    // multiplied by it where it is drawn, so a magnitude keeps its angular size and its light. 1 with phone mode off.
+    float pointScreenScale = 0.0f;   // photometry.point_screen_scale, "Point scale (0 = by screen)"
+    float pxScaleNow_ = 1.0f;        // pxScale(), once a frame (refreshPxScale)
+    float pxScale() const { return pxScaleNow_; }
+    void refreshPxScale(VulkanContext &ctx); // ... and the bloom's and glare's targets when it changes
+    VkExtent2D glareExtent{};                // glareAccumImg: the swapchain / pxScale
+    void recreateFlareTargets(VulkanContext &ctx);
     // Zoom optics (Phase 4): zooming is magnification M = tan(35°)/tan(fov/2) (1 at the default 70°
     // FOV and wider), and the view is modelled as an instrument whose aperture grows with it at the
     // eye's 7 mm exit pupil — D = min(7 mm · M, zoomApertureMaxMm) — like binoculars/telescopes.
@@ -8808,10 +8856,11 @@ private:
         float d = exp2f(-k * pointGamma * (mag - refMag));
         float dl = exp2f(-k * pointGamma * (limitMag - refMag));
         d = std::max(d - dl, 0.0f);
+        const float s0 = pointSigmaPx * pxScaleNow_;
         if (d <= 1.0f)
-            return {d, pointSigmaPx};
-        float s = std::min(pointSigmaPx * sqrtf(d), pointSigmaMaxPx);
-        return {std::min(d * pointSigmaPx * pointSigmaPx / (s * s), 1.0f), s}; // point_style.glsl: stops at white
+            return {d, s0};
+        float s = std::min(s0 * sqrtf(d), pointSigmaMaxPx * pxScaleNow_);
+        return {std::min(d * s0 * s0 / (s * s), 1.0f), s}; // point_style.glsl: stops at white
     }
     static float pointSpriteSizePx(float sigma) { return 2.0f * (3.0f * sigma + 1.0f); }
     void uploadPointStyle(); // → pointStyleBuf (every frame, and once at creation)
@@ -11327,7 +11376,8 @@ private:
     bool orbitShowTerminator = false; // orbit_lines.terminator: the great circle facing the Sun
     bool orbitShowEquator = false;    // orbit_lines.equator
     float orbitReferenceAltKm = 0.0f; // orbit_lines.reference_alt_km: the two reference circles' altitude (0 = the ground)
-    float orbitLineWidthPx = 1.5f;    // orbit_lines.width_px at 1080 rows (devices with wide lines)
+    float orbitLineWidthPx = 1.5f;    // orbit_lines.width_px at 1080 rows (devices with wide lines), or x pxScale()
+    bool orbitLineRibbon_ = false;    // the pipeline draws ribbons of triangles, not lines
     float orbitLineOpacity = 0.85f;   // orbit_lines.opacity
     uint32_t orbitRingsDrawn = 0;
     void createOrbitLineResources(VulkanContext &ctx);

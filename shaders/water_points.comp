@@ -311,7 +311,7 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
         uint slot = atomicAdd(wp.pointCount, 1u);
         if (slot >= uint(wp.pts.length())) return;
         vec3 c = mix(vec3(1.0), col, isSat ? 1.0 : clamp(psf.x * 1.5, 0.0, 1.0));
-        wp.pts[slot].posPsf = vec4(ndc, psf.y, psf.x);
+        wp.pts[slot].posPsf = vec4(ndc, psf.y / pointStyle.px.x, psf.x); // (its target is in monitor pixels)
         wp.pts[slot].color  = vec4(c, 1.0);
         atomicMax(wp.vertexCount, slot + 1u);
     }

@@ -206,7 +206,7 @@ bool SatelliteSim::missionsGoToFury(int which, std::string &msg)
     const glm::dvec3 d(kFuryObs[0], kFuryObs[1], kFuryObs[2]);
     setObserverLatLon(glm::degrees(std::asin(glm::clamp(d.z, -1.0, 1.0))), glm::degrees(std::atan2(d.y, d.x)));
     obsHeightOffset = 0.0f;
-    camera.fovYDeg = 80.0f;
+    camera.fovYDeg = viewFov(80.0f);
     aimCameraAzEl(0.0f, which == 0 ? 25.0f : 32.0f);
     // The bookmark's weather (the cloud map's drift is session state: without it the storm night may be overcast).
     cloudDriftRate = kFuryDriftRate;

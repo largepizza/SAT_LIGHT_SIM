@@ -715,7 +715,7 @@ bool SatelliteSim::meteorWatchShower(int s, double t0, double t1, double tPeak, 
             }
         }
     aimCameraAzEl(bAz, bEl);
-    camera.fovYDeg = 75.0f;
+    camera.fovYDeg = viewFov(75.0f);
     const double zhrNow = meteors::zhrAtTime(s, best.t);
     char b[300];
     snprintf(b, sizeof(b), tx(Txt::FmtZhrNowFromRadiantDegUp),

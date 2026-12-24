@@ -797,7 +797,7 @@ void SatelliteSim::skyAimAt(int a, int b, float fovDeg, double until)
     glm::vec3 d = skyBodyEnu(a);
     if (b >= 0) d = glm::normalize(d + skyBodyEnu(b));
     aimCameraAzEl(glm::degrees(std::atan2(d.x, d.y)), glm::degrees(std::asin(std::clamp(d.z, -1.0f, 1.0f))));
-    camera.fovYDeg = fovDeg;
+    camera.fovYDeg = viewFov(fovDeg);
     skAimA = a;
     skAimB = b;
     skAimUntil = until;

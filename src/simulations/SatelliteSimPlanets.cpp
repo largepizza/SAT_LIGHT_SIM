@@ -288,7 +288,7 @@ void SatelliteSim::updatePlanetDiscs(GpuSatVisible *dst)
                 // Brightness: V(1,0) + 5 log10(r Delta) (au), the line of sight's extinction and suppression as Jupiter's.
                 gs.mag = (float)(kGalileanV10[m] + 5.0 * std::log10(rSun * ps.distanceAU));
                 float inten = std::pow(10.0f, -0.4f * gs.mag) * pv.extinction * pv.supp * lit * vis;
-                pv.share = planetDiscs ? smoothstepf(1.0f, 2.5f, pv.discPx) : 0.0f;
+                pv.share = planetDiscs ? smoothstepf(1.0f, 2.5f, pv.discPx / pxScale()) : 0.0f;
                 if (M.z > 0.0)
                     inten *= 1.0f - 0.95f * pv.share * overDisc;   // in transit over a resolved disc: hardly seen (as Io against the zones)
                 const glm::dvec3 jc = c;   // Jupiter's apparent direction
@@ -313,7 +313,7 @@ void SatelliteSim::updatePlanetDiscs(GpuSatVisible *dst)
         }
 
         // ── Share, and nothing more to do for a point ──
-        pv.share = planetDiscs ? smoothstepf(1.0f, 2.5f, pv.discPx) : 0.0f;
+        pv.share = planetDiscs ? smoothstepf(1.0f, 2.5f, pv.discPx / pxScale()) : 0.0f;
         if (pv.share <= 0.0f || !pv.above || !planetEnabled[i] || planetDiscCount >= (uint32_t)kPlanetCount)
             continue;
 
@@ -361,7 +361,7 @@ void SatelliteSim::updatePlanetDiscs(GpuSatVisible *dst)
         // The point style is far from linear (a zoomed point is a saturated 6-px-sigma blob): the match is held to
         // +-3 stops of the physical (beyond it the share's cross-fade carries the step), relaxed by 5 px (Mars and
         // Saturn reach only ~5 px at the 0.5-deg field).
-        const double relax = 1.0 - smoothstepf(2.5f, 5.0f, pv.discPx);
+        const double relax = 1.0 - smoothstepf(2.5f, 5.0f, pv.discPx / pxScale());
         pv.handScale = (float)std::exp2(std::clamp(0.5 * (lo + hi), -3.0, 3.0) * relax);
 
         GpuPlanetDisc &D = ubo->disc[planetDiscCount];

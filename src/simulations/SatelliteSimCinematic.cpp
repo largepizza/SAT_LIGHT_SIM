@@ -238,7 +238,7 @@ void SatelliteSim::cineApplyAt(double t, bool force)
             followOffset = off;
             followDefaultSideOffset = false;
             followAimLock = !k.hasView;
-            camera.fovYDeg = glm::clamp((float)k.fov, SkyCamera::kMinFovDeg, SkyCamera::kMaxFovDeg);
+            camera.fovYDeg = glm::clamp(viewFov((float)k.fov), SkyCamera::kMinFovDeg, SkyCamera::kMaxFovDeg);
             updatePositions((double)simDayJ2000 * 86400.0 + simSecInDay, 0.0f);
             updateFollow(0.0f);
             cineUpHeld_ = k.hasView && k.hasUp && followBasisValid;

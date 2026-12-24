@@ -317,7 +317,7 @@ bool SatelliteSim::kesslerWatchEvent(uint32_t ev, std::string &msg)
     const glm::dvec3 rn = glm::normalize(tgt - eye);
     aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                   (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, up), -1.0, 1.0))));
-    camera.fovYDeg = 70.0f;
+    camera.fovYDeg = viewFov(70.0f);
     updatePositions(t0);
     skyTaaHistValid = false;
     cv2HistoryValid = false;

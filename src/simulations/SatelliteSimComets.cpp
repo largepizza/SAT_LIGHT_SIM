@@ -1034,7 +1034,7 @@ bool SatelliteSim::cometWatchAt(int idx, double t, double sunMaxDeg, bool fromOr
     for (const CometNow &cn : cometNow_)
         if (cn.idx == idx && cn.tailSpanDeg > 1.0f) sepDeg = 0.6f * cn.tailSpanDeg;
     aimCameraAzEl(glm::degrees(std::atan2(mid.x, mid.y)), glm::degrees(std::asin(std::clamp(mid.z, -1.0f, 1.0f))));
-    camera.fovYDeg = std::clamp(sepDeg * 1.9f + 6.0f, 10.0f, 110.0f);
+    camera.fovYDeg = viewFov(std::clamp(sepDeg * 1.9f + 6.0f, 10.0f, 110.0f));
     skAimA = sky::kBodyComet0 + idx;
     skAimB = sky::kBodyCometTail0 + idx;
     skAimUntil = t + 6.0 * 3600.0;

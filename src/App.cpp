@@ -1,4 +1,5 @@
 #include "App.h"
+#include "Phone.h"
 #include "Harness.h"
 #include "Log.h"
 #include "FrameProfile.h"
@@ -270,6 +271,15 @@ void App::mainLoop()
         // NEW-7: manual pacing for numeric FPS caps (see Simulation::targetFpsCap comment —
         // FIFO/V-Sync already paces itself, this only fires for the 30/60/120 caps).
         float capHz = sim->targetFpsCap();
+#ifdef __EMSCRIPTEN__
+        // A phone's page paces itself on the display's own frames (web/vkwgpu/platform.cpp): a sleep first and then the
+        // wait for the next one would show 30 fps as a mix of 33 and 50 ms.
+        if (phone::active())
+        {
+            vkw_frame_interval(capHz > 0.0f ? 1000.0 / capHz : 1.0);
+            continue;
+        }
+#endif
         if (capHz > 0.0f)
         {
             double budget = 1.0 / (double)capHz;
