@@ -25,5 +25,7 @@ Galaxy S22 (SM-S901U, Adreno 7xx, Chrome 159), 2026-12-24, the build before this
 - BC textures are supported; `float32-filterable` is not. 48 textures and 16 storage buffers a stage, 2D 16384.
 - Every pipeline of Potato's and Planetarium's rounds compiled in ~25 s (the big sky shader 25.4 s), except
   `sat_occlusion_heavy.comp`: `VK_ERROR_UNKNOWN`. It needs a stand-in or a smaller form.
-- The log ends about 38 s after the page was opened, while the satellites are built: the wasm heap had just grown from 768 to 1083 MB.
-  The log leaves by a timer of the main thread, so the true end may be a little later. No sky was drawn.
+- The tab is killed ("Aw, Snap!"), in Potato, three runs of three. Few pipelines or many makes no difference.
+- With every step sent at once (`S22_run3_probe.log`): it dies among the satellite models with GPU textures 1321 MB, buffers
+  231 MB, wasm 1067 MB and 526 MB of files in JavaScript, about 3.1 GB. On a PC the wasm heap goes from 1067 to 1752 MB just after.
+  No sky was drawn.
