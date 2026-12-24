@@ -33,6 +33,7 @@ struct Binding   // one `//!b` record of a converted shader
     WGPUTextureFormat format = WGPUTextureFormat_Undefined;
     WGPUStorageTextureAccess access = WGPUStorageTextureAccess_WriteOnly;
     bool multisampled = false;
+    std::string var;                    // Texture: its name in the shader (for messages)
     WGPUShaderStage stages = 0;
 };
 
@@ -102,6 +103,7 @@ struct VkImageView_T
 struct VkSampler_T
 {
     WGPUSampler smp = nullptr;
+    bool linear = false, repeat = false;
     uint64_t state = 0;     // filters and address modes (not the mip range: views end at their last mip anyway)
 };
 struct VkDescriptorSetLayout_T

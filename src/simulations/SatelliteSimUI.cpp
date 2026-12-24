@@ -9808,7 +9808,9 @@ GraphicsPreset SatelliteSim::seedGraphicsPresetFromDevice(VulkanContext &ctx) co
 {
     std::string why;
     const GraphicsPreset p = recommendedPresetForDevice(ctx.physicalDevice, &why);
-    Log::line(std::string("graphics: recommended preset ") + kGraphicsPresetNames[(int)p] + ": " + why);
+    static std::string said; // the interface asks on every frame
+    if (said != why)
+        Log::line(std::string("graphics: recommended preset ") + kGraphicsPresetNames[(int)p] + ": " + (said = why));
     return p;
 }
 

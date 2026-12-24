@@ -266,10 +266,78 @@ static WGPUTextureViewDimension dimFromName(const std::string &n)
     if (n == "2d_array" || n == "depth_2d_array") return WGPUTextureViewDimension_2DArray;
     return WGPUTextureViewDimension_2D;
 }
+// 32-bit float textures, where the device cannot filter them (no float32-filterable: Adreno, Mali, Apple's phones): the
+// shader reads their texels and does the sampler's work. By name, with the sampler the app binds: which image a binding
+// gets is not known here. bindGroup() names what is missing from this list, or has another sampler, on every device.
+struct Float32Texture { const char *name; bool linear, repeat; };
+static const Float32Texture kFloat32Textures[] = {
+    {"sceneDepthTex_texture_0", false, false}, {"sceneDepth_texture_0", false, false}, {"histDepth_texture_0", false, false},
+    {"tdClipA_texture_0", false, true}, {"fieldTex_texture_0", true, false}, {"brickTTex_texture_0", true, false}, {"histAgeTex_texture_0", true, false},
+};
+static const Float32Texture *float32Texture(const std::string &var)
+{
+    for (const Float32Texture &f : kFloat32Textures)
+        if (var == f.name) return &f;
+    return nullptr;
+}
+static void readFloat32ByHand(std::string &t)
+{
+    std::string more;
+    for (const Float32Texture &f : kFloat32Textures)
+    {
+        const std::string v = f.name, record = " f32 filter " + v;
+        const size_t r = t.find(record);
+        if (r == std::string::npos) continue;
+        const size_t rec = t.rfind("//!b", r);
+        const bool array = t.substr(rec, r - rec).find("2d_array") != std::string::npos;
+        t.replace(r, 11, " f32 load");     // (" f32 filter")
+        // textureSample((V), (S), uv...) and its like: the texture's own function, without texture and sampler
+        std::string out;
+        size_t from = 0;
+        const std::string arg = "(" + v + "), (";
+        for (size_t p = t.find(arg); p != std::string::npos; p = t.find(arg, p + 1))
+        {
+            size_t a = p, b = std::string::npos;
+            std::string call;
+            auto before = [&](const char *s) { const size_t n = strlen(s); return a >= n && t.compare(a - n, n, s) == 0; };
+            if (before("textureSampleLevel(")) call = "vkwLevel_" + v + "(", b = a - 19;
+            else if (before("textureSample(")) call = "vkwSample_" + v + "(", b = a - 14;
+            else if (before(")), "))
+            {
+                const size_t g = t.rfind("textureGather((i32(", a);
+                if (g != std::string::npos && a - g < 32) call = "vkwGather_" + v + "(" + t.substr(g + 14, a - g - 14), b = g;
+            }
+            const size_t e = t.find("), ", p + arg.size());
+            if (call.empty() || e == std::string::npos) continue;     // textureLoad, textureDimensions
+            out.append(t, from, b - from), out += call, from = e + 3;
+        }
+        out.append(t, from, std::string::npos);
+        t = std::move(out);
+        const std::string at = array ? ", layer : u32" : "", l = array ? ", layer" : "";
+        const std::string wrap = f.repeat ? "((c % n) + n) % n" : "clamp(c, vec2<i32>(0), n - vec2<i32>(1))";
+        const std::string at4 = "(uv : vec2<f32>, n : vec2<i32>" + at + ") -> mat4x4<f32>\n{\n    let a = vec2<i32>(floor(uv * vec2<f32>(n) - 0.5));\n"
+            "    let i = vkwWrap_" + v + "(a, n);\n    let j = vkwWrap_" + v + "(a + vec2<i32>(1), n);\n"
+            "    return mat4x4<f32>(textureLoad(" + v + ", vec2<i32>(i.x, j.y)" + l + ", 0), textureLoad(" + v + ", j" + l + ", 0), textureLoad(" + v +
+            ", vec2<i32>(j.x, i.y)" + l + ", 0), textureLoad(" + v + ", i" + l + ", 0));\n}\n";
+        more += "fn vkwWrap_" + v + "(c : vec2<i32>, n : vec2<i32>) -> vec2<i32> { return " + wrap + "; }\n";
+        more += "fn vkwFour_" + v + at4;       // (textureGather's order)
+        more += "fn vkwGather_" + v + "(c : i32, uv : vec2<f32>" + at + ") -> vec4<f32>\n{\n    let q = vkwFour_" + v + "(uv, vec2<i32>(textureDimensions(" + v +
+            ", 0))" + l + ");\n    return vec4<f32>(q[0][c], q[1][c], q[2][c], q[3][c]);\n}\n";
+        more += "fn vkwSample_" + v + "(uv : vec2<f32>" + at + ") -> vec4<f32>\n{\n    let n = vec2<i32>(textureDimensions(" + v + ", 0));\n";
+        if (f.linear)
+            more += "    let f = fract(uv * vec2<f32>(n) - 0.5);\n    let q = vkwFour_" + v + "(uv, n" + l + ");\n"
+                    "    return mix(mix(q[3], q[2], f.x), mix(q[0], q[1], f.x), f.y);\n}\n";
+        else
+            more += "    return textureLoad(" + v + ", vkwWrap_" + v + "(vec2<i32>(floor(uv * vec2<f32>(n))), n)" + l + ", 0);\n}\n";
+        more += "fn vkwLevel_" + v + "(uv : vec2<f32>" + at + ", lod : f32) -> vec4<f32> { return vkwSample_" + v + "(uv" + l + "); }\n";     // (one mip each)
+    }
+    t += more;
+}
 static std::shared_ptr<Module> parseModule(const char *text, size_t n)
 {
     auto m = std::make_shared<Module>();
     m->code.assign(text, strnlen(text, n));
+    if (!caps.float32Filterable) readFloat32ByHand(m->code);
     const std::string &t = m->code;
     size_t i = 0;
     while (t.compare(i, 3, "//!") == 0)
@@ -298,6 +366,7 @@ static std::shared_ptr<Module> parseModule(const char *text, size_t n)
                 b.kind = Binding::Texture;
                 b.multisampled = w[4] == "multisampled_2d";
                 b.dim = dimFromName(w[4]);
+                if (w.size() > 7) b.var = w[7];
                 if (w[5] == "u32") b.sample = WGPUTextureSampleType_Uint;
                 else if (w[5] == "depth") b.sample = WGPUTextureSampleType_Depth;
                 else b.sample = (w[6] == "load" || b.multisampled) ? WGPUTextureSampleType_UnfilterableFloat : WGPUTextureSampleType_Float;
@@ -1089,6 +1158,15 @@ VkDescriptorSet_T::Group &bindGroup(VkDescriptorSet set, GroupLayout *gl)
                     break;
                 }
                 e.textureView = s->view->get(b.kind == Binding::Image);
+                if (const WGPUTextureFormat vf = s->view->desc.format; !b.var.empty() && s->smp &&
+                    (vf == WGPUTextureFormat_R32Float || vf == WGPUTextureFormat_RG32Float || vf == WGPUTextureFormat_RGBA32Float))
+                {
+                    const Float32Texture *f = float32Texture(b.var);
+                    static std::set<std::string> said;
+                    if ((b.sample == WGPUTextureSampleType_Float || f) && (!f || f->linear != s->smp->linear || f->repeat != s->smp->repeat) && said.insert(b.var).second)
+                        logf(2, "%s is a 32-bit float texture with a %s, %s sampler: kFloat32Textures (resources.cpp) must say so, for devices that cannot filter it",
+                             b.var.c_str(), s->smp->linear ? "linear" : "nearest", s->smp->repeat ? "repeating" : "clamped");
+                }
                 if (b.kind == Binding::Image && b.access != WGPUStorageTextureAccess_ReadOnly) g.written.push_back(s->view->img);
             }
             else missing = true, e.textureView = dummyView(b);
@@ -1519,6 +1597,7 @@ VkResult vkCreateSampler(VkDevice, const VkSamplerCreateInfo *ci, const VkAlloca
     if (ci->compareEnable) d.compare = cmp(ci->compareOp);
     auto *s = new VkSampler_T;
     s->smp = wgpuDeviceCreateSampler(dev(), &d);
+    s->linear = d.magFilter == WGPUFilterMode_Linear, s->repeat = d.addressModeU == WGPUAddressMode_Repeat;
     for (int v : {(int)d.addressModeU, (int)d.addressModeV, (int)d.addressModeW, (int)d.magFilter, (int)d.minFilter, (int)d.mipmapFilter, (int)d.maxAnisotropy, (int)d.compare})
         s->state = s->state * 31 + (uint64_t)v;
     *o = s;
