@@ -330,6 +330,15 @@ void main() {
         }
     }
 #endif
+#ifndef CITY_SENSOR
+    // Denser pixels (a phone's, pointStyle.px.x of them to a monitor's): every light is as large to the eye, so as many of
+    // them would cover the city px^2 times over and burn it white. 1/px of them stand, at 1/px of the light: the city's
+    // light per solid angle is the monitor's. (Always the same ones: by the light's own numbers.)
+    if (pointStyle.px.x > 1.0) {
+        if (fract(r2.x * 13.37 + r2.y * 9.71 + r2.z * 5.13) * pointStyle.px.x > 1.0) return;
+        flare /= pointStyle.px.x;
+    }
+#endif
     flare = min(flare * fade, 8.0);
     if (flare <= 0.0) return;
     vec2  psf = pointPsf(satFlareToMag(flare));

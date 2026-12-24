@@ -445,6 +445,9 @@ layout(set = TD_CLIP_SET, binding = 3, r32f) uniform readonly image2D tdRasterT;
 bool bvGroundLight(vec3 rel, out float E, out float Ep, out vec3 L)
 {
     E = 0.0; Ep = 0.0; L = vec3(0.0, 0.0, 1.0);
+#ifdef SKY_NO_CLOUDS   // (the beams' light volume belongs to the clouds' march)
+    return false;
+#else
     // Every box holding the point, summed: each holds only its own site's beams, and close sites' +-200 km boxes overlap
     // (the first box alone lit a site's ground with a neighbour's light: issue_20261203_192945, the Mojave's sites).
     vec3 dS = vec3(0.0);
@@ -473,8 +476,13 @@ bool bvGroundLight(vec3 rel, out float E, out float Ep, out vec3 L)
     if (E <= 0.0) return false;
     L = normalize(dS);
     return true;
+#endif
 }
+#ifdef SKY_NO_CLOUDS
+bool bvAnySite() { return false; }
+#else
 bool bvAnySite() { return cv2BvHdr[0].w > 0.5 || cv2BvHdr[4].w > 0.5 || cv2BvHdr[8].w > 0.5 || cv2BvHdr[12].w > 0.5; }
+#endif
 #include "sky_agx.glsl"   // skyAgX: the tonemap (AgX)
 // Phase 4: Hardware-filtered 3D RGBA16F aerial-perspective + orbital-limb LUT (tcSet binding 4).
 #if defined(SKY_SUN_SHADOW) && defined(SKY_AP_TEX)
@@ -596,6 +604,9 @@ vec3 cv2SkyPsiAt(float mu, float h)
 bool bvGroundLightRefl(vec3 relMain, out float E, out vec3 L)
 {
     E = 0.0; L = vec3(0.0, 0.0, 1.0);
+#ifdef SKY_NO_CLOUDS
+    return false;
+#else
     // Every box holding the point, summed: each holds only its own site's beams, and close sites' +-200 km boxes overlap
     // (the first box alone lit a site's ground with a neighbour's light: issue_20261203_192945, the Mojave's sites).
     vec3 dS = vec3(0.0);
@@ -622,8 +633,13 @@ bool bvGroundLightRefl(vec3 relMain, out float E, out vec3 L)
     if (E <= 0.0) return false;
     L = normalize(dS);
     return true;
+#endif
 }
+#ifdef SKY_NO_CLOUDS
+bool bvAnySiteRefl() { return false; }
+#else
 bool bvAnySiteRefl() { return cv2BvHdr[0].w > 0.5 || cv2BvHdr[4].w > 0.5 || cv2BvHdr[8].w > 0.5 || cv2BvHdr[12].w > 0.5; }
+#endif
 #endif
 #include "eclipse.glsl"  // the Moon's shadow per point (solar eclipses)     // unified scene depth (gl_FragDepth)
 
@@ -5228,6 +5244,7 @@ void main() {
 #ifdef SKY_SENSOR
     if (!gSensorLive)
 #endif
+#ifndef SKY_NO_CLOUDS   // (no cloud edge to place without clouds: the aurora, airglow and dust the targets carry are smooth)
     {
         ivec2 ds = textureSize(sceneDepthTex, 0);
         vec2  hp = cloudUV * vec2(ds) - 0.5;
@@ -5285,12 +5302,14 @@ void main() {
         }
     }
 #endif
+#endif
     vec4  cloudA         = vec4(cloudARgb, cloudACenter.a);
     vec4  cloudB         = vec4(cloudBRgb, cloudBCenter.a);
     // Review 18: the FAR CLOUD LAYER (cloud_v2_far.comp), behind everything the half-res composite carries
     // (its clouds are faded out by the same share in cloud_march.comp; aurora, airglow and beam light stay
     // in front): color' = (color T_f + B_f) T + A.
     float farOpq = 0.0, tFarL = 1e12;
+#ifndef SKY_NO_CLOUDS
 #ifdef SKY_SENSOR
     if (cloud.farBlend > 0.0 && (!gSensorLive || liveInEye)) {
 #else
@@ -5325,6 +5344,7 @@ void main() {
         cloudB.rgb *= Tf;
         if (farOpq > 0.0 && tFarS > 0.0) tFarL = tFarS;
     }
+#endif
 #ifdef SKY_SENSOR
     // Live View (flag 64) reads the eye's cloud targets without resetting cloud history: convert eye-gain
     // cloudA.rgb into physical u using the CLOUD POINT's local solar/lunar elevation (not observer sunDirENU.w,
@@ -5439,7 +5459,7 @@ void main() {
 #endif
     // Target A's alpha is a signed distance in km (include/cloud_occlusion.glsl): >= 0 opaque.
     float tCloudOcclude  = (cloudA.a >= 0.0) ? cloudA.a * 1000.0 : -1.0;
-#if !defined(SKY_ENV) && !defined(SKY_LITE)
+#if !defined(SKY_ENV) && !defined(SKY_LITE) && !defined(SKY_NO_CLOUDS)
     // PER TEXEL, not the filtered alpha (2026-11-23, wave c28 "dark dashes along the horizon in heavy rain"): at a
     // texel boundary where an opaque texel (+d km) meets one that is not (-its mean distance, or -60000 with no
     // cloud), the bilinear alpha lands anywhere between, often just >= 0: an "opaque cloud" a few metres from the
@@ -6900,7 +6920,7 @@ void main() {
         // widening this back out.
         const float kShadowBlurSpread = 1.7;
         float cloudShadowT = cloudBCenter.a;   // centre tap — already sampled above, don't re-fetch
-#ifndef SKY_ENV
+#if !defined(SKY_ENV) && !defined(SKY_NO_CLOUDS)
         {
             // Review 9: a [1 2 1] tent at 1-texel spacing — it averages cloud_march.comp's 2x2 ordered
             // shadow offsets EXACTLY at any sub-texel position (a period-2 pattern under [1 2 1] (x) the
@@ -7578,7 +7598,7 @@ void main() {
                 sunTransMax  = maxAttn;
             }
         }
-#if !defined(SKY_LITE) && !defined(SKY_ENV)
+#if !defined(SKY_LITE) && !defined(SKY_ENV) && !defined(SKY_NO_CLOUDS)
         // Wildfire smoke between this point and the Sun (2026-10-23): dims and reddens its direct light, land and sea.
         // (not at night: 1 ms from orbit; not under full cloud shadow: every use of sunSpecTint is x cloudShadowT)
         if ((smokeCount(selCount) > 0u || selList[kSkySmokePallBase].c.x > 0.5) && cloudShadowT > 1e-4 &&
@@ -8410,7 +8430,7 @@ void main() {
             // the sea horizon under the bright sky. The air in front of the sea is the aerial perspective's.
             float reflStr  = fresnel;
             vec4 wland = vec4(0.0);   // the land the pixel's facets mirror (waterLandAt)
-#if !defined(SKY_LITE) && !defined(SKY_ENV)
+#if !defined(SKY_LITE) && !defined(SKY_ENV) && !defined(SKY_NO_CLOUDS)
             if (cv2.ciHu.z > 0.0 && !dbgSkipOceanRefl())
                 wland = waterLandAt(dir, waveN, surfUp, (0.003 + 0.00512 * 7.0 * clamp(seaState, 0.2, 2.5)) * seaVarK
                                                         + 0.06 * seaRoughFoot, dist);
@@ -8549,6 +8569,7 @@ void main() {
                 // above it; x3 keeps that band's cloud share, 0.80 -> 0.82 at 233558), at the pass's mip for a spread of
                 // kSrSpreadRad (cloud_v2_searefl.comp: levels 1-6, in a row under the region), trilinear. The facets still
                 // shape the sea through the Fresnel term and the clear sky's reflection (reflDir), as with the pass off.
+#ifndef SKY_NO_CLOUDS
                 int srMode = int(cv2.shade.w + 0.5);
                 if ((srMode & 1) != 0) {
                     const float kSrLift      = 3.0;    // x reflDir's roughness lift (0.12 x seaRough)
@@ -8613,6 +8634,7 @@ void main() {
                     reflCloudOccl = sr.a;
                     dbgReflUV.z   = sr.a;
                 }
+#endif
                 // The terrain in the mirrored DIRECTION (screen space, for the aurora and Milky Way reflections below).
                 vec3  reflCam = mat3(pc.skyView) * reflDir;
 #ifdef SKY_SENSOR
@@ -8638,7 +8660,7 @@ void main() {
                 // (2026-12-21): a lake mirrored the twilight straight through the mountain over it. Its own light: 0.15 of
                 // the sky's (measured on the lake's mountain in an exposure: 3.7 against 26.7 e-). By day the sea still mirrors a sky without land (terrain.md).
                 reflColor *= mix(1.0, mix(0.15, 1.0, reflTerrainOccl), (1.0 - smoothstep(-0.1, 0.0, sunDirENU.w)) * (1.0 - cv2.ciHu.z));
-#ifndef SKY_ENV
+#if !defined(SKY_ENV) && !defined(SKY_NO_CLOUDS)
                 // The land in the mirror, marched (water_land.comp): its light in place of the sky's, clouds' and all's behind it.
                 if (cv2.ciHu.z > 0.0) {
 #ifdef SKY_SENSOR
@@ -9296,6 +9318,7 @@ void main() {
     // so the farthest-from-a-ground-observer shell must be drawn FIRST (as background) and the
     // nearest drawn LAST (on top) for correct back-to-front compositing — ascending-index order
     // had this backwards (cirrus drew over the low deck regardless of which was actually nearer).
+#ifndef SKY_NO_CLOUDS
     for (int li = 3; li >= 0; --li) {
         if (cloud.layers[li].enabled < 0.5) continue;
 #ifdef SKY_REFL
@@ -9339,6 +9362,7 @@ void main() {
             skyOnlyColor,
             color);
     }
+#endif
 #endif // !SKY_LITE
 
     // ── Half-resolution cloud composite (C15-perf) ───────────────────────────────
@@ -10425,11 +10449,13 @@ void main() {
                         vec2 uk = uvS + vec2(o.x / pc.aspect, o.y);
                         if (any(lessThan(uk, vec2(0.0))) || any(greaterThan(uk, vec2(1.0)))) continue;
                         vec3 ck = texture(cloudTargetB, uk).rgb;
+#ifndef SKY_NO_CLOUDS
                         if (cloud.farBlend > 0.0) {
                             ivec2 fsz = imageSize(cloudFarImg);
                             ivec2 fpx = clamp(ivec2(uk * vec2(fsz)), ivec2(0), fsz - 1);
                             ck *= mix(1.0, imageLoad(cloudFarImg, fpx).a, cloud.farBlend);
                         }
+#endif
                         cs += ck;
                         ns += 1.0;
                     }

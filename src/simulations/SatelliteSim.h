@@ -5599,12 +5599,24 @@ private:
         float medianMs = 0.0f;
         double stepUpAt = -1e9, holdUntil = 0.0, backOffS = 3.0;
         int   steps = 0;
+        bool  stagger = false;       // the orbit pass every second frame (updatePhoneResolution's last resort)
     } phoneRes_;
     void updatePhoneResolution();
     void phoneDefaults();            // before the settings load: what a phone starts with where the file says nothing
     float phoneGpuMs() const;        // this frame's GPU time: the timers', or a browser's submit-to-done time
     // The frame rate a phone needs now (0: no limit but the setting's): lower while nothing in the view moves.
     void updatePhoneIdle();
+    // The sky and the half-size composite without what the clouds bring (-DSKY_NO_CLOUDS): the same picture, a tenth and
+    // half less to compile. On a phone while no clouds are drawn; swapped when that changes.
+    bool skyNoClouds() const;
+    void ensurePhoneSky(VulkanContext &ctx);
+    const char *cloudMarchShader() const { return skyNc_ ? "shaders/cloud_march_nc.comp.spv" : "shaders/cloud_march.comp.spv"; }
+    bool skyNc_ = false;
+    // The aerial-perspective volume is kept for up to 7 frames while the eye, the view and the clock stand still.
+    bool phoneSkyApKeeps(const CloudMarchPC &cpc);
+    uint64_t phoneApHash_ = 0;
+    int phoneApAge_ = 0;
+    glm::vec3 phoneApSun_{0.0f};
     float phoneIdleCap_ = 0.0f;
     double phoneActiveAt_ = 0.0;
     glm::dvec3 phoneLastEye_{0.0}, phoneLastFwd_{0.0}, phoneLastUp_{0.0};

@@ -443,6 +443,7 @@ void SatelliteSim::init(VulkanContext &ctx)
         const bool liteMask = bootChoiceMode < 0 && !crashDetected && bootPeekPreset == (int)GraphicsPreset::Custom &&
                               (bootPeekMask & 524288u) != 0u;
         fullSkyDeferred = mode == 2 || liteMask;
+        skyNc_ = phone::active() && mode != 0; // (ensurePhoneSky puts it right once the settings are read)
         cloudsDeferred = mode >= 1;
         if (fullSkyDeferred)
             Log::line("init: light tier — full sky pipelines deferred");
@@ -1641,6 +1642,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // a preset, the render scale or a knockout change needs them — before recordPrePass / recordDraw.
     {
         FPROF_SCOPE("rc.ensureFullSkyPipelines");
+        ensurePhoneSky(ctx);
         ensureFullSkyPipelines(ctx);
         ensureCloudsV2Full(ctx);
         if (!skyApSet && skyApPipeline && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)))
@@ -4229,7 +4231,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         if (photoLiveNeedsSatSnap()) satOrbitCacheFrames = 0; // Live View needs fresh pre-flare satVisibleBuf even if paused
         const bool pausedExact = canReuseBase && satOrbitCacheFrames >= 2 && std::abs(simDt) == 0.0f &&
                                  fullH == satOrbitLastFullHash;
-        const bool lowStagger = canReuseBase && graphicsPreset == GraphicsPreset::Low && !satOrbitSkippedLast &&
+        const bool lowStagger = canReuseBase && (graphicsPreset == GraphicsPreset::Low || phoneRes_.stagger) && !satOrbitSkippedLast &&
                                 satOrbitCacheFrames >= 2 && cv2BvSites == 0 && std::abs(simDt) > 0.0f &&
                                 std::abs(simDt) <= 0.05f && slowH == satOrbitLastSlowHash &&
                                 glm::length(obsDir - satOrbitLastObsDir) < 1e-6f &&
@@ -13590,7 +13592,7 @@ void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
 // ─── createCloudMarchPipeline ──────────────────────────────────────────────────
 void SatelliteSim::createCloudMarchPipeline(VulkanContext &ctx)
 {
-    VkShaderModule mod = ctx.loadShader("shaders/cloud_march.comp.spv");
+    VkShaderModule mod = ctx.loadShader(cloudMarchShader());
 
     VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -16604,7 +16606,8 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
     if (!fullSkyDeferred)
     {
         VkShaderModule vert = ctx.loadShader("shaders/sat_sky.vert.spv");
-        VkShaderModule frag = ctx.loadShader(skyTaaFragSpvOverride.empty() ? (terrainClipActive() ? "shaders/sat_sky_taa_clip.frag.spv" : "shaders/sat_sky_taa.frag.spv") : skyTaaFragSpvOverride.c_str());
+        VkShaderModule frag = ctx.loadShader(skyTaaFragSpvOverride.empty() ? (skyNc_ ? (terrainClipActive() ? "shaders/sat_sky_taa_nc_clip.frag.spv" : "shaders/sat_sky_taa_nc.frag.spv")
+                                                                              : terrainClipActive() ? "shaders/sat_sky_taa_clip.frag.spv" : "shaders/sat_sky_taa.frag.spv") : skyTaaFragSpvOverride.c_str());
         VkPipelineShaderStageCreateInfo stages[2] = {};
         stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr};
         stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr};

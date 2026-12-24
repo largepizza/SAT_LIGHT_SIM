@@ -219,15 +219,15 @@ void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
         return;
 
     const std::array<const char *, kSkyTileBuckets> fragPaths = {
-        "shaders/sat_sky_taa_only.frag.spv",
-        "shaders/sat_sky_taa_ocean.frag.spv",
-        "shaders/sat_sky_taa_terrain_clip.frag.spv",
+        skyNc_ ? "shaders/sat_sky_taa_nc_only.frag.spv" : "shaders/sat_sky_taa_only.frag.spv",
+        skyNc_ ? "shaders/sat_sky_taa_nc_ocean.frag.spv" : "shaders/sat_sky_taa_ocean.frag.spv",
+        skyNc_ ? "shaders/sat_sky_taa_nc_terrain_clip.frag.spv" : "shaders/sat_sky_taa_terrain_clip.frag.spv",
 #ifdef __EMSCRIPTEN__
         // The browser compiles each of the two for 40 s: the one that can also do without the aerial-perspective volume
         // draws the mixed tiles, and whole frames where there is none (recordSkyTaa).
-        "shaders/sat_sky_taa_clip.frag.spv",
+        skyNc_ ? "shaders/sat_sky_taa_nc_clip.frag.spv" : "shaders/sat_sky_taa_clip.frag.spv",
 #else
-        "shaders/sat_sky_taa_mixed_clip.frag.spv",
+        skyNc_ ? "shaders/sat_sky_taa_nc_mixed_clip.frag.spv" : "shaders/sat_sky_taa_mixed_clip.frag.spv",
 #endif
     };
 

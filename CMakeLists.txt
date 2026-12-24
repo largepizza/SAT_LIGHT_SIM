@@ -565,6 +565,31 @@ set(SKY_TAA_MIXED_CLIP_SPV "${SHADER_OUT_DIR}/sat_sky_taa_mixed_clip.frag.spv")
 sat_add_shader(${SKY_TAA_MIXED_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_AP_ONLY variant)"
                DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX -DSKY_AP_ONLY)
 list(APPEND SPV_FILES ${SKY_TAA_ONLY_SPV} ${SKY_TAA_OCEAN_SPV} ${SKY_TAA_TERRAIN_CLIP_SPV} ${SKY_TAA_MIXED_CLIP_SPV})
+# The same sky without what the clouds bring (-DSKY_NO_CLOUDS), for a phone while no clouds are drawn (SatelliteSim::skyNoClouds):
+# the same picture, less to compile and to run.
+set(SKY_TAA_CLIP_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc_clip.frag.spv")
+sat_add_shader(${SKY_TAA_CLIP_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_AP_TEX + SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX -DSKY_NO_CLOUDS)
+set(SKY_TAA_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc.frag.spv")   # (a browser without the textures for the terrain clipmap)
+sat_add_shader(${SKY_TAA_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_TAA -DSKY_NO_CLOUDS)
+set(SKY_TAA_ONLY_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc_only.frag.spv")
+sat_add_shader(${SKY_TAA_ONLY_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + SKY_ONLY + SKY_AP_ONLY + SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_TAA -DSKY_ONLY -DSKY_AP_TEX -DSKY_AP_ONLY -DSKY_NO_CLOUDS)
+set(SKY_TAA_OCEAN_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc_ocean.frag.spv")
+sat_add_shader(${SKY_TAA_OCEAN_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + SKY_OCEAN_ONLY + SKY_AP_ONLY + SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_TAA -DSKY_OCEAN_ONLY -DSKY_AP_TEX -DSKY_AP_ONLY -DSKY_NO_CLOUDS)
+set(SKY_TAA_TERRAIN_CLIP_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc_terrain_clip.frag.spv")
+sat_add_shader(${SKY_TAA_TERRAIN_CLIP_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_TERRAIN_ONLY + SKY_AP_ONLY + SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_TERRAIN_ONLY -DSKY_AP_TEX -DSKY_AP_ONLY -DSKY_NO_CLOUDS)
+set(SKY_TAA_MIXED_CLIP_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc_mixed_clip.frag.spv")
+sat_add_shader(${SKY_TAA_MIXED_CLIP_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_AP_ONLY + SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX -DSKY_AP_ONLY -DSKY_NO_CLOUDS)
+list(APPEND SPV_FILES ${SKY_TAA_CLIP_NC_SPV} ${SKY_TAA_NC_SPV} ${SKY_TAA_ONLY_NC_SPV} ${SKY_TAA_OCEAN_NC_SPV} ${SKY_TAA_TERRAIN_CLIP_NC_SPV} ${SKY_TAA_MIXED_CLIP_NC_SPV})
+set(CLOUD_MARCH_NC_SPV "${SHADER_OUT_DIR}/cloud_march_nc.comp.spv")
+sat_add_shader(${CLOUD_MARCH_NC_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_NO_CLOUDS)
+list(APPEND SPV_FILES ${CLOUD_MARCH_NC_SPV})
 
 # The scene meshes' G-buffer pass: sat_mesh.frag -DMESH_GBUF_PASS (SatMeshRenderer, the deferred mesh pipeline).
 foreach(MESH_VARIANT gbuf)

@@ -58,6 +58,9 @@ void SatelliteSim::updatePhoneResolution()
 
     const double now = nowS();
     const float budget = 0.8f * 1000.0f / std::clamp(dynResTargetFps, 20.0f, 240.0f);
+    // The last resort, at the lowest scale and still over: the satellites' positions every second frame, as on Low.
+    if (r.stagger ? r.medianMs < 0.6f * budget : r.medianMs > budget && renderScale <= dynResMinScale + 1e-3f)
+        r.stagger = !r.stagger, r.n = -3;
     const float minS = std::clamp(dynResMinScale, 0.25f, kPhoneScaleMax), s = std::clamp(renderScale, minS, kPhoneScaleMax);
     const auto cost = [&](float to) { return r.medianMs * (0.35f + 0.65f * (to * to) / (s * s)); };
     float to = s;
@@ -84,6 +87,43 @@ void SatelliteSim::updatePhoneResolution()
     renderScale = to;
     r.n = -3; // (frames of the old size are still on their way)
     ++r.steps;
+}
+
+bool SatelliteSim::skyNoClouds() const { return phone::active() && cloudlessOn(); }
+
+void SatelliteSim::ensurePhoneSky(VulkanContext &ctx)
+{
+    if (skyNc_ == skyNoClouds())
+        return;
+    skyNc_ = !skyNc_;
+    ctx.drainFrames();
+    vkDestroyPipeline(ctx.device, cloudMarchPipeline, nullptr);
+    vkDestroyPipelineLayout(ctx.device, cloudMarchPipeLayout, nullptr);
+    createCloudMarchPipeline(ctx);
+    if (!skyTaaPipeline)
+        return; // (a light tier: made when the full sky is, ensureFullSkyPipelines)
+    destroySkyTaaResources(ctx.device);
+    createSkyTaaResources(ctx);
+}
+
+bool SatelliteSim::phoneSkyApKeeps(const CloudMarchPC &cpc)
+{
+    if (!skyNc_)
+        return false;
+    uint64_t h = 14695981039346656037ull;
+    const auto add = [&](const auto &v) {
+        const auto *p = reinterpret_cast<const unsigned char *>(&v);
+        for (size_t i = 0; i < sizeof(v); ++i)
+            h = (h ^ p[i]) * 1099511628211ull;
+    };
+    add(cpc.skyView), add(cpc.fovYRad), add(cpc.aspect), add(cpc.obsEffH), add(camEyeDir);
+    const glm::vec3 sun(cpc.sunDirENU);
+    const bool keep = h == phoneApHash_ && phoneApAge_ < 7 && glm::length(sun - phoneApSun_) < 5e-4f; // (0.03 deg)
+    phoneApHash_ = h;
+    if (!keep)
+        phoneApSun_ = sun;
+    phoneApAge_ = keep ? phoneApAge_ + 1 : 0;
+    return keep;
 }
 
 // Heat: what does not change need not be drawn 30 times a second. Paused with the eye still, 10 a second; at real time or

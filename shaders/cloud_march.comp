@@ -2462,6 +2462,12 @@ void main() {
 
     vec3  A_cirrus, B_cirrus;
     float tCirrusEnter;
+#ifdef SKY_NO_CLOUDS   // (no clouds, no smoke, no plumes: the aurora, the airglow, the beams and the fireballs' dust stay)
+    A_cirrus = vec3(1.0); B_cirrus = vec3(0.0); tCirrusEnter = kNoSurfaceT;
+    const bool cv2Off = true, fullRes = false;
+    vec4  rc = vec4(0.0, 0.0, 0.0, 1.0);
+    vec2  rd = vec2(0.0, -1.0);
+#else
     cirrusMarchCS(obsPos, dir, enuX, enuY, enuZ, sunDir, sunDirECEF, obsEffH,
                   A_cirrus, B_cirrus, tCirrusEnter, tScene);
 
@@ -2543,6 +2549,7 @@ void main() {
     rc.a    = mix(rc.a, 1.0, farOutK);
     if (farOutK >= 0.999) rd = vec2(0.0, -1.0);
     else if (rc.a >= 0.1) rd.y = -1.0;   // no longer opaque (the march writes y only where T < 0.1)
+#endif
     vec3  A_cloud       = vec3(rc.a);
     vec3  B_cloud       = rc.rgb;
     float tCloudOcclude = rd.y;
@@ -2556,11 +2563,13 @@ void main() {
     vec3  gBA = B_cirrus;      // dB_total / da
     float gBB = 1.0;           // dB_total / db (times the identity)
 
+#ifndef SKY_NO_CLOUDS
     // Debug view 6: red = the rain rate at the eye (the rain map, bursts included), green = any rain within the map.
     if (int(cv2.shell.z + 0.5) == 6 && cv2.rain.x > 0.0) {
         float rainNear = max(max(cv2RainWgMax[0], cv2RainWgMax[1]), max(cv2RainWgMax[2], cv2RainWgMax[3]));
         B_total = vec3(cv2RainMapAt(vec2(0.0)) * cv2RainBurst(cv2.precip.y), rainNear, 0.0) * 0.05;
     }
+#endif
 
     // Aurora sky curtain (moved here this session — perf: half-res instead of full-res).
     // Cloud suppression uses the LOCAL A_total already computed above — more accurate than
@@ -2612,6 +2621,7 @@ void main() {
         float oR  = clamp(1.0 - rc.a, 0.0, 1.0);
         vec3  pK  = vec3(1e30);
         float pOH = 1.0;
+#ifndef SKY_NO_CLOUDS
         if (oR > 1e-3) {
             ivec2 rsz = textureSize(cv2ResolvedTex, 0), osz = imageSize(targetA);
             ivec2 pb  = min((coord * rsz) / max(osz, ivec2(1)), rsz - 1) >> 1;
@@ -2629,6 +2639,7 @@ void main() {
                 pOH = 0.5;
             }
         }
+#endif
         vec3  dLe, LeX;
         vec4  sTau, sU;
         vec3  sL[4];
@@ -2686,6 +2697,7 @@ void main() {
             // one), each segment's plumes taken spread evenly over it. It was each opacity segment's share of the light
             // behind that segment's plumes: with a base lobe or rain near the eye and bright cloud far behind, the near
             // segment held half the far cloud's light, in front of the funnel, and the funnel lost a rectangle there.
+#ifndef SKY_NO_CLOUDS
             {
                 vec4  pl  = cv2ProfileLight(coord, textureSize(cv2ResolvedTex, 0), imageSize(targetA));
                 float tLt = pl.x >= 0.0 ? pl.x : tCloudMeanT;
@@ -2698,6 +2710,7 @@ void main() {
                 Bn   += B_cloud * trL;
                 gBBn  = dot(trL, vec3(1.0 / 3.0));
             }
+#endif
             B_total = Bbg * Pf + Bn;
             gBA = gBA * Pf + gBAn;
             gBB *= gBBn;
@@ -2707,6 +2720,9 @@ void main() {
         // (and without a profile on this frame's ray, the resolved cloud's mean NEARER than the smoke: rain a few hundred
         // metres out, its sparse rays clear on this frame; there the gate below (gBB < 0.999, smoke in front) left the
         // smoke behind it the rain's split, dark grey half-res blocks along the horizon (issue_20261108_172203 shot 2))
+#ifdef SKY_NO_CLOUDS
+        tSmD = tEmitNear;
+#else
         bool cPr = pCloudT < kNoSurfaceT;
         smokeBack = max(pSmokeK, pAirK) > 0.5 && tEmitNear < kNoSurfaceT
                  && (cPr ? (pBackT < 1e29 && oSmB > 1e-3) : (tCloudMeanT < tEmitNear));
@@ -2716,6 +2732,7 @@ void main() {
         if (pSmokeK < 0.5 && cPr && min(pFrontT, pBackT) < 1e29)
             tSmD = (pFrontT < 1e29 && pBackT < 1e29) ? smokeAirSplitM(obsPos, dir, pFrontT, pBackT, oSmB / max(oSmF + oSmB, 1e-4))
                                                      : min(pFrontT, pBackT);
+#endif
         if (dot(dc, dc) + dot(dLe, dLe) > 0.0) {
             float ext = dot(dc, dc) > 0.0 ? pow(10.0, -0.4 * atmExtinctionMag(obsPos, dir, max(dT, 1.0), cloud.extinctionCoeff)) : 0.0;
             // Clouds hide them only from below the weather (they are all above 45 km): the aurora's 95-km test hid
@@ -3050,6 +3067,7 @@ void main() {
     // had. Cost scales with how much of the screen is BOTH ground and within range, which from
     // orbit is now approximately none.
     float terrainSunT = 1.0;
+#ifndef SKY_NO_CLOUDS
     if (tScene < kNoSurfaceT && (cloud.dbgDisableMask & 256u) == 0u) {
         float shadowFade = 1.0 - smoothstep(cloud.cloudShadowRangeM * 0.6, cloud.cloudShadowRangeM, tScene);
         // Ground the clouds hide needs no shadow (2026-10-13): where this texel and its eight neighbours (the reach
@@ -3082,6 +3100,7 @@ void main() {
             terrainSunT = mix(1.0, gs, shadowFade);
         }
     }
+#endif
 
     // Alpha: a signed distance in KILOMETRES (include/cloud_occlusion.glsl) — this is RGBA16F, and
     // in metres every cloud past 65.5 km was +inf.
@@ -3120,6 +3139,9 @@ void main() {
     // where a near base lobe or rain wisp holds the cloud's light in front of a funnel, gBB ~ 1 gave the cloud the whole
     // split and the far cloud's mean distance put tens of km of horizon air in front of the opaque funnel -- the funnel
     // lost a rectangle above the horizon, and from inside the plume each near rain shaft was a bright window.
+#ifdef SKY_NO_CLOUDS
+    const bool plAir = false;   // (tCloudMeanT is none: no split to weigh)
+#else
     bool plAir = smokeAir && pSmokeK < 0.5 && tCloudMeanT < kNoSurfaceT;
     if (plAir) {
         float oc  = clamp(1.0 - rc.a, 0.0, 1.0);
@@ -3161,6 +3183,7 @@ void main() {
         bool  cProf = pCloudT < kNoSurfaceT;
         tAirM = smokeAirSplitM(obsPos, dir, tSmD, (cProf || smokeBack) ? tCloudMeanT : max(tCloudMeanT, tSmD), oC / max(oC + oP, 1e-4));
     }
+#endif
     float occKm = (tCloudOcclude >= 0.0) ? ((tAirM < kNoSurfaceT && tAirM > 0.0) ? tAirM : tCloudOcclude) * 0.001
                 : -((tAirM < kNoSurfaceT) ? tAirM * 0.001 : (tEmitNear < kNoSurfaceT ? tEmitNear * 0.001 : 60000.0));
     // A texel whose distance is the emissive / plume distance (no cloud of its own) carries a FLAG: the lowest
