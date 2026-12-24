@@ -6,10 +6,13 @@
 // --live keeps the app open for batches from `node web/tools/live.js` (its address goes to <out>/live.json).
 // --timers (with --gpu) turns on the browser's developer features: GPU times per pass for `perf`, which no visitor's browser has.
 // --free runs the app as a visitor sees it (no harness), for `node web/tools/input.js`.
+// --phone [WxH@density] plays a phone (CSS pixels at 0 degrees; default 360x780@2.75): touch, its name, its sensors
+//   (tools/phone.js; fingers, turning and tilting: tools/input.js). The app draws W x H x density pixels: on the software
+//   adapter 360x780@1 is far quicker and enough for controls. For runs that need no harness add --free.
 // --mem <MB> ends the run when the browser's graphics process holds more (default 9000).
 // --shot takes page screenshots at those seconds, for when the app does not get far enough to capture itself.
 const fs = require('fs'), path = require('path'), http = require('http');
-const { launch, gpuMemory } = require('./chrome.js'), { serve } = require('./serve.js');
+const { launch, gpuMemory } = require('./chrome.js'), { serve } = require('./serve.js'), phone = require('./phone.js');
 const opt = { out: '', size: '1280x720', timeout: 100, mem: 9000, build: path.join(__dirname, '..', 'build'), shot: '' };
 let cmds = '';
 for (let i = 2; i < process.argv.length; i++) {
@@ -20,9 +23,11 @@ for (let i = 2; i < process.argv.length; i++) {
   else if (a === '--live') opt.live = true;
   else if (a === '--free') opt.free = true;
   else if (a === '--timers') opt.timers = true;
+  else if (a === '--phone') opt.phone = phone.parse(/^\d+x\d+/.test(process.argv[i + 1] || '') ? process.argv[++i] : '');
   else if (a.startsWith('--')) opt[a.slice(2)] = process.argv[++i];
   else cmds = fs.readFileSync(a, 'utf8');
 }
+if (opt.phone) opt.size = `${Math.round(opt.phone.w * opt.phone.density)}x${Math.round(opt.phone.h * opt.phone.density)}`;
 opt.out = path.resolve(opt.out || path.join(process.env.WEB_TMP || '.', 'web_run'));
 fs.mkdirSync(opt.out, { recursive: true });
 const logf = fs.createWriteStream(path.join(opt.out, 'browser.log'));
@@ -73,9 +78,11 @@ async function cdp(port, method, params) {
   if (opt.textures) q.set('textures', opt.textures);
   if (opt.first) q.set('first', opt.first);
   const port = 20000 + Math.floor(Math.random() * 20000);
-  if (opt.live || opt.free) fs.writeFileSync(path.join(opt.out, 'live.json'), JSON.stringify({ url: srv.url, pid: process.pid, port }));
-  chrome = launch(srv.url + '?' + q, { software: !opt.gpu, size: opt.size.replace('x', ','), port, keep: keep ? 'satweb_gpu' : '',
+  const live = more => { if (opt.live || opt.free) fs.writeFileSync(path.join(opt.out, 'live.json'), JSON.stringify({ url: srv.url, pid: process.pid, port, ...more })); };
+  if (!opt.phone) live();
+  chrome = launch(opt.phone ? 'about:blank' : srv.url + '?' + q, { software: !opt.gpu, size: opt.size.replace('x', ','), port, keep: keep ? 'satweb_gpu' : '',
     args: opt.timers ? ['--enable-unsafe-webgpu', '--enable-webgpu-developer-features'] : [] });
+  if (opt.phone) live({ phone: (await phone.start(port, opt.phone, srv.url + '?' + q)).control });
   for (const s of opt.shot.split(',').filter(Boolean).map(Number))
     setTimeout(async () => {
       try { const r = await cdp(port, 'Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(opt.out, `page_${s}s.png`), Buffer.from(r.data, 'base64')); console.log(`screenshot at ${s} s`); }
