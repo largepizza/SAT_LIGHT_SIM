@@ -2857,7 +2857,7 @@ void SatelliteSim::buildViewTitleIcons(const UIInput &inp, UIRenderer &ui, bool 
             hov[k] = n;
             clicked = n && inp.lmbPressed;
             ui.tooltip(inp, n, name, fs(11));
-            const float isz = sz - 8.0f;
+            const float isz = phone::active() ? 24.0f : sz - 8.0f;
             CLAY(CLAY_SIDI(CLAY_STRING("ViewTitleIcon"), idBase + k),
                  {.layout = {.sizing = {CLAY_SIZING_FIXED(isz), CLAY_SIZING_FIXED(isz)}},
                   .image = {.imageData = (void *)(intptr_t)(iconIdx + 1)}}) {}
@@ -3605,7 +3605,7 @@ bool SatelliteSim::buildSelActionButton(const UIInput &inp, UIRenderer &ui, int 
     if (focused)
         snprintf(padHintBuf, sizeof(padHintBuf), tx(Txt::FmtChooseAPressBBack), name);
     const float sz = std::max(kSelIconBtnMin, (float)fs(12) + 12.0f);
-    const float isz = sz - 8.0f;
+    const float isz = phone::active() ? 24.0f : sz - 8.0f;
     const uint16_t ring = focused ? 2 : 0;
     CLAY(CLAY_SIDI(CLAY_STRING("SelActBtn"), id),
          {.layout = {.sizing = {CLAY_SIZING_FIXED(sz), CLAY_SIZING_FIXED(sz)},

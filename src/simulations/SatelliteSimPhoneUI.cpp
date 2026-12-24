@@ -730,7 +730,7 @@ void SatelliteSim::phoneSheet(const UIInput &inp, UIRenderer &ui, float dt)
     static const Txt kTitle[kPages] = {Txt::PhMenu, Txt::PhPlaces, Txt::PhTime, Txt::PhView, Txt::PhConst, Txt::PhMenu};
     const float bodyPadB = P.B + 14.0f;
     Clay_Color bg = Pal::panelSolid;
-    bg.a = 248.0f;
+    bg.a = 255.0f; // (a few percent of a sunlit station is already too much behind text)
     CLAY(CLAY_ID("PhSheet"), {.layout = {.sizing = {CLAY_SIZING_FIXED(P.sheetW), CLAY_SIZING_FIXED(std::max(P.h, 1.0f))}, .layoutDirection = CLAY_TOP_TO_BOTTOM},
                               .backgroundColor = bg, .cornerRadius = {18, 18, 0, 0},
                               .floating = {.offset = {P.sheetX, P.H - P.h}, .zIndex = 8, .attachTo = CLAY_ATTACH_TO_ROOT},
