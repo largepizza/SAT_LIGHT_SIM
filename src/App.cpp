@@ -1,6 +1,7 @@
 #include "App.h"
 #include "Phone.h"
 #include "Harness.h"
+#include "PhoneInput.h"
 #include "Log.h"
 #include "FrameProfile.h"
 #include "version.h"
@@ -398,6 +399,7 @@ void App::bootFrame()
     glfwGetWindowSize(window, &ww, &wh);
     // No sim is running: no cursor, no clicks, dt 0 (nothing on this screen is time-driven) — except
     // while the graphics chooser is up, which takes the mouse.
+    phone::beginFrame(window, 0.016f, harness::active(), [](float, float) { return true; }); // (all of this screen is UI)
     if (chooserActive)
     {
         double mx = 0.0, my = 0.0;
@@ -1080,6 +1082,19 @@ void App::drawFrame()
     float dt = std::min((float)(now - lastTime), 1.0f);
     lastTime = now;
     dt = sim->frameDt(dt); // harness: fixed step (docs/HARNESS.md)
+
+    // Phone mode: this frame's fingers, each the UI's or the view's by where it came down; and what its keyboard typed.
+    if (phone::active())
+    {
+        phone::beginFrame(window, dt, harness::active(), [this](float x, float y) { return ui.uiAt(x, y); });
+        for (const phone::TypedKey &k : phone::takeTyped())
+        {
+            if (k.codepoint)
+                sim->onChar(window, k.codepoint);
+            else
+                sim->onKey(window, k.key, GLFW_PRESS), sim->onKey(window, k.key, GLFW_RELEASE);
+        }
+    }
 
     // Get current mouse state
     double mx, my;
