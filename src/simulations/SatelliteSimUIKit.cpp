@@ -45,7 +45,7 @@ int SatelliteSim::uiMetricStrip(const UIInput &inp, UIRenderer &ui, const char *
             }
             const Clay_ElementId id = CLAY_SIDI(ks, 10u + (uint32_t)i);
             const bool hovPrev = m.interactive && uiHov_[id.id];
-            CLAY(id, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+            CLAY(id, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(m.interactive ? touchMin(0.0f) : 0.0f)},
                                  .padding = {(uint16_t)(i == 0 ? 4 : 8), 6, 3, 3},
                                  .childGap = 1,
                                  .layoutDirection = CLAY_TOP_TO_BOTTOM},
@@ -141,7 +141,7 @@ int SatelliteSim::uiTabs(const UIInput &inp, UIRenderer &ui, const char *key,
             const bool active = (i == activeIdx);
             const Clay_ElementId id = CLAY_SIDI(ks, (uint32_t)i);
             const bool hovPrev = uiHov_[id.id];
-            CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
+            CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIT(touchMin(0.0f)), CLAY_SIZING_FIT(touchMin(0.0f))},
                                  .padding = {8, 8, 4, 5},
                                  .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
                       .border = {.color = active ? Pal::tabUnderline : Clay_Color{0, 0, 0, 0},
@@ -181,7 +181,7 @@ int SatelliteSim::uiSegmented(const UIInput &inp, UIRenderer &ui, const char *ke
 {
     int picked = -1;
     const Clay_String ks = mkCs(key);
-    const float hPx = std::max(18.0f, (float)fs(18));
+    const float hPx = touchMin(std::max(18.0f, (float)fs(18)));
     CLAY(CLAY_SIDI(ks, 800u),
          {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
                      .padding = {2, 2, 2, 2},
@@ -198,7 +198,7 @@ int SatelliteSim::uiSegmented(const UIInput &inp, UIRenderer &ui, const char *ke
             const Clay_ElementId id = CLAY_SIDI(ks, (uint32_t)i);
             const bool hovPrev = uiHov_[id.id];
             const Clay_Color bg = active ? Pal::segActive : (hovPrev ? Pal::ghostHover : Clay_Color{0, 0, 0, 0});
-            CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(hPx)},
+            CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIT(touchMin(0.0f)), CLAY_SIZING_FIXED(hPx)},
                                  .padding = {7, 7, 0, 0},
                                  .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
                       .backgroundColor = bg,
@@ -248,7 +248,7 @@ int SatelliteSim::uiTableHeader(const UIInput &inp, UIRenderer &ui, const char *
             const Clay_ElementId cid = CLAY_SIDI(ks, 10u + (uint32_t)c);
             const bool hovPrev = col.sortable && uiHov_[cid.id];
             const Clay_SizingAxis wx = (col.width > 0.0f) ? CLAY_SIZING_FIXED(col.width) : CLAY_SIZING_GROW(0);
-            CLAY(cid, {.layout = {.sizing = {wx, CLAY_SIZING_FIT(0)},
+            CLAY(cid, {.layout = {.sizing = {wx, CLAY_SIZING_FIT(col.sortable ? touchMin(0.0f) : 0.0f)},
                                   .childGap = 3,
                                   .childAlignment = {.x = col.alignRight ? CLAY_ALIGN_X_RIGHT : CLAY_ALIGN_X_LEFT,
                                                      .y = CLAY_ALIGN_Y_CENTER},
@@ -291,7 +291,7 @@ bool SatelliteSim::uiTableRow(const UIInput &inp, UIRenderer &ui, const char *ke
                         : hovPrev          ? Pal::ghostHover
                         : ((rowIdx & 1)    ? Pal::rowStripe : Clay_Color{0, 0, 0, 0});
 
-    CLAY(rid, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+    CLAY(rid, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(opts.clickable ? touchMin(0.0f) : 0.0f)},
                           .padding = {6, 6, 3, 3},
                           .childGap = 6,
                           .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
@@ -472,7 +472,7 @@ void SatelliteSim::uiGroup(const UIInput &inp, const char *hdrKey, int idx, cons
     const bool hovPrev = uiHov_[hid.id];
     const float chevSz = std::max(10.0f, (float)fs(10));
 
-    CLAY(hid, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+    CLAY(hid, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(touchMin(0.0f))},
                           .padding = {4, 6, 5, 4},
                           .childGap = 6,
                           .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},

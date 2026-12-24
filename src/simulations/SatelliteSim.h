@@ -12,6 +12,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include "../Simulation.h"
+#include "../Phone.h"
 #include "../UIRenderer.h" // WindowChrome — used by member state below (needs complete type)
 #include "UIPlotWidget.h"  // PlotViewState — used by Trace & Kessler Tracker
 #include "../UiText.h"   // tx(Txt::...): the UI text table (src/text/ui_text_en.inc)
@@ -8451,6 +8452,12 @@ private:
     }
     void updateUiScale(float screenH)
     {
+        if (phone::active()) // the layout is in CSS pixels: 1.2 at the default setting makes the kit's 11 px 13
+        {
+            uiDpiScale = 1.0f;
+            uiScale = uiScaleOwn = std::clamp(uiScaleUser * 0.8f, 1.0f, 2.0f);
+            return;
+        }
         uiDpiScale = uiDpiOverride > 0.0f ? uiDpiOverride : monitorDpiScale();
         uiScaleOwn = uiScaleUser * uiDpiScale;
         uiScale = uiScaleOwn * (uiScaleAuto ? uiAutoScaleFactor(screenH / uiDpiScale) : 1.0f);
@@ -10191,6 +10198,10 @@ private:
     void placesEnsure();
     void placesTick(float dt);
     bool lookupPlace(const std::string &query, std::string *went = nullptr); // false = nothing matched
+    struct PlaceHit { int idx = -1; std::string name; };
+    void placeSearch(const std::string &query, int most, std::vector<PlaceHit> &out); // best first
+    void placeGo(const PlaceHit &hit);
+    void placeGoTo(double lat, double lon, float floorM, float aglM);
 
     // ── ECI → ENU rotation (updated each frame in updatePositions) ────────────
     // Encodes the surface-fixed observer's local frame in ECI coordinates.
@@ -11916,11 +11927,57 @@ private:
     uint16_t fs(int base) const
     {
         const int eff = (int)(base * uiScale + 0.5f), user = (int)(base * uiScaleOwn + 0.5f);
+        if (phone::active())
+            return (uint16_t)std::max(eff, 13); // web/MOBILE.md: nothing smaller is read on a phone
         return (uint16_t)std::max(8, std::max(eff, std::min(user, kAutoFontFloorPx)));
     }
     // Defined in SatelliteSimUI.cpp — need AudioSystem's complete type (only forward-declared here).
     void sndRollover(bool nowHov, bool prevHov) const;
     void sndClick(bool nowHov, bool lmbPressed) const;
+
+    // ── The phone's interface (SatelliteSimPhoneUI.cpp; web/MOBILE.md "The interface"). Drawn while phone::active(). ──
+    struct PhoneUi;
+    std::shared_ptr<PhoneUi> ph_;      // made at the first use (PhoneUi is that file's own)
+    PhoneUi &phoneUi();
+    void phoneBegin(const UIInput &inp, UIRenderer &ui, float dt);   // before anything is laid out: the windows, the keyboard
+    void phoneBuild(const UIInput &inp, UIRenderer &ui, float dt);   // the bar, the flying controls, the sheet
+    // buildSelectedSatPanel hands over what it found instead of drawing its panel.
+    void phoneSelection(const char (*lines)[kSelInfoLineLen], bool satellite, bool canTrack, bool onScreen);
+    void phoneSkyTap(bool picked);     // a tap on the sky, after its pick: opens the selection, or tucks things away
+    bool phoneBack();                  // the phone's Back: closes one thing; false: nothing was open
+    bool phoneWindowRect(WindowChrome &chrome); // buildResizableWindow: fills the screen; false: another window is over it
+    void phoneOpenPage(int page);
+    bool phoneCommand(const std::string &what, std::string &msg);   // harness `ui phone ...`
+    nlohmann::json phoneState();
+    void phoneTarget() const;          // the open element can be pressed (phone mode): tools/harness/ui_phone.py checks its size
+    float phoneTopInset() const;       // the notch, layout units (0 off a phone)
+    float phoneToastUp() const;        // a toast's height above the bottom edge: clear of the bar or the sheet
+    bool phoneSettingsList(int set = -1);         // Settings shows its list of tabs (else one tab); set: 0 / 1
+    bool phoneSettingsDirect_ = false;            // the next opening of Settings goes to settingsActiveTab, not the list
+    float phoneContentW() const;                  // the width inside the sheet, or the window, being drawn
+    static float touchMin(float v) { return phone::active() ? std::max(v, 44.0f) : v; } // a control's height under a thumb
+    void phoneDeselect();
+    void phoneToast(const std::string &m, bool warn);
+    void phoneGyro(bool on);
+    void phoneCapture(UIRenderer &ui, Clay_ElementId id);
+    void phoneHeading(const char *key, int idx, const char *text);
+    int  phoneGrid(const UIInput &inp, UIRenderer &ui, const char *key, const int *icons, const char *const *labels, int count, int cols,
+                   float h, int on = -1, uint32_t disabled = 0);
+    bool phoneRow(const UIInput &inp, UIRenderer &ui, const char *key, int idx, const char *label, const char *right, bool on = false);
+    bool phoneSlider(const UIInput &inp, UIRenderer &ui, Clay_ElementId id, const char *label, float &v, float vmin, float vmax,
+                     float step, const char *fmt, bool logScale = false, float fillFrom = -1e30f);
+    bool phoneIconButton(const UIInput &inp, UIRenderer &ui, const char *key, int idx, int icon, const char *label, float w, float h,
+                         bool on, bool enabled = true, float iconPx = 22.0f, bool bare = false);
+    void phoneChips(const UIInput &inp, UIRenderer &ui);
+    void phoneBar(const UIInput &inp, UIRenderer &ui, float dt);
+    void phoneFlight(const UIInput &inp, UIRenderer &ui, float dt);
+    void phoneSheet(const UIInput &inp, UIRenderer &ui, float dt);
+    void phonePageMenu(const UIInput &inp, UIRenderer &ui);
+    void phonePagePlaces(const UIInput &inp, UIRenderer &ui);
+    void phonePageTime(const UIInput &inp, UIRenderer &ui);
+    void phonePageView(const UIInput &inp, UIRenderer &ui);
+    void phonePageConstellations(const UIInput &inp, UIRenderer &ui);
+    void phonePageSelection(const UIInput &inp, UIRenderer &ui, bool top);
 
     // ── UI builders (defined in SatelliteSimUI.cpp) ────────────────────────────
     void buildLeftHudPanel(const UIInput &inp, UIRenderer &ui);

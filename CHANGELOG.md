@@ -4,6 +4,10 @@
 
 ### Added
 
+- **A phone's own interface** (browser): the sky has the whole screen, with a slim time bar and a menu button that fade away.
+  One sheet slides up for places, time, view, constellations and the selected satellite; Settings, Missions and the other
+  windows open full screen with a back button. A stick and climb buttons for flying, shown when you want them. Portrait and
+  landscape.
 - **Photo mode makes videos**: a Video group in the photo mode window writes an MP4 straight from the sensor. Star and
   satellite trails that grow as they play (or fade behind like a comet's tail), time-lapses of long exposures, and real-time
   or slow-motion video, also of the app's own view as a monochrome tracking camera would film it. Exposure and brightness
