@@ -2605,7 +2605,12 @@ class SatOrbitTable
     bool empty() const { return size() == 0; }
     const SatOrbit &operator[](size_t i) const { return i < base_.size() ? base_[i] : poolEntry(i); }
     SatOrbit &operator[](size_t i) { return i < base_.size() ? base_[i] : const_cast<SatOrbit &>(poolEntry(i)); }
-    void resize(size_t n) { base_.resize(pool_ && n > poolBase_ ? poolBase_ : n); } // (the pool's part follows kPool)
+    void resize(size_t n) // (the pool's part follows kPool)
+    {
+        const size_t m = pool_ && n > poolBase_ ? poolBase_ : n;
+        base_.reserve(m); // (exactly: a vector doubles, 140 MB more for the launch block's few thousand)
+        base_.resize(m);
+    }
     void reserve(size_t n) { base_.reserve(pool_ && n > poolBase_ ? poolBase_ : n); }
     size_t capacity() const { return base_.capacity(); }
     void clear()
@@ -2809,6 +2814,7 @@ private:
     VkBuffer satOccMaskBuf = VK_NULL_HANDLE; // Tier 3 baked uint16 octahedral bitmasks (packed uint32[])
     VmaAllocation satOccMaskMem = VK_NULL_HANDLE;
     void *satOccMaskMapped = nullptr;
+    bool satOccMaskSent = false; // (a phone, which has no shadow of it: uploadSatOrbits)
 
     // ── Satellite picking / selection tracking ────────────────────────────────
     // pickedVisibleBuf mirrors the 80-byte GpuSatListHeader every frame (host-visible, mapped
@@ -5129,7 +5135,7 @@ private:
     struct WxMapCyc { float x, y; uint64_t id; };
     std::vector<WxMapCyc> wxMapCycs;
     int wxMapHover = -1;
-    static constexpr VkDeviceSize kStageBytes = 16ull << 20;
+    static const VkDeviceSize kStageBytes; // 16 MB; 4 on a phone
     uint32_t kPoolCap = 16384;            // records the GPU buffers hold
     // Satellite indices: [0, activeSatCount) the roster, then kLaunchCap launch records (trains raising, retirees
     // deorbiting: SatelliteSimLaunches.cpp), then the Kessler pool from poolIdx0(). kesslerBuf's words: the roster's
@@ -8087,7 +8093,7 @@ private:
     double giLastT = 0.0, giPause = 0.0, giPauseUntil = 0.0;
     double giDecodeMs = 0.0;             // the last tile's (under tsMutex)
     std::deque<GiTile> giOut;            // (under tsMutex)
-    bool giBc7 = false;
+    bool giBlocks = false, giAstc = false;   // (BC7, or ASTC on a phone without it)
     VkImage giImg = VK_NULL_HANDLE;
     VmaAllocation giMem = VK_NULL_HANDLE;
     VkImageView giView = VK_NULL_HANDLE;

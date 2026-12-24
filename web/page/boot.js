@@ -147,7 +147,11 @@
   // Below 23 textures a shader the app has no terrain clipmap, and runs the shaders without it.
   const warmList = (text, textures) => {
     if (!text) return null;
-    const rounds = JSON.parse(textures < 23 ? text.replace(/_clip(?=\.(comp|frag))/g, '') : text), rank = new Map();
+    let rounds = JSON.parse(textures < 23 ? text.replace(/_clip(?=\.(comp|frag))/g, '') : text);
+    // A phone compiles ahead what its two modes draw with: no clouds, no photo mode (they wait until they are asked for),
+    // nor the shader an Adreno refuses (SatelliteSim.cpp, occHeavyPipeline).
+    if (Sat.phone) rounds = rounds.slice(0, 2).map(r => r.filter(l => !/sensor|cloud_(noise|warp)|sat_occlusion_heavy/.test(l.split(' ')[0])));
+    const rank = new Map();
     rounds.forEach((r, i) => r.forEach((l, k) => { const [n, , s] = l.split(' '); rank.set(`${n}|${s || ''}`, 1000 * i + k); }));
     return { rounds, rank };
   };
@@ -160,7 +164,8 @@
     try { wasmMemory = new WebAssembly.Memory({ initial: num('heap', light ? 192 : 768) * 16, maximum: most, shared: true }); }
     catch (e) { if (most <= 16384) return fail('This browser gives the app no memory: ' + e.message); }
   // The phone's own maps (web/tools/phone_maps.py): smaller ones, and ASTC, the compression phones have.
-  const over = phone && q.get('maps') !== '0' ? ['phone/'].concat(device.features.has('texture-compression-astc') ? 'phone.astc/' : []) : [];
+  const has = f => device.features.has('texture-compression-' + f);
+  const over = phone && q.get('maps') !== '0' ? ['phone/'].concat(has('astc') && !has('bc') ? 'phone.astc/' : []) : [];
   Diag.step('program');
   window.Module = {
     canvas, arguments: args, wasmMemory, phone, satSafe: Sat.safe, satWorkers: num('workers', light ? 14 : 36), satCores: light ? 4 : 8, preinitializedWebGPUDevice: device,

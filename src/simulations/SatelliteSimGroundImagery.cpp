@@ -36,8 +36,12 @@ constexpr float kGiGamma[3] = {0.73f, 0.78f, 1.0f};
 constexpr int kGiIdBase = 1 << 30;
 int wrap(int a, int n) { return ((a % n) + n) % n; }
 
-// BC7 mode 6 (one line through the block's colours, 16 steps, 7 + 1 bit ends), opaque.
-void bc7Block(const uint8_t *px, uint8_t *out)   // 16 x RGB
+// The line through a block's 16 colours: mean + ax * t, t from lo to hi.
+struct BlockLine
+{
+    float mean[3], ax[3], lo, hi;
+};
+BlockLine blockLine(const uint8_t *px)   // 16 x RGB
 {
     float mean[3] = {}, cov[6] = {};
     for (int i = 0; i < 16; ++i)
@@ -65,11 +69,18 @@ void bc7Block(const uint8_t *px, uint8_t *out)   // 16 x RGB
         pr[i] = ((px[3 * i] - mean[0]) * ax[0] + (px[3 * i + 1] - mean[1]) * ax[1] + (px[3 * i + 2] - mean[2]) * ax[2]) * il;
         lo = std::min(lo, pr[i]), hi = std::max(hi, pr[i]);
     }
+    return {{mean[0], mean[1], mean[2]}, {ax[0] * il, ax[1] * il, ax[2] * il}, lo, hi};
+}
+
+// BC7 mode 6 (one line through the block's colours, 16 steps, 7 + 1 bit ends), opaque.
+void bc7Block(const uint8_t *px, uint8_t *out)   // 16 x RGB
+{
+    const BlockLine l = blockLine(px);
     int e0[3], e1[3];   // 7 bits; the shared low bit of both ends is 1 (alpha 255 needs it)
     for (int c = 0; c < 3; ++c)
     {
-        e0[c] = std::clamp((int)std::lround((mean[c] + ax[c] * il * lo - 1.0f) * 0.5f), 0, 127);
-        e1[c] = std::clamp((int)std::lround((mean[c] + ax[c] * il * hi - 1.0f) * 0.5f), 0, 127);
+        e0[c] = std::clamp((int)std::lround((l.mean[c] + l.ax[c] * l.lo - 1.0f) * 0.5f), 0, 127);
+        e1[c] = std::clamp((int)std::lround((l.mean[c] + l.ax[c] * l.hi - 1.0f) * 0.5f), 0, 127);
     }
     int idx[16];
     float d[3], dd = 0.0f;
@@ -105,6 +116,43 @@ void bc7Block(const uint8_t *px, uint8_t *out)   // 16 x RGB
         put((uint32_t)idx[i], 4);
     std::memcpy(out, w, 16);
 }
+
+// ASTC 4x4: one line, 8 steps, 8 bit ends (block mode 0x53, the RGB direct ends), opaque: a phone without BC.
+void astcBlock(const uint8_t *px, uint8_t *out)   // 16 x RGB
+{
+    const BlockLine l = blockLine(px);
+    int e0[3], e1[3];
+    for (int c = 0; c < 3; ++c)
+    {
+        e0[c] = std::clamp((int)std::lround(l.mean[c] + l.ax[c] * l.lo), 0, 255);
+        e1[c] = std::clamp((int)std::lround(l.mean[c] + l.ax[c] * l.hi), 0, 255);
+    }
+    if (e1[0] + e1[1] + e1[2] < e0[0] + e0[1] + e0[2])   // (the other order means another kind of ends)
+        std::swap(e0, e1);
+    float d[3], dd = 0.0f;
+    for (int c = 0; c < 3; ++c)
+        d[c] = (float)(e1[c] - e0[c]), dd += d[c] * d[c];
+    uint64_t w[2] = {0x53ull | (8ull << 13), 0};   // mode, one partition, ends of kind 8
+    for (int c = 0, at = 17; c < 3; ++c)
+        for (int v : {e0[c], e1[c]})
+        {
+            w[at >> 6] |= (uint64_t)v << (at & 63);
+            if ((at & 63) > 56)
+                w[1] |= (uint64_t)v >> (64 - (at & 63));
+            at += 8;
+        }
+    for (int i = 0; i < 16; ++i)   // the steps, 3 bits each, from the block's last bit down
+    {
+        float t = 0.0f;
+        for (int c = 0; c < 3; ++c)
+            t += ((float)px[3 * i + c] - (float)e0[c]) * d[c];
+        const int s = dd > 0.0f ? std::clamp((int)(t / dd * 7.0f + 0.5f), 0, 7) : 0;
+        for (int b = 0; b < 3; ++b)
+            if (s >> b & 1)
+                w[1] |= 1ull << (63 - (3 * i + b));
+    }
+    std::memcpy(out, w, 16);
+}
 }
 
 double SatelliteSim::giPixelsPerRad(int k) const { return (double)kTile * std::exp2((double)(kGiZoomMax - k)) / kTwoPi; }
@@ -113,7 +161,7 @@ void SatelliteSim::createGroundImagery(VulkanContext &ctx)
 {
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.imageType = VK_IMAGE_TYPE_2D;
-    ci.format = ctx.bcCompressionSupported ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_R8G8B8A8_SRGB;
+    ci.format = ctx.bcCompressionSupported ? VK_FORMAT_BC7_SRGB_BLOCK : ctx.astcCompressionSupported ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK : VK_FORMAT_R8G8B8A8_SRGB;
     ci.extent = {(uint32_t)(kGiTiles * kTile), (uint32_t)(kGiTiles * kTile), 1};
     ci.mipLevels = kMips;
     ci.arrayLayers = kGiZooms;
@@ -123,7 +171,8 @@ void SatelliteSim::createGroundImagery(VulkanContext &ctx)
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     ctx.createImageEx(ci, giImg, giMem);
-    giBc7 = ctx.bcCompressionSupported;
+    giAstc = ctx.astcCompressionSupported;
+    giBlocks = ctx.bcCompressionSupported || giAstc;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = giImg;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
@@ -275,7 +324,7 @@ void SatelliteSim::giDecode(const TsBytes &in, GiTile &out)
         for (size_t i = 0; i < (size_t)N * N * 3; ++i)
             enc[i] = to[(int)(std::sqrt(lin[i]) * 4096.0f + 0.5f)];
         const size_t o = out.px.size();
-        if (giBc7)
+        if (giBlocks)
         {
             out.px.resize(o + (size_t)(N / 4) * (N / 4) * 16);
             uint8_t blk[48];
@@ -284,7 +333,7 @@ void SatelliteSim::giDecode(const TsBytes &in, GiTile &out)
                 {
                     for (int r = 0; r < 4; ++r)
                         std::memcpy(blk + 12 * r, &enc[((size_t)(y + r) * N + x) * 3], 12);
-                    bc7Block(blk, &out.px[o + ((size_t)(y / 4) * (N / 4) + x / 4) * 16]);
+                    (giAstc ? astcBlock : bc7Block)(blk, &out.px[o + ((size_t)(y / 4) * (N / 4) + x / 4) * 16]);
                 }
         }
         else
@@ -375,7 +424,7 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
             c[m].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)m, (uint32_t)k, 1};
             c[m].imageOffset = {(si % kGiTiles) * N, (si / kGiTiles) * N, 0};
             c[m].imageExtent = {(uint32_t)N, (uint32_t)N, 1};
-            off += (VkDeviceSize)N * N * (giBc7 ? 1 : 4);
+            off += (VkDeviceSize)N * N * (giBlocks ? 1 : 4);
         }
         vkCmdCopyBufferToImage(cmd, a.buf, giImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kMips, c);
     }

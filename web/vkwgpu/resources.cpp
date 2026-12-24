@@ -85,10 +85,11 @@ static void initDevice()
     caps.tier1 = has(WGPUFeatureName_TextureFormatsTier1);
     caps.tier2 = has(WGPUFeatureName_TextureFormatsTier2);
     caps.bc = has(WGPUFeatureName_TextureCompressionBC);
+    caps.astc = has(WGPUFeatureName_TextureCompressionASTC);
     caps.indirectFirst = has(WGPUFeatureName_IndirectFirstInstance);
     caps.d32s8 = has(WGPUFeatureName_Depth32FloatStencil8);
-    logf(0, "device: f32filter %d f32blend %d tier1 %d tier2 %d bc %d; textures/stage %u, storage buffers %u, storage textures %u, 2D %u",
-         caps.float32Filterable, caps.float32Blendable, caps.tier1, caps.tier2, caps.bc, caps.lim.maxSampledTexturesPerShaderStage,
+    logf(0, "device: f32filter %d f32blend %d tier1 %d tier2 %d bc %d astc %d; textures/stage %u, storage buffers %u, storage textures %u, 2D %u",
+         caps.float32Filterable, caps.float32Blendable, caps.tier1, caps.tier2, caps.bc, caps.astc, caps.lim.maxSampledTexturesPerShaderStage,
          caps.lim.maxStorageBuffersPerShaderStage, caps.lim.maxStorageTexturesPerShaderStage, caps.lim.maxTextureDimension2D);
 }
 
@@ -127,6 +128,8 @@ FormatInfo formatInfo(VkFormat f)
     case VK_FORMAT_BC4_UNORM_BLOCK: if (!caps.bc) return i; i = mk(WGPUTextureFormat_BC4RUnorm, 8, false, false); i.block = 4; return i;
     case VK_FORMAT_BC7_UNORM_BLOCK: if (!caps.bc) return i; i = mk(WGPUTextureFormat_BC7RGBAUnorm, 16, false, false); i.block = 4; return i;
     case VK_FORMAT_BC7_SRGB_BLOCK: if (!caps.bc) return i; i = mk(WGPUTextureFormat_BC7RGBAUnormSrgb, 16, false, false); i.block = 4; return i;
+    case VK_FORMAT_ASTC_4x4_UNORM_BLOCK: if (!caps.astc) return i; i = mk(WGPUTextureFormat_ASTC4x4Unorm, 16, false, false); i.block = 4; return i;
+    case VK_FORMAT_ASTC_4x4_SRGB_BLOCK: if (!caps.astc) return i; i = mk(WGPUTextureFormat_ASTC4x4UnormSrgb, 16, false, false); i.block = 4; return i;
     default: return i;
     }
 }
@@ -181,7 +184,7 @@ void syncHost(VkBuffer b)
     if (b->sent.empty())
     {
         b->sent.assign(b->shadow, b->shadow + b->size);
-        wgpuQueueWriteBuffer(queue(), g, 0, b->shadow, b->size);
+        putBuffer(g, 0, b->shadow, b->size);
         return;
     }
     constexpr size_t kChunk = 16384;
@@ -1221,6 +1224,7 @@ void vkGetPhysicalDeviceFeatures(VkPhysicalDevice, VkPhysicalDeviceFeatures *f)
         f->largePoints = f->drawIndirectFirstInstance = VK_TRUE;
     f->shaderStorageImageReadWithoutFormat = f->shaderStorageImageWriteWithoutFormat = VK_FALSE;
     f->textureCompressionBC = caps.bc;
+    f->textureCompressionASTC_LDR = caps.astc;
     f->drawIndirectFirstInstance = caps.indirectFirst;
 }
 void vkGetPhysicalDeviceFeatures2(VkPhysicalDevice d, VkPhysicalDeviceFeatures2 *f) { vkGetPhysicalDeviceFeatures(d, &f->features); }

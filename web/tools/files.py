@@ -78,6 +78,12 @@ def main():
     for f in sorted(os.listdir(sh)) if os.path.isdir(sh) else []:
         if f.endswith(".spv"):
             src["shaders/" + f] = os.path.join(sh, f)
+    for folder in ("phone", "phone.astc"):          # web/tools/phone_maps.py: the page lays them over the app's own
+        base = os.path.join(build, folder)
+        for d, _, fs in os.walk(base):
+            for f in fs:
+                if not f.endswith(".part"):
+                    src[folder + "/" + os.path.relpath(os.path.join(d, f), base).replace("\\", "/")] = os.path.join(d, f)
     sizes = {k: os.path.getsize(v) for k, v in sorted(src.items())}
     with open(os.path.join(build, "files.json"), "w", newline="\n") as f:
         json.dump(sizes, f, separators=(",", ":"))

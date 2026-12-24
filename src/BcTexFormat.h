@@ -16,6 +16,8 @@ enum Format : uint32_t {
     kBC7_UNORM = 1u, // VK_FORMAT_BC7_UNORM_BLOCK (16 bytes / 4x4 block)
     kBC7_SRGB  = 2u, // VK_FORMAT_BC7_SRGB_BLOCK  (16 bytes / 4x4 block)
     kBC4_UNORM = 3u, // VK_FORMAT_BC4_UNORM_BLOCK ( 8 bytes / 4x4 block)
+    kASTC_UNORM = 4u, // VK_FORMAT_ASTC_4x4_UNORM_BLOCK (16 bytes): a phone's files (web/tools/phone_maps.py)
+    kASTC_SRGB  = 5u, // VK_FORMAT_ASTC_4x4_SRGB_BLOCK
 };
 
 #pragma pack(push, 1)
@@ -57,7 +59,7 @@ inline uint64_t totalBcBytes(uint32_t fmt, uint32_t w, uint32_t h, uint32_t laye
 inline bool validHeader(const Header &h) {
     if (std::memcmp(h.magic, kMagic, 4) != 0 || h.version != kVersion)
         return false;
-    if (h.format != kBC7_UNORM && h.format != kBC7_SRGB && h.format != kBC4_UNORM)
+    if (h.format < kBC7_UNORM || h.format > kASTC_SRGB)
         return false;
     if (h.width == 0 || h.width > 16384 || h.height == 0 || h.height > 16384)
         return false;

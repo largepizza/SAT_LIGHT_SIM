@@ -63,6 +63,45 @@ void waitSerial(uint64_t s)
 {
     while (doneSerial < s) vkw_yield();
 }
+EM_JS(int, vkw_light_js, (), { return Module.phone || Module.satSafe ? 1 : 0; });
+bool light()
+{
+    static const bool l = vkw_light_js() != 0;
+    return l;
+}
+uint64_t uploaded = 0;
+constexpr uint64_t kPiece = 8u << 20;
+void putBuffer(WGPUBuffer b, uint64_t at, const void *p, uint64_t n)
+{
+    uploaded += n;
+    for (uint64_t o = 0; o < n; o += kPiece)
+        wgpuQueueWriteBuffer(queue(), b, at + o, (const uint8_t *)p + o, std::min(kPiece, n - o));
+}
+void putTexture(WGPUTexelCopyTextureInfo t, const uint8_t *p, uint64_t n, const WGPUTexelCopyBufferLayout &l, const WGPUExtent3D &ex, uint32_t block)
+{
+    const uint64_t layer = (uint64_t)l.bytesPerRow * l.rowsPerImage;
+    if (layer * ex.depthOrArrayLayers <= kPiece || n > layer * ex.depthOrArrayLayers || !l.bytesPerRow)
+    {
+        uploaded += n;
+        wgpuQueueWriteTexture(queue(), &t, p, n, &l, &ex);
+        return;
+    }
+    const uint32_t rows = (uint32_t)std::max<uint64_t>(1, kPiece / l.bytesPerRow), high = (ex.height + block - 1) / block, z0 = t.origin.z, y0 = t.origin.y;
+    for (uint32_t z = 0; z < ex.depthOrArrayLayers; ++z)
+        for (uint32_t y = 0; y < high; y += rows)
+        {
+            const uint64_t at = z * layer + (uint64_t)y * l.bytesPerRow;
+            if (at >= n) return;
+            const uint32_t k = std::min(rows, high - y);
+            WGPUTexelCopyBufferLayout pl{};
+            pl.bytesPerRow = l.bytesPerRow, pl.rowsPerImage = k;
+            const WGPUExtent3D pe{ex.width, std::min(k * block, ex.height - y * block), 1};
+            t.origin.y = y0 + y * block, t.origin.z = z0 + z;
+            const uint64_t m = std::min<uint64_t>(n - at, (uint64_t)k * l.bytesPerRow);
+            uploaded += m;
+            wgpuQueueWriteTexture(queue(), &t, p + at, m, &pl, &pe);
+        }
+}
 
 // ------------------------------------------------------------------------------------------------ rings
 static WGPUBuffer g_push, g_stage, g_indirect;
@@ -339,7 +378,7 @@ struct Encoder
     {
         const uint64_t at = g_stageAt, m = (n + 3) & ~3ull;
         if (at + m > g_stageCap) { logf(2, "staging ring overflow"); return 0; }
-        wgpuQueueWriteBuffer(queue(), g_stage, at, p, m);
+        putBuffer(g_stage, at, p, m);
         g_stageAt += (m + 15) & ~15ull;
         return at;
     }
@@ -615,7 +654,7 @@ struct Encoder
             return;
         }
         if (gpuSrc) { wgpuCommandEncoderCopyBufferToBuffer(e(), gpuOf(s), s->base + r.srcOffset, gpuOf(d), d->base + r.dstOffset, n); return; }
-        if (!any && g_newReadbacks.empty() && n > (4u << 20)) { wgpuQueueWriteBuffer(queue(), gpuOf(d), d->base + r.dstOffset, s->shadow + r.srcOffset, n); return; }
+        if (!any && g_newReadbacks.empty() && n > (4u << 20)) { putBuffer(gpuOf(d), d->base + r.dstOffset, s->shadow + r.srcOffset, n); return; }
         const uint64_t at = stage(s->shadow + r.srcOffset, n);
         wgpuCommandEncoderCopyBufferToBuffer(e(), g_stage, at, gpuOf(d), d->base + r.dstOffset, n);
     }
@@ -660,14 +699,14 @@ struct Encoder
             WGPUTexelCopyBufferLayout sl{};
             sl.bytesPerRow = W * C, sl.rowsPerImage = H;
             const WGPUExtent3D se{W, H, 1};
-            wgpuQueueWriteTexture(queue(), &t, px.data(), px.size(), &sl, &se);
+            putTexture(t, px.data(), px.size(), sl, se, fi.block);
             return;
         }
         if (s->shadow && !s->gpuWritten)
         {
             flush();
             const uint64_t have = s->size - std::min<uint64_t>(s->size, r.bufferOffset);
-            wgpuQueueWriteTexture(queue(), &t, s->shadow + r.bufferOffset, std::min(need, have), &l, &ex);
+            putTexture(t, s->shadow + r.bufferOffset, std::min(need, have), l, ex, fi.block);
             return;
         }
         endCompute();
@@ -1167,7 +1206,17 @@ VkResult vkQueueSubmit(VkQueue, uint32_t n, const VkSubmitInfo *si, VkFence f)
     return VK_SUCCESS;
 }
 // Only a pending readback makes an idle wait observable to the app: without one there is nothing to wait for.
-VkResult vkQueueWaitIdle(VkQueue) { while (readbacksPending > 0) vkw_yield(); return VK_SUCCESS; }
+// But the start's maps would all be on their way at once, each a second time in memory: a phone waits for every 16 MB.
+VkResult vkQueueWaitIdle(VkQueue)
+{
+    while (readbacksPending > 0) vkw_yield();
+    if (light() && uploaded > (16u << 20) && vkw_can_suspend())
+    {
+        waitSerial(submitSerial);
+        uploaded = 0;
+    }
+    return VK_SUCCESS;
+}
 VkResult vkDeviceWaitIdle(VkDevice) { return vkQueueWaitIdle(nullptr); }
 VkResult vkCreateFence(VkDevice, const VkFenceCreateInfo *ci, const VkAllocationCallbacks *, VkFence *o) { *o = new VkFence_T{0, (ci->flags & VK_FENCE_CREATE_SIGNALED_BIT) != 0}; return VK_SUCCESS; }
 void vkDestroyFence(VkDevice, VkFence f, const VkAllocationCallbacks *) { delete f; }

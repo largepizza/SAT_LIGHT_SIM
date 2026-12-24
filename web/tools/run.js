@@ -23,6 +23,7 @@ for (let i = 2; i < process.argv.length; i++) {
   else if (a === '--free') opt.free = true;
   else if (a === '--timers') opt.timers = true;
   else if (a === '--memlog') opt.memlog = true;
+  else if (a === '--memdetail') opt.memlog = true, opt.memdetail = +process.argv[++i];
   else if (a.startsWith('--')) opt[a.slice(2)] = process.argv[++i];
   else cmds = fs.readFileSync(a, 'utf8');
 }
@@ -86,7 +87,7 @@ async function cdp(port, method, params) {
       try { const r = await cdp(port, 'Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(opt.out, `page_${s}s.png`), Buffer.from(r.data, 'base64')); console.log(`screenshot at ${s} s`); }
       catch (e) { console.log(`screenshot at ${s} s failed: ${e.message}`); }
     }, s * 1000);
-  if (opt.memlog) mem = memoryLog(port, path.join(opt.out, 'mem.json'), since);
+  if (opt.memlog) mem = memoryLog(port, path.join(opt.out, 'mem.json'), since, opt.memdetail);
   setTimeout(() => { console.log('timed out'); finish(124); }, opt.timeout * 1000);
   setInterval(async () => {
     try {

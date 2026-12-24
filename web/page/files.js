@@ -46,7 +46,7 @@ addToLibrary({
           if (performance.now() - t > 15000) { for (const n of webFiles.here) if (!n.webSeen && !n.webOpen) { webFiles.drop(n); break; } t = performance.now(); }
       };
       for (let i = 0; i < (Module.phone ? 3 : 5); i++) (async () => {
-        for (const n of nodes) if (n.webUrl) { if (n.usedBytes > 1e6) await room(n.usedBytes); if (n.webUrl) await webFiles.fetch(n); }
+        for (const n of nodes) if (n.webUrl) { if (n.usedBytes > 1e6) await room(n.usedBytes); if (n.webUrl && !(Module.phone && n.webSeen)) await webFiles.fetch(n); }   // (seen: read and dropped again while this waited)
       })();
     },
     // Forget what was fetched under a folder: the next open gets the server's current file (`shaders reload`).

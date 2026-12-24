@@ -7,8 +7,32 @@ const PAGE = `(() => { const M = window.Module || {}; let o = {};
   if (M.satProgram) { o = JSON.parse(M.webFiles.text(M._vkwMemJson(60))); }
   const f = M.webFiles || {};
   o.files = Math.round((f.held ? f.held() : 0) / 1048576); o.js = Math.round((performance.memory?.usedJSHeapSize || 0) / 1048576);
+  o.held = [...(f.here || [])].filter(n => n.contents?.length > 2e6).map(n => n.name + ' ' + (n.contents.length / 1048576).toFixed(0) + (n.webOpen ? ' open' : '')).join(', ');
   o.step = window.Diag?.now() || ''; o.trail = window.Diag?.trail(); o.workers = f.workers?.() || null; return JSON.stringify(o); })()`;
-exports.memoryLog = (port, file, since) => {
+// Chrome's own account of its processes (the tracing of chrome://tracing's "memory-infra"), by allocator: [MB, process, name].
+async function detail(ws) {
+  const b = new WebSocket(ws), wait = new Map(), events = [];
+  let id = 0, done;
+  const all = new Promise(r => done = r);
+  await new Promise(r => b.onopen = r);
+  b.onmessage = m => { const o = JSON.parse(m.data); if (o.id) wait.get(o.id)?.(o.result || o.error); else if (o.method === 'Tracing.dataCollected') events.push(...o.params.value); else if (o.method === 'Tracing.tracingComplete') done(); };
+  const call = (method, params) => new Promise(r => { wait.set(++id, r); b.send(JSON.stringify({ id, method, params })); });
+  await call('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['disabled-by-default-memory-infra'], excludedCategories: ['*'], memoryDumpConfig: { triggers: [] } } });
+  const got = await Promise.race([call('Tracing.requestMemoryDump', { levelOfDetail: 'detailed' }), new Promise(r => setTimeout(r, 30000, 'no answer'))]);
+  console.log('memory detail: ' + JSON.stringify(got));
+  await call('Tracing.end', {});
+  await all;
+  b.close();
+  const names = {}, rows = [];
+  for (const e of events) if (e.name === 'process_name') names[e.pid] = e.args.name;
+  for (const e of events) {
+    const d = e.args?.dumps;
+    if (d?.process_totals) for (const [k, v] of Object.entries(d.process_totals)) rows.push([parseInt(v, 16) / 1048576, names[e.pid] || e.pid, 'total ' + k]);
+    for (const [k, v] of Object.entries(d?.allocators || {})) if (v.attrs?.size && !k.startsWith('global/')) rows.push([parseInt(v.attrs.size.value, 16) / 1048576, names[e.pid] || e.pid, k]);
+  }
+  return rows.filter(r => r[0] >= 4).sort((x, y) => y[0] - x[0]);
+}
+exports.memoryLog = (port, file, since, detailAt) => {
   const rows = [];
   let stop = false, ws, id = 0, ps;
   const waiting = new Map();
@@ -33,6 +57,13 @@ exports.memoryLog = (port, file, since) => {
       for (const w of line.split(' ')) { const [p, set, priv] = w.split(':').map(Number); if (p) last[p] = [set / 1048576, priv / 1048576]; }
     });
     while (!stop) {
+      if (detailAt && since() > detailAt) {
+        detailAt = 0;
+        const use = async () => JSON.stringify(await call('Runtime.getHeapUsage')) + ' page ' + pages.map(p => Math.round(last[p]?.[0] || 0));
+        console.log('JavaScript before a collection: ' + await use());
+        await call('HeapProfiler.collectGarbage'); await new Promise(r => setTimeout(r, 1500));
+        console.log('and after it: ' + await use());
+        fs.writeFileSync(file.replace('.json', '_detail.txt'), (await detail(ver.webSocketDebuggerUrl)).map(r => `${r[0].toFixed(1).padStart(8)}  ${r[1]}  ${r[2]}`).join('\n')); }
       let o = {};
       try { const r = await call('Runtime.evaluate', { expression: PAGE }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); o = JSON.parse(r.result.value || '{}'); } catch (e) { o = { error: e.message }; }
       if (o.trail) rows.trail = o.trail, delete o.trail;
