@@ -118,6 +118,10 @@ What WebGPU lacks, and what stands in for it:
 - **Video export**: `vkwgpu/video.cpp` stands in for ffmpeg and `page/video.js` does the work: the browser's own encoders
   (WebCodecs, H.264 with AAC or else Opus) and an MP4 writer.
 - **Keys**: all go to the app, except reload (F5, Ctrl+R) and the developer tools (Ctrl+Shift+I/J).
+- 32-bit float textures on a device without `float32-filterable` (phones): the shader reads their texels and does the
+  sampler's work (readFloat32ByHand, resources.cpp), for the names in kFloat32Textures. On every device a texture missing
+  from that list is named in the log. Photo mode's are not in it yet (they go through functions that take a texture). Test
+  with `run.js --q "phone=1&hide=float32-filterable"`: without this every frame is refused and the canvas shows old ones.
 - **Textures past the device's 2D limit**: stored at half size.
 - **Block members at fixed offsets** (`layout(offset = N)`): padding is added in the converted GLSL (`fix_offset`).
 - **The window**: the canvas fills the page at native pixels, and one GLFW screen coordinate is one pixel
