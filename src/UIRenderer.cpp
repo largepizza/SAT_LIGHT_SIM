@@ -890,7 +890,15 @@ void UIRenderer::beginFrame(float width, float height,
     pendingCursorShape = -1;
 
     Clay_SetLayoutDimensions(Clay_Dimensions{ width, height });
-    if (phoneMode) Clay_SetPointerState(Clay_Vector2{ rawX, rawY }, scrollDown);
+    if (phoneMode) {
+        // The list under the place the finger came down is the one that scrolls, from there on and wherever the finger goes: Clay
+        // would take where the finger is now, which loses the start of a flick and stops at the list's edge.
+        static bool scrolling = false;
+        const bool first = scrollDown && !scrolling;
+        scrolling = scrollDown;
+        Clay_SetPointerState(scrollDown ? Clay_Vector2{ touch_.sx, touch_.sy } : Clay_Vector2{ rawX, rawY }, scrollDown);
+        if (scrollDown && !first) Clay_GetCurrentContext()->pointerInfo.position = Clay_Vector2{ rawX, rawY };
+    }
     else           Clay_SetPointerState(Clay_Vector2{ mouseX, mouseY }, lmbDown);
     const bool dragScroll = phoneMode || !holdDragScroll_;
     const bool wheelScroll = !holdWheelScroll_;
@@ -997,7 +1005,7 @@ void UIRenderer::touchFrame(float& mx, float& my, bool& lmb, bool& scrollDown, f
         if (lifted) t.mode = TouchMode::Idle;
         break;
     case TouchMode::Scroll:
-        scrollDown = down;
+        scrollDown = true; // (the frame it lifts too: a flick on a slow phone is two frames long)
         if (lifted) t.mode = TouchMode::Idle;
         break;
     case TouchMode::Claimed:
