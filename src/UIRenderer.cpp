@@ -897,7 +897,19 @@ void UIRenderer::beginFrame(float width, float height,
         const bool first = scrollDown && !scrolling;
         scrolling = scrollDown;
         Clay_SetPointerState(scrollDown ? Clay_Vector2{ touch_.sx, touch_.sy } : Clay_Vector2{ rawX, rawY }, scrollDown);
-        if (scrollDown && !first) Clay_GetCurrentContext()->pointerInfo.position = Clay_Vector2{ rawX, rawY };
+        Clay_Context* c = Clay_GetCurrentContext();
+        if (scrollDown && !first) c->pointerInfo.position = Clay_Vector2{ rawX, rawY };
+        // A box that only cuts its text (a row's name) is a scroll container to Clay too, and would take the drag from its list.
+        for (int32_t i = 0; scrollDown && i < c->scrollContainerDatas.length; ++i) {
+            const Clay__ScrollContainerDataInternal& s = c->scrollContainerDatas.internalArray[i];
+            if (!s.openThisFrame || !s.layoutElement) continue;
+            const Clay_ClipElementConfig& clip = s.layoutElement->config.clip;
+            const Clay_Dimensions size = s.layoutElement->dimensions;
+            if (clip.vertical && (s.contentSize.height > size.height || (clip.horizontal && s.contentSize.width > size.width))) continue;
+            for (int32_t j = c->pointerOverIds.length - 1; j >= 0; --j)
+                if (c->pointerOverIds.internalArray[j].id == s.layoutElement->id)
+                    c->pointerOverIds.internalArray[j] = c->pointerOverIds.internalArray[--c->pointerOverIds.length];
+        }
     }
     else           Clay_SetPointerState(Clay_Vector2{ mouseX, mouseY }, lmbDown);
     const bool dragScroll = phoneMode || !holdDragScroll_;

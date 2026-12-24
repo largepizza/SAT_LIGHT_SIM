@@ -41,6 +41,7 @@ The browser build (README.md) with a phone's screen, fingers and memory. Branch 
   `tools/harness/ui_phone.py` fails anything smaller, overlapping, cut or off the screen at the four sizes.
 - **Lists.** A drag scrolls the list under the place the finger came down, wherever the finger goes. A box that contains a
   scroll view must not be clipped vertically itself (`PhSheet`): Clay then gives the inner one its full height and nothing scrolls.
+  Boxes that only cut their text are taken out of Clay's hit list before a drag (`UIRenderer::beginFrame`), or a row's name would hold its list still.
   `phoneNarrow()` turns rows of a window into columns below 620 px of width.
 - **A window closes when a button in it moves the view** (Watch, a bookmark, a place): the view is what was asked for.
 - **Not on a phone**: key bindings, video export, photo mode, cinematics, the lobe explorer, issue reports.
