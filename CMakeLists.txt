@@ -566,7 +566,7 @@ sat_add_shader(${SKY_TAA_MIXED_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compi
                DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX -DSKY_AP_ONLY)
 list(APPEND SPV_FILES ${SKY_TAA_ONLY_SPV} ${SKY_TAA_OCEAN_SPV} ${SKY_TAA_TERRAIN_CLIP_SPV} ${SKY_TAA_MIXED_CLIP_SPV})
 # The same sky without what the clouds bring (-DSKY_NO_CLOUDS), for a phone while no clouds are drawn (SatelliteSim::skyNoClouds):
-# the same picture, less to compile and to run.
+# the same picture, less to run.
 set(SKY_TAA_CLIP_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc_clip.frag.spv")
 sat_add_shader(${SKY_TAA_CLIP_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_AP_TEX + SKY_NO_CLOUDS variant)"
                DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX -DSKY_NO_CLOUDS)

@@ -5612,8 +5612,8 @@ private:
     float phoneGpuMs() const;        // this frame's GPU time: the timers', or a browser's submit-to-done time
     // The frame rate a phone needs now (0: no limit but the setting's): lower while nothing in the view moves.
     void updatePhoneIdle();
-    // The sky and the half-size composite without what the clouds bring (-DSKY_NO_CLOUDS): the same picture, a tenth and
-    // half less to compile. On a phone while no clouds are drawn; swapped when that changes.
+    // The sky and the half-size composite without what the clouds bring (-DSKY_NO_CLOUDS): the same picture, 5-22% less
+    // time in the sky (compiling takes as long). On a phone while no clouds are drawn; swapped when that changes.
     bool skyNoClouds() const;
     void ensurePhoneSky(VulkanContext &ctx);
     const char *cloudMarchShader() const { return skyNc_ ? "shaders/cloud_march_nc.comp.spv" : "shaders/cloud_march.comp.spv"; }

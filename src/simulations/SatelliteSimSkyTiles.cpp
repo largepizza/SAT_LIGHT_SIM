@@ -69,7 +69,7 @@ bool SatelliteSim::skyTilesEnabled() const
     }();
 #ifdef __EMSCRIPTEN__
     // A phone draws the whole frame with the mixed tiles' shader: at its scale the three smaller shaders gained nothing
-    // measurable (RTX 3070 Ti, 858 x 396), and each is 6-20 s more to compile there (an S22 takes 25 s for the big one).
+    // measurable (RTX 3070 Ti, 858 x 396), and each is more to compile there (an S22 takes 25 s for the big one).
     if (phone::active())
         return false;
 #endif

@@ -37,7 +37,8 @@ The browser build (README.md) with a phone's screen, fingers and memory. Branch 
 - **Field of view**: the setting is the SHORTER side's. A turn of the phone keeps the focal length in pixels, so nothing
   changes size; upright, the long side shows more. Every view that sets `camera.fovYDeg` goes through `viewFov()`.
 - **Shaders without the clouds** (`-DSKY_NO_CLOUDS`, `skyNoClouds()`): the big sky, the half-size composite. The same picture (block means
-  within the noise of two captures of one shader, eight views), 5-22% less sky time. New cloud code in `sat_sky.frag` or
+  within the noise of two captures of one shader, eight views), 5-22% less sky time on an RTX 3070 Ti; compiling
+  takes as long (17-33 s against 19-35 on one PC under load, 3 of each). New cloud code in `sat_sky.frag` or
   `cloud_march.comp` goes inside `#ifndef SKY_NO_CLOUDS`; what is drawn without clouds must not. In the browser a phone has
   one sky shader for every tile (`skyTilesEnabled`): `boot.js` renames `warm.json`'s and `first.json`'s lines.
 - **Heat**: 30 fps by the display's own frames (`vkw_frame_interval`), 20 after 8 s untouched at real time, 10 paused, none
