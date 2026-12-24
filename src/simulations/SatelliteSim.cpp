@@ -6914,6 +6914,13 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             writeMeshSceneDescriptors(ctx);
         }
         meshSceneDirty = true;
+        meshIdleS = 0.0f;
+    }
+    else if (phone::active() && meshRenderer.sceneWidth() > 1u && !meshSceneDirty && (meshIdleS += dt) > 10.0f)
+    {
+        // A phone's memory does not keep them (200 MB at its resolution) for a model that may come back: 1x1 again.
+        meshRenderer.ensureSceneTarget(ctx, 1, 1);
+        writeMeshSceneDescriptors(ctx);
     }
     if (envActive() && !insts.empty())
     {

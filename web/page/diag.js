@@ -80,12 +80,12 @@
         const b = e.target.closest('button');
         if (!b) return;
         if (b.name === 'copy') {
-          try { await navigator.clipboard.writeText(body); b.textContent = 'Copied'; }
-          catch {      // (not allowed, as in a frame of another site: the old way, which works on what is selected)
-            box.querySelector('details').open = true;
-            getSelection().selectAllChildren(box.querySelector('pre'));
-            b.textContent = document.execCommand('copy') ? 'Copied' : 'Selected: copy it from there';
-          }
+          // (a frame of another site may not use the clipboard's own interface: there the old way, which copies what is
+          // selected and must come first, within the click)
+          box.querySelector('details').open = true;
+          getSelection().selectAllChildren(box.querySelector('pre'));
+          const done = document.execCommand('copy') || await navigator.clipboard.writeText(body).then(() => true, () => false);
+          b.textContent = done ? 'Copied' : 'Selected: copy it from there';
           return;
         }
         Sat.safe = b.name === 'safe';
