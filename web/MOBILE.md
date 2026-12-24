@@ -29,3 +29,20 @@ Galaxy S22 (SM-S901U, Adreno 7xx, Chrome 159), 2026-12-24, the build before this
 - With every step sent at once (`S22_run3_probe.log`): it dies among the satellite models with GPU textures 1321 MB, buffers
   231 MB, wasm 1067 MB and 526 MB of files in JavaScript, about 3.1 GB. On a PC the wasm heap goes from 1067 to 1752 MB just after.
   No sky was drawn.
+
+The same phone with `mobile/boot`'s memory work (ee898a95), log `E:/mobiletmp/phone/S22_run4_boot_build.log`:
+
+- **The tab stays alive**: 100 s of Planetarium, then 80 s of Potato. Graphics 1,377 MB (Planetarium) / 1,186 MB (Potato), program
+  1,032 MB, JavaScript about 40-100 MB.
+- **It drew no sky at all.** Every real frame was refused (`[Invalid CommandBuffer]`): the S22 has no `float32-filterable`, and
+  the layer declares every sampled texture as filterable, R32F / RG32F / RGBA32F ones too. The page prints each distinct error
+  once, so one line in the log means every frame. On the canvas the swapchain's last three loading frames ("Pipelines",
+  "Satellite meshes", "Starting") went round, faster and faster as the frame rate rose. The frame times in that log are of refused
+  frames and say nothing about the speed.
+- **It reproduces on a PC**: `hide=float32-filterable` in the page's address (`run.js --q "phone=1&hide=float32-filterable"`):
+  black captures. **Every phone test has to run with it.** The fix is on `mobile/boot`.
+- From picking Planetarium to the first frame: 60 s (constellations 10 s, satellite meshes to "Starting" 27 s with no sign of
+  life, of which the launches' prewarm 12.7 s on one thread; the first frame's five shaders 11 s).
+- `graphics: recommended preset ...` is logged on every frame (`seedGraphicsPresetFromDevice`, by way of `recommendedFullPreset` /
+  `deviceRecommendedBootMode`): find the caller in the interface and cache it.
+- "Tried to spawn a new thread, but the thread pool is exhausted", at the first frame.
