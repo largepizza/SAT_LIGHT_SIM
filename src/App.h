@@ -81,6 +81,7 @@ private:
     void photoProgressFrame();
     double                   photoPresentT = 0.0;
     void buildBootUI();                  // its Clay tree — called between beginFrame and record
+    void buildBootPhoneUI(); // both of them on a phone
     void bootCaptureWrite(uint32_t w, uint32_t h); // PNG of the frame just copied (bootCapture)
 
     static void cbResize(GLFWwindow* w, int, int);
