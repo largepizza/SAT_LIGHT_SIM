@@ -357,14 +357,14 @@ struct Encoder
         if (vkw_trace() < 2 || !vkw_can_suspend()) return;
         const double t0 = emscripten_get_now();
         flush();
-        static bool done;
-        done = false;
+        static bool done, failed;
+        done = failed = false;
         WGPUQueueWorkDoneCallbackInfo wi{};
         wi.mode = WGPUCallbackMode_AllowSpontaneous;
-        wi.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void *, void *) { done = true; };
+        wi.callback = [](WGPUQueueWorkDoneStatus st, WGPUStringView, void *, void *) { done = true, failed = st != WGPUQueueWorkDoneStatus_Success; };
         wgpuQueueOnSubmittedWorkDone(queue(), wi);
         while (!done) vkw_yield();
-        logf(0, "%s %s: %.1f ms", what, name, emscripten_get_now() - t0);
+        logf(0, "%s %s: %.1f ms%s", what, name, emscripten_get_now() - t0, failed ? " FAILED" : "");
     }
     uint32_t pushSlot(const void *p, size_t n)
     {
