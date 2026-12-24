@@ -146,6 +146,8 @@ void SatelliteSim::fpsApplyCapture()
 
 void SatelliteSim::fpsTick(const UIInput &inp, float dt)
 {
+    if (phone::active() && fpsMode) // no mouse to capture, no key to leave it with
+        fpsSet(false, FpsWhy::Window);
     // Losing window focus ends the FPS mode (a harness window never has the focus: logic only there).
     if (win && !harness::active())
     {

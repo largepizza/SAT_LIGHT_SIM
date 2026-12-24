@@ -384,11 +384,13 @@ const char *gamepadButtonDisplayName(int button)
 // ── Small member helpers (declared in SatelliteSim.h) ─────────────────────────
 void SatelliteSim::sndRollover(bool nowHov, bool prevHov) const
 {
-    if (audio_ && nowHov && !prevHov)
+    if (audio_ && nowHov && !prevHov && !phone::active()) // (a finger does not hover)
         audio_->playSfx("assets/sound/ui/buttonrollover.wav");
 }
 void SatelliteSim::sndClick(bool nowHov, bool lmbPressed) const
 {
+    if (phone::active())
+        phoneTarget(); // (the open element can be pressed: the harness checks its size)
     if (audio_ && nowHov && lmbPressed)
         audio_->playSfx("assets/sound/ui/buttonclick.wav");
 }
@@ -691,6 +693,13 @@ void SatelliteSim::loadUiIcons(UIRenderer &ui)
             "assets/icons/ui/pixel--chevron-right.png", // 53: kUiIconChevronRight
             "assets/icons/ui/pixel--chevron-down.png",  // 54: kUiIconChevronDown
             "assets/icons/ui/pixel--save.png",          // 55: save a picture (photo mode's frame panel, kIconSave there)
+            // 56-61: the phone's bar and flight controls (SatelliteSimPhoneUI.cpp)
+            "assets/icons/ui/pixel--menu.png",
+            "assets/icons/ui/pixel--gyro.png",
+            "assets/icons/ui/pixel--up.png",
+            "assets/icons/ui/pixel--down.png",
+            "assets/icons/ui/pixel--boost.png",
+            "assets/icons/ui/pixel--close.png",
         };
         // The count comes from the list itself — the hand-maintained "bump this when you add an icon"
         // number used to be a silent way to drop the last icon of the array.
@@ -1045,7 +1054,11 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
             fpsCentreClick();
     }
     else if (inp.lmbPressed && !ui.mouseOverUI())
-        pickAndSelectAt(inp.mouseX, inp.mouseY, inp.screenW, inp.screenH);
+    {
+        const std::string picked = pickAndSelectAt(inp.mouseX, inp.mouseY, inp.screenW, inp.screenH);
+        if (phone::active())
+            phoneSkyTap(!picked.empty());
+    }
     hudPopupsTick(inp, ui); // an unpinned Movement / View popup closes on a click in the sim
 
     fprof::mark("ui.seg3c_icons_pick");
@@ -1073,7 +1086,10 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
         return;
 
     fprof::mark("ui.seg3_look_pick");
-    if (!introHidesToolbars) // (the opening holds them back until the first menu mode: see above)
+    const bool onPhone = phone::active(); // its own bar, sheets and full-screen windows (SatelliteSimPhoneUI.cpp)
+    if (onPhone)
+        phoneBegin(inp, ui, dt);
+    else if (!introHidesToolbars) // (the opening holds them back until the first menu mode: see above)
     {
         buildLeftHudPanel(inp, ui);
         buildRightHudPanel(inp, ui);
@@ -1099,14 +1115,18 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     buildInfoWindow(inp, ui);
     buildViewPopoutWindow(inp, ui);
     buildLobeExplorerWindow(inp, ui); // SatelliteSimLobeExplorer.cpp
-    buildFollowHud(inp, ui);
+    if (!onPhone)
+        buildFollowHud(inp, ui);
     buildSelectedSatPanel(inp, ui);
+    if (onPhone)
+        phoneBuild(inp, ui, dt);
 
     // ── Mouse capture rects ───────────────────────────────────────────────────
     // Left/right HUD panels are corner-anchored (CLAY_SIZING_FIT, no stored chrome) —
     // these are rough size estimates for capture purposes only, same approximation
     // the original hardcoded capture rects used.
     // Their real laid-out boxes (last frame's layout) once known: the time and coordinate fields change their width.
+    if (!onPhone)
     {
         const Clay_ElementData l = Clay_GetElementData(CLAY_ID("LeftPanel"));
         const Clay_ElementData r = Clay_GetElementData(CLAY_ID("RightPanel"));
@@ -1158,7 +1178,8 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     buildKesslerBanner(ui);
     if (!hideShotChrome)
         buildScreenshotToast(dt, inp, ui);
-    buildHints(inp, ui); // the first run's hint popup, clear of every HUD element above (SatelliteSimHints.cpp)
+    if (!onPhone) // (they teach keys and the mouse)
+        buildHints(inp, ui); // the first run's hint popup, clear of every HUD element above (SatelliteSimHints.cpp)
 
     // UC4: draw the virtual cursor itself — inp.mouseX/Y IS vCursorX/Y here (App overrode the
     // real mouse position before this frame's ui.beginFrame()), so no separate position plumbing
@@ -2007,9 +2028,14 @@ void SatelliteSim::buildSelectedSatPanel(const UIInput &inp, UIRenderer &ui)
     bool onScreen = pickFlare > 0.0f &&
                     projectSkyDirToScreen(pickSkyDir, inp.screenW, inp.screenH, sx, sy);
 
+    if (phone::active())
+        phoneSelection(infoLines, !isPlanet, !isPlanet || isMoonBase || isMoon, onScreen);
+
     const float kMargin = 12.0f;
     if (!onScreen)
     {
+        if (phone::active())
+            return;
         // The name up to its first comma: a rocket's or a train member's full label runs under the follow bar.
         // (2026-10-21 QA) A spacecraft's label carries its phase after ": " ("Progress MS at International Space
         // Station: undocked: backing out"): cut there too, and sit below the follow bar while following (the two
@@ -2106,6 +2132,8 @@ void SatelliteSim::buildSelectedSatPanel(const UIInput &inp, UIRenderer &ui)
         }
     }
 
+    if (phone::active())
+        return; // (the sheet says the rest)
     float kOffsetX = 18.0f, kOffsetY = -8.0f; // nudge off the point itself
     float panelX = sx + kOffsetX, panelY = sy + kOffsetY;
     if (isMoon)
@@ -3919,11 +3947,21 @@ bool SatelliteSim::buildResizableWindow(const UIInput &inp, UIRenderer &ui, Wind
         chrome.x = defaultX;
         chrome.y = defaultY;
     }
-    ui.updateWindowChrome(chrome, inp, minW, minH, maxW, maxH);
+    const bool onPhone = phone::active();
+    if (onPhone)
+    {
+        if (!phoneWindowRect(chrome))
+            return false;
+    }
+    else
+        ui.updateWindowChrome(chrome, inp, minW, minH, maxW, maxH);
     // updateWindowChrome clamps while resizing; a minimum can also grow while the window is open (the
     // settings window's follows uiScale), so enforce the limits every frame.
+    if (!onPhone)
+    {
     chrome.w = std::clamp(chrome.w, minW, std::max(minW, maxW));
     chrome.h = std::clamp(chrome.h, minH, std::max(minH, maxH));
+    }
     chrome.x = std::clamp(chrome.x, 0.0f, std::max(0.0f, inp.screenW - chrome.w));
     chrome.y = std::clamp(chrome.y, 0.0f, std::max(0.0f, inp.screenH - chrome.h));
 
@@ -3931,7 +3969,7 @@ bool SatelliteSim::buildResizableWindow(const UIInput &inp, UIRenderer &ui, Wind
     // The title is ELLIPSIZED to the room left of the title-bar icons and the close button (2026-10-21 QA: a long
     // name such as "SpaceX Starmind - sun-synchronous X-ring #..." ran under the icons — the clipped GROW box still
     // took the unwrapped text's width as its minimum). The extras' width is last frame's laid-out one.
-    const float closeSzT = closable ? std::max(24.0f, (float)fs(12) + 12.0f) : 0.0f;
+    const float closeSzT = onPhone ? 44.0f : closable ? std::max(24.0f, (float)fs(12) + 12.0f) : 0.0f;
     float extrasW = 0.0f;
     if (titleExtras)
     {
@@ -3961,7 +3999,14 @@ bool SatelliteSim::buildResizableWindow(const UIInput &inp, UIRenderer &ui, Wind
     // The panel's alpha is the "Window opacity" setting (2026-10-20): the themes' 245 let a window under another show
     // through it.
     Clay_Color winBg = Pal::panelSolid;
-    winBg.a = 255.0f * std::clamp(windowOpacity, 0.6f, 1.0f);
+    winBg.a = onPhone ? 255.0f : 255.0f * std::clamp(windowOpacity, 0.6f, 1.0f);
+    if (onPhone) // the whole screen is the window's, the strips beside a notch too
+    {
+        CLAY(CLAY_ID("PhWinBack"), {.layout = {.sizing = {CLAY_SIZING_FIXED(inp.screenW), CLAY_SIZING_FIXED(inp.screenH)}},
+                                    .backgroundColor = winBg,
+                                    .floating = {.zIndex = 9, .attachTo = CLAY_ATTACH_TO_ROOT}}) {}
+        ui.addMouseCaptureRect(0.0f, 0.0f, inp.screenW, inp.screenH);
+    }
 
     CLAY(CLAY_IDI("GenWin", winId), {.layout = {
                                          .sizing = {CLAY_SIZING_FIXED(chrome.w), CLAY_SIZING_FIXED(chrome.h)},
@@ -3975,16 +4020,31 @@ bool SatelliteSim::buildResizableWindow(const UIInput &inp, UIRenderer &ui, Wind
     {
         // Title bar height follows the UI scale; the title never wraps (a wrapped title spilled below
         // the bar into the body) and is clipped short of the close button instead.
-        const float titleBarH = std::max(36.0f, (float)fs(16) + 16.0f);
+        const float titleBarH = onPhone ? 48.0f : std::max(36.0f, (float)fs(16) + 16.0f);
         CLAY(CLAY_IDI("GenWinTitleBar", winId), {.layout = {
                                                      .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(titleBarH)},
-                                                     .padding = {14, 14, 0, 0},
-                                                     .childGap = 0,
+                                                     .padding = {(uint16_t)(onPhone ? 4 : 14), (uint16_t)(onPhone ? 8 : 14), 0, 0},
+                                                     .childGap = (uint16_t)(onPhone ? 4 : 0),
                                                      .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
                                                      .layoutDirection = CLAY_LEFT_TO_RIGHT},
                                                  .backgroundColor = Pal::titleBar,
                                                  .cornerRadius = {Style::windowCornerRadius, Style::windowCornerRadius, 0, 0}})
         {
+            if (onPhone)
+            {
+                // Back (kIconAngleLeft), where the thumb expects it: out of the window, or out of a Settings tab to the list.
+                if (phoneIconButton(inp, ui, "GenWinBack", winId, kIconAngleLeft, nullptr, 44.0f, 44.0f, false, true, 18.0f, true))
+                {
+                    if (winId == 0 && !phoneSettingsList())
+                        phoneSettingsList(1);
+                    else
+                    {
+                        chrome.open = false;
+                        justClosed = true;
+                    }
+                }
+            }
+            else
             {
                 bool n = Clay_Hovered();
                 // Title-bar icons (Select / Go to on the satellite windows) are buttons drawn INSIDE
@@ -4012,7 +4072,7 @@ bool SatelliteSim::buildResizableWindow(const UIInput &inp, UIRenderer &ui, Wind
                 }
             }
 
-            if (closable)
+            if (closable && !onPhone)
             {
                 Clay_Color closeBg = hovCloseFlag ? Pal::closeBgHov : Pal::closeBgIdle;
                 const float closeSz = std::max(24.0f, (float)fs(12) + 12.0f);
@@ -4090,11 +4150,16 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
 {
     static_assert(sizeof(hovTab) / sizeof(hovTab[0]) == kSettingsTabCount, "hovTab[] is indexed by tab");
     settingsActiveTab = settingsTabCanonical(settingsActiveTab); // tabs folded into others (Ocean, Night lights, Atmosphere, Beams)
+    // A phone: the strip is a page of its own (search, then the tabs), and a tab the next one; the title's arrow goes back.
+    // With a query in the search box both show: the box, and the matches under it.
+    const bool onPhone = phone::active();
+    const bool phList = onPhone && phoneSettingsList(), phFind = phList && !search_.words.empty();
+    if (!onPhone || phList)
     // A scroll view of its own (2026-10-03): with the headings and the advanced tabs the strip is taller than a short
     // window, and an unclipped strip stretched the window's body — the tabs and the content spilled below its edge.
     CLAY(CLAY_ID("SettingsTabStrip"), {.layout = {
-                                           .sizing = {CLAY_SIZING_FIXED(140), CLAY_SIZING_GROW(0)},
-                                           .padding = {8, 6, 10, 10},
+                                           .sizing = {onPhone ? CLAY_SIZING_FIXED(phFind ? settingsChrome.w * 0.5f : settingsChrome.w) : CLAY_SIZING_FIXED(140), CLAY_SIZING_GROW(0)},
+                                           .padding = {(uint16_t)(onPhone ? 14 : 8), (uint16_t)(onPhone ? 14 : 6), 10, 10},
                                            .childGap = 2,
                                            .layoutDirection = CLAY_TOP_TO_BOTTOM},
                                        .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()}})
@@ -4116,6 +4181,7 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
         };
         if (searchClickPending_ >= 0) // a tab link in last frame's results
         {
+            phoneSettingsList(0);
             settingsActiveTab = searchClickPending_;
             if (settingsTabIsAdvanced(searchClickPending_))
                 showAdvancedSettings = true;
@@ -4126,7 +4192,7 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
         {
             CLAY_TEXT(txc(Txt::NoteSearch), CLAY_TEXT_CONFIG({.textColor = Pal::textHint, .fontSize = fs(10), .wrapMode = CLAY_TEXT_WRAP_NONE}));
         }
-        textField(inp, ui, searchId, search_.query, 124.0f, 11,
+        textField(inp, ui, searchId, search_.query, onPhone ? phoneContentW() * (phFind ? 0.5f : 1.0f) - (phFind ? 14.0f : 0.0f) : 124.0f, onPhone ? 13 : 11,
                   "Type part of a setting's name: every tab's matching settings are listed (Esc or Clear to go back)", 48);
         {
             // Live: the box's text while it is focused, the committed query otherwise.
@@ -4178,11 +4244,13 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
             bool isAdvancedTab = settingsTabIsAdvanced(ti);
             if (isAdvancedTab && !showAdvancedSettings)
                 continue;
+            if (onPhone && ti == 2)
+                continue; // Controls: keys and a gamepad (the look speed is on the View page)
             bool active = search_.words.empty() && (settingsActiveTab == ti || (ti == 2 && settingsActiveTab == 3));
             Clay_Color tabBg = active ? Pal::btnAccent : (hovTab[ti] ? Pal::btnHover : Clay_Color{0, 0, 0, 0});
             CLAY(CLAY_IDI("SettingsTab", ti), {.layout = {
-                                                   .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26)},
-                                                   .padding = {8, 8, 0, 0},
+                                                   .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(onPhone ? 48.0f : 26.0f)},
+                                                   .padding = {(uint16_t)(onPhone ? 12 : 8), 8, 0, 0},
                                                    .childAlignment = {.y = CLAY_ALIGN_Y_CENTER}},
                                                .backgroundColor = tabBg,
                                                .cornerRadius = CLAY_CORNER_RADIUS(4)})
@@ -4193,6 +4261,7 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
                 if (n && inp.lmbPressed)
                 {
                     settingsActiveTab = ti;
+                    phoneSettingsList(0);
                     clearSearch(); // a tab ends the search
                 }
                 hovTab[ti] = n;
@@ -4201,13 +4270,17 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
                 // cloud layer any more, so no cloud setting draws anything without the volumetric clouds)
                 const bool offTab = (ti == 12 && weatherUnavailable()) || (ti == 6 && cloudsNotDrawn());
                 CLAY_TEXT(tabStr, CLAY_TEXT_CONFIG({.textColor = active ? Pal::textPrimary : offTab ? Pal::textHint : Pal::volLabel,
-                                                    .fontSize = fs(12)}));
+                                                    .fontSize = fs(onPhone ? 14 : 12)}));
             }
         }
     }
 
-    ui.scrollbar(CLAY_ID("SettingsTabStrip"));
+    if (phList && !phFind)
+        return;
+    if (!onPhone)
+        ui.scrollbar(CLAY_ID("SettingsTabStrip"));
 
+    if (!onPhone)
     CLAY(CLAY_ID("SettingsTabDivider"), {.layout = {.sizing = {CLAY_SIZING_FIXED(1), CLAY_SIZING_GROW(0)}},
                                          .backgroundColor = Pal::divider}) {}
 
@@ -4386,8 +4459,8 @@ void SatelliteSim::buildSettingsSkyTab(const UIInput &inp, UIRenderer &ui)
             bool hov = hovPlanetBtn[pi];
             Clay_Color rowBg = planetEnabled[pi] ? Pal::rowEnabled : Pal::rowDisabled;
             CLAY(CLAY_IDI("PlanetRow", pi), {.layout = {
-                                                 .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24)},
-                                                 .padding = {4, 4, 3, 3},
+                                                 .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(touchMin(24))},
+                                                 .padding = {4, 4, (uint16_t)(phone::active() ? 0 : 3), (uint16_t)(phone::active() ? 0 : 3)},
                                                  .childGap = 6,
                                                  .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
                                                  .layoutDirection = CLAY_LEFT_TO_RIGHT},
@@ -4396,7 +4469,7 @@ void SatelliteSim::buildSettingsSkyTab(const UIInput &inp, UIRenderer &ui)
             {
                 Clay_Color btnBg = planetEnabled[pi] ? Pal::btnAccent : (hov ? Pal::btnAccentHv : Pal::btnIdle);
                 CLAY(CLAY_IDI("PlanetBtn", pi), {.layout = {
-                                                     .sizing = {CLAY_SIZING_FIXED(30), CLAY_SIZING_FIXED(18)},
+                                                     .sizing = {CLAY_SIZING_FIXED(touchMin(30)), CLAY_SIZING_FIXED(touchMin(18))},
                                                      .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
                                                  .backgroundColor = btnBg,
                                                  .cornerRadius = CLAY_CORNER_RADIUS(3)})
@@ -4507,6 +4580,11 @@ void SatelliteSim::buildSettingsSkyTab(const UIInput &inp, UIRenderer &ui)
 // ENTRY, never one per member: an entry is one Show / Highlight bit (GpuSatTypeHeader::constEnabled, up to 256).
 void SatelliteSim::buildSettingsConstellationsTab(const UIInput &inp, UIRenderer &ui)
 {
+    if (phone::active() && !searchActive())
+    {
+        phonePageConstellations(inp, ui);
+        return;
+    }
     constUiText_.clear(); // Clay keeps pointers into these until the frame is recorded
     auto kitStr = [](const char *s) { return Clay_String{false, (int32_t)strlen(s), s}; };
     auto keep = [&](std::string s) -> const char * {
@@ -5909,6 +5987,11 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         if (!searchRow(CLAY_IDI("PhotoRow", pi).id, pp.label))
             return;
         SearchRowScope inRow(*this);
+        if (phone::active())
+        {
+            phoneSlider(inp, ui, CLAY_IDI("PhotoRow", pi), pp.label, *pp.val, pp.vmin, pp.vmax, pp.step, pp.fmt);
+            return;
+        }
         snprintf(photoBufs[pi], sizeof(photoBufs[pi]), pp.fmt, *pp.val);
         Clay_String valStr{false, (int32_t)strlen(photoBufs[pi]), photoBufs[pi]};
         float t = glm::clamp((*pp.val - pp.vmin) / (pp.vmax - pp.vmin), 0.0f, 1.0f);
@@ -6435,7 +6518,7 @@ bool SatelliteSim::uiFold(const UIInput &inp, const char *key, int idx, const ch
     }
     const Clay_ElementId id = CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x50000u);
     bool &open = uiFoldOpen_[id.id];
-    CLAY(id, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24)},
+    CLAY(id, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(touchMin(24))},
                          .padding = {8, 10, 0, 0},
                          .childGap = 8,
                          .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
@@ -6445,6 +6528,7 @@ bool SatelliteSim::uiFold(const UIInput &inp, const char *key, int idx, const ch
     {
         const bool n = Clay_Hovered();
         uiHovRoll(id.id, n);
+        phoneTarget();
         if (n && inp.lmbPressed)
             open = !open;
         CLAY(CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x60000u), {.layout = {.sizing = {CLAY_SIZING_FIXED(10), CLAY_SIZING_FIT(0)},
@@ -6463,12 +6547,14 @@ void SatelliteSim::uiKV(const char *key, int idx, const char *label, const char 
     // Searching: a readout with a label is a row; a note (no label) is left out.
     if (search_.on && search_.rowDepth == 0 && (!label || !*label || !searchRow(CLAY_SIDI(kitStr(key), (uint32_t)idx).id, label)))
         return;
+    // (a phone: the label over its value where both would not fit side by side)
+    const bool stacked = phone::active() && labelW > 0.0f && labelW > settingsChrome.w * 0.45f && label && *label;
     const float lw = labelW > 0.0f ? labelW : (float)fs(11) * 8.0f;
     CLAY(CLAY_SIDI(kitStr(key), (uint32_t)idx), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
                                                             .padding = {2, 2, 1, 1},
                                                             .childGap = 8,
-                                                            .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                                            .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                                                            .childAlignment = {.y = stacked ? CLAY_ALIGN_Y_TOP : CLAY_ALIGN_Y_CENTER},
+                                                            .layoutDirection = stacked ? CLAY_TOP_TO_BOTTOM : CLAY_LEFT_TO_RIGHT}})
     {
         CLAY(CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x10000u), {.layout = {.sizing = {CLAY_SIZING_FIXED(lw), CLAY_SIZING_FIT(0)}}})
         {
@@ -6510,8 +6596,8 @@ bool SatelliteSim::uiButton(const UIInput &inp, UIRenderer &ui, const char *key,
     const bool hovPrev = enabled && uiHov_[id.id];
     const Clay_Color bg = !enabled ? kBtnOff : on ? (hovPrev ? Pal::btnAccentHv : Pal::btnAccent) : (hovPrev ? Pal::btnHover : Pal::btnIdle);
     bool clicked = false;
-    CLAY(id, {.layout = {.sizing = {grow ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED((float)fs(20))},
-                         .padding = {8, 8, 0, 0},
+    CLAY(id, {.layout = {.sizing = {grow ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(touchMin((float)fs(20)))},
+                         .padding = {(uint16_t)(phone::active() ? 12 : 8), (uint16_t)(phone::active() ? 12 : 8), 0, 0},
                          .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
               .backgroundColor = bg,
               .cornerRadius = CLAY_CORNER_RADIUS(3)})
@@ -6541,8 +6627,8 @@ bool SatelliteSim::uiDangerButton(const UIInput &inp, UIRenderer &ui, const char
     const Clay_Color bg = !enabled ? kBtnOff : armed ? Pal::btnDangerArmed : (hovPrev ? Pal::btnDangerHv : Pal::btnDanger);
     bool clicked = false;
     // The same size as uiButton (2026-10-20: Explode sits in one row with Trace pass / Go to / Track).
-    CLAY(id, {.layout = {.sizing = {grow ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED((float)fs(20))},
-                         .padding = {8, 8, 0, 0},
+    CLAY(id, {.layout = {.sizing = {grow ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(touchMin((float)fs(20)))},
+                         .padding = {(uint16_t)(phone::active() ? 12 : 8), (uint16_t)(phone::active() ? 12 : 8), 0, 0},
                          .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
               .backgroundColor = bg,
               .cornerRadius = CLAY_CORNER_RADIUS(3),
@@ -6570,12 +6656,27 @@ bool SatelliteSim::uiToggleRow(const UIInput &inp, UIRenderer &ui, const char *k
         return false;
     SearchRowScope inRow(*this);
     bool changed = false;
-    CLAY(CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x30000u), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT((float)fs(20) + 6.0f)},
+    const bool onPhone = phone::active(); // the whole line is the switch
+    const Clay_ElementId rowId = CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x30000u);
+    const bool rowPr = onPhone && Clay_PointerOver(rowId);
+    CLAY(rowId, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(touchMin((float)fs(20) + 6.0f))},
                                                                         .padding = {2, 2, 2, 2},
                                                                         .childGap = 8,
                                                                         .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                                                        .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                                                                        .layoutDirection = CLAY_LEFT_TO_RIGHT},
+                 .backgroundColor = rowPr ? Pal::ghostHover : Clay_Color{0, 0, 0, 0},
+                 .cornerRadius = CLAY_CORNER_RADIUS(6)})
     {
+        if (onPhone)
+        {
+            const bool n = Clay_Hovered();
+            sndClick(n, inp.lmbPressed);
+            if (n && inp.lmbPressed)
+            {
+                v = !v;
+                changed = true;
+            }
+        }
         CLAY(CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x40000u), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}})
         {
             const bool h = Clay_Hovered();
@@ -6584,15 +6685,16 @@ bool SatelliteSim::uiToggleRow(const UIInput &inp, UIRenderer &ui, const char *k
             CLAY_TEXT(kitStr(label), CLAY_TEXT_CONFIG({.textColor = Pal::volLabel, .fontSize = fs(12)}));
         }
         const Clay_ElementId id = CLAY_SIDI(kitStr(key), (uint32_t)idx);
-        const bool hovPrev = uiHov_[id.id];
-        CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIXED((float)fs(40)), CLAY_SIZING_FIXED((float)fs(20))},
+        const bool hovPrev = !onPhone && uiHov_[id.id];
+        CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIXED((float)fs(onPhone ? 46 : 40)), CLAY_SIZING_FIXED((float)fs(onPhone ? 24 : 20))},
                              .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
                   .backgroundColor = v ? (hovPrev ? Pal::btnAccentHv : Pal::btnAccent) : (hovPrev ? Pal::btnHover : Pal::btnIdle),
                   .cornerRadius = CLAY_CORNER_RADIUS(3)})
         {
-            const bool n = Clay_Hovered();
+            const bool n = !onPhone && Clay_Hovered();
             uiHovRoll(id.id, n);
-            sndClick(n, inp.lmbPressed);
+            if (!onPhone)
+                sndClick(n, inp.lmbPressed);
             if (tip)
                 ui.tooltip(inp, n, tip, fs(11));
             if (n && inp.lmbPressed)
@@ -6613,6 +6715,25 @@ int SatelliteSim::uiChoiceRow(const UIInput &inp, UIRenderer &ui, const char *ke
         return -1;
     SearchRowScope inRow(*this);
     int picked = -1;
+    if (phone::active()) // the label over its choices, as many to a line as fit
+    {
+        CLAY(CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x30000u), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+                                                                            .padding = {2, 2, 6, 4},
+                                                                            .childGap = 6,
+                                                                            .layoutDirection = CLAY_TOP_TO_BOTTOM}})
+        {
+            CLAY_TEXT(kitStr(label), CLAY_TEXT_CONFIG({.textColor = Pal::volLabel, .fontSize = fs(12)}));
+            float widest = 0.0f;
+            for (int i = 0; i < count; ++i)
+                widest = std::max(widest, ui.textAdvance(options[i], (int)strlen(options[i]), 13.0f) + 14.0f);
+            const float room = phoneContentW();
+            const int cols = std::clamp((int)((room + 6.0f) / (std::max(widest, 44.0f) + 6.0f)), 1, std::max(1, count));
+            const int c = phoneGrid(inp, ui, key, nullptr, options, count, cols, 44.0f, current);
+            if (c >= 0 && c != current)
+                picked = c;
+        }
+        return picked;
+    }
     CLAY(CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x30000u), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT((float)fs(20) + 6.0f)},
                                                                         .padding = {2, 2, 2, 2},
                                                                         .childGap = 4,
@@ -6661,7 +6782,7 @@ bool SatelliteSim::inlineTextField(const UIInput &inp, UIRenderer &ui, Clay_Elem
     }
     const uint16_t f = fs((int)fontPx);
     const bool hovPrev = Clay_PointerOver(id);
-    CLAY(id, {.layout = {.sizing = {width > 0.0f ? CLAY_SIZING_FIXED(width) : CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED((float)f + 8.0f)},
+    CLAY(id, {.layout = {.sizing = {width > 0.0f ? CLAY_SIZING_FIXED(width) : CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(touchMin((float)f + 8.0f))},
                          .padding = {4, 4, 0, 0},
                          .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
               .backgroundColor = hovPrev ? Pal::ghostHover : Clay_Color{0, 0, 0, 0},
@@ -6669,6 +6790,7 @@ bool SatelliteSim::inlineTextField(const UIInput &inp, UIRenderer &ui, Clay_Elem
               .border = {.color = hovPrev ? Pal::fieldBorderHv : Clay_Color{0, 0, 0, 0}, .width = CLAY_BORDER_ALL(1)}})
     {
         const bool hov = Clay_Hovered();
+        phoneTarget();
         if (tip)
             ui.tooltip(inp, hov, tip, fs(11));
         const char *s = textFieldStr(shown);
@@ -7273,7 +7395,7 @@ bool SatelliteSim::textField(const UIInput &inp, UIRenderer &ui, Clay_ElementId 
     const bool focused = textEdit_.id == id.id;
     const uint16_t f = fs((int)fontPx);
     const bool hovPrev = Clay_PointerOver(id);
-    CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIXED(width), CLAY_SIZING_FIXED((float)f + 8.0f)},
+    CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIXED(width), CLAY_SIZING_FIXED(touchMin((float)f + 8.0f))},
                          .padding = {6, 6, 0, 0},
                          .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
                          .layoutDirection = CLAY_LEFT_TO_RIGHT},
@@ -7284,6 +7406,7 @@ bool SatelliteSim::textField(const UIInput &inp, UIRenderer &ui, Clay_ElementId 
                          .width = CLAY_BORDER_ALL(1)}})
     {
         const bool hov = Clay_Hovered();
+        phoneTarget();
         if (!focused && tip)
             ui.tooltip(inp, hov, tip, fs(11));
         if (hov && inp.lmbPressed && !focused)
@@ -7360,13 +7483,14 @@ bool SatelliteSim::numberFieldD(const UIInput &inp, UIRenderer &ui, Clay_Element
     }
     const uint16_t f = fs((int)fontPx);
     const bool hovPrev = Clay_PointerOver(id);
-    CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIXED(width), CLAY_SIZING_FIXED((float)f + 8.0f)},
+    CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIXED(width), CLAY_SIZING_FIXED(touchMin((float)f + 8.0f))},
                          .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
               .backgroundColor = hovPrev ? Pal::ghostHover : Clay_Color{0, 0, 0, 0},
               .cornerRadius = CLAY_CORNER_RADIUS(3),
               .border = {.color = hovPrev ? Pal::fieldBorderHv : Clay_Color{0, 0, 0, 0}, .width = CLAY_BORDER_ALL(1)}})
     {
         const bool hov = Clay_Hovered();
+        phoneTarget();
         ui.tooltip(inp, hov, unbound ? tx(Txt::TipClickToTypeAValueDev) : tx(Txt::TipClickToTypeAValue), fs(11));
         const char *s = textFieldStr(shown);
         // Amber while the value sits outside its slider's range.
@@ -7424,6 +7548,12 @@ void SatelliteSim::buildCloudSliderRows(const UIInput &inp, UIRenderer &ui, Clou
         if (!searchRow(CLAY_IDI("CloudRow", ci).id, cs.label))
             continue; // Settings search
         SearchRowScope inRow(*this);
+        if (phone::active())
+        {
+            if (phoneSlider(inp, ui, CLAY_IDI("CloudRow", ci), cs.label, *cs.val, cs.vmin, cs.vmax, cs.step, cs.fmt) && marksPreset)
+                graphicsPreset = GraphicsPreset::Custom;
+            continue;
+        }
         snprintf(cloudBufs[ci], sizeof(cloudBufs[ci]), cs.fmt, *cs.val);
         Clay_String valStr{false, (int32_t)strlen(cloudBufs[ci]), cloudBufs[ci]};
         float t = glm::clamp((*cs.val - cs.vmin) / (cs.vmax - cs.vmin), 0.0f, 1.0f);
@@ -7550,7 +7680,7 @@ void SatelliteSim::buildCloudSliderSections(const UIInput &inp, UIRenderer &ui,
         Clay_String cntStr{false, (int32_t)strlen(sectCountBufs[si]), sectCountBufs[si]};
 
         CLAY(CLAY_IDI("CloudSectHdr", si), {.layout = {
-                                                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24)},
+                                                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(touchMin(24))},
                                                 .padding = {8, 10, 0, 0},
                                                 .childGap = 8,
                                                 .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
@@ -8660,12 +8790,12 @@ void SatelliteSim::buildCrashRecoveryNotice(float dt, const UIInput &inp, UIRend
     crashRecoveryNoticeTimer -= dt;
 
     CLAY(CLAY_ID("CrashNotice"), {.layout = {
-                                      .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
+                                      .sizing = {CLAY_SIZING_FIT(0, phone::active() ? inp.screenW - 24.0f : 100000.0f), CLAY_SIZING_FIT(0)},
                                       .padding = {16, 16, 10, 10},
                                       .childAlignment = {.x = CLAY_ALIGN_X_CENTER}},
                                   .backgroundColor = Pal::toastWarn,
                                   .cornerRadius = CLAY_CORNER_RADIUS(6),
-                                  .floating = {.offset = {0, 16}, .zIndex = 25, .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_TOP, .parent = CLAY_ATTACH_POINT_CENTER_TOP}, .attachTo = CLAY_ATTACH_TO_ROOT}})
+                                  .floating = {.offset = {0, 16 + phoneTopInset()}, .zIndex = 25, .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_TOP, .parent = CLAY_ATTACH_POINT_CENTER_TOP}, .attachTo = CLAY_ATTACH_TO_ROOT}})
     {
         std::snprintf(crashNoticeBuf, sizeof(crashNoticeBuf),
                       tx(Txt::FmtRecoveredFromAnUnexpectedExitLast), kGraphicsPresetNames[(int)graphicsPreset]);
@@ -8780,8 +8910,8 @@ void SatelliteSim::buildGraphicsAutoNotice(float dt, const UIInput &inp, UIRende
             w = std::min(maxW, me.boundingBox.width);
     }
     const float x0 = ((float)inp.screenW - w) * 0.5f, x1 = x0 + w;
-    float top = 16.0f;
-    for (const Clay_ElementId id : {CLAY_ID("SelSatChip"), CLAY_ID("FollowHud"), CLAY_ID("FollowAgainBtn"), CLAY_ID("CineHud")})
+    float top = 16.0f + phoneTopInset();
+    for (const Clay_ElementId id : {CLAY_ID("PhChip"), CLAY_ID("SelSatChip"), CLAY_ID("FollowHud"), CLAY_ID("FollowAgainBtn"), CLAY_ID("CineHud")})
     {
         Clay_BoundingBox bb{};
         if (UIRenderer::declaredThisFrame(id, &bb) && bb.y < (float)inp.screenH * 0.3f && bb.x < x1 && bb.x + bb.width > x0)
@@ -9512,13 +9642,13 @@ void SatelliteSim::buildScreenshotToast(float dt, const UIInput &inp, UIRenderer
 
     Clay_String msgStr{false, (int32_t)strlen(screenshotToastText), screenshotToastText};
     CLAY(CLAY_ID("ScreenshotToast"), {.layout = {
-                                          .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
+                                          .sizing = {CLAY_SIZING_FIT(0, phone::active() ? inp.screenW - 24.0f : 100000.0f), CLAY_SIZING_FIT(0)},
                                           .padding = {14, 14, 8, 8},
                                           .childAlignment = {.x = CLAY_ALIGN_X_CENTER}},
                                       .backgroundColor = screenshotToastWarn ? Pal::toastWarn : Pal::toastOk,
                                       .cornerRadius = CLAY_CORNER_RADIUS(6),
                                       // Above the bottom HUD panels (a long message at bottom centre ran into the right one).
-                                      .floating = {.offset = {0, -64}, .zIndex = 25, .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_BOTTOM, .parent = CLAY_ATTACH_POINT_CENTER_BOTTOM}, .attachTo = CLAY_ATTACH_TO_ROOT}})
+                                      .floating = {.offset = {0, phone::active() ? -phoneToastUp() : -64.0f}, .zIndex = 25, .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_BOTTOM, .parent = CLAY_ATTACH_POINT_CENTER_BOTTOM}, .attachTo = CLAY_ATTACH_TO_ROOT}})
     {
         CLAY_TEXT(msgStr, CLAY_TEXT_CONFIG({.textColor = Pal::textBright, .fontSize = fs(13)}));
     }
