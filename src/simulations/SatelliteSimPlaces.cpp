@@ -488,6 +488,69 @@ void SatelliteSim::placeGoTo(double lat, double lon, float floorM, float aglM)
     lookupNotFoundT_ = 0.0f;
 }
 
+// The place nearest to a point of the ground, by the score below: its index, -1 none; km: how far.
+template <class Index>
+static int placeNearest(const Index &P, const glm::dvec3 &at, double maxKm, double &bestKm)
+{
+    // A city's distance is shortened by a rough radius from its population (10 m x sqrt(pop): Lille's 239k ~ 4.9 km,
+    // Paris's 2.1M ~ 14.6 km, a 20k suburb ~ 1.4 km), a site's by 2 km: the place you stand in beats the next suburb.
+    const double kR = 6371.0;
+    // The float pre-test's reach shrinks to (best score + the biggest radius) once something is found (the cities come
+    // biggest first, so the bound tightens early); never under 5 km, where a float cosine stops resolving distance.
+    auto cosReach = [&](double km)
+    { return (float)std::cos(std::clamp(km + 2.0, 5.0, maxKm + 50.0) / kR); };
+    float cosCap = cosReach(1e30);
+    const glm::vec3 atF(at);
+    int best = -1;
+    double bestScore = 1e30;
+    bestKm = 0.0;
+    for (int i = 0; i < (int)P.dirs.size(); ++i)
+    {
+        if (glm::dot(atF, P.dirs[i]) < cosCap) // (packed floats: ~25k in a few tens of microseconds)
+            continue;
+        const Place &p = P.places[i];
+        const double d = glm::dot(at, p.dir);
+        const double km = kR * std::acos(std::min(1.0, d));
+        const double score = km - (p.kind == PlaceKind::City ? 0.01 * std::sqrt((double)p.pop) : 2.0);
+        if (score < bestScore)
+        {
+            bestScore = score;
+            bestKm = km;
+            best = i;
+            cosCap = cosReach(bestScore + P.maxRadiusKm);
+        }
+    }
+    return best >= 0 && bestKm <= maxKm ? best : -1;
+}
+
+std::string SatelliteSim::placeNameAt(const glm::dvec3 &dirEcef)
+{
+    placesEnsure();
+    const PlaceIndex &P = *places_;
+    double km = 0.0;
+    const int i = placeNearest(P, dirEcef, kNearestPlaceMaxKm, km);
+    if (i < 0)
+        return "";
+    const Place &p = P.places[i];
+    std::string s = p.label;
+    if (p.kind == PlaceKind::City)
+    {
+        if (p.admin1 >= 0 && !P.admin1s[p.admin1].name.empty() && P.admin1s[p.admin1].norm != p.norm[0])
+            s += ", " + P.admin1s[p.admin1].name;
+        if (p.country >= 0)
+            s += ", " + P.countries[p.country].name;
+    }
+    const bool imperial = unitSystem == UnitSystem::Imperial;
+    const double shown = imperial ? km / 1.609344 : km;
+    if (shown >= 1.0)
+    {
+        char d[32];
+        snprintf(d, sizeof(d), " (%.0f %s)", shown, imperial ? "mi" : "km");
+        s += d;
+    }
+    return s;
+}
+
 void SatelliteSim::placesTick(float dt)
 {
     if (lookupNotFoundT_ > 0.0f)
@@ -518,35 +581,10 @@ void SatelliteSim::placesTick(float dt)
     const PlaceIndex &P = *places_;
     const auto scanT0 = std::chrono::steady_clock::now();
 
-    // A city's distance is shortened by a rough radius from its population (10 m x sqrt(pop): Lille's 239k ~ 4.9 km,
-    // Paris's 2.1M ~ 14.6 km, a 20k suburb ~ 1.4 km), a site's by 2 km: the place you stand in beats the next suburb.
-    const double kR = 6371.0;
-    // The float pre-test's reach shrinks to (best score + the biggest radius) once something is found (the cities come
-    // biggest first, so the bound tightens early); never under 5 km, where a float cosine stops resolving distance.
-    auto cosReach = [&](double km)
-    { return (float)std::cos(std::clamp(km + 2.0, 5.0, kNearestPlaceMaxKm + 50.0) / kR); };
-    float cosCap = cosReach(1e30);
-    const glm::vec3 atF(at);
-    int best = -1;
-    double bestScore = 1e30, bestKm = 0.0;
-    for (int i = 0; i < (int)P.dirs.size(); ++i)
-    {
-        if (glm::dot(atF, P.dirs[i]) < cosCap) // (packed floats: ~25k in a few tens of microseconds)
-            continue;
-        const Place &p = P.places[i];
-        const double d = glm::dot(at, p.dir);
-        const double km = kR * std::acos(std::min(1.0, d));
-        const double score = km - (p.kind == PlaceKind::City ? 0.01 * std::sqrt((double)p.pop) : 2.0);
-        if (score < bestScore)
-        {
-            bestScore = score;
-            bestKm = km;
-            best = i;
-            cosCap = cosReach(bestScore + P.maxRadiusKm);
-        }
-    }
+    double bestKm = 0.0;
+    const int best = placeNearest(P, at, kNearestPlaceMaxKm, bestKm);
     nearestPlaceScanUs_ = (float)std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - scanT0).count();
-    if (best < 0 || bestKm > kNearestPlaceMaxKm)
+    if (best < 0)
     {
         nearestPlaceName_[0] = nearestPlaceDist_[0] = nearestPlaceTip_[0] = 0;
         return;

@@ -15,6 +15,7 @@
 #include "../Phone.h"
 #include "../UIRenderer.h" // WindowChrome — used by member state below (needs complete type)
 #include "UIPlotWidget.h"  // PlotViewState — used by Trace & Kessler Tracker
+#include "../PhoneInput.h" // phone mode: fingers, the attitude sensor (web/MOBILE.md)
 #include "../UiText.h"   // tx(Txt::...): the UI text table (src/text/ui_text_en.inc)
 #include "SatModel.h"      // attitude groups, satellite models, baked lobes (lighting overhaul)
 #include "SatPhotometry.h" // earthshine table axes (satTypeBuf layout)
@@ -4725,7 +4726,7 @@ private:
     bool photoSelectionIsBody() const;          // a Moon / planet / comet / star selection (no satellite)
     // The whole click / centre-select chain at a screen point (comet, Moon-base glint, planet, star, satellite), the one
     // used by the mouse, the select key and harness `select pick`. Returns what it selected ("" = nothing new).
-    std::string pickAndSelectAt(float x, float y, float screenW, float screenH);
+    std::string pickAndSelectAt(float x, float y, float screenW, float screenH, bool satellitesOnly = false);
 
     // ── Meteors (2026-10-27, Meteors.h, SatelliteSimMeteors.cpp; CLAUDE.md "Meteors") ──────────────────────────────
     // The major annual showers + the sporadic background, generated as a pure function of sim time near the observer
@@ -10778,6 +10779,33 @@ private:
     std::string pickAtScreenCentre(); // KB_SELECT_SAT and the FPS click: one coordinate convention (window size)
     uint32_t fpsWindowMask() const;   // the open windows, the note bar, an event window: one appearing forces menu mode
     void buildFpsRing(UIRenderer &ui);
+    // ── Touch and the gyroscope (phone mode only: SatelliteSimTouch.cpp, web/MOBILE.md "Touch and the gyroscope") ──
+    struct TouchCam;                       // the gestures' state (that file's own)
+    std::shared_ptr<TouchCam> touchCam_;
+    TouchCam &touchCam();
+    void touchTick(float dt);              // buildUI, after the look block: this frame's fingers and the phone's attitude
+    phone::Controls touchControls() const; // the HUD's stick, climb and boost as the movement code reads them; zero off a phone
+    phone::Controls touchHeld_{};          // ... and the harness's (`touch move`)
+    bool touchGyroLive() const;            // the phone's attitude sets the camera (the auto-level keeps off)
+    float touchFocalPx(double fovDeg) const;
+    glm::dvec3 touchRay(const glm::vec2 &p, double focalPx) const; // a framebuffer pixel's direction, Earth-fixed
+    double touchGrab(const glm::vec2 &p0, double f0, const glm::vec2 &p1, double f1, bool headingOnly);
+    void touchFly(const glm::vec2 &dPx);
+    void touchOrbit(const glm::vec2 &dPx);
+    void touchTap(const glm::vec2 &p);
+    void touchLongPress(const glm::vec2 &p);
+    void touchGyro(float dt);
+    std::string touchPick(const glm::vec2 &p);
+    // A tap's reach while the pick functions run for one (their coordinates are CSS pixels then); null for a mouse.
+    struct TouchPick
+    {
+        float radiusPx = 0.0f, toCss = 1.0f;   // a satellite's hit radius; framebuffer to CSS pixels
+        const std::vector<int> *skip = nullptr; // satellites earlier taps on the spot have given
+        static constexpr float kBodyPx = 14.0f; // planets and stars
+    };
+    const TouchPick *touchPick_ = nullptr;
+    std::string placeNameAt(const glm::dvec3 &dirEcef); // the nearest place on the ground (SatelliteSimPlaces.cpp); "" none
+    harness::Status harnessTouch(harness::Active &a);
     // harness `mouse move dx= dy= frames=` (deltas the FPS look consumes) / `mouse click left|right`
     int harnessMouseFrames_ = 0;
     float harnessMouseDx_ = 0.0f, harnessMouseDy_ = 0.0f;
