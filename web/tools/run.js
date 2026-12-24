@@ -67,7 +67,7 @@ async function cdp(port, method, params) {
     next: r => { idle.push(r); give(); setTimeout(() => { const i = idle.indexOf(r); if (i >= 0) { idle.splice(i, 1); r.statusCode = 204; r.end(); } }, 20000); },
     answer: (id, body) => { const r = waiting.get(id); waiting.delete(id); r && r.end(body); },
   });
-  const q = new URLSearchParams({ test: 1, size: opt.size });
+  const q = new URLSearchParams({ test: 1, size: opt.phone ? `${opt.phone.w}x${opt.phone.h}` : opt.size }); // (a window's size is in CSS pixels)
   if (opt.live) q.set('live', 1);
   if (opt.free) q.set('keep', 1);       // settings stay in the browser, as for a visitor
   if (cmds) q.set('cmds', cmds);

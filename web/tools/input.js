@@ -29,7 +29,7 @@ const KEYS = { Tab: 9, Enter: 13, Escape: 27, Space: 32, ArrowLeft: 37, ArrowUp:
   const down = new Map();
   const point = ([id, p]) => ({ id, x: p[0], y: p[1], radiusX: 8, radiusY: 8, force: 0.5 });
   const touch = type => send('Input.dispatchTouchEvent', { type, touchPoints: [...down].map(point) });
-  const lift = async (...ids) => { for (const id of ids) { const p = down.get(id); down.delete(id); await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: down.size ? [point([id, p])] : [] }); } };   // (named: that one lifts and the others stay; the protocol's text says otherwise, Chrome 159 does this)
+  const lift = async (...ids) => { for (const id of ids) { const p = down.get(id); if (!p) throw new Error(`finger ${id} is not down (one call of this tool holds its fingers to its end)`); down.delete(id); await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: down.size ? [point([id, p])] : [] }); } };   // (named: that one lifts and the others stay; the protocol's text says otherwise, Chrome 159 does this)
   const path_ = async (s, at, rest) => {                       // at(0..1) -> each finger's place; rest: hold still before letting go
     const n = Math.max(2, Math.round(s * 60)), t0 = Date.now();
     at(0).forEach((p, i) => down.set(i, p)); await touch('touchStart');
