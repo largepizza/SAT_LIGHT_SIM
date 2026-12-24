@@ -1,7 +1,10 @@
 // Gets a WebGPU device, then starts the app. Query parameters (testing): cmds = a harness script's text,
 // size = WxH, args = extra command-line arguments separated by commas, test = report to the test server,
-// trace = 1 | 2 (web/vkwgpu/internal.h, vkw_trace).
+// trace = 1 | 2 (web/vkwgpu/internal.h, vkw_trace), phone = 0 | 1 (page/diag.js), nobc = 1, hide = feature,..., limits =
+// name:number,..., heap = MB, workers = N, prewarm = N, maps = 0 (another device's limits: web/MOBILE.md, "Memory").
 (async () => {
+  await Diag.ask();       // (page/diag.js: what became of the last visit, if it did not end well)
+  Diag.begin();
   const q = new URLSearchParams(location.search), note = document.getElementById('note'), canvas = document.getElementById('canvas');
   const test = q.has('test');
   Error.stackTraceLimit = 60;
@@ -13,7 +16,7 @@
     const f = console[k].bind(console);
     console[k] = (...a) => { f(...a); log(k[0].toUpperCase(), a.map(x => x && x.stack ? x.stack : String(x)).join(' ')); };
   }
-  const fail = m => { note.hidden = false; note.className = ''; note.textContent = m; console.error(m); if (test) flushLog()?.then(() => post('__exit', '1')); };
+  const fail = m => { Diag.step('stopped: ' + m), Diag.state('stopped'); note.hidden = false; note.className = ''; note.textContent = m; console.error(m); if (test) flushLog()?.then(() => post('__exit', '1')); };
   addEventListener('error', e => log('E', `${e.message} (${e.filename}:${e.lineno})`));
   addEventListener('unhandledrejection', e => log('E', 'unhandled: ' + (e.reason && e.reason.stack || e.reason)));
 
@@ -39,14 +42,27 @@
     }
   };
   let adapter, device;
+  Diag.step('graphics adapter');
   try {
     adapter = await ask(() => navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }));
     if (!adapter) return fail('No graphics adapter is available to WebGPU here.');
     const want = ['float32-filterable', 'float32-blendable', 'texture-formats-tier1', 'texture-formats-tier2', 'texture-compression-bc',
-      'indirect-first-instance', 'depth32float-stencil8', 'timestamp-query', 'chromium-experimental-timestamp-query-inside-passes'];
+      'texture-compression-astc', 'indirect-first-instance', 'depth32float-stencil8', 'timestamp-query', 'chromium-experimental-timestamp-query-inside-passes'];
+    // ?hide=a,b and ?nobc=1: features this device has and another has not (a phone without BC textures, on a desktop)
+    const hide = new Set((q.get('hide') || '').split(',').concat(q.has('nobc') ? 'texture-compression-bc' : []));
     const requiredLimits = {};
     for (const k in adapter.limits) if (typeof adapter.limits[k] === 'number' && !/^min|Compat/.test(k)) requiredLimits[k] = adapter.limits[k];
-    const get = { requiredFeatures: want.filter(f => adapter.features.has(f)), requiredLimits };
+    // ?limits=name:number,...: less than this device has (a phone's, on a desktop)
+    for (const l of (q.get('limits') || '').split(',').filter(Boolean)) { const [k, v] = l.split(':'); requiredLimits[k] = Math.min(requiredLimits[k], +v); }
+    const info = adapter.info || {}, L = adapter.limits;
+    Diag.device({
+      graphics: [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(' / ') || 'unnamed', features: [...adapter.features].sort().join(' '),
+      limits: Object.fromEntries(['maxTextureDimension2D', 'maxTextureDimension3D', 'maxSampledTexturesPerShaderStage', 'maxSamplersPerShaderStage', 'maxStorageBuffersPerShaderStage',
+        'maxStorageTexturesPerShaderStage', 'maxUniformBuffersPerShaderStage', 'maxStorageBufferBindingSize', 'maxBufferSize', 'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupStorageSize',
+        'maxColorAttachmentBytesPerSample', 'maxInterStageShaderVariables'].map(k => [k.replace(/^max|PerShaderStage/g, ''), L[k]])),
+    });
+    Diag.step('graphics device');
+    const get = { requiredFeatures: want.filter(f => adapter.features.has(f) && !hide.has(f)), requiredLimits };
     // (an adapter gives one device: a second try starts from a new adapter)
     let tries = 0;
     device = await ask(async () => (tries++ ? await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) : adapter).requestDevice(get));
@@ -61,6 +77,7 @@
   device.lost.then(i => fail('The graphics device was lost: ' + i.message));
   window.__gpuErrors = () => nErr;
 
+  Diag.step('file list');
   const size = (q.get('size') || '').match(/^(\d+)x(\d+)$/);
   const args = (q.get('args') || '').split(',').filter(Boolean);
   if (q.has('live')) args.push('--live', '/run/live', '--out', '/run/out', '--window', size ? size[0] : '1280x720');
@@ -130,14 +147,30 @@
   // Below 23 textures a shader the app has no terrain clipmap, and runs the shaders without it.
   const warmList = (text, textures) => {
     if (!text) return null;
-    const rounds = JSON.parse(textures < 23 ? text.replace(/_clip(?=\.(comp|frag))/g, '') : text), rank = new Map();
+    let rounds = JSON.parse(textures < 23 ? text.replace(/_clip(?=\.(comp|frag))/g, '') : text);
+    // A phone compiles ahead what its two modes draw with: no clouds, no photo mode (they wait until they are asked for),
+    // nor the shader an Adreno refuses (SatelliteSim.cpp, occHeavyPipeline).
+    if (Sat.phone) rounds = rounds.slice(0, 2).map(r => r.filter(l => !/sensor|cloud_(noise|warp)|sat_occlusion_heavy/.test(l.split(' ')[0])));
+    const rank = new Map();
     rounds.forEach((r, i) => r.forEach((l, k) => { const [n, , s] = l.split(' '); rank.set(`${n}|${s || ''}`, 1000 * i + k); }));
     return { rounds, rank };
   };
+  // A phone's page has a small part of the phone's memory (web/MOBILE.md, "Memory"): fewer workers (each is a JavaScript
+  // engine of its own), fewer shaders compiled at once, and a program that starts small and grows. The memory it may grow
+  // into is only address space, but a browser may refuse even that: ask for less then.
+  const phone = Sat.phone, light = phone || Sat.safe, num = (k, d) => q.has(k) ? +q.get(k) : d;
+  let wasmMemory;
+  for (let most = 65536; !wasmMemory; most /= 2)
+    try { wasmMemory = new WebAssembly.Memory({ initial: num('heap', light ? 192 : 768) * 16, maximum: most, shared: true }); }
+    catch (e) { if (most <= 16384) return fail('This browser gives the app no memory: ' + e.message); }
+  // The phone's own maps (web/tools/phone_maps.py): smaller ones, and ASTC, the compression phones have.
+  const has = f => device.features.has('texture-compression-' + f);
+  const over = phone && q.get('maps') !== '0' ? ['phone/'].concat(has('astc') && !has('bc') ? 'phone.astc/' : []) : [];
+  Diag.step('program');
   window.Module = {
-    canvas, arguments: args, preinitializedWebGPUDevice: device,
+    canvas, arguments: args, wasmMemory, phone, satSafe: Sat.safe, satWorkers: num('workers', light ? 14 : 36), satCores: light ? 4 : 8, preinitializedWebGPUDevice: device,
     webgpuAdapterInfo: adapter.info, vkwTrace: +q.get('trace') || 0, vkwTextures: +q.get('textures') || 0,
-    vkwPrewarm: q.has('prewarm') ? +q.get('prewarm') : software ? 0 : Math.min(8, Math.max(4, Math.round((navigator.hardwareConcurrency || 8) / 2))),   // (more only slow each other down: README)
+    vkwPrewarm: q.has('prewarm') ? +q.get('prewarm') : software ? 0 : light ? 2 : Math.min(8, Math.max(4, Math.round((navigator.hardwareConcurrency || 8) / 2))),   // (more only slow each other down: README)
     // (below 23 textures a shader the app has no terrain clipmap, and runs the shaders without it)
     vkwWarm: warmList(await fetch('warm.json').then(r => r.ok ? r.text() : null).catch(() => null), device.limits.maxSampledTexturesPerShaderStage),
     vkwWaiting: (left, all) => {
@@ -153,13 +186,16 @@
     onAbort: async w => { if (test) await sendOut(Module.FS); fail(
       /enlarge memory|out of memory|OOM/i.test(w) ? 'Sat Light Sim has used all the memory a web page may have (4 GB).\nReload the page to go on.' : 'The app stopped: ' + w); },
     onExit: async code => {
+      Diag.state('closed');
       if (test) { await sendOut(Module.FS); await flushLog(); await post('__exit', String(code)); }
       else fail('Sat Light Sim has closed. Reload the page to start it again.');
     },
     preRun: [M => {
       const FS = M.FS;
+      Diag.step('start');
+      if (Sat.safe) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=2';
       for (const e of (q.get('env') || '').split(',').filter(Boolean)) { const [k, ...v] = e.split('='); M.ENV[k] = v.length ? v.join('=') : '1'; }
-      M.webFiles.mount('/app', index);
+      M.webFiles.mount('/app', index, over);
       M.webFiles.ahead('/app', first);
       FS.mkdirTree('/user');
       FS.mkdirTree('/run/out');
@@ -191,6 +227,7 @@
   };
   const s = document.createElement('script');
   s.src = 'satlightsim.js';
+  s.onload = () => Diag.step('compiling the program');
   s.onerror = () => fail('satlightsim.js did not load.');
   document.body.append(s);
 })();

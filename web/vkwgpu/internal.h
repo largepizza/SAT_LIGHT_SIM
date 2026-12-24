@@ -10,7 +10,7 @@ namespace vkw
 {
 struct Caps
 {
-    bool float32Filterable = false, float32Blendable = false, tier1 = false, tier2 = false, bc = false, indirectFirst = false,
+    bool float32Filterable = false, float32Blendable = false, tier1 = false, tier2 = false, bc = false, astc = false, indirectFirst = false,
          d32s8 = false;
     WGPULimits lim{};
 };
@@ -65,4 +65,10 @@ void retireQueries(VkQueryPool p);                              // shaders the p
 void waitSerial(uint64_t serial);
 extern uint64_t submitSerial, doneSerial;
 extern int readbacksPending;
+// Queue writes in pieces of 8 MB: the browser copies each into memory it shares with its graphics process, and keeps blocks
+// of the largest size it was asked for. uploaded: bytes since the graphics card was last seen idle (vkQueueWaitIdle).
+void putBuffer(WGPUBuffer b, uint64_t at, const void *p, uint64_t n);
+void putTexture(WGPUTexelCopyTextureInfo t, const uint8_t *p, uint64_t n, const WGPUTexelCopyBufferLayout &l, const WGPUExtent3D &ex, uint32_t block);
+extern uint64_t uploaded;
+bool light();                       // a phone, or a safe start (web/page/boot.js): little memory
 } // namespace vkw

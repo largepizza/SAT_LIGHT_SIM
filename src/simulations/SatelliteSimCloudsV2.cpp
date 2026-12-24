@@ -20,6 +20,7 @@
 #include "SatelliteSim.h"
 
 #include "Log.h"
+#include "../Phone.h"
 
 #include <atomic>
 #include <bitset>
@@ -39,7 +40,8 @@ constexpr uint32_t kCv2NoiseMips = 8;     // 128 .. 1: the field reads them at t
 // 2048 (2026-10-25): the finest level matches the 8K source map (~5 km); every other level keeps the scale it had at
 // 1024 one index up (the shaders read them through CV2_WX_LOD, logical mip + 1). From orbit the 10-km texels showed as
 // square cells and stair-stepped cloud edges round a hurricane.
-constexpr uint32_t kCv2WeatherFace = 2048;
+// (A phone, whose tiers have no clouds, keeps 512: 8 MB for 128, and vkwgpu holds each twice. With the clouds on it draws a coarser map.)
+const uint32_t kCv2WeatherFace = phone::active() ? 512 : 2048;
 constexpr uint32_t kCv2WeatherMips = 9;   // 2048 .. 8
 
 VkImageView makeView(VkDevice dev, VkImage img, VkImageViewType type, VkFormat fmt,

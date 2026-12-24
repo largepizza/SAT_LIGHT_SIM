@@ -42,7 +42,7 @@ public:
     // Texels per face edge. The viewer's probe is what a mirror filling the window reflects, so it is
     // finer (0.18 deg per texel, finer than the 8K Earth texture seen from orbit); it is re-rendered a
     // face per frame. 128 (0.7 deg) read as pixelated in mirrors.
-    static constexpr uint32_t kViewerFaceSize = 512;
+    static const uint32_t kViewerFaceSize; // 512; 256 on a phone
     // The scene probe lights rough and metallic surfaces from its mip chain and its SH (mirror-smooth faces of the
     // largest craft take per-pixel reflections, SKY_REFL): 128 (0.7 deg), one face re-rendered a frame.
     static constexpr uint32_t kSceneFaceSize = 128;
