@@ -223,8 +223,8 @@ struct Blitter
 {
     WGPUShaderModule mod = nullptr;
     std::map<uint64_t, WGPURenderPipeline> pipes;
-    WGPUBindGroupLayout bgl[2]{};
-    WGPUPipelineLayout pl[2]{};
+    WGPUBindGroupLayout bgl[3]{};          // 2D, 3D, 2D of a format the device cannot filter (32-bit floats: nearest)
+    WGPUPipelineLayout pl[3]{};
     WGPUSampler smp[2]{};
 };
 static Blitter B;
@@ -242,9 +242,9 @@ struct V { @builtin(position) p : vec4f, @location(0) uv : vec2f };
 @fragment fn f2(v : V) -> @location(0) vec4f { return textureSampleLevel(t2, sm, u.o.xy + v.uv * u.s.xy, 0.0); }
 @fragment fn f3(v : V) -> @location(0) vec4f { return textureSampleLevel(t3, sm, vec3f(u.o.xy + v.uv * u.s.xy, u.o.z), 0.0); }
 )";
-static WGPURenderPipeline blitPipe(WGPUTextureFormat f, bool vol)
+static WGPURenderPipeline blitPipe(WGPUTextureFormat f, int kind)
 {
-    auto &p = B.pipes[(uint64_t)f * 2 + vol];
+    auto &p = B.pipes[(uint64_t)f * 3 + (uint64_t)kind];
     if (p) return p;
     if (!B.mod)
     {
@@ -255,19 +255,19 @@ static WGPURenderPipeline blitPipe(WGPUTextureFormat f, bool vol)
         d.nextInChain = &s.chain;
         d.label = sv("vkw blit");
         B.mod = wgpuDeviceCreateShaderModule(dev(), &d);
-        for (int i = 0; i < 2; ++i)
+        for (int i = 0; i < 3; ++i)
         {
             WGPUSamplerDescriptor sd{};
             sd.addressModeU = sd.addressModeV = sd.addressModeW = WGPUAddressMode_ClampToEdge;
-            sd.magFilter = sd.minFilter = i ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
+            sd.magFilter = sd.minFilter = i == 1 ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest;
             sd.mipmapFilter = WGPUMipmapFilterMode_Nearest;
             sd.lodMaxClamp = 32.f, sd.maxAnisotropy = 1;
-            B.smp[i] = wgpuDeviceCreateSampler(dev(), &sd);
+            if (i < 2) B.smp[i] = wgpuDeviceCreateSampler(dev(), &sd);
             WGPUBindGroupLayoutEntry e[3]{};
             e[0].binding = 0, e[0].visibility = WGPUShaderStage_Fragment, e[0].buffer.type = WGPUBufferBindingType_Uniform, e[0].buffer.hasDynamicOffset = true;
-            e[1].binding = 1, e[1].visibility = WGPUShaderStage_Fragment, e[1].texture.sampleType = WGPUTextureSampleType_Float;
-            e[1].texture.viewDimension = i ? WGPUTextureViewDimension_3D : WGPUTextureViewDimension_2D;
-            e[2].binding = 2, e[2].visibility = WGPUShaderStage_Fragment, e[2].sampler.type = WGPUSamplerBindingType_Filtering;
+            e[1].binding = 1, e[1].visibility = WGPUShaderStage_Fragment, e[1].texture.sampleType = i == 2 ? WGPUTextureSampleType_UnfilterableFloat : WGPUTextureSampleType_Float;
+            e[1].texture.viewDimension = i == 1 ? WGPUTextureViewDimension_3D : WGPUTextureViewDimension_2D;
+            e[2].binding = 2, e[2].visibility = WGPUShaderStage_Fragment, e[2].sampler.type = i == 2 ? WGPUSamplerBindingType_NonFiltering : WGPUSamplerBindingType_Filtering;
             WGPUBindGroupLayoutDescriptor bd{};
             bd.entryCount = 3, bd.entries = e;
             B.bgl[i] = wgpuDeviceCreateBindGroupLayout(dev(), &bd);
@@ -279,10 +279,10 @@ static WGPURenderPipeline blitPipe(WGPUTextureFormat f, bool vol)
     WGPUColorTargetState ct{};
     ct.format = f, ct.writeMask = WGPUColorWriteMask_All;
     WGPUFragmentState fs{};
-    fs.module = B.mod, fs.entryPoint = sv(vol ? "f3" : "f2"), fs.targetCount = 1, fs.targets = &ct;
+    fs.module = B.mod, fs.entryPoint = sv(kind == 1 ? "f3" : "f2"), fs.targetCount = 1, fs.targets = &ct;
     WGPURenderPipelineDescriptor d{};
     d.label = sv("vkw blit");
-    d.layout = B.pl[vol];
+    d.layout = B.pl[kind];
     d.vertex.module = B.mod, d.vertex.entryPoint = sv("vs");
     d.primitive.topology = WGPUPrimitiveTopology_TriangleList;
     d.multisample.count = 1, d.multisample.mask = 0xFFFFFFFFu;
@@ -787,13 +787,14 @@ struct Encoder
             vd.baseMipLevel = r.dstSubresource.mipLevel;
             vd.baseArrayLayer = d->is3D ? 0 : r.dstSubresource.baseArrayLayer + k;
             WGPUTextureView dv = wgpuTextureCreateView(d->tex, &vd);
-            WGPURenderPipeline pipe_ = blitPipe(d->wf, vol);
+            const int kind = vol ? 1 : si.filter ? 0 : 2;
+            WGPURenderPipeline pipe_ = blitPipe(d->wf, kind);
             WGPUBindGroupEntry es[3]{};
             es[0].binding = 0, es[0].buffer = g_push, es[0].size = 32;
             es[1].binding = 1, es[1].textureView = sv_;
             es[2].binding = 2, es[2].sampler = B.smp[linear && si.filter];
             WGPUBindGroupDescriptor bd{};
-            bd.layout = B.bgl[vol], bd.entryCount = 3, bd.entries = es;
+            bd.layout = B.bgl[kind], bd.entryCount = 3, bd.entries = es;
             WGPUBindGroup bg = wgpuDeviceCreateBindGroup(dev(), &bd);
             WGPURenderPassColorAttachment ca{};
             ca.view = dv;
