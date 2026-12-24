@@ -453,13 +453,13 @@ void SatelliteSim::formatSelectedMoonInfo()
 // The whole pick chain at a screen point: a comet, a Moon-base glint, the Moon's disc (a satellite drawn on it is in
 // front of it), a planet (or a Galilean moon clear of Jupiter), a bright star right under the point, a satellite, a
 // star a little off when no satellite is there, and last the margin round a small Moon when nothing else is there.
-std::string SatelliteSim::pickAndSelectAt(float x, float y, float w, float h)
+std::string SatelliteSim::pickAndSelectAt(float x, float y, float w, float h, bool satellitesOnly)
 {
     auto click = [&]() {
         if (audio_)
             audio_->playSfx("assets/sound/ui/buttonclick.wav");
     };
-    const int cometHit = pickCometAt(x, y, w, h);
+    const int cometHit = satellitesOnly ? -1 : pickCometAt(x, y, w, h);
     if (cometHit >= 0)
     {
         if (cometHit != selectedCometIndex || selectedSatIndex >= 0 || selectedPlanetIndex >= 0)
@@ -473,7 +473,7 @@ std::string SatelliteSim::pickAndSelectAt(float x, float y, float w, float h)
         }
         return "comet";
     }
-    const int mbHit = pickMoonBaseAt(x, y, w, h);
+    const int mbHit = satellitesOnly ? -1 : pickMoonBaseAt(x, y, w, h);
     if (mbHit >= 0)
     {
         if (mbHit != selectedMoonBase || selectedSatIndex >= 0 || selectedPlanetIndex >= 0 || selectedCometIndex >= 0 ||
@@ -505,7 +505,7 @@ std::string SatelliteSim::pickAndSelectAt(float x, float y, float w, float h)
         return std::string("moon");
     };
     float moonDist = 0.0f, moonR = 0.0f;
-    const bool moonHit = pickMoonAt(x, y, w, h, &moonDist, &moonR);
+    const bool moonHit = !satellitesOnly && pickMoonAt(x, y, w, h, &moonDist, &moonR);
     const bool onDisc = moonHit && moonDist <= moonR + 1.0f;
     int satHit = -2; // (pickSatelliteAt reads the GPU's list back: once a click)
     if (onDisc)
@@ -514,7 +514,7 @@ std::string SatelliteSim::pickAndSelectAt(float x, float y, float w, float h)
         if (satHit < 0)
             return takeMoon();
     }
-    const int planetHit = onDisc ? -1 : pickPlanetAt(x, y, w, h);
+    const int planetHit = onDisc || satellitesOnly ? -1 : pickPlanetAt(x, y, w, h);
     if (planetHit >= 0)
     {
         if (planetHit != selectedPlanetIndex || selectedSatIndex >= 0 || selectedMoon)
@@ -530,7 +530,7 @@ std::string SatelliteSim::pickAndSelectAt(float x, float y, float w, float h)
     // A bright star (SatelliteSimStars.cpp): one right under the point beats a satellite, one a little off only when no
     // satellite is there.
     float starDist = 1e9f;
-    const int starHit = onDisc ? -1 : pickStarAt(x, y, w, h, &starDist);
+    const int starHit = onDisc || satellitesOnly ? -1 : pickStarAt(x, y, w, h, &starDist);
     const int hit = satHit >= -1 ? satHit : pickSatelliteAt(x, y, w, h);
     if (starHit >= 0 && (starDist <= 4.0f || hit < 0))
     {

@@ -40,3 +40,32 @@ The browser build (README.md) with a phone's screen, fingers and memory. Branch 
 - **Sizes.** `touchMin(v)` makes a control 44 high; `phoneTarget()` inside an element reports it as pressable, and
   `tools/harness/ui_phone.py` fails anything smaller, overlapping, cut or off the screen at the four sizes.
 - The open keyboard is part of `safeArea().bottom`: over 120 CSS pixels the sheet goes to its full height above it.
+
+## Touch and the gyroscope
+
+`web/vkwgpu/touch.cpp` (the page's listeners) -> `src/Phone.cpp` (one queue, `phone::events()`) -> `SatelliteSimTouch.cpp` (the
+view) and `UIRenderer::touchFrame` (the UI). `src/PhoneInput.h` is what those files share.
+
+- **One owner per finger**, decided where it lands (`UIRenderer::uiAt`) and kept until it lifts: the UI's or the view's. A finger
+  down and up between two frames still exists for one frame. The page's listeners run before GLFW's and stop the event, or
+  GLFW would make a mouse of the first finger; `touchend` goes on, because the sound starts from it.
+- **The view.** One finger looks: `touchGrab` solves the heading and the pitch exactly, so the point under the finger stays
+  there at any height of the look; only near the zenith is the step limited, where the sky would spin. A pinch zooms about its middle,
+  two fingers side by side fly (scaled by height), turned fingers roll the picture only where auto-level is off. Beside an object
+  (Go to) a finger goes round it and a pinch changes the distance. A tap picks within 24 CSS px, the same spot again gives the next
+  one; twice returns the usual zoom (60 deg over the shorter side) and distance; held: details, or the place on the ground there.
+  A tap on empty sky reaches the interface 0.3 s later, when no second one has followed.
+- **No FPS mode**: `fpsSet` refuses it while phone mode is on; there is no pointer to capture.
+- **The attitude.** `attitudeFrom(alpha, beta, gamma, screen angle)` gives the picture's axes on the ground (x east, y north, z up).
+  `phone::checkAttitude` (harness `touch check`) holds 13 cases worked out by hand and all four screen angles over the sphere;
+  a wrong sign of the screen angle turns the picture over and fails it. The compass is believed below 20 km over the ground; higher up,
+  or without one, the heading the view had is kept and the phone's turns count from there. A drag moves the heading only. The
+  filter is slow for noise (0.1 s, longer when zoomed in) and quick for a turn, so the picture is under a degree behind in a slow turn, one or two in a fast one.
+  Follow and Go to's hold on their object win over the sensor.
+- **Permissions.** iOS asks for the sensor from a tap: `touchend` asks again if the app's own request came a frame too late. In a
+  page inside another page (itch.io) the outer one must allow `accelerometer; gyroscope; magnetometer`.
+- **Back** closes what is open, then leaves Go to, Track and the selection, and only then says "Back once more to leave". It takes a
+  `CloseWatcher` where there is one, else a history entry; both need a touch first, so Back straight after loading leaves at once.
+- **Testing.** Desktop: `SATLIGHTSIM_PHONE=2.75`, the mouse is one finger, and the harness's `touch ...` commands play any
+  gesture and any attitude (positions in CSS pixels; `slip_deg` is how far the held point ended from the finger). Browser:
+  `node web/tools/run.js --phone 360x780@2.75` with `web/tools/input.js` for real touch events, turns of the screen and tilts.

@@ -8,6 +8,10 @@
   One sheet slides up for places, time, view, constellations and the selected satellite; Settings, Missions and the other
   windows open full screen with a back button. A stick and climb buttons for flying, shown when you want them. Portrait and
   landscape.
+- **Touch and tilt controls** (browser on a phone): drag to look, pinch to zoom, two fingers to fly, tap a satellite to select
+  it (tap again for the one behind it), hold for details or the name of a place, tap twice for the usual zoom. Beside a satellite
+  a drag goes round it and a pinch changes the distance. The gyroscope button turns the screen into a window on the sky: hold the
+  phone up and it shows what is there. Back closes what is open.
 - **Photo mode makes videos**: a Video group in the photo mode window writes an MP4 straight from the sensor. Star and
   satellite trails that grow as they play (or fade behind like a comet's tail), time-lapses of long exposures, and real-time
   or slow-motion video, also of the app's own view as a monochrome tracking camera would film it. Exposure and brightness

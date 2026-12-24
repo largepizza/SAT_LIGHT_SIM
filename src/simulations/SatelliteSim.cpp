@@ -1686,8 +1686,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     hintMoveIn_ = hintBoostIn_ = false; // (the hints' movement signals: levels, set below while the input is held)
     if (win && !consoleOpen_ && !textEditing() && !cineActive())
     {
+        const phone::Controls touch = touchControls(); // (a phone's stick and buttons)
         bool boost = (win && glfwGetKey(win, keybindings[KB_MOVE_BOOST].key) == GLFW_PRESS) || gpHeld(KB_MOVE_BOOST) ||
-                     harnessMoveBoost_; // (harness `inertial move boost=1`)
+                     harnessMoveBoost_ || touch.boost; // (harness `inertial move boost=1`)
         boostHeldNow = boost;   // review 22: the clouds' fast-flight LOD
         // Sprinting cancels fine/slow mode outright (untoggles it, so it stays off after boost is
         // released). Reaching for boost is the clearest possible "I want to move faster now"
@@ -1718,6 +1719,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         right = glm::clamp(right + gpMoveRight, -1.0f, 1.0f);
         fwd = glm::clamp(fwd + harnessMove_.x, -1.0f, 1.0f); // (harness: held input through the real movement code)
         right = glm::clamp(right + harnessMove_.y, -1.0f, 1.0f);
+        fwd = glm::clamp(fwd + touch.move.y, -1.0f, 1.0f);
+        right = glm::clamp(right + touch.move.x, -1.0f, 1.0f);
         hintMoveIn_ = fwd != 0.0f || right != 0.0f; // the merged input (keys, the stick, the harness): the hints' `moved`
         // Cinematic mode (latched): the input is EASED, so movement starts and stops gradually (a camera operator's
         // dolly, not a switch). Time constants: ~0.9 s up to speed, ~0.6 s to rest. Off: the raw input, as always.
@@ -1786,8 +1789,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // max() so pressure directly scales vertical speed without needing its own rate curve.
         float raiseAmt = std::max((glfwGetKey(win, keybindings[KB_RAISE_ELEV].key) == GLFW_PRESS || gpHeld(KB_RAISE_ELEV)) ? 1.0f : 0.0f, gpElevRaise);
         float lowerAmt = std::max((glfwGetKey(win, keybindings[KB_LOWER_ELEV].key) == GLFW_PRESS || gpHeld(KB_LOWER_ELEV)) ? 1.0f : 0.0f, gpElevLower);
-        raiseAmt = std::max(raiseAmt, std::max(harnessMove_.z, 0.0f));
-        lowerAmt = std::max(lowerAmt, std::max(-harnessMove_.z, 0.0f));
+        raiseAmt = std::max(raiseAmt, std::max({harnessMove_.z, touch.climb, 0.0f}));
+        lowerAmt = std::max(lowerAmt, std::max({-harnessMove_.z, -touch.climb, 0.0f}));
         hintBoostIn_ = boost && (hintMoveIn_ || raiseAmt > 0.0f || lowerAmt > 0.0f); // the hints' `boosted`
         {
             const float vert = cineMomentum(cineSmVert, raiseAmt - lowerAmt); // (cinematic mode: momentum like WASD)
@@ -1885,7 +1888,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         }
     }
 
-    camLevelTick(dt); // horizon auto-level: a roll eases back to level below the auto-level height
+    if (!touchGyroLive()) // (the phone's own tilt is the picture's)
+        camLevelTick(dt); // horizon auto-level: a roll eases back to level below the auto-level height
 
     float simDt = timePaused ? 0.0f : fabsf(dt * kTimeScales[timeScaleIdx]);
     const double tBeforeAdvance = (double)simDayJ2000 * 86400.0 + simSecInDay; // Kessler frontier hold
@@ -7857,7 +7861,8 @@ void SatelliteSim::updateFollow(float dt)
     if (followFlight != 0 && win && dt > 0.0f && !textEditing() && !consoleOpen_)
     {
         const int keys[] = {GLFW_KEY_W, GLFW_KEY_A, GLFW_KEY_S, GLFW_KEY_D, keybindings[KB_RAISE_ELEV].key, keybindings[KB_LOWER_ELEV].key};
-        bool any = std::abs(gpMoveFwd) > 0.2f || std::abs(gpMoveRight) > 0.2f;
+        const phone::Controls touch = touchControls();
+        bool any = std::abs(gpMoveFwd) > 0.2f || std::abs(gpMoveRight) > 0.2f || glm::length(touch.move) > 0.3f || touch.climb != 0.0f;
         for (int k : keys)
             any = any || glfwGetKey(win, k) == GLFW_PRESS;
         if (any)
@@ -7869,14 +7874,15 @@ void SatelliteSim::updateFollow(float dt)
     // Not while typing, nor while a cinematic owns the camera (its keys set the offset every frame).
     if (win && dt > 0.0f && followFlight == 0 && !textEditing() && !consoleOpen_ && !cineActive())
     {
-        const bool boost = glfwGetKey(win, keybindings[KB_MOVE_BOOST].key) == GLFW_PRESS || gpHeld(KB_MOVE_BOOST) || harnessMoveBoost_;
+        const phone::Controls touch = touchControls();
+        const bool boost = glfwGetKey(win, keybindings[KB_MOVE_BOOST].key) == GLFW_PRESS || gpHeld(KB_MOVE_BOOST) || harnessMoveBoost_ || touch.boost;
         const bool fine = fineMoveToggled && !boost;
         float fwd = (glfwGetKey(win, GLFW_KEY_W) == GLFW_PRESS ? 1.0f : 0.0f) - (glfwGetKey(win, GLFW_KEY_S) == GLFW_PRESS ? 1.0f : 0.0f);
         float right = (glfwGetKey(win, GLFW_KEY_D) == GLFW_PRESS ? 1.0f : 0.0f) - (glfwGetKey(win, GLFW_KEY_A) == GLFW_PRESS ? 1.0f : 0.0f);
-        fwd = glm::clamp(fwd + gpMoveFwd + harnessMove_.x, -1.0f, 1.0f); // (harness `inertial move`: held input, as free flight)
-        right = glm::clamp(right + gpMoveRight + harnessMove_.y, -1.0f, 1.0f);
-        const float raise = std::max({(glfwGetKey(win, keybindings[KB_RAISE_ELEV].key) == GLFW_PRESS || gpHeld(KB_RAISE_ELEV)) ? 1.0f : 0.0f, gpElevRaise, harnessMove_.z});
-        const float lower = std::max({(glfwGetKey(win, keybindings[KB_LOWER_ELEV].key) == GLFW_PRESS || gpHeld(KB_LOWER_ELEV)) ? 1.0f : 0.0f, gpElevLower, -harnessMove_.z});
+        fwd = glm::clamp(fwd + gpMoveFwd + harnessMove_.x + touch.move.y, -1.0f, 1.0f); // (harness `inertial move`: held input, as free flight)
+        right = glm::clamp(right + gpMoveRight + harnessMove_.y + touch.move.x, -1.0f, 1.0f);
+        const float raise = std::max({(glfwGetKey(win, keybindings[KB_RAISE_ELEV].key) == GLFW_PRESS || gpHeld(KB_RAISE_ELEV)) ? 1.0f : 0.0f, gpElevRaise, harnessMove_.z, touch.climb});
+        const float lower = std::max({(glfwGetKey(win, keybindings[KB_LOWER_ELEV].key) == GLFW_PRESS || gpHeld(KB_LOWER_ELEV)) ? 1.0f : 0.0f, gpElevLower, -harnessMove_.z, -touch.climb});
         const float up = raise - lower;
         if (fwd != 0.0f || right != 0.0f || up != 0.0f)
         {
@@ -8301,7 +8307,10 @@ int SatelliteSim::pickSatelliteAt(float clickX, float clickY, float screenW, flo
                 continue;
             const float dx = sx - clickX, dy = sy - clickY;
             const float dist = sqrtf(dx * dx + dy * dy);
-            if (dist <= std::max(m.radiusPx, 8.0f) && (bestMesh < 0 || dist < bestMeshDist))
+            const float hitR = touchPick_ ? std::max(m.radiusPx * touchPick_->toCss, touchPick_->radiusPx) : std::max(m.radiusPx, 8.0f);
+            if (touchPick_ && touchPick_->skip && std::find(touchPick_->skip->begin(), touchPick_->skip->end(), rocketMeshSlotToTransient(m.sat)) != touchPick_->skip->end())
+                continue;
+            if (dist <= hitR && (bestMesh < 0 || dist < bestMeshDist))
             {
                 bestMesh = m.sat;
                 bestMeshDist = dist;
@@ -8330,7 +8339,7 @@ int SatelliteSim::pickSatelliteAt(float clickX, float clickY, float screenW, flo
             continue;
         const float dx = sx - clickX, dy = sy - clickY;
         const float dist = sqrtf(dx * dx + dy * dy);
-        if (dist <= 10.0f && (bestTr < 0 || dist < bestTrDist))
+        if (dist <= (touchPick_ ? touchPick_->radiusPx : 10.0f) && (bestTr < 0 || dist < bestTrDist))
         {
             bestTr = (int)i;
             bestTrDist = dist;
@@ -8373,7 +8382,7 @@ int SatelliteSim::pickSatelliteAt(float clickX, float clickY, float screenW, flo
     constexpr float kMinHitRadiusPx = 8.0f; // dim/tiny points stay clickable
 
     int best = -1;
-    float bestDist = 0.0f;
+    float bestDist = 0.0f, bestScore = 0.0f;
     for (uint32_t i = 0; i < listCount; ++i)
     {
         const GpuSatVisible &v = entries[i];
@@ -8385,10 +8394,21 @@ int SatelliteSim::pickSatelliteAt(float clickX, float clickY, float screenW, flo
         float dx = sx - clickX, dy = sy - clickY;
         float dist = sqrtf(dx * dx + dy * dy);
         float hitRadius = std::max(v.angularSize * 0.5f, kMinHitRadiusPx);
-        if (dist <= hitRadius && (best < 0 || dist < bestDist))
+        // A fingertip covers many: the nearest BRIGHT one, ten times the light (2.5 magnitudes) being worth a third of the
+        // reach; what earlier taps on this spot have given is left out. (A mouse points at one.)
+        float score = dist;
+        if (touchPick_)
+        {
+            hitRadius = std::max(v.angularSize * 0.5f * touchPick_->toCss, touchPick_->radiusPx);
+            score = dist - touchPick_->radiusPx * 0.35f * log10f(std::max(v.flareIntensity, 1e-12f));
+            if (dist <= hitRadius && touchPick_->skip && std::find(touchPick_->skip->begin(), touchPick_->skip->end(), (int)slotSatIdx[i]) != touchPick_->skip->end())
+                continue;
+        }
+        if (dist <= hitRadius && (best < 0 || score < bestScore))
         {
             best = (int)slotSatIdx[i]; // compact slot → satellite index
             bestDist = dist;
+            bestScore = score;
         }
     }
 
@@ -8446,6 +8466,8 @@ int SatelliteSim::pickPlanetAt(float clickX, float clickY, float screenW, float 
             hitRadius = std::max(hitRadius, planetView[i].discPx * (i == kSaturn ? 2.3f : 1.1f));
         else
             hitRadius = std::min(hitRadius, 6.0f); // a moon beside Jupiter: Jupiter's disc wins outside 6 px
+        if (touchPick_)
+            hitRadius = std::max(hitRadius * touchPick_->toCss, i < kPlanetCount ? TouchPick::kBodyPx : 6.0f);
         if (dist <= hitRadius && (best < 0 || dist < bestDist))
         {
             best = i;
