@@ -1,4 +1,5 @@
 #include "UIPlotWidget.h"
+#include "../Phone.h"
 #include "clay.h"
 #include "UIPalette.h"
 #include <algorithm>
@@ -176,6 +177,7 @@ void buildPlotWidget(const UIInput& inp, UIRenderer& ui, PlotViewState& st, cons
     st.canvas.hasBoxZoom = false;
 
     if (pd.found && pd.boundingBox.width > 16.0f && pd.boundingBox.height > 16.0f) {
+        if (phone::active() && (cfg.allowZoomX || cfg.allowZoomY)) ui.touchZone(UIRenderer::TouchZone::Slide, pd);
         const float bx = pd.boundingBox.x;
         const float by = pd.boundingBox.y;
         const float bw = pd.boundingBox.width;
@@ -471,7 +473,7 @@ void buildPlotWidget(const UIInput& inp, UIRenderer& ui, PlotViewState& st, cons
                     const Clay_Color txCol = vis ? Pal::textDim : Pal::textHint;
                     CLAY(CLAY_SIDI(keyStr, 100u + (uint32_t)i), {
                         .layout = {
-                            .sizing = { CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0) },
+                            .sizing = { CLAY_SIZING_FIT(phone::active() ? 44.0f : 0.0f), CLAY_SIZING_FIT(phone::active() ? 44.0f : 0.0f) },
                             .padding = { 2, 2, 1, 1 },
                             .childGap = 4,
                             .childAlignment = { .y = CLAY_ALIGN_Y_CENTER },
@@ -517,8 +519,8 @@ void buildPlotWidget(const UIInput& inp, UIRenderer& ui, PlotViewState& st, cons
                 barBg.a *= 0.65f;
                 barBr.a *= 0.65f;
             }
-            const float btnSz = std::max(18.0f, cfg.fontSize * 1.9f);
-            const float icSz  = std::max(11.0f, btnSz * 0.62f);
+            const float btnSz = phone::active() ? 44.0f : std::max(18.0f, cfg.fontSize * 1.9f);
+            const float icSz  = phone::active() ? 20.0f : std::max(11.0f, btnSz * 0.62f);
             uint32_t nextCornerHov = 0;
 
             auto cornerBtn = [&](uint32_t subId, uint32_t bitIdx, int iconIdx, const char* lbl, const char* tip,
@@ -532,7 +534,7 @@ void buildPlotWidget(const UIInput& inp, UIRenderer& ui, PlotViewState& st, cons
                 const float w = (iconIdx >= 0 && (!lbl || !*lbl)) ? btnSz : 0.0f;
                 CLAY(bid, {
                     .layout = {
-                        .sizing = { w > 0.0f ? CLAY_SIZING_FIXED(w) : CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(btnSz) },
+                        .sizing = { w > 0.0f ? CLAY_SIZING_FIXED(w) : CLAY_SIZING_FIT(phone::active() ? 44.0f : 0.0f), CLAY_SIZING_FIXED(btnSz) },
                         .padding = { (uint16_t)(w > 0.0f ? 0 : 5), (uint16_t)(w > 0.0f ? 0 : 5), 0, 0 },
                         .childGap = 3,
                         .childAlignment = { .x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER },
@@ -554,7 +556,7 @@ void buildPlotWidget(const UIInput& inp, UIRenderer& ui, PlotViewState& st, cons
                         Clay_String ls{ false, (int32_t)std::strlen(lbl), lbl };
                         CLAY_TEXT(ls, CLAY_TEXT_CONFIG({
                             .textColor = !enabled ? Pal::textHint : (active || h ? Pal::textBright : Pal::textPrimary),
-                            .fontSize = (uint16_t)std::max(9.0f, cfg.fontSize * 0.95f),
+                            .fontSize = (uint16_t)std::max(phone::active() ? 13.0f : 9.0f, cfg.fontSize * 0.95f),
                             .wrapMode = CLAY_TEXT_WRAP_NONE }));
                     }
                 }

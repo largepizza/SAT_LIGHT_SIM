@@ -1,4 +1,5 @@
 #include "App.h"
+#include "Phone.h"
 #include "Harness.h"
 #include "Log.h"
 #include "FrameProfile.h"
@@ -402,11 +403,14 @@ void App::bootFrame()
         double mx = 0.0, my = 0.0;
         glfwGetCursorPos(window, &mx, &my);
         const bool lmb = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS;
-        ui.beginFrame((float)ww, (float)wh, (float)mx, (float)my, lmb, false, 0.0f, 0.0f, 0.0f);
+        const float px = UIRenderer::layoutScale();
+        ui.beginFrame((float)ww / px, (float)wh / px, (float)mx / px, (float)my / px, lmb, false, 0.0f, 0.0f,
+                      phone::active() ? 0.016f : 0.0f); // (phone: the list scrolls under a finger)
     }
     else
     {
-        ui.beginFrame((float)ww, (float)wh, -1.0f, -1.0f, false, false, 0.0f, 0.0f, 0.0f);
+        const float px = UIRenderer::layoutScale();
+        ui.beginFrame((float)ww / px, (float)wh / px, -1.0f, -1.0f, false, false, 0.0f, 0.0f, 0.0f);
     }
     scrollX = scrollY = 0.0f;
     buildBootUI();
@@ -776,6 +780,11 @@ void App::buildBootChooserUI(float s, int wh)
 // inside init(), after the first loading frame is already on screen.
 void App::buildBootUI()
 {
+    if (phone::active())
+    {
+        buildBootPhoneUI();
+        return;
+    }
     int ww = 0, wh = 0;
     glfwGetWindowSize(window, &ww, &wh);
     // Down to 0.8 on a short window (720 px: the steps at 13 px). It was never below 1 while the font was
@@ -839,6 +848,140 @@ void App::buildBootUI()
             {
                 CLAY_TEXT(str, CLAY_TEXT_CONFIG({.textColor = {225, 229, 238, 255.0f * std::pow(kPerceived[k], 2.2f)},
                                                  .fontSize = (uint16_t)(16 * s)}));
+            }
+        }
+    }
+}
+
+// The same two screens for a phone (web/MOBILE.md "The interface"): layout units are CSS pixels, the modes are a column (two
+// columns when it lies on its side) that scrolls under a finger, and Start stays at the thumb.
+void App::buildBootPhoneUI()
+{
+    const UIInput &in = ui.input();
+    const float W = in.screenW, H = in.screenH, inv = 1.0f / UIRenderer::layoutScale();
+    const phone::Insets sa = phone::safeArea();
+    const uint16_t L = (uint16_t)(sa.left * inv + 16.0f), R = (uint16_t)(sa.right * inv + 16.0f);
+    const uint16_t T = (uint16_t)(sa.top * inv + 16.0f), B = (uint16_t)(sa.bottom * inv + 14.0f);
+    const bool land = W > H;
+    const auto str = [](const std::string &t) { return Clay_String{false, (int32_t)t.size(), t.c_str()}; };
+    const auto cstr = [](const char *t) { return Clay_String{false, (int32_t)std::strlen(t), t}; };
+    static char version[32];
+    std::snprintf(version, sizeof(version), "v%s", APP_VERSION);
+
+    if (!chooserActive)
+    {
+        static const float kPerceived[5] = {1.0f, 0.60f, 0.38f, 0.23f, 0.13f};
+        CLAY(CLAY_ID("BootRoot"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
+                                              .padding = {L, R, (uint16_t)(H * (land ? 0.18f : 0.30f)), B},
+                                              .childAlignment = {.x = CLAY_ALIGN_X_CENTER},
+                                              .layoutDirection = CLAY_TOP_TO_BOTTOM},
+                                   .backgroundColor = {0, 0, 0, 255}})
+        {
+            CLAY_TEXT(cstr(sim->name()), CLAY_TEXT_CONFIG({.textColor = {255, 255, 255, 255}, .fontSize = 30, .textAlignment = CLAY_TEXT_ALIGN_CENTER}));
+            CLAY(CLAY_ID("BootGapVersion"), {.layout = {.sizing = {CLAY_SIZING_FIXED(1), CLAY_SIZING_FIXED(8)}}}) {}
+            CLAY_TEXT(cstr(version), CLAY_TEXT_CONFIG({.textColor = {120, 126, 138, 255}, .fontSize = 14}));
+            CLAY(CLAY_ID("BootGapBar"), {.layout = {.sizing = {CLAY_SIZING_FIXED(1), CLAY_SIZING_FIXED(18)}}}) {}
+            const float bw = std::min(280.0f, W * 0.7f);
+            CLAY(CLAY_ID("BootBar"), {.layout = {.sizing = {CLAY_SIZING_FIXED(bw), CLAY_SIZING_FIXED(3)}},
+                                      .backgroundColor = bootBar < 0.0f ? Clay_Color{0, 0, 0, 0} : Clay_Color{38, 41, 48, 255}})
+            {
+                if (bootBar >= 0.0f)
+                    CLAY(CLAY_ID("BootBarDone"), {.layout = {.sizing = {CLAY_SIZING_FIXED(bw * std::clamp(bootBar, 0.0f, 1.0f)), CLAY_SIZING_GROW(0)}},
+                                                  .backgroundColor = {225, 229, 238, 255}}) {}
+            }
+            CLAY(CLAY_ID("BootGapList"), {.layout = {.sizing = {CLAY_SIZING_FIXED(1), CLAY_SIZING_FIXED(16)}}}) {}
+            const int n = (int)bootLines.size();
+            for (int k = 0; k < (land ? 4 : 5) && k < n; ++k)
+                CLAY(CLAY_IDI("BootLine", k), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(24)},
+                                                          .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}}})
+                {
+                    CLAY_TEXT(str(bootLines[(size_t)(n - 1 - k)]),
+                              CLAY_TEXT_CONFIG({.textColor = {225, 229, 238, 255.0f * std::pow(kPerceived[k], 2.2f)}, .fontSize = 15, .textAlignment = CLAY_TEXT_ALIGN_CENTER}));
+                }
+        }
+        return;
+    }
+
+    const int n = (int)chooserSpec.options.size();
+    const auto card = [&](int i, bool half)
+    {
+        const auto &o = chooserSpec.options[(size_t)i];
+        const bool sel = i == chooserSel;
+        const uint16_t bw = (uint16_t)(sel ? 2 : 1);
+        const Clay_ElementId id = CLAY_IDI("ChooserOpt", i);
+        CLAY(id, {.layout = {.sizing = {half ? CLAY_SIZING_PERCENT(0.5f) : CLAY_SIZING_GROW(0), half ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIT(48)},
+                             .padding = {14, 14, 11, 11},
+                             .childGap = 4,
+                             .layoutDirection = CLAY_TOP_TO_BOTTOM},
+                  .backgroundColor = Clay_PointerOver(id) ? Pal::btnHover : sel ? Pal::btnIdle : Pal::panelSolid,
+                  .cornerRadius = CLAY_CORNER_RADIUS(12),
+                  .border = {.color = sel ? Pal::listenKey : Style::borderColor, .width = {bw, bw, bw, bw, 0}}})
+        {
+            if (Clay_Hovered() && in.lmbPressed)
+                chooserSel = i;
+            ui.noteTarget(Clay_GetOpenElementId());
+            CLAY_TEXT(str(o.label), CLAY_TEXT_CONFIG({.textColor = sel ? Pal::textBright : Pal::textPrimary, .fontSize = 18}));
+            if (i == chooserSpec.recommendedIdx)
+                CLAY_TEXT(txc(Txt::PhRecommended), CLAY_TEXT_CONFIG({.textColor = Pal::speedFwd, .fontSize = 14}));
+            CLAY_TEXT(str(o.detail), CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = 14}));
+        }
+    };
+    CLAY(CLAY_ID("BootRoot"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}, .layoutDirection = CLAY_TOP_TO_BOTTOM},
+                               .backgroundColor = {0, 0, 0, 255}})
+    {
+        CLAY(CLAY_ID("BootPhoneList"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}, .padding = {L, R, T, 10}, .childGap = 8, .layoutDirection = CLAY_TOP_TO_BOTTOM},
+                                        .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()}})
+        {
+            CLAY_TEXT(cstr(sim->name()), CLAY_TEXT_CONFIG({.textColor = {255, 255, 255, 255}, .fontSize = 24}));
+            CLAY_TEXT(str(chooserSpec.title), CLAY_TEXT_CONFIG({.textColor = Pal::textPrimary, .fontSize = 17}));
+            if (!chooserSpec.subtitle.empty())
+                CLAY_TEXT(str(chooserSpec.subtitle), CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = 14}));
+            CLAY_TEXT(cstr(chooserGpuLine), CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = 13}));
+            if (!chooserSpec.note.empty())
+                CLAY(CLAY_ID("ChooserNote"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .padding = {12, 12, 8, 8}},
+                                              .backgroundColor = Pal::rowHighlight,
+                                              .cornerRadius = CLAY_CORNER_RADIUS(8),
+                                              .border = {.color = Pal::btnHighlight, .width = {1, 1, 1, 1, 0}}})
+                {
+                    CLAY_TEXT(str(chooserSpec.note), CLAY_TEXT_CONFIG({.textColor = Pal::reticule, .fontSize = 14}));
+                }
+            if (land)
+                for (int i = 0; i < n; i += 2)
+                    CLAY(CLAY_IDI("ChooserPair", i), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .childGap = 8, .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                    {
+                        card(i, true);
+                        if (i + 1 < n)
+                            card(i + 1, true);
+                    }
+            else
+                for (int i = 0; i < n; ++i)
+                    card(i, false);
+        }
+        CLAY(CLAY_ID("ChooserFooter"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .padding = {L, R, 8, B}, .childGap = 10,
+                                                   .childAlignment = {.y = CLAY_ALIGN_Y_CENTER}, .layoutDirection = CLAY_LEFT_TO_RIGHT},
+                                        .backgroundColor = Pal::titleBar})
+        {
+            CLAY(CLAY_ID("ChooserAsk"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(48)}, .padding = {2, 2, 0, 0}, .childGap = 10,
+                                                    .childAlignment = {.y = CLAY_ALIGN_Y_CENTER}, .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+            {
+                if (Clay_Hovered() && in.lmbPressed)
+                    chooserAsk = !chooserAsk;
+                ui.noteTarget(Clay_GetOpenElementId());
+                CLAY(CLAY_ID("ChooserAskBox"), {.layout = {.sizing = {CLAY_SIZING_FIXED(22), CLAY_SIZING_FIXED(22)}},
+                                                .backgroundColor = chooserAsk ? Pal::btnAccent : Clay_Color{0, 0, 0, 255},
+                                                .cornerRadius = CLAY_CORNER_RADIUS(5),
+                                                .border = {.color = Pal::textDim, .width = CLAY_BORDER_ALL(2)}}) {}
+                CLAY_TEXT(txc(Txt::PhAskEachTime), CLAY_TEXT_CONFIG({.textColor = Pal::textPrimary, .fontSize = 14}));
+            }
+            CLAY(CLAY_ID("ChooserGo"), {.layout = {.sizing = {CLAY_SIZING_FIT(130), CLAY_SIZING_FIXED(48)}, .padding = {22, 22, 0, 0},
+                                                   .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
+                                        .backgroundColor = Clay_PointerOver(CLAY_ID("ChooserGo")) ? Pal::btnAccentHv : Pal::btnAccent,
+                                        .cornerRadius = CLAY_CORNER_RADIUS(12)})
+            {
+                if (Clay_Hovered() && in.lmbPressed)
+                    chooserDone = true;
+                ui.noteTarget(Clay_GetOpenElementId());
+                CLAY_TEXT(txc(Txt::NoteStart), CLAY_TEXT_CONFIG({.textColor = Pal::textBright, .fontSize = 17}));
             }
         }
     }
@@ -963,6 +1106,11 @@ void App::drawFrame()
         uiMouseY = my;
     }
 
+    // Phone mode: the UI's units are CSS pixels (UIRenderer::layoutScale). (The scripted pointers below already are.)
+    const float uiPx = UIRenderer::layoutScale();
+    mx /= uiPx;
+    my /= uiPx;
+
     // UC4: gamepad virtual cursor — when active, overrides the real mouse position/click state
     // for this frame's UI pass so every existing Clay_Hovered()/click handler works unmodified.
     float vx, vy;
@@ -985,7 +1133,7 @@ void App::drawFrame()
                                glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
         const bool ctrlDown  = glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ||
                                glfwGetKey(window, GLFW_KEY_RIGHT_CONTROL) == GLFW_PRESS;
-        ui.beginFrame((float)ww, (float)wh,
+        ui.beginFrame((float)ww / uiPx, (float)wh / uiPx,
                       (float)mx, (float)my, lmb, rmb,
                       scrollX, scrollY, dt, shiftDown, ctrlDown);
     }

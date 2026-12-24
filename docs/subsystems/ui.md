@@ -6,6 +6,8 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Moved 
 `CLAUDE.md` on 2026-11-03. Do not read this file whole: `python tools/outline.py docs/subsystems/ui.md`
 lists its sections and topics with line numbers. New notes go next to the section they belong to.
 
+The phone's interface (`SatelliteSimPhoneUI.cpp`, `phone::active()`) is described in `web/MOBILE.md`, "The interface".
+
 ## Settings window: tabs, sections, search, slider slots (from "Subsystem: Clouds v2")
 
 - **Settings layout (review 4, 2026-09-29):** the tabs are Constellations .. Photometry, then Clouds,

@@ -50,6 +50,7 @@ A visitor downloads only the files the app opens.
 |---|---|
 | `tools/live.js <out> "cmds"` or `-f file` | Harness batches against a `--live` run. `web reload a.frag b.comp` in a batch takes these converted shaders from the server again. At seconds a frame `wait N` stops after 2 s of real time: `wait N maxs=0` runs N frames. |
 | `run.js --free`, then `tools/input.js <out> "move x y; click x y; key Tab; shot a"` | The app as a visitor sees it, with real mouse and keyboard events. |
+| `run.js --phone [WxH@density]` (with `--free` or `--live`), then `tools/input.js <out> "tap x y; drag x0 y0 x1 y1; pinch cx cy d0 d1; rotate 90; tilt 0 90 0"` | The app as a phone's Chrome opens it: screen, fingers, turning, attitude sensor (`tools/phone.js`; the list of finger actions heads `input.js`). The graphics card and the memory limits stay the PC's. |
 | `tools/compare.py <web captures> <desktop captures> a=b ... -o sheet.png` | Web and desktop side by side, with the mean difference. Match `moon.sky_exposure` of the two states first: `set clouds_v2.auto_exposure 0`, `set clouds_v2.exposure_ev X`. |
 | `tools/check_layouts.py <web shaders> <desktop shaders>` | Every buffer member's offset, type and stride against the desktop's SPIR-V. `sat_orbit`'s `beamGlowDome` is the one intended difference. |
 | `tools/film.js <out> <seconds> [step] "<actions>"` | Films a visit (pictures by time) and clicks, types, takes shots and evaluates at given seconds; started beside `gpu_run.py --free`. |

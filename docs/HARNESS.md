@@ -215,7 +215,9 @@ knockout +terrain_march ; wait settle 10 ; capture dusk_noterrain
 | `ui click <ElementId>[:index] [fx=0.5] [fy=0.5] [to_fx= to_fy=] [hold=N]` | the scripted pointer moves onto the element (its centre, or `fx` / `fy` across it; last frame's layout; ids as in `ui dump`), presses for a frame and releases — the real hover/click path. With `to_fx` / `to_fy` it is a DRAG: the press, the pointer moves there and holds (3 frames unless `hold=`), then the release (a text selection, an area on a shot's frame). Fails if the element is off screen (scrolled out of its window) |
 | `ui hover <ElementId>[:index] [fx= fy=]`, `ui hover off` | (2026-10-21) the scripted pointer rests over the element with no press until `ui hover off` or the next `ui click`: tooltips and hover states show in a `capture ui=on` |
 | `ui type <text>`, `ui key <enter\|esc\|tab\|backspace\|delete\|left\|right\|up\|down\|space\|home\|end\|w\|f7\|f8\|f9\|f10\|f12>` | keyboard input as typed (`onChar` / `onKey`): into the focused text field, else the game (2026-10-28) `ui key` also takes any single letter, and (2026-11-16) `space` (Pause), (2026-11-18) `.` / `,` (the default Speed Up / Slow Down keys) (`ui key g`: the selection's I / G / T keys). The F-keys are the picture keys (F12 screenshot, F10 screenshot with UI, F9 / F7 issue shots, F8 HQ photo): a player's shot, saved where the player's would be (`<exe dir>/screenshots`, the issue's folder); `tools/harness/scripts/info_window_shots.satcmd`. Results carry `text_focus` and the field's `buffer` |
-| `ui dump [name]` | every drawn rect/text/image with its box and element id (+ `index`, a text's `clip`), and (2026-11-16) kind `box` for a layout-only element a check needs though it draws nothing (`CineCaption`, the intro's caption band; UIRenderer.cpp's list), plus checks: text cut by its scissor (`hidden` = wholly outside it, not drawn), text off the window, overlapping text under the same scissor, and every window's rect (`windows`: id, box, `inside`, `cover`; `windows_offscreen`) |
+| `ui dump [name]` | every drawn rect/text/image with its box and element id (+ `index`, a text's `clip`), and (2026-11-16) kind `box` for a layout-only element a check needs though it draws nothing (`CineCaption`, the intro's caption band; UIRenderer.cpp's list), plus checks: text cut by its scissor (`hidden` = wholly outside it, not drawn), text off the window, overlapping text under the same scissor, and every window's rect (`windows`: id, box, `inside`, `cover`; `windows_offscreen`). In phone mode every length is a CSS pixel, and the dump adds `targets` (everything a finger can press: id, index, `box` as visible inside its scroll views, `full` size) and `phone` |
+| `ui phone <menu\|places\|time\|view\|constellations\|selection>`, `ui phone <peek\|half\|full\|close>`, `ui phone <show\|hide\|fly\|nofly\|back>` | phone mode only (`SATLIGHTSIM_PHONE=<density>`, web/MOBILE.md "The interface"): open a page of the sheet, set how far it is up, bring the bar back or hide everything, the flying controls, the phone's Back. The result and `state` -> `render.phone` carry `page`, `detent` (1-3), `height`, `hidden`, `bar`, `fly`, `windows`, `controls` |
+| `ui scroll <ElementId>[:index] <px>\|+<px>` | puts a scroll view that far down its content (`+`: further from where it is); fails if last frame had no such scroll view |
 | `window <W>x<H>` | resize the window and wait for the new swapchain |
 | `path clear`, `path key <t> [lat= lon= alt= az= el= fov= sim=<ISO>\|simadd=<s>]` | camera-path keyframes at path time `t` (seconds). Channels you leave out inherit from the previous key (from the current view for the first). See "Camera paths" |
 | `path goto <t>` | jump to the path's pose at `t` |
@@ -367,6 +369,21 @@ text under one scissor, or the two bottom HUD panels overlap. A size larger than
 (`window` fails) and its views are reported as skipped. `ui dump` (2026-10-21) also gives every element's `index`
 (CLAY_IDI's), every text's `clip`, a `hidden` flag on clipped text wholly outside its scissor (a scroll view's rows
 past its edge: not drawn), and leaves hidden text out of `text_offscreen`.
+
+## Phone interface check (`tools/harness/ui_phone.py`)
+
+Every screen of the phone's interface at 390x844, 360x780, 844x390 and 780x360 CSS pixels, in one app started with
+`SATLIGHTSIM_PHONE` = the density:
+
+```
+python tools/harness/ui_phone.py run [--sizes 390x844,...] [--density 1.2] [--out DIR] [--only menu,set_]
+python tools/harness/ui_phone.py check <run>      # re-check without launching
+python tools/harness/ui_phone.py gen              # the .satcmd alone, for live.py send -f
+```
+
+It fails a screen when something pressable is under 44 x 44, off the screen or half under another, or when text is under
+13 px, cut sideways, off the screen or over other text. A window taller than the desktop cannot be made: lower the density
+(the layout is in CSS pixels, so it is the same).
 
 ## Temporal stability (`tools/harness/tstab.py`)
 

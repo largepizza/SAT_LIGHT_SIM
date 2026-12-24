@@ -335,6 +335,38 @@ def build_pin():
     return [rect(15.0, 5.0, 33.0, 11.0), rect(19.0, 11.0, 29.0, 25.0), rect(11.0, 25.0, 37.0, 31.0), rect(22.0, 31.0, 26.0, 45.0)]
 
 
+def build_menu():
+    """Menu: three thick bars - the phone's menu button."""
+    return [rect(6.0, 9.0, 42.0, 15.0), rect(6.0, 21.0, 42.0, 27.0), rect(6.0, 33.0, 42.0, 39.0)]
+
+
+def build_gyro():
+    """Look by turning the phone: an upright phone with a sweep of motion at either side."""
+    body = cut(rect(15.0, 4.0, 33.0, 44.0), rect(19.0, 9.0, 29.0, 35.0))
+    return [body, tri((1.0, 24.0), (10.0, 16.0), (10.0, 32.0)), tri((47.0, 24.0), (38.0, 16.0), (38.0, 32.0))]
+
+
+def build_up():
+    """Climb: a solid arrow up."""
+    return [tri((24.0, 5.0), (6.0, 25.0), (42.0, 25.0)), rect(17.0, 25.0, 31.0, 43.0)]
+
+
+def build_down():
+    """Descend: a solid arrow down."""
+    return [tri((24.0, 43.0), (6.0, 23.0), (42.0, 23.0)), rect(17.0, 5.0, 31.0, 23.0)]
+
+
+def build_boost():
+    """Boost: two chevrons, one over the other."""
+    return [seg(8.0, 24.0, 24.0, 9.0, 3.4), seg(24.0, 9.0, 40.0, 24.0, 3.4),
+            seg(8.0, 40.0, 24.0, 25.0, 3.4), seg(24.0, 25.0, 40.0, 40.0, 3.4)]
+
+
+def build_close():
+    """Close: a cross."""
+    return [seg(10.0, 10.0, 38.0, 38.0, 3.6), seg(38.0, 10.0, 10.0, 38.0, 3.6)]
+
+
 def build_weather():
     """Weather: a solid storm cloud (three puffs on a flat base), a lightning bolt under it and two rain streaks
     beside the bolt — the Weather window: the radar, the storms (2026-10-23)."""
@@ -672,6 +704,12 @@ ICONS = {
     "weather": build_weather,
     "movement": build_movement,
     "pin": build_pin,
+    "menu": build_menu,
+    "gyro": build_gyro,
+    "up": build_up,
+    "down": build_down,
+    "boost": build_boost,
+    "close": build_close,
     "search": build_search,
     "view": build_view,
     "missions": build_missions,
