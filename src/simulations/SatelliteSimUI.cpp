@@ -6,6 +6,7 @@
 // inventory and the WindowChrome (drag+resize+pin) primitive this file builds on.
 #include "../FrameProfile.h"
 #include "SatelliteSim.h"
+#include "../Phone.h"
 #include "../UIRenderer.h"
 #include "../AudioSystem.h"
 #include "Ambience.h"
@@ -5526,7 +5527,7 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
     }
     // Below 100% the sky/terrain/ocean background renders at reduced resolution and is upscaled; satellites, stars
     // and the UI stay native.
-    if (stepper("RenderScale", tx(Txt::LblRenderScale), renderScale, 0.5f, 1.0f, 0.05f, "%.0f%%", 100.0f,
+    if (stepper("RenderScale", tx(Txt::LblRenderScale), renderScale, phone::active() ? 0.25f : 0.5f, 1.0f, 0.05f, "%.0f%%", 100.0f,
                 tx(Txt::TipBackgroundAndCloudResolutionSatellitesSt)) &&
         ctx_)
     {
@@ -5552,7 +5553,7 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
     {
         stepper("DynResFps", tx(Txt::LblTargetFrameRate), dynResTargetFps, 30.0f, 144.0f, 5.0f, "%.0f fps", 1.0f,
                 tx(Txt::TipTheAutomaticRenderScaleKeepsThe));
-        stepper("DynResMin", tx(Txt::LblLowestRenderScale), dynResMinScale, 0.5f, 1.0f, 0.05f, "%.0f%%", 100.0f,
+        stepper("DynResMin", tx(Txt::LblLowestRenderScale), dynResMinScale, phone::active() ? 0.25f : 0.5f, phone::active() ? kPhoneScaleMax : 1.0f, 0.05f, "%.0f%%", 100.0f,
                 tx(Txt::TipTheAutomaticRenderScaleNeverGoes));
     }
     if (uiToggleRow(inp, ui, "CloudsFollowScale", 0, tx(Txt::LblCloudsFollowRenderScale), computeFollowsRenderScale,
@@ -5967,6 +5968,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         {tx(Txt::SldPointLimitMag), &pointLimitMag, 3.0f, 12.0f, 0.1f, "%.1f", 24},
         {tx(Txt::SldPointSizePx), &pointSigmaPx, 0.2f, 2.0f, 0.05f, "%.2f", 25},
         {tx(Txt::SldPointMaxSizePx), &pointSigmaMaxPx, 1.0f, 20.0f, 0.5f, "%.1f", 26},
+        {tx(Txt::SldPointScreenScale), &pointScreenScale, 0.0f, 5.0f, 0.05f, "%.2f", 54},
         // Zoom optics (SatelliteSim.h, opticsGainMag): zooming in gathers light like a telescope
         // whose aperture grows with magnification up to this; 7 mm = naked eye (no gain).
         {tx(Txt::SldZoomApertureMaxMm), &zoomApertureMaxMm, 7.0f, 1000.0f, 1.0f, "%.0f", 27},
@@ -6014,7 +6016,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         {tx(Txt::SldMwStarFaintSkyFrom), &mwStarFaintLo, 0.0f, 0.05f, 0.0005f, "%.4f", 51},
         {tx(Txt::SldMwStarFaintSkyFull), &mwStarFaintHi, 0.001f, 0.2f, 0.001f, "%.3f", 52},
         {tx(Txt::SldMwStarNebulaExclusion), &mwStarNebula, 0.0f, 1.0f, 0.05f, "%.2f", 53},
-        // (54 / 55, "Star twinkle rate" / "Turbulence warp", retired 2026-11-03: seeing's three sliders sit in the Sky
+        // (55, "Star twinkle rate" / "Turbulence warp", retired 2026-11-03: seeing's three sliders sit in the Sky
         // tab's "Refraction and mirages" section, ids 411 / 440 / 441.)
     };
     auto photoRow = [&](PhotoParam &pp)
@@ -10117,6 +10119,11 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
         return;
     }
 
+    // A phone's screen has ~2.3 pixels to one of a monitor's as the eye sees them: 40% of them each way is a monitor's
+    // full resolution, so the lighter tiers start there and the automatic scale (updatePhoneResolution) takes over.
+    if (phone::active())
+        v.renderScale = p == GraphicsPreset::High || p == GraphicsPreset::Ultra ? 0.5f : 0.4f;
+
     debugDisableMask = v.mask;
     renderScale = v.renderScale;
     cloudCoverage = v.cloudCoverage;
@@ -10278,6 +10285,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         zoomApertureMaxMm = p.value("zoom_aperture_max_mm", zoomApertureMaxMm);
         pointSigmaPx = p.value("point_sigma_px", pointSigmaPx);
         pointSigmaMaxPx = p.value("point_sigma_max_px", pointSigmaMaxPx);
+        pointScreenScale = p.value("point_screen_scale", pointScreenScale);
         sunlitBgVisibility = p.value("sunlit_bg_visibility", sunlitBgVisibility);
         flareGlowGain = p.value("flare_glow_gain", flareGlowGain);
         flareStreakGain = p.value("flare_streak_gain", flareStreakGain);
@@ -10362,7 +10370,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
             orbitRenderScale = settingClamp(d.value("orbit_render_scale", orbitRenderScale), 0.5f, 1.0f);
             dynResEnabled = d.value("dynamic_resolution", dynResEnabled);
             dynResTargetFps = settingClamp(d.value("dynamic_target_fps", dynResTargetFps), 20.0f, 240.0f);
-            dynResMinScale = settingClamp(d.value("dynamic_min_scale", dynResMinScale), 0.5f, 1.0f);
+            dynResMinScale = settingClamp(d.value("dynamic_min_scale", dynResMinScale), phone::active() ? 0.25f : 0.5f, 1.0f);
             skyTaaEnabled = d.value("sky_taa", skyTaaEnabled);
             skyTaaWeightStill = settingClamp(d.value("sky_taa_weight", skyTaaWeightStill), 0.02f, 1.0f);
             skyTaaWeightMoving = settingClamp(d.value("sky_taa_weight_moving", skyTaaWeightMoving), 0.02f, 1.0f);
@@ -10488,6 +10496,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
             camSync();
         camSetLook(camFacing(), c.value("el_deg", camera.elDeg));
         camera.fovYDeg = c.value("fov_y_deg", camera.fovYDeg);
+        phoneAspect_ = 0.0f; // (the shorter side's angle: updatePhoneFov turns it for the screen)
         moveSpeedPerHeight = c.value("move_speed_per_height", moveSpeedPerHeight);
         camLevelEnabled = c.value("auto_level", camLevelEnabled);
         camLevelAltKm = settingClamp(c.value("auto_level_km", camLevelAltKm), 10.0f, 2000.0f);
@@ -11464,6 +11473,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"zoom_aperture_max_mm", zoomApertureMaxMm},
         {"point_sigma_px", pointSigmaPx},
         {"point_sigma_max_px", pointSigmaMaxPx},
+        {"point_screen_scale", pointScreenScale},
         {"sunlit_bg_visibility", sunlitBgVisibility},
         {"flare_glow_gain", flareGlowGain},
         {"flare_streak_gain", flareStreakGain},
@@ -11591,7 +11601,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
     j["camera"] = {
         {"az_deg", camera.azDeg},
         {"el_deg", followActive ? followSavedEl : camera.elDeg},
-        {"fov_y_deg", followActive ? followSavedFov : camera.fovYDeg},
+        {"fov_y_deg", shortFov(followActive ? followSavedFov : camera.fovYDeg)},
         {"move_speed_per_height", moveSpeedPerHeight},
         {"auto_level", camLevelEnabled},
         {"auto_level_km", camLevelAltKm},

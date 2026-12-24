@@ -1613,7 +1613,7 @@ std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::s
         }
     }
     ++cv2CdcEpoch;      // and the clipmap
-    swap(cloudMarchPipeline, pick(compositeSpv, "shaders/cloud_march.comp.spv"), cloudMarchPipeLayout, nullptr);   // the composite
+    swap(cloudMarchPipeline, pick(compositeSpv, cloudMarchShader()), cloudMarchPipeLayout, nullptr);   // the composite
     cv2HistoryValid = false;
     stats = "march: " + pipelineStatsLine(ctx, dustGpuOn ? cv2MarchPipeline : cv2MarchNoDustPipeline);
     // The composite's too (2026-10-21: its plume / dust pass is timed with composite= variants).
@@ -4130,6 +4130,13 @@ void SatelliteSim::recordSkyAp(VkCommandBuffer cmd, const CloudMarchPC &cpc, boo
     // more than it saved (5000 km: +0.3 ms a frame; 420-500 km about even; 2026-10-25, harness_runs/ap/pt1).
     if (skyApPipeline && skyApSet && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)) && cpc.obsEffH < 1.0e6f)
     {
+        if (phoneSkyApKeeps(cpc)) // (the volume of a frame ago is this one's)
+        {
+            ((GpuCloudV2Params *)cv2ParamsMapped)->skyAp.x = cv2SkyApLimb > 0.5f ? 2.0f : 1.0f;
+            skyApRanThisFrame = true;
+            skyApLimbRanThisFrame = cv2SkyApLimb > 0.5f;
+            return;
+        }
         if (!beside)
             memoryBarrier(cmd, 0, VK_ACCESS_SHADER_WRITE_BIT,
                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);

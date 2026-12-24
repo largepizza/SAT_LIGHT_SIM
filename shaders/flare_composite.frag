@@ -18,6 +18,7 @@ layout(set = 0, binding = 1) uniform sampler2D glareTex;
 
 layout(push_constant) uniform PC {
     float gain; // user-tunable overall glow gain (Settings > Display, "Flare glow gain")
+    float glareScale; // the glare sum's pixel over this one's (1: the same grid)
 } pc;
 
 void main() {
@@ -39,7 +40,7 @@ void main() {
     c = min(c, vec3(1.0));
 
     // The glare, as before the 2026-11-15 change, is not under the glow's ceiling: only its rounding moved.
-    c += texelFetch(glareTex, ivec2(gl_FragCoord.xy), 0).rgb;
+    c += pc.glareScale == 1.0 ? texelFetch(glareTex, ivec2(gl_FragCoord.xy), 0).rgb : texture(glareTex, uv).rgb;
 
     outColor = vec4(c, 1.0);
 }

@@ -3,6 +3,7 @@
 #include "Ambience.h"
 #include "MusicAnalysis.h"
 #include "../Harness.h"
+#include "../Phone.h"
 #include "SatPhotometry.h"
 #include "SatTrace.h"
 #include "photo/SkySpectrum.h"
@@ -443,6 +444,7 @@ void SatelliteSim::init(VulkanContext &ctx)
         const bool liteMask = bootChoiceMode < 0 && !crashDetected && bootPeekPreset == (int)GraphicsPreset::Custom &&
                               (bootPeekMask & 524288u) != 0u;
         fullSkyDeferred = mode == 2 || liteMask;
+        skyNc_ = phone::active() && mode != 0; // (ensurePhoneSky puts it right once the settings are read)
         cloudsDeferred = mode >= 1;
         if (fullSkyDeferred)
             Log::line("init: light tier — full sky pipelines deferred");
@@ -622,6 +624,7 @@ void SatelliteSim::init(VulkanContext &ctx)
     createSkyTileResources(ctx);           // Phase 2: 32x32 tile classifier + tiled sky layout
     createSkyBgPipeline(ctx);
     createSkyLowResResources(ctx); // resolution scaling — needs skyBgPipeLayout from just above
+    refreshPxScale(ctx);           // (sizes the background's resolve on a phone)
     createSkyTaaResources(ctx);    // the background's TAA (same layout)
     writeRainDescriptors(ctx);     // the rain particles' background floor reads the TAA's resolved frame
     createDrawPipeline(ctx);
@@ -691,6 +694,7 @@ void SatelliteSim::init(VulkanContext &ctx)
     settingsChrome.w = settingsChrome.h = 0.0f;
     viewControlsChrome.w = viewControlsChrome.h = 0.0f;
 
+    phoneDefaults();
     loadSettings(); // override defaults with any previously saved values
     kesslerInit(ctx); // the scenario's storm, world and cascade worker (needs kessler.* from the settings)
 
@@ -742,7 +746,11 @@ void SatelliteSim::updateDynamicResolution()
 {
     FPROF_SCOPE("updateDynamicResolution");
     // (Nor while photo mode's scene render holds the full scale: below it the render draws nothing, refreshRenderScaleNow.)
-    if (!dynResEnabled || photoScaleActive || photoSceneBusy() || gpuMsRawTotal <= 0.0f)
+    if (!dynResEnabled || photoScaleActive || photoSceneBusy())
+        return;
+    if (phone::active())
+        return updatePhoneResolution();
+    if (gpuMsRawTotal <= 0.0f)
         return;
     const float ms = gpuMsRawTotal;
     dynResGpuMs = dynResGpuMs > 0.0f ? glm::mix(dynResGpuMs, ms, 0.1f) : ms;
@@ -828,11 +836,15 @@ void SatelliteSim::refreshRenderScaleNow()
         renderScaleNow = std::min(renderScale, std::round(std::clamp(orbitRenderScale, 0.5f, 1.0f) * 100.0f) / 100.0f);
         computeFollowsNow = true;
     }
+    if (phone::active() && skyTaaEnabled)
+        renderScaleNow = std::min(renderScaleNow, skyTaaOutScale_);
 }
 
 VkExtent2D SatelliteSim::computeHalfExtent(const VulkanContext &ctx) const
 {
-    const float s = computeFollowsNow ? std::clamp(renderScaleNow, 0.25f, 1.0f) : 1.0f;
+    // A phone's automatic scale moves often: these images keep one size through it (no allocation in a step).
+    const float s = phone::active() && dynResEnabled && computeFollowsNow ? 0.4f
+                    : computeFollowsNow ? std::clamp(renderScaleNow, 0.25f, 1.0f) : 1.0f;
     const uint32_t w = std::max(1u, (uint32_t)std::ceil(ctx.swapExtent.width * s * 0.5f));
     const uint32_t h = std::max(1u, (uint32_t)std::ceil(ctx.swapExtent.height * s * 0.5f));
     return {w, h};
@@ -1101,6 +1113,34 @@ void SatelliteSim::onResize(VulkanContext &ctx)
     // convention as drawPipeline/skyBgPipeline) so both need destroying first; flareBlurPipeline
     // is swapchain-size-independent (compute, no viewport) and createFlarePipelines() guards its
     // own recreation, so it's left alone here.
+    recreateFlareTargets(ctx);
+
+    // Phase 4c: release full-res mesh targets back to 1x1 on resize; re-hydrated on demand when meshes appear.
+    if (meshRendererInit)
+    {
+        meshRenderer.ensureSceneTarget(ctx, 1, 1);
+        meshSceneDirty = false;
+        writeMeshSceneDescriptors(ctx);
+    }
+}
+
+// The pixel scale (SatelliteSim.h pxScaleNow_). Automatic: a CSS pixel is 1/160 inch on a phone, 1.82 arc minutes at the
+// 30 cm it is held at; a 96-dpi monitor's pixel at 60 cm is 1.52. So density / 1.2 phone pixels cover one of the monitor's.
+void SatelliteSim::refreshPxScale(VulkanContext &ctx)
+{
+    float k = pointScreenScale > 0.0f ? pointScreenScale : phone::active() ? std::max(1.0f, phone::density() / 1.2f) : 1.0f;
+    k = std::clamp(std::round(k * 20.0f) / 20.0f, 0.5f, 5.0f);
+    if (k == pxScaleNow_)
+        return;
+    pxScaleNow_ = k;
+    if (flareSourcePipeline == VK_NULL_HANDLE)
+        return; // (before init has made them)
+    ctx.drainFrames();
+    recreateFlareTargets(ctx);
+}
+
+void SatelliteSim::recreateFlareTargets(VulkanContext &ctx)
+{
     vkDestroyPipeline(ctx.device, flareSourcePipeline, nullptr);
     flareSourcePipeline = VK_NULL_HANDLE;
     vkDestroyPipeline(ctx.device, flareCompositePipeline, nullptr);
@@ -1131,14 +1171,6 @@ void SatelliteSim::onResize(VulkanContext &ctx)
          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &glareAccumInfo, nullptr, nullptr},
     };
     frameSafeUpdateDescriptorSets(ctx.device, 2, flareCompWrites, 0, nullptr);
-
-    // Phase 4c: release full-res mesh targets back to 1x1 on resize; re-hydrated on demand when meshes appear.
-    if (meshRendererInit)
-    {
-        meshRenderer.ensureSceneTarget(ctx, 1, 1);
-        meshSceneDirty = false;
-        writeMeshSceneDescriptors(ctx);
-    }
 }
 
 // ─── recordCompute ────────────────────────────────────────────────────────────
@@ -1594,13 +1626,24 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     updateKnockoutSweep(dt);
     pollGamepad(dt);
 
+    refreshPxScale(ctx);
+    updatePhoneFov(ctx);
+    updatePhoneIdle();
     updateDynamicResolution();
     updateOrbitRenderScale();
+    if (skyTaaColorImg && skyTaaOutWanted() != skyTaaOutScale_)
+    {
+        ctx.drainFrames();
+        destroySkyTaaResources(ctx.device);
+        createSkyTaaResources(ctx);
+        refreshRenderScaleNow();
+    }
     fprof::mark("rc.seg1_pre");
     // A light tier deferred the full sky pipelines (startup graphics chooser): build them the first frame
     // a preset, the render scale or a knockout change needs them — before recordPrePass / recordDraw.
     {
         FPROF_SCOPE("rc.ensureFullSkyPipelines");
+        ensurePhoneSky(ctx);
         ensureFullSkyPipelines(ctx);
         ensureCloudsV2Full(ctx);
         if (!skyApSet && skyApPipeline && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)))
@@ -3353,7 +3396,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         cp.skyLodScreenH = cp.skyScreenH;
         if (skyTaaWanted()) // the upscaler's input rectangle (== the swap extent at 100%)
         {
-            cp.skyLodScreenH = (float)ctx.swapExtent.height; // detail filtered to the OUTPUT pixel
+            cp.skyLodScreenH = (float)skyTaaOutExtent(ctx).height; // detail filtered to the OUTPUT pixel
             const VkExtent2D inE = skyTaaInExtent(ctx);
             cp.skyScreenW = (float)inE.width;
             cp.skyScreenH = (float)inE.height;
@@ -3369,9 +3412,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             const float zFrom = std::clamp(mwZoomFrom, 0.05f, 8.0f);
             const float zFull = std::clamp(mwZoomFull, 0.01f, zFrom - 0.01f);
             const float fLo = std::clamp(mwStarFaintLo, 0.0f, 0.5f);
-            cp.mwStar0 = glm::vec4(zFrom, zFull, std::clamp(mwStarFill, 0.05f, 1.0f), std::clamp(mwStarSize, 0.3f, 4.0f));
+            cp.mwStar0 = glm::vec4(zFrom, zFull, std::clamp(mwStarFill, 0.05f, 1.0f), std::clamp(mwStarSize, 0.3f, 4.0f) * pxScale());
             cp.mwStar1 = glm::vec4(fLo, std::max(mwStarFaintHi, fLo + 1e-4f), std::clamp(mwStarLumExp, 0.0f, 0.9f),
-                                   std::clamp(mwStarCellPx, 1.0f, 32.0f));
+                                   std::clamp(mwStarCellPx, 1.0f, 32.0f) * pxScale());
             // mwStar2.y carries satAdaptMag (magnitudes lost to a blazing resolved satellite/mirror or sunlit Earth
             // filling the frame) so the Milky Way adapts alongside stars; mwStar2.z carries the main observer's eye
             // altitude (m above R_EARTH) so SKY_REFL can transform ground hits into main-observer ENU for beam spots.
@@ -4094,7 +4137,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                     ? 0.0f
                                     : 2.0f * tanf(glm::radians(camera.fovYDeg) * 0.5f) /
                                           (float)std::max(1u, ctx.swapExtent.height);
-        satHdr.pixelAngle = 2.0f * tanf(glm::radians(camera.fovYDeg) * 0.5f) / (float)std::max(1u, ctx.swapExtent.height);
+        satHdr.pixelAngle = pxScale() * 2.0f * tanf(glm::radians(camera.fovYDeg) * 0.5f) / (float)std::max(1u, ctx.swapExtent.height);
         satHdr.formationMerge = glm::clamp(formationMergeStrength, 0.0f, 1.0f);
         satHdr.poolBase = poolIdx0();
         satHdr.poolCount = kPoolGpu;
@@ -4193,7 +4236,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         if (photoLiveNeedsSatSnap()) satOrbitCacheFrames = 0; // Live View needs fresh pre-flare satVisibleBuf even if paused
         const bool pausedExact = canReuseBase && satOrbitCacheFrames >= 2 && std::abs(simDt) == 0.0f &&
                                  fullH == satOrbitLastFullHash;
-        const bool lowStagger = canReuseBase && graphicsPreset == GraphicsPreset::Low && !satOrbitSkippedLast &&
+        const bool lowStagger = canReuseBase && (graphicsPreset == GraphicsPreset::Low || phoneRes_.stagger) && !satOrbitSkippedLast &&
                                 satOrbitCacheFrames >= 2 && cv2BvSites == 0 && std::abs(simDt) > 0.0f &&
                                 std::abs(simDt) <= 0.05f && slowH == satOrbitLastSlowHash &&
                                 glm::length(obsDir - satOrbitLastObsDir) < 1e-6f &&
@@ -4973,7 +5016,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
                                  nullptr, 2, gb, 0, nullptr);
 
-            const float findPc[4] = {glareThreshold, meshGlareGain, skyExposure(), 0.0f};
+            const float findPc[4] = {glareThreshold, meshGlareGain, skyExposure(), 1.0f / pxScale()};
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, glareFindPipeLayout, 0, 1, &glareFindDescSet,
                                     0, nullptr);
             vkCmdPushConstants(cmd, glareFindPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(findPc), findPc);
@@ -5046,7 +5089,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             VkRenderPassBeginInfo grbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
             grbi.renderPass = glareAccumRenderPass;
             grbi.framebuffer = glareAccumFramebuffer;
-            grbi.renderArea = {{0, 0}, ctx.swapExtent};
+            grbi.renderArea = {{0, 0}, glareExtent};
             grbi.clearValueCount = 1;
             grbi.pClearValues = &glareClear;
             vkCmdBeginRenderPass(cmd, &grbi, VK_SUBPASS_CONTENTS_INLINE);
@@ -6393,7 +6436,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         // down in ~1 s), but never below the cap'th largest, so no more than the cap are ever faded in
         // and none is cut off part-way through its fade.
         const size_t cap = (size_t)kMaxMeshInstances - 1; // one kept for the followed satellite
-        float soft = kMeshFadeInPx, hard = kMeshFadeInPx;
+        float soft = kMeshFadeInPx * pxScale(), hard = soft;
         if (cands.size() > cap * 4 / 5)
             soft = std::max(soft, cands[cap * 4 / 5].meshPx);
         if (cands.size() > cap)
@@ -6488,7 +6531,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         const glm::dvec3 rel = satEcef - obsEcef;
         const double range = std::max(glm::length(rel), 1e-3);
         const double px = 2.0 * std::max(0.1, (double)tm->boundsRadius) / range / pixAngle;
-        const double fi = job.baseFade ? (double)kMeshFadeInPx : fadeIn;
+        const double fi = job.baseFade ? (double)(kMeshFadeInPx * pxScale()) : fadeIn;
         const double fadeScale = fi / fadeIn;
         const float fade = (float)glm::smoothstep(fi, fadeFull * fadeScale, px);
         const float spriteGone = (float)glm::smoothstep(fi, spriteGoneFull * fadeScale, px);
@@ -6571,11 +6614,11 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             if (satResolvedStrength > 0.0f && sat >= (int)collBase && sat < (int)(collBase + kCollMeshSlots))
             {
                 const double dEff = px * std::sqrt(std::max((double)type.meshFill, 0.01));
-                const double resK = glm::smoothstep(std::log2(0.15), std::log2(3.0), std::log2(std::max(dEff, 1e-4))) *
+                const double resK = glm::smoothstep(std::log2(0.15), std::log2(3.0), std::log2(std::max(dEff / pxScale(), 1e-4))) *
                                     glm::clamp((double)satResolvedStrength, 0.0, 1.0);
                 if (resK > 0.0)
                 {
-                    const double kL = 1.3287712, s0 = pointSigmaPx, nPx = 0.7854 * dEff * dEff;
+                    const double kL = 1.3287712, s0 = pointSigmaPx * pxScale(), nPx = 0.7854 * dEff * dEff;
                     const double physK = glm::pi<double>() * (double)skyExposure() /
                                          (satphot::kFluxToFlare * std::max((double)brightnessScale, 1e-6) * pixAngle * pixAngle);
                     const double sig2 = s0 * s0 + nPx / 6.2831853;
@@ -6958,7 +7001,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     {
         GpuMeshKeepList *kl = static_cast<GpuMeshKeepList *>(meshKeepMapped);
         kl->count = (uint32_t)std::min<size_t>(keepEntries.size(), kMaxMeshInstances + 1);
-        kl->nominatePx = std::max(1.2f, 0.8f * meshFadePx);
+        kl->nominatePx = std::max(1.2f * pxScale(), 0.8f * meshFadePx);
         for (uint32_t i = 0; i < kl->count; ++i)
         {
             uint32_t bits, gbits;
@@ -7460,7 +7503,7 @@ void SatelliteSim::startFollow(int satIndex, bool fly)
         followFlightAlign = fly;
         followDefaultDist = glm::length(followOffset);
     }
-    camera.fovYDeg = 50.0f;
+    camera.fovYDeg = viewFov(50.0f);
     snprintf(followLabel, sizeof(followLabel), tx(Txt::FmtFollowing), satLabel(satIndex).c_str());
     followFlight = 0;
     followFlightInit = false;
@@ -8063,7 +8106,7 @@ void SatelliteSim::updateFollow(float dt)
         }
         else
         {
-            camera.fovYDeg = glm::mix(followFlightFov0, 50.0f, (float)u);
+            camera.fovYDeg = glm::mix(followFlightFov0, viewFov(50.0f), (float)u);
             if (x >= 1.0)
             {
                 followFlight = 0;
@@ -8138,7 +8181,7 @@ void SatelliteSim::updateFollow(float dt)
             const glm::vec3 f = glm::mix(f0, followSavedFacing, k);
             camSetLook(glm::length(f) > 1e-6f ? glm::dvec3(f) : camFacing(), glm::mix(el0, followSavedEl, k));
         }
-        camera.fovYDeg = glm::mix(50.0f, followSavedFov, k);
+        camera.fovYDeg = glm::mix(viewFov(50.0f), followSavedFov, k);
     }
     else if (followAimLock && glm::length(P - followObsEcef) > 0.01)
     {
@@ -9496,10 +9539,10 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         // Sky TAA: the background is already in the swapchain (recordPrePass); restore solid terrain/ocean depth
         // first (mode 0) when meshes draw so half-res opaque cloud depth never hard-clips meshes (clouds veil them
         // smoothly via volT/volA), then restore opaque-cloud depth after recordComposite (mode 1, LESS).
-        const float mode = (meshRendererInit && meshesDrawnThisFrame) ? 0.0f : 2.0f;
+        const float mode[2] = {(meshRendererInit && meshesDrawnThisFrame) ? 0.0f : 2.0f, skyTaaOutScale_};
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaRestorePipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaRestorePipeLayout, 0, 1, &skyTaaRestoreSet[1 - skyTaaHist], 0, nullptr);
-        vkCmdPushConstants(cmd, skyTaaRestorePipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float), &mode);
+        vkCmdPushConstants(cmd, skyTaaRestorePipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(mode), mode);
         vkCmdDraw(cmd, 3, 1, 0, 0);
     }
     else if (renderScaleNow >= 0.999f)
@@ -9567,11 +9610,11 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         meshRenderer.recordComposite(cmd, ctx.swapExtent.width, ctx.swapExtent.height);
         if (skyTaaUsedThisFrame && skyTaaRestoreCloudPipeline)
         {
-            const float mode = 1.0f;
+            const float mode[2] = {1.0f, skyTaaOutScale_};
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaRestoreCloudPipeline);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaRestorePipeLayout, 0, 1,
                                     &skyTaaRestoreSet[1 - skyTaaHist], 0, nullptr);
-            vkCmdPushConstants(cmd, skyTaaRestorePipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float), &mode);
+            vkCmdPushConstants(cmd, skyTaaRestorePipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(mode), mode);
             vkCmdDraw(cmd, 3, 1, 0, 0);
         }
     }
@@ -9651,6 +9694,7 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         {
             FlareCompositePC cpc{};
             cpc.gain = flareGlowGain * flareEyeAdaptGain;
+            cpc.glareScale = pxScale();
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, flareCompositePipeline);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                     flareCompositePipeLayout, 0, 1, &flareCompositeDescSet, 0, nullptr);
@@ -11423,7 +11467,7 @@ void SatelliteSim::dispatchKeyAction(int bindIdx, bool fromPad)
         obsHeightOffset = 0.0f;
         break;
     case KB_ZOOM_RESET:
-        camera.fovYDeg = SkyCamera{}.fovYDeg; // reads the struct's own default rather than duplicating the literal
+        camera.fovYDeg = viewFov(phone::active() ? 60.0f : SkyCamera{}.fovYDeg); // reads the struct's own default rather than duplicating the literal
         break;
     case KB_SELECT_SAT:
     {
@@ -11985,8 +12029,9 @@ void SatelliteSim::uploadPointStyle()
     ps.refMag = pointEffRefMag(); // + the zoom optics gain (opticsGainMag)
     ps.gamma = pointGamma;
     ps.limitMag = pointEffLimitMag();
-    ps.sigmaPx = pointSigmaPx;
-    ps.sigmaMaxPx = std::max(pointSigmaMaxPx, pointSigmaPx);
+    ps.sigmaPx = pointSigmaPx * pxScale();
+    ps.sigmaMaxPx = std::max(pointSigmaMaxPx, pointSigmaPx) * pxScale();
+    ps.px = glm::vec4(pxScale(), 0.0f, 0.0f, 0.0f);
     ps.satGainMag = satDisplayGainMag();
     // A model's pixel (sat_mesh.frag: pi x radiance per unit solar irradiance, x the sky exposure before the
     // tonemap) summed over the object is pi I / (r^2 Omega_pix), and the raw flux is kFluxToFlare x brightnessScale
@@ -13605,7 +13650,7 @@ void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
 // ─── createCloudMarchPipeline ──────────────────────────────────────────────────
 void SatelliteSim::createCloudMarchPipeline(VulkanContext &ctx)
 {
-    VkShaderModule mod = ctx.loadShader("shaders/cloud_march.comp.spv");
+    VkShaderModule mod = ctx.loadShader(cloudMarchShader());
 
     VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -16424,9 +16469,24 @@ void SatelliteSim::destroySkyLowResResources(VkDevice device)
 // temporal UPSCALER: the sky renders into the top-left skyTaaInExtent() and the resolve outputs full size.
 VkExtent2D SatelliteSim::skyTaaInExtent(const VulkanContext &ctx) const
 {
-    if (renderScaleNow >= 0.999f) return ctx.swapExtent;
-    return {std::max(1u, (uint32_t)(ctx.swapExtent.width * renderScaleNow)),
-            std::max(1u, (uint32_t)(ctx.swapExtent.height * renderScaleNow))};
+    const VkExtent2D out = skyTaaOutExtent(ctx);
+    if (renderScaleNow >= 0.999f) return out;
+    return {std::clamp((uint32_t)(ctx.swapExtent.width * renderScaleNow), 1u, out.width),
+            std::clamp((uint32_t)(ctx.swapExtent.height * renderScaleNow), 1u, out.height)};
+}
+
+float SatelliteSim::skyTaaOutWanted() const
+{
+    if (!phone::active()) return 1.0f;
+    const float s = std::round(1.5f / pxScaleNow_ * 20.0f) / 20.0f;
+    return std::min(1.0f, dynResEnabled ? std::max(s, kPhoneScaleMax) : std::max(s, renderScale));
+}
+
+VkExtent2D SatelliteSim::skyTaaOutExtent(const VulkanContext &ctx) const
+{
+    if (skyTaaOutScale_ >= 0.999f) return ctx.swapExtent;
+    return {std::max(1u, (uint32_t)(ctx.swapExtent.width * skyTaaOutScale_)),
+            std::max(1u, (uint32_t)(ctx.swapExtent.height * skyTaaOutScale_))};
 }
 
 bool SatelliteSim::skyTaaWanted() const
@@ -16439,7 +16499,9 @@ bool SatelliteSim::skyTaaWanted() const
 
 void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
 {
-    const uint32_t W = ctx.swapExtent.width, H = ctx.swapExtent.height;
+    skyTaaOutScale_ = skyTaaOutWanted();
+    const VkExtent2D outE = skyTaaOutExtent(ctx);
+    const uint32_t W = outE.width, H = outE.height;
     auto makeView = [&](VkImage img, VkFormat fmt) {
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vci.image = img;
@@ -16583,7 +16645,7 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkViewport vp{0, 0, (float)W, (float)H, 0, 1};
-    VkRect2D sc{{0, 0}, ctx.swapExtent};
+    VkRect2D sc{{0, 0}, outE};
     VkPipelineViewportStateCreateInfo vps{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     vps.viewportCount = 1;
     vps.pViewports = &vp;
@@ -16602,7 +16664,8 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
     if (!fullSkyDeferred)
     {
         VkShaderModule vert = ctx.loadShader("shaders/sat_sky.vert.spv");
-        VkShaderModule frag = ctx.loadShader(skyTaaFragSpvOverride.empty() ? (terrainClipActive() ? "shaders/sat_sky_taa_clip.frag.spv" : "shaders/sat_sky_taa.frag.spv") : skyTaaFragSpvOverride.c_str());
+        VkShaderModule frag = ctx.loadShader(skyTaaFragSpvOverride.empty() ? (skyNc_ ? (terrainClipActive() ? "shaders/sat_sky_taa_nc_clip.frag.spv" : "shaders/sat_sky_taa_nc.frag.spv")
+                                                                              : terrainClipActive() ? "shaders/sat_sky_taa_clip.frag.spv" : "shaders/sat_sky_taa.frag.spv") : skyTaaFragSpvOverride.c_str());
         VkPipelineShaderStageCreateInfo stages[2] = {};
         stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr};
         stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr};
@@ -16754,7 +16817,7 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
 
     // ── The depth restore (first draw of the main pass; colour writes off) ──────────────────────
     {
-        VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(float)};
+        VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 2 * sizeof(float)};
         VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         plci.setLayoutCount = 1;
         plci.pSetLayouts = &skyTaaRestoreLayout;
@@ -16859,7 +16922,7 @@ bool SatelliteSim::recordSkyTaa(VkCommandBuffer cmd, VulkanContext &ctx, uint32_
         return false;
     }
     SatDrawPC pc = buildSkyDrawPC(ctx);
-    const VkExtent2D inE = skyTaaInExtent(ctx);
+    const VkExtent2D inE = skyTaaInExtent(ctx), outE = skyTaaOutExtent(ctx);
     if (skyTilesEnabled())
     {
         if (skyTaaTilePipes[0] == VK_NULL_HANDLE)
@@ -16994,7 +17057,7 @@ bool SatelliteSim::recordSkyTaa(VkCommandBuffer cmd, VulkanContext &ctx, uint32_
         const double cloudMoveM = std::abs((double)cloudDriftRate) * dSimS * eyeR * std::hypot(up.x, up.y) +
                                   0.9 * std::abs((double)cv2WindMps) * dSimS;
         const double nearCloudM = std::max(1500.0, eyeR - satphot::kEarthRadiusM - (double)obsTerrainH);
-        const double pixAng = 2.0 * (double)tanHF / (double)std::max(1u, ctx.swapExtent.height);
+        const double pixAng = 2.0 * (double)tanHF / (double)std::max(1u, outE.height);
         const float cloudPx = (float)(cloudMoveM / (nearCloudM * pixAng));
         taaStillW = glm::mix(skyTaaWeightStill, std::max(skyTaaWeightStill, skyTaaWeightMoving),
                              glm::smoothstep(0.25f, 1.5f, cloudPx));
@@ -17009,7 +17072,7 @@ bool SatelliteSim::recordSkyTaa(VkCommandBuffer cmd, VulkanContext &ctx, uint32_
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyTaaResolvePipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyTaaResolvePipeLayout, 0, 1, &skyTaaResolveSet[k], 0, nullptr);
     vkCmdPushConstants(cmd, skyTaaResolvePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(tp), &tp);
-    vkCmdDispatch(cmd, (ctx.swapExtent.width + 15) / 16, (ctx.swapExtent.height + 15) / 16, 1);
+    vkCmdDispatch(cmd, (outE.width + 15) / 16, (outE.height + 15) / 16, 1);
 
     // The resolved depth -> the main pass's depth restore (fragment).
     ctx.imageBarrier(cmd, skyTaaHistDepthImg[1 - k], VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
@@ -17024,11 +17087,12 @@ bool SatelliteSim::recordSkyTaa(VkCommandBuffer cmd, VulkanContext &ctx, uint32_
                      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     VkImageBlit blit{};
     blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    blit.srcOffsets[1] = {(int32_t)ctx.swapExtent.width, (int32_t)ctx.swapExtent.height, 1};
+    blit.srcOffsets[1] = {(int32_t)outE.width, (int32_t)outE.height, 1};
     blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    blit.dstOffsets[1] = blit.srcOffsets[1];
+    blit.dstOffsets[1] = {(int32_t)ctx.swapExtent.width, (int32_t)ctx.swapExtent.height, 1};
     vkCmdBlitImage(cmd, skyTaaHistColorImg[1 - k], VK_IMAGE_LAYOUT_GENERAL,
-                   ctx.swapImages[imgIdx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+                   ctx.swapImages[imgIdx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+                   outE.width == ctx.swapExtent.width ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
     // Next frame reads what this one wrote; the history for it is the other image.
     ctx.imageBarrier(cmd, skyTaaHistColorImg[1 - k], VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
                      VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
@@ -17210,8 +17274,14 @@ void SatelliteSim::createDrawPipeline(VulkanContext &ctx)
 // cloudMarchTargetA/B and sceneDepthImg.
 void SatelliteSim::createFlareResources(VulkanContext &ctx)
 {
-    flareExtent.width = std::max(1u, (ctx.swapExtent.width + 3) / 4);
-    flareExtent.height = std::max(1u, (ctx.swapExtent.height + 3) / 4);
+    // Both in the monitor's pixels (pxScale): their blur and their patterns are a fixed number of texels wide, so on a
+    // dense screen they keep their angular size, and cost 1 / pxScale^2 of its pixels.
+    const float k = pxScale();
+    glareExtent = {std::max(1u, (uint32_t)std::ceil((float)ctx.swapExtent.width / k)),
+                   std::max(1u, (uint32_t)std::ceil((float)ctx.swapExtent.height / k))};
+    if (k == 1.0f) glareExtent = ctx.swapExtent;
+    flareExtent.width = std::max(1u, (glareExtent.width + 3) / 4);
+    flareExtent.height = std::max(1u, (glareExtent.height + 3) / 4);
 
     // ── Render pass: single color attachment, CLEAR -> GENERAL ───────────────────────────────
     // finalLayout=GENERAL (not COLOR_ATTACHMENT_OPTIMAL) so the immediately-following compute blur
@@ -17321,7 +17391,7 @@ void SatelliteSim::createFlareResources(VulkanContext &ctx)
         grp.pDependencies = deps;
         if (vkCreateRenderPass(ctx.device, &grp, nullptr, &glareAccumRenderPass) != VK_SUCCESS)
             throw std::runtime_error("SatelliteSim: failed to create glare accumulation render pass");
-        ctx.createImage(ctx.swapExtent.width, ctx.swapExtent.height, VK_FORMAT_R16G16B16A16_SFLOAT,
+        ctx.createImage(glareExtent.width, glareExtent.height, VK_FORMAT_R16G16B16A16_SFLOAT,
                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                         glareAccumImg, glareAccumMem); // TRANSFER_DST: the clear below
         vci.image = glareAccumImg;
@@ -17341,8 +17411,8 @@ void SatelliteSim::createFlareResources(VulkanContext &ctx)
         VkFramebufferCreateInfo gfci = fci;
         gfci.renderPass = glareAccumRenderPass;
         gfci.pAttachments = &glareAccumView;
-        gfci.width = ctx.swapExtent.width;
-        gfci.height = ctx.swapExtent.height;
+        gfci.width = glareExtent.width;
+        gfci.height = glareExtent.height;
         if (vkCreateFramebuffer(ctx.device, &gfci, nullptr, &glareAccumFramebuffer) != VK_SUCCESS)
             throw std::runtime_error("SatelliteSim: failed to create glare accumulation framebuffer");
     }
@@ -17797,6 +17867,12 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
         gci.layout = glarePipeLayout; // descLayout + the glare cluster grid's set (2026-10-20)
         // Into the glare sprites' float sum, not the frame (glareAccumImg's member comment, 2026-11-15).
         gci.renderPass = glareAccumRenderPass;
+        const VkViewport gvp{0, 0, (float)glareExtent.width, (float)glareExtent.height, 0, 1};
+        const VkRect2D gsc{{0, 0}, glareExtent};
+        VkPipelineViewportStateCreateInfo gvps = vps;
+        gvps.pViewports = &gvp;
+        gvps.pScissors = &gsc;
+        gci.pViewportState = &gvps;
         if (vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &gci, nullptr, &glarePipeline) != VK_SUCCESS)
             throw std::runtime_error("SatelliteSim: failed to create glare pipeline");
         vkDestroyShaderModule(ctx.device, gv, nullptr);
@@ -17828,8 +17904,9 @@ GlarePC SatelliteSim::buildGlarePC(const VulkanContext &ctx, float eyeAdapt) con
     gpc.fovYRad = glm::radians(camera.fovYDeg);
     gpc.aspect = (float)ctx.swapExtent.width / (float)ctx.swapExtent.height;
     gpc.gain = glareGain * eyeAdapt;
-    gpc.sizePx = glareSizePx * (float)ctx.swapExtent.height / 1080.0f; // resolution-independent
-    gpc.screenSizePx = glm::vec2((float)ctx.swapExtent.width, (float)ctx.swapExtent.height);
+    // Sized by the view's height on a monitor; on a phone (pxScale) in the monitor's pixels, whose grid glareAccumImg is.
+    gpc.sizePx = pxScale() == 1.0f ? glareSizePx * (float)ctx.swapExtent.height / 1080.0f : glareSizePx;
+    gpc.screenSizePx = glm::vec2((float)glareExtent.width, (float)glareExtent.height);
     gpc.maxPointSize = std::min(props.limits.pointSizeRange[1], 2048.0f);
     gpc.threshold = glareThreshold;
     gpc.falloff = glareFalloff;
@@ -17837,12 +17914,12 @@ GlarePC SatelliteSim::buildGlarePC(const VulkanContext &ctx, float eyeAdapt) con
     gpc.nearGain = glareNearGain;
     gpc.nearRangeM = glareNearRangeKm * 1000.0f;
     gpc.cluster = glm::clamp(glareClusterMerge, 0.0f, 1.0f);
-    float T = std::max(4.0f, std::round((float)ctx.swapExtent.height / 68.0f));
+    float T = std::max(4.0f, std::round((float)glareExtent.height / 68.0f));
     uint32_t gw = 0, gh = 0;
     for (int i = 0; i < 8; ++i, T *= 1.5f)
     {
-        gw = (uint32_t)std::ceil((float)ctx.swapExtent.width / T);
-        gh = (uint32_t)std::ceil((float)ctx.swapExtent.height / T);
+        gw = (uint32_t)std::ceil((float)glareExtent.width / T);
+        gh = (uint32_t)std::ceil((float)glareExtent.height / T);
         if ((uint64_t)gw * gh <= kGlareGridMaxTiles)
             break;
     }
@@ -18789,9 +18866,10 @@ void SatelliteSim::updateStars()
     };
     const float invGamma = 1.0f / pointGamma;
     auto starSigma = [&](float I) {
-        if (I <= Ithr) return pointSigmaPx;
+        const float s0 = pointSigmaPx * pxScaleNow_;
+        if (I <= Ithr) return s0;
         const float d = std::max(powf(I, pointGamma) * psfC - psfDl, 0.0f);
-        return d <= 1.0f ? pointSigmaPx : std::min(pointSigmaPx * sqrtf(d), pointSigmaMaxPx);
+        return d <= 1.0f ? s0 : std::min(s0 * sqrtf(d), pointSigmaMaxPx * pxScaleNow_);
     };
     if (starPackedColor_.size() != starCount)
     {

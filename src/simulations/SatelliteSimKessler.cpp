@@ -5068,7 +5068,7 @@ bool SatelliteSim::kesslerGoToNextReentry(std::string &msg, bool watch)
     const glm::dvec3 rn = glm::normalize(rel);
     aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                   (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, up), -1.0, 1.0))));
-    camera.fovYDeg = watch ? 35.0f : 80.0f;
+    camera.fovYDeg = viewFov(watch ? 35.0f : 80.0f);
     updatePositions(t0);
     char b[200];
     if (watch)

@@ -34,6 +34,10 @@
   orbit, and no longer spill onto the mountains beside a city; by day the roads run where they really do. "Real streets, streamed"
   in Settings > Terrain. Map data (c) OpenStreetMap contributors, from OpenFreeMap.
 
+- **Drawn for a phone's screen** (the browser): stars, satellites, glare and orbit lines are as large to the eye as on a monitor, the ground's
+  resolution follows what the phone can hold at 30 frames a second, turning the phone keeps the size of everything, and a view nobody
+  moves is drawn less often to stay cool. "Point scale (0 = by screen)" in Settings > Photometry sets the first by hand.
+
 ### Changed
 
 - **Planetarium has the real ground**: it is now the Low preset without the clouds, with streamed terrain and satellite imagery,

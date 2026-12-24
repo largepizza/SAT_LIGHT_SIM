@@ -572,7 +572,7 @@ bool SatelliteSim::weatherWatchTornadoOf(const wx::Storm &stIn, int mode, std::s
     const glm::dvec3 oEast = glm::normalize(glm::cross(glm::dvec3(0, 0, 1), oe) + glm::dvec3(1e-12, 0, 0)), oNorth = glm::cross(oe, oEast);
     const glm::dvec3 to3 = te - oe * glm::dot(te, oe);
     const double az = glm::degrees(std::atan2(glm::dot(to3, oEast), glm::dot(to3, oNorth)));
-    camera.fovYDeg = mode == 0 ? 50.0f : std::max(camera.fovYDeg, 60.0f);   // (Watch: the funnel larger in the frame)
+    camera.fovYDeg = mode == 0 ? viewFov(50.0f) : std::max(camera.fovYDeg, viewFov(60.0f));   // (Watch: the funnel larger in the frame)
     aimCameraAzEl((float)az, elInit);
     for (double &bb : cv2WxBakedT) bb = -1e30;   // (the weather cube re-bakes with the storm stamped)
     updatePositions(t);
@@ -759,7 +759,7 @@ bool SatelliteSim::weatherWatchPassage(uint64_t id, std::string &msg)
     if (followActive)
         stopFollow();
     stopTrack();
-    camera.fovYDeg = std::max(camera.fovYDeg, 60.0f);
+    camera.fovYDeg = std::max(camera.fovYDeg, viewFov(60.0f));
     aimCameraAzEl((float)az, 6.0f);
     updatePositions(t);
     skyTaaHistValid = false;
@@ -815,7 +815,7 @@ bool SatelliteSim::weatherGoToStorm(uint64_t id, std::string &msg, double distM,
     const glm::dvec3 oEast = glm::normalize(glm::cross(glm::dvec3(0, 0, 1), oe) + glm::dvec3(1e-12, 0, 0)), oNorth = glm::cross(oe, oEast);
     const glm::dvec3 to3 = te - oe * glm::dot(te, oe);
     const double az = glm::degrees(std::atan2(glm::dot(to3, oEast), glm::dot(to3, oNorth)));
-    camera.fovYDeg = std::max(camera.fovYDeg, 60.0f);
+    camera.fovYDeg = std::max(camera.fovYDeg, viewFov(60.0f));
     aimCameraAzEl((float)az, elDeg);
     wxStormLastTE = te;
     wxStormLastUp = glm::normalize(oe - te * glm::dot(oe, te));

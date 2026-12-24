@@ -8,6 +8,10 @@ lists its sections and topics with line numbers. New notes go next to the sectio
 
 ## Subsystem: Photometry / Shader Constants
 
+**Sizes in pixels are in MONITOR pixels** and multiplied by `pxScale()` (`photometry.point_screen_scale`, 0 = automatic: 1 on a
+desktop, 2.3 on an S22; `web/MOBILE.md` "The picture"): point sigmas, bloom and glare extents, orbit lines, water streaks,
+planet discs. `pointStyle.px.x` in the shaders.
+
 Photometry values are **runtime members** on `SatelliteSim`, synced each frame to `SatFlarePC` —
 except `brightnessScale`/`mirrorBoost`, which the reflectance model in `sat_orbit.comp` reads from
 `GpuSatTypeHeader` at the front of `satTypeBuf`. They are persisted in `settings.json` and adjustable in the settings window.

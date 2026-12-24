@@ -11623,7 +11623,7 @@ bool SatelliteSim::launchGoToNextWhen(std::string &msg, int when, const std::str
     const glm::dvec3 rn = glm::normalize(rel);
     aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                   (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, up), -1.0, 1.0))));
-    camera.fovYDeg = 70.0f;
+    camera.fovYDeg = viewFov(70.0f);
     updatePositions(tStart);
     char b[300];
     snprintf(b, sizeof(b), tx(Txt::FmtFromIn30SSunDeg), (*pick)["vehicle"].get<std::string>().c_str(),
@@ -12603,7 +12603,7 @@ bool SatelliteSim::launchGoToNextReentry(std::string &msg, bool watch)
     const glm::dvec3 rn = glm::normalize(rel);
     aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                   (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, up), -1.0, 1.0))));
-    camera.fovYDeg = watch ? 35.0f : 80.0f; // (a Watch tracks it: the fireball and its train fill more of the frame)
+    camera.fovYDeg = viewFov(watch ? 35.0f : 80.0f); // (a Watch tracks it: the fireball and its train fill more of the frame)
     updatePositions(t0);
     char b[240];
     if (watch)
@@ -13304,7 +13304,7 @@ bool SatelliteSim::launchGoToStageEvent(std::string &msg, int ev, const std::str
         const glm::dvec3 rn = glm::normalize(rel);
         aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                       (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, up), -1.0, 1.0))));
-        camera.fovYDeg = 60.0f;
+        camera.fovYDeg = viewFov(60.0f);
         updatePositions(tS);
         launchFocusKey = bkey;
         if (ev >= 2)
@@ -14959,7 +14959,7 @@ bool SatelliteSim::launchGoToKey(uint64_t key, bool moveObserver, double leadS, 
         east = glm::length(east) > 1e-9 ? glm::normalize(east) : glm::dvec3(1, 0, 0);
         const glm::dvec3 north = glm::cross(up, east);
         const glm::dvec3 rn = glm::normalize(rel);
-        camera.fovYDeg = 60.0f;
+        camera.fovYDeg = viewFov(60.0f);
         aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                       (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, up), -1.0, 1.0))) + 12.0f);
     }
@@ -15019,7 +15019,7 @@ bool SatelliteSim::launchWatchKey(uint64_t key, double afterS, std::string &msg)
     launchWantSelKey = (key << 3) ^ 1ull; // the stack on its pad
     launchWantTrack = false;
     launchWantSelUntil = B.tL + 120.0;
-    camera.fovYDeg = twilight ? 60.0f : 40.0f;
+    camera.fovYDeg = viewFov(twilight ? 60.0f : 40.0f);
     launchWatchLitT = -1.0;
     launchWatchScanN = 0;
     const launch::Site &st = L.cat.sites[B.site];
@@ -16101,7 +16101,7 @@ bool SatelliteSim::launchGoToLanding(int which, double leadS, double distM, std:
         const glm::dvec3 rn = glm::normalize(tgt - (kR + 30.0) * g);
         aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                       (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, g), -1.0, 1.0))));
-        camera.fovYDeg = 40.0f;
+        camera.fovYDeg = viewFov(40.0f);
         skyTaaHistValid = false;
         cv2HistoryValid = false;
         updatePositions(tS);
@@ -16143,7 +16143,7 @@ bool SatelliteSim::launchGoToLanding(int which, double leadS, double distM, std:
     const glm::dvec3 rn = glm::normalize(tgt - (kR + pd.elevM + 30.0) * g);
     aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                   (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, up), -1.0, 1.0))));
-    camera.fovYDeg = 40.0f;
+    camera.fovYDeg = viewFov(40.0f);
     updatePositions(tS);
     char b[300];
     if (which == 0)
@@ -16712,7 +16712,7 @@ bool SatelliteSim::launchGoToShipLanding(double leadS, double distM, double azDe
     const glm::dvec3 rn = glm::normalize(tgt - (kR + heightM) * g);
     aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                   (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, g), -1.0, 1.0))));
-    camera.fovYDeg = 40.0f;
+    camera.fovYDeg = viewFov(40.0f);
     skyTaaHistValid = false;
     cv2HistoryValid = false;
     updatePositions(tS);

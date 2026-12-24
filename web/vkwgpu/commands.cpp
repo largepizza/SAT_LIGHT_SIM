@@ -991,10 +991,17 @@ struct Encoder
     }
 };
 
+static double g_submitAt[64], g_doneAt, g_busyMs, g_frameBusyMs;   // (vkw_gpu_ms: a GPU without timers, a phone's)
 static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
 {
-    doneSerial = std::max(doneSerial, (uint64_t)(uintptr_t)ud);
+    const uint64_t s = (uint64_t)(uintptr_t)ud;
+    doneSerial = std::max(doneSerial, s);
+    // The time the GPU had this submit alone: from its handing over, or from the end of the one before.
+    const double now = emscripten_get_now();
+    g_busyMs += std::max(0.0, now - std::max(g_submitAt[s % 64], g_doneAt));
+    g_doneAt = now;
 }
+extern "C" double vkw_gpu_ms() { return g_frameBusyMs; }
 EM_JS(void, vkw_waiting, (int left, int all), { if (Module.vkwWaiting) Module.vkwWaiting(left, all); });
 // Every pipeline these commands use that does not exist yet: started together, then waited for.
 static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
@@ -1114,8 +1121,10 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
     wi.mode = WGPUCallbackMode_AllowSpontaneous;
     wi.callback = onDone;
     wi.userdata1 = (void *)(uintptr_t)submitSerial;
+    g_submitAt[submitSerial % 64] = emscripten_get_now();
     wgpuQueueOnSubmittedWorkDone(queue(), wi);
 }
+void frameTaken() { g_frameBusyMs = g_busyMs, g_busyMs = 0; }
 } // namespace vkw
 
 // ------------------------------------------------------------------------------------------------ recording
@@ -1326,6 +1335,7 @@ VkResult vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR s, uint64_t, VkSemaphore
     }
     takeReloads();
     vkw_next_frame();
+    frameTaken();
     if ((uint32_t)vkw_canvas_w() != g_cw || (uint32_t)vkw_canvas_h() != g_ch) return VK_ERROR_OUT_OF_DATE_KHR;
     s->next = (s->next + 1) % (uint32_t)s->images.size();
     *i = s->next;

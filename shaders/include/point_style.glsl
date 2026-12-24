@@ -31,6 +31,7 @@ layout(set = 0, binding = POINT_STYLE_BINDING) uniform PointStyleUBO {
     // z = mu0 (the grid's lowest sin elevation), w = the span above it.
     vec4  skyGate;
     vec4  skyGateGrid[207];
+    vec4  px; // x = SatelliteSim::pxScale(): this screen's pixels per monitor pixel (sigmaPx, sigmaMaxPx include it)
 } pointStyle;
 
 float skyGateCell(int u, int a) { int i = u * 33 + a; return pointStyle.skyGateGrid[i >> 2][i & 3]; }

@@ -9,6 +9,7 @@
 //      Morton scanline texture-cache locality across all 3 buckets.
 
 #include "SatelliteSim.h"
+#include "../Phone.h"
 #include "FrameProfile.h"
 #include "Log.h"
 
@@ -66,6 +67,12 @@ bool SatelliteSim::skyTilesEnabled() const
         const char *e = std::getenv("SATLIGHTSIM_NO_SKY_TILES");
         return e && e[0] != '\0' && e[0] != '0';
     }();
+#ifdef __EMSCRIPTEN__
+    // A phone draws the whole frame with the mixed tiles' shader: at its scale the three smaller shaders gained nothing
+    // measurable (RTX 3070 Ti, 858 x 396), and each is more to compile there (an S22 takes 25 s for the big one).
+    if (phone::active())
+        return false;
+#endif
     if (envDisabled || fullSkyDeferred || skyTileClassifyPipeline == VK_NULL_HANDLE ||
         skyTaaStencilView == VK_NULL_HANDLE)
         return false;
@@ -219,22 +226,27 @@ void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
         return;
 
     const std::array<const char *, kSkyTileBuckets> fragPaths = {
-        "shaders/sat_sky_taa_only.frag.spv",
-        "shaders/sat_sky_taa_ocean.frag.spv",
-        "shaders/sat_sky_taa_terrain_clip.frag.spv",
+        skyNc_ ? "shaders/sat_sky_taa_nc_only.frag.spv" : "shaders/sat_sky_taa_only.frag.spv",
+        skyNc_ ? "shaders/sat_sky_taa_nc_ocean.frag.spv" : "shaders/sat_sky_taa_ocean.frag.spv",
+        skyNc_ ? "shaders/sat_sky_taa_nc_terrain_clip.frag.spv" : "shaders/sat_sky_taa_terrain_clip.frag.spv",
 #ifdef __EMSCRIPTEN__
         // The browser compiles each of the two for 40 s: the one that can also do without the aerial-perspective volume
         // draws the mixed tiles, and whole frames where there is none (recordSkyTaa).
-        "shaders/sat_sky_taa_clip.frag.spv",
+        skyNc_ ? "shaders/sat_sky_taa_nc_clip.frag.spv" : "shaders/sat_sky_taa_clip.frag.spv",
 #else
-        "shaders/sat_sky_taa_mixed_clip.frag.spv",
+        skyNc_ ? "shaders/sat_sky_taa_nc_mixed_clip.frag.spv" : "shaders/sat_sky_taa_mixed_clip.frag.spv",
 #endif
     };
 
     VkShaderModule stampVert = ctx.loadShader("shaders/sky_tile.vert.spv");
     VkShaderModule fsVert = ctx.loadShader("shaders/sat_sky.vert.spv");
     std::array<VkShaderModule, kSkyTileBuckets> frags{};
-    for (uint32_t i = 0; i < kSkyTileBuckets; ++i)
+#ifdef __EMSCRIPTEN__
+    const uint32_t first = phone::active() ? 3u : 0u; // (skyTilesEnabled: a phone needs the mixed one alone)
+#else
+    const uint32_t first = 0u;
+#endif
+    for (uint32_t i = first; i < kSkyTileBuckets; ++i)
         frags[i] = ctx.loadShader(fragPaths[i]);
 
     const bool wantStats = ctx.pipelineStatsSupported &&
@@ -308,7 +320,7 @@ void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
     std::array<VkResult, kSkyTileBuckets> results{};
     results.fill(VK_SUCCESS);
     std::array<std::thread, kSkyTileBuckets> workers;
-    for (uint32_t i = 0; i < kSkyTileBuckets; ++i)
+    for (uint32_t i = first; i < kSkyTileBuckets; ++i)
     {
         workers[i] = std::thread([&, i]() {
             VkPipelineShaderStageCreateInfo stages[2] = {};
@@ -380,12 +392,12 @@ void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
             results[i] = vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &skyTaaTilePipes[i]);
         });
     }
-    for (auto &th : workers)
-        th.join();
+    for (uint32_t i = first; i < kSkyTileBuckets; ++i)
+        workers[i].join();
 
     vkDestroyShaderModule(ctx.device, stampVert, nullptr);
     vkDestroyShaderModule(ctx.device, fsVert, nullptr);
-    for (uint32_t i = 0; i < kSkyTileBuckets; ++i)
+    for (uint32_t i = first; i < kSkyTileBuckets; ++i)
         vkDestroyShaderModule(ctx.device, frags[i], nullptr);
 
     if (stampRes != VK_SUCCESS)

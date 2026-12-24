@@ -23,6 +23,10 @@
 #include "stb_image_write.h" // boot-frame captures; the implementation lives in UIRenderer.cpp
 #include "stb_image.h"       // the window icon (Linux); the implementation lives in UIRenderer.cpp
 
+#ifdef __EMSCRIPTEN__
+extern "C" void vkw_frame_interval(double ms); // web/vkwgpu/platform.cpp
+#endif
+
 // SATLIGHTSIM_FRAME_TRACE=1 → print a per-phase CPU wall-clock breakdown of drawFrame() every
 // 60 frames. Pins down whether the frame is lost in vkWaitForFences (GPU busy), vkQueueSubmit
 // (MoltenVK synchronous encode+submit), vkQueuePresentKHR (compositor/vsync stall), or the
@@ -272,6 +276,15 @@ void App::mainLoop()
         // NEW-7: manual pacing for numeric FPS caps (see Simulation::targetFpsCap comment —
         // FIFO/V-Sync already paces itself, this only fires for the 30/60/120 caps).
         float capHz = sim->targetFpsCap();
+#ifdef __EMSCRIPTEN__
+        // A phone's page paces itself on the display's own frames (web/vkwgpu/platform.cpp): a sleep first and then the
+        // wait for the next one would show 30 fps as a mix of 33 and 50 ms.
+        if (phone::active())
+        {
+            vkw_frame_interval(capHz > 0.0f ? 1000.0 / capHz : 1.0);
+            continue;
+        }
+#endif
         if (capHz > 0.0f)
         {
             double budget = 1.0 / (double)capHz;

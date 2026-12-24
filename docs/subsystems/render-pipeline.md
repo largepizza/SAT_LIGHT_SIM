@@ -387,6 +387,10 @@ see the last bullets), `recordPrePass` → `recordSkyTaa`:
 
 ## Subsystem: Resolution Scaling
 
+On a phone (`src/simulations/SatelliteSimPhonePicture.cpp`, `web/MOBILE.md` "The picture") the temporal resolve writes 65% of the screen
+(`skyTaaOutScale_`), the scale goes down to 0.25 and a controller of its own moves it; the sky and the composite are the
+`-DSKY_NO_CLOUDS` variants while no clouds are drawn (`skyNc_`).
+
 Settings → Display → "Render scale" (50%-100%, default 100%, top of the tab — a user-facing perf
 option, not a debug tool). Only the sky/terrain/ocean/cloud-composite background scales;
 satellites, stars, and UI always render at native resolution, no exceptions — the explicit design
