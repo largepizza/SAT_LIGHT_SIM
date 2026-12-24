@@ -416,8 +416,8 @@ private:
     // ── GPU geometry buffers (persistently mapped host-visible) ───────────
     bool holdDragScroll_  = false;
     bool holdWheelScroll_ = false;
-    static constexpr uint32_t MAX_VERTS   = 131072;
-    static constexpr uint32_t MAX_INDICES = MAX_VERTS * 3;
+    static const uint32_t MAX_VERTS;   // 131072; half on a phone (four copies in program memory: web/MOBILE.md, "Memory")
+    static const uint32_t MAX_INDICES; // MAX_VERTS * 3
 
     VkBuffer       vertBuf = VK_NULL_HANDLE;
     VmaAllocation vertMem = VK_NULL_HANDLE;

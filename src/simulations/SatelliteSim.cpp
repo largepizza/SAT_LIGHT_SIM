@@ -9,6 +9,7 @@
 #include "../UIRenderer.h"
 #include "../AudioSystem.h"
 #include "../Paths.h"
+#include "../Phone.h"
 #include "../Log.h"
 #include "version.h"
 #include "clay.h"
@@ -4409,8 +4410,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                            0, sizeof(occPc), &occPc);
         // Heavy models (1 workgroup = 64 threads per satellite) and light models (1 thread per satellite)
         // touch disjoint visSlots and can run concurrently on the GPU.
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occHeavyPipeline);
-        vkCmdDispatchIndirect(cmd, satOccListBuf, offsetof(GpuSatOccListHeader, heavyDispatchX));
+        if (occHeavyPipeline)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occHeavyPipeline);
+            vkCmdDispatchIndirect(cmd, satOccListBuf, offsetof(GpuSatOccListHeader, heavyDispatchX));
+        }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occLightPipeline);
         vkCmdDispatchIndirect(cmd, satOccListBuf, offsetof(GpuSatOccListHeader, lightDispatchX));
 
@@ -6914,6 +6918,13 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             writeMeshSceneDescriptors(ctx);
         }
         meshSceneDirty = true;
+        meshIdleS = 0.0f;
+    }
+    else if (phone::active() && meshRenderer.sceneWidth() > 1u && !meshSceneDirty && (meshIdleS += dt) > 10.0f)
+    {
+        // A phone's memory does not keep them (200 MB at its resolution) for a model that may come back: 1x1 again.
+        meshRenderer.ensureSceneTarget(ctx, 1, 1);
+        writeMeshSceneDescriptors(ctx);
     }
     if (envActive() && !insts.empty())
     {
@@ -9683,7 +9694,10 @@ void SatelliteSim::setAudio(AudioSystem *audio)
     // (city sprites on the first frame, the fireballs on the first re-entry: ~15 ms each from the pipeline cache).
     {
         const auto t0 = std::chrono::steady_clock::now();
-        launchPrewarm();
+        // (a phone builds them behind the running app, the most urgent first, as after any jump in time: on its few
+        // cores all of them are many seconds of loading screen)
+        if (!phone::active())
+            launchPrewarm();
         updateStorms();   // the storm catalog: its climatology table, calibration and first bins (~150 ms)
         glfwJoystickPresent(GLFW_JOYSTICK_1); // (the first joystick query initialises the platform's joystick input)
         if (ctx_ && kesslerBuf != VK_NULL_HANDLE)
@@ -11618,7 +11632,9 @@ void *SatelliteSim::createMirrored(VulkanContext &ctx, VkDeviceSize size, VkBuff
                      buf, mem);
     void *p = ctx.mirrorUpload(buf, mem, size, whole, name);
     std::memset(p, 0, (size_t)size);
+#ifndef __EMSCRIPTEN__ // (a new WebGPU buffer is zero)
     ctx.mirrorDirty(p, 0, size); // the zeros reach the GPU too
+#endif
     return p;
 }
 
@@ -11835,8 +11851,13 @@ void SatelliteSim::createSatBuffers(VulkanContext &ctx)
     for (const SatelliteType &t : satTypes)
         totalMaskWords += t.occlusionGpu.maskWords.size();
     const VkDeviceSize maskBufBytes = sizeof(uint32_t) * std::max<size_t>(4u + totalLobes * 4u + totalMaskWords, 4u);
-    satOccMaskMapped = createMirrored(ctx, maskBufBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, satOccMaskBuf,
-                                      satOccMaskMem, false, "satOccMask");
+    // (75 MB written once: a phone keeps no shadow of it, uploadSatOrbits sends it in pieces.)
+    if (phone::active())
+        ctx.createBuffer(maskBufBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccMaskBuf, satOccMaskMem);
+    else
+        satOccMaskMapped = createMirrored(ctx, maskBufBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, satOccMaskBuf,
+                                          satOccMaskMem, false, "satOccMask");
 }
 
 // ─── createDescriptors ────────────────────────────────────────────────────────
@@ -12200,7 +12221,9 @@ void SatelliteSim::createOcclusionPipelines(VulkanContext &ctx)
             throw std::runtime_error(std::string("SatelliteSim: failed to create pipeline ") + spvPath);
         vkDestroyShaderModule(ctx.device, mod, nullptr);
     };
-    makePipe("shaders/sat_occlusion_heavy.comp.spv", occHeavyPipeline);
+    // (Not on a phone: an Adreno refuses the shader. No type is marked heavy there, the light one does them all.)
+    if (!phone::active())
+        makePipe("shaders/sat_occlusion_heavy.comp.spv", occHeavyPipeline);
     makePipe("shaders/sat_occlusion_light.comp.spv", occLightPipeline);
 }
 
@@ -12221,7 +12244,8 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
         uint32_t totalLobesAll = 0;
         for (const SatelliteType &t : satTypes)
             totalLobesAll += (uint32_t)t.lobes.size();
-        uint32_t *maskWordsDst = static_cast<uint32_t *>(satOccMaskMapped);
+        std::vector<uint32_t> maskHead(satOccMaskMapped ? 0u : 4u + totalLobesAll * 4u);
+        uint32_t *maskWordsDst = satOccMaskMapped ? static_cast<uint32_t *>(satOccMaskMapped) : maskHead.data();
         maskWordsDst[0] = totalLobesAll;
         maskWordsDst[1] = 0u;
         maskWordsDst[2] = 0u;
@@ -12291,7 +12315,10 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
             }
             if (!occ.maskWords.empty())
             {
-                memcpy(maskWordsDst + nextMaskWord, occ.maskWords.data(), occ.maskWords.size() * sizeof(uint32_t));
+                if (satOccMaskMapped)
+                    memcpy(maskWordsDst + nextMaskWord, occ.maskWords.data(), occ.maskWords.size() * sizeof(uint32_t));
+                else
+                    ctx.uploadBuffer(satOccMaskBuf, (VkDeviceSize)nextMaskWord * 4, occ.maskWords.data(), occ.maskWords.size() * 4);
                 nextMaskWord += (uint32_t)occ.maskWords.size();
             }
             firstLobe += (uint32_t)type.lobes.size();
@@ -12303,7 +12330,7 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
             // for workgroup-parallel occlusion (1 workgroup = 64 threads/sat in sat_occlusion_heavy.comp).
             // Mass-constellation models (Starlink, Starmind, etc.) saturate SMs better at 1 thread/sat in light
             // and never hit the 4096 heavy-queue cap (and any heavy overflow also falls back to light).
-            const bool isHeavyOcc = liveWork > 2048u || (type.lobes.size() > 64u && liveWork > 0u);
+            const bool isHeavyOcc = !phone::active() && (liveWork > 2048u || (type.lobes.size() > 64u && liveWork > 0u));
             dst.occluderCount = (uint32_t)occ.occluders.size() | (isHeavyOcc ? kSatOccHeavyBit : 0u) |
                                 (type.isStarmindModel() ? kSatOccStarmindBit : 0u);
             dst.meshRadius = type.meshRadiusM; // Phase 4d (0 for legacy types)
@@ -12322,7 +12349,16 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
         ctx.mirrorDirty(satLobeMapped, 0, sizeof(GpuSatLobe) * firstLobe);
         ctx.mirrorDirty(satOccluderMapped, 0, sizeof(GpuSatOccluder) * firstOccluder);
         ctx.mirrorDirty(satLobeSampleMapped, 0, sizeof(GpuSatLobeSample) * firstSample);
-        ctx.mirrorDirty(satOccMaskMapped, 0, sizeof(uint32_t) * nextMaskWord);
+        if (satOccMaskMapped)
+            ctx.mirrorDirty(satOccMaskMapped, 0, sizeof(uint32_t) * nextMaskWord);
+        else if (!satOccMaskSent)
+        {
+            // The types never change after this (rebuildRoster keeps them): the table lives on the GPU alone.
+            ctx.uploadBuffer(satOccMaskBuf, 0, maskHead.data(), maskHead.size() * 4);
+            for (SatelliteType &t : satTypes)
+                t.occlusionGpu.maskWords = {};
+            satOccMaskSent = true;
+        }
     }
 
     // A rebake re-writes what every dispatch index means, but TargetedReflector selection and
@@ -12342,7 +12378,7 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
     // bulk of the multi-second startup. Now peak extra memory is one 64 MB chunk. Every index in
     // [0, activeSatCount) belongs to exactly one constellation (orbitStart/orbitCount tile the
     // array contiguously), so a flat loop covers the same entries the per-constellation one did.
-    constexpr uint32_t kChunkSats = 1u << 20; // 1M satellites × 64 B = 64 MB per chunk
+    const uint32_t kChunkSats = phone::active() ? 1u << 17 : 1u << 20; // 1M satellites × 64 B = 64 MB per chunk (a phone: 8 MB)
     const uint32_t chunkCap = std::min(activeSatCount, kChunkSats);
     const VkDeviceSize stagingSize = (VkDeviceSize)chunkCap * sizeof(GpuSatOrbit);
     VkBuffer staging;
@@ -12934,7 +12970,7 @@ void SatelliteSim::applyPendingRosterSet(VulkanContext &ctx)
 // when the sky descriptor writes are assembled.
 void SatelliteSim::createCloudNoisePipeline(VulkanContext &ctx)
 {
-    static constexpr uint32_t kSz = 192;
+    static const uint32_t kSz = phone::active() ? 96 : 192; // (web/MOBILE.md, "Memory")
 
     // ── Create 192³ RGBA8 3D image (storage + sampled) ───────────────────────
     ctx.createImage(kSz, kSz, VK_FORMAT_R8G8B8A8_UNORM,
@@ -13076,7 +13112,7 @@ void SatelliteSim::createCloudNoisePipeline(VulkanContext &ctx)
 // writes are assembled.
 void SatelliteSim::createCloudWarpNoisePipeline(VulkanContext &ctx)
 {
-    static constexpr uint32_t kSz = 192;
+    static const uint32_t kSz = phone::active() ? 96 : 192; // (web/MOBILE.md, "Memory")
 
     // ── Create 192³ RGBA8 3D image (storage + sampled) ───────────────────────
     ctx.createImage(kSz, kSz, VK_FORMAT_R8G8B8A8_UNORM,
@@ -19252,6 +19288,8 @@ void SatelliteSim::initConstellation()
         kDebrisConst = (int)constellations.size();
         constellations.push_back(dc);
     }
+    if (phone::active())
+        applyConstMitigation(*ctx_); // (now, by the default: else the first frame builds roster and Kessler world again)
     buildOrbits();
 }
 
@@ -20004,6 +20042,9 @@ void SatelliteSim::loadDefinitions()
         size_t cacheHits = 0;
         if (useCache)
         {
+            std::unordered_map<std::string, int> keyUses;
+            for (const BakeJob &j : bakeJobs)
+                ++keyUses[satTypes[j.ti].modelId + "#" + std::to_string(j.budget)];
             for (size_t i = 0; i < bakeJobs.size(); ++i)
             {
                 const BakeJob &j = bakeJobs[i];
@@ -20013,7 +20054,7 @@ void SatelliteSim::loadDefinitions()
                 auto it = h ? bakeCache.find(t.modelId + "#" + std::to_string(j.budget)) : bakeCache.end();
                 if (it != bakeCache.end() && it->second.fileHash == h && it->second.budget == j.budget)
                 {
-                    const CachedModelBake &c = it->second;
+                    CachedModelBake &c = it->second;
                     t.lobes = c.lobes;
                     t.lobeBudget = c.budget;
                     t.occlusion.occluders = c.occOccluders;
@@ -20024,7 +20065,10 @@ void SatelliteSim::loadDefinitions()
                     t.occlusionGpu.occluders = c.gpuOccluders;
                     t.occlusionGpu.samples = c.gpuSamples;
                     t.occlusionGpu.lobeMeta = c.gpuLobeMeta;
-                    t.occlusionGpu.maskWords = c.gpuMaskWords;
+                    if (--keyUses[it->first] == 0) // (75 MB in all: the last type that flies this model takes it)
+                        t.occlusionGpu.maskWords = std::move(c.gpuMaskWords);
+                    else
+                        t.occlusionGpu.maskWords = c.gpuMaskWords;
                     std::memcpy(t.occlusionGpu.originT, c.gpuOriginT, sizeof(c.gpuOriginT));
                     t.model = std::make_shared<const SatModel>(*j.model);
                     t.crossSectionM2 = c.crossSectionM2;
@@ -20451,7 +20495,7 @@ void SatelliteSim::buildOrbits()
         size_t total = 0;
         for (const ConstellationConfig &c : constellations)
             total += (size_t)std::max(c.numPlanes, 0) * (size_t)std::max(c.perPlane, 0);
-        satOrbits.reserve(total);
+        satOrbits.reserve(total + kLaunchCap); // (and the launch block behind the roster, launchInitBlock)
     }
     // Satellite s of n in one plane flown in formation clusters (c.clusterSize > 1): the clusters
     // evenly spaced from phase0 (+ dPhase of the cluster's own, in units of the gap between clusters).

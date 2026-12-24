@@ -10,9 +10,11 @@
 //   (tools/phone.js; fingers, turning and tilting: tools/input.js). The app draws W x H x density pixels: on the software
 //   adapter 360x780@1 is far quicker and enough for controls. For runs that need no harness add --free.
 // --mem <MB> ends the run when the browser's graphics process holds more (default 9000).
+// --q "phone=1&nobc=1" adds to the page's address. --memlog writes mem.json: twice a second what the browser's page and graphics
+// processes hold and the page's own account (vkwMemJson, web/vkwgpu/resources.cpp), and prints the peak and the end of it.
 // --shot takes page screenshots at those seconds, for when the app does not get far enough to capture itself.
 const fs = require('fs'), path = require('path'), http = require('http');
-const { launch, gpuMemory } = require('./chrome.js'), { serve } = require('./serve.js'), phone = require('./phone.js');
+const { launch, gpuMemory } = require('./chrome.js'), { memoryLog } = require('./memory.js'), { serve } = require('./serve.js'), phone = require('./phone.js');
 const opt = { out: '', size: '1280x720', timeout: 100, mem: 9000, build: path.join(__dirname, '..', 'build'), shot: '' };
 let cmds = '';
 for (let i = 2; i < process.argv.length; i++) {
@@ -24,6 +26,8 @@ for (let i = 2; i < process.argv.length; i++) {
   else if (a === '--free') opt.free = true;
   else if (a === '--timers') opt.timers = true;
   else if (a === '--phone') opt.phone = phone.parse(/^\d+x\d+/.test(process.argv[i + 1] || '') ? process.argv[++i] : '');
+  else if (a === '--memlog') opt.memlog = true;
+  else if (a === '--memdetail') opt.memlog = true, opt.memdetail = +process.argv[++i];
   else if (a.startsWith('--')) opt[a.slice(2)] = process.argv[++i];
   else cmds = fs.readFileSync(a, 'utf8');
 }
@@ -32,12 +36,13 @@ opt.out = path.resolve(opt.out || path.join(process.env.WEB_TMP || '.', 'web_run
 fs.mkdirSync(opt.out, { recursive: true });
 const logf = fs.createWriteStream(path.join(opt.out, 'browser.log'));
 const t0 = Date.now(), since = () => ((Date.now() - t0) / 1000).toFixed(1);
-let chrome, srv, files = 0, over = false, nBatch = 0;
+let chrome, srv, mem, files = 0, over = false, nBatch = 0;
 const sent = [];                                       // what the page fetched: fetched.txt, biggest first
 const queue = [], waiting = new Map(), idle = [];      // live: batches to run, clients to answer, the page's open request
 const give = () => { while (queue.length && idle.length) idle.shift().end(JSON.stringify(queue.shift())); };
 const finish = async code => {
   if (over) return; over = true;
+  mem && mem.stop();
   for (const r of waiting.values()) r.end(JSON.stringify({ error: `the app ended (${code})` }));
   if (chrome) await chrome.close();
   srv && srv.server.close(); logf.end();
@@ -77,6 +82,7 @@ async function cdp(port, method, params) {
   if (opt.trace) q.set('trace', opt.trace);
   if (opt.textures) q.set('textures', opt.textures);
   if (opt.first) q.set('first', opt.first);
+  for (const [k, v] of new URLSearchParams(opt.q || '')) q.set(k, v);
   const port = 20000 + Math.floor(Math.random() * 20000);
   const live = more => { if (opt.live || opt.free) fs.writeFileSync(path.join(opt.out, 'live.json'), JSON.stringify({ url: srv.url, pid: process.pid, port, ...more })); };
   if (!opt.phone) live();
@@ -88,6 +94,7 @@ async function cdp(port, method, params) {
       try { const r = await cdp(port, 'Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(opt.out, `page_${s}s.png`), Buffer.from(r.data, 'base64')); console.log(`screenshot at ${s} s`); }
       catch (e) { console.log(`screenshot at ${s} s failed: ${e.message}`); }
     }, s * 1000);
+  if (opt.memlog) mem = memoryLog(port, path.join(opt.out, 'mem.json'), since, opt.memdetail);
   setTimeout(() => { console.log('timed out'); finish(124); }, opt.timeout * 1000);
   setInterval(async () => {
     try {

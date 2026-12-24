@@ -62,7 +62,7 @@ namespace
 extern "C" void vkwWarm(int rounds, int most);
 extern "C" int vkwPipelinesLeft(int rounds, double *seconds);
 #include <emscripten.h>
-EM_JS(void, web_started, (), { Module.vkwStarted = true; });
+EM_JS(void, web_started, (), { Module.vkwStarted = true; Diag.step('the sky is up'); Diag.state('running'); });
 // The rounds each mode waits for: Potato's (every mode's), Planetarium's, the clouds' and the weather's. Nothing waits for
 // the last round: something else stands in for its shaders until they are there.
 constexpr int kWarmPotato = 1, kWarmPlanetarium = 3, kWarmFull = 7, kWarmBehind = 8, kWarmAll = 15;

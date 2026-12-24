@@ -1,5 +1,6 @@
 #include "SatEnvProbes.h"
 #include "../Log.h"
+#include "../Phone.h"
 #include "../VulkanContext.h"
 
 #include <algorithm>
@@ -7,6 +8,8 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+
+const uint32_t SatEnvProbes::kViewerFaceSize = phone::active() ? 256 : 512;
 
 namespace
 {

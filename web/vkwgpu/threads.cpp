@@ -13,6 +13,17 @@
 #include <unordered_map>
 #include <vector>
 
+#include <emscripten/em_js.h>
+// The cores the app sees: no more than its bursts of threads have workers for. The pool is made at the start (CMakeLists.txt,
+// boot.js: Module.satWorkers), and a thread past it could not start while main() is busy. Asked once, by main().
+EM_JS(int, vkw_cores, (), { return Math.min(Module.satCores || 8, navigator.hardwareConcurrency || 4); });
+extern "C" int emscripten_num_logical_cores(void)
+{
+    static std::atomic<int> n{0};
+    if (!n && emscripten_is_main_browser_thread()) n = vkw_cores();
+    return n ? n.load() : 4;
+}
+
 extern "C" int __real_pthread_create(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *), void *arg);
 extern "C" int __real_pthread_join(pthread_t t, void **out);
 extern "C" int __real_pthread_detach(pthread_t t);

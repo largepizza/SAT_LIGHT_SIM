@@ -102,6 +102,7 @@ VkResult vmaCreateImage(VmaAllocator a, const VkImageCreateInfo *ci, const VmaAl
                         VmaAllocation *mem, VmaAllocationInfo *info);
 void vmaFreeMemory(VmaAllocator a, VmaAllocation mem);
 void vmaGetAllocationInfo(VmaAllocator a, VmaAllocation mem, VmaAllocationInfo *info);
+void vmaSetAllocationName(VmaAllocator, VmaAllocation, const char *);
 void vmaGetAllocationInfo2(VmaAllocator a, VmaAllocation mem, VmaAllocationInfo2 *info);
 VkResult vmaMapMemory(VmaAllocator a, VmaAllocation mem, void **p);
 VkResult vmaInvalidateAllocation(VmaAllocator a, VmaAllocation mem, VkDeviceSize off, VkDeviceSize size);

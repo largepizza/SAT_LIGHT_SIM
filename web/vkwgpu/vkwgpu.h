@@ -209,4 +209,5 @@ struct VmaAllocation_T
     VkImage img = nullptr;
     VkDeviceSize size = 0;
     uint32_t memoryType = 0;
+    std::string name;                  // who made it (nameAllocation, src/VulkanContext.cpp): the memory account
 };

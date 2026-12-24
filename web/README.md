@@ -29,8 +29,10 @@ python web/tools/pack.py web/build dist   # a static site: files deflated, in pa
 node web/tools/serve.js dist              # try it
 ```
 
-470 MB in 728 files (2026-12-23). `files.py` leaves out what the browser never opens (`UNUSED`: the original of a map that is
-there ready for the graphics card), 75 MB.
+487 MB in 744 files (2026-12-24), 52 MB of them the phones' maps (`phone/`, `phone.astc/`: `tools/phone_maps.py`, MOBILE.md). `files.py`
+leaves out what the browser never opens (`UNUSED`: the original of a map that is there ready for the graphics card), 75 MB, and
+`pack.py` the maps' `.jpg` forms, 36 MB: a WebGPU device has BC or ASTC textures. That needs the ASTC set, made only where
+`pip install astc-encoder-py archspec` was run for the Python that runs `build.py`; without it the pack is over itch.io's size.
 
 **itch.io** (limits: 500 MB unpacked, 1,000 files, 200 MB a file; `pack.py` says how the pack stands against them): `pack.py
 web/build dist --zip` writes `dist.zip`, uploaded as an HTML project with **SharedArrayBuffer support** ticked (Embed options >
@@ -59,6 +61,7 @@ A visitor downloads only the files the app opens.
 | `tools/inline_size.py web/build/shaders/<name>.spv [--top N] [--of f]` | How large a shader is once every function is written out where it is called, and what makes it so. See "Build time" below. |
 | `tools/pipe_time.js <shaders> <names> --out <dir>` | The time the browser takes to build each pipeline alone, and Dawn's HLSL for it. On the real card: `gpu_run.py --tool pipe_time.js`. |
 | `tools/draw_check.js <shaders> <name>` | One pixel drawn with one shader on the software adapter: finds the shader that takes the graphics process down. |
+| `run.js --memlog [--memdetail s] --q "phone=1&nobc=1"` | What the page, the program and the graphics hold, by name, as a phone starts it (MOBILE.md, "Memory"). |
 | `tools/bake_noise.py` | The three noise volumes, computed on the CPU. The software adapter would need an hour for them, so `run.js` leaves them blank without this. |
 
 ## How it works

@@ -25,6 +25,9 @@
 #include <cmath>
 #include <cstring>
 #include <cstdio>
+
+const uint32_t UIRenderer::MAX_VERTS = phone::active() ? 65536 : 131072;
+const uint32_t UIRenderer::MAX_INDICES = UIRenderer::MAX_VERTS * 3;
 #include <cstdlib>
 #include <vector>
 #include <string>

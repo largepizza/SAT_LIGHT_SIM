@@ -3,6 +3,8 @@
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 #include <emscripten/threading.h>
+#include <emscripten/heap.h>
+#include <unistd.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -26,6 +28,8 @@ static std::mutex g_buffersLock, g_laterLock;
 static std::unordered_map<uint64_t, VkBuffer> g_buffers;
 static std::atomic<VkDeviceSize> g_gpuBytes;
 static std::atomic<uint32_t> g_allocs;
+static std::mutex g_allocsLock;                                 // g_allocList and the names in it
+static std::set<VmaAllocation> g_allocList;
 static std::vector<std::function<void()>> g_later;
 template <class F> static bool later(F f)
 {
@@ -81,10 +85,11 @@ static void initDevice()
     caps.tier1 = has(WGPUFeatureName_TextureFormatsTier1);
     caps.tier2 = has(WGPUFeatureName_TextureFormatsTier2);
     caps.bc = has(WGPUFeatureName_TextureCompressionBC);
+    caps.astc = has(WGPUFeatureName_TextureCompressionASTC);
     caps.indirectFirst = has(WGPUFeatureName_IndirectFirstInstance);
     caps.d32s8 = has(WGPUFeatureName_Depth32FloatStencil8);
-    logf(0, "device: f32filter %d f32blend %d tier1 %d tier2 %d bc %d; textures/stage %u, storage buffers %u, storage textures %u, 2D %u",
-         caps.float32Filterable, caps.float32Blendable, caps.tier1, caps.tier2, caps.bc, caps.lim.maxSampledTexturesPerShaderStage,
+    logf(0, "device: f32filter %d f32blend %d tier1 %d tier2 %d bc %d astc %d; textures/stage %u, storage buffers %u, storage textures %u, 2D %u",
+         caps.float32Filterable, caps.float32Blendable, caps.tier1, caps.tier2, caps.bc, caps.astc, caps.lim.maxSampledTexturesPerShaderStage,
          caps.lim.maxStorageBuffersPerShaderStage, caps.lim.maxStorageTexturesPerShaderStage, caps.lim.maxTextureDimension2D);
 }
 
@@ -123,6 +128,8 @@ FormatInfo formatInfo(VkFormat f)
     case VK_FORMAT_BC4_UNORM_BLOCK: if (!caps.bc) return i; i = mk(WGPUTextureFormat_BC4RUnorm, 8, false, false); i.block = 4; return i;
     case VK_FORMAT_BC7_UNORM_BLOCK: if (!caps.bc) return i; i = mk(WGPUTextureFormat_BC7RGBAUnorm, 16, false, false); i.block = 4; return i;
     case VK_FORMAT_BC7_SRGB_BLOCK: if (!caps.bc) return i; i = mk(WGPUTextureFormat_BC7RGBAUnormSrgb, 16, false, false); i.block = 4; return i;
+    case VK_FORMAT_ASTC_4x4_UNORM_BLOCK: if (!caps.astc) return i; i = mk(WGPUTextureFormat_ASTC4x4Unorm, 16, false, false); i.block = 4; return i;
+    case VK_FORMAT_ASTC_4x4_SRGB_BLOCK: if (!caps.astc) return i; i = mk(WGPUTextureFormat_ASTC4x4UnormSrgb, 16, false, false); i.block = 4; return i;
     default: return i;
     }
 }
@@ -177,7 +184,7 @@ void syncHost(VkBuffer b)
     if (b->sent.empty())
     {
         b->sent.assign(b->shadow, b->shadow + b->size);
-        wgpuQueueWriteBuffer(queue(), g, 0, b->shadow, b->size);
+        putBuffer(g, 0, b->shadow, b->size);
         return;
     }
     constexpr size_t kChunk = 16384;
@@ -501,16 +508,24 @@ std::string pipelineName(VkPipeline p)
 bool pipelinesAsync = false;
 int pipelinesPending = 0;
 struct Ticket { std::shared_ptr<VkPipeline_T *> p; size_t variant; std::string name; double t0; };
+// The page's notes (page/diag.js): what is being done, before it is done, for the next visit to show if this one dies.
+EM_JS(void, vkw_note_step, (const char *what, int gpuMB, int usedMB), { Module.satGraphics = gpuMB, Module.satProgram = usedMB; window.Diag?.step(UTF8ToString(what)); });
+EM_JS(void, vkw_note_pipe, (const char *name, int begins, int gpuMB), { Module.satGraphics = gpuMB; window.Diag?.pipe(UTF8ToString(name), begins); });
+EM_JS(void, vkw_note_gpu, (int gpuMB), { Module.satGraphics = gpuMB; });
+static int gpuMB() { return (int)(g_gpuBytes >> 20); }
+extern "C" void vkwStep(const char *what) { if (emscripten_is_main_browser_thread()) vkw_note_step(what, gpuMB(), (int)((uintptr_t)sbrk(0) >> 20)); }
 static void *ticket(VkPipeline p, size_t variant, const std::string &name)
 {
     ++pipelinesPending;
     if (vkw_trace()) logf(0, "compile: %s", p->key.c_str());
+    vkw_note_pipe(name.c_str(), 1, gpuMB());
     return new Ticket{p->self, variant, name, emscripten_get_now()};
 }
 static void warmBack(VkPipeline p, double ms);
 static void settled(Ticket *t, bool ok, WGPUStringView msg)
 {
     --pipelinesPending;
+    vkw_note_pipe(t->name.c_str(), 0, gpuMB());
     if (*t->p) warmBack(*t->p, emscripten_get_now() - t->t0);
     startQueued();
     if (!ok) logf(3, "[webgpu] %s: %.*s", t->name.c_str(), (int)msg.length, msg.data);
@@ -1209,6 +1224,7 @@ void vkGetPhysicalDeviceFeatures(VkPhysicalDevice, VkPhysicalDeviceFeatures *f)
         f->largePoints = f->drawIndirectFirstInstance = VK_TRUE;
     f->shaderStorageImageReadWithoutFormat = f->shaderStorageImageWriteWithoutFormat = VK_FALSE;
     f->textureCompressionBC = caps.bc;
+    f->textureCompressionASTC_LDR = caps.astc;
     f->drawIndirectFirstInstance = caps.indirectFirst;
 }
 void vkGetPhysicalDeviceFeatures2(VkPhysicalDevice d, VkPhysicalDeviceFeatures2 *f) { vkGetPhysicalDeviceFeatures(d, &f->features); }
@@ -1264,6 +1280,12 @@ void vkGetDeviceQueue(VkDevice, uint32_t, uint32_t, VkQueue *q) { *q = (VkQueue)
 // ------------------------------------------------------------------------------------------------ memory (VMA's names)
 VkResult vmaCreateAllocator(const VmaAllocatorCreateInfo *, VmaAllocator *a) { *a = (VmaAllocator)1; return VK_SUCCESS; }
 void vmaDestroyAllocator(VmaAllocator) {}
+static void listed(VmaAllocation a)
+{
+    ++g_allocs;
+    std::lock_guard<std::mutex> l(g_allocsLock);
+    g_allocList.insert(a);
+}
 VkResult vmaCreateBuffer(VmaAllocator, const VkBufferCreateInfo *ci, const VmaAllocationCreateInfo *ai, VkBuffer *out, VmaAllocation *mem, VmaAllocationInfo *info)
 {
     const VkMemoryPropertyFlags need = ai->requiredFlags;
@@ -1286,7 +1308,7 @@ VkResult vmaCreateBuffer(VmaAllocator, const VkBufferCreateInfo *ci, const VmaAl
     auto *a = new VmaAllocation_T;
     a->buf = b, a->size = b->size, a->memoryType = host ? 1 : 0;
     b->alloc = a;
-    ++g_allocs;
+    listed(a);
     *out = b, *mem = a;
     if (info) *info = {a->memoryType, VK_NULL_HANDLE, 0, a->size, b->shadow, nullptr, nullptr};
     return VK_SUCCESS;
@@ -1351,12 +1373,12 @@ VkResult vmaCreateImage(VmaAllocator, const VkImageCreateInfo *ci, const VmaAllo
     a->img = m;
     uint64_t bytes = 0;
     for (uint32_t i = 0; i < m->mips; ++i)
-        bytes += (uint64_t)((std::max(1u, m->w >> i) + fi.block - 1) / fi.block) * ((std::max(1u, m->h >> i) + fi.block - 1) / fi.block)
+        bytes += (uint64_t)((std::max(1u, m->w >> (i + m->shrink)) + fi.block - 1) / fi.block) * ((std::max(1u, m->h >> (i + m->shrink)) + fi.block - 1) / fi.block)
                  * std::max(1u, m->d >> i) * fi.bytes;
     a->size = bytes * m->layers * m->samples;
     g_gpuBytes += a->size;
     m->alloc = a;
-    ++g_allocs;
+    listed(a);
     *out = m, *mem = a;
     if (info) *info = {0, VK_NULL_HANDLE, 0, a->size, nullptr, nullptr, nullptr};
     return VK_SUCCESS;
@@ -1374,6 +1396,10 @@ void vmaFreeMemory(VmaAllocator, VmaAllocation a)
 {
     if (!a || later([=] { vmaFreeMemory(nullptr, a); })) return;
     --g_allocs;
+    {
+        std::lock_guard<std::mutex> l(g_allocsLock);
+        g_allocList.erase(a);
+    }
     if (a->buf) a->buf->alloc = nullptr;
     if (a->img) a->img->alloc = nullptr;
     delete a;
@@ -1382,7 +1408,11 @@ VkResult vmaMapMemory(VmaAllocator, VmaAllocation a, void **p) { *p = a && a->bu
 void vmaUnmapMemory(VmaAllocator, VmaAllocation) {}
 VkResult vmaInvalidateAllocation(VmaAllocator, VmaAllocation, VkDeviceSize, VkDeviceSize) { return VK_SUCCESS; }
 VkResult vmaFlushAllocation(VmaAllocator, VmaAllocation, VkDeviceSize, VkDeviceSize) { return VK_SUCCESS; }
-void vmaSetAllocationName(VmaAllocator, VmaAllocation, const char *) {}
+void vmaSetAllocationName(VmaAllocator, VmaAllocation a, const char *n)
+{
+    std::lock_guard<std::mutex> l(g_allocsLock);
+    a->name = n;
+}
 void vmaGetAllocationInfo(VmaAllocator, VmaAllocation a, VmaAllocationInfo *i) { *i = {a->memoryType, VK_NULL_HANDLE, 0, a->size, a->buf ? a->buf->shadow : nullptr, nullptr, nullptr}; }
 void vmaGetAllocationInfo2(VmaAllocator al, VmaAllocation a, VmaAllocationInfo2 *i) { vmaGetAllocationInfo(al, a, &i->allocationInfo); i->blockSize = a->size; i->dedicatedMemory = VK_TRUE; }
 void vmaCalculateStatistics(VmaAllocator, VmaTotalStatistics *s)
@@ -1397,6 +1427,43 @@ void vmaGetHeapBudgets(VmaAllocator, VmaBudget *b)
     b[0].statistics.allocationBytes = b[0].statistics.blockBytes = b[0].usage = g_gpuBytes;
     b[0].budget = 8ull << 30;
     b[1].budget = 4ull << 30;
+}
+
+// What the app holds, for the page's memory account (page/diag.js, web/tools/memory.js): JSON. MB by name, largest first, as
+// [on the graphics card, in the program's memory, how many, name]. A host-visible buffer is there three times: the CPU's side,
+// what the card last had of it (syncHost), and the card's.
+extern "C" EMSCRIPTEN_KEEPALIVE const char *vkwMemJson(int most)
+{
+    struct Row { double gpu = 0, cpu = 0; int n = 0; };
+    std::map<std::string, Row> by;
+    Row all;
+    double textures = 0;
+    {
+        std::lock_guard<std::mutex> l(g_allocsLock);
+        for (VmaAllocation a : g_allocList)
+        {
+            double gpu = 0, cpu = 0;
+            if (a->img) gpu = (double)a->size * (a->img->was ? 2 : 1), textures += gpu;
+            if (a->buf) gpu = a->buf->gpu && !a->buf->joined ? (double)a->size : 0, cpu = (a->buf->shadow ? (double)a->size : 0) + (double)a->buf->sent.capacity();
+            Row &r = by[a->name];
+            r.gpu += gpu, r.cpu += cpu, ++r.n;
+            all.gpu += gpu, all.cpu += cpu, ++all.n;
+        }
+    }
+    std::vector<std::pair<std::string, Row>> v(by.begin(), by.end());
+    std::sort(v.begin(), v.end(), [](auto &x, auto &y) { return x.second.gpu + x.second.cpu > y.second.gpu + y.second.cpu; });
+    constexpr double MB = 1.0 / 1048576;
+    char buf[400];
+    snprintf(buf, sizeof buf, "{\"heap\":%.0f,\"sbrk\":%.0f,\"gpu\":%.1f,\"textures\":%.1f,\"cpu\":%.1f,\"n\":%d,\"list\":[", emscripten_get_heap_size() * MB,
+             (double)(uintptr_t)sbrk(0) * MB, all.gpu * MB, textures * MB, all.cpu * MB, all.n);
+    static std::string o;
+    o = buf;
+    for (int i = 0; i < most && i < (int)v.size(); ++i)
+    {
+        snprintf(buf, sizeof buf, "%s[%.1f,%.1f,%d,\"%.300s\"]", i ? "," : "", v[i].second.gpu * MB, v[i].second.cpu * MB, v[i].second.n, v[i].first.c_str());
+        o += buf;
+    }
+    return (o += "]}").c_str();
 }
 
 // ------------------------------------------------------------------------------------------------ views, samplers

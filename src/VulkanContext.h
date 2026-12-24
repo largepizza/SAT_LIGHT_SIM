@@ -55,6 +55,7 @@ struct VulkanContext {
     uint32_t                 graphicsFamily  = 0;
     uint32_t                 computeFamily   = 0;
     bool                     bcCompressionSupported = false;
+    bool                     astcCompressionSupported = false; // asked for only where BC is not there (some phones)
     bool                     wideLinesSupported = false;   // lines wider than 1 px (the orbit lines); enabled when present
     float                    lineWidthRange[2] = {1.0f, 1.0f};
     bool                     memoryBudgetSupported  = false;
@@ -327,6 +328,8 @@ struct VulkanContext {
         std::vector<uint8_t> cpuPreview;
     };
     bool loadSlbcTexture(const char* path, SlbcLoaded& out);
+    // Data into a device-local buffer now, in pieces of 4 MB (waits for the queue).
+    void uploadBuffer(VkBuffer dst, VkDeviceSize off, const void *data, VkDeviceSize bytes);
     void logVmaStats(const char* tag) const;
     // The device-local heaps, summed: the OS's usage and budget for this process (VK_EXT_memory_budget; both 0
     // without it) and the bytes VMA has allocated from them. Cheap (no statistics walk).
@@ -400,6 +403,7 @@ private:
         VmaAllocation mem = VK_NULL_HANDLE;
         uint8_t *map = nullptr;
         VkDeviceSize cap = 0;
+        int big = 0; // (browser) frames in a row it was far too big
     } ring_[kMaxFramesInFlight];
     struct StageChunk
     {
