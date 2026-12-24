@@ -96,9 +96,9 @@ int SatelliteSim::uiMetricStrip(const UIInput &inp, UIRenderer &ui, const char *
                 // Primary tabular value + optional secondary sub-value / delta on the same baseline.
                 CLAY(CLAY_SIDI(ks, 400u + (uint32_t)i),
                      {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                 .childGap = 5,
+                                 .childGap = (uint16_t)(phoneNarrow() ? 0 : 5),
                                  .childAlignment = {.y = CLAY_ALIGN_Y_BOTTOM},
-                                 .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                                 .layoutDirection = phoneNarrow() ? CLAY_TOP_TO_BOTTOM : CLAY_LEFT_TO_RIGHT}})
                 {
                     CLAY_TEXT(mkCs(m.value ? m.value : "-"),
                               CLAY_TEXT_CONFIG({.textColor = m.valueColor,

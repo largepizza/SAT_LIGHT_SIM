@@ -623,20 +623,24 @@ void SatelliteSim::buildBookmarksWindow(const UIInput &inp, UIRenderer &ui)
                 CLAY(CLAY_ID("BmAddRow"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
                                                       .childGap = 6,
                                                       .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                                      .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                                                      .layoutDirection = phoneNarrow(560.0f) ? CLAY_TOP_TO_BOTTOM : CLAY_LEFT_TO_RIGHT}})
                 {
-                    text(tx(Txt::NoteName), Pal::textDim, 11);
+                    if (!phoneNarrow(560.0f)) text(tx(Txt::NoteName), Pal::textDim, 11);
                     const std::string placeholder = tx(Txt::ValBookmark) + std::to_string(bookmarks_.size() + 1);
                     std::string nm = bmNewName_.empty() ? placeholder : bmNewName_;
-                    if (textField(inp, ui, CLAY_ID("BmNewName"), nm, (float)fs(11) * 14.0f, 12, tx(Txt::TxtTheNewBookmarksName)))
+                    if (textField(inp, ui, CLAY_ID("BmNewName"), nm, phoneNarrow(560.0f) ? phoneContentW() : (float)fs(11) * 14.0f, 12, tx(Txt::TxtTheNewBookmarksName)))
                         bmNewName_ = nm == placeholder ? std::string() : nm;
-                    if (uiButton(inp, ui, "BmAdd", 0, tx(Txt::BtnAddCurrentView), tx(Txt::TipSaveThisPlaceCameraAndMoment),
-                                 false, (int)bookmarks_.size() < kBmMax))
-                        add = true;
-                    if (uiButton(inp, ui, "BmRestore", 0, tx(Txt::BtnRestoreDefaults),
-                                 tx(Txt::TipAddBackAnyOfTheBookmarks), false,
-                                 (int)bookmarks_.size() < kBmMax))
-                        restore = true;
+                    const bool wide = phoneNarrow(560.0f);
+                    CLAY(CLAY_ID("BmAddBtns"), {.layout = {.sizing = {wide ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)}, .childGap = 6}})
+                    {
+                        if (uiButton(inp, ui, "BmAdd", 0, tx(Txt::BtnAddCurrentView), tx(Txt::TipSaveThisPlaceCameraAndMoment),
+                                     false, (int)bookmarks_.size() < kBmMax, wide))
+                            add = true;
+                        if (uiButton(inp, ui, "BmRestore", 0, tx(Txt::BtnRestoreDefaults),
+                                     tx(Txt::TipAddBackAnyOfTheBookmarks), false,
+                                     (int)bookmarks_.size() < kBmMax, wide))
+                            restore = true;
+                    }
                 }
                 if (!bmStatus_.empty())
                     text(bmStatus_.c_str(), {230, 190, 120, 255}, 11);

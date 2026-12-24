@@ -11955,6 +11955,7 @@ private:
     bool phoneSettingsList(int set = -1);         // Settings shows its list of tabs (else one tab); set: 0 / 1
     bool phoneSettingsDirect_ = false;            // the next opening of Settings goes to settingsActiveTab, not the list
     float phoneContentW() const;                  // the width inside the sheet, or the window, being drawn
+    bool phoneNarrow(float minW = 620.0f) const { return phone::active() && phoneContentW() < minW; } // a row of controls does not fit
     static float touchMin(float v) { return phone::active() ? std::max(v, 44.0f) : v; } // a control's height under a thumb
     void phoneDeselect();
     void phoneToast(const std::string &m, bool warn);

@@ -35,13 +35,15 @@ constexpr float kHandleH = 18.0f;
 enum Page { kNone = -1, kMenu, kPlaces, kTimePage, kViewPage, kConstPage, kSelPage, kPages };
 const char *const kPageName[kPages] = {"menu", "places", "time", "view", "constellations", "selection"};
 
-struct Landmark { const char *name; double lat, lon; float aglM; };
-// Standing where the thing fills the view: a little off it, and high enough to see over the ground between.
+// A place to stand (lat, lon, metres above the ground), what to look at from there, and how far up.
+struct Landmark { const char *name; double lat, lon; float aglM; double toLat, toLon; float el; };
 const Landmark kLandmarks[] = {
-    {"Mount Everest", 27.90, 86.88, 2500.0f},   {"Grand Canyon", 36.06, -112.14, 900.0f}, {"Mount Fuji", 35.25, 138.75, 1500.0f},
-    {"Yosemite Valley", 37.72, -119.68, 1200.0f}, {"Matterhorn", 46.02, 7.72, 1500.0f},   {"Kilimanjaro", -3.20, 37.35, 2500.0f},
-    {"Golden Gate", 37.81, -122.48, 400.0f},    {"Rio de Janeiro", -22.95, -43.18, 600.0f}, {"Pyramids of Giza", 29.97, 31.13, 300.0f},
-    {"Niagara Falls", 43.08, -79.07, 300.0f},   {"Uluru", -25.38, 131.04, 400.0f},        {"Mauna Loa", 19.60, -155.50, 2500.0f},
+    {"Mount Everest", 27.90, 86.88, 2500.0f, 27.988, 86.925, 0.0f},       {"Grand Canyon", 36.06, -112.14, 900.0f, 36.20, -112.05, -12.0f},
+    {"Mount Fuji", 35.25, 138.75, 1500.0f, 35.361, 138.727, 4.0f},        {"Yosemite Valley", 37.72, -119.68, 1200.0f, 37.746, -119.533, -4.0f},
+    {"Matterhorn", 46.02, 7.72, 1500.0f, 45.976, 7.659, 6.0f},            {"Kilimanjaro", -3.20, 37.35, 2500.0f, -3.067, 37.355, 4.0f},
+    {"Golden Gate", 37.80, -122.50, 500.0f, 37.820, -122.478, -8.0f},     {"Rio de Janeiro", -22.955, -43.19, 700.0f, -22.949, -43.157, -8.0f},
+    {"Pyramids of Giza", 29.965, 31.125, 300.0f, 29.978, 31.134, -10.0f}, {"Niagara Falls", 43.092, -79.07, 300.0f, 43.078, -79.076, -10.0f},
+    {"Uluru", -25.38, 131.04, 400.0f, -25.345, 131.036, -2.0f},           {"Mauna Loa", 19.60, -155.50, 2500.0f, 19.476, -155.608, 0.0f},
 };
 
 Clay_String cs(const char *s) { return Clay_String{false, (int32_t)strlen(s), s}; }
@@ -89,6 +91,9 @@ struct SatelliteSim::PhoneUi
     bool settingsList = true;          // Settings: the list of tabs, or one tab
     bool settingsWas = false;
     float kb = 0;                      // the on-screen keyboard's height
+    float pressAge = 1e9f;             // seconds since a press in a window; the view then, to see that it moves
+    glm::dvec3 obs0{0}, fwd0{0};
+    bool ride0 = false, track0 = false;
     // geometry, layout units
     float W = 0, H = 0, L = 0, T = 0, R = 0, B = 0;
     bool land = false;
@@ -132,6 +137,19 @@ void SatelliteSim::phoneBegin(const UIInput &inp, UIRenderer &ui, float dt)
     if (settingsChrome.open && !P.settingsWas) P.settingsList = !phoneSettingsDirect_;
     phoneSettingsDirect_ = false;
     P.settingsWas = settingsChrome.open;
+
+    // A window's button that moves the view (Watch, Go to, Track, a bookmark) puts the windows away: they hide what it shows.
+    P.pressAge = P.stack.empty() ? 1e9f : inp.lmbPressed ? 0.0f : P.pressAge + dt;
+    if (P.pressAge < 1.0f && !settingsChrome.open &&
+        ((followActive && !P.ride0) || (trackActive && !P.track0) || glm::length(glm::dvec3(obsDir) - P.obs0) > 2e-4 || glm::dot(camFwd, P.fwd0) < 0.9986))
+    {
+        for (const WindowChrome *c : P.stack) const_cast<WindowChrome *>(c)->open = false;
+        P.stack.clear();
+        if (P.page != kSelPage) phoneOpenPage(kNone);
+        P.pressAge = 1e9f;
+        P.idle = 0.0f;
+    }
+    P.obs0 = glm::dvec3(obsDir); P.fwd0 = camFwd; P.ride0 = followActive; P.track0 = trackActive;
 
     const bool touching = !phone::touches().empty() || inp.lmbDown;
     P.idle = touching ? 0.0f : P.idle + dt;
@@ -189,7 +207,8 @@ bool SatelliteSim::phoneBack()
         if (c == &settingsChrome) saveSettings();
         return true;
     }
-    if (P.page == kNone) return false;
+    if (P.page == kNone || P.target <= 0.0f) // (or the sheet is on its way out)
+        return false;
     if (P.fromMenu) phoneOpenPage(kMenu);
     else if (P.page == kSelPage) phoneDeselect();
     else P.target = 0;
@@ -312,7 +331,6 @@ bool SatelliteSim::phoneIconButton(const UIInput &inp, UIRenderer &ui, const cha
         {
             CLAY(CLAY_SIDI(key(k), (uint32_t)idx + 0x8000u),
                  {.layout = {.sizing = {CLAY_SIZING_FIXED(iconPx), CLAY_SIZING_FIXED(iconPx)}},
-                  .backgroundColor = enabled ? Clay_Color{255, 255, 255, 255} : Clay_Color{255, 255, 255, 80},
                   .image = {.imageData = (void *)(intptr_t)(icon + 1)}}) {}
         }
         if (label && *label && (icon < 0 || h >= 54.0f))
@@ -411,13 +429,28 @@ void SatelliteSim::phoneChips(const UIInput &inp, UIRenderer &ui)
     if (sheet || P.hidden) return;
     const char *text = nullptr;
     int act = 0;
-    if (followActive) { text = uiKitStr(tx(Txt::PhFmtFollowing), std::min(nameLen(followLabel), 34), followLabel); act = 1; }
-    else if (trackActive && P.sel) { text = uiKitStr(tx(Txt::PhFmtTracking), std::min(nameLen(P.selLines[0]), 32), P.selLines[0]); act = 2; }
-    else if (P.sel) { text = uiKitStr("%.*s", std::min(nameLen(P.selLines[0]), 34), P.selLines[0]); act = 3; }
-    else if (followAgainUntil > glfwGetTime() && !cineActive() && (followLastIdx >= 0 || followLastIsTr) &&
+    if (followActive)
+    {   // (followLabel is tx(FmtFollowing) around the name: the words before its %s go)
+        const char *f = tx(Txt::FmtFollowing), *at = strstr(f, "%s"), *name = followLabel;
+        if (at && strncmp(name, f, (size_t)(at - f)) == 0) name += at - f;
+        text = uiKitStr(tx(Txt::PhFmtFollowing), nameLen(name), name);
+        act = 1;
+    }
+    else if (trackActive && P.sel) { text = uiKitStr(tx(Txt::PhFmtTracking), nameLen(P.selLines[0]), P.selLines[0]); act = 2; }
+    else if (P.sel) { text = uiKitStr("%.*s", nameLen(P.selLines[0]), P.selLines[0]); act = 3; }
+    else if (P.idle < kBarHoldS && followAgainUntil > glfwGetTime() && !cineActive() && (followLastIdx >= 0 || followLastIsTr) &&
              std::abs((double)simDayJ2000 * 86400.0 + simSecInDay - followAgainSimT) <= 600.0)
-    { text = uiKitStr(tx(Txt::FmtGoToAgain), followLastLabel[0] ? std::min(nameLen(followLastLabel), 26) : 15, followLastLabel[0] ? followLastLabel : "the last object"); act = 4; }
+    { text = uiKitStr(tx(Txt::FmtGoToAgain), followLastLabel[0] ? nameLen(followLastLabel) : 15, followLastLabel[0] ? followLastLabel : "the last object"); act = 4; }
     if (!text) return;
+    {   // its end gives way where it does not fit
+        const float room = P.W - P.L - P.R - 2 * kEdge - kT - 24.0f;
+        int n = (int)strlen(text);
+        if (ui.textAdvance(text, n, 14.0f) > room)
+        {
+            while (n > 1 && ui.textAdvance(text, n, 14.0f) + ui.textAdvance("...", 3, 14.0f) > room) --n;
+            text = uiKitStr("%.*s...", n, text);
+        }
+    }
     bool open = false, stop = false;
     CLAY(CLAY_ID("PhChip"), {.layout = {.sizing = {CLAY_SIZING_FIT(0, P.W - P.L - P.R - 2 * kEdge), CLAY_SIZING_FIXED(kT)}, .childAlignment = {.y = CLAY_ALIGN_Y_CENTER}, .layoutDirection = CLAY_LEFT_TO_RIGHT},
                              .backgroundColor = Pal::panelBg, .cornerRadius = CLAY_CORNER_RADIUS(kT * 0.5f),
@@ -701,7 +734,7 @@ void SatelliteSim::phoneSheet(const UIInput &inp, UIRenderer &ui, float dt)
     CLAY(CLAY_ID("PhSheet"), {.layout = {.sizing = {CLAY_SIZING_FIXED(P.sheetW), CLAY_SIZING_FIXED(std::max(P.h, 1.0f))}, .layoutDirection = CLAY_TOP_TO_BOTTOM},
                               .backgroundColor = bg, .cornerRadius = {18, 18, 0, 0},
                               .floating = {.offset = {P.sheetX, P.H - P.h}, .zIndex = 8, .attachTo = CLAY_ATTACH_TO_ROOT},
-                              .clip = {.horizontal = true, .vertical = true},
+                              .clip = {.horizontal = true}, // (not vertical: a box clipped that way lets its page grow instead of scroll)
                               .border = {.color = Pal::windowBorder, .width = {.top = 1}}})
     {
         CLAY(CLAY_ID("PhSheetHead"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER}, .layoutDirection = CLAY_TOP_TO_BOTTOM}})
@@ -838,7 +871,14 @@ void SatelliteSim::phonePagePlaces(const UIInput &inp, UIRenderer &ui)
         const char *names[std::size(kLandmarks)];
         for (size_t i = 0; i < std::size(kLandmarks); ++i) names[i] = kLandmarks[i].name;
         const int c = phoneGrid(inp, ui, "PhLandmark", nullptr, names, (int)std::size(kLandmarks), 2, kT);
-        if (c >= 0) { placeGoTo(kLandmarks[c].lat, kLandmarks[c].lon, 0.0f, kLandmarks[c].aglM); went(kLandmarks[c].name); return; }
+        if (c >= 0)
+        {
+            const Landmark &k = kLandmarks[c];
+            placeGoTo(k.lat, k.lon, 0.0f, k.aglM);
+            camAimAzEl(glm::degrees(std::atan2((k.toLon - k.lon) * std::cos(glm::radians(k.lat)), k.toLat - k.lat)), k.el);
+            went(k.name);
+            return;
+        }
     }
     phoneHeading("PhPlHd", 1, tx(Txt::PhSecHeight));
     {
@@ -1107,9 +1147,17 @@ void SatelliteSim::phonePageSelection(const UIInput &inp, UIRenderer &ui, bool t
             CLAY_TEXT(cs(nm), CLAY_TEXT_CONFIG({.textColor = Pal::textPrimary, .fontSize = 17, .wrapMode = CLAY_TEXT_WRAP_NONE}));
             const char *mag = sat ? selPhotLine[0] : L[1];
             std::string s = mag;
+            if (s.compare(0, 3, "Mag") == 0)
+            {   // "Mag: 5.32  (...)" -> "Mag 5.32"; no number there ("dark", "below the horizon", "n/a (aimed ...)") -> the words alone
+                s.erase(0, s.find_first_not_of(": ", 3));
+                if (s.compare(0, 5, "n/a (") == 0) { s.erase(0, 5); s.erase(std::min(s.size(), s.find(')')), 1); }
+                if (!s.empty() && (isdigit((unsigned char)s[0]) || s[0] == '-' || s[0] == '+')) s.insert(0, "Mag ");
+                else if (!s.empty()) s[0] = (char)toupper((unsigned char)s[0]);
+            }
+            const bool set = s.find("horizon") != std::string::npos; // (that says that it is out of view)
             if (sat)
             {
-                // "Mag 5.3 (above the air ...)": the number alone here
+                // "Mag 5.3  (above the air ...)": the number alone here
                 const size_t cut = s.find("  ");
                 if (cut != std::string::npos) s.resize(cut);
                 double altM = satOrbits[selectedSatIndex].altM;
@@ -1118,7 +1166,7 @@ void SatelliteSim::phonePageSelection(const UIInput &inp, UIRenderer &ui, bool t
                 if (sscanf(L[2], "Alt: %f", &km) == 1) altM = km * 1000.0;
                 if (altM > 0) s += (s.empty() ? "" : ", ") + std::string(uiKitStr(tx(Txt::PhFmtUp), altM / 1000.0));
             }
-            if (!P.selOn) s += (s.empty() ? "" : ", ") + std::string(tx(Txt::PhOutOfView));
+            if (!P.selOn && !set) s += (s.empty() ? "" : ", ") + std::string(tx(Txt::PhOutOfView));
             CLAY(CLAY_ID("PhSelSub"), {.layout = {.sizing = {CLAY_SIZING_FIXED(room), CLAY_SIZING_FIT(0)}}, .clip = {.horizontal = true}})
             {
                 CLAY_TEXT(cs(uiKitStr("%s", s.c_str())), CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = 14, .wrapMode = CLAY_TEXT_WRAP_NONE}));
@@ -1188,7 +1236,7 @@ void SatelliteSim::phonePageSelection(const UIInput &inp, UIRenderer &ui, bool t
     CLAY(CLAY_ID("PhSelLines"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .padding = {2, 2, 0, 0}, .childGap = 5, .layoutDirection = CLAY_TOP_TO_BOTTOM}})
     {
         for (int i = 0; i < kSelInfoLines; ++i)
-            if (L[i][0]) CLAY_TEXT(cs(L[i]), CLAY_TEXT_CONFIG({.textColor = Pal::volLabel, .fontSize = 14}));
+            if (L[i][0] && (i > 0 || L[0][nameLen(L[0])])) CLAY_TEXT(cs(L[i]), CLAY_TEXT_CONFIG({.textColor = Pal::volLabel, .fontSize = 14}));
         if (sat)
             for (int i = 0; i < kSelPhotLines; ++i)
                 if (selPhotLine[i][0]) CLAY_TEXT(cs(selPhotLine[i]), CLAY_TEXT_CONFIG({.textColor = Pal::volLabel, .fontSize = 14}));

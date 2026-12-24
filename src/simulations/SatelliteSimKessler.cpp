@@ -5901,12 +5901,13 @@ void SatelliteSim::buildKesslerBanner(UIRenderer &ui)
         return;
     snprintf(kBannerBuf, sizeof(kBannerBuf), "%s", s.c_str());
     Clay_String str{false, (int32_t)strlen(kBannerBuf), kBannerBuf};
-    CLAY(CLAY_ID("KesslerBanner"), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
+    const float maxW = phone::active() ? (float)ctx_->swapExtent.width / UIRenderer::layoutScale() - 24.0f : 0.0f; // (0: any)
+    CLAY(CLAY_ID("KesslerBanner"), {.layout = {.sizing = {CLAY_SIZING_FIT(0, maxW), CLAY_SIZING_FIT(0)},
                                                .padding = {14, 14, 8, 8},
                                                .childAlignment = {.x = CLAY_ALIGN_X_CENTER}},
                                     .backgroundColor = Pal::toastInfo,
                                     .cornerRadius = CLAY_CORNER_RADIUS(6),
-                                    .floating = {.offset = {0, 60},
+                                    .floating = {.offset = {0, 60 + phoneTopInset()},
                                                  .zIndex = 24,
                                                  .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_TOP,
                                                                   .parent = CLAY_ATTACH_POINT_CENTER_TOP},

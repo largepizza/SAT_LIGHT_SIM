@@ -1,5 +1,5 @@
 ---
-pages: [using/controls.md, using/browser.md]
+pages: [using/controls.md, using/getting-started.md]
 code: [src/simulations/SatelliteSimPhoneUI.cpp, src/UIRenderer.cpp, web/MOBILE.md]
 ---
 ## Now

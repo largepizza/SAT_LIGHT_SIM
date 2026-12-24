@@ -849,6 +849,8 @@ void UIRenderer::beginFrame(float width, float height,
     frameInput.mouseY      = mouseY;
     frameInput.dMouseX     = mouseX - prevMx;
     frameInput.dMouseY     = mouseY - prevMy;
+    if (phone::active() && (lmbDown != prevLmb || mouseX < 0.0f || prevMx < 0.0f))
+        frameInput.dMouseX = frameInput.dMouseY = 0.0f; // a finger comes down somewhere else: that is not a drag
     frameInput.lmbDown     = lmbDown;
     frameInput.lmbPressed  = lmbDown && !prevLmb;
     frameInput.lmbReleased = !lmbDown && prevLmb;
@@ -902,6 +904,10 @@ void UIRenderer::beginFrame(float width, float height,
 }
 
 float UIRenderer::layoutScale() { return phone::active() ? std::max(phone::density(), 0.5f) : 1.0f; }
+
+void UIRenderer::touchZone(TouchZone z, const Clay_ElementData& d) {
+    if (d.found) touchZone(z, d.boundingBox.x, d.boundingBox.y, d.boundingBox.width, d.boundingBox.height);
+}
 
 bool UIRenderer::uiAt(float fbX, float fbY) const {
     const float s = layoutScale(), x = fbX / s, y = fbY / s;

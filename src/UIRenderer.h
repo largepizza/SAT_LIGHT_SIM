@@ -17,6 +17,7 @@
 struct VulkanContext;   // forward declare
 struct Clay_Color;      // forward declare (SatelliteSim.h text fields)
 struct Clay_BoundingBox; // forward declare (declaredThisFrame)
+struct Clay_ElementData; // forward declare (touchZone)
 struct Clay_ElementId;  // forward declare (full definition in clay.h, included by UIRenderer.cpp
                         // and by any .cpp that calls scrollbar())
 
@@ -196,6 +197,7 @@ public:
         Slide,  // pressed when the finger moves sideways (a slider in a scrolling list)
     };
     void touchZone(TouchZone z, float x, float y, float w, float h) { touchZones_.push_back({z, x, y, w, h}); }
+    void touchZone(TouchZone z, const Clay_ElementData& d);
     // A drag the caller takes for itself (a sheet pulled up or down): asked while the finger has not decided yet.
     bool  touchUndecided() const { return touch_.mode == TouchMode::Pending; }
     void  touchClaim(bool up, bool down) { touch_.claimUp = up; touch_.claimDown = down; }

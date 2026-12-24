@@ -2515,14 +2515,16 @@ void SatelliteSim::updateViewerView(const UIInput &inp, UIRenderer &ui)
     // same idiom the image element's own box already used). `kViewPad` is the padding the two builders
     // give their image frame — keep them in step with this.
     const float kViewPad = 10.0f;
-    const float bandW = std::max(32.0f, infoChrome.w - 2.0f * kViewPad - 2.0f);
-    const float bandH = bandW * 0.6f; // the mini view is 5:3 whatever the window is (4:3 until 2026-10-19: the readouts come first)
+    const bool phoneWide = phone::active() && inp.screenW > inp.screenH; // a phone on its side: the render beside the rest, full height
+    const float px = UIRenderer::layoutScale();                          // framebuffer pixels per layout unit
+    const float bandW = phoneWide ? (infoChrome.w - 2.0f * kViewPad - 6.0f) * 0.42f : std::max(32.0f, infoChrome.w - 2.0f * kViewPad - 2.0f);
+    const float bandH = phoneWide ? std::max(32.0f, infoChrome.h - 66.0f) : bandW * 0.6f; // the mini view is 5:3 whatever the window is (4:3 until 2026-10-19: the readouts come first)
     viewerBandH = bandH;
     const float popW = std::max(32.0f, viewerChrome.w - 2.0f * kViewPad - 2.0f);
     const float popH = std::max(32.0f, viewerChrome.h - std::max(36.0f, (float)fs(16) + 16.0f) - 2.0f * kViewPad - 2.0f);
     const bool usePop = viewerChrome.open && popW * popH >= bandW * bandH; // the larger view drives it
-    const uint32_t tw = (uint32_t)std::max(16.0f, usePop ? popW : bandW);
-    const uint32_t th = (uint32_t)std::max(16.0f, usePop ? popH : bandH);
+    const uint32_t tw = (uint32_t)std::max(16.0f, (usePop ? popW : bandW) * px);
+    const uint32_t th = (uint32_t)std::max(16.0f, (usePop ? popH : bandH) * px);
     const bool recreated = meshRenderer.ensureViewerTarget(*ctx_, tw, th);
     if (envProbes.ready())
     {
@@ -2632,6 +2634,11 @@ void SatelliteSim::updateViewerView(const UIInput &inp, UIRenderer &ui)
     const bool overImg = (infoChrome.open && overBox(Clay_GetElementData(CLAY_ID("ViewerImageMini")))) ||
                          (viewerChrome.open && overBox(Clay_GetElementData(CLAY_ID("ViewerImagePop")))) ||
                          (msChrome.open && msTab == 4 && overBox(Clay_GetElementData(CLAY_ID("MitLabViewer"))));
+    if (phone::active()) // (the info window's render never scrolls: any finger on it turns it; the lab's sits in a list)
+    {
+        if (infoChrome.open) ui.touchZone(UIRenderer::TouchZone::Press, Clay_GetElementData(CLAY_ID("ViewerImageMini")));
+        if (msChrome.open && msTab == 4) ui.touchZone(UIRenderer::TouchZone::Slide, Clay_GetElementData(CLAY_ID("MitLabViewer")));
+    }
     bool chipHover = false;
     for (int row = 0; row < kViewChipRows; ++row)
         for (int k = 0; k < kViewChipCount; ++k)
@@ -2709,8 +2716,8 @@ void SatelliteSim::updateViewerView(const UIInput &inp, UIRenderer &ui)
 bool SatelliteSim::buildViewChip(const UIInput &inp, UIRenderer &ui, int row, int k, const char *name, int iconIdx,
                                  bool on)
 {
-    const float sz = std::max(26.0f, (float)fs(12) + 14.0f);
-    const float isz = sz - 10.0f;
+    const float sz = touchMin(std::max(26.0f, (float)fs(12) + 14.0f));
+    const float isz = phone::active() ? 22.0f : sz - 10.0f;
     bool &hov = hovViewChip[row][k];
     bool clicked = false;
     Clay_Color bg = on ? (hov ? Pal::chipOnHover : Pal::chipOn) : (hov ? Pal::chipHover : Pal::chipIdle);
@@ -2836,7 +2843,7 @@ void SatelliteSim::buildViewTitleIcons(const UIInput &inp, UIRenderer &ui, bool 
     auto icon = [&](int k, int iconIdx, bool on, const char *name)
     {
         bool clicked = false;
-        const float sz = std::max(24.0f, (float)fs(12) + 12.0f);
+        const float sz = touchMin(std::max(24.0f, (float)fs(12) + 12.0f));
         CLAY(CLAY_SIDI(CLAY_STRING("ViewTitleBtn"), idBase + k),
              {.layout = {.sizing = {CLAY_SIZING_FIXED(sz), CLAY_SIZING_FIXED(sz)},
                          .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
@@ -3044,6 +3051,7 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
         return v;
     };
 
+    const bool phoneWide = phone::active() && inp.screenW > inp.screenH; // a phone on its side: the render left, the rest right
     // minH 560: the render band is 4:3 (268 px at the 380 px minimum width), then the tiles and the two action
     // rows, and the sections need a usable slice under them — below that the window would be all render and no list.
     buildResizableWindow(
@@ -3055,13 +3063,13 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                                            .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
                                            .padding = {10, 10, 8, 8},
                                            .childGap = 6,
-                                           .layoutDirection = CLAY_TOP_TO_BOTTOM}})
+                                           .layoutDirection = phoneWide ? CLAY_LEFT_TO_RIGHT : CLAY_TOP_TO_BOTTOM}})
             {
                 // ── The render: fixed 4:3 with the chips over it, never scrolls away ──────────────
                 // The black backing is on the PARENT: Clay emits an element's CUSTOM command before the
                 // RECTANGLE for its own backgroundColor, which would cover the image (see UIImage).
                 CLAY(CLAY_ID("ViewerImageFrameMini"), {.layout = {
-                                                           .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(viewerBandH)}},
+                                                           .sizing = {phoneWide ? CLAY_SIZING_PERCENT(0.42f) : CLAY_SIZING_GROW(0), phoneWide ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIXED(viewerBandH)}},
                                                        .backgroundColor = {0, 0, 0, 255}})
                 {
                     CLAY(CLAY_ID("ViewerImageMini"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
@@ -3084,6 +3092,8 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                     buildViewerGoneLabel(0);
                     buildViewerMarkerLabels(0);
                 }
+                CLAY(CLAY_ID("InfoRest"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}, .childGap = 6, .layoutDirection = CLAY_TOP_TO_BOTTOM}})
+                {
                 // ── The four numbers a player looks for first (borderless typographic metric strip) ──
                 {
                     const char *magV = tileVal(viewerPhotValue[0]);
@@ -3147,7 +3157,7 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                                   // The lobe explorer (2026-12-01, SatelliteSimLobeExplorer.cpp): this satellite's
                                   // brightness map and lobes. It follows the selection, so it selects it.
                                   const bool lexOn = lexChrome.open && lex_ && isSelected;
-                                  if (uiButton(inp, ui, "InfoActBtn", 3, tx(Txt::BtnLobes), tx(Txt::TipLobes), lexOn,
+                                  if (!phone::active() && uiButton(inp, ui, "InfoActBtn", 3, tx(Txt::BtnLobes), tx(Txt::TipLobes), lexOn,
                                                actOk && !viewTransient && viewerSatIndex >= 0 &&
                                                    viewerSatIndex < (int)satOrbits.size() &&
                                                    satTypes[satOrbits[viewerSatIndex].typeIdx].isModel(),
@@ -3311,6 +3321,7 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                 // A visible thumb on the section list: without it nothing says the list continues
                 // below the window's edge.
                 ui.scrollbar(CLAY_ID("InfoSections"));
+                }
             }
         },
         [&]()
@@ -4131,7 +4142,9 @@ void SatelliteSim::buildSettingsWindow(const UIInput &inp, UIRenderer &ui)
     // button row (kept single-line-safe by putting its own label on its own row above
     // the buttons — see buildSettingsDisplayTab).
     static char settingsTitleBuf[64];
-    if (!settingsTitleBuf[0])
+    if (phone::active())
+        snprintf(settingsTitleBuf, sizeof(settingsTitleBuf), "%s", phoneSettingsList() ? "Settings" : settingsTabName(settingsTabCanonical(settingsActiveTab)));
+    else if (!settingsTitleBuf[0])
         snprintf(settingsTitleBuf, sizeof(settingsTitleBuf), "Settings"); // the version is in the HUD; the font is ASCII-only (no em dash)
     // The Controls rows scale with uiScale (buildSettingsControlsTab), so the minimum width does too —
     // at 2.0 the fixed 680 let the "Bind Pad" column run past the window's right edge.
@@ -4151,14 +4164,14 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
     static_assert(sizeof(hovTab) / sizeof(hovTab[0]) == kSettingsTabCount, "hovTab[] is indexed by tab");
     settingsActiveTab = settingsTabCanonical(settingsActiveTab); // tabs folded into others (Ocean, Night lights, Atmosphere, Beams)
     // A phone: the strip is a page of its own (search, then the tabs), and a tab the next one; the title's arrow goes back.
-    // With a query in the search box both show: the box, and the matches under it.
+    // With a query in the search box the matches stand in the tabs' place.
     const bool onPhone = phone::active();
     const bool phList = onPhone && phoneSettingsList(), phFind = phList && !search_.words.empty();
     if (!onPhone || phList)
     // A scroll view of its own (2026-10-03): with the headings and the advanced tabs the strip is taller than a short
     // window, and an unclipped strip stretched the window's body — the tabs and the content spilled below its edge.
     CLAY(CLAY_ID("SettingsTabStrip"), {.layout = {
-                                           .sizing = {onPhone ? CLAY_SIZING_FIXED(phFind ? settingsChrome.w * 0.5f : settingsChrome.w) : CLAY_SIZING_FIXED(140), CLAY_SIZING_GROW(0)},
+                                           .sizing = {onPhone ? CLAY_SIZING_FIXED(settingsChrome.w) : CLAY_SIZING_FIXED(140), CLAY_SIZING_GROW(0)},
                                            .padding = {(uint16_t)(onPhone ? 14 : 8), (uint16_t)(onPhone ? 14 : 6), 10, 10},
                                            .childGap = 2,
                                            .layoutDirection = CLAY_TOP_TO_BOTTOM},
@@ -4192,7 +4205,7 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
         {
             CLAY_TEXT(txc(Txt::NoteSearch), CLAY_TEXT_CONFIG({.textColor = Pal::textHint, .fontSize = fs(10), .wrapMode = CLAY_TEXT_WRAP_NONE}));
         }
-        textField(inp, ui, searchId, search_.query, onPhone ? phoneContentW() * (phFind ? 0.5f : 1.0f) - (phFind ? 14.0f : 0.0f) : 124.0f, onPhone ? 13 : 11,
+        textField(inp, ui, searchId, search_.query, onPhone ? phoneContentW() : 124.0f, onPhone ? 13 : 11,
                   "Type part of a setting's name: every tab's matching settings are listed (Esc or Clear to go back)", 48);
         {
             // Live: the box's text while it is focused, the committed query otherwise.
@@ -4223,7 +4236,9 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
                 clearSearch();
         }
         CLAY(CLAY_ID("SettingsSearchGap"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(4)}}}) {}
-        for (int oi = 0; oi < (int)(sizeof(kSettingsStrip) / sizeof(kSettingsStrip[0])); ++oi)
+        if (phFind)
+            buildSettingsSearchBody(inp, ui);
+        else for (int oi = 0; oi < (int)(sizeof(kSettingsStrip) / sizeof(kSettingsStrip[0])); ++oi)
         {
             const int ti = kSettingsStrip[oi];
             if (ti < 0)
@@ -4275,7 +4290,7 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
         }
     }
 
-    if (phList && !phFind)
+    if (phList)
         return;
     if (!onPhone)
         ui.scrollbar(CLAY_ID("SettingsTabStrip"));
@@ -5039,6 +5054,18 @@ void SatelliteSim::buildSettingsSoundTab(const UIInput &inp, UIRenderer &ui)
     {
         if (!searchRow(CLAY_IDI("VolRow", vr.bufIdx).id, uiKitStr(tx(Txt::FmtVolume), vr.label)))
             continue;
+        if (phone::active())
+        {
+            float p = vr.vol * 100.0f;
+            if (phoneSlider(inp, ui, CLAY_IDI("VolVal", vr.bufIdx), vr.label, p, 0.0f, 100.0f, 5.0f, "%.0f%%") && audio_)
+            {
+                if (vr.bufIdx == 0) audio_->setMasterVolume(p / 100.0f);
+                else if (vr.bufIdx == 1) audio_->setMusicVolume(p / 100.0f);
+                else if (vr.bufIdx == 2) audio_->setSfxVolume(p / 100.0f);
+                else audio_->setAmbienceVolume(p / 100.0f);
+            }
+            continue;
+        }
         snprintf(volBufs[vr.bufIdx], sizeof(volBufs[0]), "%3.0f%%", vr.vol * 100.0f);
         Clay_String volStr{false, (int32_t)strlen(volBufs[vr.bufIdx]), volBufs[vr.bufIdx]};
         CLAY(CLAY_IDI("VolRow", vr.bufIdx), {.layout = {
@@ -5149,13 +5176,13 @@ void SatelliteSim::buildSettingsSoundTab(const UIInput &inp, UIRenderer &ui)
     uiSection("SoundSec", 1, tx(Txt::SecMusic));
     if (searchRow(CLAY_ID("MusicRow").id, "Music player (track, pause, next)"))
     CLAY(CLAY_ID("MusicRow"), {.layout = {
-                                   .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(30)},
+                                   .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(phone::active() ? 52.0f : 30.0f)},
                                    .padding = {4, 4, 4, 4},
                                    .childGap = 6,
                                    .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
                                    .layoutDirection = CLAY_LEFT_TO_RIGHT}})
     {
-        CLAY(CLAY_ID("MusicTrack"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}})
+        CLAY(CLAY_ID("MusicTrack"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}, .clip = {.horizontal = phone::active()}})
         {
             Clay_String tStr{false, (int32_t)strlen(trackLine), trackLine};
             CLAY_TEXT(tStr, CLAY_TEXT_CONFIG({.textColor = Pal::volValue, .fontSize = fs(11), .wrapMode = CLAY_TEXT_WRAP_NONE}));
@@ -5167,7 +5194,7 @@ void SatelliteSim::buildSettingsSoundTab(const UIInput &inp, UIRenderer &ui)
         for (int b = 0; b < 3; ++b)
         {
             CLAY(CLAY_IDI("MusicBtn", b), {.layout = {
-                                               .sizing = {CLAY_SIZING_FIXED(30), CLAY_SIZING_FIXED(22)},
+                                               .sizing = {CLAY_SIZING_FIXED(touchMin(30)), CLAY_SIZING_FIXED(touchMin(22))},
                                                .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
                                            .backgroundColor = hovMusicBtn[b] ? Pal::btnHover : Pal::btnIdle,
                                            .cornerRadius = CLAY_CORNER_RADIUS(3)})
@@ -5558,6 +5585,7 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
 
     // ── WINDOW ─────────────────────────────────────────────────────────────────────────────────────────────
     uiSection("DispSec", 1, tx(Txt::SecWindow));
+    if (!phone::active()) // (a phone's browser has one window, its page)
     {
         const bool isFs = win && glfwGetWindowMonitor(win) != nullptr;
         static const char *kWinModes[2] = {tx(Txt::OptWindowed), tx(Txt::OptFullscreen)};
@@ -5584,7 +5612,8 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
     }
     // (2026-10-21) The automatic part of the UI scale: smaller on a short window (1 at 1000 px and up, 0.77 at 768, 0.72 at 720),
     // times the Text scale above; text never shrinks below 12 px through it (16 px before the SDF font).
-    uiToggleRow(inp, ui, "UiAutoScale", 0, tx(Txt::LblScaleWithWindow), uiScaleAuto,
+    if (!phone::active())
+        uiToggleRow(inp, ui, "UiAutoScale", 0, tx(Txt::LblScaleWithWindow), uiScaleAuto,
                 tx(Txt::TipShrinkTheInterfaceOnAShort));
     {
         static const char *kUnits[2] = {tx(Txt::OptMetric), tx(Txt::OptImperial)};
@@ -5616,13 +5645,15 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
         snprintf(k2, sizeof(k2), "%s", keyDisplayName(keybindings[KB_SCREENSHOT_UI].key));
         uiToggleRow(inp, ui, "ShotUi", 0, uiKitStr(tx(Txt::FmtScreenshotsIncludeTheUi), k1), screenshotUiSetting,
                     uiKitStr(tx(Txt::FmtOffTheSceneAloneTakesOne), k2));
-        uiToggleRow(inp, ui, "ShotUi", 1, tx(Txt::LblIssueReportShotsIncludeTheUi), reportShotUiSetting,
+        if (!phone::active())
+            uiToggleRow(inp, ui, "ShotUi", 1, tx(Txt::LblIssueReportShotsIncludeTheUi), reportShotUiSetting,
                     tx(Txt::TipTheWindowsAndPanelsYouHad));
     }
 
     // ── VIDEO (SatelliteSimVideo.cpp): the key / the HUD's video button record to <user data>/videos/ ─────────────
-    uiSection("DispSec", 7, tx(Txt::SecVideo));
+    if (!phone::active()) // (desktop only: a phone records its screen itself)
     {
+        uiSection("DispSec", 7, tx(Txt::SecVideo));
         char k1[24];
         snprintf(k1, sizeof(k1), "%s", keyDisplayName(keybindings[KB_VIDEO].key));
         uiToggleRow(inp, ui, "VideoUi", 0, uiKitStr(tx(Txt::FmtVideosIncludeTheUi), k1), videoUiSetting,
@@ -6174,7 +6205,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
     // The Reflect-Orbital beams were their own tab (Beams); they are satellite lighting, so they fold in here.
     if (uiFold(inp, "PhotoSec", 30, tx(Txt::SecReflectOrbitalBeams)))
         buildSettingsBeamsTab(inp, ui);
-    buildBulkExportRows(inp, ui);
+    if (!phone::active()) buildBulkExportRows(inp, ui); // (it writes a CSV beside the app)
 }
 
 // ─── buildBulkExportRows (benchmarking M10) ──────────────────────────────────
@@ -6413,7 +6444,7 @@ bool SatelliteSim::searchRow(uint32_t id, const char *label, const char *tip)
         S.tabShown = true;
         const char *tn = settingsTabName(S.tab);
         const Clay_ElementId hid = CLAY_IDI("SrchTab", S.tab);
-        CLAY(hid, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+        CLAY(hid, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(touchMin(0.0f))},
                               .padding = {6, 6, 4, 4},
                               .childGap = 8,
                               .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
@@ -6422,6 +6453,7 @@ bool SatelliteSim::searchRow(uint32_t id, const char *label, const char *tip)
                    .cornerRadius = CLAY_CORNER_RADIUS(3)})
         {
             const bool h = Clay_Hovered();
+            phoneTarget();
             uiHovRoll(hid.id, h);
             CLAY_TEXT((Clay_String{false, (int32_t)strlen(tn), tn}),
                       CLAY_TEXT_CONFIG({.textColor = Pal::textPrimary, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_NONE}));
@@ -6596,7 +6628,7 @@ bool SatelliteSim::uiButton(const UIInput &inp, UIRenderer &ui, const char *key,
     const bool hovPrev = enabled && uiHov_[id.id];
     const Clay_Color bg = !enabled ? kBtnOff : on ? (hovPrev ? Pal::btnAccentHv : Pal::btnAccent) : (hovPrev ? Pal::btnHover : Pal::btnIdle);
     bool clicked = false;
-    CLAY(id, {.layout = {.sizing = {grow ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(touchMin((float)fs(20)))},
+    CLAY(id, {.layout = {.sizing = {grow ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIT(touchMin(0.0f)), CLAY_SIZING_FIXED(touchMin((float)fs(20)))},
                          .padding = {(uint16_t)(phone::active() ? 12 : 8), (uint16_t)(phone::active() ? 12 : 8), 0, 0},
                          .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
               .backgroundColor = bg,
@@ -6627,7 +6659,7 @@ bool SatelliteSim::uiDangerButton(const UIInput &inp, UIRenderer &ui, const char
     const Clay_Color bg = !enabled ? kBtnOff : armed ? Pal::btnDangerArmed : (hovPrev ? Pal::btnDangerHv : Pal::btnDanger);
     bool clicked = false;
     // The same size as uiButton (2026-10-20: Explode sits in one row with Trace pass / Go to / Track).
-    CLAY(id, {.layout = {.sizing = {grow ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(touchMin((float)fs(20)))},
+    CLAY(id, {.layout = {.sizing = {grow ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIT(touchMin(0.0f)), CLAY_SIZING_FIXED(touchMin((float)fs(20)))},
                          .padding = {(uint16_t)(phone::active() ? 12 : 8), (uint16_t)(phone::active() ? 12 : 8), 0, 0},
                          .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
               .backgroundColor = bg,

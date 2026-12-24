@@ -1442,7 +1442,9 @@ int SatelliteSim::skyEventRow(const UIInput &inp, UIRenderer &ui, const SkRowSpe
     int nb = 0;
     for (int b = 1; b <= 4; b <<= 1) nb += (r.btnMask & b) ? 1 : 0;
     const float bw = (float)fs(11) * 6.4f;
-    CLAY(CLAY_SIDI(cs("SkRowBox"), eid), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(rowH)},
+    const bool narrow = phoneNarrow(); // a phone upright: the status under the head, the lines wrap
+    const Clay_TextElementConfigWrapMode wrap = narrow ? CLAY_TEXT_WRAP_WORDS : CLAY_TEXT_WRAP_NONE;
+    CLAY(CLAY_SIDI(cs("SkRowBox"), eid), {.layout = {.sizing = {CLAY_SIZING_GROW(0), phone::active() ? CLAY_SIZING_FIT(52.0f) : CLAY_SIZING_FIXED(rowH)},
                                                            .padding = {6, 6, 3, 3},
                                                            .childGap = 7,
                                                            .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
@@ -1464,24 +1466,24 @@ int SatelliteSim::skyEventRow(const UIInput &inp, UIRenderer &ui, const SkRowSpe
                                                               .childGap = 1,
                                                               .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
                                                               .layoutDirection = CLAY_TOP_TO_BOTTOM},
-                                                   .clip = {.horizontal = true}})
+                                                   .clip = {.horizontal = !narrow}}) // (a clipped box's text does not wrap)
         {
             CLAY(CLAY_SIDI(cs("SkRowHd"), eid), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
-                                                                  .childGap = 6,
+                                                                  .childGap = (uint16_t)(narrow ? 0 : 6),
                                                                   .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                                                  .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                                                                  .layoutDirection = narrow ? CLAY_TOP_TO_BOTTOM : CLAY_LEFT_TO_RIGHT}})
             {
                 CLAY_TEXT(cs(r.head),
-                          CLAY_TEXT_CONFIG({.textColor = *r.headCol, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_NONE}));
+                          CLAY_TEXT_CONFIG({.textColor = *r.headCol, .fontSize = fs(12), .wrapMode = wrap}));
                 CLAY_TEXT(cs(r.status),
                           CLAY_TEXT_CONFIG({.textColor = Pal::textPrimary, .fontSize = fs(11), .wrapMode = CLAY_TEXT_WRAP_NONE}));
             }
             if (hasD1)
                 CLAY_TEXT(cs(r.d1),
-                          CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(11), .wrapMode = CLAY_TEXT_WRAP_NONE}));
+                          CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(11), .wrapMode = wrap}));
             if (hasD2)
                 CLAY_TEXT(cs(r.d2),
-                          CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(11), .wrapMode = CLAY_TEXT_WRAP_NONE}));
+                          CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(11), .wrapMode = wrap}));
         }
         CLAY(CLAY_SIDI(cs("SkRowBt"), eid), {.layout = {.sizing = {CLAY_SIZING_FIXED(bw), CLAY_SIZING_FIT(0)},
                                                               .childGap = 3,
