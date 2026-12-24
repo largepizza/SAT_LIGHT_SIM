@@ -83,7 +83,10 @@
   if (q.has('live')) args.push('--live', '/run/live', '--out', '/run/out', '--window', size ? size[0] : '1280x720');
   else if (q.has('cmds')) args.push('--script', '/run/script.satcmd', '--out', '/run/out', '--window', size ? size[0] : '1280x720');
   const index = await (await fetch('files.json')).json();
-  const first = q.get('first') === '0' ? [] : await fetch('first.json').then(r => r.ok ? r.json() : []).catch(() => []);
+  let first = q.get('first') === '0' ? [] : await fetch('first.json').then(r => r.ok ? r.json() : []).catch(() => []);
+  // A phone's sky and composite are the ones without the clouds' part (SatelliteSim::skyNoClouds); one shader for the whole sky (skyTilesEnabled).
+  const phoneShader = n => n.replace('sat_sky_taa', 'sat_sky_taa_nc').replace('cloud_march.', 'cloud_march_nc.');
+  if (Sat.phone) first = first.filter(f => !/sat_sky_taa_(terrain|ocean|only)/.test(f)).map(phoneShader);
   const sent = new Map();     // output files already sent: live runs send each batch's own
   // Live tests (web/tools/live.js): each batch goes into the harness's inbox, its captures and answer go back.
   const again = [];
@@ -150,7 +153,8 @@
     let rounds = JSON.parse(textures < 23 ? text.replace(/_clip(?=\.(comp|frag))/g, '') : text);
     // A phone compiles ahead what its two modes draw with: no clouds, no photo mode (they wait until they are asked for),
     // nor the shader an Adreno refuses (SatelliteSim.cpp, occHeavyPipeline).
-    if (Sat.phone) rounds = rounds.slice(0, 2).map(r => r.filter(l => !/sensor|cloud_(noise|warp)|sat_occlusion_heavy/.test(l.split(' ')[0])));
+    if (Sat.phone) rounds = rounds.slice(0, 2).map(r => r.filter(l => !/sensor|cloud_(noise|warp)|sat_occlusion_heavy|sat_sky_lite|sky_tile/.test(l.split(' ')[0]))
+      .map(phoneShader));
     const rank = new Map();
     rounds.forEach((r, i) => r.forEach((l, k) => { const [n, , s] = l.split(' '); rank.set(`${n}|${s || ''}`, 1000 * i + k); }));
     return { rounds, rank };
