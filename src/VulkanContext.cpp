@@ -1444,13 +1444,9 @@ uint32_t VulkanContext::findMemoryType(uint32_t filter, VkMemoryPropertyFlags pr
 // An allocation's name in VMA's own listing (harness `vram list=`): what it is and who made it.
 static void nameAllocation(VmaAllocator a, VmaAllocation m, const std::string &what, const std::source_location &at)
 {
-#ifndef __EMSCRIPTEN__
     const std::string f = at.file_name();
     const size_t s = f.find_last_of("/\\");
     vmaSetAllocationName(a, m, (f.substr(s == std::string::npos ? 0 : s + 1) + ":" + std::to_string(at.line()) + " " + what).c_str());
-#else
-    (void)a, (void)m, (void)what, (void)at;
-#endif
 }
 
 void VulkanContext::createImageEx(const VkImageCreateInfo &ci, VkImage &img, VmaAllocation &mem, const std::source_location &at)
