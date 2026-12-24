@@ -39,4 +39,9 @@ The browser build (README.md) with a phone's screen, fingers and memory. Branch 
   (`PhoneUi::stack`). `phoneBack()` closes the topmost thing and says whether there was one: the phone's Back button calls it.
 - **Sizes.** `touchMin(v)` makes a control 44 high; `phoneTarget()` inside an element reports it as pressable, and
   `tools/harness/ui_phone.py` fails anything smaller, overlapping, cut or off the screen at the four sizes.
+- **Lists.** A drag scrolls the list under the place the finger came down, wherever the finger goes. A box that contains a
+  scroll view must not be clipped vertically itself (`PhSheet`): Clay then gives the inner one its full height and nothing scrolls.
+  `phoneNarrow()` turns rows of a window into columns below 620 px of width.
+- **A window closes when a button in it moves the view** (Watch, a bookmark, a place): the view is what was asked for.
+- **Not on a phone**: key bindings, video export, photo mode, cinematics, the lobe explorer, issue reports.
 - The open keyboard is part of `safeArea().bottom`: over 120 CSS pixels the sheet goes to its full height above it.
