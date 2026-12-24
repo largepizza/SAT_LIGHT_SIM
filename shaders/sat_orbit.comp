@@ -205,8 +205,10 @@ layout(set = 0, binding = 7) buffer SatListBuf {
 };
 
 // ── Workgroup-aggregated append / SAT_STATS globals ───────────────────────────
+#ifndef WEB_SHIM
 shared uint sWgCount;
 shared uint sWgBase;
+#endif
 
 #ifdef SAT_STATS
 // ── Satellite light statistics pass (-DSAT_STATS -> sat_orbit_stats.comp.spv) ──
@@ -1844,6 +1846,18 @@ void main()
     uint occJobIdx = 0xFFFFFFFFu;
     bool vis = (i < pc.satCount) && processSatellite(i, rec, occJobIdx);
 
+#ifdef WEB_SHIM
+    // The browser build takes one slot per satellite, without a barrier: on a Galaxy S22 (Adreno 7xx) this shader with
+    // its barriers hung the GPU between 64 and 256 workgroups, even with processSatellite returning at once.
+    if (!vis) return;
+    uint slot = atomicAdd(listCount, 1u);
+    atomicMax(drawVertexCount, slot + 1u);
+    atomicMax(dispatchX, (slot + 64u) / 64u);
+    visible[slot]       = rec;
+    visibleSatIdx[slot] = i;
+    if (occJobIdx != 0xFFFFFFFFu)
+        occJobs[occJobIdx].visSlot = slot;
+#else
     // ── Workgroup-aggregated append into the compact list ─────────────────────
     // Every barrier() below is reached by all 64 invocations (no early return above this point).
     if (gl_LocalInvocationIndex == 0u) sWgCount = 0u;
@@ -1872,5 +1886,6 @@ void main()
         if (occJobIdx != 0xFFFFFFFFu)
             occJobs[occJobIdx].visSlot = slot;
     }
+#endif
 }
 #endif // SAT_CENSUS

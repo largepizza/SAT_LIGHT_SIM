@@ -74,7 +74,8 @@
     nErr++;
     if (!seen.has(k) && seen.size < 200) { seen.add(k); console.error('[webgpu] ' + m); }
   });
-  device.lost.then(i => fail('The graphics device was lost: ' + i.message));
+  // Nothing the program does after this reaches the screen: it stays suspended at its next wait (web/vkwgpu/platform.cpp).
+  device.lost.then(i => { window.vkwLost = true; fail('The graphics device was lost: ' + i.message + '\nReload the page to start again.'); });
   window.__gpuErrors = () => nErr;
 
   Diag.step('file list');

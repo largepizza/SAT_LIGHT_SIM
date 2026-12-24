@@ -13,10 +13,12 @@ EM_JS_DEPS(vkw_platform, "$webFiles");
 EM_ASYNC_JS(void, vkw_yield_js, (), {
     const c = Module.vkwChannel || (Module.vkwChannel = new MessageChannel());
     await new Promise(r => { c.port1.onmessage = r; c.port2.postMessage(0); });
+    if (window.vkwLost) await new Promise(() => {});     // the graphics device is gone (page/boot.js says so): stop here
 });
 EM_ASYNC_JS(void, vkw_next_frame_js, (), {
     await new Promise(r => { let done = false; const f = () => { if (!done) { done = true; r(); } };
         requestAnimationFrame(f); if (document.hidden) setTimeout(f, 100); });
+    if (window.vkwLost) await new Promise(() => {});
 });
 // Set while main()'s stack is suspended: whatever runs then is an event handler, which cannot suspend. Counted here, on
 // main()'s own stack: in JavaScript the count fell when the promise was settled, a moment before main() ran again, and a
