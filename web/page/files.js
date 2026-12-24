@@ -4,46 +4,62 @@ addToLibrary({
   $webFiles: {
     base: 'files/',
     // index: {path: size}, or {path: [size, deflated, parts, checksum]} in a packed site (web/tools/pack.py).
-    // Called from the page's preRun.
-    mount(root, index) {
-      for (const [p, size] of Object.entries(index)) {
+    // over: folders of the index whose files take the place of the app's own of the same name (the phone's smaller maps:
+    // web/MOBILE.md); a folder that is not asked for is not there. Called from the page's preRun.
+    mount(root, index, over = []) {
+      const folder = p => /^phone[.\w]*\//.exec(p)?.[0], use = new Map(), own = p => webFiles.base + p.split('/').map(encodeURIComponent).join('/');
+      for (const p of Object.keys(index)) if (!folder(p)) use.set(p, p);
+      for (const o of over) for (const p of Object.keys(index)) if (folder(p) === o) use.set(p.slice(o.length), p);
+      for (const [p, from] of use) {
+        const size = index[from];
         const full = root + '/' + p, dir = full.slice(0, full.lastIndexOf('/'));
         FS.mkdirTree(dir);
         const n = FS.create(full, 0o666);
         const e = Array.isArray(size) ? size : [size, 0, 1, ''];
         n.usedBytes = e[0];
         n.webPack = e;
-        n.webUrl = n.webSrc = webFiles.base + p.split('/').map(encodeURIComponent).join('/');
+        n.webUrl = n.webSrc = own(from);
         n.webOpen = 0;
         n.stream_ops = { ...n.stream_ops, open: webFiles.opened, close: webFiles.closed };
       }
     },
     // Read and closed, a file's bytes go: the app has what it wants of them (textures, mostly: 500 MB), and the browser's
     // own cache has the file for the next time. Not one the app writes to.
-    opened(s) { s.node.webOpen++; if (s.flags & 3) s.node.webSrc = null; },
+    opened(s) { s.node.webOpen++; s.node.webSeen = true; if (s.flags & 3) s.node.webSrc = null; },
     closed(s) {
       const n = s.node;
-      if (--n.webOpen || !n.webSrc || n.usedBytes < 1e6) return;
+      if (--n.webOpen || !n.webSrc || n.usedBytes < (Module.phone ? 2e5 : 1e6)) return;
       clearTimeout(n.webTimer);
-      n.webTimer = setTimeout(() => { if (!n.webOpen && n.webSrc && !n.webUrl) n.contents = null, n.webFetch = null, n.webUrl = n.webSrc; }, 60000);
+      n.webTimer = setTimeout(() => { if (!n.webOpen && n.webSrc && !n.webUrl) webFiles.drop(n); }, Module.phone ? 1000 : 60000);
     },
+    drop(n) { n.contents = null, n.webFetch = null, n.webUrl = n.webSrc; webFiles.here.delete(n); },
+    // What the files take in JavaScript's memory now (bytes), and those of them the app has not opened yet.
+    here: new Set(),
+    held(unopened) { let b = 0; for (const n of webFiles.here) if (n.contents && !(unopened && n.webSeen)) b += n.contents.length; return b; },
     // The files the app will open while it starts, fetched side by side in that order (web/tools/first_files.py). One
-    // connection of a plain server's six is left for what the app waits for.
+    // connection of a plain server's six is left for what the app waits for. A phone has not the memory for all of them at
+    // once: it stays a few files ahead of the app (the budget), and gives up on one the app did not want after all.
     ahead(root, list) {
-      const nodes = list.map(p => webFiles.pending(root + '/' + p)).filter(Boolean)[Symbol.iterator]();
-      for (let i = 0; i < 5; i++) (async () => { for (const n of nodes) if (n.webUrl) await webFiles.fetch(n); })();
+      const nodes = list.map(p => webFiles.pending(root + '/' + p)).filter(Boolean)[Symbol.iterator](), budget = Module.phone ? 32e6 : Infinity;
+      const room = async size => {
+        for (let t = performance.now(); webFiles.held(true) + size > budget && webFiles.held(true); await new Promise(r => setTimeout(r, 50)))
+          if (performance.now() - t > 15000) { for (const n of webFiles.here) if (!n.webSeen && !n.webOpen) { webFiles.drop(n); break; } t = performance.now(); }
+      };
+      for (let i = 0; i < (Module.phone ? 3 : 5); i++) (async () => {
+        for (const n of nodes) if (n.webUrl) { if (n.usedBytes > 1e6) await room(n.usedBytes); if (n.webUrl) await webFiles.fetch(n); }
+      })();
     },
     // Forget what was fetched under a folder: the next open gets the server's current file (`shaders reload`).
     forget(dir) {
       for (const n of Object.values(FS.lookupPath(dir).node.contents))
-        if (n.webSrc) n.webUrl = n.webSrc + '?t=' + Date.now(), n.webFetch = null, n.contents = null;
+        if (n.webSrc) webFiles.drop(n), n.webUrl = n.webSrc + '?t=' + Date.now();
     },
     // a node whose contents are still on the server, or null
     pending(path) {
       try { const n = FS.lookupPath(path, { follow: true }).node; return n && n.webUrl ? n : null; } catch (e) { return null; }
     },
     // a file's bytes: [size, deflated, parts, checksum] says how web/tools/pack.py stored it
-    async get(url, [, small, parts, sum]) {
+    async get(url, [size, small, parts, sum]) {
       const one = async u => {
         for (let i = 0; ; i++) {
           const r = await fetch(u).catch(e => i < 3 ? null : Promise.reject(e));
@@ -54,9 +70,22 @@ addToLibrary({
       };
       const v = sum ? '?v=' + sum : '';
       const rs = await Promise.all(Array.from({ length: parts }, (_, i) => one((parts > 1 ? `${url}.${i}` : url) + v)));
-      if (parts === 1 && !small) return new Uint8Array(await rs[0].arrayBuffer());
-      const whole = new Blob(await Promise.all(rs.map(r => r.blob())));
-      return new Uint8Array(await (small ? new Response(whole.stream().pipeThrough(new DecompressionStream('deflate-raw'))) : whole).arrayBuffer());
+      // Straight into an array of the file's size: collected first, a file would be in memory twice.
+      let out = new Uint8Array(size), at = 0;
+      const take = async body => {
+        for (const r = body.getReader();;) {
+          const { done, value } = await r.read();
+          if (done) return;
+          if (at + value.length > out.length) { const more = new Uint8Array(at + value.length); more.set(out.subarray(0, at)); out = more; }   // (changed on a test server)
+          out.set(value, at), at += value.length;
+        }
+      };
+      if (small) {
+        const { readable, writable } = new DecompressionStream('deflate-raw');
+        const fill = (async () => { for (let i = 0; i < parts; i++) await rs[i].body.pipeTo(writable, { preventClose: i + 1 < parts }); })();
+        await Promise.all([fill, take(readable)]);
+      } else for (const r of rs) await take(r.body);
+      return at === out.length ? out : out.slice(0, at);
     },
     fetch(n) {
       return n.webFetch || (n.webFetch = (async () => {
@@ -64,6 +93,7 @@ addToLibrary({
         const b = await webFiles.get(n.webUrl, n.webPack);
         n.contents = b;
         n.usedBytes = b.length;
+        webFiles.here.add(n);
         webFiles.loaded = (webFiles.loaded || 0) + b.length;
         webFiles.count = (webFiles.count || 0) + 1;
         webFiles.ms = (webFiles.ms || 0) + performance.now() - t;
@@ -71,8 +101,9 @@ addToLibrary({
       })().catch(e => { console.error('[files] ' + e.message); n.webUrl = null; n.usedBytes = 0; }));
     },
   },
-  $webFiles__deps: ['$FS'],
-  $webFiles__postset: "Module['webFiles'] = webFiles;",
+  $webFiles__deps: ['$FS', '$UTF8ToString', '$PThread'],
+  // (text, workers: the page's memory account, boot.js)
+  $webFiles__postset: "Module['webFiles'] = webFiles; webFiles.text = UTF8ToString; webFiles.workers = () => [Object.keys(PThread.pthreads).length, PThread.unusedWorkers.length];",
 
   __syscall_openat__deps: ['$FS', '$SYSCALLS', '$webFiles'],
   __syscall_openat__sig: 'iipip',
@@ -93,7 +124,4 @@ addToLibrary({
       return -e.errno;
     }
   },
-
-  // Eight workers at most: the pool is made at startup, and a thread past it could not start while main() is busy.
-  emscripten_num_logical_cores: () => Math.min(8, navigator.hardwareConcurrency || 4),
 });
