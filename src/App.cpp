@@ -22,6 +22,10 @@
 #include "stb_image_write.h" // boot-frame captures; the implementation lives in UIRenderer.cpp
 #include "stb_image.h"       // the window icon (Linux); the implementation lives in UIRenderer.cpp
 
+#ifdef __EMSCRIPTEN__
+extern "C" void vkw_frame_interval(double ms); // web/vkwgpu/platform.cpp
+#endif
+
 // SATLIGHTSIM_FRAME_TRACE=1 → print a per-phase CPU wall-clock breakdown of drawFrame() every
 // 60 frames. Pins down whether the frame is lost in vkWaitForFences (GPU busy), vkQueueSubmit
 // (MoltenVK synchronous encode+submit), vkQueuePresentKHR (compositor/vsync stall), or the
