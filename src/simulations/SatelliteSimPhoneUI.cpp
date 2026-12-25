@@ -829,7 +829,8 @@ void SatelliteSim::phonePageMenu(const UIInput &inp, UIRenderer &ui)
     static const int icons[] = {kIcSearch, kIcBookmark, kIcSkyEvents, kIcMissions, kIcTrack, kIcPlay, kIcView, kIcStats, kIcCamera, kIcPhoto, kIcWeather, kIcSettings};
     const char *labels[] = {tx(Txt::PhTilePlaces), tx(Txt::PhTileBookmarks), tx(Txt::PhTileSky), tx(Txt::PhTileMissions), tx(Txt::PhTileConst), tx(Txt::PhTileTime),
                             tx(Txt::PhTileView), tx(Txt::PhTileStats), tx(Txt::PhTilePicture), tx(Txt::PhTileHq), tx(Txt::PhTileWeather), tx(Txt::PhTileSettings)};
-    const int c = phoneGrid(inp, ui, "PhTile", icons, labels, 12, phoneUi().land ? 4 : 3, 72.0f, -1, /* (on its side all three rows fit) */ weatherUnavailable() ? 1u << 10 : 0u);
+    // (four to a row on its side: all of them show)
+    const int c = phoneGrid(inp, ui, "PhTile", icons, labels, 12, phoneUi().land ? 4 : 3, 72.0f, -1, weatherUnavailable() ? 1u << 10 : 0u);
     const auto window = [&](WindowChrome &w) { w.open = true; phoneUi().target = 0.0f; };
     switch (c)
     {
