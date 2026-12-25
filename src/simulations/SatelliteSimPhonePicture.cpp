@@ -11,6 +11,8 @@
 extern "C" double vkw_gpu_ms();
 #endif
 
+static constexpr float kEarthR = 6371000.0f;
+
 static double nowS()
 {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -106,6 +108,114 @@ void SatelliteSim::ensurePhoneSky(VulkanContext &ctx)
     createSkyTaaResources(ctx);
 }
 
+// The view as a cone about its axis (ENU).
+void SatelliteSim::phoneViewCone(glm::vec3 &axis, float &half) const
+{
+    const glm::mat4 V = camera.viewMatrix();
+    axis = -glm::vec3(V[0][2], V[1][2], V[2][2]);
+    const float t = std::tan(glm::radians(camera.fovYDeg) * 0.5f);
+    half = std::atan(t * std::sqrt(1.0f + phoneAspect_ * phoneAspect_));
+}
+
+static bool sphereInCone(const glm::vec3 &c, float r, const glm::vec3 &axis, float half)
+{
+    const float d = glm::length(c);
+    return d <= r || std::acos(std::clamp(glm::dot(c, axis) / d, -1.0f, 1.0f)) <= half + std::asin(r / d);
+}
+
+// The faint streak a beam leaves in the lowest 20 km (50 with the drawn line) of its way down (cloud_march.comp): does it
+// reach the view?
+bool SatelliteSim::phoneBeamInView(const glm::vec3 &sat, const glm::vec3 &dir) const
+{
+    glm::vec3 axis;
+    float half;
+    phoneViewCone(axis, half);
+    const glm::vec3 up(0.0f, 0.0f, (float)glm::length(obsECI));
+    const glm::vec3 s = sat + up;
+    const float b = glm::dot(s, dir), l = glm::length(s), disc = b * b - (l - kEarthR) * (l + kEarthR);
+    if (disc < 0.0f)
+        return true;
+    const glm::vec3 hit = sat + dir * (-b - std::sqrt(disc));
+    const float top = cv2BeamShafts > 0.0f ? 20000.0f : 50000.0f;
+    const float len = top / std::max(-glm::dot(dir, glm::normalize(hit + up)), 0.08f);
+    const glm::vec3 mid = hit - dir * (0.5f * len);
+    return sphereInCone(mid, 0.5f * len + std::max(3000.0f, 0.007f * (glm::length(mid) + len)), axis, half + 0.05f);
+}
+
+// What the half-size composite (cloud_march.comp) can still draw with the clouds off, from here and in this direction:
+// 0 nothing (the pass is skipped, its images cleared once), 1 the aurora and the red airglow, 2 everything it can.
+int SatelliteSim::phoneComposite() const
+{
+    if (!skyNc_ || phoneCullsOff())
+        return 2;
+    if (phoneBeamSeen_ && showBeamDebugRays && cv2BeamLines > 0.0f && (debugDisableMask & 8192u) == 0u)
+        return 2;
+    const uint32_t *hdr = static_cast<const uint32_t *>(kDustMapped);
+    if (hdr && (hdr[1] & 0x80000000u) != 0u)
+        return 2;
+    if (hdr && hdr[0] > 0u)
+    {
+        glm::vec3 axis;
+        float half;
+        phoneViewCone(axis, half);
+        const GpuDustCloud *d = reinterpret_cast<const GpuDustCloud *>(static_cast<const char *>(kDustMapped) + 16);
+        for (uint32_t i = 0; i < std::min(hdr[0], (uint32_t)kMaxDustClouds); ++i)
+        {
+            const glm::vec3 c(d[i].cone);
+            if (d[i].cone.w <= -1.0f || glm::dot(c, c) < 0.5f ||
+                std::acos(std::clamp(glm::dot(c, axis), -1.0f, 1.0f)) <= std::acos(std::clamp(d[i].cone.w, -1.0f, 1.0f)) + half + 0.01f)
+                return 2;
+        }
+    }
+    // Both shine only where it is night (the cosine of the Sun's distance from the zenith there under 0.15): within the cap
+    // of the shell's top (700 km in a storm) the eye can see. Under a daylit sky neither shows from the ground: the
+    // airglow is 1e-6 of it, the aurora is judged against it (darksky.glsl).
+    const float h = std::max(std::max(obsTerrainH, obsHeightOffset), 0.0f), R = kEarthR;
+    if (sunDirENU.w > 0.0f && h < 20000.0f)
+        return 0;
+    const float cap = std::acos(R / (R + h)) + std::acos(R / (R + 700000.0f));
+    const float sun = std::acos(std::clamp(sunDirENU.w, -1.0f, 1.0f)) + cap;
+    return sun < glm::pi<float>() && std::cos(sun) > 0.151f ? 0 : 1;
+}
+
+// The part of the screen the engine lights reach (lightning.frag tests every pixel against the same spheres). False: none.
+bool SatelliteSim::phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const
+{
+    const glm::mat3 V(camera.viewMatrix());
+    const float tY = std::tan(glm::radians(camera.fovYDeg) * 0.5f), tX = tY * (float)ctx.swapExtent.width / (float)ctx.swapExtent.height;
+    const GpuDustCloud *l = reinterpret_cast<const GpuDustCloud *>(static_cast<const char *>(kDustMapped) + 16) + kMaxDustClouds;
+    float x0 = 1.0f, x1 = -1.0f, y0 = 1.0f, y1 = -1.0f;
+    for (uint32_t i = 0; i < engineLightCount; ++i)
+    {
+        const glm::vec3 c = V * glm::vec3(l[i].c);   // x right, y up, z back
+        const float r = l[i].col.z * 1.001f, d = -c.z;
+        // Between the two planes through the eye that touch the sphere, across and up.
+        const auto span = [&](float a, float t, float &lo, float &hi) {
+            const float q = std::sqrt(a * a + d * d);
+            lo = -1.0f, hi = 1.0f;
+            if (q <= r)
+                return true;
+            const float m = std::atan2(a, d), w = std::asin(r / q), e = std::atan(t);
+            if (m + w < -e || m - w > e)
+                return false;
+            lo = m - w > -e ? std::tan(m - w) / t : -1.0f;
+            hi = m + w < e ? std::tan(m + w) / t : 1.0f;
+            return true;
+        };
+        float a0, a1, b0, b1;
+        if (d <= -r || !span(c.x, tX, a0, a1) || !span(c.y, tY, b0, b1))
+            continue;
+        x0 = std::min(x0, a0), x1 = std::max(x1, a1), y0 = std::min(y0, b0), y1 = std::max(y1, b1);
+    }
+    if (x1 <= x0 || y1 <= y0)
+        return false;
+    const float w = (float)ctx.swapExtent.width, hh = (float)ctx.swapExtent.height;
+    const int px0 = std::max((int)std::floor((x0 * 0.5f + 0.5f) * w) - 2, 0), px1 = std::min((int)std::ceil((x1 * 0.5f + 0.5f) * w) + 2, (int)w);
+    const int py0 = std::max((int)std::floor((0.5f - y1 * 0.5f) * hh) - 2, 0), py1 = std::min((int)std::ceil((0.5f - y0 * 0.5f) * hh) + 2, (int)hh);
+    out = {{px0, py0}, {(uint32_t)std::max(px1 - px0, 1), (uint32_t)std::max(py1 - py0, 1)}};
+    return true;
+}
+
 bool SatelliteSim::phoneSkyApKeeps(const CloudMarchPC &cpc)
 {
     if (!skyNc_)
@@ -124,6 +234,178 @@ bool SatelliteSim::phoneSkyApKeeps(const CloudMarchPC &cpc)
         phoneApSun_ = sun;
     phoneApAge_ = keep ? phoneApAge_ + 1 : 0;
     return keep;
+}
+
+// ── The orbit pass ──────────────────────────────────────────────────────────────────────────────────────────────────
+struct SatNearPC
+{
+    glm::vec4 up;
+    float deltaT, window, limbR;
+    int32_t deadBefore;
+    uint32_t first, end, base, cap, which, finish, pad[2];
+};
+static_assert(sizeof(SatNearPC) == 64); // sat_near.comp
+
+uint32_t SatelliteSim::phoneNearWords() const { return phone::active() ? 2 * (kNearCap + 64) : 0; }
+
+void SatelliteSim::createPhoneNear(VulkanContext &ctx)
+{
+    PhoneNear &p = phoneNear_;
+    ctx.createBuffer(48, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.args, p.argsMem);
+    VkDescriptorSetLayoutBinding b[4] = {};
+    for (uint32_t i = 0; i < 4; ++i)
+        b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = 4;
+    li.pBindings = b;
+    vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &p.layout);
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.poolSizeCount = 1;
+    pi.pPoolSizes = &ps;
+    pi.maxSets = 1;
+    vkCreateDescriptorPool(ctx.device, &pi, nullptr, &p.pool);
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = p.pool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &p.layout;
+    vkAllocateDescriptorSets(ctx.device, &ai, &p.set);
+    VkDescriptorBufferInfo args{p.args, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, p.set, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &args, nullptr};
+    vkUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
+    VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SatNearPC)};
+    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pl.setLayoutCount = 1;
+    pl.pSetLayouts = &p.layout;
+    pl.pushConstantRangeCount = 1;
+    pl.pPushConstantRanges = &pcr;
+    vkCreatePipelineLayout(ctx.device, &pl, nullptr, &p.pipeLayout);
+    VkShaderModule mod = ctx.loadShader("shaders/sat_near.comp.spv");
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
+    ci.layout = p.pipeLayout;
+    if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &p.pipe) != VK_SUCCESS)
+        throw std::runtime_error("SatelliteSim: failed to create sat_near compute pipeline");
+    vkDestroyShaderModule(ctx.device, mod, nullptr);
+    writeSatRosterDescriptors(ctx); // (its other three buffers)
+}
+
+void SatelliteSim::destroyPhoneNear(VkDevice device)
+{
+    PhoneNear &p = phoneNear_;
+    vkDestroyPipeline(device, p.pipe, nullptr);
+    vkDestroyPipelineLayout(device, p.pipeLayout, nullptr);
+    vkDestroyDescriptorPool(device, p.pool, nullptr);
+    vkDestroyDescriptorSetLayout(device, p.layout, nullptr);
+    if (p.args)
+    {
+        vkDestroyBuffer(device, p.args, nullptr);
+        vmaFreeMem(device, p.argsMem, nullptr);
+    }
+    p = PhoneNear{};
+}
+
+// sat_orbit.comp over the satellites that can be seen from here, and over the launch and Kessler records (their orbits change
+// under way: always all of them). A list holds for `window` seconds and `reach` metres; past 35% of either the next one is
+// begun, an eighth of the roster a frame. A jump of the clock or the eye leaves none: then all of it is made in this frame,
+// before it is used. The satellites, their light and their flares are the same as without lists: sat_orbit.comp still
+// decides about each. False: nothing recorded (no lists here).
+bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &orbit)
+{
+    PhoneNear &p = phoneNear_;
+    const double t = (double)simDayJ2000 * 86400.0 + simSecInDay, rEye = glm::length(glm::dvec3(obsECI));
+    const glm::dvec3 eye(obsECI);
+    const double dt = std::abs(t - p.t), step = glm::length(eye - p.eye);
+    p.t = t, p.eye = eye;
+    // (from high up most of them are in sight)
+    if (!p.pipe || phoneCullsOff() || activeSatCount < 50000 || rEye > kEarthR + 3.0e6)
+    {
+        p.use = p.build = -1;
+        return false;
+    }
+    const uint32_t base[2] = {visibleCapacity() + 32, visibleCapacity() + kNearCap + 96};
+    const auto spent = [&](const PhoneNear::List &l) {
+        double s = 0.0;
+        for (int i = 0; i < kNearSlices; ++i)
+            s = std::max({s, std::abs(t - l.t[i]) / l.window, glm::length(eye - l.eye[i]) / l.reach});
+        return s;
+    };
+    const auto barrier = [&](VkPipelineStageFlags from, VkAccessFlags wrote, VkPipelineStageFlags to, VkAccessFlags reads) {
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, wrote, reads};
+        vkCmdPipelineBarrier(cmd, from, to, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    };
+    constexpr VkPipelineStageFlags kComp = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    constexpr VkAccessFlags kRW = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    const auto dispatch = [&](int k, uint32_t first, uint32_t end, bool finish) {
+        const PhoneNear::List &l = p.list[k];
+        SatNearPC c{};
+        c.limbR = kEarthR * 0.99995f; // (sat_orbit.comp's own horizon stands 0.01 rad under the level at the ground)
+        c.up = glm::vec4(glm::vec3(eye / rEye), (float)(std::acos(std::min((double)c.limbR / (rEye + l.reach), 1.0)) + l.reach / rEye + 0.004));
+        c.deltaT = orbit.deltaT;
+        c.window = (float)l.window;
+        c.deadBefore = (int32_t)std::clamp(std::ceil(t - kesslerEpoch() + l.window), -2147483000.0, 2147483000.0);
+        c.first = first, c.end = end;
+        c.base = base[k], c.cap = kNearCap, c.which = (uint32_t)k, c.finish = finish ? 1u : 0u;
+        vkCmdPushConstants(cmd, p.pipeLayout, kComp, 0, sizeof(c), &c);
+        vkCmdDispatch(cmd, finish ? 1u : (end - first + 63u) / 64u, 1, 1);
+    };
+    const auto reset = [&](int k) {
+        const uint32_t zero = 0;
+        barrier(kComp, kRW, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        vkCmdUpdateBuffer(cmd, p.args, 4u * (uint32_t)k, 4, &zero);
+        barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, kComp, kRW);
+    };
+    // Room for 8 frames of making, the frames it is used for and a clock or an eye that speeds up by half.
+    double window = std::max(15.0, 40.0 * dt), reach = std::max(20000.0, 40.0 * step);
+    const bool spread = 0.0012 * window + reach / rEye < 0.12;
+    if (!spread)
+        window = 0.05, reach = 50.0; // (too fast for that: a list for this frame alone)
+    const double now = p.use >= 0 ? spent(p.list[p.use]) : 2.0;
+    const bool jumped = now > 1.0;
+    bool worked = false;
+    if (jumped || (spread && (p.build >= 0 || now > 0.35)))
+    {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeLayout, 0, 1, &p.set, 0, nullptr);
+        worked = true;
+    }
+    if (jumped || (worked && p.build < 0))
+    {
+        p.build = p.use == 0 ? 1 : 0;
+        p.slice = 0;
+        p.list[p.build].window = window, p.list[p.build].reach = reach;
+        reset(p.build);
+    }
+    if (worked)
+    {
+        const uint32_t n = activeSatCount, part = ((n + kNearSlices - 1) / kNearSlices + 63) & ~63u;
+        PhoneNear::List &l = p.list[p.build];
+        const int to = jumped ? kNearSlices : p.slice + 1;
+        const uint32_t first = std::min((uint32_t)p.slice * part, n), end = std::min((uint32_t)to * part, n);
+        for (; p.slice < to; ++p.slice)
+            l.t[p.slice] = t, l.eye[p.slice] = eye;
+        if (end > first)
+            dispatch(p.build, first, end, false);
+        if (p.slice == kNearSlices)
+        {
+            barrier(kComp, kRW, kComp, kRW);
+            dispatch(p.build, 0, n, true);
+            ++p.made, p.atOnce += jumped;
+            p.use = p.build, p.build = -1;
+        }
+        barrier(kComp, kRW, kComp | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, kRW | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, orbitPipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, orbitPipeLayout, 0, 1, &orbitDescSet, 0, nullptr);
+    }
+    SatOrbitPC c = orbit;
+    c.padMask0 = base[p.use];
+    vkCmdPushConstants(cmd, orbitPipeLayout, kComp, 0, sizeof(c), &c);
+    vkCmdDispatchIndirect(cmd, p.args, 16u + 16u * (uint32_t)p.use);
+    c.padMask0 = 0x80000000u | activeSatCount;
+    vkCmdPushConstants(cmd, orbitPipeLayout, kComp, 0, sizeof(c), &c);
+    vkCmdDispatch(cmd, (kLaunchCap + kPoolGpu + 63) / 64, 1, 1);
+    return true;
 }
 
 // Heat: what does not change need not be drawn 30 times a second. Paused with the eye still, 10 a second; at real time or

@@ -165,7 +165,11 @@ layout(set = 0, binding = 10) writeonly buffer SatOccJobBuf {
 layout(set = 0, binding = 1) writeonly buffer SatVisibleBuf {
     SatVisible visible[];
 };
+#ifdef SAT_NEAR   // (a phone's: the satellites to work through stand behind the slots, sat_near.comp)
+layout(set = 0, binding = 6) buffer SatVisibleIdxBuf {
+#else
 layout(set = 0, binding = 6) writeonly buffer SatVisibleIdxBuf {
+#endif
     uint visibleSatIdx[]; // satellite (dispatch) index of each compact slot
 };
 // GpuSatListHeader (80 bytes). Reset every frame by a vkCmdUpdateBuffer to {0, 0,1,1, 0,1,0,0,
@@ -1840,6 +1844,15 @@ void main()
 void main()
 {
     uint i = gl_GlobalInvocationID.x;
+#ifdef SAT_NEAR
+    // pc.padMask0: 0 every record; bit 31: from the record in the low bits; else where sat_near.comp's list begins (the
+    // word before it: 1 = it did not fit, the whole roster).
+    if ((pc.padMask0 & 0x80000000u) != 0u) i += pc.padMask0 & 0x7FFFFFFFu;
+    else if (pc.padMask0 != 0u) {
+        if (visibleSatIdx[pc.padMask0 - 1u] == 0u) i = visibleSatIdx[pc.padMask0 + i];
+        else if (i >= poolBase - LAUNCH_CAP) i = 0xFFFFFFFFu;   // (no return above the barriers)
+    }
+#endif
     SatVisible rec;
     uint occJobIdx = 0xFFFFFFFFu;
     bool vis = (i < pc.satCount) && processSatellite(i, rec, occJobIdx);

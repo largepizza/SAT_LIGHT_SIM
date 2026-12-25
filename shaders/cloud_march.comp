@@ -162,6 +162,9 @@ layout(set = 0, binding = 27) uniform sampler2D brickLTex;
 layout(set = 0, binding = 28) uniform sampler2D brickTTex;
 // 29 (2026-11-15): the exhaust ice's Mie table (tools/make_mie_lut.py --ice; DustBuf header word 1 bit 30 = use it)
 layout(set = 0, binding = 29) uniform sampler2D plumeMieTex;
+#ifdef SKY_NO_CLOUDS   // (a phone: the eye's ground once a frame, scene_depth.comp, not once a pixel)
+layout(std430, set = 0, binding = 30) readonly buffer TerrainFrame { vec4 terrainFrame; };
+#endif
 #include "plume_mie.glsl"
 float cv2ProfileDepth(uint code) { return exp2(float(code & 0xFFFu) * (27.0 / 4094.0)); }
 // The depth the cloud's LIGHT comes from at this texel (the profile's luminance-weighted centroid; < 0 = no profile) and
@@ -2441,9 +2444,14 @@ void main() {
     // Resolved here, ABOVE the out-of-bounds return, because the beam cull below needs it. Safe for
     // the out-of-range threads of an edge workgroup: it depends only on pc.obsECEFDir, not on
     // coord, so it is workgroup-uniform and reads nothing out of range.
+#ifdef SKY_NO_CLOUDS
+    float obsEffH = terrainFrame.x;
+#else
     float obsEffH = observerEffHeightDetailed(earthElevTex, earthSpecTex, pc.obsECEFDir);
+#endif
     vec3  obsPos  = observerPos(obsEffH);
 
+#ifndef GLOW_ONLY   // (-DGLOW_ONLY: the aurora and the airglow alone, SatelliteSim::phoneComposite)
     // Both per-tile culls run BEFORE the out-of-bounds return: they contain barriers, which every
     // thread in the workgroup must reach.
     vec3  tileAxis;
@@ -2451,6 +2459,7 @@ void main() {
     tileViewCone(size, tanHalfFov, camToENU, tileAxis, tileHalfAngle);
     cullBeamsForTile(tileAxis, tileHalfAngle, obsPos);
     if (dustCount > 0u) cullDustForTile(tileAxis, tileHalfAngle);   // dustCount: uniform, so the barriers are too
+#endif
 
     if (coord.x >= size.x || coord.y >= size.y) return;
 
@@ -2611,6 +2620,7 @@ void main() {
     // the beam and aurora code took this shader from 128 to 249 registers.)
     float tSmD = kNoSurfaceT;
     bool  smokeBack = false;
+#ifndef GLOW_ONLY
     if (dustCount > 0u || (dustPad0 & 0x80000000u) != 0u) {   // (bit 31: the plume bricks, 2026-11-15)
         float oSmF = 0.0, oSmB = 0.0;    // the plumes' opacity as seen in front of / past the cloud's first contact
         // Extinction to the cloud, not to infinity: looking down from above the air, the path to infinity ends in
@@ -2750,6 +2760,7 @@ void main() {
                 gBA += dc * ext * (3.0 * mA * mA * dot(gAA, vec3(1.0 / 3.0)));
         }
     }
+#endif
 
     // Airglow red band (moved here this session — perf). BEHIND the clouds and plumes seen from under its shell
     // (2026-11-15, issue_20261115_015559 "Odd red glow from surface"): it was added on top of the composite with no
@@ -2803,6 +2814,7 @@ void main() {
     // cloud_march bucket keeps even at Planetarium with cloudCoverage=0.
     // The drawn pointing ray: the beam itself while the volumetric shafts are off (cv2.beam.x, "Beam
     // shafts"), and each beam's own faint streak beside them ("Beam lines", cv2.atmo.w; 2026-09-28).
+#ifndef GLOW_ONLY
     if (cloud.showBeamDebugRays != 0u && (cloud.dbgDisableMask & 8192u) == 0u && (cv2.beam.x <= 0.0 || cv2.atmo.w > 0.0)) {
         // Thin off-white/yellow line (2026-08-06 user request; previously a 2500 m green tube,
         // itself already thinned from 15000 m in C12 follow-up #13). kDebugRayMinAngRad keeps a
@@ -3031,6 +3043,7 @@ void main() {
             gBA += lineAdd * (gateBlend * dot(gAA, vec3(1.0 / 3.0)));
         }
     }
+#endif
 
     // tEnterCombined is GONE. It fused cirrus + cloud + beam + aurora entry distances into one
     // scalar that sat_sky.frag compared against its own terrain distance, suppressing the WHOLE

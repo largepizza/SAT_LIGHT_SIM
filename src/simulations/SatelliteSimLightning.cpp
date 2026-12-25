@@ -14,6 +14,7 @@
 // composite, smeared by the sky TAA).
 #include "../FrameProfile.h"
 #include "SatelliteSim.h"
+#include "../Phone.h"
 #include "../AmbientSynth.h"
 #include "../AudioSystem.h"
 #include "../VulkanContext.h"
@@ -215,7 +216,12 @@ void SatelliteSim::createLightningPipeline(VulkanContext &ctx)
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
     cb.pAttachments = &cba;
+    const VkDynamicState dyn[1] = {VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dy.dynamicStateCount = 1;
+    dy.pDynamicStates = dyn;
     VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    ci.pDynamicState = phone::active() ? &dy : nullptr; // (recordLightning: only where the engine lights reach)
     ci.stageCount = 2;
     ci.pStages = stages;
     ci.pVertexInputState = &vi;
@@ -1644,7 +1650,11 @@ void SatelliteSim::recordLightning(VkCommandBuffer cmd, VulkanContext &ctx)
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, boltPipeLayout, 0, 1, &boltDescSet, 0, nullptr);
     // The burning engines' and the pads' light on the clouds, fog, haze and ground (2026-10-20, mode 2: one
     // full-screen triangle looping over the engine lights; lightning.frag).
-    if (engineLightCount > 0)
+    VkRect2D lit{{0, 0}, ctx.swapExtent};
+    const bool lightsSeen = engineLightCount > 0 && (!phone::active() || phoneCullsOff() || engineVolDebug.x != 0.0f || phoneLightRect(ctx, lit));
+    if (phone::active())
+        vkCmdSetScissor(cmd, 0, 1, &lit);
+    if (lightsSeen)
     {
         pc.params.w = 2.0f;
         vkCmdPushConstants(cmd, boltPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
@@ -1652,6 +1662,11 @@ void SatelliteSim::recordLightning(VkCommandBuffer cmd, VulkanContext &ctx)
     }
     if (boltFlashCount == 0)
         return;
+    if (phone::active())
+    {
+        const VkRect2D whole{{0, 0}, ctx.swapExtent};
+        vkCmdSetScissor(cmd, 0, 1, &whole);
+    }
     // The glow first (one full-screen triangle looping over the flashes' emitters), then the channels.
     pc.params.w = 1.0f;
     vkCmdPushConstants(cmd, boltPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);

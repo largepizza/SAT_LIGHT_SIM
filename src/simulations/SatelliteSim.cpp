@@ -2477,6 +2477,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             return slot;
         };
 
+        phoneBeamSeen_ = false;
         for (int s = 0; s < count; ++s)
         {
             // C12 follow-up #41: point-to-segment distance to the beam's actual 3D LINE (target
@@ -2507,6 +2508,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
 
             float intensity = beamsIn[s].intensity;
             float targetDistM = glm::length(tE);
+            if (skyNc_ && !phoneBeamSeen_ && intensity > 0.0f && targetDistM <= beamMaxRangeM + 200000.0f)
+                phoneBeamSeen_ = phoneBeamInView(sE, rebase(beamsIn[s].reflectDirENU));
             // The ground the beam lands on: its target's terrain radius (2026-10-02), not the sea-level
             // sphere — a beam arriving at 20 deg on a site 1.7 km up (Villanueva) landed ~5 km past it.
             // The target radius carries a 75-m "above ground" margin (computeReflectorTargetElevationRadius).
@@ -4406,7 +4409,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                             orbitPipeLayout, 0, 1, &orbitDescSet, 0, nullptr);
     vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
                        0, sizeof(orbitPc), &orbitPc);
-    vkCmdDispatch(cmd, (poolIdx0() + kPoolGpu + 63) / 64, 1, 1);
+    if (!phoneOrbitDispatch(cmd, ctx, orbitPc))
+        vkCmdDispatch(cmd, (poolIdx0() + kPoolGpu + 63) / 64, 1, 1);
     fprof::mark("rc.seg6_orbit");
     recordReflectorCensus(cmd, ctx, orbitPc); // only while asked (the Missions window's Reflectors tab, the harness)
 
@@ -4587,8 +4591,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // knocked out (clouds, cirrus, aurora, airglow, beams, cloud shadow). Skip it and its four layout barriers;
     // the point passes still read the targets (cloud occlusion), so they are cleared ONCE to "no cloud".
     const bool potatoSky = (debugDisableMask & 262144u) != 0u;
-    if (potatoSky)
-    {
+    const auto noCloudOnce = [&] {
         if (!cloudMarchTargetsClear)
         {
             VkClearColorValue a{}, b{};
@@ -4613,6 +4616,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             }
             cloudMarchTargetsClear = true;
         }
+    };
+    if (potatoSky)
+    {
+        noCloudOnce();
         // The flash list is not refreshed: no bolts from a stale one (the rain keys on the lightning pass too).
         updateLightningBolts();
         recordBoltGround(cmd, ctx);
@@ -4630,7 +4637,6 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     }
     else if (!dbgEnv("SATLIGHTSIM_SKIP_CLOUDMARCH"))
     {
-        cloudMarchTargetsClear = false;
         CloudMarchPC cpc{};
         cpc.skyView = camera.viewMatrix();
         cpc.fovYRad = glm::radians(camera.fovYDeg);
@@ -4664,6 +4670,12 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         weatherTornadoFixTick();   // a tornado Go to's radar probe: out of the rain (SatelliteSimWeatherWindow.cpp)
         weatherRadarRecord(cmd);   // the Weather window's radar, a few times a second while it is shown
 
+        const int composite = phoneComposite();
+        if (composite == 0)
+            noCloudOnce();
+        else
+        {
+        cloudMarchTargetsClear = false;
         // Pre-dispatch: both targets are left in SHADER_READ_ONLY_OPTIMAL after the previous
         // frame's post-dispatch barrier below (or by createCloudMarchResources on the first frame
         // / after an onResize recreation) — transition back to GENERAL, required for storage-image
@@ -4677,7 +4689,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cloudMarchPipeline);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, composite == 1 && cloudMarchGlowPipeline ? cloudMarchGlowPipeline : cloudMarchPipeline);
         VkDescriptorSet cmSetCur = (cv2HistParity == 0u) ? cloudMarchDescSet : cloudMarchDescSetAlt;
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 cloudMarchPipeLayout, 0, 1, &cmSetCur, 0, nullptr);
@@ -4707,6 +4719,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                          VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT); // (+ mesh_deferred_light.comp)
+        }
     }
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 4);
 
@@ -9945,6 +9958,7 @@ void SatelliteSim::cleanup(VkDevice device)
     destroyPhotoScene(device);      // (likewise)
     destroyReflectorCensus(device); // (its pipeline layout holds orbitDescLayout)
     vkDestroyPipeline(device, orbitPipeline, nullptr);
+    destroyPhoneNear(device);
     vkDestroyPipelineLayout(device, orbitPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, orbitDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, orbitDescLayout, nullptr);
@@ -9958,6 +9972,7 @@ void SatelliteSim::cleanup(VkDevice device)
     destroyCloudCombine(device);
     destroyCloudsV2(device);
     vkDestroyPipeline(device, cloudMarchPipeline, nullptr);
+    vkDestroyPipeline(device, cloudMarchGlowPipeline, nullptr);
     vkDestroyPipelineLayout(device, cloudMarchPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, cloudMarchDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, cloudMarchDescLayout, nullptr);
@@ -12176,7 +12191,7 @@ void SatelliteSim::createOrbitDescriptors(VulkanContext &ctx)
 // ─── createOrbitPipeline ──────────────────────────────────────────────────────
 void SatelliteSim::createOrbitPipeline(VulkanContext &ctx)
 {
-    VkShaderModule mod = ctx.loadShader("shaders/sat_orbit.comp.spv");
+    VkShaderModule mod = ctx.loadShader(phone::active() ? "shaders/sat_orbit_near.comp.spv" : "shaders/sat_orbit.comp.spv");
 
     VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -12199,6 +12214,8 @@ void SatelliteSim::createOrbitPipeline(VulkanContext &ctx)
         throw std::runtime_error("SatelliteSim: failed to create orbit compute pipeline");
 
     vkDestroyShaderModule(ctx.device, mod, nullptr);
+    if (phone::active())
+        createPhoneNear(ctx);
 }
 
 // ─── createOcclusionDescriptors / createOcclusionPipelines ───────────────────
@@ -12281,6 +12298,7 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
 {
     if (satOrbits.empty())
         return;
+    phoneNear_.use = phoneNear_.build = -1; // (other satellites, perhaps)
 
     // Per-type reflectance table — written directly into the host-coherent satTypeBuf, after its
     // GpuSatTypeHeader (which recordCompute() rewrites every frame). Rewritten on every rebake
@@ -12662,6 +12680,7 @@ void SatelliteSim::destroySatRosterBuffers(VkDevice device)
 // set 0 / 1, the city-sprite set 0 / 1 (created lazily on the first frame).
 void SatelliteSim::writeSatRosterDescriptors(VulkanContext &ctx, bool noDrain)
 {
+    phoneNear_.use = phoneNear_.build = -1; // (the lists are in satVisibleIdxBuf)
     VkDescriptorBufferInfo vis{satVisibleBuf, 0, VK_WHOLE_SIZE}, idx{satVisibleIdxBuf, 0, VK_WHOLE_SIZE},
         orb{satOrbitBuf, 0, VK_WHOLE_SIZE}, base{satPhaseBaseBuf, 0, VK_WHOLE_SIZE},
         kes{kesslerBuf, 0, VK_WHOLE_SIZE}, kbase{kPoolBaseBuf, 0, VK_WHOLE_SIZE};
@@ -12677,6 +12696,9 @@ void SatelliteSim::writeSatRosterDescriptors(VulkanContext &ctx, bool noDrain)
     add(orbitDescSet, 1, &vis);
     add(orbitDescSet, 6, &idx);
     add(orbitDescSet, 11, &kes);
+    add(phoneNear_.set, 0, &orb);
+    add(phoneNear_.set, 1, &kes);
+    add(phoneNear_.set, 2, &idx);
     add(occDescSet, 6, &vis);
     add(satRebakeDescSet, 0, &orb);
     add(satRebakeDescSet, 1, &base);
@@ -12703,7 +12725,8 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
                           {&occDescSet, occDescLayout, 0, 8},
                           {&satRebakeDescSet, satRebakeDescLayout, 0, 4},
                           {&citySpriteDescSet, citySpriteDescLayout, 0, 9},
-                          {&kFireDescSet, kFireDescLayout, 0, 5}};
+                          {&kFireDescSet, kFireDescLayout, 0, 5},
+                          {&phoneNear_.set, phoneNear_.layout, 0, 4}};   // (a phone's only)
     // Old pools whose sets no frame in flight can still use (retired at least framesInFlight + 1 frames ago).
     for (size_t i = 0; i < rosterSetPoolsOld.size();)
         if (rosterSetPoolsOld[i].second + ctx.framesInFlight + 1 < kRetireFrame)
@@ -12713,19 +12736,19 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
         }
         else
             ++i;
-    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 56},
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 60},
                                   {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8},
                                   {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 3;
     pi.pPoolSizes = ps;
-    pi.maxSets = 6;
+    pi.maxSets = 7;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     if (vkCreateDescriptorPool(ctx.device, &pi, nullptr, &pool) != VK_SUCCESS)
         return false;
-    VkDescriptorSet fresh[6] = {};
+    VkDescriptorSet fresh[7] = {};
     std::vector<VkCopyDescriptorSet> copies;
-    for (int k = 0; k < 6; ++k)
+    for (int k = 0; k < 7; ++k)
     {
         if (*pairs[k].set == VK_NULL_HANDLE)
             continue;
@@ -12743,7 +12766,7 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
     }
     // Copying FROM a set a pending command buffer uses is allowed (only the destination must not be in use).
     vkUpdateDescriptorSets(ctx.device, 0, nullptr, (uint32_t)copies.size(), copies.data());
-    for (int k = 0; k < 6; ++k)
+    for (int k = 0; k < 7; ++k)
         if (fresh[k] != VK_NULL_HANDLE)
             *pairs[k].set = fresh[k];
     if (rosterSetPool != VK_NULL_HANDLE)
@@ -13507,7 +13530,7 @@ void SatelliteSim::createCloudMarchResources(VulkanContext &ctx)
 // textures) — see init() ordering.
 void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
 {
-    VkDescriptorSetLayoutBinding bindings[30] = {};
+    VkDescriptorSetLayoutBinding bindings[31] = {};
     bindings[0] = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     bindings[1] = {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     bindings[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
@@ -13552,9 +13575,11 @@ void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
     bindings[28] = {28, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     // 29 (2026-11-15): the exhaust ice's Mie table (plume_mie.glsl; writePlumeBrickDescriptors)
     bindings[29] = {29, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    // 30: the eye's height above the drawn ground as scene_depth.comp wrote it (the variants without clouds; the others find it again)
+    bindings[30] = {30, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
 
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 30;
+    li.bindingCount = 31;
     li.pBindings = bindings;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &cloudMarchDescLayout);
 
@@ -13562,7 +13587,7 @@ void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 36},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4},
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 8},
-        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 12}};
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 14}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 4;
     pi.pPoolSizes = ps;
@@ -13606,11 +13631,12 @@ void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
     VkDescriptorBufferInfo beamCloudLightInfo{beamCloudLightBuf, 0, VK_WHOLE_SIZE};
 
     VkDescriptorBufferInfo dustInfo{kDustBuf, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet writes[32] = {};
+    VkDescriptorBufferInfo frameInfo{terrainFrameBuf, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet writes[34] = {};
     for (int p = 0; p < 2; ++p)
     {
         VkDescriptorSet ds = p == 0 ? cloudMarchDescSet : cloudMarchDescSetAlt;
-        int o = p * 16;
+        int o = p * 17;
         writes[o + 0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 0, 0, 1,
                          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cloudsInfo, nullptr, nullptr};
         writes[o + 1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 1, 0, 1,
@@ -13643,8 +13669,10 @@ void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &beamCloudLightInfo, nullptr};
         writes[o + 15] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 23, 0, 1,
                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &dustInfo, nullptr};
+        writes[o + 16] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, ds, 30, 0, 1,
+                          VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &frameInfo, nullptr};
     }
-    frameSafeUpdateDescriptorSets(ctx.device, 32, writes, 0, nullptr);
+    frameSafeUpdateDescriptorSets(ctx.device, 34, writes, 0, nullptr);
 }
 
 // ─── createCloudMarchPipeline ──────────────────────────────────────────────────
@@ -13673,6 +13701,15 @@ void SatelliteSim::createCloudMarchPipeline(VulkanContext &ctx)
         throw std::runtime_error("SatelliteSim: failed to create cloud_march compute pipeline");
 
     vkDestroyShaderModule(ctx.device, mod, nullptr);
+    vkDestroyPipeline(ctx.device, cloudMarchGlowPipeline, nullptr);
+    cloudMarchGlowPipeline = VK_NULL_HANDLE;
+    if (skyNc_) // a phone's: the aurora and the airglow alone (phoneComposite)
+    {
+        ci.stage.module = mod = ctx.loadShader("shaders/cloud_march_nc_glow.comp.spv");
+        if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &cloudMarchGlowPipeline) != VK_SUCCESS)
+            throw std::runtime_error("SatelliteSim: failed to create the glow composite's pipeline");
+        vkDestroyShaderModule(ctx.device, mod, nullptr);
+    }
 }
 
 // ─── createSceneDepthResources ────────────────────────────────────────────────

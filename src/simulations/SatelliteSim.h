@@ -5621,6 +5621,41 @@ private:
     void ensurePhoneSky(VulkanContext &ctx);
     const char *cloudMarchShader() const { return skyNc_ ? "shaders/cloud_march_nc.comp.spv" : "shaders/cloud_march.comp.spv"; }
     bool skyNc_ = false;
+    // The composite draws only what can be seen from here (phoneComposite): nothing, the aurora and the airglow, or all.
+    void phoneViewCone(glm::vec3 &axis, float &half) const;
+    bool phoneBeamInView(const glm::vec3 &sat, const glm::vec3 &dir) const;
+    int phoneComposite() const;
+    bool phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const;
+    VkPipeline cloudMarchGlowPipeline = VK_NULL_HANDLE;
+    bool phoneBeamSeen_ = false;
+    // The satellites near the eye's sky (sat_near.comp), two lists: one in use, one being made over kNearSlices frames.
+    static constexpr int kNearSlices = 8;
+    static constexpr uint32_t kNearCap = 400000;   // satellites in a list (more: the whole roster, as without lists)
+    struct PhoneNear
+    {
+        VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkPipelineLayout pipeLayout = VK_NULL_HANDLE;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        VkBuffer args = VK_NULL_HANDLE;
+        VmaAllocation argsMem = VK_NULL_HANDLE;
+        struct List
+        {
+            double t[kNearSlices];       // sim seconds and the eye (ECI, m) at each slice
+            glm::dvec3 eye[kNearSlices];
+            double window = 0, reach = 0; // good for this long and this far from each of them
+        } list[2];
+        int use = -1, build = -1, slice = 0;
+        glm::dvec3 eye{0.0};
+        double t = 0;
+        int made = 0, atOnce = 0;        // lists made so far, and those that had to be made within a frame
+    } phoneNear_;
+    uint32_t phoneNearWords() const;
+    void createPhoneNear(VulkanContext &ctx);
+    void destroyPhoneNear(VkDevice device);
+    bool phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &orbit);
+    bool phoneCullsOff() const { return (debugDisableMask & 131072u) != 0u; }   // (the knockout that must not change the picture)
     // The aerial-perspective volume is kept for up to 7 frames while the eye, the view and the clock stand still.
     bool phoneSkyApKeeps(const CloudMarchPC &cpc);
     uint64_t phoneApHash_ = 0;

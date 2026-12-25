@@ -3751,6 +3751,11 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     FPROF_SCOPE("recordWeatherEvolution");
     if (!cv2WxPipeline || cv2WxSets.size() != kCv2WeatherMips)
         return;
+    if (phone::active() && cloudsNotDrawn())
+    {
+        cv2WxHash = 0; // (nothing drawn reads the cube on a phone without clouds: every face is baked again when they return)
+        return;
+    }
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
     const uint64_t h = weatherBakeHash();
     const bool evolving = cv2EvoWindMps > 0.0f || cv2EvoGrowth > 0.0f || cv2EvoDiurnal > 0.0f;

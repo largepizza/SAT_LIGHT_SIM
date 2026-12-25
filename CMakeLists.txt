@@ -490,6 +490,12 @@ sat_add_shader(${SAT_CENSUS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling s
                DEFINES -DSAT_CENSUS)
 list(APPEND SPV_FILES ${SAT_CENSUS_SPV})
 
+# -DSAT_NEAR: a phone's, which takes the satellites from sat_near.comp's list.
+set(SAT_NEAR_SPV "${SHADER_OUT_DIR}/sat_orbit_near.comp.spv")
+sat_add_shader(${SAT_NEAR_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_NEAR variant)"
+               DEFINES -DSAT_NEAR)
+list(APPEND SPV_FILES ${SAT_NEAR_SPV})
+
 # Third compile of sat_orbit.comp with -DSAT_STATS: satellite light statistics & time-window sweeps.
 set(SAT_STATS_SPV "${SHADER_OUT_DIR}/sat_orbit_stats.comp.spv")
 sat_add_shader(${SAT_STATS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_STATS variant)"
@@ -589,7 +595,10 @@ list(APPEND SPV_FILES ${SKY_TAA_CLIP_NC_SPV} ${SKY_TAA_NC_SPV} ${SKY_TAA_ONLY_NC
 set(CLOUD_MARCH_NC_SPV "${SHADER_OUT_DIR}/cloud_march_nc.comp.spv")
 sat_add_shader(${CLOUD_MARCH_NC_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS variant)"
                DEFINES -DSKY_NO_CLOUDS)
-list(APPEND SPV_FILES ${CLOUD_MARCH_NC_SPV})
+set(CLOUD_MARCH_GLOW_SPV "${SHADER_OUT_DIR}/cloud_march_nc_glow.comp.spv")   # (nothing but the aurora and the airglow: phoneComposite)
+sat_add_shader(${CLOUD_MARCH_GLOW_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS + GLOW_ONLY variant)"
+               DEFINES -DSKY_NO_CLOUDS -DGLOW_ONLY)
+list(APPEND SPV_FILES ${CLOUD_MARCH_NC_SPV} ${CLOUD_MARCH_GLOW_SPV})
 
 # The scene meshes' G-buffer pass: sat_mesh.frag -DMESH_GBUF_PASS (SatMeshRenderer, the deferred mesh pipeline).
 foreach(MESH_VARIANT gbuf)
