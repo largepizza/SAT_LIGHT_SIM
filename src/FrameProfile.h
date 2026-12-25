@@ -124,7 +124,7 @@ namespace fprof
         // Ends the section early (a function's stretch without a block of its own); the destructor then adds nothing.
         void end()
         {
-            if (name)
+            if (name && t0 > 0.0) // (0: begun while quiet)
                 add(name, (float)(nowMs() - t0));
             name = nullptr;
         }

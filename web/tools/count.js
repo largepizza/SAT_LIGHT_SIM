@@ -1,6 +1,8 @@
 // What a frame of a running test page asks of the graphics card, counted where the page calls WebGPU: the numbers that hold on a
 // phone too (submits, passes, dispatches, groups, bytes sent and copied, what the passes' targets load and store), and the
 // page thread's work per frame with the processor slowed down. Works on any build: nothing in the app takes part.
+// That time holds everything the thread does and this file's own wrappers: compare the app's own work with `gpu time` (own_ms) in a
+// page started with --cpu 4 instead (2026-12-25: here 2.9 -> 4.6 ms, there 24.6 -> 18.3 for the same two builds).
 //   node web/tools/count.js <DevTools port> [frames=60] [slowdown=4] [out.json]
 //   node web/tools/count.js <DevTools port> install      first, then have the app make its images again (set display.render_scale):
 //                                                        the size of a target is known from the view made of it

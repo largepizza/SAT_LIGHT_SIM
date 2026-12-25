@@ -167,8 +167,8 @@ settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed ter
   compressed ones in ASTC 4x4: nearly every phone has it (the S22 has both, and read the BC7 set until 2026-12-25). Decoded, the two differ
   by 0.07 - 1.2 of 255 on average, 42 at most (day map 52 dB, night map 55, the city lights' detail 42). The pack holds no second BC
   set for phones (`pack.py`): one with BC alone takes the app's own full-size files, 3 - 4 times the texture memory of these maps, and
-  a device with neither the small `.jpg` ones. The ASTC set needs `pip install astc-encoder-py archspec`; without it the pack keeps the
-  phone's BC files and the full pictures, and is over itch.io's size. Streamed pictures of the ground are packed while running, BC7
+  a device with neither the small `.jpg` ones. The ASTC set needs `pip install astc-encoder-py archspec`; without it `pack.py` stops (`--test`
+  packs all the same). Streamed pictures of the ground are packed while running, BC7
   where there is BC, else ASTC (`SatelliteSimGroundImagery.cpp`: `giBc7`, `astcBlock`).
 - **Reserving is using** in wasm: no memory is only address space. A `reserve()` for the worst case is a leak here (Kessler's
   5 million pieces were 560 MB). `satOrbits`, the pool and the staging buffers grow by what is asked for.
@@ -307,7 +307,7 @@ phone never compiled; undo with `knockout -<name>`.
 
 - **What stands still is not drawn again** (`depthStill`): `scene_depth_clip.comp` (twice, 5 - 40 ms: at dusk it marches the ground's shadow
   through the whole valley) is skipped while eye, view and settings are the same, the Sun has moved under 0.1 degrees and 10 s have not
-  passed. While the view moves one texel in four marches the shadow and shares it with its neighbours (`SD_WEB` only: `TD_STREAM` is on
+  passed; it then waits for a raster with the jitter of the last one, or city lights behind a ridge come and go (`sceneDepthStillPhase`). While the view moves one texel in four marches the shadow and shares it with its neighbours (`SD_WEB` only: `TD_STREAM` is on
   for Windows too, so it does not say "browser"). Above 60 km the depth takes the smooth Earth.
 - **A still view keeps its sky** (`skyHold_`): the small sky's colours are a function of eye, view, Sun, exposure and its table. Once the
   upscaler has seen 48 frames of a view, the ground's raster, the sky, the airglow and the upscaler run at least every eighth frame; satellites,

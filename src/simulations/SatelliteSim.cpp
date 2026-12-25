@@ -3888,8 +3888,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             const double now = glfwGetTime();
             const glm::vec3 sunNow(sunDirENU);
             const bool moved = sceneDepthStillAt >= 0.0 && (dpc.skyView != sceneDepthStillView || dpc.obsECEFDir != sceneDepthStillKeyEye);
-            depthStill = sceneDepthStillAt >= 0.0 && now - sceneDepthStillAt < 10.0 && key == sceneDepthStillKey && !moved && !sceneDepthSharedSun &&
-                         glm::length(sunNow - sceneDepthStillSun) < 0.0017f;
+            // Made again for the Sun's sake it takes the raster of the same jitter as the last time (16 drawn frames to wait for it at
+            // most): with another one the half-size ridges move, and city lights behind them come and go (issue_20261203_193906).
+            const uint32_t phase = (skyTaaFrame - 1u) % 16u;
+            const float sunMoved = glm::length(sunNow - sceneDepthStillSun);
+            const bool due = now - sceneDepthStillAt >= 10.0 || sunMoved >= 0.0017f;
+            depthStill = sceneDepthStillAt >= 0.0 && key == sceneDepthStillKey && !moved && !sceneDepthSharedSun &&
+                         !(due && (phase == sceneDepthStillPhase || sunMoved > 0.005f));
 #ifdef __EMSCRIPTEN__ // (SD_WEB in scene_depth.comp)
             depthShareSun = sceneDepthSharedSun = moved && phone::active();
 #endif
@@ -3919,7 +3924,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             else
                 ++skySettled_, ++skyDrawnN_, ++skyDrawnWhy_[no], skyKept_ = 0, skyDrawnSimS_ = simNow, skyDrawnSun_ = sunNow, skyDrawnExposure_ = expo, skyDrawnBakes_ = (uint32_t)potatoSkyBakes;
             if (!depthStill)
-                sceneDepthStillKeyEye = dpc.obsECEFDir, sceneDepthStillKey = key, sceneDepthStillView = dpc.skyView, sceneDepthStillSun = sunNow, sceneDepthStillAt = now;
+                sceneDepthStillKeyEye = dpc.obsECEFDir, sceneDepthStillKey = key, sceneDepthStillView = dpc.skyView, sceneDepthStillSun = sunNow, sceneDepthStillAt = now, sceneDepthStillPhase = phase;
         }
         else
             sceneDepthStillAt = -1.0, skyHold_ = false, skySettled_ = 0;

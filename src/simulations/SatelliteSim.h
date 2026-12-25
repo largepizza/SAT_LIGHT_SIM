@@ -5967,6 +5967,7 @@ private:
     bool sceneDepthSharedSun = false;                 // the image's Sun shadows are one in four texels' (the camera was moving)
     glm::vec3 sceneDepthStillSun{0.0f};
     double sceneDepthStillAt = -1.0;
+    uint32_t sceneDepthStillPhase = 0;                // the sky TAA's jitter (0-15) the raster under it was drawn with
     // The phone's small sky in a view that stands still: its colours are a function of the eye, the view, the Sun, the exposure and
     // its table, none of which moves, and the upscaler has gathered its samples. The ground's raster, the sky, the airglow and the
     // upscaler then run every eighth frame (sooner when the waves, the Sun, the exposure or the table moved by what shows); the satellites, stars,
