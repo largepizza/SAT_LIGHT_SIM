@@ -84,6 +84,11 @@ struct SatelliteSim::TouchCam
     glm::dquat att{1, 0, 0, 0};      // smoothed, before the heading offset
     double heading = 0;              // added to the sensor's (radians, clockwise seen from above)
     double headingUser = 0;          // ... of it, what drags put right: kept while the app runs
+    // Go to with the gyroscope on: the axes the attitude is read in (east, north, up, on the Earth) stay those of the place
+    // it began from, so the eye's journey does not turn the view; else they are the local ones under the eye.
+    bool axesHeld = false, rode = false; // rode: the last frame was beside an object, or on the way
+    glm::dmat3 axes{1.0};
+    glm::dvec3 axesEye{0, 0, 1};     // where the eye was then (free again: the axes go along with it)
     double ease = 0;                 // seconds left of easing onto the sensor
     bool level = false;              // the gyroscope went off with the picture tilted: bring it level
     std::array<int, 6> before{};     // the selection before the last tap: the second of two quick ones puts it back
@@ -329,6 +334,24 @@ void SatelliteSim::touchLongPress(const glm::vec2 &p)
     t.last = "place " + where;
 }
 
+bool SatelliteSim::touchGyroSteers()
+{
+    glm::quat q;
+    return phone::active() && !cineActive() && phone::controls().gyro && phone::attitude(q);
+}
+
+void SatelliteSim::touchGyroHold()
+{
+    TouchCam &t = touchCam();
+    if (t.axesHeld)
+        return;
+    glm::dvec3 E, N;
+    enuOf(camEyeDir, E, N);
+    t.axes = glm::dmat3(E, N, camEyeDir);
+    t.axesEye = camEyeDir;
+    t.axesHeld = true;
+}
+
 void SatelliteSim::touchGyro(float dt)
 {
     TouchCam &t = touchCam();
@@ -338,7 +361,8 @@ void SatelliteSim::touchGyro(float dt)
         // Asked for while the view holds onto something: from here on it is the phone that turns it.
         if (trackActive)
             stopTrack();
-        followAimLock = false;
+        if (followFlight == 0) // (a flight that began without it lands first)
+            followAimLock = false;
         phone::requestGyro(); // (the HUD's button may have asked already, from the tap: that is fine)
         t.gyroAsked = true;
     }
@@ -347,19 +371,53 @@ void SatelliteSim::touchGyro(float dt)
         phone::releaseGyro(), t.gyroAsked = false;
         t.centre = t.centre || (followActive && followFlight == 0); // beside an object: back onto it, wherever the phone pointed
     }
+    if (!want)
+        t.axesHeld = false;
     glm::quat raw;
     const bool have = want && phone::attitude(raw);
-    // Track and Go to's hold on their object win; the phone's turning counts again when they let go.
-    const bool run = have && !trackActive && !(followActive && (followAimLock || followFlight != 0));
+    // Track wins, beside an object too (followAimLock); the phone's turning counts again when it lets go. Go to moves the eye only.
+    const bool run = have && !trackActive && !(followActive && (followAimLock || (followFlight != 0 && !followGyro)));
     if (!run)
     {
         t.level = t.level || (t.gyroLive && !have);
         t.gyroLive = false;
         return;
     }
-    glm::dvec3 E, N;
-    enuOf(camEyeDir, E, N);
-    const glm::dvec3 U = camEyeDir;
+    glm::dvec3 E, N, U = camEyeDir;
+    enuOf(U, E, N);
+    const auto apart = [](const glm::dvec3 &a, const glm::dvec3 &b) { return std::atan2(glm::length(glm::cross(a, b)), glm::dot(a, b)); };
+    if (followActive)
+    {
+        touchGyroHold();
+        t.axesEye = camEyeDir;
+        t.rode = true;
+    }
+    else if (t.axesHeld)
+    {
+        const bool jumped = apart(t.axesEye, camEyeDir) > glm::radians(2.0);
+        if (!t.rode)
+            t.axes = glm::mat3_cast(glm::normalize(glm::dquat(t.axesEye, camEyeDir))) * t.axes;
+        t.axesEye = camEyeDir;
+        double off = apart(t.axes[2], camEyeDir);
+        if (t.rode && jumped && off > 1e-4)
+            t.axesHeld = t.gyroLive = false; // to another place altogether: its own axes, and the heading stays
+        else if (off > 1e-4 && camEyeAltM() - std::max(0.0, (double)obsTerrainH) < kLevelledAglM)
+        {
+            // Left up there and flown down: near the ground the picture's horizon is the phone's again.
+            const glm::dquat q = glm::slerp(glm::dquat(1, 0, 0, 0), glm::normalize(glm::dquat(t.axes[2], camEyeDir)), 1.0 - std::exp(-(double)dt / 0.5));
+            t.axes = glm::mat3_cast(q) * t.axes;
+        }
+        if (t.axesHeld && off <= 1e-4) // home again, or level: the local axes, and what is between the two norths
+        {
+            const double h = std::atan2(glm::dot(t.axes[1], E), glm::dot(t.axes[1], N));
+            t.heading = wrapPi(t.heading + h);
+            t.compass = t.compass && std::abs(h) < 1e-3;
+            t.axesHeld = false;
+        }
+        t.rode = false;
+    }
+    if (t.axesHeld)
+        E = t.axes[0], N = t.axes[1], U = t.axes[2];
     const auto enu = [&](const glm::dvec3 &v) { return glm::dvec3(glm::dot(v, E), glm::dot(v, N), glm::dot(v, U)); };
     const glm::dquat s = glm::normalize(glm::dquat(raw));
     const auto turned = [](double h) { return glm::angleAxis(-h, glm::dvec3(0, 0, 1)); }; // a heading: clockwise from above
@@ -408,7 +466,7 @@ void SatelliteSim::touchTick(float dt)
         t.f.clear();
         t.mode = Mode::None;
         t.coast = glm::vec2(0.0f);
-        t.gyroLive = false;
+        t.gyroLive = t.axesHeld = false;
         return;
     }
     const float d = phone::density();
@@ -739,6 +797,13 @@ harness::Status SatelliteSim::harnessTouch(harness::Active &a)
         for (const phone::Touch &q : phone::touches())
             r["fingers"].push_back({{"id", q.id}, {"x", q.pos.x}, {"y", q.pos.y}, {"ui", q.ui}});
         r["gyro"] = {{"asked", phone::controls().gyro}, {"live", t.gyroLive}, {"north", t.gyroNorth}, {"heading_offset_deg", glm::degrees(t.heading)}, {"user_deg", glm::degrees(t.headingUser)}};
+        // the view on the Earth (Earth-fixed axes), and how far the object Go to rides with is from the picture's middle
+        r["view"] = {{"fwd", {camFwd.x, camFwd.y, camFwd.z}}, {"up", {camUp.x, camUp.y, camUp.z}}, {"axes_held", t.axesHeld}, {"flight", followActive ? followFlight : -1}};
+        if (followActive)
+        {
+            const glm::dvec3 to = glm::normalize(followLastP - followObsEcef);
+            r["view"]["object_off_deg"] = glm::degrees(std::atan2(glm::length(glm::cross(to, camFwd)), glm::dot(to, camFwd)));
+        }
         r["coast_px_s"] = glm::length(t.coast);
         r["density"] = phone::density();
         return harness::Status::Done;

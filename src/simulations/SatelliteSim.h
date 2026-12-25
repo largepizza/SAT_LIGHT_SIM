@@ -3387,6 +3387,11 @@ private:
     float      followSavedGround = 0.0f, followFlightEl0 = 0.0f, followFlightFov0 = 50.0f;
     glm::vec3  followFlightFacing0{0.0f};
     glm::vec3  followFlightView0{0.0f};     // review 22b: the view direction (ECEF) a flight to a satellite starts from
+    // Phones with the gyroscope on (2026-12-25): Go to moves the eye and leaves the view's direction to the phone, out,
+    // beside the object and home again. followGyro: this flight is one of those; followGyroFar: the distance (m) from
+    // which a flight out swings round to the place that has the object in the middle of the view.
+    bool       followGyro = false;
+    double     followGyroFar = 0.0;
     bool       followFlightAlign = false;   // put the arrival on the approach line (next updateFollow)
     double     followDefaultDist = 0.0;
     // Review 23: a flight with a clear line of sight flies straight along it (followFlightLine) toward the arrival point
@@ -11050,6 +11055,8 @@ private:
     void touchTick(float dt);              // buildUI, after the look block: this frame's fingers and the phone's attitude
     phone::Controls touchControls() const; // the HUD's stick, climb and boost as the movement code reads them; zero off a phone
     phone::Controls touchHeld_{};          // ... and the harness's (`touch move`)
+    bool touchGyroSteers();                // the gyroscope is on and the phone's attitude is there (Track or not)
+    void touchGyroHold();                  // from here on the phone's axes stay where they are on the Earth (Go to)
     bool touchGyroLive() const;            // the phone's attitude sets the camera (the auto-level keeps off)
     float touchFocalPx(double fovDeg) const;
     glm::dvec3 touchRay(const glm::vec2 &p, double focalPx) const; // a framebuffer pixel's direction, Earth-fixed
