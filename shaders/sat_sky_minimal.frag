@@ -153,6 +153,12 @@ void main() {
         vec4  sunL = tabRow(1, mu);
         vec3  surf;
         float water = texture(earthSpecTex, uv).r;
+        // Close by, a shore blended here: the sampler's blend has 256 steps between two texels, teeth of 19 m along the coast.
+        if (abs(water - 0.5) < 0.02 && tGround * pc.fovYRad < -1500.0 * cloud.skyScreenH * dot(dir, up)) {
+            vec2 sz = vec2(textureSize(earthSpecTex, 0)), i = floor(uv * sz - 0.5), f = uv * sz - 0.5 - i;
+            vec4 g  = textureGather(earthSpecTex, (i + 1.0) / sz);
+            water = mix(mix(g.w, g.z, f.x), mix(g.x, g.y, f.x), f.y);
+        }
         if (water > 0.5) {
             // (one noise read is the waves)
             vec2 slope = potatoWave(texture(noiseTex, p.xy * kOceanWaveScale + pc.gmst * 0.15)) * (kOceanWaveSlope * exp(-tGround / 40000.0));
