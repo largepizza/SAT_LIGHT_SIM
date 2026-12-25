@@ -58,6 +58,19 @@ void tcArrayBarrier(VkCommandBuffer cmd, VkImage img, uint32_t layers, VkAccessF
     vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
 }
 
+VkWriteDescriptorSet tcWrite(VkDescriptorSet s, uint32_t b, VkDescriptorType t, const VkDescriptorImageInfo *ii,
+                             const VkDescriptorBufferInfo *bi)
+{
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstSet = s;
+    w.dstBinding = b;
+    w.descriptorCount = 1;
+    w.descriptorType = t;
+    w.pImageInfo = ii;
+    w.pBufferInfo = bi;
+    return w;
+}
+
 uint64_t tcMix(uint64_t h, float v)
 {
     uint32_t u;
@@ -66,6 +79,102 @@ uint64_t tcMix(uint64_t h, float v)
     return h;
 }
 } // namespace
+
+// The images of the ground near the eye: the clipmap's two and the streamed tiles' (elevation, pictures, streets). Not held
+// (tcGroundHeld_, setGroundHeld): placeholders of a few texels, so that every set and pipeline stays as it is.
+void SatelliteSim::createTerrainGround(VulkanContext &ctx)
+{
+    const uint32_t n = tcGroundHeld_ ? kTcN : 1;
+    tcMakeArrayImage(ctx, VK_FORMAT_R32_SFLOAT, n, kTcLevels, tcImgA, tcMemA);
+    tcMakeArrayImage(ctx, VK_FORMAT_R16G16B16A16_SFLOAT, n, kTcLevels - kTcBFirst, tcImgB, tcMemB);
+    tcViewA = tcMakeArrayView(ctx.device, tcImgA, VK_FORMAT_R32_SFLOAT, kTcLevels);
+    tcViewB = tcMakeArrayView(ctx.device, tcImgB, VK_FORMAT_R16G16B16A16_SFLOAT, kTcLevels - kTcBFirst);
+    VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+    VkClearColorValue zero{};
+    for (VkImage img : {tcImgA, tcImgB})
+    {
+        const uint32_t layers = (uint32_t)(img == tcImgA ? kTcLevels : kTcLevels - kTcBFirst);
+        VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers};
+        tcArrayBarrier(cmd, img, layers, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                       VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        vkCmdClearColorImage(cmd, img, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rng);
+    }
+    ctx.endOneTimeCommands(cmd);
+#if SAT_TERRAIN_STREAM
+    createTerrainStream(ctx);
+#endif
+}
+
+void SatelliteSim::destroyTerrainGround(VulkanContext &ctx)
+{
+#if SAT_TERRAIN_STREAM
+    destroyTerrainStream(ctx);
+#endif
+    if (tcViewA) vkDestroyImageView(ctx.device, tcViewA, nullptr);
+    if (tcViewB) vkDestroyImageView(ctx.device, tcViewB, nullptr);
+    if (tcImgA) vkDestroyImage(ctx.device, tcImgA, nullptr);
+    if (tcImgB) vkDestroyImage(ctx.device, tcImgB, nullptr);
+    if (tcMemA) vmaFreeMem(ctx.device, tcMemA, nullptr);
+    if (tcMemB) vmaFreeMem(ctx.device, tcMemB, nullptr);
+    tcViewA = tcViewB = VK_NULL_HANDLE;
+    tcImgA = tcImgB = VK_NULL_HANDLE;
+    tcMemA = tcMemB = VK_NULL_HANDLE;
+}
+
+void SatelliteSim::writeTerrainGroundSets(VkDevice dev)
+{
+    const VkDescriptorType T = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    VkDescriptorImageInfo aS{tcSamplerA, tcViewA, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo bS{tcSamplerB, tcViewB, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo aI{VK_NULL_HANDLE, tcViewA, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo bI{VK_NULL_HANDLE, tcViewB, VK_IMAGE_LAYOUT_GENERAL};
+    const VkWriteDescriptorSet w[4] = {tcWrite(tcSet, 1, T, &aS, nullptr), tcWrite(tcSet, 2, T, &bS, nullptr),
+                                       tcWrite(tcBakeSet, 3, I, &aI, nullptr), tcWrite(tcBakeSet, 4, I, &bI, nullptr)};
+    frameSafeUpdateDescriptorSets(dev, 4, w, 0, nullptr);
+#if SAT_TERRAIN_STREAM
+    VkDescriptorImageInfo tiles{tcSamplerA, tsView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo colour{giSampler, giView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo stLight{stSampler, stLightView, VK_IMAGE_LAYOUT_GENERAL}, stNear{stFlatSampler, stNearView, VK_IMAGE_LAYOUT_GENERAL},
+        stGainI{stFlatSampler, stGainView, VK_IMAGE_LAYOUT_GENERAL};
+    const VkWriteDescriptorSet wt[5] = {tcWrite(tcBakeSet, 6, T, &tiles, nullptr), tcWrite(tcSet, 5, T, &colour, nullptr),
+                                        tcWrite(tcSet, 6, T, &stLight, nullptr), tcWrite(tcSet, 7, T, &stNear, nullptr),
+                                        tcWrite(tcSet, 8, T, &stGainI, nullptr)};
+    frameSafeUpdateDescriptorSets(dev, 5, wt, 0, nullptr);
+#endif
+}
+
+// Phones only: Potato's sky (sat_sky_minimal.frag) draws the smooth Earth from the global maps and reads none of the ground
+// near the eye, which is 317 MB of images and up to 30 MB of tiles a place. It is held only while something draws it; the
+// heights on the CPU are then the global map's, as before a place's first tile.
+bool SatelliteSim::groundWanted() const
+{
+    return !phone::active() || !potatoSkyOn() || renderScaleNow < 0.999f;   // (below the full scale Potato draws the full sky)
+}
+
+void SatelliteSim::setGroundHeld(VulkanContext &ctx, bool held)
+{
+    ctx.drainFrames();
+    const float was = cpuTerrainHeightM(obsLatDeg, obsLonDeg);
+    destroyTerrainGround(ctx);
+    tcGroundHeld_ = held;
+    createTerrainGround(ctx);   // (every tile slot empty)
+    writeTerrainGroundSets(ctx.device);
+    tcAnchorValid = false;      // (every level baked anew)
+    if (!held)
+    {
+        // For what still binds the set: no level, no tile.
+        GpuTerrainClip u{};
+        u.axU.w = (float)kTcLevels;
+        std::memcpy(tcUboMapped, &u, sizeof(u));
+        tcFinest = kTcLevels;
+    }
+#if SAT_TERRAIN_STREAM
+    tsLastValid = false;
+    tsMissing = giMissing = stMissing = 0;
+    keepEyeOverGround(was, cpuTerrainHeightM(obsLatDeg, obsLonDeg));
+#endif
+    Log::line(std::string("ground near the eye: ") + (held ? "in" : "released"));
+}
 
 void SatelliteSim::createTerrainClip(VulkanContext &ctx)
 {
@@ -89,23 +198,8 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
         return;
     }
 
-    tcMakeArrayImage(ctx, VK_FORMAT_R32_SFLOAT, kTcN, kTcLevels, tcImgA, tcMemA);
-    tcMakeArrayImage(ctx, VK_FORMAT_R16G16B16A16_SFLOAT, kTcN, kTcLevels - kTcBFirst, tcImgB, tcMemB);
-    tcViewA = tcMakeArrayView(dev, tcImgA, VK_FORMAT_R32_SFLOAT, kTcLevels);
-    tcViewB = tcMakeArrayView(dev, tcImgB, VK_FORMAT_R16G16B16A16_SFLOAT, kTcLevels - kTcBFirst);
-    {
-        VkCommandBuffer cmd = ctx.beginOneTimeCommands();
-        VkClearColorValue zero{};
-        for (VkImage img : {tcImgA, tcImgB})
-        {
-            const uint32_t layers = (uint32_t)(img == tcImgA ? kTcLevels : kTcLevels - kTcBFirst);
-            VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers};
-            tcArrayBarrier(cmd, img, layers, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                           VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-            vkCmdClearColorImage(cmd, img, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rng);
-        }
-        ctx.endOneTimeCommands(cmd);
-    }
+    tcGroundHeld_ = !phone::active();   // (a phone: from the first frame that draws it)
+    createTerrainGround(ctx);
     {
         VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         si.addressModeU = si.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
@@ -117,12 +211,10 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
         si.magFilter = si.minFilter = VK_FILTER_LINEAR;
         vkCreateSampler(dev, &si, nullptr, &tcSamplerB);
     }
-#if SAT_TERRAIN_STREAM
-    createTerrainStream(ctx);
-#endif
     void *m = createMirrored(ctx, sizeof(GpuTerrainClip), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, tcUboBuf, tcUboMem, true,
                              "terrainClip");
     tcUboMapped = m;
+    if (!tcGroundHeld_) static_cast<GpuTerrainClip *>(m)->axU.w = (float)kTcLevels; // (no level to read)
 
     // The readers' set (set 1 of the scene-depth, sky and terrain-raster pipeline layouts): 0 the UBO, 1 A, 2 B,
     // 3 the rasterized terrain's distance (sat_sky.frag's imageLoad), and 4 the Phase 4 3D sky_ap RGBA16F LUT.
@@ -180,10 +272,6 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
     {
         VkDescriptorBufferInfo ubo{tcUboBuf, 0, sizeof(GpuTerrainClip)};
         VkDescriptorBufferInfo cpUbo{cloudParamsBuf, 0, sizeof(GpuCloudParams)};
-        VkDescriptorImageInfo aS{tcSamplerA, tcViewA, VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorImageInfo bS{tcSamplerB, tcViewB, VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorImageInfo aI{VK_NULL_HANDLE, tcViewA, VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorImageInfo bI{VK_NULL_HANDLE, tcViewB, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorImageInfo elev{earthElevSampler ? earthElevSampler : noiseSampler,
                                    earthElevView ? earthElevView : noiseTexView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkDescriptorImageInfo spec{earthSpecSampler ? earthSpecSampler : noiseSampler,
@@ -192,36 +280,12 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
         VkDescriptorImageInfo apDummy{skyApSampler ? skyApSampler : (cv2ClampSampler ? cv2ClampSampler : tcSamplerB),
                                       skyApView ? skyApView : (cv2BvDummyView ? cv2BvDummyView : auroraNoiseView),
                                       (skyApView || cv2BvDummyView) ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        auto W = [](VkDescriptorSet s, uint32_t b, VkDescriptorType t, const VkDescriptorImageInfo *ii,
-                    const VkDescriptorBufferInfo *bi)
-        {
-            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w.dstSet = s;
-            w.dstBinding = b;
-            w.descriptorCount = 1;
-            w.descriptorType = t;
-            w.pImageInfo = ii;
-            w.pBufferInfo = bi;
-            return w;
-        };
-        const VkDescriptorType U = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, T = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                               I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        VkWriteDescriptorSet w[] = {W(tcSet, 0, U, nullptr, &ubo),       W(tcSet, 1, T, &aS, nullptr),
-                                    W(tcSet, 2, T, &bS, nullptr),        W(tcSet, 4, T, &apDummy, nullptr),
-                                    W(tcBakeSet, 0, T, &elev, nullptr),
-                                    W(tcBakeSet, 1, T, &spec, nullptr),  W(tcBakeSet, 2, U, nullptr, &cpUbo),
-                                    W(tcBakeSet, 3, I, &aI, nullptr),    W(tcBakeSet, 4, I, &bI, nullptr),
-                                    W(tcBakeSet, 5, U, nullptr, &ubo)};
+        const VkDescriptorType U = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, T = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        VkWriteDescriptorSet w[] = {tcWrite(tcSet, 0, U, nullptr, &ubo),      tcWrite(tcSet, 4, T, &apDummy, nullptr),
+                                    tcWrite(tcBakeSet, 0, T, &elev, nullptr), tcWrite(tcBakeSet, 1, T, &spec, nullptr),
+                                    tcWrite(tcBakeSet, 2, U, nullptr, &cpUbo), tcWrite(tcBakeSet, 5, U, nullptr, &ubo)};
         frameSafeUpdateDescriptorSets(dev, (uint32_t)(sizeof(w) / sizeof(w[0])), w, 0, nullptr);
-#if SAT_TERRAIN_STREAM
-        VkDescriptorImageInfo tiles{tcSamplerA, tsView, VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorImageInfo colour{giSampler, giView, VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorImageInfo stLight{stSampler, stLightView, VK_IMAGE_LAYOUT_GENERAL}, stNear{stFlatSampler, stNearView, VK_IMAGE_LAYOUT_GENERAL},
-            stGainI{stFlatSampler, stGainView, VK_IMAGE_LAYOUT_GENERAL};
-        const VkWriteDescriptorSet wt[5] = {W(tcBakeSet, 6, T, &tiles, nullptr), W(tcSet, 5, T, &colour, nullptr), W(tcSet, 6, T, &stLight, nullptr),
-                                            W(tcSet, 7, T, &stNear, nullptr), W(tcSet, 8, T, &stGainI, nullptr)};
-        frameSafeUpdateDescriptorSets(dev, 5, wt, 0, nullptr);
-#endif
+        writeTerrainGroundSets(dev);
     }
     {
         VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(TerrainClipBakePC)};
@@ -250,8 +314,17 @@ void SatelliteSim::destroyTerrainClip(VulkanContext &ctx)
 {
     VkDevice dev = ctx.device;
 #if SAT_TERRAIN_STREAM
-    destroyTerrainStream(ctx);
+    if (tsThread.joinable())
+    {
+        {
+            std::lock_guard<std::mutex> lk(tsMutex);
+            tsQuit = true;
+        }
+        tsCv.notify_all();
+        tsThread.join();
+    }
 #endif
+    destroyTerrainGround(ctx);
     if (tcBakePipeline) vkDestroyPipeline(dev, tcBakePipeline, nullptr);
     if (tcBakePipeLayout) vkDestroyPipelineLayout(dev, tcBakePipeLayout, nullptr);
     if (tcPool) vkDestroyDescriptorPool(dev, tcPool, nullptr);
@@ -259,21 +332,12 @@ void SatelliteSim::destroyTerrainClip(VulkanContext &ctx)
     if (tcBakeLayout) vkDestroyDescriptorSetLayout(dev, tcBakeLayout, nullptr);
     if (tcSamplerA) vkDestroySampler(dev, tcSamplerA, nullptr);
     if (tcSamplerB) vkDestroySampler(dev, tcSamplerB, nullptr);
-    if (tcViewA) vkDestroyImageView(dev, tcViewA, nullptr);
-    if (tcViewB) vkDestroyImageView(dev, tcViewB, nullptr);
-    if (tcImgA) vkDestroyImage(dev, tcImgA, nullptr);
-    if (tcImgB) vkDestroyImage(dev, tcImgB, nullptr);
-    if (tcMemA) vmaFreeMem(dev, tcMemA, nullptr);
-    if (tcMemB) vmaFreeMem(dev, tcMemB, nullptr);
     if (tcUboBuf) destroyMirrored(ctx, tcUboBuf, tcUboMem, tcUboMapped);
     tcBakePipeline = VK_NULL_HANDLE;
     tcBakePipeLayout = VK_NULL_HANDLE;
     tcPool = VK_NULL_HANDLE;
     tcSetLayout = tcBakeLayout = VK_NULL_HANDLE;
     tcSamplerA = tcSamplerB = VK_NULL_HANDLE;
-    tcViewA = tcViewB = VK_NULL_HANDLE;
-    tcImgA = tcImgB = VK_NULL_HANDLE;
-    tcMemA = tcMemB = VK_NULL_HANDLE;
     tcSet = tcBakeSet = VK_NULL_HANDLE;
 }
 
@@ -293,6 +357,15 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
     tcBakedTexels = 0;
     if (!tcSupported || !tcUboMapped)
         return;
+    if (const bool want = groundWanted(); want != tcGroundHeld_)
+        setGroundHeld(ctx, want);
+    if (!tcGroundHeld_)
+    {
+#if SAT_TERRAIN_STREAM
+        dropGroundTiles();
+#endif
+        return;
+    }
     const double R = 6371000.0;   // common.glsl R_EARTH
     const glm::dvec3 up = glm::normalize(glm::dvec3(obsDirF));
 

@@ -46,7 +46,8 @@ void SatelliteSim::createTerrainStream(VulkanContext &ctx)
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.imageType = VK_IMAGE_TYPE_2D;
     ci.format = VK_FORMAT_R32_SFLOAT;
-    ci.extent = {(uint32_t)(kTsTiles * kTile), (uint32_t)(kTsTiles * kTile), 1};
+    const uint32_t side = tcGroundHeld_ ? kTsTiles * kTile : 1;
+    ci.extent = {side, side, 1};
     ci.mipLevels = 1;
     ci.arrayLayers = kTsZooms;
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -73,15 +74,6 @@ void SatelliteSim::createTerrainStream(VulkanContext &ctx)
 
 void SatelliteSim::destroyTerrainStream(VulkanContext &ctx)
 {
-    if (tsThread.joinable())
-    {
-        {
-            std::lock_guard<std::mutex> lk(tsMutex);
-            tsQuit = true;
-        }
-        tsCv.notify_all();
-        tsThread.join();
-    }
     if (tsView) vkDestroyImageView(ctx.device, tsView, nullptr);
     if (tsImg) vkDestroyImage(ctx.device, tsImg, nullptr);
     if (tsMem) vmaFreeMem(ctx.device, tsMem, nullptr);
@@ -222,6 +214,42 @@ bool SatelliteSim::tsHeightFrom(int k0, double latDeg, double lonDeg, float &out
         return true;
     }
     return false;
+}
+
+// While the ground is not held (setGroundHeld): what was asked for before still arrives, and goes.
+void SatelliteSim::dropGroundTiles()
+{
+    if (tsLoading + giLoading + stLoading <= 0)
+        return;
+    auto gone = [&](int id) { --(stIsStreets(id) ? stLoading : giIsImagery(id) ? giLoading : tsLoading); };
+    for (int id; (id = web_tile_id()) >= 0;)
+    {
+        const int len = web_tile_size();
+        unsigned char *p = len > 0 ? static_cast<unsigned char *>(std::malloc((size_t)len)) : nullptr;
+        web_tile_take(p);
+        std::free(p);
+        gone(id);
+    }
+    std::lock_guard<std::mutex> lk(tsMutex);
+    for (TsBytes &b : tsIn) std::free(b.data), gone(b.id);
+    for (const TsTile &t : tsOut) gone(t.id);
+    for (const GiTile &t : giOut) gone(t.id);
+    for (const StTile &t : stOut) gone(t.id);
+    tsIn.clear(), tsOut.clear(), giOut.clear(), stOut.clear();
+}
+
+// The ground under the observer changed with a tile (the DEM is tens of metres off in mountains), or the tiles went: a low
+// eye keeps its height above it.
+void SatelliteSim::keepEyeOverGround(float was, float now)
+{
+    const float agl = obsHeightOffset - was;
+    // (A script's eye moves only when the script gave its height above the ground: an altitude is the altitude asked for.)
+    const bool held = harnessHoldsAgl();
+    if (obsHeightOffset > 0.0f && now != was && agl < 5000.0f && !followActive && (held || !harness::active()))
+        obsHeightOffset = std::max(0.0f, obsHeightOffset + (now - was) * (1.0f - glm::smoothstep(1000.0f, 5000.0f, agl)));
+    if (held)
+        harnessEyeOff_ = obsHeightOffset;
+    obsTerrainH = cpuTerrainHeightM(obsLatDeg, obsLonDeg);
 }
 
 // Once a frame from recordTerrainClip, before the bake: the windows, the tiles that arrived (uploaded, and the clipmap's
@@ -365,21 +393,8 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
     }
     if (open)
         tsBarrier(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
-    // The ground under the observer changed with a tile (the DEM is tens of metres off in mountains): a low eye keeps its
-    // height above it.
     if (hadGround)
-    {
-        if (!terrainStreamHeightM(obsLatDeg, obsLonDeg, groundNow))
-            groundNow = groundWas;
-        const float agl = obsHeightOffset - groundWas;
-        // (A script's eye moves only when the script gave its height above the ground: an altitude is the altitude asked for.)
-        const bool held = harnessHoldsAgl();
-        if (obsHeightOffset > 0.0f && groundNow != groundWas && agl < 5000.0f && !followActive && (held || !harness::active()))
-            obsHeightOffset = std::max(0.0f, obsHeightOffset + (groundNow - groundWas) * (1.0f - glm::smoothstep(1000.0f, 5000.0f, agl)));
-        if (held)
-            harnessEyeOff_ = obsHeightOffset;
-        obsTerrainH = cpuTerrainHeightM(obsLatDeg, obsLonDeg);
-    }
+        keepEyeOverGround(groundWas, terrainStreamHeightM(obsLatDeg, obsLonDeg, groundNow) ? groundNow : groundWas);
 
     // The windows' tiles that are here, and the next to ask for: near before far, coarse a little before fine, nothing
     // finer than the clipmap reads at this height, nothing whose window is crossed faster than it could load.
@@ -448,7 +463,7 @@ nlohmann::json SatelliteSim::terrainStreamState() const
     int dirty = 0;
     for (const TcDirty &d : tcDirty)
         dirty += d.any ? 1 : 0;
-    return {{"active", terrainStreamActive()}, {"loaded", tsLoaded}, {"loading", tsLoading}, {"missing", tsMissing}, {"failed", tsFailed},
+    return {{"active", terrainStreamActive()}, {"held", tcGroundHeld_}, {"loaded", tsLoaded}, {"loading", tsLoading}, {"missing", tsMissing}, {"failed", tsFailed},
             {"mb", (double)tsBytesGot / 1048576.0}, {"levels_to_bake", dirty}, {"imagery", groundImageryState()}, {"streets", streetsState()}};
 }
 

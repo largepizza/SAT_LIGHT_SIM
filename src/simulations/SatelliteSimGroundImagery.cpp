@@ -162,8 +162,9 @@ void SatelliteSim::createGroundImagery(VulkanContext &ctx)
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.imageType = VK_IMAGE_TYPE_2D;
     ci.format = ctx.bcCompressionSupported ? VK_FORMAT_BC7_SRGB_BLOCK : ctx.astcCompressionSupported ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK : VK_FORMAT_R8G8B8A8_SRGB;
-    ci.extent = {(uint32_t)(kGiTiles * kTile), (uint32_t)(kGiTiles * kTile), 1};
-    ci.mipLevels = kMips;
+    const uint32_t side = tcGroundHeld_ ? kGiTiles * kTile : 4;   // (a block)
+    ci.extent = {side, side, 1};
+    ci.mipLevels = tcGroundHeld_ ? kMips : 1;
     ci.arrayLayers = kGiZooms;
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -177,7 +178,7 @@ void SatelliteSim::createGroundImagery(VulkanContext &ctx)
     vi.image = giImg;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     vi.format = ci.format;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, kMips, 0, (uint32_t)kGiZooms};
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, ci.mipLevels, 0, (uint32_t)kGiZooms};
     vkCreateImageView(ctx.device, &vi, nullptr, &giView);
     VkPhysicalDeviceProperties pp{};
     vkGetPhysicalDeviceProperties(ctx.physicalDevice, &pp);
@@ -221,7 +222,7 @@ void SatelliteSim::giBarrier(VkCommandBuffer cmd, VkImageLayout from, VkImageLay
     b.newLayout = to;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = giImg;
-    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, kMips, 0, (uint32_t)kGiZooms};
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, (uint32_t)kGiZooms};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &b);
 }

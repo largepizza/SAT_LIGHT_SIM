@@ -499,9 +499,10 @@ void SatelliteSim::createStreets(VulkanContext &ctx)
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, layers};
         vkCreateImageView(ctx.device, &vi, nullptr, &view);
     };
-    make(VK_FORMAT_R16_SFLOAT, kGiTiles * kTile, kMips, kStLayers, stLightImg, stLightMem, stLightView);
-    make(VK_FORMAT_R16G16_SFLOAT, kGrid, 1, kStLayers, stGainImg, stGainMem, stGainView);
-    make(VK_FORMAT_R8G8B8A8_UNORM, kStNearTiles * kNear, 1, 1, stNearImg, stNearMem, stNearView);
+    const bool full = tcGroundHeld_;
+    make(VK_FORMAT_R16_SFLOAT, full ? kGiTiles * kTile : 1, full ? kMips : 1, kStLayers, stLightImg, stLightMem, stLightView);
+    make(VK_FORMAT_R16G16_SFLOAT, full ? kGrid : 1, 1, kStLayers, stGainImg, stGainMem, stGainView);
+    make(VK_FORMAT_R8G8B8A8_UNORM, full ? kStNearTiles * kNear : 1, 1, 1, stNearImg, stNearMem, stNearView);
     VkPhysicalDeviceFeatures pf{};
     vkGetPhysicalDeviceFeatures(ctx.physicalDevice, &pf);
     VkPhysicalDeviceProperties pp{};

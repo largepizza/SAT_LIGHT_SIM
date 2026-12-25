@@ -8308,6 +8308,8 @@ private:
     void createTerrainStream(VulkanContext &ctx);
     void destroyTerrainStream(VulkanContext &ctx);
     void updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, int finest, GpuTerrainClip &u);
+    void dropGroundTiles();
+    void keepEyeOverGround(float was, float now);
     bool terrainStreamHeightM(double latDeg, double lonDeg, float &out) const;
     bool tsHeightFrom(int k0, double latDeg, double lonDeg, float &out, int &zoom, float &lo, float &hi) const;
     // The ground's colour tiles.
@@ -8372,6 +8374,12 @@ private:
 #endif
     uint32_t tcBakesDone_ = 0;           // counts the levels a phone has finished
     uint32_t tcBakes = 0;                // counts the frames that baked: what holds a frame's depth over checks it
+    bool tcGroundHeld_ = true;           // the ground's images are there (a phone in Potato: placeholders)
+    bool groundWanted() const;
+    void setGroundHeld(VulkanContext &ctx, bool held);
+    void createTerrainGround(VulkanContext &ctx);
+    void destroyTerrainGround(VulkanContext &ctx);
+    void writeTerrainGroundSets(VkDevice dev);
     void createTerrainClip(VulkanContext &ctx);
     void destroyTerrainClip(VulkanContext &ctx);
     void recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, const glm::vec3 &obsDir, const GpuCloudParams &cp);
