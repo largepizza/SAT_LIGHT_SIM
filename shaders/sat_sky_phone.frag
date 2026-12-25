@@ -216,14 +216,16 @@ void main()
             }
             float share;
             vec3  g = tsSlope(q, enuX, enuY, enuZ, max(3.0 * pixA * t, 0.25), share).xyz;
-            // The coast is the ground's zero; a lake is the water map's, where the ground is flat.
+            // The coast is the ground's zero: the sea is BELOW it (the bake: land 0.05 m and more, the sea -0.02 and less; past the
+            // last level the sea is -1, and all land the DEM has under its first 35-m step, or under the sea, is 0: the Central
+            // Valley, the Netherlands, Death Valley). A lake is the water map's, where the ground is flat.
             landK = 1.0;
-            if (hT <= 0.0) landK = 0.0;
+            if (hT < 0.0) landK = 0.0;
             if (water && dot(g, g) < 0.03 * 0.03) landK = 0.0;
             if (landK > 0.5) {
                 vec3 nE = normalize(tdUpECEF(q, enuX, enuY, enuZ) - g);
                 nrm = vec3(dot(nE, enuX), dot(nE, enuY), dot(nE, enuZ));
-            } else if (hT <= 0.0 && tSea > 0.0) {
+            } else if (hT < 0.0 && tSea > 0.0) {
                 t  = tSea;
                 q  = eye + t * dir;
                 hT = 0.0;
@@ -314,8 +316,10 @@ void main()
                 if (stPar.x > 0.0) {
                     vec4 st = stLight(gM, 1.0);
                     vec3 off = tdSphereOffset(q);
-                    if (st.w > 0.0)
+                    if (st.w > 0.0 && (cloud.dbgDisableMask & 67108864u) == 0u)
                         cityC = mix(cityC, cityOf(gM, st, tcPlane(off.x * enuX + off.y * enuY + off.z * enuZ) + tcObs.xy, f1, upS, lamp), st.w);
+                    else                                                       // (knockout phone_city_lamps: the streets' even light)
+                        cityC = mix(cityC, lamp * (st.x * mix(0.12, 1.0, smoothstep(0.1 * cloud.cityLod.w, 0.875 * cloud.cityLod.w, f1))), st.w);
                 }
 #endif
                 surf += cityC * (L.w * cloud.cityLightsStrength);

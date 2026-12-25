@@ -145,6 +145,8 @@ static constexpr DebugToggleEntry kDebugToggles[] = {
     // ...and the CPU's drop of the plume Gaussians that cannot show (SatelliteSim::dustCullInsignificant): within
     // ~0.7 of a display level and 0.2% dimming, worst case.
     {33554432u, "Plume significance cull OFF (A/B)", "plume_cull_disabled"},
+    // sat_sky_phone.frag's cities: the lamps and the points on the streets (cityOf); without them the streets' even light.
+    {67108864u, "City lamps (a phone's Planetarium)", "phone_city_lamps"},
 };
 static constexpr int kDebugToggleCount = (int)(sizeof(kDebugToggles) / sizeof(kDebugToggles[0]));
 int debugToggleTableSize() { return kDebugToggleCount; }

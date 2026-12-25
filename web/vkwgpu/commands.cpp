@@ -269,7 +269,7 @@ static Readback *readback(VkBuffer dst, uint64_t off, uint64_t size)
 }
 
 // ------------------------------------------------------------------------------------------------ the harness's `gpu` command
-// Any dispatch or draw left out by its shader's name, and the time of every pass: web/MOBILE.md, "The phone as a test bench".
+// Any dispatch or draw left out by its shader's name, and the time of every pass: web/MOBILE.md, "Where a frame's time goes".
 struct PassTime { std::vector<double> ms; double mb = 0; };
 static bool g_timing = false;
 static std::map<std::string, PassTime> g_passTimes;
