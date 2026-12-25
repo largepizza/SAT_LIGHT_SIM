@@ -1285,14 +1285,10 @@ void SatelliteSim::phonePageSelection(const UIInput &inp, UIRenderer &ui, bool t
         phoneHeading("PhSelHd", 0, tx(Txt::PhSecFollow));
         uiToggleRow(inp, ui, "PhAim", 0, tx(Txt::PhLblAim), followAimLock);
         const char *lb[4] = {tx(Txt::BtnStayHere), tx(Txt::BtnReturn), tx(Txt::PhBtnPrevStep), tx(Txt::PhBtnNextStep)};
-        const double wall = glfwGetTime();
-        if (wall - followMissionWall_ > 0.25)
-        {
-            followMissionWall_ = wall;
-            if (!missionSubjectOfIndex(followSatIndex, followMission_)) followMission_ = MissionSubject{};
-            followMission_.followed = true;
-        }
-        const int c = phoneGrid(inp, ui, "PhFollow", nullptr, lb, followMission_.ok ? 4 : 2, 2, kT);
+        missionPanelRefresh(followMission_, followSatIndex);
+        followMission_.s.followed = true;
+        const bool steps = followMission_.s.ok, coming = !steps && followMission_.pending; // (its place kept, dimmed, while it is worked out)
+        const int c = phoneGrid(inp, ui, "PhFollow", nullptr, lb, steps || coming ? 4 : 2, 2, kT, -1, coming ? 12u : 0u);
         if (c == 0) stopFollowHere();
         if (c == 1) followReturn();
         if (c == 2) ms = -1;
@@ -1322,9 +1318,9 @@ void SatelliteSim::phonePageSelection(const UIInput &inp, UIRenderer &ui, bool t
     if (ms != 0)
     {
         std::string m;
-        const bool ok = missionJump(followMission_, ms, -1, m);
+        const bool ok = missionJump(followMission_.s, ms, -1, m);
         phoneToast(m, !ok);
-        followMissionWall_ = -1e300;
+        followMission_.wall = -1e300;
     }
 }
 

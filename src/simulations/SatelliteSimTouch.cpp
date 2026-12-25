@@ -73,6 +73,8 @@ struct SatelliteSim::TouchCam
     double tapT = -100, againT = -100;
     glm::vec2 againAt{0};
     std::vector<int> again;          // satellites this spot has already given
+    struct Asked { bool press; glm::vec2 p; double now; SkyCamera cam; glm::dvec3 ray; }; // the view as it was touched
+    std::vector<Asked> asked;        // taps and long presses whose list of satellites is on its way (pickListAsk)
     // the way back to the usual zoom
     bool homing = false;
     double homeFov = 0, homeDist = 0;
@@ -282,29 +284,71 @@ void SatelliteSim::touchTap(const glm::vec2 &p, double now)
             if (turned)
                 t.heading -= t.headingUser, t.headingUser = 0.0, t.ease = 0.4;
             t.tapT = -100;
-            select(t.before); // (the first of the two took whatever was there)
+            if (t.asked.empty())
+                select(t.before); // (the first of the two took whatever was there)
+            t.asked.clear();      // (or has not yet)
             t.last = "home";
             return;
         }
     }
     t.last = "tap";
-    t.before = selection();
+    touchAsk(false, p, now);
+}
+
+void SatelliteSim::touchLongPress(const glm::vec2 &p)
+{
+    TouchCam &t = touchCam();
+    phone::buzz(12);
+    t.last = "press";
+    touchAsk(true, p, phone::clock());
+}
+
+// What a tap or a long press took is known when the list of what was drawn is here (pickListAsk), two frames on.
+void SatelliteSim::touchAsk(bool press, const glm::vec2 &p, double now)
+{
+    TouchCam &t = touchCam();
+    t.asked.push_back({press, p, now, camera, touchRay(p, touchFocalPx(camera.fovYDeg))});
+    if (!pickListAsk())
+        touchAnswer();
+}
+
+void SatelliteSim::touchAnswer()
+{
+    TouchCam &t = touchCam();
+    const std::vector<TouchCam::Asked> asked = std::move(t.asked);
+    t.asked.clear();
+    for (const TouchCam::Asked &q : asked)
+    {
+        const SkyCamera now = camera;
+        camera = q.cam; // (the view may have turned on since)
+        if (q.press)
+            touchPressed(q.p, q.ray);
+        else
+            touchTapped(q.p, q.now);
+        camera = now;
+    }
+    pickListDrop();
+}
+
+void SatelliteSim::touchTapped(const glm::vec2 &p, double now)
+{
+    TouchCam &t = touchCam();
+    t.before = {selectedSatIndex, selectedPlanetIndex, selectedCometIndex, selectedStarIndex, selectedMoonBase, selectedMoon ? 1 : 0};
     if (touchPick(p).empty())
     {
-        if (followActive)
-            select(t.before); // beside an object, a tap past it does not let go of it
+        if (followActive) // beside an object, a tap past it does not let go of it
+            selectedSatIndex = t.before[0], selectedPlanetIndex = t.before[1], selectedCometIndex = t.before[2], selectedStarIndex = t.before[3], selectedMoonBase = t.before[4], selectedMoon = t.before[5] != 0;
         t.emptyT = now;
     }
     else
         phoneSkyTap(true);
 }
 
-void SatelliteSim::touchLongPress(const glm::vec2 &p)
+void SatelliteSim::touchPressed(const glm::vec2 &p, const glm::dvec3 &ray)
 {
     TouchCam &t = touchCam();
     t.again.clear();
     t.againT = -100;
-    phone::buzz(12);
     if (touchPick(p) == "satellite" && selectedSatIndex >= 0 && selectedSatIndex < (int)satOrbits.size() && meshRendererInit &&
         meshRenderer.typeMesh((int)satOrbits[selectedSatIndex].typeIdx))
     {
@@ -321,7 +365,6 @@ void SatelliteSim::touchLongPress(const glm::vec2 &p)
     }
     // The ground there (a sphere of the ground's height under the eye): the place nearest to it.
     const double R = (double)kEarthRadius + std::max(0.0, (double)obsTerrainH), r = (double)kEarthRadius + std::max({(double)obsHeightOffset, (double)obsTerrainH, 0.0}) + 2.0;
-    const glm::dvec3 ray = touchRay(p, touchFocalPx(camera.fovYDeg));
     const double b = glm::dot(ray, camEyeDir) * r, disc = b * b - (r * r - R * R);
     if (disc <= 0.0 || -b - std::sqrt(disc) <= 0.0)
         return;
@@ -464,11 +507,16 @@ void SatelliteSim::touchTick(float dt)
     if (cineActive())
     {
         t.f.clear();
+        t.asked.clear();
         t.mode = Mode::None;
         t.coast = glm::vec2(0.0f);
         t.gyroLive = t.axesHeld = false;
         return;
     }
+    if (!t.asked.empty() && pickListHere())
+        touchAnswer();
+    else if (t.asked.empty())
+        pickListDrop(); // (a tap that was taken back)
     const float d = phone::density();
     const double now = phone::clock();
     const auto orbiting = [&]() { return followActive && followFlight == 0; };
@@ -861,7 +909,7 @@ harness::Status SatelliteSim::harnessTouch(harness::Active &a)
         a.scratch["up"] = a.frame;
         return harness::Status::Pending;
     }
-    if (a.frame < a.scratch["up"].get<int>() + 3)
+    if (a.frame < a.scratch["up"].get<int>() + 3 || !t.asked.empty())
         return harness::Status::Pending;
     r["before"] = {{"camera", a.scratch["camera"]}, {"observer", a.scratch["observer"]}, {"follow_distance_m", a.scratch["follow_distance_m"]}};
     where(r);

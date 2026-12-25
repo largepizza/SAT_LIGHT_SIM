@@ -86,6 +86,7 @@ public:
 
     // ── UI sound effects (fire-and-forget, very short) ───────────────────────
     void playSfx(const std::string& path);
+    void keepSfx(const std::string& path); // at load: playSfx then has it in memory
 
     // ── Volume controls (0.0 – 1.0) ──────────────────────────────────────────
     // master  : overall output gain applied to both music and sfx
@@ -195,6 +196,7 @@ private:
     ma_engine*      engine_     = nullptr;
     ma_sound_group* musicGroup_ = nullptr;  // music sub-mix node
     ma_sound_group* sfxGroup_   = nullptr;  // SFX  sub-mix node
+    std::vector<ma_sound*> keptSfx_;        // keepSfx: never played, they hold the decoded files
     ma_sound_group* ambienceGroup_ = nullptr;
     ma_sound*       music_      = nullptr;  // currently streaming track
     ma_sound*       upwell_     = nullptr;  // its upwell stem, sample-locked to it (or null)

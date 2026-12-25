@@ -400,6 +400,17 @@ phone never compiled; undo with `knockout -<name>`.
 - **Uploads**: one `writeBuffer` a submit for all small ones (`vkwgpu`'s stage buffer).
 - **A pass that takes a phone past ~2 s loses the device.** The layer cuts the sky into bands after a frame over 200 ms (`inBands`), each its own
   submit.
+- **Nothing the interface asks for may stop a frame** (the owner's log of 2026-12-25: single frames of 1.5 and 2.4 s on the way to a satellite,
+  70 - 150 ms at the first tap that made a sound, 100 - 450 ms at a tap on the sky):
+  - *A satellite's mission rows* (the Follow section, the Info window) need the launch that brought it and the one that replaces it, and a
+    landing on a tower needs nine days of the other ships' towers. They are planned on the Missions window's own worker thread
+    (`missionLaunchesReady`, `LaunchImpl::builtByUpJob`); the panel shows what it has, its two step buttons dimmed, until they are there.
+    On the PC the frame fell from 510 - 1220 ms to 8. (`launch.planTower` calls itself, so its sum in a log is far more than the time it took.)
+  - *The sounds of the interface* are fetched with the start's small files (`web/page/first.json`) and held decoded (`AudioSystem::keepSfx`):
+    the audio library has no threads in a browser and opened the file, over the network, inside the first click.
+  - *A tap* needs the list of what is on the screen, which only the GPU has. It is asked for (`pickListAsk`), copied by the next
+    frame's commands and read when that frame is done; the tap is then judged with the camera as it was under the finger
+    (`t.asked`, `SatelliteSimTouch.cpp`). Before, the program stood still until the GPU had finished everything.
 - **The program's own work**: `fprof` reads the clock hundreds of times a frame, and in a browser each read is a call out of wasm; it is silent
   unless the page is traced or `gpu` / `perf` asks (`fprof::quiet`). Ambient voices start two at a time: a dozen at once in the first
   frame took every worker of the thread pool.

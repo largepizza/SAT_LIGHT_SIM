@@ -6801,6 +6801,51 @@ static void startBuildJob(SatelliteSim &sim, SatelliteSim::LaunchState &L, std::
     L.job = std::move(J);
 }
 
+// The panels' builds (LaunchState::UpJob: the Missions window's rows, a mission's timeline): takes in what the worker has
+// finished and starts it on those of `want` nobody is building. True when all of them are in L.batches.
+static bool builtByUpJob(SatelliteSim &sim, SatelliteSim::LaunchState &L, const std::vector<ToBuild> &want)
+{
+    if (L.upJob && L.upJob->finished.load(std::memory_order_acquire))
+    {
+        if (L.upJob->th.joinable())
+            L.upJob->th.join();
+        if (L.upJob->gen == L.buildGen)
+            for (size_t q = 0; q < L.upJob->items.size(); ++q)
+            {
+                auto ins = L.batches.emplace(L.upJob->items[q].key, std::move(L.upJob->out[q]));
+                ins.first->second.touched = std::max(ins.first->second.touched, L.frame);
+            }
+        L.upJob.reset();
+        L.upKeys.clear();
+    }
+    bool pending = false;
+    std::vector<ToBuild> rest;
+    for (const ToBuild &tb : want)
+    {
+        if (L.batches.find(tb.key) != L.batches.end())
+            continue;
+        pending = true;
+        if (!L.jobKeys.count(tb.key) && !L.upKeys.count(tb.key))
+            rest.push_back(tb);
+    }
+    if (!rest.empty() && !L.upJob)
+    {
+        auto J = std::make_unique<SatelliteSim::LaunchState::UpJob>();
+        J->items = std::move(rest);
+        J->gen = L.buildGen;
+        for (const ToBuild &it : J->items)
+            L.upKeys.insert(it.key);
+        SatelliteSim::LaunchState::UpJob *jp = J.get();
+        J->th = std::thread([&sim, &L, jp] {
+            BuildBgScope scope; // (leaves two cores to the frame, as the walk's job)
+            buildMissing(sim, L, jp->items, jp->out);
+            jp->finished.store(true, std::memory_order_release);
+        });
+        L.upJob = std::move(J);
+    }
+    return !pending;
+}
+
 // Moves the background build's finished prefix into the batches (within ~maxMs); joins it when all is in.
 static void applyBuildJob(SatelliteSim &sim, SatelliteSim::LaunchState &L, double maxMs)
 {
@@ -14870,48 +14915,7 @@ void SatelliteSim::launchUpcoming(double t0, double t1, int filter, size_t maxN,
         if (launchUpcomingBudgetMs > 0.0)
         {
             // The window's own refresh: its builds on their worker (LaunchState::UpJob), the rows when they are in.
-            if (L.upJob && L.upJob->finished.load(std::memory_order_acquire))
-            {
-                if (L.upJob->th.joinable())
-                    L.upJob->th.join();
-                if (L.upJob->gen == L.buildGen)
-                    for (size_t q = 0; q < L.upJob->items.size(); ++q)
-                    {
-                        auto ins = L.batches.emplace(L.upJob->items[q].key, std::move(L.upJob->out[q]));
-                        ins.first->second.touched = std::max(ins.first->second.touched, L.frame);
-                    }
-                L.upJob.reset();
-                L.upKeys.clear();
-            }
-            bool pending = false;
-            std::vector<LaunchImpl::ToBuild> rest;
-            for (const auto &tb : toBuild)
-            {
-                if (L.jobKeys.count(tb.key) || L.upKeys.count(tb.key))
-                    pending = true;
-                else if (L.batches.find(tb.key) == L.batches.end())
-                    rest.push_back(tb);
-            }
-            if (!rest.empty() && !L.upJob)
-            {
-                auto J = std::make_unique<LaunchState::UpJob>();
-                J->items = std::move(rest);
-                J->gen = L.buildGen;
-                for (const auto &it : J->items)
-                    L.upKeys.insert(it.key);
-                LaunchState::UpJob *jp = J.get();
-                LaunchState *Lp = &L;
-                J->th = std::thread([this, Lp, jp] {
-                    LaunchImpl::BuildBgScope scope;   // (leaves two cores to the frame, as the walk's job)
-                    LaunchImpl::buildMissing(*this, *Lp, jp->items, jp->out);
-                    jp->finished.store(true, std::memory_order_release);
-                });
-                L.upJob = std::move(J);
-                pending = true;
-            }
-            else if (!rest.empty())
-                pending = true;
-            if (pending)
+            if (!LaunchImpl::builtByUpJob(*this, L, toBuild))
             {
                 launchUpcomingIncomplete = true;
                 return;
@@ -17452,10 +17456,88 @@ void SatelliteSim::missionFacts(MissionSubject &s, int idx, double t)
 
 bool SatelliteSim::missionSubjectOfIndex(int idx, MissionSubject &out)
 {
+    FPROF_SCOPE("missionSubject");
     const bool ok = missionSubjectOfIndexRaw(idx, out);
     if (ok)
         missionFacts(out, idx, (double)simDayJ2000 * 86400.0 + simSecInDay);
     return ok;
+}
+
+// The panels' own way to a mission (the phone's Follow section, the follow HUD, the Info window), 4x a second or when the
+// object changes: its launches (a roster satellite's last and next) are built on the panels' worker, never in the frame. A
+// ship's tower plan asks for nine days of the other ships' towers: 30-60 ms on a PC the first time, 1.5-2.4 s on a phone.
+// Until they are in, `pending`, and the last answer stands if it was for the same launch.
+void SatelliteSim::missionPanelRefresh(MissionPanel &p, int idx)
+{
+    const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (!p.pending && idx == p.idx && wall - p.wall <= 0.25)
+        return;
+    uint64_t want = 0;
+    p.pending = !missionLaunchesReady(idx, want);
+    if (p.pending)
+    {
+        if (p.idx != idx || p.s.key != want)
+            p.s = MissionSubject{};
+        p.idx = idx;
+        return;
+    }
+    p.wall = wall;
+    p.idx = idx;
+    if (!missionSubjectOfIndex(idx, p.s))
+        p.s = MissionSubject{};
+}
+
+// Whether the launches missionSubjectOfIndexRaw(idx) asks for are built (true too when it asks for none); else they are on
+// their way. `want`: the launch its answer will be about.
+bool SatelliteSim::missionLaunchesReady(int idx, uint64_t &want)
+{
+    want = 0;
+    if (!launchState || !launchesEnabled || idx < 0 || idx >= (int)satOrbits.size())
+        return true;
+    LaunchState &L = *launchState;
+    LaunchImpl::ensureCatalog(L);
+    if (!L.loaded || !L.planesBuilt)
+        return true;
+    const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    uint64_t keys[2] = {0, 0};
+    int n = 0;
+    const SelTransient *tr = nullptr;
+    if ((uint32_t)idx == transientSatIdx() && selIsTransient())
+        tr = &selTransientCur;
+    else if ((uint32_t)idx == followSlotIdx() && followIsTransient() && followTrKey)
+        tr = &followTrCur;
+    int m = -1;
+    uint32_t mu = 0;
+    if (tr)
+    {
+        uint64_t kn = 0;
+        if (tr->kind == 1 || tr->kind == 2 || tr->kind == 4 || tr->kind == 8 || tr->kind == 9)
+            keys[n++] = tr->a;
+        else if (tr->kind == 3 && tr->a < activeSatCount && missionRosterBatches((int)tr->a, t, keys[0], kn, m))
+            n = 1;
+    }
+    else if ((uint32_t)idx >= activeSatCount && (uint32_t)idx < poolIdx0())
+    {
+        if (const uint64_t owner = launchSlotOwner((uint32_t)idx - activeSatCount, mu))
+            keys[n++] = owner / 2;
+    }
+    else if ((uint32_t)idx < activeSatCount && rosterFateAt((uint32_t)idx, t) == 0 && missionRosterBatches(idx, t, keys[1], keys[0], m))
+        n = 2;
+    if (!n)
+        return true;
+    want = keys[0];
+    std::vector<LaunchImpl::ToBuild> need;
+    for (int i = 0; i < n; ++i)
+    {
+        if (L.batches.find(keys[i]) != L.batches.end())
+            continue;
+        int plane = 0, b = 0;
+        int64_t k = 0;
+        batchKeyDecode(keys[i], plane, k, b);
+        if (plane >= 0 && plane < (int)L.planes.size()) // (missionBatch has none for another either)
+            need.push_back({keys[i], plane, k, b, progLifeS(L.cat.programs[L.planes[(size_t)plane].prog], (double)launchLifeScale)});
+    }
+    return need.empty() || LaunchImpl::builtByUpJob(*this, L, need);
 }
 
 bool SatelliteSim::missionSubjectOfIndexRaw(int idx, MissionSubject &out)
@@ -17803,7 +17885,7 @@ bool SatelliteSim::missionJump(const MissionSubject &s, int dir, int index, std:
     char b[200];
     snprintf(b, sizeof(b), tx(Txt::FmtInS2), m.label.c_str(), m.lead, msFmtRel(m.t - s.ms.front().t).c_str());
     msg = b;
-    infoMissionWall_ = followMissionWall_ = -1e300; // the readouts refresh now
+    infoMission_.wall = followMission_.wall = -1e300; // the readouts refresh now
     return true;
 }
 
