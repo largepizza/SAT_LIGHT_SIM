@@ -313,6 +313,8 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   hard limit a frame, not finished.
 - **A satellite's model** is drawn from 3 km on (`gpu models <m> [shadowed=<n>]`, `phoneModels_`; its size there is the fade-in size, fully there at half
   the distance), the nearest two with a shadow map; the followed one, rockets and pads as everywhere. Farther out it is the point, which has the object's size.
+  Its point goes as the model comes. What the point's shader cannot know is which part of the light is a glint: `evalInstance` works that out for the ones
+  bright enough for a star too (`Job::star`), so a glint keeps its star down to about 2 km, and a satellite in plain sunlight does not turn into one at 3 km.
 - **What costs a phone** (an S22, `trace=2`, ms a pass, S22_run16): the composite 97-341, the sky 152, the orbit pass 52, the haze volume 45,
   34 for an engine-light pass with no engine in sight, 15 weather dispatches of 7. A pass costs 3-4 ms there whatever it
   does, so a pass first asks whether anything of it can show:
