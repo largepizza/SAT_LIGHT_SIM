@@ -144,8 +144,8 @@ void SatelliteSim::writeTerrainGroundSets(VkDevice dev)
 }
 
 // Phones only: Potato's sky (sat_sky_minimal.frag) draws the smooth Earth from the global maps and reads none of the ground
-// near the eye, which is 317 MB of images and up to 30 MB of tiles a place. It is held only while something draws it; the
-// heights on the CPU are then the global map's, as before a place's first tile.
+// near the eye, which is 317 MB of images and up to 30 MB of tiles a place. It is held only while something draws it; without
+// it the CPU alone has the heights under the eye (updateEyeGround).
 bool SatelliteSim::groundWanted() const
 {
     return !phone::active() || !potatoSkyOn() || renderScaleNow < 0.999f;   // (below the full scale Potato draws the full sky)
@@ -155,9 +155,20 @@ void SatelliteSim::setGroundHeld(VulkanContext &ctx, bool held)
 {
     ctx.drainFrames();
     const float was = cpuTerrainHeightM(obsLatDeg, obsLonDeg);
+#if SAT_TERRAIN_STREAM
+    // The heights under the eye stay when the ground goes (updateEyeGround goes on with them): it does not move.
+    std::vector<std::pair<TsSlot *, TsSlot>> stay;
+    for (int k = 0; !held && k < kTsZooms; ++k)
+        for (TsSlot &s : tsSlots[k])
+            if (const glm::dvec2 at = tsEyeTile(k); s.ready && std::abs(s.x + 0.5 - at.x) < 1.0 && std::abs(s.y + 0.5 - at.y) < 1.0)
+                stay.emplace_back(&s, std::move(s)), stay.back().second.want = -1;
+#endif
     destroyTerrainGround(ctx);
     tcGroundHeld_ = held;
     createTerrainGround(ctx);   // (every tile slot empty)
+#if SAT_TERRAIN_STREAM
+    for (auto &[to, s] : stay) *to = std::move(s);
+#endif
     writeTerrainGroundSets(ctx.device);
     tcAnchorValid = false;      // (every level baked anew)
     if (!held)
@@ -363,7 +374,7 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
     if (!tcGroundHeld_)
     {
 #if SAT_TERRAIN_STREAM
-        dropGroundTiles();
+        updateEyeGround(glm::normalize(glm::dvec3(obsDirF)));
 #endif
         return;
     }

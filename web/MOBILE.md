@@ -521,6 +521,11 @@ the screen with no point of light in it. Two faults:
     "ground under the eye: X m (graphics card), Y m (elevation map)".
 - **Potato after another mode**: Potato makes no haze volume, and below 100% it is drawn by the full sky's shader, which went on
   reading the last one: from orbit into Potato, a black sky by day. `skyAp.x` is 0 there on a phone (on the desktop the fault remains).
+- **Potato holds no streamed ground on a phone** (the owner, 2026-12-25; `groundWanted`), but the eye stands on the real one: `updateEyeGround`
+  fetches the heights under it alone (zoom 10, and 13 near the ground or 11 above 500 m; neighbours only near a tile's edge), for the program
+  only: 0.1-0.5 MB a place, 128 KB of memory a tile, no picture, nothing for the graphics card. Without them the height came from the 18-km map:
+  173 m at San Francisco's shore. A tile that comes in moves the eye by the difference (`keepEyeOverGround`); a look-up's height is
+  set anew over it (`lookupOnGround`). Without a connection the 18-km map stays, and the eye is put right when the tiles come (asked for again every 3 s).
 - **`?earthtest=1`** (`page/earthtest.js`): the app goes through seven views by itself and logs one line per link, `ok`, `WRONG`,
   `MISSING` or `DIFFERS` (streamed: other tiles than the PC's), with a small picture of each view. First whether the device keeps the
   sky's combination of targets and the resolve's writes at all, then the sky pass's colour and depth, the resolve's, the maps, the

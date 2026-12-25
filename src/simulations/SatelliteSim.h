@@ -8315,7 +8315,10 @@ private:
     void createTerrainStream(VulkanContext &ctx);
     void destroyTerrainStream(VulkanContext &ctx);
     void updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, int finest, GpuTerrainClip &u);
-    void dropGroundTiles();
+    void updateEyeGround(const glm::dvec3 &up);
+    glm::dvec2 tsEyeTile(int k) const;
+    void tsAsk(int k, int si, int x, int y);
+    void tsTake(TsSlot &s, const TsTile &t);
     void keepEyeOverGround(float was, float now);
     bool tsGroundNew_ = false; // the ground was brought in and no tile is under the eye yet: its height is over the global map's
     bool terrainStreamHeightM(double latDeg, double lonDeg, float &out) const;
@@ -9779,7 +9782,7 @@ private:
     float harnessEyeAgl_ = 0.0f, harnessEyeOff_ = 0.0f, harnessEyeLat_ = 0.0f, harnessEyeLon_ = 0.0f;
     bool harnessHoldsAgl() const
     {
-        return harnessEyeAgl_ > 0.0f && obsHeightOffset == harnessEyeOff_ && obsLatDeg == harnessEyeLat_ && obsLonDeg == harnessEyeLon_;
+        return harnessEyeAgl_ > 0.0f && obsHeightOffset == harnessEyeOff_ && std::abs(obsLatDeg - harnessEyeLat_) < 1e-4f && std::abs(obsLonDeg - harnessEyeLon_) < 1e-4f;
     }
     static constexpr float kHarnessSettleDt = 0.5f;
     // `camera track`: re-aim every frame. 0 off, 1 selection, 2 sun, 3 moon, 4 planet.
@@ -10472,6 +10475,8 @@ private:
     void placeSearch(const std::string &query, int most, std::vector<PlaceHit> &out); // best first
     void placeGo(const PlaceHit &hit);
     void placeGoTo(double lat, double lon, float floorM, float aglM);
+    bool lookupOnGround(float now);
+    float lookupEye_ = -1.0f;                  // the eye's height as the last look-up set it
 
     // ── ECI → ENU rotation (updated each frame in updatePositions) ────────────
     // Encodes the surface-fixed observer's local frame in ECI coordinates.

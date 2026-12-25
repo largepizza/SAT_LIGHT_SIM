@@ -481,6 +481,7 @@ void SatelliteSim::placeGoTo(double lat, double lon, float floorM, float aglM)
     obsHeightOffset = std::max(P.lookupFloorM, cpuTerrainHeightM(obsLatDeg, obsLonDeg)) + P.lookupAglM;
     lookupLat_ = obsLatDeg;
     lookupLon_ = obsLonDeg;
+    lookupEye_ = obsHeightOffset;
     lookupGroundFrames_ = 4;
     skyTaaHistValid = false; // a cut: nothing temporal may carry the old view into this one
     cv2HistoryValid = false;
@@ -551,6 +552,16 @@ std::string SatelliteSim::placeNameAt(const glm::dvec3 &dirEcef)
     return s;
 }
 
+// A tile brought the real ground (now) under an eye that still stands where a look-up put it: the height is the look-up's own over
+// that ground. (Moved by the difference instead, an observatory's, which comes from its known elevation, would go wrong by it.)
+bool SatelliteSim::lookupOnGround(float now)
+{
+    if (!places_ || obsHeightOffset != lookupEye_ || std::fabs(obsLatDeg - lookupLat_) >= 1e-4 || std::fabs(obsLonDeg - lookupLon_) >= 1e-4)
+        return false;
+    obsHeightOffset = lookupEye_ = std::max(places_->lookupFloorM, now) + places_->lookupAglM;
+    return true;
+}
+
 void SatelliteSim::placesTick(float dt)
 {
     if (lookupNotFoundT_ > 0.0f)
@@ -561,7 +572,7 @@ void SatelliteSim::placesTick(float dt)
     // the altitude. Skipped if the observer moved off in the meantime.
     if (lookupGroundFrames_ > 0 && --lookupGroundFrames_ == 0 && harnessGpuGroundValid() && places_ &&
         std::fabs(obsLatDeg - lookupLat_) < 1e-4 && std::fabs(obsLonDeg - lookupLon_) < 1e-4)
-        obsHeightOffset = std::max(places_->lookupFloorM, terrainFrameMapped[1]) + places_->lookupAglM;
+        obsHeightOffset = lookupEye_ = std::max(places_->lookupFloorM, terrainFrameMapped[1]) + places_->lookupAglM;
 
     // The nearest-place label: at most 4 times a second, and only once the observer moved ~20 m (or jumped).
     nearestPlaceAge_ += dt;

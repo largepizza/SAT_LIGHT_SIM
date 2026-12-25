@@ -218,7 +218,7 @@ json patchFor(const std::string &dotted, const json &value)
 const char *kHelp =
     "wait <frames> [maxs=2] | wait seconds <s> | wait settle [frames] [maxs=2] [ground=15] | wait settle auto [max=160] [min=40] [thr=0.1] [hold=4] [noise=1.5] [maxs=2] | wait terrain [maxs=30]; "
     "time [set <iso>|add <s>|sun <el deg|noon|midnight> [rising|setting]|pause|play|scale <label>|reverse on/off]; "
-    "observer lat= lon= [agl=|alt=]; beams [list|vol] | beams go [rank=] [dist_km=] [bearing=] [agl=|alt=] [look=site|up|none]; snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]; report list [dir] | report info <issue dir> | report load <issue dir> [shot=1] [settings=on|off] [clamp=on] [trail=on|off] | report shot [note] [new=1] [title=] [bar=1] | report mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | report export [issue]; drift [default] [phase=] [rate=]; intro [state|play [at=<s>] [bench=1] [first=1]|skip|notice off]; camera [az= el= fov= roll=] | camera look|track <sun|moon|sel|planet name|off>; "
+    "observer lat= lon= [agl=|alt=] | observer place=<name>; beams [list|vol] | beams go [rank=] [dist_km=] [bearing=] [agl=|alt=] [look=site|up|none]; snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]; report list [dir] | report info <issue dir> | report load <issue dir> [shot=1] [settings=on|off] [clamp=on] [trail=on|off] | report shot [note] [new=1] [title=] [bar=1] | report mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | report export [issue]; drift [default] [phase=] [rate=]; intro [state|play [at=<s>] [bench=1] [first=1]|skip|notice off]; camera [az= el= fov= roll=] | camera look|track <sun|moon|sel|planet name|off>; "
     "select sat <i> | select const <name> [n=<k>] | select planet <name> | select star <name> | select moon | select none; trace [refine=0|1] [at=<t>] [sweep=<s>] [step=0.02] [above=-5] [export=1]; follow [off] [offset=x,y,z]; track [on|off]; viewer [aim=free|observer|toward|sun] [light=live|studio] [glare=on|off] [shadows=on|off] [dist=<radii>]; "
     "lobex [open|close] [sat=<i>|selected] [colour=lobe|mag|shadow] [sun=|earth=|occ=|auto=on|off] [range=<b>,<f>] [lobe=<n>|none] [pointer=<lon>,<lat>|off] [grid|sunmark|you|earthmark|glints|trail=on|off] [tint=on|off] [look=you|sun|<lon>,<lat>]; "
     "satstats [state|open|close|sweep <night|24h|solstice|live>|pin [clear]|export <csv|json>] [mag=<v>] [elev=0|10|20|30] [mode=phys|sky] [group=const|cat] [inst=rubin|wide|deep|allsky] [tab=counts|time|dist] [metric=counts|trails|nsb] [xaxis=time|sun]; "
@@ -1724,6 +1724,14 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     // ── observer ────────────────────────────────────────────────────────────────
     if (n == "observer")
     {
+        if (c.has("place"))     // as the search field goes there: its height follows the ground as it comes in
+        {
+            std::string went;
+            if (!lookupPlace(c.str("place"), &went))
+                fail("observer: no place '" + c.str("place") + "'");
+            r["message"] = "at " + went;
+            return Status::Done;
+        }
         // agl > 0 finishes a frame later: the GPU's ground at the new position (DEM + detail, what
         // the renderer stands on) replaces the CPU's coarse estimate.
         if (a.frame > 0)
@@ -1773,6 +1781,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 a.scratch["agl"] = agl;
                 return Status::Pending;
             }
+            // (No GPU's ground: a tile that arrives later moves the eye with the ground under it, keepEyeOverGround.)
+            harnessEyeAgl_ = agl, harnessEyeOff_ = obsHeightOffset, harnessEyeLat_ = obsLatDeg, harnessEyeLon_ = obsLonDeg;
         }
         obsTerrainH = cpuTerrainHeightM(obsLatDeg, obsLonDeg);
         r["lat_deg"] = obsLatDeg;

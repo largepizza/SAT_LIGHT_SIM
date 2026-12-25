@@ -9,7 +9,7 @@ On a phone (the browser build; a PC is unchanged):
   the eye round the satellite. With the gyroscope off, Go to is as on a PC.
 - **No Kessler event** (the Sun's Fury, breakups, debris, tracker, notice, bookmarks), also when the date passes the Fury. All constellations stay on, whole.
 - **No photo mode**; the menu's "HQ photo", a picture of the screen, stays.
-- **Potato has no streamed ground**: neither terrain tiles nor satellite pictures are loaded for it.
+- **Potato has no streamed ground**: neither terrain tiles nor satellite pictures are loaded for it, only the heights under the eye (0.1-0.5 MB a place).
 
 ## History
 2026-12-25: decided by the owner for the first phone version.
