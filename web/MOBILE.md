@@ -47,6 +47,16 @@ The same phone with `mobile/boot`'s memory work (ee898a95), log `E:/mobiletmp/ph
   `deviceRecommendedBootMode`): find the caller in the interface and cache it.
 - "Tried to spawn a new thread, but the thread pool is exhausted", at the first frame.
 
+The same phone with this branch at df583f9b, `?earthtest=1&trace=1`, log `phone_2026-12-25T04-49-15-282Z.log` in the same folder:
+
+- **Sky and ground are drawn** in all seven views, and every link from the elevation to the picture is alive (the "day" view's
+  ground pictures differ from the PC's numbers because their tiles were still arriving).
+- Median frame, settled: Planetarium 92-105 ms, from orbit 200-245, Potato 43-47. Program 1,115 MB. The touch controls have to work
+  at ten frames a second, not at 30.
+- **Both plain visits after it, same log, lost the graphics device** (`VK_ERROR_DEVICE_LOST` in a submit): one after 100 s of frames of
+  1.7-1.8 s in Planetarium, one after 180 s at 180-600 ms, each on a frame of about 2 s. The frame's cost is the open problem.
+- The log says a few times that two bindings share a sampler but the app binds two different ones: not looked into.
+
 ## The interface
 
 `SatelliteSimPhoneUI.cpp`, in place of the corner panels, the popups and the selection's panel; the hooks in
@@ -58,18 +68,27 @@ The same phone with `mobile/boot`'s memory work (ee898a95), log `E:/mobiletmp/ph
 - **Who has a finger.** `uiAt()` asks last frame's layout whether anything pressable, a sheet or a window is there; the
   gesture code marks the touch `ui` from it. `UIRenderer::touchFrame` then turns that finger into Clay's pointer: the press
   is held back until the finger lifts on the spot (a tap), an up-and-down move scrolls, or pulls the sheet that claimed it
-  (`touchClaim`), and a sideways move starts on a `TouchZone::Slide` (sliders). `TouchZone::Press` presses at once. The
-  stick and the climb, boost buttons own their fingers (`touchOwn`), so any number of them work beside a finger that looks.
+  (`touchClaim`), and a sideways move starts on a `TouchZone::Slide` (sliders). `TouchZone::Press` presses at once.
+- **Fingers are followed by their events, not by where they are now** (`UiFinger`). At ten frames a second a whole swipe fits
+  between two frames: read by position it was a tap where it ended. The frame a finger lands in decides nothing; a finger
+  that is gone already stays for the frame or two its movement takes; its speed comes from the events' own times.
+- **The stick and the climb, boost, gyroscope buttons** (`phoneHolds`) own their fingers (`touchOwn`), beside a finger that looks.
+  What a finger holds is decided once, where it lands, against the controls as they were last drawn, and **the controls stand
+  still while one is held**: moved from under a thumb, the stick read a push nobody made. Flying does not call the bar back.
+- **A selection made while flying shows as the name at the top only**, no sheet: its peek would lift the controls. A tap there opens it.
 - **At rest** the time bar and the menu button fade 5 s after the last touch. A tap on empty sky closes the sheet, else
   hides or brings back everything: whoever picks in the sky calls `phoneSkyTap(picked)`. It goes by how the bar stood when the
   finger came down (a tap is known 0.3 s late). A tap where the faded bar was brings it back and picks nothing.
 - **The sheet** has one page at a time (menu, places, time, view, constellations, selection) and three heights; a flick goes
   to the next one, a downward flick at peek closes it. It is at the bottom in portrait, at the right in landscape. A new
-  selection opens its page at peek; closing that leaves a chip with the name.
+  selection opens its page at peek, its buttons at the top; closing that leaves a chip with the name. At peek the page is at its start again.
 - **Windows** (Settings, Missions, ...) cover the screen with a back button; the one opened last is on top
   (`PhoneUi::stack`). `phoneBack()` closes the topmost thing and says whether there was one: the phone's Back button calls it.
+  An event's card comes first (`eventWinBack`: a question is answered No).
 - **Sizes.** `touchMin(v)` makes a control 44 high; `phoneTarget()` inside an element reports it as pressable, and
-  `tools/harness/ui_phone.py` fails anything smaller, overlapping, cut or off the screen at the four sizes.
+  `tools/harness/ui_phone.py` fails anything smaller, overlapping, cut or off the screen, a command that failed, and a
+  view without the target it is named for (`SHOWS`): it once passed 502 views of which some showed another page. `--sizes 780x300` is
+  Chrome's window on its side.
 - **Lists.** A drag scrolls the list under the place the finger came down, wherever the finger goes. A box that contains a
   scroll view must not be clipped vertically itself (`PhSheet`): Clay then gives the inner one its full height and nothing scrolls.
   Boxes that only cut their text are taken out of Clay's hit list before a drag (`UIRenderer::beginFrame`), or a row's name would hold its list still.
@@ -95,10 +114,12 @@ view) and `UIRenderer::touchFrame` (the UI). `src/PhoneInput.h` is what those fi
 - **No FPS mode**: `fpsSet` refuses it while phone mode is on; there is no pointer to capture.
 - **The attitude.** `attitudeFrom(alpha, beta, gamma, screen angle)` gives the picture's axes on the ground (x east, y north, z up).
   `phone::checkAttitude` (harness `touch check`) holds 13 cases worked out by hand and all four screen angles over the sphere;
-  a wrong sign of the screen angle turns the picture over and fails it. The compass is believed below 20 km over the ground; higher up,
+  a wrong sign of the screen angle turns the picture over and fails it. A drag beside it takes the heading from the rolled
+  picture (`touchGrab`): a hand holds a phone a few degrees askew, and 10 of them sent the view 30 off. The compass is believed below 20 km over the ground; higher up,
   or without one, the heading the view had is kept and the phone's turns count from there. A drag moves the heading only. The
   filter is slow for noise (0.1 s, longer when zoomed in) and quick for a turn, so the picture is under a degree behind in a slow turn, one or two in a fast one.
-  Follow and Go to's hold on their object win over the sensor.
+  Follow and Go to's hold on their object win over the sensor. A sensor silent for 3 s is turned off with a word (`kGyroWaitS`; not
+  while iOS asks), or the button would stay lit over a view that no longer turns.
 - **Permissions.** iOS asks for the sensor from a tap: `touchend` asks again if the app's own request came a frame too late. In a
   page inside another page (itch.io) the outer one must allow `accelerometer; gyroscope; magnetometer`.
 - **Back** closes what is open, then leaves Go to, Track and the selection, and only then says "Back once more to leave". It takes a
@@ -189,6 +210,10 @@ own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A 
   35 MB. The page drops a file 1 s after its last reader, so each lookup used to fetch and unpack 28 MB again.
 - **The start** works beside the page's thread where it can: the Earthshine tables from `main()` on, the Kessler world after the
   first frame (as after a player's breakup). No pipeline-cache file: its key read every shader, 17 MB, twice.
+- **Asking for a pipeline early never waits** (`vkwReady`): it builds beside the page also after the first frame. The open sky's
+  shaders and the satellites' surroundings (`SatEnvProbes`) are the warm-up's last round, behind the running app: built on the spot they
+  held one frame of a first visit for 1.0-1.4 s on a PC (2.4 s on the S22), and the first look at a satellite for 2.2-6 s. A shader
+  in no round counts as there (`webPipelineMade`), so what a phone's mode draws with has to be in one.
 - **Every step has a name on the loading screen**; a new slow step in `init` needs its own `bootStatus`.
 - `files.js` fetches ahead in the order of `first.json`; two lanes take the small files alone, or 400 of them wait behind the maps.
 
@@ -197,7 +222,8 @@ own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A 
 `page/diag.js` writes each step as it begins to localStorage (step, seconds, memory, the shaders being built, the device and its limits).
 If the last visit neither got through nor was left, the next one shows where it stopped before it loads anything, with **Copy
 details**, **Start** and **Safe start** (Potato, one session). `?diag=1` always shows the last visit's notes, `?diag=0` never.
-Nothing is sent. Tested by crashing a tab (DevTools `Page.crash`) in Chrome on Windows. In
+Nothing is sent. A lost graphics device or a full memory shows a page with **Start again**, and the notes then hold 'stopped', which
+leaving the page does not overwrite. Tested by crashing a tab (DevTools `Page.crash`) in Chrome on Windows. In
 a frame of another site (itch.io) the browser may refuse the copy: the text is then selected, for its own Copy.
 
 ## Trying it on a phone

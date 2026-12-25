@@ -524,13 +524,28 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
             addLabel(mitLabDiagRuns, mitLabDiagQuads, 6.0f, 5.0f,
                      is30 ? "SIDE PROFILE | 30 DEG SHELL" : "SIDE PROFILE | SSO X-RING", true);
             addLabel(mitLabDiagRuns, mitLabDiagQuads, 6.0f, cy + 16.0f, "SUN");
+            const glm::vec4 glintCol = glintClear ? glm::vec4(0.06f, 0.22f, 0.14f, 0.85f) : glm::vec4(0.32f, 0.10f, 0.08f, 0.85f);
+            if (phone::active() && dw < 230.0f)
+            {
+                // A phone upright: half the width, larger type. The numbers go beside the nadir line, under the satellite, the
+                // verdict on its other side, NADIR under the limb.
+                const auto wide = [&](const char *s) { return ui.textAdvance(s, (int)strlen(s), labelFs, false); };
+                const char *rows[3] = {msStr("Pitch %.0f deg", pitchDeg), msStr("Tilt %.0f deg", tiltDeg), msStr("Floor %.0f deg", floorDeg)};
+                for (int i = 0; i < 3; ++i)
+                    addLabel(mitLabDiagRuns, mitLabDiagQuads, std::max(cx + 6.0f, dw - 6.0f - wide(rows[i])), cy + 17.0f + 16.0f * i, rows[i], true);
+                addLabel(mitLabDiagRuns, mitLabDiagQuads, 6.0f, cy + 33.0f, "GLINT", true, glintCol);
+                addLabel(mitLabDiagRuns, mitLabDiagQuads, 6.0f, cy + 49.0f, glintClear ? "LIMB CLEAR" : "TO EARTH", true, glintCol);
+                addLabel(mitLabDiagRuns, mitLabDiagQuads, cx - 0.5f * wide("NADIR"), earthY + 1.0f, "NADIR");
+            }
+            else
+            {
             addLabel(mitLabDiagRuns, mitLabDiagQuads, cx + 4.0f, earthY - 14.0f, "NADIR");
             addLabel(mitLabDiagRuns, mitLabDiagQuads, dw - 76.0f, 22.0f, msStr("Pitch %.0f deg", pitchDeg), true);
             addLabel(mitLabDiagRuns, mitLabDiagQuads, dw - 76.0f, 37.0f, msStr("Tilt %.0f deg", tiltDeg), true);
             addLabel(mitLabDiagRuns, mitLabDiagQuads, dw - 76.0f, 52.0f, msStr("Floor %.0f deg", floorDeg), true);
             addLabel(mitLabDiagRuns, mitLabDiagQuads, dw - 96.0f, dh - 26.0f,
-                     glintClear ? "GLINT: LIMB CLEAR" : "GLINT -> EARTH", true,
-                     glintClear ? glm::vec4(0.06f, 0.22f, 0.14f, 0.85f) : glm::vec4(0.32f, 0.10f, 0.08f, 0.85f));
+                     glintClear ? "GLINT: LIMB CLEAR" : "GLINT -> EARTH", true, glintCol);
+            }
         }
         else
         {

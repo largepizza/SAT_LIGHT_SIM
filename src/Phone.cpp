@@ -17,6 +17,7 @@ extern "C"
     void webPhoneInsets(float *ltrb);     // framebuffer pixels
     void webPhonePoll();                  // the page's waiting events, through phone::push and phone::feedAttitude
     int webPhoneGyro(int on);             // 0: this browser has none
+    int webPhoneGyroPending();
     void webPhoneKeyboard(int on);
     void webPhoneBuzz(int ms);
     int webPhoneBack();
@@ -215,6 +216,7 @@ std::string checkAttitude(double *worstDeg)
 #ifdef __EMSCRIPTEN__
 bool requestGyro() { return webPhoneGyro(1) != 0; }
 void releaseGyro() { webPhoneGyro(0); dropAttitude(); }
+bool gyroPending() { return webPhoneGyroPending() != 0; }
 void setKeyboard(bool wanted) { static bool was = false; if (wanted != was) webPhoneKeyboard(wanted); was = wanted; }
 void buzz(int ms) { webPhoneBuzz(ms); }
 bool backPressed() { return webPhoneBack() != 0; }
@@ -228,6 +230,7 @@ std::vector<TypedKey> takeTyped()
 #else
 bool requestGyro() { return g_attValid; }       // (only the harness's `touch attitude` feeds one here)
 void releaseGyro() {}
+bool gyroPending() { return false; }
 void setKeyboard(bool) {}
 void buzz(int) {}
 bool backPressed() { return false; }

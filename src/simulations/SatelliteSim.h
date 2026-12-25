@@ -10193,6 +10193,7 @@ private:
     std::vector<uint8_t> bmThumbPixels_;  // the captured thumbnail (RGBA, kBmThumbW x kBmThumbH), uploaded in buildUI
     std::string bmThumbPixelsFor_;
     std::string bmDeleteArmed_, bmStatus_;
+    std::string bmUpdateArmed_;      // on a phone Update asks once more, as Delete does
     int bmDeletePending_ = -1;            // the window's Delete / Add, applied by the next bookmarkTick (before any
     bool bmAddPending_ = false;           // layout: Clay keeps pointers into bookmarks_ until the frame is recorded)
     bool bmRestorePending_ = false;       // "Restore default bookmarks", applied the same way (it grows the vector)
@@ -10987,7 +10988,7 @@ private:
     double touchGrab(const glm::vec2 &p0, double f0, const glm::vec2 &p1, double f1, bool headingOnly);
     void touchFly(const glm::vec2 &dPx);
     void touchOrbit(const glm::vec2 &dPx);
-    void touchTap(const glm::vec2 &p);
+    void touchTap(const glm::vec2 &p, double now);
     void touchLongPress(const glm::vec2 &p);
     void touchGyro(float dt);
     std::string touchPick(const glm::vec2 &p);
@@ -11230,6 +11231,7 @@ private:
     void eventWinOnSkyWatch(const sky::Event &e);       // skyEventWatch: the Watch landed on an event
     void eventWinTakenTo(const char *id, double tNear); // a Watch / the warning's third option landed on row `id`
     void eventWinOpen(const EvOcc &o, const char *how);
+    bool eventWinBack();                                // the phone's Back
     void eventWinChoose(int choice);                    // the button (1 = acknowledge / Yes, 2 = No, 3 = the Sun)
     void eventWinMomentsOf(int def, std::vector<EvOcc> &out) const; // every known moment of a row
     void eventWinMomentsTick(double now);               // the moments' worker (lunar eclipses by range)
@@ -12172,6 +12174,10 @@ private:
     bool phoneBack();                  // the phone's Back: closes one thing; false: nothing was open
     bool phoneWindowRect(WindowChrome &chrome); // buildResizableWindow: fills the screen; false: another window is over it
     void phoneOpenPage(int page);
+    void phoneHolds(UIRenderer &ui);   // which fingers are on the flying controls
+    bool phoneFlying() const;          // a finger is
+    bool phoneSelOpens();
+    bool phoneCovered() const;         // a sheet or a window is over the picture
     bool phoneCommand(const std::string &what, std::string &msg);   // harness `ui phone ...`
     nlohmann::json phoneState();
     void phoneTarget() const;          // the open element can be pressed (phone mode): tools/harness/ui_phone.py checks its size

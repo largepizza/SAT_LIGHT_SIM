@@ -136,6 +136,7 @@ EM_JS(double, vkw_phone_field, (int i), { const e = Module.phoneIn.cur; return i
 EM_JS(int, vkw_phone_tilt, (), { const g = Module.phoneIn.gyro; return g.now ? 1 + g.now[3] : 0; });
 EM_JS(double, vkw_phone_angle, (int i), { const g = Module.phoneIn.gyro; return i < 3 ? g.now[i] : screen.orientation?.angle ?? ((window.orientation || 0) + 360) % 360; });
 EM_JS(int, vkw_phone_gyro, (int on), { return Module.phoneIn.gyro.set(!!on); });
+EM_JS(int, vkw_phone_gyro_pending, (), { const g = Module.phoneIn.gyro; return g.on && !g.asked && !g.refused ? 1 : 0; });
 EM_JS(void, vkw_phone_keyboard, (int on), { Module.phoneIn.keyboard(!!on); });
 EM_JS(void, vkw_phone_buzz, (int ms), { navigator.vibrate?.(ms); });
 EM_JS(int, vkw_phone_back, (), { const p = Module.phoneIn, b = p.back; p.back = 0; return b ? 1 : 0; });
@@ -167,6 +168,7 @@ void webPhonePoll()
     else phone::dropAttitude();
 }
 int webPhoneGyro(int on) { return webPhoneActive() ? vkw_phone_gyro(on) : 0; }
+int webPhoneGyroPending() { return webPhoneActive() ? vkw_phone_gyro_pending() : 0; }
 void webPhoneKeyboard(int on) { if (webPhoneActive()) vkw_phone_keyboard(on); }
 void webPhoneBuzz(int ms) { vkw_phone_buzz(ms); }
 int webPhoneBack() { return webPhoneActive() ? vkw_phone_back() : 0; }
