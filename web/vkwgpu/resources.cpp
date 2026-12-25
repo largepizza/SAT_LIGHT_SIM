@@ -377,11 +377,23 @@ static void farFields(std::string &t)
     out.append(t, from, end + 1 - from);
     t = std::move(out);
 }
+// The converter's limit on every loop (LOOP_CAP in web/tools/build_shaders.py: 1048576 turns) is there for the compiler; a phone
+// that got a loop's own end wrong would run them all, in one pass, and lose the device. 16384 is more than any loop takes there
+// (the most: a list's points over its workgroups). VKWGPU_CAP sets another. The text keeps its length.
+static void capLoops(std::string &t)
+{
+    static const std::string cap = getenv("VKWGPU_CAP") ? getenv("VKWGPU_CAP") : "16384";
+    if (!light() || cap.size() > 7) return;
+    static const char k[] = "32(1048576)";
+    for (size_t at = 0; (at = t.find(k, at)) != std::string::npos; at += sizeof k)
+        if (at > 3 && !t.compare(at - 3, 2, "< ")) t.replace(at + 3, 7, cap + std::string(7 - cap.size(), ' '));
+}
 static std::shared_ptr<Module> parseModule(const char *text, size_t n)
 {
     auto m = std::make_shared<Module>();
     m->code.assign(text, strnlen(text, n));
     farFields(m->code);
+    capLoops(m->code);
     if (!caps.float32Filterable) readFloat32ByHand(m->code);
     const std::string &t = m->code;
     size_t i = 0;

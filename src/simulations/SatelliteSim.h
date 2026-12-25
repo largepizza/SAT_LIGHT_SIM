@@ -1979,8 +1979,9 @@ struct CitySpritePC {
     float innerM, weight, twinkleRate, pixAng, startFootM;
     glm::vec4 lampMix;   // x = the place's LED share - 0.55 (the ground's offset at the regional mean), y = its cool-white share
                          // z = the lights mirrored in water (0 none, 1 with the direct ones, 2 this level for them alone), w = their innerM
+    glm::vec4 view{0.0f, 0.0f, 0.0f, -1.0f}; // the view's axis (ENU) and half angle; w < 0: no cull (city_sprites.comp)
 };
-static_assert(sizeof(CitySpritePC) == 80, "CitySpritePC must match city_sprites.comp");
+static_assert(sizeof(CitySpritePC) == 96, "CitySpritePC must match city_sprites.comp");
 
 // Launch pads drawn on the ground (2026-10-19; cloud_params.glsl PAD_MAX must match).
 static constexpr int kMaxPadsGpu = 12;
@@ -8401,6 +8402,8 @@ private:
     VkDescriptorSet flareBlurDescSet = VK_NULL_HANDLE;
     VkPipelineLayout flareBlurPipeLayout = VK_NULL_HANDLE;
     VkPipeline flareBlurPipeline = VK_NULL_HANDLE;
+    VkPipeline flareTwoPipe_[2] = {}; // a phone's: flare_blur_two.comp across, then down (one image read, the other written)
+    void writeFlareBlurSet(VulkanContext &ctx);
     // Stage 3 (composite): own tiny descriptor set — one COMBINED_IMAGE_SAMPLER binding
     // (flareScratchImg, sampled directly in VK_IMAGE_LAYOUT_GENERAL — legal, and this image is
     // small enough that skipping a layout-transition barrier costs nothing measurable). Targets

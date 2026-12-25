@@ -1158,14 +1158,7 @@ void SatelliteSim::recreateFlareTargets(VulkanContext &ctx)
     createFlareResources(ctx);
     createFlarePipelines(ctx);
 
-    VkDescriptorImageInfo flareAInfo{VK_NULL_HANDLE, flareSourceView, VK_IMAGE_LAYOUT_GENERAL};
-    VkDescriptorImageInfo flareBInfo{VK_NULL_HANDLE, flareScratchView, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet flareBlurWrites[2] = {};
-    flareBlurWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, flareBlurDescSet, 0, 0, 1,
-                          VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &flareAInfo, nullptr, nullptr};
-    flareBlurWrites[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, flareBlurDescSet, 1, 0, 1,
-                          VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &flareBInfo, nullptr, nullptr};
-    frameSafeUpdateDescriptorSets(ctx.device, 2, flareBlurWrites, 0, nullptr);
+    writeFlareBlurSet(ctx);
 
     VkDescriptorImageInfo flareFinalInfo{flareSampler, flareSourceView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo glareAccumInfo{flareSampler, glareAccumView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -4459,15 +4452,18 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     {
         SatOccPC occPc{};
         occPc.sunDirECI = glm::vec4(sunDirECI, 0.0f);
-        if (phone::active()) // (a quarter of the satellites a frame, the others at their last share: -DOCC_KEEP)
+        // A quarter of the satellites a frame, the others at their last share while that is under a second of the sky's time
+        // old (-DOCC_KEEP): in one second a satellite overhead turns by about a degree to the eye.
+        if (phone::active())
         {
             const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
             const glm::dvec3 eye(obsECI);
             PhoneOcc &o = phoneOcc_;
             o.frame += std::abs(t - o.t) > 5.0 || glm::length(eye - o.eye) > 20000.0 ? 500u : 1u; // (a jump: every one anew)
             occPc.pad[0] = o.frame & 1023u;
-            occPc.pad[1] = phoneCullsOff() || std::abs(t - o.t) > 0.5 ? 1u : 4u;
-            occPc.pad[2] = 12u;
+            const uint32_t age = phoneCullsOff() ? 0u : (uint32_t)std::min(1.0 / std::max(std::abs(t - o.t), 1e-3), 12.0);
+            occPc.pad[1] = age >= 4u ? 4u : age >= 2u ? 2u : 1u;
+            occPc.pad[2] = age;
             o.t = t, o.eye = eye;
         }
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -4937,6 +4933,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         }
         const float startM = citySpriteMinRangeM(ctx);
         const bool mir = cityMirrorWanted(); // every level then: water mirrors the near lights too
+        if (phone::active() && !mir && !phoneCullsOff())
+        {
+            glm::vec3 axis;
+            float half;
+            phoneViewCone(axis, half);
+            cpc.view = glm::vec4(axis, half + 0.1f); // (0.1: a light just outside still glares into the picture)
+        }
         float prevR = 0.0f, prevAny = 0.0f;
         bool prevOn = false;
         for (int lv = 0; lv < kCitySpriteLevels; ++lv)
@@ -5210,6 +5213,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         bpc.direction = 0;
         bpc.mode = 0;
         bpc.streakGain = flareStreakGain * flareEyeAdaptGain; // horizontal gaussian: source->scratch
+        const bool two = flareTwoPipe_[0] && flareTwoPipe_[1] && !phoneCullsOff();
+        if (two) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, flareTwoPipe_[0]);
         vkCmdPushConstants(cmd, flareBlurPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(bpc), &bpc);
         vkCmdDispatch(cmd, gx, gy, 1);
 
@@ -5217,6 +5222,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                              0, 0, nullptr, 0, nullptr, 1, &flareBarrier);
 
+        if (two)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, flareTwoPipe_[1]);
+            vkCmdDispatch(cmd, gx, gy, 1);
+        }
+        else
+        {
         bpc.direction = 1;
         bpc.mode = 1; // vertical gaussian: scratch->source
         vkCmdPushConstants(cmd, flareBlurPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(bpc), &bpc);
@@ -5239,6 +5251,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         bpc.mode = 3; // wide vertical gaussian: scratch->source, added to the narrow glow (final result)
         vkCmdPushConstants(cmd, flareBlurPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(bpc), &bpc);
         vkCmdDispatch(cmd, gx, gy, 1);
+        }
 
         // Final result (flareSourceImg) is read by the composite draw's FRAGMENT shader later
         // this frame, in recordDraw().
@@ -10095,6 +10108,7 @@ void SatelliteSim::cleanup(VkDevice device)
     vkDestroyPipeline(device, flareSourcePipeline, nullptr);
     vkDestroyPipelineLayout(device, flareSourcePipeLayout, nullptr);
     vkDestroyPipeline(device, flareBlurPipeline, nullptr);
+    for (VkPipeline &p : flareTwoPipe_) vkDestroyPipeline(device, p, nullptr), p = VK_NULL_HANDLE;
     vkDestroyPipelineLayout(device, flareBlurPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, flareBlurDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, flareBlurDescLayout, nullptr);
@@ -17414,7 +17428,8 @@ void SatelliteSim::createFlareResources(VulkanContext &ctx)
                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                     flareSourceImg, flareSourceMem);
     // flareScratchImg: compute-only ping-pong target; also what stage 3 samples for the final composite.
-    ctx.createImage(flareExtent.width, flareExtent.height, VK_FORMAT_R16G16B16A16_SFLOAT,
+    // (a phone's holds two blurs, one under the other: flare_blur_two.comp)
+    ctx.createImage(flareExtent.width, flareExtent.height * (phone::active() ? 2u : 1u), VK_FORMAT_R16G16B16A16_SFLOAT,
                     VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                     flareScratchImg, flareScratchMem);
 
@@ -17565,22 +17580,35 @@ void SatelliteSim::destroyFlareResources(VkDevice device)
 // Two small, NEW descriptor sets this overhaul needs (flareSourcePipeline reuses the existing
 // descLayout/descSet directly — see createDescriptors()'s bindings 1/5/6/7 — since satVisibleBuf/
 // cloudTargetA/cloudTargetB/sceneDepthTex are exactly what it needs and already live there).
+void SatelliteSim::writeFlareBlurSet(VulkanContext &ctx)
+{
+    const VkDescriptorImageInfo a{flareSampler, flareSourceView, VK_IMAGE_LAYOUT_GENERAL}, b{flareSampler, flareScratchView, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w[4] = {};
+    for (uint32_t i = 0; i < 4; ++i)
+        w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, flareBlurDescSet, i, 0, 1,
+                i < 2 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, i % 2 ? &b : &a, nullptr, nullptr};
+    frameSafeUpdateDescriptorSets(ctx.device, 4, w, 0, nullptr);
+}
+
 void SatelliteSim::createFlareDescriptors(VulkanContext &ctx)
 {
     // ── Stage 2 (blur/streak compute): 2 STORAGE_IMAGE bindings ──────────────────────────────
-    VkDescriptorSetLayoutBinding blurBindings[2] = {
+    // (2, 3: the same two, read by a phone's flare_blur_two.comp)
+    VkDescriptorSetLayoutBinding blurBindings[4] = {
         {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
     };
     VkDescriptorSetLayoutCreateInfo blurLi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    blurLi.bindingCount = 2;
+    blurLi.bindingCount = 4;
     blurLi.pBindings = blurBindings;
     vkCreateDescriptorSetLayout(ctx.device, &blurLi, nullptr, &flareBlurDescLayout);
 
-    VkDescriptorPoolSize blurPs{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2};
+    const VkDescriptorPoolSize blurPs[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2}};
     VkDescriptorPoolCreateInfo blurPi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    blurPi.poolSizeCount = 1;
-    blurPi.pPoolSizes = &blurPs;
+    blurPi.poolSizeCount = 2;
+    blurPi.pPoolSizes = blurPs;
     blurPi.maxSets = 1;
     vkCreateDescriptorPool(ctx.device, &blurPi, nullptr, &flareBlurDescPool);
 
@@ -17590,14 +17618,7 @@ void SatelliteSim::createFlareDescriptors(VulkanContext &ctx)
     blurAi.pSetLayouts = &flareBlurDescLayout;
     vkAllocateDescriptorSets(ctx.device, &blurAi, &flareBlurDescSet);
 
-    VkDescriptorImageInfo flareAInfo{VK_NULL_HANDLE, flareSourceView, VK_IMAGE_LAYOUT_GENERAL};
-    VkDescriptorImageInfo flareBInfo{VK_NULL_HANDLE, flareScratchView, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet blurWrites[2] = {};
-    blurWrites[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                     flareBlurDescSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &flareAInfo, nullptr, nullptr};
-    blurWrites[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr,
-                     flareBlurDescSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &flareBInfo, nullptr, nullptr};
-    frameSafeUpdateDescriptorSets(ctx.device, 2, blurWrites, 0, nullptr);
+    writeFlareBlurSet(ctx);
 
     // ── Stage 3 (composite draw): 1 COMBINED_IMAGE_SAMPLER binding ────────────────────────────
     // Sampled directly in VK_IMAGE_LAYOUT_GENERAL — legal, and this image is small/short-lived
@@ -17745,6 +17766,14 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
             throw std::runtime_error("SatelliteSim: failed to create flare blur pipeline");
 
         vkDestroyShaderModule(ctx.device, mod, nullptr);
+        for (int i = 0; phone::active() && i < 2; ++i)
+        {
+            mod = ctx.loadShader(i ? "shaders/flare_blur_two_down.comp.spv" : "shaders/flare_blur_two.comp.spv");
+            ci.stage.module = mod;
+            if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &flareTwoPipe_[i]) != VK_SUCCESS)
+                throw std::runtime_error("SatelliteSim: failed to create the phone's flare blur pipelines");
+            vkDestroyShaderModule(ctx.device, mod, nullptr);
+        }
     }
 
     // -- Mesh-glint glare: the glint list, per-instance bright-region accum, glare_find + glare_finalize,

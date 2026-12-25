@@ -192,8 +192,13 @@ void main() {
                 // jitter, so re-reading seedDepthTex every frame shifts half-res silhouettes and strobes occluded
                 // city sprites; hold the previous frame's static terrain/sea/sky depth while still updating sun
                 // shadows and dynamic meshes below.
+#ifdef TD_STREAM   // (WebGPU: an image that is also read is copied whole before every dispatch, and only this debug mode reads it)
+                const bool holdSurface = false;
+                const vec2 prevD = vec2(0.0, 3.0);
+#else
                 const bool holdSurface = pc.quarterPass < -1.5;
                 vec2 prevD = holdSurface ? imageLoad(sceneDepth, coord).rg : vec2(0.0, 3.0);
+#endif
                 if (holdSurface && prevD.g < 2.5) {
                     if (prevD.r < 0.5 * kNoSurfaceT && prevD.g < 2.2)
                         tHit = min(prevD.r, tExit);
