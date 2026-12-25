@@ -13,6 +13,7 @@
 //   updateBootSafetyNet — the first seconds after loading at > 250 ms a frame step one tier down
 #include "../FrameProfile.h"
 #include "SatelliteSim.h"
+#include "../Phone.h"
 #include "../Harness.h"
 #include "../Log.h"
 #include "../Paths.h"
@@ -370,7 +371,9 @@ void SatelliteSim::updateBootSafetyNet()
         bootSafetyDone = true;
         return;
     }
-    if (thresholdMs <= 0.0f)
+    // Not on a phone: the tier below Planetarium has no terrain, and both of the first Galaxy S22 visits "in Planetarium"
+    // were this switch to Potato ten frames in. A slow phone keeps what was asked for, at a lower scale (updatePhoneResolution).
+    if (thresholdMs <= 0.0f || (phone::active() && !std::getenv("SATLIGHTSIM_BOOT_SAFETY_MS")))
     {
         bootSafetyDone = true;
         return;
