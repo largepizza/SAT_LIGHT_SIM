@@ -1652,7 +1652,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         ensurePhoneSky(ctx);
         ensureFullSkyPipelines(ctx);
         ensureCloudsV2Full(ctx);
-        if (!skyApSet && skyApPipeline && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)))
+        if ((!skyApSet || !skyApPipeline) && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)))
             ensureSkyAp(ctx);
     }
     // The sky pipelines are built from the clipmap or the procedural terrain variant (sat_sky*_clip.frag.spv): rebuilt

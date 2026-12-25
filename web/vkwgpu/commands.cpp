@@ -8,6 +8,7 @@
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 #include <algorithm>
+#include <map>
 #include <set>
 
 using namespace vkw;
@@ -231,6 +232,45 @@ static Readback *readback(VkBuffer dst, uint64_t off, uint64_t size)
     return r;
 }
 
+// ------------------------------------------------------------------------------------------------ the harness's `gpu` command
+// Any dispatch or draw left out by its shader's name, and the time of every pass: web/MOBILE.md, "The phone as a test bench".
+struct PassTime { double ms = 0, worst = 0, mb = 0; uint32_t n = 0; };
+static bool g_timing = false;
+static std::map<std::string, PassTime> g_passTimes;
+static std::vector<std::string> g_skip;
+static bool skipped(const VkPipeline p)
+{
+    for (const std::string &s : g_skip)
+        if ((p->cs && p->cs->name.find(s) != std::string::npos) || (p->fs && p->fs->name.find(s) != std::string::npos) || (p->vs && p->vs->name.find(s) != std::string::npos))
+            return true;
+    return false;
+}
+extern "C" void vkw_skip(const char *names)     // parts of shader names, commas between; "" none
+{
+    g_skip.clear();
+    for (const char *a = names; *a;)
+    {
+        const char *b = a;
+        while (*b && *b != ',') ++b;
+        if (b > a) g_skip.emplace_back(a, b);
+        a = *b ? b + 1 : b;
+    }
+}
+extern "C" void vkw_time_passes(int on) { g_timing = on != 0; if (on) g_passTimes.clear(); }
+// One line a pass: name, times it ran, ms in all, the longest, MB of its targets loaded and stored.
+extern "C" const char *vkw_pass_times()
+{
+    static std::string o;
+    o.clear();
+    for (const auto &[k, t] : g_passTimes)
+    {
+        char b[80];
+        snprintf(b, sizeof b, "\t%u\t%.2f\t%.2f\t%.2f\n", t.n, t.ms, t.worst, t.mb);
+        o += k + b;
+    }
+    return o.c_str();
+}
+
 // ------------------------------------------------------------------------------------------------ blits
 struct Blitter
 {
@@ -332,6 +372,8 @@ struct Encoder
     bool vpDirty = true, scDirty = true, stDirty = true, vbDirty = true, ibDirty = true;
     uint32_t fbW = 0, fbH = 0;
     std::vector<VkBuffer> hostWritten;
+    std::string drawn;          // timed: the shaders of the pass
+    double passMb = 0;          // and what its targets load and store
 
     WGPUCommandEncoder e()
     {
@@ -367,7 +409,7 @@ struct Encoder
     }
     void traced(const char *what, const char *name)
     {
-        if (vkw_trace() < 2 || !vkw_can_suspend()) return;
+        if ((vkw_trace() < 2 && !g_timing) || !vkw_can_suspend()) return;
         const double t0 = emscripten_get_now();
         flush();
         static bool done, failed;
@@ -377,8 +419,15 @@ struct Encoder
         wi.callback = [](WGPUQueueWorkDoneStatus st, WGPUStringView, void *, void *) { done = true, failed = st != WGPUQueueWorkDoneStatus_Success, vkw_wake(0); };
         wgpuQueueOnSubmittedWorkDone(queue(), wi);
         while (!done) vkw_sleep(100);
-        logf(0, "%s %s: %.1f ms%s", what, name, emscripten_get_now() - t0, failed ? " FAILED" : "");
+        const double ms = emscripten_get_now() - t0;
+        if (vkw_trace() >= 2) logf(0, "%s %s: %.1f ms%s", what, name, ms, failed ? " FAILED" : "");
+        if (!g_timing) return;
+        PassTime &p = g_passTimes[drawn.empty() ? name : drawn];
+        ++p.n, p.ms += ms, p.worst = std::max(p.worst, ms), p.mb += passMb;
+        drawn.clear(), passMb = 0;
     }
+    // An empty submit first: what every pass's time holds besides the pass.
+    void timeEmpty(const char *name) { if (g_timing) e(), traced("", name); }
     uint32_t pushSlot(const void *p, size_t n)
     {
         const uint32_t at = (uint32_t)g_pushAt;
@@ -481,7 +530,7 @@ struct Encoder
     bool beginDispatch(uint32_t x, uint32_t y, uint32_t z, VkBuffer ind, uint64_t indOff)
     {
         VkPipeline p = pipe[1];
-        if (p && softBake(p)) return false;
+        if (p && (softBake(p) || (!g_skip.empty() && skipped(p)))) return false;
         if (!p || !prepare(p)) return false;
         WGPUBindGroup gs[3]{};
         for (uint32_t g = 0; g < std::min(p->layout->groupCount, 3u); ++g)
@@ -515,7 +564,8 @@ struct Encoder
     bool beginDraw(uint32_t firstInstance, bool indexed)
     {
         VkPipeline p = pipe[0];
-        if (!p || !rp) return false;
+        if (!p || !rp || (!g_skip.empty() && skipped(p))) return false;
+        if (g_timing && p->fs && drawn.find(p->fs->name) == std::string::npos) drawn += (drawn.empty() ? "" : "+") + p->fs->name;
         VkPipeline by = standIn(p);     // the shaders come from this one, everything dynamic from p
         if (!by) by = p;
         WGPURenderPipeline w = variant(by, bias);
@@ -640,6 +690,13 @@ struct Encoder
         d.colorAttachments = ca.data();
         if (r->hasDepth) d.depthStencilAttachment = &da;
         fbW = f->w, fbH = f->h;
+        if (g_timing)
+        {
+            const double px = (double)f->w * f->h / 1048576.0;
+            for (size_t i = 0; i < ca.size(); ++i)
+                if (ca[i].view) passMb += px * formatInfo(f->views[r->color[i].attachment]->img->format).bytes * ((ca[i].loadOp == WGPULoadOp_Load) + (ca[i].storeOp == WGPUStoreOp_Store));
+            if (r->hasDepth) passMb += px * 4 * ((da.depthLoadOp == WGPULoadOp_Load) + (da.depthStoreOp == WGPUStoreOp_Store));
+        }
         rp = wgpuCommandEncoderBeginRenderPass(e(), &d);
         resetPass();
     }
@@ -1103,6 +1160,7 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
     g_pushAt = kPushSlot, g_stageAt = 0, g_indirectAt = 0;     // slot 0 stays for shaders without a draw block
 
     Encoder en;
+    if (g_timing) en.timeEmpty("(what was queued before the frame)"), en.timeEmpty("(an empty submit)");
     for (uint32_t i = 0; i < n; ++i) en.run(cbs[i]);
     en.endCompute();
     for (VkBuffer b : en.hostWritten)
