@@ -404,15 +404,20 @@ file(GLOB SHADER_HEADERS CONFIGURE_DEPENDS "${SHADER_INC_DIR}/*.glsl")
 
 function(sat_add_shader SPV_OUT SRC_FILE COMMENT_STR)
     set(oneValueArgs MAX_BYTES TIER)
+    set(options STRIP)   # drop the debug names (they are not code, but count in MAX_BYTES)
     set(multiValueArgs DEFINES)
-    cmake_parse_arguments(ARG "" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+    cmake_parse_arguments(ARG "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
     # The streamed ground: every reader of the terrain clipmap, its bake and the raster mesh.
     if(SAT_TERRAIN_STREAM AND ("-DTD_CLIPMAP" IN_LIST ARG_DEFINES OR SRC_FILE MATCHES "terrain_clip_bake.comp|terrain_raster.vert|water_land.comp"))
         list(APPEND ARG_DEFINES -DTD_STREAM)
     endif()
     set(_opt_cmd "")
     if(SPIRV_OPT)
-        set(_opt_cmd COMMAND ${SPIRV_OPT} ${SAT_SPIRV_OPT_FLAGS} ${SPV_OUT} -o ${SPV_OUT})
+        set(_strip "")
+        if(ARG_STRIP)
+            set(_strip --strip-debug)
+        endif()
+        set(_opt_cmd COMMAND ${SPIRV_OPT} ${SAT_SPIRV_OPT_FLAGS} ${_strip} ${SPV_OUT} -o ${SPV_OUT})
     endif()
     set(_chk_cmd "")
     set(_extra_deps "")
@@ -434,7 +439,8 @@ endfunction()
 
 # The weak-hardware sky tiers' SPIR-V budgets (cmake/CheckSpvSize.cmake; CLAUDE.md "Weak-Hardware Sky Tiers"):
 # ~10% above the trimmed sizes of 2026-10-06 (lite 199 KB, minimal 41 KB with glslc from SDK 1.4.341 — other
-# glslc versions differ by a few percent). The build fails past them.
+# glslc versions differ by a few percent). The build fails past them. Minimal is counted without its debug names (STRIP;
+# they were ~5 KB) since its cloud cover follows the full field's (2026-12-25).
 set(SKY_LITE_MAX_BYTES 230400)     # 225 KB
 set(SKY_MINIMAL_MAX_BYTES 47104)   # 46 KB
 set(SPV_FILES "")
@@ -442,7 +448,7 @@ foreach(SHADER ${SHADERS})
     get_filename_component(SHADER_NAME ${SHADER} NAME)
     set(SPV "${SHADER_OUT_DIR}/${SHADER_NAME}.spv")
     if(SHADER_NAME STREQUAL "sat_sky_minimal.frag")
-        sat_add_shader(${SPV} ${SHADER} "Compiling shader: ${SHADER_NAME}" MAX_BYTES ${SKY_MINIMAL_MAX_BYTES} TIER Potato)
+        sat_add_shader(${SPV} ${SHADER} "Compiling shader: ${SHADER_NAME}" STRIP MAX_BYTES ${SKY_MINIMAL_MAX_BYTES} TIER Potato)
     else()
         sat_add_shader(${SPV} ${SHADER} "Compiling shader: ${SHADER_NAME}")
     endif()
