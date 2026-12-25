@@ -2,6 +2,25 @@
 // size = WxH, args = extra command-line arguments separated by commas, test = report to the test server,
 // trace = 1 | 2 (web/vkwgpu/internal.h, vkw_trace), phone = 0 | 1 (page/diag.js), nobc = 1, hide = feature,..., limits =
 // name:number,..., heap = MB, workers = N, prewarm = N, maps = 0 (another device's limits: web/MOBILE.md, "Memory").
+// Whether a field 66,560 bytes into a storage buffer is read from there. Qualcomm's driver (Galaxy S22) keeps 16 bits of a
+// field's position and reads it at byte 1,024: a satellite type's surface count came out as a billion, and the GPU hung.
+const readsFarFields = async device => {
+  const AT = 16640, u = GPUBufferUsage, make = (size, usage) => device.createBuffer({ size, usage });
+  const from = make(AT * 4 + 16, u.STORAGE | u.COPY_DST), to = make(16, u.STORAGE | u.COPY_SRC), back = make(16, u.MAP_READ | u.COPY_DST);
+  device.queue.writeBuffer(from, 0, Uint32Array.from({ length: AT + 4 }, (_, i) => i));
+  const module = device.createShaderModule({ code: `struct S { near : array<vec4<u32>, ${AT / 4}>, far : vec4<u32> };
+    @group(0) @binding(0) var<storage, read> s : S; @group(0) @binding(1) var<storage, read_write> o : vec4<u32>;
+    @compute @workgroup_size(1) fn main() { o = s.far; }` });
+  const p = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } });
+  const e = device.createCommandEncoder(), c = e.beginComputePass();
+  c.setPipeline(p), c.setBindGroup(0, device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: [from, to].map((buffer, binding) => ({ binding, resource: { buffer } })) }));
+  c.dispatchWorkgroups(1), c.end(), e.copyBufferToBuffer(to, 0, back, 0, 16);
+  device.queue.submit([e.finish()]);
+  await back.mapAsync(GPUMapMode.READ);
+  const ok = new Uint32Array(back.getMappedRange())[0] === AT;
+  for (const b of [from, to, back]) b.destroy();
+  return ok;
+};
 (async () => {
   await Diag.ask();       // (page/diag.js: what became of the last visit, if it did not end well)
   Diag.begin();
@@ -67,6 +86,8 @@
     let tries = 0;
     device = await ask(async () => (tries++ ? await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) : adapter).requestDevice(get));
   } catch (e) { return fail('WebGPU did not start: ' + e.message + '\nReload the page, or restart the browser.'); }
+  const farFields = q.has('far') ? q.get('far') !== '0' : !await readsFarFields(device).catch(() => true);     // ?far=1: a phone's way, on a desktop
+  if (farFields) console.log('storage buffers: fields past 64 KB are read by index');
   let nErr = 0, waitSince = 0, waitNote = false;
   const seen = new Set();     // each distinct mistake once: a broken pipeline repeats itself every frame
   device.addEventListener('uncapturederror', e => {
@@ -171,7 +192,7 @@
   Diag.step('program');
   window.Module = {
     canvas, arguments: args, wasmMemory, phone, satSafe: Sat.safe, satWorkers: num('workers', light ? 14 : 36), satCores: light ? 4 : 8, preinitializedWebGPUDevice: device,
-    webgpuAdapterInfo: adapter.info, vkwTrace: +q.get('trace') || 0, vkwTextures: +q.get('textures') || 0,
+    webgpuAdapterInfo: adapter.info, vkwTrace: +q.get('trace') || 0, vkwFarFields: farFields, vkwTextures: +q.get('textures') || 0,
     vkwPrewarm: q.has('prewarm') ? +q.get('prewarm') : software ? 0 : light ? 2 : Math.min(8, Math.max(4, Math.round((navigator.hardwareConcurrency || 8) / 2))),   // (more only slow each other down: README)
     // (below 23 textures a shader the app has no terrain clipmap, and runs the shaders without it)
     vkwWarm: warmList(await fetch('warm.json').then(r => r.ok ? r.text() : null).catch(() => null), device.limits.maxSampledTexturesPerShaderStage),

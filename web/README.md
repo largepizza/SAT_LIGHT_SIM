@@ -122,6 +122,11 @@ What WebGPU lacks, and what stands in for it:
   sampler's work (readFloat32ByHand, resources.cpp), for the names in kFloat32Textures. On every device a texture missing
   from that list is named in the log. Photo mode's are not in it yet (they go through functions that take a texture). Test
   with `run.js --q "phone=1&hide=float32-filterable"`: without this every frame is refused and the canvas shows old ones.
+- **Storage buffers with fields past 64 KB**: Qualcomm's driver (Galaxy S22) keeps 16 bits of a field's position, so a
+  satellite type at byte 458,944 was read at byte 192. Its surface count came out as a billion, the loop over it never
+  ended and the device was lost after 2 s. The page checks for this at start (`readsFarFields`, page/boot.js); where it
+  happens such a buffer is read as one flat array (`tools/far_fields.py`: 42 shaders carry the changes behind their
+  text). Test with `--q "far=1"`.
 - **Textures past the device's 2D limit**: stored at half size.
 - **Block members at fixed offsets** (`layout(offset = N)`): padding is added in the converted GLSL (`fix_offset`).
 - **The window**: the canvas fills the page at native pixels, and one GLFW screen coordinate is one pixel

@@ -10,6 +10,7 @@ namespace vkw
 {
 struct Caps
 {
+    bool farFields = false;     // storage fields past 64 KB are misread: web/tools/far_fields.py
     bool float32Filterable = false, float32Blendable = false, tier1 = false, tier2 = false, bc = false, astc = false, indirectFirst = false,
          d32s8 = false;
     WGPULimits lim{};

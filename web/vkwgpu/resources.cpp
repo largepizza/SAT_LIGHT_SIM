@@ -80,6 +80,7 @@ static void initDevice()
     g_queue = wgpuDeviceGetQueue(g_dev);
     wgpuDeviceGetLimits(g_dev, &caps.lim);
     auto has = [](WGPUFeatureName f) { return (bool)wgpuDeviceHasFeature(g_dev, f); };
+    caps.farFields = EM_ASM_INT({ return Module.vkwFarFields ? 1 : 0; }) != 0;
     caps.float32Filterable = has(WGPUFeatureName_Float32Filterable);
     caps.float32Blendable = has(WGPUFeatureName_Float32Blendable);
     caps.tier1 = has(WGPUFeatureName_TextureFormatsTier1);
@@ -333,10 +334,31 @@ static void readFloat32ByHand(std::string &t)
     }
     t += more;
 }
+// Where the driver misreads fields past 64 KB (page/boot.js, readsFarFields): the shader's own changes for that, which
+// web/tools/far_fields.py leaves behind it as `//!e <start> <length> <text>` lines, in order. Elsewhere they are dropped.
+static void farFields(std::string &t)
+{
+    const size_t end = t.find("\n//!e ");
+    if (end == std::string::npos) return;
+    std::string out;
+    size_t from = 0;
+    for (size_t i = end + 1; caps.farFields && i < t.size();)
+    {
+        size_t e = t.find('\n', i);
+        if (e == std::string::npos) e = t.size();
+        char *p = nullptr;
+        const size_t at = strtoul(t.c_str() + i + 5, &p, 10), len = strtoul(p, &p, 10), text = p + 1 - t.c_str();
+        out.append(t, from, at - from).append(t, text, e - text);
+        from = at + len, i = e + 1;
+    }
+    out.append(t, from, end + 1 - from);
+    t = std::move(out);
+}
 static std::shared_ptr<Module> parseModule(const char *text, size_t n)
 {
     auto m = std::make_shared<Module>();
     m->code.assign(text, strnlen(text, n));
+    farFields(m->code);
     if (!caps.float32Filterable) readFloat32ByHand(m->code);
     const std::string &t = m->code;
     size_t i = 0;
