@@ -293,8 +293,11 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
 - **The beams' lines** (`SatelliteSimPhoneBeams.cpp`, `beam_lines.vert`) are quads onto the half-size composite; `cloud_march.comp` loops
   over the beams in every texel everywhere else. The aurora and the beams in one shader took 105-120 ms on the S22, apart 8 and 9.
   They show with their own slider up or the shafts' at 0 (`phoneBeamsShown`).
-- **The satellites' shadows on themselves** (`sat_occlusion_light.comp -DOCC_KEEP`): a quarter of the satellites a frame; the others keep the
-  share of their light that got past their parts, for at most 12 frames, and all are new after a jump.
+- **The satellites' shadows on themselves** (`sat_occlusion_light.comp -DOCC_KEEP`): each satellite at its own turn (by its number), every 2 s of
+  the sky's time (`gpu shadows <s>`); the others keep the share of their light that got past their parts. `sat_occlusion_turn.comp` sorts
+  them first, so the expensive pass has full workgroups: turns by the place in the list, which changes every frame, came at random and took
+  three times the work. The work a frame grows with the frame's time (at 168 ms a turn comes every 12 frames); one slow frame alone does not
+  count. After a jump of place or time all are new in one frame.
 - **What costs a phone** (an S22, `trace=2`, ms a pass, S22_run16): the composite 97-341, the sky 152, the orbit pass 52, the haze volume 45,
   34 for an engine-light pass with no engine in sight, 15 weather dispatches of 7. A pass costs 3-4 ms there whatever it
   does, so a pass first asks whether anything of it can show:
