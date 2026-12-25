@@ -82,9 +82,10 @@ namespace
     }
 
     // The Sun's Fury's place without the storm (kesslerEnabled: a phone has none) is only a desert.
-    void withoutStorm(std::vector<SatelliteSim::Bookmark> &v)
+    template <typename BM>
+    void withoutStorm(std::vector<BM> &v)
     {
-        if (phone::active()) std::erase_if(v, [](const SatelliteSim::Bookmark &b) { return b.id == "default_suns_fury"; });
+        if (phone::active()) std::erase_if(v, [](const BM &b) { return b.id == "default_suns_fury"; });
     }
 
     // Copy a default bookmark's thumbnail into the user's folder (never over one the user already has).
