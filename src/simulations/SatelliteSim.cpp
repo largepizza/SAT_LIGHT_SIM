@@ -4589,6 +4589,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     const bool potatoSky = (debugDisableMask & 262144u) != 0u;
     if (potatoSky)
     {
+        // No haze volume is made here. Below 100% the full sky shader draws Potato too and would go on reading the last one:
+        // after a phone's switch from Planetarium the air stayed that moment's (from orbit: a black sky by day).
+        // TODO(desktop): the same there, Potato below 100% after another mode.
+        if (phone::active() && cv2ParamsMapped)
+            static_cast<GpuCloudV2Params *>(cv2ParamsMapped)->skyAp.x = 0.0f, skyApRanThisFrame = false;
         if (!cloudMarchTargetsClear)
         {
             VkClearColorValue a{}, b{};
