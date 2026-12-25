@@ -196,7 +196,8 @@ void syncHost(VkBuffer b)
     if (!b->shadow || b->syncSerial == submitSerial + 1)
         return;
     b->syncSerial = submitSerial + 1;
-    b->looked += b->size;
+    const VkDeviceSize size = std::min(b->size, b->used);
+    b->looked += size;
     WGPUBuffer g = gpuOf(b);
     if (b->sent.empty())
     {
@@ -213,9 +214,9 @@ void syncHost(VkBuffer b)
         b->pushed += end - run, ++b->pushes;
         run = SIZE_MAX;
     };
-    for (size_t o = 0; o < b->size; o += kChunk)
+    for (size_t o = 0; o < size; o += kChunk)
     {
-        const size_t n = std::min<size_t>(kChunk, b->size - o);
+        const size_t n = std::min<size_t>(kChunk, size - o);
         if (!same(b->shadow + o, b->sent.data() + o, n))
         {
             if (run == SIZE_MAX) run = o;
@@ -223,8 +224,10 @@ void syncHost(VkBuffer b)
         else
             flush(o);
     }
-    flush(b->size);
+    flush(size);
 }
+// Only so much of a host-visible buffer is read by what is submitted next (from its start).
+extern "C" void vkwHostUsed(VkBuffer b, uint64_t bytes) { b->used = (bytes + 15) & ~15ull; }
 
 // ------------------------------------------------------------------------------------------------ shader modules
 Module::~Module()
@@ -301,11 +304,14 @@ static const Float32Texture *float32Texture(const std::string &var)
 static void readFloat32ByHand(std::string &t)
 {
     std::string more;
+    size_t head = 0;        // the records are its first lines
+    while (t.compare(head, 3, "//!") == 0 && (head = t.find('\n', head)) != std::string::npos) ++head;
+    const std::string records = t.substr(0, head);
     for (const Float32Texture &f : kFloat32Textures)
     {
         const std::string v = f.name, record = " f32 filter " + v;
+        if (records.find(record) == std::string::npos) continue;
         const size_t r = t.find(record);
-        if (r == std::string::npos) continue;
         const size_t rec = t.rfind("//!b", r);
         const bool array = t.substr(rec, r - rec).find("2d_array") != std::string::npos;
         t.replace(r, 11, " f32 load");     // (" f32 filter")
