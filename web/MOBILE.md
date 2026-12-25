@@ -351,7 +351,8 @@ phone never compiled; undo with `knockout -<name>`.
   `state.sky_kept` counts both. The resolution control leaves the kept frames out. A moving view gains nothing: measure it by itself.
 - **The aurora and the airglow** (`cloud_march_nc_glow`): the march's cost is the aurora's, also with none there. `phoneAuroraInView()` asks
   every 20 s of sky time, and whenever the oval or the eye moves, whether the oval (3 degrees wider, plus its ripple) can reach the view
-  (0.2 rad wider); without it the pass keeps to the airglow, which reads its red layer at 25 corners of a 16 x 16 group. Down to
+  (0.2 rad wider); without it the pass keeps to the airglow, one march a pixel: marched at 25 corners of a 16 x 16 group in shared
+  memory, with a second copy of the march for the groups at an edge, it was slower on the S22 (the pass 139-241 ms against 4-12). Down to
   a Sun of 8 degrees below the horizon there is no pass at all without an aurora.
 - **The lamps' cells under the picture** (`city_sprites_phone.comp`, `phoneCityBlocks`, `gpu lamps`): a cell is dropped by its place before any
   texture is read, and the groups that hold no such cell are not dispatched. Over water the wedge is that of the
