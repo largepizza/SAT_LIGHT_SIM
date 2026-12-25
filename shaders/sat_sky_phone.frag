@@ -215,12 +215,13 @@ void main()
     float spec = 0.0;
     if (t > 0.0) {
         uv = tdUV(q, enuX, enuY, enuZ);
-        spec = textureLod(earthSpecTex, uv, 0.0).r;
+        vec2 wm = textureLod(earthSpecTex, uv, 0.0).rg;
+        spec = wm.r;
         bool  water = spec > 0.5;
         if (!water) landK = 1.0;
 #ifdef TD_CLIPMAP
         if (relief) {
-            float lod = 2.0 * pixA * t;                                    // (finer than the ground was drawn with: small islands average to sea)
+            float lod = max(2.0 * pixA * t, 0.012 * t);                    // tdGeomLodM
             hT = tsGround(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, lod);
             if (tcAxE.w <= 0.5 && h >= 60000.0 && hT > 0.0) {              // from orbit: the smooth Earth's point, lifted to its height
                 t -= hT / max(-dot(dir, normalize(vec3(q.xy, R_EARTH + q.z))), 0.2);
@@ -234,7 +235,7 @@ void main()
             // Valley, the Netherlands, Death Valley). A lake is the water map's, where the ground is flat.
             landK = 1.0;
             if (hT < 0.0) landK = 0.0;
-            if (water && dot(g, g) < 0.03 * 0.03) landK = 0.0;
+            if (water && wm.g > 15.5 / 255.0 && dot(g, g) < 0.03 * 0.03) landK = 0.0;   // (level byte 15 = the sea: its map has no small islands)
             if (landK > 0.5) {
                 vec3 nE = normalize(tdUpECEF(q, enuX, enuY, enuZ) - g);
                 nrm = vec3(dot(nE, enuX), dot(nE, enuY), dot(nE, enuZ));
