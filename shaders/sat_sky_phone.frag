@@ -126,6 +126,19 @@ vec3 cityPoints(vec2 w, float foot, int l)
     return lampOf(fract(r.x * 61.0)) * (pow(r.z, 7.0) * 8.0 * min(cell * cell / (6.2832 * sg * sg), 12.0) * exp(-0.5 * dot(d, d) / (sg * sg)));
 }
 
+// The same over the night map (no streets there), on a grid of the Earth's own: rows of latitude, each with its own width.
+vec3 cityGlint(vec2 uv, float fp)
+{
+    float lf = log2(max(fp, 1.0)), l0 = floor(lf), f = smoothstep(0.6, 1.0, lf - l0), y = (0.5 - uv.y) * PI * R_EARTH;
+    vec3  c  = vec3(0.0);
+    for (int k = 0; k < 2; ++k) {
+        float cell = exp2(l0 + float(k) + 2.0);
+        float x = (uv.x - 0.5) * 2.0 * PI * R_EARTH * cos((floor(y / cell) + 0.5) * cell / R_EARTH);
+        c += cityPoints(vec2(x, y), fp, int(l0) + k) * (k == 0 ? 1.0 - f : f);
+    }
+    return c;
+}
+
 // sat_sky.frag's cityLightStreets in short: close up the lamps stand beside their streets, one read a pixel; from a few metres a
 // pixel on, a share of the light lies along the streets and the rest stands in points on them. st = stLight there; the points are
 // at least upS footprints wide (a drawn pixel).
@@ -207,7 +220,7 @@ void main()
         if (!water) landK = 1.0;
 #ifdef TD_CLIPMAP
         if (relief) {
-            float lod = max(2.0 * pixA * t, 0.012 * t);                    // tdGeomLodM
+            float lod = 2.0 * pixA * t;                                    // (finer than the ground was drawn with: small islands average to sea)
             hT = tsGround(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, lod);
             if (tcAxE.w <= 0.5 && h >= 60000.0 && hT > 0.0) {              // from orbit: the smooth Earth's point, lifted to its height
                 t -= hT / max(-dot(dir, normalize(vec3(q.xy, R_EARTH + q.z))), 0.2);
@@ -313,6 +326,8 @@ void main()
                 float city = map * mix(mix(0.02, 0.06, smoothstep(0.0, 2.0, f1)), 0.4, smoothstep(0.1 * cloud.cityLod.w, 0.6 * cloud.cityLod.w, f1));
                 vec3  cityC = lamp * city;
 #ifdef TD_CLIPMAP
+                float ptK = 0.75 * smoothstep(100.0, 400.0, f1);             // points from there on, as the streets' light (cityOf)
+                if (city * ptK > 0.0) cityC = city * mix(lamp, cityGlint(uv, f1 * upS), ptK);
                 if (stPar.x > 0.0) {
                     vec4 st = stLight(gM, 1.0);
                     vec3 off = tdSphereOffset(q);

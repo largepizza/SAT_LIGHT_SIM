@@ -519,6 +519,17 @@ waves are noise at the pixel's own size, two sizes crossfaded.
 - **Lamps do not twinkle more than the big shader's** (16 consecutive frames at 2 deg/s, the turn undone, a pixel against the mean of its two
   neighbours in time, levels; this shader / the big one at 25%): SF night 3.5 / 3.6, its worst 1% 24 / 20; the night from orbit 0.9 / 1.4.
 - `knockout +phone_city_lamps` (67108864) gives the streets one even light in place of single lamps (`cityOf`): a timing switch, nothing sets it.
+- **The grain of the 8-bit screen** (`include/dither.glsl`, 2026-12-25): on a phone the draw that puts the resolved picture on the screen
+  (`taa_restore_colour.frag`) adds up to half a step of grain. 16-bit colours rounded to 8 with nothing over the steps showed rings in dark
+  skies, one step apart (the big shader's sky as much as this one's: no sky shader has a dither; the table's half floats are ~80 times
+  finer than the screen's steps there). It must be that draw: before the resolve the history averages the grain away. It depends on the
+  pixel alone, so a kept frame and a fresh one have the same. Potato on a phone writes 8 bits itself and has it in
+  `sat_sky_minimal.frag` (bit 134217728 of the UBO's mask, set from `phone::active()`). A desktop gets none, on the screen or in captures.
+- **City lights from orbit are points** (`cityGlint`, 2026-12-25): past ~100-400 m a pixel three quarters of the night map's light stands in points
+  on rows of latitude fixed to the Earth; the map's texels alone were flat tan patches. The ground's height is read at two drawn pixels,
+  finer than the relief was drawn with: at `tdGeomLodM` (1.2% of the distance) islands like the Wadden chain averaged to sea.
+- **The lens flare of a Sun outside the frame** (`potatoFlare`, Potato too) needs sky at the frame's edge nearest to it, as `sunDiscSeen`
+  does it: from orbit at night a Sun behind the limb left red and green ghosts over the ground.
 - Rules the S22 needs in it: every texture read with an explicit level (an automatic one after a branch read 0), plain `if` on
   vectors (`flag ? a : b` broke `sky_ap.comp` there), few values alive at once.
 - Reference: `SATLIGHTSIM_PHONE_SKY=0` starts with the big shader; `shaders reload sky_taa=shaders/sat_sky_taa_nc_clip.frag.spv`

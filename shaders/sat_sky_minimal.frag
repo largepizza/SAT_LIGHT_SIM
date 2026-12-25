@@ -31,6 +31,7 @@
 // the header: its ~400 member names and decorations would cost ~10 KB of this tier's 46-KB SPIR-V budget. The offsets
 // are static_assert'ed against GpuCloudParams (SatelliteSim.h): keep the two in step.
 layout(set = 0, binding = 9, std140) uniform CloudParamsSun {
+    layout(offset = 488)   uint  dbgDisableMask;
     layout(offset = 528)   float skyScreenH;
     layout(offset = 768)   vec4  taaJitter;   // z = the orbit's grade
     layout(offset = 816)   vec4  cityLod;     // w = the ground footprint (m a pixel) the night map's texels need
@@ -38,6 +39,7 @@ layout(set = 0, binding = 9, std140) uniform CloudParamsSun {
 } cloud;
 layout(set = 0, binding = 31, std140) uniform CloudsV2Tone { layout(offset = 1776) vec4 tone; } cv2;
 #include "sky_agx.glsl"
+#include "dither.glsl"
 
 // NOTE: the Milky Way was tried here (Sept 2026) and dropped for good. Textured panorama → 2 FPS
 // (atan/asin equirect projection + a texture fetch are the occupancy killers on this GCN1/MoltenVK
@@ -194,7 +196,8 @@ void main() {
 
     if (sunDirENU.w > limbZ - 0.05) color += potatoFlare(limbZ);
 
-    outColor = vec4(color, 1.0);
+    // Straight into 8 bits: a phone (C++ sets the bit) gets the grain over the steps; a desktop's pictures and videos stay clean.
+    outColor = vec4((cloud.dbgDisableMask & 134217728u) != 0u ? ditherSrgb8(color, gl_FragCoord.xy) : color, 1.0);
 
     // Match sat_sky.frag: the unified depth of the first surface hit (include/depth.glsl), 1.0 for sky.
     gl_FragDepth = (tGround > 0.0) ? sceneDepthFromDistance(tGround) : 1.0;
