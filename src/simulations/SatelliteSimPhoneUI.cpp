@@ -32,6 +32,8 @@ constexpr float kStickR = 62.0f, kKnobR = 26.0f;
 constexpr float kFlyBtn = 56.0f;
 constexpr float kHandleH = 18.0f;
 constexpr float kGyroWaitS = 3.0f;   // a sensor that has said nothing for this long is not there
+// The bar's width in a room this wide; between the stick and the buttons where those stand beside it (landscape).
+float barW(float room, bool beside) { return std::min({room - 2 * kEdge, 440.0f, beside ? std::max(276.0f, room - 2 * (14.0f + 2 * kStickR + 8.0f)) : 440.0f}); }
 enum Ctl { kCtlGyro, kCtlBoost, kCtlUp, kCtlDown, kCtlStick }; // the flying controls (the first four: their order in phoneFlight)
 
 enum Page { kNone = -1, kMenu, kPlaces, kTimePage, kViewPage, kConstPage, kSelPage, kPages };
@@ -340,7 +342,7 @@ bool SatelliteSim::phoneSelOpens()
 bool SatelliteSim::phoneFadedBarTap(float x, float y)
 {
     PhoneUi &P = phoneUi();
-    const float room = P.W - P.L - P.R, w = std::min(room - 2 * kEdge, 440.0f), x0 = P.L + (room - w) * 0.5f;
+    const float room = P.W - P.L - P.R, w = barW(room, P.land && P.fly), x0 = P.L + (room - w) * 0.5f;
     if (P.barWas || !P.stack.empty() || (P.page != kNone && P.target > 0.0f) || x < x0 || x > x0 + w || y < P.H - P.B - kEdge - kBarH)
         return false;
     P.hidden = false;
@@ -591,7 +593,7 @@ void SatelliteSim::phoneBar(const UIInput &inp, UIRenderer &ui, float dt)
     PhoneUi &P = phoneUi();
     const bool sheet = P.page != kNone && P.target > 0.0f;
     const float room = P.W - P.L - P.R - (sheet && P.land ? P.sheetW : 0.0f);
-    const float w = std::min(room - 2 * kEdge, 440.0f);
+    const float w = barW(room, P.land && P.fly);
     const bool fits = !sheet || (P.land && !P.fly && w >= 330.0f);
     const bool want = fits && !P.hidden && P.idle < kBarHoldS;
     if (P.land || P.holds.empty()) // (in portrait the flying controls stand on it: not while one is held)
