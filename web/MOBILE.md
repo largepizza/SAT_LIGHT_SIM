@@ -193,7 +193,7 @@ refuse WebGPU without https. `chrome://inspect` on the computer shows the phone'
 - **The background** renders at `display.render_scale` (0.4 in Planetarium's row, 0.25 - 0.5 automatic) into images of 65%
   of the screen (`skyTaaOutWanted`: 1.5 / 2.3), where the temporal resolve works, and is stretched to the screen; points, glare and the interface have every
   pixel. A step of the scale moves a viewport: nothing is made again.
-- **Automatic resolution** (`updatePhoneResolution`): the median GPU time of 24 frames against 80% of the frame at 30 fps.
+- **Automatic resolution** (`updatePhoneResolution`): the median GPU time of 24 frames (or of 1.5 s, at least 5) against 80% of the frame at 30 fps.
   Without GPU timers the browser's is the time from a submit to its end, less what waited before it (`vkw_gpu_ms`). A
   step up that has to be taken back doubles the wait before the next try. At the lowest scale and still over: the satellites'
   positions every second frame.
@@ -203,6 +203,29 @@ refuse WebGPU without https. `chrome://inspect` on the computer shows the phone'
   within the noise of two captures of one shader, eight views), 5-22% less sky time on an RTX 3070 Ti; compiling
   takes as long (17-33 s against 19-35 on one PC under load, 3 of each). New cloud code in `sat_sky.frag` or
   `cloud_march.comp` goes inside `#ifndef SKY_NO_CLOUDS`; what is drawn without clouds must not. In the browser a phone has
-  one sky shader for every tile (`skyTilesEnabled`): `boot.js` renames `warm.json`'s and `first.json`'s lines.
+  two sky shaders (`skyTilesEnabled`): the big one, and the open sky's, a third of it, which joins when the browser has made
+  it (`vkwReady`; nothing waits). Whether an Adreno gains from it is for a phone to say: `env=SATLIGHTSIM_NO_SKY_TILES=1`
+  is without, `env=SATLIGHTSIM_SKY_TILES_ALL=1` has the sea's and the land's too. `boot.js` renames `warm.json`'s and
+  `first.json`'s lines.
+- **What costs a phone** (an S22, `trace=2`, ms a pass, S22_run16): the composite 97-341, the sky 152, the orbit pass 52, the haze volume 45,
+  34 for an engine-light pass with no engine in sight, 15 weather dispatches of 7. A pass costs 3-4 ms there whatever it
+  does, so a pass first asks whether anything of it can show:
+  - The composite (`phoneComposite`): nothing by day away from beams (its targets are cleared once), the aurora and the airglow alone
+    (`cloud_march_nc_glow`, a third of the shader) at night, the whole of it with a beam or a fireball in the view.
+  - Engine lights: a scissor round the plumes (`phoneLightRect`), no pass with none in the view. City lights: `phoneCityLevel`,
+    none by day, from high up, or where the night map is dark that far round. The weather map: not evolved while nothing
+    draws clouds. The seeing warp: from 0.3 of a MONITOR's pixel.
+  - `knockout +beam_tile_cull_disabled` takes the phone's culls away: the picture must not change (the test of any new one).
+- **The orbit pass runs through a list** (`phoneOrbitDispatch`, `sat_near.comp`, `sat_orbit.comp -DSAT_NEAR`): the satellites that can
+  stand above the horizon in the next 15 s or within 20 km of travel, some 5% of 1.4 million. The list behind this one is
+  filled in 8 slices while this one is in use, and all at once after a jump of the place or the clock. The test is
+  conservative and looks at places only; life, brightness and the constellations' switches stay `sat_orbit.comp`'s. A list that
+  does not fit (400,000), an eye above 3000 km or a small roster takes every satellite. The visible count is the same with and without
+  (`state.satellites.visible_count`, at 1x to 1 day a second, after jumps, from orbit); `satstats` is no test, it has a pass of its own.
+- **The haze volume is 80 columns wide** there (`SKY_AP_COLS`, `skyApCols()`; 160 elsewhere, and where the grid goes round the whole
+  horizon). Nine views: no pixel more than 4 of 255 off but for the city lights' twinkle.
+- **Streamed ground** is rebaked into its levels one level every fourth frame while tiles arrive (`recordTerrainClip`).
+- **The boot safety net** is off on a phone (`updateBootSafetyNet`; `SATLIGHTSIM_BOOT_SAFETY_MS` turns it on): its ten frames fall into the
+  shaders' compiling. Potato keeps scale 1 and its small sky shader: a lower scale would take the big one.
 - **Heat**: 30 fps by the display's own frames (`vkw_frame_interval`), 20 after 8 s untouched at real time, 10 paused, none
   while the page is hidden. The haze volume is kept up to 7 frames while eye, view and Sun stand still.

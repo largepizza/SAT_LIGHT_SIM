@@ -5606,6 +5606,7 @@ private:
         float ms[kPhoneResWindow] = {};
         int   n = 0;                 // readings since the last step (negative: frames of the old size, not counted)
         float medianMs = 0.0f;
+        double t0 = 0.0;             // when the first of them came
         double stepUpAt = -1e9, holdUntil = 0.0, backOffS = 3.0;
         int   steps = 0;
         bool  stagger = false;       // the orbit pass every second frame (updatePhoneResolution's last resort)

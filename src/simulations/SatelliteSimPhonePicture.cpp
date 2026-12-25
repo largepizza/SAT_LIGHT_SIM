@@ -38,7 +38,8 @@ float SatelliteSim::phoneGpuMs() const
     return gpuMsRawTotal;
 }
 
-// Steps of 5% of the screen. The median of 24 frames, so a tile that streams in or a hitch moves nothing. Down as soon as
+// Steps of 5% of the screen. The median of 24 frames (or of 1.5 s, at least 5: at half a second a frame 24 were 12 s of a
+// slide show before the first step down), so a tile that streams in or a hitch moves nothing. Down as soon as
 // it is over 80% of the frame (the rest is the CPU's and the heat's), as far as the model says; up by one step when the
 // step is predicted to fit, and when a step up had to be taken back within 20 s the next try waits twice as long (3 s to
 // 2 min): a scene at the edge of two steps settles on the lower one. The images keep their size, so a step costs nothing
@@ -49,16 +50,19 @@ void SatelliteSim::updatePhoneResolution()
     const float ms = phoneGpuMs();
     if (!skyTaaWanted() || (debugDisableMask & 262144u) != 0u || ms <= 0.0f)
         return;
+    const double now = nowS();
+    if (r.n <= 0)
+        r.t0 = now;
     if (r.n >= 0)
         r.ms[r.n % kPhoneResWindow] = ms;
-    if (++r.n < kPhoneResWindow)
+    if (++r.n < kPhoneResWindow && (r.n < 5 || now - r.t0 < 1.5))
         return;
+    const int have = std::min(r.n, kPhoneResWindow);
     float sorted[kPhoneResWindow];
-    std::copy(std::begin(r.ms), std::end(r.ms), sorted);
-    std::nth_element(sorted, sorted + kPhoneResWindow / 2, sorted + kPhoneResWindow);
-    r.medianMs = dynResGpuMs = sorted[kPhoneResWindow / 2];
+    std::copy(r.ms, r.ms + have, sorted);
+    std::nth_element(sorted, sorted + have / 2, sorted + have);
+    r.medianMs = dynResGpuMs = sorted[have / 2];
 
-    const double now = nowS();
     const float budget = 0.8f * 1000.0f / std::clamp(dynResTargetFps, 20.0f, 240.0f);
     // The last resort, at the lowest scale and still over: the satellites' positions every second frame, as on Low.
     if (r.stagger ? r.medianMs < 0.6f * budget : r.medianMs > budget && renderScale <= dynResMinScale + 1e-3f)

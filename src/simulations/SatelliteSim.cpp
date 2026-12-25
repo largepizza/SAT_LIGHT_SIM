@@ -836,7 +836,7 @@ void SatelliteSim::refreshRenderScaleNow()
         renderScaleNow = std::min(renderScale, std::round(std::clamp(orbitRenderScale, 0.5f, 1.0f) * 100.0f) / 100.0f);
         computeFollowsNow = true;
     }
-    if (phone::active() && skyTaaEnabled)
+    if (phone::active() && skyTaaEnabled && !lightSkyOn()) // (Potato: its small sky shader draws at full scale only)
         renderScaleNow = std::min(renderScaleNow, skyTaaOutScale_);
 }
 
