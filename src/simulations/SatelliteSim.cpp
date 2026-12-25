@@ -16833,6 +16833,13 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
         ds.depthTestEnable = VK_TRUE;
         ds.depthWriteEnable = VK_TRUE;
         ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+        // The main pass is the screen's size; the images above are skyTaaOutScale_ of it on a phone, and with their viewport
+        // the restore left the rest of the screen without a depth: stars and satellites shone through the ground there.
+        const VkViewport vpS{0, 0, (float)ctx.swapExtent.width, (float)ctx.swapExtent.height, 0, 1};
+        const VkRect2D scS{{0, 0}, ctx.swapExtent};
+        VkPipelineViewportStateCreateInfo vpsS = vps;
+        vpsS.pViewports = &vpS;
+        vpsS.pScissors = &scS;
         VkPipelineColorBlendAttachmentState cba{};
         cba.colorWriteMask = 0;
         VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
@@ -16843,7 +16850,7 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
         ci.pStages = stages;
         ci.pVertexInputState = &vi;
         ci.pInputAssemblyState = &ia;
-        ci.pViewportState = &vps;
+        ci.pViewportState = &vpsS;
         ci.pRasterizationState = &rast;
         ci.pMultisampleState = &ms;
         ci.pDepthStencilState = &ds;
