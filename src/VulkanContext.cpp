@@ -1955,7 +1955,7 @@ void VulkanContext::ensureRing(uint32_t slot, VkDeviceSize bytes)
     Ring &r = ring_[slot];
 #ifdef __EMSCRIPTEN__
     // The start's first frames fill a ring of ten times what a frame needs later: given back (it is program memory here).
-    r.big = r.cap > (16u << 20) && bytes * 4 < r.cap ? r.big + 1 : 0;
+    r.big = r.cap > (8u << 20) && bytes * 4 < r.cap ? r.big + 1 : 0;
     if (r.cap >= bytes && r.buf && r.big < 120)
         return;
     r.big = 0;

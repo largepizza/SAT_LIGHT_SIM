@@ -12480,7 +12480,7 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
             // The types never change after this (rebuildRoster keeps them): the table lives on the GPU alone.
             ctx.uploadBuffer(satOccMaskBuf, 0, maskHead.data(), maskHead.size() * 4);
             for (SatelliteType &t : satTypes)
-                t.occlusionGpu.maskWords = {};
+                freeMemory(t.occlusionGpu.maskWords);
             satOccMaskSent = true;
         }
     }
@@ -14558,7 +14558,7 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
             chh = nh;
         }
     }
-    glow = {};
+    freeMemory(glow);
 
     const VkDeviceSize bytes = (VkDeviceSize)data.size() * 2;
     VkBuffer stageBuf;
@@ -14571,7 +14571,7 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
         std::memcpy(mapped, data.data(), (size_t)bytes);
         vmaUnmapMem(ctx.device, stageMem);
     }
-    data = {};
+    freeMemory(data);
     ctx.createImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                     milkyWayImg, milkyWayMem, mips);
     milkyWayMips = mips;
@@ -15724,7 +15724,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
             if (pixelsFromStb)
                 stbi_image_free(pixels);
             pixels = nullptr;
-            rawElev = {};
+            freeMemory(rawElev);
 
             ctx.createImage((uint32_t)w, (uint32_t)h,
                             VK_FORMAT_R8_UNORM,
@@ -15839,8 +15839,8 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
             if (pixelsFromStb)
                 stbi_image_free(pixels);
             pixels = nullptr;
-            rawSpec = {};
-            rawLevel = {};
+            freeMemory(rawSpec);
+            freeMemory(rawLevel);
 
             ctx.createImage((uint32_t)w, (uint32_t)h,
                             VK_FORMAT_R8G8_UNORM,

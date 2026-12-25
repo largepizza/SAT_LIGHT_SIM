@@ -1556,10 +1556,29 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
         kesslerRestartInstall(out);
         return;
     }
+    // On a phone the world (90 MB for the roster's 1.4 million satellites, and a thread) waits until it can matter:
+    // until the storm nothing happens in it, and a player's breakup starts another. While kRestartLater is set there is
+    // no worker, which every reader knows from the time a restart takes; sim time does not hold for it.
+    if (phone::active() && userEvents.empty() && !kesslerWorldNeeded())
+        kRestartLater = std::move(job);
+    else
+        kesslerRestartLaunch(std::move(job));
+}
+
+bool SatelliteSim::kesslerWorldNeeded() const
+{
+    // The worker keeps the world a minute of the warp ahead (kesslerSync), at least two days: four times that and a week.
+    const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    const double ahead = 7.0 * 86400.0 + 240.0 * std::abs((double)kTimeScales[timeScaleIdx]);
+    return std::max(t + ahead, kWantFloor) > kWorldStart;
+}
+
+void SatelliteSim::kesslerRestartLaunch(std::function<RestartOut()> job)
+{
     kRestartReady = false;
     kRestartBusy = true;
     kRestartT0 = std::chrono::steady_clock::now();
-    kRestartThread = std::thread([this, job = std::move(job)]() mutable {
+    kRestartThread = std::thread([this, job = std::move(job)] {
         kRestartOut = job();
         kRestartReady = true;
     });
@@ -1638,6 +1657,16 @@ void SatelliteSim::kesslerRestartInstall(RestartOut &out)
 // when it is done. True while one is still running.
 bool SatelliteSim::kesslerRestartPoll(bool wait)
 {
+    if (kRestartLater)
+    {
+        if (wait) // (nobody needed it, and another comes or the app ends)
+            kRestartLater = nullptr;
+        else if (kesslerWorldNeeded())
+        {
+            kLifeHashKey = rosterLifeKey; // (the job reads the table of now)
+            kesslerRestartLaunch(std::exchange(kRestartLater, nullptr));
+        }
+    }
     if (!kRestartBusy)
         return false;
     if (!wait && !kRestartReady.load())

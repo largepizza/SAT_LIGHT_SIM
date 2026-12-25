@@ -1,4 +1,5 @@
 #include "SatMeshRenderer.h"
+#include "../Phone.h"
 #include "../VulkanContext.h"
 #include "../Log.h"
 
@@ -36,6 +37,12 @@ void makeDeviceBuffer(VulkanContext &ctx, VkDeviceSize size, VkBufferUsageFlags 
                       VmaAllocation &mem)
 {
     size = std::max<VkDeviceSize>(size, 16);
+    if (phone::active() && data && size > (1u << 20)) // in pieces: a copy of all of it is program memory for good there
+    {
+        ctx.createBuffer(size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, buf, mem);
+        ctx.uploadBuffer(buf, 0, data, size);
+        return;
+    }
     VkBuffer stage = VK_NULL_HANDLE;
     VmaAllocation stageMem{};
     makeHostBuffer(ctx, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, data, stage, stageMem);

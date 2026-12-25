@@ -313,6 +313,12 @@ for the images of `ONE_LEVEL` (those created with a single level). Whether this 
 Planetarium there draws `sat_sky_phone.frag` now, which shows it.
 Rewriting all 247 `&&` and `||` branches of the shader changed nothing there.
 
+Of the 30 shaders `level_zero` changes, these were drawn with the old and the new text side by side on a PC, no value different: `sat_sky_taa_nc_clip`,
+`sat_sky_taa_nc_only`, `flare_composite`, `sat_point`, `star_point`. The other 25, compared by reading only: `comet_composite`,
+`flare_source` (both drawn, but black), `planet_disc`, `orbit_line`, `orbital_fx`, `lightning`, `turb_warp`, `rain_particles`, and the skies a phone picks with
+clouds, in Potato, for photos or for reflections: `sat_sky` plain, `_clip`, `_env`, `_lite`, `_refl`, `_sensor`, `_sensor_clip`, and `sat_sky_taa` plain, `_clip`, `_mixed_clip`, `_ocean`,
+`_only`, `_terrain_clip`, `_nc`, `_nc_mixed_clip`, `_nc_ocean`, `_nc_terrain_clip`.
+
 New shader code for a phone: no `texture()` after a loop or in a branch that differs between pixels; `textureLod` or `textureGrad`
 with a level of one's own.
 
@@ -335,6 +341,23 @@ the next dispatches as uniforms were right in 44 million checks there.
 way), and the last 64 submits' passes are kept. When a submit runs for more than a second, or the device is lost, the log gets `flight:` lines, one a
 submit: its frame, when it was done or `NOT DONE`, and each pass with its groups or vertices (`?` = the GPU decides). What was not done
 goes into the notes of a failed visit too. `VKWGPU_FLIGHT=<ms>` turns it on elsewhere, with that limit.
+
+**What others know of this driver** (searched 2026-12-25; the S22 is an Adreno 730). Nobody describes a rare 2 s submit on it. The fits, best first:
+
+- Android's kernel driver ends a program when nothing of it has finished for **2000 ms** (`adreno_drawobj_timeout` in `adreno_dispatch.c`):
+  our 2043-2099 ms. So something stood still, and the kernel ended it; no pass was "slow". Shorter submits restart that clock.
+- "A compute pass after a render pass in the same command buffer frequently causes a crash" on Qualcomm (Dawn 1564, 1897; Godot has the same for
+  older ones). Our common frame has four such places: `scene_depth_clip`, `glare_cluster`, `flare_blur_two`, `sky_taa`. Chrome 159 splits its command
+  buffer there by itself, within one submit. `VKWGPU_PER=1` makes them submits of their own.
+- Every indirect dispatch gets another in front of it from Dawn, which checks the counts and writes them into one small buffer that all of them share.
+  Five a frame: `sat_orbit_near` x3, `sat_occlusion_light_keep`, `sat_flare`. No report of a hang there; it is what we have and most engines do not.
+- Compiler faults (Dawn's list for Qualcomm): loops with nested branches in large shaders (guarded in Chrome 159); large blocks without a branch, large local
+  arrays (guarded only in later versions). The large ones here are `sat_orbit_near`, `sat_occlusion_light_keep`, `scene_depth_clip` and the sky; none has a large local array.
+- Mesa's list for this chip: draws of no instances may run a stale program (ours have one instance and no vertices); waves are not scheduled fairly, which
+  matters to a shader that waits for another invocation in a loop (none here; barriers, in `sat_orbit_near` only, are safe).
+- Memory leaks: `vkResetDescriptorPool` in drivers 512.597-512.671 (Godot; Dawn never calls it), a clear after a framebuffer fetch (Unity; not used here).
+
+If the recorder names one of the five indirect ones: give it a direct dispatch. If `sat_orbit_near`: append with one atomic an invocation, no barriers.
 
 Precautions, none shown to matter:
 

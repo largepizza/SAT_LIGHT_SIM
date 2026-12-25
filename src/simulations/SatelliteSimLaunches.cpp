@@ -928,7 +928,47 @@ struct SatelliteSim::LaunchState
     std::mutex manifestMx;
     std::vector<uint32_t> freeChunks;
     std::vector<SlotInfo> slots;
-    std::vector<SatOrbitElems> elems;
+    // Its elements, 480 bytes a slot, 60 MB for the whole block: a slot's 256 are made when one of them is first asked for
+    // (from any thread; clear() is the main thread's, with no job running).
+    struct ElemTable
+    {
+        static constexpr uint32_t kRow = 256;
+        std::unique_ptr<std::atomic<SatOrbitElems *>[]> rows;
+        uint32_t n = 0;
+        size_t size() const { return n; }
+        size_t bytes() const
+        {
+            size_t b = 0;
+            for (uint32_t i = 0; i < (n + kRow - 1) / kRow; ++i)
+                b += rows[i].load() ? kRow * sizeof(SatOrbitElems) : 0;
+            return b;
+        }
+        SatOrbitElems &operator[](size_t i) const
+        {
+            std::atomic<SatOrbitElems *> &r = rows[i / kRow];
+            SatOrbitElems *p = r.load(std::memory_order_acquire);
+            if (!p)
+            {
+                SatOrbitElems *q = new SatOrbitElems[kRow];
+                if (r.compare_exchange_strong(p, q, std::memory_order_acq_rel))
+                    p = q;
+                else
+                    delete[] q;
+            }
+            return p[i % kRow];
+        }
+        void clear(uint32_t count)
+        {
+            for (uint32_t i = 0; i < (n + kRow - 1) / kRow; ++i)
+                delete[] rows[i].load();
+            n = count;
+            rows.reset(new std::atomic<SatOrbitElems *>[(n + kRow - 1) / kRow]());
+        }
+        ElemTable() = default;
+        ElemTable(const ElemTable &) = delete;
+        ElemTable &operator=(const ElemTable &) = delete;
+        ~ElemTable() { clear(0); }
+    } elems;
     VkBuffer stage = VK_NULL_HANDLE;
     VmaAllocation stageMem = VK_NULL_HANDLE;
     void *stageMapped = nullptr;
@@ -1149,7 +1189,7 @@ void SatelliteSim::launchInitBlock(bool keepPlanes)
     {
         FPROF_SCOPE("launch.initBlock.slotsElems");
         L.slots.assign(kLaunchCap, SlotInfo{});
-        L.elems.assign(kLaunchCap, SatOrbitElems{});
+        L.elems.clear(kLaunchCap);
     }
     L.freeChunks.clear();
     // The last chunk holds the rocket meshes and the transient selection's slots, the two before it the pads' meshes,
@@ -19570,7 +19610,7 @@ void SatelliteSim::launchMemReport(std::vector<std::pair<std::string, double>> &
         if (kv.second)
             riv += vb(*kv.second);
     out.push_back({"launch.cands_rivals", riv});
-    out.push_back({"launch.slots_elems", vb(L.slots) + vb(L.elems)});
+    out.push_back({"launch.slots_elems", vb(L.slots) + (double)L.elems.bytes()});
 }
 
 // The colliding projectiles' stand-ins (2026-10-30, issue 20261029_213225; SatelliteSimKessler.cpp

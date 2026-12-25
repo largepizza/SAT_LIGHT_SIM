@@ -3591,6 +3591,9 @@ private:
     std::thread kDisposeThread; // the replaced world freed off the main thread
     std::atomic<bool> kRestartReady{false};
     bool kRestartBusy = false;
+    std::function<RestartOut()> kRestartLater; // a phone: the world nobody has needed yet (kesslerWorldNeeded)
+    bool kesslerWorldNeeded() const;
+    void kesslerRestartLaunch(std::function<RestartOut()> job);
     std::vector<kessler::Event> kRestartQueue; // (2026-10-21c) breakups clicked while a rebuild runs: applied when it is in
     RestartOut kRestartOut;
     std::chrono::steady_clock::time_point kRestartT0;
