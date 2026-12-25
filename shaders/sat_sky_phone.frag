@@ -126,6 +126,19 @@ vec3 cityPoints(vec2 w, float foot, int l)
     return lampOf(fract(r.x * 61.0)) * (pow(r.z, 7.0) * 8.0 * min(cell * cell / (6.2832 * sg * sg), 12.0) * exp(-0.5 * dot(d, d) / (sg * sg)));
 }
 
+// The same over the night map (no streets there), on a grid of the Earth's own: rows of latitude, each with its own width.
+vec3 cityGlint(vec2 uv, float fp)
+{
+    float lf = log2(max(fp, 1.0)), l0 = floor(lf), f = smoothstep(0.6, 1.0, lf - l0), y = (0.5 - uv.y) * PI * R_EARTH;
+    vec3  c  = vec3(0.0);
+    for (int k = 0; k < 2; ++k) {
+        float cell = exp2(l0 + float(k) + 2.0);
+        float x = (uv.x - 0.5) * 2.0 * PI * R_EARTH * cos((floor(y / cell) + 0.5) * cell / R_EARTH);
+        c += cityPoints(vec2(x, y), fp, int(l0) + k) * (k == 0 ? 1.0 - f : f);
+    }
+    return c;
+}
+
 // sat_sky.frag's cityLightStreets in short: close up the lamps stand beside their streets, one read a pixel; from a few metres a
 // pixel on, a share of the light lies along the streets and the rest stands in points on them. st = stLight there; the points are
 // at least upS footprints wide (a drawn pixel).
@@ -134,7 +147,7 @@ vec3 cityOf(GiMap m, vec4 st, vec2 w, float foot, float upS, vec3 mean)
     float art = mix(cloud.cityLod2.x, 0.25, smoothstep(8.0, 120.0, foot));
     float fp = foot * upS, lf = log2(max(fp, 1.0)), l0 = floor(lf);
     vec3  pts = mix(cityPoints(w, fp, int(l0)), cityPoints(w, fp, int(l0) + 1), smoothstep(0.6, 1.0, lf - l0))
-              * (0.7 - 0.7 * smoothstep(200.0, 800.0, foot));             // (from orbit the sprites hold them)
+              * 0.7;
     vec3  eS = st.x * mean;
     float wN;
     vec2  pN = stNearAt(m, wN);
@@ -202,7 +215,8 @@ void main()
     float spec = 0.0;
     if (t > 0.0) {
         uv = tdUV(q, enuX, enuY, enuZ);
-        spec = textureLod(earthSpecTex, uv, 0.0).r;
+        vec2 wm = textureLod(earthSpecTex, uv, 0.0).rg;
+        spec = wm.r;
         bool  water = spec > 0.5;
         if (!water) landK = 1.0;
 #ifdef TD_CLIPMAP
@@ -221,7 +235,7 @@ void main()
             // Valley, the Netherlands, Death Valley). A lake is the water map's, where the ground is flat.
             landK = 1.0;
             if (hT < 0.0) landK = 0.0;
-            if (water && dot(g, g) < 0.03 * 0.03) landK = 0.0;
+            if (water && wm.g > 15.5 / 255.0 && dot(g, g) < 0.03 * 0.03) landK = 0.0;   // (level byte 15 = the sea: its map has no small islands)
             if (landK > 0.5) {
                 vec3 nE = normalize(tdUpECEF(q, enuX, enuY, enuZ) - g);
                 nrm = vec3(dot(nE, enuX), dot(nE, enuY), dot(nE, enuZ));
@@ -313,6 +327,8 @@ void main()
                 float city = map * mix(mix(0.02, 0.06, smoothstep(0.0, 2.0, f1)), 0.4, smoothstep(0.1 * cloud.cityLod.w, 0.6 * cloud.cityLod.w, f1));
                 vec3  cityC = lamp * city;
 #ifdef TD_CLIPMAP
+                float ptK = 0.75 * smoothstep(100.0, 400.0, f1);             // points from there on, as the streets' light (cityOf)
+                if (city * ptK > 0.0) cityC = city * mix(lamp, cityGlint(uv, f1 * upS), ptK);
                 if (stPar.x > 0.0) {
                     vec4 st = stLight(gM, 1.0);
                     vec3 off = tdSphereOffset(q);

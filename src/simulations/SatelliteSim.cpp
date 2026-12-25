@@ -3364,7 +3364,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // All per-frame-uniform; moved off the push constants so both ranges fit the 128-byte
         // maxPushConstantsSize floor. skyGlareEased / beamProximityGlow are both
         // updated earlier in this same recordCompute() call, before this fill.
-        cp.dbgDisableMask = debugDisableMask | (phoneGroundStep_ > 0 ? 1u : 0u); // (bit 1: the relief; phoneGroundCheck)
+        cp.dbgDisableMask = debugDisableMask | (phoneGroundStep_ > 0 ? 1u : 0u) // (bit 1: the relief; phoneGroundCheck)
+                          | (phone::active() ? 134217728u : 0u);        // (sat_sky_minimal.frag: the 8-bit screen's grain)
         cp.showBeamDebugRays = showBeamDebugRays ? 1u : 0u;
         cp.skyGlareVisibility = skyGlareEased;
         cp.beamMaxRangeM = beamMaxRangeM;

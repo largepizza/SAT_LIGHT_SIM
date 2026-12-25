@@ -113,6 +113,11 @@ vec3 potatoFlare(float limbZ)
     float above  = sunDirENU.w - limbZ;
     vec2  fragUV = vec2(fragCamDir.x, -fragCamDir.y) * invTanHF2;
     vec2  sunUV  = vec2(sunCam.x, -sunCam.y) / (-sunCam.z * tanHF * 2.0);
+    // Beyond the frame's edge the Sun counts as hidden where the edge nearest to it shows the ground (sunDiscSeen's rule):
+    // from orbit a Sun behind the limb above the frame left red and green ghosts over the night.
+    vec2  e = clamp(sunUV, vec2(-0.5 * pc.aspect, -0.5), vec2(0.5 * pc.aspect, 0.5));
+    float zE = dot(normalize(vec3(e.x * tanHF * 2.0, -e.y * tanHF * 2.0, -1.0)), pc.skyView[2].xyz);
+    above *= clamp((zE - limbZ) * 60.0 + 0.5, 0.0, 1.0);
     return lensFlare(fragUV, sunUV, 10.0 * clamp(above / 0.5, 0.0, 1.0), 2.0)
          * vec3(1.4, 1.2, 0.9) * (clamp(above * 8.0, 0.0, 1.0) * 0.45);
 }
