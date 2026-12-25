@@ -4567,6 +4567,19 @@ vec3 liveCloudShares(vec3 p, vec3 sunDir)
 }
 #endif
 
+// A phone's sky watches itself (web/MOBILE.md "The ground"): after each part of the light, a colour that is no number (some
+// driver's pow, exp or normalize) falls back to the light before that part, and the pixel's alpha says which part it was
+// (1 + the stage; sky_taa.comp reads anything over 1 as an ordinary pixel, ?earthtest=1 reads the stage).
+#if defined(SKY_NO_CLOUDS) && defined(SKY_TAA) && !defined(SKY_ONLY) && !defined(SKY_OCEAN_ONLY)
+#define SKY_GUARD 1
+bool  notNumber(float v) { return (floatBitsToUint(v) & 0x7f800000u) == 0x7f800000u; }   // (the bits: isnan may be folded away)
+vec3  gGoodColor = vec3(0.0);
+float gBadStage  = 0.0;
+#define SKY_STAGE(k) { if (notNumber(color.r) || notNumber(color.g) || notNumber(color.b)) { color = gGoodColor; if (gBadStage <= 1.0) gBadStage = k; } else gGoodColor = color; }
+#else
+#define SKY_STAGE(k)
+#endif
+
 void main() {
     // Runtime-tunable scattering strength — shadows the physical base constants (common.glsl)
     // with the user-facing "Rayleigh gain"/"Mie/haze gain" sliders, visible to every use of
@@ -4662,6 +4675,10 @@ void main() {
 #endif
 #endif
 
+#ifdef SKY_GUARD
+    // (the eye is as high as the program says, or on the ground over that: 1e30 here draws just what a Galaxy S22 showed)
+    if (notNumber(obsEffH) || abs(obsEffH - max(pc.obsECEFDir.w, 0.0)) > 9500.0) obsEffH = max(pc.obsECEFDir.w, 0.0), gBadStage = 1.0;
+#endif
     // Observer position: +2 m eye height above ground.
     vec3 obsPos = observerPos(obsEffH);
 
@@ -5138,6 +5155,9 @@ void main() {
 #ifdef SKY_ONLY
     const float tSurface = -1.0;
 #else
+#ifdef SKY_GUARD
+    if (notNumber(tHit) || notNumber(tSeaLvl)) tHit = -1.0, tSeaLvl = (tBase.x > 0.0) ? tBase.x : -1.0, gBadStage = 2.0;
+#endif
     // (Satellite meshes are not this pass's surfaces since 2026-12-08: mesh_composite.frag draws them over its output.)
     float tSurface = (tHit > 0.0) ? tHit : tSeaLvl;
 #endif // !SKY_ONLY
@@ -6322,6 +6342,8 @@ void main() {
     airFront *= gSensorG * 0.25;
 #endif
 
+    SKY_STAGE(3.0)   // the air
+
     // City light-pollution glow dome, composited once here (see accumCity comment in the loop
     // above). nightFactor fades it out through the day — cheap local gate rather than reusing
     // any later-computed day/night variable, since none exists yet at this point in main().
@@ -6803,6 +6825,8 @@ void main() {
         color += (hClip * 0.01 * 0.06 * gSum) * vec3(1.0, 0.96, 0.88) * flareAttn;
     }
 #endif
+
+    SKY_STAGE(4.0)   // the city glow, the airglow, the satellites' glow
 
     // ── Phase 3: ground / terrain composite ──────────────────────────────────
     // The atmosphere was truncated at tSurface, so odR_cam/odM_cam represent
@@ -9296,6 +9320,7 @@ void main() {
         color += surfColor * surfAttn;
     }
 #endif // !SKY_ONLY
+    SKY_STAGE(5.0)   // the ground, the sea
 
     // Sky-only snapshot for evalCloudLayer's aerial-perspective term below — everything folded
     // into `color` up to this point is atmosphere/sky (Rayleigh/Mie inscatter, city/beam glow,
@@ -9406,6 +9431,7 @@ void main() {
     }
 #endif
     color = color * cloudB.rgb + cloudA.rgb + (cityGlowFront + airFront) * (vec3(1.0) - cloudB.rgb);
+    SKY_STAGE(6.0)   // the half-size composite
 #ifdef SKY_ENV
     // From orbit the curtains are in front of every cloud deck: added on top.
     color += envAurora(obsPos, dir, tSurface, enuX, enuY, enuZ, sunDirECEF);
@@ -9708,6 +9734,8 @@ void main() {
     gSeaNight *= clamp(cloudBlock, 0.0, 1.0);
     color += gSeaNight;
 #endif
+
+    SKY_STAGE(7.0)   // the exposure and the tone curve
 
     // ── Milky Way skybox ───────────────────────────────────────────────────────
     // Diffuse galactic-plane glow behind the discrete star catalog (star_point.vert/frag).
@@ -10227,6 +10255,8 @@ void main() {
 #endif
     }
 
+    SKY_STAGE(8.0)   // the Milky Way, the zodiacal light, the moonlit sky
+
     // ── Moon glow: tight corona + wide diffuse halo (atmosphere-only) ─────────
     if (moonDirENU.z > limbZ - 0.05) {
         vec3  moonDir3  = normalize(moonDirENU.xyz);
@@ -10632,6 +10662,30 @@ void main() {
         color += flareAccum;
     }
 
+    SKY_STAGE(9.0)   // the Sun, the Moon, the lens
+#ifdef SKY_GUARD
+    // A phone's ground is never black: where a part of the light was no number, or where nothing at all came out under a
+    // risen Sun, the plain day and night maps on the smooth Earth stand in, as in Potato; over the horizon a plain blue.
+    float fSun = normalize(pc.sunDirENU.xyz).z;
+    if (tBase.x > 0.0) {
+        float fT  = (obsEffH + 2.0) * (2.0 * R_EARTH + obsEffH + 2.0) / tBase.y;
+        vec3  fN  = normalize(obsPos + fT * dir);
+        float fS  = dot(fN, normalize(pc.sunDirENU.xyz));
+        bool  dark = fS > 0.1 && max(color.r, max(color.g, color.b)) < 1e-5;
+        if (dark && gBadStage <= 1.0) gBadStage = 10.0;
+        if (dark || gBadStage > 1.0) {   // (1: the eye's height was put right, the ground is there)
+            vec2  fUV  = posToUV(fN.x * enuX + fN.y * enuY + fN.z * enuZ);
+            float fL   = clamp(log2(max(pixAngle * fT / max(-dot(fN, dir), 0.05) / 4900.0, 1.0)), 0.0, 9.0);
+            float fLit = smoothstep(-0.10, 0.18, fS);
+            color = mix(textureLod(earthNightTex, fUV, fL).rgb * 0.4, textureLod(earthDayTex, fUV, fL).rgb * (0.05 + 0.95 * fLit), fLit);
+            tHit = -1.0;
+            tSeaLvl = fT;
+        }
+    } else if (gBadStage > 1.0 && gBadStage < 4.0) {
+        color += vec3(0.10, 0.22, 0.50) * smoothstep(-0.10, 0.25, fSun) * exp(-max(obsEffH, 0.0) / 9000.0);
+    }
+#endif
+
     outColor = vec4(color, 1.0);
 #ifndef SKY_NO_DEBUG_VIEWS
     if (terrainDebugActive) outColor = vec4(terrainDebugColor, 1.0);
@@ -10666,7 +10720,9 @@ void main() {
     // The Moon at its distance (2026-09-30): stars and planets behind it are depth-occluded, satellites
     // (nearer) draw in front.
     if (tOcclude < 0.0 && moonDiscHit) tOcclude = cloud.moonMisc.w * 1000.0;
+#if !defined(SKY_TAA) || !defined(SKY_NO_CLOUDS)   // (a phone's sky pass has no depth to write: on the web it became a colour output without a target)
     gl_FragDepth = (tOcclude >= 0.0) ? sceneDepthFromDistance(tOcclude) : 1.0;
+#endif
 #ifdef SKY_TAA
     outDepthCopy = (tOcclude >= 0.0) ? sceneDepthFromDistance(tOcclude) : 1.0;
     // Alpha 0.8 = the depth is an opaque CLOUD's (its light's mean distance, not a surface): sky_taa.comp takes the
@@ -10680,6 +10736,9 @@ void main() {
     // its world-down neighbour, which sees that crest, by 1 - e. Only on otherwise unmarked pixels (alpha 1).
     if (outColor.a == 1.0 && edgeE < 1.0 && !terrainDebugActive)
         outColor.a = 0.98 + 0.015 * edgeE;
+#endif
+#ifdef SKY_GUARD
+    if (gBadStage > 0.0) outColor.a = 1.0 + gBadStage;
 #endif
 #endif
 #endif

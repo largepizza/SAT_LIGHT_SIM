@@ -110,13 +110,18 @@ void main() {
     const bool quarter = pc.quarterPass > 0.5 && pc.quarterPass < 1.5;
     const bool trueSurface = pc.quarterPass < -0.5;
     if (pc.quarterPass > 1.5) {
-        if (coord == ivec2(0))
+        if (coord == ivec2(0)) {
             // .xyz only: .w is the rain rate at the eye, written by cloud_v2_march.comp (read on the host
             // for the rain ambience).
             // .z = the drawn level of the lake at or nearest the eye (0: the sea), for the lights mirrored in it (lakeLevelAtEye).
-            terrainFrame.xyz = vec3(observerEffHeightDetailed(earthElevTex, earthSpecTex, pc.obsECEFDir),
-                                    observerEffHeightDetailed(earthElevTex, earthSpecTex, vec4(pc.obsECEFDir.xyz, 0.0)),
-                                    lakeLevelAtEye());
+            vec3 f = vec3(observerEffHeightDetailed(earthElevTex, earthSpecTex, pc.obsECEFDir),
+                          observerEffHeightDetailed(earthElevTex, earthSpecTex, vec4(pc.obsECEFDir.xyz, 0.0)),
+                          lakeLevelAtEye());
+            // Every pass stands on these: a ground no place on Earth has (a phone's driver) is taken as sea level.
+            // (the bits: a comparison with a NaN may be folded away)
+            bvec3 bad = greaterThan(floatBitsToUint(f) & 0x7fffffffu, floatBitsToUint(vec3(9500.0 + max(pc.obsECEFDir.w, 0.0), 9500.0, 9500.0)));
+            terrainFrame.xyz = mix(f, vec3(max(pc.obsECEFDir.w, 0.0), 0.0, 0.0), bad);
+        }
         return;
     }
 
