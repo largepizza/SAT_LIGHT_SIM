@@ -93,7 +93,7 @@ def main():
         for f in fs:
             if os.path.normpath(os.path.join(d, f)) not in keep:
                 os.remove(os.path.join(d, f))
-    for f in ("index.html", "boot.js", "diag.js", "exports.js", "isolate.js", "warm.json", "first.json"):
+    for f in ("index.html", "boot.js", "diag.js", "exports.js", "isolate.js", "warm.json", "first.json", "earthtest.js", "earthtest.json"):
         shutil.copyfile(os.path.join(HERE, "..", "page", f), os.path.join(out, f))
     # what Cloudflare Pages and Netlify read; on a host without headers the page adds them itself (page/isolate.js)
     with open(os.path.join(out, "_headers"), "w", newline="\n") as f:
