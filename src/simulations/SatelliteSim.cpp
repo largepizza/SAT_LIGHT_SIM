@@ -5085,6 +5085,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // in SatelliteSim.h for the full three-stage design this replaces the old per-pixel
     // flareEntries loop with.
     {
+        // SATLIGHTSIM_FLARES_FROM=n (a test, off): the first n sky frames only clear the two targets, nothing is drawn, summed or
+        // blurred. Does a phone that stands still at flare_source in its first sky frame then stand still elsewhere? (web/MOBILE.md)
+        static const uint32_t flaresFrom = [] { const char *e = std::getenv("SATLIGHTSIM_FLARES_FROM"); return e ? (uint32_t)std::max(0, std::atoi(e)) : 0u; }();
+        static uint32_t flareFrames = 0;
+        const bool flaresNow = flareFrames >= flaresFrom;
+        if (!flaresNow && ++flareFrames == flaresFrom)
+            Log::line("flares: none in the first " + std::to_string(flaresFrom) + " sky frame(s) (SATLIGHTSIM_FLARES_FROM)");
         // Computed here (rather than after the draw, where this used to live) so fpc can carry
         // the sun's compensating factor below — see FlareSourcePC::sunDayCompensation's comment.
         const float kFlareDayFloor = 0.35f;
@@ -5116,6 +5123,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         rbi.clearValueCount = 1;
         rbi.pClearValues = &flareClear;
         vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+        if (flaresNow)
+        {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, flareSourcePipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                 flareSourcePipeLayout, 0, 1, &descSet, 0, nullptr);
@@ -5129,6 +5138,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // Phase 4c: satellite mesh glints seed the same bloom (only while a mesh is drawn).
         if (meshRendererInit && meshesDrawnThisFrame)
             meshRenderer.recordBloom(cmd, flareExtent.width, flareExtent.height, skyExposure(), 1.0f, meshGlareGain);
+        } // flaresNow
         vkCmdEndRenderPass(cmd);                     // finalLayout=GENERAL — ready for the compute blur below, no
                                                      // extra barrier (same convention skyLowResRenderPass established)
 
@@ -5185,7 +5195,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // screen grid, so a crowded glare gives up its spikes (glare.vert, glare_mesh_scene.vert read it in recordDraw).
         glareGridTilePx = 0.0f;
         glareGridW = glareGridH = 0;
-        if (glareGain > 0.0f && glareClusterMerge > 0.0f && glareClusterPipeline != VK_NULL_HANDLE)
+        if (flaresNow && glareGain > 0.0f && glareClusterMerge > 0.0f && glareClusterPipeline != VK_NULL_HANDLE)
         {
             GlarePC cpc = buildGlarePC(ctx, 1.0f);
             if (cpc.gridW > 0)
@@ -5220,7 +5230,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // and a crowd's halo tails summed into stepped rings (issue_20261115_131830). Always cleared, so the
         // composite never adds an old frame's glare.
         {
-            const bool waterPts = recordWaterPoints(cmd, ctx); // sources mirrored in water, into the same sum
+            const bool waterPts = flaresNow && recordWaterPoints(cmd, ctx); // sources mirrored in water, into the same sum
             VkClearValue glareClear{};
             glareClear.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
             VkRenderPassBeginInfo grbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -5230,7 +5240,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             grbi.clearValueCount = 1;
             grbi.pClearValues = &glareClear;
             vkCmdBeginRenderPass(cmd, &grbi, VK_SUBPASS_CONTENTS_INLINE);
-            if (glareGain > 0.0f && glarePipeline != VK_NULL_HANDLE)
+            if (flaresNow && glareGain > 0.0f && glarePipeline != VK_NULL_HANDLE)
             {
                 GlarePC gpc = buildGlarePC(ctx, flareEyeAdaptGain);
                 // The cluster grid filled just above (none: every glare keeps its spikes).
@@ -5267,6 +5277,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // memory-visibility guarantee; the COMPUTE_SHADER_BIT->COMPUTE_SHADER_BIT stage scope is
         // what actually orders the two dispatches, same convention already used for
         // cloudMarchTargetA/B's own two-image compute dependency).
+        if (flaresNow) // (a cleared target has nothing to blur)
+        {
         uint32_t gx = (flareExtent.width + 15) / 16;
         uint32_t gy = (flareExtent.height + 15) / 16;
         VkImageMemoryBarrier flareBarrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
@@ -5341,6 +5353,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         flareBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              0, 0, nullptr, 0, nullptr, 1, &flareBarrier);
+        } // flaresNow
     }
 
     recordFrameReadbacks(cmd, ctx);

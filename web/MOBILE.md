@@ -485,6 +485,16 @@ frames'. Of the pass that hangs itself only with `VKWGPU_PER=1`. Each count carr
 last back first out, and without it a hung frame showed the frame before's list backwards. (`_vkw_hang(256)` leaves most copies out, to see that.) `Module._vkw_hang(bits)` / `VKWGPU_HANG`: 1 = one small group in a submit of its own opens each frame; 2 = every
 dispatch in its own submit (which of the three stands still); 4 = a dispatch whose count has not changed since it was read back is given it directly, without Dawn's check.
 
+**Lost in the first frame with the sky** (frame 35; three starts on 2026-12-25). `sat_flare` was done, `flare_source` x2 was the first submit not done. The flares
+are not too large there: counted on a PC at the phone's size (1080x1947, density 3, the same place), that frame draws 65,269 points, none with a
+bad number, none on the screen, 0 pixels, and frames 60-330 are alike (66,440-66,470 points). So there is nothing to cap. All three starts had
+`knockout +sat_part_occlusion` answered before that frame: 3 of 6 such starts were lost, 0 of the 18 others of the same memory size (chance 1 in 100; 0 of 34
+over all logs). With or without the knockout, sent early or at frame 300, counts and covered pixels are the same, and the starts that passed took as
+long in the next frame (342-739 ms against 312-707): it neither draws more nor moves work there. The flares read no occlusion buffer. **Cause not known**;
+only starts on a phone can tell whether a build without the occlusion steps has the same risk.
+`env=SATLIGHTSIM_FLARES_FROM=<n>` in the address (off without it): the first n sky frames clear the flare and glare targets and draw, sum and blur nothing into them.
+With 1, a phone that then stands still at another step says the flares were only the next in line.
+
 Precautions, none shown to matter:
 
 - Every loop in the shaders has a limit of 1048576 turns for the compiler's sake (`LOOP_CAP`); on a phone 16384 (`capLoops`, `VKWGPU_CAP`). The only
