@@ -133,7 +133,8 @@ glm::dvec3 SatelliteSim::touchRay(const glm::vec2 &p, double focalPx) const
 // Turns the camera so that what was at p0 (at focal length f0) is at p1 (at f1). In the rig's two turns: about the axis camYaw
 // uses, then up or down; both are solved exactly, so the point stays under the finger at any height of the look. Close to
 // the zenith and the nadir no small turn can do that (the sky would spin): there each turn stops at a few times the
-// finger's own angle. headingOnly: only the turn about the axis (the gyroscope has the rest).
+// finger's own angle. headingOnly: only the turn about the axis (the gyroscope has the rest, and a hand's roll with it: both
+// directions are read from the camera as it is held).
 double SatelliteSim::touchGrab(const glm::vec2 &p0, double f0, const glm::vec2 &p1, double f1, bool headingOnly)
 {
     const bool level = camLevelActive() || headingOnly;
@@ -145,24 +146,20 @@ double SatelliteSim::touchGrab(const glm::vec2 &p0, double f0, const glm::vec2 &
     const glm::dvec3 A = level ? camEyeDir : camUp;
     const glm::dvec3 H = level ? camFacing() : camFwd, R = glm::normalize(glm::cross(H, A));
     const double el0 = level ? glm::radians(camElDeg()) : 0.0;
+    if (headingOnly)
+        return std::clamp(wrapPi(std::atan2(glm::dot(d, R), glm::dot(d, H)) - std::atan2(glm::dot(d1, R), glm::dot(d1, H))), -5.0 * finger, 5.0 * finger);
     double r = (p1.x - ctx_->swapExtent.width * 0.5) / f1, u = (ctx_->swapExtent.height * 0.5 - p1.y) / f1;
     const double n = std::sqrt(r * r + u * u + 1.0), fw = 1.0 / n;
     r /= n;
     u /= n;
-    double el1 = el0;
-    if (!headingOnly)
-    {
-        // The finger's ray has the height u cos(el) + fw sin(el) above the axis's plane: that must be d's.
-        const double m = std::hypot(u, fw);
-        el1 = std::asin(std::clamp(glm::dot(d, A) / m, -1.0, 1.0)) - std::atan2(u, fw);
-        el1 = el0 + std::clamp(el1 - el0, -2.0 * finger, 2.0 * finger);
-        if (level)
-            el1 = std::clamp(el1, -std::max(glm::radians(89.0), -el0), std::max(glm::radians(89.0), el0));
-    }
+    // The finger's ray has the height u cos(el) + fw sin(el) above the axis's plane: that must be d's.
+    const double m = std::hypot(u, fw);
+    double el1 = std::asin(std::clamp(glm::dot(d, A) / m, -1.0, 1.0)) - std::atan2(u, fw);
+    el1 = el0 + std::clamp(el1 - el0, -2.0 * finger, 2.0 * finger);
+    if (level)
+        el1 = std::clamp(el1, -std::max(glm::radians(89.0), -el0), std::max(glm::radians(89.0), el0));
     double yaw = wrapPi(std::atan2(glm::dot(d, R), glm::dot(d, H)) - std::atan2(r, fw * std::cos(el1) - u * std::sin(el1)));
     yaw = std::clamp(yaw, -5.0 * finger, 5.0 * finger); // (+ = to the right)
-    if (headingOnly)
-        return yaw;
     camYaw(-yaw);
     camPitch(glm::degrees(el1 - el0));
     return yaw;
@@ -245,10 +242,10 @@ std::string SatelliteSim::touchPick(const glm::vec2 &p)
     return t.picked = hit;
 }
 
-void SatelliteSim::touchTap(const glm::vec2 &p)
+// now: when the finger lifted, by the event's own time (the frame that hears of it may be a tenth of a second later).
+void SatelliteSim::touchTap(const glm::vec2 &p, double now)
 {
     TouchCam &t = touchCam();
-    const double now = phone::clock();
     const float d = phone::density();
     if (phoneFadedBarTap(p.x / d, p.y / d))
     {
@@ -346,7 +343,10 @@ void SatelliteSim::touchGyro(float dt)
         t.gyroAsked = true;
     }
     if (!want && t.gyroAsked)
+    {
         phone::releaseGyro(), t.gyroAsked = false;
+        t.centre = t.centre || (followActive && followFlight == 0); // beside an object: back onto it, wherever the phone pointed
+    }
     glm::quat raw;
     const bool have = want && phone::attitude(raw);
     // Track and Go to's hold on their object win; the phone's turning counts again when they let go.
@@ -505,13 +505,15 @@ void SatelliteSim::touchTick(float dt)
         {
             t.mode = Mode::None;
             if (!t.stoppedCoast)
-                touchTap(was.start);
+                touchTap(was.start, e.t);
         }
         else if (t.mode == Mode::Look && up && which == 0)
         {
             // The coast: the finger's speed over its last tenth of a second; none if it had stopped.
             glm::vec2 v(0.0f);
-            const auto first = std::find_if(t.trail.begin(), t.trail.end(), [&](const auto &q) { return q.first >= e.t - 0.1; });
+            auto first = std::find_if(t.trail.begin(), t.trail.end(), [&](const auto &q) { return q.first >= e.t - 0.1; });
+            if (first != t.trail.end() && first != t.trail.begin() && e.t - first->first < 0.02 && (first - 1)->first > e.t - 0.25)
+                --first; // (a slow page hears of a finger once a frame: from the one before)
             if (first != t.trail.end() && t.trail.back().first > e.t - 0.06 && e.t - first->first > 0.008)
                 v = (e.pos - first->second) / (float)(e.t - first->first);
             const float s = glm::length(v);
@@ -605,15 +607,15 @@ void SatelliteSim::touchTick(float dt)
             t.b = b;
         }
     }
-    if (t.mode == Mode::Wait)
-        t.held += std::min(dt, 0.1f);
+    if (t.mode == Mode::Wait) // (a thumb that rests on the sky while the other one flies asks for nothing)
+        t.held = phoneFlying() ? 0.0 : t.held + std::min(dt, 0.1f);
     if (t.mode == Mode::Wait && !t.f.empty() && t.held > kLongS && glm::length(t.f[0].pos - t.f[0].start) <= kSlopPx * d)
     {
         t.mode = Mode::Held;
         touchLongPress(t.f[0].start);
     }
 
-    if (now - t.emptyT > kTwiceS && t.emptyT > 0.0)
+    if (now - t.emptyT > kTwiceS && t.emptyT > 0.0 && t.mode != Mode::Wait) // (Wait: a finger is down that may be the second tap)
         t.emptyT = -100, phoneSkyTap(false);
 
     // The coast after a flick.

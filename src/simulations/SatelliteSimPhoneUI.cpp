@@ -5,7 +5,7 @@
 // Every length here is in layout units = CSS pixels (UIRenderer::layoutScale). A press comes from a tap (UIRenderer::touchFrame),
 // so a finger that lands on a button can still pull the sheet or scroll the page.
 #include "SatelliteSim.h"
-#include "../Phone.h"
+#include "../PhoneInput.h"
 #include "../AudioSystem.h"
 #include "clay.h"
 #include "../UiTextClay.h"
@@ -22,7 +22,7 @@ namespace
 constexpr int kIcLeft = 0, kIcRight = 1, kIcPause = 3, kIcPlay = 4, kIcSettings = 5, kIcCamera = 6, kIcEye = 8, kIcTrace = 10,
               kIcInfo = 11, kIcTrack = 16, kIcPhoto = 17, kIcBookmark = 19, kIcMissions = 21, kIcWeather = 22, kIcSkyEvents = 32,
               kIcMove = 41, kIcView = 42, kIcSearch = 46, kIcStats = 47, kIcMenu = 56, kIcGyro = 57, kIcUp = 58, kIcDown = 59,
-              kIcBoost = 60, kIcClose = 61;
+              kIcBoost = 60, kIcClose = 61, kIcClock = 62;
 
 constexpr float kT = 44.0f;          // the smallest thing a finger is asked to hit
 constexpr float kEdge = 8.0f;        // from the screen's edge
@@ -31,6 +31,8 @@ constexpr float kBarHoldS = 5.0f;    // the bar goes away this long after the la
 constexpr float kStickR = 62.0f, kKnobR = 26.0f;
 constexpr float kFlyBtn = 56.0f;
 constexpr float kHandleH = 18.0f;
+constexpr float kGyroWaitS = 3.0f;   // a sensor that has said nothing for this long is not there
+enum Ctl { kCtlGyro, kCtlBoost, kCtlUp, kCtlDown, kCtlStick }; // the flying controls (the first four: their order in phoneFlight)
 
 enum Page { kNone = -1, kMenu, kPlaces, kTimePage, kViewPage, kConstPage, kSelPage, kPages };
 const char *const kPageName[kPages] = {"menu", "places", "time", "view", "constellations", "selection"};
@@ -75,10 +77,16 @@ struct SatelliteSim::PhoneUi
     bool touching = false, barWas = true; // a finger is down; the bar was up when it came down
     bool fly = false;
     // flying
-    int stickId = -999;
+    // A finger on the flying controls: which one it landed on (Ctl), by where they were drawn then. They stand still under it.
+    struct Hold { int id; double t0; int what; glm::vec2 c, pos; };
+    std::vector<Hold> holds;
+    std::vector<std::pair<int, double>> known; // every finger of the last frame: each lands once
+    bool flyShown = false;             // drawn last frame, there:
+    float flyBase = 0, flyRight = 0, flyW = 0, flyH = 0;
+    glm::vec2 stickC{0}, btnAt[4]{};
     glm::vec2 knob{0};
     bool boost = false;
-    int gyroAsked = 0;                 // frames since it was asked for without an answer
+    float gyroWait = 0;                // seconds since the sensor was asked for without an answer
     // the selection, as buildSelectedSatPanel found it this frame
     bool sel = false, selSat = false, selTrack = false, selOn = false;
     const char (*selLines)[kSelInfoLineLen] = nullptr;
@@ -111,6 +119,46 @@ void SatelliteSim::phoneTarget() const
 {
     if (harnessUi_ && phone::active()) harnessUi_->noteTarget(Clay_GetOpenElementId());
 }
+
+// Which fingers fly: one that lands on a control keeps it until it lifts, wherever it goes and whatever opens meanwhile.
+void SatelliteSim::phoneHolds(UIRenderer &ui)
+{
+    PhoneUi &P = phoneUi();
+    // The fingers, in layout units: the page's (each its own), or the mouse as the only one.
+    struct F { int id; double t0; glm::vec2 pos, start; };
+    std::vector<F> fs_;
+    const float inv = 1.0f / UIRenderer::layoutScale();
+    for (const phone::Touch &t : phone::touches())
+        if (t.ui) fs_.push_back({t.id, t.t0, t.pos * inv, t.start * inv});
+    float mx = 0, my = 0;
+    if (phone::touches().empty() && ui.touchRaw(mx, my)) fs_.push_back({-1, 0.0, {mx, my}, {ui.touchStartX(), ui.touchStartY()}});
+    std::erase_if(P.holds, [&](PhoneUi::Hold &h) {
+        for (const F &f : fs_)
+            if (f.id == h.id && f.t0 == h.t0) { h.pos = f.pos; return false; }
+        return true;
+    });
+    const bool sheet = P.page != kNone && P.h > 1.0f;
+    for (const F &f : fs_)
+    {
+        if (!P.flyShown || !P.stack.empty() || std::find(P.known.begin(), P.known.end(), std::pair{f.id, f.t0}) != P.known.end()) continue;
+        if (sheet && f.start.x >= P.sheetX && f.start.x < P.sheetX + P.sheetW && f.start.y >= P.H - P.h) continue; // (it may lie over them)
+        int what = -1;
+        if (glm::length(f.start - P.stickC) < kStickR + 10.0f) what = kCtlStick;
+        for (int i = 0; i < 4; ++i)
+            if (inBox({P.btnAt[i].x - 4.0f, P.btnAt[i].y - 4.0f, kFlyBtn + 8.0f, kFlyBtn + 8.0f}, f.start.x, f.start.y)) what = i;
+        if (what == kCtlStick && std::any_of(P.holds.begin(), P.holds.end(), [](const auto &h) { return h.what == kCtlStick; })) what = -1;
+        if (what >= 0) P.holds.push_back({f.id, f.t0, what, P.stickC, f.pos});
+    }
+    P.known.clear();
+    for (const F &f : fs_) P.known.push_back({f.id, f.t0});
+    for (const PhoneUi::Hold &h : P.holds)
+        if (h.what >= kCtlUp) ui.touchOwn(h.id); // (the other two are taps)
+}
+
+bool SatelliteSim::phoneFlying() const { return ph_ && !ph_->holds.empty(); }
+
+// A sheet or a window lies over (part of) the picture.
+bool SatelliteSim::phoneCovered() const { return ph_ && phone::active() && (!ph_->stack.empty() || (ph_->page != kNone && ph_->h > 1.0f)); }
 
 // ─── Every frame ─────────────────────────────────────────────────────────────
 void SatelliteSim::phoneBegin(const UIInput &inp, UIRenderer &ui, float dt)
@@ -152,10 +200,22 @@ void SatelliteSim::phoneBegin(const UIInput &inp, UIRenderer &ui, float dt)
     }
     P.obs0 = glm::dvec3(obsDir); P.fwd0 = camFwd; P.ride0 = followActive; P.track0 = trackActive;
 
+    phoneHolds(ui);
     const bool touching = !phone::touches().empty() || inp.lmbDown;
     if (touching && !P.touching) P.barWas = P.barY < 0.5f;
     P.touching = touching;
-    P.idle = touching ? 0.0f : P.idle + dt;
+    // Flying does not call the bar back (it would push the controls up under the thumb): a tap on the sky does.
+    const bool others = phone::touches().empty() ? P.holds.empty() : P.holds.size() < phone::touches().size();
+    P.idle = touching && (others || P.barY < 0.5f) ? 0.0f : P.idle + dt;
+
+    // The sensor: a browser may have the event and never send one (no sensor, an outer page that does not pass it on).
+    glm::quat q;
+    if (!phone::controls().gyro || phone::attitude(q) || phone::gyroPending()) P.gyroWait = 0.0f;
+    else if ((P.gyroWait += std::min(dt, 0.25f)) > kGyroWaitS)
+    {
+        phone::controls().gyro = false;
+        phoneToast(tx(Txt::PhNoGyro), true);
+    }
 }
 
 bool SatelliteSim::phoneWindowRect(WindowChrome &c)
@@ -201,6 +261,7 @@ float SatelliteSim::phoneTopInset() const { return ph_ ? ph_->T : 0.0f; }
 bool SatelliteSim::phoneBack()
 {
     PhoneUi &P = phoneUi();
+    if (eventWinBack()) return true; // (an event's card lies over everything)
     if (textEditing()) { textEditCancel(); return true; }
     if (!P.stack.empty())
     {
@@ -260,11 +321,19 @@ void SatelliteSim::phoneSkyTap(bool picked)
     if (picked)
     {
         P.hidden = false;
-        phoneOpenPage(kSelPage);
+        if (phoneSelOpens()) phoneOpenPage(kSelPage);
         return;
     }
     if (P.page != kNone && P.target > 0.0f) { P.target = 0.0f; return; } // the first tap on the sky puts the sheet away
+    if (phoneFlying()) return; // (everything that hides would take the controls from the thumb on them)
     P.hidden = P.barWas; // (not where it is now: a tap on the sky is known 0.3 s late, and the finger had called it back)
+}
+
+// Whether a new selection opens its sheet. Not under a thumb that flies: its name comes up at the top (phoneChips), and opens it.
+bool SatelliteSim::phoneSelOpens()
+{
+    const PhoneUi &P = phoneUi();
+    return !phoneFlying() || (P.page == kSelPage && P.target > 0.0f);
 }
 
 // A thumb goes to the menu button from memory: that must not select the star behind it.
@@ -301,7 +370,7 @@ void SatelliteSim::phoneBuild(const UIInput &inp, UIRenderer &ui, float dt)
     if (!P.sel) P.selKey = 0;
     if (P.selKey != P.selKeyPrev)
     {
-        if (P.selKey != 0 && P.stack.empty() && !showIntro) phoneOpenPage(kSelPage);
+        if (P.selKey != 0 && P.stack.empty() && !showIntro) { if (phoneSelOpens()) phoneOpenPage(kSelPage); }
         else if (P.selKey == 0 && P.page == kSelPage) P.target = 0;
         P.selKeyPrev = P.selKey;
     }
@@ -317,7 +386,8 @@ void SatelliteSim::phoneBuild(const UIInput &inp, UIRenderer &ui, float dt)
         phone::controls().move = glm::vec2(0);
         phone::controls().climb = 0;
         phone::controls().boost = false;
-        P.stickId = -999;
+        P.holds.clear();
+        P.flyShown = false;
     }
     P.sel = false;
 }
@@ -455,7 +525,7 @@ void SatelliteSim::phoneChips(const UIInput &inp, UIRenderer &ui)
     else if (P.sel) { text = uiKitStr("%.*s", nameLen(P.selLines[0]), P.selLines[0]); act = 3; }
     else if (P.idle < kBarHoldS && followAgainUntil > glfwGetTime() && !cineActive() && (followLastIdx >= 0 || followLastIsTr) &&
              std::abs((double)simDayJ2000 * 86400.0 + simSecInDay - followAgainSimT) <= 600.0)
-    { text = uiKitStr(tx(Txt::FmtGoToAgain), followLastLabel[0] ? nameLen(followLastLabel) : 15, followLastLabel[0] ? followLastLabel : "the last object"); act = 4; }
+    { text = uiKitStr(tx(Txt::PhFmtBackTo), followLastLabel[0] ? nameLen(followLastLabel) : 15, followLastLabel[0] ? followLastLabel : "the last object"); act = 4; }
     if (!text) return;
     {   // its end gives way where it does not fit
         const float room = P.W - P.L - P.R - 2 * kEdge - kT - 24.0f;
@@ -524,7 +594,8 @@ void SatelliteSim::phoneBar(const UIInput &inp, UIRenderer &ui, float dt)
     const float w = std::min(room - 2 * kEdge, 440.0f);
     const bool fits = !sheet || (P.land && !P.fly && w >= 330.0f);
     const bool want = fits && !P.hidden && P.idle < kBarHoldS;
-    P.barY += ((want ? 0.0f : 1.0f) - P.barY) * std::min(1.0f, dt * (want ? 14.0f : 7.0f));
+    if (P.land || P.holds.empty()) // (in portrait the flying controls stand on it: not while one is held)
+        P.barY += ((want ? 0.0f : 1.0f) - P.barY) * std::min(1.0f, dt * (want ? 14.0f : 7.0f));
     if (P.barY > 0.985f) { P.barY = 1.0f; return; }
     if (P.barY < 0.004f) P.barY = 0.0f;
     static char date[24], clock[16];
@@ -577,38 +648,28 @@ void SatelliteSim::phoneFlight(const UIInput &inp, UIRenderer &ui, float dt)
     C.boost = P.fly && P.boost;
     if (!show)
     {
-        P.stickId = -999;
+        P.holds.clear();
+        P.flyShown = false;
         P.knob = glm::vec2(0);
         if (!P.fly) C.boost = false;
         return;
     }
-    const float base = sheet && !P.land ? P.H - P.h : P.H - P.B - (P.land ? 0.0f : (kBarH + kEdge) * (1.0f - P.barY));
-    const float right = P.W - P.R - (sheet && P.land ? P.sheetW : 0.0f);
-    const glm::vec2 c(P.L + 14.0f + kStickR, base - 14.0f - kStickR);
-
-    // The fingers, in layout units: the page's (each its own), or the mouse as the only one.
-    struct F { int id; glm::vec2 pos, start; };
-    F fs_[12];
-    int n = 0;
-    const float inv = 1.0f / UIRenderer::layoutScale();
-    for (const phone::Touch &t : phone::touches())
-        if (t.ui && n < 12) fs_[n++] = {t.id, t.pos * inv, t.start * inv};
-    float mx = 0, my = 0;
-    if (phone::touches().empty() && ui.touchRaw(mx, my)) fs_[n++] = {-1, {mx, my}, {ui.touchStartX(), ui.touchStartY()}};
-
-    const F *st = nullptr;
-    for (int i = 0; i < n; ++i)
-        if (fs_[i].id == P.stickId) st = &fs_[i];
-    if (!st)
+    // They stand on the bar or the sheet, and beside it in landscape; but still while a finger is on one (a turn of the screen moves them).
+    if (P.holds.empty() || !P.flyShown || P.flyW != P.W || P.flyH != P.H)
     {
-        P.stickId = -999;
-        for (int i = 0; i < n && !st; ++i)
-            if (glm::length(fs_[i].start - c) < kStickR + 10.0f) { st = &fs_[i]; P.stickId = st->id; }
+        P.flyBase = sheet && !P.land ? P.H - P.h : P.H - P.B - (P.land ? 0.0f : (kBarH + kEdge) * (1.0f - P.barY));
+        P.flyRight = P.W - P.R - (sheet && P.land ? P.sheetW : 0.0f);
     }
-    if (st)
+    P.flyShown = true;
+    P.flyW = P.W; P.flyH = P.H;
+    const float base = P.flyBase, right = P.flyRight;
+    const glm::vec2 c = P.stickC = glm::vec2(P.L + 14.0f + kStickR, base - 14.0f - kStickR);
+
+    const auto st = std::find_if(P.holds.begin(), P.holds.end(), [](const auto &h) { return h.what == kCtlStick; });
+    const bool steer = st != P.holds.end();
+    if (steer)
     {
-        ui.touchOwn(st->id);
-        glm::vec2 d = (st->pos - c) / (kStickR - kKnobR * 0.4f);
+        glm::vec2 d = (st->pos - st->c) / (kStickR - kKnobR * 0.4f);
         const float l = glm::length(d);
         if (l > 1.0f) d /= l;
         P.knob = d;
@@ -624,7 +685,7 @@ void SatelliteSim::phoneFlight(const UIInput &inp, UIRenderer &ui, float dt)
     {
         phoneTarget();
         CLAY(CLAY_ID("PhStickKnob"), {.layout = {.sizing = {CLAY_SIZING_FIXED(kKnobR * 2), CLAY_SIZING_FIXED(kKnobR * 2)}},
-                                      .backgroundColor = st ? Clay_Color{255, 255, 255, 150} : Clay_Color{255, 255, 255, 84}, .cornerRadius = CLAY_CORNER_RADIUS(kKnobR),
+                                      .backgroundColor = steer ? Clay_Color{255, 255, 255, 150} : Clay_Color{255, 255, 255, 84}, .cornerRadius = CLAY_CORNER_RADIUS(kKnobR),
                                       .floating = {.offset = {P.knob.x * (kStickR - kKnobR), P.knob.y * (kStickR - kKnobR)}, .zIndex = 4,
                                                    .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_CENTER, .parent = CLAY_ATTACH_POINT_CENTER_CENTER},
                                                    .pointerCaptureMode = CLAY_POINTER_CAPTURE_MODE_PASSTHROUGH, .attachTo = CLAY_ATTACH_TO_PARENT}}) {}
@@ -638,17 +699,10 @@ void SatelliteSim::phoneFlight(const UIInput &inp, UIRenderer &ui, float dt)
     for (int i = 0; i < 4; ++i)
     {
         const float x = gx + bs[i].col * (kFlyBtn + gap), y = gy + bs[i].row * (kFlyBtn + gap);
-        const Clay_BoundingBox box{x, y, kFlyBtn, kFlyBtn};
-        bool held = false;
-        if (i >= 2)
-            for (int f = 0; f < n; ++f)
-                if (fs_[f].id != P.stickId && inBox(box, fs_[f].start.x, fs_[f].start.y))
-                {
-                    held = true;
-                    ui.touchOwn(fs_[f].id);
-                }
-        if (held) C.climb += i == 2 ? 1.0f : -1.0f;
-        const bool on = i == 0 ? C.gyro : i == 1 ? P.boost : held;
+        P.btnAt[i] = {x, y};
+        const bool held = i >= kCtlUp && std::any_of(P.holds.begin(), P.holds.end(), [&](const auto &h) { return h.what == i; });
+        if (held) C.climb += i == kCtlUp ? 1.0f : -1.0f;
+        const bool on = i == kCtlGyro ? C.gyro : i == kCtlBoost ? P.boost : held;
         const Clay_ElementId id = CLAY_SID(key(bs[i].id));
         CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIXED(kFlyBtn), CLAY_SIZING_FIXED(kFlyBtn)}, .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
                   .backgroundColor = on ? Pal::btnAccent : Clay_Color{0, 0, 0, 110}, .cornerRadius = CLAY_CORNER_RADIUS(kFlyBtn * 0.5f),
@@ -709,6 +763,7 @@ void SatelliteSim::phoneSheet(const UIInput &inp, UIRenderer &ui, float dt)
     else if (P.drag)
     {
         P.drag = false;
+        const int was = P.detent;
         // Where it was heading a moment on; a flick always takes the next stop that way.
         const float v = -ui.touchVelY(), to = P.h + v * 0.18f;
         int best = 0;
@@ -726,6 +781,7 @@ void SatelliteSim::phoneSheet(const UIInput &inp, UIRenderer &ui, float dt)
             if (P.page == kSelPage && !followActive && !trackActive) phoneDeselect();
         }
         else { P.detent = best; P.target = hs[best]; }
+        if (best == 1 && was != 1) P.resetScroll = true; // (the peek is the page's top: the buttons)
     }
     if (!P.drag)
     {
@@ -742,7 +798,7 @@ void SatelliteSim::phoneSheet(const UIInput &inp, UIRenderer &ui, float dt)
     }
 
     const int page = P.page;
-    static const Txt kTitle[kPages] = {Txt::PhMenu, Txt::PhPlaces, Txt::PhTime, Txt::PhView, Txt::PhConst, Txt::PhMenu};
+    static const Txt kTitle[kPages] = {Txt::PhMenu, Txt::PhPlaces, Txt::PhTime, Txt::PhView, Txt::PhTileConst, Txt::PhMenu};
     const float bodyPadB = P.B + 14.0f;
     Clay_Color bg = Pal::panelSolid;
     bg.a = 255.0f; // (a few percent of a sunlit station is already too much behind text)
@@ -826,11 +882,11 @@ int SatelliteSim::phoneGrid(const UIInput &inp, UIRenderer &ui, const char *k, c
 // ─── Pages ───────────────────────────────────────────────────────────────────
 void SatelliteSim::phonePageMenu(const UIInput &inp, UIRenderer &ui)
 {
-    static const int icons[] = {kIcSearch, kIcBookmark, kIcSkyEvents, kIcMissions, kIcTrack, kIcPlay, kIcView, kIcStats, kIcCamera, kIcPhoto, kIcWeather, kIcSettings};
+    static const int icons[] = {kIcSearch, kIcBookmark, kIcSkyEvents, kIcMissions, kIcTrack, kIcClock, kIcView, kIcStats, kIcCamera, kIcPhoto, kIcWeather, kIcSettings};
     const char *labels[] = {tx(Txt::PhTilePlaces), tx(Txt::PhTileBookmarks), tx(Txt::PhTileSky), tx(Txt::PhTileMissions), tx(Txt::PhTileConst), tx(Txt::PhTileTime),
                             tx(Txt::PhTileView), tx(Txt::PhTileStats), tx(Txt::PhTilePicture), tx(Txt::PhTileHq), tx(Txt::PhTileWeather), tx(Txt::PhTileSettings)};
     // (four to a row on its side: all of them show)
-    const int c = phoneGrid(inp, ui, "PhTile", icons, labels, 12, phoneUi().land ? 4 : 3, 72.0f, -1, weatherUnavailable() ? 1u << 10 : 0u);
+    const int c = phoneGrid(inp, ui, "PhTile", icons, labels, 12, phoneUi().land ? 4 : 3, 72.0f, -1);
     const auto window = [&](WindowChrome &w) { w.open = true; phoneUi().target = 0.0f; };
     switch (c)
     {
@@ -1212,6 +1268,7 @@ void SatelliteSim::phonePageSelection(const UIInput &inp, UIRenderer &ui, bool t
             if (here) stopFollow(true);
             else startFollow(selectedSatIndex, true);
             P.detent = 1;
+            P.resetScroll = true;
             break;
         case 1: trackToggle(); break;
         case 2: openModelViewer(typeIdx, satTypes[typeIdx].name.c_str(), satOrbits[selectedSatIndex].altM, selectedSatIndex); break;
@@ -1257,7 +1314,7 @@ void SatelliteSim::phonePageSelection(const UIInput &inp, UIRenderer &ui, bool t
             if (L[i][0] && (i > 0 || L[0][nameLen(L[0])])) CLAY_TEXT(cs(L[i]), CLAY_TEXT_CONFIG({.textColor = Pal::volLabel, .fontSize = 14}));
         if (sat)
             for (int i = 0; i < kSelPhotLines; ++i)
-                if (selPhotLine[i][0]) CLAY_TEXT(cs(selPhotLine[i]), CLAY_TEXT_CONFIG({.textColor = Pal::volLabel, .fontSize = 14}));
+                if (selPhotLine[i][0] && !(i == 0 && strstr(selPhotLine[0], "below the horizon"))) CLAY_TEXT(cs(selPhotLine[i]), CLAY_TEXT_CONFIG({.textColor = Pal::volLabel, .fontSize = 14}));
     }
     if (ms != 0)
     {
@@ -1281,6 +1338,7 @@ bool SatelliteSim::phoneCommand(const std::string &what, std::string &msg)
     if (what == "peek" || what == "half" || what == "full")
     {
         P.detent = what == "peek" ? 1 : what == "half" ? 2 : 3;
+        if (P.detent == 1) P.resetScroll = true;
         P.target = detentH(this, P.H, P.T, P.B, P.land, P.page, P.detent);
         return P.page != kNone;
     }
