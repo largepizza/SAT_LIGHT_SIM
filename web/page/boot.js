@@ -58,7 +58,16 @@ const oneCopy = async () => {
     const f = console[k].bind(console);
     console[k] = (...a) => { f(...a); log(k[0].toUpperCase(), a.map(x => x && x.stack ? x.stack : String(x)).join(' ')); };
   }
-  const fail = m => { Diag.step('stopped: ' + m), Diag.state('stopped'); note.hidden = false; note.className = ''; note.textContent = m; console.error(m); if (test) flushLog()?.then(() => post('__exit', '1')); };
+  // The last thing the page says. again: a button that loads it anew, where that may help.
+  const say = (m, again) => {
+    note.hidden = false, note.className = '', note.textContent = m;
+    if (again) note.append(Object.assign(document.createElement('button'), { textContent: 'Start again', onclick: () => location.reload() }));
+    console.error(m);
+    if (test) flushLog()?.then(() => post('__exit', '1'));
+  };
+  // hard: it was running or could have; the next visit shows the notes, with Safe start. (Not where the browser cannot run it at
+  // all, nor when the device went while nobody looked: a phone takes it from a page in the background.)
+  const fail = (m, hard) => { Diag.step('stopped: ' + m); if (hard && !document.hidden) Diag.state('stopped'); say(m, hard); };
   addEventListener('error', e => log('E', `${e.message} (${e.filename}:${e.lineno})`));
   addEventListener('unhandledrejection', e => log('E', 'unhandled: ' + (e.reason && e.reason.stack || e.reason)));
 
@@ -108,7 +117,7 @@ const oneCopy = async () => {
     // (an adapter gives one device: a second try starts from a new adapter)
     let tries = 0;
     device = await ask(async () => (tries++ ? await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) : adapter).requestDevice(get));
-  } catch (e) { return fail('WebGPU did not start: ' + e.message + '\nReload the page, or restart the browser.'); }
+  } catch (e) { return fail('WebGPU did not start: ' + e.message + '\nIf it does not start again, restart the browser.', true); }
   // ?earthtest=1: every link from the elevation to the picture, checked and logged (page/earthtest.js)
   const earth = q.has('earthtest') && await import('./earthtest.js').then(m => (q.set('cmds', m.SCRIPT), m.default(device, s => console.log(s))));
   const farFields = q.has('far') ? q.get('far') !== '0' : !await readsFarFields(device).catch(() => true);     // ?far=1: a phone's way, on a desktop
@@ -121,7 +130,7 @@ const oneCopy = async () => {
     if (!seen.has(k) && seen.size < 200) { seen.add(k); console.error('[webgpu] ' + m); }
   });
   // Nothing the program does after this reaches the screen: it stays suspended at its next wait (web/vkwgpu/platform.cpp).
-  device.lost.then(i => { window.vkwLost = true; fail('The graphics device was lost: ' + i.message + '\nReload the page to start again.'); });
+  device.lost.then(i => { window.vkwLost = true; fail('The graphics device was lost: ' + i.message, true); });
   window.__gpuErrors = () => nErr;
 
   Diag.step('file list');
@@ -202,8 +211,12 @@ const oneCopy = async () => {
     let rounds = JSON.parse(textures < 23 ? text.replace(/_clip(?=\.(comp|frag))/g, '') : text);
     // A phone compiles ahead what its two modes draw with: no clouds, no photo mode (they wait until they are asked for),
     // nor the shader an Adreno refuses (SatelliteSim.cpp, occHeavyPipeline).
-    if (Sat.phone) rounds = rounds.slice(0, 2).map(r => r.filter(l => !/sensor|cloud_(noise|warp)|sat_occlusion_heavy|sat_sky_lite|sky_tile/.test(l.split(' ')[0]))
-      .flatMap(phoneShader));
+    // The open sky's shader and its tiles (skyTilesEnabled) come behind the running app: the fourth round, nothing waits for it.
+    if (Sat.phone) {
+      const sky = rounds.slice(1).flat().filter(l => /sat_sky_taa_only|sky_tile/.test(l.split(' ')[0]));
+      rounds = [...rounds.slice(0, 2).map(r => r.filter(l => !/sensor|cloud_(noise|warp)|sat_occlusion_heavy|sat_sky_lite|sky_tile/.test(l.split(' ')[0]))), [], sky]
+        .map(r => r.flatMap(phoneShader));
+    }
     const rank = new Map();
     rounds.forEach((r, i) => r.forEach((l, k) => { const [n, , s] = l.split(' '); rank.set(`${n}|${s || ''}`, 1000 * i + k); }));
     return { rounds, rank };
@@ -215,7 +228,7 @@ const oneCopy = async () => {
   let wasmMemory;
   for (let most = 65536; !wasmMemory; most /= 2)
     try { wasmMemory = new WebAssembly.Memory({ initial: num('heap', light ? 192 : 768) * 16, maximum: most, shared: true }); }
-    catch (e) { if (most <= 16384) return fail('This browser gives the app no memory: ' + e.message); }
+    catch (e) { if (most <= 16384) return fail('This browser gives the app no memory: ' + e.message, true); }
   // The phone's own maps (web/tools/phone_maps.py): smaller ones; and ASTC for whatever has no BC (WebGPU promises one of the
   // two everywhere, and a published site has no other form of these maps: pack.py).
   const has = f => device.features.has('texture-compression-' + f);
@@ -238,11 +251,11 @@ const oneCopy = async () => {
     print: s => console.log(s), printErr: s => console.warn(s),
     locateFile: f => f,
     onAbort: async w => { if (test) await sendOut(Module.FS); fail(
-      /enlarge memory|out of memory|OOM/i.test(w) ? 'Sat Light Sim has used all the memory a web page may have (4 GB).\nReload the page to go on.' : 'The app stopped: ' + w); },
+      /enlarge memory|out of memory|OOM/i.test(w) ? 'Sat Light Sim has used all the memory a web page may have (4 GB).' : 'The app stopped: ' + w, true); },
     onExit: async code => {
       Diag.state('closed');
       if (test) { await sendOut(Module.FS); await flushLog(); await post('__exit', String(code)); }
-      else fail('Sat Light Sim has closed. Reload the page to start it again.');
+      else say('Sat Light Sim has closed.', true);
     },
     preRun: [M => {
       const FS = M.FS;
@@ -284,6 +297,6 @@ const oneCopy = async () => {
   const s = document.createElement('script');
   s.src = 'satlightsim.js';
   s.onload = () => Diag.step('compiling the program');
-  s.onerror = () => fail('satlightsim.js did not load.');
+  s.onerror = () => fail('satlightsim.js did not load.', true);
   document.body.append(s);
 })();
