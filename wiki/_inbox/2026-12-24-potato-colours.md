@@ -9,7 +9,7 @@ ground 6.6. Close to the ground Potato has the day map's coarse colours instead 
 or volumetric clouds there.
 In a phone's browser Planetarium is drawn by a small shader of its own from the same table: streamed terrain with its slopes and shadows, the
 satellite pictures, street asphalt, street lamps, waves, the Milky Way and the aurora. Desktop modes do not use it.
-Potato, and every mode in a phone's browser, put half an 8-bit step of grain over the sky, so a night or dusk sky has no rings.
+In a phone's browser every mode puts half an 8-bit step of grain over the sky, so a night or dusk sky has no rings; the desktop's pictures and videos have none.
 ## Changed because
 Potato's sky was a closed formula of its own (mean difference 22, up to 43 at sunrise); the desktop's sky shader took 80-96 ms a frame on a
 Galaxy S22 and drew no land.
