@@ -258,7 +258,7 @@ const oneCopy = async () => {
     print: s => console.log(s), printErr: s => console.warn(s),
     locateFile: f => f,
     onAbort: async w => { if (test) await sendOut(Module.FS); fail(
-      /enlarge memory|out of memory|OOM/i.test(w) ? 'Sat Light Sim has used all the memory a web page may have (4 GB).' : 'The app stopped: ' + w, true); },
+      /enlarge memory|out of memory|OOM/i.test(w) ? `Sat Light Sim has used all the memory this browser gives a page (${(wasmMemory.buffer.byteLength / 2 ** 30).toFixed(1)} GB).` : 'The app stopped: ' + w, true); },
     onExit: async code => {
       Diag.state('closed');
       if (test) { await sendOut(Module.FS); await flushLog(); await post('__exit', String(code)); }

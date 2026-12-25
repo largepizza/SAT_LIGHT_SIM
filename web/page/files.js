@@ -103,7 +103,9 @@ addToLibrary({
       } else for (const r of rs) await take(r.body);
       return at === out.length ? out : out.slice(0, at);
     },
+    // -> true, or false for one that did not come: its open fails (EIO, so the app says what it misses), and a later open asks again.
     fetch(n) {
+      if (performance.now() < n.webAgain) return Promise.resolve(false);
       return n.webFetch || (n.webFetch = (async () => {
         const t = performance.now();
         const b = await webFiles.get(n.webUrl, n.webPack);
@@ -114,7 +116,8 @@ addToLibrary({
         webFiles.count = (webFiles.count || 0) + 1;
         webFiles.ms = (webFiles.ms || 0) + performance.now() - t;
         n.webUrl = null;
-      })().catch(e => { console.error('[files] ' + e.message); n.webUrl = null; n.usedBytes = 0; }));
+        return true;
+      })().catch(e => { console.error(`[files] ${n.name} is missing: ${e.message}`); n.webFetch = null; n.webAgain = performance.now() + 10000; return false; }));
     },
   },
   $webFiles__deps: ['$FS', '$UTF8ToString', '$PThread'],
@@ -134,7 +137,7 @@ addToLibrary({
       };
       const n = webFiles.pending(path);
       if (!n) return open();
-      return webFiles.fetch(n).then(open);
+      return webFiles.fetch(n).then(ok => ok ? open() : -{{{ cDefs.EIO }}});
     } catch (e) {
       if (e.name !== 'ErrnoError') throw e;
       return -e.errno;

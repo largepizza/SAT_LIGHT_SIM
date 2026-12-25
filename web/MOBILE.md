@@ -193,6 +193,17 @@ orbit, but it must grow without a frame lost), one model definition for types th
 not made in Planetarium (about 55). The next lever is the canvas: at 2/3 of the phone's pixels the
 screen-sized images are 45% (~180 MB less with a model in view), at the price of sharpness.
 
+**What a later step takes** (real card, 1080x1947, streamed terrain; the program's memory, MB: 739 after the start). It can grow to
+4 GB, and the page then stops with "has used all the memory this browser gives a page" and a button to start again (`web_no_memory`,
+`vkwgpu/platform.cpp`). A phone ends the tab before that, at about 3.1 GB of program and graphics together, with no message; the next
+visit shows the notes. Neither is new: the build before 2026-12-25 grows the same way.
+- The Sun's Fury: 1,250 on its day, 2,600 for the 30 days after it, 3,500 for 100, where the replay stands still. Of the 950 the engine
+  accounts for at day 30: death buckets 249 (12 if stored sparse), the journal 133, launches' batches 81.
+- A photo (3000 x 2000): 2,080 after the first, 2,470 after the second, never given back.
+
+**A file that does not come** (gone from the server, no network): its open fails (EIO), the log has `[files] <name> is missing: ...` and
+the app's own line, and an open 10 s later asks again. Before, it was an empty file for good.
+
 **Switches in the address** (each works on a desktop): `phone=0|1`, `nobc=1`, `hide=feature,feature`, `limits=name:number,...`,
 `heap=MB`, `workers=N`, `prewarm=N`, `maps=0` (the app's own maps), `diag=0|1`. `run.js --memlog --q "phone=1&nobc=1"` measures.
 - **One copy at a time** (`oneCopy`, `web/page/boot.js`): a tab that starts tells the older ones over a BroadcastChannel; they go to
