@@ -49,7 +49,7 @@ exports.serve = (build, port = 0, on = {}, address = '127.0.0.1') => new Promise
     let f;
     if (packed) f = path.join(build, path.normalize('/' + (url === '/' ? 'index.html' : url)));
     else if (url === '/' || url === '/index.html') f = path.join(PAGE, 'index.html');
-    else if (['/boot.js', '/diag.js', '/exports.js', '/isolate.js', '/warm.json', '/first.json', '/earthtest.js', '/earthtest.json'].includes(url)) f = path.join(PAGE, url.slice(1));
+    else if (['/boot.js', '/diag.js', '/exports.js', '/isolate.js', '/warm.json', '/first.json', '/earthtest.js', '/hazelab.js', '/earthtest.json'].includes(url)) f = path.join(PAGE, url.slice(1));
     else if (url.startsWith('/files/')) f = sources[url.slice(7)];
     else if (/^\/(satlightsim[\w.]*\.(js|wasm|map)|files\.json)$/.test(url)) f = path.join(build, url.slice(1));
     if (!f || !fs.existsSync(f) || !fs.statSync(f).isFile()) { r.statusCode = 404; return r.end('not found'); }
