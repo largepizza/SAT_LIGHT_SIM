@@ -6597,7 +6597,8 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     const double spriteGoneFull = fadeIn * (kSpriteGoneFullPx / kMeshFadeInPx);
     // A phone draws a satellite's model from phoneModels_.startM on only (the size it has there is its fade-in size: fully there at half
     // the distance). Farther out it stays the point, which has the object's size and its surface's brightness by then (sat_flare.comp
-    // resolvedSatFlare). Not the followed one, and not rockets and pads.
+    // resolvedSatFlare). Not the followed one, and not rockets and pads. One bright enough for a star is still worked out farther out,
+    // for its star alone: that is its glint's share (glintShare), which the point's shader does not know.
     const auto startPx = [&](int typeIdx) {
         const SatMeshRenderer::TypeMesh *tm = phoneModels_.startM > 0.0f ? meshRenderer.typeMesh(typeIdx) : nullptr;
         return tm ? 2.0 * std::max(0.1, (double)tm->boundsRadius) / (double)phoneModels_.startM / pixAngle : 0.0;
@@ -6609,6 +6610,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         float effectFlare, angSize; // < 0: unknown (the followed satellite), estimated from the evaluator
         bool baseFade = false;      // the followed satellite keeps the base fade-in size, however many others
         float kept = 1.0f;          // the share of the unresolved point's displayed flux its sprite kept
+        bool star = false;          // (startPx) bright enough for a star: worked out before its model starts, for its point's glare
     };
     std::vector<Job> jobs;
     const bool skip = (debugDisableMask & kNoMeshBits) != 0u; // knockout / Potato sky (Planetarium draws them)
@@ -6628,12 +6630,17 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             bool dup = false;
             for (size_t q = 0; q < nFixedJobs && !dup; ++q)
                 dup = jobs[q].sat == (int)c.sat;
-            if (dup || (c.sat < satOrbits.size() && c.meshPx < startPx((int)satOrbits[c.sat].typeIdx) * 0.9))
+            if (dup)
                 continue;
             if (!(followActive && (int)c.sat == followSatIndex))
             {
                 const glm::vec2 sk = glm::unpackHalf2x16(c.sizeKept);
-                jobs.push_back({(int)c.sat, c.effectFlare, sk.x, false, exp2f(std::min(sk.y, 0.0f))}); // y = log2(kept)
+                const float kept = exp2f(std::min(sk.y, 0.0f)); // y = log2(kept)
+                const double start = c.sat < satOrbits.size() ? startPx((int)satOrbits[c.sat].typeIdx) : 0.0;
+                const bool star = start > 0.0 && c.effectFlare >= kept * exp2f(2.0f * glareThreshold); // (glare.vert)
+                if (!star && c.meshPx < start * 0.9)
+                    continue;
+                jobs.push_back({(int)c.sat, c.effectFlare, sk.x, false, kept, star});
             }
         }
     }
@@ -6687,8 +6694,11 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         const double fi = job.baseFade ? (double)(kMeshFadeInPx * pxScale()) : std::max(fadeIn, startPx(ti));
         const double fadeScale = fi / fadeIn;
         const float fade = (float)glm::smoothstep(fi, fadeFull * fadeScale, px);
-        const float spriteGone = (float)glm::smoothstep(fi, spriteGoneFull * fadeScale, px);
-        if (fade <= 0.0f)
+        // (A model that starts at startPx is resolved from the start: its point goes as it comes, and what follows from the size on
+        // the screen, the glare of its diffuse light, goes by that size as everywhere else.)
+        const bool lateStart = !job.baseFade && fi > fadeIn;
+        const float spriteGone = lateStart ? fade : (float)glm::smoothstep(fi, spriteGoneFull * fadeScale, px);
+        if (fade <= 0.0f && !job.star)
             return;
         AttGeometry geo;
         geo.nadir = eciToEcef(r.orbit.nadir);
@@ -6806,7 +6816,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         const double q = seedU > 0.0 ? std::max(seed / seedU, 1e-6) : 1.0;
         // The mesh carries the part of the sprite's bloom the sprite no longer does (spriteGone), and
         // its radiance is already × fade — so divide that back out.
-        inst.bloomScale = r.intensity > 0.0
+        inst.bloomScale = r.intensity > 0.0 && fade > 0.0f
                               ? (float)(seedU * q * pixSolidAngle * range * range / (glm::pi<double>() * r.intensity) *
                                         spriteGone / fade)
                               : 0.0f;
@@ -6864,7 +6874,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             }
             glintShare = (float)glm::clamp(glint * r.litFactor / r.intensity, 0.0, 1.0);
         }
-        const float diffuseGlare = 1.0f - (float)glm::smoothstep(fi, fadeFull * fadeScale, px);
+        const float diffuseGlare = 1.0f - (lateStart ? (float)glm::smoothstep(fadeIn, fadeFull, px) : fade);
         // Review 28: the sprite (point, bloom, glare) sits on the satellite's GLINT, not its centre. A flat lobe shows
         // the Sun at one point: where the camera's ray along the Sun's mirror image (d = s - 2 (s.n) n) meets it,
         // clamped to the lobe's extent (off it, the brightest part of the lobe's tail is its nearest edge), weighted by
@@ -6978,6 +6988,11 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         const InstResult &r = results[i];
         if (!r.ok)
             continue;
+        if (r.fade <= 0.0f) // (its star alone: Job::star)
+        {
+            keepEntries.push_back({(uint32_t)jobs[i].sat, r.keep, r.glareKeep, r.glintDir});
+            continue;
+        }
         if (jobs[i].sat == selectedSatIndex)
         {
             selMeshDbg.drawn = true;
@@ -7042,7 +7057,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         {
             const InstResult &r = results[i];
             float sx, sy;
-            if (r.ok && projectSkyDirToScreen(r.drawn.enuDir, W, H, sx, sy) && sx > -r.drawn.radiusPx &&
+            if (r.ok && r.fade > 0.0f && projectSkyDirToScreen(r.drawn.enuDir, W, H, sx, sy) && sx > -r.drawn.radiusPx &&
                 sy > -r.drawn.radiusPx && sx < W + r.drawn.radiusPx && sy < H + r.drawn.radiusPx)
             {
                 light += (double)r.adaptLight;
