@@ -77,7 +77,7 @@ void SatelliteSim::updatePhoneResolution()
         r.n = -2, r.slow = 0;
         return;
     }
-    if (ms <= 0.0f)
+    if (ms <= 0.0f || skyHold_) // (a frame that kept its sky says nothing of what the size costs)
         return;
     if (r.n <= 0)
         r.t0 = now;

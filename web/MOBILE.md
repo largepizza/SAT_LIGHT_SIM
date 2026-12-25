@@ -279,6 +279,10 @@ phone never compiled; undo with `knockout -<name>`.
   through the whole valley) is skipped while eye, view and settings are the same, the Sun has moved under 0.1 degrees and 10 s have not
   passed. While the view moves one texel in four marches the shadow and shares it with its neighbours (`SD_WEB` only: `TD_STREAM` is on
   for Windows too, so it does not say "browser"). Above 60 km the depth takes the smooth Earth.
+- **A still view keeps its sky** (`skyHold_`): the small sky's colours are a function of eye, view, Sun, exposure and its table. Once the
+  upscaler has seen 48 frames of a view, the ground's raster, the sky, the airglow and the upscaler run every eighth frame, or when the Sun
+  moved 3e-4 rad, the exposure 0.4%, or the table was baked. Satellites, stars, lights and the interface are drawn over the kept
+  picture every frame. Not with an aurora, a beam or a plume in the view. The resolution control leaves such frames out.
 - **The aurora and the airglow** (`cloud_march_nc_glow`): the march's cost is the aurora's, also with none there. `phoneAuroraInView()` asks
   every 20 s of sky time, and whenever the oval or the eye moves, whether the oval (3 degrees wider, plus its ripple) can reach the view
   (0.2 rad wider); without it the pass keeps to the airglow, which reads its red layer at 25 corners of a 16 x 16 group. Down to
