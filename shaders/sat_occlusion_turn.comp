@@ -1,0 +1,55 @@
+// ── sat_occlusion_turn.comp ───────────────────────────────────────────────────
+// A phone's, before sat_occlusion_light.comp -DOCC_KEEP: which satellites have the shadows of their own parts worked out anew
+// in this frame. One that has a share of its light kept (the part that got past its parts) and is not at its turn takes it from
+// there; the light itself is this frame's. The others go into a second list of the same form, which the light pass then reads:
+// its workgroups are full of work, where one at its turn among 63 that are not cost what 64 do.
+// ──────────────────────────────────────────────────────────────────────────────
+#version 450
+layout(local_size_x = 64) in;
+
+#include "sat_photometry_common.glsl"
+
+layout(set = 0, binding = 0) buffer SatOccDueBuf {   // (GpuSatOccListHeader)
+    uint dHeavyCount, dHeavyX, dHeavyY, dHeavyZ;
+    uint dLightCount, dLightX, dLightY, dLightZ;
+    uint dJobCount, dOverflow, dPad0, dPad1;
+    uint dHeavyIdx[SAT_OCC_MAX_HEAVY];
+    uint dLightIdx[SAT_OCC_MAX_JOBS];
+};
+layout(set = 0, binding = 4) readonly buffer SatOccListBuf {
+    uint heavyCount, heavyDispatchX, heavyDispatchY, heavyDispatchZ;
+    uint lightCount, lightDispatchX, lightDispatchY, lightDispatchZ;
+    uint jobCount, overflowCount, pad0, pad1;
+    uint heavyIdx[SAT_OCC_MAX_HEAVY];
+    uint lightIdx[SAT_OCC_MAX_JOBS];
+};
+layout(set = 0, binding = 5) readonly buffer SatOccJobBuf {
+    SatOccJob jobs[SAT_OCC_MAX_JOBS];
+    uint      kept[];   // sat_occlusion_light.comp: 10 bits the share, 10 the frame, 12 the index over the million
+};
+layout(set = 0, binding = 6) buffer SatVisibleBuf {
+    SatVisible visible[];
+};
+layout(push_constant) uniform PC {
+    vec4  sunDirECI;
+    uvec4 turn;         // x the frame (mod 1024), y a satellite's turn comes every y frames, z the oldest share, w the frame mod y
+    uvec4 pad[6];
+} pc;
+
+void main()
+{
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= lightCount || idx >= SAT_OCC_MAX_JOBS) return;
+    uint job  = lightIdx[idx];
+    uint sat  = jobs[job].satIdx, slot = sat & 0xFFFFFu, k = kept[slot];
+    // Its turn by its own number: the list's order changes from frame to frame.
+    bool keep = k != 0u && (k & 0xFFF00000u) == (sat & 0xFFF00000u) && (jobs[job].flags & SAT_OCC_JOB_SELECTED_BIT) == 0u
+             && ((pc.turn.x - (k >> 10u)) & 1023u) <= pc.turn.z && (slot + pc.turn.w) % pc.turn.y != 0u;
+    if (keep) {
+        visible[jobs[job].visSlot].flareIntensity = jobs[job].unoccTotal * (float(k & 1023u) * (1.0 / 1023.0)) * jobs[job].fluxScale;
+        return;
+    }
+    uint at = atomicAdd(dLightCount, 1u);
+    dLightIdx[at] = job;
+    atomicMax(dLightX, at / 64u + 1u);
+}

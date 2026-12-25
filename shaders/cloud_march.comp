@@ -1453,6 +1453,9 @@ vec3 auroraMarchSegment(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
     float sPrev = 0.0, azPrev = 0.0, hPrev = 0.0, oPrev = 0.0;
     vec4  frPrev = vec4(0.0);   // the previous sample's frame: colatitude, azimuth, oval centre (deg)
     bool  havePrev = false;
+#ifdef GLOW_ONLY
+    bool  sOwed = false;
+#endif
     float stormK = auroraStormHi() * cloud.auroraStorm.x;
     bool  wantArc = cloud.auroraStorm.z > 0.0;
     for (int i = 0; i < N; ++i) {
@@ -1460,6 +1463,16 @@ vec3 auroraMarchSegment(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
         vec3 v  = auroraCurtainSample(ap, enuX, enuY, enuZ, sunDirECEF, pc.waveTime, cloud.stormStrength);
         accum += gAurRed;
         if (!wantS && !wantArc) { accum += v; continue; }
+#ifdef GLOW_ONLY
+        // Only a step with the oval at one of its ends asks for the index (the same light): elsewhere the frame is carried
+        // alone, and the index of the last point worked out when the next one needs it.
+        if (gAurOvalN <= 0.001 && oPrev <= 0.001 && v.r + v.g + v.b <= 0.0) {
+            azPrev = gAurAz; hPrev = gAurAlt; oPrev = gAurOvalN; frPrev = vec4(gAurColat, gAurAz, gAurCentre, 0.0);
+            havePrev = true; sOwed = true;
+            continue;
+        }
+        if (sOwed) { sPrev = auroraSheetIndex(frPrev.x, frPrev.y, pc.waveTime, frPrev.z); sOwed = false; }
+#endif
         // The index is carried across every sample (dropping it where the mask is 0 cut the sheets in
         // whole-step chunks along the oval's edge: a staircase); the mask fades linearly across a crossing.
         float S = auroraSheetIndex(gAurColat, gAurAz, pc.waveTime, gAurCentre);
@@ -1645,7 +1658,12 @@ vec3 auroraMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
     // leg survives) so a far-only ray can't be rejected for having sampled just the near leg.
     float boundLo = nearValid ? atEnter : farEnter;
     float boundHi = farValid ? farExit : atExit;
+#ifdef GLOW_ONLY
+    const int kAuroraBoundSamples = 8;
+    float ePrev = 0.0, eMin = 1e6;   // (deg) how far outside the oval the ray stays: see below
+#else
     const int kAuroraBoundSamples = 5;
+#endif
     float minBoundColatDeg = 1e6;
     // (2026-10-29, perfhigh) Every emission term is x the sample's geographic night (auroraCurtainSample: 0 once the
     // Sun's cosine there passes 0.15). The ray's points seen from the Earth's centre lie on a great-circle arc, along which
@@ -1661,6 +1679,15 @@ vec3 auroraMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
         vec3 bPole    = (dot(bDirECEF, kGeomagPoleECEF) > 0.0) ? kGeomagPoleECEF : -kGeomagPoleECEF;
         minBoundColatDeg = min(minBoundColatDeg, degrees(acos(clamp(dot(bDirECEF, bPole), -1.0, 1.0))));
         float bDot = dot(bDirECEF, sunDirECEF);
+#ifdef GLOW_ONLY
+        // The distance past the oval's own edge at this local time (auroraOvalMask's test, auroraStormRed's reach). Along the
+        // ray it changes by at most 1.7 times the way (the colatitude by the way itself, the edge by the rest), so between two
+        // points it stays over the half of their sum less that. Most of a day's sky from orbit marched 64 steps for nothing.
+        float bCd = degrees(acos(clamp(dot(bDirECEF, bPole), -1.0, 1.0)));
+        float bE  = bCd - auroraOvalGeom(bDirECEF).eqDeg - max(3.5 + 1.5 * cloud.auroraOval2.z, 8.4 * auroraStormHi());
+        if (bi > 0) eMin = min(eMin, 0.5 * (bE + ePrev - 1.7 * degrees(acos(clamp(dot(bDirECEF, bPrevDir), -1.0, 1.0)))));
+        ePrev = bE;
+#endif
         if (bi > 0)
             minDayDot = min(minDayDot, min(bDot, bPrevDot) - 0.5 * acos(clamp(dot(bDirECEF, bPrevDir), -1.0, 1.0)));
         bPrevDir = bDirECEF;
@@ -1668,6 +1695,9 @@ vec3 auroraMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
     }
     // The largest colatitude the oval can light now (auroraOval2.y) + 10 deg for the 5-sample spacing.
     if (minBoundColatDeg > cloud.auroraOval2.y + 10.0) return vec3(0.0);
+#ifdef GLOW_ONLY
+    if (eMin > 0.0) return vec3(0.0);
+#endif
     if (minDayDot > 0.151) return vec3(0.0);
 
     // Past this point the march genuinely runs — record the entry distance for terrain

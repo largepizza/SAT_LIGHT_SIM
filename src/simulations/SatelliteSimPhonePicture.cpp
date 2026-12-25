@@ -190,29 +190,34 @@ bool SatelliteSim::phoneBeamInView(const glm::vec3 &sat, const glm::vec3 &dir) c
     return sphereInCone(mid, 0.5f * len + std::max(3000.0f, 0.007f * (glm::length(mid) + len)), axis, half + 0.05f);
 }
 
-// Can the aurora stand in the view: does its oval, some degrees wider each way (the curtains' folds, and nothing
-// that shines may appear at once when the view or the time moves), reach over a point of the
-// shell's top (700 km in a storm) that the eye can see at night in this direction? Kept by sectors of 11 degrees round the eye.
+// Can the aurora stand in the view: does its oval, widened by the ripple of its edge and the way between two points looked
+// at here, reach over a point of the march's top (cloud_march.comp kAuroraMarchOuterM: 410 km, 700 in a storm) that the eye
+// can see at night in this direction? Kept by sectors of 11 degrees round the eye.
 bool SatelliteSim::phoneAuroraInView()
 {
     PhoneAurora &a = phoneAurora_;
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
     const glm::dvec3 up = glm::normalize(glm::dvec3(obsDir));
     const double h = std::max(std::max(obsTerrainH, obsHeightOffset), 0.0f), R = kEarthR;
+    // Until the Sun is 6 degrees down the sky stands at 11 to 14 mag/arcsec^2: a quiet night's curtain (19.5) keeps under
+    // 1/500 of itself before it (darksky.glsl darkSkyVis, which fades it out between 40 and 100 km of height).
+    if (sunDirENU.w > -0.105f && h < 40000.0 && auroraGpu_.midnight.w < 5.0f)
+        return false;
     if (std::abs(t - a.t) > 20.0 || glm::length(up - a.up) > 0.005 || std::abs(h - a.h) > 0.02 * a.h + 1000.0 ||
         glm::length(a.g.oval - auroraGpu_.oval) > 0.5f || glm::length(a.g.oval2 - auroraGpu_.oval2) > 0.5f ||
         glm::length(a.g.sub - auroraGpu_.sub) > 0.2f || (a.g.oval2.x > 0.0f) != (auroraGpu_.oval2.x > 0.0f))
     {
         a.t = t, a.up = up, a.h = h, a.g = auroraGpu_, a.sectors = 0;
         AuroraGpu g = auroraGpu_;
-        const float wide = 3.0f + 2.0f * std::abs(g.oval2.z);
+        const float storm = glm::smoothstep(5.0f, 8.5f, g.midnight.w);   // (auroraStormHi)
+        const double cap = std::acos(R / (R + h)) + std::acos(R / (R + 410000.0 + 290000.0 * storm));
+        constexpr int kRings = 28;
+        const float wide = 1.5f * std::abs(g.oval2.z) + (float)glm::degrees(cap / kRings) + 7.0f * storm;
         g.oval.x += wide, g.oval.y += wide, g.oval2.y += wide;
         g.oval.z -= wide, g.oval.w -= wide;
-        const double cap = std::acos(R / (R + h)) + std::acos(R / (R + 700000.0));
         const glm::dvec3 east = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), up)), north = glm::cross(up, east);
         const double th = earthRotationAngle(t), c = std::cos(th), s = std::sin(th);
         const glm::dvec3 se(sunDirECI), sun = glm::normalize(glm::dvec3(c * se.x + s * se.y, -s * se.x + c * se.y, se.z));
-        constexpr int kRings = 14;
         for (int k = 0; k < 64; ++k)
         {
             const double az = k * (glm::two_pi<double>() / 64.0);

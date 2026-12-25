@@ -59,9 +59,8 @@ layout(set = 0, binding = 4) readonly buffer SatOccListBuf {
     uint lightIdx[SAT_OCC_MAX_JOBS];
 };
 #ifdef OCC_KEEP
-// A phone works out one satellite in pc.pad[0].y a frame (whole workgroups of them); the others, and only while theirs is
-// young enough (pc.pad[0].z frames), keep the share of their light that got past their parts. It changes slowly, the light itself does not:
-// that is this frame's. A word a satellite, behind the jobs: 10 bits the share, 10 the frame, 12 the index over the million.
+// A phone works out only the satellites sat_occlusion_turn.comp lists here; the others keep the share of their light that got past
+// their parts. A word a satellite, behind the jobs: 10 bits the share, 10 the frame, 12 the index over the million.
 layout(set = 0, binding = 5) buffer SatOccJobBuf {
     SatOccJob jobs[SAT_OCC_MAX_JOBS];
     uint      kept[];
@@ -328,12 +327,7 @@ void main()
     if (idx >= lightCount || idx >= SAT_OCC_MAX_JOBS) return;
     SatOccJob J = jobs[lightIdx[idx]];
 #ifdef OCC_KEEP
-    uint kSlot = J.satIdx & 0xFFFFFu, kTag = (J.satIdx >> 20u) << 20u, k0 = kept[kSlot];
-    if ((J.flags & SAT_OCC_JOB_SELECTED_BIT) == 0u && k0 != 0u && (k0 & 0xFFF00000u) == kTag
-        && ((pc.pad[0].x - (k0 >> 10u)) & 1023u) <= pc.pad[0].z && (gl_WorkGroupID.x + pc.pad[0].x) % pc.pad[0].y != 0u) {
-        visible[J.visSlot].flareIntensity = J.unoccTotal * (float(k0 & 1023u) * (1.0 / 1023.0)) * J.fluxScale;
-        return;
-    }
+    uint kSlot = J.satIdx & 0xFFFFFu, kTag = (J.satIdx >> 20u) << 20u;
 #endif
     uint ti = J.typeIdx;
     uint gc = types[ti].groupCount;

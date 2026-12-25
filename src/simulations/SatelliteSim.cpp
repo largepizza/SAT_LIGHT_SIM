@@ -4452,7 +4452,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             vkCmdUpdateBuffer(cmd, satListBuf, offsetof(GpuSatListHeader, nearExactCount), sizeof(tbl), &tbl);
         }
 
-        VkBufferMemoryBarrier bmb[2] = {};
+        VkBufferMemoryBarrier bmb[3] = {};
         uint32_t bmbCount = 1u;
         bmb[0].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
         bmb[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -4469,6 +4469,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             bmb[1] = bmb[0];
             bmb[1].buffer = satOccListBuf;
             bmbCount = 2u;
+            if (satOccDueBuf != VK_NULL_HANDLE)
+            {
+                vkCmdUpdateBuffer(cmd, satOccDueBuf, 0, sizeof(occReset), occReset);
+                bmb[2] = bmb[0];
+                bmb[2].buffer = satOccDueBuf;
+                bmbCount = 3u;
+            }
         }
         vkCmdPipelineBarrier(cmd,
                              VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -4523,8 +4530,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     {
         SatOccPC occPc{};
         occPc.sunDirECI = glm::vec4(sunDirECI, 0.0f);
-        // A quarter of the satellites a frame, the others at their last share while that is under a second of the sky's time
-        // old (-DOCC_KEEP): in one second a satellite overhead turns by about a degree to the eye.
+        // A share of the satellites a frame, each at its turn, the others at their last share (sat_occlusion_turn.comp): in one
+        // second a satellite overhead turns by about a degree to the eye.
         if (phone::active())
         {
             const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
@@ -4532,11 +4539,16 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             PhoneOcc &o = phoneOcc_;
             o.frame += std::abs(t - o.t) > 5.0 || glm::length(eye - o.eye) > 20000.0 ? 500u : 1u; // (a jump: every one anew)
             occPc.pad[0] = o.frame & 1023u;
-            // A share lives for 2 s of the sky's time, whatever the frame rate and the time scale. The list's order changes from
-            // frame to frame, so turns come at random: a third of the age, and few are left to be made for their age alone.
-            const uint32_t age = phoneCullsOff() ? 0u : (uint32_t)std::min(2.0 / std::max(std::abs(t - o.t), 1e-3), 48.0);
-            occPc.pad[1] = std::max(age / 3u, 1u);
-            occPc.pad[2] = age;
+            // A turn comes every 2 s (`gpu shadows`) of the sky's time, whatever the frame rate and the time scale (one slow frame alone does not
+            // count: it would make the next one slower still). It holds until the rate has moved by a quarter, for with it
+            // everybody's turn moves; the share that waits longest then is a quarter older.
+            o.dt[o.frame & 3u] = std::abs(t - o.t);
+            const double ideal = std::min(o.age / std::max(*std::min_element(o.dt, o.dt + 4), 1e-3), 24.0 * o.age);
+            if (std::abs(ideal - o.every) > 0.25 * o.every)
+                o.every = std::max((uint32_t)ideal, 1u);
+            occPc.pad[1] = phoneCullsOff() ? 1u : o.every;
+            occPc.pad[2] = phoneCullsOff() ? 0u : o.every + o.every / 4u + 1u;
+            occPc.pad[3] = o.frame % occPc.pad[1];
             o.t = t, o.eye = eye;
         }
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -4550,8 +4562,25 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occHeavyPipeline);
             vkCmdDispatchIndirect(cmd, satOccListBuf, offsetof(GpuSatOccListHeader, heavyDispatchX));
         }
+        if (occTurnPipeline)
+        {
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occPipeLayout, 0, 1, &occTurnSet, 0, nullptr);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occTurnPipeline);
+            vkCmdDispatchIndirect(cmd, satOccListBuf, offsetof(GpuSatOccListHeader, lightDispatchX));
+            VkBufferMemoryBarrier db{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+            db.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            db.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+            db.srcQueueFamilyIndex = db.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            db.size = VK_WHOLE_SIZE;
+            VkBufferMemoryBarrier dbs[2] = {db, db};
+            dbs[0].buffer = satOccDueBuf;
+            dbs[1].buffer = satVisibleBuf;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 0, nullptr, 2, dbs, 0, nullptr);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occPipeLayout, 0, 1, &occDueSet, 0, nullptr);
+        }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occLightPipeline);
-        vkCmdDispatchIndirect(cmd, satOccListBuf, offsetof(GpuSatOccListHeader, lightDispatchX));
+        vkCmdDispatchIndirect(cmd, occTurnPipeline ? satOccDueBuf : satOccListBuf, offsetof(GpuSatOccListHeader, lightDispatchX));
 
         VkBufferMemoryBarrier ob{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
         ob.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -10111,6 +10140,7 @@ void SatelliteSim::cleanup(VkDevice device)
     vkDestroyDescriptorSetLayout(device, orbitDescLayout, nullptr);
     vkDestroyPipeline(device, occHeavyPipeline, nullptr);
     vkDestroyPipeline(device, occLightPipeline, nullptr);
+    vkDestroyPipeline(device, occTurnPipeline, nullptr);
     vkDestroyPipelineLayout(device, occPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, occDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, occDescLayout, nullptr);
@@ -10615,6 +10645,8 @@ void SatelliteSim::cleanup(VkDevice device)
     vmaFreeMem(device, satLobeSampleMem, nullptr);
     vkDestroyBuffer(device, satOccListBuf, nullptr);
     vmaFreeMem(device, satOccListMem, nullptr);
+    vkDestroyBuffer(device, satOccDueBuf, nullptr);
+    vmaFreeMem(device, satOccDueMem, nullptr);
     vkDestroyBuffer(device, satOccJobBuf, nullptr);
     vmaFreeMem(device, satOccJobMem, nullptr);
     vkDestroyBuffer(device, satOccMaskBuf, nullptr);
@@ -12065,6 +12097,10 @@ void SatelliteSim::createSatBuffers(VulkanContext &ctx)
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                          VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccListBuf, satOccListMem);
+    if (phone::active())
+        ctx.createBuffer(sizeof(GpuSatOccListHeader),
+                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccDueBuf, satOccDueMem);
     ctx.createBuffer(sizeof(GpuSatOccJob) * kMaxOccJobs + (phone::active() ? 4u << 20 : 0u), // (-DOCC_KEEP's words)
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccJobBuf, satOccJobMem);
@@ -12395,11 +12431,11 @@ void SatelliteSim::createOcclusionDescriptors(VulkanContext &ctx)
     li.pBindings = bindings;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &occDescLayout);
 
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8};
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 24};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 1;
     pi.pPoolSizes = &ps;
-    pi.maxSets = 1;
+    pi.maxSets = 3;
     vkCreateDescriptorPool(ctx.device, &pi, nullptr, &occDescPool);
 
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -12407,6 +12443,11 @@ void SatelliteSim::createOcclusionDescriptors(VulkanContext &ctx)
     ai.descriptorSetCount = 1;
     ai.pSetLayouts = &occDescLayout;
     vkAllocateDescriptorSets(ctx.device, &ai, &occDescSet);
+    if (phone::active())
+    {
+        vkAllocateDescriptorSets(ctx.device, &ai, &occTurnSet);
+        vkAllocateDescriptorSets(ctx.device, &ai, &occDueSet);
+    }
 
     VkDescriptorBufferInfo infos[8] = {
         {satTypeBuf, 0, VK_WHOLE_SIZE},
@@ -12423,6 +12464,15 @@ void SatelliteSim::createOcclusionDescriptors(VulkanContext &ctx)
         writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, occDescSet, b, 0, 1,
                      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &infos[b], nullptr};
     frameSafeUpdateDescriptorSets(ctx.device, 8, writes, 0, nullptr);
+    if (!phone::active())
+        return;
+    const VkDescriptorBufferInfo due{satOccDueBuf, 0, VK_WHOLE_SIZE};
+    for (int k = 0; k < 2; ++k) // the turns' set with the due list in the place of the types, the light pass's in the list's
+    {
+        for (uint32_t b = 0; b < 8; ++b)
+            writes[b].dstSet = k == 0 ? occTurnSet : occDueSet, writes[b].pBufferInfo = b == (k == 0 ? 0u : 4u) ? &due : &infos[b];
+        frameSafeUpdateDescriptorSets(ctx.device, 8, writes, 0, nullptr);
+    }
 }
 
 void SatelliteSim::createOcclusionPipelines(VulkanContext &ctx)
@@ -12449,6 +12499,8 @@ void SatelliteSim::createOcclusionPipelines(VulkanContext &ctx)
     if (!phone::active())
         makePipe("shaders/sat_occlusion_heavy.comp.spv", occHeavyPipeline);
     makePipe(phone::active() ? "shaders/sat_occlusion_light_keep.comp.spv" : "shaders/sat_occlusion_light.comp.spv", occLightPipeline);
+    if (phone::active())
+        makePipe("shaders/sat_occlusion_turn.comp.spv", occTurnPipeline);
 }
 
 // ─── uploadSatOrbits ─────────────────────────────────────────────────────────
@@ -12862,6 +12914,8 @@ void SatelliteSim::writeSatRosterDescriptors(VulkanContext &ctx, bool noDrain)
     add(phoneNear_.set, 1, &kes);
     add(phoneNear_.set, 2, &idx);
     add(occDescSet, 6, &vis);
+    add(occTurnSet, 6, &vis);
+    add(occDueSet, 6, &vis);
     add(satRebakeDescSet, 0, &orb);
     add(satRebakeDescSet, 1, &base);
     add(satRebakeDescSet, 2, &kes);
@@ -12885,6 +12939,8 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
     const Pair pairs[] = {{&descSet, descLayout, 1, 12},
                           {&orbitDescSet, orbitDescLayout, 0, 12},
                           {&occDescSet, occDescLayout, 0, 8},
+                          {&occTurnSet, occDescLayout, 0, 8},   // (a phone's only, and the next)
+                          {&occDueSet, occDescLayout, 0, 8},
                           {&satRebakeDescSet, satRebakeDescLayout, 0, 4},
                           {&citySpriteDescSet, citySpriteDescLayout, 0, 9},
                           {&kFireDescSet, kFireDescLayout, 0, 5},
@@ -12898,19 +12954,19 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
         }
         else
             ++i;
-    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 60},
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 76},
                                   {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8},
                                   {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 3;
     pi.pPoolSizes = ps;
-    pi.maxSets = 7;
+    pi.maxSets = 9;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     if (vkCreateDescriptorPool(ctx.device, &pi, nullptr, &pool) != VK_SUCCESS)
         return false;
-    VkDescriptorSet fresh[7] = {};
+    VkDescriptorSet fresh[9] = {};
     std::vector<VkCopyDescriptorSet> copies;
-    for (int k = 0; k < 7; ++k)
+    for (int k = 0; k < 9; ++k)
     {
         if (*pairs[k].set == VK_NULL_HANDLE)
             continue;
@@ -12928,7 +12984,7 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
     }
     // Copying FROM a set a pending command buffer uses is allowed (only the destination must not be in use).
     vkUpdateDescriptorSets(ctx.device, 0, nullptr, (uint32_t)copies.size(), copies.data());
-    for (int k = 0; k < 7; ++k)
+    for (int k = 0; k < 9; ++k)
         if (fresh[k] != VK_NULL_HANDLE)
             *pairs[k].set = fresh[k];
     if (rosterSetPool != VK_NULL_HANDLE)
