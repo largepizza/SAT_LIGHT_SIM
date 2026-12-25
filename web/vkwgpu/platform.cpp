@@ -4,6 +4,7 @@
 #include <emscripten/proxying.h>
 #include <emscripten/emscripten.h>
 #include <emscripten/threading.h>
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdarg>
@@ -20,29 +21,60 @@ EM_ASYNC_JS(void, vkw_next_frame_js, (), {
         requestAnimationFrame(f); if (document.hidden) setTimeout(f, 100); });
     if (window.vkwLost) await new Promise(() => {});
 });
+// A wait for something the browser reports (work done, a buffer mapped): its callback calls vkw_wake, and the page sleeps until
+// then. Looking again and again through vkw_yield kept a phone's fastest core at full speed for as long as the GPU worked.
+EM_ASYNC_JS(void, vkw_sleep_js, (double ms), {
+    await new Promise(r => { const t = setTimeout(r, ms); Module.vkwWake = () => { clearTimeout(t); r(); }; });
+    Module.vkwWake = null;
+    if (window.vkwLost) await new Promise(() => {});
+});
+EM_JS(void, vkw_wake_js, (int idle), { if (Module.vkwWake) Module.vkwWake(); if (idle && Module.vkwPace) Module.vkwPace.done?.(); });
+// The same for a futex: another thread's wake-up ends the wait (every browser with JSPI has waitAsync).
+EM_ASYNC_JS(void, vkw_futex_js, (int addr, int val, double ms), {
+    const w = Atomics.waitAsync(HEAP32, addr >> 2, val, ms);
+    if (w.async) await w.value;
+});
 // A phone's frames, once the app runs (App::mainLoop sets the interval; 0 before): the first of the display's frames that
 // is `ms` after the last one shown, so 30 a second is every second frame of a 60-Hz screen and every fourth of a 120-Hz one.
 // A touch takes the next one. Hidden, the page gets no frames and nothing runs until it is looked at again.
-EM_ASYNC_JS(void, vkw_paced_frame_js, (double ms), {
+// hold: the GPU has the frame before for about that much longer than the app needs for this one (vkAcquireNextImageKHR): starting
+// earlier would only make this one's input older. The GPU done sooner ends that at once.
+EM_ASYNC_JS(void, vkw_paced_frame_js, (double ms, double hold), {
     const M = Module;
     if (!M.vkwPace) {
         M.vkwPace = { last: 0, wake: false };
         for (const e of ['pointerdown', 'touchstart', 'keydown', 'wheel']) addEventListener(e, () => { M.vkwPace.wake = true; }, { capture: true, passive: true });
     }
-    await new Promise(r => { const p = M.vkwPace, f = t => {
+    const p = M.vkwPace;
+    if (hold > 1) {
+        await new Promise(r => { const t = setTimeout(r, hold); p.done = () => { clearTimeout(t); r(); }; });
+        p.done = null;
+    }
+    await new Promise(r => { const f = t => {
         if (!p.wake && t - p.last < ms - 4) { requestAnimationFrame(f); return; }
         p.wake = false, p.last = t, r(); };
         requestAnimationFrame(f); });
+    if (window.vkwLost) await new Promise(() => {});
 });
 // Set while main()'s stack is suspended: whatever runs then is an event handler, which cannot suspend. Counted here, on
 // main()'s own stack: in JavaScript the count fell when the promise was settled, a moment before main() ran again, and a
 // handler in that gap took itself for main().
 static int suspended = 0;
-struct Suspend { Suspend() { ++suspended; } ~Suspend() { --suspended; } };
+static double suspendedMs = 0;      // since the last vkw_suspended_ms: the rest of a frame is this thread's own work
+struct Suspend
+{
+    double t0 = emscripten_get_now();
+    Suspend() { ++suspended; }
+    ~Suspend() { --suspended, suspendedMs += emscripten_get_now() - t0; }
+};
+extern "C" double vkw_suspended_ms() { const double ms = suspendedMs; suspendedMs = 0; return ms; }
+extern "C" void vkw_sleep(double ms) { Suspend s; vkw_sleep_js(ms); }
+extern "C" void vkw_wake(int idle) { vkw_wake_js(idle); }
 extern "C" void vkw_yield() { Suspend s; vkw_yield_js(); }
 static double paceMs = 0;
 extern "C" void vkw_frame_interval(double ms) { paceMs = ms; }
-extern "C" void vkw_next_frame() { Suspend s; if (paceMs > 0) vkw_paced_frame_js(paceMs); else vkw_next_frame_js(); }
+extern "C" int vkw_paced() { return paceMs > 0; }
+extern "C" void vkw_next_frame(double hold) { Suspend s; if (paceMs > 0) vkw_paced_frame_js(paceMs, hold); else vkw_next_frame_js(); }
 extern "C" int vkw_can_suspend() { return suspended == 0; }
 // Opening a file that is still to be fetched suspends too (page/files.js).
 extern "C" int __real___syscall_openat(int dirfd, intptr_t path, int flags, ...);
@@ -101,7 +133,11 @@ extern "C" int __wrap_emscripten_futex_wait(volatile void *addr, uint32_t val, d
         const double t = emscripten_get_now() - t0;
         if (t >= ms) return -ETIMEDOUT;
         if (t < 0.1) continue;
-        if (vkw_can_suspend()) vkw_yield();
+        if (vkw_can_suspend())
+        {
+            Suspend s;
+            vkw_futex_js((int)(intptr_t)addr, (int)val, std::min(ms - t, 20.0));
+        }
         else emscripten_proxy_execute_queue(emscripten_proxy_get_system_queue());
     }
     return 0;

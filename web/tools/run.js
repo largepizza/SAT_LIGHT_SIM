@@ -12,6 +12,7 @@
 // --mem <MB> ends the run when the browser's graphics process holds more (default 9000).
 // --q "phone=1&nobc=1" adds to the page's address. --memlog writes mem.json: twice a second what the browser's page and graphics
 // processes hold and the page's own account (vkwMemJson, web/vkwgpu/resources.cpp), and prints the peak and the end of it.
+// --cpu <N> slows the page's own thread N times (DevTools; the workers and the graphics card keep their speed): a phone's core.
 // --shot takes page screenshots at those seconds, for when the app does not get far enough to capture itself.
 const fs = require('fs'), path = require('path'), http = require('http');
 const { launch, gpuMemory } = require('./chrome.js'), { memoryLog } = require('./memory.js'), { serve } = require('./serve.js'), phone = require('./phone.js');
@@ -61,6 +62,19 @@ async function cdp(port, method, params) {
   ws.close();
   return res.result;
 }
+// The slowdown lasts as long as the DevTools connection that asked for it: kept open.
+async function slowCpu(port, rate) {
+  for (let i = 0; i < 100; i++) {
+    const tabs = await fetch(`http://127.0.0.1:${port}/json`).then(r => r.json()).catch(() => []), t = tabs.find(t => t.type === 'page' && t.url.startsWith('http'));
+    if (!t) { await new Promise(r => setTimeout(r, 100)); continue; }
+    const ws = new WebSocket(t.webSocketDebuggerUrl);
+    await new Promise((r, x) => { ws.onopen = r; ws.onerror = x; });
+    ws.onmessage = m => { const d = JSON.parse(m.data); console.log(d.error ? 'CPU slowdown refused: ' + d.error.message : `page thread ${rate}x slower`); };
+    ws.send(JSON.stringify({ id: 1, method: 'Emulation.setCPUThrottlingRate', params: { rate } }));
+    return;
+  }
+  throw new Error('no page');
+}
 (async () => {
   const keep = opt.gpu && !opt.cold;
   srv = await serve(path.resolve(opt.build), keep ? 8791 : 0, {
@@ -94,6 +108,7 @@ async function cdp(port, method, params) {
       try { const r = await cdp(port, 'Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(opt.out, `page_${s}s.png`), Buffer.from(r.data, 'base64')); console.log(`screenshot at ${s} s`); }
       catch (e) { console.log(`screenshot at ${s} s failed: ${e.message}`); }
     }, s * 1000);
+  if (opt.cpu) slowCpu(port, +opt.cpu).catch(e => console.log('no CPU slowdown: ' + e.message));
   if (opt.memlog) mem = memoryLog(port, path.join(opt.out, 'mem.json'), since, opt.memdetail);
   setTimeout(() => { console.log('timed out'); finish(124); }, opt.timeout * 1000);
   setInterval(async () => {

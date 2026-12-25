@@ -5,6 +5,7 @@
 #include <emscripten/threading.h>
 #include <emscripten/heap.h>
 #include <unistd.h>
+#include <wasm_simd128.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -176,11 +177,26 @@ WGPUBuffer gpuOf(VkBuffer b)
     g_gpuBytes += b->size;
     return b->gpu;
 }
+// The same bytes? n is a multiple of 16. (The C library's memcmp goes 4 bytes at a time here: it was a tenth of a phone's core.)
+static bool same(const uint8_t *a, const uint8_t *b, size_t n)
+{
+    size_t i = 0;
+    for (; i + 64 <= n; i += 64)
+    {
+        const v128_t d = wasm_v128_or(wasm_v128_or(wasm_v128_xor(wasm_v128_load(a + i), wasm_v128_load(b + i)), wasm_v128_xor(wasm_v128_load(a + i + 16), wasm_v128_load(b + i + 16))),
+                                      wasm_v128_or(wasm_v128_xor(wasm_v128_load(a + i + 32), wasm_v128_load(b + i + 32)), wasm_v128_xor(wasm_v128_load(a + i + 48), wasm_v128_load(b + i + 48))));
+        if (wasm_v128_any_true(d)) return false;
+    }
+    for (; i < n; i += 16)
+        if (wasm_v128_any_true(wasm_v128_xor(wasm_v128_load(a + i), wasm_v128_load(b + i)))) return false;
+    return true;
+}
 void syncHost(VkBuffer b)
 {
     if (!b->shadow || b->syncSerial == submitSerial + 1)
         return;
     b->syncSerial = submitSerial + 1;
+    b->looked += b->size;
     WGPUBuffer g = gpuOf(b);
     if (b->sent.empty())
     {
@@ -194,12 +210,13 @@ void syncHost(VkBuffer b)
         if (run == SIZE_MAX) return;
         memcpy(b->sent.data() + run, b->shadow + run, end - run);
         wgpuQueueWriteBuffer(queue(), g, run, b->shadow + run, end - run);
+        b->pushed += end - run, ++b->pushes;
         run = SIZE_MAX;
     };
     for (size_t o = 0; o < b->size; o += kChunk)
     {
         const size_t n = std::min<size_t>(kChunk, b->size - o);
-        if (memcmp(b->shadow + o, b->sent.data() + o, n) != 0)
+        if (!same(b->shadow + o, b->sent.data() + o, n))
         {
             if (run == SIZE_MAX) run = o;
         }
@@ -604,6 +621,7 @@ EM_JS(void, vkw_note_step, (const char *what, int gpuMB, int usedMB), { Module.s
 EM_JS(void, vkw_note_pipe, (const char *name, int begins, int gpuMB), { Module.satGraphics = gpuMB; window.Diag?.pipe(UTF8ToString(name), begins); });
 EM_JS(void, vkw_note_gpu, (int gpuMB), { Module.satGraphics = gpuMB; });
 static int gpuMB() { return (int)(g_gpuBytes >> 20); }
+extern "C" int vkw_gpu_mb() { return gpuMB(); }
 extern "C" void vkwStep(const char *what) { if (emscripten_is_main_browser_thread()) vkw_note_step(what, gpuMB(), (int)((uintptr_t)sbrk(0) >> 20)); }
 static void *ticket(VkPipeline p, size_t variant, const std::string &name)
 {
@@ -616,6 +634,7 @@ static void warmBack(VkPipeline p, double ms);
 static void settled(Ticket *t, bool ok, WGPUStringView msg)
 {
     --pipelinesPending;
+    vkw_wake(0);
     vkw_note_pipe(t->name.c_str(), 0, gpuMB());
     if (*t->p) warmBack(*t->p, emscripten_get_now() - t->t0);
     startQueued();
@@ -1564,6 +1583,31 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char *vkwMemJson(int most)
         o += buf;
     }
     return (o += "]}").c_str();
+}
+
+// Which host-visible buffers cost the frames most (trace): a line every `frames` frames, KB looked through and sent a frame.
+extern "C++" void vkw::logHost(int frames)
+{
+    struct Row { double looked, pushed, pushes; std::string name; };
+    std::vector<Row> v;
+    double looked = 0, pushed = 0, pushes = 0;
+    {
+        std::lock_guard<std::mutex> l(g_allocsLock);
+        const double k = 1.0 / frames;
+        for (VmaAllocation a : g_allocList)
+            if (VkBuffer b = a->buf; b && b->looked)
+            {
+                v.push_back({b->looked * k / 1024, b->pushed * k / 1024, b->pushes * k, a->name});
+                looked += v.back().looked, pushed += v.back().pushed, pushes += v.back().pushes;
+                b->looked = b->pushed = 0, b->pushes = 0;
+            }
+    }
+    std::sort(v.begin(), v.end(), [](auto &x, auto &y) { return x.looked + 4 * x.pushed > y.looked + 4 * y.pushed; });
+    std::string s;
+    char t[160];
+    for (size_t i = 0; i < v.size() && i < 14; ++i)
+        snprintf(t, sizeof t, "; %.80s %.0f/%.0f in %.1f", v[i].name.c_str(), v[i].looked, v[i].pushed, v[i].pushes), s += t;
+    logf(0, "host buffers a frame: %zu, %.0f KB looked through, %.0f KB sent in %.1f writes%s", v.size(), looked, pushed, pushes, s.c_str());
 }
 
 // ------------------------------------------------------------------------------------------------ views, samplers

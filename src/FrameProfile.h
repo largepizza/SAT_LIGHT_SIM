@@ -53,6 +53,14 @@ namespace fprof
         std::deque<float> walls;   // the last 4096 frames' wall times
         uint64_t logged = 0;
         uint64_t warmupFrames = 1; // the very first frame is not reported (its interval includes init)
+        // Every frame since the last look at it, summed (off until somebody looks: a phone's report, every 10 s).
+        struct Window
+        {
+            bool on = false;
+            std::vector<float> walls;
+            std::vector<Entry> sum;
+            Frame worst;
+        } win;
     };
     inline State &st()
     {
@@ -157,6 +165,20 @@ namespace fprof
                 if (std::strcmp(e.name, "harnessTick") == 0)
                     f.netMs = std::max(0.0, f.wallMs - e.ms);
             s.walls.push_back((float)f.netMs);
+            if (s.win.on)
+            {
+                s.win.walls.push_back((float)f.netMs);
+                for (const Entry &e : s.cur)
+                {
+                    auto it = std::find_if(s.win.sum.begin(), s.win.sum.end(), [&](const Entry &w) { return w.name == e.name; });
+                    if (it == s.win.sum.end())
+                        s.win.sum.push_back(e);
+                    else
+                        it->ms += e.ms, it->calls += e.calls;
+                }
+                if (f.netMs > s.win.worst.netMs)
+                    s.win.worst = f, s.win.worst.e = sorted(s.cur);
+            }
             if (s.walls.size() > 4096)
                 s.walls.pop_front();
             if (s.thresholdMs > 0.0f && f.netMs > s.thresholdMs && s.frame >= s.warmupFrames)

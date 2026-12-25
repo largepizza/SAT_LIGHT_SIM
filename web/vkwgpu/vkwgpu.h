@@ -75,6 +75,8 @@ struct VkBuffer_T
     std::vector<uint8_t> sent;         // host-visible with a GPU twin: what the GPU last had
     bool gpuWritten = false;           // a shader writes it: read back after each submit
     uint64_t syncSerial = 0;           // the submit its CPU side was last pushed for
+    uint64_t looked = 0, pushed = 0;   // bytes compared and sent since the last logHost
+    uint32_t pushes = 0;
     VmaAllocation alloc = nullptr;
 };
 struct VkImage_T

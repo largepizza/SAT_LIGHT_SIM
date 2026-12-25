@@ -13,6 +13,7 @@
 // as they move (a few tens of thousands at most). Rockets are point sprites in kFireBuf, their flames emissive
 // Gaussians and their exhaust scattering Gaussians in the dust list (cloud_march.comp).
 #include "../FrameProfile.h"
+#include "../Phone.h"
 #include <chrono>
 #include "SatelliteSim.h"
 #include "Launches.h"
@@ -941,6 +942,7 @@ struct SatelliteSim::LaunchState
     // every plane and a hash lookup per batch each frame was ~0.33 ms with Starmind's ~5300 live batches.
     std::vector<std::pair<uint64_t, LBatch *>> walkList; // sorted by key; invalid batches too (they are touched)
     double walkT = -1e300;
+    std::chrono::steady_clock::time_point walkWall{};
     bool walkOk = false;            // complete (no build budget hit) and current
     uint64_t batchEpoch = 0;        // bumped whenever a batch that may be listed is erased
     uint64_t walkEpoch = ~0ull;
@@ -6895,7 +6897,15 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     std::vector<std::pair<uint64_t, LBatch *>> touchedP;
     auto pt = std::chrono::steady_clock::now();
     constexpr double kWalkMarginS = 300.0;
-    const bool reuseWalk = on && L.walkOk && L.walkEpoch == L.batchEpoch && std::abs(t - L.walkT) < kWalkMarginS;
+    bool reuseWalk = on && L.walkOk && L.walkEpoch == L.batchEpoch && std::abs(t - L.walkT) < kWalkMarginS;
+    // A phone's background build of the start takes ~40 s, and until it is through every frame walked all 2,628 planes again
+    // (4-14 ms of its core): what is finished is taken in twice a second there.
+    if (on && !reuseWalk && phone::active() && L.job && L.walkFrame != UINT32_MAX && L.walkEpoch == L.batchEpoch &&
+        std::abs(t - L.walkT) < kWalkMarginS && std::chrono::duration<double>(pt - L.walkWall).count() < 0.5)
+    {
+        reuseWalk = true;
+        LaunchImpl::applyBuildJob(*this, L, 1.0);
+    }
     // Reused, nothing is touched again: "listed now" is B.inWalk == L.walkFrame (the frame of the current walk).
     if (reuseWalk)
     {
@@ -6989,17 +6999,19 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
             // the job: one build whose day's rival buckets are cold is up to ~7 ms, and a handful of them were 20-30 ms of
             // the landing frame (perf4-cpu 2026-10-24). The rockets of the moment appear a few frames later.
             const bool jumped = std::abs(t - L.walkT) > 3600.0 && L.walkT > -1e299;
-            if ((toBuild.size() > kBgMin || (bgOn && (fastWarp || jumped) && toBuild.size() > (jumped ? 0u : 4u))) && !L.job)
+            // (a phone: always all of them. One build can ask for days of other launches, ~1 s of the first frame there.)
+            const bool onPhone = phone::active() && bgOn;
+            if ((toBuild.size() > kBgMin || onPhone || (bgOn && (fastWarp || jumped) && toBuild.size() > (jumped ? 0u : 4u))) && !L.job)
             {
                 // (4 here: after a jump the first builds of a day ask for its rivals' buckets, and 16 of them were ~20 ms of
                 // the landing frame — a Watch's jump; perf4-cpu 2026-10-24. The rest arrive from the job a few frames on.)
-                const size_t syncN = (fastWarp || jumped) ? 0 : 4;
+                const size_t syncN = (fastWarp || jumped || onPhone) ? 0 : 4;
                 std::vector<ToBuild> rest(toBuild.begin() + (ptrdiff_t)syncN, toBuild.end());
                 LaunchImpl::startBuildJob(*this, L, std::move(rest));
                 toBuild.resize(syncN);
                 incomplete = true;
             }
-            else if (L.job && (fastWarp || toBuild.size() > 8))
+            else if (L.job && (fastWarp || onPhone || toBuild.size() > 8))
             {
                 // The job holds the cores: these wait for the next one (the walk stays incomplete meanwhile).
                 toBuild.clear();
@@ -7080,6 +7092,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
         std::sort(L.walkList.begin(), L.walkList.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
         L.walkOk = !incomplete && !L.job;
         L.walkT = t;
+        L.walkWall = pt;
         L.walkFrame = L.frame;
         L.walkEpoch = L.batchEpoch;
     }
