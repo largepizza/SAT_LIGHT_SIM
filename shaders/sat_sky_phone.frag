@@ -147,7 +147,7 @@ vec3 cityOf(GiMap m, vec4 st, vec2 w, float foot, float upS, vec3 mean)
     float art = mix(cloud.cityLod2.x, 0.25, smoothstep(8.0, 120.0, foot));
     float fp = foot * upS, lf = log2(max(fp, 1.0)), l0 = floor(lf);
     vec3  pts = mix(cityPoints(w, fp, int(l0)), cityPoints(w, fp, int(l0) + 1), smoothstep(0.6, 1.0, lf - l0))
-              * (0.7 - 0.7 * smoothstep(200.0, 800.0, foot));             // (from orbit the sprites hold them)
+              * 0.7;
     vec3  eS = st.x * mean;
     float wN;
     vec2  pN = stNearAt(m, wN);
