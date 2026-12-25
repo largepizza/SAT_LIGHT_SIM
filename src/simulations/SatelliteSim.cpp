@@ -955,6 +955,7 @@ void SatelliteSim::recreateComputeScaledTargets(VulkanContext &ctx)
     vmaFreeMem(ctx.device, sceneDepthMem, nullptr);
     sceneDepthImg = VK_NULL_HANDLE;
     sceneDepthHoldValid = false;
+    sceneDepthStillAt = -1.0;
     sceneDepthMem = VK_NULL_HANDLE;
     sceneDepthView = VK_NULL_HANDLE;
     vkDestroyImageView(ctx.device, sceneDepthQView, nullptr);
@@ -1629,6 +1630,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     updatePhoneIdle();
     phoneReport(ctx);
     updateDynamicResolution();
+    skyHold_ = false; // (the last frame's until here; decided anew before the ground is drawn)
     updateOrbitRenderScale();
     if (skyTaaColorImg && skyTaaOutWanted() != skyTaaOutScale_)
     {
@@ -3571,6 +3573,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cp.auroraOval = auroraGpu_.oval;
             cp.auroraSub = auroraGpu_.sub;
             cp.auroraOval2 = auroraGpu_.oval2;
+            if (phone::active() && !phoneCullsOff() && !phoneAuroraInView())
+                cp.dbgDisableMask |= 32u; // (its march is most of the glow pass)
             // The aurora's LIGHT on the clouds, the ground and the sea (2026-11-25, issue_20261124_232008 "Aurora as key
             // light?"). The aurora is an extended source overhead, not a point: a shadowed key would be the wrong model.
             // auroraSkyLightCpu integrates the oval's green (557.7 nm, ~120 km) and red (630 nm, ~280 km: the red tops and
@@ -3865,6 +3869,62 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             trSectorsDrawn = 0;
         }
 
+        // A phone standing still: the image and the eye's ground hold as they are, and neither pass runs (6-15 ms on an S22),
+        // until the Sun has moved 0.1 deg (its shadows) or 10 s are over. From over 60 km its small sky draws the smooth
+        // Earth (sat_sky_phone.frag), so the depth is the smooth Earth's too, without the march.
+        bool depthStill = false;
+#ifdef __EMSCRIPTEN__
+        const bool depthMayHold = !phoneCullsOff(); // (the shader's own hold needs a copy of the image a frame there)
+#else
+        const bool depthMayHold = phone::active() && !phoneCullsOff();
+#endif
+        bool depthShareSun = false;
+        if (depthMayHold)
+        {
+            if (phoneSkyOn() && obsHeightOffset > 60000.0f && !trOn)
+                dpc.debugDisableMask |= 1u;
+            const std::array<float, 16> key{(float)halfW, (float)halfH, dpc.fovYRad, dpc.aspect, dpc.obsECEFDir.x, dpc.obsECEFDir.y, dpc.obsECEFDir.z, dpc.obsECEFDir.w,
+                                            (float)dpc.debugDisableMask, dpc.sunDirENU.w, trOn ? terrainRaster : -1.0f, tcOn ? 1.0f : 0.0f, terrainDetailStrength,
+                                            (float)((phone::active() ? tcBakesDone_ : tcBakes) & 0xFFFFFFu), terrainRasterLift, cpNow.terrainShadowStrength};
+            const double now = glfwGetTime();
+            const glm::vec3 sunNow(sunDirENU);
+            const bool moved = sceneDepthStillAt >= 0.0 && (dpc.skyView != sceneDepthStillView || dpc.obsECEFDir != sceneDepthStillKeyEye);
+            depthStill = sceneDepthStillAt >= 0.0 && now - sceneDepthStillAt < 10.0 && key == sceneDepthStillKey && !moved && !sceneDepthSharedSun &&
+                         glm::length(sunNow - sceneDepthStillSun) < 0.0017f;
+#ifdef __EMSCRIPTEN__ // (SD_WEB in scene_depth.comp)
+            depthShareSun = sceneDepthSharedSun = moved && phone::active();
+#endif
+            const bool sameView = sceneDepthStillAt >= 0.0 && !moved && key == sceneDepthStillKey;
+            const int comp = phoneSkyOn() ? phoneComposite() : 2;
+            const float expo = std::max(cpNow.exposureScale, 1e-9f);
+            // Still is the PICTURE, not only the camera. The waves drift downwind (kWaveDrift): kept until they have gone a quarter
+            // of the nearest sea's pixel, which near the ground is every frame drawn and from 10 km up every eighth. A clock faster
+            // than real, a gyroscope that is on, an exposure or a table on its way: drawn every frame.
+            const double simNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
+            const float ty = std::tan(0.5f * dpc.fovYRad), tx = ty * dpc.aspect;
+            const float lowZ = (-dpc.skyView[2][2] - ty * std::abs(dpc.skyView[2][1]) - tx * std::abs(dpc.skyView[2][0])) / std::sqrt(1.0f + tx * tx + ty * ty);
+            const float seaPx = lowZ < 0.0f ? 2.0f * ty / (float)std::max(1u, skyTaaInExtent(ctx).height) * (std::max(obsHeightOffset, 0.0f) + 2.0f) / -lowZ : 1e9f;
+            const bool pictureStill = (timePaused || kTimeScales[timeScaleIdx] <= 1.0f) && !touchGyroLive() &&
+                                      6.0 * std::abs(simNow - skyDrawnSimS_) < 0.25 * seaPx; // (6 m/s: sat_sky_phone.frag's dr)
+            if (!sameView || depthShareSun)
+                skySettled_ = 0;
+            // (in this order; the first that says no is counted: harness `state`, sky_kept.why)
+            const char *const no = !sameView ? "view" : !pictureStill ? "waves, clock or gyro" : skySettled_ < 48 ? "settling"
+                                   : skyKept_ >= 7 ? "eighth" : !(skyTaaWanted() && skyTaaHistValid && skyTaaUsedThisFrame && skyTaaRestoreColourPipeline_) ? "no upscaler"
+                                   : comp == 2 || (comp == 1 && phoneAuroraInView()) ? "aurora or plume" : phoneBeamsShown() ? "beams" : !depthStill ? "ground"
+                                   : glm::length(sunNow - skyDrawnSun_) >= 3e-4f ? "sun" : std::abs(expo / std::max(skyDrawnExposure_, 1e-9f) - 1.0f) >= 0.001f ? "exposure"
+                                   : skyDrawnBakes_ != (uint32_t)potatoSkyBakes ? "table" : nullptr;
+            skyHold_ = !no;
+            if (skyHold_)
+                --skyTaaFrame, ++skyKept_, ++skyKeptN_; // (its jitter is the next drawn frame's: every eighth would meet two of the sixteen)
+            else
+                ++skySettled_, ++skyDrawnN_, ++skyDrawnWhy_[no], skyKept_ = 0, skyDrawnSimS_ = simNow, skyDrawnSun_ = sunNow, skyDrawnExposure_ = expo, skyDrawnBakes_ = (uint32_t)potatoSkyBakes;
+            if (!depthStill)
+                sceneDepthStillKeyEye = dpc.obsECEFDir, sceneDepthStillKey = key, sceneDepthStillView = dpc.skyView, sceneDepthStillSun = sunNow, sceneDepthStillAt = now;
+        }
+        else
+            sceneDepthStillAt = -1.0, skyHold_ = false, skySettled_ = 0;
+
         // Quarter-res pre-pass: the same march at 1/16 of the pixels; its result seeds the half-res
         // pass below (and it writes terrainFrameBuf). Measured with the harness: the half-res pass
         // marched ground-level rays from the eye and cost 2-4 ms among mountains.
@@ -3887,7 +3947,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sceneDepthPipeLayout, 1, 1, &tcSet, 0, nullptr);
             }
             vkCmdPushConstants(cmd, sceneDepthPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(qpc), &qpc);
-            vkCmdDispatch(cmd, 1, 1, 1);
+            if (!depthStill)
+                vkCmdDispatch(cmd, 1, 1, 1);
             {
                 VkBufferMemoryBarrier tb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
                 tb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -3902,14 +3963,14 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                          (trOn ? VK_PIPELINE_STAGE_VERTEX_SHADER_BIT : (VkPipelineStageFlags)0),
                                      0, 0, nullptr, 1, &tb, 0, nullptr);
             }
-            if (trOn)
+            if (trOn && !skyHold_)
             {
                 // The raster replaces the quarter-res march as the half-res pass's seed. (The quarter image keeps the
                 // layout it has between frames: nothing reads it this frame.)
                 FPROF_SCOPE("rc.recordTerrainRaster");
                 recordTerrainRaster(cmd, ctx, cpNow);
             }
-            if (!trSeedsDepth)
+            if (!trSeedsDepth && !depthStill)
             {
             qpc.quarterPass = 1.0f;
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, depthPipe);
@@ -3975,9 +4036,12 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         {
             sceneDepthHoldValid = false;
         }
+        if (depthShareSun)
+            dpc.quarterPass = dpc.quarterPass < -0.5f ? -3.0f : 3.0f;
         vkCmdPushConstants(cmd, sceneDepthPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, sizeof(dpc), &dpc);
-        vkCmdDispatch(cmd, (halfW + 15) / 16, (halfH + 15) / 16, 1);
+        if (!depthStill)
+            vkCmdDispatch(cmd, (halfW + 15) / 16, (halfH + 15) / 16, 1);
 
         // Post-dispatch: GENERAL → SHADER_READ_ONLY_OPTIMAL. dstStage covers BOTH consumer kinds —
         // cloud_march.comp (compute, later this call) and sat_sky.frag / the point draws
@@ -4036,6 +4100,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             }
             sceneDepthHoldsNoSurface = true;
             sceneDepthHoldValid = false;
+            sceneDepthStillAt = -1.0;
         }
     }
     if ((debugDisableMask & 1024u) != 0u && (debugDisableMask & 262144u) == 0u)
@@ -4462,8 +4527,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             PhoneOcc &o = phoneOcc_;
             o.frame += std::abs(t - o.t) > 5.0 || glm::length(eye - o.eye) > 20000.0 ? 500u : 1u; // (a jump: every one anew)
             occPc.pad[0] = o.frame & 1023u;
-            const uint32_t age = phoneCullsOff() ? 0u : (uint32_t)std::min(1.0 / std::max(std::abs(t - o.t), 1e-3), 12.0);
-            occPc.pad[1] = age >= 4u ? 4u : age >= 2u ? 2u : 1u;
+            // A share lives for 2 s of the sky's time, whatever the frame rate and the time scale. The list's order changes from
+            // frame to frame, so turns come at random: a third of the age, and few are left to be made for their age alone.
+            const uint32_t age = phoneCullsOff() ? 0u : (uint32_t)std::min(2.0 / std::max(std::abs(t - o.t), 1e-3), 48.0);
+            occPc.pad[1] = std::max(age / 3u, 1u);
             occPc.pad[2] = age;
             o.t = t, o.eye = eye;
         }
@@ -4700,7 +4767,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         const int composite = phoneComposite();
         if (composite == 0)
             noCloudOnce();
-        else
+        else if (composite == 2 || !skyHold_)
         {
         cloudMarchTargetsClear = false;
         // Pre-dispatch: both targets are left in SHADER_READ_ONLY_OPTIMAL after the previous
@@ -9605,8 +9672,9 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         // Sky TAA: the background is already in the swapchain (recordPrePass); restore solid terrain/ocean depth
         // first (mode 0) when meshes draw so half-res opaque cloud depth never hard-clips meshes (clouds veil them
         // smoothly via volT/volA), then restore opaque-cloud depth after recordComposite (mode 1, LESS).
-        const float mode[2] = {(meshRendererInit && meshesDrawnThisFrame) ? 0.0f : 2.0f, skyTaaOutScale_};
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaRestorePipeline);
+        const float mode[4] = {(meshRendererInit && meshesDrawnThisFrame) ? 0.0f : 2.0f, skyTaaOutScale_, 1.0f / (float)ctx.swapExtent.width,
+                               1.0f / (float)ctx.swapExtent.height};
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaColourInPass_ ? skyTaaRestoreColourPipeline_ : skyTaaRestorePipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaRestorePipeLayout, 0, 1, &skyTaaRestoreSet[1 - skyTaaHist], 0, nullptr);
         vkCmdPushConstants(cmd, skyTaaRestorePipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(mode), mode);
         vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -10842,6 +10910,7 @@ void SatelliteSim::recordExposureMeter(VkCommandBuffer cmd, VulkanContext &ctx, 
     region.imageExtent = {kMeterW, kMeterH, 1};
     vkCmdCopyImageToBuffer(cmd, meterImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, meterBuf, 1, &region);
     meterPendingS[ctx.frameSlot] = true;
+    meterTakenT_ = glfwGetTime();
 }
 
 // ─── recordScreenshotCopy ────────────────────────────────────────────────────
@@ -10884,7 +10953,7 @@ void SatelliteSim::recordScreenshotCopy(VkCommandBuffer cmd, VulkanContext &ctx,
     FPROF_SCOPE("recordScreenshotCopy");
     // ── The exposure meter (every frame): the frame as displayed WITHOUT the UI. Taken here (after the UI) only on a
     // frame whose meter the pre-UI hook did not take (the HQ photo's, which draw no UI). ──
-    if (ctx.screenshotSupported && cv2AutoExposure > 0.0f && !meterTakenPreUi_)
+    if (ctx.screenshotSupported && cv2AutoExposure > 0.0f && !meterTakenPreUi_ && (meterDue_ || ctx.photoActive))
     {
         ctx.imageBarrier(cmd, image, VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                          VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -10981,10 +11050,13 @@ void SatelliteSim::readExposureMeter()
     meterLastT = now;
     if (videoForcedActive())
         dt = videoForcedDt_; // an every-frame recording: the exposure eases on the video's clock, not the wall's
+    meterDue_ = !phone::active() || phoneCullsOff() || harnessExposureMode == 2 || videoForcedActive() || now - meterTakenT_ >= 0.12;
     if (!ctx_ || !meterMapped || !meterPendingS[ctx_->frameSlot])
     {
         if (cv2AutoExposure <= 0.0f)
-            autoExposureEV = 0.0f;
+            autoExposureEV = 0.0f, meterHasWant_ = false;
+        else if (phone::active() && meterHasWant_ && harnessExposureMode == 0)
+            easeExposure(meterWant_, dt);
         return;
     }
     meterPendingS[ctx_->frameSlot] = false;
@@ -11110,6 +11182,12 @@ void SatelliteSim::readExposureMeter()
         autoExposureEV += (want - autoExposureEV) * 0.25f;
         return;
     }
+    meterWant_ = want, meterHasWant_ = true;
+    easeExposure(want, dt);
+}
+
+void SatelliteSim::easeExposure(float want, float dt)
+{
     // ~1 s to adapt (darkening, like an eye stepping into daylight), a little slower back.
     const float tau = want < autoExposureEV ? 0.8f : 1.6f;
     autoExposureEV += (want - autoExposureEV) * (1.0f - expf(-dt / tau));
@@ -16824,7 +16902,7 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
 
     // ── Descriptors: the resolve's two ping-pong sets and the depth restore's set ─────────────────
     {
-        VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 10},
+        VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 12},
                                          {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4}};
         VkDescriptorPoolCreateInfo pci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pci.maxSets = 4;
@@ -16845,13 +16923,16 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
         lci.pBindings = b;
         vkCreateDescriptorSetLayout(ctx.device, &lci, nullptr, &skyTaaResolveLayout);
 
-        VkDescriptorSetLayoutBinding rb{};
-        rb.binding = 0;
-        rb.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        rb.descriptorCount = 1;
-        rb.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-        lci.bindingCount = 1;
-        lci.pBindings = &rb;
+        VkDescriptorSetLayoutBinding rb[2]{};
+        for (uint32_t i = 0; i < 2; ++i)
+        {
+            rb[i].binding = i; // the resolved depth, and its colour (a phone's, taa_restore_colour.frag)
+            rb[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            rb[i].descriptorCount = 1;
+            rb[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        }
+        lci.bindingCount = 2;
+        lci.pBindings = rb;
         vkCreateDescriptorSetLayout(ctx.device, &lci, nullptr, &skyTaaRestoreLayout);
 
         VkDescriptorSetLayout layouts[4] = {skyTaaResolveLayout, skyTaaResolveLayout, skyTaaRestoreLayout, skyTaaRestoreLayout};
@@ -16891,14 +16972,19 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
         // set k = what resolve set k wrote, image 1 - k), so it is right at any render scale.
         for (int k = 0; k < 2; ++k)
         {
-            VkDescriptorImageInfo di{skyTaaNearestSampler, skyTaaHistDepthView[1 - k], VK_IMAGE_LAYOUT_GENERAL};
-            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w.dstSet = skyTaaRestoreSet[k];
-            w.dstBinding = 0;
-            w.descriptorCount = 1;
-            w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            w.pImageInfo = &di;
-            frameSafeUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
+            const VkDescriptorImageInfo di[2] = {{skyTaaNearestSampler, skyTaaHistDepthView[1 - k], VK_IMAGE_LAYOUT_GENERAL},
+                                                 {skyTaaLinearSampler, skyTaaHistColorView[1 - k], VK_IMAGE_LAYOUT_GENERAL}};
+            VkWriteDescriptorSet w[2]{};
+            for (uint32_t i = 0; i < 2; ++i)
+            {
+                w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                w[i].dstSet = skyTaaRestoreSet[k];
+                w[i].dstBinding = i;
+                w[i].descriptorCount = 1;
+                w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                w[i].pImageInfo = &di[i];
+            }
+            frameSafeUpdateDescriptorSets(ctx.device, 2, w, 0, nullptr);
         }
     }
 
@@ -16911,18 +16997,22 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
         plci.pushConstantRangeCount = 1;
         plci.pPushConstantRanges = &pr;
         vkCreatePipelineLayout(ctx.device, &plci, nullptr, &skyTaaResolvePipeLayout);
-        VkShaderModule cm = ctx.loadShader("shaders/sky_taa.comp.spv");
-        VkComputePipelineCreateInfo cci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        cci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cm, "main", nullptr};
-        cci.layout = skyTaaResolvePipeLayout;
-        if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &cci, nullptr, &skyTaaResolvePipeline) != VK_SUCCESS)
-            throw std::runtime_error("SatelliteSim: failed to create sky TAA resolve pipeline");
-        vkDestroyShaderModule(ctx.device, cm, nullptr);
+        // (a phone's reads the image before and the depth in fewer samples; phoneCullsOff takes the full one for comparison)
+        for (int fast = 0; fast < (phone::active() ? 2 : 1); ++fast)
+        {
+            VkShaderModule cm = ctx.loadShader(fast ? "shaders/sky_taa_fast.comp.spv" : "shaders/sky_taa.comp.spv");
+            VkComputePipelineCreateInfo cci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+            cci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, cm, "main", nullptr};
+            cci.layout = skyTaaResolvePipeLayout;
+            if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &cci, nullptr, fast ? &skyTaaFastPipeline_ : &skyTaaResolvePipeline) != VK_SUCCESS)
+                throw std::runtime_error("SatelliteSim: failed to create sky TAA resolve pipeline");
+            vkDestroyShaderModule(ctx.device, cm, nullptr);
+        }
     }
 
     // ── The depth restore (first draw of the main pass; colour writes off) ──────────────────────
     {
-        VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 2 * sizeof(float)};
+        VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4 * sizeof(float)};
         VkPipelineLayoutCreateInfo plci{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         plci.setLayoutCount = 1;
         plci.pSetLayouts = &skyTaaRestoreLayout;
@@ -16969,6 +17059,16 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
         ds.depthCompareOp = VK_COMPARE_OP_LESS;
         if (vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &skyTaaRestoreCloudPipeline) != VK_SUCCESS)
             throw std::runtime_error("SatelliteSim: failed to create sky TAA cloud depth restore pipeline");
+        if (phone::active())
+        {
+            VkShaderModule both = ctx.loadShader("shaders/taa_restore_colour.frag.spv");
+            stages[1].module = both;
+            ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+            cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+            if (vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &skyTaaRestoreColourPipeline_) != VK_SUCCESS)
+                throw std::runtime_error("SatelliteSim: failed to create sky TAA colour restore pipeline");
+            vkDestroyShaderModule(ctx.device, both, nullptr);
+        }
         vkDestroyShaderModule(ctx.device, vert, nullptr);
         vkDestroyShaderModule(ctx.device, frag, nullptr);
     }
@@ -16996,8 +17096,10 @@ void SatelliteSim::destroySkyTaaResources(VkDevice device)
     dp(skyTaaPipeline);
     destroySkyTaaTilePipelines(device);
     dp(skyTaaResolvePipeline);
+    dp(skyTaaFastPipeline_);
     dp(skyTaaRestorePipeline);
     dp(skyTaaRestoreCloudPipeline);
+    dp(skyTaaRestoreColourPipeline_);
     dl(skyTaaResolvePipeLayout);
     dl(skyTaaRestorePipeLayout);
     if (skyTaaPool) vkDestroyDescriptorPool(device, skyTaaPool, nullptr);
@@ -17027,11 +17129,18 @@ void SatelliteSim::destroySkyTaaResources(VkDevice device)
 bool SatelliteSim::recordSkyTaa(VkCommandBuffer cmd, VulkanContext &ctx, uint32_t imgIdx)
 {
     FPROF_SCOPE("recordSkyTaa");
-    skyTaaUsedThisFrame = false;
+    skyTaaUsedThisFrame = skyTaaColourInPass_ = false;
     if (!skyTaaWanted() || dbgEnv("SATLIGHTSIM_SKIP_SKYBG"))
     {
         skyTaaHistValid = false;
         return false;
+    }
+    if (skyHold_) // (the resolved images hold: recordDraw's first draw puts them on the screen as on any frame)
+    {
+        skyTaaPrevSimT = (double)simDayJ2000 * 86400.0 + simSecInDay; // (the sky's own motion since is nothing: a still view stays one)
+        ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 6);
+        skyTaaUsedThisFrame = skyTaaColourInPass_ = true;
+        return true;
     }
     SatDrawPC pc = buildSkyDrawPC(ctx);
     const VkExtent2D inE = skyTaaInExtent(ctx), outE = skyTaaOutExtent(ctx);
@@ -17182,7 +17291,7 @@ bool SatelliteSim::recordSkyTaa(VkCommandBuffer cmd, VulkanContext &ctx, uint32_
     tp.cam = glm::vec4(tanHF, pc.aspect, taaStillW, skyTaaWeightMoving);
 
     const int k = skyTaaHist;
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyTaaResolvePipeline);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyTaaFastPipeline_ && !phoneCullsOff() ? skyTaaFastPipeline_ : skyTaaResolvePipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyTaaResolvePipeLayout, 0, 1, &skyTaaResolveSet[k], 0, nullptr);
     vkCmdPushConstants(cmd, skyTaaResolvePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(tp), &tp);
     vkCmdDispatch(cmd, (outE.width + 15) / 16, (outE.height + 15) / 16, 1);
@@ -17191,7 +17300,14 @@ bool SatelliteSim::recordSkyTaa(VkCommandBuffer cmd, VulkanContext &ctx, uint32_
     ctx.imageBarrier(cmd, skyTaaHistDepthImg[1 - k], VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                      VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    // The resolved colour -> the swapchain.
+    // The resolved colour -> the swapchain (a phone: the main pass's first draw, taa_restore_colour.frag).
+    skyTaaColourInPass_ = skyTaaRestoreColourPipeline_ && !phoneCullsOff();
+    if (skyTaaColourInPass_)
+        ctx.imageBarrier(cmd, skyTaaHistColorImg[1 - k], VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                         VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    else
+    {
     ctx.imageBarrier(cmd, skyTaaHistColorImg[1 - k], VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                      VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -17210,6 +17326,7 @@ bool SatelliteSim::recordSkyTaa(VkCommandBuffer cmd, VulkanContext &ctx, uint32_
     ctx.imageBarrier(cmd, skyTaaHistColorImg[1 - k], VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
                      VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
                      VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    }
 
     skyTaaHist = 1 - k;
     skyTaaPrevView = pc.skyView;

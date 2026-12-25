@@ -703,6 +703,7 @@ void SatelliteSim::loadUiIcons(UIRenderer &ui)
             "assets/icons/ui/pixel--down.png",
             "assets/icons/ui/pixel--boost.png",
             "assets/icons/ui/pixel--close.png",
+            "assets/icons/ui/pixel--clock.png",
         };
         // The count comes from the list itself — the hand-maintained "bump this when you add an icon"
         // number used to be a silent way to drop the last icon of the array.
@@ -3189,6 +3190,7 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                 // ── The sections: only these scroll ──────────────────────────────────────────────
                 CLAY(CLAY_ID("InfoSections"), {.layout = {
                                                    .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
+                                                   .padding = {.right = (uint16_t)(phone::active() ? 10 : 0)}, // (the thumb's place)
                                                    .childGap = 4,
                                                    .layoutDirection = CLAY_TOP_TO_BOTTOM},
                                                .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()}})
@@ -8867,7 +8869,8 @@ void SatelliteSim::buildIntroOverlay(const UIInput &inp, UIRenderer &ui, bool cl
     bool isYearBeat = (introCaptionIndex == kIntroYearIndex);
     bool isTitleBeat = (introCaptionIndex == kIntroTitleIndex);
     const Txt capId = kIntroKeyframes[introCaptionIndex].text;
-    const char *text = capId == kIntroNoCaption ? nullptr : tx(capId);
+    // (on a phone a sheet or a window has the caption's place: it goes on when they are put away)
+    const char *text = capId == kIntroNoCaption || phoneCovered() ? nullptr : tx(capId);
 
     if (text && textA > 0)
     {

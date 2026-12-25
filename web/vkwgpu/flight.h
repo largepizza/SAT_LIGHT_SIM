@@ -16,14 +16,15 @@ static Flight g_ring[kKept];
 static uint64_t g_open = 1, g_told = 0;
 static int g_frame;
 static double g_lastDone;
+static uint64_t g_doneId;         // every submit up to this one is done
 static bool on()
 {
     static const bool o = light() || getenv("VKWGPU_FLIGHT");
     return o;
 }
-static uint32_t per()
+static uint32_t &per()       // (Module._vkw_per(n) changes it under way: one page can compare)
 {
-    static const uint32_t n = getenv("VKWGPU_PER") ? (uint32_t)atoi(getenv("VKWGPU_PER")) : 8;
+    static uint32_t n = getenv("VKWGPU_PER") ? (uint32_t)atoi(getenv("VKWGPU_PER")) : 8;
     return n;
 }
 static double tooLong()     // (ms; the test asks for less)
@@ -67,6 +68,8 @@ static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
     Flight &f = g_ring[id % kKept];
     const double now = emscripten_get_now(), from = std::max(f.at, g_lastDone);
     g_lastDone = now;
+    g_doneId = std::max(g_doneId, id);
+    vkw_wake(0);
     if (f.id != id) return;
     f.done = now;
     if (now - from > tooLong() && g_told < id) g_told = id, tell("a submit took too long", id);
@@ -107,3 +110,4 @@ static void lost()
 } // namespace flight
 } // namespace vkw
 extern "C" EMSCRIPTEN_KEEPALIVE void vkw_flight_lost() { vkw::flight::lost(); }
+extern "C" EMSCRIPTEN_KEEPALIVE void vkw_per(int n) { vkw::flight::per() = (uint32_t)n; }

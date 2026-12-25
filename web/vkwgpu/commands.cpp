@@ -1030,10 +1030,12 @@ struct Encoder
             vd.dimension = vol ? WGPUTextureViewDimension_3D : WGPUTextureViewDimension_2D;
             vd.baseMipLevel = r.srcSubresource.mipLevel, vd.mipLevelCount = 1;
             vd.baseArrayLayer = vol ? 0 : r.srcSubresource.baseArrayLayer + std::min(k, r.srcSubresource.layerCount - 1), vd.arrayLayerCount = 1;
+            vd.format = s->own ? s->wf : WGPUTextureFormat_Undefined;      // (the canvas has no sRGB format of its own)
             WGPUTextureView sv_ = wgpuTextureCreateView(s->tex, &vd);
             vd.dimension = d->is3D ? WGPUTextureViewDimension_3D : WGPUTextureViewDimension_2D;
             vd.baseMipLevel = r.dstSubresource.mipLevel;
             vd.baseArrayLayer = d->is3D ? 0 : r.dstSubresource.baseArrayLayer + k;
+            vd.format = d->own ? d->wf : WGPUTextureFormat_Undefined;
             WGPUTextureView dv = wgpuTextureCreateView(d->tex, &vd);
             const int kind = vol ? 1 : si.filter ? 0 : 2;
             WGPURenderPipeline pipe_ = blitPipe(d->wf, kind);
@@ -1246,7 +1248,7 @@ struct Encoder
 
 static double g_submitAt[64], g_doneAt, g_busyMs, g_frameBusyMs;   // (vkw_gpu_ms: a GPU without timers, a phone's)
 // A phone's frames (vkAcquireNextImageKHR, vkQueueSubmit): what one takes the GPU and the app, eased, to start the next in time.
-static double g_gpuEst, g_cpuEst, g_frameAt;
+static double g_gpuEst, g_cpuEst, g_encodeEst, g_frameAt;
 static bool g_gate;
 static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
 {
@@ -1322,6 +1324,7 @@ static bool warmUp(uint32_t n, const VkCommandBuffer *cbs)     // whether any ha
     if (vkw_trace()) logf(0, "%d pipelines made in %.0f ms", (int)made, emscripten_get_now() - t0);
     return true;
 }
+static void borrowCanvas(uint32_t n, const VkCommandBuffer *cbs);
 static void submit(uint32_t n, const VkCommandBuffer *cbs)
 {
     runLater();
@@ -1330,6 +1333,7 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
     g_slowFrame = light() && (made || always || g_frameBusyMs > 200);
     g_bands = made ? 6 : std::clamp((int)(g_frameBusyMs / 100), 2, 8);
     g_firstSubmitAt = 0;
+    if (light() && !g_slowFrame && !g_timing && vkw_trace() < 2) borrowCanvas(n, cbs);     // (timed: it waits after every pass)
     uint64_t draws = 0, staging = 0, points = 0;
     for (uint32_t i = 0; i < n; ++i) draws += cbs[i]->draws, staging += cbs[i]->staging, points += cbs[i]->points;
     nextRing();
@@ -1411,7 +1415,7 @@ void frameTaken()
 static double holdMs()
 {
     if (doneSerial >= submitSerial || g_gpuEst <= 0) return 0;
-    return g_submitAt[submitSerial % 64] + 0.9 * g_gpuEst - g_cpuEst - 2 - emscripten_get_now();
+    return g_submitAt[submitSerial % 64] + 0.9 * g_gpuEst - g_cpuEst - g_encodeEst - 2 - emscripten_get_now();
 }
 } // namespace vkw
 
@@ -1496,8 +1500,26 @@ void vkCmdResetQueryPool(VkCommandBuffer, VkQueryPool, uint32_t, uint32_t) {}
 void vkCmdWriteTimestamp(VkCommandBuffer c, VkPipelineStageFlagBits, VkQueryPool p, uint32_t q) { if (p && vkw_timers()) { Cmd &d = c->add(Op::Stamp); d.a = p, d.n = q; } }
 
 // ------------------------------------------------------------------------------------------------ submission, sync
-// A phone's page keeps one frame on the GPU: the next is recorded while it runs and handed over when it is done. With two on
-// their way the S22 finished them in pairs (one frame after 900 ms, the next after 40), and a touch was seen two frames late.
+// A phone's page keeps one frame on the GPU: the next is recorded while it runs and handed over when it is done but for its last
+// piece (flight.h: a frame goes over in pieces of 8 passes). Handed over only at the very end, the GPU had nothing to do for as
+// long as the news of the end, this thread's encoding and the browser's own copy of the commands took: 12 ms of a frame on
+// the S22. With two whole frames on their way it finished them in pairs (one after 900 ms, the next after 40), and a touch
+// was seen two frames late.
+static bool g_overlap = false;          // (the harness: gpu overlap on|off; off until an S22 has run it for a night)
+static uint64_t g_frameFirst, g_frameEnd;       // the last frame's submits, as flight.h counts them
+extern "C" void vkw_overlap(int on) { g_overlap = on != 0; }
+static void waitNearlyDone()
+{
+    // (one piece alone, or pieces of any length while shaders are made: as before)
+    if (!g_overlap || !flight::on() || g_slowFrame || g_timing || g_frameEnd < g_frameFirst + 2) { waitSerial(submitSerial); return; }
+    const double t0 = emscripten_get_now();
+    while (flight::g_doneId + 2 < g_frameEnd && doneSerial < submitSerial)
+    {
+        vkw_sleep(100);
+        flight::look();
+    }
+    g_waitedMs += emscripten_get_now() - t0;
+}
 VkResult vkQueueSubmit(VkQueue, uint32_t n, const VkSubmitInfo *si, VkFence f)
 {
     if (g_gate && f && vkw_can_suspend())
@@ -1506,11 +1528,19 @@ VkResult vkQueueSubmit(VkQueue, uint32_t n, const VkSubmitInfo *si, VkFence f)
         const double ms = emscripten_get_now() - g_frameAt;
         g_cpuEst = std::max(ms, g_cpuEst + 0.1 * (ms - g_cpuEst));
         g_cpuEst = std::min(g_cpuEst, 100.0);
-        waitSerial(submitSerial);
+        waitNearlyDone();
     }
+    const double encode0 = emscripten_get_now();
+    g_frameFirst = f ? flight::g_open : g_frameFirst;
     std::vector<VkCommandBuffer> all;      // (one job: the uploads' batch is apart only because of the swapchain's semaphore)
     for (uint32_t i = 0; i < n; ++i) all.insert(all.end(), si[i].pCommandBuffers, si[i].pCommandBuffers + si[i].commandBufferCount);
     submit((uint32_t)all.size(), all.data());
+    if (f)
+    {
+        g_frameEnd = flight::g_open;
+        const double ms = std::min(emscripten_get_now() - encode0, 50.0);
+        g_encodeEst += 0.2 * (ms - g_encodeEst);
+    }
     if (f) f->serial = submitSerial, f->signaled = false;
     return VK_SUCCESS;
 }
@@ -1553,6 +1583,41 @@ struct VkSwapchainKHR_T
     uint32_t next = 0;
 };
 static WGPUSurface g_surface;
+static VkSwapchainKHR g_swapchain;
+// Phones: a frame is drawn straight into the canvas. The swapchain's own images cost a copy of the whole screen a frame:
+// the picture goes from the tiles to memory, back, and out again. The canvas's texture lives until this turn of the page's
+// loop ends, so it is taken when the commands that draw into it are handed over (nothing waits from there to the
+// present), and a frame that is handed over in pieces (g_slowFrame) keeps the copy.
+namespace vkw
+{
+static VkImage g_borrowed;
+static void borrowCanvas(uint32_t n, const VkCommandBuffer *cbs)
+{
+    static const bool off = getenv("VKWGPU_COPY_PRESENT") != nullptr;      // (a test: the copy)
+    if (off || g_borrowed || !g_swapchain) return;
+    const VkImage im = g_swapchain->images[g_swapchain->next];
+    bool draws = false;
+    for (uint32_t i = 0; i < n && !draws; ++i)
+        for (const Cmd &c : cbs[i]->cmds)
+            if (c.op == Op::BeginPass)
+                for (VkImageView v : ((VkFramebuffer)c.b)->views) draws |= v->img == im;
+    if (!draws) return;
+    WGPUSurfaceTexture st{};
+    wgpuSurfaceGetCurrentTexture(g_surface, &st);
+    if (!st.texture) return;
+    if (wgpuTextureGetWidth(st.texture) != im->w || wgpuTextureGetHeight(st.texture) != im->h) { wgpuTextureRelease(st.texture); return; }
+    im->own = im->tex, im->tex = st.texture, ++im->turn;
+    g_borrowed = im;
+}
+static bool giveBackCanvas()
+{
+    if (!g_borrowed) return false;
+    wgpuTextureRelease(g_borrowed->tex);
+    g_borrowed->tex = g_borrowed->own, g_borrowed->own = nullptr, ++g_borrowed->turn;
+    g_borrowed = nullptr;
+    return true;
+}
+} // namespace vkw
 static uint32_t g_cw, g_ch;
 EM_JS(int, vkw_canvas_w, (), { return Module['canvas'].width; });
 EM_JS(int, vkw_canvas_h, (), { return Module['canvas'].height; });
@@ -1603,17 +1668,21 @@ VkResult vkCreateSwapchainKHR(VkDevice, const VkSwapchainCreateInfoKHR *ci, cons
     WGPUSurfaceConfiguration c{};
     c.device = dev();
     c.format = WGPUTextureFormat_BGRA8Unorm;
-    c.usage = WGPUTextureUsage_CopyDst | WGPUTextureUsage_RenderAttachment;
+    c.usage = WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc | WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment;
+    const WGPUTextureFormat srgb = WGPUTextureFormat_BGRA8UnormSrgb;       // (the swapchain images' format)
+    c.viewFormatCount = 1, c.viewFormats = &srgb;
     c.width = g_cw = ci->imageExtent.width, c.height = g_ch = ci->imageExtent.height;
     c.alphaMode = WGPUCompositeAlphaMode_Opaque;
     c.presentMode = WGPUPresentMode_Fifo;
     wgpuSurfaceConfigure(g_surface, &c);
+    giveBackCanvas(), g_swapchain = s;
     *o = s;
     return VK_SUCCESS;
 }
 void vkDestroySwapchainKHR(VkDevice, VkSwapchainKHR s, const VkAllocationCallbacks *)
 {
     if (!s) return;
+    if (s == g_swapchain) giveBackCanvas(), g_swapchain = nullptr;
     for (VkImage i : s->images) { VmaAllocation a = i->alloc; vkDestroyImage(nullptr, i, nullptr); vmaFreeMemory(nullptr, a); }
     delete s;
 }
@@ -1634,6 +1703,7 @@ VkResult vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR s, uint64_t, VkSemaphore
         t = now;
         if (n % 600 == 0) logHost(600);
     }
+    giveBackCanvas();      // (a frame that was never presented)
     takeReloads();
     vkw_next_frame(light() ? holdMs() : 0);
     frameTaken();
@@ -1649,6 +1719,7 @@ EM_JS(void, vkw_presented, (), { Module.frames = (Module.frames | 0) + 1; });   
 VkResult vkQueuePresentKHR(VkQueue, const VkPresentInfoKHR *p)
 {
     VkImage im = p->pSwapchains[0]->images[p->pImageIndices[0]];
+    if (giveBackCanvas()) { vkw_presented(); return VK_SUCCESS; }
     WGPUSurfaceTexture st{};
     wgpuSurfaceGetCurrentTexture(g_surface, &st);
     if (!st.texture) return VK_ERROR_OUT_OF_DATE_KHR;

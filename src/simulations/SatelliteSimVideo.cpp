@@ -261,8 +261,8 @@ void SatelliteSim::videoFrameTick(float dt)
 bool SatelliteSim::wantsPreUiCopy() const
 {
     const bool photo = ctx_ && ctx_->photoActive;
-    // (And every frame the exposure meter runs: it meters the frame without the UI, issue_20261105_181849.)
-    const bool meter = ctx_ && ctx_->screenshotSupported && cv2AutoExposure > 0.0f;
+    // (And the frames on which the exposure meter runs: it meters the frame without the UI, issue_20261105_181849.)
+    const bool meter = ctx_ && ctx_->screenshotSupported && cv2AutoExposure > 0.0f && meterDue_;
     return turbWarpActive_ || photoEyeHoldGrabWanted() || photoVideoEyeWanted() ||
            (!photo && ((video_.wantsCapture() && !video_.options().ui) || settleProbeWanted_ || meter));
 }
@@ -292,7 +292,7 @@ void SatelliteSim::recordPreUiCopy(VkCommandBuffer cmd, VulkanContext &ctx, VkIm
         settleProbe_.record(cmd, ctx, image, ctx.swapExtent, ctx.swapFormat, 0);
     if (!photo)
         settleProbeWanted_ = false;
-    if (!photo && ctx.screenshotSupported && cv2AutoExposure > 0.0f)
+    if (!photo && ctx.screenshotSupported && cv2AutoExposure > 0.0f && meterDue_)
     {
         recordExposureMeter(cmd, ctx, image);
         meterTakenPreUi_ = true;

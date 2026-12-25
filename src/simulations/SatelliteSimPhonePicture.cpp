@@ -14,6 +14,7 @@
 #ifdef __EMSCRIPTEN__
 extern "C" double vkw_gpu_ms();
 extern "C" void vkw_report(double *o);
+extern "C" int vkw_trace(void);
 #endif
 
 static constexpr float kEarthR = 6371000.0f;
@@ -76,7 +77,7 @@ void SatelliteSim::updatePhoneResolution()
         r.n = -2, r.slow = 0;
         return;
     }
-    if (ms <= 0.0f)
+    if (ms <= 0.0f || skyHold_) // (a frame that kept its sky says nothing of what the size costs)
         return;
     if (r.n <= 0)
         r.t0 = now;
@@ -189,10 +190,66 @@ bool SatelliteSim::phoneBeamInView(const glm::vec3 &sat, const glm::vec3 &dir) c
     return sphereInCone(mid, 0.5f * len + std::max(3000.0f, 0.007f * (glm::length(mid) + len)), axis, half + 0.05f);
 }
 
+// Can the aurora stand in the view: does its oval, some degrees wider each way (the curtains' folds, and nothing
+// that shines may appear at once when the view or the time moves), reach over a point of the
+// shell's top (700 km in a storm) that the eye can see at night in this direction? Kept by sectors of 11 degrees round the eye.
+bool SatelliteSim::phoneAuroraInView()
+{
+    PhoneAurora &a = phoneAurora_;
+    const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    const glm::dvec3 up = glm::normalize(glm::dvec3(obsDir));
+    const double h = std::max(std::max(obsTerrainH, obsHeightOffset), 0.0f), R = kEarthR;
+    if (std::abs(t - a.t) > 20.0 || glm::length(up - a.up) > 0.005 || std::abs(h - a.h) > 0.02 * a.h + 1000.0 ||
+        glm::length(a.g.oval - auroraGpu_.oval) > 0.5f || glm::length(a.g.oval2 - auroraGpu_.oval2) > 0.5f ||
+        glm::length(a.g.sub - auroraGpu_.sub) > 0.2f || (a.g.oval2.x > 0.0f) != (auroraGpu_.oval2.x > 0.0f))
+    {
+        a.t = t, a.up = up, a.h = h, a.g = auroraGpu_, a.sectors = 0;
+        AuroraGpu g = auroraGpu_;
+        const float wide = 3.0f + 2.0f * std::abs(g.oval2.z);
+        g.oval.x += wide, g.oval.y += wide, g.oval2.y += wide;
+        g.oval.z -= wide, g.oval.w -= wide;
+        const double cap = std::acos(R / (R + h)) + std::acos(R / (R + 700000.0));
+        const glm::dvec3 east = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), up)), north = glm::cross(up, east);
+        const double th = earthRotationAngle(t), c = std::cos(th), s = std::sin(th);
+        const glm::dvec3 se(sunDirECI), sun = glm::normalize(glm::dvec3(c * se.x + s * se.y, -s * se.x + c * se.y, se.z));
+        constexpr int kRings = 14;
+        for (int k = 0; k < 64; ++k)
+        {
+            const double az = k * (glm::two_pi<double>() / 64.0);
+            const glm::dvec3 out = std::cos(az) * north + std::sin(az) * east;
+            for (int i = 0; i <= kRings; ++i)
+            {
+                const double q = cap * i / kRings;
+                const glm::dvec3 d = std::cos(q) * up + std::sin(q) * out;
+                if (glm::dot(d, sun) < 0.17 && auroraOvalWeightCpu(g, d) > 1e-4f)
+                {
+                    a.sectors |= 1u << (k / 2);
+                    if (i == 0)
+                        a.sectors = 0xFFFFFFFFu;
+                    break;
+                }
+            }
+        }
+    }
+    if (a.sectors == 0u || a.sectors == 0xFFFFFFFFu)
+        return a.sectors != 0u;
+    glm::vec3 axis;
+    float half;
+    phoneViewCone(axis, half);
+    const float flat = std::sqrt(std::max(1.0f - axis.z * axis.z, 0.0f));
+    if (std::sin(half) >= flat * 0.98f)
+        return true; // (the zenith or the nadir is in the view)
+    const float az = std::atan2(axis.x, axis.y), w = std::asin(std::sin(half) / flat) + 0.2f;
+    for (int k = 0; k < 32; ++k)
+        if ((a.sectors >> k & 1u) != 0u && std::abs(std::remainder(((float)k + 0.5f) * (6.2831853f / 32.0f) - az, 6.2831853f)) < w)
+            return true;
+    return false;
+}
+
 // What the half-size composite (cloud_march.comp) can still draw with the clouds off, from here and in this direction:
 // 0 nothing (the pass is skipped, its images cleared once), 1 the aurora and the red airglow, 2 everything it can
 // (the breakups' dust, the plumes). The beams' lines are drawn after it (recordPhoneBeams) but for the last.
-int SatelliteSim::phoneComposite() const
+int SatelliteSim::phoneComposite()
 {
     if (!skyNc_ || phoneCullsOff())
         return 2;
@@ -218,6 +275,9 @@ int SatelliteSim::phoneComposite() const
     // airglow is 1e-6 of it, the aurora is judged against it (darksky.glsl).
     const float h = std::max(std::max(obsTerrainH, obsHeightOffset), 0.0f), R = kEarthR;
     if (sunDirENU.w > 0.0f && h < 20000.0f)
+        return 0;
+    // (in civil twilight and a little after it the sky is still over a thousand times brighter than the airglow)
+    if (sunDirENU.w > -0.14f && h < 20000.0f && !phoneAuroraInView())
         return 0;
     const float cap = std::acos(R / (R + h)) + std::acos(R / (R + 700000.0f));
     const float sun = std::acos(std::clamp(sunDirENU.w, -1.0f, 1.0f)) + cap;
@@ -497,7 +557,11 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     };
     if (shared > 0)
         records(0, shared);
-    records(last, kLaunchCap - last + kPoolGpu);
+    // The prebaked story's records (hundreds of thousands) are only read while one of them flies.
+    const int32_t scen = (int32_t)std::clamp(std::floor(t - kesslerEpoch()), -2147483000.0, 2147483000.0);
+    const uint32_t pool = scen >= kPoolSpan_[0] - 1 && scen <= kPoolSpan_[1] ? kPoolGpu : 0u, own = kLaunchCap - last;
+    if (own + pool > 0)
+        records(last, own + pool);
     return true;
 }
 
@@ -524,6 +588,9 @@ void SatelliteSim::phoneReport(const VulkanContext &ctx)
     if (!w.on)
     {
         w.on = true;
+#ifdef __EMSCRIPTEN__
+        fprof::quiet = vkw_trace() == 0; // (nobody reads the sections: the clock costs)
+#endif
         r.t0 = r.last = now;
         return;
     }

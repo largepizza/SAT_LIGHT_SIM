@@ -43,7 +43,8 @@
     // A shader compile begins (1) or is back (0): the last ones begun are the first suspects.
     pipe(name, begins) { begins ? (pipes.add(name), now.lastBuilt = name) : pipes.delete(name); note(); },
     device(o) { Object.assign(trail.device, o); write(); },
-    state(s) { trail.state = s; write(), note(); },
+    // 'stopped' (the device lost, the program aborted) is the visit's last word: leaving the page afterwards changes nothing.
+    state(s) { if (trail.state === 'stopped') return; trail.state = s; write(), note(); },
     now: () => now.what, trail: () => text(trail, now),
   };
 

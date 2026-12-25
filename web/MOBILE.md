@@ -47,6 +47,16 @@ The same phone with `mobile/boot`'s memory work (ee898a95), log `E:/mobiletmp/ph
   `deviceRecommendedBootMode`): find the caller in the interface and cache it.
 - "Tried to spawn a new thread, but the thread pool is exhausted", at the first frame.
 
+The same phone with this branch at df583f9b, `?earthtest=1&trace=1`, log `phone_2026-12-25T04-49-15-282Z.log` in the same folder:
+
+- **Sky and ground are drawn** in all seven views, and every link from the elevation to the picture is alive (the "day" view's
+  ground pictures differ from the PC's numbers because their tiles were still arriving).
+- Median frame, settled: Planetarium 92-105 ms, from orbit 200-245, Potato 43-47. Program 1,115 MB. The touch controls have to work
+  at ten frames a second, not at 30.
+- **Both plain visits after it, same log, lost the graphics device** (`VK_ERROR_DEVICE_LOST` in a submit): one after 100 s of frames of
+  1.7-1.8 s in Planetarium, one after 180 s at 180-600 ms, each on a frame of about 2 s. The frame's cost is the open problem.
+- The log says a few times that two bindings share a sampler but the app binds two different ones: not looked into.
+
 ## The interface
 
 `SatelliteSimPhoneUI.cpp`, in place of the corner panels, the popups and the selection's panel; the hooks in
@@ -58,18 +68,27 @@ The same phone with `mobile/boot`'s memory work (ee898a95), log `E:/mobiletmp/ph
 - **Who has a finger.** `uiAt()` asks last frame's layout whether anything pressable, a sheet or a window is there; the
   gesture code marks the touch `ui` from it. `UIRenderer::touchFrame` then turns that finger into Clay's pointer: the press
   is held back until the finger lifts on the spot (a tap), an up-and-down move scrolls, or pulls the sheet that claimed it
-  (`touchClaim`), and a sideways move starts on a `TouchZone::Slide` (sliders). `TouchZone::Press` presses at once. The
-  stick and the climb, boost buttons own their fingers (`touchOwn`), so any number of them work beside a finger that looks.
+  (`touchClaim`), and a sideways move starts on a `TouchZone::Slide` (sliders). `TouchZone::Press` presses at once.
+- **Fingers are followed by their events, not by where they are now** (`UiFinger`). At ten frames a second a whole swipe fits
+  between two frames: read by position it was a tap where it ended. The frame a finger lands in decides nothing; a finger
+  that is gone already stays for the frame or two its movement takes; its speed comes from the events' own times.
+- **The stick and the climb, boost, gyroscope buttons** (`phoneHolds`) own their fingers (`touchOwn`), beside a finger that looks.
+  What a finger holds is decided once, where it lands, against the controls as they were last drawn, and **the controls stand
+  still while one is held**: moved from under a thumb, the stick read a push nobody made. Flying does not call the bar back.
+- **A selection made while flying shows as the name at the top only**, no sheet: its peek would lift the controls. A tap there opens it.
 - **At rest** the time bar and the menu button fade 5 s after the last touch. A tap on empty sky closes the sheet, else
   hides or brings back everything: whoever picks in the sky calls `phoneSkyTap(picked)`. It goes by how the bar stood when the
   finger came down (a tap is known 0.3 s late). A tap where the faded bar was brings it back and picks nothing.
 - **The sheet** has one page at a time (menu, places, time, view, constellations, selection) and three heights; a flick goes
   to the next one, a downward flick at peek closes it. It is at the bottom in portrait, at the right in landscape. A new
-  selection opens its page at peek; closing that leaves a chip with the name.
+  selection opens its page at peek, its buttons at the top; closing that leaves a chip with the name. At peek the page is at its start again.
 - **Windows** (Settings, Missions, ...) cover the screen with a back button; the one opened last is on top
   (`PhoneUi::stack`). `phoneBack()` closes the topmost thing and says whether there was one: the phone's Back button calls it.
+  An event's card comes first (`eventWinBack`: a question is answered No).
 - **Sizes.** `touchMin(v)` makes a control 44 high; `phoneTarget()` inside an element reports it as pressable, and
-  `tools/harness/ui_phone.py` fails anything smaller, overlapping, cut or off the screen at the four sizes.
+  `tools/harness/ui_phone.py` fails anything smaller, overlapping, cut or off the screen, a command that failed, and a
+  view without the target it is named for (`SHOWS`): it once passed 502 views of which some showed another page. `--sizes 780x300` is
+  Chrome's window on its side.
 - **Lists.** A drag scrolls the list under the place the finger came down, wherever the finger goes. A box that contains a
   scroll view must not be clipped vertically itself (`PhSheet`): Clay then gives the inner one its full height and nothing scrolls.
   Boxes that only cut their text are taken out of Clay's hit list before a drag (`UIRenderer::beginFrame`), or a row's name would hold its list still.
@@ -95,10 +114,12 @@ view) and `UIRenderer::touchFrame` (the UI). `src/PhoneInput.h` is what those fi
 - **No FPS mode**: `fpsSet` refuses it while phone mode is on; there is no pointer to capture.
 - **The attitude.** `attitudeFrom(alpha, beta, gamma, screen angle)` gives the picture's axes on the ground (x east, y north, z up).
   `phone::checkAttitude` (harness `touch check`) holds 13 cases worked out by hand and all four screen angles over the sphere;
-  a wrong sign of the screen angle turns the picture over and fails it. The compass is believed below 20 km over the ground; higher up,
+  a wrong sign of the screen angle turns the picture over and fails it. A drag beside it takes the heading from the rolled
+  picture (`touchGrab`): a hand holds a phone a few degrees askew, and 10 of them sent the view 30 off. The compass is believed below 20 km over the ground; higher up,
   or without one, the heading the view had is kept and the phone's turns count from there. A drag moves the heading only. The
   filter is slow for noise (0.1 s, longer when zoomed in) and quick for a turn, so the picture is under a degree behind in a slow turn, one or two in a fast one.
-  Follow and Go to's hold on their object win over the sensor.
+  Follow and Go to's hold on their object win over the sensor. A sensor silent for 3 s is turned off with a word (`kGyroWaitS`; not
+  while iOS asks), or the button would stay lit over a view that no longer turns.
 - **Permissions.** iOS asks for the sensor from a tap: `touchend` asks again if the app's own request came a frame too late. In a
   page inside another page (itch.io) the outer one must allow `accelerometer; gyroscope; magnetometer`.
 - **Back** closes what is open, then leaves Go to, Track and the selection, and only then says "Back once more to leave". It takes a
@@ -142,9 +163,13 @@ settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed ter
   start instead of 768, 22 workers instead of 36 (the first frame asks for 19 at once: with 14 it logged "thread pool is exhausted", and a burst that is
   joined while a worker is missing never ends), 4 threads a burst instead of 8, 2 pipelines compiled at a time.
 - **The phone's own maps** (`tools/phone_maps.py`, part of `build.py`; nothing committed): `phone/` lies over the app's files on a
-  phone, one mip level smaller (elevation 7,500 wide: the streamed tiles have the detail); `phone.astc/` over that on a device
-  without BC textures. The ASTC set needs `pip install astc-encoder-py archspec`. Streamed pictures of the ground are packed
-  while running, BC7 or ASTC 4x4 (`SatelliteSimGroundImagery.cpp`: `giBc7`, `astcBlock`). The S22 has BC.
+  phone, one mip level smaller (elevation 7,500 wide: the streamed tiles have the detail); `phone.astc/` over that, the
+  compressed ones in ASTC 4x4: nearly every phone has it (the S22 has both, and read the BC7 set until 2026-12-25). Decoded, the two differ
+  by 0.07 - 1.2 of 255 on average, 42 at most (day map 52 dB, night map 55, the city lights' detail 42). The pack holds no second BC
+  set for phones (`pack.py`): one with BC alone takes the app's own full-size files, 3 - 4 times the texture memory of these maps, and
+  a device with neither the small `.jpg` ones. The ASTC set needs `pip install astc-encoder-py archspec`; without it the pack keeps the
+  phone's BC files and the full pictures, and is over itch.io's size. Streamed pictures of the ground are packed while running, BC7
+  where there is BC, else ASTC (`SatelliteSimGroundImagery.cpp`: `giBc7`, `astcBlock`).
 - **Reserving is using** in wasm: no memory is only address space. A `reserve()` for the worst case is a leak here (Kessler's
   5 million pieces were 560 MB). `satOrbits`, the pool and the staging buffers grow by what is asked for.
 - **A table the shaders read is not kept on the CPU** (occlusion masks: file, map, types, shadow copy were four of them).
@@ -175,7 +200,7 @@ What the page's own thread does in a frame, and how it waits. Measured on a PC w
 (`run.js --cpu 4`; workers and the graphics card keep their speed), never on a phone. San Francisco, Planetarium, density 3:
 own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A start: 12.5 -> 7.6 s from "Buffers" to "Starting".
 
-- **One frame on the graphics card** (phones, `vkwgpu/commands.cpp`): the next frame is recorded when the last one is done.
+- **One frame on the graphics card** (phones, `vkwgpu/commands.cpp`): the next frame goes over with the last piece of the one before.
   With two in flight the S22 showed them in pairs, 900 ms then 30-60 ms, and the picture answered input two frames old.
 - **A wait sleeps** until the browser says the work is done; it does not spin. After 5 s it logs "waiting for the GPU for N s now".
 - **The report**: "frames:" every 10 s while the page logs (`phoneReport`): median and worst frame, GPU, wait, own work, the
@@ -189,6 +214,10 @@ own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A 
   35 MB. The page drops a file 1 s after its last reader, so each lookup used to fetch and unpack 28 MB again.
 - **The start** works beside the page's thread where it can: the Earthshine tables from `main()` on, the Kessler world after the
   first frame (as after a player's breakup). No pipeline-cache file: its key read every shader, 17 MB, twice.
+- **Asking for a pipeline early never waits** (`vkwReady`): it builds beside the page also after the first frame. The open sky's
+  shaders and the satellites' surroundings (`SatEnvProbes`) are the warm-up's last round, behind the running app: built on the spot they
+  held one frame of a first visit for 1.0-1.4 s on a PC (2.4 s on the S22), and the first look at a satellite for 2.2-6 s. A shader
+  in no round counts as there (`webPipelineMade`), so what a phone's mode draws with has to be in one.
 - **Every step has a name on the loading screen**; a new slow step in `init` needs its own `bootStatus`.
 - `files.js` fetches ahead in the order of `first.json`; two lanes take the small files alone, or 400 of them wait behind the maps.
 
@@ -197,7 +226,8 @@ own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A 
 `page/diag.js` writes each step as it begins to localStorage (step, seconds, memory, the shaders being built, the device and its limits).
 If the last visit neither got through nor was left, the next one shows where it stopped before it loads anything, with **Copy
 details**, **Start** and **Safe start** (Potato, one session). `?diag=1` always shows the last visit's notes, `?diag=0` never.
-Nothing is sent. Tested by crashing a tab (DevTools `Page.crash`) in Chrome on Windows. In
+Nothing is sent. A lost graphics device or a full memory shows a page with **Start again**, and the notes then hold 'stopped', which
+leaving the page does not overwrite. Tested by crashing a tab (DevTools `Page.crash`) in Chrome on Windows. In
 a frame of another site (itch.io) the browser may refuse the copy: the text is then selected, for its own Copy.
 
 ## Trying it on a phone
@@ -256,11 +286,66 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   (`state.satellites.visible_count`, at 1x to 1 day a second, after jumps, from orbit); `satstats` is no test, it has a pass of its own.
 - **The haze volume is 80 columns wide** there (`SKY_AP_COLS`, `skyApCols()`; 160 elsewhere, and where the grid goes round the whole
   horizon). Nine views: no pixel more than 4 of 255 off but for the city lights' twinkle.
-- **Streamed ground** is rebaked into its levels one level every fourth frame while tiles arrive (`recordTerrainClip`).
+- **Streamed ground** is rebaked into its levels one WHOLE level a frame, the coarsest first (`recordTerrainClip`,
+  `tcPhoneBake_`): a jump used to rebuild every level in one frame (a pass of 0.4 - 1 s on an S22). A new epoch marks the
+  levels as old instead of emptying them; tiles that arrive are taken in in sixths of a level.
 - **The boot safety net** is off on a phone (`updateBootSafetyNet`; `SATLIGHTSIM_BOOT_SAFETY_MS` turns it on): its ten frames fall into the
   shaders' compiling. Potato keeps scale 1 and its small sky shader: a lower scale would take the big one.
 - **Heat**: 30 fps by the display's own frames (`vkw_frame_interval`), 20 after 8 s untouched at real time, 10 paused, none
   while the page is hidden. The haze volume is kept up to 7 frames while eye, view and Sun stand still.
+
+## Where a frame's time goes
+
+`gpu passes` in the harness language (`docs/HARNESS.md`) times every pass by itself, on the phone too; `gpu skip <shader,...>` leaves
+passes out, `gpu skip none` brings them back. Each pass is then a submit of its own: an empty one costs 1.5 - 7 ms on an S22, so passes
+are compared with each other, and only the frame's own time (`gpu time`) says what was won. The phone's clock moves by a factor of 2.5: read
+`flare_blur` ms per pass with every measurement (0.97 at full clock) and compare runs at the same clock only.
+
+**One switch for the picture test**: `knockout +beam_tile_cull_disabled` (`phoneCullsOff()`) takes all of the below back to the old
+way; capture with it, without it, and without it again. **Never `knockout none` on a phone**: it turns every pass on, also those that a
+phone never compiled; undo with `knockout -<name>`.
+
+- **What stands still is not drawn again** (`depthStill`): `scene_depth_clip.comp` (twice, 5 - 40 ms: at dusk it marches the ground's shadow
+  through the whole valley) is skipped while eye, view and settings are the same, the Sun has moved under 0.1 degrees and 10 s have not
+  passed. While the view moves one texel in four marches the shadow and shares it with its neighbours (`SD_WEB` only: `TD_STREAM` is on
+  for Windows too, so it does not say "browser"). Above 60 km the depth takes the smooth Earth.
+- **A still view keeps its sky** (`skyHold_`): the small sky's colours are a function of eye, view, Sun, exposure and its table. Once the
+  upscaler has seen 48 frames of a view, the ground's raster, the sky, the airglow and the upscaler run at least every eighth frame; satellites,
+  stars, lights and the interface are drawn over the kept picture every frame. Still is the picture, not only the camera: drawn every
+  frame with a clock faster than real, with the gyroscope on, with an aurora, a beam or a plume in the view; at once when a level of the
+  ground is done, the table was baked, the Sun moved 3e-4 rad or the exposure 0.1%; and before the waves (6 m/s) have drifted a
+  quarter of the nearest sea's pixel, which is every frame near the ground, every second at 900 m and every eighth from about 10 km up.
+  `state.sky_kept` counts both. The resolution control leaves the kept frames out. A moving view gains nothing: measure it by itself.
+- **The aurora and the airglow** (`cloud_march_nc_glow`): the march's cost is the aurora's, also with none there. `phoneAuroraInView()` asks
+  every 20 s of sky time, and whenever the oval or the eye moves, whether the oval (3 degrees wider, plus its ripple) can reach the view
+  (0.2 rad wider); without it the pass keeps to the airglow, which reads its red layer at 25 corners of a 16 x 16 group. Down to
+  a Sun of 8 degrees below the horizon there is no pass at all without an aurora.
+- **Which satellite parts hide each other** (`sat_occlusion_light`) is kept: a share of the list a frame, no result older than 2 s of sky time or
+  48 frames. New ones are worked out at once. Every satellite keeps its light: `visible_count` is the same.
+- **Beams** are drawn as quads round each beam instead of a loop over all beams in every pixel of the sky.
+- **The bloom** goes down and across in two steps without copying images. A half-float storage image that a shader reads AND writes needs a
+  copy of the whole image in WebGPU before every dispatch; read through a sampler instead.
+- **City lights, comets, Kessler's pool**: only toward the view, only while there are any.
+- **The sky's upscaler** (`sky_taa_fast.comp`, `-DTAA_FAST`): 5 reads of history for 9, 11 exponentials for 18. Its colour reaches the screen in the
+  main pass's first draw together with the depth (`taa_restore_colour.frag`), not in a blit pass: a phone writes its tiles to memory and
+  back once less.
+- **One main pass, no copies of the screen.** The exposure meter needs the finished picture without the interface, so the main pass used
+  to end, the whole screen went to memory and back, and the interface was drawn in a second pass. A phone takes the meter eight times a
+  second and eases the exposure toward its last answer every frame (`meterDue_`). And a phone's frame is drawn into the canvas's own
+  texture (`borrowCanvas`, vkwgpu): taken when the commands are handed over, given back at the present, because it lives only until
+  this turn of the page's loop ends. A frame that waits between its passes (slow frames, `gpu passes`) keeps the copy.
+  `env=VKWGPU_COPY_PRESENT=1` keeps it always.
+- **The gap between two frames.** Handed over when the last one was quite done, a frame left the GPU idle for 12 ms on the S22: the news of
+  the end, this thread's encoding, the browser's copy of the commands. `gpu overlap on` hands it over when only
+  the last PIECE of the one before is left (8 passes a piece, `flight.h`), and with `gpu align off` a frame that is late already does not
+  wait for the display's next one (36 ms of work took 50 on a 60 Hz screen). Both are off until an S22 has run them long enough: they
+  change when work reaches a driver that loses its device now and then.
+- **Uploads**: one `writeBuffer` a submit for all small ones (`vkwgpu`'s stage buffer).
+- **A pass that takes a phone past ~2 s loses the device.** The layer cuts the sky into bands after a frame over 200 ms (`inBands`), each its own
+  submit.
+- **The program's own work**: `fprof` reads the clock hundreds of times a frame, and in a browser each read is a call out of wasm; it is silent
+  unless the page is traced or `gpu` / `perf` asks (`fprof::quiet`). Ambient voices start two at a time: a dozen at once in the first
+  frame took every worker of the thread pool.
 
 ## What an S22's compiler gets wrong
 
@@ -299,15 +384,27 @@ to test the lab itself.
 
 ## A lost device: the flight recorder
 
-An S22 loses its device after about 2 s in one submit. Seen on 2026-12-24: a frame that was too heavy (clouds, first use, 2419 ms), and twice, in
-a view untouched at 95-220 ms a frame, one frame of ~2000 ms from nowhere. A frame's forty passes went over in one submit, so
-nothing named the pass. `vkwgpu/flight.h` does, on a phone: a frame goes over in pieces of 8 passes (`VKWGPU_PER`, 0 = in one), and the
-last 64 submits' passes are kept. When a submit runs for more than a second, or the device is lost, the log gets `flight:` lines, one a
+An S22 loses its device after about 2 s in one submit. Seen on 2026-12-24/25: a frame that was too heavy (clouds, first use, 2419 ms), and four
+times, in a view left alone at 45-95 ms a frame, one submit of ~2050 ms from nowhere: 126, 209, 240 and 768 s after loading. **The cause is
+not known.** With one pass a submit a page stood for 15 minutes, which at one loss in 5-6 minutes is luck in 7 of 100 cases. Not it, or not
+needed for it: the big sky (the small one's page was lost too), `potato_sky`, a certain frame number. Numbers written with writeBuffer and read by
+the next dispatches as uniforms were right in 44 million checks there.
+
+`vkwgpu/flight.h` names the pass, on a phone: a frame goes over in pieces of 8 passes (`VKWGPU_PER`, 0 = in one, `Module._vkw_per(n)` under
+way), and the last 64 submits' passes are kept. When a submit runs for more than a second, or the device is lost, the log gets `flight:` lines, one a
 submit: its frame, when it was done or `NOT DONE`, and each pass with its groups or vertices (`?` = the GPU decides). What was not done
 goes into the notes of a failed visit too. `VKWGPU_FLIGHT=<ms>` turns it on elsewhere, with that limit.
 
-Every loop in the shaders has a limit of 1048576 turns for the compiler's sake (`LOOP_CAP`). On a phone it is 16384 (`capLoops`, `VKWGPU_CAP`): a loop
-whose own end came out wrong would otherwise run a million turns in every pixel. No loop is known to have done so.
+Precautions, none shown to matter:
+
+- Every loop in the shaders has a limit of 1048576 turns for the compiler's sake (`LOOP_CAP`); on a phone 16384 (`capLoops`, `VKWGPU_CAP`). The only
+  loops over the satellites' lists step by 16384 entries a turn, so none ends early.
+- `glare_cluster` and `water_points` step by a constant: `gl_NumWorkGroups` is a uniform here, and 0 would be no step at all.
+- The loops over bit masks in the phone's `sat_occlusion_light_keep` and `sat_orbit_near` are counted.
+- Push blocks and indirect counts go to one of three buffers in turn (`VKWGPU_RINGS`).
+
+After a loss a visitor gets **Start again**, which goes over `page/again.html`: next to nothing for 6 s (and while offline), so that the old page's
+gigabyte is gone first. An S22's tab died 18 s into a start right on top of a lost page.
 
 ## The ground
 

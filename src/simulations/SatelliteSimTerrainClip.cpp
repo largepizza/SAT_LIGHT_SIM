@@ -307,7 +307,20 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         ep = tcMix(ep, cp.padAux[k].y);
         ep = tcMix(ep, cp.padAux[k].z);
     }
-    const bool reset = !tcAnchorValid || ep != tcEpoch || glm::dot(up, tcAxU) < std::cos(300000.0 / R);
+    const bool away = !tcAnchorValid || glm::dot(up, tcAxU) < std::cos(300000.0 / R);
+    const bool reset = away || (ep != tcEpoch && !(SAT_TERRAIN_STREAM && phone::active()));
+#if SAT_TERRAIN_STREAM
+    if (!reset && ep != tcEpoch)
+    {
+        // (all levels in one frame are half a second of a phone's GPU, two when it is warm: they stay as they are and
+        // are made anew in turn, below)
+        tcEpoch = ep;
+        for (int j = 0; j < kTcLevels; ++j)
+            if (tcWinValid[j])
+                tcDirty[j] = {true, tcWinX[j], tcWinY[j], tcWinX[j] + kTcN, tcWinY[j] + kTcN};
+        tcPhoneBake_ = TcDirty{};
+    }
+#endif
     if (reset)
     {
         tcAxU = up;
@@ -324,6 +337,7 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
 #if SAT_TERRAIN_STREAM
         for (TcDirty &d : tcDirty)
             d = TcDirty{};
+        tcPhoneBake_ = TcDirty{};
 #endif
     }
     const double ox = R * glm::dot(up, tcAxE), oy = R * glm::dot(up, tcAxN), oz = R * glm::dot(up, tcAxU);
@@ -392,6 +406,21 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
 #if SAT_TERRAIN_STREAM
     updateTerrainStream(cmd, ctx, up, finest, u);
 #endif
+    // A phone bakes one whole level a frame, the coarsest that is missing first; until the last one is there the ground is
+    // read from the levels that are.
+    int whole = -1, ready = finest;
+    if (phone::active())
+    {
+        for (int j = kTcLevels - 1; j >= finest && whole < 0; --j)
+            if (!tcWinValid[j] || std::abs(cellX[j] - kTcN / 2 - tcWinX[j]) >= kTcN || std::abs(cellY[j] - kTcN / 2 - tcWinY[j]) >= kTcN)
+                whole = j;
+        for (int j = finest; j < whole; ++j)
+            if (!tcWinValid[j])
+                ready = whole;
+        if (whole >= 0)
+            ready = std::max(ready, whole);
+        u.axU.w = (float)ready;
+    }
     std::memcpy(tcUboMapped, &u, sizeof(u));
     if (!active)
     {
@@ -425,9 +454,16 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         const int64_t dx = x0 - tcWinX[j], dy = y0 - tcWinY[j];
         if (!tcWinValid[j] || std::abs(dx) >= N || std::abs(dy) >= N)
         {
+            if (whole >= 0 && j != whole)
+            {
+                tcWinValid[j] = false;
+                continue;
+            }
             bake(j, x0, y0, N, N);
 #if SAT_TERRAIN_STREAM
             tcDirty[j] = TcDirty{};   // (just baked from the tiles as they are)
+            if (tcPhoneLevel_ == j)
+                tcPhoneBake_ = TcDirty{};
 #endif
         }
         else
@@ -444,12 +480,40 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         tcWinY[j] = y0;
     }
 #if SAT_TERRAIN_STREAM
-    // What the tiles that arrived changed, a few million texels a frame, the levels in turn (a phone: one level every
-    // fourth frame; tiles come in for a minute, and a level is 30 ms there).
+    // What the tiles that arrived changed, a few million texels a frame, the levels in turn. A phone (tiles come in for a
+    // minute, and a level is 30-57 ms on an S22): one level at a time, a sixth of it a frame; what arrives for it meanwhile
+    // waits for its next turn. The scene depth is made anew when a level is done (tcBakesDone_).
     const int first = tcDirtyNext;
-    const bool phoneRest = phone::active() && (tcBakedTexels > 0 || ++tcPhoneTurn_ % 4u != 0u);
-    const uint32_t most = phone::active() ? 1u : 3u * kTcN * kTcN;
-    for (int n = 0; n < kTcLevels && tcBakedTexels < most && !phoneRest; ++n)
+    const uint32_t most = phone::active() ? 0u : 3u * kTcN * kTcN;
+    if (bound)
+        ++tcBakesDone_;
+    if (phone::active() && tcBakedTexels < kTcN * kTcN / 12)
+    {
+        TcDirty &b = tcPhoneBake_;
+        for (int n = 0; n < kTcLevels && !b.any; ++n)
+        {
+            const int j = (first + n) % kTcLevels;
+            if (tcDirty[j].any && j >= finest)
+                b = tcDirty[j], tcPhoneLevel_ = j, tcDirtyNext = j + 1;
+            else if (tcDirty[j].any)
+                tcWinValid[j] = false;   // (a level not in use is baked whole when it comes back)
+            tcDirty[j] = TcDirty{};
+        }
+        if (b.any && tcPhoneLevel_ >= finest)
+        {
+            const int j = tcPhoneLevel_;
+            const int64_t x0 = std::max(b.x0, tcWinX[j]), x1 = std::min(b.x1, tcWinX[j] + kTcN);
+            const int64_t y0 = std::max(b.y0, tcWinY[j]), y1 = std::min(b.y1, tcWinY[j] + kTcN);
+            const int64_t rows = x1 > x0 ? std::max<int64_t>((int64_t)kTcN * kTcN / 6 / (x1 - x0) & ~7ll, 8) : 0;
+            bake(j, x0, y0, x1 - x0, std::min(y1 - y0, rows));
+            b.y0 = y0 + rows;
+            if (rows == 0 || b.y0 >= y1)
+                b = TcDirty{}, ++tcBakesDone_;
+        }
+        else if (b.any)
+            tcWinValid[tcPhoneLevel_] = false, b = TcDirty{};
+    }
+    for (int n = 0; n < kTcLevels && tcBakedTexels < most; ++n)
     {
         const int j = (first + n) % kTcLevels;
         TcDirty &d = tcDirty[j];

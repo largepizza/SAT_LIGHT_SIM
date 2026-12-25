@@ -1010,10 +1010,14 @@ static void warmBack(VkPipeline p, double ms)
 }
 // How long until every pipeline of these rounds of warm.json (a bit each) is compiled: how many are left, and the seconds
 // that should take on this computer (as much slower or faster than warm.json's times as the ones already back were).
-// Whether a pipeline (without depth bias) can be used in this frame; starts it when nothing has.
+// Whether a pipeline (without depth bias) can be used in this frame; starts it when nothing has, and never waits for it.
 extern "C" int vkwReady(VkPipeline p)
 {
-    return p && (p->compute ? prepare(p) && p->cp : renderPipeline(p, 0.f, 0.f, 0.f) != nullptr);
+    if (!p) return 0;
+    const bool was = std::exchange(pipelinesAsync, true);
+    const bool made = p->compute ? prepare(p) && p->cp : renderPipeline(p, 0.f, 0.f, 0.f) != nullptr;
+    pipelinesAsync = was;
+    return made;
 }
 extern "C" int vkwPipelinesLeft(int rounds, double *seconds)
 {
@@ -1262,6 +1266,12 @@ void VkDescriptorSet_T::invalidate()
 }
 WGPUTextureView VkImageView_T::get(bool oneMip)
 {
+    if (turn != img->turn)
+    {
+        if (view) wgpuTextureViewRelease(view);
+        if (single) wgpuTextureViewRelease(single);
+        view = single = nullptr, turn = img->turn;
+    }
     WGPUTextureView &v = oneMip && desc.mipLevelCount > 1 ? single : view;
     if (!v)
     {

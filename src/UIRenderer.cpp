@@ -16,7 +16,7 @@
 
 // ── Standard includes ─────────────────────────────────────────────────────────
 #include "UIRenderer.h"
-#include "Phone.h"
+#include "PhoneInput.h"
 #include <array>
 #include "VulkanContext.h"
 
@@ -946,24 +946,72 @@ bool UIRenderer::uiAt(float fbX, float fbY) const {
 // (pressed this frame, released the next); sideways on a slider = pressed where it went down, then dragged; any other movement
 // = the list's (or a sheet's, touchClaim), and no widget ever sees it. With no finger down the pointer is off the screen, so
 // nothing stays lit.
+//
+// At ten frames a second a whole swipe fits between two frames. So the fingers are followed by their events, not by where they
+// are now, and played to the widgets a step a frame: down where it landed, moved, lifted (a finger already gone stays for
+// the frame or two that takes). A second tap that arrives with the first one's end waits its turn.
 // ─────────────────────────────────────────────────────────────────────────────
 void UIRenderer::touchFrame(float& mx, float& my, bool& lmb, bool& scrollDown, float dt) {
     constexpr float kSlop = 9.0f, kLongS = 0.45f, kOff = -1e5f;
     auto& t = touch_;
-    // The finger: phone::touches() where there are any, else the mouse (the desktop stand-in, a harness click).
+    // The finger: the page's (or the harness's) where there is one, else the mouse (the desktop stand-in, a harness click).
     bool down = lmb;
     float x = mx, y = my;
-    const std::vector<phone::Touch>& ts = phone::touches();
-    if (!ts.empty()) {
-        const float inv = 1.0f / layoutScale();
-        const auto owned = [&](int id) { return std::find(touchOwned_.begin(), touchOwned_.end(), id) != touchOwned_.end(); };
-        const phone::Touch* f = nullptr;
-        for (const phone::Touch& q : ts) if (q.id == t.id && t.wasDown && q.ui && !owned(q.id)) f = &q;
-        if (!f && !t.wasDown) for (const phone::Touch& q : ts) if (q.ui && !owned(q.id)) { f = &q; break; }
-        down = f != nullptr;
-        if (f) { x = f->pos.x * inv; y = f->pos.y * inv; t.id = f->id; }
-        else   { x = t.x; y = t.y; }
-        if (!f && t.wasDown && owned(t.id)) t.mode = TouchMode::Idle; // it turned out to be the stick's: no tap
+    // Those that turned out to be the stick's go (it had them last frame, so before this frame's: a new finger may have the same id).
+    for (int id : touchOwned_)
+        for (size_t i = fingers_.size(); i-- > 0;)
+            if (fingers_[i].id == id && fingers_[i].down) {
+                if (i == 0 && t.follow) t.follow = t.wasDown = false, t.mode = TouchMode::Idle; // no tap
+                fingers_.erase(fingers_.begin() + (ptrdiff_t)i);
+            }
+    const float inv = 1.0f / layoutScale();
+    for (const phone::Event& e : phone::events()) {
+        if (!e.ui) continue;
+        const float ex = e.pos.x * inv, ey = e.pos.y * inv;
+        size_t i = fingers_.size();
+        while (i-- > 0 && !(fingers_[i].id == e.id && fingers_[i].down)) {}
+        if (e.kind == phone::Event::Down) {
+            if (i < fingers_.size()) fingers_[i].down = false, fingers_[i].cancelled = true;
+            fingers_.push_back({e.id, ex, ey, ex, ey, true, false, {{e.t, ey}}});
+            continue;
+        }
+        if (i >= fingers_.size()) continue;
+        UiFinger& f = fingers_[i];
+        f.x = ex; f.y = ey;
+        f.trail.push_back({e.t, ey});
+        if (f.trail.size() > 32) f.trail.erase(f.trail.begin());
+        if (e.kind == phone::Event::Move) continue;
+        f.down = false;
+        f.cancelled = e.kind == phone::Event::Cancel; // the system took it: no tap
+        if (i > 0 && fingers_[0].down) fingers_.erase(fingers_.begin() + (ptrdiff_t)i); // beside another one: the UI follows one at a time
+    }
+    const auto alive = [&](int id) {
+        for (const phone::Touch& q : phone::touches()) if (q.id == id) return true;
+        return false;
+    };
+    for (UiFinger& f : fingers_) if (f.down && !alive(f.id)) f.down = false, f.cancelled = true; // (its end was never seen)
+    const auto moved = [&](const UiFinger& f) { return (f.x - f.sx) * (f.x - f.sx) + (f.y - f.sy) * (f.y - f.sy) > kSlop * kSlop; };
+    float vy = 0.0f;
+    if (!fingers_.empty()) {
+        const UiFinger& f = fingers_.front();
+        const bool fresh = !t.follow;
+        t.follow = true;
+        t.id = f.id;
+        x = f.x; y = f.y;
+        // Lifted, but not all of it seen yet: still down for this frame.
+        const bool unseen = fresh || ((t.mode == TouchMode::Pending || t.mode == TouchMode::Long) && moved(f)) ||
+                            (t.mode == TouchMode::Press && std::fabs(x - t.px) + std::fabs(y - t.py) > 0.5f) ||
+                            (t.mode == TouchMode::Claimed && std::fabs(y - t.y) > 0.5f);
+        down = f.down || (!f.cancelled && unseen);
+        if (f.cancelled) t.mode = TouchMode::Idle;
+        // Its speed over its last twentieth of a second (longer where the events are further apart), by the events' own times.
+        for (size_t i = f.trail.size(); i-- > 0;) {
+            const double s = f.trail.back().first - f.trail[i].first;
+            if (s > 0.008) vy = (float)((f.trail.back().second - f.trail[i].second) / s);
+            if (s >= 0.05) break;
+        }
+    } else if (!phone::touches().empty()) {
+        down = false; x = t.x; y = t.y;
     } else {
         if (!down && t.wasDown) { x = t.x; y = t.y; }
         if (down && t.wasDown && std::find(touchOwned_.begin(), touchOwned_.end(), -1) != touchOwned_.end()) {
@@ -982,15 +1030,20 @@ void UIRenderer::touchFrame(float& mx, float& my, bool& lmb, bool& scrollDown, f
     };
     t.released = false;
     const float py = t.y;
-    if (down) { t.x = x; t.y = y; }
+    if (down || t.follow) { t.x = x; t.y = y; }
     if (t.mode == TouchMode::TapUp) t.mode = TouchMode::Idle; // (the release frame was the last one's)
-    if (down && !t.wasDown) {
-        t.sx = x; t.sy = y; t.vy = 0; t.t = 0; t.claimUp = t.claimDown = false;
+    // The frame it lands decides nothing, however far it has come: a sheet makes its claim (touchClaim) from what it sees then.
+    const bool landed = down && !t.wasDown;
+    if (landed) {
+        t.sx = t.follow ? fingers_.front().sx : x;
+        t.sy = t.follow ? fingers_.front().sy : y;
+        t.vy = 0; t.t = 0; t.claimUp = t.claimDown = false;
         t.mode = inZone(TouchZone::Press) ? TouchMode::Press : TouchMode::Pending;
     } else if (down) {
         t.t += dt;
-        if (dt > 1e-4f) t.vy += ((y - py) / dt - t.vy) * std::min(1.0f, dt * 18.0f);
+        if (dt > 1e-4f && !t.follow) t.vy += ((y - py) / dt - t.vy) * std::min(1.0f, dt * 18.0f);
     }
+    if (t.follow) t.vy = vy;
     const bool lifted = !down && t.wasDown;
     t.wasDown = t.down = down;
     float px = kOff, py2 = kOff;
@@ -1000,6 +1053,7 @@ void UIRenderer::touchFrame(float& mx, float& my, bool& lmb, bool& scrollDown, f
     case TouchMode::Long: {
         const float dx = t.x - t.sx, dy = t.y - t.sy;
         px = t.sx; py2 = t.sy;
+        if (landed) break;
         if (lifted) {
             if (t.mode == TouchMode::Long) { t.mode = TouchMode::Idle; px = py2 = kOff; break; }
             t.mode = TouchMode::TapUp;
@@ -1015,7 +1069,7 @@ void UIRenderer::touchFrame(float& mx, float& my, bool& lmb, bool& scrollDown, f
         break;
     }
     case TouchMode::Press:
-        px = t.x; py2 = t.y;
+        px = landed ? t.sx : t.x; py2 = landed ? t.sy : t.y;
         lmb = down;
         if (lifted) t.mode = TouchMode::Idle;
         break;
@@ -1031,6 +1085,8 @@ void UIRenderer::touchFrame(float& mx, float& my, bool& lmb, bool& scrollDown, f
         if (prevLmb) { px = t.sx; py2 = t.sy; }
         break;
     }
+    t.px = px; t.py = py2;
+    if (!down && t.follow) { fingers_.erase(fingers_.begin()); t.follow = false; }
     if (!down && !lifted && !prevLmb) { t.x = t.y = kOff; t.id = -1; }
     touchZones_.clear();
     mx = px;

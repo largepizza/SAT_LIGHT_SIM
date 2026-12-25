@@ -11,7 +11,9 @@ desktop cannot be made: lower --density (the layout is in CSS pixels, so it is t
 Checks, per dump (`ui dump`, whose units are CSS pixels in phone mode):
   * everything that can be pressed is at least 44 x 44 (`targets`; one cut by a scroll view's edge is judged by its full size),
     on the screen, and no two of them overlap unless one holds the other;
-  * no text is smaller than 13 px, cut sideways, off the screen or drawn over other text.
+  * no text is smaller than 13 px, cut sideways, off the screen or drawn over other text;
+  * the views in SHOWS have what they are named for, and no command of the script failed (a click that missed leaves the
+    dump of another state, which may well be in order).
 Standard library only.
 """
 import argparse
@@ -32,6 +34,8 @@ SCENE = ["observer lat=34.05 lon=-118.25 agl=10", "time set 2040-12-10T02:30:00Z
 ISS = 'select const "International Space Station"'
 # (view substring, target id): benign, each with its reason
 ALLOW = []
+# view -> a target that must be in its dump
+SHOWS = {"placesearch": "PhPlace", "constopen": "PhConstOn", "sel": "PhSel", "follow": "PhSel", "menu": "PhTile", "chip": "PhChipX"}
 
 
 def views():
@@ -43,12 +47,12 @@ def views():
          ("menu", ["ui phone nofly", "ui phone menu", "wait 25"], body(0)),
          ("menufull", ["ui phone full", "wait 25"], None),
          ("places", ["ui phone places", "wait 30"], body(1)),
-         ("placesearch", ["ui click PhPlaceField", "wait 3", "ui type san", "wait 4"], None),
+         ("placesearch", ["ui phone places", "wait 30", "ui click PhPlaceField", "wait 3", "ui type san", "wait 4"], None),
          ("time", ["ui key esc", "ui phone time", "wait 30"], body(2)),
          ("view", ["ui phone view", "wait 30"], body(3)),
          ("const", ["ui phone constellations", "wait 30"], body(4)),
-         ("constopen", ["ui click PhConstName:4096", "wait 4"], body(4)),
-         ("sel", ["ui click PhConstName:4096", "ui phone close", "wait 25", ISS, "wait 30"], None),
+         ("constopen", ["ui phone constellations", "wait 30", "ui click PhConstName:4096", "wait 4"], body(4)),
+         ("sel", ["ui phone constellations", "wait 30", "ui click PhConstName:4096", "ui phone close", "wait 25", ISS, "wait 30"], None),
          ("selfull", ["ui phone full", "wait 30"], body(5)),
          ("follow", ["ui phone peek", "follow offset=-60,0,20", "wait 40"], None),
          ("followfull", ["ui phone full", "wait 30"], body(5)),
@@ -69,6 +73,7 @@ def views():
     v += [("event_fury", ["ui close all", "events on", "events fire suns_fury", "wait 4"], None, ev),
           ("event_warn", ["events on", "events fire explode_warning", "wait 4"], None, ["events ack choice=2"] + ev[1:]),
           ("intro_caption", ["intro play at=17", "wait 30"], None, back),
+          ("intro_sheet", ["intro play at=17", "wait 30", "ui phone places", "wait 30"], None, ["ui phone close"] + back),
           ("light_notice", [ISS, "intro play first=1 at=52.7", "wait 60"], None, ["intro notice off", "select none"] + back),
           ("settings_search", ["ui open settings", "wait 4", "ui click SettingsSearch", "wait 2", "ui type render", "wait 6"], "SettingsTabStrip",
            ["ui key esc", "ui close all"])]
@@ -123,6 +128,9 @@ def check(path):
                 continue
             if overlap(a["box"], b["box"]) and not rect_in(a["box"], b["box"], 2) and not rect_in(b["box"], a["box"], 2):
                 fail.append(f"targets overlap: {a['id']}:{a['index']} / {b['id']}:{b['index']}")
+    want = SHOWS.get(name.split("_", 1)[1]) if "_" in name else None
+    if want and not any(t["id"] == want for t in ts):
+        fail.append(f"does not show {want}")
     hid = {e["i"] for e in d.get("text_clipped", []) if e.get("hidden", hidden(e))}
     for e in d.get("text_clipped", []):
         b, c = e["box"], e["clip"]
@@ -162,8 +170,14 @@ def cmd_check(run, only=None):
                 print("       - " + f)
             if len(fail) > 12:
                 print(f"       ... {len(fail) - 12} more")
-    print(f"{n} views, {bad} with failures")
-    return 1 if bad or not n else 0
+    lost = 0
+    log = os.path.join(run, "results.jsonl")
+    for r in map(json.loads, open(log, encoding="utf-8")) if os.path.exists(log) else ():
+        if not r.get("ok", True):
+            lost += 1
+            print(f"FAIL {r.get('src', '')}: {r.get('cmd', '')}: {r.get('error', '')}")
+    print(f"{n} views, {bad} with failures, {lost} commands failed")
+    return 1 if bad or lost or not n else 0
 
 
 def main():
