@@ -155,6 +155,8 @@ number: Android shares and counts differently.
 | Planetarium, phone, BC, at the first view | 1,192 | 903 | 290 | 1,027 | 2,020 |
 | the same, after the tour, with models seen | 1,705 | 1,032 | 680 | 1,340 | 2,630, 2,500 |
 | the same, 10 s after the last model | 1,180 | 1,032 | 40 | 1,145 | 2,210 |
+| Los Angeles from 300 m, before 2026-12-25 (a file counted once) | 1,350 | 988 | 70 | 1,038 | 2,060 |
+| the same, now | 1,160 | 835 | 30 | 1,038 | 1,810 |
 
 "Account" = program + files + JavaScript + graphics, the sum the phone's own log gives. Aimed at was 1.2 GB
 settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed terrain. The old build died at 3.1 by the same account.
@@ -199,7 +201,7 @@ screen-sized images are 45% (~180 MB less with a model in view), at the price of
 visit shows the notes. Neither is new: the build before 2026-12-25 grows the same way.
 - The Sun's Fury: 1,250 on its day, 2,600 for the 30 days after it, 3,500 for 100, where the replay stands still. Of the 950 the engine
   accounts for at day 30: death buckets 249 (12 if stored sparse), the journal 133, launches' batches 81.
-- A photo (3000 x 2000): 2,080 after the first, 2,470 after the second, never given back.
+- Photo mode: 2,080 after the first photo (3000 x 2000), 2,470 after the second, 2,610 after one of 3200 x 3200, never given back.
 
 **A file that does not come** (gone from the server, no network): its open fails (EIO), the log has `[files] <name> is missing: ...` and
 the app's own line, and an open 10 s later asks again. Before, it was an empty file for good.
