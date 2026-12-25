@@ -53,6 +53,8 @@ The same phone with this branch at df583f9b, `?earthtest=1&trace=1`, log `phone_
   ground pictures differ from the PC's numbers because their tiles were still arriving).
 - Median frame, settled: Planetarium 92-105 ms, from orbit 200-245, Potato 43-47. Program 1,115 MB. The touch controls have to work
   at ten frames a second, not at 30.
+- **Both plain visits after it, same log, lost the graphics device** (`VK_ERROR_DEVICE_LOST` in a submit): one after 100 s of frames of
+  1.7-1.8 s in Planetarium, one after 180 s at 180-600 ms, each on a frame of about 2 s. The frame's cost is the open problem.
 - The log says a few times that two bindings share a sampler but the app binds two different ones: not looked into.
 
 ## The interface
