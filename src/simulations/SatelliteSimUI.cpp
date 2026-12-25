@@ -6206,11 +6206,14 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
     // Occlusion between satellite parts (geometry-model types): 0 = Off, 1 = Starmind (default), 2 = All.
     if (uiFold(inp, "PhotoSec", 10, tx(Txt::SecSatelliteModels)))
     {
-        static const char *kOccModes[3] = {tx(Txt::OptOccOff), tx(Txt::OptOccStarmind), tx(Txt::OptOccAll)};
-        if (int c = uiChoiceRow(inp, ui, "SatOcclusionChk", 0, tx(Txt::LblPartOcclusion), kOccModes, 3,
-                                std::clamp(satPartOcclusion, 0, 2), tx(Txt::TipPartsOfAModelledSatelliteShadow));
-            c >= 0)
-            satPartOcclusion = c;
+        if (!phone::active())
+        {
+            static const char *kOccModes[3] = {tx(Txt::OptOccOff), tx(Txt::OptOccStarmind), tx(Txt::OptOccAll)};
+            if (int c = uiChoiceRow(inp, ui, "SatOcclusionChk", 0, tx(Txt::LblPartOcclusion), kOccModes, 3,
+                                    std::clamp(satPartOcclusion, 0, 2), tx(Txt::TipPartsOfAModelledSatelliteShadow));
+                c >= 0)
+                satPartOcclusion = c;
+        }
         uiToggleRow(inp, ui, "EnvReflChk", 0, tx(Txt::LblFullRendererReflections), envReflections,
                     tx(Txt::TipSatelliteModelsReflectAndAreLit));
         uiToggleRow(inp, ui, "SharpReflChk", 0, tx(Txt::LblSharpMirrorReflections), sharpReflections,

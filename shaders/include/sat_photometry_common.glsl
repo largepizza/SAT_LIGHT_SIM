@@ -143,7 +143,7 @@ struct SatOccJob {
     float unfoldP;
     float estAppMag;
     uint  flags;
-    uint  satIdx;             // which satellite (sat_occlusion_light.comp -DOCC_KEEP)
+    uint  satIdx;             // which satellite
 };
 
 const uint SAT_OCC_MAX_HEAVY = 4096u;

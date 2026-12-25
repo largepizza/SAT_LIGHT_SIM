@@ -221,7 +221,7 @@ const oneCopy = async () => {
     // shader in no round counts as there: its first use holds the frame.
     if (Sat.phone) {
       const env = rounds.slice(1).flat().filter(l => /sat_sky_env|env_probe/.test(l.split(' ')[0]));
-      rounds = [...rounds.slice(0, 2).map(r => r.filter(l => !/sensor|cloud_(noise|warp)|sat_occlusion_heavy|sat_sky_lite|sky_tile/.test(l.split(' ')[0]))), [], env]
+      rounds = [...rounds.slice(0, 2).map(r => r.filter(l => !/sensor|cloud_(noise|warp)|sat_occlusion|sat_sky_lite|sky_tile/.test(l.split(' ')[0]))), [], env]
         .map(r => r.flatMap(phoneShader));
     }
     const rank = new Map();
