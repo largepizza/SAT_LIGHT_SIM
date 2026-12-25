@@ -24,8 +24,10 @@ layout(set = 0, binding = 4) readonly buffer SatOccListBuf {
     uint lightIdx[SAT_OCC_MAX_JOBS];
 };
 layout(set = 0, binding = 5) readonly buffer SatOccJobBuf {
-    SatOccJob jobs[SAT_OCC_MAX_JOBS];
-    uint      kept[];   // sat_occlusion_light.comp: 10 bits the share, 10 the frame, 12 the index over the million
+    SatOccJob jobs[];
+};
+layout(set = 0, binding = 8) readonly buffer SatOccKeptBuf {
+    uint kept[];        // sat_occlusion_light.comp: 10 bits the share, 10 the frame, 12 the index over the million
 };
 layout(set = 0, binding = 6) buffer SatVisibleBuf {
     SatVisible visible[];

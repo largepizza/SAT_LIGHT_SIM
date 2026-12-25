@@ -5734,7 +5734,44 @@ private:
         glm::dvec3 eye{0.0};
         double t = 0;
         int made = 0, atOnce = 0;        // lists made so far, and those that had to be made within a frame
+        int rb = -1;                     // NearArgs' first words, back on the host: how long each list is
+        const uint32_t *back = nullptr;
+        uint32_t made_[2] = {}, serial = 0; // the number each list was finished under (sat_near.comp made0, made1)
+        uint32_t lastN = 0;              // the last length that came back, and where the eye was
+        glm::dvec3 lastEye{0.0};
     } phoneNear_;
+    // The orbit pass without a counter that threads share (sat_orbit.comp -DSAT_SLOTS, then sat_slots.comp; web/MOBILE.md, "A lost
+    // device"). `gpu slots`, SATLIGHTSIM_ORBIT_SLOTS: 0 = the pass as it was, 1 = the records stay at their places, 2 = they
+    // are moved together, 3 = moved where fewer than half of the places are filled.
+    static constexpr uint32_t kSlotJobRoom = 466944, kSlotBeamRoom = 16384, kSlotBlock = 256; // = sat_slots.glsl
+    static constexpr uint32_t kSlotBlocks = 16384;    // of the places: 4 million
+    struct PhoneSlots
+    {
+        VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkPipelineLayout pipeLayout = VK_NULL_HANDLE;
+        VkPipeline pipe = VK_NULL_HANDLE, orbit = VK_NULL_HANDLE;
+        VkBuffer blocks = VK_NULL_HANDLE;
+        VmaAllocation blocksMem = VK_NULL_HANDLE;
+        int mode = 0;
+        bool room = false;               // satOccJobBuf has the places' room (decided when it is made)
+        uint32_t places = 0;             // of the last frame
+        uint32_t filled = 0;             // of them, as last read back
+        bool moved = false;
+        bool mirrorKnown = false;        // firstMirror is this roster's
+        uint32_t firstMirror = 0;
+    } phoneSlots_;
+    VkBuffer satOccKeptBuf = VK_NULL_HANDLE;   // a phone's: -DOCC_KEEP's words
+    VmaAllocation satOccKeptMem = VK_NULL_HANDLE;
+    int rbSatOcc_ = -1;                        // a phone's: satOccListBuf's counts, for the harness
+    const uint32_t *satOccBack_ = nullptr;
+    static int phoneSlotsWanted();             // SATLIGHTSIM_ORBIT_SLOTS, -1 = not given
+    static bool phoneSlotsRoom() { return phone::active() && phoneSlotsWanted() >= 0; }
+    int phoneSlotsMode();                      // 0 to 3, as it can be now
+    void createPhoneSlots(VulkanContext &ctx);
+    void destroyPhoneSlots(VkDevice device);
+    void phoneSlotsFinish(VkCommandBuffer cmd, uint32_t places, uint32_t from);
     int phoneCityBlocks_ = 1;          // `gpu lamps`: 1 only the cells under the picture, 2 the same cells out of the whole lattice, 0 all of them
     int phoneCityGroups_ = 0;          // work groups of the lamps' last frame
     void phoneCityWedge(CitySpritePC &c, bool water) const;

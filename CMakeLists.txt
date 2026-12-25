@@ -501,6 +501,11 @@ set(SAT_NEAR_SPV "${SHADER_OUT_DIR}/sat_orbit_near.comp.spv")
 sat_add_shader(${SAT_NEAR_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_NEAR variant)"
                DEFINES -DSAT_NEAR)
 list(APPEND SPV_FILES ${SAT_NEAR_SPV})
+# -DSAT_SLOTS with it: the same without a counter that threads share (sat_slots.comp makes the lists).
+set(SAT_SLOTS_SPV "${SHADER_OUT_DIR}/sat_orbit_slots.comp.spv")
+sat_add_shader(${SAT_SLOTS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_SLOTS variant)"
+               DEFINES -DSAT_NEAR -DSAT_SLOTS)
+list(APPEND SPV_FILES ${SAT_SLOTS_SPV})
 
 # Third compile of sat_orbit.comp with -DSAT_STATS: satellite light statistics & time-window sweeps.
 set(SAT_STATS_SPV "${SHADER_OUT_DIR}/sat_orbit_stats.comp.spv")

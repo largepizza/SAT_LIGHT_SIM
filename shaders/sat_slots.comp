@@ -1,0 +1,137 @@
+// == sat_slots.comp ===========================================================
+// A phone's, after sat_orbit.comp -DSAT_SLOTS: the counts and the short lists of the places it filled, without a counter that two
+// threads share. Four dispatches (pc.stage): 0 each thread counts what stands in its 256 places; 1 one thread adds the counts up and writes
+// the headers; 2 each thread writes what its places have to where the sums say; 3 the beams' glow, a thread a sector.
+// The satellites' records stay where they are (an empty place is a dark record, which every later pass skips), or, where most
+// places are empty, are moved together (pc.from > 0: they were written there, and go to the front).
+// =============================================================================
+#version 450
+layout(local_size_x = 64) in;
+
+#include "sat_photometry_common.glsl"
+#include "reflect_beam.glsl"
+#include "sat_slots.glsl"
+
+layout(set = 0, binding = 0) buffer SatVisibleBuf { SatVisible visible[]; };
+layout(set = 0, binding = 1) buffer SatVisibleIdxBuf { uint visibleSatIdx[]; };
+layout(set = 0, binding = 2) buffer SatListBuf {     // GpuSatListHeader (sat_orbit.comp)
+    uint listCount, dispatchX, dispatchY, dispatchZ;
+    uint drawVertexCount, drawInstanceCount, drawFirstVertex, drawFirstInstance;
+    uint selected[8];
+    uint selectedFields[4];
+    uint meshCandCount, nearCandCount;
+    uint places, filled;            // of the list so far, and those with a satellite
+    uint meshCand[4096];
+    uint nearCand[256];
+};
+layout(set = 0, binding = 3) buffer SatOccListBuf {
+    uint heavyCount, heavyDispatchX, heavyDispatchY, heavyDispatchZ;
+    uint lightCount, lightDispatchX, lightDispatchY, lightDispatchZ;
+    uint jobCount, overflowCount, pad0, pad1;
+    uint heavyIdx[SAT_OCC_MAX_HEAVY];
+    uint lightIdx[SAT_OCC_MAX_JOBS];
+};
+layout(set = 0, binding = 4) buffer SatOccJobBuf { SatOccJob jobs[]; };
+layout(set = 0, binding = 5) buffer ReflectBeamsBuf {
+    uint beamCount, beamPad0, beamPad1, beamPad2;
+    ReflectBeam beams[BEAM_MAX_ACTIVE];
+};
+layout(set = 0, binding = 6) buffer BeamGlowDomeBuf { uint beamGlowDome[16]; };
+layout(set = 0, binding = 7) buffer BlockBuf { uvec4 blocks[]; };   // satellites, jobs, near ones, beams: how many, then where they begin
+
+layout(push_constant) uniform PC {
+    uint stage;
+    uint slots;         // places in all (a multiple of 64)
+    uint from;          // where they stand; > 0: move the records to the front
+    uint firstMirror;   // the first satellite with a mirror (slotBeamAt)
+} pc;
+
+void main()
+{
+    uint n = (pc.slots + SLOT_BLOCK - 1u) / SLOT_BLOCK, g = gl_GlobalInvocationID.x;
+    if (pc.stage == 1u) {
+        if (g != 0u) return;
+        uvec4 sum = uvec4(0u);
+        for (uint b = 0u; b < n; ++b) {
+            uvec4 c = blocks[b];
+            blocks[b] = sum;
+            sum += c;
+        }
+        uint list = pc.from > 0u ? sum.x : pc.slots;
+        listCount = list;
+        dispatchX = (list + 63u) / 64u;
+        drawVertexCount = list;
+        places = list;
+        filled = sum.x;
+        lightCount = jobCount = min(sum.y, SAT_OCC_MAX_JOBS);
+        lightDispatchX = (min(sum.y, SAT_OCC_MAX_JOBS) + 63u) / 64u;
+        nearCandCount = sum.z;
+        beamCount = sum.w;
+        return;
+    }
+    if (pc.stage == 3u) {
+        if (g >= 16u) return;
+        uint m = min(beamCount, BEAM_MAX_ACTIVE), glow = 0u;
+        for (uint k = 0u; k < m; ++k) {
+            uint s0 = beams[k].pad0;
+            if (s0 == g) glow += beams[k].pad1;
+            if (((s0 + 1u) & 15u) == g) glow += beams[k].pad2;
+        }
+        beamGlowDome[g] = glow;
+        return;
+    }
+    if (g >= n) return;
+    uint first = g * SLOT_BLOCK, end = min(first + SLOT_BLOCK, pc.slots);
+    if (pc.stage == 0u) {
+        uvec4 c = uvec4(0u);
+        for (uint s = first; s < end; ++s) {
+            uint w = visibleSatIdx[pc.from + s];
+            if (w == SLOT_NONE) continue;
+            c += uvec4(1u, (w >> 29) & 1u, (w >> 30) & 1u, w >> 31);
+        }
+        blocks[g] = c;
+        return;
+    }
+    uvec4 at = blocks[g];
+    for (uint s = first; s < end; ++s) {
+        uint w = visibleSatIdx[pc.from + s];
+        if (w == SLOT_NONE) continue;
+        uint i = w & ~SLOT_HAS, to = s;
+        if (pc.from > 0u) {
+            to = at.x++;
+            visible[to] = visible[pc.from + s];
+            visibleSatIdx[to] = i;
+        } else if (w != i) visibleSatIdx[s] = i;
+        if (w == i) continue;
+        if ((w & SLOT_JOB) != 0u) {
+            if (at.y < SAT_OCC_MAX_JOBS) lightIdx[at.y] = s;
+            if (pc.from > 0u) jobs[s].visSlot = to;
+            ++at.y;
+        }
+        if ((w & SLOT_NEAR) != 0u) {
+            if (at.z < 256u) nearCand[at.z] = i;
+            ++at.z;
+        }
+        if ((w & SLOT_BEAM) != 0u) {
+            if (at.w < BEAM_MAX_ACTIVE) {
+                SatOccJob B = jobs[slotBeamAt(i, pc.firstMirror, s)];
+                ReflectBeam R;
+                R.satENU = B.q0.xyz;
+                R.intensity = B.q0.w;
+                R.targetENU = B.q1.xyz;
+                R.footprintRadM = B.q1.w;
+                R.reflectDirENU = B.q2.xyz;
+                R.debugPad = B.q2.w;
+                R.blockAltM = R.blockOpacity = 0.0;     // (beam_self_march.comp)
+                R.mirrorRadiusM = B.q3.x;
+                R.aimErrorRad = B.q3.y;
+                R.targetIdx = B.visSlot;
+                R.pad0 = B.typeIdx;
+                R.pad1 = B.flags;
+                R.pad2 = B.satIdx;
+                beams[at.w] = R;
+            }
+            ++at.w;
+        }
+    }
+}
