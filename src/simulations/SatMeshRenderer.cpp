@@ -473,6 +473,8 @@ void SatMeshRenderer::setTypeModels(VulkanContext &ctx, const std::vector<TypeMo
     }
     makeDeviceBuffer(ctx, verts.size() * sizeof(SatMeshVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, verts.data(),
                      vertexBuf, vertexMem);
+    for (ShadowKept &s : shadowKept_)
+        s.valid = false; // (drawn with other models)
     makeDeviceBuffer(ctx, idx.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, idx.data(), indexBuf,
                      indexMem);
     makeHostBuffer(ctx, mats.size() * sizeof(GpuSatMeshMaterial), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -2364,6 +2366,70 @@ void SatMeshRenderer::recordShadowMaps(VkCommandBuffer cmd, const GpuMeshFrame &
         M[3] = glm::vec4((-glm::dot(L.hc, L.X) - L.ctr.x) / W, (-glm::dot(L.hc, L.Y) - L.ctr.y) / W, zHi / range, 1.0f);
         d.shadowVP[k] = M;
         d.shadowInfo[k] = glm::vec4(2.0f * W / (float)L.mapN, range, (float)L.mapN / (float)kShadowMapSize, 1.0f);
+
+        // The layer as it was drawn before, where nothing in it has moved: read through the hero's pose of now.
+        ShadowKept &kept = shadowKept_[k];
+        if (!shadowKeep_)
+            kept.valid = false;
+        else
+        {
+            const GpuMeshInstance hero = mapped[L.hero];
+            const glm::mat3 HR(glm::vec3(hero.rot[0]), glm::vec3(hero.rot[1]), glm::vec3(hero.rot[2]));
+            const glm::mat3 HRt = glm::transpose(HR);
+            const glm::vec3 Sb = HRt * S, Xb = HRt * L.X;
+            std::vector<ShadowBody> bodies(casters.size() + 1);
+            const float texel = 2.0f * W / (float)L.mapN;
+            // (the Sun's turn moves a shadow by the depth it falls through at most)
+            bool same = kept.valid && kept.W == W && kept.mapN == L.mapN && kept.bodies.size() == bodies.size() &&
+                        glm::length(kept.ctr - L.ctr) < 0.5f * texel && glm::length(Xb - kept.X) * W < 0.5f * texel;
+            const float turn = same ? glm::length(Sb - kept.S) * std::min(range, kept.range) : 0.0f;
+            for (size_t c = 0; c < bodies.size(); ++c)
+            {
+                const uint32_t j = c ? casters[c - 1].i : (uint32_t)L.hero;
+                const GpuMeshInstance in = mapped[j];
+                ShadowBody &b = bodies[c];
+                b.type = types[j];
+                b.same = {in.trans[0].w, in.earthShC.z, (float)in.firstMaterial, (float)in.firstComponent};
+                const glm::vec3 o = c ? glm::vec3(in.origin) - glm::vec3(hero.origin) : glm::vec3(0.0f);
+                for (int g = 0; g < 4; ++g)
+                {
+                    b.R[g] = HRt * glm::mat3(glm::vec3(in.rot[g * 3]), glm::vec3(in.rot[g * 3 + 1]), glm::vec3(in.rot[g * 3 + 2]));
+                    b.t[g] = HRt * (o + glm::vec3(in.trans[g]) - glm::vec3(hero.trans[0]));
+                }
+                if (!same)
+                    continue;
+                const ShadowBody &was = kept.bodies[c];
+                same = was.type == b.type && was.same == b.same;
+                const TypeMesh *tm = typeMesh(b.type);
+                const float arm = tm->boundsRadius + glm::length(tm->boundsCenter);
+                for (int g = 0; g < 4 && same; ++g)
+                {
+                    const glm::mat3 dR = b.R[g] - was.R[g];
+                    const float swing = std::sqrt(glm::dot(dR[0], dR[0]) + glm::dot(dR[1], dR[1]) + glm::dot(dR[2], dR[2]));
+                    same = turn + glm::length(b.t[g] - was.t[g]) + 2.0f * swing * arm <= kShadowKeepTexels * texel;
+                }
+            }
+            const glm::dmat3 R(HR);
+            glm::dmat4 B(R); // the hero's body frame -> the world
+            B[3] = glm::dvec4(glm::dvec3(hero.origin) + glm::dvec3(hero.trans[0]), 1.0);
+            if (same)
+            {
+                d.shadowVP[k] = glm::mat4(kept.M * glm::inverse(B));
+                d.shadowInfo[k].y = kept.range;
+                ++shadowKeptLayers_;
+                continue;
+            }
+            kept.valid = true;
+            kept.S = Sb;
+            kept.X = Xb;
+            kept.W = W;
+            kept.range = range;
+            kept.ctr = L.ctr;
+            kept.mapN = L.mapN;
+            kept.M = glm::dmat4(M) * B;
+            kept.bodies = std::move(bodies);
+            ++shadowDrawnLayers_;
+        }
 
         VkClearValue clear{};
         clear.depthStencil = {1.0f, 0};
