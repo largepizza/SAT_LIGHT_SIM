@@ -19,7 +19,7 @@ enum class Op : uint8_t
 {
     BeginPass, EndPass, BindPipeline, BindSet, Push, Viewport, Scissor, StencilRef, DepthBias, BindVertex, BindIndex,
     Draw, DrawIndexed, DrawIndirect, Dispatch, DispatchIndirect, CopyBuffer, CopyBufferToImage, CopyImageToBuffer,
-    CopyImage, Blit, ClearColor, Fill, Update, Stamp
+    CopyImage, Blit, ClearColor, Fill, Update, Stamp, Apart
 };
 struct Cmd
 {
@@ -472,6 +472,7 @@ static int g_bands = 1;
 static double g_firstSubmitAt;      // when the first of a frame's jobs was handed over
 struct Encoder
 {
+    bool apart = false;     // each dispatch in a submit of its own (vkwApart)
     VkCommandBuffer cb = nullptr;
     WGPUCommandEncoder enc = nullptr;
     WGPUComputePassEncoder cp = nullptr;
@@ -1156,13 +1157,16 @@ struct Encoder
                         else syncHost((VkBuffer)d.a), wgpuRenderPassEncoderDrawIndirect(rp, gpuOf((VkBuffer)d.a), d.u[0] + (uint64_t)q * (uint32_t)d.i[0]);
                 });
                 break;
+            case Op::Apart: apart = d.n != 0; break;
             case Op::Dispatch:
+                if (apart) flush();
                 if (d.i[0] && d.i[1] && d.i[2] && beginDispatch((uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2], nullptr, 0))
                 {
                     wgpuComputePassEncoderDispatchWorkgroups(cp, (uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2]);
                     wroteCounts();
                     traced("dispatch", pipe[1]->cs->name.c_str());
                 }
+                if (apart) flush();
                 break;
             case Op::DispatchIndirect:
                 syncHost((VkBuffer)d.a);
@@ -1499,6 +1503,8 @@ void vkCmdDraw(VkCommandBuffer c, uint32_t v, uint32_t i, uint32_t fv, uint32_t 
 void vkCmdDrawIndexed(VkCommandBuffer c, uint32_t n, uint32_t i, uint32_t f, int32_t vo, uint32_t fi) { Cmd &d = c->add(Op::DrawIndexed); d.i[0] = (int)n, d.i[1] = (int)i, d.i[2] = (int)f, d.i[3] = vo, d.i[4] = (int)fi; ++c->draws; }
 void vkCmdDrawIndirect(VkCommandBuffer c, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t stride) { Cmd &d = c->add(Op::DrawIndirect); d.a = b, d.u[0] = o, d.n = n, d.i[0] = (int)stride; ++c->draws, c->points += n; }
 void vkCmdDispatch(VkCommandBuffer c, uint32_t x, uint32_t y, uint32_t z) { Cmd &d = c->add(Op::Dispatch); d.i[0] = (int)x, d.i[1] = (int)y, d.i[2] = (int)z; ++c->draws; }
+// Not Vulkan's: the direct dispatches between vkwApart(c, 1) and (c, 0) get a submit each (SatelliteSim::phonePieces)
+extern "C" void vkwApart(VkCommandBuffer c, int on) { c->add(Op::Apart).n = on != 0; }
 void vkCmdDispatchIndirect(VkCommandBuffer c, VkBuffer b, VkDeviceSize o) { ++c->points; Cmd &d = c->add(Op::DispatchIndirect); d.a = b, d.u[0] = o; ++c->draws; }
 void vkCmdCopyBuffer(VkCommandBuffer c, VkBuffer s, VkBuffer t, uint32_t n, const VkBufferCopy *r)
 {

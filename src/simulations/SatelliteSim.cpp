@@ -4928,7 +4928,12 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     vkCmdPushConstants(cmd, compPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
                        0, sizeof(pc), &pc);
     // Phase 1b: one invocation per VISIBLE satellite — sat_orbit.comp wrote the group count.
-    vkCmdDispatchIndirect(cmd, satListBuf, offsetof(GpuSatListHeader, dispatchX));
+    // A phone's in short direct ones: the list is no longer than the threads the orbit pass had, those past its end leave at once.
+    phoneShort_.flarePieces = 0;
+    if (phone::active() && phoneShort_.on && phoneShort_.orbitGroups > 0)
+        phonePieces(cmd, compPipeLayout, std::min(phoneShort_.orbitGroups, (visibleCapacity() + 63) / 64), kFlarePiece, &pc, sizeof(pc), pc.enuX.w, phoneShort_.flarePieces);
+    else
+        vkCmdDispatchIndirect(cmd, satListBuf, offsetof(GpuSatListHeader, dispatchX));
 
     // Kessler re-entry fireballs (kessler_fireballs.comp): appended to the finished list before the city lights.
     kesslerRecordFireballs(cmd, ctx);
@@ -12313,7 +12318,7 @@ void SatelliteSim::uploadPointStyle()
 // ─── createComputePipeline ────────────────────────────────────────────────────
 void SatelliteSim::createComputePipeline(VulkanContext &ctx)
 {
-    VkShaderModule mod = ctx.loadShader("shaders/sat_flare.comp.spv");
+    VkShaderModule mod = ctx.loadShader(phone::active() ? "shaders/sat_flare_near.comp.spv" : "shaders/sat_flare.comp.spv");
 
     VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;

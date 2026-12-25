@@ -5706,7 +5706,7 @@ private:
     bool phoneBeamSeen_ = false;
     // The satellites near the eye's sky (sat_near.comp), two lists: one in use, one being made over kNearSlices frames.
     static constexpr int kNearSlices = 8;
-    static constexpr uint32_t kNearCap = 400000;   // satellites in a list (more: the whole roster, as without lists)
+    static constexpr uint32_t kNearCap = 600000;   // satellites in a list; beside a satellite at 525 km 394,000 (more: the whole roster, as without lists)
     struct PhoneNear
     {
         VkDescriptorSetLayout layout = VK_NULL_HANDLE;
@@ -5768,6 +5768,16 @@ private:
     void createPhoneNear(VulkanContext &ctx);
     void destroyPhoneNear(VkDevice device);
     bool phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &orbit);
+    // The satellites' passes in short direct dispatches, each a submit of its own in the browser: in one long, indirect one the S22's GPU
+    // stood still and the device was lost (web/MOBILE.md, "Short dispatches"). `gpu short on|off`, SATLIGHTSIM_ORBIT_SHORT=0: as it was.
+    static constexpr uint32_t kOrbitPiece = 512, kFlarePiece = 1024, kNearPiece = 2048; // groups of 64
+    struct PhoneShort
+    {
+        bool on = false;
+        uint32_t orbitGroups = 0;           // of the last orbit pass: sat_flare's list is no longer than that
+        uint32_t orbitPieces = 0, flarePieces = 0, nearPieces = 0; // of the last frame, for the harness
+    } phoneShort_;
+    void phonePieces(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t groups, uint32_t piece, void *pc, uint32_t bytes, float &start, uint32_t &count);
     float phoneCityM_ = 0.0f;          // the nearest city's distance (phoneCityLevel) ..
     int   phoneCityCell_ = -1;         // .. from this place
     bool  phoneCityLevel(float radiusM, float light);

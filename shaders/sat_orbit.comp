@@ -1915,16 +1915,17 @@ void main()
     }
 #endif
 #ifdef SAT_NEAR
+#ifndef SAT_SLOTS
+    i += uint(pc.enuX.w);       // where this piece of the dispatch begins (SatelliteSim::phonePieces)
+#endif
     // pc.padMask0: 0 every record; bit 31: from the record in the low bits; else where sat_near.comp's list begins (the
     // word before it: 1 = it did not fit, the whole roster).
     if ((pc.padMask0 & 0x80000000u) != 0u) i += pc.padMask0 & 0x7FFFFFFFu;
     else if (pc.padMask0 != 0u) {
-        if (visibleSatIdx[pc.padMask0 - 1u] == 0u) i = visibleSatIdx[pc.padMask0 + i];
+        // (a direct dispatch has room for more than the list holds until its length has come back to the program)
+        uint k = i;
+        if (visibleSatIdx[pc.padMask0 - 1u] == 0u) i = k < visibleSatIdx[pc.padMask0 - 2u] ? visibleSatIdx[pc.padMask0 + k] : 0xFFFFFFFFu;
         else if (i >= poolBase - LAUNCH_CAP) i = 0xFFFFFFFFu;   // (no return above the barriers)
-#ifdef SAT_SLOTS
-        // (the dispatch has room for more than the list holds until its length has come back to the program)
-        if (visibleSatIdx[pc.padMask0 - 1u] == 0u && gl_GlobalInvocationID.x >= visibleSatIdx[pc.padMask0 - 2u]) i = 0xFFFFFFFFu;
-#endif
     }
 #endif
     SatVisible rec;

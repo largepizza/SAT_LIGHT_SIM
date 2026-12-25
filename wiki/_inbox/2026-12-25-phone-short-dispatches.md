@@ -1,0 +1,11 @@
+---
+pages: [using/browser.md, rendering/satellites.md]
+code: [src/simulations/SatelliteSimPhonePicture.cpp, src/simulations/SatelliteSim.cpp, web/vkwgpu/commands.cpp, web/MOBILE.md]
+---
+## Now
+On a phone (the browser build; a PC is unchanged) the passes over the satellites (their orbits and light, the photometry, the list of those near the sky)
+run in short pieces of about 2 ms on a Galaxy S22, each handed to the graphics card by itself. Satellites, brightness and beams are the same as in one long pass.
+
+## History
+2026-12-25: one long pass could stand still on the S22's graphics card, and the browser then lost the device. In a test page with that pass alone it stopped
+26 times in 86 s of running, in pieces never in 181 s.
