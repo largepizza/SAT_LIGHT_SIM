@@ -5,6 +5,7 @@
 Waits in the harness's launch queue (tools/harness/launchgate.py) like any desktop run, and keeps its place at the head
 until the browser has closed: a desktop app never starts beside it, and the browser never starts beside a desktop app.
 Everything after the script's name goes to run.js (--tool <name.js> first: to that one), with --gpu added. Keep a run short: others may be waiting.
+Exits with that tool's code: run.js names each command that failed and exits 1, unless given --may-fail.
 """
 import os
 import subprocess

@@ -1,6 +1,8 @@
 // Run a harness script in the web app in headless Chrome and collect what it wrote.
 //   node web/tools/run.js <script.satcmd | -c "cmd; cmd"> [--out dir] [--size WxH] [--timeout s] [--gpu] [--shot s,s] [--build dir]
 // The commands are the desktop harness's (docs/HARNESS.md); results.jsonl and captures/ land in the out folder.
+// Like run.py it names each command that failed and exits 1, also when the app left no summary; --may-fail: failed commands are
+// still named but do not count (for a script that means to fail). A --live run's batches are judged by live.js.
 // Chrome's software adapter is the default: slow, but it leaves the graphics card alone. --gpu uses the real one.
 // (--gpu keeps its browser profile, and so the compiled shaders, from run to run; --cold starts with none.)
 // --live keeps the app open for batches from `node web/tools/live.js` (its address goes to <out>/live.json).
@@ -25,6 +27,7 @@ for (let i = 2; i < process.argv.length; i++) {
   else if (a === '--cold') opt.cold = true;
   else if (a === '--live') opt.live = true;
   else if (a === '--free') opt.free = true;
+  else if (a === '--may-fail') opt.mayFail = true;
   else if (a === '--timers') opt.timers = true;
   else if (a === '--phone') opt.phone = phone.parse(/^\d+x\d+/.test(process.argv[i + 1] || '') ? process.argv[++i] : '');
   else if (a === '--memlog') opt.memlog = true;
@@ -35,12 +38,23 @@ for (let i = 2; i < process.argv.length; i++) {
 if (opt.phone) opt.size = `${Math.round(opt.phone.w * opt.phone.density)}x${Math.round(opt.phone.h * opt.phone.density)}`;
 opt.out = path.resolve(opt.out || path.join(process.env.WEB_TMP || '.', 'web_run'));
 fs.mkdirSync(opt.out, { recursive: true });
+for (const f of ['results.jsonl', 'summary.json']) fs.rmSync(path.join(opt.out, f), { force: true }); // (an earlier run's)
 const logf = fs.createWriteStream(path.join(opt.out, 'browser.log'));
 const t0 = Date.now(), since = () => ((Date.now() - t0) / 1000).toFixed(1);
 let chrome, srv, mem, files = 0, over = false, nBatch = 0;
 const sent = [];                                       // what the page fetched: fetched.txt, biggest first
 const queue = [], waiting = new Map(), idle = [];      // live: batches to run, clients to answer, the page's open request
 const give = () => { while (queue.length && idle.length) idle.shift().end(JSON.stringify(queue.shift())); };
+// The script's own verdict, as tools/harness/run.py gives it: the page's exit code is 0 however many commands failed.
+const verdict = code => {
+  const read = f => { try { return fs.readFileSync(path.join(opt.out, f), 'utf8'); } catch (e) { return ''; } };
+  const bad = read('results.jsonl').split('\n').filter(l => l.trim()).map(l => JSON.parse(l)).filter(r => !r.ok);
+  for (const r of bad) console.log(`  ERR  ${r.src}: ${r.cmd}\n       -> ${r.error}`);
+  const status = JSON.parse(read('summary.json') || '{}').status || 'no summary';
+  console.log(`status: ${status}, ${bad.length} failed command${bad.length === 1 ? '' : 's'}${bad.length && opt.mayFail ? ' (allowed: --may-fail)' : ''}`);
+  if (code) return code;
+  return status === 'ok' && !bad.length || opt.mayFail && status === 'errors' ? 0 : 1;
+};
 const finish = async code => {
   if (over) return; over = true;
   mem && mem.stop();
@@ -50,6 +64,8 @@ const finish = async code => {
   const mb = n => (n / 1e6).toFixed(2);
   fs.writeFileSync(path.join(opt.out, 'fetched.txt'), [`${mb(sent.reduce((s, x) => s + x[0], 0))} MB in ${sent.length} files`,
     ...sent.sort((a, b) => b[0] - a[0]).map(([n, t, u]) => `${mb(n)} MB  ${t} s  ${u}`)].join('\n') + '\n');
+  code = Number.isFinite(+code) ? +code : 1;
+  if (cmds && !opt.live) try { code = verdict(code); } catch (e) { console.log('results not readable: ' + e.message); code = code || 1; }
   console.log(`exit ${code} after ${since()} s, ${files} files -> ${opt.out}`);
   setTimeout(() => process.exit(code), 200);
 };

@@ -20,6 +20,8 @@ node web/tools/run.js --live --out out/   # stays open for: node web/tools/live.
 but it never touches the graphics card. `--trace 1` logs pipelines and frames, `--trace 2` times every pass. The run
 stops when Chrome's graphics process passes `--mem` MB (9000): the software adapter needs over 30 GB for
 `cloud_v2_march.comp`, so test Low there with `knockout +volumetric_cloud_march`.
+Like the desktop's `run.py` it names each command that failed and exits 1 (`--may-fail`: named, but the run passes), also when the
+app left no summary; `gpu_run.py` passes that code on, and `live.js` exits 1 for a failed command of its batch.
 `web/fonts/ui.ttf` is Selawik (SIL Open Font License), which has Segoe UI's character widths.
 
 ## Publish
