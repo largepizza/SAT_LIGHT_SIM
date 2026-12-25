@@ -2699,7 +2699,7 @@ public:
     // renderPassLoad when the background was drawn before the pass (renderScale < 1, or the sky TAA path).
     VkRenderPass activeRenderPass(VulkanContext &ctx) override
     {
-        return (renderScaleNow < 0.999f || skyTaaUsedThisFrame) ? ctx.renderPassLoad : ctx.renderPass;
+        return (renderScaleNow < 0.999f || skyTaaUsedThisFrame) && !skyTaaColourInPass_ ? ctx.renderPassLoad : ctx.renderPass;
     }
     void recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt) override;
     void buildUI(float dt, UIRenderer &ui) override;
@@ -5170,6 +5170,7 @@ private:
     uint32_t kesslerBufGen = 0;           // bumped whenever kesslerBuf is (re)created (the launch records are re-sent)
     uint32_t kPoolWord0 = 0;              // first pool word (after the roster's dead / end seconds)
     uint32_t kPoolGpu = 0;                // records uploaded (drawn)
+    std::array<int32_t, 2> kPoolSpan_{INT32_MAX, INT32_MIN}; // no record sent so far lives before [0] or from [1] on (scenario s)
     std::vector<uint32_t> kDirtyRoster;   // roster satellites whose two words to upload
     std::vector<uint32_t> kDirtyPool;     // uploaded records whose death changed
     size_t kDirtyPoolHead = 0;            // (2026-10-21c) the next of kDirtyPool to upload (arrival order)
@@ -5657,7 +5658,15 @@ private:
     // The composite draws only what can be seen from here (phoneComposite): nothing, the aurora and the airglow, or all.
     void phoneViewCone(glm::vec3 &axis, float &half) const;
     bool phoneBeamInView(const glm::vec3 &sat, const glm::vec3 &dir) const;
-    int phoneComposite() const;
+    int phoneComposite();
+    bool phoneAuroraInView();
+    struct PhoneAurora
+    {
+        double t = -1e30, h = 0.0;
+        glm::dvec3 up{0.0};
+        AuroraGpu g{};
+        uint32_t sectors = 0; // of 11.25 degrees, from north by east
+    } phoneAurora_;
     bool phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const;
     VkPipeline cloudMarchGlowPipeline = VK_NULL_HANDLE;
     struct PhoneOcc              // sat_occlusion_light.comp -DOCC_KEEP
@@ -5952,6 +5961,12 @@ private:
     bool sceneDepthHoldsNoSurface = true;             // sceneDepthImg/QImg hold kNoSurfaceT (created so; knockout 1024)
     uint64_t sceneDepthHoldHash = 0;                  // still-camera hash for true-surface raster depth hold
     bool sceneDepthHoldValid = false;
+    std::array<float, 16> sceneDepthStillKey{};       // what a phone's image was made for, and when (< 0: make it)
+    glm::mat4 sceneDepthStillView{0.0f};
+    glm::vec4 sceneDepthStillKeyEye{0.0f};
+    bool sceneDepthSharedSun = false;                 // the image's Sun shadows are one in four texels' (the camera was moving)
+    glm::vec3 sceneDepthStillSun{0.0f};
+    double sceneDepthStillAt = -1.0;
     float obsTerrainH = 0.0f;                         // terrain elevation at observer lat/lon (m)
     float obsHeightOffset = 0.0f;                     // user-controlled height above terrain (m, Q/E/Z)
     // The eye's distance from the Earth's centre, as the shaders place it: max(ground, height offset)
@@ -6385,6 +6400,7 @@ private:
     // behaviour, for A/B). display.sky_taa_gpu_eye.
     bool skyTaaEyeFromGpuGround = true;
     bool skyTaaUsedThisFrame = false;
+    bool skyTaaColourInPass_ = false;  // .. and the main pass draws it (a phone)
     bool skyTaaHistValid = false;
     int skyTaaHist = 0;
     uint32_t skyTaaFrame = 0;
@@ -6410,6 +6426,8 @@ private:
     VkDescriptorPool skyTaaPool = VK_NULL_HANDLE;
     VkDescriptorSetLayout skyTaaResolveLayout = VK_NULL_HANDLE, skyTaaRestoreLayout = VK_NULL_HANDLE;
     VkPipelineLayout skyTaaResolvePipeLayout = VK_NULL_HANDLE, skyTaaRestorePipeLayout = VK_NULL_HANDLE;
+    VkPipeline skyTaaRestoreColourPipeline_ = VK_NULL_HANDLE;
+    VkPipeline skyTaaFastPipeline_ = VK_NULL_HANDLE; // a phone's (sky_taa.comp -DTAA_FAST)
     VkPipeline skyTaaResolvePipeline = VK_NULL_HANDLE, skyTaaRestorePipeline = VK_NULL_HANDLE,
                skyTaaRestoreCloudPipeline = VK_NULL_HANDLE;
     VkDescriptorSet skyTaaResolveSet[2] = {}, skyTaaRestoreSet[2] = {};
@@ -6951,6 +6969,13 @@ private:
     bool meterPendingS[VulkanContext::kMaxFramesInFlight] = {};
     double meterLastT = 0.0;
     float meterMeanLum = 0.0f, meterClipFrac = 0.0f;   // last reading (harness `state`)
+    // Phones take the meter eight times a second and ease the exposure toward its last answer every frame: taking it cuts the
+    // main pass in two (the whole screen out to memory and back before the UI). Elsewhere every frame, as ever.
+    bool meterDue_ = true;           // this frame takes it (decided in readExposureMeter, before anything is recorded)
+    double meterTakenT_ = -1.0;
+    float meterWant_ = 0.0f;         // the last answer, EV
+    bool meterHasWant_ = false;
+    void easeExposure(float want, float dt);
     bool meterTakenPreUi_ = false;   // this frame's meter was copied before the UI (recordPreUiCopy)
     void recordExposureMeter(VkCommandBuffer cmd, VulkanContext &ctx, VkImage image);   // image in TRANSFER_SRC
     void readExposureMeter();
@@ -8229,7 +8254,8 @@ private:
     TsSlot tsSlots[kTsZooms][kTsTiles * kTsTiles];
     TcDirty tcDirty[kTcLevels];
     int tcDirtyNext = 0;
-    uint32_t tcPhoneTurn_ = 0;
+    TcDirty tcPhoneBake_;                // what a phone has left to bake of tcPhoneLevel_
+    int tcPhoneLevel_ = 0;
     int tsWinX[kTsZooms] = {}, tsWinY[kTsZooms] = {};
     int tsSerial = 0, tsLoading = 0, tsLoaded = 0, tsFailed = 0, tsMissing = 0;
     size_t tsBytesGot = 0;
@@ -8314,6 +8340,7 @@ private:
     void updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, double speed, GpuTerrainClip &u);
     nlohmann::json streetsState() const;
 #endif
+    uint32_t tcBakesDone_ = 0;           // counts the levels a phone has finished
     uint32_t tcBakes = 0;                // counts the frames that baked: what holds a frame's depth over checks it
     void createTerrainClip(VulkanContext &ctx);
     void destroyTerrainClip(VulkanContext &ctx);

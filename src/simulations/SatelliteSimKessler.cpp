@@ -1260,6 +1260,7 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
         launchInitBlock(async);
     }
     kPoolGpu = 0;
+    kPoolSpan_ = {INT32_MAX, INT32_MIN};
     kDirtyPool.clear();
     kDirtyPoolHead = 0;
     kDirtyRoster.clear();
@@ -1618,6 +1619,7 @@ void SatelliteSim::kesslerRestartInstall(RestartOut &out)
         kHistPrunedUntil = w.secOf(w.frontier);
         kHistPrunedAt = kShownSec = INT32_MIN;
         kPoolGpu = 0;
+        kPoolSpan_ = {INT32_MAX, INT32_MIN};
         kDirtyPool.clear();
         kDirtyPoolHead = 0;
         if (ctx_)
@@ -2303,6 +2305,7 @@ void SatelliteSim::kesslerEnsureCapacity(VulkanContext &ctx, size_t records, boo
 void SatelliteSim::kesslerUploadAllSync(VulkanContext &ctx)
 {
     kPoolGpu = 0;
+    kPoolSpan_ = {INT32_MAX, INT32_MIN};
     kDirtyPool.clear();
     kDirtyPoolHead = 0;
     kDirtyRoster.clear();
@@ -2567,6 +2570,7 @@ void SatelliteSim::kesslerRecordUploads(VkCommandBuffer cmd)
             if (j >= kPoolGpu)
                 continue;
             const GpuKepOrbit g = gpuRec(j);
+            kPoolSpan_ = {std::min(kPoolSpan_[0], g.bornSec), std::max(kPoolSpan_[1], g.deathSec)};
             memcpy(stage + off, &g, 64);
             toK.push_back({off, 4ull * kPoolWord0 + 64ull * j, 64});
             off += 64;
@@ -2597,6 +2601,7 @@ void SatelliteSim::kesslerRecordUploads(VkCommandBuffer cmd)
         for (size_t k = 0; k < n; ++k)
         {
             const GpuKepOrbit g = gpuRec(kPoolGpu + (uint32_t)k);
+            kPoolSpan_ = {std::min(kPoolSpan_[0], g.bornSec), std::max(kPoolSpan_[1], g.deathSec)};
             memcpy(stage + off + 64 * k, &g, 64);
         }
         off += 64 * n;

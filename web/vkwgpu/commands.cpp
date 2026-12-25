@@ -1007,10 +1007,12 @@ struct Encoder
             vd.dimension = vol ? WGPUTextureViewDimension_3D : WGPUTextureViewDimension_2D;
             vd.baseMipLevel = r.srcSubresource.mipLevel, vd.mipLevelCount = 1;
             vd.baseArrayLayer = vol ? 0 : r.srcSubresource.baseArrayLayer + std::min(k, r.srcSubresource.layerCount - 1), vd.arrayLayerCount = 1;
+            vd.format = s->own ? s->wf : WGPUTextureFormat_Undefined;      // (the canvas has no sRGB format of its own)
             WGPUTextureView sv_ = wgpuTextureCreateView(s->tex, &vd);
             vd.dimension = d->is3D ? WGPUTextureViewDimension_3D : WGPUTextureViewDimension_2D;
             vd.baseMipLevel = r.dstSubresource.mipLevel;
             vd.baseArrayLayer = d->is3D ? 0 : r.dstSubresource.baseArrayLayer + k;
+            vd.format = d->own ? d->wf : WGPUTextureFormat_Undefined;
             WGPUTextureView dv = wgpuTextureCreateView(d->tex, &vd);
             const int kind = vol ? 1 : si.filter ? 0 : 2;
             WGPURenderPipeline pipe_ = blitPipe(d->wf, kind);
@@ -1297,6 +1299,7 @@ static bool warmUp(uint32_t n, const VkCommandBuffer *cbs)     // whether any ha
     if (vkw_trace()) logf(0, "%d pipelines made in %.0f ms", (int)made, emscripten_get_now() - t0);
     return true;
 }
+static void borrowCanvas(uint32_t n, const VkCommandBuffer *cbs);
 static void submit(uint32_t n, const VkCommandBuffer *cbs)
 {
     runLater();
@@ -1305,6 +1308,7 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
     g_slowFrame = light() && (made || always || g_frameBusyMs > 200);
     g_bands = made ? 6 : std::clamp((int)(g_frameBusyMs / 100), 2, 8);
     g_firstSubmitAt = 0;
+    if (light() && !g_slowFrame) borrowCanvas(n, cbs);
     uint64_t draws = 0, staging = 0, points = 0;
     for (uint32_t i = 0; i < n; ++i) draws += cbs[i]->draws, staging += cbs[i]->staging, points += cbs[i]->points;
     const WGPUBuffer oldPush = g_push;
@@ -1526,6 +1530,41 @@ struct VkSwapchainKHR_T
     uint32_t next = 0;
 };
 static WGPUSurface g_surface;
+static VkSwapchainKHR g_swapchain;
+// Phones: a frame is drawn straight into the canvas. The swapchain's own images cost a copy of the whole screen a frame:
+// the picture goes from the tiles to memory, back, and out again. The canvas's texture lives until this turn of the page's
+// loop ends, so it is taken when the commands that draw into it are handed over (nothing waits from there to the
+// present), and a frame that is handed over in pieces (g_slowFrame) keeps the copy.
+namespace vkw
+{
+static VkImage g_borrowed;
+static void borrowCanvas(uint32_t n, const VkCommandBuffer *cbs)
+{
+    static const bool off = getenv("VKWGPU_COPY_PRESENT") != nullptr;      // (a test: the copy)
+    if (off || g_borrowed || !g_swapchain) return;
+    const VkImage im = g_swapchain->images[g_swapchain->next];
+    bool draws = false;
+    for (uint32_t i = 0; i < n && !draws; ++i)
+        for (const Cmd &c : cbs[i]->cmds)
+            if (c.op == Op::BeginPass)
+                for (VkImageView v : ((VkFramebuffer)c.b)->views) draws |= v->img == im;
+    if (!draws) return;
+    WGPUSurfaceTexture st{};
+    wgpuSurfaceGetCurrentTexture(g_surface, &st);
+    if (!st.texture) return;
+    if (wgpuTextureGetWidth(st.texture) != im->w || wgpuTextureGetHeight(st.texture) != im->h) { wgpuTextureRelease(st.texture); return; }
+    im->own = im->tex, im->tex = st.texture, ++im->turn;
+    g_borrowed = im;
+}
+static bool giveBackCanvas()
+{
+    if (!g_borrowed) return false;
+    wgpuTextureRelease(g_borrowed->tex);
+    g_borrowed->tex = g_borrowed->own, g_borrowed->own = nullptr, ++g_borrowed->turn;
+    g_borrowed = nullptr;
+    return true;
+}
+} // namespace vkw
 static uint32_t g_cw, g_ch;
 EM_JS(int, vkw_canvas_w, (), { return Module['canvas'].width; });
 EM_JS(int, vkw_canvas_h, (), { return Module['canvas'].height; });
@@ -1576,17 +1615,21 @@ VkResult vkCreateSwapchainKHR(VkDevice, const VkSwapchainCreateInfoKHR *ci, cons
     WGPUSurfaceConfiguration c{};
     c.device = dev();
     c.format = WGPUTextureFormat_BGRA8Unorm;
-    c.usage = WGPUTextureUsage_CopyDst | WGPUTextureUsage_RenderAttachment;
+    c.usage = WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc | WGPUTextureUsage_TextureBinding | WGPUTextureUsage_RenderAttachment;
+    const WGPUTextureFormat srgb = WGPUTextureFormat_BGRA8UnormSrgb;       // (the swapchain images' format)
+    c.viewFormatCount = 1, c.viewFormats = &srgb;
     c.width = g_cw = ci->imageExtent.width, c.height = g_ch = ci->imageExtent.height;
     c.alphaMode = WGPUCompositeAlphaMode_Opaque;
     c.presentMode = WGPUPresentMode_Fifo;
     wgpuSurfaceConfigure(g_surface, &c);
+    giveBackCanvas(), g_swapchain = s;
     *o = s;
     return VK_SUCCESS;
 }
 void vkDestroySwapchainKHR(VkDevice, VkSwapchainKHR s, const VkAllocationCallbacks *)
 {
     if (!s) return;
+    if (s == g_swapchain) giveBackCanvas(), g_swapchain = nullptr;
     for (VkImage i : s->images) { VmaAllocation a = i->alloc; vkDestroyImage(nullptr, i, nullptr); vmaFreeMemory(nullptr, a); }
     delete s;
 }
@@ -1607,6 +1650,7 @@ VkResult vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR s, uint64_t, VkSemaphore
         t = now;
         if (n % 600 == 0) logHost(600);
     }
+    giveBackCanvas();      // (a frame that was never presented)
     takeReloads();
     vkw_next_frame(light() ? holdMs() : 0);
     frameTaken();
@@ -1622,6 +1666,7 @@ EM_JS(void, vkw_presented, (), { Module.frames = (Module.frames | 0) + 1; });   
 VkResult vkQueuePresentKHR(VkQueue, const VkPresentInfoKHR *p)
 {
     VkImage im = p->pSwapchains[0]->images[p->pImageIndices[0]];
+    if (giveBackCanvas()) { vkw_presented(); return VK_SUCCESS; }
     WGPUSurfaceTexture st{};
     wgpuSurfaceGetCurrentTexture(g_surface, &st);
     if (!st.texture) return VK_ERROR_OUT_OF_DATE_KHR;

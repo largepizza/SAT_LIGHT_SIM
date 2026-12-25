@@ -254,11 +254,48 @@ refuse WebGPU without https. `chrome://inspect` on the computer shows the phone'
   (`state.satellites.visible_count`, at 1x to 1 day a second, after jumps, from orbit); `satstats` is no test, it has a pass of its own.
 - **The haze volume is 80 columns wide** there (`SKY_AP_COLS`, `skyApCols()`; 160 elsewhere, and where the grid goes round the whole
   horizon). Nine views: no pixel more than 4 of 255 off but for the city lights' twinkle.
-- **Streamed ground** is rebaked into its levels one level every fourth frame while tiles arrive (`recordTerrainClip`).
+- **Streamed ground** is rebaked into its levels one WHOLE level a frame, the coarsest first (`recordTerrainClip`,
+  `tcPhoneBake_`): a jump used to rebuild every level in one frame (a pass of 0.4 - 1 s on an S22). A new epoch marks the
+  levels as old instead of emptying them; tiles that arrive are taken in in sixths of a level.
 - **The boot safety net** is off on a phone (`updateBootSafetyNet`; `SATLIGHTSIM_BOOT_SAFETY_MS` turns it on): its ten frames fall into the
   shaders' compiling. Potato keeps scale 1 and its small sky shader: a lower scale would take the big one.
 - **Heat**: 30 fps by the display's own frames (`vkw_frame_interval`), 20 after 8 s untouched at real time, 10 paused, none
   while the page is hidden. The haze volume is kept up to 7 frames while eye, view and Sun stand still.
+
+## Where a frame's time goes
+
+`gpu passes` in the harness language (`docs/HARNESS.md`) times every pass by itself, on the phone too; `gpu skip <shader,...>` leaves
+passes out, `gpu skip none` brings them back. Each pass is then a submit of its own: an empty one costs 1.5 - 7 ms on an S22, so passes
+are compared with each other, and only the frame's own time (`gpu time`) says what was won. The phone's clock moves by a factor of 2.5: read
+`flare_blur` ms per pass with every measurement (0.97 at full clock) and compare runs at the same clock only.
+
+**One switch for the picture test**: `knockout +beam_tile_cull_disabled` (`phoneCullsOff()`) takes all of the below back to the old
+way; capture with it, without it, and without it again. **Never `knockout none` on a phone**: it turns every pass on, also those that a
+phone never compiled; undo with `knockout -<name>`.
+
+- **What stands still is not drawn again** (`depthStill`): `scene_depth_clip.comp` (twice, 5 - 40 ms: at dusk it marches the ground's shadow
+  through the whole valley) is skipped while eye, view and settings are the same, the Sun has moved under 0.1 degrees and 10 s have not
+  passed. While the view moves one texel in four marches the shadow and shares it with its neighbours (`SD_WEB` only: `TD_STREAM` is on
+  for Windows too, so it does not say "browser"). Above 60 km the depth takes the smooth Earth.
+- **The aurora and the airglow** (`cloud_march_nc_glow`): the march's cost is the aurora's, also with none there. `phoneAuroraInView()` asks
+  every 20 s of sky time, and whenever the oval or the eye moves, whether the oval (3 degrees wider, plus its ripple) can reach the view
+  (0.2 rad wider); without it the pass keeps to the airglow, which reads its red layer at 25 corners of a 16 x 16 group. Down to
+  a Sun of 8 degrees below the horizon there is no pass at all without an aurora.
+- **Which satellite parts hide each other** (`sat_occlusion_light`) is kept: a share of the list a frame, no result older than 2 s of sky time or
+  48 frames. New ones are worked out at once. Every satellite keeps its light: `visible_count` is the same.
+- **Beams** are drawn as quads round each beam instead of a loop over all beams in every pixel of the sky.
+- **The bloom** goes down and across in two steps without copying images. A half-float storage image that a shader reads AND writes needs a
+  copy of the whole image in WebGPU before every dispatch; read through a sampler instead.
+- **City lights, comets, Kessler's pool**: only toward the view, only while there are any.
+- **The sky's upscaler** (`sky_taa_fast.comp`, `-DTAA_FAST`): 5 reads of history for 9, 11 exponentials for 18. Its colour reaches the screen in the
+  main pass's first draw together with the depth (`taa_restore_colour.frag`), not in a blit pass: a phone writes its tiles to memory and
+  back once less.
+- **Uploads**: one `writeBuffer` a submit for all small ones (`vkwgpu`'s stage buffer).
+- **A pass that takes a phone past ~2 s loses the device.** The layer cuts the sky into bands after a frame over 200 ms (`inBands`), each its own
+  submit.
+- **The program's own work**: `fprof` reads the clock hundreds of times a frame, and in a browser each read is a call out of wasm; it is silent
+  unless the page is traced or `gpu` / `perf` asks (`fprof::quiet`). Ambient voices start two at a time: a dozen at once in the first
+  frame took every worker of the thread pool.
 
 ## The ground
 

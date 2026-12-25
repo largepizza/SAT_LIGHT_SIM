@@ -8194,6 +8194,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         }
         if (sub != "passes" && sub != "time")
             fail("gpu: time [frames=] | passes [frames=] | skip <part of a shader's name,...>|none");
+        fprof::quiet = false;
         const bool passes = sub == "passes";
         const int frames = std::max(1, (int)c.num("frames", passes ? 10.0 : 40.0));
         fprof::State::Window &w = fprof::st().win;
