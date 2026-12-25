@@ -9,20 +9,20 @@ observer lat=33.5635 lon=-91.2891 agl=350
 camera az=3.2 el=-5 fov=60
 wait 6 frames
 capture opening
-wait seconds=2
+wait seconds 3
 ${VIEW}wait 14 frames
 wait settle 8 ground=20 maxs=20
 capture day
-wait seconds=2
+wait seconds 3
 set clouds.terrain_raster=0
 wait 14 frames
 capture day_march
-wait seconds=2
+wait seconds 3
 set clouds.terrain_raster=4
 knockout +terrain_march
 wait 14 frames
 capture day_flat
-wait seconds=2
+wait seconds 3
 knockout none
 preset Planetarium
 observer lat=42 lon=12 alt=500000
@@ -30,12 +30,12 @@ time sun 20
 camera az=0 el=-35 fov=70
 wait 20 frames
 capture orbit
-wait seconds=2
+wait seconds 3
 preset Potato
 ${VIEW}wait 10 frames
 capture day_potato
 wait 60 frames maxs=20
-wait seconds=6`;
+wait seconds 6`;
 
 // Which textures, by what they are made of. n = the nth of that kind in the order they were made. net = streamed, so
 // only DIFFERS where its means are further from the PC's than 0.3 of the spread there (else WRONG, from 0.05).
@@ -47,7 +47,7 @@ const LINKS = [
   { name: 'night map', format: 'bc7-rgba-unorm-srgb', size: [4096, 2048], n: 1, at: ['opening'] },
   { name: 'elevation tiles', format: 'r32float', size: [1536, 1536], at: ['day'], net: true },
   { name: 'pictures of the ground', format: 'bc7-rgba-unorm-srgb', size: [2048, 2048], at: ['day'], net: true },
-  { name: 'height clipmap', format: 'r32float', size: [1024, 1024], at: ['day', 'orbit'], net: true },
+  { name: 'height clipmap', format: 'r32float', size: [1024, 1024], at: ['day', 'orbit'], net: true, from: 2 },   // (from 900 m the two finest layers may be another view's: not in use)
   { name: 'slope clipmap', format: 'rgba16float', size: [1024, 1024], at: ['day', 'orbit'], net: true },
   { name: 'raster', format: 'r32float', drawn: true, at: ['opening', 'day', 'orbit'], net: true },
   { name: 'scene depth', format: 'rg32float', drawn: true, at: ['opening', 'day', 'orbit'], net: true },
@@ -183,6 +183,7 @@ export default (device, log) => {
       saved[id] = s.map(x => [x.lo, x.mean, x.hi, x.nought]);
       const w = want[id], bad = [];
       s.forEach((x, l) => {
+        if (l < (k.from || 0)) return;
         const p = w && w[l], off = p && x.mean.some((m, c) => Math.abs(m - p[1][c]) > (k.net ? 0.3 : 0.05) * (p[2][c] - p[0][c]) + 0.01);
         const lost = p && x.nought > p[3] + G * G / 4;
         if (x.none || off || lost) bad.push(`layer ${l}: ${text(x)}${p ? ` (PC ${p[0]}..${p[2]} mean ${p[1]}, ${p[3]} nought)` : ''}`);
