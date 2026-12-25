@@ -7013,6 +7013,9 @@ private:
     GpuWeatherPC weatherEvoPC(int face, uint32_t mip) const;
     uint64_t weatherBakeHash() const;  // the settings the weather cube was baked with (a change re-bakes every face)
     void recordWeatherEvolution(VkCommandBuffer cmd);
+    void recordHazeWeather(VkCommandBuffer cmd); // a phone's without clouds: the one level the air's haze reads
+    double phoneWxT_ = -1e30, phoneWxPrevT_ = -1e30;
+    uint64_t phoneWxHash_ = 0, phoneWxSig_ = 0;
     void recordWeatherBakeDispatches(VkCommandBuffer cmd, int face, uint32_t faceMask, int slice = -1, uint32_t rectMask = 0u);
     // (2026-10-27, weather perf pass 2) In time warp a face in view bakes its two finest levels only over the rectangle
     // the eye can see (its horizon + the cloud tops beyond it + the flow's reach: weatherViewRect); the rest of the face

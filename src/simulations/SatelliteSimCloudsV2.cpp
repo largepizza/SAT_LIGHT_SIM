@@ -3745,6 +3745,38 @@ uint64_t SatelliteSim::weatherBakeHash() const
     return h;
 }
 
+// A phone without clouds: the air is still hazier where the weather is moist, and sky_ap.comp takes that from level 3 of
+// the cube (alone). That level, all six faces in one small dispatch: after a jump or a change, else every 2 min of sim time.
+void SatelliteSim::recordHazeWeather(VkCommandBuffer cmd)
+{
+    constexpr uint32_t kLevel = 3; // (sky_ap.comp's textureLod)
+    const double t = (double)simDayJ2000 * 86400.0 + simSecInDay, dt = std::abs(t - phoneWxPrevT_);
+    phoneWxPrevT_ = t;
+    const uint64_t h = weatherBakeHash();
+    // (paused: the storms of a jump's moment arrive some frames after it)
+    const uint64_t sig = ((uint64_t)stormStats.towers << 40) ^ ((uint64_t)stormStats.shields << 20) ^ (uint64_t)stormStats.cyclones;
+    if (h == phoneWxHash_ && std::abs(t - phoneWxT_) < std::max(120.0, 8.0 * dt) && !(dt == 0.0 && sig != phoneWxSig_))
+        return;
+    phoneWxHash_ = h, phoneWxT_ = t, phoneWxSig_ = sig;
+    if (stormObjects && cv2CbColumns > 0.0f && stormCloudField > 0.0f)
+        buildStormEnvIndex();
+    const auto barrier = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da) {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, sa, da, from, to, VK_QUEUE_FAMILY_IGNORED,
+                               VK_QUEUE_FAMILY_IGNORED, cv2WeatherImg, {VK_IMAGE_ASPECT_COLOR_BIT, 0, kCv2WeatherMips, 0, 6}};
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0,
+                             nullptr, 1, &b);
+    };
+    barrier(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    GpuWeatherPC pc = weatherEvoPC(-1, kLevel);
+    pc.evo1.w = 0.0f; // (all six)
+    const uint32_t g = ((kCv2WeatherFace >> kLevel) + 7) / 8;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2WxPipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2WxPipeLayout, 0, 1, &cv2WxSets[kLevel], 0, nullptr);
+    vkCmdPushConstants(cmd, cv2WxPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+    vkCmdDispatch(cmd, g, g, 6);
+    barrier(VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+}
+
 // One face of the weather cube per frame, all its mips, re-baked when sim time has moved on enough to
 // show (the evolution at 1x is metres per frame; in time warp every frame) or the settings changed.
 // The face is taken out of SHADER_READ_ONLY for the writes and returned before the passes read it.
@@ -3753,9 +3785,10 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     FPROF_SCOPE("recordWeatherEvolution");
     if (!cv2WxPipeline || cv2WxSets.size() != kCv2WeatherMips)
         return;
-    if (phone::active() && cloudsNotDrawn())
+    if (phone::active() && cloudsNotDrawn() && !phoneCullsOff())
     {
-        cv2WxHash = 0; // (nothing drawn reads the cube on a phone without clouds: every face is baked again when they return)
+        cv2WxHash = 0; // (every face and level is baked again when the clouds return)
+        recordHazeWeather(cmd);
         return;
     }
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;

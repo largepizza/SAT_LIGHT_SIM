@@ -213,9 +213,13 @@ refuse WebGPU without https. `chrome://inspect` on the computer shows the phone'
   - The composite (`phoneComposite`): nothing by day away from beams (its targets are cleared once), the aurora and the airglow alone
     (`cloud_march_nc_glow`, a third of the shader) at night, the whole of it with a beam or a fireball in the view.
   - Engine lights: a scissor round the plumes (`phoneLightRect`), no pass with none in the view. City lights: `phoneCityLevel`,
-    none by day, from high up, or where the night map is dark that far round. The weather map: not evolved while nothing
-    draws clouds. The seeing warp: from 0.3 of a MONITOR's pixel.
+    none by day, from high up, or where the night map is dark that far round. The weather map without clouds
+    (`recordHazeWeather`): level 3 alone, every 2 min of sim time or after a jump. Not nothing: the air's haze reads that level
+    (`sky_ap.comp`), up to 18 of 255 in the Alps by day. The seeing warp: from 0.3 of a MONITOR's pixel.
   - `knockout +beam_tile_cull_disabled` takes the phone's culls away: the picture must not change (the test of any new one).
+    What takes time to show (the weather map) needs a comparison with the older build too: two exes, the same script.
+  - Run a change to these through the desktop's phone mode as well (`SATLIGHTSIM_PHONE=2.75`): a real Vulkan driver checks what the
+    browser's layer lets pass (shader stage bits of a push constant).
 - **The orbit pass runs through a list** (`phoneOrbitDispatch`, `sat_near.comp`, `sat_orbit.comp -DSAT_NEAR`): the satellites that can
   stand above the horizon in the next 15 s or within 20 km of travel, some 5% of 1.4 million. The list behind this one is
   filled in 8 slices while this one is in use, and all at once after a jump of the place or the clock. The test is
