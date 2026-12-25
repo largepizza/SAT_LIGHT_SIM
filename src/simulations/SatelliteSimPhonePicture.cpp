@@ -157,7 +157,7 @@ int SatelliteSim::phoneComposite() const
 {
     if (!skyNc_ || phoneCullsOff())
         return 2;
-    if (phoneBeamSeen_ && showBeamDebugRays && cv2BeamLines > 0.0f && (debugDisableMask & 8192u) == 0u)
+    if (phoneBeamSeen_ && showBeamDebugRays && (cv2BeamShafts <= 0.0f || cv2BeamLines > 0.0f) && (debugDisableMask & 8192u) == 0u)
         return 2;
     const uint32_t *hdr = static_cast<const uint32_t *>(kDustMapped);
     if (hdr && (hdr[1] & 0x80000000u) != 0u)
