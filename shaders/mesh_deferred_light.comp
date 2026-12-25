@@ -83,7 +83,8 @@ layout(set = 1, binding = 6, std140) uniform MeshDeferred {
     vec4 lensB;    // x = the haze near clouds x BETA_M (per metre of lensTc.w), y = its flat-layer optical depth
                    // zw = the cloud grid's size (the opacity profile's blocks; 0 = none)
     // The sky's aerial-perspective volume (airFront below; include/sky_ap.glsl reads these two as cv2.skyAp / cv2.frox):
-    vec4 skyAp;    // the clouds' cv2.skyAp THIS frame: x = 0 no volume (the analytic air stands in), 1 tiles, 2 + limb
+    vec4 skyAp;    // the clouds' cv2.skyAp THIS frame: x = 0 no volume (the analytic air stands in), 1 tiles, 2 + limb;
+                   // w = the volume's columns in use
     vec4 frox;     // cv2.frox (w = the tiles' jitter phase)
     mat4 apEnu;    // world (ECEF axes) -> the sky's ENU frame at the eye (a rotation)
     vec4 apSun;    // xyz = the Sun's direction (ENU), w = the vertical field of view (rad)
@@ -132,6 +133,7 @@ vec3 cv2FroxJitter()   // == include/cloud_lightning.glsl
 #define SKY_AP_TEX
 #define SKY_AP_SET 1
 #define SKY_AP_BINDING 19
+#define SKY_AP_COLS int(cv2.skyAp.w)
 #include "sky_ap.glsl"
 #undef cv2
 // The air between the eye and a mesh at distance t along the pixel's ray (uv, world origin ro from the Earth's centre,

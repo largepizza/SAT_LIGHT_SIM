@@ -106,11 +106,11 @@ const readsFarFields = async device => {
   else if (q.has('cmds')) args.push('--script', '/run/script.satcmd', '--out', '/run/out', '--window', size ? size[0] : '1280x720');
   const index = await (await fetch('files.json')).json();
   let first = q.get('first') === '0' ? [] : await fetch('first.json').then(r => r.ok ? r.json() : []).catch(() => []);
-  // A phone's sky and composite are the ones without the clouds' part (SatelliteSim::skyNoClouds); one shader for the whole sky (skyTilesEnabled).
+  // A phone's sky and composite are the ones without the clouds' part (SatelliteSim::skyNoClouds); two shaders for the whole sky (skyTilesEnabled).
   // The composite is two there: what is needed at night, and the whole of it (phoneComposite); so is the orbit pass (phoneOrbitDispatch).
   const phoneShader = n => n.includes('cloud_march.') ? [n.replace('march.', 'march_nc_glow.'), n.replace('march.', 'march_nc.')]
-    : n.includes('sat_orbit.') ? [n.replace('sat_orbit.', 'sat_orbit_near.'), n.replace('sat_orbit.', 'sat_near.')] : n.replace('sat_sky_taa', 'sat_sky_taa_nc');
-  if (Sat.phone) first = first.filter(f => !/sat_sky_taa_(terrain|ocean|only)/.test(f)).flatMap(phoneShader);
+    : n.includes('sat_orbit.') ? [n.replace('sat_orbit.', 'sat_orbit_near.'), n.replace('sat_orbit.', 'sat_near.')] : n.replace('sat_sky_taa', 'sat_sky_taa_nc').replace('sky_ap.', 'sky_ap_nc.');
+  if (Sat.phone) first = first.filter(f => !/sat_sky_taa_(terrain|ocean)/.test(f)).flatMap(phoneShader);
   const sent = new Map();     // output files already sent: live runs send each batch's own
   // Live tests (web/tools/live.js): each batch goes into the harness's inbox, its captures and answer go back.
   const again = [];

@@ -592,6 +592,10 @@ set(SKY_TAA_MIXED_CLIP_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc_mixed_clip.frag.
 sat_add_shader(${SKY_TAA_MIXED_CLIP_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_AP_ONLY + SKY_NO_CLOUDS variant)"
                DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX -DSKY_AP_ONLY -DSKY_NO_CLOUDS)
 list(APPEND SPV_FILES ${SKY_TAA_CLIP_NC_SPV} ${SKY_TAA_NC_SPV} ${SKY_TAA_ONLY_NC_SPV} ${SKY_TAA_OCEAN_NC_SPV} ${SKY_TAA_TERRAIN_CLIP_NC_SPV} ${SKY_TAA_MIXED_CLIP_NC_SPV})
+set(SKY_AP_NC_SPV "${SHADER_OUT_DIR}/sky_ap_nc.comp.spv")
+sat_add_shader(${SKY_AP_NC_SPV} "${SHADER_SRC_DIR}/sky_ap.comp" "Compiling shader: sky_ap.comp (SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_NO_CLOUDS)
+list(APPEND SPV_FILES ${SKY_AP_NC_SPV})
 set(CLOUD_MARCH_NC_SPV "${SHADER_OUT_DIR}/cloud_march_nc.comp.spv")
 sat_add_shader(${CLOUD_MARCH_NC_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS variant)"
                DEFINES -DSKY_NO_CLOUDS)

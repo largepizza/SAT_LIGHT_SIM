@@ -28,6 +28,7 @@
 // drifts through itself at ~0.8 cells / s (a wind: frozen flow across the view, boiling along it); the physical
 // crossing rates v / l are 10-100 Hz at these scales, above the frame rate, which is what the blur stands for.
 #include "SatelliteSim.h"
+#include "../Phone.h"
 #include "Refraction.h"
 #include "FrameProfile.h"
 #include "Log.h"
@@ -294,7 +295,7 @@ void SatelliteSim::updateTurbWarp(VulkanContext &ctx)
     const double gain = (double)turbAltFade_;
     // Largest displacement on screen: ~3 sigma of the field in its stronger (vertical) axis.
     turbMaxPx_ = (float)(3.0 * 1.2 * aoaMax * gain / pixAng);
-    if (turbMaxPx_ < kMinRunPx)
+    if (turbMaxPx_ < kMinRunPx * (phone::active() ? pxScale() : 1.0f)) // (as small to the eye as on a monitor)
         return;
 
     // ECEF: the eye (double) and its ENU frame; the camera's axes in it.

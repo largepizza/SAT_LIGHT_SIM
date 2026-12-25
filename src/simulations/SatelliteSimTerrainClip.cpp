@@ -5,6 +5,7 @@
 // scene_depth.comp and sat_sky.frag (their TD_CLIPMAP variants) read it instead of evaluating it at every step.
 // This file owns the textures, the bake pass and the window bookkeeping; the readers bind tcSet as set 1.
 #include "SatelliteSim.h"
+#include "../Phone.h"
 #include "Log.h"
 
 #include <algorithm>
@@ -443,9 +444,12 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         tcWinY[j] = y0;
     }
 #if SAT_TERRAIN_STREAM
-    // What the tiles that arrived changed, a few million texels a frame, the levels in turn.
+    // What the tiles that arrived changed, a few million texels a frame, the levels in turn (a phone: one level every
+    // fourth frame; tiles come in for a minute, and a level is 30 ms there).
     const int first = tcDirtyNext;
-    for (int n = 0; n < kTcLevels && tcBakedTexels < 3u * kTcN * kTcN; ++n)
+    const bool phoneRest = phone::active() && (tcBakedTexels > 0 || ++tcPhoneTurn_ % 4u != 0u);
+    const uint32_t most = phone::active() ? 1u : 3u * kTcN * kTcN;
+    for (int n = 0; n < kTcLevels && tcBakedTexels < most && !phoneRest; ++n)
     {
         const int j = (first + n) % kTcLevels;
         TcDirty &d = tcDirty[j];

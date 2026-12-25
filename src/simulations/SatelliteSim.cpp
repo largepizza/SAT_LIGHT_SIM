@@ -4734,7 +4734,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     {
         // This frame's aerial-perspective volume (recordCloudsV2 has set the mirrored cv2.skyAp.x if it ran).
         const GpuCloudV2Params *cp = (const GpuCloudV2Params *)cv2ParamsMapped;
-        meshRenderer.setDeferredAp((cp && skyApRanThisFrame && skyApView) ? cp->skyAp : glm::vec4(0.0f),
+        glm::vec4 ap = (cp && skyApRanThisFrame && skyApView) ? cp->skyAp : glm::vec4(0.0f);
+        ap.w = (float)skyApCols();
+        meshRenderer.setDeferredAp(ap,
                                    cp ? cp->frox : glm::vec4(0.0f, 0.0f, 0.0f, -1.0f));
         meshRenderer.recordLighting(cmd);
     }
@@ -4912,6 +4914,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             prevR = cpc.radiusM;
             prevOn = on;
             if (!on && !mir)
+                continue;
+            if (!phoneCityLevel(cpc.radiusM, cpc.nightF * cpc.gain))
                 continue;
             cpc.lampMix.z = !mir ? 0.0f : on ? 1.0f : 2.0f;
             cpc.lampMix.w = prevAny;

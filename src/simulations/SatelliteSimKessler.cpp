@@ -2350,14 +2350,14 @@ void SatelliteSim::kesslerPreallocTick(VulkanContext &ctx, bool force)
     const uint32_t word0 = kPoolWord0;
     VulkanContext *c = &ctx;
     kPreCap = cap;
-    kPreFut = std::async(std::launch::async, [c, cap, slots, word0, near = phoneNearWords()]() {
+    kPreFut = std::async(std::launch::async, [c, cap, slots, word0, nearW = phoneNearWords()]() {
         const auto t0 = std::chrono::steady_clock::now();
         KPrealloc p;
         p.cap = cap;
         p.poolWord0 = word0;
         c->createBuffer(sizeof(GpuSatVisible) * slots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.vis, p.visM);
-        c->createBuffer(sizeof(uint32_t) * (slots + near), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        c->createBuffer(sizeof(uint32_t) * (slots + nearW), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.idx, p.idxM);
         c->createBuffer(4ull * ((VkDeviceSize)word0 + 16ull * cap),
                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,

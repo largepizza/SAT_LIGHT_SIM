@@ -5655,6 +5655,9 @@ private:
     void createPhoneNear(VulkanContext &ctx);
     void destroyPhoneNear(VkDevice device);
     bool phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &orbit);
+    float phoneCityM_ = 0.0f;          // the nearest city's distance (phoneCityLevel) ..
+    int   phoneCityCell_ = -1;         // .. from this place
+    bool  phoneCityLevel(float radiusM, float light);
     bool phoneCullsOff() const { return (debugDisableMask & 131072u) != 0u; }   // (the knockout that must not change the picture)
     // The aerial-perspective volume is kept for up to 7 frames while the eye, the view and the clock stand still.
     bool phoneSkyApKeeps(const CloudMarchPC &cpc);
@@ -7854,6 +7857,8 @@ private:
     static constexpr VkDeviceSize kSkyApBytes = (VkDeviceSize)kSkyApX * kSkyApH * kSkyApD * 8;
     float cv2SkyApLimb = 1.0f;
     VkPipeline            skyApPipeline   = VK_NULL_HANDLE;
+    VkPipeline            skyApNcPipeline = VK_NULL_HANDLE;   // -DSKY_NO_CLOUDS, a phone's: skyApCols() columns, made at first use
+    uint32_t              skyApCols() const { return skyNc_ && skyTaaWanted() ? 80u : kSkyApX; }   // == include/sky_ap.glsl SKY_AP_COLS
     VkPipelineLayout      skyApPipeLayout = VK_NULL_HANDLE;
     VkDescriptorSetLayout skyApSetLayout  = VK_NULL_HANDLE;
     VkDescriptorPool      skyApPool       = VK_NULL_HANDLE;
@@ -8140,6 +8145,7 @@ private:
     TsSlot tsSlots[kTsZooms][kTsTiles * kTsTiles];
     TcDirty tcDirty[kTcLevels];
     int tcDirtyNext = 0;
+    uint32_t tcPhoneTurn_ = 0;
     int tsWinX[kTsZooms] = {}, tsWinY[kTsZooms] = {};
     int tsSerial = 0, tsLoading = 0, tsLoaded = 0, tsFailed = 0, tsMissing = 0;
     size_t tsBytesGot = 0;

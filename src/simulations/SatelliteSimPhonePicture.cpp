@@ -216,6 +216,45 @@ bool SatelliteSim::phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const
     return true;
 }
 
+// Whether the city lights out to radiusM have anything to draw (city_sprites.comp): no light by day, from high up, or where
+// the night map (18 km a texel, a mean: a village lifts it) is dark that far round. What counts as dark is a little over
+// its blue base.
+bool SatelliteSim::phoneCityLevel(float radiusM, float light)
+{
+    if (!phone::active() || phoneCullsOff())
+        return true;
+    if (light <= 0.0f)
+        return false;
+    const int W = earthNightCpuW, H = earthNightCpuH;
+    if (earthNightCpu.empty())
+        return true;
+    const glm::vec3 up = glm::normalize(glm::vec3(obsDir));
+    const float lat = std::asin(up.z), lon = std::atan2(up.y, up.x);
+    const float cell = 3.14159265f / (float)H; // rad a row
+    const int cx = std::clamp((int)((lon / 6.2831853f + 0.5f) * W), 0, W - 1), cy = std::clamp((int)((0.5f - lat / 3.14159265f) * H), 0, H - 1);
+    if (phoneCityCell_ != cy * W + cx)
+    {
+        phoneCityCell_ = cy * W + cx;
+        phoneCityM_ = 1e9f;
+        const int rows = (int)std::ceil(1.1e6f / kEarthR / cell);
+        for (int y = std::max(cy - rows, 0); y <= std::min(cy + rows, H - 1); ++y)
+        {
+            const float la = (0.5f - ((float)y + 0.5f) / (float)H) * 3.14159265f, c = std::cos(la);
+            const int cols = std::min((int)std::ceil((float)rows * (float)W / (2.0f * (float)H) / std::max(c, 1e-3f)), W / 2);
+            for (int k = -cols; k <= cols; ++k)
+            {
+                const int x = ((cx + k) % W + W) % W;
+                if (earthNightCpu[(size_t)y * W + x] <= 16)
+                    continue;
+                const float lo = (((float)x + 0.5f) / (float)W - 0.5f) * 6.2831853f;
+                const glm::vec3 d(c * std::cos(lo), c * std::sin(lo), std::sin(la));
+                phoneCityM_ = std::min(phoneCityM_, glm::length(d - up) * kEarthR);
+            }
+        }
+    }
+    return phoneCityM_ - 1.5f * cell * kEarthR <= radiusM;
+}
+
 bool SatelliteSim::phoneSkyApKeeps(const CloudMarchPC &cpc)
 {
     if (!skyNc_)
@@ -226,7 +265,7 @@ bool SatelliteSim::phoneSkyApKeeps(const CloudMarchPC &cpc)
         for (size_t i = 0; i < sizeof(v); ++i)
             h = (h ^ p[i]) * 1099511628211ull;
     };
-    add(cpc.skyView), add(cpc.fovYRad), add(cpc.aspect), add(cpc.obsEffH), add(camEyeDir);
+    add(cpc.skyView), add(cpc.fovYRad), add(cpc.aspect), add(cpc.obsEffH), add(camEyeDir), add(skyApCols());
     const glm::vec3 sun(cpc.sunDirENU);
     const bool keep = h == phoneApHash_ && phoneApAge_ < 7 && glm::length(sun - phoneApSun_) < 5e-4f; // (0.03 deg)
     phoneApHash_ = h;

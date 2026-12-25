@@ -21,6 +21,23 @@
 #include <thread>
 #include <vector>
 
+#ifdef __EMSCRIPTEN__
+extern "C" int vkwReady(VkPipeline p); // web/vkwgpu/resources.cpp: made? starts it when nobody has
+#endif
+
+// The buckets this device draws: a phone's coast, sea and land are one, the mixed one (SATLIGHTSIM_SKY_TILES_ALL=1: all
+// four there too, each 5 to 20 s more to compile; to measure on a phone, against the default and SATLIGHTSIM_NO_SKY_TILES=1).
+static bool skyBucketUsed(uint32_t i)
+{
+#ifdef __EMSCRIPTEN__
+    static const bool all = std::getenv("SATLIGHTSIM_SKY_TILES_ALL") != nullptr;
+    return !phone::active() || i == 0u || i == 3u || all;
+#else
+    (void)i;
+    return true;
+#endif
+}
+
 static std::string skyTilePipeStats(VulkanContext &ctx, VkPipeline p)
 {
     if (!ctx.pipelineStatsSupported || !p)
@@ -68,10 +85,19 @@ bool SatelliteSim::skyTilesEnabled() const
         return e && e[0] != '\0' && e[0] != '0';
     }();
 #ifdef __EMSCRIPTEN__
-    // A phone draws the whole frame with the mixed tiles' shader: at its scale the three smaller shaders gained nothing
-    // measurable (RTX 3070 Ti, 858 x 396), and each is more to compile there (an S22 takes 25 s for the big one).
+    // A phone has two of them: the open sky's shader, a third of the big one, joins once the browser has made it (its
+    // compiler takes 25 s for the big one). A desktop's card gains nothing from it at that scale (RTX 3070 Ti); a phone's
+    // may: the registers a shader needs decide how many pixels run at once.
     if (phone::active())
-        return false;
+    {
+        if (envDisabled || !skyNc_)
+            return false;
+        for (uint32_t i = kSkyTileBuckets; i-- > 0;) // (one after the other, the big one first)
+            if (skyBucketUsed(i) && !vkwReady(skyTaaTilePipes[i]))
+                return false;
+        if (!vkwReady(skyTaaStampPipe) || !vkwReady(skyTileClassifyPipeline))
+            return false;
+    }
 #endif
     if (envDisabled || fullSkyDeferred || skyTileClassifyPipeline == VK_NULL_HANDLE ||
         skyTaaStencilView == VK_NULL_HANDLE)
@@ -241,13 +267,9 @@ void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
     VkShaderModule stampVert = ctx.loadShader("shaders/sky_tile.vert.spv");
     VkShaderModule fsVert = ctx.loadShader("shaders/sat_sky.vert.spv");
     std::array<VkShaderModule, kSkyTileBuckets> frags{};
-#ifdef __EMSCRIPTEN__
-    const uint32_t first = phone::active() ? 3u : 0u; // (skyTilesEnabled: a phone needs the mixed one alone)
-#else
-    const uint32_t first = 0u;
-#endif
-    for (uint32_t i = first; i < kSkyTileBuckets; ++i)
-        frags[i] = ctx.loadShader(fragPaths[i]);
+    for (uint32_t i = 0; i < kSkyTileBuckets; ++i)
+        if (skyBucketUsed(i))
+            frags[i] = ctx.loadShader(fragPaths[i]);
 
     const bool wantStats = ctx.pipelineStatsSupported &&
                            (ctx.capturePipelineStats ||
@@ -320,8 +342,10 @@ void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
     std::array<VkResult, kSkyTileBuckets> results{};
     results.fill(VK_SUCCESS);
     std::array<std::thread, kSkyTileBuckets> workers;
-    for (uint32_t i = first; i < kSkyTileBuckets; ++i)
+    for (uint32_t i = 0; i < kSkyTileBuckets; ++i)
     {
+        if (!skyBucketUsed(i))
+            continue;
         workers[i] = std::thread([&, i]() {
             VkPipelineShaderStageCreateInfo stages[2] = {};
             stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
@@ -392,13 +416,15 @@ void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
             results[i] = vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &skyTaaTilePipes[i]);
         });
     }
-    for (uint32_t i = first; i < kSkyTileBuckets; ++i)
-        workers[i].join();
+    for (auto &w : workers)
+        if (w.joinable())
+            w.join();
 
     vkDestroyShaderModule(ctx.device, stampVert, nullptr);
     vkDestroyShaderModule(ctx.device, fsVert, nullptr);
-    for (uint32_t i = first; i < kSkyTileBuckets; ++i)
-        vkDestroyShaderModule(ctx.device, frags[i], nullptr);
+    for (VkShaderModule f : frags)
+        if (f)
+            vkDestroyShaderModule(ctx.device, f, nullptr);
 
     if (stampRes != VK_SUCCESS)
     {
@@ -481,8 +507,8 @@ void SatelliteSim::recordSkyTileClassify(VkCommandBuffer cmd, VulkanContext & /*
                          0, 0, nullptr, 1, &b0, 0, nullptr);
 
     struct ClassifyPC {
-        uint32_t targetW, targetH, tilesX, tilesY, tileStride, pad0, pad1, pad2;
-    } cpc = {targetExt.width, targetExt.height, tilesX, tilesY, kSkyTileStride, 0u, 0u, 0u};
+        uint32_t targetW, targetH, tilesX, tilesY, tileStride, skyOrMixed, pad1, pad2;
+    } cpc = {targetExt.width, targetExt.height, tilesX, tilesY, kSkyTileStride, skyBucketUsed(1u) ? 0u : 1u, 0u, 0u};
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyTileClassifyPipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyTileClassifyPipeLayout,
@@ -525,6 +551,8 @@ void SatelliteSim::recordSkyTaaTiledDraw(VkCommandBuffer cmd, const SatDrawPC &p
                        0, sizeof(pc), &pc);
     for (uint32_t b = 0; b < kSkyTileBuckets; ++b)
     {
+        if (!skyBucketUsed(b))
+            continue;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaTilePipes[b]);
         vkCmdDrawIndirect(cmd, skyTileBuf, (VkDeviceSize)(48u + b * 16u), 1u, 16u);
     }

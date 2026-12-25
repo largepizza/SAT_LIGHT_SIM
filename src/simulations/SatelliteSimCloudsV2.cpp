@@ -1702,6 +1702,8 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     if (cv2FroxPipeline) vkDestroyPipeline(device, cv2FroxPipeline, nullptr);
     cv2FroxPipeline = VK_NULL_HANDLE;
     if (skyApPipeline) vkDestroyPipeline(device, skyApPipeline, nullptr);
+    if (skyApNcPipeline) vkDestroyPipeline(device, skyApNcPipeline, nullptr);
+    skyApNcPipeline = VK_NULL_HANDLE;
     if (skyApPipeLayout) vkDestroyPipelineLayout(device, skyApPipeLayout, nullptr);
     if (skyApPool) vkDestroyDescriptorPool(device, skyApPool, nullptr);
     if (skyApSetLayout) vkDestroyDescriptorSetLayout(device, skyApSetLayout, nullptr);
@@ -4145,7 +4147,10 @@ void SatelliteSim::recordSkyAp(VkCommandBuffer cmd, const CloudMarchPC &cpc, boo
         if (!beside)
             memoryBarrier(cmd, 0, VK_ACCESS_SHADER_WRITE_BIT,
                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeline);
+        const bool narrow = skyApCols() != kSkyApX;
+        if (narrow && !skyApNcPipeline)
+            skyApNcPipeline = makeComputePipeline(*ctx_, "shaders/sky_ap_nc.comp.spv", skyApPipeLayout);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, narrow ? skyApNcPipeline : skyApPipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeLayout, 1, 1, &skyApSet, 0, nullptr);
         // (The second layer of workgroups marches the limb volume's rays: 160 x 64 of them fit the tiles' 20 x 12 groups.)
         static_assert(kSkyApLimbA <= kSkyApX && kSkyApLimbE <= kSkyApY, "the limb grid rides in the tiles' dispatch");
