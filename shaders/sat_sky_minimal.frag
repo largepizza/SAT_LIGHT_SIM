@@ -24,6 +24,7 @@
 #include "terrain.glsl"  // observerPos, enuBasis, posToUV
 #include "depth.glsl"    // unified scene depth (gl_FragDepth)
 #include "potato_sky.glsl"
+#include "city_lamps.glsl"
 // Four fields of the frame's CloudParams UBO (binding 9, sat_sky.frag's cloud_params.glsl; 2026-11-18): the Sun's drawn
 // radius ("Sun size (x real)"), the target's height for a pixel's angle, the orbit's colour grade, the city lights'
 // close-up footprint. Declared at their offsets, not by including
@@ -149,23 +150,25 @@ void main() {
         float mu = dot(up, sunN);                                   // the local Sun: the terminator is where it is
         vec4  sunL = tabRow(1, mu);
         vec3  surf;
-        if (texture(earthSpecTex, uv).r > 0.5) {
+        float water = texture(earthSpecTex, uv).r;
+        if (water > 0.5) {
             // (one noise read is the waves)
             vec2 slope = potatoWave(texture(noiseTex, p.xy * kOceanWaveScale + pc.gmst * 0.15)) * (kOceanWaveSlope * exp(-tGround / 40000.0));
             vec3 sky   = max(tabRow(0, mu).rgb - tabRow(4, mu).rgb * clamp(mu * 1.5, 0.0, 1.0), vec3(0.0));
-            surf = potatoSea(up, dir, sunN, sunL.rgb, sky, mu, u, v, slope);
+            surf = potatoSea(up, dir, sunN, sunL.rgb, sky, mu, u, v, slope, kOceanS2);
         } else {
             // The cities are the night map alone, at every height (2026-11-21, issue_20261121_160405 shot 10: the tiled
             // city detail textures that were blended in within 300 km drew each lit texel of the map as a 20-km square
             // of street pattern with a soft halo). The factors on it are the light the full sky's street
-            // lamps leave on average over the same ground (measured at New York and San Francisco, 2 m .. 500 km up).
-            vec3  day = texture(earthDayTex, uv).rgb;
+            // lamps leave on average over the same ground (measured at New York and San Francisco, 2 m .. 500 km up); their
+            // colour is the lamps' mean (a third sodium), not the map's, which is its sensor's.
+            vec3  day = potatoLand(texture(earthDayTex, uv).rgb, water);
             vec4  L   = tabRow(0, mu);
             surf = day * L.rgb;
             if (L.w > 0.0) {
                 float foot = tGround * pc.fovYRad / cloud.skyScreenH / max(-dot(dir, up), 0.2);
                 surf += day * tabRow(3, dot(up, normalize(moonDirENU.xyz))).rgb
-                      + max(texture(earthNightTex, uv).rgb - vec3(0.006, 0.006, 0.0132), 0.0)
+                      + mix(0.5 * (kLampLedW + kLampLedC), kLampSodium, 0.35) * max(dot(texture(earthNightTex, uv).rgb, vec3(0.2126, 0.7152, 0.0722)) - 0.0065, 0.0)
                         * (L.w * mix(mix(0.02, 0.06, smoothstep(0.0, 2.0, foot)), 0.4, smoothstep(0.1 * cloud.cityLod.w, 0.6 * cloud.cityLod.w, foot)));
             }
         }

@@ -507,7 +507,7 @@ waves are noise at the pixel's own size, two sizes crossfaded.
   vectors (`flag ? a : b` broke `sky_ap.comp` there), few values alive at once.
 - Reference: `SATLIGHTSIM_PHONE_SKY=0` starts with the big shader; `shaders reload sky_taa=shaders/sat_sky_taa_nc_clip.frag.spv`
   switches in a running app, and a file whose name holds `sat_sky_phone` is a variant of the small one. **Compare at a fixed exposure**
-  (`set clouds_v2.auto_exposure 0`, `exposure hold`, `set clouds_v2.exposure_ev -3` for a bright day): the automatic one eases for
+  (`set clouds_v2.auto_exposure 0`, `exposure hold`, `set clouds_v2.exposure_ev -2` for a bright day): the automatic one eases for
   seconds after a jump and made equal shaders differ by dE 5-18.
 
 **Keep these tiers protected (2026-10-06).** `sat_sky_lite.frag.spv` had grown 142 KB (v1.1.0) → 567 KB and

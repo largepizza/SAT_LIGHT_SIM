@@ -25,6 +25,7 @@
 // The fields of the frame's CloudParams this shader reads, at their offsets (static_assert'ed in SatelliteSim.h), as in
 // sat_sky_minimal.frag: the whole header would be a tenth of this shader.
 layout(set = 0, binding = 9, std140) uniform CloudParamsPhone {
+    layout(offset = 68)    float skyLodScreenH; // the resolved picture's rows (skyScreenH: the rows drawn)
     layout(offset = 112)   vec4  mwBasisRow0;   // ENU to galactic; w = the panorama's gain
     layout(offset = 128)   vec4  mwBasisRow1;
     layout(offset = 144)   vec4  mwBasisRow2;
@@ -39,7 +40,7 @@ layout(set = 0, binding = 9, std140) uniform CloudParamsPhone {
     layout(offset = 800)   vec4  moonMisc;      // w = its distance (km)
     layout(offset = 816)   vec4  cityLod;       // w = the ground footprint (m a pixel) the night map's texels need
     layout(offset = 832)   vec4  cityLod2;      // x = the streets' share of the light close up
-    layout(offset = 11168) vec4  surgeInfo;     // w = the Sun's drawn angular radius (rad)
+    layout(offset = 11168) vec4  surgeInfo;     // z = the sea's glitter in the Sun, w = the Sun's drawn angular radius (rad)
     layout(offset = 12256) vec4  mwLook;        // the band's gain on the ground / above the air, its contrast there
     layout(offset = 12272) vec4  mwLook2;       // y = night vision's share
 } cloud;
@@ -86,8 +87,8 @@ layout(location = 1) out float outDepthCopy;
 
 const vec3  kLum   = vec3(0.2126, 0.7152, 0.0722);
 const float kWaveCell   = 3.0;    // the finest waves' cell (m)
-const float kWaveSlope  = 0.35;   // their slopes (rms), and how fast it falls with the size
-const float kWaveFade   = 0.25;
+const float kWaveSlope  = 0.32;   // their slopes (rms), and how fast it falls with the size
+const float kWaveFade   = 0.6;
 const float kHazeH = 5000.0;   // the air's scale height for the haze in front of high ground (between the molecules' and the dust's)
 
 // sat_sky.frag's sunlight on a face (sunLit).
@@ -126,12 +127,13 @@ vec3 cityPoints(vec2 w, float foot, int l)
 }
 
 // sat_sky.frag's cityLightStreets in short: close up the lamps stand beside their streets, one read a pixel; from a few metres a
-// pixel on, a share of the light lies along the streets and the rest stands in points on them. st = stLight there.
-vec3 cityOf(GiMap m, vec4 st, vec2 w, float foot, vec3 mean)
+// pixel on, a share of the light lies along the streets and the rest stands in points on them. st = stLight there; the points are
+// at least upS footprints wide (a drawn pixel).
+vec3 cityOf(GiMap m, vec4 st, vec2 w, float foot, float upS, vec3 mean)
 {
     float art = mix(cloud.cityLod2.x, 0.25, smoothstep(8.0, 120.0, foot));
-    float lf = log2(max(foot, 1.0)), l0 = floor(lf);
-    vec3  pts = mix(cityPoints(w, foot, int(l0)), cityPoints(w, foot, int(l0) + 1), smoothstep(0.6, 1.0, lf - l0))
+    float fp = foot * upS, lf = log2(max(fp, 1.0)), l0 = floor(lf);
+    vec3  pts = mix(cityPoints(w, fp, int(l0)), cityPoints(w, fp, int(l0) + 1), smoothstep(0.6, 1.0, lf - l0))
               * (0.7 - 0.7 * smoothstep(200.0, 800.0, foot));             // (from orbit the sprites hold them)
     vec3  eS = st.x * mean;
     float wN;
@@ -144,7 +146,7 @@ vec3 cityOf(GiMap m, vec4 st, vec2 w, float foot, vec3 mean)
         vec3  hd = eS * (1.0 - kStHeadShare);
         if (s.x > 0.5) {
             vec2  at = T + 0.5 + (s - 128.0) / 16.0, d = (at - pN) * mT;
-            vec2  nA = m.gb / lA, s2 = 0.25 * vec2(lA * lA, lX * lX) + 1.44;            // (along the footprint and across)
+            vec2  nA = m.gb / lA, s2 = 0.25 * upS * upS * vec2(lA * lA, lX * lX) + 1.44;          // (along the footprint and across)
             if (la > lb) nA = m.ga / lA;
             float a = dot(d, nA), b = dot(d, vec2(-nA.y, nA.x));
             hd += lampOf(rand3(ivec2(floor(at * 4.0 + 0.5)) & 8191).x) * (stPool(at) * E * kStHeadShare / sqrt(s2.x * s2.y) * exp(-0.5 * (a * a / s2.x + b * b / s2.y)));
@@ -161,7 +163,9 @@ void main()
     vec3 enuX, enuY, enuZ;
     enuBasis(pc.obsECEFDir.xyz, enuX, enuY, enuZ);
     vec3  sunN = normalize(sunDirENU.xyz);
-    float pixA = pc.fovYRad / max(cloud.skyScreenH, 1.0);
+    // The pixel (rad): the resolved picture's for what is drawn sharp (the temporal resolve gathers it over the jitter's phases);
+    // x upS = the one drawn here, for what must not fall between two of them (lights, waves).
+    float pixA = pc.fovYRad / max(cloud.skyLodScreenH, 1.0), upS = max(cloud.skyLodScreenH / max(cloud.skyScreenH, 1.0), 1.0);
 
     float h    = max(terrainFrame.x, max(pc.obsECEFDir.w, 0.0)) + 2.0, obsR = R_EARTH + h;
     vec3  eye  = vec3(0.0, 0.0, h);                                        // from the sea level under the eye (terrain_geom.glsl's q)
@@ -195,9 +199,11 @@ void main()
 #endif
     vec3 q = eye + t * dir;
     vec2 uv = vec2(0.0);
+    float spec = 0.0;
     if (t > 0.0) {
         uv = tdUV(q, enuX, enuY, enuZ);
-        bool water = textureLod(earthSpecTex, uv, 0.0).r > 0.5;
+        spec = textureLod(earthSpecTex, uv, 0.0).r;
+        bool  water = spec > 0.5;
         if (!water) landK = 1.0;
 #ifdef TD_CLIPMAP
         if (relief) {
@@ -256,13 +262,15 @@ void main()
 #else
             vec2  wP   = off.xy;
 #endif
-            float cell = kWaveCell, fw = max(log2(pixA * t / sqrt(max(-dot(dir, up), 0.02)) / cell) + 1.0, 0.0);
+            float cell = kWaveCell, fw = max(log2(pixA * upS * t / sqrt(max(-dot(dir, up), 0.02)) / cell) + 0.4, 0.0);
             float s0   = exp2(-floor(fw)) / (cell * float(textureSize(noiseTex, 0).x));
             vec2  dr   = vec2(0.8, 0.6) * (pc.gmst * 13713.0 * 6.0);   // m/s (an Earth radian is 13713 s)
             vec2  wN   = potatoWave(mix(textureLod(noiseTex, (wP + dr) * s0, 0.0), textureLod(noiseTex, (wP + dr) * (0.5 * s0), 0.0), fract(fw)));
             wN *= kWaveSlope * exp2(-kWaveFade * fw);
             vec3  skyL = max(tabRow(0, mu).rgb - tabRow(4, mu).rgb * faceLit(mu), vec3(0.0));
-            surf  = potatoSea(up, dir, sunN, sunL.rgb, skyL, mu, u, v, wN);
+            // (far, the pixel holds every slope and all the glitter; near, the noise has its share, and sparkles past white lose theirs)
+            float farK = smoothstep(0.0, 4.0, fw);
+            surf  = potatoSea(up, dir, sunN, sunL.rgb * mix(1.2, cloud.surgeInfo.z, farK), skyL, mu, u, v, wN, mix(0.02, 0.075, farK));
             alpha = 0.5;
         } else {
             vec3  upE  = tdUpECEF(q, enuX, enuY, enuZ);
@@ -270,7 +278,7 @@ void main()
             float cosL = max(length(upE.xy), 0.05);
             // The maps' level from the footprint (screen derivatives jump at every crest, and at the date line).
             float mapL = log2(max(foot / sqrt(grz) * float(textureSize(earthDayTex, 0).x) / (6.2831853 * R_EARTH * cosL), 1.0));
-            vec3  day  = textureLod(earthDayTex, uv, mapL).rgb;
+            vec3  day  = potatoLand(textureLod(earthDayTex, uv, mapL).rgb, spec);
 #ifdef TD_CLIPMAP
             GiMap gM = giMapAt(q, dir, t, nrm, pixA, enuX, enuY, enuZ);
             vec4  gi = giGround(gM);
@@ -307,7 +315,7 @@ void main()
                     vec4 st = stLight(gM, 1.0);
                     vec3 off = tdSphereOffset(q);
                     if (st.w > 0.0)
-                        cityC = mix(cityC, cityOf(gM, st, tcPlane(off.x * enuX + off.y * enuY + off.z * enuZ) + tcObs.xy, f1, lamp), st.w);
+                        cityC = mix(cityC, cityOf(gM, st, tcPlane(off.x * enuX + off.y * enuY + off.z * enuZ) + tcObs.xy, f1, upS, lamp), st.w);
                 }
 #endif
                 surf += cityC * (L.w * cloud.cityLightsStrength);
