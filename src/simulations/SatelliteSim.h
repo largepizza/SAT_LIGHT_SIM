@@ -5154,6 +5154,8 @@ private:
     // dead / end seconds, the launch records from kLaunchWord0, the pool from kPoolWord0 (sat_orbit.comp LAUNCH_CAP).
     static constexpr uint32_t kLaunchCap = 131072;
     uint32_t poolIdx0() const { return activeSatCount + kLaunchCap; }
+    uint32_t launchSlotsShared() const;
+    uint32_t launchGpuTop_ = kLaunchCap;  // of those, the ones below which every record that is sent stands (launchUpdate)
     uint32_t visibleCapacity() const { return std::max<uint32_t>(activeSatCount, 1u) + kLaunchCap + kPoolCap + kCitySpriteMax; }
     uint32_t kLaunchWord0 = 0;            // first launch-record word
     uint32_t kesslerBufGen = 0;           // bumped whenever kesslerBuf is (re)created (the launch records are re-sent)
@@ -5613,6 +5615,8 @@ private:
         double t0 = 0.0;             // when the first of them came
         double stepUpAt = -1e9, holdUntil = 0.0, backOffS = 3.0;
         int   steps = 0;
+        int   slow = 0;              // readings in a row of twice the budget
+        bool  atFloor = false;       // begun at the lowest scale (again after every change to a full tier)
         bool  stagger = false;       // the orbit pass every second frame (updatePhoneResolution's last resort)
     } phoneRes_;
     void updatePhoneResolution();
@@ -5625,6 +5629,7 @@ private:
     // The frame rate a phone needs now (0: no limit but the setting's): lower while nothing in the view moves.
     void updatePhoneIdle();
     void phoneReport(const VulkanContext &ctx); // a line in the log every 10 s
+    double phoneCoreMs();                       // a fixed piece of arithmetic: longer when the phone has lowered its clock
     struct PhoneReport
     {
         double t0 = 0.0, last = 0.0;
@@ -5643,6 +5648,30 @@ private:
     int phoneComposite() const;
     bool phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const;
     VkPipeline cloudMarchGlowPipeline = VK_NULL_HANDLE;
+    struct PhoneOcc              // sat_occlusion_light.comp -DOCC_KEEP
+    {
+        uint32_t frame = 100;
+        double t = 0.0;
+        glm::dvec3 eye{0.0};
+    } phoneOcc_;
+    // The beams' lines, drawn onto the composite as quads (beam_lines.vert, SatelliteSimPhoneBeams.cpp).
+    bool phoneBeamsShown() const;
+    void recordPhoneBeams(VkCommandBuffer cmd, VulkanContext &ctx);
+    void createPhoneBeams(VulkanContext &ctx);
+    void destroyPhoneBeams(VkDevice device);
+    struct PhoneBeams
+    {
+        VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        VkRenderPass pass = VK_NULL_HANDLE;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        VkFramebuffer fb = VK_NULL_HANDLE;
+        VkImageView depthOf = VK_NULL_HANDLE;   // what the set was made with
+        uint64_t fbGen = 0;
+    } phoneBeams_;
+    uint64_t cloudTargetsGen_ = 0;    // counts the composite's images made anew
     bool phoneBeamSeen_ = false;
     // The satellites near the eye's sky (sat_near.comp), two lists: one in use, one being made over kNearSlices frames.
     static constexpr int kNearSlices = 8;

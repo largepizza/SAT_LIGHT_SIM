@@ -43,7 +43,9 @@ float SatelliteSim::phoneGpuMs() const
     return gpuMsRawTotal;
 }
 
-// Steps of 5% of the screen. The median of 24 frames (or of 1.5 s, at least 5: at half a second a frame 24 were 12 s of a
+// It starts at the lowest scale, and climbs. One frame of half a second, and it is back there at once: a driver ends a job
+// of about two seconds, and the graphics device with it. Three frames in a row of twice the budget count as a median.
+// Else steps of 5% of the screen (several at once while a frame takes under half of what it may). The median of 24 frames (or of 1.5 s, at least 5: at half a second a frame 24 were 12 s of a
 // slide show before the first step down), so a tile that streams in or a hitch moves nothing. Down as soon as
 // it is over 80% of the frame (the rest is the CPU's and the heat's), as far as the model says; up by one step when the
 // step is predicted to fit, and when a step up had to be taken back within 20 s the next try waits twice as long (3 s to
@@ -53,14 +55,42 @@ void SatelliteSim::updatePhoneResolution()
 {
     PhoneRes &r = phoneRes_;
     const float ms = phoneGpuMs();
-    if (!skyTaaWanted() || (debugDisableMask & 262144u) != 0u || ms <= 0.0f)
+    if (!skyTaaWanted() || (debugDisableMask & 262144u) != 0u)
+    {
+        r.atFloor = false;
         return;
+    }
+    const float budget = 0.8f * 1000.0f / std::clamp(dynResTargetFps, 20.0f, 240.0f);
+    const float minS = std::clamp(dynResMinScale, 0.25f, kPhoneScaleMax);
     const double now = nowS();
+    if (!r.atFloor || ms > 500.0f)
+    {
+        r.stagger = r.stagger || r.atFloor;
+        if (r.atFloor && now - r.stepUpAt < 20.0)
+            r.backOffS = std::min(r.backOffS * 2.0, 120.0);
+        r.atFloor = true;
+        if (renderScale > minS + 1e-3f)
+            renderScale = minS, ++r.steps;
+        r.medianMs = dynResGpuMs = ms;
+        r.holdUntil = now + r.backOffS;
+        r.n = -2, r.slow = 0;
+        return;
+    }
+    if (ms <= 0.0f)
+        return;
     if (r.n <= 0)
         r.t0 = now;
     if (r.n >= 0)
         r.ms[r.n % kPhoneResWindow] = ms;
-    if (++r.n < kPhoneResWindow && (r.n < 5 || now - r.t0 < 1.5))
+    r.slow = r.n >= 0 && ms > 2.0f * budget ? r.slow + 1 : 0;
+    if (r.slow >= 3 && renderScale > minS + 1e-3f)
+    {
+        const auto back = [&](int k) { return r.ms[(r.n + kPhoneResWindow - k) % kPhoneResWindow]; };
+        const float last[3] = {back(0), back(1), back(2)};
+        std::copy(last, last + 3, r.ms);
+        r.n = 3, r.slow = 0;
+    }
+    else if (++r.n < kPhoneResWindow && (r.n < 5 || now - r.t0 < 1.5))
         return;
     const int have = std::min(r.n, kPhoneResWindow);
     float sorted[kPhoneResWindow];
@@ -68,11 +98,10 @@ void SatelliteSim::updatePhoneResolution()
     std::nth_element(sorted, sorted + have / 2, sorted + have);
     r.medianMs = dynResGpuMs = sorted[have / 2];
 
-    const float budget = 0.8f * 1000.0f / std::clamp(dynResTargetFps, 20.0f, 240.0f);
     // The last resort, at the lowest scale and still over: the satellites' positions every second frame, as on Low.
     if (r.stagger ? r.medianMs < 0.6f * budget : r.medianMs > budget && renderScale <= dynResMinScale + 1e-3f)
         r.stagger = !r.stagger, r.n = -3;
-    const float minS = std::clamp(dynResMinScale, 0.25f, kPhoneScaleMax), s = std::clamp(renderScale, minS, kPhoneScaleMax);
+    const float s = std::clamp(renderScale, minS, kPhoneScaleMax);
     const auto cost = [&](float to) { return r.medianMs * (0.35f + 0.65f * (to * to) / (s * s)); };
     float to = s;
     if (r.medianMs > budget && s > minS + 1e-3f)
@@ -87,6 +116,8 @@ void SatelliteSim::updatePhoneResolution()
     else if (s < kPhoneScaleMax - 1e-3f && now > r.holdUntil && cost(s + 0.05f) < 0.9f * budget)
     {
         to = s + 0.05f;
+        while (to < kPhoneScaleMax - 1e-3f && cost(to + 0.05f) < 0.5f * budget)
+            to += 0.05f;
         if (now - r.stepUpAt > 60.0)
             r.backOffS = 3.0;
         r.stepUpAt = now;
@@ -152,12 +183,11 @@ bool SatelliteSim::phoneBeamInView(const glm::vec3 &sat, const glm::vec3 &dir) c
 }
 
 // What the half-size composite (cloud_march.comp) can still draw with the clouds off, from here and in this direction:
-// 0 nothing (the pass is skipped, its images cleared once), 1 the aurora and the red airglow, 2 everything it can.
+// 0 nothing (the pass is skipped, its images cleared once), 1 the aurora and the red airglow, 2 everything it can
+// (the breakups' dust, the plumes). The beams' lines are drawn after it (recordPhoneBeams) but for the last.
 int SatelliteSim::phoneComposite() const
 {
     if (!skyNc_ || phoneCullsOff())
-        return 2;
-    if (phoneBeamSeen_ && showBeamDebugRays && cv2BeamLines > 0.0f && (debugDisableMask & 8192u) == 0u)
         return 2;
     const uint32_t *hdr = static_cast<const uint32_t *>(kDustMapped);
     if (hdr && (hdr[1] & 0x80000000u) != 0u)
@@ -450,10 +480,28 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     c.padMask0 = base[p.use];
     vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
     vkCmdDispatchIndirect(cmd, p.args, 16u + 16u * (uint32_t)p.use);
-    c.padMask0 = 0x80000000u | activeSatCount;
-    vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
-    vkCmdDispatch(cmd, (kLaunchCap + kPoolGpu + 63) / 64, 1, 1);
+    // (the launch records in use, a few hundred of 131072; then the meshes' own at the block's end and the Kessler pool)
+    const uint32_t shared = std::min(launchSlotsShared(), launchGpuTop_), last = std::min(launchSlotsShared(), kLaunchCap);
+    const auto records = [&](uint32_t from, uint32_t n) {
+        c.padMask0 = 0x80000000u | (activeSatCount + from);
+        c.satCount = std::min(orbit.satCount, activeSatCount + from + n);
+        vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
+        vkCmdDispatch(cmd, (n + 63) / 64, 1, 1);
+    };
+    if (shared > 0)
+        records(0, shared);
+    records(last, kLaunchCap - last + kPoolGpu);
     return true;
+}
+
+double SatelliteSim::phoneCoreMs()
+{
+    float sink = 1.0f;
+    const auto c0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 100000; ++i)
+        sink = sink * 0.9999f + 1.0f / (1.0f + sink);
+    phoneReport_.sink = sink;
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
 }
 
 // One line every 10 s, for the log a phone's visit leaves (web/MOBILE.md, "Frames"): does it slow down with time, and is it the
@@ -487,12 +535,7 @@ void SatelliteSim::phoneReport(const VulkanContext &ctx)
 #ifdef __EMSCRIPTEN__
     vkw_report(page);
 #endif
-    float sink = 1.0f;
-    const auto c0 = std::chrono::steady_clock::now();
-    for (int i = 0; i < 100000; ++i)
-        sink = sink * 0.9999f + 1.0f / (1.0f + sink);
-    const double core = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
-    r.sink = sink;
+    const double core = phoneCoreMs();
     char b[640];
     int at = std::snprintf(b, sizeof(b),
                            "frames: %.1f min, %.0f in %.1f s, median %.0f ms, worst %.0f; GPU %.0f ms, waited for it %.0f, own work %.0f; "

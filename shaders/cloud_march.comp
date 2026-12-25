@@ -1832,6 +1832,15 @@ float airglowCoverageMask(vec3 dirECEF, float t, vec3 seedOffset) {
 const float kAirglowPolarInnerDeg = 12.0; // full boost within this colatitude of the pole
 const float kAirglowPolarOuterDeg = 45.0; // boost fades to zero by this colatitude
 
+#ifdef SKY_NO_CLOUDS
+// The band's three patterns there: the patches, the coverage, the polar patches (nil outside the polar ramp).
+vec3 airglowPatterns(vec3 rWind) {
+    return vec3(0.6 + 0.4 * warpPerlin3(rWind * kAirglowNoiseFreq + airglowTimeOfs(pc.waveTime) + vec3(0.0, 17.0, -5.0)),
+                airglowCoverageMask(rWind, pc.waveTime, vec3(41.0, -7.0, 12.0)),
+                cloud.airglowPolarGain > 0.0 ? airglowCoverageMask(rWind, pc.waveTime, vec3(-19.0, 53.0, 8.0)) : 0.0);
+}
+#endif
+
 // The band's light in front of everything on the ray (returned) and behind the air the ray crosses (agFar: the
 // caller puts it behind the clouds, x A_total). From under the air (< 100 km) all of it is behind.
 vec3 airglowRedMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
@@ -1867,6 +1876,12 @@ vec3 airglowRedMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
     // One march over the two pieces laid end to end (the same 16 samples, spread by length).
     const int N_AIRGLOW_RED = 16;
     float rSegLen = (lN + lF) / float(N_AIRGLOW_RED);
+#ifdef SKY_NO_CLOUDS
+    // The patterns (a wave of 1600 km) at five of the sixteen samples and straight lines between them, from under the
+    // shell: three noises of eight hashed gradients each were most of a phone's time here.
+    const bool agNodes = lN <= 0.0;
+    vec3 agA = vec3(0.0), agB = vec3(0.0);
+#endif
     vec3  accumAirglowRed = vec3(0.0), accumFar = vec3(0.0);
     for (int i = 0; i < N_AIRGLOW_RED; ++i) {
         float sR       = (float(i) + 0.5) * rSegLen;
@@ -1876,18 +1891,35 @@ vec3 airglowRedMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
         vec3  rDirECEF = normalize(rp.x * enuX + rp.y * enuY + rp.z * enuZ);   // (the Earth's frame: the day gate, the pole)
         float rDayness = clamp((dot(rDirECEF, sunDirECEF) + 0.15) / 0.3, 0.0, 1.0);
         float rNight   = 1.0 - rDayness;
+#ifdef SKY_NO_CLOUDS
+        if (agNodes && (i & 3) == 0) {
+            float sB = (float(min(i + 4, N_AIRGLOW_RED - 1)) + 0.5) * rSegLen;
+            vec3  pB = obsPos + dir * (f0 + sB);
+            agA = i == 0 ? airglowPatterns(airglowWindDir(rDirECEF)) : agB;
+            agB = airglowPatterns(airglowWindDir(normalize(pB.x * enuX + pB.y * enuY + pB.z * enuZ)));
+        }
+#endif
         if (rNight > 0.001) {
+#ifdef SKY_NO_CLOUDS
+            const vec3  agN = agNodes ? mix(agA, agB, float(i & 3) / (i >= 12 ? 3.0 : 4.0)) : airglowPatterns(airglowWindDir(rDirECEF));
+            const float rPatch = agN.x, coverage = agN.y;
+#else
             vec3  rWind  = airglowWindDir(rDirECEF);                    // (the wind's frame: the patterns)
             float rPatch = 0.6 + 0.4 * warpPerlin3(rWind * kAirglowNoiseFreq
                                 + airglowTimeOfs(pc.waveTime) + vec3(0.0, 17.0, -5.0));
 
             float coverage = airglowCoverageMask(rWind, pc.waveTime, vec3(41.0, -7.0, 12.0));
+#endif
             float coverageFactor = mix(1.0, coverage, clamp(cloud.airglowCoverageGain, 0.0, 1.0));
 
             vec3  polePos   = (dot(rDirECEF, kGeomagPoleECEF) > 0.0) ? kGeomagPoleECEF : -kGeomagPoleECEF;
             float colatDeg  = degrees(acos(clamp(dot(rDirECEF, polePos), -1.0, 1.0)));
             float polarRamp = smoothstep(kAirglowPolarOuterDeg, kAirglowPolarInnerDeg, colatDeg);
+#ifdef SKY_NO_CLOUDS
+            float polarPatch = agN.z;
+#else
             float polarPatch = airglowCoverageMask(rWind, pc.waveTime, vec3(-19.0, 53.0, 8.0));
+#endif
             float polarBoost = 1.0 + cloud.airglowPolarGain * polarRamp * polarPatch;
 
             float dzR      = (rh - kAirglowRedPeakM) / kAirglowRedHalfWidthM;
@@ -2380,6 +2412,13 @@ void cullBeamsForTile(vec3 cAxis, float tileHalfAngle, vec3 obsPos) {
             vec3  rayDir = beams[bi].reflectDirENU;
             vec2  groundHit = raySphere(obsPos + satENU, rayDir, R_EARTH);
             float rayLen = (groundHit.x > 0.0) ? min(groundHit.x, kDebugRayMaxLenM) : kDebugRayMaxLenM;
+            // The line shows below 20 km (50 with the shafts off) alone, and only that piece is held against the tile:
+            // toward the horizon every tile was crossed by hundreds of beams in the vacuum above, and each texel looked at
+            // them all. (2 km more: single precision at an orbit's distance.)
+            vec2  topHit = raySphere(obsPos + satENU, rayDir, R_EARTH + (cv2.beam.x > 0.0 ? 22000.0 : 52000.0));
+            if (topHit.y <= 0.0) continue;
+            float s0 = max(topHit.x, 0.0), s1 = min(rayLen, topHit.y);
+            if (s0 >= s1) continue;
 
             // Closest approach of the TILE CENTRE ray to this beam segment — the same solve main()
             // does per texel, run once per workgroup here.
@@ -2389,12 +2428,12 @@ void cullBeamsForTile(vec3 cAxis, float tileHalfAngle, vec3 obsPos) {
             float e = dot(rayDir, w0);
             float den = 1.0 - b * b;
             float s = (den > 1e-6) ? (e - b * d) / den : e;
-            s = clamp(s, 0.0, rayLen);
+            s = clamp(s, s0, s1);
             float t = s * b - d;
-            if (t < 0.0) { t = 0.0; s = clamp(e, 0.0, rayLen); }
+            if (t < 0.0) { t = 0.0; s = clamp(e, s0, s1); }
             float perpDist = length(satENU + rayDir * s - cAxis * t);
 
-            float tFar      = max(length(satENU), length(satENU + rayDir * rayLen));
+            float tFar      = max(length(satENU + rayDir * s0), length(satENU + rayDir * s1));
             float radiusMax = max(kDebugRayRadiusM, tFar * kDebugRayMinAngRad);
             if (perpDist > radiusMax * 4.0 + tFar * tileHalfAngle) continue;
 
@@ -2451,7 +2490,7 @@ void main() {
 #endif
     vec3  obsPos  = observerPos(obsEffH);
 
-#ifndef GLOW_ONLY   // (-DGLOW_ONLY: the aurora and the airglow alone, SatelliteSim::phoneComposite)
+#ifndef GLOW_ONLY
     // Both per-tile culls run BEFORE the out-of-bounds return: they contain barriers, which every
     // thread in the workgroup must reach.
     vec3  tileAxis;
@@ -2620,7 +2659,7 @@ void main() {
     // the beam and aurora code took this shader from 128 to 249 registers.)
     float tSmD = kNoSurfaceT;
     bool  smokeBack = false;
-#ifndef GLOW_ONLY
+#ifndef GLOW_ONLY   // (-DGLOW_ONLY: the aurora and the airglow alone, SatelliteSim::phoneComposite; beams: beam_lines.vert)
     if (dustCount > 0u || (dustPad0 & 0x80000000u) != 0u) {   // (bit 31: the plume bricks, 2026-11-15)
         float oSmF = 0.0, oSmB = 0.0;    // the plumes' opacity as seen in front of / past the cloud's first contact
         // Extinction to the cloud, not to infinity: looking down from above the air, the path to infinity ends in
@@ -2770,7 +2809,13 @@ void main() {
     // (orbit) its march runs from the eye to the top of the air, in front of the clouds, and stays as it was.
     // Not marched at all behind opaque cloud (the aurora's skip above).
     const bool agUnder = obsEffH < 100000.0;   // (= airglowRedMarchCS's kAirglowInnerM)
-    if ((cloud.dbgDisableMask & 16u) == 0u && !(agUnder && max(A_total.r, max(A_total.g, A_total.b)) < 1e-3)) {
+#ifdef SKY_NO_CLOUDS
+    // (from under 100 km the shell's far edge stands within 33 degrees: with the Sun this high it is day along every ray)
+    const bool agDay = agUnder && dot(enuZ, sunDirECEF) > 0.67;
+#else
+    const bool agDay = false;
+#endif
+    if (!agDay && (cloud.dbgDisableMask & 16u) == 0u && !(agUnder && max(A_total.r, max(A_total.g, A_total.b)) < 1e-3)) {
         // (2026-12-15: from above the air its far piece, behind the air the ray crosses, is behind that air's clouds too.)
         vec3 agFar;
         vec3 agRed = airglowRedMarchCS(obsPos, dir, enuX, enuY, enuZ, sunDirECEF, obsEffH, tScene, agFar);

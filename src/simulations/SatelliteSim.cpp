@@ -1652,7 +1652,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         ensurePhoneSky(ctx);
         ensureFullSkyPipelines(ctx);
         ensureCloudsV2Full(ctx);
-        if (!skyApSet && skyApPipeline && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)))
+        if ((!skyApSet || !skyApPipeline) && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)))
             ensureSkyAp(ctx);
     }
     // The sky pipelines are built from the clipmap or the procedural terrain variant (sat_sky*_clip.frag.spv): rebuilt
@@ -4247,7 +4247,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                  fullH == satOrbitLastFullHash;
         const bool lowStagger = canReuseBase && (graphicsPreset == GraphicsPreset::Low || phoneRes_.stagger) && !satOrbitSkippedLast &&
                                 satOrbitCacheFrames >= 2 && cv2BvSites == 0 && std::abs(simDt) > 0.0f &&
-                                std::abs(simDt) <= 0.05f && slowH == satOrbitLastSlowHash &&
+                                std::abs(simDt) <= (phoneRes_.stagger ? 0.12f : 0.05f) && slowH == satOrbitLastSlowHash &&
                                 glm::length(obsDir - satOrbitLastObsDir) < 1e-6f &&
                                 std::abs(obsHeightOffset - satOrbitLastObsH) < 5.0f;
         satOrbitReuse = pausedExact || lowStagger;
@@ -4457,6 +4457,17 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     {
         SatOccPC occPc{};
         occPc.sunDirECI = glm::vec4(sunDirECI, 0.0f);
+        if (phone::active()) // (a quarter of the satellites a frame, the others at their last share: -DOCC_KEEP)
+        {
+            const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
+            const glm::dvec3 eye(obsECI);
+            PhoneOcc &o = phoneOcc_;
+            o.frame += std::abs(t - o.t) > 5.0 || glm::length(eye - o.eye) > 20000.0 ? 500u : 1u; // (a jump: every one anew)
+            occPc.pad[0] = o.frame & 1023u;
+            occPc.pad[1] = phoneCullsOff() || std::abs(t - o.t) > 0.5 ? 1u : 4u;
+            occPc.pad[2] = 12u;
+            o.t = t, o.eye = eye;
+        }
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 occPipeLayout, 0, 1, &occDescSet, 0, nullptr);
         vkCmdPushConstants(cmd, occPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
@@ -4559,7 +4570,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         bmb.size = VK_WHOLE_SIZE;
         vkCmdPipelineBarrier(cmd,
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              0, 0, nullptr, 1, &bmb, 0, nullptr);
     }
     // Barrier: sat_orbit.comp writes beamGlowDomeBuf (C12 follow-up #31) → read THIS frame by
@@ -4730,6 +4741,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                          VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT); // (+ mesh_deferred_light.comp)
+        }
+        if (composite < 2 && phoneBeamsShown())
+        {
+            recordPhoneBeams(cmd, ctx);
+            cloudMarchTargetsClear = false;
         }
     }
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 4);
@@ -9992,6 +10008,7 @@ void SatelliteSim::cleanup(VkDevice device)
     destroyCloudsV2(device);
     vkDestroyPipeline(device, cloudMarchPipeline, nullptr);
     vkDestroyPipeline(device, cloudMarchGlowPipeline, nullptr);
+    destroyPhoneBeams(device);
     vkDestroyPipelineLayout(device, cloudMarchPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, cloudMarchDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, cloudMarchDescLayout, nullptr);
@@ -11925,7 +11942,8 @@ void SatelliteSim::createSatBuffers(VulkanContext &ctx)
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                          VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccListBuf, satOccListMem);
-    ctx.createBuffer(sizeof(GpuSatOccJob) * kMaxOccJobs, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+    ctx.createBuffer(sizeof(GpuSatOccJob) * kMaxOccJobs + (phone::active() ? 4u << 20 : 0u), // (-DOCC_KEEP's words)
+                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccJobBuf, satOccJobMem);
     size_t totalMaskWords = 0;
     for (const SatelliteType &t : satTypes)
@@ -12307,7 +12325,7 @@ void SatelliteSim::createOcclusionPipelines(VulkanContext &ctx)
     // (Not on a phone: an Adreno refuses the shader. No type is marked heavy there, the light one does them all.)
     if (!phone::active())
         makePipe("shaders/sat_occlusion_heavy.comp.spv", occHeavyPipeline);
-    makePipe("shaders/sat_occlusion_light.comp.spv", occLightPipeline);
+    makePipe(phone::active() ? "shaders/sat_occlusion_light_keep.comp.spv" : "shaders/sat_occlusion_light.comp.spv", occLightPipeline);
 }
 
 // ─── uploadSatOrbits ─────────────────────────────────────────────────────────
@@ -13486,7 +13504,8 @@ void SatelliteSim::createCloudMarchResources(VulkanContext &ctx)
     auto createTarget = [&](VkImage &img, VmaAllocation &mem, VkImageView &view)
     {
         ctx.createImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
-                        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                            (phone::active() ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0),   // (recordPhoneBeams)
                         img, mem);
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vci.image = img;
@@ -13495,6 +13514,7 @@ void SatelliteSim::createCloudMarchResources(VulkanContext &ctx)
         vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCreateImageView(ctx.device, &vci, nullptr, &view);
     };
+    ++cloudTargetsGen_;
     createTarget(cloudMarchTargetAImg, cloudMarchTargetAMem, cloudMarchTargetAView);
     createTarget(cloudMarchTargetBImg, cloudMarchTargetBMem, cloudMarchTargetBView);
     cloudMarchTargetsClear = false;   // undefined contents until the first dispatch (or the Potato clear)

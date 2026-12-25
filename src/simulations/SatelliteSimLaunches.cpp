@@ -1155,8 +1155,8 @@ void SatelliteSim::launchInitBlock(bool keepPlanes)
     // The last chunk holds the rocket meshes and the transient selection's slots, the two before it the pads' meshes,
     // the six before those the payload stacks' (2026-10-20).
     // The landing ships' (2026-10-20) one more below the stacks'.
-    for (uint32_t c = kNumChunks - 3 - kStackMeshSlots / kChunk - kShipMeshSlots / kChunk - kArmMeshSlots / kChunk -
-                        kCollMeshSlots / kChunk; c-- > 0;)
+    launchGpuTop_ = launchSlotsShared();
+    for (uint32_t c = launchSlotsShared() / kChunk; c-- > 0;)
         L.freeChunks.push_back(c);
     static_assert(kPadMeshSlots == 2 * kChunk, "the pads' mesh slots: two chunks");
     static_assert(kStackMeshSlots % kChunk == 0, "the stacks' mesh slots: whole chunks");
@@ -6892,6 +6892,12 @@ void SatelliteSim::launchPrewarm()
     Log::line(msg);
 }
 
+// The slots the trains and retirees share; those above are the meshes' and the transient selection's.
+uint32_t SatelliteSim::launchSlotsShared() const
+{
+    return kLaunchCap - 3 * kChunk - kStackMeshSlots - kShipMeshSlots - kArmMeshSlots - kCollMeshSlots;
+}
+
 void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
 {
     FPROF_SCOPE("launchUpdate");
@@ -7601,7 +7607,10 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     }
     L.profAdd(3, pt);
     L.prof[8] += (writeMs - L.prof[8]) / 30.0;
-    L.active = std::any_of(L.slots.begin(), L.slots.end(), [](const SlotInfo &s) { return s.shown; });
+    uint32_t top = launchSlotsShared();
+    while (top > 0 && !L.slots[top - 1].shown) --top;
+    launchGpuTop_ = top;     // (the lowest free slots are handed out first: a few thousand of the 131072 at most)
+    L.active = top > 0 || std::any_of(L.slots.begin() + launchSlotsShared(), L.slots.end(), [](const SlotInfo &s) { return s.shown; });
     L.profAdd(4, pt);
     if (copies.empty())
         return;

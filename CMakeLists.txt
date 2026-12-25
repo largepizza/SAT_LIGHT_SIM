@@ -603,6 +603,10 @@ set(CLOUD_MARCH_GLOW_SPV "${SHADER_OUT_DIR}/cloud_march_nc_glow.comp.spv")   # (
 sat_add_shader(${CLOUD_MARCH_GLOW_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS + GLOW_ONLY variant)"
                DEFINES -DSKY_NO_CLOUDS -DGLOW_ONLY)
 list(APPEND SPV_FILES ${CLOUD_MARCH_NC_SPV} ${CLOUD_MARCH_GLOW_SPV})
+set(SAT_OCC_KEEP_SPV "${SHADER_OUT_DIR}/sat_occlusion_light_keep.comp.spv")   # (a phone: a quarter of the satellites a frame)
+sat_add_shader(${SAT_OCC_KEEP_SPV} "${SHADER_SRC_DIR}/sat_occlusion_light.comp" "Compiling shader: sat_occlusion_light.comp (OCC_KEEP variant)"
+               DEFINES -DOCC_KEEP)
+list(APPEND SPV_FILES ${SAT_OCC_KEEP_SPV})
 
 # The scene meshes' G-buffer pass: sat_mesh.frag -DMESH_GBUF_PASS (SatMeshRenderer, the deferred mesh pipeline).
 foreach(MESH_VARIANT gbuf)

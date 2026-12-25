@@ -255,7 +255,7 @@ const oneCopy = async () => {
       Diag.step('start');
       if (Sat.safe) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=2';
       if (earth) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=1', M.ENV.SATLIGHTSIM_GROUND_CHECK = '0';
-      for (const e of (q.get('env') || '').split(',').filter(Boolean)) { const [k, ...v] = e.split('='); M.ENV[k] = v.length ? v.join('=') : '1'; }
+      for (const e of q.getAll('env').join(',').split(',').filter(Boolean)) { const [k, ...v] = e.split('='); M.ENV[k] = v.length ? v.join('=') : '1'; }
       M.webFiles.mount('/app', index, over);
       M.webFiles.ahead('/app', first);
       FS.mkdirTree('/user');
