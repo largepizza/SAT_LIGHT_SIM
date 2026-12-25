@@ -6982,7 +6982,11 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
                      (float)(std::max(0.1, (double)tm->boundsRadius) / range / pixAngle)};
     };
     std::vector<InstResult> results(jobs.size());
-    parallelFor(jobs.size(), [&](size_t i) { evalInstance(jobs[i], results[i]); });
+    if (phone::active() && jobs.size() <= 64) // (3 us each on a PC: a thread started for 16 of them made the frame wait 0.4 ms)
+        for (size_t i = 0; i < jobs.size(); ++i)
+            evalInstance(jobs[i], results[i]);
+    else
+        parallelFor(jobs.size(), [&](size_t i) { evalInstance(jobs[i], results[i]); });
 
     std::vector<GpuMeshInstance> insts;
     std::vector<int> types;
