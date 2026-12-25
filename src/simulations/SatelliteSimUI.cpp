@@ -3547,10 +3547,14 @@ void SatelliteSim::buildViewerGoneLabel(int view)
 {
     double when = 0.0;
     const int f = viewerGoneFate(&when);
-    if (!f)
+    const bool loading = !f && ctx_ && !meshRenderer.viewerRendered() && meshRenderer.viewerView();
+    if (!f && !loading)
         return;
-    snprintf(viewerGoneBuf_[view & 1], sizeof(viewerGoneBuf_[0]), "%s %s", f == 2 ? "Destroyed" : "Re-entered",
-             fmtUtcReadable(when).c_str());
+    if (loading)
+        snprintf(viewerGoneBuf_[view & 1], sizeof(viewerGoneBuf_[0]), "%s", tx(Txt::NoteViewerLoading));
+    else
+        snprintf(viewerGoneBuf_[view & 1], sizeof(viewerGoneBuf_[0]), "%s %s", f == 2 ? "Destroyed" : "Re-entered",
+                 fmtUtcReadable(when).c_str());
     const char *s = viewerGoneBuf_[view & 1];
     CLAY(CLAY_SIDI(CLAY_STRING("ViewerGone"), (uint32_t)view),
          {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)}, .padding = {10, 10, 6, 6}},

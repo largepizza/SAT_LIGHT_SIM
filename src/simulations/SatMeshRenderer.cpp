@@ -734,12 +734,28 @@ bool SatMeshRenderer::ensureViewerTarget(VulkanContext &ctx, uint32_t w, uint32_
     return true;
 }
 
+#ifdef __EMSCRIPTEN__
+extern "C" int vkwReady(VkPipeline p); // web/vkwgpu/resources.cpp: made? starts it when nobody has
+#endif
+
 void SatMeshRenderer::recordViewer(VkCommandBuffer cmd, const GpuMeshFrame &frame, const GpuMeshInstance &inst,
                                    int typeIdx, VkDescriptorSet probeSet, const GpuMeshInstance *extra,
                                    const int *extraTypes, int nExtra)
 {
     if (!viewerFb)
         return;
+#ifdef __EMSCRIPTEN__
+    // The first model of a visit: a browser compiles these at their first draw (2.4 s on a phone, in which nothing is drawn),
+    // so they are started here and the viewer says "Loading the model" (!viewerRendered) until all of them are back.
+    if (!viewerHasContent)
+    {
+        int left = 0;
+        for (VkPipeline p : {viewerBgPipe, viewerMeshPipe, viewerMarkerPipe, glareSrcMeshPipe, glareFindPipe, glareDrawPipe})
+            left += p && !vkwReady(p);
+        if (left)
+            return;
+    }
+#endif
     memcpy(frameMapped, &frame, sizeof(frame));
     memcpy(instanceMapped, &inst, sizeof(inst)); // viewer = instance slot 0
     vctx_->mirrorDirty(instanceMapped, 0, sizeof(GpuMeshInstance));

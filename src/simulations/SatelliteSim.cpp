@@ -6239,7 +6239,7 @@ void SatelliteSim::recordModelViewer(VkCommandBuffer cmd, float dt)
     // From the viewer's current direction, 60 model radii out (parallax across the model ~1 deg), sun
     // only at full sunlight: the render's Σ L·d²·Ω/π (buildInfoWindow) against the lobe model's
     // intensity for the same pose, sun and observer direction.
-    if (viewerCheckRequested && !viewerGone)
+    if (viewerCheckRequested && !viewerGone && meshRenderer.viewerRendered())
     {
         viewerCheckRequested = false;
         const glm::dvec3 o = glm::normalize(camDir);
