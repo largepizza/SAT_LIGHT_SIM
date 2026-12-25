@@ -172,6 +172,7 @@ void SatelliteSim::setGroundHeld(VulkanContext &ctx, bool held)
     tsLastValid = false;
     tsMissing = giMissing = stMissing = 0;
     keepEyeOverGround(was, cpuTerrainHeightM(obsLatDeg, obsLonDeg));
+    tsGroundNew_ = held;
 #endif
     Log::line(std::string("ground near the eye: ") + (held ? "in" : "released"));
 }

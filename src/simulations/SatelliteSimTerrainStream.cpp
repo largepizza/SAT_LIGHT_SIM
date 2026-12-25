@@ -329,7 +329,7 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
     // (Before its first tile here, the ground as drawn: the CPU's has no relief below the DEM's texel, 1.7 km off on the
     // Jungfraujoch.)
     if (hadGround && !terrainStreamHeightM(obsLatDeg, obsLonDeg, groundWas))
-        groundWas = terrainFrameMapped && (debugDisableMask & 1024u) == 0 ? terrainFrameMapped[1] : cpuTerrainHeightM(obsLatDeg, obsLonDeg);
+        groundWas = terrainFrameMapped && !tsGroundNew_ && (debugDisableMask & 1024u) == 0 ? terrainFrameMapped[1] : cpuTerrainHeightM(obsLatDeg, obsLonDeg);
     bool open = false;
     for (TsTile &t : got)
     {
@@ -394,7 +394,11 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
     if (open)
         tsBarrier(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
     if (hadGround)
-        keepEyeOverGround(groundWas, terrainStreamHeightM(obsLatDeg, obsLonDeg, groundNow) ? groundNow : groundWas);
+    {
+        const bool under = terrainStreamHeightM(obsLatDeg, obsLonDeg, groundNow);
+        keepEyeOverGround(groundWas, under ? groundNow : groundWas);
+        tsGroundNew_ = tsGroundNew_ && !under;
+    }
 
     // The windows' tiles that are here, and the next to ask for: near before far, coarse a little before fine, nothing
     // finer than the clipmap reads at this height, nothing whose window is crossed faster than it could load.
