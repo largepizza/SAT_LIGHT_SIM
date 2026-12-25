@@ -1,6 +1,7 @@
 // AudioSystem.cpp — miniaudio implementation.
 // MINIAUDIO_IMPLEMENTATION must appear in exactly one translation unit.
 // miniaudio pulls in minimp3 and minivorbis automatically; no extra libs needed.
+#include "FrameProfile.h" // (before windows.h and its max)
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
 
@@ -157,6 +158,8 @@ void AudioSystem::cleanup()
         ambienceGroup_ = nullptr;
     }
     if (sfxGroup_) {
+        for (ma_sound* s : keptSfx_) { ma_sound_uninit(s); delete s; }
+        keptSfx_.clear();
         ma_sound_group_uninit(sfxGroup_);
         delete sfxGroup_;
         sfxGroup_ = nullptr;
@@ -473,7 +476,21 @@ void AudioSystem::loadTrack(int idx)
 void AudioSystem::playSfx(const std::string& path)
 {
     if (!initialized_) return;
+    FPROF_SCOPE("audio.playSfx");
     ma_engine_play_sound(engine_, path.c_str(), sfxGroup_);
+}
+
+// Loads a sound playSfx will be asked for and holds on to it: played cold it is opened and decoded inside the click, and in a
+// browser, where a file is fetched when it is first opened, the click's frame waited for the server (70-150 ms on a phone).
+void AudioSystem::keepSfx(const std::string& path)
+{
+    if (!initialized_) return;
+    ma_sound* s = new ma_sound;
+    if (ma_sound_init_from_file(engine_, path.c_str(), MA_SOUND_FLAG_DECODE | MA_SOUND_FLAG_NO_PITCH | MA_SOUND_FLAG_NO_SPATIALIZATION, sfxGroup_, nullptr, s) != MA_SUCCESS) {
+        delete s;
+        return;
+    }
+    keptSfx_.push_back(s);
 }
 
 // ── Volume setters ────────────────────────────────────────────────────────────

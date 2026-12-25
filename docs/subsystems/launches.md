@@ -1821,6 +1821,10 @@ launches follow per-program cadences (no real manifest).
   arrival put it in its slot and k + 1 that replaces it; `LaunchState::satPlane/satPos`, rebuilt with the planes;
   crew stations and Kessler-dead satellites have none). Facts rows (`missionFacts`): coming up, the record's status,
   the climb's progress and arrival, re-entry, a roster satellite's time in its slot, design life used, replacement.
+  - **The panels never plan a launch on the main thread** (2026-12-25): `missionPanelRefresh` (Info window, follow HUD, the phone's
+    Follow section) asks `missionLaunchesReady` first, which hands a satellite's two batches to the Missions window's worker
+    (`LaunchImpl::builtByUpJob`) and keeps the last subject, marked pending, until they are built. Planning them in the frame
+    took 0.5 - 1.2 s on a PC and 1.5 - 2.4 s on a phone: a ship's tower needs nine days of the other ships' towers.
   - **Skipping** (`missionJump`): to `t - lead` (10 s, or 0.45 of the gap to the previous milestone) of the next /
     previous / an indexed milestone, at 1x (pause kept), histories reset like any time jump. `missionAttachAt` keeps
     the selection and Go to on the subject's object at the new time — the rocket (`launchRocketTransient`, the camera

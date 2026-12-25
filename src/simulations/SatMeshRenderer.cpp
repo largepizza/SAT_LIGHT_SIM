@@ -473,6 +473,8 @@ void SatMeshRenderer::setTypeModels(VulkanContext &ctx, const std::vector<TypeMo
     }
     makeDeviceBuffer(ctx, verts.size() * sizeof(SatMeshVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, verts.data(),
                      vertexBuf, vertexMem);
+    for (ShadowKept &s : shadowKept_)
+        s.valid = false; // (drawn with other models)
     makeDeviceBuffer(ctx, idx.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, idx.data(), indexBuf,
                      indexMem);
     makeHostBuffer(ctx, mats.size() * sizeof(GpuSatMeshMaterial), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -670,7 +672,8 @@ void SatMeshRenderer::createPipelines(VulkanContext &ctx)
     // Scene: infinite reverse-Z (SatelliteSim::recordMeshScene builds depth = near / distance), so
     // GREATER and a clear to 0 — meshes from centimetres to a thousand km apart all keep precision.
     // One pass into the 4x G-buffer (sat_mesh.frag's MESH_GBUF_PASS: no lighting, so overdraw is cheap).
-    build("shaders/sat_mesh.vert.spv", "shaders/sat_mesh_gbuf.frag.spv", true, scenePass, kGbufSamples, sceneGbufPipe,
+    build("shaders/sat_mesh.vert.spv",
+          gbufWindowed_ ? "shaders/sat_mesh_gbuf_window.frag.spv" : "shaders/sat_mesh_gbuf.frag.spv", true, scenePass, kGbufSamples, sceneGbufPipe,
           kGbufTargets, VK_COMPARE_OP_GREATER, true, true);
 }
 
@@ -1451,7 +1454,8 @@ void SatMeshRenderer::createDeferred(VulkanContext &ctx)
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pcr;
     vkCreatePipelineLayout(ctx.device, &pli, nullptr, &deferredPipeLayout);
-    const char *files[2] = {"shaders/mesh_deferred_light.comp.spv", "shaders/mesh_refl_gbuf.comp.spv"};
+    const char *files[2] = {gbufWindowed_ ? "shaders/mesh_deferred_light_window.comp.spv" : "shaders/mesh_deferred_light.comp.spv",
+                            gbufWindowed_ ? "shaders/mesh_refl_gbuf_window.comp.spv" : "shaders/mesh_refl_gbuf.comp.spv"};
     VkPipeline *pipes[2] = {&lightPipe, &reflGbufPipe};
     for (int i = 0; i < 2; ++i)
     {
@@ -1593,9 +1597,129 @@ void SatMeshRenderer::writeDeferredDescriptors()
     }
 }
 
-void SatMeshRenderer::destroySceneTarget()
+void SatMeshRenderer::destroyGbuf()
 {
     destroy(device_, sceneFb, vkDestroyFramebuffer);
+    for (int i = 0; i < kGbufTargets; ++i)
+    {
+        destroy(device_, gbufView[i], vkDestroyImageView);
+        destroy(device_, gbuf[i], vkDestroyImage);
+        destroy(device_, gbufMem[i], vmaFreeMem);
+    }
+    destroy(device_, gbufDepthView, vkDestroyImageView);
+    destroy(device_, gbufDepth, vkDestroyImage);
+    destroy(device_, gbufDepthMem, vmaFreeMem);
+    gbufW = gbufH = 0;
+}
+
+// The 4x G-buffer and its framebuffer, w x h; `cmd` puts the images in the layouts the pass and the lighting hold.
+void SatMeshRenderer::makeGbuf(VulkanContext &ctx, VkCommandBuffer cmd, uint32_t w, uint32_t h)
+{
+    destroyGbuf();
+    for (int i = 0; i < kGbufTargets; ++i)
+        makeImage(ctx, w, h, kGbufFormats[i], VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                  kGbufSamples, VK_IMAGE_ASPECT_COLOR_BIT, gbuf[i], gbufMem[i], gbufView[i]);
+    makeImage(ctx, w, h, gbufDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+              kGbufSamples, VK_IMAGE_ASPECT_DEPTH_BIT, gbufDepth, gbufDepthMem, gbufDepthView);
+    VkImageView views[kGbufTargets + 1];
+    for (int i = 0; i < kGbufTargets; ++i)
+        views[i] = gbufView[i];
+    views[kGbufTargets] = gbufDepthView;
+    VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    fci.renderPass = scenePass;
+    fci.attachmentCount = kGbufTargets + 1;
+    fci.pAttachments = views;
+    fci.width = w;
+    fci.height = h;
+    fci.layers = 1;
+    if (vkCreateFramebuffer(ctx.device, &fci, nullptr, &sceneFb) != VK_SUCCESS)
+        throw std::runtime_error("SatMeshRenderer: G-buffer framebuffer");
+    gbufW = w;
+    gbufH = h;
+    for (int i = 0; i < kGbufTargets; ++i)
+        ctx.imageBarrier(cmd, gbuf[i], 0, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.srcAccessMask = 0;
+        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        b.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = gbufDepth;
+        b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
+                             nullptr, 0, nullptr, 1, &b);
+    }
+}
+
+// MESH_WINDOW: the G-buffer over the part of the screen the models cover (`r`) only. At 4 samples of 16 bytes a phone's
+// whole screen is 130 MB, which its GPU clears, writes back and reads each frame however small the model is. The sides
+// come in steps, so a model that comes nearer re-creates it a few times, not every frame: larger at once, smaller when
+// half would have done for kGbufKeep frames. A re-creation is no wait in a browser (its objects live until the GPU is done).
+void SatMeshRenderer::fitGbuf(VkCommandBuffer cmd, const VkRect2D &r)
+{
+    static constexpr uint32_t kSides[] = {256u, 384u, 512u, 768u, 1024u, 1536u, 2048u};
+    static constexpr int kGbufKeep = 90;
+    auto side = [](uint32_t need, uint32_t full) {
+        for (uint32_t s : kSides)
+            if (s >= need && s < full)
+                return s;
+        return full;
+    };
+    // (the first pixel is a multiple of 8: a pixel quad, and so every derivative, is the full screen's)
+    const uint32_t ox = (uint32_t)r.offset.x & ~7u, oy = (uint32_t)r.offset.y & ~7u;
+    uint32_t w = gbufWindowOff_ ? sceneW : side((uint32_t)r.offset.x - ox + r.extent.width, sceneW);
+    uint32_t h = gbufWindowOff_ ? sceneH : side((uint32_t)r.offset.y - oy + r.extent.height, sceneH);
+    gbufWantW_ = std::max(gbufWantW_, w);
+    gbufWantH_ = std::max(gbufWantH_, h);
+    const bool grow = w > gbufW || h > gbufH;
+    if (!grow && ++gbufFrames_ >= kGbufKeep)
+    {
+        const bool shrink = (uint64_t)gbufWantW_ * gbufWantH_ * 2u <= (uint64_t)gbufW * gbufH;
+        w = shrink ? gbufWantW_ : gbufW;
+        h = shrink ? gbufWantH_ : gbufH;
+        gbufFrames_ = 0;
+        gbufWantW_ = gbufWantH_ = 0;
+    }
+    else
+    {
+        w = std::max(w, gbufW);
+        h = std::max(h, gbufH);
+    }
+    if (w != gbufW || h != gbufH)
+    {
+#ifndef __EMSCRIPTEN__
+        vctx_->drainFrames(); // (another frame may still use the old one; the pass of this one is not recorded yet)
+#endif
+        makeGbuf(*vctx_, cmd, w, h);
+        writeGbufDescriptors();
+        gbufFrames_ = 0;
+        gbufWantW_ = gbufWantH_ = 0;
+        ++gbufBuilds_;
+    }
+    gbufX = gbufW >= sceneW ? 0u : ox;
+    gbufY = gbufH >= sceneH ? 0u : oy;
+}
+
+void SatMeshRenderer::writeGbufDescriptors()
+{
+    VkDescriptorImageInfo g[kGbufTargets + 1];
+    VkWriteDescriptorSet w[kGbufTargets + 1];
+    for (int i = 0; i <= kGbufTargets; ++i)
+    {
+        g[i] = {nearestSampler, i < kGbufTargets ? gbufView[i] : gbufDepthView,
+                i < kGbufTargets ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                 : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+        w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, deferredSet, i < kGbufTargets ? (uint32_t)i : 4u, 0, 1,
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &g[i], nullptr, nullptr};
+    }
+    vkUpdateDescriptorSets(device_, kGbufTargets + 1, w, 0, nullptr); // (fitGbuf has drained the frames where it must)
+}
+
+void SatMeshRenderer::destroySceneTarget()
+{
     destroy(device_, reflFb, vkDestroyFramebuffer);
     destroy(device_, sceneReflGViewH, vkDestroyImageView);
     destroy(device_, sceneReflG, vkDestroyImage);
@@ -1615,15 +1739,7 @@ void SatMeshRenderer::destroySceneTarget()
     destroy(device_, sceneColorMem, vmaFreeMem);
     destroy(device_, sceneDistMem, vmaFreeMem);
     destroy(device_, sceneDisplayMem, vmaFreeMem);
-    for (int i = 0; i < kGbufTargets; ++i)
-    {
-        destroy(device_, gbufView[i], vkDestroyImageView);
-        destroy(device_, gbuf[i], vkDestroyImage);
-        destroy(device_, gbufMem[i], vmaFreeMem);
-    }
-    destroy(device_, gbufDepthView, vkDestroyImageView);
-    destroy(device_, gbufDepth, vkDestroyImage);
-    destroy(device_, gbufDepthMem, vmaFreeMem);
+    destroyGbuf();
     sceneW = sceneH = 0;
     reflDiv = 0;
     reflW = reflH = 0;
@@ -1659,24 +1775,6 @@ bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t
               reflCloud, reflCloudMem, reflCloudViewH);
     makeImage(ctx, rw, rh, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | store,
               VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_ASPECT_COLOR_BIT, reflRad, reflRadMem, reflRadView);
-    for (int i = 0; i < kGbufTargets; ++i)
-        makeImage(ctx, w, h, kGbufFormats[i], VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                  kGbufSamples, VK_IMAGE_ASPECT_COLOR_BIT, gbuf[i], gbufMem[i], gbufView[i]);
-    makeImage(ctx, w, h, gbufDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-              kGbufSamples, VK_IMAGE_ASPECT_DEPTH_BIT, gbufDepth, gbufDepthMem, gbufDepthView);
-    VkImageView views[kGbufTargets + 1];
-    for (int i = 0; i < kGbufTargets; ++i)
-        views[i] = gbufView[i];
-    views[kGbufTargets] = gbufDepthView;
-    VkFramebufferCreateInfo fci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-    fci.renderPass = scenePass;
-    fci.attachmentCount = kGbufTargets + 1;
-    fci.pAttachments = views;
-    fci.width = w;
-    fci.height = h;
-    fci.layers = 1;
-    if (vkCreateFramebuffer(ctx.device, &fci, nullptr, &sceneFb) != VK_SUCCESS)
-        throw std::runtime_error("SatMeshRenderer: G-buffer framebuffer");
     VkFramebufferCreateInfo rfci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     rfci.renderPass = reflPass;
     rfci.attachmentCount = 1;
@@ -1702,22 +1800,8 @@ bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t
         VkImageSubresourceRange rng{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(cmd, img, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rng);
     }
-    for (int i = 0; i < kGbufTargets; ++i)
-        ctx.imageBarrier(cmd, gbuf[i], 0, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-    {
-        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        b.srcAccessMask = 0;
-        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        b.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        b.image = gbufDepth;
-        b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
-                             nullptr, 0, nullptr, 1, &b);
-    }
+    // (a windowed one is made at the size it needs by the first pass: fitGbuf)
+    makeGbuf(ctx, cmd, gbufWindowed_ ? 1u : w, gbufWindowed_ ? 1u : h);
     ctx.endOneTimeCommands(cmd);
     sceneFresh = true;
     sceneRectPrev = {};
@@ -1757,14 +1841,33 @@ void SatMeshRenderer::recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame
             if (x1 > x0 && y1 > y0)
                 cur = {{x0, y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}};
         }
-        sceneRectLit = sceneFresh && cur.extent.width ? full : rectUnion(cur, sceneRectPrev);
+        // (a windowed G-buffer is cleared whole by every pass, and the outputs were when they were made)
+        sceneRectLit = sceneFresh && cur.extent.width && !gbufWindowed_ ? full : rectUnion(cur, sceneRectPrev);
         sceneRectPrev = cur;
         sceneLit = cur.extent.width != 0;
         if (sceneRectLit.extent.width == 0)
             return;
         sceneFresh = false;
+        if (gbufWindowed_ && sceneLit)
+            fitGbuf(cmd, cur);
     }
-    memcpy(sceneFrameMapped, &frame, sizeof(frame));
+    if (gbufWindowed_)
+    {
+        // The projection cropped to the window (a viewport that starts off its target is not legal in every browser),
+        // and the window's first pixel for the shaders (MESH_WINDOW).
+        GpuMeshFrame f = frame;
+        const double sx = (double)sceneW / gbufW, sy = (double)sceneH / gbufH;
+        const double tx = sx - 1.0 - 2.0 * gbufX / gbufW, ty = sy - 1.0 - 2.0 * gbufY / gbufH;
+        for (int c = 0; c < 4; ++c)
+        {
+            f.viewProj[c][0] = (float)(sx * frame.viewProj[c][0] + tx * frame.viewProj[c][3]);
+            f.viewProj[c][1] = (float)(sy * frame.viewProj[c][1] + ty * frame.viewProj[c][3]);
+        }
+        f.marker1 = glm::vec4((float)gbufX, (float)gbufY, 0.0f, 0.0f);
+        memcpy(sceneFrameMapped, &f, sizeof(f));
+    }
+    else
+        memcpy(sceneFrameMapped, &frame, sizeof(frame));
     if (n)
         memcpy(static_cast<char *>(instanceMapped) + 2 * sizeof(GpuMeshInstance), insts.data(),
                n * sizeof(GpuMeshInstance)); // slots 2.. (0 = viewer, 1 = check)
@@ -1806,15 +1909,20 @@ void SatMeshRenderer::recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame
     VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rbi.renderPass = scenePass;
     rbi.framebuffer = sceneFb;
-    rbi.renderArea = sceneRectLit;
+    // The pixels to draw, in the G-buffer's own coordinates.
+    const VkRect2D area = !gbufWindowed_ ? sceneRectLit : VkRect2D{{0, 0}, {gbufW, gbufH}};
+    rbi.renderArea = area;
     rbi.clearValueCount = kGbufTargets + 1;
     rbi.pClearValues = clears;
     vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     if (sceneLit)
     {
-        VkViewport vp{0.0f, 0.0f, (float)sceneW, (float)sceneH, 0.0f, 1.0f};
+        VkViewport vp{0.0f, 0.0f, (float)gbufW, (float)gbufH, 0.0f, 1.0f};
         vkCmdSetViewport(cmd, 0, 1, &vp);
-        vkCmdSetScissor(cmd, 0, 1, &sceneRectLit);
+        VkRect2D sc = area;
+        if (gbufWindowed_)
+            sc = {{sceneRectPrev.offset.x - (int32_t)gbufX, sceneRectPrev.offset.y - (int32_t)gbufY}, sceneRectPrev.extent};
+        vkCmdSetScissor(cmd, 0, 1, &sc);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout, 0, 1, &descSetScene, 0, nullptr);
         VkDeviceSize off = 0;
         vkCmdBindVertexBuffers(cmd, 0, 1, &vertexBuf, &off);
@@ -2258,6 +2366,70 @@ void SatMeshRenderer::recordShadowMaps(VkCommandBuffer cmd, const GpuMeshFrame &
         M[3] = glm::vec4((-glm::dot(L.hc, L.X) - L.ctr.x) / W, (-glm::dot(L.hc, L.Y) - L.ctr.y) / W, zHi / range, 1.0f);
         d.shadowVP[k] = M;
         d.shadowInfo[k] = glm::vec4(2.0f * W / (float)L.mapN, range, (float)L.mapN / (float)kShadowMapSize, 1.0f);
+
+        // The layer as it was drawn before, where nothing in it has moved: read through the hero's pose of now.
+        ShadowKept &kept = shadowKept_[k];
+        if (!shadowKeep_)
+            kept.valid = false;
+        else
+        {
+            const GpuMeshInstance hero = mapped[L.hero];
+            const glm::mat3 HR(glm::vec3(hero.rot[0]), glm::vec3(hero.rot[1]), glm::vec3(hero.rot[2]));
+            const glm::mat3 HRt = glm::transpose(HR);
+            const glm::vec3 Sb = HRt * S, Xb = HRt * L.X;
+            std::vector<ShadowBody> bodies(casters.size() + 1);
+            const float texel = 2.0f * W / (float)L.mapN;
+            // (the Sun's turn moves a shadow by the depth it falls through at most)
+            bool same = kept.valid && kept.W == W && kept.mapN == L.mapN && kept.bodies.size() == bodies.size() &&
+                        glm::length(kept.ctr - L.ctr) < 0.5f * texel && glm::length(Xb - kept.X) * W < 0.5f * texel;
+            const float turn = same ? glm::length(Sb - kept.S) * std::min(range, kept.range) : 0.0f;
+            for (size_t c = 0; c < bodies.size(); ++c)
+            {
+                const uint32_t j = c ? casters[c - 1].i : (uint32_t)L.hero;
+                const GpuMeshInstance in = mapped[j];
+                ShadowBody &b = bodies[c];
+                b.type = types[j];
+                b.same = {in.trans[0].w, in.earthShC.z, (float)in.firstMaterial, (float)in.firstComponent};
+                const glm::vec3 o = c ? glm::vec3(in.origin) - glm::vec3(hero.origin) : glm::vec3(0.0f);
+                for (int g = 0; g < 4; ++g)
+                {
+                    b.R[g] = HRt * glm::mat3(glm::vec3(in.rot[g * 3]), glm::vec3(in.rot[g * 3 + 1]), glm::vec3(in.rot[g * 3 + 2]));
+                    b.t[g] = HRt * (o + glm::vec3(in.trans[g]) - glm::vec3(hero.trans[0]));
+                }
+                if (!same)
+                    continue;
+                const ShadowBody &was = kept.bodies[c];
+                same = was.type == b.type && was.same == b.same;
+                const TypeMesh *tm = typeMesh(b.type);
+                const float arm = tm->boundsRadius + glm::length(tm->boundsCenter);
+                for (int g = 0; g < 4 && same; ++g)
+                {
+                    const glm::mat3 dR = b.R[g] - was.R[g];
+                    const float swing = std::sqrt(glm::dot(dR[0], dR[0]) + glm::dot(dR[1], dR[1]) + glm::dot(dR[2], dR[2]));
+                    same = turn + glm::length(b.t[g] - was.t[g]) + 2.0f * swing * arm <= kShadowKeepTexels * texel;
+                }
+            }
+            const glm::dmat3 R(HR);
+            glm::dmat4 B(R); // the hero's body frame -> the world
+            B[3] = glm::dvec4(glm::dvec3(hero.origin) + glm::dvec3(hero.trans[0]), 1.0);
+            if (same)
+            {
+                d.shadowVP[k] = glm::mat4(kept.M * glm::inverse(B));
+                d.shadowInfo[k].y = kept.range;
+                ++shadowKeptLayers_;
+                continue;
+            }
+            kept.valid = true;
+            kept.S = Sb;
+            kept.X = Xb;
+            kept.W = W;
+            kept.range = range;
+            kept.ctr = L.ctr;
+            kept.mapN = L.mapN;
+            kept.M = glm::dmat4(M) * B;
+            kept.bodies = std::move(bodies);
+            ++shadowDrawnLayers_;
+        }
 
         VkClearValue clear{};
         clear.depthStencil = {1.0f, 0};

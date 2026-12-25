@@ -2932,14 +2932,7 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                                                                tx(Txt::OptModelTechnical), tx(Txt::OptdView), tx(Txt::OptPhotometryCheck), tx(Txt::OptMission)};
     // MISSION (2026-10-20): the viewed object's launch timeline, refreshed 4x a second or when the object changes.
     {
-        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        if (wall - infoMissionWall_ > 0.25 || infoMissionIdx_ != viewerSatIndex)
-        {
-            infoMissionWall_ = wall;
-            infoMissionIdx_ = viewerSatIndex;
-            if (!tracked || !missionSubjectOfIndex(viewerSatIndex, infoMission_))
-                infoMission_ = MissionSubject{};
-        }
+        missionPanelRefresh(infoMission_, tracked ? viewerSatIndex : -1);
     }
     int msJumpIdx = -1, msJumpDir = 0; // a MISSION skip, applied after the layout
     static const char *kSatLabels[kViewerSatRows] = {tx(Txt::OptType), tx(Txt::OptModel), tx(Txt::OptSize), tx(Txt::OptMesh)};
@@ -3219,9 +3212,9 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                                     }
                                     uiDataList("InfoStatusKV", 0, rows, infoStatusCount); });
                     // ── MISSION: the launch timeline (rockets, boosters, trains, retirees, satellites in operations) ──
-                    if (infoMission_.ok)
+                    if (infoMission_.s.ok)
                         infoSection(kInfoMission, [&]()
-                                    { buildMissionTimeline(inp, ui, infoMission_, lw, msJumpIdx, msJumpDir); });
+                                    { buildMissionTimeline(inp, ui, infoMission_.s, lw, msJumpIdx, msJumpDir); });
                     infoSection(kInfoBright, [&]()
                                 {
                                     UIDataRow rows[kViewerPhotRows]{};
@@ -3336,17 +3329,17 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
         },
         [&]()
         { buildViewTitleIcons(inp, ui, false); }, isSelected);
-    if ((msJumpIdx >= 0 || msJumpDir != 0) && infoMission_.ok)
+    if ((msJumpIdx >= 0 || msJumpDir != 0) && infoMission_.s.ok)
     {
         // Selecting the viewed object first (so the skip carries it), unless Go to rides it already.
-        if (!infoMission_.followed && selectedSatIndex != viewerSatIndex && !viewTransient)
+        if (!infoMission_.s.followed && selectedSatIndex != viewerSatIndex && !viewTransient)
             selectSatellite(viewerSatIndex);
         std::string m;
-        const bool ok = missionJump(infoMission_, msJumpDir, msJumpIdx, m);
+        const bool ok = missionJump(infoMission_.s, msJumpDir, msJumpIdx, m);
         snprintf(screenshotToastText, sizeof(screenshotToastText), "%s", m.c_str());
         screenshotToastTimer = ok ? 2.5f : 3.0f;
         screenshotToastWarn = !ok;
-        infoMissionWall_ = -1e300;
+        infoMission_.wall = -1e300;
     }
 }
 
@@ -3858,20 +3851,14 @@ void SatelliteSim::buildFollowHud(const UIInput &inp, UIRenderer &ui)
         // A launch object (a rocket, its booster, a train member, a retiree, a satellite with a launch on record): its
         // mission's milestones (2026-10-20). Skips keep Go to on the object at the new time.
         {
-            const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-            if (wall - followMissionWall_ > 0.25)
-            {
-                followMissionWall_ = wall;
-                if (!missionSubjectOfIndex(followSatIndex, followMission_))
-                    followMission_ = MissionSubject{};
-                followMission_.followed = true;
-            }
-            if (followMission_.ok)
+            missionPanelRefresh(followMission_, followSatIndex);
+            followMission_.s.followed = true;
+            if (followMission_.s.ok)
             {
                 const double now = (double)simDayJ2000 * 86400.0 + simSecInDay;
                 const MissionMilestone *nx = nullptr;
                 bool anyPrev = false;
-                for (const MissionMilestone &m : followMission_.ms)
+                for (const MissionMilestone &m : followMission_.s.ms)
                 {
                     if (!nx && m.t - m.lead > now + 0.5)
                         nx = &m;
@@ -3904,11 +3891,11 @@ void SatelliteSim::buildFollowHud(const UIInput &inp, UIRenderer &ui)
     if (followMsDir != 0)
     {
         std::string m;
-        const bool ok = missionJump(followMission_, followMsDir, -1, m);
+        const bool ok = missionJump(followMission_.s, followMsDir, -1, m);
         snprintf(screenshotToastText, sizeof(screenshotToastText), "%s", m.c_str());
         screenshotToastTimer = ok ? 2.5f : 3.0f;
         screenshotToastWarn = !ok;
-        followMissionWall_ = -1e300;
+        followMission_.wall = -1e300;
     }
 }
 

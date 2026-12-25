@@ -19,6 +19,7 @@
 #endif
 #include <glm/glm.hpp>
 
+#include "../Phone.h"
 #include "SatMesh.h"
 
 #include <algorithm>
@@ -282,6 +283,8 @@ public:
     };
     uint32_t shadowLayersLast() const { return shadowLayersUsed; } // layers drawn by the last recordScene
     uint32_t shadowDrawsLast() const { return shadowDrawsUsed; }   // instance draws into them
+    glm::uvec2 shadowKeptDrawn() const { return {shadowKeptLayers_, shadowDrawnLayers_}; } // layers kept, layers drawn so far
+    void setShadowKeep(bool on) { shadowKeep_ = on; }
     static constexpr int kGbufTargets = 3;
     static constexpr VkSampleCountFlagBits kGbufSamples = VK_SAMPLE_COUNT_4_BIT; // (4x is in every device's limits)
     static constexpr int kProbeCubes = 8; // = SatEnvProbes::kProbes
@@ -347,6 +350,9 @@ public:
     static constexpr uint32_t kAccelStride = 4 + kAccelMaxOcc * 5 + kAccelGrid * kAccelGrid / 2; // uvec4s
     static constexpr uint32_t kAccelSlots = 66;              // 0 viewer, 1 check, 2.. the scene
     uint32_t accelLastScene() const { return accelSceneUsed; }
+    glm::uvec4 gbufWindow() const { return {gbufX, gbufY, gbufW, gbufH}; } // where on the screen, and its size
+    uint32_t gbufBuilds() const { return gbufBuilds_; }
+    void setGbufWindow(bool on) { gbufWindowOff_ = !on; } // (phones; off = the whole screen)
 
 private:
     VkDevice device_ = VK_NULL_HANDLE;
@@ -457,6 +463,17 @@ private:
     VkImageView gbufView[kGbufTargets] = {}, gbufDepthView = VK_NULL_HANDLE;
     VkFormat gbufDepthFormat = VK_FORMAT_D32_SFLOAT;
     VkFramebuffer sceneFb = VK_NULL_HANDLE;
+    // The G-buffer's size and its first pixel on the screen: the scene's own and 0, or on a phone (fitGbuf) a window over
+    // the models.
+    uint32_t gbufW = 0, gbufH = 0, gbufX = 0, gbufY = 0;
+    const bool gbufWindowed_ = phone::active();
+    bool gbufWindowOff_ = false; // (a test: the window is the whole screen)
+    uint32_t gbufWantW_ = 0, gbufWantH_ = 0, gbufBuilds_ = 0;
+    int gbufFrames_ = 0;
+    void destroyGbuf();
+    void makeGbuf(VulkanContext &ctx, VkCommandBuffer cmd, uint32_t w, uint32_t h);
+    void fitGbuf(VkCommandBuffer cmd, const VkRect2D &r);
+    void writeGbufDescriptors();
     VkSampler nearestSampler = VK_NULL_HANDLE;
     bool sceneFresh = true;      // the G-buffer has never been cleared: the next pass takes the whole frame
     bool sceneLit = false;       // this frame has meshes (recordScene drew them)
@@ -496,6 +513,28 @@ private:
     VkImageView shadowArrayView = VK_NULL_HANDLE, shadowLayerView[kMaxShadowHeroes] = {};
     VkFramebuffer shadowFb[kMaxShadowHeroes] = {};
     uint32_t shadowLayersUsed = 0, shadowDrawsUsed = 0;
+    // A phone keeps a layer as it is while nothing in it has moved by more than kShadowKeepTexels of its texels, as seen
+    // from the hero's body (a satellite's Sun and joints turn 0.06 degrees a second): what it was drawn with.
+    static constexpr float kShadowKeepTexels = 0.2f;
+    struct ShadowBody // an instance in a layer, its groups' poses in the hero's body frame
+    {
+        int type = -1;
+        glm::vec4 same{0.0f}; // what must be the same: the build date, the unfolding, the materials, the components
+        glm::mat3 R[4];
+        glm::vec3 t[4];
+    };
+    struct ShadowKept
+    {
+        bool valid = false;
+        glm::vec3 S{0.0f}, X{0.0f}; // the Sun's direction and the map's own axis, in the hero's body frame
+        float W = 0.0f, range = 0.0f;
+        glm::vec2 ctr{0.0f};
+        uint32_t mapN = 0;
+        glm::dmat4 M{1.0};     // the hero's body frame -> the layer's clip space
+        std::vector<ShadowBody> bodies; // the hero first
+    } shadowKept_[kMaxShadowHeroes];
+    uint32_t shadowKeptLayers_ = 0, shadowDrawnLayers_ = 0; // since the start
+    bool shadowKeep_ = phone::active();
     void createShadowPass(VulkanContext &ctx);
     void ensureShadowMaps(VulkanContext &ctx); // the 16 MB array, made with the first scene target
     // Plans and draws the frame's layers; sets the sampled layer of each instance (mapped[i].trans[3].w) and

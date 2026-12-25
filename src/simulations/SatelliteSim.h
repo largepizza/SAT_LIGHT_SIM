@@ -4515,9 +4515,16 @@ private:
     uint16_t msAttachM = 0;
     bool msAttachSel = false, msAttachFollow = false;
     int msAttachTries = 0, msAttachFallback = -1;
-    MissionSubject infoMission_, followMission_; // the Info window's MISSION section, the follow HUD (refreshed 4x a s)
-    double infoMissionWall_ = -1e300, followMissionWall_ = -1e300;
-    int infoMissionIdx_ = -2;
+    struct MissionPanel                        // a panel's mission: refreshed 4x a second, its launches built off the frame
+    {
+        MissionSubject s;
+        double wall = -1e300;
+        int idx = -2;
+        bool pending = false;                  // its launches are being built
+    };
+    MissionPanel infoMission_, followMission_; // the Info window's MISSION section, the follow HUD
+    void missionPanelRefresh(MissionPanel &p, int satIndex);
+    bool missionLaunchesReady(int satIndex, uint64_t &want);
     bool hovFollowMsPrev = false, hovFollowMsNext = false;
     void buildMissionTimeline(const UIInput &inp, UIRenderer &ui, const MissionSubject &s, float lw, int &jumpIdx,
                               int &jumpDir); // the Info window's MISSION section body (SatelliteSimUI.cpp)
@@ -11097,6 +11104,10 @@ private:
     void touchOrbit(const glm::vec2 &dPx);
     void touchTap(const glm::vec2 &p, double now);
     void touchLongPress(const glm::vec2 &p);
+    void touchAsk(bool press, const glm::vec2 &p, double now);
+    void touchAnswer();
+    void touchTapped(const glm::vec2 &p, double now);
+    void touchPressed(const glm::vec2 &p, const glm::dvec3 &ray);
     void touchGyro(float dt);
     std::string touchPick(const glm::vec2 &p);
     // A tap's reach while the pick functions run for one (their coordinates are CSS pixels then); null for a mouse.
@@ -12245,6 +12256,21 @@ private:
     // One-shot: copies satVisibleBuf back to a transient host-visible staging buffer and scans it
     // for the nearest on-screen visible satellite to (clickX, clickY). Returns -1 if none hit.
     int pickSatelliteAt(float clickX, float clickY, float screenW, float screenH);
+    // The visible list read back for a pick (beside pickSatelliteAt).
+    struct PickList
+    {
+        enum class At { None, Asked, Sent, Here } at = At::None;
+        VkBuffer buf = VK_NULL_HANDLE, of = VK_NULL_HANDLE;
+        VmaAllocation mem = VK_NULL_HANDLE;
+        uint32_t count = 0, sats = 0;
+        uint64_t frame = 0;
+    } pickList_;
+    bool pickListMake(VulkanContext &ctx);
+    void pickListCopy(VkCommandBuffer cmd);
+    void pickListRecord(VkCommandBuffer cmd, VulkanContext &ctx);
+    void pickListDrop();
+    bool pickListAsk();
+    bool pickListHere();
     void formatSelectedSatInfo(); // fills selectedSatInfoBuf from satOrbits[selectedSatIndex]; call when selection changes
     // (2026-12-15) each frame: the followed / selected roster satellite's " (dead)" in followLabel and selInfoLine[0]
     // follows the time (a rewind past its death takes it off, playing past it puts it on: issue_20261215_200601)

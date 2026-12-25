@@ -196,7 +196,8 @@ settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed ter
 - The launches' element rows are made on first use (63 MB as one table), and Kessler's world is not computed before it is
   needed: a week of app time before the storm, or a break-up the visitor asks for (67 MB, and the work).
 - The roster and Kessler's world are made once, not twice (`applyConstMitigation` before `buildOrbits`).
-- Models at their full-resolution targets (4x MSAA, 200 MB at 1080x2126): made when the first model is in view, given back
+- Models at their full-resolution targets (4x MSAA, 200 MB at 1080x2126, of which 130 are the G-buffer's samples: those only where
+  the models are, "The models' G-buffer" below): made when the first model is in view, given back
   after 10 s without one (`meshIdleS`). A reflector 1.5 pixels wide in the sky counts as one.
 - `sat_occlusion_heavy.comp` is not built on a phone: the S22's driver fails on it. Its types take the ordinary shader.
 - The launches' first 4,888 batches are built behind the running app, the most urgent first, not during loading.
@@ -375,6 +376,16 @@ phone never compiled; undo with `knockout -<name>`.
   (0.2 rad wider); without it the pass keeps to the airglow, one march a pixel: marched at 25 corners of a 16 x 16 group in shared
   memory, with a second copy of the march for the groups at an edge, it was slower on the S22 (the pass 139-241 ms against 4-12). Down to
   a Sun of 8 degrees below the horizon there is no pass at all without an aurora.
+- **The models' G-buffer** (`SatMeshRenderer::fitGbuf`) holds four samples of 16 bytes: a whole upright screen of it is 128 MB that the GPU
+  writes and reads back every frame, however small the model. It is a window over the models instead (4 MB for one 60 pixels long): the
+  projection is cropped to it, and three shaders built with `-DMESH_WINDOW` add its first pixel (`marker1.xy`; a multiple of 8, or the
+  derivatives and the dither would be others). The lighting writes the same full-size pictures as before, so nothing after it knows.
+  Its sides come in steps, up at once, down when half would have done for 90 frames. The rectangle has to be tight for this: each
+  model's sphere across and up the screen, those beside the view left out, or the ring around a Starmind satellite makes it the whole
+  screen. Models spread over the view still do. `gpu models <m> window=0` is the whole screen; `boot.js` compiles the three ahead by name.
+- **A model's shadow map is kept** while nothing in it has moved by more than a fifth of its texels, seen from the satellite's body
+  (`shadowKept_`): the Sun and the joints turn 0.06 degrees a second. At 1x one frame in 8 (the model fills the screen) to 15 draws it, with the clock stopped none.
+  `gpu models <m> keep=0` draws it every frame.
 - **The lamps' cells under the picture** (`city_sprites_phone.comp`, `phoneCityBlocks`, `gpu lamps`): a cell is dropped by its place before any
   texture is read, and the groups that hold no such cell are not dispatched. Over water the wedge is that of the
   picture enlarged by water_points.comp's own `reach`: four slopes of the waves, so a rough sea can need the whole circle.
@@ -400,6 +411,17 @@ phone never compiled; undo with `knockout -<name>`.
 - **Uploads**: one `writeBuffer` a submit for all small ones (`vkwgpu`'s stage buffer).
 - **A pass that takes a phone past ~2 s loses the device.** The layer cuts the sky into bands after a frame over 200 ms (`inBands`), each its own
   submit.
+- **Nothing the interface asks for may stop a frame** (the owner's log of 2026-12-25: single frames of 1.5 and 2.4 s on the way to a satellite,
+  70 - 150 ms at the first tap that made a sound, 100 - 450 ms at a tap on the sky):
+  - *A satellite's mission rows* (the Follow section, the Info window) need the launch that brought it and the one that replaces it, and a
+    landing on a tower needs nine days of the other ships' towers. They are planned on the Missions window's own worker thread
+    (`missionLaunchesReady`, `LaunchImpl::builtByUpJob`); the panel shows what it has, its two step buttons dimmed, until they are there.
+    On the PC the frame fell from 510 - 1220 ms to 8. (`launch.planTower` calls itself, so its sum in a log is far more than the time it took.)
+  - *The sounds of the interface* are fetched with the start's small files (`web/page/first.json`) and held decoded (`AudioSystem::keepSfx`):
+    the audio library has no threads in a browser and opened the file, over the network, inside the first click.
+  - *A tap* needs the list of what is on the screen, which only the GPU has. It is asked for (`pickListAsk`), copied by the next
+    frame's commands and read when that frame is done; the tap is then judged with the camera as it was under the finger
+    (`t.asked`, `SatelliteSimTouch.cpp`). Before, the program stood still until the GPU had finished everything.
 - **The program's own work**: `fprof` reads the clock hundreds of times a frame, and in a browser each read is a call out of wasm; it is silent
   unless the page is traced or `gpu` / `perf` asks (`fprof::quiet`). Ambient voices start two at a time: a dozen at once in the first
   frame took every worker of the thread pool.

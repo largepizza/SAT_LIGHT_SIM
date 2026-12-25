@@ -1609,6 +1609,7 @@ struct TopK
 void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
 {
     fprof::markReset();
+    pickListRecord(cmd, ctx); // (first: the list is the last frame's until this one's dispatches)
 #ifdef __EMSCRIPTEN__
     webHoldMode(ctx); // (after buildUI: a mode picked in it must not draw this frame)
 #endif
@@ -7405,6 +7406,35 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             const glm::mat3 R0(glm::vec3(insts[i].rot[0]), glm::vec3(insts[i].rot[1]), glm::vec3(insts[i].rot[2]));
             const glm::vec3 c = glm::vec3(insts[i].origin) + glm::vec3(insts[i].trans[0]) + R0 * tm->boundsCenter;
             const float rad = tm->boundsRadius * 1.3f + 0.5f, dist = glm::length(c);
+            // A phone's G-buffer is as large as this rectangle (SatMeshRenderer::fitGbuf), so there it is the sphere's own
+            // extent across and up the screen, and a satellite beside the view does not make it the whole screen.
+            if (phone::active())
+            {
+                const float z = glm::dot(c, camF);
+                if (z < -rad)
+                    continue;
+                auto extent = [&](float s, float tanH, float size, float &lo, float &hi) { // false: off the screen
+                    const float d = std::hypot(s, z);
+                    lo = 0.0f;
+                    hi = size;
+                    if (d <= rad * 1.02f)
+                        return true;
+                    const float mid = std::atan2(s, z), half = std::asin(rad / d);
+                    if (mid - half > -1.55f)
+                        lo = mid - half < 1.55f ? (std::tan(mid - half) / tanH * 0.5f + 0.5f) * size - 4.0f : size + 1.0f;
+                    if (mid + half < 1.55f)
+                        hi = mid + half > -1.55f ? (std::tan(mid + half) / tanH * 0.5f + 0.5f) * size + 4.0f : -1.0f;
+                    return lo < size && hi > 0.0f;
+                };
+                float ax, bx, ay, by;
+                if (!extent(glm::dot(c, camR), tanX, W, ax, bx) || !extent(-glm::dot(c, camU), tanY, H, ay, by))
+                    continue;
+                x0 = std::min(x0, ax);
+                y0 = std::min(y0, ay);
+                x1 = std::max(x1, bx);
+                y1 = std::max(y1, by);
+                continue;
+            }
             bool whole = dist <= rad * 1.02f;
             float cx = 0.0f, cy = 0.0f, rx = 0.0f, ry = 0.0f;
             if (!whole)
@@ -8581,6 +8611,7 @@ int SatelliteSim::pickSatelliteAt(float clickX, float clickY, float screenW, flo
 {
     if (activeSatCount == 0 || !ctx_)
         return -1;
+    FPROF_SCOPE("pickSatelliteAt");
 
     // Phase 4d: satellites drawn as meshes have (almost) no sprite left to click — hit their model's
     // bounding circle instead, and prefer them (they are the ones big on screen).
@@ -8638,46 +8669,39 @@ int SatelliteSim::pickSatelliteAt(float clickX, float clickY, float screenW, flo
     };
 
     VulkanContext &ctx = *ctx_;
-    const uint32_t listCount = std::min(
-        static_cast<const GpuSatListHeader *>(pickedVisibleMapped)->count,
-        visibleCapacity());
-    if (listCount == 0)
+    // The list: the one a tap asked for (pickListAsk, already here), or read back now, which waits for the GPU.
+    const bool asked = pickList_.at == PickList::At::Here;
+    if (!asked && !pickListMake(ctx))
         return bestTr >= 0 ? takeTransient() : -1;
-    const VkDeviceSize recBytes = (VkDeviceSize)listCount * sizeof(GpuSatVisible);
-    const VkDeviceSize idxBytes = (VkDeviceSize)listCount * sizeof(uint32_t);
-    VkDeviceSize copySize = recBytes + idxBytes;
-
-    VkBuffer stagingBuf = VK_NULL_HANDLE;
-    VmaAllocation stagingMem = VK_NULL_HANDLE;
-    ctx.createBuffer(copySize, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                     stagingBuf, stagingMem);
-
-    VkCommandBuffer cmd = ctx.beginOneTimeCommands();
-    VkBufferCopy recRegion{0, 0, recBytes};
-    vkCmdCopyBuffer(cmd, satVisibleBuf, stagingBuf, 1, &recRegion);
-    VkBufferCopy idxRegion{0, recBytes, idxBytes};
-    vkCmdCopyBuffer(cmd, satVisibleIdxBuf, stagingBuf, 1, &idxRegion);
-    ctx.endOneTimeCommands(cmd);
-
+    if (!asked)
+    {
+        VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+        pickListCopy(cmd);
+        ctx.endOneTimeCommands(cmd);
+    }
+    const uint32_t listCount = pickList_.count;
     void *mapped = nullptr;
-    vmaMapMem(ctx.device, stagingMem, 0, copySize, 0, &mapped);
+    vmaMapMem(ctx.device, pickList_.mem, 0, VK_WHOLE_SIZE, 0, &mapped);
     const GpuSatVisible *entries = static_cast<const GpuSatVisible *>(mapped);
     const uint32_t *slotSatIdx = reinterpret_cast<const uint32_t *>(
-        static_cast<const char *>(mapped) + recBytes);
+        static_cast<const char *>(mapped) + (size_t)listCount * sizeof(GpuSatVisible));
 
     constexpr float kMinHitRadiusPx = 8.0f; // dim/tiny points stay clickable
 
     int best = -1;
     float bestDist = 0.0f, bestScore = 0.0f;
+    const glm::mat4 view = camera.viewMatrix(); // (projectSkyDirToScreen, for a few hundred thousand)
+    const float tanHalfFov = tanf(glm::radians(camera.fovYDeg) * 0.5f), aspect = screenW / screenH;
     for (uint32_t i = 0; i < listCount; ++i)
     {
         const GpuSatVisible &v = entries[i];
         if (v.flareIntensity <= 0.0f || slotSatIdx[i] == 0xFFFFFFFFu) // city lights (city_sprites.comp)
             continue;
-        float sx, sy;
-        if (!projectSkyDirToScreen(v.skyDir, screenW, screenH, sx, sy))
+        const glm::vec3 cam = glm::vec3(view * glm::vec4(v.skyDir, 0.0f));
+        if (cam.z >= -0.001f)
             continue;
+        const float sx = (cam.x / -cam.z / (tanHalfFov * aspect) * 0.5f + 0.5f) * screenW;
+        const float sy = (-cam.y / -cam.z / tanHalfFov * 0.5f + 0.5f) * screenH;
         float dx = sx - clickX, dy = sy - clickY;
         float dist = sqrtf(dx * dx + dy * dy);
         float hitRadius = std::max(v.angularSize * 0.5f, kMinHitRadiusPx);
@@ -8699,13 +8723,86 @@ int SatelliteSim::pickSatelliteAt(float clickX, float clickY, float screenW, flo
         }
     }
 
-    vmaUnmapMem(ctx.device, stagingMem);
-    vkDestroyBuffer(ctx.device, stagingBuf, nullptr);
-    vmaFreeMem(ctx.device, stagingMem, nullptr);
+    vmaUnmapMem(ctx.device, pickList_.mem);
+    if (!asked)
+        pickListDrop();
 
     if (bestTr >= 0 && (best < 0 || bestTrDist < bestDist))
         return takeTransient();
     return best;
+}
+
+// The visible list's way to the CPU for a pick. A click waits for it (pickSatelliteAt): on a PC a few ms. On a phone that
+// wait is for all the GPU has been given, a whole frame of it and more (45-450 ms seen), so a tap asks for the list
+// instead: the next frame's commands begin with the copy, before anything writes the list again, and the tap is answered
+// when that frame is done (touchTick). The same list either way: the last finished frame's.
+bool SatelliteSim::pickListMake(VulkanContext &ctx)
+{
+    pickListDrop();
+    const uint32_t n = std::min(static_cast<const GpuSatListHeader *>(pickedVisibleMapped)->count, visibleCapacity());
+    if (n == 0)
+        return false;
+    ctx.createBuffer((VkDeviceSize)n * (sizeof(GpuSatVisible) + sizeof(uint32_t)), VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, pickList_.buf, pickList_.mem);
+    pickList_.count = n;
+    pickList_.sats = activeSatCount;
+    pickList_.of = satVisibleBuf;
+    return true;
+}
+
+void SatelliteSim::pickListCopy(VkCommandBuffer cmd)
+{
+    const VkDeviceSize recBytes = (VkDeviceSize)pickList_.count * sizeof(GpuSatVisible);
+    const VkBufferCopy rec{0, 0, recBytes}, idx{0, recBytes, (VkDeviceSize)pickList_.count * sizeof(uint32_t)};
+    vkCmdCopyBuffer(cmd, satVisibleBuf, pickList_.buf, 1, &rec);
+    vkCmdCopyBuffer(cmd, satVisibleIdxBuf, pickList_.buf, 1, &idx);
+}
+
+void SatelliteSim::pickListDrop()
+{
+    if (pickList_.buf && ctx_)
+        ctx_->deferDestroy(pickList_.buf, pickList_.mem);
+    pickList_ = PickList{};
+}
+
+// False: there is no list to ask for (nothing is up). A list asked for already serves this tap too.
+bool SatelliteSim::pickListAsk()
+{
+    if (pickList_.at != PickList::At::None)
+        return true;
+    if (activeSatCount == 0 || !ctx_ || !pickListMake(*ctx_))
+        return false;
+    pickList_.at = PickList::At::Asked;
+    return true;
+}
+
+void SatelliteSim::pickListRecord(VkCommandBuffer cmd, VulkanContext &ctx)
+{
+    if (pickList_.at != PickList::At::Asked)
+        return;
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    pickListCopy(cmd);
+    mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    pickList_.at = PickList::At::Sent;
+    pickList_.frame = ctx.frameIndex;
+}
+
+// Whether the list a tap asked for is here. One of a roster that is gone meanwhile is asked for again.
+bool SatelliteSim::pickListHere()
+{
+    if (pickList_.at == PickList::At::Sent && ctx_->completedFrame() >= pickList_.frame)
+        pickList_.at = PickList::At::Here;
+    if (pickList_.at != PickList::At::None && (pickList_.of != satVisibleBuf || pickList_.sats != activeSatCount))
+    {
+        pickListDrop();
+        return !pickListAsk(); // (none to ask for: the pick finds none either)
+    }
+    return pickList_.at == PickList::At::Here || pickList_.at == PickList::At::None;
 }
 
 // ─── pickPlanetAt ───────────────────────────────────────────────────────────────
@@ -9967,6 +10064,9 @@ void SatelliteSim::setAudio(AudioSystem *audio)
         initAmbience();
     if (!bookmarksLoaded_)
         bookmarksLoad();
+    if (audio_)
+        for (const char *f : {"buttonclick", "buttonrollover", "event"})
+            audio_->keepSfx(std::string("assets/sound/ui/") + f + ".wav");
     // (2026-10-21) More of the first frame's one-off work, here during the load: the launch schedule's first walk
     // (~25 ms, then the per-frame cap's tail over a dozen frames) and two compute pipelines made lazily on first use
     // (city sprites on the first frame, the fireballs on the first re-entry: ~15 ms each from the pipeline cache).
@@ -10672,6 +10772,7 @@ void SatelliteSim::cleanup(VkDevice device)
     // Slotted (one per frame slot): the context frees every slot's copy.
     ctx_->slottedDestroy(&glareReadBuf);
     ctx_->slottedDestroy(&pickedVisibleBuf);
+    pickListDrop();
     vkDestroyBuffer(device, satVisibleBuf, nullptr);
     vmaFreeMem(device, satVisibleMem, nullptr);
     vkDestroyBuffer(device, satTypeBuf, nullptr);

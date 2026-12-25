@@ -843,9 +843,10 @@ struct Encoder
         if (g_timing)
         {
             const double px = (double)f->w * f->h / 1048576.0;
+            auto samplesOf = [&](uint32_t at) { return (double)std::max(1u, (uint32_t)f->views[at]->img->samples); };
             for (size_t i = 0; i < ca.size(); ++i)
-                if (ca[i].view) passMb += px * formatInfo(f->views[r->color[i].attachment]->img->format).bytes * ((ca[i].loadOp == WGPULoadOp_Load) + (ca[i].storeOp == WGPUStoreOp_Store));
-            if (r->hasDepth) passMb += px * 4 * ((da.depthLoadOp == WGPULoadOp_Load) + (da.depthStoreOp == WGPUStoreOp_Store));
+                if (ca[i].view) passMb += px * samplesOf(r->color[i].attachment) * formatInfo(f->views[r->color[i].attachment]->img->format).bytes * ((ca[i].loadOp == WGPULoadOp_Load) + (ca[i].storeOp == WGPUStoreOp_Store));
+            if (r->hasDepth) passMb += px * samplesOf(r->depth.attachment) * 4 * ((da.depthLoadOp == WGPULoadOp_Load) + (da.depthStoreOp == WGPUStoreOp_Store));
         }
         if (g_slowFrame)
         {
