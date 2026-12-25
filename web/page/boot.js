@@ -21,7 +21,30 @@ const readsFarFields = async device => {
   for (const b of [from, to, back]) b.destroy();
   return ok;
 };
+// A phone has the memory for one copy (2 GB): the newest tab runs, an older one leaves its page, which gives its memory back.
+// Resolves true in the tab that is to stay parked.
+const oneCopy = async () => {
+  if (!Sat.phone || !self.BroadcastChannel) return false;
+  const q = new URLSearchParams(location.search), at = more => { more ? q.set('parked', 1) : q.delete('parked'); return location.pathname + '?' + q; };
+  if (q.has('parked')) {
+    const note = document.getElementById('note');
+    note.textContent = 'Sat Light Sim is open in another tab.\nTap to use this one instead.';
+    note.addEventListener('click', () => location.replace(at(false)));
+    return true;
+  }
+  const tabs = new BroadcastChannel('satlightsim'), me = `${Date.now()} ${Math.random()}`;
+  let left = 0;
+  tabs.onmessage = e => {
+    if (e.data === 'leaving') left++;
+    else { tabs.postMessage('leaving'); console.log('another tab started: this one leaves'); setTimeout(() => location.replace(at(true)), 50); }
+  };
+  tabs.postMessage(me);
+  await new Promise(r => setTimeout(r, 150));
+  if (left) { console.log(`${left} older tab(s) leave their memory to this one`); await new Promise(r => setTimeout(r, 1500)); }
+  return false;
+};
 (async () => {
+  if (await oneCopy()) return;
   await Diag.ask();       // (page/diag.js: what became of the last visit, if it did not end well)
   Diag.begin();
   const q = new URLSearchParams(location.search), note = document.getElementById('note'), canvas = document.getElementById('canvas');
