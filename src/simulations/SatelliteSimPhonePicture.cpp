@@ -43,7 +43,9 @@ float SatelliteSim::phoneGpuMs() const
     return gpuMsRawTotal;
 }
 
-// Steps of 5% of the screen. The median of 24 frames (or of 1.5 s, at least 5: at half a second a frame 24 were 12 s of a
+// It starts at the lowest scale, and climbs. One frame of half a second, and it is back there at once: a driver ends a job
+// of about two seconds, and the graphics device with it. Three frames in a row of twice the budget count as a median.
+// Else steps of 5% of the screen (several at once while a frame takes under half of what it may). The median of 24 frames (or of 1.5 s, at least 5: at half a second a frame 24 were 12 s of a
 // slide show before the first step down), so a tile that streams in or a hitch moves nothing. Down as soon as
 // it is over 80% of the frame (the rest is the CPU's and the heat's), as far as the model says; up by one step when the
 // step is predicted to fit, and when a step up had to be taken back within 20 s the next try waits twice as long (3 s to
@@ -53,14 +55,42 @@ void SatelliteSim::updatePhoneResolution()
 {
     PhoneRes &r = phoneRes_;
     const float ms = phoneGpuMs();
-    if (!skyTaaWanted() || (debugDisableMask & 262144u) != 0u || ms <= 0.0f)
+    if (!skyTaaWanted() || (debugDisableMask & 262144u) != 0u)
+    {
+        r.atFloor = false;
         return;
+    }
+    const float budget = 0.8f * 1000.0f / std::clamp(dynResTargetFps, 20.0f, 240.0f);
+    const float minS = std::clamp(dynResMinScale, 0.25f, kPhoneScaleMax);
     const double now = nowS();
+    if (!r.atFloor || ms > 500.0f)
+    {
+        r.stagger = r.stagger || r.atFloor;
+        if (r.atFloor && now - r.stepUpAt < 20.0)
+            r.backOffS = std::min(r.backOffS * 2.0, 120.0);
+        r.atFloor = true;
+        if (renderScale > minS + 1e-3f)
+            renderScale = minS, ++r.steps;
+        r.medianMs = dynResGpuMs = ms;
+        r.holdUntil = now + r.backOffS;
+        r.n = -2, r.slow = 0;
+        return;
+    }
+    if (ms <= 0.0f)
+        return;
     if (r.n <= 0)
         r.t0 = now;
     if (r.n >= 0)
         r.ms[r.n % kPhoneResWindow] = ms;
-    if (++r.n < kPhoneResWindow && (r.n < 5 || now - r.t0 < 1.5))
+    r.slow = r.n >= 0 && ms > 2.0f * budget ? r.slow + 1 : 0;
+    if (r.slow >= 3 && renderScale > minS + 1e-3f)
+    {
+        const auto back = [&](int k) { return r.ms[(r.n + kPhoneResWindow - k) % kPhoneResWindow]; };
+        const float last[3] = {back(0), back(1), back(2)};
+        std::copy(last, last + 3, r.ms);
+        r.n = 3, r.slow = 0;
+    }
+    else if (++r.n < kPhoneResWindow && (r.n < 5 || now - r.t0 < 1.5))
         return;
     const int have = std::min(r.n, kPhoneResWindow);
     float sorted[kPhoneResWindow];
@@ -68,11 +98,10 @@ void SatelliteSim::updatePhoneResolution()
     std::nth_element(sorted, sorted + have / 2, sorted + have);
     r.medianMs = dynResGpuMs = sorted[have / 2];
 
-    const float budget = 0.8f * 1000.0f / std::clamp(dynResTargetFps, 20.0f, 240.0f);
     // The last resort, at the lowest scale and still over: the satellites' positions every second frame, as on Low.
     if (r.stagger ? r.medianMs < 0.6f * budget : r.medianMs > budget && renderScale <= dynResMinScale + 1e-3f)
         r.stagger = !r.stagger, r.n = -3;
-    const float minS = std::clamp(dynResMinScale, 0.25f, kPhoneScaleMax), s = std::clamp(renderScale, minS, kPhoneScaleMax);
+    const float s = std::clamp(renderScale, minS, kPhoneScaleMax);
     const auto cost = [&](float to) { return r.medianMs * (0.35f + 0.65f * (to * to) / (s * s)); };
     float to = s;
     if (r.medianMs > budget && s > minS + 1e-3f)
@@ -87,6 +116,8 @@ void SatelliteSim::updatePhoneResolution()
     else if (s < kPhoneScaleMax - 1e-3f && now > r.holdUntil && cost(s + 0.05f) < 0.9f * budget)
     {
         to = s + 0.05f;
+        while (to < kPhoneScaleMax - 1e-3f && cost(to + 0.05f) < 0.5f * budget)
+            to += 0.05f;
         if (now - r.stepUpAt > 60.0)
             r.backOffS = 3.0;
         r.stepUpAt = now;
