@@ -526,6 +526,12 @@ waves are noise at the pixel's own size, two sizes crossfaded.
   finer than the screen's steps there). It must be that draw: before the resolve the history averages the grain away. It depends on the
   pixel alone, so a kept frame and a fresh one have the same. Potato on a phone writes 8 bits itself and has it in
   `sat_sky_minimal.frag` (bit 134217728 of the UBO's mask, set from `phone::active()`). A desktop gets none, on the screen or in captures.
+  Measured on PNGs at 25% (never on a video: the encoder smooths it away): stretched 14 times the sky shows a fine 4x4
+  texture, which is the grain: 0.23-0.28 of a step rms with it, at most 0.02 without, settled, turning, at a fast clock, after a clock
+  jump and while the auto exposure eases. The upscaler's jitter does not show through; taking a flat sky's samples alike there gave
+  nothing. At dusk (Sun below about -2 deg) the auto exposure stands still, so a test of the easing needs the Sun up.
+  Kept frames (skyHold_) repeat the picture exactly, grain included; what moves in a still view is the fresh frame about every eighth,
+  along silhouettes.
 - **City lights from orbit are points** (`cityGlint`, 2026-12-25): past ~100-400 m a pixel three quarters of the night map's light stands in points
   on rows of latitude fixed to the Earth; the map's texels alone were flat tan patches.
 - **The lens flare of a Sun outside the frame** (`potatoFlare`, Potato too) needs sky at the frame's edge nearest to it, as `sunDiscSeen`
