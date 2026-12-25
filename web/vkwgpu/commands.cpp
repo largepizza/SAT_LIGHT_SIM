@@ -157,6 +157,19 @@ static void ensure(WGPUBuffer &b, uint64_t &cap, uint64_t need, WGPUBufferUsage 
     b = wgpuDeviceCreateBuffer(dev(), &d);
 }
 
+// The numbers of draws and dispatches start at the same offsets every frame, while the GPU may still read the last frame's: right
+// by the rules, if the driver orders the copy and the reads. On a phone each frame writes other buffers, of VKWGPU_RINGS in turn (3).
+static void nextRing()
+{
+    static const uint32_t n = getenv("VKWGPU_RINGS") ? std::clamp(atoi(getenv("VKWGPU_RINGS")), 1, 4) : light() ? 3 : 1;
+    struct Ring { WGPUBuffer push, indirect; uint64_t pushCap, indirectCap; WGPUBindGroup group; };
+    static Ring kept[4];
+    static uint32_t at;
+    kept[at] = {g_push, g_indirect, g_pushCap, g_indirectCap, g_pushGroup};
+    const Ring &k = kept[at = (at + 1) % n];
+    g_push = k.push, g_indirect = k.indirect, g_pushCap = k.pushCap, g_indirectCap = k.indirectCap, g_pushGroup = k.group;
+}
+
 // ------------------------------------------------------------------------------------------------ readback
 struct Readback
 {
@@ -1319,6 +1332,7 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
     g_firstSubmitAt = 0;
     uint64_t draws = 0, staging = 0, points = 0;
     for (uint32_t i = 0; i < n; ++i) draws += cbs[i]->draws, staging += cbs[i]->staging, points += cbs[i]->points;
+    nextRing();
     const WGPUBuffer oldPush = g_push;
     ensure(g_push, g_pushCap, (draws + 2) * kPushSlot * 2, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst, 1u << 20);
     ensure(g_stage, g_stageCap, staging + 65536, WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst, 4u << 20);

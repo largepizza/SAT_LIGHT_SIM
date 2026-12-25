@@ -323,7 +323,8 @@ void main() {
     vec3 eX, eY, eZ;
     enuBasis(pc.obsECEFDir.xyz, eX, eY, eZ);
     lakeG = textureLod(earthSpecTex, posToUV(R_EARTH * eZ), 0.0).g;
-    uint stride = gl_NumWorkGroups.x * 64u, id = gl_GlobalInvocationID.x;
+    const uint stride = 256u * 64u;    // the dispatch's 256 groups; a constant for glare_cluster.comp's reason
+    uint id = gl_GlobalInvocationID.x;
     for (uint k = id; k < drawVertexCount; k += stride) {
         SatVisible s = satellites[k];
         // Satellites only: fires (glareFlare < -0.5) and the launches' lights lie near the ground; the city's come below.
