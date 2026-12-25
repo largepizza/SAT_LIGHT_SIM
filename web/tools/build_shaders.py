@@ -655,10 +655,12 @@ def variants():
     with open(os.path.join(ROOT, "CMakeLists.txt"), encoding="utf-8") as f:
         t = re.sub(r"^\s*#[^\n]*", "", f.read(), flags=re.M)
     t = re.sub(r"foreach\((\w+)\s+([^)]*)\)(.*?)endforeach\(\)", unroll, t, flags=re.S)
-    outs = dict(re.findall(r'set\((\w+)\s+"\$\{SHADER_OUT_DIR\}/([\w.]+)\.spv"\)', t))
-    jobs = []
-    for var, src, rest in re.findall(r'sat_add_shader\(\$\{(\w+)\}\s+"\$\{SHADER_SRC_DIR\}/([\w.]+)"\s+"[^"]*"([^)]*)\)', t):
-        if var in outs:
+    # In order: a loop sets the same variable to another name each time round.
+    outs, jobs = {}, []
+    for name, to, var, src, rest in re.findall(r'set\((\w+)\s+"\$\{SHADER_OUT_DIR\}/([\w.]+)\.spv"\)|sat_add_shader\(\$\{(\w+)\}\s+"\$\{SHADER_SRC_DIR\}/([\w.]+)"\s+"[^"]*"([^)]*)\)', t):
+        if name:
+            outs[name] = to
+        elif var in outs:
             defs = re.findall(r"-D\w+(?:=\w+)?", rest)
             if not defs:
                 sys.exit(f"{outs[var]}: a variant without defines: CMakeLists.txt changed shape, fix variants()")
@@ -716,6 +718,12 @@ def main():
     if a.variant:
         name, rest = a.variant.split("=", 1)
         jobs, a.names = [(name, rest.split(",")[0], rest.split(",")[1:])], [name]
+    # One job a name (CMakeLists.txt and the list above both name some): two writing one file would leave whichever ended last.
+    for n in {j[0] for j in jobs}:
+        same = [j for j in jobs if j[0] == n]
+        if any(j[1] != same[0][1] or set(j[2]) != set(same[0][2]) for j in same):
+            sys.exit(f"{n}: asked for from different sources: {same}")
+    jobs = list({j[0]: j for j in jobs}.values())
     if a.names:
         jobs = [j for j in jobs if j[0] in a.names]
     with open(__file__, "rb") as f, open(SHIM, "rb") as g, open(far_fields.__file__, "rb") as h:
