@@ -30,8 +30,17 @@
 #include <ctime>
 #include <fstream>
 #include <filesystem>
-#include <fstream>
+#include <sstream>
 #include <stdexcept>
+
+#ifdef __EMSCRIPTEN__
+extern "C" double vkw_gpu_ms();
+extern "C" void vkw_report(double *o);
+extern "C" void vkw_skip(const char *names);
+extern "C" void vkw_time_passes(int on);
+extern "C" double vkw_gpu_reference();
+extern "C" const char *vkw_pass_times();
+#endif
 
 namespace fs = std::filesystem;
 using harness::Status;
@@ -213,7 +222,7 @@ const char *kHelp =
     "const <name|all> on|off [highlight=on|off] | const list; roster list | sets | set <id>|main | remove <name> | add <name>; orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <a> | next <name> align|extreme; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
     "exposure [auto|hold|fast]; "
     "preset <name>; vram [replace=0|1] [margin_mb=] [rebuild=1] [list=<n>] [hog=<MB>]; knockout <none|mask|+key|-key ...> | knockout list; capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]; photo <name> [scale=1-4] [frames=N]; "
-    "state [name]; probe <x> <y>; perf [frames=N] [name=]; hitches [clear|threshold <ms>] [top=] [list=]; sweep; shaders reload [march=<spv>] [walk=<spv>] [light=<spv>] [shade=<spv>] [composite=<spv>] [cdc=<spv>] [far=<spv>] [brick=<spv>] [nlc=<spv>] [smoke_layer=<spv>] [bolt=<spv>] [sky=<spv>] [sky_taa=<spv>] [sky_lite=<spv>] [wg=<X>x<Y>]; lightning [spawn kind= dist_km= az= ...|check [off]|rebuild|ground [level=] [line=] [point=] [rain=]|light [side=] [single=] [src_m=] [level=] [ncap=] [e_side=] [e_single=] [e_skin_m=] [e_level=] [e_od=] [e_od_light=] [e_view=]|color [gain=] [core=r,g,b] [sheath=r,g,b] [sheath_share=] [sheath_order=] [sheath_leader=] [sheath_m=] [sheath_taper=] [glow=r,g,b] [glow_share=] [wet=r,g,b] [wet_share=] [wet_wide=] [wet_floor=] [wet_gain=] [air=r,g,b] [cloud=r,g,b] [reset=1] [knock=<bits>]|stats on|off|reset|[name]|goto id=|t= [at=] [sync=1]|map [minutes=5] [range=] [rows=] [open=1] [strikes=0|1] [clear=1]] | lightning thunder log on|off|clear | state [name] | save <name> | load <file> | sim [name] [dt_ms=] [seconds=] [speed=] [hold_at=] [hold_s=] [jitter=]; eclipse solar|lunar; skyevents [state]|events|list <kind>|watch <solar|lunar|conjunction|occultation|moonglint|meteors|comet|supernova|cme|cometstorm|row|special <0-3>|aurora [t=]> [n=]|spaceweather; stars [state]|find <name>|select <name>|skymag [az= el=]; sensor [state]|list|use <id> [mode=window|binned] [bin=] [dx= dy=] [filter=<B|V|R|I|L|g|r|ha|oiii|sii|none>]|point [az= alt=|ra= dec=|sat=<i>|best lead=<s>] [roll=]|set [track=fixed|altaz|equatorial|sat] [sat=] [t=] [substep=] [seeing=] [extinction=] [sky=<mag>|model] [stars= planets= sats= bg= nebulae=] [underlay=] [satlimit=] [accum=auto|compute] [filter=] [scene= scenemw=counts|panorama|0|1 scenezod= occlude=0|1] [scenesplit=auto|0|1] [sceneframes=] [sceneage=<s>] [city=0|1] [mirror=0|1]|star ra= dec= mag=|maglim=<offset> [bv=]|star here mag=|maglim=|star clear|expose [t=] [live=1] [wait=1]|stats [x= y=|ra= dec=] [r=]|sats [n=]|dump [file=]|png [file=] [black= white= beta=]|stretch [auto] [black= white= beta=] [linked=0|1] [neutral=0|1]|view on|off|clear|off|psf [model=pupil|gaussian] [defocus=<waves>] [focus_um=] [mask=none|bahtinov|instrument] [maskrot=] [period=] [vanes=<n>|instrument] [vanewidth=] [vanerot=] [blades=<n>|instrument] [bladerot=] [floor=<sigma>] [budget=] [far=0|1] [wing=0|1] [smooth=0|1] [grid=] [reset=1] [ee=<r_px,..> [phase=<fx>,<fy>] [band=<i>]]; sensorscene [state]|render [id=<instrument>|fw= fh=] [az= alt= roll=] [g=<pre-gain>|auto] [gains=physical|eye] [bg= mw= zod=0|1] [airglow=0|1] [frames=]|probe [x= y=|az= alt=] [r=] [id=]|dump [file=]|png [file=] [black= white= beta=]|off; sensor cam [state]|on|off|set [seed= bias= hot= hotrate= shot= read= combine=mean|sigclip|live kappa= align=sky|sensor save= budget= starlimit=]|seq n= [t=] [gap=] [live=1] [wait=0] [save=]|stop|wait|recombine [combine=] [kappa=]|view electrons|raw|stack|rejected|live|live_rejected|export|stats [what=] [x= y= w= h=]|png [what=] [file=] [black= white= beta= linked=0|1]|bench [w= h=]|display [mode=camera|auto|manual|default] [black= mid= white=]|hist [bins=1]|save [fmt=png|jpg] [path=]; sensor sky [deep= fill= dso=0|1] [frac=<f>] [cap=<n>] [once=0|1] [path=0|1] [pathtol=<px>] [pathsig=<f>]|sky stars [file=]|sky objects|sky reload [dir=]; sensor nebula [on|off|list] [underlay=0|1] [nodes=0|1] [feather=<f>] [cache=<MB>] [flush=1]; moonbase [state]|windows [days=] [limit=] [jitter=]|base <i> [lean=] [jitter=]; meteors [state]|count [minutes=] [lm=] [shower=]|force [kind=meteor|fireball|bolide] [shower=] [mag=] [az=] [el=] [v=] [delay=]|go [shower=]; comets [state]|list [days=]|watch [k|great] [days=] [sun_max=] [orbit=1]; aurora [next <kp>|substorm|kp <v>|auto]; missions [state]|go <i|twilight|crew|fury|fury_night> [watch=1]|reflectors [row=<i>]|mitigation [focus=starmind|reflect]|watch <k>|watch ev=<i>|tab <name>; weather [state]|radar [range=50|150|400] [clouds=] [labels=] [loop=]|go <k> [list=near|world]|watch <k>|cyclones [basin=]|cyclone <name> [go=near|orbit|eye|landfall] [watch=1] [milestone=]|tab <name>; launch [state]|list [hours=]|next [when=any|twilight|day|night]|look [stage=]|select [kind=] [member=] [easing=1]|reentry|vent|ship|check|padstats [hours=]|range [hours=] [tracks=] [vehicle=] [file=]; deploy [state]|stats [from=] [to=] [step=]; bookmark add [name] [id=] [scale=] [paused=]|go <n>|update <n>|rename <n> <name>|delete <n>|restore|list; pad <a|b|x|y|start|view|up|down|left|right|...> [x= y=]; fps on|off|state; mouse move dx= dy= [frames=] | mouse click left|right [x= y=] | mouse scroll dy= | mouse aim <Id>[:i] [tol=] [frames=]; hints on|off|reset|state|set <gate> [0|1]|force <n>|gap [s=] [pad=0|1]; events list|state|on|off|fire <id> [total=0|1]|ack [choice=1|2|3] [soft=1]; debugview <off|normals|detail|steps|albedo|shadow|rough|elevzebra|distzebra|oceanrefl..|cloudairsplit..|mwskymag>; ui show|hide|scale <x> [auto=0|1] [dpi=<x>]|open <win> [tab=]|close <win|all>|click <Id>[:i]|hover <Id>[:i]|off|type <text>|key <name>|scroll <Id>[:i] <px|+px>|dump [name]|phone <menu|places|time|view|constellations|selection|peek|half|full|close|show|hide|fly|nofly|back>; cine new|name|shot|key|play|export|preview <file> [shot=] [scale=] [fps=]|save|load|state|stop; "
+    "state [name]; probe <x> <y>; perf [frames=N] [name=]; gpu time|passes [frames=N]|skip <shader,...|none>; hitches [clear|threshold <ms>] [top=] [list=]; sweep; shaders reload [march=<spv>] [walk=<spv>] [light=<spv>] [shade=<spv>] [composite=<spv>] [cdc=<spv>] [far=<spv>] [brick=<spv>] [nlc=<spv>] [smoke_layer=<spv>] [bolt=<spv>] [sky=<spv>] [sky_taa=<spv>] [sky_lite=<spv>] [wg=<X>x<Y>]; lightning [spawn kind= dist_km= az= ...|check [off]|rebuild|ground [level=] [line=] [point=] [rain=]|light [side=] [single=] [src_m=] [level=] [ncap=] [e_side=] [e_single=] [e_skin_m=] [e_level=] [e_od=] [e_od_light=] [e_view=]|color [gain=] [core=r,g,b] [sheath=r,g,b] [sheath_share=] [sheath_order=] [sheath_leader=] [sheath_m=] [sheath_taper=] [glow=r,g,b] [glow_share=] [wet=r,g,b] [wet_share=] [wet_wide=] [wet_floor=] [wet_gain=] [air=r,g,b] [cloud=r,g,b] [reset=1] [knock=<bits>]|stats on|off|reset|[name]|goto id=|t= [at=] [sync=1]|map [minutes=5] [range=] [rows=] [open=1] [strikes=0|1] [clear=1]] | lightning thunder log on|off|clear | state [name] | save <name> | load <file> | sim [name] [dt_ms=] [seconds=] [speed=] [hold_at=] [hold_s=] [jitter=]; eclipse solar|lunar; skyevents [state]|events|list <kind>|watch <solar|lunar|conjunction|occultation|moonglint|meteors|comet|supernova|cme|cometstorm|row|special <0-3>|aurora [t=]> [n=]|spaceweather; stars [state]|find <name>|select <name>|skymag [az= el=]; sensor [state]|list|use <id> [mode=window|binned] [bin=] [dx= dy=] [filter=<B|V|R|I|L|g|r|ha|oiii|sii|none>]|point [az= alt=|ra= dec=|sat=<i>|best lead=<s>] [roll=]|set [track=fixed|altaz|equatorial|sat] [sat=] [t=] [substep=] [seeing=] [extinction=] [sky=<mag>|model] [stars= planets= sats= bg= nebulae=] [underlay=] [satlimit=] [accum=auto|compute] [filter=] [scene= scenemw=counts|panorama|0|1 scenezod= occlude=0|1] [scenesplit=auto|0|1] [sceneframes=] [sceneage=<s>] [city=0|1] [mirror=0|1]|star ra= dec= mag=|maglim=<offset> [bv=]|star here mag=|maglim=|star clear|expose [t=] [live=1] [wait=1]|stats [x= y=|ra= dec=] [r=]|sats [n=]|dump [file=]|png [file=] [black= white= beta=]|stretch [auto] [black= white= beta=] [linked=0|1] [neutral=0|1]|view on|off|clear|off|psf [model=pupil|gaussian] [defocus=<waves>] [focus_um=] [mask=none|bahtinov|instrument] [maskrot=] [period=] [vanes=<n>|instrument] [vanewidth=] [vanerot=] [blades=<n>|instrument] [bladerot=] [floor=<sigma>] [budget=] [far=0|1] [wing=0|1] [smooth=0|1] [grid=] [reset=1] [ee=<r_px,..> [phase=<fx>,<fy>] [band=<i>]]; sensorscene [state]|render [id=<instrument>|fw= fh=] [az= alt= roll=] [g=<pre-gain>|auto] [gains=physical|eye] [bg= mw= zod=0|1] [airglow=0|1] [frames=]|probe [x= y=|az= alt=] [r=] [id=]|dump [file=]|png [file=] [black= white= beta=]|off; sensor cam [state]|on|off|set [seed= bias= hot= hotrate= shot= read= combine=mean|sigclip|live kappa= align=sky|sensor save= budget= starlimit=]|seq n= [t=] [gap=] [live=1] [wait=0] [save=]|stop|wait|recombine [combine=] [kappa=]|view electrons|raw|stack|rejected|live|live_rejected|export|stats [what=] [x= y= w= h=]|png [what=] [file=] [black= white= beta= linked=0|1]|bench [w= h=]|display [mode=camera|auto|manual|default] [black= mid= white=]|hist [bins=1]|save [fmt=png|jpg] [path=]; sensor sky [deep= fill= dso=0|1] [frac=<f>] [cap=<n>] [once=0|1] [path=0|1] [pathtol=<px>] [pathsig=<f>]|sky stars [file=]|sky objects|sky reload [dir=]; sensor nebula [on|off|list] [underlay=0|1] [nodes=0|1] [feather=<f>] [cache=<MB>] [flush=1]; moonbase [state]|windows [days=] [limit=] [jitter=]|base <i> [lean=] [jitter=]; meteors [state]|count [minutes=] [lm=] [shower=]|force [kind=meteor|fireball|bolide] [shower=] [mag=] [az=] [el=] [v=] [delay=]|go [shower=]; comets [state]|list [days=]|watch [k|great] [days=] [sun_max=] [orbit=1]; aurora [next <kp>|substorm|kp <v>|auto]; missions [state]|go <i|twilight|crew|fury|fury_night> [watch=1]|reflectors [row=<i>]|mitigation [focus=starmind|reflect]|watch <k>|watch ev=<i>|tab <name>; weather [state]|radar [range=50|150|400] [clouds=] [labels=] [loop=]|go <k> [list=near|world]|watch <k>|cyclones [basin=]|cyclone <name> [go=near|orbit|eye|landfall] [watch=1] [milestone=]|tab <name>; launch [state]|list [hours=]|next [when=any|twilight|day|night]|look [stage=]|select [kind=] [member=] [easing=1]|reentry|vent|ship|check|padstats [hours=]|range [hours=] [tracks=] [vehicle=] [file=]; deploy [state]|stats [from=] [to=] [step=]; bookmark add [name] [id=] [scale=] [paused=]|go <n>|update <n>|rename <n> <name>|delete <n>|restore|list; pad <a|b|x|y|start|view|up|down|left|right|...> [x= y=]; fps on|off|state; mouse move dx= dy= [frames=] | mouse click left|right [x= y=] | mouse scroll dy= | mouse aim <Id>[:i] [tol=] [frames=]; hints on|off|reset|state|set <gate> [0|1]|force <n>|gap [s=] [pad=0|1]; events list|state|on|off|fire <id> [total=0|1]|ack [choice=1|2|3] [soft=1]; debugview <off|normals|detail|steps|albedo|shadow|rough|elevzebra|distzebra|oceanrefl..|cloudairsplit..|mwskymag>; ui show|hide|scale <x> [auto=0|1] [dpi=<x>]|open <win> [tab=]|close <win|all>|click <Id>[:i]|hover <Id>[:i]|off|type <text>|key <name>|scroll <Id>[:i] <px|+px>|dump [name]|phone <menu|places|time|view|constellations|selection|peek|half|full|close|show|hide|fly|nofly|back>; cine new|name|shot|key|play|export|preview <file> [shot=] [scale=] [fps=]|save|load|state|stop; "
     "sensor set fnum=<N>|wide (a camera lens's stop); sensor set sunflare=0|1 (the Sun's flare for the instrument); sensor set solar=nd5|nd3.8|none (a solar filter on any instrument); sensor set track=sun [sunoff=<right>,<up> arcsec] (the disc centred, its axis up); sensor video [state]|start [mode=trails|lapse|realtime source=sensor|eye t= gap= subs= tail= stack=lighten|add speed= frames= seconds= fps= size=WxH iso= skye=r,g,b white= levels=night|asshot|auto|manual sky= gain= neutral= grain= scene= settle= mono= samples= eyegain= kbps= seed= out= keeptime= keep= wait=0]|set ...|wait|stop; sensor live [on|off]; sensor meter [mode=average|centre|highlight] [comp=<EV>] [auto=0|1] [frames=] [every=<s>] [read=0] [apply=1] [shoot=1 [n=] [gap=] [live=1] [wait=0] [check=1] [png=<name>]]; "
     "touch tap|press x= y= | drag|flick|pan2 x0= y0= x1= y1= | pinch x= y= d0= d1= | twist x= y= d= deg= [s=] | gyro on|off | tilt alpha= beta= gamma= [screen=] [north=0] | tilt off | move [x=] [y=] [climb=] [boost=] | check | state (phone mode; CSS pixels); "
     "window <W>x<H>; path clear|key <t> ...|goto <t>|play [fps=] [record=] [frames=] [video=]; video start [name] [fps=] [scale=] [ui=on] [forced=on] [sound=all|ambience|off]|stop|state; overlay text|label|clear ...; "
@@ -318,6 +327,8 @@ double SatelliteSim::harnessCmdBudgetS(const harness::Command &c, double scriptD
         return 3600.0; // an HQ export
     if (n == "bulkexport" || n == "sweep")
         return 1800.0;
+    if (n == "gpu")
+        return c.num("maxs", 20.0) + 20.0;
     if (n == "perf")
     {
         double frames = 60.0;
@@ -8166,6 +8177,106 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  r["gpu_total_ms"]["p90"].get<double>(), r["wall_frame_ms"]["mean"].get<double>(), frames);
         r["message"] = buf;
         return Status::Done;
+    }
+    // ── gpu ─────────────────────────────────────────────────────────────────────
+    // The browser's own clock (no timestamps on a phone): whole frames, each pass by itself, and shaders left out by name.
+    if (n == "gpu")
+    {
+#ifdef __EMSCRIPTEN__
+        const std::string sub = lower(pos(0));
+        if (sub == "skip")
+        {
+            const std::string names = pos(1).empty() || lower(pos(1)) == "none" ? "" : pos(1);
+            vkw_skip(names.c_str());
+            phoneGroundWait_ = names.empty() ? 60 : 1 << 30, phoneGroundBad_ = 0; // (a black picture is what was asked for)
+            r["message"] = names.empty() ? "gpu: every shader runs" : "gpu: left out: " + names;
+            return Status::Done;
+        }
+        if (sub != "passes" && sub != "time")
+            fail("gpu: time [frames=] | passes [frames=] | skip <part of a shader's name,...>|none");
+        const bool passes = sub == "passes";
+        const int frames = std::max(1, (int)c.num("frames", passes ? 10.0 : 40.0));
+        fprof::State::Window &w = fprof::st().win;
+        const auto median = [](std::vector<double> v) {
+            std::sort(v.begin(), v.end());
+            return v.empty() ? 0.0 : v[v.size() / 2];
+        };
+        if (a.frame == 0)
+        {
+            double o[5];
+            vkw_report(o);
+            w.on = true, w.walls.clear(), w.sum.clear(), w.worst = {};
+            phoneReport_.t0 = phoneReport_.last = harness::nowS();
+            a.scratch["gpu"] = json::array(), a.scratch["wall"] = json::array(), a.scratch["at"] = a.scratch["t0"] = harness::nowS();
+            if (passes)
+                vkw_time_passes(1);
+            return Status::Pending;
+        }
+        const double now = harness::nowS();
+        phoneReport_.last = now;
+        a.scratch["wall"].push_back((now - a.scratch["at"].get<double>()) * 1000.0);
+        a.scratch["gpu"].push_back(vkw_gpu_ms());
+        a.scratch["at"] = now;
+        // (whole seconds of slow frames: stop early rather than hold the phone)
+        if (a.frame < frames && now - a.scratch["t0"].get<double>() < c.num("maxs", 20.0))
+            return Status::Pending;
+        const std::vector<double> wall = a.scratch["wall"].get<std::vector<double>>(), gpu = a.scratch["gpu"].get<std::vector<double>>();
+        const double k = (double)wall.size();
+        double o[5];
+        vkw_report(o);
+        r["frames"] = wall.size();
+        r["render_scale"] = renderScaleNow;
+        r["core_ms"] = phoneCoreMs(), r["gpu_reference_ms"] = vkw_gpu_reference(); // (fixed work: a phone lowers its clocks)
+        char buf[256];
+        if (!passes)
+        {
+            const double span = (now - a.scratch["t0"].get<double>()) * 1000.0;
+            r["frame_ms"] = median(wall), r["gpu_ms"] = median(gpu);
+            r["waited_ms"] = o[0] / k, r["own_ms"] = std::max(span - o[1], 0.0) / k;
+            json most = json::object();
+            for (const fprof::Entry &e : fprof::sorted(w.sum))
+                if (most.size() < 16 && e.ms / k > 0.05)
+                    most[e.name] = std::round(100.0 * e.ms / k) / 100.0;
+            r["own_sections_ms"] = most;
+            snprintf(buf, sizeof(buf), "gpu time: frame %.1f ms, GPU %.1f, own work %.1f, core %.2f, reference %.1f, at %.0f%%, %d frames", median(wall), median(gpu),
+                     r["own_ms"].get<double>(), r["core_ms"].get<double>(), r["gpu_reference_ms"].get<double>(), renderScaleNow * 100.0f, (int)k);
+        }
+        else
+        {
+            vkw_time_passes(0);
+            struct Row { std::string name; double n, ms, least, worst, mb; };
+            std::vector<Row> rows;
+            double sum = 0.0;
+            std::istringstream in(vkw_pass_times());
+            for (std::string line; std::getline(in, line);)
+            {
+                Row q;
+                const size_t t = line.find('\t');
+                q.name = line.substr(0, t);
+                if (sscanf(line.c_str() + t, "%lf %lf %lf %lf %lf", &q.n, &q.ms, &q.least, &q.worst, &q.mb) != 5)
+                    continue;
+                sum += q.ms * q.n; // (ms: the middle one of a single run's)
+                rows.push_back(q);
+            }
+            std::sort(rows.begin(), rows.end(), [](const Row &x, const Row &y) { return x.ms * x.n > y.ms * y.n; });
+            json list = json::array();
+            for (const Row &q : rows)
+            {
+                list.push_back({{"pass", q.name}, {"ms", q.ms * q.n / k}, {"n", q.n / k}, {"once", q.ms}, {"least", q.least}, {"worst", q.worst}, {"target_mb", q.mb / k}});
+                snprintf(buf, sizeof(buf), "gpu pass %7.2f ms %5.1f x  worst %6.1f  targets %5.1f MB  %.150s", q.ms * q.n / k, q.n / k, q.worst, q.mb / k, q.name.c_str());
+                Log::line(buf);
+            }
+            r["passes"] = list;
+            snprintf(buf, sizeof(buf), "gpu passes: %.1f ms in %d passes (each holds an empty submit's time), %d frames, at %.0f%%", sum / k,
+                     (int)rows.size(), (int)k, renderScaleNow * 100.0f);
+        }
+        w.walls.clear(), w.sum.clear();
+        r["message"] = buf;
+        Log::line(buf);
+        return Status::Done;
+#else
+        fail("gpu: the browser build's (here: perf, knockout)");
+#endif
     }
     if (n == "sweep")
     {

@@ -10122,11 +10122,12 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
     }
 
     // A phone's screen has ~2.3 pixels to one of a monitor's as the eye sees them: 40% of them each way is a monitor's
-    // full resolution, so the lighter tiers start there and the automatic scale (updatePhoneResolution) takes over.
+    // full resolution, so that is where the lighter tiers stand with the automatic scale off (on, it starts at the lowest: updatePhoneResolution).
     // Potato stays at 100%: a scaled background is drawn by the full sky shader (createSkyLowResResources), many times the
     // cost of Potato's own at full size.
     if (phone::active() && p != GraphicsPreset::Potato)
-        v.renderScale = p == GraphicsPreset::High || p == GraphicsPreset::Ultra ? 0.5f : 0.4f;
+        v.renderScale = dynResEnabled ? 0.25f : p == GraphicsPreset::High || p == GraphicsPreset::Ultra ? 0.5f : 0.4f;
+    phoneRes_ = {};
 
     debugDisableMask = v.mask;
     renderScale = v.renderScale;

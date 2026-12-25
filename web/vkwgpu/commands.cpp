@@ -8,6 +8,7 @@
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 #include <algorithm>
+#include <map>
 #include <set>
 
 using namespace vkw;
@@ -231,6 +232,107 @@ static Readback *readback(VkBuffer dst, uint64_t off, uint64_t size)
     return r;
 }
 
+// ------------------------------------------------------------------------------------------------ the harness's `gpu` command
+// Any dispatch or draw left out by its shader's name, and the time of every pass: web/MOBILE.md, "The phone as a test bench".
+struct PassTime { std::vector<double> ms; double mb = 0; };
+static bool g_timing = false;
+static std::map<std::string, PassTime> g_passTimes;
+static std::vector<std::string> g_skip;
+static bool skipped(const VkPipeline p)
+{
+    for (const std::string &s : g_skip)
+        if ((p->cs && p->cs->name.find(s) != std::string::npos) || (p->fs && p->fs->name.find(s) != std::string::npos) || (p->vs && p->vs->name.find(s) != std::string::npos))
+            return true;
+    return false;
+}
+extern "C" void vkw_skip(const char *names)     // parts of shader names, commas between; "" none
+{
+    g_skip.clear();
+    for (const char *a = names; *a;)
+    {
+        const char *b = a;
+        while (*b && *b != ',') ++b;
+        if (b > a) g_skip.emplace_back(a, b);
+        a = *b ? b + 1 : b;
+    }
+}
+extern "C" void vkw_time_passes(int on) { g_timing = on != 0; if (on) g_passTimes.clear(); }
+// One line a pass: name, times it ran, the middle time, the shortest, the longest, MB of its targets loaded and stored.
+extern "C" const char *vkw_pass_times()
+{
+    static std::string o;
+    o.clear();
+    for (auto &[k, t] : g_passTimes)
+    {
+        char b[96];
+        std::sort(t.ms.begin(), t.ms.end());
+        snprintf(b, sizeof b, "\t%u\t%.2f\t%.2f\t%.2f\t%.2f\n", (unsigned)t.ms.size(), t.ms[t.ms.size() / 2], t.ms.front(), t.ms.back(), t.mb);
+        o += k + b;
+    }
+    return o.c_str();
+}
+
+// A fixed piece of work for the graphics card: longer when the phone has lowered its clock, so that two samples can be
+// compared. About 3 ms on an Adreno 730 at its full clock.
+static bool encodeReference(WGPUCommandEncoder e)
+{
+    static WGPUComputePipeline p = nullptr;
+    static WGPUBindGroup g = nullptr;
+    if (!p)
+    {
+        WGPUShaderSourceWGSL w{};
+        w.chain.sType = WGPUSType_ShaderSourceWGSL;
+        w.code = sv(R"(@group(0) @binding(0) var<storage, read_write> o : array<vec4f>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id : vec3u) {
+    var v = vec4f(f32(id.x)) * vec4f(1.0, 2.0, 3.0, 4.0);
+    for (var i = 0; i < 20000; i++) { v = fma(v, vec4f(0.999), vec4f(0.5)); }
+    o[id.x] = v; })");
+        WGPUShaderModuleDescriptor md{};
+        md.nextInChain = &w.chain;
+        WGPUComputePipelineDescriptor d{};
+        d.compute.module = wgpuDeviceCreateShaderModule(dev(), &md);
+        d.compute.entryPoint = sv("main");
+        p = wgpuDeviceCreateComputePipeline(dev(), &d);
+        WGPUBufferDescriptor bd{};
+        bd.size = 16384 * 16, bd.usage = WGPUBufferUsage_Storage;
+        WGPUBindGroupEntry en{};
+        en.buffer = wgpuDeviceCreateBuffer(dev(), &bd), en.size = bd.size;
+        WGPUBindGroupDescriptor gd{};
+        gd.layout = wgpuComputePipelineGetBindGroupLayout(p, 0), gd.entryCount = 1, gd.entries = &en;
+        g = wgpuDeviceCreateBindGroup(dev(), &gd);
+    }
+    WGPUComputePassEncoder c = wgpuCommandEncoderBeginComputePass(e, nullptr);
+    wgpuComputePassEncoderSetPipeline(c, p);
+    wgpuComputePassEncoderSetBindGroup(c, 0, g, 0, nullptr);
+    wgpuComputePassEncoderDispatchWorkgroups(c, 256, 1, 1);
+    wgpuComputePassEncoderEnd(c);
+    wgpuComputePassEncoderRelease(c);
+    return true;
+}
+static double waitGpu()     // ms until everything handed over is done
+{
+    const double t0 = emscripten_get_now();
+    static bool done;
+    done = false;
+    WGPUQueueWorkDoneCallbackInfo wi{};
+    wi.mode = WGPUCallbackMode_AllowSpontaneous;
+    wi.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void *, void *) { done = true, vkw_wake(0); };
+    wgpuQueueOnSubmittedWorkDone(queue(), wi);
+    while (!done) vkw_sleep(100);
+    return emscripten_get_now() - t0;
+}
+extern "C" double vkw_gpu_reference()
+{
+    if (!vkw_can_suspend()) return 0;
+    waitGpu();
+    WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(dev(), nullptr);
+    encodeReference(e);
+    WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, nullptr);
+    wgpuQueueSubmit(queue(), 1, &c);
+    wgpuCommandBufferRelease(c), wgpuCommandEncoderRelease(e);
+    return waitGpu();
+}
+
 // ------------------------------------------------------------------------------------------------ blits
 struct Blitter
 {
@@ -304,6 +406,10 @@ static WGPURenderPipeline blitPipe(WGPUTextureFormat f, int kind)
 }
 
 // ------------------------------------------------------------------------------------------------ the encoder
+// A phone's driver ends a job that runs for about two seconds, and the device with it. While frames are long, or some of
+// this one's shaders have never run, every pass goes to the GPU as a job of its own.
+static bool g_slowFrame;
+static double g_firstSubmitAt;      // when the first of a frame's jobs was handed over
 struct Encoder
 {
     VkCommandBuffer cb = nullptr;
@@ -332,6 +438,8 @@ struct Encoder
     bool vpDirty = true, scDirty = true, stDirty = true, vbDirty = true, ibDirty = true;
     uint32_t fbW = 0, fbH = 0;
     std::vector<VkBuffer> hostWritten;
+    std::string drawn;          // timed: the shaders of the pass
+    double passMb = 0;          // and what its targets load and store
 
     WGPUCommandEncoder e()
     {
@@ -361,13 +469,17 @@ struct Encoder
         WGPUCommandBuffer c = wgpuCommandEncoderFinish(enc, nullptr);
         wgpuCommandEncoderRelease(enc);
         enc = nullptr;
-        if (any) wgpuQueueSubmit(queue(), 1, &c);
+        if (any)
+        {
+            if (g_firstSubmitAt <= 0) g_firstSubmitAt = emscripten_get_now();
+            wgpuQueueSubmit(queue(), 1, &c);
+        }
         wgpuCommandBufferRelease(c);
         any = false;
     }
     void traced(const char *what, const char *name)
     {
-        if (vkw_trace() < 2 || !vkw_can_suspend()) return;
+        if ((vkw_trace() < 2 && !g_timing) || !vkw_can_suspend()) return;
         const double t0 = emscripten_get_now();
         flush();
         static bool done, failed;
@@ -377,8 +489,16 @@ struct Encoder
         wi.callback = [](WGPUQueueWorkDoneStatus st, WGPUStringView, void *, void *) { done = true, failed = st != WGPUQueueWorkDoneStatus_Success, vkw_wake(0); };
         wgpuQueueOnSubmittedWorkDone(queue(), wi);
         while (!done) vkw_sleep(100);
-        logf(0, "%s %s: %.1f ms%s", what, name, emscripten_get_now() - t0, failed ? " FAILED" : "");
+        const double ms = emscripten_get_now() - t0;
+        if (vkw_trace() >= 2) logf(0, "%s %s: %.1f ms%s", what, name, ms, failed ? " FAILED" : "");
+        if (!g_timing) return;
+        PassTime &p = g_passTimes[drawn.empty() ? name : drawn];
+        p.ms.push_back(ms), p.mb += passMb;
+        drawn.clear(), passMb = 0;
     }
+    // An empty submit first: what every pass's time holds besides the pass.
+    void timeEmpty(const char *name) { if (g_timing) e(), traced("", name); }
+    void timeReference() { if (g_timing) encodeReference(e()), traced("", "(reference)"); }
     uint32_t pushSlot(const void *p, size_t n)
     {
         const uint32_t at = (uint32_t)g_pushAt;
@@ -481,7 +601,7 @@ struct Encoder
     bool beginDispatch(uint32_t x, uint32_t y, uint32_t z, VkBuffer ind, uint64_t indOff)
     {
         VkPipeline p = pipe[1];
-        if (p && softBake(p)) return false;
+        if (p && (softBake(p) || (!g_skip.empty() && skipped(p)))) return false;
         if (!p || !prepare(p)) return false;
         WGPUBindGroup gs[3]{};
         for (uint32_t g = 0; g < std::min(p->layout->groupCount, 3u); ++g)
@@ -493,6 +613,7 @@ struct Encoder
             endCompute();
             wgpuCommandEncoderCopyBufferToBuffer(e(), gpuOf(ind), indOff, g_push, d + 16, 12);
         }
+        if (g_slowFrame && curPipe != p) flush();
         if (!cp) { cp = wgpuCommandEncoderBeginComputePass(e(), nullptr); resetPass(); }
         if (curPipe != p) wgpuComputePassEncoderSetPipeline(cp, p->cp), curPipe = p;
         for (uint32_t g = 0; g < std::min(p->layout->groupCount, 3u); ++g)
@@ -515,7 +636,8 @@ struct Encoder
     bool beginDraw(uint32_t firstInstance, bool indexed)
     {
         VkPipeline p = pipe[0];
-        if (!p || !rp) return false;
+        if (!p || !rp || (!g_skip.empty() && skipped(p))) return false;
+        if (g_timing && p->fs && drawn.find(p->fs->name) == std::string::npos) drawn += (drawn.empty() ? "" : "+") + p->fs->name;
         VkPipeline by = standIn(p);     // the shaders come from this one, everything dynamic from p
         if (!by) by = p;
         WGPURenderPipeline w = variant(by, bias);
@@ -640,6 +762,14 @@ struct Encoder
         d.colorAttachments = ca.data();
         if (r->hasDepth) d.depthStencilAttachment = &da;
         fbW = f->w, fbH = f->h;
+        if (g_timing)
+        {
+            const double px = (double)f->w * f->h / 1048576.0;
+            for (size_t i = 0; i < ca.size(); ++i)
+                if (ca[i].view) passMb += px * formatInfo(f->views[r->color[i].attachment]->img->format).bytes * ((ca[i].loadOp == WGPULoadOp_Load) + (ca[i].storeOp == WGPUStoreOp_Store));
+            if (r->hasDepth) passMb += px * 4 * ((da.depthLoadOp == WGPULoadOp_Load) + (da.depthStoreOp == WGPUStoreOp_Store));
+        }
+        if (g_slowFrame) flush();
         rp = wgpuCommandEncoderBeginRenderPass(e(), &d);
         resetPass();
     }
@@ -1031,9 +1161,9 @@ extern "C" void vkw_report(double *o)
 }
 EM_JS(void, vkw_waiting, (int left, int all), { if (Module.vkwWaiting) Module.vkwWaiting(left, all); });
 // Every pipeline these commands use that does not exist yet: started together, then waited for.
-static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
+static bool warmUp(uint32_t n, const VkCommandBuffer *cbs)     // whether any had to be made
 {
-    if (!vkw_can_suspend()) return;
+    if (!vkw_can_suspend()) return false;
     pipelinesAsync = true;
     const double t0 = emscripten_get_now();
     std::set<VkPipeline> need;
@@ -1069,7 +1199,7 @@ static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
     }
     pipelinesAsync = false;
     startQueued();
-    if (need.empty()) return;
+    if (need.empty()) return false;
     const size_t made = need.size();
     for (;;)
     {
@@ -1080,11 +1210,14 @@ static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
         vkw_sleep(50);
     }
     if (vkw_trace()) logf(0, "%d pipelines made in %.0f ms", (int)made, emscripten_get_now() - t0);
+    return true;
 }
 static void submit(uint32_t n, const VkCommandBuffer *cbs)
 {
     runLater();
-    warmUp(n, cbs);
+    const bool made = warmUp(n, cbs);
+    g_slowFrame = light() && (made || g_frameBusyMs > 200);
+    g_firstSubmitAt = 0;
     uint64_t draws = 0, staging = 0, points = 0;
     for (uint32_t i = 0; i < n; ++i) draws += cbs[i]->draws, staging += cbs[i]->staging, points += cbs[i]->points;
     const WGPUBuffer oldPush = g_push;
@@ -1103,6 +1236,7 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
     g_pushAt = kPushSlot, g_stageAt = 0, g_indirectAt = 0;     // slot 0 stays for shaders without a draw block
 
     Encoder en;
+    if (g_timing) en.timeEmpty("(what was queued before the frame)"), en.timeEmpty("(an empty submit)"), en.timeReference();
     for (uint32_t i = 0; i < n; ++i) en.run(cbs[i]);
     en.endCompute();
     for (VkBuffer b : en.hostWritten)
@@ -1148,7 +1282,7 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
     wi.mode = WGPUCallbackMode_AllowSpontaneous;
     wi.callback = onDone;
     wi.userdata1 = (void *)(uintptr_t)submitSerial;
-    g_submitAt[submitSerial % 64] = emscripten_get_now();
+    g_submitAt[submitSerial % 64] = g_firstSubmitAt > 0 ? g_firstSubmitAt : emscripten_get_now();
     wgpuQueueOnSubmittedWorkDone(queue(), wi);
 }
 void frameTaken()
@@ -1259,7 +1393,9 @@ VkResult vkQueueSubmit(VkQueue, uint32_t n, const VkSubmitInfo *si, VkFence f)
         g_cpuEst = std::min(g_cpuEst, 100.0);
         waitSerial(submitSerial);
     }
-    for (uint32_t i = 0; i < n; ++i) submit(si[i].commandBufferCount, si[i].pCommandBuffers);
+    std::vector<VkCommandBuffer> all;      // (one job: the uploads' batch is apart only because of the swapchain's semaphore)
+    for (uint32_t i = 0; i < n; ++i) all.insert(all.end(), si[i].pCommandBuffers, si[i].pCommandBuffers + si[i].commandBufferCount);
+    submit((uint32_t)all.size(), all.data());
     if (f) f->serial = submitSerial, f->signaled = false;
     return VK_SUCCESS;
 }

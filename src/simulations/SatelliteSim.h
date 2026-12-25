@@ -5615,6 +5615,8 @@ private:
         double t0 = 0.0;             // when the first of them came
         double stepUpAt = -1e9, holdUntil = 0.0, backOffS = 3.0;
         int   steps = 0;
+        int   slow = 0;              // readings in a row of twice the budget
+        bool  atFloor = false;       // begun at the lowest scale (again after every change to a full tier)
         bool  stagger = false;       // the orbit pass every second frame (updatePhoneResolution's last resort)
     } phoneRes_;
     void updatePhoneResolution();
@@ -5627,6 +5629,7 @@ private:
     // The frame rate a phone needs now (0: no limit but the setting's): lower while nothing in the view moves.
     void updatePhoneIdle();
     void phoneReport(const VulkanContext &ctx); // a line in the log every 10 s
+    double phoneCoreMs();                       // a fixed piece of arithmetic: longer when the phone has lowered its clock
     struct PhoneReport
     {
         double t0 = 0.0, last = 0.0;
@@ -5639,12 +5642,12 @@ private:
     void ensurePhoneSky(VulkanContext &ctx);
     const char *cloudMarchShader() const { return skyNc_ ? "shaders/cloud_march_nc.comp.spv" : "shaders/cloud_march.comp.spv"; }
     bool skyNc_ = false;
-    // The composite draws only what can be seen from here (phoneComposite): nothing, the aurora and the airglow, or all.
+    // The composite draws only what can be seen from here (phoneComposite): nothing, the aurora and the airglow, those and the beams, or all.
     void phoneViewCone(glm::vec3 &axis, float &half) const;
     bool phoneBeamInView(const glm::vec3 &sat, const glm::vec3 &dir) const;
     int phoneComposite() const;
     bool phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const;
-    VkPipeline cloudMarchGlowPipeline = VK_NULL_HANDLE;
+    VkPipeline cloudMarchGlowPipeline = VK_NULL_HANDLE, cloudMarchBeamsPipeline = VK_NULL_HANDLE;
     bool phoneBeamSeen_ = false;
     // The satellites near the eye's sky (sat_near.comp), two lists: one in use, one being made over kNearSlices frames.
     static constexpr int kNearSlices = 8;

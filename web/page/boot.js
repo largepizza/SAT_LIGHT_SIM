@@ -1,7 +1,7 @@
 // Gets a WebGPU device, then starts the app. Query parameters (testing): cmds = a harness script's text,
 // size = WxH, args = extra command-line arguments separated by commas, test = report to the test server,
 // trace = 1 | 2 (web/vkwgpu/internal.h, vkw_trace), phone = 0 | 1 (page/diag.js), nobc = 1, hide = feature,..., limits =
-// name:number,..., earthtest = 1 (page/earthtest.js), heap = MB, workers = N, prewarm = N, maps = 0 (another device's limits: web/MOBILE.md, "Memory").
+// name:number,..., earthtest = 1 (page/earthtest.js), lab = haze (page/hazelab.js), heap = MB, workers = N, prewarm = N, maps = 0 (another device's limits: web/MOBILE.md, "Memory").
 // Whether a field 66,560 bytes into a storage buffer is read from there. Qualcomm's driver (Galaxy S22) keeps 16 bits of a
 // field's position and reads it at byte 1,024: a satellite type's surface count came out as a billion, and the GPU hung.
 const readsFarFields = async device => {
@@ -48,7 +48,7 @@ const oneCopy = async () => {
   await Diag.ask();       // (page/diag.js: what became of the last visit, if it did not end well)
   Diag.begin();
   const q = new URLSearchParams(location.search), note = document.getElementById('note'), canvas = document.getElementById('canvas');
-  const test = q.has('test') || q.has('earthtest');
+  const test = q.has('test') || q.has('earthtest') || q.has('lab');
   Error.stackTraceLimit = 60;
   const post = (path, body) => fetch(path, { method: 'POST', body, keepalive: false }).catch(() => {});
   let logQ = [], logT = 0;
@@ -110,7 +110,12 @@ const oneCopy = async () => {
     device = await ask(async () => (tries++ ? await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) : adapter).requestDevice(get));
   } catch (e) { return fail('WebGPU did not start: ' + e.message + '\nReload the page, or restart the browser.'); }
   // ?earthtest=1: every link from the elevation to the picture, checked and logged (page/earthtest.js)
-  const earth = q.has('earthtest') && await import('./earthtest.js').then(m => (q.set('cmds', m.SCRIPT), m.default(device, s => console.log(s))));
+  let earth = q.has('earthtest') && await import('./earthtest.js').then(m => (q.set('cmds', m.SCRIPT), m.default(device, s => console.log(s))));
+  // ?lab=haze: what a device makes of the haze volume (page/hazelab.js). With ?live or ?cmds it only stands ready (window.hazeLab).
+  if (q.get('lab') === 'haze') {
+    const m = await import('./hazelab.js'), lab = m.default(device, s => console.log(s));
+    if (!q.has('live') && !q.has('cmds')) q.set('cmds', m.SCRIPT), earth = lab;
+  }
   const farFields = q.has('far') ? q.get('far') !== '0' : !await readsFarFields(device).catch(() => true);     // ?far=1: a phone's way, on a desktop
   if (farFields) console.log('storage buffers: fields past 64 KB are read by index');
   let nErr = 0, waitSince = 0, waitNote = false;
@@ -132,8 +137,8 @@ const oneCopy = async () => {
   const index = await (await fetch('files.json')).json();
   let first = q.get('first') === '0' ? [] : await fetch('first.json').then(r => r.ok ? r.json() : []).catch(() => []);
   // A phone's sky and composite are the ones without the clouds' part (SatelliteSim::skyNoClouds); two shaders for the whole sky (skyTilesEnabled).
-  // The composite is two there: what is needed at night, and the whole of it (phoneComposite); so is the orbit pass (phoneOrbitDispatch).
-  const phoneShader = n => n.includes('cloud_march.') ? [n.replace('march.', 'march_nc_glow.'), n.replace('march.', 'march_nc.')]
+  // The composite is three there: what is needed at night, that and the beams, and the whole of it (phoneComposite); so is the orbit pass (phoneOrbitDispatch).
+  const phoneShader = n => n.includes('cloud_march.') ? [n.replace('march.', 'march_nc_glow.'), n.replace('march.', 'march_nc_beams.'), n.replace('march.', 'march_nc.')]
     : n.includes('sat_orbit.') ? [n.replace('sat_orbit.', 'sat_orbit_near.'), n.replace('sat_orbit.', 'sat_near.')] : n.replace('sat_sky_taa', 'sat_sky_taa_nc').replace('sky_ap.', 'sky_ap_nc.');
   if (Sat.phone) first = first.filter(f => !/sat_sky_taa_(terrain|ocean)/.test(f)).flatMap(phoneShader);
   const sent = new Map();     // output files already sent: live runs send each batch's own

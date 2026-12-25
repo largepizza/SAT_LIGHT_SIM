@@ -2061,6 +2061,10 @@ void SatelliteSim::writeCloudReflDescriptors(VulkanContext &ctx)
 // and tcSet binding 4 (hardware trilinear sampler3D).
 bool SatelliteSim::ensureSkyAp(VulkanContext &ctx)
 {
+    // A start in Potato leaves the pipeline to the clouds' resources, which Planetarium never makes: without it every pixel
+    // of the sky marched its own air there (the S22: 1.7 s a frame after Potato -> Planetarium).
+    if (!skyApPipeline && skyApPipeLayout)
+        skyApPipeline = makeComputePipeline(ctx, "shaders/sky_ap.comp.spv", skyApPipeLayout);
     if (skyApSet)
         return true;
     if (!skyApSetLayout || !tcSupported || !tcSet)
