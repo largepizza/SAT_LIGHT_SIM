@@ -813,7 +813,11 @@ vec2 modelIntensities(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, vec3 s, bool 
             uint li = first + base + k;
             if (dot(oG[min(lobes[li].group, 3u)], lobes[li].normalT) > 0.0) face |= 1u << k;
         }
+#ifdef SAT_NEAR
+        for (uint turn = 0u; turn < 32u && face != 0u; ++turn) {   // (a phone's: sat_occlusion_light.comp, EACH_BIT)
+#else
         while (face != 0u) {
+#endif
             uint k = uint(findLSB(face));
             face &= face - 1u;
             SatLobe L = lobes[first + base + k];

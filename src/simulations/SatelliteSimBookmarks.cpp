@@ -13,6 +13,7 @@
 // UIImage's sub-rect.
 #include "../FrameProfile.h"
 #include "SatelliteSim.h"
+#include "../Phone.h"
 #include "../UIRenderer.h"
 #include "../VulkanContext.h"
 #include "../Log.h"
@@ -605,6 +606,7 @@ void SatelliteSim::buildBookmarksWindow(const UIInput &inp, UIRenderer &ui)
         CLAY_TEXT((Clay_String{false, (int32_t)strlen(s), s}), CLAY_TEXT_CONFIG({.textColor = c, .fontSize = fs((int)size), .wrapMode = CLAY_TEXT_WRAP_NONE}));
     };
     int goIdx = -1, updIdx = -1, delIdx = -1, renamed = -1;
+    bool updAsked = false; // this press armed an Update (phone)
     bool add = false, restore = false;
     static char titleBuf[48];
     snprintf(titleBuf, sizeof(titleBuf), tx(Txt::FmtBookmarks), (int)bookmarks_.size());
@@ -713,9 +715,16 @@ void SatelliteSim::buildBookmarksWindow(const UIInput &inp, UIRenderer &ui)
                                         if (uiButton(inp, ui, "BmGo", i, tx(Txt::BtnGo), goWhy ? goWhy : tx(Txt::TipGoToThisPlaceAndMoment), false,
                                                      goWhy == nullptr, true))
                                             goIdx = i;
-                                        if (uiButton(inp, ui, "BmUpdate", i, tx(Txt::BtnUpdate), tx(Txt::TipReplaceItWithTheCurrentView),
-                                                     false, true, true))
-                                            updIdx = i;
+                                        // (a thumb that slips from Go would lose the bookmark: there it asks once more)
+                                        const bool upd = !phone::active() || bmUpdateArmed_ == b.id;
+                                        if (uiButton(inp, ui, "BmUpdate", i, phone::active() && upd ? tx(Txt::BtnConfirm) : tx(Txt::BtnUpdate),
+                                                     tx(Txt::TipReplaceItWithTheCurrentView), phone::active() && upd, true, true))
+                                        {
+                                            if (upd)
+                                                updIdx = i;
+                                            else
+                                                bmUpdateArmed_ = b.id, updAsked = true;
+                                        }
                                         const bool armed = bmDeleteArmed_ == b.id;
                                         if (uiButton(inp, ui, "BmDelete", i, armed ? tx(Txt::BtnConfirm) : tx(Txt::BtnDelete),
                                                      armed ? tx(Txt::TipClickAgainToDeleteIt) : tx(Txt::TipDeleteAsksOnceMore), armed, true, true))
@@ -748,6 +757,8 @@ void SatelliteSim::buildBookmarksWindow(const UIInput &inp, UIRenderer &ui)
         if (!onArmed)
             bmDeleteArmed_.clear();
     }
+    if (inp.lmbPressed && !updAsked)
+        bmUpdateArmed_.clear();
     if (renamed >= 0)
         bookmarksSave();
     if (delIdx >= 0)

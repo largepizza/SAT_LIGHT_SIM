@@ -31,6 +31,7 @@ void releaseGyro();                   // stop listening to the sensor (requestGy
 void feedAttitude(double alpha, double beta, double gamma, double screenDeg, bool toNorth);
 void dropAttitude();                  // the sensor is off
 bool attitudeToNorth();
+bool gyroPending();                   // the phone is still asking the user whether we may read the sensor
 glm::quat attitudeFrom(double alpha, double beta, double gamma, double screenDeg);
 // The maths against directions worked out by hand: zenith, horizon north and east, on all four screen angles, and round trips.
 // Returns "" when right, otherwise the first mistake; worstDeg gets the largest error.

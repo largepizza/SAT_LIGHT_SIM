@@ -464,7 +464,11 @@ private:
     enum class TouchMode : uint8_t { Idle, Pending, Scroll, Press, Claimed, TapUp, Long };
     struct ZoneRect { TouchZone z; float x, y, w, h; };
     struct { TouchMode mode = TouchMode::Idle; bool down = false, wasDown = false, claimUp = false, claimDown = false, released = false;
-             int id = -1; float x = -1e5f, y = -1e5f, sx = 0, sy = 0, vy = 0, t = 0; } touch_;
+             bool follow = false; // it is fingers_.front() (else the mouse)
+             int id = -1; float x = -1e5f, y = -1e5f, sx = 0, sy = 0, px = 0, py = 0, vy = 0, t = 0; } touch_; // px, py: what the widgets saw last
+    // The fingers that came down on the UI, oldest first, each until the UI has seen all it did (touchFrame).
+    struct UiFinger { int id; float sx, sy, x, y; bool down = true, cancelled = false; std::vector<std::pair<double, float>> trail; };
+    std::vector<UiFinger> fingers_;
     std::vector<ZoneRect> touchZones_;
     std::vector<int>      touchOwned_;
     struct CapRect { float x, y, w, h; };
