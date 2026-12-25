@@ -1,0 +1,397 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// ── Potato's sky tables (2026-12-24; docs/subsystems/render-pipeline.md "Potato's sky") ───────────────────────────────
+// Potato (sat_sky_minimal.frag) shows the full sky's colours by reading them: this pass runs sat_sky.frag's own air (the
+// step of sky_ap.comp / sat_sky.frag's N_VIEW loop: Rayleigh, Mie, ozone, the Earth's shadow, the multiple scattering's
+// Psi table, city glow, airglow), its exposure, white balance and tonemap for ~3000 directions and ~2000 points of the
+// ground, into one small RGBA16F picture (include/potato_sky.glsl has its rows). It is run only when what it depends on
+// changed (SatelliteSim::recordPotatoSky), so a still view pays a texture read or two a pixel and nothing here.
+// KEEP airMarch IN STEP WITH sky_ap.comp, shadePt with sat_sky.frag's flat ground and sea, finish() with its tonemap block.
+// Every value written is after the exposure, so a night sky's is far above the smallest normal half float (6.1e-5):
+// phone GPUs flush what is below it.
+// Set 0 and the push constants = cloud_v2_march.comp's; set 1 = the picture.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform PC {        // == CloudMarchPC (cloud_v2_march.comp)
+    mat4  info;         // (the eye's view there) [0].x the artificial / natural zenith sky (skyglowInfo.x), [1].xy the rows this
+                        // dispatch bakes: from, to
+    float fovYRad;
+    float aspect;
+    float waveTime;
+    float obsEffH;
+    vec4  sunDirENU;
+    vec4  moonDirENU;
+    vec4  obsECEFDir;
+} pc;
+
+#define CLOUD_PARAMS_BINDING 0
+#include "cloud_params.glsl"
+#include "common.glsl"
+#define CV2_PARAMS_BINDING  1
+#define CV2_WEATHER_BINDING 2
+#define CV2_WEATHER_ONLY
+#include "clouds_v2.glsl"
+#include "cv2_sunlut.glsl"
+#define CV2_FLASH_BINDING 12
+#include "cloud_lightning.glsl"
+#include "eclipse.glsl"
+#include "atmosphere.glsl"
+#define skyglowInfo (pc.info[0])
+const float lightDomeEased[16] = float[16](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);   // (darksky.glsl's per-direction part: not used here)
+#include "darksky.glsl"
+#include "sky_agx.glsl"
+layout(set = 0, binding = 7) uniform sampler2D earthNightTex;
+layout(set = 1, binding = 0, rgba16f) uniform writeonly image2D potatoImg;
+bool dbgSkipSunOD() { return (cloud.dbgDisableMask & 4u) != 0u; }
+#define SKY_LITE   // sky_atmos.glsl: the closed-form airglow (airglowShellCol)
+#include "sky_atmos.glsl"
+#include "potato_sky.glsl"
+
+const vec3  kLum = vec3(0.2126, 0.7152, 0.0722);
+const float kEclipseMultiScatter = 2.0;     // == sat_sky.frag, like all below
+const float EXPOSURE_DAY   = 1.8;
+const float EXPOSURE_NIGHT = 20.0;
+const vec3  kSeaBase = vec3(0.01, 0.04, 0.08);
+const int   kSteps = 32;
+
+vec3  gBR, enuX, enuY, enuZ, sunDir;
+float gBM, gEyeH, gSpace;     // gSpace: 0 inside the air .. 1 above 100 km
+vec4  gMoon;                  // the night's key light: xyz direction, w brightness
+vec3  gWb;                    // the exposure over the white balance
+float gNight;                 // sat_sky.frag nightAmt
+float gLimbZ;
+
+struct Air { vec3 L; vec3 city; vec3 ag; vec3 T; float odR; };
+
+// The air along a ray from ro to tEnd: L its light (scene units), ag the airglow in it, T what it lets through.
+// Nodes: fine at both ends (dense air at the eye and at the ground), about the lowest point for a ray through the limb.
+Air airMarch(vec3 ro, vec3 rd, float tEnd, bool ground, bool eye)
+{
+    Air r;
+    r.L = vec3(0.0); r.city = vec3(0.0); r.ag = vec3(0.0); r.T = vec3(1.0); r.odR = 0.0;
+    vec2  tA = raySphere(ro, rd, R_ATMOS);
+    tEnd = min(tEnd, tA.y);
+    float tStart = max(tA.x, 0.0);
+    float L = tEnd - tStart;
+    float roL = length(ro);
+    float tCl = -dot(ro, rd);
+    if (L > 1.0) {
+        float cosA = dot(rd, sunDir);
+        bool  chord = roL > R_ATMOS && !ground;
+        vec2  sh  = earthShadowSpan(ro, rd, sunDir);
+        float oo  = dot(ro, ro), b2 = -2.0 * tCl;
+        float a   = 200.0 / L, fm = log(1.0 + 1.0 / a);
+        float termK = gSpace * clamp(cloud.atmosTermStrength, 0.0, 1.0);
+        float termW = max(1e-4, cloud.atmosTermWidth);
+        float orbitK = smoothstep(800000.0, 3000000.0, gEyeH);
+        bool  city = pc.sunDirENU.w < 0.1;
+        vec3  accR = vec3(0.0), ms = vec3(0.0);
+        float accM = 0.0, accC = 0.0, odR = 0.0, odM = 0.0;
+        float tP = tStart, hA = max(0.0, length(ro + rd * tStart) - R_EARTH);
+        vec3  eA = exp(-hA * kAtmInvH);
+        [[dont_unroll]] for (int i = 1; i <= kSteps; ++i) {
+            float s  = 2.0 * float(i) / float(kSteps) - 1.0;
+            float e  = exp(s * fm);
+            float u  = chord ? 0.5 + 0.05 * sinh(s * 2.99822295) : (e * (a + 1.0) - a) / (1.0 + e);
+            float t1 = (i == kSteps) ? tEnd : tStart + L * clamp(u, 0.0, 1.0);
+            float seg = max(t1 - tP, 1e-3), tM = tP + 0.5 * seg;
+            vec3  sp = ro + rd * tM;
+            float ln = length(sp);
+            if (ln < R_EARTH) sp *= R_EARTH / ln;
+            float h  = max(0.0, ln - R_EARTH);
+            float hB = max(0.0, sqrt(max(oo + t1 * (b2 + t1), 0.0)) - R_EARTH);
+            vec3  eB = exp(-hB * kAtmInvH), av;
+            if (tCl > tP && tCl < t1) {
+                vec3 eM = exp(-h * kAtmInvH);
+                av = 0.5 * (atmHalfAvg3(eA, eM, h - hA) + atmHalfAvg3(eM, eB, hB - h));
+            } else av = atmHalfAvg3(eA, eB, hB - hA);
+            float dR = av.x * seg, dM = av.y * seg, hLo = min(min(hA, hB), h);
+            vec3  up = sp / max(ln, R_EARTH);
+            vec3  upE = up.x * enuX + up.y * enuY + up.z * enuZ;
+            if (cv2.mid3.w > 0.0 && hLo < 12000.0) {   // the haze near clouds
+                float dph = cloud.cloudPhase * cloud.layers[0].driftMult;
+                vec4  wx  = textureLod(cv2WeatherTex, vec3(upE.x * cos(dph) - upE.y * sin(dph), upE.x * sin(dph) + upE.y * cos(dph), upE.z), 3.0);
+                dM += cv2.mid3.w * (0.25 + 0.75 * smoothstep(0.05, 0.4, wx.r) + 0.6 * wx.b) * av.z
+                    * (1.0 - smoothstep(7000.0, 12000.0, hLo)) * seg;
+            }
+            odR += dR; odM += dM;
+            float mu = dot(up, sunDir);
+            vec3  aM = exp(-(gBR * (odR - 0.5 * dR) + gBM * 1.1 * (odM - 0.5 * dM)));
+            if (city && eye) {
+                vec2  uv  = vec2((atan(upE.y, upE.x) + PI) / (2.0 * PI), (0.5 * PI - asin(clamp(upE.z, -1.0, 1.0))) / PI);
+                float lod = mix(4.0, clamp(log2(max(h, 1500.0) * (3.0 / 4900.0)), 0.0, 4.0), orbitK);
+                accC += cityBrightness(cityGlowLum(earthNightTex, uv, lod, orbitK)) * dR
+                      * dot(exp(-(gBR * odR + gBM * 1.1 * odM)), vec3(1.0 / 3.0));
+            }
+            vec3 ecl = (cloud.moonMisc.y > 0.5) ? eclipseLightK(sp * 1e-3, sunDir, h, kEclipseMultiScatter) : vec3(1.0);
+            ms += aM * (gBR * (dR * atmRayScatK(h)) + gBM * dM) * cv2SkyPsiAt(mu, h) * ecl;
+            float lit = clamp((max(0.0, sh.x - tP) + max(0.0, t1 - sh.y)) / seg, 0.0, 1.0);
+            if (lit > 0.0) {
+                float la = tP, lb = t1;
+                vec3  spL = sp;
+                if (lit < 1.0) {
+                    if (sh.x <= tP) la = sh.y; else lb = sh.x;
+                    spL = ro + rd * (0.5 * (la + lb));
+                    float ll = length(spL);
+                    if (ll < R_EARTH) spL *= R_EARTH / ll;
+                }
+                vec4 st = atmStepAttn(oo, b2, tP, hA, eA.xy, vec2(odR - dR, odM - dM), vec2(odR - 0.5 * dR, odM - 0.5 * dM),
+                                      dM / max(av.y * seg, 1e-30), la, lb, max(0.0, length(spL) - R_EARTH),
+                                      sunPathCols(spL, sunDir), atmOzoneTau(spL, sunDir), gBR, gBM, roL < R_ATMOS ? kStepNodes : 0);
+                float w = mix(1.0, smoothstep(-termW, termW, mu), termK) * lit;
+                accR += st.xyz * ecl * (dR * w * atmRayScatK(h));
+                accM += dot(st.xyz * ecl, vec3(1.0 / 3.0)) * st.w / max(dot(st.xyz, vec3(1.0 / 3.0)), 1e-30) * dM * w;
+            }
+            tP = t1; hA = hB; eA = eB;
+        }
+        r.L   = SUN_INTENSITY * (phaseR(cosA) * gBR * accR + vec3(phaseM(cosA) * gBM * accM)) + ms;
+        r.city = cloud.cityGlowTint.rgb * (0.758 * (1.0 - smoothstep(-0.05, 0.1, pc.sunDirENU.w)) * kNightGlowScale * accC);
+        r.T   = exp(-(gBR * odR + gBM * 1.1 * odM));
+        r.odR = odR;
+    }
+    if (eye) {   // the green and sodium airglow, closed form (sat_sky.frag SKY_LITE)
+        float bL = length(ro + rd * tCl);
+        const float r0 = R_EARTH + kAirglowGreenPeakM;
+        vec3  pA = normalize(ro + rd * (tCl + (roL < r0 ? 1.0 : -1.0) * sqrt(max(r0 * r0 - bL * bL, 0.0))));
+        float sA = dot(pA, sunDir), ev = exp(1.5 * min(sA, 0.0));
+        vec3  ax = vec3(enuX.z, enuY.z, enuZ.z);
+        r.ag = (kAirglowGreenColor * (cloud.airglowGreenGain * (0.85 + 0.4 * ev) * 0.73
+                    * airglowShellCol(r0, kAirglowGreenHalfWidthM, bL, tCl, roL, ground))
+              + kAirglowSodiumColor * (cloud.airglowSodiumGain * (0.9 + 0.2 * ev)
+                    * (1.0 - 0.45 * clamp(dot(pA, ax) * dot(sunDir, ax) * 3.6, -1.0, 1.0))
+                    * airglowShellCol(R_EARTH + kAirglowSodiumPeakM, kAirglowSodiumHalfWidthM, bL, tCl, roL, ground)))
+             * ((1.0 - clamp((sA + 0.15) / 0.3, 0.0, 1.0)) * 0.6 * (1.0 - 0.727 * clamp(cloud.airglowCoverageGain, 0.0, 1.0))
+                * mix(1.0, cloud.skyGlareVisibility, gSpace) * kAirglowScale * cloud.airglowGain);
+    }
+    return r;
+}
+
+// The red airglow, 100 .. 500 km up (cloud_march.comp airglowRedMarchCS, its mean over the patches): the ray's pieces
+// before and behind the air.
+vec3 airglowRed(vec3 ro, vec3 rd, float tEnd)
+{
+    if (cloud.airglowRedGain <= 0.0) return vec3(0.0);   // (knockout 16 is the full march's cost: Potato has it set)
+    vec2  tA = raySphere(ro, rd, R_ATMOS), tF = raySphere(ro, rd, R_EARTH + 500000.0);
+    float n0 = 0.0, n1 = 0.0, f0 = 0.0, f1 = 0.0;
+    if (ro.z < R_ATMOS) { f0 = tA.y; f1 = tF.y; }
+    else {
+        bool air = tA.x > 0.0;
+        n0 = max(tF.x, 0.0);
+        n1 = air ? tA.x : tF.y;
+        if (air) { f0 = tA.y; f1 = tF.y; }
+    }
+    float lN = max(min(n1, tEnd) - n0, 0.0), lF = max(min(f1, tEnd) - f0, 0.0), acc = 0.0;
+    const int N = 12;
+    float seg = (lN + lF) / float(N);
+    if (seg <= 0.0) return vec3(0.0);
+    const vec3 kPole = vec3(0.0481, -0.1543, 0.9868);        // the geomagnetic pole
+    vec3 sE = sunDir.x * enuX + sunDir.y * enuY + sunDir.z * enuZ;
+    [[dont_unroll]] for (int i = 0; i < N; ++i) {
+        float sR = (float(i) + 0.5) * seg;
+        vec3  p  = ro + rd * (sR >= lN ? f0 + (sR - lN) : n0 + sR);
+        float pl = length(p), dz = (pl - R_EARTH - 275000.0) / 75000.0;
+        vec3  r  = (p.x * enuX + p.y * enuY + p.z * enuZ) / pl;
+        float night = 1.0 - clamp((dot(r, sE) + 0.15) / 0.3, 0.0, 1.0);
+        if (night <= 0.001) continue;
+        float H   = atan(sE.x * r.y - sE.y * r.x, dot(sE, r) - sE.z * r.z);
+        float cH0 = -r.z * sE.z / max(sqrt(max((1.0 - r.z * r.z) * (1.0 - sE.z * sE.z), 0.0)), 1e-4);
+        float hSS = mod(H - acos(clamp(cH0, -1.0, 1.0)), 6.28318531) * (12.0 / 3.14159265);
+        float mz  = abs(dot(r, kPole));
+        float eia = exp(-((mz - 0.26) * (mz - 0.26)) * 100.0) * (1.0 - smoothstep(3.0, 7.0, hSS));
+        float pol = 1.0 + 0.4 * cloud.airglowPolarGain * smoothstep(45.0, 12.0, degrees(acos(clamp(mz, 0.0, 1.0))));
+        acc += exp(-dz * dz) * night * (0.66 + 2.06 * exp(-0.5 * hSS)) * (1.0 + 1.5 * eia) * pol;
+    }
+    vec3 c = kAirglowRedColor * (cloud.airglowRedGain * acc * seg * 0.6 * (1.0 - 0.6 * clamp(cloud.airglowCoverageGain, 0.0, 1.0))
+                                 * kAirglowScale * cloud.airglowGain * mix(1.0, cloud.skyGlareVisibility, gSpace));
+    return mix(c, cloud.zenithSkyTint.rgb * dot(c, kLum), cloud.zenithSkyTint.w);
+}
+
+// A sky ray's colour on the screen (sat_sky.frag from "color" on: the night's hues, the tonemap, the orbit's grade, the
+// night floor, the natural night sky's veil, the moonlit air and the Moon's wide halo).
+vec3 finish(Air a, vec3 ro, vec3 rd)
+{
+    vec3  c = a.L, eyeAir = a.L * 0.25;
+    float in01 = 1.0 - gSpace, agL = dot(a.ag, kLum);
+    vec3  hue = mix(cloud.nightSkyTint.rgb, vec3(0.90, 1.00, 1.24), cloud.mwLook2.y * (1.0 - cloud.nightSkyTint.w));
+    float natK = 0.0;
+    c += a.city + a.ag;
+    if (in01 > 0.0 && pc.sunDirENU.w < 0.0) {
+        natK = in01 * 4.266e-9 / (4.266e-9 + dot(max(eyeAir, vec3(0.0)), kLum));
+        c += (hue * agL - a.ag) * natK;
+    }
+    c += airglowRed(ro, rd, 1e12);
+    vec3 xe = gWb * c;
+    c = skyAgX(xe);
+    float xl = max(dot(xe, kLum), 1e-20);
+    float hk = natK * clamp(dot(gWb, kLum) * agL / xl, 0.0, 1.0);
+    vec3  hp = xe * (dot(c, kLum) / xl);
+    hp = mix(hp, c, smoothstep(0.5, 1.0, max(hp.r, max(hp.g, hp.b))));
+    c = mix(c, hp, hk);
+    c = potatoGrade(c, cloud.taaJitter.z * smoothstep(-0.10, 0.05, dot(normalize(ro + rd * max(-dot(ro, rd), 0.0)), sunDir)));
+    c += vec3(0.0008, 0.001, 0.002) * gNight;
+    float nightF = mix(cloud.skyGlareVisibility, clamp(-pc.sunDirENU.w * 5.0, 0.0, 1.0), in01) * in01;
+    float tm = clamp(gMoon.z / 0.5, 0.0, 1.0);
+    if (nightF > 0.0) {
+        float od = dot(ro, rd), r0 = R_EARTH + kAirglowGreenPeakM;
+        float rh = r0 * inversesqrt(r0 * r0 - min(dot(ro, ro) - od * od, R_EARTH * R_EARTH));
+        float bg = 1.0 + max(skyglowInfo.x, 0.0)
+                 + pow(10.0, -0.4 * (darkSkyTwilightMag(vec3(0.0, 0.0, 1.0), pc.sunDirENU.xyz, pc.sunDirENU.w) - kSkyMagPristine))
+                 + 39.81 * tm * tm * gMoon.w * in01;
+        float ad = cloud.mwStar2.y > 0.0 ? pow(10.0, -0.4 * cloud.mwStar2.y) : 1.0;
+        float ex = pow(10.0, -0.4 * atmExtinctionMag(ro, rd, 0.0, cloud.extinctionCoeff));
+        c += hue * (0.05 * pow(10.0, -0.4 * (kSkyMagPristine - 21.0)) * cloud.mwLook.x * cloud.exposureScale
+                    * min(ad / bg, 1.0) * (1.0 + 0.5 * max(rh - 1.0, 0.0) * ex) * nightF);
+    }
+    float atW = 1.0 - exp(-a.odR / 5000.0);
+    c += vec3(0.0025, 0.003, 0.004) * cloud.moonTint.rgb * (gMoon.w * clamp(gMoon.z, 0.0, 1.0) * gNight * atW);
+    float ma = acos(clamp(dot(rd, normalize(pc.moonDirENU.xyz)), -1.0, 1.0));
+    c += vec3(0.88, 0.90, 1.00) * cloud.moonTint.rgb * (exp(-ma * ma / (2.0 * 1.8 * 1.8)) * 0.012 * pc.moonDirENU.w * atW
+            * smoothstep(gLimbZ - 0.006, gLimbZ + 0.002, pc.moonDirENU.z) * smoothstep(gLimbZ - 0.02, gLimbZ + 0.03, rd.z));
+    return max(c, vec3(0.0));
+}
+
+// The Sun's light through the air at a point of height h where its zenith cosine is mu (before any hue normalising).
+vec3 sunAt(float mu, float h)
+{
+    float s = sqrt(max(1.0 - mu * mu, 0.0));
+    return exp(-sunPathTauExact(vec3(0.0, 0.0, R_EARTH + h), vec3(s, 0.0, mu), gBR, gBM));
+}
+vec3 skyLight(float mu, float h) { return cv2GroundSkyAt(mu, h) * (0.4 / 3.2) * cloud.terrainErosion.w; }
+float discVis(float mu) { return smoothstep(-0.0046, 0.0046, mu) * smoothstep(-0.03, 0.02, mu); }
+
+// The sea's state (sat_sky.frag oceanSeaState without the cyclones).
+float seaStateAt(vec3 dE)
+{
+    float g = cloud.oceanState.z;
+    if (g <= 0.0) return 1.0;
+    float dph = cloud.cloudPhase * cloud.layers[0].driftMult;
+    vec4  w   = textureLod(cv2WeatherTex, vec3(dE.x * cos(dph) - dE.y * sin(dph), dE.x * sin(dph) + dE.y * cos(dph), dE.z), 4.0);
+    float storm = smoothstep(0.45, 0.85, w.r) * (0.35 + 0.65 * smoothstep(0.35, 0.8, w.g)) + 0.6 * w.b;
+    float latA  = abs(dE.z);
+    float belt  = smoothstep(0.5, 0.71, latA) * (1.0 - smoothstep(0.87, 0.94, latA));
+    float wind  = 0.5 + 0.28 * sin(3.1 * dE.x + 5.0 * dE.y + 1.3) + 0.22 * sin(4.7 * dE.z - 2.3 * dE.x + 0.4);
+    return max(0.25, 1.0 + ((0.3 + 0.35 * wind + 0.35 * belt + 0.9 * storm) / 0.65 - 1.0) * g);
+}
+// The sea seen from the eye along rd at the point p (sat_sky.frag "getSeaColor": its mirror of the sky, its own colour).
+vec3 seaAt(vec3 p, vec3 rd)
+{
+    vec3  up = normalize(p);
+    float mu = dot(up, sunDir), cv = clamp(-dot(up, rd), 0.0, 1.0);
+    float sea = clamp(seaStateAt(up.x * enuX + up.y * enuY + up.z * enuZ), 0.0, 2.0);
+    float fres = min(pow(1.0 - cv, 3.0), 0.5);
+    float rough = (0.3 + 0.2 * sea) * (1.0 - smoothstep(0.03, 0.4, cv));
+    vec3  rf = normalize(reflect(rd, up) + up * (0.12 * rough));
+    vec3  sky = airMarch(p + up * 2.0, rf, 1e12, false, false).L * (1.0 - 0.45 * rough);
+    vec3  E = (sunAt(max(mu, 0.0), 0.0) * (discVis(mu) * max(mu, 0.0)) + skyLight(mu, 0.0)) / 1.1;
+    return mix(kSeaBase * E, sky, fres);
+}
+
+void main()
+{
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy) + ivec2(0, int(pc.info[1].x));
+    if (px.x >= kPotatoW || px.y >= int(pc.info[1].y)) return;
+    gBR = BETA_R_BASE * cloud.atmosRayleighGain;
+    gBM = BETA_M_BASE * cloud.atmosMieGain;
+    enuZ = normalize(pc.obsECEFDir.xyz);
+    enuX = normalize(cross(vec3(0.0, 0.0, 1.0), enuZ));
+    enuY = cross(enuZ, enuX);
+    sunDir = normalize(pc.sunDirENU.xyz);
+    gMoon  = cloud.nightKeyENU.w > 0.0 ? cloud.nightKeyENU : pc.moonDirENU;
+    gMoon.xyz = normalize(gMoon.xyz);
+    gEyeH  = pc.obsEffH;
+    gSpace = clamp((gEyeH - 40000.0) / 60000.0, 0.0, 1.0);
+    float h  = gEyeH + 2.0;                                  // terrain.glsl observerPos
+    vec3  ro = vec3(0.0, 0.0, R_EARTH + h);
+    gLimbZ = -sqrt(h * (2.0 * R_EARTH + h)) / ro.z;
+
+    // The exposure and the white balance (sat_sky.frag, "Exposure").
+    float dayness = clamp((pc.sunDirENU.w + 0.2) / 1.2, 0.0, 1.0);
+    if (cloud.moonMisc.y > 0.5) dayness *= clamp(cloud.moonMisc.y - 1.0, 0.0, 1.0);
+    float expo = mix(EXPOSURE_NIGHT, EXPOSURE_DAY, pow(dayness, 0.4)) * cloud.exposureScale;
+    gNight = 1.0 - clamp(dayness * 5.0, 0.0, 1.0);
+    gWb = vec3(expo);
+    if (cloud.whiteBalance > 0.0) {
+        float cW = pc.sunDirENU.z;
+        float rW = R_EARTH + ((cloud.wbRef.x < 0.0) ? max(gEyeH, 0.0)
+                              : mix(cloud.wbRef.x, max(gEyeH, 0.0), smoothstep(60000.0, 200000.0, gEyeH)));
+        vec3  bRW = (cloud.wbRef.y > 0.0) ? BETA_R_BASE * cloud.wbRef.y : gBR;
+        vec3  oW  = (cloud.wbRef.y > 0.0) ? atmOzoneTau(vec3(0.0, 0.0, rW), pc.sunDirENU.xyz) : vec3(0.0);
+        vec3  sW  = exp(-(bRW * (atmColumnInf(rW, cW, H_R) * H_R) + gBM * 1.1 * (atmColumnInf(rW, cW, H_M) * H_M) + oW));
+        vec3  wb  = cv2WbLimit(sW / max(dot(sW, kLum), 1e-4));
+        gWb /= mix(vec3(1.0), clamp(wb, vec3(0.4), vec3(2.5)), cloud.whiteBalance * smoothstep(cloud.wbRef.z, cloud.wbRef.w, cW));
+    }
+
+    // The column's azimuth, from the Sun's.
+    vec2  az = potatoAzOfU((float(px.x) + 0.5) / float(kPotatoW));
+    vec2  sH = potatoSunAz(sunDir);
+    vec2  dH = vec2(az.x * sH.x - az.y * sH.y, az.x * sH.y + az.y * sH.x);
+
+    if (px.y < kPotatoRowA) {                                // the sky
+        float s  = potatoSOfV(float(px.y) / float(kPotatoSkyN - 1));
+        float z  = mix(gLimbZ, potatoSkyTop(h, gLimbZ, R_ATMOS), s);
+        z = max(z, gLimbZ + max(1e-5, abs(gLimbZ) * 2e-5));
+        vec3  rd = vec3(dH * sqrt(max(1.0 - z * z, 0.0)), z);
+        imageStore(potatoImg, px, vec4(finish(airMarch(ro, rd, 1e12, false, true), ro, rd), 1.0));
+        return;
+    }
+    if (px.y < kPotatoRowL) {                                // the ground: the air in front of it, and the sea there
+        int   part = (px.y - kPotatoRowA) / kPotatoGndN;
+        if (part == 1) return;                               // (written with the row it shares its ray with)
+        float tH = sqrt(h * (2.0 * R_EARTH + h));
+        float t  = mix(h, tH * 0.9999, potatoSOfV(float((px.y - kPotatoRowA) - part * kPotatoGndN) / float(kPotatoGndN - 1)));
+        float z  = clamp(-(h * (2.0 * R_EARTH + h) + t * t) / (2.0 * ro.z * t), -1.0, 0.0);
+        vec3  rd = vec3(dH * sqrt(max(1.0 - z * z, 0.0)), z);
+        if (part == 2) { imageStore(potatoImg, px, vec4(gWb * seaAt(ro + rd * t, rd), 1.0)); return; }
+        Air   a  = airMarch(ro, rd, t, true, true);
+        imageStore(potatoImg, px, vec4(gWb * (a.L + a.city + a.ag + (gSpace > 0.0 ? airglowRed(ro, rd, t) : vec3(0.0))), 1.0 - exp(-a.odR / 5000.0)));
+        imageStore(potatoImg, px + ivec2(0, kPotatoGndN), vec4(a.T, 1.0));
+        return;
+    }
+    if (px.y < kPotatoRowH) {                                // by the Sun's (or the Moon's) zenith cosine at the point
+        float mu = potatoMuOfU((float(px.x) + 0.5) / float(kPotatoW));
+        vec4  o;
+        int   row = px.y - kPotatoRowL;
+        if (row == 0) {          // flat land: x its albedo; w the cities'
+            vec3  T = sunAt(max(mu, 0.0), 0.0);
+            T /= max(max(T.r, max(T.g, T.b)), 0.001);
+            float lit = clamp(mu * 1.5, 0.0, 1.0);
+            lit += 0.05 * (1.0 - smoothstep(0.0, 0.2, mu * 1.5)) + 0.045 * cloud.terrainMaterialStrength * max(mu, 0.0);
+            o = vec4(gWb * (T * (lit * discVis(mu)) + skyLight(mu, 0.0)),
+                     expo * 0.12 * (1.0 - smoothstep(-0.105, 0.02, mu)));
+        } else if (row == 1) {   // the Sun's light on the sea's glint; w the orbit's grade there
+            o = vec4(gWb * sunAt(max(mu, 0.0), 0.0) * discVis(mu), smoothstep(-0.10, 0.05, mu));
+        } else if (row == 2) {   // the flat cloud deck, 3 km up: a white cloud under the Sun and the sky
+            o = vec4(gWb * (sunAt(max(mu, -0.03), 3000.0) * (0.75 * smoothstep(-0.035, -0.01, mu) * sqrt(max(mu, 0.02)))
+                            + cv2GroundSkyAt(mu, 3000.0) * 0.22), 1.0);
+        } else {                 // the Moon's (mu: the Moon's zenith cosine) and the moonless night's light: x an albedo
+            o = vec4(gWb * cloud.moonGain * (vec3(0.92, 0.95, 1.0) * cloud.moonTint.rgb * (max(mu, 0.0) * smoothstep(-0.03, 0.02, mu) * gMoon.w)
+                        + vec3(0.88, 0.93, 1.0) * (0.15 * gMoon.w * smoothstep(-0.05, 0.3, mu) * cloud.moonTint.rgb + cloud.terrainErosion.z)), 1.0);
+        }
+        imageStore(potatoImg, px, o);
+        return;
+    }
+    // The header (texelFetch'ed): the Sun's and the Moon's own light at the eye.
+    vec4 o = vec4(0.0);
+    float inAir = exp(-gEyeH / 8000.0);
+    if (px.x == kPotatoHdrGlare || px.x == kPotatoHdrDisc) {
+        float el = degrees(asin(clamp(sunDir.z, -1.0, 1.0)));
+        float rise = el > -2.0 ? radians(1.02 / 60.0) / tan(radians(max(el, -1.0) + 10.3 / (max(el, -1.0) + 5.11))) * inAir : 0.0;
+        rise = max(rise, 0.0);
+        vec3  up = vec3(0.0, 0.0, 1.0) - sunDir * sunDir.z;
+        vec3  sa = dot(up, up) > 1e-8 ? normalize(sunDir * cos(rise) + normalize(up) * sin(rise)) : sunDir;
+        float vis = smoothstep(gLimbZ - 0.0046, gLimbZ + 0.0046, sa.z);
+        vec3  T  = exp(-sunPathTauExact(ro, vec3(sa.xy, max(sa.z, gLimbZ)), gBR, gBM));
+        if (px.x == kPotatoHdrGlare) {
+            float sT  = clamp(1.0 - (pc.sunDirENU.w - gLimbZ) / 0.15, 0.0, 1.0);
+            vec3  col = mix(mix(vec3(1.5, 1.3, 1.0), vec3(1.8, 0.7, 0.2), sT * 0.7), 1.5 * T / max(max(T.r, max(T.g, T.b)), 1e-6), 0.8);
+            o = vec4(col * (vis * (1.0 - exp(-60.0 * dot(T, kLum)))), mix(0.035, 0.08, sT * sT));
+        } else
+            o = vec4(1.0 - exp(-expo * 2.3e5 / 250.0 * T), rise);
+    } else if (px.x == kPotatoHdrMoon) {
+        vec3 md = normalize(pc.moonDirENU.xyz);
+        o = vec4(exp(-sunPathTauExact(ro, vec3(md.xy, max(md.z, gLimbZ)), gBR, gBM)),
+                 gNight * 0.04 * pc.moonDirENU.w * smoothstep(gLimbZ - 0.006, gLimbZ + 0.002, md.z) * (1.0 - gSpace));
+    } else if (px.x == kPotatoHdrNight)
+        o = vec4(vec3(0.0025, 0.003, 0.004) * cloud.moonTint.rgb * (gMoon.w * clamp(gMoon.z, 0.0, 1.0) * gNight) * 16.0, gNight);
+    imageStore(potatoImg, px, o);
+}

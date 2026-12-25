@@ -2395,8 +2395,10 @@ struct GpuCloudParams
     glm::vec4 eyeCamZ;
 };
 static_assert(sizeof(GpuCloudParams) == 12592, "GpuCloudParams layout mismatch");
-// sat_sky_minimal.frag declares only these two at their offsets (its SPIR-V budget): keep its CloudParamsSun in step.
+// sat_sky_minimal.frag declares only these four at their offsets (its SPIR-V budget): keep its CloudParamsSun in step.
 static_assert(offsetof(GpuCloudParams, skyScreenH) == 528, "sat_sky_minimal.frag CloudParamsSun.skyScreenH offset");
+static_assert(offsetof(GpuCloudParams, taaJitter) == 768, "sat_sky_minimal.frag CloudParamsSun.taaJitter offset");
+static_assert(offsetof(GpuCloudParams, cityLod) == 816, "sat_sky_minimal.frag CloudParamsSun.cityLod offset");
 static_assert(offsetof(GpuCloudParams, surgeInfo) == 11168, "sat_sky_minimal.frag CloudParamsSun.surgeInfo offset");
 
 // ── Push constants for sat_orbit.comp ────────────────────────────────────────
@@ -6278,6 +6280,24 @@ private:
     bool moonDescLegacy = false;
     void createMoonMap(VulkanContext &ctx, const std::vector<unsigned char> &legacy, int lw, int lh);
     void updateMoonDescriptor(VulkanContext &ctx, bool legacy);
+    // Potato's sky tables (potato_sky.comp; SatelliteSimCloudsV2.cpp): one small picture with the full sky's colours, read by
+    // sat_sky_minimal.frag at binding 15 (the city detail map's while any other sky is drawn). == include/potato_sky.glsl
+    static constexpr uint32_t kPotatoSkyW = 64, kPotatoSkyH = 165, kPotatoSkyRowA = 64;
+    VkImage potatoSkyImg = VK_NULL_HANDLE;
+    VmaAllocation potatoSkyMem = VK_NULL_HANDLE;
+    VkImageView potatoSkyView = VK_NULL_HANDLE;
+    VkSampler potatoSkySampler = VK_NULL_HANDLE;
+    VkDescriptorPool potatoSkyPool = VK_NULL_HANDLE;
+    VkDescriptorSet potatoSkySet = VK_NULL_HANDLE;
+    VkPipeline potatoSkyPipeline = VK_NULL_HANDLE;
+    bool potatoSkyBound = false;                 // binding 15 holds the table
+    std::vector<float> potatoSkyKey[2];          // what the sky rows / the rows under them were baked with
+    uint32_t potatoSkyBakes = 0;
+    bool ensurePotatoSky(VulkanContext &ctx);
+    void updatePotatoDescriptor(VulkanContext &ctx, bool potato);
+    bool cv2SunLutStale() const;
+    void recordSunLut(VkCommandBuffer cmd);
+    void recordPotatoSky(VkCommandBuffer cmd, VulkanContext &ctx, CloudMarchPC cpc);
     VkSampler moonSampler = VK_NULL_HANDLE;
     // Earth day texture (binding 3): 8K equirectangular colour map.
     VkImage earthDayImg = VK_NULL_HANDLE;

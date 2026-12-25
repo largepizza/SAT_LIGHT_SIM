@@ -84,6 +84,7 @@
  "shaders/sat_occlusion_heavy.comp.spv",
  "shaders/sat_mesh.frag.spv",
  "shaders/rain_particles.vert.spv",
+ "shaders/potato_sky.comp.spv",
  "shaders/sat_sky_minimal.frag.spv",
  "shaders/sat_flare.comp.spv",
  "shaders/sat_mesh_gbuf.frag.spv",

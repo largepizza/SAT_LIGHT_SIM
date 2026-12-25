@@ -1563,6 +1563,10 @@ std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::s
     swap(cv2FroxPipeline, "shaders/cloud_v2_froxel.comp.spv", cv2MarchPipeLayout, nullptr);
     if (skyApPipeLayout)
         swap(skyApPipeline, "shaders/sky_ap.comp.spv", skyApPipeLayout, nullptr);
+    if (potatoSkyPipeline)
+        swap(potatoSkyPipeline, "shaders/potato_sky.comp.spv", skyApPipeLayout, nullptr);
+    potatoSkyKey[0].clear();
+    potatoSkyKey[1].clear();
     swap(cv2TshPipeline, "shaders/cloud_v2_terrsun.comp.spv", cv2MarchPipeLayout, nullptr);
     if (cv2BvAllocated)
     {
@@ -1701,6 +1705,15 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     cv2SunLutPipeline = VK_NULL_HANDLE;
     if (cv2FroxPipeline) vkDestroyPipeline(device, cv2FroxPipeline, nullptr);
     cv2FroxPipeline = VK_NULL_HANDLE;
+    if (potatoSkyPipeline) vkDestroyPipeline(device, potatoSkyPipeline, nullptr);
+    if (potatoSkyPool) vkDestroyDescriptorPool(device, potatoSkyPool, nullptr);
+    if (potatoSkySampler) vkDestroySampler(device, potatoSkySampler, nullptr);
+    if (potatoSkyView) vkDestroyImageView(device, potatoSkyView, nullptr);
+    if (potatoSkyImg) vkDestroyImage(device, potatoSkyImg, nullptr);
+    if (potatoSkyMem) vmaFreeMem(device, potatoSkyMem, nullptr);
+    potatoSkyPipeline = VK_NULL_HANDLE; potatoSkyPool = VK_NULL_HANDLE; potatoSkySet = VK_NULL_HANDLE;
+    potatoSkySampler = VK_NULL_HANDLE; potatoSkyView = VK_NULL_HANDLE; potatoSkyImg = VK_NULL_HANDLE; potatoSkyMem = VK_NULL_HANDLE;
+    potatoSkyBound = false;
     if (skyApPipeline) vkDestroyPipeline(device, skyApPipeline, nullptr);
     if (skyApNcPipeline) vkDestroyPipeline(device, skyApNcPipeline, nullptr);
     skyApNcPipeline = VK_NULL_HANDLE;
@@ -2123,6 +2136,194 @@ bool SatelliteSim::ensureSkyAp(VulkanContext &ctx)
               std::to_string(kSkyApH) + "x" + std::to_string(kSkyApD) + " RGBA16F, " +
               std::to_string(kSkyApBytes >> 20) + " MB)");
     return true;
+}
+
+// ─── Potato's sky tables (potato_sky.comp, 2026-12-24) ───────────────────────
+// 64 x 165 RGBA16F (84 KB): the full sky's colours for every direction, the air in front of every distance of ground, the
+// light on land, sea and the flat cloud deck. sat_sky_minimal.frag reads it at binding 15 of the sky's set.
+bool SatelliteSim::ensurePotatoSky(VulkanContext &ctx)
+{
+    if (potatoSkySet && potatoSkyPipeline)
+        return true;
+    if (!skyApSetLayout || !skyApPipeLayout)
+        return false;
+    VkDevice dev = ctx.device;
+    if (!potatoSkySet)
+    {
+        VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        ici.extent = {kPotatoSkyW, kPotatoSkyH, 1};
+        ici.mipLevels = 1;
+        ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ctx.createImageEx(ici, potatoSkyImg, potatoSkyMem);
+        if (!potatoSkyImg)
+            return false;
+        VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vci.image = potatoSkyImg;
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(dev, &vci, nullptr, &potatoSkyView) != VK_SUCCESS)
+            return false;
+        VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+        si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        si.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;   // the azimuth
+        si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        vkCreateSampler(dev, &si, nullptr, &potatoSkySampler);
+        VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+        ctx.imageBarrier(cmd, potatoSkyImg, 0, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        ctx.endOneTimeCommands(cmd);
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1};
+        VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        pi.maxSets = 1;
+        pi.poolSizeCount = 1;
+        pi.pPoolSizes = &ps;
+        vkCreateDescriptorPool(dev, &pi, nullptr, &potatoSkyPool);
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = potatoSkyPool;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &skyApSetLayout;
+        vkAllocateDescriptorSets(dev, &ai, &potatoSkySet);
+        VkDescriptorImageInfo stor{VK_NULL_HANDLE, potatoSkyView, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet w = imageWrite(potatoSkySet, 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &stor);
+        vkUpdateDescriptorSets(dev, 1, &w, 0, nullptr);
+    }
+    if (!potatoSkyPipeline)
+        potatoSkyPipeline = makeComputePipeline(ctx, "shaders/potato_sky.comp.spv", skyApPipeLayout);
+    return potatoSkyPipeline != VK_NULL_HANDLE;
+}
+
+// Binding 15 of the sky's set: the table while Potato's own sky is drawn, the city detail map for every other sky.
+void SatelliteSim::updatePotatoDescriptor(VulkanContext &ctx, bool potato)
+{
+    if (potato && !ensurePotatoSky(ctx))
+        return;
+    if (potato == potatoSkyBound || !skyDescSet)
+        return;
+    potatoSkyBound = potato;
+    VkDescriptorImageInfo ii{potato ? potatoSkySampler : cityNightDetailSampler, potato ? potatoSkyView : cityNightDetailView,
+                             potato ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w = imageWrite(skyDescSet, 15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii);
+    frameSafeUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
+}
+
+bool SatelliteSim::cv2SunLutStale() const
+{
+    return cv2SunLutPipeline &&
+        (cv2SunLutKey[0] != cv2CloudSunRayleigh || cv2SunLutKey[1] != atmosRayleighGain || cv2SunLutKey[2] != atmosMieGain
+         || cv2SunLutKey[3] != cv2SkyGroundAlbedo || cv2SunLutKey[4] != photoSceneLutGain());
+}
+// The Sun / sky colour table's bake (the march's set 0 and push constants are bound).
+void SatelliteSim::recordSunLut(VkCommandBuffer cmd)
+{
+    // Three passes (the dispatch's z count is the pass, cloud_v2_sunlut.comp): the multiple-scattering function, then
+    // the Sun, the zenith and the upper hemisphere (which read it), then the lower hemisphere (which reads the upper).
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2SunLutPipeline);
+    vkCmdDispatch(cmd, 32, 32, 1);   // pass 1: a workgroup a Psi texel (its 32 threads the azimuths, 2026-12-12)
+    memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    vkCmdDispatch(cmd, (kCv2SunLutW + 7) / 8, (kCv2SunLutH + 3) / 4, 2);
+    memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    vkCmdDispatch(cmd, (kCv2SunLutW + 7) / 8, (kCv2SunLutH + 3) / 4, 3);
+    memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    cv2SunLutKey[3] = cv2SkyGroundAlbedo;
+    cv2SunLutKey[0] = cv2CloudSunRayleigh;
+    cv2SunLutKey[1] = atmosRayleighGain;
+    cv2SunLutKey[2] = atmosMieGain;
+    cv2SunLutKey[4] = photoSceneLutGain();   // photo mode's pre-gain on the Sun's light (cloud.cityGlowTint.w)
+}
+
+// Bakes the table when what it shows changed by a visible amount: a still view costs nothing here. The sky's rows and the
+// ground's are two halves, each with its own key; a phone bakes one of them a frame at most, but for a jump.
+void SatelliteSim::recordPotatoSky(VkCommandBuffer cmd, VulkanContext &ctx, CloudMarchPC cpc)
+{
+    if (!cloudParamsMapped || !cv2ParamsMapped || !cv2MarchDescSet)
+        return;
+    fillCloudsV2Params(ctx, cpc);   // (the tonemap, the haze; the full sky shader draws Potato below 100% and reads it too)
+    // The multiple scattering's table: a function of the scattering gains alone.
+    if (cv2SunLutStale())
+    {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2MarchPipeLayout, 0, 1, &cv2MarchDescSet, 0, nullptr);
+        vkCmdPushConstants(cmd, cv2MarchPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
+        recordSunLut(cmd);
+        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        potatoSkyKey[0].clear();
+        potatoSkyKey[1].clear();
+    }
+    if (!potatoSkyBound)
+        return;
+    const GpuCloudParams &c = *static_cast<const GpuCloudParams *>(cloudParamsMapped);
+    const GpuCloudV2Params &v = *static_cast<const GpuCloudV2Params *>(cv2ParamsMapped);
+    const glm::vec3 sun = glm::normalize(glm::vec3(cpc.sunDirENU));
+    const glm::vec4 key = c.nightKeyENU.w > 0.0f ? c.nightKeyENU : cpc.moonDirENU;
+    const bool night = sun.z < 0.1f;
+    const glm::vec3 place = glm::normalize(glm::vec3(cpc.obsECEFDir));
+    // Each value over the step of it that shows (~0.2% of light): the bake runs when one moved by more than 1.
+    std::vector<float> k;
+    const auto add = [&](float x, float step) { k.push_back(x / step); };
+    const auto add4 = [&](const glm::vec4 &q, float step) { for (int i = 0; i < 4; ++i) add(q[i], step); };
+    // (the Sun: 0.01 deg near the horizon, where twilight falls 2x a degree; 0.03 deg by day)
+    const float sunStep = std::abs(sun.z) < 0.35f ? 1.7e-4f : 5e-4f;
+    for (int i = 0; i < 3; ++i) add(sun[i], sunStep);
+    add(std::log(cpc.obsEffH + 20.0f), 0.004f);
+    for (int i = 0; i < 3; ++i) add(place[i], night ? 3e-4f : 3e-3f);      // the cities' glow, the haze: 2 km, 20 km
+    if (sun.z < 0.05f)
+    {
+        for (int i = 0; i < 3; ++i) { add(key[i], 1e-3f); add(cpc.moonDirENU[i], 1e-3f); }
+        add(key.w, 0.005f); add(cpc.moonDirENU.w, 0.005f);
+        add(skyglowZEased * skyglowGain, 0.02f);
+        add4(c.nightSkyTint, 0.01f); add4(c.cityGlowTint, 0.01f); add4(c.moonTint, 0.01f); add4(c.zenithSkyTint, 0.01f);
+        add(c.mwLook.x, 0.01f); add(c.mwLook2.y, 0.01f); add(c.mwStar2.y, 0.02f);
+        add(c.skyGlareVisibility, 0.01f);
+    }
+    add(c.atmosRayleighGain, 0.002f); add(c.atmosMieGain, 0.002f); add(c.exposureScale, 0.002f * std::max(c.exposureScale, 1e-3f));
+    add(c.whiteBalance, 0.005f); add4(c.wbRef, 0.002f); add4(c.moonMisc, 0.002f); add(c.taaJitter.z, 0.005f);
+    add(c.airglowGain * c.airglowGreenGain, 0.01f); add(c.airglowGain * c.airglowSodiumGain, 0.01f); add(c.airglowGain * c.airglowRedGain, 0.01f); add(c.airglowCoverageGain, 0.01f);
+    add(c.atmosTermStrength, 0.005f); add(c.atmosTermWidth, 0.002f); add(c.terrainErosion.z, 0.0005f); add(c.terrainErosion.w, 0.005f);
+    add(c.moonGain, 0.0005f); add(c.terrainMaterialStrength, 0.01f); add(c.oceanState.z, 0.01f); add(c.extinctionCoeff, 0.01f);
+    add4(v.tone, 0.002f); add(v.mid3.w, 0.01f); add4(v.amb, 0.005f);
+
+    float moved[2] = {1e9f, 1e9f};
+    for (int h = 0; h < 2; ++h)
+        if (potatoSkyKey[h].size() == k.size())
+        {
+            moved[h] = 0.0f;
+            for (size_t i = 0; i < k.size(); ++i)
+                moved[h] = std::max(moved[h], std::abs(k[i] - potatoSkyKey[h][i]));
+        }
+    bool bake[2] = {moved[0] > 1.0f, moved[1] > 1.0f};
+    if (phone::active() && bake[0] && bake[1] && std::max(moved[0], moved[1]) < 40.0f)
+        bake[moved[0] >= moved[1] ? 1 : 0] = false;   // (the staler half first)
+    if (!bake[0] && !bake[1])
+        return;
+    cpc.skyView = glm::mat4(0.0f);
+    cpc.skyView[0].x = skyglowZEased * skyglowGain;
+    cpc.skyView[1].x = bake[0] ? 0.0f : (float)kPotatoSkyRowA;
+    cpc.skyView[1].y = bake[1] ? (float)kPotatoSkyH : (float)kPotatoSkyRowA;
+    const uint32_t rows = (uint32_t)(cpc.skyView[1].y - cpc.skyView[1].x);
+    for (int h = 0; h < 2; ++h)
+        if (bake[h]) potatoSkyKey[h] = k;
+    ++potatoSkyBakes;
+    memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, potatoSkyPipeline);
+    const VkDescriptorSet sets[2] = {cv2MarchDescSet, potatoSkySet};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeLayout, 0, 2, sets, 0, nullptr);
+    vkCmdPushConstants(cmd, skyApPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
+    vkCmdDispatch(cmd, (kPotatoSkyW + 7) / 8, (rows + 7) / 8, 1);
+    memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 }
 
 // ─── Per frame ────────────────────────────────────────────────────────────────────────────────────
@@ -4303,29 +4504,8 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     // first frame). The march samples it; the sky pass reads its multiple-scattering function and ground sky light
     // out of the flash buffer (cv2SkyPsi, cv2GroundSky), the SKY_LITE variant too (2026-11-21: Planetarium's twilight).
     // Evaluated BEFORE the cv2FullDeferred return so Planetarium booted directly on a light tier still bakes its LUT.
-    const bool sunLutStale = cv2SunLutPipeline &&
-        (cv2SunLutKey[0] != cv2CloudSunRayleigh || cv2SunLutKey[1] != atmosRayleighGain || cv2SunLutKey[2] != atmosMieGain
-         || cv2SunLutKey[3] != cv2SkyGroundAlbedo || cv2SunLutKey[4] != photoSceneLutGain());
-    auto bakeSunLut = [&]()
-    {
-        // Three passes (the dispatch's z count is the pass, cloud_v2_sunlut.comp): the multiple-scattering function, then
-        // the Sun, the zenith and the upper hemisphere (which read it), then the lower hemisphere (which reads the upper).
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2SunLutPipeline);
-        vkCmdDispatch(cmd, 32, 32, 1);   // pass 1: a workgroup a Psi texel (its 32 threads the azimuths, 2026-12-12)
-        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        vkCmdDispatch(cmd, (kCv2SunLutW + 7) / 8, (kCv2SunLutH + 3) / 4, 2);
-        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        vkCmdDispatch(cmd, (kCv2SunLutW + 7) / 8, (kCv2SunLutH + 3) / 4, 3);
-        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        cv2SunLutKey[3] = cv2SkyGroundAlbedo;
-        cv2SunLutKey[0] = cv2CloudSunRayleigh;
-        cv2SunLutKey[1] = atmosRayleighGain;
-        cv2SunLutKey[2] = atmosMieGain;
-        cv2SunLutKey[4] = photoSceneLutGain();   // photo mode's pre-gain on the Sun's light (cloud.cityGlowTint.w)
-    };
+    const bool sunLutStale = cv2SunLutStale();
+    auto bakeSunLut = [&]() { recordSunLut(cmd); };
     // Knockout 32768 (Planetarium, Potato): nothing else of clouds v2 is recorded but the sky's aerial-perspective volume
     // (not on Potato) — no march, resolve, far layer,
     // lightning (so no bolts, rain particles, thunder or rain sound: they key on cv2LightningRanThisFrame /
@@ -4335,8 +4515,8 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     {
         // ... but for the Sun table's bake, on the frames a scattering gain changed (the first one): Planetarium's sky
         // reads its multiple scattering and ground sky light (SKY_LITE; an app started on that tier never ran the bake,
-        // and the tables would be zeros: no twilight). Not on Potato, whose sky reads neither.
-        if (sunLutStale && !potatoSkyOn())
+        // and the tables would be zeros: no twilight). (Potato's own bake: recordPotatoSky.)
+        if (sunLutStale)
         {
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2MarchPipeLayout, 0, 1, &cv2MarchDescSet, 0, nullptr);
             vkCmdPushConstants(cmd, cv2MarchPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
