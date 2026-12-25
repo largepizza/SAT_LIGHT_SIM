@@ -513,6 +513,12 @@ waves are noise at the pixel's own size, two sizes crossfaded.
   1.34 -> 1.64 against 1.76, by night 18.2 -> 23.6 against 25.9). What would fall between two drawn pixels stays a drawn pixel wide: lamps, points,
   waves (`upS`). Its price while turning (25%, a moving frame against the same pose settled, mean |diff| of 255): SF by day 0.19 -> 0.34, by night
   1.36 -> 2.30, the coasts from orbit 0.07 -> 0.08; the big shader has 0.63 / 3.62 / 0.62 there.
+- **Low land is land** (2026-12-25): the sea is the ground BELOW zero, never at it. Past the clipmap's last level `tsGround` is -1 for the
+  sea and exactly 0 for all land under the DEM's first 35-m step or under the sea's level (the Central Valley, the Netherlands, Death
+  Valley, the Caspian shore); with `<= 0` those were a blue lake by day and black by night from orbit.
+- **Lamps do not twinkle more than the big shader's** (16 consecutive frames at 2 deg/s, the turn undone, a pixel against the mean of its two
+  neighbours in time, levels; this shader / the big one at 25%): SF night 3.5 / 3.6, its worst 1% 24 / 20; the night from orbit 0.9 / 1.4.
+- `knockout +phone_city_lamps` (67108864) gives the streets one even light in place of single lamps (`cityOf`): a timing switch, nothing sets it.
 - Rules the S22 needs in it: every texture read with an explicit level (an automatic one after a branch read 0), plain `if` on
   vectors (`flag ? a : b` broke `sky_ap.comp` there), few values alive at once.
 - Reference: `SATLIGHTSIM_PHONE_SKY=0` starts with the big shader; `shaders reload sky_taa=shaders/sat_sky_taa_nc_clip.frag.spv`
