@@ -12,6 +12,10 @@
   it (tap again for the one behind it), hold for details or the name of a place, tap twice for the usual zoom. Beside a satellite
   a drag goes round it and a pinch changes the distance. The gyroscope button turns the screen into a window on the sky: hold the
   phone up and it shows what is there. Back closes what is open.
+- **Go to with the gyroscope on** (a phone): the view flies to the satellite and rides beside it, and keeps looking where you hold the
+  phone. The satellite is in the middle of the picture when you arrive; turn the phone and you look around from there.
+- **On a phone there is no Kessler event and no photo mode**: both need more than a phone has. Every constellation stays, whole. Potato
+  draws its plain ground and no longer loads satellite pictures and terrain it does not show.
 - **Photo mode makes videos**: a Video group in the photo mode window writes an MP4 straight from the sensor. Star and
   satellite trails that grow as they play (or fade behind like a comet's tail), time-lapses of long exposures, and real-time
   or slow-motion video, also of the app's own view as a monochrome tracking camera would film it. Exposure and brightness
