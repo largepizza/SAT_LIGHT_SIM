@@ -26,6 +26,8 @@ import subprocess
 import sys
 import tempfile
 
+import far_fields
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SRC = os.path.join(ROOT, "shaders")
 SHIM = os.path.join(ROOT, "web", "shaders", "web_shim.glsl")
@@ -663,6 +665,7 @@ def convert(job, tree, out, slangc):
     points = stage == "vertex" and "gl_PointSize" in re.sub(r"//[^\n]*", "", expand(src))
     try:
         t = post(t, stage, points, name, expand(src) + POINT_VERT_HEAD + "layout(location = 15) in vec2 webPointCoord;")
+        t = far_fields.with_far_edits(t)
     except Exception as e:  # noqa: BLE001 - reported per shader
         return name, f"post-processing: {e!r}"
     with open(os.path.join(out, name + ".spv"), "w", encoding="utf-8", newline="\n") as f:
@@ -696,8 +699,8 @@ def main():
         jobs, a.names = [(name, rest.split(",")[0], rest.split(",")[1:])], [name]
     if a.names:
         jobs = [j for j in jobs if j[0] in a.names]
-    with open(__file__, "rb") as f, open(SHIM, "rb") as g:
-        tool = hashlib.sha1(f.read() + g.read()).hexdigest()
+    with open(__file__, "rb") as f, open(SHIM, "rb") as g, open(far_fields.__file__, "rb") as h:
+        tool = hashlib.sha1(f.read() + g.read() + h.read()).hexdigest()
     todo, stamps = [], {}
     for j in jobs:
         h = hashlib.sha1((tool + expand(j[1]) + repr(j)).encode()).hexdigest()
