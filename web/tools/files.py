@@ -12,8 +12,8 @@ import zlib
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SINGLE = ["data/constellations.json", "data/constellations.schema.json", "data/reflector_targets.json", "data/launches.json",
-          "data/launch_coasts.json", "data/geo_satellites.json", "data/lunar_bases.json", "data/cities.tsv", "data/instruments.json",
-          "data/dso_catalog.json", "data/observatories.json", "THIRD_PARTY_NOTICES.txt"]
+          "data/launch_coasts.json", "data/launch_corridors.json", "data/geo_satellites.json", "data/lunar_bases.json", "data/cities.tsv",
+          "data/instruments.json", "data/dso_catalog.json", "data/observatories.json", "THIRD_PARTY_NOTICES.txt"]
 TREES = {"assets": "assets", "data/satellite_models": "satellite_models", "data/constellation_sets": "constellation_sets",
          "data/bookmarks": "default_bookmarks", "data/kessler": "kessler_prebake", "web/music_analysis": "music_analysis"}
 # Files the browser never needs (75 MB packed), and the one the app opens in their place: left out where that one exists.

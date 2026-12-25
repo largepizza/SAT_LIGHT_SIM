@@ -369,6 +369,7 @@
  "reflector_targets.json",
  "assets/textures/planet_maps.bc7",
  "launch_coasts.json",
+ "launch_corridors.json",
  "launches.json",
  "kessler_prebake/suns_fury_439c6f9a1f13a280.pak.head",
  "default_bookmarks/default_beam_snow_antarctica.png",
