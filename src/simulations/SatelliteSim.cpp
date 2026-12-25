@@ -598,8 +598,11 @@ void SatelliteSim::init(VulkanContext &ctx)
     createComputePipeline(ctx);
     createOrbitDescriptors(ctx);
     createOrbitPipeline(ctx);
-    createOcclusionDescriptors(ctx);
-    createOcclusionPipelines(ctx);
+    if (!phone::active()) // (satOcclusionMode: a phone works out no shadows between a satellite's parts)
+    {
+        createOcclusionDescriptors(ctx);
+        createOcclusionPipelines(ctx);
+    }
     createReflectorCensus(ctx); // the Reflectors tab's census: the orbit set + its own (SatelliteSimReflectorSites.cpp)
     createSatStats(ctx);        // satellite light statistics & sweeps (SatelliteSimSatStats.cpp)
     createCloudMarchDescriptors(ctx); // needs cloudParamsBuf from createGlowResources above
@@ -4474,13 +4477,6 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             bmb[1] = bmb[0];
             bmb[1].buffer = satOccListBuf;
             bmbCount = 2u;
-            if (satOccDueBuf != VK_NULL_HANDLE)
-            {
-                vkCmdUpdateBuffer(cmd, satOccDueBuf, 0, sizeof(occReset), occReset);
-                bmb[2] = bmb[0];
-                bmb[2].buffer = satOccDueBuf;
-                bmbCount = 3u;
-            }
         }
         vkCmdPipelineBarrier(cmd,
                              VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -4535,27 +4531,6 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     {
         SatOccPC occPc{};
         occPc.sunDirECI = glm::vec4(sunDirECI, 0.0f);
-        // A share of the satellites a frame, each at its turn, the others at their last share (sat_occlusion_turn.comp): in one
-        // second a satellite overhead turns by about a degree to the eye.
-        if (phone::active())
-        {
-            const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
-            const glm::dvec3 eye(obsECI);
-            PhoneOcc &o = phoneOcc_;
-            o.frame += std::abs(t - o.t) > 5.0 || glm::length(eye - o.eye) > 20000.0 ? 500u : 1u; // (a jump: every one anew)
-            occPc.pad[0] = o.frame & 1023u;
-            // A turn comes every 2 s (`gpu shadows`) of the sky's time, whatever the frame rate and the time scale (one slow frame alone does not
-            // count: it would make the next one slower still). It holds until the rate has moved by a quarter, for with it
-            // everybody's turn moves; the share that waits longest then is a quarter older.
-            o.dt[o.frame & 3u] = std::abs(t - o.t);
-            const double ideal = std::min(o.age / std::max(*std::min_element(o.dt, o.dt + 4), 1e-3), 24.0 * o.age);
-            if (std::abs(ideal - o.every) > 0.25 * o.every)
-                o.every = std::max((uint32_t)ideal, 1u);
-            occPc.pad[1] = phoneCullsOff() ? 1u : o.every;
-            occPc.pad[2] = phoneCullsOff() ? 0u : o.every + o.every / 4u + 1u;
-            occPc.pad[3] = o.frame % occPc.pad[1];
-            o.t = t, o.eye = eye;
-        }
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 occPipeLayout, 0, 1, &occDescSet, 0, nullptr);
         vkCmdPushConstants(cmd, occPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
@@ -4567,25 +4542,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occHeavyPipeline);
             vkCmdDispatchIndirect(cmd, satOccListBuf, offsetof(GpuSatOccListHeader, heavyDispatchX));
         }
-        if (occTurnPipeline)
-        {
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occPipeLayout, 0, 1, &occTurnSet, 0, nullptr);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occTurnPipeline);
-            vkCmdDispatchIndirect(cmd, satOccListBuf, offsetof(GpuSatOccListHeader, lightDispatchX));
-            VkBufferMemoryBarrier db{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-            db.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-            db.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
-            db.srcQueueFamilyIndex = db.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            db.size = VK_WHOLE_SIZE;
-            VkBufferMemoryBarrier dbs[2] = {db, db};
-            dbs[0].buffer = satOccDueBuf;
-            dbs[1].buffer = satVisibleBuf;
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 0, nullptr, 2, dbs, 0, nullptr);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occPipeLayout, 0, 1, &occDueSet, 0, nullptr);
-        }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, occLightPipeline);
-        vkCmdDispatchIndirect(cmd, occTurnPipeline ? satOccDueBuf : satOccListBuf, offsetof(GpuSatOccListHeader, lightDispatchX));
+        vkCmdDispatchIndirect(cmd, satOccListBuf, offsetof(GpuSatOccListHeader, lightDispatchX));
 
         VkBufferMemoryBarrier ob{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
         ob.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -6638,6 +6596,13 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     }
     const double fadeIn = meshFadePx, fadeFull = fadeIn * (kMeshFullPx / kMeshFadeInPx);
     const double spriteGoneFull = fadeIn * (kSpriteGoneFullPx / kMeshFadeInPx);
+    // A phone draws a satellite's model from phoneModels_.startM on only (the size it has there is its fade-in size: fully there at half
+    // the distance). Farther out it stays the point, which has the object's size and its surface's brightness by then (sat_flare.comp
+    // resolvedSatFlare). Not the followed one, and not rockets and pads.
+    const auto startPx = [&](int typeIdx) {
+        const SatMeshRenderer::TypeMesh *tm = phoneModels_.startM > 0.0f ? meshRenderer.typeMesh(typeIdx) : nullptr;
+        return tm ? 2.0 * std::max(0.1, (double)tm->boundsRadius) / (double)phoneModels_.startM / pixAngle : 0.0;
+    };
 
     struct Job
     {
@@ -6664,7 +6629,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             bool dup = false;
             for (size_t q = 0; q < nFixedJobs && !dup; ++q)
                 dup = jobs[q].sat == (int)c.sat;
-            if (dup)
+            if (dup || (c.sat < satOrbits.size() && c.meshPx < startPx((int)satOrbits[c.sat].typeIdx) * 0.9))
                 continue;
             if (!(followActive && (int)c.sat == followSatIndex))
             {
@@ -6720,7 +6685,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         const glm::dvec3 rel = satEcef - obsEcef;
         const double range = std::max(glm::length(rel), 1e-3);
         const double px = 2.0 * std::max(0.1, (double)tm->boundsRadius) / range / pixAngle;
-        const double fi = job.baseFade ? (double)(kMeshFadeInPx * pxScale()) : fadeIn;
+        const double fi = job.baseFade ? (double)(kMeshFadeInPx * pxScale()) : std::max(fadeIn, startPx(ti));
         const double fadeScale = fi / fadeIn;
         const float fade = (float)glm::smoothstep(fi, fadeFull * fadeScale, px);
         const float spriteGone = (float)glm::smoothstep(fi, spriteGoneFull * fadeScale, px);
@@ -6953,7 +6918,8 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         //   5..10 px: exact linear amplitude crossfade in excess s = glareLogB(flare) - threshold
         //   px >= 10: 100% mesh bright-region glare (glare_find.comp -> glare_finalize.comp -> glare_mesh_scene.vert),
         //             which never self-occludes, centers on the visible bright face/disc, and integrates 100% of flux.
-        const float wMesh = (float)glm::smoothstep(5.0, 10.0, px);
+        const double w0 = job.baseFade ? 5.0 : std::max(5.0, startPx(ti));
+        const float wMesh = (float)glm::smoothstep(w0, 2.0 * w0, px);
         inst.rot[0].w = wMesh;
         inst.rot[1].w = (float)px;
         float glareKeep = 0.0f;
@@ -7499,7 +7465,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             const glm::vec3 sunW = glm::normalize(glm::vec3(frame.sunDir));
             for (const Cand &cd : sc)
             {
-                if (shadowPlan.count >= SatMeshRenderer::kMaxShadowHeroes)
+                if (shadowPlan.count >= std::min((int)SatMeshRenderer::kMaxShadowHeroes, phoneModels_.shadowed))
                     break;
                 bool covered = false;
                 for (int k = 0; k < shadowPlan.count && !cd.pinned && !covered; ++k)
@@ -10195,7 +10161,6 @@ void SatelliteSim::cleanup(VkDevice device)
     vkDestroyDescriptorSetLayout(device, orbitDescLayout, nullptr);
     vkDestroyPipeline(device, occHeavyPipeline, nullptr);
     vkDestroyPipeline(device, occLightPipeline, nullptr);
-    vkDestroyPipeline(device, occTurnPipeline, nullptr);
     vkDestroyPipelineLayout(device, occPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, occDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, occDescLayout, nullptr);
@@ -10700,8 +10665,6 @@ void SatelliteSim::cleanup(VkDevice device)
     vmaFreeMem(device, satLobeSampleMem, nullptr);
     vkDestroyBuffer(device, satOccListBuf, nullptr);
     vmaFreeMem(device, satOccListMem, nullptr);
-    vkDestroyBuffer(device, satOccDueBuf, nullptr);
-    vmaFreeMem(device, satOccDueMem, nullptr);
     vkDestroyBuffer(device, satOccJobBuf, nullptr);
     vmaFreeMem(device, satOccJobMem, nullptr);
     vkDestroyBuffer(device, satOccMaskBuf, nullptr);
@@ -12157,11 +12120,8 @@ void SatelliteSim::createSatBuffers(VulkanContext &ctx)
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                          VK_BUFFER_USAGE_TRANSFER_DST_BIT | (phone::active() ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT : 0u),
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccListBuf, satOccListMem);
-    if (phone::active())
-        ctx.createBuffer(sizeof(GpuSatOccListHeader),
-                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccDueBuf, satOccDueMem);
-    ctx.createBuffer(sizeof(GpuSatOccJob) * kMaxOccJobs + (phone::active() ? 4u << 20 : 0u), // (-DOCC_KEEP's words)
+    // (A phone's orbit shader binds the queue and puts nothing into it: satOcclusionMode.)
+    ctx.createBuffer(sizeof(GpuSatOccJob) * (phone::active() ? 1u : kMaxOccJobs),
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccJobBuf, satOccJobMem);
     if (phone::active())
@@ -12170,11 +12130,7 @@ void SatelliteSim::createSatBuffers(VulkanContext &ctx)
     for (const SatelliteType &t : satTypes)
         totalMaskWords += t.occlusionGpu.maskWords.size();
     const VkDeviceSize maskBufBytes = sizeof(uint32_t) * std::max<size_t>(4u + totalLobes * 4u + totalMaskWords, 4u);
-    // (75 MB written once: a phone keeps no shadow of it, uploadSatOrbits sends it in pieces.)
-    if (phone::active())
-        ctx.createBuffer(maskBufBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccMaskBuf, satOccMaskMem);
-    else
+    if (!phone::active()) // (75 MB)
         satOccMaskMapped = createMirrored(ctx, maskBufBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, satOccMaskBuf,
                                           satOccMaskMem, false, "satOccMask");
 }
@@ -12493,11 +12449,11 @@ void SatelliteSim::createOcclusionDescriptors(VulkanContext &ctx)
     li.pBindings = bindings;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &occDescLayout);
 
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 24};
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 1;
     pi.pPoolSizes = &ps;
-    pi.maxSets = 3;
+    pi.maxSets = 1;
     vkCreateDescriptorPool(ctx.device, &pi, nullptr, &occDescPool);
 
     VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -12505,11 +12461,6 @@ void SatelliteSim::createOcclusionDescriptors(VulkanContext &ctx)
     ai.descriptorSetCount = 1;
     ai.pSetLayouts = &occDescLayout;
     vkAllocateDescriptorSets(ctx.device, &ai, &occDescSet);
-    if (phone::active())
-    {
-        vkAllocateDescriptorSets(ctx.device, &ai, &occTurnSet);
-        vkAllocateDescriptorSets(ctx.device, &ai, &occDueSet);
-    }
 
     VkDescriptorBufferInfo infos[8] = {
         {satTypeBuf, 0, VK_WHOLE_SIZE},
@@ -12526,15 +12477,6 @@ void SatelliteSim::createOcclusionDescriptors(VulkanContext &ctx)
         writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, occDescSet, b, 0, 1,
                      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &infos[b], nullptr};
     frameSafeUpdateDescriptorSets(ctx.device, 8, writes, 0, nullptr);
-    if (!phone::active())
-        return;
-    const VkDescriptorBufferInfo due{satOccDueBuf, 0, VK_WHOLE_SIZE};
-    for (int k = 0; k < 2; ++k) // the turns' set with the due list in the place of the types, the light pass's in the list's
-    {
-        for (uint32_t b = 0; b < 8; ++b)
-            writes[b].dstSet = k == 0 ? occTurnSet : occDueSet, writes[b].pBufferInfo = b == (k == 0 ? 0u : 4u) ? &due : &infos[b];
-        frameSafeUpdateDescriptorSets(ctx.device, 8, writes, 0, nullptr);
-    }
 }
 
 void SatelliteSim::createOcclusionPipelines(VulkanContext &ctx)
@@ -12557,12 +12499,8 @@ void SatelliteSim::createOcclusionPipelines(VulkanContext &ctx)
             throw std::runtime_error(std::string("SatelliteSim: failed to create pipeline ") + spvPath);
         vkDestroyShaderModule(ctx.device, mod, nullptr);
     };
-    // (Not on a phone: an Adreno refuses the shader. No type is marked heavy there, the light one does them all.)
-    if (!phone::active())
-        makePipe("shaders/sat_occlusion_heavy.comp.spv", occHeavyPipeline);
-    makePipe(phone::active() ? "shaders/sat_occlusion_light_keep.comp.spv" : "shaders/sat_occlusion_light.comp.spv", occLightPipeline);
-    if (phone::active())
-        makePipe("shaders/sat_occlusion_turn.comp.spv", occTurnPipeline);
+    makePipe("shaders/sat_occlusion_heavy.comp.spv", occHeavyPipeline);
+    makePipe("shaders/sat_occlusion_light.comp.spv", occLightPipeline);
 }
 
 // ─── uploadSatOrbits ─────────────────────────────────────────────────────────
@@ -12652,12 +12590,9 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
                 }
                 metaDst[firstLobe + li] = m;
             }
-            if (!occ.maskWords.empty())
+            if (!occ.maskWords.empty() && satOccMaskMapped)
             {
-                if (satOccMaskMapped)
-                    memcpy(maskWordsDst + nextMaskWord, occ.maskWords.data(), occ.maskWords.size() * sizeof(uint32_t));
-                else
-                    ctx.uploadBuffer(satOccMaskBuf, (VkDeviceSize)nextMaskWord * 4, occ.maskWords.data(), occ.maskWords.size() * 4);
+                memcpy(maskWordsDst + nextMaskWord, occ.maskWords.data(), occ.maskWords.size() * sizeof(uint32_t));
                 nextMaskWord += (uint32_t)occ.maskWords.size();
             }
             firstLobe += (uint32_t)type.lobes.size();
@@ -12690,14 +12625,9 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
         ctx.mirrorDirty(satLobeSampleMapped, 0, sizeof(GpuSatLobeSample) * firstSample);
         if (satOccMaskMapped)
             ctx.mirrorDirty(satOccMaskMapped, 0, sizeof(uint32_t) * nextMaskWord);
-        else if (!satOccMaskSent)
-        {
-            // The types never change after this (rebuildRoster keeps them): the table lives on the GPU alone.
-            ctx.uploadBuffer(satOccMaskBuf, 0, maskHead.data(), maskHead.size() * 4);
+        else // (a phone: no pass reads them)
             for (SatelliteType &t : satTypes)
                 freeMemory(t.occlusionGpu.maskWords);
-            satOccMaskSent = true;
-        }
     }
 
     // A rebake re-writes what every dispatch index means, but TargetedReflector selection and
@@ -12978,8 +12908,6 @@ void SatelliteSim::writeSatRosterDescriptors(VulkanContext &ctx, bool noDrain)
     add(phoneSlots_.set, 0, &vis);
     add(phoneSlots_.set, 1, &idx);
     add(occDescSet, 6, &vis);
-    add(occTurnSet, 6, &vis);
-    add(occDueSet, 6, &vis);
     add(satRebakeDescSet, 0, &orb);
     add(satRebakeDescSet, 1, &base);
     add(satRebakeDescSet, 2, &kes);
@@ -13003,8 +12931,6 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
     const Pair pairs[] = {{&descSet, descLayout, 1, 12},
                           {&orbitDescSet, orbitDescLayout, 0, 12},
                           {&occDescSet, occDescLayout, 0, 8},
-                          {&occTurnSet, occDescLayout, 0, 8},   // (a phone's only, and the next)
-                          {&occDueSet, occDescLayout, 0, 8},
                           {&satRebakeDescSet, satRebakeDescLayout, 0, 4},
                           {&citySpriteDescSet, citySpriteDescLayout, 0, 9},
                           {&kFireDescSet, kFireDescLayout, 0, 5},

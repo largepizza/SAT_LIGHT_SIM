@@ -8211,10 +8211,12 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     if (n == "gpu")
     {
         const std::string sub = lower(pos(0));
-        if (sub == "shadows") // (a phone's, here too: how long a satellite keeps what its own parts hide)
+        if (sub == "models") // (a phone's: from what distance on a satellite's model is drawn, how many have a shadow map)
         {
-            phoneOcc_.age = std::clamp((float)std::atof(pos(1).c_str()), 0.0f, 8.0f);
-            r["message"] = "gpu: a satellite's own shadows kept for " + std::to_string(phoneOcc_.age) + " s";
+            if (!pos(1).empty())
+                phoneModels_.startM = std::clamp((float)std::atof(pos(1).c_str()), 0.0f, 1.0e6f);
+            phoneModels_.shadowed = std::clamp((int)c.num("shadowed", phoneModels_.shadowed), 0, 4);
+            r["message"] = "gpu: models from " + std::to_string(phoneModels_.startM) + " m on, " + std::to_string(phoneModels_.shadowed) + " with a shadow map";
             return Status::Done;
         }
         if (sub == "slots") // (a phone's, here too: the orbit pass without counters that threads share)

@@ -624,10 +624,6 @@ set(CLOUD_MARCH_GLOW_SPV "${SHADER_OUT_DIR}/cloud_march_nc_glow.comp.spv")   # (
 sat_add_shader(${CLOUD_MARCH_GLOW_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS + GLOW_ONLY variant)"
                DEFINES -DSKY_NO_CLOUDS -DGLOW_ONLY)
 list(APPEND SPV_FILES ${CLOUD_MARCH_NC_SPV} ${CLOUD_MARCH_GLOW_SPV})
-set(SAT_OCC_KEEP_SPV "${SHADER_OUT_DIR}/sat_occlusion_light_keep.comp.spv")   # (a phone: those at their turn, sat_occlusion_turn.comp)
-sat_add_shader(${SAT_OCC_KEEP_SPV} "${SHADER_SRC_DIR}/sat_occlusion_light.comp" "Compiling shader: sat_occlusion_light.comp (OCC_KEEP variant)"
-               DEFINES -DOCC_KEEP)
-list(APPEND SPV_FILES ${SAT_OCC_KEEP_SPV})
 set(FLARE_DOWN_SPV "${SHADER_OUT_DIR}/flare_blur_two_down.comp.spv")   # (a phone's bloom, its second step)
 sat_add_shader(${FLARE_DOWN_SPV} "${SHADER_SRC_DIR}/flare_blur_two.comp" "Compiling shader: flare_blur_two.comp (FLARE_DOWN variant)"
                DEFINES -DFLARE_DOWN)

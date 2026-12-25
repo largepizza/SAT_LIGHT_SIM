@@ -2831,14 +2831,11 @@ private:
     // Tier 1–3 dedicated part-occlusion queues & baked octahedral bitmask table.
     VkBuffer satOccListBuf = VK_NULL_HANDLE; // device-local GpuSatOccListHeader (also INDIRECT_BUFFER)
     VmaAllocation satOccListMem = VK_NULL_HANDLE;
-    VkBuffer satOccDueBuf = VK_NULL_HANDLE;  // a phone's: those of the list at their turn (sat_occlusion_turn.comp)
-    VmaAllocation satOccDueMem = VK_NULL_HANDLE;
     VkBuffer satOccJobBuf = VK_NULL_HANDLE; // device-local GpuSatOccJob[kMaxOccJobs]
     VmaAllocation satOccJobMem = VK_NULL_HANDLE;
     VkBuffer satOccMaskBuf = VK_NULL_HANDLE; // Tier 3 baked uint16 octahedral bitmasks (packed uint32[])
     VmaAllocation satOccMaskMem = VK_NULL_HANDLE;
     void *satOccMaskMapped = nullptr;
-    bool satOccMaskSent = false; // (a phone, which has no shadow of it: uploadSatOrbits)
 
     // ── Satellite picking / selection tracking ────────────────────────────────
     // pickedVisibleBuf mirrors the 80-byte GpuSatListHeader every frame (host-visible, mapped
@@ -5514,8 +5511,6 @@ private:
     VkPipelineLayout occPipeLayout = VK_NULL_HANDLE;
     VkPipeline occHeavyPipeline = VK_NULL_HANDLE;
     VkPipeline occLightPipeline = VK_NULL_HANDLE;
-    VkPipeline occTurnPipeline = VK_NULL_HANDLE;          // a phone's: occTurnSet = occDescSet with the due list at binding 0,
-    VkDescriptorSet occTurnSet = VK_NULL_HANDLE, occDueSet = VK_NULL_HANDLE;   // occDueSet with it at 4 (the light pass)
 
     // ── Pipelines ─────────────────────────────────────────────────────────────
     VkPipelineLayout compPipeLayout = VK_NULL_HANDLE;
@@ -5685,14 +5680,11 @@ private:
     } phoneAurora_;
     bool phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const;
     VkPipeline cloudMarchGlowPipeline = VK_NULL_HANDLE;
-    struct PhoneOcc              // sat_occlusion_light.comp -DOCC_KEEP
+    struct PhoneModels           // recordMeshScene; `gpu models <m> [shadowed=<n>]`
     {
-        uint32_t frame = 100, every = 1;
-        double dt[4] = {};           // the last frames' steps of the clock
-        float age = 2.0f;            // seconds of the clock a share is kept (`gpu shadows`; 0 = none is)
-        double t = 0.0;
-        glm::dvec3 eye{0.0};
-    } phoneOcc_;
+        float startM = phone::active() ? 3000.0f : 0.0f; // from where on a satellite's model is drawn (0: by its size on the screen alone)
+        int shadowed = phone::active() ? 2 : 4;          // models with a shadow map of their own
+    } phoneModels_;
     // The beams' lines, drawn onto the composite as quads (beam_lines.vert, SatelliteSimPhoneBeams.cpp).
     bool phoneBeamsShown() const;
     void recordPhoneBeams(VkCommandBuffer cmd, VulkanContext &ctx);
@@ -6214,6 +6206,8 @@ private:
     float orbitDeltaTLo = 0.0f; // low half of this frame's orbit deltaT (GpuSatTypeHeader::deltaTLo)
     int satOcclusionMode() const
     {
+        if (phone::active()) // none on a phone, whatever the setting says (up to 39,000 satellites ask at dusk: 1.1 s a frame on an S22)
+            return 0;
         return (debugDisableMask & kDebugBitSatOcclusion) == 0 ? std::clamp(satPartOcclusion, 0, 2) : 0;
     }
     bool satOcclusionActive() const

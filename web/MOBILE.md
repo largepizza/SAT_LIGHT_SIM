@@ -305,11 +305,14 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
 - **The beams' lines** (`SatelliteSimPhoneBeams.cpp`, `beam_lines.vert`) are quads onto the half-size composite; `cloud_march.comp` loops
   over the beams in every texel everywhere else. The aurora and the beams in one shader took 105-120 ms on the S22, apart 8 and 9.
   They show with their own slider up or the shafts' at 0 (`phoneBeamsShown`).
-- **The satellites' shadows on themselves** (`sat_occlusion_light.comp -DOCC_KEEP`): each satellite at its own turn (by its number), every 2 s of
-  the sky's time (`gpu shadows <s>`); the others keep the share of their light that got past their parts. `sat_occlusion_turn.comp` sorts
-  them first, so the expensive pass has full workgroups: turns by the place in the list, which changes every frame, came at random and took
-  three times the work. The work a frame grows with the frame's time (at 168 ms a turn comes every 12 frames); one slow frame alone does not
-  count. After a jump of place or time all are new in one frame.
+- **No shadows between a satellite's parts** (`satOcclusionMode` is 0 on a phone, whatever the setting says; its row is hidden): no queue, no pass, no
+  shader, no baked masks (75 MB) and no job list (36 MB) in the graphics memory. Over the start view at dusk 11,000 satellites asked for them on the
+  ground and 37,000-39,000 between 111 and 500 km, 1.1 s a frame on an S22 when all were worked out, and it was all of them once a frame
+  took a second: turns set in seconds make a slow frame ask for more. Without them 8,625 Starminds brighter than mag 6 on the ground are 0.12 mag
+  brighter (median; 95 in 100 under 0.28, the most about 0.5). The panel's magnitude asks the same function. Branch `mobile/occ-limit` has a version with a
+  hard limit a frame, not finished.
+- **A satellite's model** is drawn from 3 km on (`gpu models <m> [shadowed=<n>]`, `phoneModels_`; its size there is the fade-in size, fully there at half
+  the distance), the nearest two with a shadow map; the followed one, rockets and pads as everywhere. Farther out it is the point, which has the object's size.
 - **What costs a phone** (an S22, `trace=2`, ms a pass, S22_run16): the composite 97-341, the sky 152, the orbit pass 52, the haze volume 45,
   34 for an engine-light pass with no engine in sight, 15 weather dispatches of 7. A pass costs 3-4 ms there whatever it
   does, so a pass first asks whether anything of it can show:
@@ -374,8 +377,6 @@ phone never compiled; undo with `knockout -<name>`.
   texture is read, and the groups that hold no such cell are not dispatched. Over water the wedge is that of the
   picture enlarged by water_points.comp's own `reach`: four slopes of the waves, so a rough sea can need the whole circle.
   All round where the zenith or the nadir is in view.
-- **Which satellite parts hide each other** (`sat_occlusion_light`) is kept: a share of the list a frame, no result older than 2 s of sky time or
-  48 frames. New ones are worked out at once. Every satellite keeps its light: `visible_count` is the same.
 - **Beams** are drawn as quads round each beam instead of a loop over all beams in every pixel of the sky.
 - **The bloom** goes down and across in two steps without copying images. A half-float storage image that a shader reads AND writes needs a
   copy of the whole image in WebGPU before every dispatch; read through a sampler instead.
@@ -463,9 +464,9 @@ goes into the notes of a failed visit too. `VKWGPU_FLIGHT=<ms>` turns it on else
   older ones). Our common frame has four such places: `scene_depth_clip`, `glare_cluster`, `flare_blur_two`, `sky_taa`. Chrome 159 splits its command
   buffer there by itself, within one submit. `VKWGPU_PER=1` makes them submits of their own.
 - Every indirect dispatch gets another in front of it from Dawn, which checks the counts and writes them into one small buffer that all of them share.
-  Five a frame: `sat_orbit_near` x3, `sat_occlusion_light_keep`, `sat_flare`. No report of a hang there; it is what we have and most engines do not.
+  Four a frame: `sat_orbit_near` x3, `sat_flare`. No report of a hang there; it is what we have and most engines do not.
 - Compiler faults (Dawn's list for Qualcomm): loops with nested branches in large shaders (guarded in Chrome 159); large blocks without a branch, large local
-  arrays (guarded only in later versions). The large ones here are `sat_orbit_near`, `sat_occlusion_light_keep`, `scene_depth_clip` and the sky; none has a large local array.
+  arrays (guarded only in later versions). The large ones here are `sat_orbit_near`, `scene_depth_clip` and the sky; none has a large local array.
 - Mesa's list for this chip: draws of no instances may run a stale program (ours have one instance and no vertices); waves are not scheduled fairly, which
   matters to a shader that waits for another invocation in a loop (none here; barriers, in `sat_orbit_near` only, are safe).
 - Memory leaks: `vkResetDescriptorPool` in drivers 512.597-512.671 (Godot; Dawn never calls it), a clear after a framebuffer fetch (Unity; not used here).
@@ -489,7 +490,7 @@ Precautions, none shown to matter:
 - Every loop in the shaders has a limit of 1048576 turns for the compiler's sake (`LOOP_CAP`); on a phone 16384 (`capLoops`, `VKWGPU_CAP`). The only
   loops over the satellites' lists step by 16384 entries a turn, so none ends early.
 - `glare_cluster` and `water_points` step by a constant: `gl_NumWorkGroups` is a uniform here, and 0 would be no step at all.
-- The loops over bit masks in the phone's `sat_occlusion_light_keep` and `sat_orbit_near` are counted.
+- The loops over bit masks in the phone's `sat_orbit_near` are counted.
 - Push blocks and indirect counts go to one of three buffers in turn (`VKWGPU_RINGS`).
 
 After a loss a visitor gets **Start again**, which goes over `page/again.html`: next to nothing for 6 s (and while offline), so that the old page's
