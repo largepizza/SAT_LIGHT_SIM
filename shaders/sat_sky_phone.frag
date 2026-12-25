@@ -296,10 +296,11 @@ void main()
             float farK = smoothstep(0.0, 4.0, fm);
             surf  = potatoSea(up, dir, sunN, sunL.rgb * mix(0.6, cloud.surgeInfo.z, farK), skyL, mu, u, v, wN, mix(0.04, 0.075, farK));
             // The Moon's path: sat_sky.frag's own lobe (L.w is the night's exposure x 0.12, nothing by day). Its waves keep their slopes
-            // three octaves out: flatter ones ended the path half way to the horizon.
+            // three octaves out: flatter ones ended the path half way to the horizon. And they are as steep along the crests as across:
+            // the halved slope there turned the path towards the crests (32 px in 100 rows).
             float moonK = L.w * moonDirENU.w * clamp(moonDirENU.z, 0.0, 1.0);
             if (moonK > 0.0) {
-                vec3 mN = normalize(up + vec3(wN * (kMoonSlope * exp2(kWaveFade * min(fm, 3.0))), 0.0));
+                vec3 mN = normalize(up + vec3((wN + wc * dot(wN, wc)) * (kMoonSlope * exp2(kWaveFade * min(fm, 3.0))), 0.0));
                 surf += vec3(moonK * (0.006 / 0.12) * 5.093 * pow(max(dot(reflect(dir, mN), normalize(moonDirENU.xyz)), 0.0), 120.0));
             }
             alpha = 0.5;
