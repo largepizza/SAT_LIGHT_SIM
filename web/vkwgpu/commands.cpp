@@ -121,6 +121,25 @@ static WGPUBuffer g_push, g_stage, g_indirect;
 static uint64_t g_pushCap, g_stageCap, g_indirectCap;
 static WGPUBindGroup g_pushGroup;
 static uint64_t g_pushAt, g_stageAt, g_indirectAt;
+// What the two rings got since the last submit, sent as one piece before the next: every draw's and dispatch's 128 bytes went
+// to the browser in a call of their own.
+struct Unsent
+{
+    std::vector<uint8_t> bytes;
+    uint64_t from = 0;
+    void add(uint64_t at, const void *p, uint64_t n)
+    {
+        if (bytes.empty()) from = at;
+        bytes.resize((size_t)(at - from + n));
+        memcpy(bytes.data() + (at - from), p, (size_t)n);
+    }
+    void send(WGPUBuffer b)
+    {
+        if (!bytes.empty()) putBuffer(b, from, bytes.data(), bytes.size());
+        bytes.clear();
+    }
+};
+static Unsent g_pushNew, g_stageNew;
 
 static void ensure(WGPUBuffer &b, uint64_t &cap, uint64_t need, WGPUBufferUsage usage, uint64_t least)
 {
@@ -429,8 +448,10 @@ static WGPURenderPipeline blitPipe(WGPUTextureFormat f, int kind)
 
 // ------------------------------------------------------------------------------------------------ the encoder
 // A phone's driver ends a job that runs for about two seconds, and the device with it. While frames are long, or some of
-// this one's shaders have never run, every pass goes to the GPU as a job of its own.
+// this one's shaders have never run, every pass goes to the GPU as a job of its own, and the sky and the ground (the one pass
+// that alone can take most of it) in bands across the picture, a job each (inBands, restartPass).
 static bool g_slowFrame;
+static int g_bands = 1;
 static double g_firstSubmitAt;      // when the first of a frame's jobs was handed over
 struct Encoder
 {
@@ -462,6 +483,10 @@ struct Encoder
     std::vector<VkBuffer> hostWritten;
     std::string drawn;          // timed: the shaders of the pass
     double passMb = 0;          // and what its targets load and store
+    std::vector<WGPURenderPassColorAttachment> passColor;    // slow frames: the pass, to begin it again (restartPass)
+    WGPURenderPassDepthStencilAttachment passDepth{};
+    bool passHasDepth = false;
+    uint32_t bandTop = 0, bandEnd = ~0u;
 
     WGPUCommandEncoder e()
     {
@@ -493,6 +518,7 @@ struct Encoder
         enc = nullptr;
         if (any)
         {
+            g_pushNew.send(g_push), g_stageNew.send(g_stage);
             if (g_firstSubmitAt <= 0) g_firstSubmitAt = emscripten_get_now();
             wgpuQueueSubmit(queue(), 1, &c);
         }
@@ -525,7 +551,7 @@ struct Encoder
     {
         const uint32_t at = (uint32_t)g_pushAt;
         if (g_pushAt + kPushSlot > g_pushCap) { logf(2, "push ring overflow"); return 0; }
-        wgpuQueueWriteBuffer(queue(), g_push, at, p, n);
+        g_pushNew.add(at, p, (n + 3) & ~3ull);
         g_pushAt += kPushSlot;
         return at;
     }
@@ -533,7 +559,8 @@ struct Encoder
     {
         const uint64_t at = g_stageAt, m = (n + 3) & ~3ull;
         if (at + m > g_stageCap) { logf(2, "staging ring overflow"); return 0; }
-        putBuffer(g_stage, at, p, m);
+        if (m > 65536) g_stageNew.send(g_stage), putBuffer(g_stage, at, p, m);
+        else g_stageNew.add(at, p, m);
         g_stageAt += (m + 15) & ~15ull;
         return at;
     }
@@ -667,8 +694,8 @@ struct Encoder
         if (!p->dynViewport) vp = p->viewport, vpDirty = true;
         if (!p->dynScissor) sc = p->scissor, scDirty = true;
         if (!p->dynStencilRef && p->hasDs) stencil = p->ds.front.reference, stDirty = true;
-        const float x0 = std::max(0.f, (float)sc.offset.x), y0 = std::max(0.f, (float)sc.offset.y);
-        const float x1 = std::min((float)fbW, (float)sc.offset.x + (float)sc.extent.width), y1 = std::min((float)fbH, (float)sc.offset.y + (float)sc.extent.height);
+        const float x0 = std::max(0.f, (float)sc.offset.x), y0 = std::max((float)bandTop, (float)sc.offset.y);
+        const float x1 = std::min((float)fbW, (float)sc.offset.x + (float)sc.extent.width), y1 = std::min((float)std::min(fbH, bandEnd), (float)sc.offset.y + (float)sc.extent.height);
         if (x1 <= x0 || y1 <= y0 || vp.width <= 0 || vp.height == 0) return false;
         if (curPipe != w) wgpuRenderPassEncoderSetPipeline(rp, w), curPipe = w;
         for (uint32_t g = 0; g < std::min(by->layout->groupCount, 3u); ++g)
@@ -791,9 +818,42 @@ struct Encoder
                 if (ca[i].view) passMb += px * formatInfo(f->views[r->color[i].attachment]->img->format).bytes * ((ca[i].loadOp == WGPULoadOp_Load) + (ca[i].storeOp == WGPUStoreOp_Store));
             if (r->hasDepth) passMb += px * 4 * ((da.depthLoadOp == WGPULoadOp_Load) + (da.depthStoreOp == WGPUStoreOp_Store));
         }
-        if (g_slowFrame) flush();
+        if (g_slowFrame)
+        {
+            flush();
+            for (auto &c : ca) if (c.view) c.storeOp = WGPUStoreOp_Store;     // (restartPass)
+            if (da.depthStoreOp != WGPUStoreOp_Undefined) da.depthStoreOp = WGPUStoreOp_Store;
+            if (da.stencilStoreOp != WGPUStoreOp_Undefined) da.stencilStoreOp = WGPUStoreOp_Store;
+            passColor = ca, passDepth = da, passHasDepth = r->hasDepth;
+        }
         rp = wgpuCommandEncoderBeginRenderPass(e(), &d);
         resetPass();
+    }
+    // The same pass again, on what it has drawn so far, as the next job.
+    void restartPass()
+    {
+        endPass();
+        flush();
+        for (auto &c : passColor) c.loadOp = WGPULoadOp_Load;
+        if (passDepth.depthLoadOp != WGPULoadOp_Undefined) passDepth.depthLoadOp = WGPULoadOp_Load;
+        if (passDepth.stencilLoadOp != WGPULoadOp_Undefined) passDepth.stencilLoadOp = WGPULoadOp_Load;
+        WGPURenderPassDescriptor d{};
+        d.colorAttachmentCount = passColor.size(), d.colorAttachments = passColor.data();
+        if (passHasDepth) d.depthStencilAttachment = &passDepth;
+        rp = wgpuCommandEncoderBeginRenderPass(e(), &d);
+        resetPass();
+    }
+    template <class F> void inBands(F draw)
+    {
+        const VkPipeline p = pipe[0];
+        const int n = g_slowFrame && rp && p && p->fs && p->fs->name.rfind("sat_sky", 0) == 0 ? g_bands : 1;
+        for (int k = 0; k < n; ++k)
+        {
+            if (k) restartPass();
+            if (n > 1) bandTop = fbH * k / n, bandEnd = fbH * (k + 1) / n, scDirty = true;
+            draw();
+        }
+        if (n > 1) bandTop = 0, bandEnd = ~0u, scDirty = true;
     }
     void endPass()
     {
@@ -1041,9 +1101,11 @@ struct Encoder
             case Op::Draw:
             {
                 const uint32_t vc = (uint32_t)d.i[0], ic = (uint32_t)d.i[1], fv = (uint32_t)d.i[2], fi = (uint32_t)d.i[3];
-                if (!vc || !ic || !beginDraw(fi, false)) break;
-                if (pipe[0]->topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && pipe[0]->vs->points) wgpuRenderPassEncoderDraw(rp, 6, vc, 0, fv);
-                else wgpuRenderPassEncoderDraw(rp, vc, ic, fv, fi);
+                if (vc && ic) inBands([&] {
+                    if (!beginDraw(fi, false)) return;
+                    if (pipe[0]->topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && pipe[0]->vs->points) wgpuRenderPassEncoderDraw(rp, 6, vc, 0, fv);
+                    else wgpuRenderPassEncoderDraw(rp, vc, ic, fv, fi);
+                });
                 break;
             }
             case Op::DrawIndexed:
@@ -1051,14 +1113,14 @@ struct Encoder
                     wgpuRenderPassEncoderDrawIndexed(rp, (uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2], d.i[3], (uint32_t)d.i[4]);
                 break;
             case Op::DrawIndirect:
-            {
-                if (!beginDraw(0, false)) break;
-                const bool pts = pipe[0]->topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && pipe[0]->vs->points;
-                for (uint32_t q = 0; q < d.n; ++q)
-                    if (pts) wgpuRenderPassEncoderDrawIndirect(rp, g_indirect, (uint64_t)(uint32_t)d.i[2] + 16ull * q);
-                    else syncHost((VkBuffer)d.a), wgpuRenderPassEncoderDrawIndirect(rp, gpuOf((VkBuffer)d.a), d.u[0] + (uint64_t)q * (uint32_t)d.i[0]);
+                inBands([&] {
+                    if (!beginDraw(0, false)) return;
+                    const bool pts = pipe[0]->topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && pipe[0]->vs->points;
+                    for (uint32_t q = 0; q < d.n; ++q)
+                        if (pts) wgpuRenderPassEncoderDrawIndirect(rp, g_indirect, (uint64_t)(uint32_t)d.i[2] + 16ull * q);
+                        else syncHost((VkBuffer)d.a), wgpuRenderPassEncoderDrawIndirect(rp, gpuOf((VkBuffer)d.a), d.u[0] + (uint64_t)q * (uint32_t)d.i[0]);
+                });
                 break;
-            }
             case Op::Dispatch:
                 if (d.i[0] && d.i[1] && d.i[2] && beginDispatch((uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2], nullptr, 0))
                 {
@@ -1191,7 +1253,8 @@ static bool warmUp(uint32_t n, const VkCommandBuffer *cbs)     // whether any ha
     std::set<VkPipeline> need;
     static std::set<std::string> used;      // traced, for web/tools/warm_list.py
     auto use = [&](VkPipeline p) {
-        if (!vkw_trace() || !p) return;
+        static std::set<VkPipeline> seen;       // (its name and state are long strings: not for every draw of every frame)
+        if (!vkw_trace() || !p || !seen.insert(p).second) return;
         std::string s = pipelineName(p) + " " + stateText(p);
         if (used.insert(s).second) logf(0, "first use: %s", s.c_str());
     };
@@ -1238,7 +1301,9 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
 {
     runLater();
     const bool made = warmUp(n, cbs);
-    g_slowFrame = light() && (made || g_frameBusyMs > 200);
+    static const bool always = getenv("VKWGPU_SLOW") != nullptr;      // (a test: every frame as a slow one)
+    g_slowFrame = light() && (made || always || g_frameBusyMs > 200);
+    g_bands = made ? 6 : std::clamp((int)(g_frameBusyMs / 100), 2, 8);
     g_firstSubmitAt = 0;
     uint64_t draws = 0, staging = 0, points = 0;
     for (uint32_t i = 0; i < n; ++i) draws += cbs[i]->draws, staging += cbs[i]->staging, points += cbs[i]->points;
@@ -1255,6 +1320,7 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
         d.layout = pushLayout(), d.entryCount = 2, d.entries = e;
         g_pushGroup = wgpuDeviceCreateBindGroup(dev(), &d);
     }
+    g_pushNew.bytes.clear(), g_stageNew.bytes.clear();
     g_pushAt = kPushSlot, g_stageAt = 0, g_indirectAt = 0;     // slot 0 stays for shaders without a draw block
 
     Encoder en;
