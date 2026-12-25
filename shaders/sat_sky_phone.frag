@@ -86,9 +86,11 @@ layout(location = 1) out float outDepthCopy;
 #include "potato_draw.glsl"
 
 const vec3  kLum   = vec3(0.2126, 0.7152, 0.0722);
-const float kWaveCell   = 3.0;    // the finest waves' cell (m)
-const float kWaveSlope  = 0.32;   // their slopes (rms), and how fast it falls with the size
+const float kWaveCell   = 1.0;    // the finest waves' cell (m)
+const float kWaveSlope  = 0.2;    // their slopes (rms) up to 2^kWaveFull m, and how fast they fall with the size from there
+const float kWaveFull   = 1.585;
 const float kWaveFade   = 0.6;
+const float kMoonSlope  = 1.2;    // the Moon's path: x those slopes
 const float kHazeH = 5000.0;   // the air's scale height for the haze in front of high ground (between the molecules' and the dust's)
 
 // sat_sky.frag's sunlight on a face (sunLit).
@@ -270,23 +272,37 @@ void main()
 
         vec3 surf;
         if (landK < 0.5) {
-            // The waves: noise standing on the ground, always at about the pixel's own size (two neighbouring sizes of it
-            // crossfaded), drifting downwind; flatter with the pixel, whose own average the glint's spread and the table hold.
+            // The waves: noise standing on the ground, stretched along the crests, between the drawn pixel's size and the resolved one's
+            // (two neighbouring sizes of it crossfaded), drifting downwind; flatter with the pixel, whose own average the glint's
+            // spread and the table hold.
             vec3  off  = tdSphereOffset(q);
 #ifdef TD_CLIPMAP
             vec2  wP   = tcPlane(off.x * enuX + off.y * enuY + off.z * enuZ) + tcObs.xy;
 #else
             vec2  wP   = off.xy;
 #endif
-            float cell = kWaveCell, fw = max(log2(pixA * upS * t / sqrt(max(-dot(dir, up), 0.02)) / cell) + 0.4, 0.0);
-            float s0   = exp2(-floor(fw)) / (cell * float(textureSize(noiseTex, 0).x));
-            vec2  dr   = vec2(0.8, 0.6) * (pc.gmst * 13713.0 * 6.0);   // m/s (an Earth radian is 13713 s)
-            vec2  wN   = potatoWave(mix(textureLod(noiseTex, (wP + dr) * s0, 0.0), textureLod(noiseTex, (wP + dr) * (0.5 * s0), 0.0), fract(fw)));
-            wN *= kWaveSlope * exp2(-kWaveFade * fw);
-            vec3  skyL = max(tabRow(0, mu).rgb - tabRow(4, mu).rgb * faceLit(mu), vec3(0.0));
-            // (far, the pixel holds every slope and all the glitter; near, the noise has its share, and sparkles past white lose theirs)
-            float farK = smoothstep(0.0, 4.0, fw);
-            surf  = potatoSea(up, dir, sunN, sunL.rgb * mix(1.2, cloud.surgeInfo.z, farK), skyL, mu, u, v, wN, mix(0.02, 0.075, farK));
+            float px = pixA * sqrt(upS) * t / sqrt(max(-dot(dir, up), 0.02));
+            float fw = max(log2(px / kWaveCell) + 0.4, 0.0), fm = max(fw - kWaveFull, 0.0);
+            float s0 = exp2(-floor(fw)) / (kWaveCell * float(textureSize(noiseTex, 0).x));
+            const vec2 wd = vec2(0.8, 0.6), wc = vec2(-0.6, 0.8);       // downwind, along the crests
+            wP += wd * (pc.gmst * 13713.0 * 6.0);                        // m/s (an Earth radian is 13713 s)
+            wP  = vec2(dot(wP, wd), 0.5 * dot(wP, wc));
+            vec2  wN = potatoWave(mix(textureLod(noiseTex, wP * s0, 0.0), textureLod(noiseTex, wP * (0.5 * s0), 0.0), fract(fw)));
+            wN = (wd * wN.x + wc * (0.5 * wN.y)) * (kWaveSlope * exp2(-kWaveFade * fm));
+            vec4  L    = tabRow(0, mu);
+            vec3  skyL = max(L.rgb - tabRow(4, mu).rgb * faceLit(mu), vec3(0.0));
+            // (far, the pixel holds every slope and all the glitter; near, the noise has its share, and sparkles past white, which are not
+            // drawn here, would lose theirs: the glint is weaker)
+            float farK = smoothstep(0.0, 4.0, fm);
+            surf  = potatoSea(up, dir, sunN, sunL.rgb * mix(0.6, cloud.surgeInfo.z, farK), skyL, mu, u, v, wN, mix(0.04, 0.075, farK));
+            // The Moon's path: sat_sky.frag's own lobe (L.w is the night's exposure x 0.12, nothing by day). Its waves keep their slopes
+            // three octaves out: flatter ones ended the path half way to the horizon. And they are as steep along the crests as across:
+            // the halved slope there turned the path towards the crests (32 px in 100 rows).
+            float moonK = L.w * moonDirENU.w * clamp(moonDirENU.z, 0.0, 1.0);
+            if (moonK > 0.0) {
+                vec3 mN = normalize(up + vec3((wN + wc * dot(wN, wc)) * (kMoonSlope * exp2(kWaveFade * min(fm, 3.0))), 0.0));
+                surf += vec3(moonK * (0.006 / 0.12) * 5.093 * pow(max(dot(reflect(dir, mN), normalize(moonDirENU.xyz)), 0.0), 120.0));
+            }
             alpha = 0.5;
         } else {
             vec3  upE  = tdUpECEF(q, enuX, enuY, enuZ);
