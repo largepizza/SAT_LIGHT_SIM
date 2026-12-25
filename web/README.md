@@ -34,7 +34,7 @@ node web/tools/serve.js dist              # try it
 475 MB in 773 files (2026-12-25), 35 MB of them the phones' maps (`phone/`, `phone.astc/`: `tools/phone_maps.py`, MOBILE.md). `files.py`
 leaves out what the browser never opens (`UNUSED`: the original of a map that is there ready for the graphics card), 75 MB, and
 `pack.py` the maps' full `.jpg` forms (31 MB: a WebGPU device has BC or ASTC textures) and the phones' BC forms (17 MB). That needs the ASTC set, made only where
-`pip install astc-encoder-py archspec` was run for the Python that runs `build.py`; without it the pack is over itch.io's size.
+`pip install astc-encoder-py archspec` was run for the Python that runs `build.py`; without it the pack is over itch.io's size. The satellite models' bake (`model_bake_cache.bin`, 80 MB, 16 s of a first start) is copied into the build folder by hand from beside a desktop build's exe; `pack.py` stops without it.
 
 **itch.io** (limits: 500 MB unpacked, 1,000 files, 200 MB a file; `pack.py` says how the pack stands against them): `pack.py
 web/build dist --zip` writes `dist.zip`, uploaded as an HTML project with **SharedArrayBuffer support** ticked (Embed options >

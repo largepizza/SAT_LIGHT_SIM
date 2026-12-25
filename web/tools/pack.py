@@ -66,6 +66,11 @@ def main():
               "      then web/tools/build.py --only files. --test packs without them: over itch.io's size, and plain pictures for phones without BC.")
         if "--test" not in sys.argv:
             return 1
+    if "model_bake_cache.bin" not in sources:
+        print("pack: STOPPED: the build has no baked satellite models: every first start would spend 16 s making them. Copy model_bake_cache.bin from\n"
+              "      beside a desktop build's exe (it is written at that build's first start) into", build, "\n      then web/tools/build.py --only files. --test packs without it.")
+        if "--test" not in sys.argv:
+            return 1
     if not os.path.exists(os.path.join(HERE, "..", "fonts", "ui.ttf")):
         print("pack: web/fonts/ui.ttf is missing. The font lent for local tests must not be published.")
         if "--test" not in sys.argv:
