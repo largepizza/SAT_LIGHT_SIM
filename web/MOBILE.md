@@ -293,6 +293,9 @@ pieces of work (arithmetic; a copy of 64 MB): two samples compare only where the
   conservative and looks at places only; life, brightness and the constellations' switches stay `sat_orbit.comp`'s. A list that
   does not fit (400,000), an eye above 3000 km or a small roster takes every satellite. The visible count is the same with and without
   (`state.satellites.visible_count`, at 1x to 1 day a second, after jumps, from orbit); `satstats` is no test, it has a pass of its own.
+  That number holds the city light sprites too, of which a phone draws 1 in 2.3 (above) and Potato none: at night compare with
+  `set clouds.city_sprite_gain 0`, and some seconds after a jump, when the launches' trains are in. Los Angeles at night so: 89,325 on a
+  phone and in the desktop browser, the same in each constellation; with the sprites 103,656 and 126,729.
 - **The haze volume is 80 columns wide** there (`SKY_AP_COLS`, `skyApCols()`; 160 elsewhere, and where the grid goes round the whole
   horizon). Nine views: no pixel more than 4 of 255 off but for the city lights' twinkle.
 - **Streamed ground** is rebaked into its levels one level every fourth frame while tiles arrive (`recordTerrainClip`).
