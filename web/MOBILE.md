@@ -94,7 +94,11 @@ The same phone with this branch at df583f9b, `?earthtest=1&trace=1`, log `phone_
   Boxes that only cut their text are taken out of Clay's hit list before a drag (`UIRenderer::beginFrame`), or a row's name would hold its list still.
   `phoneNarrow()` turns rows of a window into columns below 620 px of width.
 - **A window closes when a button in it moves the view** (Watch, a bookmark, a place): the view is what was asked for.
-- **Not on a phone**: key bindings, video export, photo mode, cinematics, the lobe explorer, issue reports.
+- **Not on a phone**: key bindings, video export, photo mode, cinematics, the lobe explorer, issue reports; and the Sun's Fury with
+  everything of it (the owner, 2026-12-25): no breakups or collisions, no tracker, tab, notice, event or bookmark, whatever a settings file says
+  (`kesslerEnabled`), so its world is never computed. Every constellation stays, whole. Photo mode opens from nowhere (`photoWindowToggle`);
+  the menu's "HQ photo" is a picture of the screen and stays. `kessler_fireballs.comp` stays too: it draws meteors, comets' heads,
+  the Moon bases' glints and launches.
 - The open keyboard is part of `safeArea().bottom`: over 120 CSS pixels the sheet goes to its full height above it.
 
 ## Touch and the gyroscope
@@ -118,8 +122,15 @@ view) and `UIRenderer::touchFrame` (the UI). `src/PhoneInput.h` is what those fi
   picture (`touchGrab`): a hand holds a phone a few degrees askew, and 10 of them sent the view 30 off. The compass is believed below 20 km over the ground; higher up,
   or without one, the heading the view had is kept and the phone's turns count from there. A drag moves the heading only. The
   filter is slow for noise (0.1 s, longer when zoomed in) and quick for a turn, so the picture is under a degree behind in a slow turn, one or two in a fast one.
-  Follow and Go to's hold on their object win over the sensor. A sensor silent for 3 s is turned off with a word (`kGyroWaitS`; not
+  Track wins over the sensor, beside an object too ("Aim"). A sensor silent for 3 s is turned off with a word (`kGyroWaitS`; not
   while iOS asks), or the button would stay lit over a view that no longer turns.
+- **Go to with the gyroscope on moves the eye and leaves the view's direction to the phone** (the owner, 2026-12-25), out, beside the
+  object and home again. The attitude is read against the axes (east, north, up) of the place Go to began from, held on the Earth
+  (`touchGyroHold`): under the eye they would turn by up to ~20 degrees on the way to a satellite. The last 20 km of the flight go round to
+  the side from which the object is straight ahead (`followGyroFar`), wherever the phone points by then. Beside it the eye keeps
+  its place against the same axes, not in the object's own frame, which turns 4 degrees a minute: so a still phone keeps the object in the
+  middle, the Earth goes by below and tilts as it does, and coming home ends on the very axes it began with. Left up there
+  ("Stay here") the axes go along with the eye and come level below 20 km. With the gyroscope off, Go to is what it was.
 - **Permissions.** iOS asks for the sensor from a tap: `touchend` asks again if the app's own request came a frame too late. In a
   page inside another page (itch.io) the outer one must allow `accelerometer; gyroscope; magnetometer`.
 - **Back** closes what is open, then leaves Go to, Track and the selection, and only then says "Back once more to leave". It takes a
@@ -203,6 +214,7 @@ screen-sized images are 45% (~180 MB less with a model in view), at the price of
 4 GB, and the page then stops with "has used all the memory this browser gives a page" and a button to start again (`web_no_memory`,
 `vkwgpu/platform.cpp`). A phone ends the tab before that, at about 3.1 GB of program and graphics together, with no message; the next
 visit shows the notes. Neither is new: the build before 2026-12-25 grows the same way.
+(A phone has neither of the two: "Not on a phone".)
 - The Sun's Fury: 1,250 on its day, 2,600 for the 30 days after it, 3,500 for 100, where the replay stands still. Of the 950 the engine
   accounts for at day 30: death buckets 249 (12 if stored sparse), the journal 133, launches' batches 81.
 - Photo mode: 2,080 after the first photo (3000 x 2000), 2,470 after the second, 2,610 after one of 3200 x 3200, never given back.
@@ -457,14 +469,17 @@ goes into the notes of a failed visit too. `VKWGPU_FLIGHT=<ms>` turns it on else
   matters to a shader that waits for another invocation in a loop (none here; barriers, in `sat_orbit_near` only, are safe).
 - Memory leaks: `vkResetDescriptorPool` in drivers 512.597-512.671 (Godot; Dawn never calls it), a clear after a framebuffer fetch (Unity; not used here).
 
-**What the recorder said** (2026-12-25, five losses in the orbit view and in San Francisco, two builds). With `VKWGPU_PER=1`, four of four: `sat_orbit_near` x3 was
+**What the recorder said** (2026-12-25, seven losses in the orbit view and in San Francisco, three builds). With `VKWGPU_PER=1`, six of six: `sat_orbit_near` x3 was
 the first submit not done, twice after compute or drawing of the same frame that was done in 13-21 ms: this pass, not the start of a frame. Its code has no loop
 without an end and its count no way to be wrong (`sat_near.comp` writes y = z = 1 and at most the whole roster, 21,700 groups; WebGPU runs writes and
 dispatches in the order given); why it stands still is not known. It was the pass with `barrier()` and shared memory in every frame, so a phone's (`SAT_NEAR`) appends with atomics
-alone; lobes and groups have hard limits there. Same counts and picture as before on a PC. Whether that cures it, only quiet time on an S22 tells: 20 minutes in one view.
+alone; lobes and groups have hard limits there. Same counts and picture as before on a PC. **That is no cure**: two losses in the same pass within ten minutes.
+After a stop the driver ends everything still waiting as done without running it (about 2 s; 10 s twice, the length of the kernel driver's own limit for a
+switch to another program's work): "done after 2051 ms" there means thrown away.
 
 The recorder also copies each count the GPU wrote (indirect dispatches, point draws) aside and reads it back: `flight: counts, frame n: pass(x y z)`, the last four
-frames'. Of the pass that hangs itself only with `VKWGPU_PER=1`. `Module._vkw_hang(bits)` / `VKWGPU_HANG`: 1 = one small group in a submit of its own opens each frame; 2 = every
+frames'. Of the pass that hangs itself only with `VKWGPU_PER=1`. Each count carries a number of its own, or it is `(not run)`: the read-back buffers are used again,
+last back first out, and without it a hung frame showed the frame before's list backwards. (`_vkw_hang(256)` leaves most copies out, to see that.) `Module._vkw_hang(bits)` / `VKWGPU_HANG`: 1 = one small group in a submit of its own opens each frame; 2 = every
 dispatch in its own submit (which of the three stands still); 4 = a dispatch whose count has not changed since it was read back is given it directly, without Dawn's check.
 
 Precautions, none shown to matter:
