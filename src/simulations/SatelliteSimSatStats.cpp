@@ -1515,11 +1515,16 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
         inp, ui, satStatsChrome, 15, title, true, hovSatStatsClose, defaultX, defaultY, 440.0f, 380.0f, 1020.0f, 920.0f,
         [&]()
         {
-            CLAY(CLAY_ID("SatStatsBody"),
-                 {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
-                             .padding = {10, 10, 6, 8},
-                             .childGap = 6,
-                             .layoutDirection = CLAY_TOP_TO_BOTTOM}})
+            // A phone on its side (300 to 360 high) has no room for a table or a plot under the switches: there the whole page
+            // scrolls, and the table is as long as it is. (Distribution scrolls by itself.)
+            const bool flat = phone::active() && inp.screenH < 480.0f && st.tab != 2;
+            Clay_ElementDeclaration body = {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
+                                                       .padding = {10, 10, 6, 8},
+                                                       .childGap = 6,
+                                                       .layoutDirection = CLAY_TOP_TO_BOTTOM}};
+            if (flat)
+                body.clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()};
+            CLAY(CLAY_ID("SatStatsBody"), body)
             {
             // ── 1. Underline Tab Strip + Pin Baseline (and Export on Counts tab) ─────────
             constexpr const char *kTabs[3] = {"Counts", "Over Time", "Distribution"};
@@ -1767,12 +1772,13 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                 for (const auto &r : rows)
                     maxVis = std::max(maxVis, r.visible);
 
-                CLAY(CLAY_ID("SSCountsScroll"),
-                     {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
-                                 .padding = {0, 8, 0, 0},
-                                 .childGap = 1,
-                                 .layoutDirection = CLAY_TOP_TO_BOTTOM},
-                      .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()}})
+                Clay_ElementDeclaration list = {.layout = {.sizing = {CLAY_SIZING_GROW(0), flat ? CLAY_SIZING_FIT(0) : CLAY_SIZING_GROW(0)},
+                                                           .padding = {0, 8, 0, 0},
+                                                           .childGap = 1,
+                                                           .layoutDirection = CLAY_TOP_TO_BOTTOM}};
+                if (!flat)
+                    list.clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()};
+                CLAY(CLAY_ID("SSCountsScroll"), list)
                 {
                     if (!st.hasLive)
                         text("Collecting GPU satellite statistics...", Pal::textDim, 11);
@@ -1789,6 +1795,11 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                             const float barFrac = std::clamp((float)r.visible / (float)maxVis, 0.0f, 1.0f);
 
                             std::string dispName = r.name;
+                            // On a phone's width "SpaceX Starmind - sun-..." and "- 30 deg ..." were cut to the same words: the
+                            // maker's name goes first.
+                            if (const size_t dash = dispName.find(" - "); phoneNarrow() && (int)dispName.size() > maxNameChars && dash != std::string::npos)
+                                if (const size_t sp = dispName.rfind(' ', dash - 1); sp != std::string::npos)
+                                    dispName.erase(0, sp + 1);
                             if ((int)dispName.size() > maxNameChars)
                                 dispName = dispName.substr(0, (size_t)std::max(4, maxNameChars - 3)) + "...";
 
@@ -1832,7 +1843,8 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                         }
                     }
                 }
-                ui.scrollbar(CLAY_ID("SSCountsScroll"));
+                if (!flat)
+                    ui.scrollbar(CLAY_ID("SSCountsScroll"));
             }
 
             // ── Tab 1: Over Time Curve (Generalized Interactive Plot) ───────────────────
@@ -2170,6 +2182,7 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                 PlotWidgetConfig pcfg{};
                 pcfg.idKey = "SSCurvePlotV2";
                 pcfg.zIndex = 10;
+                pcfg.fixedHeight = flat ? 176.0f : 0.0f;
                 pcfg.fontSize = (float)fs(10);
                 pcfg.padL = std::max(38.0f, (float)fs(10) * 3.8f);
                 pcfg.padR = 10.0f;
@@ -2409,6 +2422,8 @@ void SatelliteSim::buildSatStatsWindow(const UIInput &inp, UIRenderer &ui)
                 }
             }
             } // SatStatsBody
+            if (flat)
+                ui.scrollbar(CLAY_ID("SatStatsBody"));
         });
 
     if (doCsv)  triggerExportCsv();

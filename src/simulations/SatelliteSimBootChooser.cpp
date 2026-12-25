@@ -142,7 +142,7 @@ bool SatelliteSim::prepareBootChooser(VulkanContext &ctx, BootChooserSpec &spec)
     spec.options = {
         {tx(Txt::LblFullGraphics), tx(Txt::ValBootFullDesc), false},
         {tx(Txt::OptPlanetarium), tx(Txt::ValBootPlanetariumDesc), false},
-        {tx(Txt::LblPotatoVeryOldHardware), tx(Txt::ValBootPotatoDesc), true},
+        {tx(Txt::LblPotatoVeryOldHardware), tx(phone::active() ? Txt::PhBootPotatoDesc : Txt::ValBootPotatoDesc), true},
     };
     const int rec = deviceRecommendedBootMode(ctx);
     spec.recommendedIdx = rec;
