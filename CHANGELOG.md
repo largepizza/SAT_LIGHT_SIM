@@ -37,6 +37,7 @@
 - **Drawn for a phone's screen** (the browser): stars, satellites, glare and orbit lines are as large to the eye as on a monitor, the ground's
   resolution follows what the phone can hold at 30 frames a second, turning the phone keeps the size of everything, and a view nobody
   moves is drawn less often to stay cool. "Point scale (0 = by screen)" in Settings > Photometry sets the first by hand.
+- **A quicker, steadier phone** (the browser): less work between two pictures, a shorter start, and every step of it named on the screen.
 
 ### Changed
 

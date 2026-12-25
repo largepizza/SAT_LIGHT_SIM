@@ -1925,6 +1925,11 @@ UI_TEXT(BootCityDetail, "City detail")
 UI_TEXT(BootEarthElevation, "Earth elevation")
 UI_TEXT(BootOceanMap, "Ocean map")
 UI_TEXT(BootCloudMap, "Cloud map")
+UI_TEXT(BootStars, "Stars and planets")
+UI_TEXT(BootLaunches, "Launch sites and deployment")
+UI_TEXT(BootSounds, "Sounds")
+UI_TEXT(BootWeather, "Weather")
+UI_TEXT(BootPlaces, "Places")
 
 // ── App.cpp ──
 // (the log line "boot: Starting" is parsed by tools/harness/hitch_check.py: keep this one English)

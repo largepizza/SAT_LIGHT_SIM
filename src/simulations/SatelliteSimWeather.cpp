@@ -6,6 +6,7 @@
 // rewritten on the CPU whenever sim time or the storm settings moved: positions and strengths change continuously.
 // Single frame in flight: the previous frame's GPU work has finished when buildUI/recordCompute run.
 #include "../FrameProfile.h"
+#include "../Phone.h"
 #include "SatelliteSim.h"
 #include "SatPhotometry.h"
 #include "StormClimatology.h"
@@ -609,6 +610,11 @@ void SatelliteSim::updateStorms()
     }
     if (t == stormUploadedT)
         return;   // paused: nothing moved
+    // A phone without the volumetric clouds: only the weather map reads the storms, whose texels are kilometres wide.
+    if (phone::active() && cloudsV2Off() && (std::fabs(t - stormUploadedT) < 2.0 ||
+                                             (std::fabs(t - stormUploadedT) < 900.0 && std::chrono::duration<double>(t0 - stormUploadedWall_).count() < 0.25)))
+        return;
+    stormUploadedWall_ = t0;
     // The weather cube carries each storm's own cloud (cloud_v2_weather.comp stormStamp) and re-bakes a face at a time
     // as time runs; after a jump (or the first upload: the load-time bake had no towers) every face is stale at once.
     if (std::fabs(t - stormPrevUploadT) > 900.0)

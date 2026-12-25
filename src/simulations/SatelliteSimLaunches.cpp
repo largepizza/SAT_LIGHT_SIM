@@ -13,6 +13,7 @@
 // as they move (a few tens of thousands at most). Rockets are point sprites in kFireBuf, their flames emissive
 // Gaussians and their exhaust scattering Gaussians in the dust list (cloud_march.comp).
 #include "../FrameProfile.h"
+#include "../Phone.h"
 #include <chrono>
 #include "SatelliteSim.h"
 #include "Launches.h"
@@ -472,8 +473,82 @@ constexpr double kShipHomeS = 12.0 * 3600.0;      // drawn until this long after
 
 // A pre-decoded R8 map's value at a place (0..255, bilinear on texel centres as the GPU filters it): the halves
 // (tools/make_raw_textures.py: "SLR8", width, total height, first row) are read four texels at a time.
+// A phone has no room for the files' bytes (the page drops a file 1 s after its last reader): every rocket stage's landing
+// looked up here, on the build job's thread, fetched and unpacked 28 MB again. The maps stay in blocks of 16 x 16 texels,
+// each its lowest value and 0, 1, 2, 4 or 8 bits a texel above it (the sea is two values): 10 of 27 MB, nothing rounded.
+// Filled while the textures load, read only after that.
+struct KeptR8
+{
+    struct Block
+    {
+        uint32_t at;
+        uint8_t low, bits;
+    };
+    const char *path = nullptr;
+    uint32_t w = 0, h = 0, bw = 0;
+    std::vector<Block> blocks;
+    std::vector<uint8_t> bytes;
+    uint8_t texel(uint32_t x, uint32_t y) const
+    {
+        const Block &b = blocks[(size_t)(y >> 4) * bw + (x >> 4)];
+        const uint32_t i = ((y & 15u) * 16 + (x & 15u)) * b.bits;
+        return b.bits ? (uint8_t)(b.low + ((bytes[b.at + (i >> 3)] >> (i & 7u)) & ((1u << b.bits) - 1u))) : b.low;
+    }
+};
+KeptR8 g_keptR8[2];
+void keepR8(const char *path, const unsigned char *px, int w, int h)
+{
+    if (!phone::active())
+        return;
+    for (KeptR8 &k : g_keptR8)
+        if (!k.path || !std::strcmp(k.path, path))
+        {
+            k = KeptR8{path, (uint32_t)w, (uint32_t)h, ((uint32_t)w + 15) >> 4, {}, {}};
+            for (uint32_t y0 = 0; y0 < k.h; y0 += 16)
+                for (uint32_t x0 = 0; x0 < k.w; x0 += 16)
+                {
+                    const uint32_t nx = std::min(16u, k.w - x0), ny = std::min(16u, k.h - y0);
+                    uint8_t lo = 255, hi = 0;
+                    for (uint32_t y = 0; y < ny; ++y)
+                        for (uint32_t x = 0; x < nx; ++x)
+                        {
+                            const uint8_t v = px[(size_t)(y0 + y) * k.w + x0 + x];
+                            lo = std::min(lo, v), hi = std::max(hi, v);
+                        }
+                    const uint32_t r = hi - lo, bits = r < 1 ? 0 : r < 2 ? 1 : r < 4 ? 2 : r < 16 ? 4 : 8;
+                    k.blocks.push_back({(uint32_t)k.bytes.size(), lo, (uint8_t)bits});
+                    k.bytes.resize(k.bytes.size() + 32 * bits);
+                    uint8_t *o = k.bytes.data() + k.blocks.back().at;
+                    for (uint32_t y = 0; y < ny && bits; ++y)
+                        for (uint32_t x = 0; x < nx; ++x)
+                        {
+                            const uint32_t i = (y * 16 + x) * bits;
+                            o[i >> 3] |= (uint8_t)((px[(size_t)(y0 + y) * k.w + x0 + x] - lo) << (i & 7u));
+                        }
+                }
+            k.bytes.shrink_to_fit();
+            Log::line(std::string("init: ") + path + " kept for the CPU: " + std::to_string((k.bytes.size() + k.blocks.size() * sizeof(KeptR8::Block)) >> 20) + " of " +
+                      std::to_string((size_t)w * h >> 20) + " MB");
+            return;
+        }
+}
+
 double rawR8At(const char *const *paths, int nParts, double latDeg, double lonDeg)
 {
+    auto sample = [&](uint32_t W, uint32_t H, auto &&texel) {
+        const double u = (glm::radians(lonDeg) + glm::pi<double>()) / glm::two_pi<double>();
+        const double vv = (0.5 * glm::pi<double>() - glm::radians(latDeg)) / glm::pi<double>();
+        const double tx = u * W - 0.5, ty = vv * H - 0.5;
+        const int x0 = (int)std::floor(tx), y0 = (int)std::floor(ty);
+        const double fx = tx - x0, fy = ty - y0;
+        return (texel(x0, y0) * (1 - fx) + texel(x0 + 1, y0) * fx) * (1 - fy) +
+               (texel(x0, y0 + 1) * (1 - fx) + texel(x0 + 1, y0 + 1) * fx) * fy;
+    };
+    for (const KeptR8 &k : g_keptR8)
+        if (k.path && !std::strcmp(k.path, paths[0]))
+            return sample(k.w, k.h, [&](int x, int y) -> double {
+                return (double)k.texel((uint32_t)(((x % (int)k.w) + (int)k.w) % (int)k.w), (uint32_t)std::clamp(y, 0, (int)k.h - 1));
+            });
     struct Part
     {
         FILE *f = nullptr;
@@ -508,13 +583,7 @@ double rawR8At(const char *const *paths, int nParts, double latDeg, double lonDe
             unsigned char b = 0;
             return std::fread(&b, 1, 1, p.f) == 1 ? (double)b : 0.0;
         };
-        const double u = (glm::radians(lonDeg) + glm::pi<double>()) / glm::two_pi<double>();
-        const double vv = (0.5 * glm::pi<double>() - glm::radians(latDeg)) / glm::pi<double>();
-        const double tx = u * W - 0.5, ty = vv * H - 0.5;
-        const int x0 = (int)std::floor(tx), y0 = (int)std::floor(ty);
-        const double fx = tx - x0, fy = ty - y0;
-        val = (texel(x0, y0) * (1 - fx) + texel(x0 + 1, y0) * fx) * (1 - fy) +
-              (texel(x0, y0 + 1) * (1 - fx) + texel(x0 + 1, y0 + 1) * fx) * fy;
+        val = sample(W, H, texel);
     }
     for (Part &p : parts)
         if (p.f)
@@ -941,6 +1010,7 @@ struct SatelliteSim::LaunchState
     // every plane and a hash lookup per batch each frame was ~0.33 ms with Starmind's ~5300 live batches.
     std::vector<std::pair<uint64_t, LBatch *>> walkList; // sorted by key; invalid batches too (they are touched)
     double walkT = -1e300;
+    std::chrono::steady_clock::time_point walkWall{};
     bool walkOk = false;            // complete (no build budget hit) and current
     uint64_t batchEpoch = 0;        // bumped whenever a batch that may be listed is erased
     uint64_t walkEpoch = ~0ull;
@@ -6895,7 +6965,15 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     std::vector<std::pair<uint64_t, LBatch *>> touchedP;
     auto pt = std::chrono::steady_clock::now();
     constexpr double kWalkMarginS = 300.0;
-    const bool reuseWalk = on && L.walkOk && L.walkEpoch == L.batchEpoch && std::abs(t - L.walkT) < kWalkMarginS;
+    bool reuseWalk = on && L.walkOk && L.walkEpoch == L.batchEpoch && std::abs(t - L.walkT) < kWalkMarginS;
+    // A phone's background build of the start takes ~40 s, and until it is through every frame walked all 2,628 planes again
+    // (4-14 ms of its core): what is finished is taken in twice a second there.
+    if (on && !reuseWalk && phone::active() && L.job && L.walkFrame != UINT32_MAX && L.walkEpoch == L.batchEpoch &&
+        std::abs(t - L.walkT) < kWalkMarginS && std::chrono::duration<double>(pt - L.walkWall).count() < 0.5)
+    {
+        reuseWalk = true;
+        LaunchImpl::applyBuildJob(*this, L, 1.0);
+    }
     // Reused, nothing is touched again: "listed now" is B.inWalk == L.walkFrame (the frame of the current walk).
     if (reuseWalk)
     {
@@ -6989,17 +7067,19 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
             // the job: one build whose day's rival buckets are cold is up to ~7 ms, and a handful of them were 20-30 ms of
             // the landing frame (perf4-cpu 2026-10-24). The rockets of the moment appear a few frames later.
             const bool jumped = std::abs(t - L.walkT) > 3600.0 && L.walkT > -1e299;
-            if ((toBuild.size() > kBgMin || (bgOn && (fastWarp || jumped) && toBuild.size() > (jumped ? 0u : 4u))) && !L.job)
+            // (a phone: always all of them. One build can ask for days of other launches, ~1 s of the first frame there.)
+            const bool onPhone = phone::active() && bgOn;
+            if ((toBuild.size() > kBgMin || onPhone || (bgOn && (fastWarp || jumped) && toBuild.size() > (jumped ? 0u : 4u))) && !L.job)
             {
                 // (4 here: after a jump the first builds of a day ask for its rivals' buckets, and 16 of them were ~20 ms of
                 // the landing frame — a Watch's jump; perf4-cpu 2026-10-24. The rest arrive from the job a few frames on.)
-                const size_t syncN = (fastWarp || jumped) ? 0 : 4;
+                const size_t syncN = (fastWarp || jumped || onPhone) ? 0 : 4;
                 std::vector<ToBuild> rest(toBuild.begin() + (ptrdiff_t)syncN, toBuild.end());
                 LaunchImpl::startBuildJob(*this, L, std::move(rest));
                 toBuild.resize(syncN);
                 incomplete = true;
             }
-            else if (L.job && (fastWarp || toBuild.size() > 8))
+            else if (L.job && (fastWarp || onPhone || toBuild.size() > 8))
             {
                 // The job holds the cores: these wait for the next one (the walk stays incomplete meanwhile).
                 toBuild.clear();
@@ -7080,6 +7160,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
         std::sort(L.walkList.begin(), L.walkList.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
         L.walkOk = !incomplete && !L.job;
         L.walkT = t;
+        L.walkWall = pt;
         L.walkFrame = L.frame;
         L.walkEpoch = L.batchEpoch;
     }

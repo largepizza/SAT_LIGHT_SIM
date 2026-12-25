@@ -23,7 +23,12 @@ extern "C" void vkw_yield(void);         // let the page run, then come back (pl
 extern "C" int vkw_can_suspend(void);    // 0 inside an event handler that runs while main() waits
 extern "C" int vkw_timers(void);        // 1: the device has timestamps inside passes
 extern "C" int vkw_trace(void);          // ?trace=1: frames; 2: and every dispatch and pass, each waited for
-extern "C" void vkw_next_frame(void);    // the same, until the browser wants a frame
+extern "C" void vkw_next_frame(double hold);    // the same, until the browser wants a frame (a phone: `hold` ms at least)
+extern "C" int vkw_paced(void);          // the app's own frames run at an interval (a phone's main loop)
+extern "C" void vkw_sleep(double ms);    // let the page run until vkw_wake, or for so long
+extern "C" void vkw_wake(int idle);      // from a callback: main() may look again; idle: the GPU has nothing left
+extern "C" double vkw_suspended_ms(void);
+extern "C" int vkw_gpu_mb(void);
 WGPUStringView sv(const char *s);
 WGPUStringView sv(const std::string &s);
 
@@ -41,6 +46,7 @@ WGPUTextureFormat formatFromName(const std::string &n);
 void retire(WGPUBuffer b);                       // destroy and release
 WGPUBuffer gpuOf(VkBuffer b);                    // its GPU buffer, made on demand
 void syncHost(VkBuffer b);                       // push the CPU's changes to the GPU twin
+void logHost(int frames);                       // trace: what syncHost costs, by buffer
 VkDescriptorSet_T::Group &bindGroup(VkDescriptorSet set, GroupLayout *gl);
 // Creation without waiting: started for everything a submit needs (commands.cpp, warmUp), so the browser compiles in
 // parallel. `pipelinesPending` counts what it still owes.

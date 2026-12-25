@@ -2724,7 +2724,11 @@ public:
         if (!fpsCapSwapchainRebuildPending)
             return false;
         fpsCapSwapchainRebuildPending = false;
+#ifdef __EMSCRIPTEN__
+        return false; // (a page has one present mode: the rebuild made every full-size target again, once at each start)
+#else
         return true;
+#endif
     }
     // UC6: see Simulation.h for the calling convention (peek before ui.record(), record the copy
     // after the render pass ends, finalize at the top of the next frame).
@@ -5616,6 +5620,13 @@ private:
     float phoneGpuMs() const;        // this frame's GPU time: the timers', or a browser's submit-to-done time
     // The frame rate a phone needs now (0: no limit but the setting's): lower while nothing in the view moves.
     void updatePhoneIdle();
+    void phoneReport(const VulkanContext &ctx); // a line in the log every 10 s
+    struct PhoneReport
+    {
+        double t0 = 0.0, last = 0.0;
+        std::vector<float> gpu;
+        volatile float sink = 0.0f;
+    } phoneReport_;
     // The sky and the half-size composite without what the clouds bring (-DSKY_NO_CLOUDS): the same picture, 5-22% less
     // time in the sky (compiling takes as long). On a phone while no clouds are drawn; swapped when that changes.
     bool skyNoClouds() const;
@@ -5734,6 +5745,10 @@ private:
     char starInfoLine[kSelInfoLines][kSelInfoLineLen] = {};
     uint32_t starDrawCount = 0;                       // the prefix of starRecords written this frame (sorted by mag)
     uint32_t starVisibleCount = 0;                    // ... of which drawn (intensity > 0), harness `stars`
+    uint32_t starLitChunk_[128] = {};                 // ... by chunk of updateStars
+    uint32_t starSlice_ = 0, starSliceN_ = 0;         // updateStars on a phone: the turn, and the prefix that is up to date
+    float starSliceKey_[16] = {};
+    glm::vec3 starSliceBasis_[3] = {};
     float starLimitMagFrame = 0.0f;                   // the faintest catalogue magnitude that could show this frame
     float starNelmZenith = 0.0f;                      // naked-eye limit at the zenith (harness `stars`)
     double starUpdateMs = 0.0;                        // updateStars' wall time (eased)
@@ -7247,6 +7262,7 @@ private:
     nlohmann::json weatherFeaturedJson();
     void weatherFillTornadoes(GpuDustCloud *out, uint32_t &n);
     double stormUploadedT = -1e300;
+    std::chrono::steady_clock::time_point stormUploadedWall_{};
     uint64_t stormEnvKey = 0;
     bool  stormObjects = true;                   // weather.storm_objects (off = no towers at all)
     float stormFrequency = 0.2f;                 // weather.storm_frequency: x the calibrated spawn rate (was 1.0, 2026-11-10 bake) (was 0.18, 2026-11-25 bake)

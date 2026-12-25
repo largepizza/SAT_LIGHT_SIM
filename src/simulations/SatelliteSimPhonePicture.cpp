@@ -1,6 +1,8 @@
 // What a phone draws and how often (web/MOBILE.md "The picture"): the automatic resolution, the frame rate while nothing
 // moves, the field of view of an upright screen. With phone mode off nothing here does anything.
 #include "SatelliteSim.h"
+#include "../FrameProfile.h"
+#include "../Log.h"
 #include "../Phone.h"
 
 #include <algorithm>
@@ -9,6 +11,7 @@
 
 #ifdef __EMSCRIPTEN__
 extern "C" double vkw_gpu_ms();
+extern "C" void vkw_report(double *o);
 #endif
 
 static constexpr float kEarthR = 6371000.0f;
@@ -449,6 +452,70 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
     vkCmdDispatch(cmd, (kLaunchCap + kPoolGpu + 63) / 64, 1, 1);
     return true;
+}
+
+// One line every 10 s, for the log a phone's visit leaves (web/MOBILE.md, "Frames"): does it slow down with time, and is it the
+// GPU, this thread or the page. "core" is a fixed piece of arithmetic: when it takes longer than in the first line, the
+// phone has lowered its clock (heat, the battery saver); GPU times are to be read together with the size they are for.
+void SatelliteSim::phoneReport(const VulkanContext &ctx)
+{
+    if (!phone::active())
+        return;
+    PhoneReport &r = phoneReport_;
+    fprof::State::Window &w = fprof::st().win;
+    const double now = nowS();
+    if (!w.on)
+    {
+        w.on = true;
+        r.t0 = r.last = now;
+        return;
+    }
+    if (const float g = phoneGpuMs(); g > 0.0f)
+        r.gpu.push_back(g);
+    if (now - r.last < 10.0 || w.walls.empty())
+        return;
+    const auto median = [](std::vector<float> &v) {
+        if (v.empty())
+            return 0.0f;
+        std::nth_element(v.begin(), v.begin() + (ptrdiff_t)(v.size() / 2), v.end());
+        return v[v.size() / 2];
+    };
+    const double n = (double)w.walls.size(), span = (now - r.last) * 1000.0;
+    double page[5] = {}; // ms waited for the GPU, ms given to the page; MB: graphics, program, page
+#ifdef __EMSCRIPTEN__
+    vkw_report(page);
+#endif
+    float sink = 1.0f;
+    const auto c0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 100000; ++i)
+        sink = sink * 0.9999f + 1.0f / (1.0f + sink);
+    const double core = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
+    r.sink = sink;
+    char b[640];
+    int at = std::snprintf(b, sizeof(b),
+                           "frames: %.1f min, %.0f in %.1f s, median %.0f ms, worst %.0f; GPU %.0f ms, waited for it %.0f, own work %.0f; "
+                           "core %.2f ms; %s at %.0f%% of %ux%u, %.0f km up, x%g; MB: graphics %.0f, program %.0f, page %.0f; most:",
+                           (now - r.t0) / 60.0, n, span / 1000.0, median(w.walls), w.worst.netMs, median(r.gpu), page[0] / n,
+                           std::max(span - page[1], 0.0) / n, core, kGraphicsPresetNames[(int)graphicsPreset], renderScaleNow * 100.0f,
+                           ctx.swapExtent.width, ctx.swapExtent.height, camEyeAltM() / 1000.0,
+                           timePaused ? 0.0 : (double)kTimeScales[timeScaleIdx], page[2], page[3], page[4]);
+    // The largest sections, by name, a frame; the waits are in the numbers above.
+    const auto waits = [](const char *s) {
+        return !std::strcmp(s, "gpu.wait") || !std::strcmp(s, "app.wait_fence") || !std::strcmp(s, "app.acquire") || !std::strcmp(s, "app.record_compute");
+    };
+    const auto list = [&](const std::vector<fprof::Entry> &e, int most, double each) {
+        for (const fprof::Entry &x : e)
+            if (most > 0 && !waits(x.name) && at < (int)sizeof(b) - 60)
+                at += std::snprintf(b + at, sizeof(b) - (size_t)at, " %s %.1f", x.name, x.ms / each), --most;
+    };
+    list(fprof::sorted(w.sum), 5, n);
+    if (at < (int)sizeof(b) - 60)
+        at += std::snprintf(b + at, sizeof(b) - (size_t)at, "; in the worst:");
+    list(w.worst.e, 4, 1.0);
+    Log::line(b);
+    w.walls.clear(), w.sum.clear(), w.worst = {};
+    r.gpu.clear();
+    r.last = now;
 }
 
 // Heat: what does not change need not be drawn 30 times a second. Paused with the eye still, 10 a second; at real time or

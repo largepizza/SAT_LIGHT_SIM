@@ -2192,6 +2192,9 @@ void UIRenderer::updateImage(VkDevice device, uint32_t id, VkImageView view, VkS
     frameSafeUpdateDescriptorSets(device, 2, writes, 0, nullptr);
 }
 
+#ifdef __EMSCRIPTEN__
+extern "C" void vkwHostUsed(VkBuffer b, uint64_t bytes); // web/vkwgpu/resources.cpp
+#endif
 void UIRenderer::flushBatch(VkCommandBuffer cmd, VkDescriptorSet set) {
     if (vertices.empty()) return;
     if (set == VK_NULL_HANDLE) set = descSet;
@@ -2219,6 +2222,10 @@ void UIRenderer::flushBatch(VkCommandBuffer cmd, VkDescriptorSet set) {
 
     batchVertOffset += (uint32_t)vertices.size();
     batchIdxOffset  += (uint32_t)indices.size();
+#ifdef __EMSCRIPTEN__
+    vkwHostUsed(vertBuf, batchVertOffset * sizeof(UIVertex)); // (all 5 MB of the two were compared every frame)
+    vkwHostUsed(idxBuf, batchIdxOffset * sizeof(uint32_t));
+#endif
     vertices.clear();
     indices.clear();
 }

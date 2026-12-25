@@ -2,6 +2,8 @@
 // vkCmd* calls are recorded into a list and replayed into a WebGPU encoder at vkQueueSubmit, because a few things have
 // to happen before the pass that needs them: indirect arguments of point draws, uploads, the size of the push ring.
 #include "internal.h"
+#include "FrameProfile.h"
+#include <unistd.h>
 #include <emscripten/heap.h>
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
@@ -59,9 +61,19 @@ EM_JS(int, vkw_is_software, (), {
     const i = Module.webgpuAdapterInfo || {};
     return i.isFallbackAdapter || i.architecture === 'swiftshader' || i.vendor === 'swiftshader' ? 1 : 0;
 });
+static double g_waitedMs;           // for the GPU, since the last vkw_report
 void waitSerial(uint64_t s)
 {
-    while (doneSerial < s) vkw_yield();
+    if (doneSerial >= s) return;
+    FPROF_SCOPE("gpu.wait");        // (inside app.wait_fence, or a phone's app.submit)
+    const double t0 = emscripten_get_now();
+    for (double say = 5000; doneSerial < s;)
+    {
+        vkw_can_suspend() ? vkw_sleep(100) : vkw_yield();
+        if (const double ms = emscripten_get_now() - t0; ms > say)
+            logf(1, "waiting for the GPU for %.0f s now: submit %llu of %llu done", ms / 1000, (unsigned long long)doneSerial, (unsigned long long)submitSerial), say *= 2;
+    }
+    g_waitedMs += emscripten_get_now() - t0;
 }
 EM_JS(int, vkw_light_js, (), { return Module.phone || Module.satSafe ? 1 : 0; });
 bool light()
@@ -148,6 +160,7 @@ static void onMapped(WGPUMapAsyncStatus st, WGPUStringView, void *ud, void *)
 {
     auto *r = (Readback *)ud;
     --readbacksPending;
+    vkw_wake(0);
     if (st == WGPUMapAsyncStatus_Success)
     {
         VkBuffer b = liveBuffer(r->dst);
@@ -361,9 +374,9 @@ struct Encoder
         done = failed = false;
         WGPUQueueWorkDoneCallbackInfo wi{};
         wi.mode = WGPUCallbackMode_AllowSpontaneous;
-        wi.callback = [](WGPUQueueWorkDoneStatus st, WGPUStringView, void *, void *) { done = true, failed = st != WGPUQueueWorkDoneStatus_Success; };
+        wi.callback = [](WGPUQueueWorkDoneStatus st, WGPUStringView, void *, void *) { done = true, failed = st != WGPUQueueWorkDoneStatus_Success, vkw_wake(0); };
         wgpuQueueOnSubmittedWorkDone(queue(), wi);
-        while (!done) vkw_yield();
+        while (!done) vkw_sleep(100);
         logf(0, "%s %s: %.1f ms%s", what, name, emscripten_get_now() - t0, failed ? " FAILED" : "");
     }
     uint32_t pushSlot(const void *p, size_t n)
@@ -993,6 +1006,9 @@ struct Encoder
 };
 
 static double g_submitAt[64], g_doneAt, g_busyMs, g_frameBusyMs;   // (vkw_gpu_ms: a GPU without timers, a phone's)
+// A phone's frames (vkAcquireNextImageKHR, vkQueueSubmit): what one takes the GPU and the app, eased, to start the next in time.
+static double g_gpuEst, g_cpuEst, g_frameAt;
+static bool g_gate;
 static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
 {
     const uint64_t s = (uint64_t)(uintptr_t)ud;
@@ -1001,8 +1017,18 @@ static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
     const double now = emscripten_get_now();
     g_busyMs += std::max(0.0, now - std::max(g_submitAt[s % 64], g_doneAt));
     g_doneAt = now;
+    vkw_wake(doneSerial >= submitSerial);
 }
 extern "C" double vkw_gpu_ms() { return g_frameBusyMs; }
+// For a phone's report (SatelliteSim::phoneReport): ms since the last call that this thread waited for the GPU and that it gave
+// the page; then MB of graphics memory, of the program's, and of the page's own.
+EM_JS(double, vkw_page_mb, (), { return (performance.memory?.usedJSHeapSize || 0) / 1048576 + (Module.webFiles ? Module.webFiles.held() / 1048576 : 0); });
+extern "C" void vkw_report(double *o)
+{
+    o[0] = g_waitedMs, g_waitedMs = 0;
+    o[1] = vkw_suspended_ms();
+    o[2] = vkw_gpu_mb(), o[3] = (double)(uintptr_t)sbrk(0) / 1048576, o[4] = vkw_page_mb();
+}
 EM_JS(void, vkw_waiting, (int left, int all), { if (Module.vkwWaiting) Module.vkwWaiting(left, all); });
 // Every pipeline these commands use that does not exist yet: started together, then waited for.
 static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
@@ -1051,7 +1077,7 @@ static void warmUp(uint32_t n, const VkCommandBuffer *cbs)
         for (VkPipeline p : need) left += stillMade(p);
         vkw_waiting(left, (int)made);       // the page says so once it has lasted a second
         if (!left) break;
-        vkw_yield();
+        vkw_sleep(50);
     }
     if (vkw_trace()) logf(0, "%d pipelines made in %.0f ms", (int)made, emscripten_get_now() - t0);
 }
@@ -1125,7 +1151,19 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
     g_submitAt[submitSerial % 64] = emscripten_get_now();
     wgpuQueueOnSubmittedWorkDone(queue(), wi);
 }
-void frameTaken() { g_frameBusyMs = g_busyMs, g_busyMs = 0; }
+void frameTaken()
+{
+    g_frameBusyMs = g_busyMs, g_busyMs = 0;
+    if (g_frameBusyMs > 0) g_gpuEst = g_gpuEst > 0 ? std::min(0.5 * (g_gpuEst + g_frameBusyMs), 1.5 * g_frameBusyMs) : g_frameBusyMs;
+}
+// How long to let the frame before run on before this one is begun: until it is about as far from its end as this one takes
+// to record. A tenth of its time is left as a margin, so a GPU that gets faster is noticed (its end is seen only while
+// this thread waits).
+static double holdMs()
+{
+    if (doneSerial >= submitSerial || g_gpuEst <= 0) return 0;
+    return g_submitAt[submitSerial % 64] + 0.9 * g_gpuEst - g_cpuEst - 2 - emscripten_get_now();
+}
 } // namespace vkw
 
 // ------------------------------------------------------------------------------------------------ recording
@@ -1209,8 +1247,18 @@ void vkCmdResetQueryPool(VkCommandBuffer, VkQueryPool, uint32_t, uint32_t) {}
 void vkCmdWriteTimestamp(VkCommandBuffer c, VkPipelineStageFlagBits, VkQueryPool p, uint32_t q) { if (p && vkw_timers()) { Cmd &d = c->add(Op::Stamp); d.a = p, d.n = q; } }
 
 // ------------------------------------------------------------------------------------------------ submission, sync
+// A phone's page keeps one frame on the GPU: the next is recorded while it runs and handed over when it is done. With two on
+// their way the S22 finished them in pairs (one frame after 900 ms, the next after 40), and a touch was seen two frames late.
 VkResult vkQueueSubmit(VkQueue, uint32_t n, const VkSubmitInfo *si, VkFence f)
 {
+    if (g_gate && f && vkw_can_suspend())
+    {
+        g_gate = false;
+        const double ms = emscripten_get_now() - g_frameAt;
+        g_cpuEst = std::max(ms, g_cpuEst + 0.1 * (ms - g_cpuEst));
+        g_cpuEst = std::min(g_cpuEst, 100.0);
+        waitSerial(submitSerial);
+    }
     for (uint32_t i = 0; i < n; ++i) submit(si[i].commandBufferCount, si[i].pCommandBuffers);
     if (f) f->serial = submitSerial, f->signaled = false;
     return VK_SUCCESS;
@@ -1219,7 +1267,7 @@ VkResult vkQueueSubmit(VkQueue, uint32_t n, const VkSubmitInfo *si, VkFence f)
 // But the start's maps would all be on their way at once, each a second time in memory: a phone waits for every 16 MB.
 VkResult vkQueueWaitIdle(VkQueue)
 {
-    while (readbacksPending > 0) vkw_yield();
+    while (readbacksPending > 0) vkw_can_suspend() ? vkw_sleep(100) : vkw_yield();
     if (light() && uploaded > (16u << 20) && vkw_can_suspend())
     {
         waitSerial(submitSerial);
@@ -1333,10 +1381,13 @@ VkResult vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR s, uint64_t, VkSemaphore
         const double now = emscripten_get_now();
         logf(0, "frame %d: %.1f ms, submits %llu done %llu, heap %zu MB", n++, now - t, (unsigned long long)submitSerial, (unsigned long long)doneSerial, emscripten_get_heap_size() >> 20);
         t = now;
+        if (n % 600 == 0) logHost(600);
     }
     takeReloads();
-    vkw_next_frame();
+    vkw_next_frame(light() ? holdMs() : 0);
     frameTaken();
+    g_gate = light() && vkw_paced();
+    g_frameAt = emscripten_get_now();
     if ((uint32_t)vkw_canvas_w() != g_cw || (uint32_t)vkw_canvas_h() != g_ch) return VK_ERROR_OUT_OF_DATE_KHR;
     s->next = (s->next + 1) % (uint32_t)s->images.size();
     *i = s->next;

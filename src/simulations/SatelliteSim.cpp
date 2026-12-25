@@ -16,6 +16,7 @@
 #include "clay.h"
 #include "stb_image.h"
 #include "stb_image_write.h" // UC6 — implementation lives in UIRenderer.cpp (one TU only)
+namespace launchsim { void keepR8(const char *path, const unsigned char *px, int w, int h); } // (SatelliteSimLaunches.cpp)
 
 #include <chrono>
 #include <cctype>
@@ -678,6 +679,8 @@ void SatelliteSim::init(VulkanContext &ctx)
         meshRendererInit = true;
         writeMeshSceneDescriptors(ctx);
     }
+    if (phone::active())
+        bootStatus(tx(Txt::BootStars));
     initStars(ctx);
     initPlanets(ctx); // must run after initStars() — reuses starDescLayout/starPipeline
     createWaterPoints(ctx); // reads starBuf, planetBuf, the water map; draws into glareAccumRenderPass
@@ -696,6 +699,8 @@ void SatelliteSim::init(VulkanContext &ctx)
 
     phoneDefaults();
     loadSettings(); // override defaults with any previously saved values
+    if (phone::active())
+        bootStatus(tx(Txt::BootLaunches));
     kesslerInit(ctx); // the scenario's storm, world and cascade worker (needs kessler.* from the settings)
 
     // renderScale (just loaded above) may differ from the 1.0 default createSkyLowResResources
@@ -1629,6 +1634,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     refreshPxScale(ctx);
     updatePhoneFov(ctx);
     updatePhoneIdle();
+    phoneReport(ctx);
     updateDynamicResolution();
     updateOrbitRenderScale();
     if (skyTaaColorImg && skyTaaOutWanted() != skyTaaOutScale_)
@@ -9759,6 +9765,8 @@ void SatelliteSim::setAudio(AudioSystem *audio)
         // cores all of them are many seconds of loading screen)
         if (!phone::active())
             launchPrewarm();
+        if (phone::active())
+            bootStatus(tx(Txt::BootWeather));
         updateStorms();   // the storm catalog: its climatology table, calibration and first bins (~150 ms)
         glfwJoystickPresent(GLFW_JOYSTICK_1); // (the first joystick query initialises the platform's joystick input)
         if (ctx_ && kesslerBuf != VK_NULL_HANDLE)
@@ -9774,6 +9782,8 @@ void SatelliteSim::setAudio(AudioSystem *audio)
             computeAmbienceContext(0.0f);
             ambPrevValid = false; // (its camera-speed state starts on the first frame)
         }
+        if (phone::active())
+            bootStatus(tx(Txt::BootPlaces));
         if (ctx_ && citySpritePipeline == VK_NULL_HANDLE)
             createCitySprites(*ctx_);
         if (ctx_ && kFirePipeline == VK_NULL_HANDLE)
@@ -15592,6 +15602,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
         if (rawElev.size() == (size_t)w * h && !rawElev.empty())
         {
             pixels = rawElev.data();
+            launchsim::keepR8("assets/textures/earth_elevation_0.r8", pixels, w, h);
         }
         else
         {
@@ -15736,6 +15747,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
         if (baked)
         {
             pixels = rawSpec.data();
+            launchsim::keepR8("assets/textures/earth_water_sdf.r8", pixels, w, h);
         }
         else if (readRawR8({"assets/textures/8k_earth_specular_map.r8"}, w, h, rawSpec))
         {
@@ -18969,8 +18981,36 @@ void SatelliteSim::updateStars()
     // star's record depends only on its own catalogue entry and this frame's constants.
     constexpr uint32_t kChunk = 2048;
     const uint32_t nChunks = (drawN + kChunk - 1) / kChunk;
-    uint32_t litChunk[128] = {};
-    auto runChunk = [&](size_t c) {
+    // A phone: the brightest chunk every frame, the others one in kSlices, while the sky stands still to a quarter of a
+    // pixel over those frames (the stars turn 15 arcsec a second) and nothing else about them has changed: from orbit all
+    // 62,000 were computed, copied and sent again each frame, a tenth of its core. Anything else is done at once.
+    constexpr uint32_t kSlices = 6;
+    uint32_t *litChunk = starLitChunk_;
+    uint32_t steadyTo = 0, slice = 0; // the prefix that may wait for its turn
+    {
+        const float now[] = {nightFactorEff, limbSin, atmFrac, moonBrightStar, snSkyBright, -2.5f * log10f(IlimMin) * 0.05f,
+                             -2.5f * log10f(IlimPristine) * 0.05f, pointGamma, psfRef * 0.05f, psfLim * 0.05f, starDarkExtraMag, pointSigmaPx * pxScaleNow_,
+                             pointSigmaMaxPx * pxScaleNow_ * 0.05f, extinctionCoeff, starSkyLimit ? 1.0f : 0.0f, snAsPoint ? 1.0f : 0.0f};
+        static_assert(sizeof(now) == sizeof(starSliceKey_));
+        const float turned = std::max({glm::distance(ex, starSliceBasis_[0]), glm::distance(ey, starSliceBasis_[1]), glm::distance(ez, starSliceBasis_[2])});
+        const float px = ctx_ ? glm::radians(camera.fovYDeg) / (float)std::max(ctx_->swapExtent.height, 1u) : 0.0f;
+        bool steady = phone::active() && !photoSceneBusy() && !photoLiveActive() && turned * (float)kSlices < 0.25f * px;
+        // (against the values of the last frame that did them all or moved on a step, so a slow drift is caught too)
+        for (size_t i = 0; i < std::size(now); ++i)
+            steady &= std::fabs(now[i] - starSliceKey_[i]) < 0.01f;
+        if (steady)
+            steadyTo = std::min(starSliceN_, drawN), slice = ++starSlice_ % kSlices;
+        else
+            std::copy(std::begin(now), std::end(now), starSliceKey_);
+        starSliceBasis_[0] = ex, starSliceBasis_[1] = ey, starSliceBasis_[2] = ez;
+        starSliceN_ = drawN;
+    }
+    uint32_t due[128], nDue = 0;
+    for (uint32_t c = 0; c < nChunks && c < 128; ++c)
+        if (c == 0 || std::min(drawN, (c + 1) * kChunk) > steadyTo || c % kSlices == slice)
+            due[nDue++] = c;
+    auto runChunk = [&](size_t q) {
+        const size_t c = due[q];
         const uint32_t i0 = (uint32_t)c * kChunk, i1 = std::min(drawN, i0 + kChunk);
         uint32_t litN = 0;
         for (uint32_t i = i0; i < i1; ++i)
@@ -19056,18 +19096,24 @@ void SatelliteSim::updateStars()
         }
         litChunk[c] = litN;
     };
-    if (nChunks > 1 && stormCatalog && nChunks <= 128)
-        stormCatalog->parallelFor(nChunks, runChunk);
+    if (nDue > 1 && stormCatalog)
+        stormCatalog->parallelFor(nDue, runChunk);
     else
-        for (uint32_t c = 0; c < nChunks; ++c)
-            runChunk(c);
+        for (uint32_t q = 0; q < nDue; ++q)
+            runChunk(q);
     uint32_t lit = 0;
     for (uint32_t c = 0; c < nChunks && c < 128; ++c)
         lit += litChunk[c];
     starDrawCount = drawN;
     starVisibleCount = lit;
-    if (drawN > 0 && ctx_)
+    if (nDue == nChunks && drawN > 0 && ctx_)
         ctx_->mirrorDirty(starMapped, 0, (VkDeviceSize)drawN * sizeof(GpuSatVisible));
+    else if (ctx_)
+        for (uint32_t q = 0; q < nDue; ++q)
+        {
+            const uint32_t i0 = due[q] * kChunk, i1 = std::min(drawN, i0 + kChunk);
+            ctx_->mirrorDirty(starMapped, (VkDeviceSize)i0 * sizeof(GpuSatVisible), (VkDeviceSize)(i1 - i0) * sizeof(GpuSatVisible));
+        }
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wall0).count();
     starUpdateMs = 0.9 * starUpdateMs + 0.1 * ms;
 }
