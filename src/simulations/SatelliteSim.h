@@ -5154,6 +5154,8 @@ private:
     // dead / end seconds, the launch records from kLaunchWord0, the pool from kPoolWord0 (sat_orbit.comp LAUNCH_CAP).
     static constexpr uint32_t kLaunchCap = 131072;
     uint32_t poolIdx0() const { return activeSatCount + kLaunchCap; }
+    uint32_t launchSlotsShared() const;
+    uint32_t launchGpuTop_ = kLaunchCap;  // of those, the ones below which every record that is sent stands (launchUpdate)
     uint32_t visibleCapacity() const { return std::max<uint32_t>(activeSatCount, 1u) + kLaunchCap + kPoolCap + kCitySpriteMax; }
     uint32_t kLaunchWord0 = 0;            // first launch-record word
     uint32_t kesslerBufGen = 0;           // bumped whenever kesslerBuf is (re)created (the launch records are re-sent)
@@ -5646,6 +5648,12 @@ private:
     int phoneComposite() const;
     bool phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const;
     VkPipeline cloudMarchGlowPipeline = VK_NULL_HANDLE;
+    struct PhoneOcc              // sat_occlusion_light.comp -DOCC_KEEP
+    {
+        uint32_t frame = 100;
+        double t = 0.0;
+        glm::dvec3 eye{0.0};
+    } phoneOcc_;
     // The beams' lines, drawn onto the composite as quads (beam_lines.vert, SatelliteSimPhoneBeams.cpp).
     bool phoneBeamsShown() const;
     void recordPhoneBeams(VkCommandBuffer cmd, VulkanContext &ctx);

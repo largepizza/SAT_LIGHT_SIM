@@ -480,9 +480,17 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     c.padMask0 = base[p.use];
     vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
     vkCmdDispatchIndirect(cmd, p.args, 16u + 16u * (uint32_t)p.use);
-    c.padMask0 = 0x80000000u | activeSatCount;
-    vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
-    vkCmdDispatch(cmd, (kLaunchCap + kPoolGpu + 63) / 64, 1, 1);
+    // (the launch records in use, a few hundred of 131072; then the meshes' own at the block's end and the Kessler pool)
+    const uint32_t shared = std::min(launchSlotsShared(), launchGpuTop_), last = std::min(launchSlotsShared(), kLaunchCap);
+    const auto records = [&](uint32_t from, uint32_t n) {
+        c.padMask0 = 0x80000000u | (activeSatCount + from);
+        c.satCount = std::min(orbit.satCount, activeSatCount + from + n);
+        vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
+        vkCmdDispatch(cmd, (n + 63) / 64, 1, 1);
+    };
+    if (shared > 0)
+        records(0, shared);
+    records(last, kLaunchCap - last + kPoolGpu);
     return true;
 }
 

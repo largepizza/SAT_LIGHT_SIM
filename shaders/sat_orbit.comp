@@ -1626,7 +1626,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                     J.estAppMag  = 6.0 - 2.5 * log2(max(estFlux, 1e-30) / 0.008) * 0.30103;
                     J.flags      = (isSel ? SAT_OCC_JOB_SELECTED_BIT : 0u)
                                  | (orb.alignTerminator < -0.5 || gJointsLaw < 1.0 ? SAT_OCC_JOB_REST_JOINTS_BIT : 0u);
-                    J.pad0       = 0u;
+                    J.satIdx     = i;
                     occJobs[jobIdx] = J;
                     outOccJobIdx = jobIdx;
                 } else {
