@@ -166,6 +166,29 @@ screen-sized images are 45% (~180 MB less with a model in view), at the price of
 **Switches in the address** (each works on a desktop): `phone=0|1`, `nobc=1`, `hide=feature,feature`, `limits=name:number,...`,
 `heap=MB`, `workers=N`, `prewarm=N`, `maps=0` (the app's own maps), `diag=0|1`. `run.js --memlog --q "phone=1&nobc=1"` measures.
 
+## Frames and the start
+
+What the page's own thread does in a frame, and how it waits. Measured on a PC with that thread 4 times slower
+(`run.js --cpu 4`; workers and the graphics card keep their speed), never on a phone. San Francisco, Planetarium, density 3:
+own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A start: 12.5 -> 7.6 s from "Buffers" to "Starting".
+
+- **One frame on the graphics card** (phones, `vkwgpu/commands.cpp`): the next frame is recorded when the last one is done.
+  With two in flight the S22 showed them in pairs, 900 ms then 30-60 ms, and the picture answered input two frames old.
+- **A wait sleeps** until the browser says the work is done; it does not spin. After 5 s it logs "waiting for the GPU for N s now".
+- **The report**: "frames:" every 10 s while the page logs (`phoneReport`): median and worst frame, GPU, wait, own work, the
+  sections that cost most, render size, memory, minutes since the start.
+- **Launches**: missing batches are always built by the job thread; the walk's result stays while a job runs.
+- **Stars** turn in slices: the brightest every frame, a sixth of the others, as long as the sky turns under a quarter pixel in the
+  six frames and nothing else that lights them moved. A jump does all of them at once.
+- **Storms** with the clouds off (thunder and rain still need them) are updated after 2 s of sim time, not every frame.
+- **The interface's buffers**: `vkwHostUsed` tells the layer how much of a mapped buffer holds something; 30 KB are compared, not 5 MB.
+- **Heights the CPU asks for** (`rawR8At`: pads, landings) come from `KeptR8`, 16 x 16 blocks of 0-8 bits a texel, exact, 11 of
+  35 MB. The page drops a file 1 s after its last reader, so each lookup used to fetch and unpack 28 MB again.
+- **The start** works beside the page's thread where it can: the Earthshine tables from `main()` on, the Kessler world after the
+  first frame (as after a player's breakup). No pipeline-cache file: its key read every shader, 17 MB, twice.
+- **Every step has a name on the loading screen**; a new slow step in `init` needs its own `bootStatus`.
+- `files.js` fetches ahead in the order of `first.json`; two lanes take the small files alone, or 400 of them wait behind the maps.
+
 ## When a start fails: the notes
 
 `page/diag.js` writes each step as it begins to localStorage (step, seconds, memory, the shaders being built, the device and its limits).

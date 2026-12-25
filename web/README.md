@@ -61,6 +61,7 @@ A visitor downloads only the files the app opens.
 | `tools/inline_size.py web/build/shaders/<name>.spv [--top N] [--of f]` | How large a shader is once every function is written out where it is called, and what makes it so. See "Build time" below. |
 | `tools/pipe_time.js <shaders> <names> --out <dir>` | The time the browser takes to build each pipeline alone, and Dawn's HLSL for it. On the real card: `gpu_run.py --tool pipe_time.js`. |
 | `tools/draw_check.js <shaders> <name>` | One pixel drawn with one shader on the software adapter: finds the shader that takes the graphics process down. |
+| `run.js --cpu 4` (also with `gpu_run.py`) | The page's thread 4 times slower (DevTools), the workers and the graphics card at their speed: a phone's core for frames and the start (MOBILE.md, "Frames and the start"). |
 | `run.js --memlog [--memdetail s] --q "phone=1&nobc=1"` | What the page, the program and the graphics hold, by name, as a phone starts it (MOBILE.md, "Memory"). |
 | `tools/bake_noise.py` | The three noise volumes, computed on the CPU. The software adapter would need an hour for them, so `run.js` leaves them blank without this. |
 
