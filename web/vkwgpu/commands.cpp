@@ -694,6 +694,13 @@ struct Encoder
         }
         return true;
     }
+    void wroteCounts()      // (Module._vkw_hang(4): which buffers of counts the dispatch just recorded may have changed)
+    {
+        if (!(flight::hang() & 4)) return;
+        const void *last = nullptr;
+        for (const auto &k : flight::g_known)
+            if (k.first.first != last && writes(1, (VkBuffer)(last = k.first.first))) flight::g_written[last] = flight::g_open;
+    }
     static WGPURenderPipeline variant(VkPipeline p, const float *bias)
     {
         const auto &r = p->raster;
@@ -763,7 +770,7 @@ struct Encoder
             d.i[2] = (int32_t)g_indirectAt;
             VkBuffer src = (VkBuffer)d.a;
             syncHost(src);
-            if (flight::on()) flight::count(e(), nameOf(p), gpuOf(src), src->base + d.u[0], 4);
+            if (flight::on()) flight::count(e(), nameOf(p), gpuOf(src), src->base + d.u[0], 4, src, d.u[0]);
             for (uint32_t q = 0; q < d.n; ++q, g_indirectAt += 16)
             {
                 wgpuQueueWriteBuffer(queue(), g_indirect, g_indirectAt, init, 16);
@@ -1153,6 +1160,7 @@ struct Encoder
                 if (d.i[0] && d.i[1] && d.i[2] && beginDispatch((uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2], nullptr, 0))
                 {
                     wgpuComputePassEncoderDispatchWorkgroups(cp, (uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2]);
+                    wroteCounts();
                     traced("dispatch", pipe[1]->cs->name.c_str());
                 }
                 break;
@@ -1167,8 +1175,15 @@ struct Encoder
                 if (flight::on() && pipe[1])
                 {
                     endCompute();
-                    flight::count(e(), pipe[1]->cs->name.c_str(), from, args->base + at, 12);
+                    flight::count(e(), pipe[1]->cs->name.c_str(), from, args->base + at, 12, args, at);
                     if (flight::per() == 1) flush();      // (read back even if this very pass never ends)
+                    if (const auto *k = flight::known(args, at))
+                    {
+                        const auto n = k->v;
+                        if (n[0] && n[1] && n[2] && beginDispatch(n[0], n[1], n[2], nullptr, 0)) wgpuComputePassEncoderDispatchWorkgroups(cp, n[0], n[1], n[2]);
+                        wroteCounts();
+                        break;
+                    }
                 }
                 if (pipe[1] && writes(1, args))
                 {
@@ -1179,6 +1194,7 @@ struct Encoder
                 if (beginDispatch(1, 1, 1, args, d.u[0]))
                 {
                     wgpuComputePassEncoderDispatchWorkgroupsIndirect(cp, from, at);
+                    wroteCounts();
                     traced("indirect", pipe[1]->cs->name.c_str());
                 }
                 break;
@@ -1244,6 +1260,7 @@ struct Encoder
             case Op::Update:
             {
                 endCompute();
+                if (flight::hang() & 4) flight::g_written[(VkBuffer)d.a] = flight::g_open;
                 const uint64_t at = stage(data, d.n);
                 wgpuCommandEncoderCopyBufferToBuffer(e(), g_stage, at, gpuOf((VkBuffer)d.a), ((VkBuffer)d.a)->base + d.u[0], (d.n + 3) & ~3u);
                 break;
