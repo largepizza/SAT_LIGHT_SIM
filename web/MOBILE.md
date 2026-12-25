@@ -206,6 +206,8 @@ On a cable, with USB debugging on: `node web/tools/serve.js`, `adb reverse tcp:8
 Chrome. The server listens to this computer only; an address after the port makes it listen on a network, where a phone would
 refuse WebGPU without https. `chrome://inspect` on the computer shows the phone's console. A site online: README.md, "Publish".
 
+With `test=1` the page sends its console and the app's own log lines (marked `A`, with a `frames:` report every 10 s) to the server's log.
+
 ## The picture
 
 - **Points of light** are drawn in the eye's pixels. A phone's pixel is ~0.63 arcmin at 30 cm, a monitor's ~1.5 at 60 cm:
@@ -296,6 +298,53 @@ phone never compiled; undo with `knockout -<name>`.
 - **The program's own work**: `fprof` reads the clock hundreds of times a frame, and in a browser each read is a call out of wasm; it is silent
   unless the page is traced or `gpu` / `perf` asks (`fprof::quiet`). Ambient voices start two at a time: a dozen at once in the first
   frame took every worker of the thread pool.
+
+## What an S22's compiler gets wrong
+
+Its driver (Adreno, Chrome 159) builds some shaders so that they compute something else. No error is logged. Small copies of the same
+code are right, so a fault is looked for in the real shader, on the phone, by swapping the text (`Module.vkwReload`, the live link).
+
+### The rings
+
+Rings round the Sun and bands from orbit were holes in the haze volume: the scattered light was exactly 0 in 3772 of 7200 columns.
+In `sky_ap.comp` the choice `skyMsOn ? msS : skyShadow * (...)`, both sides sums of the march's loop, came out as neither. Its
+half floats, its samplers and its 32-bit numbers were right (within 0.1% of a PC). It is a plain sum now: one term is always 0.
+`select()` was right too. Not a rule for every choice: the phone's shaders hold 604 choices between two vectors, and only this
+one is known to fail. 392 of them have plain arithmetic on both sides and could be rewritten by the converter as `select()`; not done, as nothing shows
+that more of them fail.
+
+### The missing ground
+
+The S22 shows air where Planetarium has land. What it is given is right: scene depth, terrain raster, streamed heights,
+pictures and maps, read back there as 32-bit floats, agree with a PC's. Marks in `sat_sky_taa_nc_clip` show that it takes the branch
+"ground behind opaque cloud", because the clouds' transmittance reads 0 where the texture holds 1. That read was `texture()` after the terrain
+march. The level then comes from the neighbouring pixels, which is undefined where they left the march differently (GLSL and
+WGSL say so). So the sky reads level 0 by name, and `level_zero` in `tools/build_shaders.py` does the same in every fragment shader
+for the images of `ONE_LEVEL` (those created with a single level). Whether this brings the land back on the phone is **not proven**:
+Planetarium there draws `sat_sky_phone.frag` now, which shows it.
+Rewriting all 247 `&&` and `||` branches of the shader changed nothing there.
+
+New shader code for a phone: no `texture()` after a loop or in a branch that differs between pixels; `textureLod` or `textureGrad`
+with a level of one's own.
+
+### The haze lab
+
+`?lab=haze&test=1` (`page/hazelab.js`) tests the haze volume: a ramp of half floats stored, loaded and sampled; the real volume's planes; then the
+real shader's dispatch replayed with one thing changed at a time. `python web/tools/hazelab.py <log> --ref <a PC's log of the same view>` gives the
+verdict; `--probe [view] [variants]` prints it as a script for a page that is already running. `&fault=flush|bit|leak|average` puts a fault in,
+to test the lab itself.
+
+## A lost device: the flight recorder
+
+An S22 loses its device after about 2 s in one submit. Seen on 2026-12-24: a frame that was too heavy (clouds, first use, 2419 ms), and twice, in
+a view untouched at 95-220 ms a frame, one frame of ~2000 ms from nowhere. A frame's forty passes went over in one submit, so
+nothing named the pass. `vkwgpu/flight.h` does, on a phone: a frame goes over in pieces of 8 passes (`VKWGPU_PER`, 0 = in one), and the
+last 64 submits' passes are kept. When a submit runs for more than a second, or the device is lost, the log gets `flight:` lines, one a
+submit: its frame, when it was done or `NOT DONE`, and each pass with its groups or vertices (`?` = the GPU decides). What was not done
+goes into the notes of a failed visit too. `VKWGPU_FLIGHT=<ms>` turns it on elsewhere, with that limit.
+
+Every loop in the shaders has a limit of 1048576 turns for the compiler's sake (`LOOP_CAP`). On a phone it is 16384 (`capLoops`, `VKWGPU_CAP`): a loop
+whose own end came out wrong would otherwise run a million turns in every pixel. No loop is known to have done so.
 
 ## The ground
 

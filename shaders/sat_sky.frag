@@ -5212,12 +5212,15 @@ void main() {
         liveInEye   = (eyeVz > 1e-5) && all(greaterThanEqual(eUV, vec2(0.0))) && all(lessThanEqual(eUV, vec2(1.0)));
         cloudUV     = clamp(eUV, vec2(0.0), vec2(1.0));
     }
-    vec4  cloudACenter   = liveInEye ? texture(cloudTargetA, cloudUV) : vec4(0.0, 0.0, 0.0, -1.0);
-    vec4  cloudBCenter   = liveInEye ? texture(cloudTargetB, cloudUV) : vec4(1.0);
+    vec4  cloudACenter   = liveInEye ? textureLod(cloudTargetA, cloudUV, 0.0) : vec4(0.0, 0.0, 0.0, -1.0);
+    vec4  cloudBCenter   = liveInEye ? textureLod(cloudTargetB, cloudUV, 0.0) : vec4(1.0);
 #else
     vec2  cloudUV        = gl_FragCoord.xy / vec2(cloud.skyScreenW, cloud.skyScreenH);
-    vec4  cloudACenter   = texture(cloudTargetA, cloudUV);
-    vec4  cloudBCenter   = texture(cloudTargetB, cloudUV);
+    // (level 0, the only one: texture() here, past the terrain march, is undefined where neighbouring pixels left the march
+    // differently. The S22 then sees no light through the clouds and shades no ground: web/MOBILE.md, "The missing ground".
+    // Without clouds too: these two carry the aurora, the airglow, the beams and the fireballs' dust.)
+    vec4  cloudACenter   = textureLod(cloudTargetA, cloudUV, 0.0);
+    vec4  cloudBCenter   = textureLod(cloudTargetB, cloudUV, 0.0);
 #endif
     // 3x3 box-blurred over cloudTargetA/B's own half-res texels — same idiom as the
     // cloudGroundShadow 5x5 blur further down. A cloud edge is a single evaluation per half-res
