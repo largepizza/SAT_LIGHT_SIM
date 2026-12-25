@@ -490,6 +490,10 @@ the lookups, the sea with its glint, the Sun, the Moon, the flare.
   light; the Sun 0.01-0.03 deg). `state` -> `potato_table.bakes` / `.cause` (the key's index that moved most) say how often and why. A new input
   of the bake needs its line in the key, or the table goes stale. A log quantity goes in as its log: the exposure divided by a step
   proportional to itself is a constant, and never triggered a bake (2026-12-25).
+- **Land along a coast** (`potatoLand`): the day map's 5-km texels (a phone's 10) hold land and the map's sea blue mixed, so San Francisco
+  at 900 m, one or two texels, was as blue as the bay. The sea's part is taken out of the texel by its blue excess, near a shore of the water map only.
+- **Cost** (RTX 3070 Ti, 1920x1080, before the table -> with it, two launches each in turn; the sky pass, ms): SF by day 0.61 -> 0.30, dusk 0.54 -> 0.28,
+  SF by night 0.54 -> 0.15, orbit 0.44 -> 0.16. The bake is in the frame's total, which fell by 0.1-0.6 ms too.
 - **On a phone** half of the table a frame (sky rows, then the rest; a jump bakes both), and exposure steps of 0.8%.
 - **Match with the full sky** (512 views: the Sun from 60 to -18 deg, towards it, across and away, at 0 / 900 / 12,000 m / 500 km, over land, sea, city, desert; clouds
   off; CIE76 dE): the sky's mean 22.2 -> 0.7, the ground's 27.1 -> 6.6. Where it still differs: close to the ground (0 m: 11.7), where Potato
@@ -503,6 +507,12 @@ ground at sea level: for high ground its transmittance is raised to the share of
 streets' light, the lamps beside them close up (one read of the near texture), and points on the streets farther out (`cityOf`). The sea's
 waves are noise at the pixel's own size, two sizes crossfaded.
 - WGSL 60 KB against 570 KB for the big one; on a Galaxy S22 at 25% scale 4-10 ms against 80-96 ms.
+- **The pixel its levels are for is the RESOLVED picture's** (`skyLodScreenH`, as in `sat_sky.frag`), not the drawn one: at 25% scale the
+  resolve gathers a picture 2.6x finer over the jitter's 16 phases, and it can only gather what the texture reads let through. Filtered
+  for the drawn pixel a settled view at 25% lost the minor roads; for the output pixel it measures as at 60% (mean gradient, SF by day
+  1.34 -> 1.64 against 1.76, by night 18.2 -> 23.6 against 25.9). What would fall between two drawn pixels stays a drawn pixel wide: lamps, points,
+  waves (`upS`). Its price while turning (25%, a moving frame against the same pose settled, mean |diff| of 255): SF by day 0.19 -> 0.34, by night
+  1.36 -> 2.30, the coasts from orbit 0.07 -> 0.08; the big shader has 0.63 / 3.62 / 0.62 there.
 - Rules the S22 needs in it: every texture read with an explicit level (an automatic one after a branch read 0), plain `if` on
   vectors (`flag ? a : b` broke `sky_ap.comp` there), few values alive at once.
 - Reference: `SATLIGHTSIM_PHONE_SKY=0` starts with the big shader; `shaders reload sky_taa=shaders/sat_sky_taa_nc_clip.frag.spv`
