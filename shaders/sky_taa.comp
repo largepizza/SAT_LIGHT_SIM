@@ -358,6 +358,16 @@ void main() {
             if (spark && simRuns) w = max(w, 0.9);
             // upscaling: a sample far from this pixel moves it less (1 at 100%); in motion by the input-pixel kernel
             // (confWide, above). sky_taa_debug 5 = conf alone (the A/B).
+#ifdef TAA_FAST
+            // (a phone) Where the 3x3 spans less than about a step of the 8-bit screen the sky has nothing to gather over the
+            // phases: every pixel takes this frame alike. By conf alone a pixel far from the samples followed ~60 frames late,
+            // its neighbour ~10, and while the exposure or the Sun moved the jitter's grid stood in the sky. sky_taa_debug 6 = as before.
+            if (sky && !cloudPx && dbg != 6) {
+                float flat8 = 1.0 - smoothstep(0.6, 1.5, 255.0 * sd.x / max(1.0 / 12.92, 2.275 * pow(max(m1.x, 0.0), 0.58333)));
+                conf = mix(conf, max(conf, confWide), flat8);
+                w    = mix(w, max(w, 0.25), flat8);
+            }
+#endif
             w *= (dbg == 5) ? conf : mix(conf, max(conf, confWide), ramp);
             if (dbg == 4) w = 0.0;
             dPar = par; dParF = parF; dMv = mv;
