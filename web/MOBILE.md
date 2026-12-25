@@ -292,7 +292,7 @@ with a level of one's own.
 ### The haze lab
 
 `?lab=haze&test=1` (`page/hazelab.js`) tests the haze volume: a ramp of half floats stored, loaded and sampled; the real volume's planes; then the
-real shader's dispatch replayed with one thing changed at a time. `python web/tools/hazelab.py <log> [--ref <a PC's log>]` gives the
+real shader's dispatch replayed with one thing changed at a time. `python web/tools/hazelab.py <log> --ref <a PC's log of the same view>` gives the
 verdict; `--probe [view] [variants]` prints it as a script for a page that is already running. `&fault=flush|bit|leak|average` puts a fault in,
 to test the lab itself.
 
