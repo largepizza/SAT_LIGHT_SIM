@@ -5737,8 +5737,7 @@ private:
         int rb = -1;                     // NearArgs' first words, back on the host: how long each list is
         const uint32_t *back = nullptr;
         uint32_t made_[2] = {}, serial = 0; // the number each list was finished under (sat_near.comp made0, made1)
-        uint32_t lastN = 0;              // the last length that came back, and where the eye was
-        glm::dvec3 lastEye{0.0};
+        glm::dvec3 madeAt[16] = {};      // where the eye was, by serial
     } phoneNear_;
     // The orbit pass without a counter that threads share (sat_orbit.comp -DSAT_SLOTS, then sat_slots.comp; web/MOBILE.md, "A lost
     // device"). `gpu slots`, SATLIGHTSIM_ORBIT_SLOTS: 0 = the pass as it was, 1 = the records stay at their places, 2 = they

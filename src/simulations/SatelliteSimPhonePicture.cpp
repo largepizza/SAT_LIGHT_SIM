@@ -760,6 +760,8 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
         c.deadBefore = (int32_t)std::clamp(std::ceil(t - kesslerEpoch() + l.window), -2147483000.0, 2147483000.0);
         c.first = first, c.end = end;
         c.base = base[k], c.cap = kNearCap, c.which = (uint32_t)k, c.finish = finish ? (p.made_[k] = ++p.serial) : 0u;
+        if (finish)
+            p.madeAt[p.serial % 16] = eye;
         vkCmdPushConstants(cmd, p.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
         vkCmdDispatch(cmd, finish ? 1u : (end - first + 63u) / 64u, 1, 1);
     };
@@ -818,12 +820,14 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     {
         uint32_t n = activeSatCount;    // (the whole roster: the list did not fit, or perhaps will not)
         if (known(p.use))
-        {
-            p.lastN = p.back[p.use], p.lastEye = eye;
-            n = p.lastN <= kNearCap ? p.lastN : n;
+            n = p.back[p.use] <= kNearCap ? p.back[p.use] : n;
+        else if (p.back)
+        { // A list of this frame's (a clock too fast for one that lasts, a jump): the last one that came back, if from about here, and half as many more
+            const int k = p.back[3] > p.back[2] ? 1 : 0;
+            const uint32_t made = p.back[2 + k], was = p.back[k];
+            if (made != 0 && p.serial - made < 16 && was > 0 && was < kNearCap * 2 / 3 && glm::length(eye - p.madeAt[made % 16]) < 5.0e5)
+                n = std::min(n, was + was / 2);
         }
-        else if (p.lastN > 0 && p.lastN < kNearCap * 3 / 4 && glm::length(eye - p.lastEye) < 5.0e5)
-            n = std::min(n, kNearCap);
         if (n > 0)
             parts[nParts++] = {c.padMask0, n, orbit.satCount};
     }
