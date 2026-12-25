@@ -21,9 +21,9 @@ static bool on()
     static const bool o = light() || getenv("VKWGPU_FLIGHT");
     return o;
 }
-static uint32_t per()
+static uint32_t &per()       // (Module._vkw_per(n) changes it under way: one page can compare)
 {
-    static const uint32_t n = getenv("VKWGPU_PER") ? (uint32_t)atoi(getenv("VKWGPU_PER")) : 8;
+    static uint32_t n = getenv("VKWGPU_PER") ? (uint32_t)atoi(getenv("VKWGPU_PER")) : 8;
     return n;
 }
 static double tooLong()     // (ms; the test asks for less)
@@ -107,3 +107,4 @@ static void lost()
 } // namespace flight
 } // namespace vkw
 extern "C" EMSCRIPTEN_KEEPALIVE void vkw_flight_lost() { vkw::flight::lost(); }
+extern "C" EMSCRIPTEN_KEEPALIVE void vkw_per(int n) { vkw::flight::per() = (uint32_t)n; }
