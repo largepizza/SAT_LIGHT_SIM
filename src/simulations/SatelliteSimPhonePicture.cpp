@@ -152,16 +152,15 @@ bool SatelliteSim::phoneBeamInView(const glm::vec3 &sat, const glm::vec3 &dir) c
 }
 
 // What the half-size composite (cloud_march.comp) can still draw with the clouds off, from here and in this direction:
-// 0 nothing (the pass is skipped, its images cleared once), 1 the aurora and the red airglow, 2 everything it can.
+// 0 nothing (the pass is skipped, its images cleared once), 1 the aurora and the red airglow, 2 those and the beams' lines,
+// 3 everything it can (the breakups' dust, the plumes).
 int SatelliteSim::phoneComposite() const
 {
     if (!skyNc_ || phoneCullsOff())
-        return 2;
-    if (phoneBeamSeen_ && showBeamDebugRays && cv2BeamLines > 0.0f && (debugDisableMask & 8192u) == 0u)
-        return 2;
+        return 3;
     const uint32_t *hdr = static_cast<const uint32_t *>(kDustMapped);
     if (hdr && (hdr[1] & 0x80000000u) != 0u)
-        return 2;
+        return 3;
     if (hdr && hdr[0] > 0u)
     {
         glm::vec3 axis;
@@ -173,9 +172,11 @@ int SatelliteSim::phoneComposite() const
             const glm::vec3 c(d[i].cone);
             if (d[i].cone.w <= -1.0f || glm::dot(c, c) < 0.5f ||
                 std::acos(std::clamp(glm::dot(c, axis), -1.0f, 1.0f)) <= std::acos(std::clamp(d[i].cone.w, -1.0f, 1.0f)) + half + 0.01f)
-                return 2;
+                return 3;
         }
     }
+    if (phoneBeamSeen_ && showBeamDebugRays && cv2BeamLines > 0.0f && (debugDisableMask & 8192u) == 0u)
+        return 2;
     // Both shine only where it is night (the cosine of the Sun's distance from the zenith there under 0.15): within the cap
     // of the shell's top (700 km in a storm) the eye can see. Under a daylit sky neither shows from the ground: the
     // airglow is 1e-6 of it, the aurora is judged against it (darksky.glsl).
@@ -456,6 +457,16 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     return true;
 }
 
+double SatelliteSim::phoneCoreMs()
+{
+    float sink = 1.0f;
+    const auto c0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 100000; ++i)
+        sink = sink * 0.9999f + 1.0f / (1.0f + sink);
+    phoneReport_.sink = sink;
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
+}
+
 // One line every 10 s, for the log a phone's visit leaves (web/MOBILE.md, "Frames"): does it slow down with time, and is it the
 // GPU, this thread or the page. "core" is a fixed piece of arithmetic: when it takes longer than in the first line, the
 // phone has lowered its clock (heat, the battery saver); GPU times are to be read together with the size they are for.
@@ -487,12 +498,7 @@ void SatelliteSim::phoneReport(const VulkanContext &ctx)
 #ifdef __EMSCRIPTEN__
     vkw_report(page);
 #endif
-    float sink = 1.0f;
-    const auto c0 = std::chrono::steady_clock::now();
-    for (int i = 0; i < 100000; ++i)
-        sink = sink * 0.9999f + 1.0f / (1.0f + sink);
-    const double core = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
-    r.sink = sink;
+    const double core = phoneCoreMs();
     char b[640];
     int at = std::snprintf(b, sizeof(b),
                            "frames: %.1f min, %.0f in %.1f s, median %.0f ms, worst %.0f; GPU %.0f ms, waited for it %.0f, own work %.0f; "

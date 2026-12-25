@@ -234,7 +234,7 @@ static Readback *readback(VkBuffer dst, uint64_t off, uint64_t size)
 
 // ------------------------------------------------------------------------------------------------ the harness's `gpu` command
 // Any dispatch or draw left out by its shader's name, and the time of every pass: web/MOBILE.md, "The phone as a test bench".
-struct PassTime { double ms = 0, worst = 0, mb = 0; uint32_t n = 0; };
+struct PassTime { std::vector<double> ms; double mb = 0; };
 static bool g_timing = false;
 static std::map<std::string, PassTime> g_passTimes;
 static std::vector<std::string> g_skip;
@@ -257,18 +257,80 @@ extern "C" void vkw_skip(const char *names)     // parts of shader names, commas
     }
 }
 extern "C" void vkw_time_passes(int on) { g_timing = on != 0; if (on) g_passTimes.clear(); }
-// One line a pass: name, times it ran, ms in all, the longest, MB of its targets loaded and stored.
+// One line a pass: name, times it ran, the middle time, the shortest, the longest, MB of its targets loaded and stored.
 extern "C" const char *vkw_pass_times()
 {
     static std::string o;
     o.clear();
-    for (const auto &[k, t] : g_passTimes)
+    for (auto &[k, t] : g_passTimes)
     {
-        char b[80];
-        snprintf(b, sizeof b, "\t%u\t%.2f\t%.2f\t%.2f\n", t.n, t.ms, t.worst, t.mb);
+        char b[96];
+        std::sort(t.ms.begin(), t.ms.end());
+        snprintf(b, sizeof b, "\t%u\t%.2f\t%.2f\t%.2f\t%.2f\n", (unsigned)t.ms.size(), t.ms[t.ms.size() / 2], t.ms.front(), t.ms.back(), t.mb);
         o += k + b;
     }
     return o.c_str();
+}
+
+// A fixed piece of work for the graphics card: longer when the phone has lowered its clock, so that two samples can be
+// compared. About 3 ms on an Adreno 730 at its full clock.
+static bool encodeReference(WGPUCommandEncoder e)
+{
+    static WGPUComputePipeline p = nullptr;
+    static WGPUBindGroup g = nullptr;
+    if (!p)
+    {
+        WGPUShaderSourceWGSL w{};
+        w.chain.sType = WGPUSType_ShaderSourceWGSL;
+        w.code = sv(R"(@group(0) @binding(0) var<storage, read_write> o : array<vec4f>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id : vec3u) {
+    var v = vec4f(f32(id.x)) * vec4f(1.0, 2.0, 3.0, 4.0);
+    for (var i = 0; i < 20000; i++) { v = fma(v, vec4f(0.999), vec4f(0.5)); }
+    o[id.x] = v; })");
+        WGPUShaderModuleDescriptor md{};
+        md.nextInChain = &w.chain;
+        WGPUComputePipelineDescriptor d{};
+        d.compute.module = wgpuDeviceCreateShaderModule(dev(), &md);
+        d.compute.entryPoint = sv("main");
+        p = wgpuDeviceCreateComputePipeline(dev(), &d);
+        WGPUBufferDescriptor bd{};
+        bd.size = 16384 * 16, bd.usage = WGPUBufferUsage_Storage;
+        WGPUBindGroupEntry en{};
+        en.buffer = wgpuDeviceCreateBuffer(dev(), &bd), en.size = bd.size;
+        WGPUBindGroupDescriptor gd{};
+        gd.layout = wgpuComputePipelineGetBindGroupLayout(p, 0), gd.entryCount = 1, gd.entries = &en;
+        g = wgpuDeviceCreateBindGroup(dev(), &gd);
+    }
+    WGPUComputePassEncoder c = wgpuCommandEncoderBeginComputePass(e, nullptr);
+    wgpuComputePassEncoderSetPipeline(c, p);
+    wgpuComputePassEncoderSetBindGroup(c, 0, g, 0, nullptr);
+    wgpuComputePassEncoderDispatchWorkgroups(c, 256, 1, 1);
+    wgpuComputePassEncoderEnd(c);
+    wgpuComputePassEncoderRelease(c);
+    return true;
+}
+static double waitGpu()     // ms until everything handed over is done
+{
+    const double t0 = emscripten_get_now();
+    static bool done;
+    done = false;
+    WGPUQueueWorkDoneCallbackInfo wi{};
+    wi.mode = WGPUCallbackMode_AllowSpontaneous;
+    wi.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void *, void *) { done = true, vkw_wake(0); };
+    wgpuQueueOnSubmittedWorkDone(queue(), wi);
+    while (!done) vkw_sleep(100);
+    return emscripten_get_now() - t0;
+}
+extern "C" double vkw_gpu_reference()
+{
+    if (!vkw_can_suspend()) return 0;
+    waitGpu();
+    WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(dev(), nullptr);
+    encodeReference(e);
+    WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, nullptr);
+    wgpuQueueSubmit(queue(), 1, &c);
+    wgpuCommandBufferRelease(c), wgpuCommandEncoderRelease(e);
+    return waitGpu();
 }
 
 // ------------------------------------------------------------------------------------------------ blits
@@ -423,11 +485,12 @@ struct Encoder
         if (vkw_trace() >= 2) logf(0, "%s %s: %.1f ms%s", what, name, ms, failed ? " FAILED" : "");
         if (!g_timing) return;
         PassTime &p = g_passTimes[drawn.empty() ? name : drawn];
-        ++p.n, p.ms += ms, p.worst = std::max(p.worst, ms), p.mb += passMb;
+        p.ms.push_back(ms), p.mb += passMb;
         drawn.clear(), passMb = 0;
     }
     // An empty submit first: what every pass's time holds besides the pass.
     void timeEmpty(const char *name) { if (g_timing) e(), traced("", name); }
+    void timeReference() { if (g_timing) encodeReference(e()), traced("", "(reference)"); }
     uint32_t pushSlot(const void *p, size_t n)
     {
         const uint32_t at = (uint32_t)g_pushAt;
@@ -1160,7 +1223,7 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
     g_pushAt = kPushSlot, g_stageAt = 0, g_indirectAt = 0;     // slot 0 stays for shaders without a draw block
 
     Encoder en;
-    if (g_timing) en.timeEmpty("(what was queued before the frame)"), en.timeEmpty("(an empty submit)");
+    if (g_timing) en.timeEmpty("(what was queued before the frame)"), en.timeEmpty("(an empty submit)"), en.timeReference();
     for (uint32_t i = 0; i < n; ++i) en.run(cbs[i]);
     en.endCompute();
     for (VkBuffer b : en.hostWritten)

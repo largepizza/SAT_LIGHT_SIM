@@ -38,6 +38,7 @@ extern "C" double vkw_gpu_ms();
 extern "C" void vkw_report(double *o);
 extern "C" void vkw_skip(const char *names);
 extern "C" void vkw_time_passes(int on);
+extern "C" double vkw_gpu_reference();
 extern "C" const char *vkw_pass_times();
 #endif
 
@@ -8187,6 +8188,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         {
             const std::string names = pos(1).empty() || lower(pos(1)) == "none" ? "" : pos(1);
             vkw_skip(names.c_str());
+            phoneGroundWait_ = names.empty() ? 60 : 1 << 30, phoneGroundBad_ = 0; // (a black picture is what was asked for)
             r["message"] = names.empty() ? "gpu: every shader runs" : "gpu: left out: " + names;
             return Status::Done;
         }
@@ -8224,6 +8226,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         vkw_report(o);
         r["frames"] = wall.size();
         r["render_scale"] = renderScaleNow;
+        r["core_ms"] = phoneCoreMs(), r["gpu_reference_ms"] = vkw_gpu_reference(); // (fixed work: a phone lowers its clocks)
         char buf[256];
         if (!passes)
         {
@@ -8235,13 +8238,13 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 if (most.size() < 16 && e.ms / k > 0.05)
                     most[e.name] = std::round(100.0 * e.ms / k) / 100.0;
             r["own_sections_ms"] = most;
-            snprintf(buf, sizeof(buf), "gpu time: frame %.1f ms, GPU %.1f, own work %.1f, at %.0f%%, %d frames", median(wall), median(gpu),
-                     r["own_ms"].get<double>(), renderScaleNow * 100.0f, (int)k);
+            snprintf(buf, sizeof(buf), "gpu time: frame %.1f ms, GPU %.1f, own work %.1f, core %.2f, reference %.1f, at %.0f%%, %d frames", median(wall), median(gpu),
+                     r["own_ms"].get<double>(), r["core_ms"].get<double>(), r["gpu_reference_ms"].get<double>(), renderScaleNow * 100.0f, (int)k);
         }
         else
         {
             vkw_time_passes(0);
-            struct Row { std::string name; double n, ms, worst, mb; };
+            struct Row { std::string name; double n, ms, least, worst, mb; };
             std::vector<Row> rows;
             double sum = 0.0;
             std::istringstream in(vkw_pass_times());
@@ -8250,17 +8253,17 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 Row q;
                 const size_t t = line.find('\t');
                 q.name = line.substr(0, t);
-                if (sscanf(line.c_str() + t, "%lf %lf %lf %lf", &q.n, &q.ms, &q.worst, &q.mb) != 4)
+                if (sscanf(line.c_str() + t, "%lf %lf %lf %lf %lf", &q.n, &q.ms, &q.least, &q.worst, &q.mb) != 5)
                     continue;
-                sum += q.ms;
+                sum += q.ms * q.n; // (ms: the middle one of a single run's)
                 rows.push_back(q);
             }
-            std::sort(rows.begin(), rows.end(), [](const Row &x, const Row &y) { return x.ms > y.ms; });
+            std::sort(rows.begin(), rows.end(), [](const Row &x, const Row &y) { return x.ms * x.n > y.ms * y.n; });
             json list = json::array();
             for (const Row &q : rows)
             {
-                list.push_back({{"pass", q.name}, {"ms", q.ms / k}, {"n", q.n / k}, {"worst", q.worst}, {"target_mb", q.mb / k}});
-                snprintf(buf, sizeof(buf), "gpu pass %7.2f ms %5.1f x  worst %6.1f  targets %5.1f MB  %.150s", q.ms / k, q.n / k, q.worst, q.mb / k, q.name.c_str());
+                list.push_back({{"pass", q.name}, {"ms", q.ms * q.n / k}, {"n", q.n / k}, {"once", q.ms}, {"least", q.least}, {"worst", q.worst}, {"target_mb", q.mb / k}});
+                snprintf(buf, sizeof(buf), "gpu pass %7.2f ms %5.1f x  worst %6.1f  targets %5.1f MB  %.150s", q.ms * q.n / k, q.n / k, q.worst, q.mb / k, q.name.c_str());
                 Log::line(buf);
             }
             r["passes"] = list;
