@@ -5613,6 +5613,10 @@ private:
     void updatePhoneResolution();
     void phoneDefaults();            // before the settings load: what a phone starts with where the file says nothing
     float phoneGpuMs() const;        // this frame's GPU time: the timers', or a browser's submit-to-done time
+    // The sunlit ground drawn black (a driver's fault somewhere in the terrain's chain) is given up in two steps: 1 the
+    // relief (the day and night maps on a smooth Earth), 2 Potato's own sky. Read from the exposure meter's copy.
+    void phoneGroundCheck(const uint16_t *meterRgba16f);
+    int  phoneGroundStep_ = 0, phoneGroundBad_ = 0, phoneGroundWait_ = 0, phoneGroundReads_ = 0;
     // The frame rate a phone needs now (0: no limit but the setting's): lower while nothing in the view moves.
     void updatePhoneIdle();
     // The sky and the half-size composite without what the clouds bring (-DSKY_NO_CLOUDS): the same picture, 5-22% less
