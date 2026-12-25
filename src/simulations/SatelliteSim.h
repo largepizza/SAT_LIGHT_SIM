@@ -1980,8 +1980,10 @@ struct CitySpritePC {
     glm::vec4 lampMix;   // x = the place's LED share - 0.55 (the ground's offset at the regional mean), y = its cool-white share
                          // z = the lights mirrored in water (0 none, 1 with the direct ones, 2 this level for them alone), w = their innerM
     glm::vec4 view{0.0f, 0.0f, 0.0f, -1.0f}; // the view's axis (ENU) and half angle; w < 0: no cull (city_sprites.comp)
+    glm::vec4 wedge{0.0f, 0.0f, -2.0f, 0.0f}; // a phone's (-DCITY_PHONE): the ground in the picture, its direction and half width's cosine
+    int32_t at[2] = {0, 0}, pad[2] = {0, 0};  // .. and the cell the dispatch begins at
 };
-static_assert(sizeof(CitySpritePC) == 96, "CitySpritePC must match city_sprites.comp");
+static_assert(sizeof(CitySpritePC) == 128, "CitySpritePC must match city_sprites.comp");
 
 // Launch pads drawn on the ground (2026-10-19; cloud_params.glsl PAD_MAX must match).
 static constexpr int kMaxPadsGpu = 12;
@@ -5717,6 +5719,10 @@ private:
         double t = 0;
         int made = 0, atOnce = 0;        // lists made so far, and those that had to be made within a frame
     } phoneNear_;
+    int phoneCityBlocks_ = 1;          // `gpu lamps`: 1 only the cells under the picture, 2 the same cells out of the whole lattice, 0 all of them
+    int phoneCityGroups_ = 0;          // work groups of the lamps' last frame
+    void phoneCityWedge(CitySpritePC &c, bool water) const;
+    std::vector<std::array<int, 4>> phoneCityBlocks(const CitySpritePC &c, const GpuCloudParams &cp) const;
     uint32_t phoneNearWords() const;
     void createPhoneNear(VulkanContext &ctx);
     void destroyPhoneNear(VkDevice device);
@@ -6506,6 +6512,7 @@ private:
     VkDescriptorSet citySpriteDescSet = VK_NULL_HANDLE;
     VkPipelineLayout citySpritePipeLayout = VK_NULL_HANDLE;
     VkPipeline citySpritePipeline = VK_NULL_HANDLE;
+    bool citySpritePhone_ = false; // built from -DCITY_PHONE (phoneCityBlocks)
     void createCitySprites(VulkanContext &ctx);
     // Earth cloud map (binding 7): 8K R8_UNORM grayscale cloud coverage map.
     VkImage earthCloudsImg = VK_NULL_HANDLE;

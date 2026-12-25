@@ -708,6 +708,7 @@ def main():
     clip = ("terrain_clip_bake.comp", "terrain_raster.vert", "water_land.comp")
     jobs += [(s.replace(".comp", "_clip.comp"), s, ["-DTD_CLIPMAP"])
              for s in ("city_sprites.comp", "bolt_ground.comp", "wildfire_ground.comp", "terrain_probe.comp")]
+    jobs.append(("city_sprites_phone.comp", "city_sprites.comp", ["-DCITY_PHONE", "-DTD_CLIPMAP"]))
     jobs.append(("city_sprites_sensor_clip.comp", "city_sprites.comp", ["-DCITY_SENSOR", "-DTD_CLIPMAP", "-DTD_CLIP_SET=2"]))
     jobs = [(n, s, d + ["-DTD_STREAM", "-DSKY_NO_PLANS"] if "-DTD_CLIPMAP" in d or n in clip else d) for n, s, d in jobs]
     # The lightning pass's five jobs, a pipeline each (cloud_v2_lightning.comp CV2_LT_PART).

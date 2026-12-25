@@ -90,6 +90,11 @@ layout(push_constant) uniform PC {
                         // z = the lights mirrored in water: 0 none, 1 with the direct ones, 2 this level for them alone;
                         // w = their innerM
     vec4  view;         // xyz = the view's axis (ENU), w = its half angle (rad); w < 0: the lights all round
+#ifdef CITY_PHONE
+    vec4  wedge;        // xy = the direction (east, north) of the ground the picture shows, z = the cosine of its half width; z < -1: all round
+    ivec2 at;           // the lattice cell this dispatch begins at (SatelliteSim::phoneCityBlocks)
+    ivec2 pad;
+#endif
 } pc;
 
 #include "city_lamps.glsl"
@@ -169,7 +174,11 @@ vec3 lampSeenFromWater(vec3 lamp, float hLamp, float hEye, vec3 eX, vec3 eY, vec
 
 void main() {
     if (pc.gain <= 0.0 || pc.nightF <= 0.0) return;
+#ifdef CITY_PHONE
+    ivec2 cellOff = ivec2(gl_GlobalInvocationID.xy) + pc.at - pc.halfCells;
+#else
     ivec2 cellOff = ivec2(gl_GlobalInvocationID.xy) - pc.halfCells;
+#endif
     if (any(greaterThanEqual(abs(cellOff), ivec2(pc.halfCells)))) return;
 
     vec3 enuX, enuY, enuZ;
@@ -211,6 +220,21 @@ void main() {
         if (rq > 10000.0 && acos(clamp(dot(dq, pc.view.xyz) / rq, -1.0, 1.0)) > pc.view.w + 5000.0 / rq) return;
     }
 
+#ifdef CITY_PHONE
+    // -DCITY_PHONE: what the tests at the end turn away in any case, before a texture is read. The lamp stands at most
+    // kLampTop over q, straight up: its direction on the ground is q's, its range within that of q's.
+    {
+        const float kLampTop = 5500.0;
+        float rho = length(q.xy), rq = length(q - vec3(0.0, 0.0, hEye));
+        if (rho > 400.0 && dot(q.xy, pc.wedge.xy) < pc.wedge.z * rho) return;
+        if (rq - kLampTop > pc.radiusM) return;
+        if (rho - kLampTop > (sqrt(2.0 * R_EARTH * max(hEye, 0.0)) + sqrt(2.0 * R_EARTH * kLampTop)) * 1.02 + 500.0) return;
+        bool direct = pc.lampMix.z < 1.5 && !(pc.innerM > 0.0 && rq + kLampTop < 0.75 * pc.innerM) &&
+                      pc.pixAng * (rq + kLampTop) * 5.0 > 0.75 * pc.startFootM;
+        bool water  = pc.lampMix.z > 0.0 && !(pc.lampMix.w > 0.0 && rq + kLampTop < 0.75 * pc.lampMix.w);
+        if (!direct && !water) return;
+    }
+#endif
     // Not at a launch pad (2026-10-19): inside its exclusion radius the lights are its own (the floodlights and
     // beacons are sprites of their own, SatelliteSimLaunches.cpp launchFillPadLights).
     for (int pi = 0; pi < int(cloud.padInfo.x + 0.5); ++pi) {

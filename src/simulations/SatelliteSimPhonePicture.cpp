@@ -325,6 +325,88 @@ bool SatelliteSim::phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const
 // Whether the city lights out to radiusM have anything to draw (city_sprites.comp): no light by day, from high up, or where
 // the night map (18 km a texel, a mean: a village lifts it) is dark that far round. What counts as dark is a little over
 // its blue base.
+// The directions on the ground whose lamps the picture can hold: the view's own, a little wider for the glare, and for their
+// images in water as much wider as a wave's side slope can swing them (twice the slope times the sine of how steep one looks
+// down on it; three times the roughest sea's 0.1).
+void SatelliteSim::phoneCityWedge(CitySpritePC &c, bool water) const
+{
+    c.wedge = glm::vec4(0.0f, 0.0f, -2.0f, 0.0f);
+    glm::vec3 axis;
+    float half;
+    phoneViewCone(axis, half);
+    half += 0.1f;
+    const float flat = std::sqrt(std::max(1.0f - axis.z * axis.z, 0.0f));
+    if (half >= 1.5f || std::sin(half) >= flat * 0.98f)
+        return; // (the zenith or the nadir is in the view: all round)
+    const float down = std::min(half - std::asin(std::clamp(axis.z, -1.0f, 1.0f)), 1.5708f); // the steepest look down
+    const float w = std::asin(std::sin(half) / flat) + (water ? 0.6f * std::sin(std::max(down, 0.0f)) + 0.05f : 0.0f);
+    if (w < 3.0f)
+        c.wedge = glm::vec4(axis.x / flat, axis.y / flat, std::cos(w), 0.0f);
+}
+
+// The blocks of work groups (16 x 16 cells) of one of the lamps' lattices that hold a cell city_sprites.comp -DCITY_PHONE would
+// not turn away at once: {x0, y0, x1, y1}, at most three, each as wide as the rows in it need. The same tests as there, for a
+// group's middle with the group's half diagonal to spare; the place of a cell is worked out as it is there.
+std::vector<std::array<int, 4>> SatelliteSim::phoneCityBlocks(const CitySpritePC &c, const GpuCloudParams &cp) const
+{
+    constexpr double kTop = 5500.0, R = kEarthR;
+    const int n = (2 * c.halfCells + 15) / 16;
+    const glm::dvec3 Z = glm::normalize(glm::dvec3(c.obsECEFDir)), X = glm::normalize(glm::cross(glm::dvec3(0, 0, 1), Z)), Y = glm::cross(Z, X);
+    const glm::dvec3 a = glm::abs(Z), rel0(cp.terrainAnchorRel), anc(cp.terrainAnchorCell);
+    const int f = a.x > a.y && a.x > a.z ? 0 : a.y > a.z ? 1 : 2, ax = f == 0 ? 1 : f == 1 ? 2 : 0, ay = f == 0 ? 2 : f == 1 ? 0 : 1;
+    const double ox = (double)((int)anc[ax] & 1) * 2048.0, oy = (double)((int)anc[ay] & 1) * 2048.0, cell = c.cellM;
+    const double cx = std::floor((rel0[ax] + ox) / cell), cy = std::floor((rel0[ay] + oy) / cell);
+    const double hEye = std::max(obsTerrainH, obsHeightOffset) + 2.0; // (the drawn ground's, up to some hundred metres off this)
+    const double far = (std::sqrt(2.0 * R * (std::max(hEye, 0.0) + 1000.0)) + std::sqrt(2.0 * R * kTop)) * 1.02 + 500.0;
+    const auto keep = [&](int gx, int gy) {
+        const double px = (cx + gx * 16 + 8 - c.halfCells) * cell - ox, py = (cy + gy * 16 + 8 - c.halfCells) * cell - oy;
+        glm::dvec3 rel;
+        rel[ax] = px, rel[ay] = py;
+        const double wx = anc[ax] * 2048.0 + px, wy = anc[ay] * 2048.0 + py, s = R * R - wx * wx - wy * wy;
+        // (On a cube's side the ground leans: a cell is up to 1 / 0.577 as long there, and more past the side's edge.)
+        const double lean = std::max(std::sqrt(std::max(s, 0.0)) / R, 0.05), D = 12.2 * cell / lean + 1500.0;
+        rel[f] = std::sqrt(std::max(s, 0.0)) * (anc[f] < 0 ? -1.0 : 1.0) - anc[f] * 2048.0;
+        const glm::dvec3 off = rel - rel0, q(glm::dot(off, X), glm::dot(off, Y), glm::dot(off, Z));
+        const double rho = std::sqrt(q.x * q.x + q.y * q.y), rq = std::sqrt(rho * rho + (q.z - hEye) * (q.z - hEye));
+        if (rq - kTop - D > c.radiusM || rho - kTop - D > far)
+            return false;
+        if (c.wedge.z > -1.0f && rho > D + 400.0 &&
+            std::acos(std::clamp((q.x * c.wedge.x + q.y * c.wedge.y) / rho, -1.0, 1.0)) > std::acos((double)c.wedge.z) + std::asin(D / rho))
+            return false;
+        const bool direct = c.lampMix.z < 1.5f && !(c.innerM > 0.0f && rq + kTop + D < 0.75 * c.innerM) &&
+                            c.pixAng * (rq + kTop + D) * 5.0 > 0.75 * c.startFootM;
+        const bool water = c.lampMix.z > 0.0f && !(c.lampMix.w > 0.0f && rq + kTop + D < 0.75 * c.lampMix.w);
+        return direct || water;
+    };
+    std::array<std::array<int, 2>, 32> row;
+    for (int y = 0; y < n; ++y)
+    {
+        row[y] = {n, 0};
+        for (int x = 0; x < n; ++x)
+            if (keep(x, y))
+                row[y][0] = std::min(row[y][0], x), row[y][1] = x + 1;
+    }
+    // The cheapest cut into at most three (a dispatch more is worth about 12 groups).
+    const auto box = [&](int y0, int y1) {
+        std::array<int, 4> b{n, y1, 0, y0};
+        for (int y = y0; y < y1; ++y)
+            if (row[y][1] > row[y][0])
+                b[0] = std::min(b[0], row[y][0]), b[2] = std::max(b[2], row[y][1]), b[1] = std::min(b[1], y), b[3] = std::max(b[3], y + 1);
+        return b;
+    };
+    const auto cost = [](const std::array<int, 4> &b) { return b[2] > b[0] && b[3] > b[1] ? (b[2] - b[0]) * (b[3] - b[1]) + 12 : 0; };
+    int best = cost(box(0, n)), c1 = n, c2 = n;
+    for (int i = 1; i < n; ++i)
+        for (int j = i + 1; j <= n; ++j)
+            if (const int k = cost(box(0, i)) + cost(box(i, j)) + cost(box(j, n)); k < best)
+                best = k, c1 = i, c2 = j;
+    std::vector<std::array<int, 4>> out;
+    for (const auto &b : {box(0, c1), box(c1, c2), box(c2, n)})
+        if (cost(b) > 0)
+            out.push_back(b);
+    return out;
+}
+
 bool SatelliteSim::phoneCityLevel(float radiusM, float light)
 {
     if (!phone::active() || phoneCullsOff())
