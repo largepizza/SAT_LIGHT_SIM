@@ -2396,8 +2396,16 @@ struct GpuCloudParams
     glm::vec4 eyeCamZ;
 };
 static_assert(sizeof(GpuCloudParams) == 12592, "GpuCloudParams layout mismatch");
-// sat_sky_minimal.frag declares only these two at their offsets (its SPIR-V budget): keep its CloudParamsSun in step.
+// sat_sky_minimal.frag declares only these four at their offsets (its SPIR-V budget): keep its CloudParamsSun in step.
 static_assert(offsetof(GpuCloudParams, skyScreenH) == 528, "sat_sky_minimal.frag CloudParamsSun.skyScreenH offset");
+static_assert(offsetof(GpuCloudParams, taaJitter) == 768, "sat_sky_minimal.frag CloudParamsSun.taaJitter offset");
+static_assert(offsetof(GpuCloudParams, cityLod) == 816, "sat_sky_minimal.frag CloudParamsSun.cityLod offset");
+static_assert(offsetof(GpuCloudParams, mwBasisRow0) == 112 && offsetof(GpuCloudParams, mwBasisRow2) == 144 &&
+                  offsetof(GpuCloudParams, dbgDisableMask) == 488 && offsetof(GpuCloudParams, skyScreenW) == 524 &&
+                  offsetof(GpuCloudParams, terrainShadowStrength) == 640 && offsetof(GpuCloudParams, cityLightsStrength) == 696 &&
+                  offsetof(GpuCloudParams, exposureScale) == 708 && offsetof(GpuCloudParams, moonMisc) == 800 && offsetof(GpuCloudParams, cityLod2) == 832 &&
+                  offsetof(GpuCloudParams, mwLook) == 12256 && offsetof(GpuCloudParams, mwLook2) == 12272,
+              "sat_sky_phone.frag CloudParamsPhone offsets");
 static_assert(offsetof(GpuCloudParams, surgeInfo) == 11168, "sat_sky_minimal.frag CloudParamsSun.surgeInfo offset");
 
 // ── Push constants for sat_orbit.comp ────────────────────────────────────────
@@ -5643,6 +5651,9 @@ private:
     void ensurePhoneSky(VulkanContext &ctx);
     const char *cloudMarchShader() const { return skyNc_ ? "shaders/cloud_march_nc.comp.spv" : "shaders/cloud_march.comp.spv"; }
     bool skyNc_ = false;
+    // ... and drawn by a small shader of its own (sat_sky_phone.frag, over potato_sky.comp's table) in place of sat_sky.frag's.
+    // SATLIGHTSIM_PHONE_SKY=0: the big one.
+    bool phoneSkyOn() const;
     // The composite draws only what can be seen from here (phoneComposite): nothing, the aurora and the airglow, or all.
     void phoneViewCone(glm::vec3 &axis, float &half) const;
     bool phoneBeamInView(const glm::vec3 &sat, const glm::vec3 &dir) const;
@@ -6308,6 +6319,25 @@ private:
     bool moonDescLegacy = false;
     void createMoonMap(VulkanContext &ctx, const std::vector<unsigned char> &legacy, int lw, int lh);
     void updateMoonDescriptor(VulkanContext &ctx, bool legacy);
+    // Potato's sky tables (potato_sky.comp; SatelliteSimCloudsV2.cpp): one small picture with the full sky's colours, read by
+    // sat_sky_minimal.frag at binding 15 (the city detail map's while any other sky is drawn). == include/potato_sky.glsl
+    static constexpr uint32_t kPotatoSkyW = 64, kPotatoSkyH = 166, kPotatoSkyRowA = 64;
+    VkImage potatoSkyImg = VK_NULL_HANDLE;
+    VmaAllocation potatoSkyMem = VK_NULL_HANDLE;
+    VkImageView potatoSkyView = VK_NULL_HANDLE;
+    VkSampler potatoSkySampler = VK_NULL_HANDLE;
+    VkDescriptorPool potatoSkyPool = VK_NULL_HANDLE;
+    VkDescriptorSet potatoSkySet = VK_NULL_HANDLE;
+    VkPipeline potatoSkyPipeline = VK_NULL_HANDLE;
+    bool potatoSkyBound = false;                 // binding 15 holds the table
+    std::vector<float> potatoSkyKey[2];          // what the sky rows / the rows under them were baked with
+    uint32_t potatoSkyBakes = 0;
+    bool ensurePotatoSky(VulkanContext &ctx);
+    void updatePotatoDescriptor(VulkanContext &ctx, bool potato);
+    bool cv2SunLutStale() const;
+    void recordSunLut(VkCommandBuffer cmd);
+    void recordPotatoSky(VkCommandBuffer cmd, VulkanContext &ctx, CloudMarchPC cpc);
+    void recordPotatoTable(VkCommandBuffer cmd, CloudMarchPC cpc);   // (its bake, once the frame's cloud parameters are filled)
     VkSampler moonSampler = VK_NULL_HANDLE;
     // Earth day texture (binding 3): 8K equirectangular colour map.
     VkImage earthDayImg = VK_NULL_HANDLE;

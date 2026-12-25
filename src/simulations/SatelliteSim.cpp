@@ -1658,6 +1658,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // Binding 2: the old face-on Moon photo for Potato's minimal sky, the albedo + elevation map otherwise. Before
     // anything below binds skyDescSet.
     updateMoonDescriptor(ctx, (debugDisableMask & 262144u) != 0u);
+    // Binding 15: Potato's sky tables while its own shader draws (at 100% render scale) or a phone's Planetarium, the city detail map otherwise.
+    updatePotatoDescriptor(ctx, ((debugDisableMask & 262144u) != 0u && renderScaleNow >= 0.999f) || (phoneSkyOn() && skyTaaWanted()));
     // The half-res compute targets follow the render scale (computeHalfExtent): recreate them when the
     // slider, a preset, the harness, the settings load or the automatic scale moved it. Before anything is
     // recorded, so no set it patches is bound yet; single frame in flight, so the GPU is done with the old
@@ -4630,13 +4632,24 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cloudMarchTargetsClear = true;
         }
     };
+    const auto cloudMarchPc = [&]
+    {
+        CloudMarchPC cpc{};
+        cpc.skyView = camera.viewMatrix();
+        cpc.fovYRad = glm::radians(camera.fovYDeg);
+        cpc.aspect = (float)ctx.swapExtent.width / (float)ctx.swapExtent.height;
+        cpc.waveTime = (float)(simSecInDay * 1.0);
+        cpc.obsEffH = std::max(obsTerrainH, obsHeightOffset);
+        cpc.sunDirENU = sunDirENU;
+        cpc.moonDirENU = nightKeyLightENU(); // the Moon, + the supernova's light while it is up (SatelliteSimStars.cpp)
+        cpc.obsECEFDir = glm::vec4(obsDir, obsHeightOffset);
+        return cpc;
+    };
     if (potatoSky)
     {
-        // No haze volume is made here. Below 100% the full sky shader draws Potato too and would go on reading the last one:
-        // after a phone's switch from Planetarium the air stayed that moment's (from orbit: a black sky by day).
-        // TODO(desktop): the same there, Potato below 100% after another mode.
-        if (phone::active() && cv2ParamsMapped)
-            static_cast<GpuCloudV2Params *>(cv2ParamsMapped)->skyAp.x = 0.0f, skyApRanThisFrame = false;
+        // No haze volume is made here: fillCloudsV2Params (recordPotatoSky, below) clears its flag, so the full sky shader,
+        // which draws Potato below 100% render scale, marches its own air instead of reading another mode's last one.
+        skyApRanThisFrame = false;
         noCloudOnce();
         // The flash list is not refreshed: no bolts from a stale one (the rain keys on the lightning pass too).
         updateLightningBolts();
@@ -4651,19 +4664,12 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         }
         // Potato's flat deck reads the weather cube: it keeps evolving (a dispatch only when a face is due).
         recordWeatherEvolution(cmd);
+        recordPotatoSky(cmd, ctx, cloudMarchPc());   // the sky's colours (SatelliteSimCloudsV2.cpp)
         stormsMainPathLast = false;
     }
     else if (!dbgEnv("SATLIGHTSIM_SKIP_CLOUDMARCH"))
     {
-        CloudMarchPC cpc{};
-        cpc.skyView = camera.viewMatrix();
-        cpc.fovYRad = glm::radians(camera.fovYDeg);
-        cpc.aspect = (float)ctx.swapExtent.width / (float)ctx.swapExtent.height;
-        cpc.waveTime = (float)(simSecInDay * 1.0);
-        cpc.obsEffH = std::max(obsTerrainH, obsHeightOffset);
-        cpc.sunDirENU = sunDirENU;
-        cpc.moonDirENU = nightKeyLightENU(); // the Moon, + the supernova's light while it is up (SatelliteSimStars.cpp)
-        cpc.obsECEFDir = glm::vec4(obsDir, obsHeightOffset);
+        const CloudMarchPC cpc = cloudMarchPc();
         // debugDisableMask / beamMaxRangeM / showBeamDebugRays / beamSkyGlowGain / cloudShadowRangeM
         // moved into the CloudParams UBO (this shader binds it) so CloudMarchPC fits the 128-byte
         // maxPushConstantsSize floor — filled in the CloudParams block above, read shader-side as
@@ -4684,6 +4690,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         }
         recordWildfireGround(cmd, ctx);   // the wildfires' points and flames onto the drawn ground (wildfire_ground.comp)
         recordCloudsV2(cmd, ctx, cpc);
+        if (phoneSkyOn())
+            recordPotatoTable(cmd, cpc);   // (sat_sky_phone.frag's colours)
         recordPlumeBricks(cmd, ctx, cpc);   // the dense exhaust as volumes (plume_brick.comp), read by the composite below
         weatherTornadoFixTick();   // a tornado Go to's radar probe: out of the rain (SatelliteSimWeatherWindow.cpp)
         weatherRadarRecord(cmd);   // the Weather window's radar, a few times a second while it is shown
@@ -9827,7 +9835,7 @@ void SatelliteSim::setAudio(AudioSystem *audio)
         // them on its first tiled frame: 4-5 ms from a warm driver cache, ~50 ms from a cold one). Made here only where
         // the first frame would make them; recordSkyTaa still makes them after anything that drops them.
         placesEnsure();
-        if (ctx_ && skyTaaTilePipes[0] == VK_NULL_HANDLE && skyTaaWanted() && tcSupported && !fullSkyDeferred &&
+        if (ctx_ && !phoneSkyOn() && skyTaaTilePipes[0] == VK_NULL_HANDLE && skyTaaWanted() && tcSupported && !fullSkyDeferred &&
             skyTileClassifyPipeline != VK_NULL_HANDLE && skyTaaStencilView != VK_NULL_HANDLE &&
             (debugDisableMask & 1024u) == 0u && skyFragSpvOverride.empty() && skyTaaFragSpvOverride.empty())
             createSkyTaaTilePipelines(*ctx_);
@@ -16120,6 +16128,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
     // Binding 2 = the Moon's albedo + elevation map (sat_sky.frag); Potato's sat_sky_minimal.frag still reads the old
     // face-on photo there, so updateMoonDescriptor() swaps it when that sky is drawn.
     moonDescLegacy = false;
+    potatoSkyBound = false;
     VkDescriptorImageInfo moonImgInfo{moonMapSampler, moonMapView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo dayImgInfo{earthDaySampler, earthDayView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo nightImgInfo{earthNightSampler, earthNightView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -16758,7 +16767,8 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
     if (!fullSkyDeferred)
     {
         VkShaderModule vert = ctx.loadShader("shaders/sat_sky.vert.spv");
-        VkShaderModule frag = ctx.loadShader(skyTaaFragSpvOverride.empty() ? (skyNc_ ? (terrainClipActive() ? "shaders/sat_sky_taa_nc_clip.frag.spv" : "shaders/sat_sky_taa_nc.frag.spv")
+        VkShaderModule frag = ctx.loadShader(phoneSkyOn() ? (terrainClipActive() ? "shaders/sat_sky_phone_clip.frag.spv" : "shaders/sat_sky_phone.frag.spv") :
+                                             skyTaaFragSpvOverride.empty() ? (skyNc_ ? (terrainClipActive() ? "shaders/sat_sky_taa_nc_clip.frag.spv" : "shaders/sat_sky_taa_nc.frag.spv")
                                                                               : terrainClipActive() ? "shaders/sat_sky_taa_clip.frag.spv" : "shaders/sat_sky_taa.frag.spv") : skyTaaFragSpvOverride.c_str());
         VkPipelineShaderStageCreateInfo stages[2] = {};
         stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr};
@@ -17059,9 +17069,10 @@ bool SatelliteSim::recordSkyTaa(VkCommandBuffer cmd, VulkanContext &ctx, uint32_
         VkPipeline whole = skyTaaPipeline;
 #ifdef __EMSCRIPTEN__
         // The same shader as the mixed tiles' there (createSkyTaaTilePipelines), and the clear above left every pixel theirs.
-        if (skyTaaTilePipes[3] == VK_NULL_HANDLE && tcSupported && terrainClipActive() && skyTaaFragSpvOverride.empty())
+        const bool small = phoneSkyOn();
+        if (!small && skyTaaTilePipes[3] == VK_NULL_HANDLE && tcSupported && terrainClipActive() && skyTaaFragSpvOverride.empty())
             createSkyTaaTilePipelines(ctx);
-        if (skyTaaTilePipes[3] != VK_NULL_HANDLE && tcSupported && terrainClipActive() && skyTaaFragSpvOverride.empty())
+        if (!small && skyTaaTilePipes[3] != VK_NULL_HANDLE && tcSupported && terrainClipActive() && skyTaaFragSpvOverride.empty())
             whole = skyTaaTilePipes[3];
 #endif
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, whole);
