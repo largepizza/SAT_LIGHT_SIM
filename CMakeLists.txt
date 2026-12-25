@@ -643,6 +643,18 @@ sat_add_shader(${MESH_REFL_GBUF_SPV} "${SHADER_SRC_DIR}/mesh_deferred_light.comp
                DEFINES -DMESH_REFL_GBUF)
 list(APPEND SPV_FILES ${MESH_REFL_GBUF_SPV})
 
+# A phone's G-buffer covers only the models' part of the screen (SatMeshRenderer::fitGbuf): the three with -DMESH_WINDOW.
+set(MESH_GBUF_WINDOW_SPV "${SHADER_OUT_DIR}/sat_mesh_gbuf_window.frag.spv")
+sat_add_shader(${MESH_GBUF_WINDOW_SPV} "${SHADER_SRC_DIR}/sat_mesh.frag" "Compiling shader: sat_mesh.frag (gbuf pass, windowed)"
+               DEFINES -DMESH_GBUF_PASS -DMESH_WINDOW)
+set(MESH_LIGHT_WINDOW_SPV "${SHADER_OUT_DIR}/mesh_deferred_light_window.comp.spv")
+sat_add_shader(${MESH_LIGHT_WINDOW_SPV} "${SHADER_SRC_DIR}/mesh_deferred_light.comp" "Compiling shader: mesh_deferred_light.comp (windowed)"
+               DEFINES -DMESH_WINDOW)
+set(MESH_REFL_GBUF_WINDOW_SPV "${SHADER_OUT_DIR}/mesh_refl_gbuf_window.comp.spv")
+sat_add_shader(${MESH_REFL_GBUF_WINDOW_SPV} "${SHADER_SRC_DIR}/mesh_deferred_light.comp" "Compiling shader: mesh_deferred_light.comp (MESH_REFL_GBUF, windowed)"
+               DEFINES -DMESH_REFL_GBUF -DMESH_WINDOW)
+list(APPEND SPV_FILES ${MESH_GBUF_WINDOW_SPV} ${MESH_LIGHT_WINDOW_SPV} ${MESH_REFL_GBUF_WINDOW_SPV})
+
 add_custom_target(CompileShaders ALL DEPENDS ${SPV_FILES})
 add_dependencies(SatLightSim CompileShaders)
 

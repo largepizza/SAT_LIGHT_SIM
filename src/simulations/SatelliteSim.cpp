@@ -7392,6 +7392,35 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             const glm::mat3 R0(glm::vec3(insts[i].rot[0]), glm::vec3(insts[i].rot[1]), glm::vec3(insts[i].rot[2]));
             const glm::vec3 c = glm::vec3(insts[i].origin) + glm::vec3(insts[i].trans[0]) + R0 * tm->boundsCenter;
             const float rad = tm->boundsRadius * 1.3f + 0.5f, dist = glm::length(c);
+            // A phone's G-buffer is as large as this rectangle (SatMeshRenderer::fitGbuf), so there it is the sphere's own
+            // extent across and up the screen, and a satellite beside the view does not make it the whole screen.
+            if (phone::active())
+            {
+                const float z = glm::dot(c, camF);
+                if (z < -rad)
+                    continue;
+                auto extent = [&](float s, float tanH, float size, float &lo, float &hi) { // false: off the screen
+                    const float d = std::hypot(s, z);
+                    lo = 0.0f;
+                    hi = size;
+                    if (d <= rad * 1.02f)
+                        return true;
+                    const float mid = std::atan2(s, z), half = std::asin(rad / d);
+                    if (mid - half > -1.55f)
+                        lo = mid - half < 1.55f ? (std::tan(mid - half) / tanH * 0.5f + 0.5f) * size - 4.0f : size + 1.0f;
+                    if (mid + half < 1.55f)
+                        hi = mid + half > -1.55f ? (std::tan(mid + half) / tanH * 0.5f + 0.5f) * size + 4.0f : -1.0f;
+                    return lo < size && hi > 0.0f;
+                };
+                float ax, bx, ay, by;
+                if (!extent(glm::dot(c, camR), tanX, W, ax, bx) || !extent(-glm::dot(c, camU), tanY, H, ay, by))
+                    continue;
+                x0 = std::min(x0, ax);
+                y0 = std::min(y0, ay);
+                x1 = std::max(x1, bx);
+                y1 = std::max(y1, by);
+                continue;
+            }
             bool whole = dist <= rad * 1.02f;
             float cx = 0.0f, cy = 0.0f, rx = 0.0f, ry = 0.0f;
             if (!whole)

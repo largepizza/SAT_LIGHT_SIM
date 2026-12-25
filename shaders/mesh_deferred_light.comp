@@ -116,6 +116,24 @@ layout(push_constant) uniform PC {
     ivec4 rect; // xy = the first pixel, zw = the size of the rectangle to shade
 } pc;
 
+// The G-buffer at a screen pixel. MESH_WINDOW (phones, SatMeshRenderer::fitGbuf): it covers only the models' part of the
+// screen, from pixel frame.marker1.xy on; outside it no sample is covered.
+#ifdef MESH_WINDOW
+#define GBUF_AT(p) ((p) - ivec2(frame.marker1.xy))
+#define GBUF_SCREEN imageSize(outDist)
+float gbufDepthAt(ivec2 p, int s)
+{
+    ivec2 q = GBUF_AT(p);
+    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, textureSize(gbufDepth)))) return 0.0;
+    return texelFetch(gbufDepth, q, s).r;
+}
+#define GBUF_DEPTH(p, s) gbufDepthAt(p, s)
+#else
+#define GBUF_AT(p) p
+#define GBUF_SCREEN textureSize(gbufDepth)
+#define GBUF_DEPTH(p, s) texelFetch(gbufDepth, p, s).r
+#endif
+
 #define cv2 dfr
 #include "sky_agx.glsl"
 #undef cv2
@@ -211,7 +229,7 @@ GSample loadSample(ivec2 p, int s, float d, vec3 n, vec4 ids)
     g.world = worldAt(vec2(p) + kSamplePos[s], d, g.t);
     g.N = n;
     gbufUnpackIds(ids, g.matLocal, g.renderOnly, g.inst, g.comp);
-    vec4 g0 = texelFetch(gbuf0, p, s);
+    vec4 g0 = texelFetch(gbuf0, GBUF_AT(p), s);
     g.diffC = g0.rgb * g0.rgb;
     MeshMaterial matL = materials[instances[g.inst].firstMaterial + g.matLocal];
     g.rough  = gbufRoughDecode(g0.a, matL.roughness);
@@ -232,7 +250,7 @@ void main()
     if (any(greaterThanEqual(ivec2(gl_GlobalInvocationID.xy), pc.rect.zw))) return;
     ivec2 rp  = pc.rect.xy + ivec2(gl_GlobalInvocationID.xy);
     ivec2 rsz = imageSize(reflG);
-    ivec2 gsz = textureSize(gbufDepth);
+    ivec2 gsz = GBUF_SCREEN;
     if (any(greaterThanEqual(rp, rsz))) return;
     int   div = (rsz.x * 2 <= gsz.x + 1) ? 2 : 1;
     uvec4 outv = uvec4(0u);
@@ -241,9 +259,9 @@ void main()
         for (int ox = 0; ox < div && !found; ++ox) {
             ivec2 p = min(rp * div + ivec2(ox, oy), gsz - 1);
             for (int s = 0; s < 4; ++s) {
-                float d = texelFetch(gbufDepth, p, s).r;
+                float d = GBUF_DEPTH(p, s);
                 if (d <= 0.0) continue;
-                GSample g = loadSample(p, s, d, gbufNormalDecode(texelFetch(gbuf1, p, s)), texelFetch(gbuf2, p, s));
+                GSample g = loadSample(p, s, d, gbufNormalDecode(texelFetch(gbuf1, GBUF_AT(p), s)), texelFetch(gbuf2, GBUF_AT(p), s));
                 MeshInstance inst = instances[g.inst];
                 float sharp = sharpShare(inst, g.rough);
                 if (sharp <= 0.0) continue;
@@ -551,7 +569,7 @@ bool meshAtPx(ivec2 q)
 {
     if (any(lessThan(q, pc.rect.xy)) || any(greaterThanEqual(q, pc.rect.xy + pc.rect.zw))) return false;
     for (int s = 0; s < 4; ++s)
-        if (texelFetch(gbufDepth, q, s).r > 0.0) return true;
+        if (GBUF_DEPTH(q, s) > 0.0) return true;
     return false;
 }
 // The share of the Sun's drawn disc (centre uvC, radius rUv in uv-y units) seen past the surfaces in front: sat_sky.frag's
@@ -697,7 +715,7 @@ void main()
     float d[4];
     int covered = 0;
     for (int s = 0; s < 4; ++s) {
-        d[s] = texelFetch(gbufDepth, p, s).r;
+        d[s] = GBUF_DEPTH(p, s);
         covered += d[s] > 0.0 ? 1 : 0;
     }
     if (covered == 0) {
@@ -710,8 +728,8 @@ void main()
     vec4 ids[4];
     vec3 n[4];
     for (int s = 0; s < 4; ++s) {
-        ids[s] = texelFetch(gbuf2, p, s);
-        n[s]   = gbufNormalDecode(texelFetch(gbuf1, p, s));
+        ids[s] = texelFetch(gbuf2, GBUF_AT(p), s);
+        n[s]   = gbufNormalDecode(texelFetch(gbuf1, GBUF_AT(p), s));
     }
     // Each covered sample's representative: the first earlier sample of the same surface (ids equal, depth within
     // 2%, normals within ~16 deg). Only representatives are shaded; an interior pixel has one.
@@ -789,7 +807,7 @@ void main()
     // (the mirror targets are 1x1 until a model with a mirror-smooth material is drawn: ensureSceneTarget;
     // on Low/Medium they run at half-res with slot-aware bilinear filtering here so edges stay 4x MSAA crisp.)
     ivec2 rsz  = imageSize(reflG);
-    ivec2 gsz  = textureSize(gbufDepth);
+    ivec2 gsz  = GBUF_SCREEN;
     uvec4 rg   = uvec4(0u);
     vec3  refl = vec3(0.0);
     if (rsz.x > 1 && rsz.y > 1) {

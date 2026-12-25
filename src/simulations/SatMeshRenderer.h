@@ -19,6 +19,7 @@
 #endif
 #include <glm/glm.hpp>
 
+#include "../Phone.h"
 #include "SatMesh.h"
 
 #include <algorithm>
@@ -347,6 +348,9 @@ public:
     static constexpr uint32_t kAccelStride = 4 + kAccelMaxOcc * 5 + kAccelGrid * kAccelGrid / 2; // uvec4s
     static constexpr uint32_t kAccelSlots = 66;              // 0 viewer, 1 check, 2.. the scene
     uint32_t accelLastScene() const { return accelSceneUsed; }
+    glm::uvec4 gbufWindow() const { return {gbufX, gbufY, gbufW, gbufH}; } // where on the screen, and its size
+    uint32_t gbufBuilds() const { return gbufBuilds_; }
+    void setGbufWindow(bool on) { gbufWindowOff_ = !on; } // (phones; off = the whole screen)
 
 private:
     VkDevice device_ = VK_NULL_HANDLE;
@@ -457,6 +461,17 @@ private:
     VkImageView gbufView[kGbufTargets] = {}, gbufDepthView = VK_NULL_HANDLE;
     VkFormat gbufDepthFormat = VK_FORMAT_D32_SFLOAT;
     VkFramebuffer sceneFb = VK_NULL_HANDLE;
+    // The G-buffer's size and its first pixel on the screen: the scene's own and 0, or on a phone (fitGbuf) a window over
+    // the models.
+    uint32_t gbufW = 0, gbufH = 0, gbufX = 0, gbufY = 0;
+    const bool gbufWindowed_ = phone::active();
+    bool gbufWindowOff_ = false; // (a test: the window is the whole screen)
+    uint32_t gbufWantW_ = 0, gbufWantH_ = 0, gbufBuilds_ = 0;
+    int gbufFrames_ = 0;
+    void destroyGbuf();
+    void makeGbuf(VulkanContext &ctx, VkCommandBuffer cmd, uint32_t w, uint32_t h);
+    void fitGbuf(VkCommandBuffer cmd, const VkRect2D &r);
+    void writeGbufDescriptors();
     VkSampler nearestSampler = VK_NULL_HANDLE;
     bool sceneFresh = true;      // the G-buffer has never been cleared: the next pass takes the whole frame
     bool sceneLit = false;       // this frame has meshes (recordScene drew them)
