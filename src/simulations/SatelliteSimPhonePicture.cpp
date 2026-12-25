@@ -189,15 +189,15 @@ bool SatelliteSim::phoneBeamInView(const glm::vec3 &sat, const glm::vec3 &dir) c
 }
 
 // What the half-size composite (cloud_march.comp) can still draw with the clouds off, from here and in this direction:
-// 0 nothing (the pass is skipped, its images cleared once), 1 the aurora and the red airglow, 2 those and the beams' lines,
-// 3 everything it can (the breakups' dust, the plumes).
+// 0 nothing (the pass is skipped, its images cleared once), 1 the aurora and the red airglow, 2 everything it can
+// (the breakups' dust, the plumes). The beams' lines are drawn after it (recordPhoneBeams) but for the last.
 int SatelliteSim::phoneComposite() const
 {
     if (!skyNc_ || phoneCullsOff())
-        return 3;
+        return 2;
     const uint32_t *hdr = static_cast<const uint32_t *>(kDustMapped);
     if (hdr && (hdr[1] & 0x80000000u) != 0u)
-        return 3;
+        return 2;
     if (hdr && hdr[0] > 0u)
     {
         glm::vec3 axis;
@@ -209,11 +209,9 @@ int SatelliteSim::phoneComposite() const
             const glm::vec3 c(d[i].cone);
             if (d[i].cone.w <= -1.0f || glm::dot(c, c) < 0.5f ||
                 std::acos(std::clamp(glm::dot(c, axis), -1.0f, 1.0f)) <= std::acos(std::clamp(d[i].cone.w, -1.0f, 1.0f)) + half + 0.01f)
-                return 3;
+                return 2;
         }
     }
-    if (phoneBeamSeen_ && showBeamDebugRays && cv2BeamLines > 0.0f && (debugDisableMask & 8192u) == 0u)
-        return 2;
     // Both shine only where it is night (the cosine of the Sun's distance from the zenith there under 0.15): within the cap
     // of the shell's top (700 km in a storm) the eye can see. Under a daylit sky neither shows from the ground: the
     // airglow is 1e-6 of it, the aurora is judged against it (darksky.glsl).
@@ -488,9 +486,17 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     c.padMask0 = base[p.use];
     vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
     vkCmdDispatchIndirect(cmd, p.args, 16u + 16u * (uint32_t)p.use);
-    c.padMask0 = 0x80000000u | activeSatCount;
-    vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
-    vkCmdDispatch(cmd, (kLaunchCap + kPoolGpu + 63) / 64, 1, 1);
+    // (the launch records in use, a few hundred of 131072; then the meshes' own at the block's end and the Kessler pool)
+    const uint32_t shared = std::min(launchSlotsShared(), launchGpuTop_), last = std::min(launchSlotsShared(), kLaunchCap);
+    const auto records = [&](uint32_t from, uint32_t n) {
+        c.padMask0 = 0x80000000u | (activeSatCount + from);
+        c.satCount = std::min(orbit.satCount, activeSatCount + from + n);
+        vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
+        vkCmdDispatch(cmd, (n + 63) / 64, 1, 1);
+    };
+    if (shared > 0)
+        records(0, shared);
+    records(last, kLaunchCap - last + kPoolGpu);
     return true;
 }
 

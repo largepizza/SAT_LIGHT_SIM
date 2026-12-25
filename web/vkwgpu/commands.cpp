@@ -321,6 +321,28 @@ static double waitGpu()     // ms until everything handed over is done
     while (!done) vkw_sleep(100);
     return emscripten_get_now() - t0;
 }
+// The memory's clock: 64 MB copied. (Arithmetic alone stayed the same while a warm S22 drew everything three times slower.)
+extern "C" double vkw_gpu_memory_reference()
+{
+    if (!vkw_can_suspend()) return 0;
+    WGPUBufferDescriptor bd{};
+    bd.size = 16u << 20, bd.usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
+    WGPUBuffer a = wgpuDeviceCreateBuffer(dev(), &bd), b = wgpuDeviceCreateBuffer(dev(), &bd);
+    double ms = 0;
+    for (int i = 0; i < 2; ++i)      // the first round clears them
+    {
+        waitGpu();
+        WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(dev(), nullptr);
+        for (int k = 0; k < 4; ++k) wgpuCommandEncoderCopyBufferToBuffer(e, k & 1 ? b : a, 0, k & 1 ? a : b, 0, bd.size);
+        WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, nullptr);
+        wgpuQueueSubmit(queue(), 1, &c);
+        wgpuCommandBufferRelease(c), wgpuCommandEncoderRelease(e);
+        ms = waitGpu();
+    }
+    wgpuBufferDestroy(a), wgpuBufferDestroy(b);
+    wgpuBufferRelease(a), wgpuBufferRelease(b);
+    return ms;
+}
 extern "C" double vkw_gpu_reference()
 {
     if (!vkw_can_suspend()) return 0;

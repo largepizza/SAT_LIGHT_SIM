@@ -38,7 +38,7 @@ extern "C" double vkw_gpu_ms();
 extern "C" void vkw_report(double *o);
 extern "C" void vkw_skip(const char *names);
 extern "C" void vkw_time_passes(int on);
-extern "C" double vkw_gpu_reference();
+extern "C" double vkw_gpu_reference(), vkw_gpu_memory_reference();
 extern "C" const char *vkw_pass_times();
 #endif
 
@@ -8226,7 +8226,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         vkw_report(o);
         r["frames"] = wall.size();
         r["render_scale"] = renderScaleNow;
-        r["core_ms"] = phoneCoreMs(), r["gpu_reference_ms"] = vkw_gpu_reference(); // (fixed work: a phone lowers its clocks)
+        r["core_ms"] = phoneCoreMs(), r["gpu_reference_ms"] = vkw_gpu_reference(), r["gpu_memory_ms"] = vkw_gpu_memory_reference(); // (fixed work: a phone lowers its clocks)
         char buf[256];
         if (!passes)
         {
