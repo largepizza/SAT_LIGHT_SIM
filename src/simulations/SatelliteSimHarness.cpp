@@ -8221,7 +8221,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         {
             const std::string how = lower(pos(1));
             const int mode = how == "off" ? 0 : how == "stay" ? 1 : how == "move" ? 2 : how == "on" ? 3 : -1;
-            if (mode < 0 || (mode > 0 && !phoneSlots_.room))
+            if (mode < 0 || (mode > 0 && !phoneSlots_.pipe))
                 fail(mode < 0 ? "gpu slots: on|off|stay|move" : "gpu slots: start with SATLIGHTSIM_ORBIT_SLOTS (0 to 3)");
             phoneSlots_.mode = mode;
             satOrbitCacheFrames = 0;    // (a paused sky would go on with what it has)

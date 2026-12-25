@@ -1,7 +1,8 @@
 // == sat_slots.comp ===========================================================
 // A phone's, after sat_orbit.comp -DSAT_SLOTS: the counts and the short lists of the places it filled, without a counter that two
-// threads share. Four dispatches (pc.stage): 0 each thread counts what stands in its 256 places; 1 one thread adds the counts up and writes
-// the headers; 2 each thread writes what its places have to where the sums say; 3 the beams' glow, a thread a sector.
+// threads share. pc.stage: 0 each thread counts what stands in its 256 places; 1 one thread adds the counts up and writes the headers;
+// 2 each thread writes what its places have to where the sums say (the lists of jobs and beams hold places: sat_orbit.comp then
+// writes the records themselves); 3, after that, the beams' glow, a thread a sector.
 // The satellites' records stay where they are (an empty place is a dark record, which every later pass skips), or, where most
 // places are empty, are moved together (pc.from > 0: they were written there, and go to the front).
 // =============================================================================
@@ -31,19 +32,18 @@ layout(set = 0, binding = 3) buffer SatOccListBuf {
     uint heavyIdx[SAT_OCC_MAX_HEAVY];
     uint lightIdx[SAT_OCC_MAX_JOBS];
 };
-layout(set = 0, binding = 4) buffer SatOccJobBuf { SatOccJob jobs[]; };
-layout(set = 0, binding = 5) buffer ReflectBeamsBuf {
+layout(set = 0, binding = 4) buffer ReflectBeamsBuf {
     uint beamCount, beamPad0, beamPad1, beamPad2;
     ReflectBeam beams[BEAM_MAX_ACTIVE];
 };
-layout(set = 0, binding = 6) buffer BeamGlowDomeBuf { uint beamGlowDome[16]; };
-layout(set = 0, binding = 7) buffer BlockBuf { uvec4 blocks[]; };   // satellites, jobs, near ones, beams: how many, then where they begin
+layout(set = 0, binding = 5) buffer BeamGlowDomeBuf { uint beamGlowDome[16]; };
+layout(set = 0, binding = 6) buffer BlockBuf { uvec4 blocks[]; };   // satellites, jobs, near ones, beams: how many, then where they begin
 
 layout(push_constant) uniform PC {
     uint stage;
     uint slots;         // places in all (a multiple of 64)
     uint from;          // where they stand; > 0: move the records to the front
-    uint firstMirror;   // the first satellite with a mirror (slotBeamAt)
+    uint jobRoom;       // threads that will write jobs
 } pc;
 
 void main()
@@ -63,8 +63,9 @@ void main()
         drawVertexCount = list;
         places = list;
         filled = sum.x;
-        lightCount = jobCount = min(sum.y, SAT_OCC_MAX_JOBS);
-        lightDispatchX = (min(sum.y, SAT_OCC_MAX_JOBS) + 63u) / 64u;
+        jobCount = sum.y;
+        lightCount = min(sum.y, pc.jobRoom);
+        lightDispatchX = (min(sum.y, pc.jobRoom) + 63u) / 64u;
         nearCandCount = sum.z;
         beamCount = sum.w;
         return;
@@ -104,8 +105,7 @@ void main()
         } else if (w != i) visibleSatIdx[s] = i;
         if (w == i) continue;
         if ((w & SLOT_JOB) != 0u) {
-            if (at.y < SAT_OCC_MAX_JOBS) lightIdx[at.y] = s;
-            if (pc.from > 0u) jobs[s].visSlot = to;
+            if (at.y < pc.jobRoom) lightIdx[at.y] = to;
             ++at.y;
         }
         if ((w & SLOT_NEAR) != 0u) {
@@ -113,24 +113,7 @@ void main()
             ++at.z;
         }
         if ((w & SLOT_BEAM) != 0u) {
-            if (at.w < BEAM_MAX_ACTIVE) {
-                SatOccJob B = jobs[slotBeamAt(i, pc.firstMirror, s)];
-                ReflectBeam R;
-                R.satENU = B.q0.xyz;
-                R.intensity = B.q0.w;
-                R.targetENU = B.q1.xyz;
-                R.footprintRadM = B.q1.w;
-                R.reflectDirENU = B.q2.xyz;
-                R.debugPad = B.q2.w;
-                R.blockAltM = R.blockOpacity = 0.0;     // (beam_self_march.comp)
-                R.mirrorRadiusM = B.q3.x;
-                R.aimErrorRad = B.q3.y;
-                R.targetIdx = B.visSlot;
-                R.pad0 = B.typeIdx;
-                R.pad1 = B.flags;
-                R.pad2 = B.satIdx;
-                beams[at.w] = R;
-            }
+            if (at.w < BEAM_MAX_ACTIVE) beams[at.w].targetIdx = to;
             ++at.w;
         }
     }

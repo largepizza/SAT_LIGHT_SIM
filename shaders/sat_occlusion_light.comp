@@ -60,12 +60,16 @@ layout(set = 0, binding = 4) readonly buffer SatOccListBuf {
 };
 #ifdef OCC_KEEP
 // A phone works out only the satellites sat_occlusion_turn.comp lists here; the others keep the share of their light that got past
-// their parts. A word a satellite: 10 bits the share, 10 the frame, 12 the index over the million.
-layout(set = 0, binding = 8) buffer SatOccKeptBuf { uint kept[]; };
-#endif
+// their parts. A word a satellite, behind the jobs: 10 bits the share, 10 the frame, 12 the index over the million.
+layout(set = 0, binding = 5) buffer SatOccJobBuf {
+    SatOccJob jobs[SAT_OCC_MAX_JOBS];
+    uint      kept[];
+};
+#else
 layout(set = 0, binding = 5) readonly buffer SatOccJobBuf {
     SatOccJob jobs[];
 };
+#endif
 layout(set = 0, binding = 6) buffer SatVisibleBuf {
     SatVisible visible[];
 };

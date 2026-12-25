@@ -151,7 +151,6 @@ layout(set = 0, binding = 8) readonly buffer SatLobeBuf {
 };
 
 // ── Tier 1 part-occlusion queues (bindings 9 & 10, formerly occluders / lobeSamples) ─────────
-#ifndef SAT_SLOTS
 layout(set = 0, binding = 9) buffer SatOccListBuf {
     uint occHeavyCount, occHeavyDispatchX, occHeavyDispatchY, occHeavyDispatchZ;
     uint occLightCount, occLightDispatchX, occLightDispatchY, occLightDispatchZ;
@@ -159,7 +158,6 @@ layout(set = 0, binding = 9) buffer SatOccListBuf {
     uint occHeavyIdx[SAT_OCC_MAX_HEAVY];
     uint occLightIdx[SAT_OCC_MAX_JOBS];
 };
-#endif
 layout(set = 0, binding = 10) writeonly buffer SatOccJobBuf {
     SatOccJob occJobs[];
 };
@@ -211,12 +209,13 @@ layout(set = 0, binding = 7) buffer SatListBuf {
 };
 
 #ifdef SAT_SLOTS
-// A phone's (web/MOBILE.md, "A lost device"): this pass counts nothing that another thread counts too. Every thread writes the place that
-// is its own (slotBase + its number), its shadow job at the same place of occJobs, its mirror's beam behind the jobs, and marks
-// what there is in the upper bits of the place's satellite; sat_slots.comp makes the lists and the counts of it.
+// A phone's (web/MOBILE.md, "The orbit pass without shared counters"): nothing here counts what another thread counts too. Every thread
+// writes the place that is its own (enuX.w + its number) and marks in the upper bits of the place's satellite whether it has a shadow
+// job, a beam, stands near the eye; sat_slots.comp makes the counts and lists of that; then this shader once more (padMask0 =
+// SLOT_LISTS), a thread an entry of the two lists, writes the jobs and the beams.
 #include "sat_slots.glsl"
-uint gSlot = 0u, gSlotHas = 0u;
-bool gBeamHere = false;     // its beam took its job's place (slotBeamAt)
+uint gHas = 0u;                             // SLOT_JOB ...
+uint gBeamAt = SLOT_NONE, gJobAt = SLOT_NONE;   // the entry this thread writes
 #endif
 
 // ── Workgroup-aggregated append / SAT_STATS globals ───────────────────────────
@@ -1147,7 +1146,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
         // (entry 0 past the radius: the satellite Track holds, exact at any range)
         if (d2n < nearRadiusM * nearRadiusM || (nearExactCount > 0u && nearSat[0] == i)) {
 #ifdef SAT_SLOTS
-            gSlotHas |= SLOT_NEAR;
+            gHas |= SLOT_NEAR;
 #else
             uint ns = atomicAdd(nearCandCount, 1u);
             if (ns < NEAR_CAND_MAX) nearCand[ns] = i;
@@ -1404,8 +1403,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                 float distFade = exp(-targetDist / kBeamDomeRangeM);
                 float domeRaw  = intensity * distFade * kBeamDomeScale;
 #ifdef SAT_SLOTS
-                SatOccJob B;    // (the beam's record in a job's room, sat_slots.comp unpacks it)
-                B.typeIdx = B.flags = B.satIdx = 0u;
+                uvec3 dome = uvec3(0u);     // sector, its share and the next one's (sat_slots.comp adds them up)
 #endif
                 if (domeRaw > 0.0) {
                     // Split linearly across the two adjacent sector centers (-0.5 matches all readers)
@@ -1419,9 +1417,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                     uint  fp0  = uint(clamp(domeRaw * (1.0 - frac) * 4096.0, 0.0, 4194304.0));
                     uint  fp1  = uint(clamp(domeRaw * frac * 4096.0, 0.0, 4194304.0));
 #ifdef SAT_SLOTS
-                    B.typeIdx = s0;
-                    B.flags = fp0;
-                    B.satIdx = fp1;
+                    dome = uvec3(s0, fp0, fp1);
 #else
                     if (fp0 > 0u) atomicAdd(beamGlowDome[s0], fp0);
                     if (fp1 > 0u) atomicAdd(beamGlowDome[s1], fp1);
@@ -1445,21 +1441,11 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                 // No site keying, no arbitration (C12 follow-up #9) — every satellite that
                 // reaches here claims its own unique slot and writes unconditionally.
 #ifdef SAT_SLOTS
-                uint bs = slotBeamAt(i, uint(pc.enuZ.w), gSlot);
-                gBeamHere = bs == gSlot;
-                if (bs >= SLOT_JOB_ROOM || gBeamHere && gSlot < SLOT_JOB_ROOM) {
-                    B.q0 = vec4(satENU, intensity);
-                    B.q1 = vec4(targetENU, footprintRadM);
-                    B.q2 = vec4(reflectDirENU, float(i));
-                    B.q3 = vec4(mirrorRadiusM, aimErrorRad, 0.0, 0.0);
-                    B.satToObs = B.satNadir = vec3(0.0);
-                    B.litFactor = B.rOverD = B.unoccTotal = B.fluxScale = B.unfoldP = B.estAppMag = 0.0;
-                    B.visSlot = uint(bestIdx);
-                    occJobs[bs] = B;
-                    gSlotHas |= SLOT_BEAM;
-                }
+                gHas |= SLOT_BEAM;
+                uint slot = gBeamAt;
 #else
                 uint slot = atomicAdd(beamCount, 1u);
+#endif
                 if (slot < BEAM_MAX_ACTIVE) {
                     beams[slot].satENU        = satENU;
                     beams[slot].intensity      = intensity;
@@ -1487,11 +1473,16 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                     // gives the CPU cloud-light build a stable integer cluster key, replacing the
                     // seed-dependent targetENU epsilon match. See reflect_beam.glsl's field comment.
                     beams[slot].targetIdx      = uint(bestIdx);
+#ifdef SAT_SLOTS
+                    beams[slot].pad0 = dome.x;
+                    beams[slot].pad1 = dome.y;
+                    beams[slot].pad2 = dome.z;
+#else
                     beams[slot].pad0 = 0u;
                     beams[slot].pad1 = 0u;
                     beams[slot].pad2 = 0u;
-                }
 #endif
+                }
             }
         }
 #endif
@@ -1630,9 +1621,10 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
         }
         if (queueOcc) {
 #ifdef SAT_SLOTS
-            uint jobIdx = gSlot;     // (no type is heavy on a phone)
-            if (gSlot < SLOT_JOB_ROOM && !gBeamHere) {
-                bool enqueued = true;
+            gHas |= SLOT_JOB;
+            uint jobIdx = gJobAt;
+            if (jobIdx < SAT_OCC_MAX_JOBS) {
+                const bool enqueued = true;     // (no type is heavy on a phone)
 #else
             bool isHeavy = (ty.occluderCount & SAT_OCC_HEAVY_BIT) != 0u;
             uint jobIdx = atomicAdd(occJobCount, 1u);
@@ -1680,23 +1672,18 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                     J.flags      = (isSel ? SAT_OCC_JOB_SELECTED_BIT : 0u)
                                  | (orb.alignTerminator < -0.5 || gJointsLaw < 1.0 ? SAT_OCC_JOB_REST_JOINTS_BIT : 0u);
                     J.satIdx     = i;
-#ifdef SAT_SLOTS
-                    J.visSlot = gSlot;
-                    gSlotHas |= SLOT_JOB;
-#endif
                     occJobs[jobIdx] = J;
                     outOccJobIdx = jobIdx;
-#ifdef SAT_SLOTS
-                }
-            }
-#else
+#ifndef SAT_SLOTS
                 } else {
                     atomicAdd(occOverflowCount, 1u);
                 }
             } else {
                 atomicAdd(occOverflowCount, 1u);
-            }
+#else
+                }
 #endif
+            }
         }
     }
 #endif
@@ -1906,6 +1893,27 @@ void main()
 void main()
 {
     uint i = gl_GlobalInvocationID.x;
+#ifdef SAT_SLOTS
+    if (pc.padMask0 == SLOT_LISTS) {    // the beams' entries, then the jobs'; each list holds the satellites' places so far
+        uint at;
+        if (i < BEAM_MAX_ACTIVE) {
+            if (i >= beamCount) return;
+            gBeamAt = i;
+            at = beams[i].targetIdx;
+        } else {
+            i -= BEAM_MAX_ACTIVE;
+            if (i >= occLightCount) return;
+            gJobAt = i;
+            at = occLightIdx[i];
+            occLightIdx[i] = i;
+        }
+        SatVisible r;
+        uint j;
+        processSatellite(visibleSatIdx[at], r, j);
+        if (gJobAt != SLOT_NONE) occJobs[gJobAt].visSlot = at;
+        return;
+    }
+#endif
 #ifdef SAT_NEAR
     // pc.padMask0: 0 every record; bit 31: from the record in the low bits; else where sat_near.comp's list begins (the
     // word before it: 1 = it did not fit, the whole roster).
@@ -1921,15 +1929,13 @@ void main()
 #endif
     SatVisible rec;
     uint occJobIdx = 0xFFFFFFFFu;
-#ifdef SAT_SLOTS
-    gSlot = uint(pc.enuX.w) + gl_GlobalInvocationID.x;
     bool vis = (i < pc.satCount) && processSatellite(i, rec, occJobIdx);
-    uint at = uint(pc.enuY.w) + gSlot;
-    visibleSatIdx[at] = vis ? i | gSlotHas : SLOT_NONE;
+#ifdef SAT_SLOTS
+    uint at = uint(pc.enuX.w) + gl_GlobalInvocationID.x;
+    visibleSatIdx[at] = vis ? i | gHas : SLOT_NONE;
     if (vis) visible[at] = rec;
     else if (pc.enuY.w == 0.0) visible[at] = SatVisible(vec3(0.0, 0.0, 1.0), 0.0, 0u, 0.0, 1.0e6, 0.0); // (it stays in the list, dark)
 #else
-    bool vis = (i < pc.satCount) && processSatellite(i, rec, occJobIdx);
 
     // ── Workgroup-aggregated append into the compact list ─────────────────────
     // Every barrier() below is reached by all 64 invocations (no early return above this point).

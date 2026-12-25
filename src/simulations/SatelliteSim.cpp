@@ -10704,8 +10704,6 @@ void SatelliteSim::cleanup(VkDevice device)
     vmaFreeMem(device, satOccDueMem, nullptr);
     vkDestroyBuffer(device, satOccJobBuf, nullptr);
     vmaFreeMem(device, satOccJobMem, nullptr);
-    vkDestroyBuffer(device, satOccKeptBuf, nullptr);
-    vmaFreeMem(device, satOccKeptMem, nullptr);
     vkDestroyBuffer(device, satOccMaskBuf, nullptr);
     vmaFreeMem(device, satOccMaskMem, nullptr);
     vkDestroyBuffer(device, lightDomeBuf, nullptr);
@@ -12163,14 +12161,11 @@ void SatelliteSim::createSatBuffers(VulkanContext &ctx)
         ctx.createBuffer(sizeof(GpuSatOccListHeader),
                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccDueBuf, satOccDueMem);
-    ctx.createBuffer(sizeof(GpuSatOccJob) * (phoneSlotsRoom() ? kSlotJobRoom + kSlotBeamRoom : kMaxOccJobs),
+    ctx.createBuffer(sizeof(GpuSatOccJob) * kMaxOccJobs + (phone::active() ? 4u << 20 : 0u), // (-DOCC_KEEP's words)
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccJobBuf, satOccJobMem);
     if (phone::active())
-    {
-        ctx.createBuffer(4u << 20, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccKeptBuf, satOccKeptMem);
         rbSatOcc_ = ctx.readbackCreate(48, (void **)&satOccBack_, "satOccCounts");
-    }
     size_t totalMaskWords = 0;
     for (const SatelliteType &t : satTypes)
         totalMaskWords += t.occlusionGpu.maskWords.size();
@@ -12489,17 +12484,16 @@ void SatelliteSim::createOrbitPipeline(VulkanContext &ctx)
 //   4 satOccListBuf, 5 satOccJobBuf, 6 satVisibleBuf, 7 satOccMaskBuf.
 void SatelliteSim::createOcclusionDescriptors(VulkanContext &ctx)
 {
-    const uint32_t kinds = phone::active() ? 9 : 8; // (8: satOccKeptBuf)
-    VkDescriptorSetLayoutBinding bindings[9] = {};
-    for (uint32_t b = 0; b < 9; ++b)
+    VkDescriptorSetLayoutBinding bindings[8] = {};
+    for (uint32_t b = 0; b < 8; ++b)
         bindings[b] = {b, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
 
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = kinds;
+    li.bindingCount = 8;
     li.pBindings = bindings;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &occDescLayout);
 
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 * kinds};
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 24};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 1;
     pi.pPoolSizes = &ps;
@@ -12517,7 +12511,7 @@ void SatelliteSim::createOcclusionDescriptors(VulkanContext &ctx)
         vkAllocateDescriptorSets(ctx.device, &ai, &occDueSet);
     }
 
-    VkDescriptorBufferInfo infos[9] = {
+    VkDescriptorBufferInfo infos[8] = {
         {satTypeBuf, 0, VK_WHOLE_SIZE},
         {satLobeBuf, 0, VK_WHOLE_SIZE},
         {satOccluderBuf, 0, VK_WHOLE_SIZE},
@@ -12526,21 +12520,20 @@ void SatelliteSim::createOcclusionDescriptors(VulkanContext &ctx)
         {satOccJobBuf, 0, VK_WHOLE_SIZE},
         {satVisibleBuf, 0, VK_WHOLE_SIZE},
         {satOccMaskBuf, 0, VK_WHOLE_SIZE},
-        {satOccKeptBuf, 0, VK_WHOLE_SIZE},
     };
-    VkWriteDescriptorSet writes[9] = {};
-    for (uint32_t b = 0; b < 9; ++b)
+    VkWriteDescriptorSet writes[8] = {};
+    for (uint32_t b = 0; b < 8; ++b)
         writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, occDescSet, b, 0, 1,
                      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &infos[b], nullptr};
-    frameSafeUpdateDescriptorSets(ctx.device, kinds, writes, 0, nullptr);
+    frameSafeUpdateDescriptorSets(ctx.device, 8, writes, 0, nullptr);
     if (!phone::active())
         return;
     const VkDescriptorBufferInfo due{satOccDueBuf, 0, VK_WHOLE_SIZE};
     for (int k = 0; k < 2; ++k) // the turns' set with the due list in the place of the types, the light pass's in the list's
     {
-        for (uint32_t b = 0; b < kinds; ++b)
+        for (uint32_t b = 0; b < 8; ++b)
             writes[b].dstSet = k == 0 ? occTurnSet : occDueSet, writes[b].pBufferInfo = b == (k == 0 ? 0u : 4u) ? &due : &infos[b];
-        frameSafeUpdateDescriptorSets(ctx.device, kinds, writes, 0, nullptr);
+        frameSafeUpdateDescriptorSets(ctx.device, 8, writes, 0, nullptr);
     }
 }
 
@@ -12964,7 +12957,6 @@ void SatelliteSim::destroySatRosterBuffers(VkDevice device)
 void SatelliteSim::writeSatRosterDescriptors(VulkanContext &ctx, bool noDrain)
 {
     phoneNear_.use = phoneNear_.build = -1; // (the lists are in satVisibleIdxBuf)
-    phoneSlots_.mirrorKnown = false;
     VkDescriptorBufferInfo vis{satVisibleBuf, 0, VK_WHOLE_SIZE}, idx{satVisibleIdxBuf, 0, VK_WHOLE_SIZE},
         orb{satOrbitBuf, 0, VK_WHOLE_SIZE}, base{satPhaseBaseBuf, 0, VK_WHOLE_SIZE},
         kes{kesslerBuf, 0, VK_WHOLE_SIZE}, kbase{kPoolBaseBuf, 0, VK_WHOLE_SIZE};
@@ -13010,14 +13002,14 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
     // The sets writeSatRosterDescriptors writes, with every binding of their layouts (descSet: 1..12).
     const Pair pairs[] = {{&descSet, descLayout, 1, 12},
                           {&orbitDescSet, orbitDescLayout, 0, 12},
-                          {&occDescSet, occDescLayout, 0, phone::active() ? 9u : 8u},
-                          {&occTurnSet, occDescLayout, 0, 9},   // (a phone's only, and the next)
-                          {&occDueSet, occDescLayout, 0, 9},
+                          {&occDescSet, occDescLayout, 0, 8},
+                          {&occTurnSet, occDescLayout, 0, 8},   // (a phone's only, and the next)
+                          {&occDueSet, occDescLayout, 0, 8},
                           {&satRebakeDescSet, satRebakeDescLayout, 0, 4},
                           {&citySpriteDescSet, citySpriteDescLayout, 0, 9},
                           {&kFireDescSet, kFireDescLayout, 0, 5},
                           {&phoneNear_.set, phoneNear_.layout, 0, 4},    // (a phone's only, and the next)
-                          {&phoneSlots_.set, phoneSlots_.layout, 0, 8}};
+                          {&phoneSlots_.set, phoneSlots_.layout, 0, 7}};
     // Old pools whose sets no frame in flight can still use (retired at least framesInFlight + 1 frames ago).
     for (size_t i = 0; i < rosterSetPoolsOld.size();)
         if (rosterSetPoolsOld[i].second + ctx.framesInFlight + 1 < kRetireFrame)
