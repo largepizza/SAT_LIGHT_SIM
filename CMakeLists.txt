@@ -553,6 +553,11 @@ if(SAT_TERRAIN_STREAM)
     sat_add_shader(${CITY_SENSOR_CLIP_SPV} "${SHADER_SRC_DIR}/city_sprites.comp" "Compiling shader: city_sprites.comp (CITY_SENSOR + TD_CLIPMAP variant)"
                    DEFINES -DCITY_SENSOR -DTD_CLIPMAP -DTD_CLIP_SET=2)
     list(APPEND SPV_FILES ${CITY_SENSOR_CLIP_SPV})
+    # A phone's: only the block of cells under the picture (SatelliteSim::phoneCityBlocks).
+    set(CITY_PHONE_SPV "${SHADER_OUT_DIR}/city_sprites_phone.comp.spv")
+    sat_add_shader(${CITY_PHONE_SPV} "${SHADER_SRC_DIR}/city_sprites.comp" "Compiling shader: city_sprites.comp (CITY_PHONE + TD_CLIPMAP variant)"
+                   DEFINES -DCITY_PHONE -DTD_CLIPMAP)
+    list(APPEND SPV_FILES ${CITY_PHONE_SPV})
 endif()
 
 # Phase 2 + Phase 4: stencil-masked fullscreen sat_sky.frag variants for Sky TAA (classified per 32x32 tile

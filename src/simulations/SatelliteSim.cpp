@@ -5013,6 +5013,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             phoneViewCone(axis, half);
             cpc.view = glm::vec4(axis, half + 0.1f); // (0.1: a light just outside still glares into the picture)
         }
+        const bool wedge = citySpritePhone_ && phoneCityBlocks_ && !phoneCullsOff(), blocks = wedge && phoneCityBlocks_ == 1;
+        if (wedge)
+            phoneCityWedge(cpc, mir);
+        phoneCityGroups_ = 0;
         float prevR = 0.0f, prevAny = 0.0f;
         bool prevOn = false;
         for (int lv = 0; lv < kCitySpriteLevels; ++lv)
@@ -5032,8 +5036,21 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cpc.lampMix.w = prevAny;
             prevAny = cpc.radiusM;
             cpc.weight = 8.0f;
-            vkCmdPushConstants(cmd, citySpritePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
             const uint32_t groups = (uint32_t)(2 * cpc.halfCells + 15) / 16;
+            if (blocks)
+            {
+                for (const auto &b : phoneCityBlocks(cpc, *static_cast<const GpuCloudParams *>((const void *)cloudParamsMapped)))
+                {
+                    cpc.at[0] = b[0] * 16, cpc.at[1] = b[1] * 16;
+                    vkCmdPushConstants(cmd, citySpritePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
+                    vkCmdDispatch(cmd, (uint32_t)(b[2] - b[0]), (uint32_t)(b[3] - b[1]), 1);
+                    phoneCityGroups_ += (b[2] - b[0]) * (b[3] - b[1]);
+                }
+                cpc.at[0] = cpc.at[1] = 0;
+                continue;
+            }
+            phoneCityGroups_ += (int)(groups * groups);
+            vkCmdPushConstants(cmd, citySpritePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
             vkCmdDispatch(cmd, groups, groups, 1);
         }
     }
@@ -14306,7 +14323,8 @@ void SatelliteSim::createCitySprites(VulkanContext &ctx)
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pcr;
     vkCreatePipelineLayout(ctx.device, &pli, nullptr, &citySpritePipeLayout);
-    VkShaderModule mod = ctx.loadShader(onClip ? "shaders/city_sprites_clip.comp.spv" : "shaders/city_sprites.comp.spv");
+    citySpritePhone_ = onClip && phone::active();
+    VkShaderModule mod = ctx.loadShader(citySpritePhone_ ? "shaders/city_sprites_phone.comp.spv" : onClip ? "shaders/city_sprites_clip.comp.spv" : "shaders/city_sprites.comp.spv");
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod,
                 "main", nullptr};
