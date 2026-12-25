@@ -16,6 +16,12 @@ static Flight g_ring[kKept];
 static uint64_t g_open = 1, g_told = 0;
 static int g_frame;
 static double g_lastDone;
+// The counts the GPU wrote for its own dispatches and point draws: copied aside before each and read back with their submit, so
+// the last frames' are known when the device goes. (Of the pass that hangs only with VKWGPU_PER=1: its copy is a submit earlier.)
+struct Counts { uint64_t id = 0; int frame = 0; uint32_t n = 0; bool read = false; const char *what[16]; uint32_t v[16][3]; WGPUBuffer map = nullptr; };
+static Counts g_counts[kKept], *g_counting;
+static uint64_t g_countAt;
+static std::vector<WGPUBuffer> g_countFree;
 static uint64_t g_doneId;         // every submit up to this one is done
 static bool on()
 {
@@ -25,6 +31,13 @@ static bool on()
 static uint32_t &per()       // (Module._vkw_per(n) changes it under way: one page can compare)
 {
     static uint32_t n = getenv("VKWGPU_PER") ? (uint32_t)atoi(getenv("VKWGPU_PER")) : 8;
+    return n;
+}
+// Module._vkw_hang(bits) or VKWGPU_HANG: what separates a pass that stands still from a stall at the start of a frame.
+// 1: a dispatch of one small group in a submit of its own opens each frame; 2: every dispatch in a submit of its own
+static uint32_t &hang()
+{
+    static uint32_t n = getenv("VKWGPU_HANG") ? (uint32_t)atoi(getenv("VKWGPU_HANG")) : 0;
     return n;
 }
 static double tooLong()     // (ms; the test asks for less)
@@ -40,6 +53,56 @@ static void note(const char *what, uint32_t n)
     auto &v = g_ring[g_open % kKept].items;
     if (!v.empty() && v.back().what == what) { v.back().n = std::max(v.back().n, n), ++v.back().times; return; }
     v.push_back({what, n, 1});
+}
+static void count(WGPUCommandEncoder e, const char *what, WGPUBuffer from, uint64_t at, uint32_t bytes)
+{
+    if (!g_counting)
+    {
+        Counts &c = g_counts[g_countAt % kKept];
+        if (c.map) return;                                   // (the GPU is 64 submits behind)
+        ++g_countAt;
+        if (!g_countFree.empty()) c.map = g_countFree.back(), g_countFree.pop_back();
+        else
+        {
+            WGPUBufferDescriptor d{};
+            d.size = 256, d.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst;
+            c.map = wgpuDeviceCreateBuffer(dev(), &d);
+        }
+        c.n = 0, c.read = false, c.id = 0, c.frame = g_frame;
+        memset(c.v, 0, sizeof c.v);
+        g_counting = &c;
+    }
+    Counts &c = *g_counting;
+    if (c.n == 16) return;
+    wgpuCommandEncoderCopyBufferToBuffer(e, from, at, c.map, 16 * c.n, bytes);
+    c.what[c.n++] = what;
+}
+static void onCounts(WGPUMapAsyncStatus st, WGPUStringView, void *ud, void *)
+{
+    Counts &c = *(Counts *)ud;
+    const uint32_t *v = st == WGPUMapAsyncStatus_Success ? (const uint32_t *)wgpuBufferGetConstMappedRange(c.map, 0, 256) : nullptr;
+    for (uint32_t i = 0; v && i < c.n; ++i) memcpy(c.v[i], v + 4 * i, 12);
+    c.read = v != nullptr;
+    if (st == WGPUMapAsyncStatus_Success) wgpuBufferUnmap(c.map), g_countFree.push_back(c.map);
+    else wgpuBufferRelease(c.map);
+    c.map = nullptr;
+}
+static void tellCounts()     // the last four frames'
+{
+    char b[1500];
+    int k = 0, frame = -1;
+    for (uint64_t at = g_countAt > kKept ? g_countAt - kKept : 0; at <= g_countAt; ++at)
+    {
+        const Counts &c = g_counts[at % kKept];
+        const bool end = at == g_countAt;
+        if (!end && c.frame + 4 <= g_frame) continue;
+        if (k && (end || c.frame != frame)) logf(2, "%s", b), k = 0;
+        if (end) break;
+        if (!k) k = snprintf(b, sizeof b, "flight: counts, frame %d:", frame = c.frame);
+        for (uint32_t i = 0; i < c.n && k < (int)sizeof b - 120; ++i)
+            k += c.read ? snprintf(b + k, sizeof b - k, " %.48s(%u %u %u)", c.what[i], c.v[i][0], c.v[i][1], c.v[i][2])
+                        : snprintf(b + k, sizeof b - k, " %.48s(not read)", c.what[i]);
+    }
 }
 // From two before submit `id`, the one that took long or the oldest that is not done
 static void tell(const char *why, uint64_t id)
@@ -61,6 +124,7 @@ static void tell(const char *why, uint64_t id)
         logf(2, "%s", b);
         if (!f.done) vkwStep(b);        // (into the page's notes too: they outlive the page)
     }
+    tellCounts();
 }
 static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
 {
@@ -80,6 +144,13 @@ static void handed()
     if (!on()) return;
     Flight &f = g_ring[g_open % kKept];
     if (f.items.empty()) note("(copies only)", 1);
+    if (Counts *c = g_counting)
+    {
+        g_counting = nullptr, c->id = g_open;
+        WGPUBufferMapCallbackInfo mi{};
+        mi.mode = WGPUCallbackMode_AllowSpontaneous, mi.callback = onCounts, mi.userdata1 = c;
+        wgpuBufferMapAsync(c->map, WGPUMapMode_Read, 0, 256, mi);
+    }
     f.id = g_open, f.frame = g_frame, f.at = emscripten_get_now(), f.done = 0;
     WGPUQueueWorkDoneCallbackInfo wi{};
     wi.mode = WGPUCallbackMode_AllowSpontaneous;
@@ -110,4 +181,5 @@ static void lost()
 } // namespace flight
 } // namespace vkw
 extern "C" EMSCRIPTEN_KEEPALIVE void vkw_flight_lost() { vkw::flight::lost(); }
+extern "C" EMSCRIPTEN_KEEPALIVE void vkw_hang(int bits) { vkw::flight::hang() = (uint32_t)bits; }
 extern "C" EMSCRIPTEN_KEEPALIVE void vkw_per(int n) { vkw::flight::per() = (uint32_t)n; }

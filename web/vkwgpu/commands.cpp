@@ -310,7 +310,7 @@ extern "C" const char *vkw_pass_times()
 
 // A fixed piece of work for the graphics card: longer when the phone has lowered its clock, so that two samples can be
 // compared. About 3 ms on an Adreno 730 at its full clock.
-static bool encodeReference(WGPUCommandEncoder e)
+static bool encodeReference(WGPUCommandEncoder e, uint32_t groups = 256)
 {
     static WGPUComputePipeline p = nullptr;
     static WGPUBindGroup g = nullptr;
@@ -340,7 +340,7 @@ static bool encodeReference(WGPUCommandEncoder e)
     WGPUComputePassEncoder c = wgpuCommandEncoderBeginComputePass(e, nullptr);
     wgpuComputePassEncoderSetPipeline(c, p);
     wgpuComputePassEncoderSetBindGroup(c, 0, g, 0, nullptr);
-    wgpuComputePassEncoderDispatchWorkgroups(c, 256, 1, 1);
+    wgpuComputePassEncoderDispatchWorkgroups(c, groups, 1, 1);
     wgpuComputePassEncoderEnd(c);
     wgpuComputePassEncoderRelease(c);
     return true;
@@ -680,7 +680,7 @@ struct Encoder
             endCompute();
             wgpuCommandEncoderCopyBufferToBuffer(e(), gpuOf(ind), indOff, g_push, d + 16, 12);
         }
-        if ((g_slowFrame || flight::full()) && curPipe != p) flush();
+        if (((g_slowFrame || flight::full()) && curPipe != p) || (flight::hang() & 2)) flush();
         flight::note(p->cs->name.c_str(), ind ? ~0u : x * y * z);
         if (!cp) { cp = wgpuCommandEncoderBeginComputePass(e(), nullptr); resetPass(); }
         if (curPipe != p) wgpuComputePassEncoderSetPipeline(cp, p->cp), curPipe = p;
@@ -763,6 +763,7 @@ struct Encoder
             d.i[2] = (int32_t)g_indirectAt;
             VkBuffer src = (VkBuffer)d.a;
             syncHost(src);
+            if (flight::on()) flight::count(e(), nameOf(p), gpuOf(src), src->base + d.u[0], 4);
             for (uint32_t q = 0; q < d.n; ++q, g_indirectAt += 16)
             {
                 wgpuQueueWriteBuffer(queue(), g_indirect, g_indirectAt, init, 16);
@@ -1163,6 +1164,12 @@ struct Encoder
                 // the size is copied aside first.
                 WGPUBuffer from = gpuOf(args);
                 uint64_t at = d.u[0];
+                if (flight::on() && pipe[1])
+                {
+                    endCompute();
+                    flight::count(e(), pipe[1]->cs->name.c_str(), from, args->base + at, 12);
+                    if (flight::per() == 1) flush();      // (read back even if this very pass never ends)
+                }
                 if (pipe[1] && writes(1, args))
                 {
                     endCompute();
@@ -1355,6 +1362,7 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
 
     Encoder en;
     if (g_timing) en.timeEmpty("(what was queued before the frame)"), en.timeEmpty("(an empty submit)"), en.timeReference();
+    if ((flight::hang() & 1) && flight::on()) encodeReference(en.e(), 1), flight::note("(one small group)", 1), en.flush();
     for (uint32_t i = 0; i < n; ++i) en.run(cbs[i]);
     en.endCompute();
     for (VkBuffer b : en.hostWritten)
