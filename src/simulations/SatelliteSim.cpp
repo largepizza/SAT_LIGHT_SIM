@@ -7889,6 +7889,11 @@ bool SatelliteSim::followReturn(std::string *msg)
         followGyro = touchGyroSteers();
         followGyroFar = 0.0;
         followAimLock = !followGyro;
+        if (followGyro) // (from beside the object as it is next frame: 130 m of its motion are a jump of the picture here)
+        {
+            followFlightFrom = followObsEcef - followLastP;
+            followFlightFromRel = true;
+        }
         if (msg)
             *msg = std::string("Returning to ") + followLastLabel;
         return true;
