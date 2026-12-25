@@ -1097,7 +1097,8 @@ void SatelliteSim::kesslerInit(VulkanContext &ctx)
                                      kFireBuf, kFireMem, false, "fireballs");
     }
     spaceWeatherSetScriptedStorm(kesslerEnabled, kFuryArriveT, kFuryPeakKp);
-    kesslerRestart(ctx, kUserEvents, -1.0);
+    // (a phone: the world's build, ~1 s of its core, on a thread behind the rest of the start, as after a player's breakup)
+    kesslerRestart(ctx, kUserEvents, -1.0, -1.0, phone::active());
     kInitDone = true;
 }
 

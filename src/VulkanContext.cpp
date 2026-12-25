@@ -820,7 +820,11 @@ void VulkanContext::createDevice()
             // that loaded the app died silently at pipeline creation (the driver's work on a near-cap cache) until the
             // file was deleted by hand. pipeline_cache.key beside it holds a hash of every shaders/*.spv (size and
             // bytes); a mismatch (any shader rebuilt) starts the cache over -- one slow launch, as past the size cap.
+#ifdef __EMSCRIPTEN__
+            const std::string keyNow; // (WebGPU has no such cache, and the key reads every shader: 17 MB on a phone's network)
+#else
             const std::string keyNow = pipelineCacheKey();
+#endif
             std::string keyOld;
             {
                 std::ifstream k(pipelineCachePath + ".key");
@@ -877,6 +881,9 @@ std::string VulkanContext::pipelineCacheKey() const
 
 void VulkanContext::savePipelineCache()
 {
+#ifdef __EMSCRIPTEN__
+    return; // (the browser keeps its own)
+#endif
     if (pipelineCache == VK_NULL_HANDLE || pipelineCachePath.empty())
         return;
     {

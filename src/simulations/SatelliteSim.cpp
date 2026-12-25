@@ -16,6 +16,7 @@
 #include "clay.h"
 #include "stb_image.h"
 #include "stb_image_write.h" // UC6 — implementation lives in UIRenderer.cpp (one TU only)
+namespace launchsim { void keepR8(const char *path, const unsigned char *px, int w, int h); } // (SatelliteSimLaunches.cpp)
 
 #include <chrono>
 #include <cctype>
@@ -678,6 +679,8 @@ void SatelliteSim::init(VulkanContext &ctx)
         meshRendererInit = true;
         writeMeshSceneDescriptors(ctx);
     }
+    if (phone::active())
+        bootStatus(tx(Txt::BootStars));
     initStars(ctx);
     initPlanets(ctx); // must run after initStars() — reuses starDescLayout/starPipeline
     createWaterPoints(ctx); // reads starBuf, planetBuf, the water map; draws into glareAccumRenderPass
@@ -696,6 +699,8 @@ void SatelliteSim::init(VulkanContext &ctx)
 
     phoneDefaults();
     loadSettings(); // override defaults with any previously saved values
+    if (phone::active())
+        bootStatus(tx(Txt::BootLaunches));
     kesslerInit(ctx); // the scenario's storm, world and cascade worker (needs kessler.* from the settings)
 
     // renderScale (just loaded above) may differ from the 1.0 default createSkyLowResResources
@@ -9743,6 +9748,8 @@ void SatelliteSim::setAudio(AudioSystem *audio)
         // cores all of them are many seconds of loading screen)
         if (!phone::active())
             launchPrewarm();
+        if (phone::active())
+            bootStatus(tx(Txt::BootWeather));
         updateStorms();   // the storm catalog: its climatology table, calibration and first bins (~150 ms)
         glfwJoystickPresent(GLFW_JOYSTICK_1); // (the first joystick query initialises the platform's joystick input)
         if (ctx_ && kesslerBuf != VK_NULL_HANDLE)
@@ -9758,6 +9765,8 @@ void SatelliteSim::setAudio(AudioSystem *audio)
             computeAmbienceContext(0.0f);
             ambPrevValid = false; // (its camera-speed state starts on the first frame)
         }
+        if (phone::active())
+            bootStatus(tx(Txt::BootPlaces));
         if (ctx_ && citySpritePipeline == VK_NULL_HANDLE)
             createCitySprites(*ctx_);
         if (ctx_ && kFirePipeline == VK_NULL_HANDLE)
@@ -15552,6 +15561,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
         if (rawElev.size() == (size_t)w * h && !rawElev.empty())
         {
             pixels = rawElev.data();
+            launchsim::keepR8("assets/textures/earth_elevation_0.r8", pixels, w, h);
         }
         else
         {
@@ -15696,6 +15706,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
         if (baked)
         {
             pixels = rawSpec.data();
+            launchsim::keepR8("assets/textures/earth_water_sdf.r8", pixels, w, h);
         }
         else if (readRawR8({"assets/textures/8k_earth_specular_map.r8"}, w, h, rawSpec))
         {

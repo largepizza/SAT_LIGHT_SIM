@@ -109,8 +109,10 @@ void App::run()
                            { bootStatus(line); });
     }
 
+    bootResizeDuringInit = false; // (what the chooser's frames saw: init sizes everything by what the window is now)
     sim->init(ctx);
-    sim->setBootStatus(nullptr);
+    if (!phone::active()) // (a phone's screen goes on naming the steps: they are seconds there)
+        sim->setBootStatus(nullptr);
     ctx.savePipelineCache(); // now, not only at exit: a crash or a killed run keeps what init compiled
     simInited = true;
     if (bootResizeDuringInit) // the window changed size mid-init: rebuild what init sized
@@ -118,8 +120,11 @@ void App::run()
     sim->setWindow(window); // give sim access to window handle (e.g. fullscreen toggle)
     // A muted harness run gets an engine with no device: silent, and its mix is still there for
     // `audio record` to render (docs/HARNESS.md).
+    if (bootScreen && phone::active())
+        bootStatus(tx(Txt::BootSounds));
     audio.init(harness::active() && harness::options().mute);
     sim->setAudio(&audio); // let the simulation configure its playlist
+    sim->setBootStatus(nullptr);
     // (2026-10-21) A swapchain rebuild init asked for (a saved frame-rate cap's present mode): now, during the load,
     // not on the first frame (which it cost ~215 ms: the swapchain and every size-dependent pipeline again).
     if (sim->consumeSwapchainRebuildRequest())

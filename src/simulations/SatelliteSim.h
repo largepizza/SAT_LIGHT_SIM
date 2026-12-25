@@ -2724,7 +2724,11 @@ public:
         if (!fpsCapSwapchainRebuildPending)
             return false;
         fpsCapSwapchainRebuildPending = false;
+#ifdef __EMSCRIPTEN__
+        return false; // (a page has one present mode: the rebuild made every full-size target again, once at each start)
+#else
         return true;
+#endif
     }
     // UC6: see Simulation.h for the calling convention (peek before ui.record(), record the copy
     // after the render pass ends, finalize at the top of the next frame).

@@ -45,6 +45,10 @@ addToLibrary({
         for (let t = performance.now(); webFiles.held(true) + size > budget && webFiles.held(true); await new Promise(r => setTimeout(r, 50)))
           if (performance.now() - t > 15000) { for (const n of webFiles.here) if (!n.webSeen && !n.webOpen) { webFiles.drop(n); break; } t = performance.now(); }
       };
+      // (a phone: two more for the small files alone, 400 of them, 7 MB. Behind the large ones the app waited for each: 4 s.)
+      if (Module.phone) for (let i = 0, small = list.map(p => webFiles.pending(root + '/' + p)).filter(n => n && n.usedBytes < 2e5)[Symbol.iterator](); i < 2; i++) (async () => {
+        for (const n of small) if (n.webUrl && !n.webFetch) await webFiles.fetch(n);
+      })();
       for (let i = 0; i < (Module.phone ? 3 : 5); i++) (async () => {
         for (const n of nodes) if (n.webUrl) { if (n.usedBytes > 1e6) await room(n.usedBytes); if (n.webUrl && !(Module.phone && n.webSeen)) await webFiles.fetch(n); }   // (seen: read and dropped again while this waited)
       })();
