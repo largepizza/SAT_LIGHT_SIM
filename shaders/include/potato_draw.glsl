@@ -1,0 +1,100 @@
+#ifndef SATLIGHTSIM_POTATO_DRAW_GLSL
+#define SATLIGHTSIM_POTATO_DRAW_GLSL
+// potato_draw.glsl — what the two small skies share (sat_sky_minimal.frag, Potato; sat_sky_phone.frag, a phone's
+// Planetarium): the reads of potato_sky.comp's table, the sea, the Sun, the Moon and the lens flare. Needs
+// potato_sky.glsl, `potatoTex`, `noiseTex`, `moonTex`, the CloudParams fields skyScreenH and surgeInfo, `pc`, `enuDir`,
+// `sunDirENU`.
+const float kOceanWaveScale  = 0.0016; // wave-noise frequency (1/metres)
+const float kOceanWaveStr    = 0.03;   // the waves' slopes in the mirror and the glint
+const float kOceanS2         = 0.039;  // the glint's slope variance (sat_sky.frag: 0.003 + 0.00512 x 7 m/s)
+const float kMoonRadiance    = 1.0;    // lunar surface brightness (vs the sky it competes with)
+
+// The table: a block's rows by v (0 .. 1 from its first row's centre to its last's), a single row, a header texel.
+vec4 tabBlock(int row0, int n, float u, float v) { return textureLod(potatoTex, vec2(u, (float(row0) + 0.5 + v * float(n - 1)) / float(kPotatoH)), 0.0); }
+vec4 tabRow(int row, float mu) { return textureLod(potatoTex, vec2(potatoUOfMu(mu), (float(kPotatoRowL + row) + 0.5) / float(kPotatoH)), 0.0); }
+vec4 tabHdr(int i) { return texelFetch(potatoTex, ivec2(i, kPotatoRowH), 0); }
+
+// The sea's own light at p (ENU from the Earth's centre, t from the eye): the mirrored sky and the water's colour (the
+// table, the lookup moved by the waves' slopes); the Sun's glint (Beckmann, sat_sky.frag's). One noise read is the waves.
+// (POTATO_LOD: with levels of our own, for a driver that reads wrongly with the automatic ones inside a branch: the S22's)
+#ifdef POTATO_LOD
+#define POTATO_READ(tex, uv, lod) textureLod(tex, uv, lod)
+#else
+#define POTATO_READ(tex, uv, lod) texture(tex, uv)
+#endif
+vec3 potatoSea(vec3 p, vec3 up, vec3 dir, vec3 sunN, vec3 sunLight, float mu, float t, float u, float v)
+{
+    vec2 slope = (POTATO_READ(noiseTex, p.xy * kOceanWaveScale + pc.gmst * 0.15,
+        log2(max(t * pc.fovYRad / cloud.skyScreenH * kOceanWaveScale * float(textureSize(noiseTex, 0).x), 1.0))).xy - 0.5) * kOceanWaveStr * exp(-t / 40000.0);
+    vec3 surf  = tabBlock(kPotatoRowS, kPotatoGndN, u, clamp(v + slope.x, 0.0, 1.0)).rgb;
+    if (mu > -0.02) {
+        vec3  N   = normalize(up + vec3(slope, 0.0));
+        vec3  H   = normalize(sunN - dir);
+        float nh  = max(dot(N, H), 1e-3), cc = nh * nh;
+        float D   = exp(-(1.0 - cc) / (cc * kOceanS2)) / (PI * kOceanS2 * cc * cc);
+        float F   = 0.02 + 0.98 * pow(1.0 - max(dot(H, -dir), 0.0), 5.0);
+        // (the waves' own shadowing at a grazing Sun and eye, Beckmann's)
+        vec2  cg  = max(vec2(dot(N, -dir), mu), 1e-3), a = cg / sqrt(kOceanS2 * max(1.0 - cg * cg, 1e-6));
+        vec2  G   = min((3.535 * a + 2.181 * a * a) / (1.0 + 2.276 * a + 2.577 * a * a), 1.0);
+        surf += sunLight * min(PI * F * D * G.x * G.y / (4.0 * max(cg.x, 0.05)), 25.0);
+    }
+    return surf;
+}
+
+// The Sun: its disc at the main tier's drawn radius (cloud.surgeInfo.w, the true radius x "Sun size"; 2026-11-18), where
+// the air lifts it to, its edge +-3% of it or a pixel, and the glow round it (sat_sky.frag's). The chord, not acos: a
+// float's cos near 1 resolves only ~0.0003 rad.
+vec3 potatoSun(vec3 dir, vec3 sunN)
+{
+    vec4  glareH = tabHdr(kPotatoHdrGlare), discH = tabHdr(kPotatoHdrDisc);
+    vec3  sunA   = normalize(sunN + vec3(0.0, 0.0, discH.w));
+    float sunR   = cloud.surgeInfo.w;
+    float sunE   = max(0.03 * sunR, pc.fovYRad / cloud.skyScreenH);
+    float sunAng = length(dir - sunA);
+    float g      = max(dot(dir, sunA), 0.0);
+    return discH.rgb * (1.0 - smoothstep(sunR - sunE, sunR + sunE, sunAng))
+         + glareH.rgb * (pow(g, 1800.0) * 0.85 + pow(g, 320.0) * 0.13 + pow(g, 55.0) * 0.03
+                         + 0.12 * exp(-sunAng * sunAng / (2.0 * glareH.w * glareH.w)));
+}
+
+// The Moon: its glow (the wide halo is in the table) and the textured disc. Ray/sphere against a disc of radius angR;
+// orthographic UV on the near face; the Sun's phase + limb darkening + a faint earthshine floor. Stripped from
+// sat_sky.frag: no refraction squish, no parallactic rotation beyond the fixed 180° flip (a UV negate, no trig).
+// north = ECEF north in ENU, the face's up. By day it goes by CONTRAST, not opacity: the disc's radiance, dimmed by the
+// air's column, is ADDED to the sky's own light: a full moon stands out against a blue sky, a thin crescent washes into it.
+vec3 potatoMoon(vec3 dir, vec3 moonN, vec3 sunN, float angR, vec3 north, out float cov)
+{
+    vec4  moonH   = tabHdr(kPotatoHdrMoon);
+    float moonAng = length(dir - moonN);
+    vec3  c       = vec3(0.92, 0.94, 1.00) * (moonH.w * exp(-moonAng * moonAng / (2.0 * 0.012 * 0.012)));
+    float cosM = dot(dir, moonN);
+    cov = smoothstep(cos(angR * 1.15), cos(angR * 0.98), cosM);
+    if (cov > 0.0) {
+        float dm = max(0.0, cosM * cosM - (1.0 - angR * angR));
+        vec3  n  = normalize((cosM - sqrt(dm)) * dir - moonN);   // normal on near hemisphere
+        vec3  mz = -moonN;
+        vec3  mx = normalize(cross(north, mz));
+        vec3  my = cross(mz, mx);
+        vec2  mUV = 0.5 - vec2(dot(n, mx), dot(n, my)) * 0.5;  // *0.5+0.5 then 180° flip
+        float lit  = max(0.0, dot(n, sunN));
+        float limb = 0.35 + 0.65 * sqrt(max(0.0, dot(n, mz)));
+        c += POTATO_READ(moonTex, mUV, 0.0).rgb * ((lit * limb + 0.0015) * kMoonRadiance * cov) * moonH.rgb;
+    }
+    return c;
+}
+
+#include "lens_flare.glsl"   // lensFlare: the full sky's (noiseTex)
+// The Sun's lens flare over everything, a pure camera-optics artifact (sat_sky.frag's "Camera lens flares (post-tonemap)";
+// what stands in front of the Sun is not looked at). For a Sun over limbZ - 0.05.
+vec3 potatoFlare(float limbZ)
+{
+    float tanHF = tan(pc.fovYRad * 0.5), invTanHF2 = 1.0 / (tanHF * 2.0);
+    vec3  fragCamDir = mat3(pc.skyView) * enuDir, sunCam = mat3(pc.skyView) * normalize(sunDirENU.xyz);
+    if (sunCam.z >= -0.01) return vec3(0.0);
+    float above  = sunDirENU.w - limbZ;
+    vec2  fragUV = vec2(fragCamDir.x, -fragCamDir.y) * invTanHF2;
+    vec2  sunUV  = vec2(sunCam.x, -sunCam.y) / (-sunCam.z * tanHF * 2.0);
+    return lensFlare(fragUV, sunUV, 10.0 * clamp(above / 0.5, 0.0, 1.0), 2.0)
+         * vec3(1.4, 1.2, 0.9) * (clamp(above * 8.0, 0.0, 1.0) * 0.45);
+}
+#endif

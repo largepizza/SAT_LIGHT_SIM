@@ -132,34 +132,7 @@ vec4 tdGradNoised(vec3 x, ivec3 cellOff) {
     return vec4(v * 1.6, g * 1.6); // ~[-1, 1] like the value noise
 }
 
-// ── Observer-relative geometry, all without forming a 6.4e6-m coordinate ─────────────────────
-// q = point - (the observer's sea-level point), in the observer's ENU axes. The march builds it as
-// vec3(0, 0, hEye) + t * dir.
-
-// Height above the sea-level sphere. |p|^2 - R^2 = 2 R q.z + |q|^2, divided by |p| + R.
-float tdAltitude(vec3 q) {
-    float len = length(vec3(q.xy, R_EARTH + q.z));
-    return (2.0 * R_EARTH * q.z + dot(q, q)) / (len + R_EARTH);
-}
-
-// The point on the sea-level sphere below q, as an offset from the observer's sea-level point
-// (ENU axes). R*p/|p| - (0,0,R) with its z formed as -R |q.xy|^2 / ((R+q.z+|p|) |p|): exact.
-vec3 tdSphereOffset(vec3 q) {
-    float rz  = R_EARTH + q.z;
-    float len = length(vec3(q.xy, rz));
-    float s   = R_EARTH / len;
-    float r2  = dot(q.xy, q.xy);
-    return vec3(q.x * s, q.y * s, -R_EARTH * r2 / ((rz + len) * len));
-}
-
-// ECEF unit up at q.
-vec3 tdUpECEF(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ) {
-    return normalize(q.x * enuX + q.y * enuY + (R_EARTH + q.z) * enuZ);
-}
-
-vec2 tdUV(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ) {
-    return posToUV(q.x * enuX + q.y * enuY + (R_EARTH + q.z) * enuZ);
-}
+#include "terrain_geom.glsl"   // tdAltitude, tdSphereOffset, tdUpECEF, tdUV
 
 // The DEM texel coordinate of q (texel-centre convention), relative to the observer's texel from
 // the CPU, with the lon/lat offsets formed from the SMALL ECEF offset of q — no cancellation. The
@@ -860,36 +833,7 @@ float tdShadeLodM(float t, float pixAngle) { return max(3.0 * pixAngle * t, 0.25
 // and it was already evaluated once per march and taken as a plane round that point (terrainHeightLinEro).
 #include "terrain_clip.glsl"
 #ifdef TD_STREAM
-// ── The streamed ground (terrain_clip.glsl's TD_STREAM note) ──
-// The ground at q (m; below 0 in the sea) at the geometry LOD lodM: one lookup, the DEM's past the last level.
-float tsGround(sampler2D elevTex, sampler2D specTex, vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, float lodM) {
-    vec3  off = tdSphereOffset(q);
-    vec2  d   = tcPlane(off.x * enuX + off.y * enuY + off.z * enuZ);
-    float fade, h = 0.0;
-    int   j = tcLevelAt(d, lodM, fade);
-    if (j < kTcLevels) h = tcHeightAt(j, d);
-    if (j + 1 < kTcLevels) {
-        if (fade < 1.0) h = mix(tcHeightAt(j + 1, d), h, fade);
-    } else if (j >= kTcLevels || fade < 1.0) {
-        // (~600 km out, or a pixel of kilometres: the DEM itself and the water map's sea. tdDemAt's shores, coves, surge
-        // and pads are far under a pixel there, and its code was written out here at each of this function's ~14 calls.)
-        vec2  uv = tdUV(q, enuX, enuY, enuZ);
-        vec2  wm = textureLod(specTex, uv, 0.0).rg;
-        float hD = (wm.r > 0.5 && wm.g < 15.5 / 255.0) ? -1.0
-                 : max(0.0, textureLod(elevTex, uv, 0.0).r * kElevRange - kElevOffset);
-        h = j < kTcLevels ? mix(hD, h, fade) : hD;
-    }
-    return h;
-}
-// B at q, the slope turned to ECEF (tangent to the sphere there): xyz = the slope, w = the relief. share: streamed.
-vec4 tsSlope(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, float lodM, out float share) {
-    vec3  off = tdSphereOffset(q);
-    vec4  b   = tcSide(off.x * enuX + off.y * enuY + off.z * enuZ, lodM);
-    vec3  up  = tdUpECEF(q, enuX, enuY, enuZ);
-    float gU  = -(b.y * dot(tcAxE.xyz, up) + b.z * dot(tcAxN.xyz, up)) / max(dot(tcAxU.xyz, up), 0.5);
-    share = b.w;
-    return vec4(b.y * tcAxE.xyz + b.z * tcAxN.xyz + gU * tcAxU.xyz, b.x);
-}
+#include "terrain_ground.glsl"   // tsGround, tsSlope: the streamed ground
 #endif
 // The value octaves' height at q (A): every octave in LOD range, damped by the slope the erosion added, as baked.
 float tdClipH(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, float lodM) {

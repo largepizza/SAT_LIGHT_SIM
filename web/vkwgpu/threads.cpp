@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -24,6 +25,7 @@ extern "C" int emscripten_num_logical_cores(void)
     return n ? n.load() : 4;
 }
 
+EM_JS(void, vkw_who, (int n), { console.log('[threads] ' + n + ' at once: ' + new Error().stack.split('\n').slice(3, 14).map(s => s.trim().split(' (')[0]).join(' < ')); });
 extern "C" int __real_pthread_create(pthread_t *t, const pthread_attr_t *attr, void *(*fn)(void *), void *arg);
 extern "C" int __real_pthread_join(pthread_t t, void **out);
 extern "C" int __real_pthread_detach(pthread_t t);
@@ -97,6 +99,8 @@ extern "C" int __wrap_pthread_create(pthread_t *t, const pthread_attr_t *attr, v
     k = new Kept;
     k->fn = fn, k->arg = arg;
     pthread_t id;
+    static const bool tell = getenv("VKWGPU_THREADS") != nullptr; // who asks for the pool's last workers
+    if (static std::atomic<int> made{0}; ++made > 12 && tell) vkw_who(made.load());
     if (const int err = __real_pthread_create(&id, nullptr, live, k)) { delete k; return err; }
     std::lock_guard<std::mutex> l(lock);
     all[id] = k;

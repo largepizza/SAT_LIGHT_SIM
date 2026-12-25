@@ -1979,8 +1979,9 @@ struct CitySpritePC {
     float innerM, weight, twinkleRate, pixAng, startFootM;
     glm::vec4 lampMix;   // x = the place's LED share - 0.55 (the ground's offset at the regional mean), y = its cool-white share
                          // z = the lights mirrored in water (0 none, 1 with the direct ones, 2 this level for them alone), w = their innerM
+    glm::vec4 view{0.0f, 0.0f, 0.0f, -1.0f}; // the view's axis (ENU) and half angle; w < 0: no cull (city_sprites.comp)
 };
-static_assert(sizeof(CitySpritePC) == 80, "CitySpritePC must match city_sprites.comp");
+static_assert(sizeof(CitySpritePC) == 96, "CitySpritePC must match city_sprites.comp");
 
 // Launch pads drawn on the ground (2026-10-19; cloud_params.glsl PAD_MAX must match).
 static constexpr int kMaxPadsGpu = 12;
@@ -2395,8 +2396,16 @@ struct GpuCloudParams
     glm::vec4 eyeCamZ;
 };
 static_assert(sizeof(GpuCloudParams) == 12592, "GpuCloudParams layout mismatch");
-// sat_sky_minimal.frag declares only these two at their offsets (its SPIR-V budget): keep its CloudParamsSun in step.
+// sat_sky_minimal.frag declares only these four at their offsets (its SPIR-V budget): keep its CloudParamsSun in step.
 static_assert(offsetof(GpuCloudParams, skyScreenH) == 528, "sat_sky_minimal.frag CloudParamsSun.skyScreenH offset");
+static_assert(offsetof(GpuCloudParams, taaJitter) == 768, "sat_sky_minimal.frag CloudParamsSun.taaJitter offset");
+static_assert(offsetof(GpuCloudParams, cityLod) == 816, "sat_sky_minimal.frag CloudParamsSun.cityLod offset");
+static_assert(offsetof(GpuCloudParams, mwBasisRow0) == 112 && offsetof(GpuCloudParams, mwBasisRow2) == 144 &&
+                  offsetof(GpuCloudParams, dbgDisableMask) == 488 && offsetof(GpuCloudParams, skyScreenW) == 524 &&
+                  offsetof(GpuCloudParams, terrainShadowStrength) == 640 && offsetof(GpuCloudParams, cityLightsStrength) == 696 &&
+                  offsetof(GpuCloudParams, exposureScale) == 708 && offsetof(GpuCloudParams, moonMisc) == 800 && offsetof(GpuCloudParams, cityLod2) == 832 &&
+                  offsetof(GpuCloudParams, mwLook) == 12256 && offsetof(GpuCloudParams, mwLook2) == 12272,
+              "sat_sky_phone.frag CloudParamsPhone offsets");
 static_assert(offsetof(GpuCloudParams, surgeInfo) == 11168, "sat_sky_minimal.frag CloudParamsSun.surgeInfo offset");
 
 // ── Push constants for sat_orbit.comp ────────────────────────────────────────
@@ -5642,6 +5651,9 @@ private:
     void ensurePhoneSky(VulkanContext &ctx);
     const char *cloudMarchShader() const { return skyNc_ ? "shaders/cloud_march_nc.comp.spv" : "shaders/cloud_march.comp.spv"; }
     bool skyNc_ = false;
+    // ... and drawn by a small shader of its own (sat_sky_phone.frag, over potato_sky.comp's table) in place of sat_sky.frag's.
+    // SATLIGHTSIM_PHONE_SKY=0: the big one.
+    bool phoneSkyOn() const;
     // The composite draws only what can be seen from here (phoneComposite): nothing, the aurora and the airglow, or all.
     void phoneViewCone(glm::vec3 &axis, float &half) const;
     bool phoneBeamInView(const glm::vec3 &sat, const glm::vec3 &dir) const;
@@ -6307,6 +6319,25 @@ private:
     bool moonDescLegacy = false;
     void createMoonMap(VulkanContext &ctx, const std::vector<unsigned char> &legacy, int lw, int lh);
     void updateMoonDescriptor(VulkanContext &ctx, bool legacy);
+    // Potato's sky tables (potato_sky.comp; SatelliteSimCloudsV2.cpp): one small picture with the full sky's colours, read by
+    // sat_sky_minimal.frag at binding 15 (the city detail map's while any other sky is drawn). == include/potato_sky.glsl
+    static constexpr uint32_t kPotatoSkyW = 64, kPotatoSkyH = 166, kPotatoSkyRowA = 64;
+    VkImage potatoSkyImg = VK_NULL_HANDLE;
+    VmaAllocation potatoSkyMem = VK_NULL_HANDLE;
+    VkImageView potatoSkyView = VK_NULL_HANDLE;
+    VkSampler potatoSkySampler = VK_NULL_HANDLE;
+    VkDescriptorPool potatoSkyPool = VK_NULL_HANDLE;
+    VkDescriptorSet potatoSkySet = VK_NULL_HANDLE;
+    VkPipeline potatoSkyPipeline = VK_NULL_HANDLE;
+    bool potatoSkyBound = false;                 // binding 15 holds the table
+    std::vector<float> potatoSkyKey[2];          // what the sky rows / the rows under them were baked with
+    uint32_t potatoSkyBakes = 0;
+    bool ensurePotatoSky(VulkanContext &ctx);
+    void updatePotatoDescriptor(VulkanContext &ctx, bool potato);
+    bool cv2SunLutStale() const;
+    void recordSunLut(VkCommandBuffer cmd);
+    void recordPotatoSky(VkCommandBuffer cmd, VulkanContext &ctx, CloudMarchPC cpc);
+    void recordPotatoTable(VkCommandBuffer cmd, CloudMarchPC cpc);   // (its bake, once the frame's cloud parameters are filled)
     VkSampler moonSampler = VK_NULL_HANDLE;
     // Earth day texture (binding 3): 8K equirectangular colour map.
     VkImage earthDayImg = VK_NULL_HANDLE;
@@ -8371,6 +8402,8 @@ private:
     VkDescriptorSet flareBlurDescSet = VK_NULL_HANDLE;
     VkPipelineLayout flareBlurPipeLayout = VK_NULL_HANDLE;
     VkPipeline flareBlurPipeline = VK_NULL_HANDLE;
+    VkPipeline flareTwoPipe_[2] = {}; // a phone's: flare_blur_two.comp across, then down (one image read, the other written)
+    void writeFlareBlurSet(VulkanContext &ctx);
     // Stage 3 (composite): own tiny descriptor set — one COMBINED_IMAGE_SAMPLER binding
     // (flareScratchImg, sampled directly in VK_IMAGE_LAYOUT_GENERAL — legal, and this image is
     // small enough that skipping a layout-transition barrier costs nothing measurable). Targets
