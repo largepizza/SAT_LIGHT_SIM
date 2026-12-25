@@ -283,10 +283,14 @@ void main()
             vec2  dr   = vec2(0.8, 0.6) * (pc.gmst * 13713.0 * 6.0);   // m/s (an Earth radian is 13713 s)
             vec2  wN   = potatoWave(mix(textureLod(noiseTex, (wP + dr) * s0, 0.0), textureLod(noiseTex, (wP + dr) * (0.5 * s0), 0.0), fract(fw)));
             wN *= kWaveSlope * exp2(-kWaveFade * fw);
-            vec3  skyL = max(tabRow(0, mu).rgb - tabRow(4, mu).rgb * faceLit(mu), vec3(0.0));
+            vec4  L    = tabRow(0, mu);
+            vec3  skyL = max(L.rgb - tabRow(4, mu).rgb * faceLit(mu), vec3(0.0));
             // (far, the pixel holds every slope and all the glitter; near, the noise has its share, and sparkles past white lose theirs)
             float farK = smoothstep(0.0, 4.0, fw);
             surf  = potatoSea(up, dir, sunN, sunL.rgb * mix(1.2, cloud.surgeInfo.z, farK), skyL, mu, u, v, wN, mix(0.02, 0.075, farK));
+            // The Moon's path: sat_sky.frag's own lobe on these waves (L.w is the night's exposure x 0.12, nothing by day).
+            float moonK = L.w * moonDirENU.w * clamp(moonDirENU.z, 0.0, 1.0);
+            if (moonK > 0.0) surf += vec3(moonK * (0.006 / 0.12) * 5.093 * pow(max(dot(reflect(dir, normalize(up + vec3(wN, 0.0))), normalize(moonDirENU.xyz)), 0.0), 120.0));
             alpha = 0.5;
         } else {
             vec3  upE  = tdUpECEF(q, enuX, enuY, enuZ);
