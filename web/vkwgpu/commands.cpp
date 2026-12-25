@@ -1609,7 +1609,9 @@ struct VkSwapchainKHR_T
 };
 static WGPUSurface g_surface;
 static VkSwapchainKHR g_swapchain;
-// Phones: a frame is drawn straight into the canvas. The swapchain's own images cost a copy of the whole screen a frame:
+// Off unless VKWGPU_DIRECT_PRESENT is set: on the Galaxy S22 the whole screen flickered and showed the picture twice while
+// menus were open (no screenshot or recording has it), and with the copy it did not.
+// What it does, on phones: a frame is drawn straight into the canvas. The swapchain's own images cost a copy of the whole screen a frame:
 // the picture goes from the tiles to memory, back, and out again. The canvas's texture lives until this turn of the page's
 // loop ends, so it is taken when the commands that draw into it are handed over (nothing waits from there to the
 // present), and a frame that is handed over in pieces (g_slowFrame) keeps the copy.
@@ -1618,8 +1620,8 @@ namespace vkw
 static VkImage g_borrowed;
 static void borrowCanvas(uint32_t n, const VkCommandBuffer *cbs)
 {
-    static const bool off = getenv("VKWGPU_COPY_PRESENT") != nullptr;      // (a test: the copy)
-    if (off || g_borrowed || !g_swapchain) return;
+    static const bool on = getenv("VKWGPU_DIRECT_PRESENT") != nullptr;
+    if (!on || g_borrowed || !g_swapchain) return;
     const VkImage im = g_swapchain->images[g_swapchain->next];
     bool draws = false;
     for (uint32_t i = 0; i < n && !draws; ++i)

@@ -383,12 +383,12 @@ phone never compiled; undo with `knockout -<name>`.
 - **The sky's upscaler** (`sky_taa_fast.comp`, `-DTAA_FAST`): 5 reads of history for 9, 11 exponentials for 18. Its colour reaches the screen in the
   main pass's first draw together with the depth (`taa_restore_colour.frag`), not in a blit pass: a phone writes its tiles to memory and
   back once less.
-- **One main pass, no copies of the screen.** The exposure meter needs the finished picture without the interface, so the main pass used
+- **One main pass.** The exposure meter needs the finished picture without the interface, so the main pass used
   to end, the whole screen went to memory and back, and the interface was drawn in a second pass. A phone takes the meter eight times a
-  second and eases the exposure toward its last answer every frame (`meterDue_`). And a phone's frame is drawn into the canvas's own
-  texture (`borrowCanvas`, vkwgpu): taken when the commands are handed over, given back at the present, because it lives only until
-  this turn of the page's loop ends. A frame that waits between its passes (slow frames, `gpu passes`) keeps the copy.
-  `env=VKWGPU_COPY_PRESENT=1` keeps it always.
+  second and eases the exposure toward its last answer every frame (`meterDue_`). The finished frame is copied to the canvas, as on a
+  desktop. Drawing straight into the canvas's own texture (`borrowCanvas`, vkwgpu) saves that copy, but on the S22 the whole screen then
+  flickered and showed the picture twice while menus were open, in no screenshot or recording (one user's runs, 2026-12-25; full screen
+  came in with the same change, so the cause is likely, not proven). `env=VKWGPU_DIRECT_PRESENT=1` turns it on for a test.
 - **The gap between two frames.** Handed over when the last one was quite done, a frame left the GPU idle for 12 ms on the S22: the news of
   the end, this thread's encoding, the browser's copy of the commands. `gpu overlap on` hands it over when only
   the last PIECE of the one before is left (8 passes a piece, `flight.h`), and with `gpu align off` a frame that is late already does not
