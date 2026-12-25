@@ -299,15 +299,27 @@ to test the lab itself.
 
 ## A lost device: the flight recorder
 
-An S22 loses its device after about 2 s in one submit. Seen on 2026-12-24: a frame that was too heavy (clouds, first use, 2419 ms), and twice, in
-a view untouched at 95-220 ms a frame, one frame of ~2000 ms from nowhere. A frame's forty passes went over in one submit, so
-nothing named the pass. `vkwgpu/flight.h` does, on a phone: a frame goes over in pieces of 8 passes (`VKWGPU_PER`, 0 = in one), and the
-last 64 submits' passes are kept. When a submit runs for more than a second, or the device is lost, the log gets `flight:` lines, one a
+An S22 loses its device after about 2 s in one submit. Seen on 2026-12-24/25: a frame that was too heavy (clouds, first use, 2419 ms), and four
+times, in a view left alone at 45-95 ms a frame, one submit of ~2050 ms from nowhere: 126, 209, 240 and 768 s after loading. **The cause is
+not known.** With one pass a submit a page stood for 15 minutes, which at one loss in 5-6 minutes is luck in 7 of 100 cases. Not it, or not
+needed for it: the big sky (the small one's page was lost too), `potato_sky`, a certain frame number. Numbers written with writeBuffer and read by
+the next dispatches as uniforms were right in 44 million checks there.
+
+`vkwgpu/flight.h` names the pass, on a phone: a frame goes over in pieces of 8 passes (`VKWGPU_PER`, 0 = in one, `Module._vkw_per(n)` under
+way), and the last 64 submits' passes are kept. When a submit runs for more than a second, or the device is lost, the log gets `flight:` lines, one a
 submit: its frame, when it was done or `NOT DONE`, and each pass with its groups or vertices (`?` = the GPU decides). What was not done
 goes into the notes of a failed visit too. `VKWGPU_FLIGHT=<ms>` turns it on elsewhere, with that limit.
 
-Every loop in the shaders has a limit of 1048576 turns for the compiler's sake (`LOOP_CAP`). On a phone it is 16384 (`capLoops`, `VKWGPU_CAP`): a loop
-whose own end came out wrong would otherwise run a million turns in every pixel. No loop is known to have done so.
+Precautions, none shown to matter:
+
+- Every loop in the shaders has a limit of 1048576 turns for the compiler's sake (`LOOP_CAP`); on a phone 16384 (`capLoops`, `VKWGPU_CAP`). The only
+  loops over the satellites' lists step by 16384 entries a turn, so none ends early.
+- `glare_cluster` and `water_points` step by a constant: `gl_NumWorkGroups` is a uniform here, and 0 would be no step at all.
+- The loops over bit masks in the phone's `sat_occlusion_light_keep` and `sat_orbit_near` are counted.
+- Push blocks and indirect counts go to one of three buffers in turn (`VKWGPU_RINGS`).
+
+After a loss a visitor gets **Start again**, which goes over `page/again.html`: next to nothing for 6 s (and while offline), so that the old page's
+gigabyte is gone first. An S22's tab died 18 s into a start right on top of a lost page.
 
 ## The ground
 
