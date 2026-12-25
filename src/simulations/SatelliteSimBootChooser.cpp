@@ -298,7 +298,7 @@ void SatelliteSim::webHoldMode(VulkanContext &ctx)
         }
         vkwWarm(want, 0);
         ensureFullSkyPipelines(ctx);
-        if (skyTaaTilePipes[3] == VK_NULL_HANDLE)
+        if (skyTaaTilePipes[3] == VK_NULL_HANDLE && !phoneSkyOn())
             createSkyTaaTilePipelines(ctx); // (first: the longest compile is one of these)
         if (want == kWarmFull)
         {

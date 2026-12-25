@@ -208,9 +208,9 @@ own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A 
   35 MB. The page drops a file 1 s after its last reader, so each lookup used to fetch and unpack 28 MB again.
 - **The start** works beside the page's thread where it can: the Earthshine tables from `main()` on, the Kessler world after the
   first frame (as after a player's breakup). No pipeline-cache file: its key read every shader, 17 MB, twice.
-- **Asking for a pipeline early never waits** (`vkwReady`): it builds beside the page also after the first frame. The open sky's
-  shaders and the satellites' surroundings (`SatEnvProbes`) are the warm-up's last round, behind the running app: built on the spot they
-  held one frame of a first visit for 1.0-1.4 s on a PC (2.4 s on the S22), and the first look at a satellite for 2.2-6 s. A shader
+- **Asking for a pipeline early never waits** (`vkwReady`): it builds beside the page also after the first frame. The satellites'
+  surroundings (`SatEnvProbes`) are the warm-up's last round, behind the running app: built on the spot they held the first look at
+  a satellite for 2.2-6 s. A shader
   in no round counts as there (`webPipelineMade`), so what a phone's mode draws with has to be in one.
 - **Every step has a name on the loading screen**; a new slow step in `init` needs its own `bootStatus`.
 - `files.js` fetches ahead in the order of `first.json`; two lanes take the small files alone, or 400 of them wait behind the maps.
@@ -230,6 +230,12 @@ On a cable, with USB debugging on: `node web/tools/serve.js`, `adb reverse tcp:8
 Chrome. The server listens to this computer only; an address after the port makes it listen on a network, where a phone would
 refuse WebGPU without https. `chrome://inspect` on the computer shows the phone's console. A site online: README.md, "Publish".
 
+## The phone as a test bench
+
+`gpu` (a harness command, browser only: a phone has no timestamps) measures with the browser's clock: `gpu time [frames=]` whole frames, `gpu passes
+[frames=]` each pass by itself, `gpu skip <parts of shader names>` leaves shaders out until `gpu skip none`. `gpu_reference_ms` and `gpu_memory_ms` are fixed
+pieces of work (arithmetic; a copy of 64 MB): two samples compare only where these agree, as a warm phone lowers its clocks.
+
 ## The picture
 
 - **Points of light** are drawn in the eye's pixels. A phone's pixel is ~0.63 arcmin at 30 cm, a monitor's ~1.5 at 60 cm:
@@ -240,28 +246,37 @@ refuse WebGPU without https. `chrome://inspect` on the computer shows the phone'
   1.02. Anything new that is a size in pixels takes `pxScale()`.
 - **City sprites** would cover the city 2.3^2 times over: 1/2.3 of them stand, each at 1/2.3 of its light
   (`city_sprites.comp`). Los Angeles' ground is then 9% brighter than at scale 1 (57% without).
-- **The background** renders at `display.render_scale` (0.4 in Planetarium's row, 0.25 - 0.5 automatic) into images of 65%
+- **The background** renders at `display.render_scale` (0.25 - 0.5 automatic, from the lowest up; 0.4 with it off) into images of 65%
   of the screen (`skyTaaOutWanted`: 1.5 / 2.3), where the temporal resolve works, and is stretched to the screen; points, glare and the interface have every
   pixel. A step of the scale moves a viewport: nothing is made again.
 - **Automatic resolution** (`updatePhoneResolution`): the median GPU time of 24 frames (or of 1.5 s, at least 5) against 80% of the frame at 30 fps.
   Without GPU timers the browser's is the time from a submit to its end, less what waited before it (`vkw_gpu_ms`). A
-  step up that has to be taken back doubles the wait before the next try. At the lowest scale and still over: the satellites'
+  step up that has to be taken back doubles the wait before the next try. One frame over 500 ms and it is at the lowest at once: a
+  driver ends a job of about two seconds, and the device with it. While frames take over 200 ms, or use new shaders, each pass is
+  a job of its own (`web/vkwgpu/commands.cpp`). At the lowest scale and still over: the satellites'
   positions every second frame.
 - **Field of view**: the setting is the SHORTER side's. A turn of the phone keeps the focal length in pixels, so nothing
   changes size; upright, the long side shows more. Every view that sets `camera.fovYDeg` goes through `viewFov()`.
 - **Shaders without the clouds** (`-DSKY_NO_CLOUDS`, `skyNoClouds()`): the big sky, the half-size composite. The same picture (block means
   within the noise of two captures of one shader, eight views), 5-22% less sky time on an RTX 3070 Ti; compiling
   takes as long (17-33 s against 19-35 on one PC under load, 3 of each). New cloud code in `sat_sky.frag` or
-  `cloud_march.comp` goes inside `#ifndef SKY_NO_CLOUDS`; what is drawn without clouds must not. In the browser a phone has
-  two sky shaders (`skyTilesEnabled`): the big one, and the open sky's, a third of it, which joins when the browser has made
-  it (`vkwReady`; nothing waits). Whether an Adreno gains from it is for a phone to say: `env=SATLIGHTSIM_NO_SKY_TILES=1`
-  is without, `env=SATLIGHTSIM_SKY_TILES_ALL=1` has the sea's and the land's too. `boot.js` renames `warm.json`'s and
+  `cloud_march.comp` goes inside `#ifndef SKY_NO_CLOUDS`; what is drawn without clouds must not. `boot.js` renames `warm.json`'s and
   `first.json`'s lines.
+- **A phone's Planetarium has a sky shader of its own** (`phoneSkyOn`, `sat_sky_phone.frag`: 56 KB as WGSL against 570). It marches
+  nothing: the sky, the haze, the light on the ground and the sea are reads of the table Potato has too (`potato_sky.comp`:
+  render-pipeline.md, "Potato's sky"), the ground is the raster's distance with the streamed heights, pictures and streets.
+  No haze volume is made for it and no sky tiles. What `sat_sky.frag` learns to draw has to be added there as well.
+  `env=SATLIGHTSIM_PHONE_SKY=0` draws the big one.
+- **The beams' lines** (`SatelliteSimPhoneBeams.cpp`, `beam_lines.vert`) are quads onto the half-size composite; `cloud_march.comp` loops
+  over the beams in every texel everywhere else. The aurora and the beams in one shader took 105-120 ms on the S22, apart 8 and 9.
+  They show with their own slider up or the shafts' at 0 (`phoneBeamsShown`).
+- **The satellites' shadows on themselves** (`sat_occlusion_light.comp -DOCC_KEEP`): a quarter of the satellites a frame; the others keep the
+  share of their light that got past their parts, for at most 12 frames, and all are new after a jump.
 - **What costs a phone** (an S22, `trace=2`, ms a pass, S22_run16): the composite 97-341, the sky 152, the orbit pass 52, the haze volume 45,
   34 for an engine-light pass with no engine in sight, 15 weather dispatches of 7. A pass costs 3-4 ms there whatever it
   does, so a pass first asks whether anything of it can show:
   - The composite (`phoneComposite`): nothing by day away from beams (its targets are cleared once), the aurora and the airglow alone
-    (`cloud_march_nc_glow`, a third of the shader) at night, the whole of it with a beam or a fireball in the view.
+    (`cloud_march_nc_glow`, a third of the shader) at night, the whole of it with a breakup's dust or a fireball in the view.
   - Engine lights: a scissor round the plumes (`phoneLightRect`), no pass with none in the view. City lights: `phoneCityLevel`,
     none by day, from high up, or where the night map is dark that far round. The weather map without clouds
     (`recordHazeWeather`): level 3 alone, every 2 min of sim time or after a jump. Not nothing: the air's haze reads that level

@@ -473,7 +473,7 @@ Two stand-in fragment shaders, both bound through **`skyBgPipeLayout` / `skyDesc
 
 | Tier | Bit | Pipeline | Shader | Notes |
 |---|---|---|---|---|
-| **Potato** | `262144` | `skyBgMinimalPipeline` | `shaders/sat_sky_minimal.frag` (own file, ~370 lines; the Sept-2026 shader + only what today's bindings and depth require: the weather cube at binding 7, the unified depth, and its own DEM-only eye height, `minimalEyeHeight`) | closed-form analytic atmosphere (Kasten-Young airmass, one 32-tap arithmetic loop — no raymarch), day/night textures (the cities are the night map alone since 2026-11-21: no city-detail textures, terrain.md), one flat drifting cloud shell w/ terminator lighting, cheap ocean (1 noise-tap slope + Fresnel + Blinn glint), textured moon, verbatim `lensFlare()`. **~60 FPS.** No Milky Way / volumetric clouds / aurora / airglow / real ocean waves — those don't fit the GCN1 occupancy ceiling (~31–32 KB SPV; the Milky Way's `atan2`/`asin` + panorama fetch is the specific thing that broke it). |
+| **Potato** | `262144` | `skyBgMinimalPipeline` | `shaders/sat_sky_minimal.frag` (own file, ~370 lines; the Sept-2026 shader + only what today's bindings and depth require: the weather cube at binding 7, the unified depth, and its own DEM-only eye height, `minimalEyeHeight`) | the sky's colours read from a small baked table (2026-12-24, "Potato's sky" below; no raymarch), day/night textures (the cities are the night map alone since 2026-11-21: no city-detail textures, terrain.md), one flat drifting cloud shell w/ terminator lighting, cheap ocean (1 noise-tap slope + Fresnel + Blinn glint), textured moon, verbatim `lensFlare()`. **~60 FPS.** No Milky Way / volumetric clouds / aurora / airglow / real ocean waves — those don't fit the GCN1 occupancy ceiling (~31–32 KB SPV; the Milky Way's `atan2`/`asin` + panorama fetch is the specific thing that broke it). |
 | **SKY_LITE** | `524288` | `skyBgLitePipeline` | `sat_sky.frag` **recompiled with `-DSKY_LITE`** → `sat_sky_lite.frag.spv` (2nd `add_custom_command` in CMakeLists) | `#ifdef SKY_LITE` cuts inside the real shader: (2026-10-06) every v1.2 ground feature — the terrain march (`dbgSkipTerrain()` is constant true), close-up materials and terrain debug views, the sea's sky-reflection march (`dbgSkipOceanRefl()` constant true) and shore, the beam ground spots, the whole procedural city (layout, glitter, roads, farms, beaches, roof PV, solar parks: the city light sprites carry the cities at night over a dim glow of the night map (`LITE_CITY_GLOW`), and the tiled DAY detail texture by day; the tiled NIGHT detail texture is not compiled in since 2026-11-22); the satellite meshes ARE composited since 2026-11-21 (issue_20261121_160405; satellites.md "Meshes on Planetarium": no env probes, sharp reflections or pad structures there, `kNoEnvBits`); and since 2026-09: Milky Way block, 64-bin satellite sky-glow loop, the flat cloud layers (`evalCloudLayer` and its loop: `1→0` until 2026-11-22, none since: the preset's coverage is 0), the 3×3 `cloudTargetA/B` rgb blur → single tap, aurora surface glow (`auroraGlowAt` on terrain+ocean), zenith-ambient `N_ZT` 4→2, and the per-atmosphere-step **green/sodium airglow** (two `warpPerlin3` masks/step — the dominant cost) — city-glow upwelling KEPT but only on the first 3 march steps (since 2026-10-21 the bands come back in CLOSED FORM, after the loop, since 2026-11-21 at the full sky's mean level, green + sodium: terrain.md "Airglow in Planetarium"; the column along the ray from the tangent height / zenith angle at the shell, no noise — the night limb's horizon line from orbit, +3 KB of SPIR-V; a ray down onto the Earth keeps its crossing only near the limb, cos Z at the shell 0.18-0.32: the whole night disc read faintly green from orbit). **2 FPS → ~55 FPS** on the target. |
 
 **Keep these tiers protected (2026-10-06).** `sat_sky_lite.frag.spv` had grown 142 KB (v1.1.0) → 567 KB and
@@ -636,6 +636,17 @@ persisted int indices); `kGraphicsPresetNames` and the preset-row UI list it fir
 
 `skyLowResPipeline` (renderScale < 1.0 prepass) is **not** given a lite/minimal variant: Potato forces
 `renderScale = 1.0`, and Planetarium draws the full shader.
+
+### Potato's sky (2026-12-24)
+
+`potato_sky.comp` runs the full sky's own air (single and multiple scattering, ozone, city glow, airglow), exposure, white balance
+and tonemap into one 64 x 166 RGBA16F picture (84 KB; rows in `include/potato_sky.glsl`): the sky by azimuth from the Sun and
+elevation, the air in front of the ground by distance, the light on land, sea and the flat cloud deck. `recordPotatoSky` bakes it only
+when what it shows moved by a visible amount (`recordPotatoTable`'s keys), the sky's and the ground's half apart; a still view pays a
+texture read or two a pixel. `sat_sky_minimal.frag` reads it at binding 15 of the sky's set (the city detail map for every other sky), and so
+does a phone's Planetarium (`sat_sky_phone.frag`, web/MOBILE.md "The picture"). Against the full sky without clouds, 512 views: the
+sky's mean colour difference 1 dE (the closed form before it: 22). `airMarch` there is kept in step with `sky_ap.comp`, `finish()` with
+`sat_sky.frag`'s tonemap block. Below 100% render scale the full sky shader draws Potato and marches its own air.
 
 ### Planetarium is Low without the clouds (2026-12-23)
 

@@ -591,6 +591,11 @@ sat_add_shader(${SKY_TAA_TERRAIN_CLIP_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "
 set(SKY_TAA_MIXED_CLIP_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc_mixed_clip.frag.spv")
 sat_add_shader(${SKY_TAA_MIXED_CLIP_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_AP_ONLY + SKY_NO_CLOUDS variant)"
                DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX -DSKY_AP_ONLY -DSKY_NO_CLOUDS)
+# ... and drawn there by a small shader of its own (SatelliteSim::phoneSkyOn), with the terrain's textures and without.
+set(SKY_PHONE_CLIP_SPV "${SHADER_OUT_DIR}/sat_sky_phone_clip.frag.spv")
+sat_add_shader(${SKY_PHONE_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky_phone.frag" "Compiling shader: sat_sky_phone.frag (TD_CLIPMAP variant)"
+               DEFINES -DTD_CLIPMAP)
+list(APPEND SPV_FILES ${SKY_PHONE_CLIP_SPV})
 list(APPEND SPV_FILES ${SKY_TAA_CLIP_NC_SPV} ${SKY_TAA_NC_SPV} ${SKY_TAA_ONLY_NC_SPV} ${SKY_TAA_OCEAN_NC_SPV} ${SKY_TAA_TERRAIN_CLIP_NC_SPV} ${SKY_TAA_MIXED_CLIP_NC_SPV})
 set(SKY_AP_NC_SPV "${SHADER_OUT_DIR}/sky_ap_nc.comp.spv")
 sat_add_shader(${SKY_AP_NC_SPV} "${SHADER_SRC_DIR}/sky_ap.comp" "Compiling shader: sky_ap.comp (SKY_NO_CLOUDS variant)"
@@ -603,6 +608,10 @@ set(CLOUD_MARCH_GLOW_SPV "${SHADER_OUT_DIR}/cloud_march_nc_glow.comp.spv")   # (
 sat_add_shader(${CLOUD_MARCH_GLOW_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS + GLOW_ONLY variant)"
                DEFINES -DSKY_NO_CLOUDS -DGLOW_ONLY)
 list(APPEND SPV_FILES ${CLOUD_MARCH_NC_SPV} ${CLOUD_MARCH_GLOW_SPV})
+set(SAT_OCC_KEEP_SPV "${SHADER_OUT_DIR}/sat_occlusion_light_keep.comp.spv")   # (a phone: a quarter of the satellites a frame)
+sat_add_shader(${SAT_OCC_KEEP_SPV} "${SHADER_SRC_DIR}/sat_occlusion_light.comp" "Compiling shader: sat_occlusion_light.comp (OCC_KEEP variant)"
+               DEFINES -DOCC_KEEP)
+list(APPEND SPV_FILES ${SAT_OCC_KEEP_SPV})
 
 # The scene meshes' G-buffer pass: sat_mesh.frag -DMESH_GBUF_PASS (SatMeshRenderer, the deferred mesh pipeline).
 foreach(MESH_VARIANT gbuf)

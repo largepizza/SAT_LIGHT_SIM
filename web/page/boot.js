@@ -1,7 +1,7 @@
 // Gets a WebGPU device, then starts the app. Query parameters (testing): cmds = a harness script's text,
 // size = WxH, args = extra command-line arguments separated by commas, test = report to the test server,
 // trace = 1 | 2 (web/vkwgpu/internal.h, vkw_trace), phone = 0 | 1 (page/diag.js), nobc = 1, hide = feature,..., limits =
-// name:number,..., earthtest = 1 (page/earthtest.js), heap = MB, workers = N, prewarm = N, maps = 0 (another device's limits: web/MOBILE.md, "Memory").
+// name:number,..., earthtest = 1 (page/earthtest.js), lab = haze (page/hazelab.js), heap = MB, workers = N, prewarm = N, maps = 0 (another device's limits: web/MOBILE.md, "Memory").
 // Whether a field 66,560 bytes into a storage buffer is read from there. Qualcomm's driver (Galaxy S22) keeps 16 bits of a
 // field's position and reads it at byte 1,024: a satellite type's surface count came out as a billion, and the GPU hung.
 const readsFarFields = async device => {
@@ -48,7 +48,7 @@ const oneCopy = async () => {
   await Diag.ask();       // (page/diag.js: what became of the last visit, if it did not end well)
   Diag.begin();
   const q = new URLSearchParams(location.search), note = document.getElementById('note'), canvas = document.getElementById('canvas');
-  const test = q.has('test') || q.has('earthtest');
+  const test = q.has('test') || q.has('earthtest') || q.has('lab');
   Error.stackTraceLimit = 60;
   const post = (path, body) => fetch(path, { method: 'POST', body, keepalive: false }).catch(() => {});
   let logQ = [], logT = 0;
@@ -119,7 +119,12 @@ const oneCopy = async () => {
     device = await ask(async () => (tries++ ? await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) : adapter).requestDevice(get));
   } catch (e) { return fail('WebGPU did not start: ' + e.message + '\nIf it does not start again, restart the browser.', true); }
   // ?earthtest=1: every link from the elevation to the picture, checked and logged (page/earthtest.js)
-  const earth = q.has('earthtest') && await import('./earthtest.js').then(m => (q.set('cmds', m.SCRIPT), m.default(device, s => console.log(s))));
+  let earth = q.has('earthtest') && await import('./earthtest.js').then(m => (q.set('cmds', m.SCRIPT), m.default(device, s => console.log(s))));
+  // ?lab=haze: what a device makes of the haze volume (page/hazelab.js). With ?live or ?cmds it only stands ready (window.hazeLab).
+  if (q.get('lab') === 'haze') {
+    const m = await import('./hazelab.js'), lab = m.default(device, s => console.log(s));
+    if (!q.has('live') && !q.has('cmds')) q.set('cmds', m.SCRIPT), earth = lab;
+  }
   const farFields = q.has('far') ? q.get('far') !== '0' : !await readsFarFields(device).catch(() => true);     // ?far=1: a phone's way, on a desktop
   if (farFields) console.log('storage buffers: fields past 64 KB are read by index');
   let nErr = 0, waitSince = 0, waitNote = false;
@@ -140,11 +145,11 @@ const oneCopy = async () => {
   else if (q.has('cmds')) args.push('--script', '/run/script.satcmd', '--out', '/run/out', '--window', size ? size[0] : earth ? `${innerWidth}x${innerHeight}` : '1280x720');
   const index = await (await fetch('files.json')).json();
   let first = q.get('first') === '0' ? [] : await fetch('first.json').then(r => r.ok ? r.json() : []).catch(() => []);
-  // A phone's sky and composite are the ones without the clouds' part (SatelliteSim::skyNoClouds); two shaders for the whole sky (skyTilesEnabled).
+  // A phone's sky is one small shader of its own (SatelliteSim::phoneSkyOn), without the haze's volume; its composite the one without the clouds' part (skyNoClouds).
   // The composite is two there: what is needed at night, and the whole of it (phoneComposite); so is the orbit pass (phoneOrbitDispatch).
   const phoneShader = n => n.includes('cloud_march.') ? [n.replace('march.', 'march_nc_glow.'), n.replace('march.', 'march_nc.')]
-    : n.includes('sat_orbit.') ? [n.replace('sat_orbit.', 'sat_orbit_near.'), n.replace('sat_orbit.', 'sat_near.')] : n.replace('sat_sky_taa', 'sat_sky_taa_nc').replace('sky_ap.', 'sky_ap_nc.');
-  if (Sat.phone) first = first.filter(f => !/sat_sky_taa_(terrain|ocean)/.test(f)).flatMap(phoneShader);
+    : n.includes('sat_orbit.') ? [n.replace('sat_orbit.', 'sat_orbit_near.'), n.replace('sat_orbit.', 'sat_near.')] : /sat_sky_taa_(terrain|ocean|only)|sky_ap\./.test(n) ? [] : n.replace('sat_sky_taa', 'sat_sky_phone');
+  if (Sat.phone) first = first.flatMap(phoneShader);
   const sent = new Map();     // output files already sent: live runs send each batch's own
   // Live tests (web/tools/live.js): each batch goes into the harness's inbox, its captures and answer go back.
   const again = [];
@@ -211,11 +216,11 @@ const oneCopy = async () => {
     let rounds = JSON.parse(textures < 23 ? text.replace(/_clip(?=\.(comp|frag))/g, '') : text);
     // A phone compiles ahead what its two modes draw with: no clouds, no photo mode (they wait until they are asked for),
     // nor the shader an Adreno refuses (SatelliteSim.cpp, occHeavyPipeline).
-    // The open sky's shader and its tiles (skyTilesEnabled), then the satellites' surroundings (SatEnvProbes) come behind the
-    // running app: the fourth round. Nothing waits for it, but a shader in no round counts as there: its first use holds the frame.
+    // The satellites' surroundings (SatEnvProbes) come behind the running app: the fourth round. Nothing waits for it, but a
+    // shader in no round counts as there: its first use holds the frame.
     if (Sat.phone) {
-      const sky = rounds.slice(1).flat().filter(l => /sat_sky_taa_only|sky_tile|sat_sky_env|env_probe/.test(l.split(' ')[0]));
-      rounds = [...rounds.slice(0, 2).map(r => r.filter(l => !/sensor|cloud_(noise|warp)|sat_occlusion_heavy|sat_sky_lite|sky_tile/.test(l.split(' ')[0]))), [], sky]
+      const env = rounds.slice(1).flat().filter(l => /sat_sky_env|env_probe/.test(l.split(' ')[0]));
+      rounds = [...rounds.slice(0, 2).map(r => r.filter(l => !/sensor|cloud_(noise|warp)|sat_occlusion_heavy|sat_sky_lite|sky_tile/.test(l.split(' ')[0]))), [], env]
         .map(r => r.flatMap(phoneShader));
     }
     const rank = new Map();
@@ -263,7 +268,7 @@ const oneCopy = async () => {
       Diag.step('start');
       if (Sat.safe) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=2';
       if (earth) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=1', M.ENV.SATLIGHTSIM_GROUND_CHECK = '0';
-      for (const e of (q.get('env') || '').split(',').filter(Boolean)) { const [k, ...v] = e.split('='); M.ENV[k] = v.length ? v.join('=') : '1'; }
+      for (const e of q.getAll('env').join(',').split(',').filter(Boolean)) { const [k, ...v] = e.split('='); M.ENV[k] = v.length ? v.join('=') : '1'; }
       M.webFiles.mount('/app', index, over);
       M.webFiles.ahead('/app', first);
       FS.mkdirTree('/user');

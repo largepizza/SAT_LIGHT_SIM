@@ -333,7 +333,9 @@ void main()
             shDSky = shD;
         }
         vec2 nrm = skyApNorm(obsPos, dir, tSl);
-        vec3 apAdd = skyMsOn ? msS : skyShadow * (BETA_R * shR + vec3(BETA_M * shM));
+        // One of the two is on, the other 0: a sum, not `skyMsOn ? msS : ...`. A Galaxy S22's driver (Adreno 7xx, 2026-12) compiles
+        // that choice wrongly in this shader: msS became 0 in half the tiles, along rings (web/MOBILE.md, "The rings").
+        vec3 apAdd = msS + skyShadow * (BETA_R * shR + vec3(BETA_M * shM));
         apWrite(g, z, accumR, accumM, apAdd, accumCity,
                 odR_cam, odM_cam, airG, airS, nrm);
         // Slice 0 (the ray's start, no air yet) takes slice 1's values per unit of air: a near surface multiplies them
