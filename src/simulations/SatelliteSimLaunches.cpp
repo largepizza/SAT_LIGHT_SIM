@@ -7420,6 +7420,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     }
     if (on)
     {
+        FPROF_SCOPE("launch.write");
         // A batch's records are rewritten together, when due: never written, 20 s of sim time since, or a retiree's
         // re-entry passed. Idle batches cost nothing. The write budget runs round-robin from a moving start.
         uint32_t nT = 0, nR = 0;

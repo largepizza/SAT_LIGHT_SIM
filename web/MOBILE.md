@@ -142,9 +142,13 @@ settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed ter
   start instead of 768, 22 workers instead of 36 (the first frame asks for 19 at once: with 14 it logged "thread pool is exhausted", and a burst that is
   joined while a worker is missing never ends), 4 threads a burst instead of 8, 2 pipelines compiled at a time.
 - **The phone's own maps** (`tools/phone_maps.py`, part of `build.py`; nothing committed): `phone/` lies over the app's files on a
-  phone, one mip level smaller (elevation 7,500 wide: the streamed tiles have the detail); `phone.astc/` over that on a device
-  without BC textures. The ASTC set needs `pip install astc-encoder-py archspec`. Streamed pictures of the ground are packed
-  while running, BC7 or ASTC 4x4 (`SatelliteSimGroundImagery.cpp`: `giBc7`, `astcBlock`). The S22 has BC.
+  phone, one mip level smaller (elevation 7,500 wide: the streamed tiles have the detail); `phone.astc/` over that, the
+  compressed ones in ASTC 4x4: nearly every phone has it (the S22 has both, and read the BC7 set until 2026-12-25). Decoded, the two differ
+  by 0.07 - 1.2 of 255 on average, 42 at most (day map 52 dB, night map 55, the city lights' detail 42). The pack holds no second BC
+  set for phones (`pack.py`): one with BC alone takes the app's own full-size files, 3 - 4 times the texture memory of these maps, and
+  a device with neither the small `.jpg` ones. The ASTC set needs `pip install astc-encoder-py archspec`; without it the pack keeps the
+  phone's BC files and the full pictures, and is over itch.io's size. Streamed pictures of the ground are packed while running, BC7
+  where there is BC, else ASTC (`SatelliteSimGroundImagery.cpp`: `giBc7`, `astcBlock`).
 - **Reserving is using** in wasm: no memory is only address space. A `reserve()` for the worst case is a leak here (Kessler's
   5 million pieces were 560 MB). `satOrbits`, the pool and the staging buffers grow by what is asked for.
 - **A table the shaders read is not kept on the CPU** (occlusion masks: file, map, types, shadow copy were four of them).
@@ -280,9 +284,12 @@ phone never compiled; undo with `knockout -<name>`.
   passed. While the view moves one texel in four marches the shadow and shares it with its neighbours (`SD_WEB` only: `TD_STREAM` is on
   for Windows too, so it does not say "browser"). Above 60 km the depth takes the smooth Earth.
 - **A still view keeps its sky** (`skyHold_`): the small sky's colours are a function of eye, view, Sun, exposure and its table. Once the
-  upscaler has seen 48 frames of a view, the ground's raster, the sky, the airglow and the upscaler run every eighth frame, or when the Sun
-  moved 3e-4 rad, the exposure 0.4%, or the table was baked. Satellites, stars, lights and the interface are drawn over the kept
-  picture every frame. Not with an aurora, a beam or a plume in the view. The resolution control leaves such frames out.
+  upscaler has seen 48 frames of a view, the ground's raster, the sky, the airglow and the upscaler run at least every eighth frame; satellites,
+  stars, lights and the interface are drawn over the kept picture every frame. Still is the picture, not only the camera: drawn every
+  frame with a clock faster than real, with the gyroscope on, with an aurora, a beam or a plume in the view; at once when a level of the
+  ground is done, the table was baked, the Sun moved 3e-4 rad or the exposure 0.1%; and before the waves (6 m/s) have drifted a
+  quarter of the nearest sea's pixel, which is every frame near the ground, every second at 900 m and every eighth from about 10 km up.
+  `state.sky_kept` counts both. The resolution control leaves the kept frames out. A moving view gains nothing: measure it by itself.
 - **The aurora and the airglow** (`cloud_march_nc_glow`): the march's cost is the aurora's, also with none there. `phoneAuroraInView()` asks
   every 20 s of sky time, and whenever the oval or the eye moves, whether the oval (3 degrees wider, plus its ripple) can reach the view
   (0.2 rad wider); without it the pass keeps to the airglow, which reads its red layer at 25 corners of a 16 x 16 group. Down to
@@ -303,9 +310,10 @@ phone never compiled; undo with `knockout -<name>`.
   this turn of the page's loop ends. A frame that waits between its passes (slow frames, `gpu passes`) keeps the copy.
   `env=VKWGPU_COPY_PRESENT=1` keeps it always.
 - **The gap between two frames.** Handed over when the last one was quite done, a frame left the GPU idle for 12 ms on the S22: the news of
-  the end, this thread's encoding, the browser's copy of the commands. It goes over when only the last PIECE of the one before is left
-  (8 passes a piece, `flight.h`). And a frame that is late already does not wait for the display's next one: 36 ms of work took 50 on a 60 Hz
-  screen. `gpu overlap off`, `gpu align on` bring both back in a running page.
+  the end, this thread's encoding, the browser's copy of the commands. `gpu overlap on` hands it over when only
+  the last PIECE of the one before is left (8 passes a piece, `flight.h`), and with `gpu align off` a frame that is late already does not
+  wait for the display's next one (36 ms of work took 50 on a 60 Hz screen). Both are off until an S22 has run them long enough: they
+  change when work reaches a driver that loses its device now and then.
 - **Uploads**: one `writeBuffer` a submit for all small ones (`vkwgpu`'s stage buffer).
 - **A pass that takes a phone past ~2 s loses the device.** The layer cuts the sky into bands after a frame over 200 ms (`inBands`), each its own
   submit.

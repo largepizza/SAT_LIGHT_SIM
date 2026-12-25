@@ -21,8 +21,9 @@ from concurrent.futures import ProcessPoolExecutor
 PART = 20 << 20
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOCAL_ONLY = ("test_noise/",)
-# The maps as pictures, for a device with neither BC nor ASTC textures: WebGPU has none. Left out (36 MB) where the other two
-# forms are there (phone.astc/: web/tools/phone_maps.py, with its encoder installed).
+# The maps are there as BC (the app's own), as ASTC one level smaller (phone.astc/: web/tools/phone_maps.py, with its encoder
+# installed) and as small pictures (phone/*.jpg, 4 MB) for a device with neither. Left out where all three are: the full
+# pictures (31 MB), and the phone's BC files (17 MB): a phone without ASTC takes the app's own.
 BLOCKS = {"8k_earth_daymap.jpg": "bc7", "8k_earth_nightmap.jpg": "bc7", "8k_earth_clouds.jpg": "bc4", "city_day_detail.jpg": "bc7",
           "city_night_detail.jpg": "bc7", "planet_maps.rgba8": "bc7"}
 FORMAT = "deflate-raw"                                                      # another one here packs everything anew
@@ -57,8 +58,9 @@ def main():
     for f, ext in BLOCKS.items():
         other = "assets/textures/" + f.rsplit(".", 1)[0] + "." + ext
         if other in sources and "phone.astc/" + other in sources:
-            for folder in ("", "phone/"):
-                sources.pop(folder + "assets/textures/" + f, None)
+            sources.pop("assets/textures/" + f, None)
+    for k in [k for k in sources if k.startswith("phone.astc/")]:
+        sources.pop("phone/" + k[len("phone.astc/"):], None)
     if not any(k.startswith("phone.astc/") for k in sources):
         print("pack: no maps in ASTC (pip install astc-encoder-py archspec, then web/tools/build.py --only files): phones without BC get the .jpg ones")
     if not os.path.exists(os.path.join(HERE, "..", "fonts", "ui.ttf")):

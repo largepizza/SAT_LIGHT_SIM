@@ -3896,15 +3896,28 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             const bool sameView = sceneDepthStillAt >= 0.0 && !moved && key == sceneDepthStillKey;
             const int comp = phoneSkyOn() ? phoneComposite() : 2;
             const float expo = std::max(cpNow.exposureScale, 1e-9f);
+            // Still is the PICTURE, not only the camera. The waves drift downwind (kWaveDrift): kept until they have gone a quarter
+            // of the nearest sea's pixel, which near the ground is every frame drawn and from 10 km up every eighth. A clock faster
+            // than real, a gyroscope that is on, an exposure or a table on its way: drawn every frame.
+            const double simNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
+            const float ty = std::tan(0.5f * dpc.fovYRad), tx = ty * dpc.aspect;
+            const float lowZ = (-dpc.skyView[2][2] - ty * std::abs(dpc.skyView[2][1]) - tx * std::abs(dpc.skyView[2][0])) / std::sqrt(1.0f + tx * tx + ty * ty);
+            const float seaPx = lowZ < 0.0f ? 2.0f * ty / (float)std::max(1u, skyTaaInExtent(ctx).height) * (std::max(obsHeightOffset, 0.0f) + 2.0f) / -lowZ : 1e9f;
+            const bool pictureStill = (timePaused || kTimeScales[timeScaleIdx] <= 1.0f) && !touchGyroLive() &&
+                                      6.0 * std::abs(simNow - skyDrawnSimS_) < 0.25 * seaPx; // (6 m/s: sat_sky_phone.frag's dr)
             if (!sameView || depthShareSun)
                 skySettled_ = 0;
-            skyHold_ = sameView && skySettled_ >= 48 && ++skyKept_ < 8 && skyTaaWanted() && skyTaaHistValid && skyTaaUsedThisFrame && skyTaaRestoreColourPipeline_ &&
-                       (comp == 0 || (comp == 1 && !phoneAuroraInView())) && !phoneBeamsShown() && depthStill && glm::length(sunNow - skyDrawnSun_) < 3e-4f &&
-                       std::abs(expo / std::max(skyDrawnExposure_, 1e-9f) - 1.0f) < 0.004f && skyDrawnBakes_ == (uint32_t)potatoSkyBakes;
+            // (in this order; the first that says no is counted: harness `state`, sky_kept.why)
+            const char *const no = !sameView ? "view" : !pictureStill ? "waves, clock or gyro" : skySettled_ < 48 ? "settling"
+                                   : skyKept_ >= 7 ? "eighth" : !(skyTaaWanted() && skyTaaHistValid && skyTaaUsedThisFrame && skyTaaRestoreColourPipeline_) ? "no upscaler"
+                                   : comp == 2 || (comp == 1 && phoneAuroraInView()) ? "aurora or plume" : phoneBeamsShown() ? "beams" : !depthStill ? "ground"
+                                   : glm::length(sunNow - skyDrawnSun_) >= 3e-4f ? "sun" : std::abs(expo / std::max(skyDrawnExposure_, 1e-9f) - 1.0f) >= 0.001f ? "exposure"
+                                   : skyDrawnBakes_ != (uint32_t)potatoSkyBakes ? "table" : nullptr;
+            skyHold_ = !no;
             if (skyHold_)
-                --skyTaaFrame; // (its jitter is the next drawn frame's: every eighth would meet two of the sixteen)
+                --skyTaaFrame, ++skyKept_, ++skyKeptN_; // (its jitter is the next drawn frame's: every eighth would meet two of the sixteen)
             else
-                ++skySettled_, skyKept_ = 0, skyDrawnSun_ = sunNow, skyDrawnExposure_ = expo, skyDrawnBakes_ = (uint32_t)potatoSkyBakes;
+                ++skySettled_, ++skyDrawnN_, ++skyDrawnWhy_[no], skyKept_ = 0, skyDrawnSimS_ = simNow, skyDrawnSun_ = sunNow, skyDrawnExposure_ = expo, skyDrawnBakes_ = (uint32_t)potatoSkyBakes;
             if (!depthStill)
                 sceneDepthStillKeyEye = dpc.obsECEFDir, sceneDepthStillKey = key, sceneDepthStillView = dpc.skyView, sceneDepthStillSun = sunNow, sceneDepthStillAt = now;
         }

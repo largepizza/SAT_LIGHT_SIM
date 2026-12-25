@@ -5969,13 +5969,16 @@ private:
     double sceneDepthStillAt = -1.0;
     // The phone's small sky in a view that stands still: its colours are a function of the eye, the view, the Sun, the exposure and
     // its table, none of which moves, and the upscaler has gathered its samples. The ground's raster, the sky, the airglow and the
-    // upscaler then run every eighth frame (and when the Sun, the exposure or the table moved by what shows); the satellites, stars,
+    // upscaler then run every eighth frame (sooner when the waves, the Sun, the exposure or the table moved by what shows); the satellites, stars,
     // lights and the interface are drawn over the kept picture every frame.
     bool skyHold_ = false;             // this frame keeps the picture
     int skySettled_ = 0, skyKept_ = 0; // drawn since the view last changed; kept since the last drawn
     glm::vec3 skyDrawnSun_{0.0f};
     float skyDrawnExposure_ = 0.0f;
     uint32_t skyDrawnBakes_ = 0;
+    double skyDrawnSimS_ = 0.0;
+    uint32_t skyKeptN_ = 0, skyDrawnN_ = 0; // (harness `state`: sky_kept)
+    std::map<std::string, uint32_t> skyDrawnWhy_;
     float obsTerrainH = 0.0f;                         // terrain elevation at observer lat/lon (m)
     float obsHeightOffset = 0.0f;                     // user-controlled height above terrain (m, Q/E/Z)
     // The eye's distance from the Earth's centre, as the shaders place it: max(ground, height offset)

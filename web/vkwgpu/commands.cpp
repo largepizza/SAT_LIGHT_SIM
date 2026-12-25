@@ -1505,7 +1505,7 @@ void vkCmdWriteTimestamp(VkCommandBuffer c, VkPipelineStageFlagBits, VkQueryPool
 // long as the news of the end, this thread's encoding and the browser's own copy of the commands took: 12 ms of a frame on
 // the S22. With two whole frames on their way it finished them in pairs (one after 900 ms, the next after 40), and a touch
 // was seen two frames late.
-static bool g_overlap = true;           // (the harness: gpu overlap on|off)
+static bool g_overlap = false;          // (the harness: gpu overlap on|off; off until an S22 has run it for a night)
 static uint64_t g_frameFirst, g_frameEnd;       // the last frame's submits, as flight.h counts them
 extern "C" void vkw_overlap(int on) { g_overlap = on != 0; }
 static void waitNearlyDone()

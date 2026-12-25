@@ -52,7 +52,7 @@ EM_ASYNC_JS(void, vkw_paced_frame_js, (double ms, double hold), {
     }
     // Late already: at once. Waiting for the display's next frame here made every frame a whole number of them: 36 ms of
     // work took 50 on a screen of 60 Hz. The canvas is shown with the display's next frame in any case.
-    if (!document.hidden && !M.vkwAlign && performance.now() - p.last >= ms) {
+    if (!document.hidden && M.vkwAlign === false && performance.now() - p.last >= ms) {
         const c = M.vkwChannel || (M.vkwChannel = new MessageChannel());
         await new Promise(r => { c.port1.onmessage = r; c.port2.postMessage(0); });
         p.wake = false, p.last = performance.now();
@@ -83,7 +83,7 @@ extern "C" void vkw_yield() { Suspend s; vkw_yield_js(); }
 static double paceMs = 0;
 extern "C" void vkw_frame_interval(double ms) { paceMs = ms; }
 EM_JS(void, vkw_align_js, (int on), { Module.vkwAlign = !!on; });
-extern "C" void vkw_align(int on) { vkw_align_js(on); }     // (the harness: every frame at one of the display's, as it was)
+extern "C" void vkw_align(int on) { vkw_align_js(on); }     // (the harness: off = a late frame does not wait for the display's next one)
 extern "C" int vkw_paced() { return paceMs > 0; }
 extern "C" void vkw_next_frame(double hold) { Suspend s; if (paceMs > 0) vkw_paced_frame_js(paceMs, hold); else vkw_next_frame_js(); }
 extern "C" int vkw_can_suspend() { return suspended == 0; }
