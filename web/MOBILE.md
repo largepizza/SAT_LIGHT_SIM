@@ -276,7 +276,7 @@ the screen with no point of light in it. Two faults:
   on the ground. Which driver fault makes it is not known; no PC shows it. So the picture guards itself and the phone can be asked:
   - **The eye's height**: `scene_depth.comp` writes no ground above 9,500 m and no NaN (sea level instead); the phone's sky takes the
     program's own height when the buffer's is further than that from it.
-  - **`SKY_STAGE(k)`** (`sat_sky.frag`, the phone's sky only: `SKY_GUARD`): after each part of the light a colour that is no number
+  - **`SKY_STAGE(k)`** (`sat_sky.frag`, the phone's two sky shaders only: `SKY_GUARD`): after each part of the light a colour that is no number
     falls back to the light before that part, and the pixel's alpha says which part it was (1 + k; `sky_taa.comp` takes anything over 1
     as an ordinary pixel). Ground pixels without a usable colour take the plain day and night maps on a smooth Earth.
   - **No output without a target**: `gl_FragDepth` in a pass without depth becomes `@location(7)` on the web; the phone's sky no
@@ -292,6 +292,7 @@ the screen with no point of light in it. Two faults:
   sky's combination of targets and the resolve's writes at all, then the sky pass's colour and depth, the resolve's, the maps, the
   streamed tiles, the clipmap. `python web/tools/earthtest.py <log>` prints them and writes the pictures. After a change of the
   textures' sizes or formats: `?earthtest=save` on a PC, then `earthtest.py <log> --save`.
+  The script holds each view with `wait seconds 3` (`wait seconds=3` returns at once: the next view's textures are read then).
 
 What each link asks of a device (all of it is there on the S22 by its feature list, unless said):
 
