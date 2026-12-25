@@ -148,11 +148,15 @@ number: Android shares and counts differently.
 | Planetarium, phone, BC | 1,418 | 895 | 440 | 787 | 1,780, 1,740 |
 | Planetarium, phone, ASTC instead | 1,449 | 927 | 380 | 788 | 1,810, 1,760 |
 | Planetarium, phone, neither (.jpg) | 1,424 | 995 | 390 | 866 | 1,930, 1,920 |
+| Planetarium, phone, BC, 1080x1947, before 2026-12-25 (a file counted once) | 1,170 | 903 | 210 | 705 | 1,620, 1,620 |
+| the same, now | 920 | 678 | 160 | 705 | 1,350, 1,350 |
 | **A real card, 1080x2126, streamed terrain and streets, a tour of six places** | | | | | |
 | Planetarium, before, BC | (not read) | 1,724 | 1,130 | 2,006 | 4,850, 4,110 |
 | Planetarium, phone, BC, at the first view | 1,192 | 903 | 290 | 1,027 | 2,020 |
 | the same, after the tour, with models seen | 1,705 | 1,032 | 680 | 1,340 | 2,630, 2,500 |
 | the same, 10 s after the last model | 1,180 | 1,032 | 40 | 1,145 | 2,210 |
+| Los Angeles from 300 m, before 2026-12-25 (a file counted once) | 1,350 | 988 | 70 | 1,038 | 2,060 |
+| the same, now | 1,160 | 835 | 30 | 1,038 | 1,810 |
 
 "Account" = program + files + JavaScript + graphics, the sum the phone's own log gives. Aimed at was 1.2 GB
 settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed terrain. The old build died at 3.1 by the same account.
@@ -175,7 +179,11 @@ settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed ter
 - **A table the shaders read is not kept on the CPU** (occlusion masks: file, map, types, shadow copy were four of them).
 - **Uploads go in pieces**: 4 MB in the app (`VulkanContext::uploadBuffer`), 8 MB in `vkwgpu` (`putBuffer`, `putTexture`), and a
   wait for the card every 16 MB, or the graphics process holds a second copy of everything at once.
-- Files: three at a time, 32 MB in flight, dropped from memory a second after they are closed.
+- Files: three at a time, 32 MB in flight, dropped from memory a second after they are closed. Dropped means `transfer(0)`
+  (`webFiles.free`), for the pieces a download arrives in too: left to the garbage collector, 84 MB of them stayed for minutes.
+- **`v = {}` keeps a vector's memory** (it assigns an empty list): `freeMemory(v)`. The maps' pixels and the 37 MB of masks stayed that way.
+- The launches' element rows are made on first use (63 MB as one table), and Kessler's world is not computed before it is
+  needed: a week of app time before the storm, or a break-up the visitor asks for (67 MB, and the work).
 - The roster and Kessler's world are made once, not twice (`applyConstMitigation` before `buildOrbits`).
 - Models at their full-resolution targets (4x MSAA, 200 MB at 1080x2126): made when the first model is in view, given back
   after 10 s without one (`meshIdleS`). A reflector 1.5 pixels wide in the sky counts as one.
@@ -185,8 +193,22 @@ settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed ter
 
 What is left, largest first (graphics, MB): models' targets 201 while one is in view, terrain clipmap 132, screen-sized images ~130,
 satellites' orbits 85, streamed heights 63, pictures 48, visible list 51, model buffers 48, streets 43, roads 41, masks 37.
-In the program: orbits 151, launches 57, Kessler's roster 53. The next lever is the canvas: at 2/3 of the phone's pixels the
+In the program: orbits 151, the types' own copies of the models 47, launches' batches 46, the UI's buffers 28. Not done, and what each would take:
+the visible list for as many satellites as can be seen instead of all 1.39 million (60 MB; at most 238,000 were counted from
+orbit, but it must grow without a frame lost), one model definition for types that share a model (47), the clouds' buffers
+not made in Planetarium (about 55). The next lever is the canvas: at 2/3 of the phone's pixels the
 screen-sized images are 45% (~180 MB less with a model in view), at the price of sharpness.
+
+**What a later step takes** (real card, 1080x1947, streamed terrain; the program's memory, MB: 739 after the start). It can grow to
+4 GB, and the page then stops with "has used all the memory this browser gives a page" and a button to start again (`web_no_memory`,
+`vkwgpu/platform.cpp`). A phone ends the tab before that, at about 3.1 GB of program and graphics together, with no message; the next
+visit shows the notes. Neither is new: the build before 2026-12-25 grows the same way.
+- The Sun's Fury: 1,250 on its day, 2,600 for the 30 days after it, 3,500 for 100, where the replay stands still. Of the 950 the engine
+  accounts for at day 30: death buckets 249 (12 if stored sparse), the journal 133, launches' batches 81.
+- Photo mode: 2,080 after the first photo (3000 x 2000), 2,470 after the second, 2,610 after one of 3200 x 3200, never given back.
+
+**A file that does not come** (gone from the server, no network): its open fails (EIO), the log has `[files] <name> is missing: ...` and
+the app's own line, and an open 10 s later asks again. Before, it was an empty file for good.
 
 **Switches in the address** (each works on a desktop): `phone=0|1`, `nobc=1`, `hide=feature,feature`, `limits=name:number,...`,
 `heap=MB`, `workers=N`, `prewarm=N`, `maps=0` (the app's own maps), `diag=0|1`. `run.js --memlog --q "phone=1&nobc=1"` measures.
@@ -383,6 +405,12 @@ for the images of `ONE_LEVEL` (those created with a single level). Whether this 
 Planetarium there draws `sat_sky_phone.frag` now, which shows it.
 Rewriting all 247 `&&` and `||` branches of the shader changed nothing there.
 
+Of the 30 shaders `level_zero` changes, these were drawn with the old and the new text side by side on a PC, no value different: `sat_sky_taa_nc_clip`,
+`sat_sky_taa_nc_only`, `flare_composite`, `flare_source`, `sat_point`, `star_point`. The other 24, compared by reading only: `comet_composite`,
+`planet_disc` (both drawn, but black), `orbit_line`, `orbital_fx`, `lightning`, `turb_warp`, `rain_particles`, and the skies a phone picks with
+clouds, in Potato, for photos or for reflections: `sat_sky` plain, `_clip`, `_env`, `_lite`, `_refl`, `_sensor`, `_sensor_clip`, and `sat_sky_taa` plain, `_clip`, `_mixed_clip`, `_ocean`,
+`_only`, `_terrain_clip`, `_nc`, `_nc_mixed_clip`, `_nc_ocean`, `_nc_terrain_clip`.
+
 New shader code for a phone: no `texture()` after a loop or in a branch that differs between pixels; `textureLod` or `textureGrad`
 with a level of one's own.
 
@@ -405,6 +433,23 @@ the next dispatches as uniforms were right in 44 million checks there.
 way), and the last 64 submits' passes are kept. When a submit runs for more than a second, or the device is lost, the log gets `flight:` lines, one a
 submit: its frame, when it was done or `NOT DONE`, and each pass with its groups or vertices (`?` = the GPU decides). What was not done
 goes into the notes of a failed visit too. `VKWGPU_FLIGHT=<ms>` turns it on elsewhere, with that limit.
+
+**What others know of this driver** (searched 2026-12-25; the S22 is an Adreno 730). Nobody describes a rare 2 s submit on it. The fits, best first:
+
+- Android's kernel driver ends a program when nothing of it has finished for **2000 ms** (`adreno_drawobj_timeout` in `adreno_dispatch.c`):
+  our 2043-2099 ms. So something stood still, and the kernel ended it; no pass was "slow". Shorter submits restart that clock.
+- "A compute pass after a render pass in the same command buffer frequently causes a crash" on Qualcomm (Dawn 1564, 1897; Godot has the same for
+  older ones). Our common frame has four such places: `scene_depth_clip`, `glare_cluster`, `flare_blur_two`, `sky_taa`. Chrome 159 splits its command
+  buffer there by itself, within one submit. `VKWGPU_PER=1` makes them submits of their own.
+- Every indirect dispatch gets another in front of it from Dawn, which checks the counts and writes them into one small buffer that all of them share.
+  Five a frame: `sat_orbit_near` x3, `sat_occlusion_light_keep`, `sat_flare`. No report of a hang there; it is what we have and most engines do not.
+- Compiler faults (Dawn's list for Qualcomm): loops with nested branches in large shaders (guarded in Chrome 159); large blocks without a branch, large local
+  arrays (guarded only in later versions). The large ones here are `sat_orbit_near`, `sat_occlusion_light_keep`, `scene_depth_clip` and the sky; none has a large local array.
+- Mesa's list for this chip: draws of no instances may run a stale program (ours have one instance and no vertices); waves are not scheduled fairly, which
+  matters to a shader that waits for another invocation in a loop (none here; barriers, in `sat_orbit_near` only, are safe).
+- Memory leaks: `vkResetDescriptorPool` in drivers 512.597-512.671 (Godot; Dawn never calls it), a clear after a framebuffer fetch (Unity; not used here).
+
+If the recorder names one of the five indirect ones: give it a direct dispatch. If `sat_orbit_near`: append with one atomic an invocation, no barriers.
 
 Precautions, none shown to matter:
 

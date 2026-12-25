@@ -20,6 +20,9 @@
 #include <string>
 #include <vector>
 
+// Gives a container's memory back. `v = {}` does not: it assigns an empty initializer list, and the capacity stays.
+template <class C> void freeMemory(C &c) { C().swap(c); }
+
 // All constants live here so simulations can reference them
 constexpr uint32_t WIN_W          = 1280;
 constexpr uint32_t WIN_H          = 720;

@@ -4109,6 +4109,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             // moved the hash fails there, not 16 minutes into a script).
             if (kHash == 0 || !kPrebakeChecked || kRestartBusy)
             {
+                kesslerWant(kesslerEpoch() + 1.0); // (a phone builds the world when it is needed)
                 a.scratch["progress"] = "the world is being built";
                 return Status::Pending;
             }

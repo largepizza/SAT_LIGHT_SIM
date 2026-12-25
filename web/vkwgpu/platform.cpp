@@ -1,5 +1,7 @@
 // The app's thread is the browser's main thread, which must not block: a wait suspends the WebAssembly stack (JSPI) and
 // lets the page run. Only main()'s own stack can suspend; an event handler that runs meanwhile spins instead.
+#include <unistd.h>
+#include <new>
 #include <emscripten/em_js.h>
 #include <emscripten/proxying.h>
 #include <emscripten/emscripten.h>
@@ -126,7 +128,12 @@ EM_JS(void, web_tile_request, (int kind, int id, int z, int x, int y), {
 // The oldest arrival: its id (-1: none) and size (0: it failed), then its bytes.
 EM_JS(int, web_tile_id, (), { const t = Module.webTiles; return t && t.length ? t[0][0] : -1; });
 EM_JS(int, web_tile_size, (), { const b = Module.webTiles[0][1]; return b ? b.length : 0; });
-EM_JS(void, web_tile_take, (unsigned char *to), { const b = Module.webTiles.shift()[1]; if (b) HEAPU8.set(b, to); });
+EM_JS(void, web_tile_take, (unsigned char *to), { const b = Module.webTiles.shift()[1]; if (b) HEAPU8.set(b, to), Module.webFiles.free(b); });   // (freed at once: files.js)
+
+// No memory left. A request past 4 GB does not reach the browser: sbrk refuses it without a word, and the page said only
+// "native code called abort()". (page/boot.js knows "out of memory".)
+EM_JS(void, web_no_memory, (int mb), { abort('out of memory: the program holds ' + mb + ' MB'); });
+[[maybe_unused]] static const std::new_handler gNoMemory = std::set_new_handler([] { web_no_memory((int)((uintptr_t)sbrk(0) >> 20)); });
 
 // Every blocking primitive (join, mutex, condition variable) ends here. A worker main() waits for may itself need the
 // page (a file still to be fetched, a thread to start), so main() yields between looks. An event handler looks until the

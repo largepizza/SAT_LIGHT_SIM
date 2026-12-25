@@ -294,6 +294,7 @@ struct Float32Texture { const char *name; bool linear, repeat; };
 static const Float32Texture kFloat32Textures[] = {
     {"sceneDepthTex_texture_0", false, false}, {"sceneDepth_texture_0", false, false}, {"histDepth_texture_0", false, false},
     {"tdClipA_texture_0", false, true}, {"fieldTex_texture_0", true, false}, {"brickTTex_texture_0", true, false}, {"histAgeTex_texture_0", true, false},
+    {"uSensor_texture_0", false, false}, {"imageSrc_texture_0", false, false}, {"psfCoreTex_texture_0", false, false}, {"psfWideTex_texture_0", false, false},
 };
 static const Float32Texture *float32Texture(const std::string &var)
 {
