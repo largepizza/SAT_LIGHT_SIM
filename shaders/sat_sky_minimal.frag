@@ -150,7 +150,10 @@ void main() {
         vec4  sunL = tabRow(1, mu);
         vec3  surf;
         if (texture(earthSpecTex, uv).r > 0.5) {
-            surf = potatoSea(p, up, dir, sunN, sunL.rgb, mu, tGround, u, v);
+            // (one noise read is the waves)
+            vec2 slope = potatoWave(texture(noiseTex, p.xy * kOceanWaveScale + pc.gmst * 0.15)) * (kOceanWaveSlope * exp(-tGround / 40000.0));
+            vec3 sky   = max(tabRow(0, mu).rgb - tabRow(4, mu).rgb * clamp(mu * 1.5, 0.0, 1.0), vec3(0.0));
+            surf = potatoSea(up, dir, sunN, sunL.rgb, sky, mu, u, v, slope);
         } else {
             // The cities are the night map alone, at every height (2026-11-21, issue_20261121_160405 shot 10: the tiled
             // city detail textures that were blended in within 300 km drew each lit texel of the map as a 20-km square
