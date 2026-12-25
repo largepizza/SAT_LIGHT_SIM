@@ -602,10 +602,7 @@ sat_add_shader(${CLOUD_MARCH_NC_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compi
 set(CLOUD_MARCH_GLOW_SPV "${SHADER_OUT_DIR}/cloud_march_nc_glow.comp.spv")   # (nothing but the aurora and the airglow: phoneComposite)
 sat_add_shader(${CLOUD_MARCH_GLOW_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS + GLOW_ONLY variant)"
                DEFINES -DSKY_NO_CLOUDS -DGLOW_ONLY)
-set(CLOUD_MARCH_BEAMS_SPV "${SHADER_OUT_DIR}/cloud_march_nc_beams.comp.spv")   # (and the beams' lines)
-sat_add_shader(${CLOUD_MARCH_BEAMS_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS + GLOW_BEAMS variant)"
-               DEFINES -DSKY_NO_CLOUDS -DGLOW_BEAMS)
-list(APPEND SPV_FILES ${CLOUD_MARCH_NC_SPV} ${CLOUD_MARCH_GLOW_SPV} ${CLOUD_MARCH_BEAMS_SPV})
+list(APPEND SPV_FILES ${CLOUD_MARCH_NC_SPV} ${CLOUD_MARCH_GLOW_SPV})
 
 # The scene meshes' G-buffer pass: sat_mesh.frag -DMESH_GBUF_PASS (SatMeshRenderer, the deferred mesh pipeline).
 foreach(MESH_VARIANT gbuf)

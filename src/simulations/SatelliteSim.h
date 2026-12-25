@@ -5640,12 +5640,30 @@ private:
     void ensurePhoneSky(VulkanContext &ctx);
     const char *cloudMarchShader() const { return skyNc_ ? "shaders/cloud_march_nc.comp.spv" : "shaders/cloud_march.comp.spv"; }
     bool skyNc_ = false;
-    // The composite draws only what can be seen from here (phoneComposite): nothing, the aurora and the airglow, those and the beams, or all.
+    // The composite draws only what can be seen from here (phoneComposite): nothing, the aurora and the airglow, or all.
     void phoneViewCone(glm::vec3 &axis, float &half) const;
     bool phoneBeamInView(const glm::vec3 &sat, const glm::vec3 &dir) const;
     int phoneComposite() const;
     bool phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const;
-    VkPipeline cloudMarchGlowPipeline = VK_NULL_HANDLE, cloudMarchBeamsPipeline = VK_NULL_HANDLE;
+    VkPipeline cloudMarchGlowPipeline = VK_NULL_HANDLE;
+    // The beams' lines, drawn onto the composite as quads (beam_lines.vert, SatelliteSimPhoneBeams.cpp).
+    bool phoneBeamsShown() const;
+    void recordPhoneBeams(VkCommandBuffer cmd, VulkanContext &ctx);
+    void createPhoneBeams(VulkanContext &ctx);
+    void destroyPhoneBeams(VkDevice device);
+    struct PhoneBeams
+    {
+        VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        VkRenderPass pass = VK_NULL_HANDLE;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        VkFramebuffer fb = VK_NULL_HANDLE;
+        VkImageView depthOf = VK_NULL_HANDLE;   // what the set was made with
+        uint64_t fbGen = 0;
+    } phoneBeams_;
+    uint64_t cloudTargetsGen_ = 0;    // counts the composite's images made anew
     bool phoneBeamSeen_ = false;
     // The satellites near the eye's sky (sat_near.comp), two lists: one in use, one being made over kNearSlices frames.
     static constexpr int kNearSlices = 8;

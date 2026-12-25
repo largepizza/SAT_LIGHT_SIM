@@ -24,11 +24,6 @@
 // cloudMarch/cirrusMarch (cloudShadowFactor, the main atmosphere loop, or airglow), so none of
 // them could simply be deleted from sat_sky.frag.
 layout(local_size_x = 16, local_size_y = 16) in;
-// A phone's variants (SatelliteSim::phoneComposite), each a fraction of the whole: -DGLOW_ONLY the aurora and the airglow,
-// -DGLOW_BEAMS those and the beams' lines. The fireballs' dust and the plumes only in the whole one.
-#if defined(GLOW_ONLY) || defined(GLOW_BEAMS)
-#define NO_DUST 1
-#endif
 
 // ── Push constants (148 bytes, matches C++ CloudMarchPC) ──────────────────────
 layout(push_constant) uniform PC {
@@ -2502,9 +2497,7 @@ void main() {
     float tileHalfAngle;
     tileViewCone(size, tanHalfFov, camToENU, tileAxis, tileHalfAngle);
     cullBeamsForTile(tileAxis, tileHalfAngle, obsPos);
-#ifndef NO_DUST
     if (dustCount > 0u) cullDustForTile(tileAxis, tileHalfAngle);   // dustCount: uniform, so the barriers are too
-#endif
 #endif
 
     if (coord.x >= size.x || coord.y >= size.y) return;
@@ -2666,7 +2659,7 @@ void main() {
     // the beam and aurora code took this shader from 128 to 249 registers.)
     float tSmD = kNoSurfaceT;
     bool  smokeBack = false;
-#ifndef NO_DUST
+#ifndef GLOW_ONLY   // (-DGLOW_ONLY: the aurora and the airglow alone, SatelliteSim::phoneComposite; beams: beam_lines.vert)
     if (dustCount > 0u || (dustPad0 & 0x80000000u) != 0u) {   // (bit 31: the plume bricks, 2026-11-15)
         float oSmF = 0.0, oSmB = 0.0;    // the plumes' opacity as seen in front of / past the cloud's first contact
         // Extinction to the cloud, not to infinity: looking down from above the air, the path to infinity ends in

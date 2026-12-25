@@ -4559,7 +4559,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         bmb.size = VK_WHOLE_SIZE;
         vkCmdPipelineBarrier(cmd,
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              0, 0, nullptr, 1, &bmb, 0, nullptr);
     }
     // Barrier: sat_orbit.comp writes beamGlowDomeBuf (C12 follow-up #31) → read THIS frame by
@@ -4700,8 +4700,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, composite == 1 && cloudMarchGlowPipeline ? cloudMarchGlowPipeline
-                          : composite == 2 && cloudMarchBeamsPipeline ? cloudMarchBeamsPipeline : cloudMarchPipeline);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, composite == 1 && cloudMarchGlowPipeline ? cloudMarchGlowPipeline : cloudMarchPipeline);
         VkDescriptorSet cmSetCur = (cv2HistParity == 0u) ? cloudMarchDescSet : cloudMarchDescSetAlt;
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 cloudMarchPipeLayout, 0, 1, &cmSetCur, 0, nullptr);
@@ -4731,6 +4730,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                          VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT); // (+ mesh_deferred_light.comp)
+        }
+        if (composite < 2 && phoneBeamsShown())
+        {
+            recordPhoneBeams(cmd, ctx);
+            cloudMarchTargetsClear = false;
         }
     }
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 4);
@@ -9993,7 +9997,7 @@ void SatelliteSim::cleanup(VkDevice device)
     destroyCloudsV2(device);
     vkDestroyPipeline(device, cloudMarchPipeline, nullptr);
     vkDestroyPipeline(device, cloudMarchGlowPipeline, nullptr);
-    vkDestroyPipeline(device, cloudMarchBeamsPipeline, nullptr);
+    destroyPhoneBeams(device);
     vkDestroyPipelineLayout(device, cloudMarchPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, cloudMarchDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, cloudMarchDescLayout, nullptr);
@@ -13488,7 +13492,8 @@ void SatelliteSim::createCloudMarchResources(VulkanContext &ctx)
     auto createTarget = [&](VkImage &img, VmaAllocation &mem, VkImageView &view)
     {
         ctx.createImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
-                        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                            (phone::active() ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0),   // (recordPhoneBeams)
                         img, mem);
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vci.image = img;
@@ -13497,6 +13502,7 @@ void SatelliteSim::createCloudMarchResources(VulkanContext &ctx)
         vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCreateImageView(ctx.device, &vci, nullptr, &view);
     };
+    ++cloudTargetsGen_;
     createTarget(cloudMarchTargetAImg, cloudMarchTargetAMem, cloudMarchTargetAView);
     createTarget(cloudMarchTargetBImg, cloudMarchTargetBMem, cloudMarchTargetBView);
     cloudMarchTargetsClear = false;   // undefined contents until the first dispatch (or the Potato clear)
@@ -13724,15 +13730,13 @@ void SatelliteSim::createCloudMarchPipeline(VulkanContext &ctx)
         throw std::runtime_error("SatelliteSim: failed to create cloud_march compute pipeline");
 
     vkDestroyShaderModule(ctx.device, mod, nullptr);
-    for (VkPipeline *p : {&cloudMarchGlowPipeline, &cloudMarchBeamsPipeline})
+    vkDestroyPipeline(ctx.device, cloudMarchGlowPipeline, nullptr);
+    cloudMarchGlowPipeline = VK_NULL_HANDLE;
+    if (skyNc_) // a phone's: the aurora and the airglow alone (phoneComposite)
     {
-        vkDestroyPipeline(ctx.device, *p, nullptr);
-        *p = VK_NULL_HANDLE;
-        if (!skyNc_) // a phone's: the aurora and the airglow alone, and those with the beams (phoneComposite)
-            continue;
-        ci.stage.module = mod = ctx.loadShader(p == &cloudMarchGlowPipeline ? "shaders/cloud_march_nc_glow.comp.spv" : "shaders/cloud_march_nc_beams.comp.spv");
-        if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, p) != VK_SUCCESS)
-            throw std::runtime_error("SatelliteSim: failed to create a phone composite's pipeline");
+        ci.stage.module = mod = ctx.loadShader("shaders/cloud_march_nc_glow.comp.spv");
+        if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &cloudMarchGlowPipeline) != VK_SUCCESS)
+            throw std::runtime_error("SatelliteSim: failed to create the glow composite's pipeline");
         vkDestroyShaderModule(ctx.device, mod, nullptr);
     }
 }
