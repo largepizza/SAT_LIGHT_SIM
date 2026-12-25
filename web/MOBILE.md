@@ -165,6 +165,9 @@ screen-sized images are 45% (~180 MB less with a model in view), at the price of
 
 **Switches in the address** (each works on a desktop): `phone=0|1`, `nobc=1`, `hide=feature,feature`, `limits=name:number,...`,
 `heap=MB`, `workers=N`, `prewarm=N`, `maps=0` (the app's own maps), `diag=0|1`. `run.js --memlog --q "phone=1&nobc=1"` measures.
+- **One copy at a time** (`oneCopy`, `web/page/boot.js`): a tab that starts tells the older ones over a BroadcastChannel; they go to
+  a small parked page, which gives their memory back, and a tap there takes the app back. An S22 with two tabs at 2 GB each lost
+  the new one without an error (2026-12-24). Phones only.
 
 ## When a start fails: the notes
 
