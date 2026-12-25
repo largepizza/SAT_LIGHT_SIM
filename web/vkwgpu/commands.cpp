@@ -1248,7 +1248,7 @@ struct Encoder
 
 static double g_submitAt[64], g_doneAt, g_busyMs, g_frameBusyMs;   // (vkw_gpu_ms: a GPU without timers, a phone's)
 // A phone's frames (vkAcquireNextImageKHR, vkQueueSubmit): what one takes the GPU and the app, eased, to start the next in time.
-static double g_gpuEst, g_cpuEst, g_frameAt;
+static double g_gpuEst, g_cpuEst, g_encodeEst, g_frameAt;
 static bool g_gate;
 static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
 {
@@ -1415,7 +1415,7 @@ void frameTaken()
 static double holdMs()
 {
     if (doneSerial >= submitSerial || g_gpuEst <= 0) return 0;
-    return g_submitAt[submitSerial % 64] + 0.9 * g_gpuEst - g_cpuEst - 2 - emscripten_get_now();
+    return g_submitAt[submitSerial % 64] + 0.9 * g_gpuEst - g_cpuEst - g_encodeEst - 2 - emscripten_get_now();
 }
 } // namespace vkw
 
@@ -1500,8 +1500,26 @@ void vkCmdResetQueryPool(VkCommandBuffer, VkQueryPool, uint32_t, uint32_t) {}
 void vkCmdWriteTimestamp(VkCommandBuffer c, VkPipelineStageFlagBits, VkQueryPool p, uint32_t q) { if (p && vkw_timers()) { Cmd &d = c->add(Op::Stamp); d.a = p, d.n = q; } }
 
 // ------------------------------------------------------------------------------------------------ submission, sync
-// A phone's page keeps one frame on the GPU: the next is recorded while it runs and handed over when it is done. With two on
-// their way the S22 finished them in pairs (one frame after 900 ms, the next after 40), and a touch was seen two frames late.
+// A phone's page keeps one frame on the GPU: the next is recorded while it runs and handed over when it is done but for its last
+// piece (flight.h: a frame goes over in pieces of 8 passes). Handed over only at the very end, the GPU had nothing to do for as
+// long as the news of the end, this thread's encoding and the browser's own copy of the commands took: 12 ms of a frame on
+// the S22. With two whole frames on their way it finished them in pairs (one after 900 ms, the next after 40), and a touch
+// was seen two frames late.
+static bool g_overlap = true;           // (the harness: gpu overlap on|off)
+static uint64_t g_frameFirst, g_frameEnd;       // the last frame's submits, as flight.h counts them
+extern "C" void vkw_overlap(int on) { g_overlap = on != 0; }
+static void waitNearlyDone()
+{
+    // (one piece alone, or pieces of any length while shaders are made: as before)
+    if (!g_overlap || !flight::on() || g_slowFrame || g_timing || g_frameEnd < g_frameFirst + 2) { waitSerial(submitSerial); return; }
+    const double t0 = emscripten_get_now();
+    while (flight::g_doneId + 2 < g_frameEnd && doneSerial < submitSerial)
+    {
+        vkw_sleep(100);
+        flight::look();
+    }
+    g_waitedMs += emscripten_get_now() - t0;
+}
 VkResult vkQueueSubmit(VkQueue, uint32_t n, const VkSubmitInfo *si, VkFence f)
 {
     if (g_gate && f && vkw_can_suspend())
@@ -1510,11 +1528,19 @@ VkResult vkQueueSubmit(VkQueue, uint32_t n, const VkSubmitInfo *si, VkFence f)
         const double ms = emscripten_get_now() - g_frameAt;
         g_cpuEst = std::max(ms, g_cpuEst + 0.1 * (ms - g_cpuEst));
         g_cpuEst = std::min(g_cpuEst, 100.0);
-        waitSerial(submitSerial);
+        waitNearlyDone();
     }
+    const double encode0 = emscripten_get_now();
+    g_frameFirst = f ? flight::g_open : g_frameFirst;
     std::vector<VkCommandBuffer> all;      // (one job: the uploads' batch is apart only because of the swapchain's semaphore)
     for (uint32_t i = 0; i < n; ++i) all.insert(all.end(), si[i].pCommandBuffers, si[i].pCommandBuffers + si[i].commandBufferCount);
     submit((uint32_t)all.size(), all.data());
+    if (f)
+    {
+        g_frameEnd = flight::g_open;
+        const double ms = std::min(emscripten_get_now() - encode0, 50.0);
+        g_encodeEst += 0.2 * (ms - g_encodeEst);
+    }
     if (f) f->serial = submitSerial, f->signaled = false;
     return VK_SUCCESS;
 }

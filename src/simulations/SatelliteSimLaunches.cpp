@@ -364,6 +364,8 @@ struct LBatch
     // The sea state at the ship (2026-10-21; 1 = the default sea, the drawn waves' rule: SatelliteSim::shipSeaState),
     // eased; set each frame by launchShipJobs while the ship is out (-1 = not yet: the default). Its swell (shipSwell).
     mutable float seaK = -1.0f;
+    mutable glm::dvec3 shipNearP{0.0}; // where its ship was at shipNearT, ECEF (forEachShipNear)
+    mutable double shipNearT = -1e300;
     LCrew crew; // a crew spacecraft's own flight (a crew program with a spacecraft model)
 };
 
@@ -16279,6 +16281,19 @@ template <typename LS, typename F> void forEachShip(LS &L, double t, F f)
         f(B);
     }
 }
+// The same for the ships within maxM of the eye alone (nothing of the others can show). Where a ship is on its way costs more
+// than all that is done with a far one: it is asked every ten minutes, in which none sails 20 km. The others go to `far`.
+template <typename LS, typename F, typename G> void forEachShipNear(LS &L, double t, const glm::dvec3 &eyeE, double maxM, F f, G far)
+{
+    forEachShip(L, t, [&](const LBatch &B) {
+        if (std::abs(t - B.shipNearT) > 600.0)
+            B.shipNearP = LaunchImpl::shipEcef(B, t), B.shipNearT = t;
+        if (glm::length(B.shipNearP - eyeE) > maxM + 20e3)
+            far(B);
+        else
+            f(B);
+    });
+}
 struct ShipLight
 {
     float u, v, h;
@@ -16524,7 +16539,9 @@ void SatelliteSim::launchShipJobs(double pixAngle, const glm::dvec3 &obsEci, std
     };
     std::vector<W> want;
     auto robotTi = rocketTypes.find("ship_robot");
-    forEachShip(L, t, [&](const LBatch &B) {
+    // As far as the eye can see a mast over the sea. Beyond it a ship's sea state is asked anew when it comes into sight.
+    const double rEye = glm::length(obsEci), sees = std::sqrt(std::max(rEye * rEye - 0.999 * kR * kR, 0.0)) + 100e3;
+    forEachShipNear(L, t, eciToEcef(obsEci, t), sees, [&](const LBatch &B) {
         // Its sea state (the swell, shipSwell): eased over ~20 s (the cloud map's coverage under a moving ship).
         {
             const double sk = shipSeaState(glm::normalize(LaunchImpl::shipEcef(B, t)));
@@ -16549,7 +16566,7 @@ void SatelliteSim::launchShipJobs(double pixAngle, const glm::dvec3 &obsEci, std
                 if (rpx > 1.4)
                     want.push_back({rpx, batchKey(B.plane, B.k, B.b) ^ 0x8000000000000000ull, robotTi->second, &B, true});
             }
-    });
+    }, [](const LBatch &B) { B.seaK = -1.0f; });
     std::sort(want.begin(), want.end(), [](const W &a, const W &b) { return a.px > b.px || (a.px == b.px && a.key < b.key); });
     if (want.size() > (size_t)kShipMeshSlots)
         want.resize(kShipMeshSlots);
@@ -16637,7 +16654,7 @@ void SatelliteSim::launchFillShipLights()
     const glm::dvec3 ex(eci2enuX), ey(eci2enuY), ez(eci2enuZ);
     auto toEnu = [&](const glm::dvec3 &v) { return glm::dvec3(glm::dot(v, ex), glm::dot(v, ey), glm::dot(v, ez)); };
     std::vector<ShipLight> lights;
-    forEachShip(L, t, [&](const LBatch &B) {
+    forEachShipNear(L, t, eyeE, 300e3, [&](const LBatch &B) {
         // The deck floods' light on the sea around the ship, on low cloud and haze (engineLightAdd, like a pad's: one
         // light ~15 m over the deck; the landing burn's own light is the rocket's, launchFillVisuals).
         if (glm::length(LaunchImpl::shipEcef(B, t) - eyeE) < 300e3)
@@ -16692,7 +16709,7 @@ void SatelliteSim::launchFillShipLights()
                                                  : glm::vec3(0.96f, 0.97f, 1.0f);
             fo[kFireCount++] = {glm::vec4(glm::vec3(toEnu(rel) / range), (float)flare), glm::vec4(col, (float)range)};
         }
-    });
+    }, [](const LBatch &) {});
 }
 
 nlohmann::json SatelliteSim::launchShipsJson() const
@@ -16868,7 +16885,7 @@ void SatelliteSim::launchFillShipGlow(GpuDustCloud *out, uint32_t &n, double toS
                                 : glm::vec4(glm::vec3(ce / dd), (float)std::sqrt(1.0 - (R / dd) * (R / dd)));
     };
     const glm::dvec3 eyeE = eciToEcef(eye, t);
-    forEachShip(L, t, [&](const LBatch &B) {
+    forEachShipNear(L, t, eyeE, 60e3, [&](const LBatch &B) {
         glm::dvec3 bow;
         const glm::dvec3 S = LaunchImpl::shipEcef(B, t, &bow);
         if (glm::length(S - eyeE) > 60e3)
@@ -16891,7 +16908,7 @@ void SatelliteSim::launchFillShipGlow(GpuDustCloud *out, uint32_t &n, double toS
             const glm::dvec3 Pb = ecefToEci((kR + B.deckM + 21.0) * up, t);
             add(Pb, ecefToEci(up, t), 12.0, 2.2, -3.5 + dK, glm::vec3(1.0f, 0.92f, 0.8f));
         }
-    });
+    }, [](const LBatch &) {});
 }
 
 // ── Mission milestones (2026-10-20, the user: "skip to the next mission milestone", "mission activity in the info

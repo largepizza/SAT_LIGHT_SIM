@@ -175,7 +175,7 @@ What the page's own thread does in a frame, and how it waits. Measured on a PC w
 (`run.js --cpu 4`; workers and the graphics card keep their speed), never on a phone. San Francisco, Planetarium, density 3:
 own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A start: 12.5 -> 7.6 s from "Buffers" to "Starting".
 
-- **One frame on the graphics card** (phones, `vkwgpu/commands.cpp`): the next frame is recorded when the last one is done.
+- **One frame on the graphics card** (phones, `vkwgpu/commands.cpp`): the next frame goes over with the last piece of the one before.
   With two in flight the S22 showed them in pairs, 900 ms then 30-60 ms, and the picture answered input two frames old.
 - **A wait sleeps** until the browser says the work is done; it does not spin. After 5 s it logs "waiting for the GPU for N s now".
 - **The report**: "frames:" every 10 s while the page logs (`phoneReport`): median and worst frame, GPU, wait, own work, the
@@ -292,6 +292,16 @@ phone never compiled; undo with `knockout -<name>`.
 - **The sky's upscaler** (`sky_taa_fast.comp`, `-DTAA_FAST`): 5 reads of history for 9, 11 exponentials for 18. Its colour reaches the screen in the
   main pass's first draw together with the depth (`taa_restore_colour.frag`), not in a blit pass: a phone writes its tiles to memory and
   back once less.
+- **One main pass, no copies of the screen.** The exposure meter needs the finished picture without the interface, so the main pass used
+  to end, the whole screen went to memory and back, and the interface was drawn in a second pass. A phone takes the meter eight times a
+  second and eases the exposure toward its last answer every frame (`meterDue_`). And a phone's frame is drawn into the canvas's own
+  texture (`borrowCanvas`, vkwgpu): taken when the commands are handed over, given back at the present, because it lives only until
+  this turn of the page's loop ends. A frame that waits between its passes (slow frames, `gpu passes`) keeps the copy.
+  `env=VKWGPU_COPY_PRESENT=1` keeps it always.
+- **The gap between two frames.** Handed over when the last one was quite done, a frame left the GPU idle for 12 ms on the S22: the news of
+  the end, this thread's encoding, the browser's copy of the commands. It goes over when only the last PIECE of the one before is left
+  (8 passes a piece, `flight.h`). And a frame that is late already does not wait for the display's next one: 36 ms of work took 50 on a 60 Hz
+  screen. `gpu overlap off`, `gpu align on` bring both back in a running page.
 - **Uploads**: one `writeBuffer` a submit for all small ones (`vkwgpu`'s stage buffer).
 - **A pass that takes a phone past ~2 s loses the device.** The layer cuts the sky into bands after a frame over 200 ms (`inBands`), each its own
   submit.
