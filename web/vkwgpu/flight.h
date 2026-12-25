@@ -18,9 +18,13 @@ static int g_frame;
 static double g_lastDone;
 // The counts the GPU wrote for its own dispatches and point draws: copied aside before each and read back with their submit, so
 // the last frames' are known when the device goes. (Of the pass that hangs only with VKWGPU_PER=1: its copy is a submit earlier.)
-struct Counts { uint64_t id = 0; int frame = 0; uint32_t n = 0; bool read = false; const char *what[16]; uint32_t v[16][3]; const void *buf[16]; uint64_t off[16]; WGPUBuffer map = nullptr; };
+// The buffers are used again, last back first out, and after a hang the driver ends everything still waiting as "done" without
+// running it: such a buffer holds another count of the frame before (2026-12-25: a hung frame's counts read as the list of the
+// frame before, backwards). So a number of its own goes with each count, by the same way: without it, "not run".
+struct Counts { uint64_t id = 0; int frame = 0; uint32_t n = 0, stamp = 0, ran = 0; bool read = false; const char *what[16]; uint32_t v[16][3]; const void *buf[16]; uint64_t off[16]; WGPUBuffer map = nullptr; };
 static Counts g_counts[kKept], *g_counting;
 static uint64_t g_countAt;
+static WGPUBuffer g_stamps;
 static std::vector<WGPUBuffer> g_countFree;
 struct Known { uint64_t id; uint32_t v[3]; };                    // the last counts read back, and the submit they were copied in
 static std::map<std::pair<const void *, uint64_t>, Known> g_known;
@@ -79,22 +83,35 @@ static void count(WGPUCommandEncoder e, const char *what, WGPUBuffer from, uint6
             d.size = 256, d.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst;
             c.map = wgpuDeviceCreateBuffer(dev(), &d);
         }
+        if (!g_stamps)
+        {
+            WGPUBufferDescriptor d{};
+            d.size = 4 * kKept, d.usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
+            g_stamps = wgpuDeviceCreateBuffer(dev(), &d);
+        }
+        c.stamp = 0x5A000000u + (uint32_t)(g_countAt & 0xFFFFFFu), c.ran = 0;
+        wgpuQueueWriteBuffer(queue(), g_stamps, 4 * ((uint64_t)(&c - g_counts)), &c.stamp, 4);
         c.n = 0, c.read = false, c.id = 0, c.frame = g_frame;
         memset(c.v, 0, sizeof c.v);
         g_counting = &c;
     }
     Counts &c = *g_counting;
     if (c.n == 16) return;
-    wgpuCommandEncoderCopyBufferToBuffer(e, from, at, c.map, 16 * c.n, bytes);
+    if (!(hang() & 256) || g_countAt % 6 == 1)     // (256: the test of the stamp: most are left out, as if they had not run)
+    {
+        wgpuCommandEncoderCopyBufferToBuffer(e, from, at, c.map, 16 * c.n, bytes);
+        wgpuCommandEncoderCopyBufferToBuffer(e, g_stamps, 4 * ((uint64_t)(&c - g_counts)), c.map, 16 * c.n + 12, 4);
+    }
     c.buf[c.n] = buf, c.off[c.n] = off, c.what[c.n++] = what;
 }
 static void onCounts(WGPUMapAsyncStatus st, WGPUStringView, void *ud, void *)
 {
     Counts &c = *(Counts *)ud;
     const uint32_t *v = st == WGPUMapAsyncStatus_Success ? (const uint32_t *)wgpuBufferGetConstMappedRange(c.map, 0, 256) : nullptr;
-    for (uint32_t i = 0; v && i < c.n; ++i) memcpy(c.v[i], v + 4 * i, 12);
+    for (uint32_t i = 0; v && i < c.n; ++i) memcpy(c.v[i], v + 4 * i, 12), c.ran |= (v[4 * i + 3] == c.stamp ? 1u : 0u) << i;
     c.read = v != nullptr;
-    for (uint32_t i = 0; v && i < c.n; ++i) g_known[{c.buf[i], c.off[i]}] = {c.id, {c.v[i][0], c.v[i][1], c.v[i][2]}};
+    for (uint32_t i = 0; v && i < c.n; ++i)
+        if (c.ran >> i & 1u) g_known[{c.buf[i], c.off[i]}] = {c.id, {c.v[i][0], c.v[i][1], c.v[i][2]}};
     if (st == WGPUMapAsyncStatus_Success) wgpuBufferUnmap(c.map), g_countFree.push_back(c.map);
     else wgpuBufferRelease(c.map);
     c.map = nullptr;
@@ -112,7 +129,8 @@ static void tellCounts()     // the last four frames'
         if (end) break;
         if (!k) k = snprintf(b, sizeof b, "flight: counts, frame %d:", frame = c.frame);
         for (uint32_t i = 0; i < c.n && k < (int)sizeof b - 120; ++i)
-            k += c.read ? snprintf(b + k, sizeof b - k, " %.48s(%u %u %u)", c.what[i], c.v[i][0], c.v[i][1], c.v[i][2])
+            k += c.read && !(c.ran >> i & 1u) ? snprintf(b + k, sizeof b - k, " %.48s(not run)", c.what[i])
+                 : c.read ? snprintf(b + k, sizeof b - k, " %.48s(%u %u %u)", c.what[i], c.v[i][0], c.v[i][1], c.v[i][2])
                         : snprintf(b + k, sizeof b - k, " %.48s(not read)", c.what[i]);
     }
 }
