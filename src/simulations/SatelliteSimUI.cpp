@@ -3184,7 +3184,7 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                                   // model) is gone from the UI; the harness keeps kind=asat for testing.
                                   const char *tip = viewTransient ? tx(Txt::ValOnlyASatelliteOrAPiece)
                                                                   : tx(Txt::ValBreakItUpNasaBreakupModel);
-                                  if (uiDangerButton(inp, ui, "InfoBreakBtn", 0, tx(Txt::BtnExplode), tip, false, !viewTransient && infoFate < 2, true))
+                                  if (!phone::active() && uiDangerButton(inp, ui, "InfoBreakBtn", 0, tx(Txt::BtnExplode), tip, false, !viewTransient && infoFate < 2, true))
                                       infoExplodeSelected(kessler::EV_EXPLOSION); });
                 }
                 // ── The sections: only these scroll ──────────────────────────────────────────────
@@ -4431,9 +4431,9 @@ void SatelliteSim::buildSettingsLaunchesTab(const UIInput &inp, UIRenderer &ui)
         }
     }
     buildLaunchGraphicsSection(inp, ui);
-    buildKesslerGraphicsSection(inp, ui);
+    if (!phone::active()) buildKesslerGraphicsSection(inp, ui);
     buildLaunchSettingsSection(inp, ui);
-    buildKesslerSettingsSection(inp, ui);
+    if (!phone::active()) buildKesslerSettingsSection(inp, ui);
 }
 
 // ─── buildSettingsSkyTab (2026-10-28, issue 20261028_222345) ──────────────────
@@ -10669,7 +10669,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         const auto &kj = j["kessler"];
         const bool e0 = kesslerEnabled;
         const float r0 = kesslerRateMult, a0 = kesslerAvoidance, h0 = kesslerHorizonYears;
-        kesslerEnabled = kj.value("enabled", kesslerEnabled);
+        kesslerEnabled = !phone::active() && kj.value("enabled", kesslerEnabled);
         kesslerRateMult = settingClamp(kj.value("rate_multiplier", kesslerRateMult), 0.0f, 1000.0f);
         kesslerAvoidance = settingClamp(kj.value("avoidance", kesslerAvoidance), 0.0f, 1.0f);
         kesslerHorizonYears = settingClamp(kj.value("horizon_years", kesslerHorizonYears), 1.0f, 200.0f);
@@ -12176,7 +12176,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         planetArr.push_back({{"name", kPlanetNames[pi]}, {"enabled", planetEnabled[pi]}});
     j["planets"] = {{"show_planets", showPlanets}, {"resolved_discs", planetDiscs}, {"disc_gain", planetDiscGain}, {"list", planetArr}};
     // Kessler ("The Sun's Fury"): applied at launch (the world is built once the roster is).
-    j["kessler"] = {{"enabled", kesslerEnabled},
+    j["kessler"] = {{"enabled", kesslerEnabled || phone::active()}, // (a phone cannot choose: the desktop's default)
                     {"rate_multiplier", kesslerRateMult},
                     {"avoidance", kesslerAvoidance},
                     {"horizon_years", kesslerHorizonYears},

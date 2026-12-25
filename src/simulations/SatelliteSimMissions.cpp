@@ -556,11 +556,14 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                                                   tx(Txt::TipMsTabMitigation)};
                     if (phoneNarrow(700.0f))
                     {
-                        if (const int t = phoneGrid(inp, ui, "MsTab", nullptr, kTabs, 5, 3, 44.0f, msTab); t >= 0)
-                            msTab = t;
+                        // (no Kessler tab there: kesslerEnabled)
+                        static const int kOf[] = {0, 1, 3, 4};
+                        static const char *kOn[] = {kTabs[0], kTabs[1], kTabs[3], kTabs[4]};
+                        if (const int t = phoneGrid(inp, ui, "MsTab", nullptr, kOn, 4, 2, 44.0f, msTab > 2 ? msTab - 1 : msTab); t >= 0)
+                            msTab = kOf[t];
                     }
                     else for (int i = 0; i < 5; ++i)
-                        if (uiButton(inp, ui, "MsTab", i, kTabs[i], kTips[i], msTab == i))
+                        if (!(i == 2 && phone::active()) && uiButton(inp, ui, "MsTab", i, kTabs[i], kTips[i], msTab == i))
                             msTab = i;
                     CLAY(CLAY_ID("MsTabsGap"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(0)}}}) {}
                     char u[48];
@@ -585,6 +588,8 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                                                     .layoutDirection = CLAY_TOP_TO_BOTTOM},
                                          .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()}})
                 {
+                    if (msTab == 2 && phone::active()) // (asked for by a script: no storm there, no tracker)
+                        msTab = 0;
                     if (msTab == 0)
                     {
                         // ── Upcoming ─────────────────────────────────────────────────────────────────

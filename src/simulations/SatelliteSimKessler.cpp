@@ -2666,6 +2666,8 @@ bool SatelliteSim::kesslerUserEvent(uint8_t kind, uint32_t satA, uint32_t satB, 
             *why = m;
         return false;
     };
+    if (phone::active())
+        return no("satellites cannot be broken up on a phone");
     if (!ctx_ || activeSatCount == 0)
         return no("the simulation is not ready");
     auto isLaunchObj = [&](uint32_t s) { return s >= activeSatCount && s < poolIdx0(); };

@@ -3538,7 +3538,9 @@ private:
     // every breakup a NASA-SBM debris cloud of Keplerian pool records. Everything is a pure function of
     // sim time (an event log; born / end seconds), so playback in either direction is exact. Before the
     // CME nothing differs from the plain sky. Plan and design notes: .plans/KESSLER_PLAN.md.
-    bool kesslerEnabled = true;       // settings kessler.enabled (applied at launch)
+    // settings kessler.enabled (applied at launch). A phone has no Sun's Fury and no breakups (the user's decision, 2026-12-25): off
+    // there whatever a setting, a link or the date says; its events, notices, tab, buttons and world all ask this.
+    bool kesslerEnabled = !phone::active();
     float kesslerRateMult = 1.0f;     // kessler.rate_multiplier: collision probability x (1 = physical)
     float kesslerAvoidance = 0.9f;    // kessler.avoidance: share of active-vs-debris encounters dodged
     float kesslerHorizonYears = 20.0f; // kessler.horizon_years: how far the cascade is simulated
@@ -5164,7 +5166,7 @@ private:
     std::vector<WxMapCyc> wxMapCycs;
     int wxMapHover = -1;
     static const VkDeviceSize kStageBytes; // 16 MB; 4 on a phone
-    uint32_t kPoolCap = 16384;            // records the GPU buffers hold
+    uint32_t kPoolCap = phone::active() ? 64 : 16384; // records the GPU buffers hold (a phone: none ever comes)
     // Satellite indices: [0, activeSatCount) the roster, then kLaunchCap launch records (trains raising, retirees
     // deorbiting: SatelliteSimLaunches.cpp), then the Kessler pool from poolIdx0(). kesslerBuf's words: the roster's
     // dead / end seconds, the launch records from kLaunchWord0, the pool from kPoolWord0 (sat_orbit.comp LAUNCH_CAP).

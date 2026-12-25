@@ -81,6 +81,12 @@ namespace
         return true;
     }
 
+    // The Sun's Fury's place without the storm (kesslerEnabled: a phone has none) is only a desert.
+    void withoutStorm(std::vector<SatelliteSim::Bookmark> &v)
+    {
+        if (phone::active()) std::erase_if(v, [](const SatelliteSim::Bookmark &b) { return b.id == "default_suns_fury"; });
+    }
+
     // Copy a default bookmark's thumbnail into the user's folder (never over one the user already has).
     void copyDefaultThumb(const std::string &id, const char *defaultsDir, const std::string &userDir)
     {
@@ -116,6 +122,7 @@ void SatelliteSim::bookmarksLoad()
         bookmarks_.clear();
         return;
     }
+    withoutStorm(bookmarks_);
     for (Bookmark &b : bookmarks_)
         bookmarkFormatMeta(b);
 }
@@ -128,6 +135,7 @@ int SatelliteSim::bookmarkRestoreDefaults()
         Log::line(std::string("bookmarks: no default bookmarks (") + kBmDefaultsDir + "/bookmarks.json)");
         return 0;
     }
+    withoutStorm(defs);
     int added = 0;
     for (Bookmark &d : defs)
     {
