@@ -505,7 +505,11 @@ frame), else the smooth Earth's point lifted to the clipmap's height; slopes and
 the streamed pictures with the streets' asphalt over them, the light and the air from the table. The table's air is that of
 ground at sea level: for high ground its transmittance is raised to the share of the air passed (`airShare`). Cities: the
 streets' light, the lamps beside them close up (one read of the near texture), and points on the streets farther out (`cityOf`). The sea's
-waves are noise at the pixel's own size, two sizes crossfaded.
+waves are noise stretched along the crests, two sizes crossfaded, between the drawn pixel's size and the resolved one's (at the drawn size
+they were soft blobs); the slopes they show and the glint's own width (0.04, Cox and Munk's ripples) are kept apart: with steep waves over a
+narrow glint every cell was in the Sun's image or out of it, white worms on flat blue. Near the eye the glint is x 0.6: the full shader's
+stands mostly in sparkles that clip at white. Full shader / before / now, 25%, looking steeply down at it: 0.145 / 0.169 / 0.145, mean dE 6.3 ->
+5.3; low Sun from 60 m 13.9 -> 12.2. Not reached: the full shader's sharp crests. The Moon's path is `sat_sky.frag`'s own lobe, no read.
 - WGSL 60 KB against 570 KB for the big one; on a Galaxy S22 at 25% scale 4-10 ms against 80-96 ms.
 - **The pixel its levels are for is the RESOLVED picture's** (`skyLodScreenH`, as in `sat_sky.frag`), not the drawn one: at 25% scale the
   resolve gathers a picture 2.6x finer over the jitter's 16 phases, and it can only gather what the texture reads let through. Filtered
