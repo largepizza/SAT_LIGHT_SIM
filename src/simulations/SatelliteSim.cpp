@@ -3231,7 +3231,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // and `count` is the real visible-satellite count for the HUD/snapshots.
     {
         const GpuSatListHeader *hdr = static_cast<const GpuSatListHeader *>(pickedVisibleMapped);
-        visibleCount = hdr->count;
+        visibleCount = hdr->count - hdr->meshCandPad[0] + hdr->meshCandPad[1]; // (sat_slots.comp: places, and those that are filled)
+        phoneSlots_.filled = hdr->meshCandPad[1];
         // Phase 4d: the satellites sat_flare.comp handed to the mesh renderer last frame.
         meshCandidates.assign(hdr->meshCand, hdr->meshCand + std::min<uint32_t>(hdr->meshCandCount, kMaxMeshCandidates));
         meshCandTotal = hdr->meshCandCount;
@@ -11973,6 +11974,11 @@ void SatelliteSim::recordFrameReadbacks(VkCommandBuffer cmd, VulkanContext &ctx)
     copy(glowBuf, rbGlow, sizeof(GpuGlowBuf));
     copy(reflectBeamsBuf, rbReflectBeams, sizeof(GpuReflectBeams));
     copy(beamGlowDomeBuf, rbBeamGlowDome, sizeof(float) * kNumBeamGlowSectors);
+    if (phone::active())
+    {
+        copy(phoneNear_.args, phoneNear_.rb, 16);
+        copy(satOccListBuf, rbSatOcc_, 48);
+    }
     if (censusRanS[ctx.frameSlot])
         copy(censusBuf, rbCensus, sizeof(GpuReflectorCensus)); // the reflector-site census (SatelliteSimReflectorSites.cpp)
     if (satStatsSlotMaskS[ctx.frameSlot] != 0u)
@@ -12149,7 +12155,7 @@ void SatelliteSim::createSatBuffers(VulkanContext &ctx)
     // Tier 1–3 dedicated part-occlusion queues & baked octahedral bitmask table.
     ctx.createBuffer(sizeof(GpuSatOccListHeader),
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                         VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                         VK_BUFFER_USAGE_TRANSFER_DST_BIT | (phone::active() ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT : 0u),
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccListBuf, satOccListMem);
     if (phone::active())
         ctx.createBuffer(sizeof(GpuSatOccListHeader),
@@ -12158,6 +12164,8 @@ void SatelliteSim::createSatBuffers(VulkanContext &ctx)
     ctx.createBuffer(sizeof(GpuSatOccJob) * kMaxOccJobs + (phone::active() ? 4u << 20 : 0u), // (-DOCC_KEEP's words)
                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satOccJobBuf, satOccJobMem);
+    if (phone::active())
+        rbSatOcc_ = ctx.readbackCreate(48, (void **)&satOccBack_, "satOccCounts");
     size_t totalMaskWords = 0;
     for (const SatelliteType &t : satTypes)
         totalMaskWords += t.occlusionGpu.maskWords.size();
@@ -12967,6 +12975,8 @@ void SatelliteSim::writeSatRosterDescriptors(VulkanContext &ctx, bool noDrain)
     add(phoneNear_.set, 0, &orb);
     add(phoneNear_.set, 1, &kes);
     add(phoneNear_.set, 2, &idx);
+    add(phoneSlots_.set, 0, &vis);
+    add(phoneSlots_.set, 1, &idx);
     add(occDescSet, 6, &vis);
     add(occTurnSet, 6, &vis);
     add(occDueSet, 6, &vis);
@@ -12998,7 +13008,8 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
                           {&satRebakeDescSet, satRebakeDescLayout, 0, 4},
                           {&citySpriteDescSet, citySpriteDescLayout, 0, 9},
                           {&kFireDescSet, kFireDescLayout, 0, 5},
-                          {&phoneNear_.set, phoneNear_.layout, 0, 4}};   // (a phone's only)
+                          {&phoneNear_.set, phoneNear_.layout, 0, 4},    // (a phone's only, and the next)
+                          {&phoneSlots_.set, phoneSlots_.layout, 0, 7}};
     // Old pools whose sets no frame in flight can still use (retired at least framesInFlight + 1 frames ago).
     for (size_t i = 0; i < rosterSetPoolsOld.size();)
         if (rosterSetPoolsOld[i].second + ctx.framesInFlight + 1 < kRetireFrame)
@@ -13008,19 +13019,19 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
         }
         else
             ++i;
-    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 76},
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 88},
                                   {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8},
                                   {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 3;
     pi.pPoolSizes = ps;
-    pi.maxSets = 9;
+    pi.maxSets = 10;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     if (vkCreateDescriptorPool(ctx.device, &pi, nullptr, &pool) != VK_SUCCESS)
         return false;
-    VkDescriptorSet fresh[9] = {};
+    VkDescriptorSet fresh[10] = {};
     std::vector<VkCopyDescriptorSet> copies;
-    for (int k = 0; k < 9; ++k)
+    for (int k = 0; k < 10; ++k)
     {
         if (*pairs[k].set == VK_NULL_HANDLE)
             continue;
@@ -13038,7 +13049,7 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
     }
     // Copying FROM a set a pending command buffer uses is allowed (only the destination must not be in use).
     vkUpdateDescriptorSets(ctx.device, 0, nullptr, (uint32_t)copies.size(), copies.data());
-    for (int k = 0; k < 9; ++k)
+    for (int k = 0; k < 10; ++k)
         if (fresh[k] != VK_NULL_HANDLE)
             *pairs[k].set = fresh[k];
     if (rosterSetPool != VK_NULL_HANDLE)

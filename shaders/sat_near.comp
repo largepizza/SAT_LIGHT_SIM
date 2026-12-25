@@ -16,7 +16,7 @@ struct SatOrbit {       // sat_orbit.comp's
 layout(set = 0, binding = 0) readonly buffer SatOrbitBuf { SatOrbit orbits[]; };
 layout(set = 0, binding = 1) readonly buffer KesslerBuf { uint kw[]; };         // words 2 i: the satellite's dead second
 layout(set = 0, binding = 2) buffer ListBuf { uint list[]; };                   // satVisibleIdxBuf: two lists behind the slots
-layout(set = 0, binding = 3) buffer NearArgs { uint n0, n1, pad0, pad1; uint x0, y0, z0, pad2, x1, y1, z1, pad3; };
+layout(set = 0, binding = 3) buffer NearArgs { uint n0, n1, made0, made1; uint x0, y0, z0, pad2, x1, y1, z1, pad3; };
 
 layout(push_constant) uniform PC {
     vec4  up;           // the eye's direction from the Earth's centre (ECI); w = the horizon's dip there + the room for the eye (rad)
@@ -26,7 +26,7 @@ layout(push_constant) uniform PC {
     int   deadBefore;   // scenario second: a formation member dead by then drifts from its place (sat_orbit.comp formationDrift)
     uint  first, end;   // this dispatch's satellites; the roster's count in the finishing one
     uint  base, cap;    // the list's place and room in `list`; the word before it: 1 = did not fit (sat_orbit takes them all)
-    uint  which, finish;
+    uint  which, finish; // finish: 0, or the list's number (the program waits for it with its length)
 } pc;
 
 const float TWO_PI = 6.28318530718;
@@ -42,6 +42,8 @@ void main()
         if (fits && k < ((n + 63u) & ~63u)) list[pc.base + k] = 0xFFFFFFFFu;
         if (gl_LocalInvocationIndex != 0u) return;
         list[pc.base - 1u] = fits ? 0u : 1u;
+        list[pc.base - 2u] = n;
+        if (pc.which == 0u) made0 = pc.finish; else made1 = pc.finish;
         uint x = ((fits ? n : pc.end) + 63u) / 64u;
         if (pc.which == 0u) { x0 = x; y0 = 1u; z0 = 1u; } else { x1 = x; y1 = 1u; z1 = 1u; }
         return;

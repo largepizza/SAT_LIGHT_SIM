@@ -502,8 +502,10 @@ uint32_t SatelliteSim::phoneNearWords() const { return phone::active() ? 2 * (kN
 void SatelliteSim::createPhoneNear(VulkanContext &ctx)
 {
     PhoneNear &p = phoneNear_;
-    ctx.createBuffer(48, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+    ctx.createBuffer(48, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.args, p.argsMem);
+    p.rb = ctx.readbackCreate(16, (void **)&p.back, "satNear");
+    createPhoneSlots(ctx);
     VkDescriptorSetLayoutBinding b[4] = {};
     for (uint32_t i = 0; i < 4; ++i)
         b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
@@ -542,8 +544,132 @@ void SatelliteSim::createPhoneNear(VulkanContext &ctx)
     writeSatRosterDescriptors(ctx); // (its other three buffers)
 }
 
+int SatelliteSim::phoneSlotsWanted()
+{
+    static const int v = [] { const char *e = std::getenv("SATLIGHTSIM_ORBIT_SLOTS"); return e && e[0] >= '0' && e[0] <= '3' ? e[0] - '0' : -1; }();
+    return v;
+}
+
+void SatelliteSim::createPhoneSlots(VulkanContext &ctx)
+{
+    PhoneSlots &p = phoneSlots_;
+    p.mode = std::max(phoneSlotsWanted(), 0);
+    if (phoneSlotsWanted() < 0)
+        return;
+    ctx.createBuffer(16 * kSlotBlocks, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.blocks, p.blocksMem);
+    VkDescriptorSetLayoutBinding b[7] = {};
+    for (uint32_t i = 0; i < 7; ++i)
+        b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = 7;
+    li.pBindings = b;
+    vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &p.layout);
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 7};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.poolSizeCount = 1;
+    pi.pPoolSizes = &ps;
+    pi.maxSets = 1;
+    vkCreateDescriptorPool(ctx.device, &pi, nullptr, &p.pool);
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = p.pool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &p.layout;
+    vkAllocateDescriptorSets(ctx.device, &ai, &p.set);
+    const VkBuffer bufs[] = {satListBuf, satOccListBuf, reflectBeamsBuf, beamGlowDomeBuf, p.blocks}; // from 2 on
+    VkDescriptorBufferInfo infos[5];
+    VkWriteDescriptorSet w[5];
+    for (uint32_t i = 0; i < 5; ++i)
+    {
+        infos[i] = {bufs[i], 0, VK_WHOLE_SIZE};
+        w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, p.set, i + 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &infos[i], nullptr};
+    }
+    vkUpdateDescriptorSets(ctx.device, 5, w, 0, nullptr);
+    VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pl.setLayoutCount = 1;
+    pl.pSetLayouts = &p.layout;
+    pl.pushConstantRangeCount = 1;
+    pl.pPushConstantRanges = &pcr;
+    vkCreatePipelineLayout(ctx.device, &pl, nullptr, &p.pipeLayout);
+    const auto make = [&](const char *spv, VkPipelineLayout layout, VkPipeline &out) {
+        VkShaderModule mod = ctx.loadShader(spv);
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
+        ci.layout = layout;
+        if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &out) != VK_SUCCESS)
+            throw std::runtime_error(std::string("SatelliteSim: failed to create ") + spv);
+        vkDestroyShaderModule(ctx.device, mod, nullptr);
+    };
+    make("shaders/sat_orbit_slots.comp.spv", orbitPipeLayout, p.orbit);
+    make("shaders/sat_slots.comp.spv", p.pipeLayout, p.pipe);
+}
+
+void SatelliteSim::destroyPhoneSlots(VkDevice device)
+{
+    PhoneSlots &p = phoneSlots_;
+    vkDestroyPipeline(device, p.pipe, nullptr);
+    vkDestroyPipeline(device, p.orbit, nullptr);
+    vkDestroyPipelineLayout(device, p.pipeLayout, nullptr);
+    vkDestroyDescriptorPool(device, p.pool, nullptr);
+    vkDestroyDescriptorSetLayout(device, p.layout, nullptr);
+    if (p.blocks)
+    {
+        vkDestroyBuffer(device, p.blocks, nullptr);
+        vmaFreeMem(device, p.blocksMem, nullptr);
+    }
+    p = PhoneSlots{};
+}
+
+int SatelliteSim::phoneSlotsMode()
+{
+    PhoneSlots &p = phoneSlots_;
+    if (p.mode == 0 || !p.pipe || !p.orbit || visibleCapacity() > kSlotBlocks * kSlotBlock)
+        return 0;
+    return p.mode;
+}
+
+// The counts and the lists of what sat_orbit.comp -DSAT_SLOTS put at its places (sat_slots.comp), then the jobs and the beams.
+void SatelliteSim::phoneSlotsFinish(VkCommandBuffer cmd, const SatOrbitPC &orbit, uint32_t places, uint32_t from)
+{
+    PhoneSlots &p = phoneSlots_;
+    p.places = places, p.moved = from > 0;
+    const uint32_t threads = (places + kSlotBlock - 1) / kSlotBlock;
+    // Threads for the jobs: by the last count that came back, a quarter more; many after a jump, until one comes that is of this sky.
+    p.wide = std::abs(p.t - phoneNear_.t) > 5.0 || glm::length(p.eye - phoneNear_.eye) > 20000.0 ? 6 : std::max(p.wide - 1, 0);
+    p.t = phoneNear_.t, p.eye = phoneNear_.eye;
+    const uint32_t was = satOccBack_ ? satOccBack_[8] : 0u,
+                   room = satOcclusionActive() ? (std::min(std::max(was + was / 4 + 2048, p.wide ? 65536u : 0u), kMaxOccJobs) + 63) & ~63u : 0u;
+    const auto barrier = [&]() {
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT};
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    };
+    for (uint32_t stage = 0; stage < 4; ++stage)
+    {
+        if (stage == 3)
+        {
+            barrier();
+            SatOrbitPC o = orbit;
+            o.padMask0 = kSlotLists;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.orbit);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, orbitPipeLayout, 0, 1, &orbitDescSet, 0, nullptr);
+            vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(o), &o);
+            vkCmdDispatch(cmd, (kMaxActiveBeams + room) / 64, 1, 1);
+        }
+        barrier();
+        if (stage == 0 || stage == 3)
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeLayout, 0, 1, &p.set, 0, nullptr);
+        }
+        const uint32_t c[4] = {stage, places, from, room};
+        vkCmdPushConstants(cmd, p.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), c);
+        vkCmdDispatch(cmd, stage & 1u ? 1u : (threads + 63) / 64, 1, 1);
+    }
+}
+
 void SatelliteSim::destroyPhoneNear(VkDevice device)
 {
+    destroyPhoneSlots(device);
     PhoneNear &p = phoneNear_;
     vkDestroyPipeline(device, p.pipe, nullptr);
     vkDestroyPipelineLayout(device, p.pipeLayout, nullptr);
@@ -562,6 +688,8 @@ void SatelliteSim::destroyPhoneNear(VkDevice device)
 // begun, an eighth of the roster a frame. A jump of the clock or the eye leaves none: then all of it is made in this frame,
 // before it is used. The satellites, their light and their flares are the same as without lists: sat_orbit.comp still
 // decides about each. False: nothing recorded (no lists here).
+// With slots (phoneSlotsMode) every dispatch is a direct one, so the list's length has to come back first: a list made in time is used
+// from when it has, one that was needed at once gets room for all it could hold (the shader looks at the length).
 bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &orbit)
 {
     PhoneNear &p = phoneNear_;
@@ -569,12 +697,46 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     const glm::dvec3 eye(obsECI);
     const double dt = std::abs(t - p.t), step = glm::length(eye - p.eye);
     p.t = t, p.eye = eye;
+    const int slots = phoneSlotsMode();
+    struct Part { uint32_t mask, threads, satCount; };
+    std::array<Part, 3> parts;
+    size_t nParts = 0;
+    const auto placed = [&]() {
+        uint32_t places = 0, at = 0;
+        for (size_t k = 0; k < nParts; ++k)
+            places += (parts[k].threads + 63) & ~63u;
+        const uint32_t cap = visibleCapacity() & ~63u;
+        PhoneSlots &q = phoneSlots_;
+        const float share = q.places ? (float)q.filled / (float)q.places : 1.0f;
+        const bool move = (slots == 2 || (slots == 3 && share < (q.moved ? 0.55f : 0.45f))) && places <= cap / 2;
+        const uint32_t from = move ? cap - places : 0;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, q.orbit);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, orbitPipeLayout, 0, 1, &orbitDescSet, 0, nullptr);
+        for (size_t k = 0; k < nParts; ++k)
+        {
+            SatOrbitPC c = orbit;
+            c.padMask0 = parts[k].mask, c.satCount = parts[k].satCount;
+            c.enuX.w = (float)(from + at), c.enuY.w = move ? 1.0f : 0.0f;
+            vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
+            vkCmdDispatch(cmd, (parts[k].threads + 63) / 64, 1, 1);
+            at += (parts[k].threads + 63) & ~63u;
+        }
+        phoneSlotsFinish(cmd, orbit, places, from);
+    };
     // (from high up most of them are in sight)
     if (!p.pipe || phoneCullsOff() || activeSatCount < 50000 || rEye > kEarthR + 3.0e6)
     {
         p.use = p.build = -1;
-        return false;
+        if (slots == 0)
+            return false;
+        parts[nParts++] = {0u, poolIdx0() + kPoolGpu, orbit.satCount};
+        placed();
+        return true;
     }
+    const auto known = [&](int k) { return p.back && p.made_[k] != 0 && p.back[2 + k] == p.made_[k]; };
+    const auto waiting = [&]() { return p.build >= 0 && p.slice == kNearSlices; };
+    if (waiting() && (slots == 0 || known(p.build)))
+        p.use = p.build, p.build = -1;
     const uint32_t base[2] = {visibleCapacity() + 32, visibleCapacity() + kNearCap + 96};
     const auto spent = [&](const PhoneNear::List &l) {
         double s = 0.0;
@@ -597,7 +759,9 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
         c.window = (float)l.window;
         c.deadBefore = (int32_t)std::clamp(std::ceil(t - kesslerEpoch() + l.window), -2147483000.0, 2147483000.0);
         c.first = first, c.end = end;
-        c.base = base[k], c.cap = kNearCap, c.which = (uint32_t)k, c.finish = finish ? 1u : 0u;
+        c.base = base[k], c.cap = kNearCap, c.which = (uint32_t)k, c.finish = finish ? (p.made_[k] = ++p.serial) : 0u;
+        if (finish)
+            p.madeAt[p.serial % 16] = eye;
         vkCmdPushConstants(cmd, p.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
         vkCmdDispatch(cmd, finish ? 1u : (end - first + 63u) / 64u, 1, 1);
     };
@@ -615,7 +779,7 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     const double now = p.use >= 0 ? spent(p.list[p.use]) : 2.0;
     const bool jumped = now > 1.0;
     bool worked = false;
-    if (jumped || (spread && (p.build >= 0 || now > 0.35)))
+    if (jumped || (spread && !waiting() && (p.build >= 0 || now > 0.35)))
     {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeLayout, 0, 1, &p.set, 0, nullptr);
@@ -643,7 +807,8 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
             barrier(kComp, kRW, kComp, kRW);
             dispatch(p.build, 0, n, true);
             ++p.made, p.atOnce += jumped;
-            p.use = p.build, p.build = -1;
+            if (slots == 0 || jumped)
+                p.use = p.build, p.build = -1;
         }
         barrier(kComp, kRW, kComp | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, kRW | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, orbitPipeline);
@@ -651,13 +816,36 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     }
     SatOrbitPC c = orbit;
     c.padMask0 = base[p.use];
-    vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
-    vkCmdDispatchIndirect(cmd, p.args, 16u + 16u * (uint32_t)p.use);
+    if (slots)
+    {
+        uint32_t n = activeSatCount;    // (the whole roster: the list did not fit, or perhaps will not)
+        if (known(p.use))
+            n = p.back[p.use] <= kNearCap ? p.back[p.use] : n;
+        else if (p.back)
+        { // A list of this frame's (a clock too fast for one that lasts, a jump): the last one that came back, if from about here, and half as many more
+            const int k = p.back[3] > p.back[2] ? 1 : 0;
+            const uint32_t made = p.back[2 + k], was = p.back[k];
+            if (made != 0 && p.serial - made < 16 && was > 0 && was < kNearCap * 2 / 3 && glm::length(eye - p.madeAt[made % 16]) < 5.0e5)
+                n = std::min(n, was + was / 2);
+        }
+        if (n > 0)
+            parts[nParts++] = {c.padMask0, n, orbit.satCount};
+    }
+    else
+    {
+        vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
+        vkCmdDispatchIndirect(cmd, p.args, 16u + 16u * (uint32_t)p.use);
+    }
     // (the launch records in use, a few hundred of 131072; then the meshes' own at the block's end and the Kessler pool)
     const uint32_t shared = std::min(launchSlotsShared(), launchGpuTop_), last = std::min(launchSlotsShared(), kLaunchCap);
     const auto records = [&](uint32_t from, uint32_t n) {
         c.padMask0 = 0x80000000u | (activeSatCount + from);
         c.satCount = std::min(orbit.satCount, activeSatCount + from + n);
+        if (slots)
+        {
+            parts[nParts++] = {c.padMask0, n, c.satCount};
+            return;
+        }
         vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
         vkCmdDispatch(cmd, (n + 63) / 64, 1, 1);
     };
@@ -668,6 +856,8 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     const uint32_t pool = scen >= kPoolSpan_[0] - 1 && scen <= kPoolSpan_[1] ? kPoolGpu : 0u, own = kLaunchCap - last;
     if (own + pool > 0)
         records(last, own + pool);
+    if (slots)
+        placed();
     return true;
 }
 
