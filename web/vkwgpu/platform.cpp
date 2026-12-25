@@ -115,7 +115,7 @@ EM_JS(void, web_tile_request, (int kind, int id, int z, int x, int y), {
 // The oldest arrival: its id (-1: none) and size (0: it failed), then its bytes.
 EM_JS(int, web_tile_id, (), { const t = Module.webTiles; return t && t.length ? t[0][0] : -1; });
 EM_JS(int, web_tile_size, (), { const b = Module.webTiles[0][1]; return b ? b.length : 0; });
-EM_JS(void, web_tile_take, (unsigned char *to), { const b = Module.webTiles.shift()[1]; if (b) HEAPU8.set(b, to); });
+EM_JS(void, web_tile_take, (unsigned char *to), { const b = Module.webTiles.shift()[1]; if (b) HEAPU8.set(b, to), Module.webFiles.free(b); });   // (freed at once: files.js)
 
 // Every blocking primitive (join, mutex, condition variable) ends here. A worker main() waits for may itself need the
 // page (a file still to be fetched, a thread to start), so main() yields between looks. An event handler looks until the

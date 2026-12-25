@@ -32,7 +32,9 @@ addToLibrary({
       clearTimeout(n.webTimer);
       n.webTimer = setTimeout(() => { if (!n.webOpen && n.webSrc && !n.webUrl) webFiles.drop(n); }, Module.phone ? 1000 : 60000);
     },
-    drop(n) { n.contents = null, n.webFetch = null, n.webUrl = n.webSrc; webFiles.here.delete(n); },
+    drop(n) { webFiles.free(n.contents); n.contents = null, n.webFetch = null, n.webUrl = n.webSrc; webFiles.here.delete(n); },
+    // An array's memory goes now. Left to the garbage collector, 84 MB of read files and their pieces stayed for minutes.
+    free(a) { try { a?.buffer.transfer?.(0); } catch (e) {} },
     // What the files take in JavaScript's memory now (bytes), and those of them the app has not opened yet.
     here: new Set(),
     held(unopened) { let b = 0; for (const n of webFiles.here) if (n.contents && !(unopened && n.webSeen)) b += n.contents.length; return b; },
@@ -82,11 +84,21 @@ addToLibrary({
           if (done) return;
           if (at + value.length > out.length) { const more = new Uint8Array(at + value.length); more.set(out.subarray(0, at)); out = more; }   // (changed on a test server)
           out.set(value, at), at += value.length;
+          webFiles.free(value);
         }
       };
       if (small) {
         const { readable, writable } = new DecompressionStream('deflate-raw');
-        const fill = (async () => { for (let i = 0; i < parts; i++) await rs[i].body.pipeTo(writable, { preventClose: i + 1 < parts }); })();
+        // (not pipeTo: it leaves every piece to the garbage collector)
+        const w = writable.getWriter(), fill = (async () => {
+          for (const res of rs) for (const r = res.body.getReader();;) {
+            const { done, value } = await r.read();
+            if (done) break;
+            await w.write(value);
+            webFiles.free(value);
+          }
+          await w.close();
+        })();
         await Promise.all([fill, take(readable)]);
       } else for (const r of rs) await take(r.body);
       return at === out.length ? out : out.slice(0, at);
