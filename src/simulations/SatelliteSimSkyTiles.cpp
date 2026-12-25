@@ -80,6 +80,8 @@ static std::string skyTilePipeStats(VulkanContext &ctx, VkPipeline p)
 
 bool SatelliteSim::skyTilesEnabled() const
 {
+    if (phoneSkyOn())
+        return false; // (one small shader for every pixel)
     static const bool envDisabled = []() {
         const char *e = std::getenv("SATLIGHTSIM_NO_SKY_TILES");
         return e && e[0] != '\0' && e[0] != '0';

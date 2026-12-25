@@ -133,6 +133,12 @@ void SatelliteSim::updatePhoneResolution()
 
 bool SatelliteSim::skyNoClouds() const { return phone::active() && cloudlessOn(); }
 
+bool SatelliteSim::phoneSkyOn() const
+{
+    static const bool off = [] { const char *e = std::getenv("SATLIGHTSIM_PHONE_SKY"); return e && e[0] == '0'; }();
+    return skyNc_ && !off && !potatoSkyOn() && skyTaaFragSpvOverride.empty();
+}
+
 void SatelliteSim::ensurePhoneSky(VulkanContext &ctx)
 {
     if (skyNc_ == skyNoClouds())

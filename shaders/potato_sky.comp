@@ -250,6 +250,22 @@ vec3 finish(Air a, vec3 ro, vec3 rd)
     return max(c, vec3(0.0));
 }
 
+// How much of the Milky Way's band is left in a direction (sat_sky.frag's visibility for a part of it of 21 mag/arcsec^2; the
+// city glow at its zenith level): the night's, x the contrast the sky leaves, x the air's extinction, x the Sun's glare.
+float milkyWayK(vec3 ro, vec3 rd)
+{
+    float in01 = 1.0 - gSpace;
+    float nf = mix(cloud.skyGlareVisibility, clamp(-pc.sunDirENU.w * 5.0, 0.0, 1.0), in01);
+    if (nf <= 0.0) return 0.0;
+    float tm = clamp(gMoon.z / 0.5, 0.0, 1.0), art = max(skyglowInfo.x, 0.0) * in01;
+    float bg = 1.0 + art + pow(10.0, -0.4 * (darkSkyTwilightMag(rd, pc.sunDirENU.xyz, pc.sunDirENU.w) - kSkyMagPristine)) * in01
+             + 39.81 * tm * tm * gMoon.w * in01;
+    float mag = kSkyMagPristine - 2.5 * log(bg) / log(10.0) - max(cloud.mwStar2.y, 0.0);
+    float k = nf * darkSkyVis(21.0, mag) * pow(10.0, -0.4 * (max(cloud.mwStar2.y, 0.0) + atmExtinctionMag(ro, rd, 0.0, cloud.extinctionCoeff))) / (1.0 + art);
+    if (pc.sunDirENU.w > gLimbZ) k *= smoothstep(0.12, 0.5, acos(clamp(dot(rd, sunDir), -1.0, 1.0)));
+    return k;
+}
+
 // The Sun's light through the air at a point of height h where its zenith cosine is mu (before any hue normalising).
 vec3 sunAt(float mu, float h)
 {
@@ -331,7 +347,7 @@ void main()
         float z  = mix(gLimbZ, potatoSkyTop(h, gLimbZ, R_ATMOS), s);
         z = max(z, gLimbZ + max(1e-5, abs(gLimbZ) * 2e-5));
         vec3  rd = vec3(dH * sqrt(max(1.0 - z * z, 0.0)), z);
-        imageStore(potatoImg, px, vec4(finish(airMarch(ro, rd, 1e12, false, true), ro, rd), 1.0));
+        imageStore(potatoImg, px, vec4(finish(airMarch(ro, rd, 1e12, false, true), ro, rd), milkyWayK(ro, rd)));
         return;
     }
     if (px.y < kPotatoRowL) {                                // the ground: the air in front of it, and the sea there
@@ -363,6 +379,9 @@ void main()
         } else if (row == 2) {   // the flat cloud deck, 3 km up: a white cloud under the Sun and the sky
             o = vec4(gWb * (sunAt(max(mu, -0.03), 3000.0) * (0.75 * smoothstep(-0.035, -0.01, mu) * sqrt(max(mu, 0.02)))
                             + cv2GroundSkyAt(mu, 3000.0) * 0.22), 1.0);
+        } else if (row == 4) {   // the Sun's own part of row 0: x its albedo x sat_sky.frag's sunLit
+            vec3  T = sunAt(max(mu, 0.0), 0.0);
+            o = vec4(gWb * T * (discVis(mu) / max(max(T.r, max(T.g, T.b)), 0.001)), 1.0);
         } else {                 // the Moon's (mu: the Moon's zenith cosine) and the moonless night's light: x an albedo
             o = vec4(gWb * cloud.moonGain * (vec3(0.92, 0.95, 1.0) * cloud.moonTint.rgb * (max(mu, 0.0) * smoothstep(-0.03, 0.02, mu) * gMoon.w)
                         + vec3(0.88, 0.93, 1.0) * (0.15 * gMoon.w * smoothstep(-0.05, 0.3, mu) * cloud.moonTint.rgb + cloud.terrainErosion.z)), 1.0);
@@ -391,7 +410,9 @@ void main()
         vec3 md = normalize(pc.moonDirENU.xyz);
         o = vec4(exp(-sunPathTauExact(ro, vec3(md.xy, max(md.z, gLimbZ)), gBR, gBM)),
                  gNight * 0.04 * pc.moonDirENU.w * smoothstep(gLimbZ - 0.006, gLimbZ + 0.002, md.z) * (1.0 - gSpace));
-    } else if (px.x == kPotatoHdrNight)
+    } else if (px.x == kPotatoHdrExpo)
+        o = vec4(expo, 0.0, 0.0, 0.0);
+    else if (px.x == kPotatoHdrNight)
         o = vec4(vec3(0.0025, 0.003, 0.004) * cloud.moonTint.rgb * (gMoon.w * clamp(gMoon.z, 0.0, 1.0) * gNight) * 16.0, gNight);
     imageStore(potatoImg, px, o);
 }

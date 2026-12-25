@@ -2,13 +2,14 @@
 // One RGBA16F picture, kPotatoW x kPotatoH (== SatelliteSim.h kPotatoSkyW / H). Needs common.glsl (R_EARTH).
 //   columns  the azimuth from the Sun's, both ways round, finest at the Sun (potatoUOfAz; the sampler repeats in U);
 //            the L rows: the Sun's (Moon's) zenith cosine at the point, finest at the terminator (potatoUOfMu)
-//   sky      kPotatoSkyN rows from the Earth's limb up to the zenith (from space: to well over the air), finest at both
+//   sky      (w what the Milky Way keeps there: sat_sky_phone.frag)
+//            kPotatoSkyN rows from the Earth's limb up to the zenith (from space: to well over the air), finest at both
 //            ends: the colour on the screen
 //   A, G     kPotatoGndN rows each by the distance of the ground, from straight down to the horizon: the air's light in
 //            front of it (after the exposure; w the air's share of the moonlit veil) and what the air lets through
 //   S        the same for the sea's own light (after the exposure, before the air in front of it)
-//   L        4 single rows: flat land's light (w the cities'), the Sun on the sea (w the orbit's grade), the flat cloud
-//            deck's light, the Moon's and the night sky's light
+//   L        5 single rows: flat land's light (w the cities'), the Sun on the sea (w the orbit's grade), the flat cloud
+//            deck's light, the Moon's and the night sky's light, the Sun's own part of the first (slopes: sat_sky_phone.frag)
 //   H        single texels: the Sun's and the Moon's colour at the eye
 const int kPotatoW    = 64;
 const int kPotatoSkyN = 64;
@@ -17,11 +18,12 @@ const int kPotatoRowA = kPotatoSkyN;
 const int kPotatoRowG = kPotatoRowA + kPotatoGndN;
 const int kPotatoRowS = kPotatoRowG + kPotatoGndN;
 const int kPotatoRowL = kPotatoRowS + kPotatoGndN;
-const int kPotatoRowH = kPotatoRowL + 4;
-const int kPotatoH    = kPotatoRowH + 1;   // 165
+const int kPotatoRowH = kPotatoRowL + 5;
+const int kPotatoH    = kPotatoRowH + 1;   // 166
 const int kPotatoHdrGlare = 0;   // the Sun's glow, w its wide glow's width (rad)
 const int kPotatoHdrDisc  = 1;   // the Sun's disc, w how far the air lifts it (rad)
 const int kPotatoHdrMoon  = 2;   // what the air leaves of the Moon, w its glow
+const int kPotatoHdrExpo  = 4;   // x the night's additions over the tonemap: the exposure
 const int kPotatoHdrNight = 3;   // the moonlit veil x 16, w the night floor's share
 
 // 0 .. 1 with square-root spacing at both ends, and back.

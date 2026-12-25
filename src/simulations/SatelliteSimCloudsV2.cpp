@@ -2143,7 +2143,7 @@ bool SatelliteSim::ensureSkyAp(VulkanContext &ctx)
 }
 
 // ─── Potato's sky tables (potato_sky.comp, 2026-12-24) ───────────────────────
-// 64 x 165 RGBA16F (84 KB): the full sky's colours for every direction, the air in front of every distance of ground, the
+// 64 x 166 RGBA16F (84 KB): the full sky's colours for every direction, the air in front of every distance of ground, the
 // light on land, sea and the flat cloud deck. sat_sky_minimal.frag reads it at binding 15 of the sky's set.
 bool SatelliteSim::ensurePotatoSky(VulkanContext &ctx)
 {
@@ -2265,7 +2265,12 @@ void SatelliteSim::recordPotatoSky(VkCommandBuffer cmd, VulkanContext &ctx, Clou
         potatoSkyKey[0].clear();
         potatoSkyKey[1].clear();
     }
-    if (!potatoSkyBound)
+    recordPotatoTable(cmd, cpc);
+}
+
+void SatelliteSim::recordPotatoTable(VkCommandBuffer cmd, CloudMarchPC cpc)
+{
+    if (!potatoSkyBound || !cloudParamsMapped || !cv2ParamsMapped || !cv2MarchDescSet)
         return;
     const GpuCloudParams &c = *static_cast<const GpuCloudParams *>(cloudParamsMapped);
     const GpuCloudV2Params &v = *static_cast<const GpuCloudV2Params *>(cv2ParamsMapped);
@@ -4373,7 +4378,8 @@ void SatelliteSim::recordSkyAp(VkCommandBuffer cmd, const CloudMarchPC &cpc, boo
     // shader (not SKY_LITE / Potato; the HQ photo keeps it, issue_20261104_020521). It reads the froxels when they ran. Not from
     // above 1000 km: the loop starts at the top of the atmosphere there and is cheap, and the volume's pass (~0.4 ms) cost
     // more than it saved (5000 km: +0.3 ms a frame; 420-500 km about even; 2026-10-25, harness_runs/ap/pt1).
-    if (skyApPipeline && skyApSet && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)) && cpc.obsEffH < 1.0e6f)
+    if (skyApPipeline && skyApSet && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)) && cpc.obsEffH < 1.0e6f
+        && !phoneSkyOn()) // (sat_sky_phone.frag has its own table; the meshes' light their closed form)
     {
         if (phoneSkyApKeeps(cpc)) // (the volume of a frame ago is this one's)
         {
