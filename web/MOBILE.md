@@ -267,7 +267,7 @@ pieces of work (arithmetic; a copy of 64 MB): two samples compare only where the
   `first.json`'s lines.
 - **A phone's Planetarium has a sky shader of its own** (`phoneSkyOn`, `sat_sky_phone.frag`: 56 KB as WGSL against 570). It marches
   nothing: the sky, the haze, the light on the ground and the sea are reads of the table Potato has too (`potato_sky.comp`:
-  render-pipeline.md, "Potato's sky"), the ground is the raster's distance with the streamed heights, pictures and streets.
+  render-pipeline.md, "Potato's table"), the ground is the raster's distance with the streamed heights, pictures and streets.
   No haze volume is made for it and no sky tiles. What `sat_sky.frag` learns to draw has to be added there as well.
   `env=SATLIGHTSIM_PHONE_SKY=0` draws the big one.
 - **The beams' lines** (`SatelliteSimPhoneBeams.cpp`, `beam_lines.vert`) are quads onto the half-size composite; `cloud_march.comp` loops

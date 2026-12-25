@@ -2284,6 +2284,8 @@ void SatelliteSim::recordPotatoTable(VkCommandBuffer cmd, CloudMarchPC cpc)
     const auto add4 = [&](const glm::vec4 &q, float step) { for (int i = 0; i < 4; ++i) add(q[i], step); };
     // (the Sun: 0.01 deg near the horizon, where twilight falls 2x a degree; 0.03 deg by day)
     const float sunStep = std::abs(sun.z) < 0.35f ? 1.7e-4f : 5e-4f;
+    // (a phone: the automatic exposure is never quite still, and at 0.2% every frame of it paid for a bake, 4 ms on a Galaxy S22)
+    const float expoStep = phone::active() ? 0.008f : 0.002f;
     for (int i = 0; i < 3; ++i) add(sun[i], sunStep);
     add(std::log(cpc.obsEffH + 20.0f), 0.004f);
     for (int i = 0; i < 3; ++i) add(place[i], night ? 3e-4f : 3e-3f);      // the cities' glow, the haze: 2 km, 20 km
@@ -2296,7 +2298,7 @@ void SatelliteSim::recordPotatoTable(VkCommandBuffer cmd, CloudMarchPC cpc)
         add(c.mwLook.x, 0.01f); add(c.mwLook2.y, 0.01f); add(c.mwStar2.y, 0.02f);
         add(c.skyGlareVisibility, 0.01f);
     }
-    add(c.atmosRayleighGain, 0.002f); add(c.atmosMieGain, 0.002f); add(c.exposureScale, 0.002f * std::max(c.exposureScale, 1e-3f));
+    add(c.atmosRayleighGain, 0.002f); add(c.atmosMieGain, 0.002f); add(std::log(std::max(c.exposureScale, 1e-6f)), expoStep);
     add(c.whiteBalance, 0.005f); add4(c.wbRef, 0.002f); add4(c.moonMisc, 0.002f); add(c.taaJitter.z, 0.005f);
     add(c.airglowGain * c.airglowGreenGain, 0.01f); add(c.airglowGain * c.airglowSodiumGain, 0.01f); add(c.airglowGain * c.airglowRedGain, 0.01f); add(c.airglowCoverageGain, 0.01f);
     add(c.atmosTermStrength, 0.005f); add(c.atmosTermWidth, 0.002f); add(c.terrainErosion.z, 0.0005f); add(c.terrainErosion.w, 0.005f);
@@ -2309,7 +2311,8 @@ void SatelliteSim::recordPotatoTable(VkCommandBuffer cmd, CloudMarchPC cpc)
         {
             moved[h] = 0.0f;
             for (size_t i = 0; i < k.size(); ++i)
-                moved[h] = std::max(moved[h], std::abs(k[i] - potatoSkyKey[h][i]));
+                if (const float d = std::abs(k[i] - potatoSkyKey[h][i]); d > moved[h])
+                    moved[h] = d, potatoSkyCause = (uint32_t)i;
         }
     bool bake[2] = {moved[0] > 1.0f, moved[1] > 1.0f};
     if (phone::active() && bake[0] && bake[1] && std::max(moved[0], moved[1]) < 40.0f)

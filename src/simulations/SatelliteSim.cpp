@@ -16767,7 +16767,7 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
     if (!fullSkyDeferred)
     {
         VkShaderModule vert = ctx.loadShader("shaders/sat_sky.vert.spv");
-        VkShaderModule frag = ctx.loadShader(phoneSkyOn() ? (terrainClipActive() ? "shaders/sat_sky_phone_clip.frag.spv" : "shaders/sat_sky_phone.frag.spv") :
+        VkShaderModule frag = ctx.loadShader(phoneSkyOn() && skyTaaFragSpvOverride.empty() ? (terrainClipActive() ? "shaders/sat_sky_phone_clip.frag.spv" : "shaders/sat_sky_phone.frag.spv") :
                                              skyTaaFragSpvOverride.empty() ? (skyNc_ ? (terrainClipActive() ? "shaders/sat_sky_taa_nc_clip.frag.spv" : "shaders/sat_sky_taa_nc.frag.spv")
                                                                               : terrainClipActive() ? "shaders/sat_sky_taa_clip.frag.spv" : "shaders/sat_sky_taa.frag.spv") : skyTaaFragSpvOverride.c_str());
         VkPipelineShaderStageCreateInfo stages[2] = {};

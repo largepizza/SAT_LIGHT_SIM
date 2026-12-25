@@ -136,7 +136,8 @@ bool SatelliteSim::skyNoClouds() const { return phone::active() && cloudlessOn()
 bool SatelliteSim::phoneSkyOn() const
 {
     static const bool off = [] { const char *e = std::getenv("SATLIGHTSIM_PHONE_SKY"); return e && e[0] == '0'; }();
-    return skyNc_ && !off && !potatoSkyOn() && skyTaaFragSpvOverride.empty();
+    // (`shaders reload sky_taa=<file>`: a variant of the small sky by its name, else the big one)
+    return skyNc_ && !off && !potatoSkyOn() && (skyTaaFragSpvOverride.empty() || skyTaaFragSpvOverride.find("sat_sky_phone") != std::string::npos);
 }
 
 void SatelliteSim::ensurePhoneSky(VulkanContext &ctx)

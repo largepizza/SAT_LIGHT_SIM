@@ -2400,7 +2400,7 @@ static_assert(sizeof(GpuCloudParams) == 12592, "GpuCloudParams layout mismatch")
 static_assert(offsetof(GpuCloudParams, skyScreenH) == 528, "sat_sky_minimal.frag CloudParamsSun.skyScreenH offset");
 static_assert(offsetof(GpuCloudParams, taaJitter) == 768, "sat_sky_minimal.frag CloudParamsSun.taaJitter offset");
 static_assert(offsetof(GpuCloudParams, cityLod) == 816, "sat_sky_minimal.frag CloudParamsSun.cityLod offset");
-static_assert(offsetof(GpuCloudParams, mwBasisRow0) == 112 && offsetof(GpuCloudParams, mwBasisRow2) == 144 &&
+static_assert(offsetof(GpuCloudParams, skyLodScreenH) == 68 && offsetof(GpuCloudParams, mwBasisRow0) == 112 && offsetof(GpuCloudParams, mwBasisRow2) == 144 &&
                   offsetof(GpuCloudParams, dbgDisableMask) == 488 && offsetof(GpuCloudParams, skyScreenW) == 524 &&
                   offsetof(GpuCloudParams, terrainShadowStrength) == 640 && offsetof(GpuCloudParams, cityLightsStrength) == 696 &&
                   offsetof(GpuCloudParams, exposureScale) == 708 && offsetof(GpuCloudParams, moonMisc) == 800 && offsetof(GpuCloudParams, cityLod2) == 832 &&
@@ -6331,7 +6331,7 @@ private:
     VkPipeline potatoSkyPipeline = VK_NULL_HANDLE;
     bool potatoSkyBound = false;                 // binding 15 holds the table
     std::vector<float> potatoSkyKey[2];          // what the sky rows / the rows under them were baked with
-    uint32_t potatoSkyBakes = 0;
+    uint32_t potatoSkyBakes = 0, potatoSkyCause = 0;   // (harness `state`: how often, and the key's number that moved most)
     bool ensurePotatoSky(VulkanContext &ctx);
     void updatePotatoDescriptor(VulkanContext &ctx, bool potato);
     bool cv2SunLutStale() const;

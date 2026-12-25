@@ -1,6 +1,6 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : enable
-// ── Potato's sky tables (2026-12-24; docs/subsystems/render-pipeline.md "Potato's sky") ───────────────────────────────
+// ── Potato's sky tables (2026-12-24; docs/subsystems/render-pipeline.md "Potato's table") ───────────────────────────────
 // Potato (sat_sky_minimal.frag) shows the full sky's colours by reading them: this pass runs sat_sky.frag's own air (the
 // step of sky_ap.comp / sat_sky.frag's N_VIEW loop: Rayleigh, Mie, ozone, the Earth's shadow, the multiple scattering's
 // Psi table, city glow, airglow), its exposure, white balance and tonemap for ~3000 directions and ~2000 points of the
