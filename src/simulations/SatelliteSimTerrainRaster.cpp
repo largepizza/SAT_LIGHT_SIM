@@ -367,7 +367,7 @@ bool SatelliteSim::terrainRasterWanted(const GpuCloudParams &cp) const
         return false;
     if (!terrainClipActive() || sceneDepthClipPipeline == VK_NULL_HANDLE)
         return false;   // the mesh reads the clipmap: the procedural marches would see another surface
-    if ((debugDisableMask & (1u | 1024u)) != 0u || terrainDebugView != 0)
+    if ((debugDisableMask & (1u | 1024u)) != 0u || terrainDebugView != 0 || phoneGroundStep_ > 0)
         return false;   // the terrain / depth knockouts and the terrain debug views keep the marched reference
     if (cp.skyScreenW < 1.0f || cp.skyScreenH < 1.0f)
         return false;

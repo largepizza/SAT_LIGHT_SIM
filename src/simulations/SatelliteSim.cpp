@@ -3367,7 +3367,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // All per-frame-uniform; moved off the push constants so both ranges fit the 128-byte
         // maxPushConstantsSize floor. skyGlareEased / beamProximityGlow are both
         // updated earlier in this same recordCompute() call, before this fill.
-        cp.dbgDisableMask = debugDisableMask;
+        cp.dbgDisableMask = debugDisableMask | (phoneGroundStep_ > 0 ? 1u : 0u); // (bit 1: the relief; phoneGroundCheck)
         cp.showBeamDebugRays = showBeamDebugRays ? 1u : 0u;
         cp.skyGlareVisibility = skyGlareEased;
         cp.beamMaxRangeM = beamMaxRangeM;
@@ -4625,6 +4625,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     };
     if (potatoSky)
     {
+        // No haze volume is made here. Below 100% the full sky shader draws Potato too and would go on reading the last one:
+        // after a phone's switch from Planetarium the air stayed that moment's (from orbit: a black sky by day).
+        // TODO(desktop): the same there, Potato below 100% after another mode.
+        if (phone::active() && cv2ParamsMapped)
+            static_cast<GpuCloudV2Params *>(cv2ParamsMapped)->skyAp.x = 0.0f, skyApRanThisFrame = false;
         noCloudOnce();
         // The flash list is not refreshed: no bolts from a stale one (the rain keys on the lightning pass too).
         updateLightningBolts();
@@ -10693,7 +10698,7 @@ void SatelliteSim::finishIntro(bool cutShort)
     // player has just decided. The harness's `intro play bench=1` measures and decides as a first run.
     const bool firstRun = !introIsReplay && bootChoiceMode < 0;
     bool benchDecided = false;
-    if (!cutShort && !crashRecoveryMode && (firstRun || introBenchHarness_) && introBenchFrames > 0)
+    if (!cutShort && !crashRecoveryMode && !phone::active() && (firstRun || introBenchHarness_) && introBenchFrames > 0)
     {
         benchDecided = true;
         const float avgMs = introBenchMsSum / (float)introBenchFrames;
@@ -10950,6 +10955,8 @@ void SatelliteSim::readExposureMeter()
     static thread_local uint8_t meterCopy[kMeterW * kMeterH * 8];
     const size_t copyBytes = (size_t)kMeterW * kMeterH * (meterFloat16_ ? 8u : 4u);
     std::memcpy(meterCopy, mapped, copyBytes);
+    if (meterFloat16_ && phone::active())
+        phoneGroundCheck(reinterpret_cast<const uint16_t *>(meterCopy));
     auto halfToFloat = [](uint16_t h) -> float {
         const uint32_t s = (uint32_t)(h & 0x8000u) << 16;
         const uint32_t e = (h >> 10) & 0x1Fu;
@@ -16886,6 +16893,13 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
         ds.depthTestEnable = VK_TRUE;
         ds.depthWriteEnable = VK_TRUE;
         ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+        // The main pass is the screen's size; the images above are skyTaaOutScale_ of it on a phone, and with their viewport
+        // the restore left the rest of the screen without a depth: stars and satellites shone through the ground there.
+        const VkViewport vpS{0, 0, (float)ctx.swapExtent.width, (float)ctx.swapExtent.height, 0, 1};
+        const VkRect2D scS{{0, 0}, ctx.swapExtent};
+        VkPipelineViewportStateCreateInfo vpsS = vps;
+        vpsS.pViewports = &vpS;
+        vpsS.pScissors = &scS;
         VkPipelineColorBlendAttachmentState cba{};
         cba.colorWriteMask = 0;
         VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
@@ -16896,7 +16910,7 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
         ci.pStages = stages;
         ci.pVertexInputState = &vi;
         ci.pInputAssemblyState = &ia;
-        ci.pViewportState = &vps;
+        ci.pViewportState = &vpsS;
         ci.pRasterizationState = &rast;
         ci.pMultisampleState = &ms;
         ci.pDepthStencilState = &ds;

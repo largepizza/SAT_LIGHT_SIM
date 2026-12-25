@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 #ifdef __EMSCRIPTEN__
 extern "C" double vkw_gpu_ms();
@@ -516,6 +518,75 @@ void SatelliteSim::phoneReport(const VulkanContext &ctx)
     w.walls.clear(), w.sum.clear(), w.worst = {};
     r.gpu.clear();
     r.last = now;
+}
+
+// The meter's copy is 64 x 36 texels of the frame's central 60%, before the UI. Ground whose own Sun is 6 degrees up or more
+// is never black, nor, until the Sun is 7 degrees down, the sky from the air: where nine tenths of either is for 12 readings
+// running, something has failed on this device. The ground alone: drawn without its relief; all of it: Potato's simple sky.
+void SatelliteSim::phoneGroundCheck(const uint16_t *px)
+{
+    if (phoneGroundStep_ >= 2 || (debugDisableMask & 262144u) != 0u || followActive || photoSceneBusy() || !ctx_)
+        return;
+    if (phoneGroundWait_ > 0)
+    {
+        --phoneGroundWait_; // (frames drawn before the last step)
+        return;
+    }
+    const glm::mat3 toEnu = glm::transpose(glm::mat3(camera.viewMatrix()));
+    const glm::vec3 sun = glm::normalize(glm::vec3(sunDirENU));
+    const float tanH = std::tan(glm::radians(camera.fovYDeg) * 0.5f);
+    const float aspect = (float)ctx_->swapExtent.width / (float)std::max(1u, ctx_->swapExtent.height);
+    const double R = 6371000.0, h = (double)std::max(obsTerrainH, obsHeightOffset) + 2.0;
+    int lit = 0, black = 0, air = 0, airBlack = 0;
+    const bool dayAir = h < 30000.0 && sun.z > -0.12f;
+    for (uint32_t y = 0; y < kMeterH; ++y)
+        for (uint32_t x = 0; x < kMeterW; ++x)
+        {
+            const float nx = (0.2f + 0.6f * (x + 0.5f) / kMeterW) * 2.0f - 1.0f, ny = (0.2f + 0.6f * (y + 0.5f) / kMeterH) * 2.0f - 1.0f;
+            const glm::dvec3 d = glm::normalize(toEnu * glm::vec3(nx * tanH * aspect, -ny * tanH, -1.0f));
+            const double b = (R + h) * d.z, disc = b * b - h * (2.0 * R + h);
+            const uint16_t *p = px + 4 * (y * kMeterW + x);
+            // (half floats under 1e-4 of white; a NaN counts too)
+            const auto none = [](uint16_t v) { return (v & 0x8000u) != 0u || (v & 0x7FFFu) < 0x068Eu || (v & 0x7C00u) == 0x7C00u; };
+            const bool dark = none(p[0]) && none(p[1]) && none(p[2]);
+            if (b >= 0.0 || disc <= 0.0)
+            {
+                if (dayAir)
+                    ++air, airBlack += dark;
+                continue; // the sky
+            }
+            const double t = h * (2.0 * R + h) / (-b + std::sqrt(disc));
+            const glm::dvec3 n = glm::normalize(glm::dvec3(0.0, 0.0, R + h) + t * d);
+            if (glm::dot(n, glm::dvec3(sun)) < 0.1)
+                continue;
+            ++lit;
+            black += dark;
+        }
+    if (++phoneGroundReads_ == 8) // one line for the log of a visit
+    {
+        char msg[200];
+        std::snprintf(msg, sizeof(msg), "ground under the eye: %.1f m (graphics card), %.1f m (elevation map); black: %d of %d of the sky, %d of %d of the sunlit ground",
+                      terrainFrameMapped ? terrainFrameMapped[1] : -1.0f, obsTerrainH, airBlack, air, black, lit);
+        Log::line(msg);
+    }
+    static const bool off = [] { const char *e = std::getenv("SATLIGHTSIM_GROUND_CHECK"); return e && *e == '0'; }(); // (?earthtest=1 looks itself)
+    if (off)
+        return;
+    const bool noSky = air >= 200 && 10 * airBlack >= 9 * air;
+    phoneGroundBad_ = noSky || (lit >= 60 && 10 * black >= 9 * lit) ? phoneGroundBad_ + 1 : 0;
+    if (phoneGroundBad_ < 12)
+        return;
+    phoneGroundBad_ = 0, phoneGroundWait_ = 6;
+    phoneGroundStep_ = noSky ? 2 : phoneGroundStep_ + 1;
+    char msg[200];
+    std::snprintf(msg, sizeof(msg), "ground: %d of %d samples of the sky and %d of %d of the sunlit ground are black: %s", airBlack, air, black, lit,
+                  phoneGroundStep_ == 1 ? "drawn without the relief from here on" : "Potato's sky from here on");
+    Log::line(msg);
+    if (phoneGroundStep_ == 2)
+        applyGraphicsPreset(GraphicsPreset::Potato);
+    std::snprintf(graphicsAutoNoticeText, sizeof(graphicsAutoNoticeText), "This phone draws the picture black: %s instead.",
+                  phoneGroundStep_ == 1 ? "a smooth Earth" : "Potato's simple Earth");
+    graphicsAutoNoticeTimer = 12.0f;
 }
 
 // Heat: what does not change need not be drawn 30 times a second. Paused with the eye still, 10 a second; at real time or

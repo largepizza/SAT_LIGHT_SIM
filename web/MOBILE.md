@@ -259,3 +259,50 @@ refuse WebGPU without https. `chrome://inspect` on the computer shows the phone'
   shaders' compiling. Potato keeps scale 1 and its small sky shader: a lower scale would take the big one.
 - **Heat**: 30 fps by the display's own frames (`vkw_frame_interval`), 20 after 8 s untouched at real time, 10 paused, none
   while the page is hidden. The haze volume is kept up to 7 frames while eye, view and Sun stand still.
+
+## The ground
+
+What the S22 showed on 2026-12-24 (Planetarium, 930 ms a frame): no sky, no ground, and a black rectangle over the top left 0.6 x 0.6 of
+the screen with no point of light in it. Two faults:
+
+- The rectangle was ours. The sky is resolved into images of `skyTaaOutScale_` (0.6) of the screen, and `taa_depth_restore.frag`'s
+  pipelines had that size as their fixed viewport in a pass of the whole screen: outside the corner nothing had a depth, and stars and
+  satellites shone through the ground there. They have the screen's viewport now. A pipeline that draws into the main pass takes
+  `swapExtent`, never the images' size.
+- The black was the sky pass's. Its shader ran (150 ms), and what it left was not 0: the screenshot is (1, 2, 4) of 255 in the sky and on the
+  ground alike. Of the faults put into it on a PC, one draws those numbers in both: **an eye height no eye has** (1e30 m). Every
+  output 0: (0, 0, 0). An empty half-size composite: (1, 2, 4) on the ground, (3, 2, 7) in the sky. A wrong raster, a wrong first hit:
+  a dusk sky or (8, 8, 4). That height is `TerrainFrame`, written by `scene_depth.comp`'s first pass and read by every pass that stands
+  on the ground. Which driver fault makes it is not known; no PC shows it. So the picture guards itself and the phone can be asked:
+  - **The eye's height**: `scene_depth.comp` writes no ground above 9,500 m and no NaN (sea level instead); the phone's sky takes the
+    program's own height when the buffer's is further than that from it.
+  - **`SKY_STAGE(k)`** (`sat_sky.frag`, the phone's sky only: `SKY_GUARD`): after each part of the light a colour that is no number
+    falls back to the light before that part, and the pixel's alpha says which part it was (1 + k; `sky_taa.comp` takes anything over 1
+    as an ordinary pixel). Ground pixels without a usable colour take the plain day and night maps on a smooth Earth.
+  - **No output without a target**: `gl_FragDepth` in a pass without depth becomes `@location(7)` on the web; the phone's sky no
+    longer writes it.
+  - **`phoneGroundCheck`** reads the exposure meter's copy of the finished frame: sky over a Sun higher than -7 degrees, or ground whose
+    Sun is over 6 degrees, black in nine tenths of the samples for 12 readings, is given up: the ground's relief first, then Potato's
+    sky. It says so on the screen and in the log ("ground: ..."); `SATLIGHTSIM_GROUND_CHECK=0` turns it off. Every visit logs one line
+    "ground under the eye: X m (graphics card), Y m (elevation map)".
+- **Potato after another mode**: Potato makes no haze volume, and below 100% it is drawn by the full sky's shader, which went on
+  reading the last one: from orbit into Potato, a black sky by day. `skyAp.x` is 0 there on a phone (on the desktop the fault remains).
+- **`?earthtest=1`** (`page/earthtest.js`): the app goes through seven views by itself and logs one line per link, `ok`, `WRONG`,
+  `MISSING` or `DIFFERS` (streamed: other tiles than the PC's), with a small picture of each view. First whether the device keeps the
+  sky's combination of targets and the resolve's writes at all, then the sky pass's colour and depth, the resolve's, the maps, the
+  streamed tiles, the clipmap. `python web/tools/earthtest.py <log>` prints them and writes the pictures. After a change of the
+  textures' sizes or formats: `?earthtest=save` on a PC, then `earthtest.py <log> --save`.
+
+What each link asks of a device (all of it is there on the S22 by its feature list, unless said):
+
+| Link | Asks |
+|---|---|
+| Elevation, water map (R8), day and night maps (BC7 with mips) | `texture-compression-bc`; sizes to 8192; a linear sampler |
+| Streamed elevation (`r32float` array) | read with `textureLoad` / `textureGather` in an unfilterable binding (`readFloat32ByHand`) |
+| Streamed pictures (BC7 array, encoded by the program) | copies of 4 x 4 blocks into layers |
+| `terrain_clip_bake.comp` | `r32float` and `rgba16float` array storage, write only; 66 KB of WGSL; nothing past 64 KB in a buffer |
+| `terrain_raster.vert` | textures, a sampler and a read-only storage buffer in the VERTEX stage; no far fields |
+| `scene_depth_clip.comp` | `rg32float` storage; its first pass writes the eye's ground height (`TerrainFrame`), which the sky and the raster read: one bad number there moves everything |
+| The sky (`sat_sky_taa_nc_clip.frag`) | `rgba16float` + `r32float` targets with `stencil8`; 570 KB of WGSL; far fields by index |
+| `sky_taa.comp` | `rgba16float` and `rg32float` storage; the sky's size from a push constant (`c2e2.w`, `e2p0.w`): 0 there reads outside the image, black at depth 0 too |
+| Exposure | the meter's `rgba16float` copy, read back each frame; no number and infinity count as 0 there |
