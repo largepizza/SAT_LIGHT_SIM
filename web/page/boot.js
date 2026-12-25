@@ -54,6 +54,7 @@ const oneCopy = async () => {
   let logQ = [], logT = 0;
   const flushLog = () => { logT = 0; const b = logQ.join('\n'); logQ = []; if (b) return post('__log', b); };
   const log = (k, s) => { if (test) { logQ.push(k + ' ' + s); if (!logT) logT = setTimeout(flushLog, 100); } };
+  if (test) { const step = Diag.step; Diag.step = s => { step(s); if (!/^launches: (pad|deployment|entry) /.test(s)) log('A', s); }; }   // the app's own log lines (Log::line), "frames:" every 10 s among them
   if (test) for (const k of ['log', 'warn', 'error']) {
     const f = console[k].bind(console);
     console[k] = (...a) => { f(...a); log(k[0].toUpperCase(), a.map(x => x && x.stack ? x.stack : String(x)).join(' ')); };

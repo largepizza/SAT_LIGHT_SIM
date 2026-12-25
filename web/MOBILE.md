@@ -206,6 +206,8 @@ On a cable, with USB debugging on: `node web/tools/serve.js`, `adb reverse tcp:8
 Chrome. The server listens to this computer only; an address after the port makes it listen on a network, where a phone would
 refuse WebGPU without https. `chrome://inspect` on the computer shows the phone's console. A site online: README.md, "Publish".
 
+With `test=1` the page sends its console and the app's own log lines (marked `A`, with a `frames:` report every 10 s) to the server's log.
+
 ## The picture
 
 - **Points of light** are drawn in the eye's pixels. A phone's pixel is ~0.63 arcmin at 30 cm, a monitor's ~1.5 at 60 cm:
@@ -259,6 +261,40 @@ refuse WebGPU without https. `chrome://inspect` on the computer shows the phone'
   shaders' compiling. Potato keeps scale 1 and its small sky shader: a lower scale would take the big one.
 - **Heat**: 30 fps by the display's own frames (`vkw_frame_interval`), 20 after 8 s untouched at real time, 10 paused, none
   while the page is hidden. The haze volume is kept up to 7 frames while eye, view and Sun stand still.
+
+## What an S22's compiler gets wrong
+
+Its driver (Adreno, Chrome 159) builds some shaders so that they compute something else. No error is logged. Small copies of the same
+code are right, so a fault is looked for in the real shader, on the phone, by swapping the text (`Module.vkwReload`, the live link).
+
+### The rings
+
+Rings round the Sun and bands from orbit were holes in the haze volume: the scattered light was exactly 0 in 3772 of 7200 columns.
+In `sky_ap.comp` the choice `skyMsOn ? msS : skyShadow * (...)`, both sides sums of the march's loop, came out as neither. Its
+half floats, its samplers and its 32-bit numbers were right (within 0.1% of a PC). It is a plain sum now: one term is always 0.
+`select()` was right too. Not a rule for every choice: the phone's shaders hold 604 choices between two vectors, and only this
+one is known to fail. 392 of them have plain arithmetic on both sides and could be rewritten by the converter as `select()`; not done, as nothing shows
+that more of them fail.
+
+### The missing ground
+
+The S22 shows air where Planetarium has land. What it is given is right: scene depth, terrain raster, streamed heights,
+pictures and maps, read back there as 32-bit floats, agree with a PC's. Marks in `sat_sky_taa_nc_clip` show that it takes the branch
+"ground behind opaque cloud", because the clouds' transmittance reads 0 where the texture holds 1. That read was `texture()` after the terrain
+march. The level then comes from the neighbouring pixels, which is undefined where they left the march differently (GLSL and
+WGSL say so). So the sky reads level 0 by name, and `level_zero` in `tools/build_shaders.py` does the same in every fragment shader
+for the images of `ONE_LEVEL` (those created with a single level). Whether this brings the land back on the phone is **not proven yet**.
+Rewriting all 247 `&&` and `||` branches of the shader changed nothing there.
+
+New shader code for a phone: no `texture()` after a loop or in a branch that differs between pixels; `textureLod` or `textureGrad`
+with a level of one's own.
+
+### The haze lab
+
+`?lab=haze&test=1` (`page/hazelab.js`) tests the haze volume: a ramp of half floats stored, loaded and sampled; the real volume's planes; then the
+real shader's dispatch replayed with one thing changed at a time. `python web/tools/hazelab.py <log> [--ref <a PC's log>]` gives the
+verdict; `--probe [view] [variants]` prints it as a script for a page that is already running. `&fault=flush|bit|leak|average` puts a fault in,
+to test the lab itself.
 
 ## The ground
 
