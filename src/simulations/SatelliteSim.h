@@ -2831,6 +2831,8 @@ private:
     // Tier 1–3 dedicated part-occlusion queues & baked octahedral bitmask table.
     VkBuffer satOccListBuf = VK_NULL_HANDLE; // device-local GpuSatOccListHeader (also INDIRECT_BUFFER)
     VmaAllocation satOccListMem = VK_NULL_HANDLE;
+    VkBuffer satOccDueBuf = VK_NULL_HANDLE;  // a phone's: those of the list at their turn (sat_occlusion_turn.comp)
+    VmaAllocation satOccDueMem = VK_NULL_HANDLE;
     VkBuffer satOccJobBuf = VK_NULL_HANDLE; // device-local GpuSatOccJob[kMaxOccJobs]
     VmaAllocation satOccJobMem = VK_NULL_HANDLE;
     VkBuffer satOccMaskBuf = VK_NULL_HANDLE; // Tier 3 baked uint16 octahedral bitmasks (packed uint32[])
@@ -5505,6 +5507,8 @@ private:
     VkPipelineLayout occPipeLayout = VK_NULL_HANDLE;
     VkPipeline occHeavyPipeline = VK_NULL_HANDLE;
     VkPipeline occLightPipeline = VK_NULL_HANDLE;
+    VkPipeline occTurnPipeline = VK_NULL_HANDLE;          // a phone's: occTurnSet = occDescSet with the due list at binding 0,
+    VkDescriptorSet occTurnSet = VK_NULL_HANDLE, occDueSet = VK_NULL_HANDLE;   // occDueSet with it at 4 (the light pass)
 
     // ── Pipelines ─────────────────────────────────────────────────────────────
     VkPipelineLayout compPipeLayout = VK_NULL_HANDLE;
@@ -5676,7 +5680,8 @@ private:
     VkPipeline cloudMarchGlowPipeline = VK_NULL_HANDLE;
     struct PhoneOcc              // sat_occlusion_light.comp -DOCC_KEEP
     {
-        uint32_t frame = 100;
+        uint32_t frame = 100, every = 1;
+        double dt[4] = {};           // the last frames' steps of the clock
         double t = 0.0;
         glm::dvec3 eye{0.0};
     } phoneOcc_;
