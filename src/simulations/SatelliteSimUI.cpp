@@ -5534,8 +5534,9 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
         }
     }
     // Below 100% the sky/terrain/ocean background renders at reduced resolution and is upscaled; satellites, stars
-    // and the UI stay native.
-    if (stepper("RenderScale", tx(Txt::LblRenderScale), renderScale, phone::active() ? 0.25f : 0.5f, 1.0f, 0.05f, "%.0f%%", 100.0f,
+    // and the UI stay native. (Not in Potato on a phone, which always draws at 100%: refreshRenderScaleNow.)
+    if (!(phone::active() && potatoSkyOn()) &&
+        stepper("RenderScale", tx(Txt::LblRenderScale), renderScale, phone::active() ? 0.25f : 0.5f, 1.0f, 0.05f, "%.0f%%", 100.0f,
                 tx(Txt::TipBackgroundAndCloudResolutionSatellitesSt)) &&
         ctx_)
     {

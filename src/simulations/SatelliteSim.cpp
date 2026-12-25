@@ -843,6 +843,10 @@ void SatelliteSim::refreshRenderScaleNow()
     }
     if (phone::active() && skyTaaEnabled && !lightSkyOn()) // (Potato: its small sky shader draws at full scale only)
         renderScaleNow = std::min(renderScaleNow, skyTaaOutScale_);
+    // Whatever was set or saved: below 100% Potato's background is the full sky shader's, tens of seconds to compile there, and
+    // the ground near the eye would be held for it (groundWanted).
+    if (phone::active() && potatoSkyOn())
+        renderScaleNow = 1.0f;
 }
 
 VkExtent2D SatelliteSim::computeHalfExtent(const VulkanContext &ctx) const

@@ -338,7 +338,8 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   `tcPhoneBake_`): a jump used to rebuild every level in one frame (a pass of 0.4 - 1 s on an S22). A new epoch marks the
   levels as old instead of emptying them; tiles that arrive are taken in in sixths of a level.
 - **The boot safety net** is off on a phone (`updateBootSafetyNet`; `SATLIGHTSIM_BOOT_SAFETY_MS` turns it on): its ten frames fall into the
-  shaders' compiling. Potato keeps scale 1 and its small sky shader: a lower scale would take the big one.
+  shaders' compiling. Potato keeps scale 1 and its small sky shader, whatever was set or saved
+  (`refreshRenderScaleNow`; its Settings page has no "Render scale" row): a lower scale would take the big one.
 - **Heat**: 30 fps by the display's own frames (`vkw_frame_interval`), 20 after 8 s untouched at real time, 10 paused, none
   while the page is hidden. The haze volume is kept up to 7 frames while eye, view and Sun stand still.
 
