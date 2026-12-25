@@ -5682,6 +5682,7 @@ private:
     {
         uint32_t frame = 100, every = 1;
         double dt[4] = {};           // the last frames' steps of the clock
+        float age = 2.0f;            // seconds of the clock a share is kept (`gpu shadows`; 0 = none is)
         double t = 0.0;
         glm::dvec3 eye{0.0};
     } phoneOcc_;

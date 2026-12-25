@@ -4539,11 +4539,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             PhoneOcc &o = phoneOcc_;
             o.frame += std::abs(t - o.t) > 5.0 || glm::length(eye - o.eye) > 20000.0 ? 500u : 1u; // (a jump: every one anew)
             occPc.pad[0] = o.frame & 1023u;
-            // A turn comes every 2 s of the sky's time, whatever the frame rate and the time scale (one slow frame alone does not
+            // A turn comes every 2 s (`gpu shadows`) of the sky's time, whatever the frame rate and the time scale (one slow frame alone does not
             // count: it would make the next one slower still). It holds until the rate has moved by a quarter, for with it
             // everybody's turn moves; the share that waits longest then is a quarter older.
             o.dt[o.frame & 3u] = std::abs(t - o.t);
-            const double ideal = std::min(2.0 / std::max(*std::min_element(o.dt, o.dt + 4), 1e-3), 48.0);
+            const double ideal = std::min(o.age / std::max(*std::min_element(o.dt, o.dt + 4), 1e-3), 24.0 * o.age);
             if (std::abs(ideal - o.every) > 0.25 * o.every)
                 o.every = std::max((uint32_t)ideal, 1u);
             occPc.pad[1] = phoneCullsOff() ? 1u : o.every;
