@@ -2300,10 +2300,10 @@ void SatelliteSim::recordPotatoTable(VkCommandBuffer cmd, CloudMarchPC cpc)
     }
     add(c.atmosRayleighGain, 0.002f); add(c.atmosMieGain, 0.002f); add(std::log(std::max(c.exposureScale, 1e-6f)), expoStep);
     add(c.whiteBalance, 0.005f); add4(c.wbRef, 0.002f); add4(c.moonMisc, 0.002f); add(c.taaJitter.z, 0.005f);
-    add(c.airglowGain * c.airglowGreenGain, 0.01f); add(c.airglowGain * c.airglowSodiumGain, 0.01f); add(c.airglowGain * c.airglowRedGain, 0.01f); add(c.airglowCoverageGain, 0.01f);
+    add(c.airglowGain * c.airglowGreenGain, 1e-4f); add(c.airglowGain * c.airglowSodiumGain, 2e-4f); add(c.airglowGain * c.airglowRedGain, 1e-5f); add(c.airglowCoverageGain, 0.01f);
     add(c.atmosTermStrength, 0.005f); add(c.atmosTermWidth, 0.002f); add(c.terrainErosion.z, 0.0005f); add(c.terrainErosion.w, 0.005f);
     add(c.moonGain, 0.0005f); add(c.terrainMaterialStrength, 0.01f); add(c.oceanState.z, 0.01f); add(c.extinctionCoeff, 0.01f);
-    add4(v.tone, 0.002f); add(v.mid3.w, 0.01f); add4(v.amb, 0.005f);
+    add4(v.tone, 0.002f); add(v.mid3.w, 0.01f); add4(v.amb, 0.005f); add(v.look2.y, 0.005f); add(v.shade.x, 0.01f); add(v.micro.w, 0.01f);
 
     float moved[2] = {1e9f, 1e9f};
     for (int h = 0; h < 2; ++h)

@@ -43,7 +43,6 @@ const float lightDomeEased[16] = float[16](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.
 layout(set = 0, binding = 7) uniform sampler2D earthNightTex;
 layout(set = 1, binding = 0, rgba16f) uniform writeonly image2D potatoImg;
 bool dbgSkipSunOD() { return (cloud.dbgDisableMask & 4u) != 0u; }
-#define SKY_LITE   // sky_atmos.glsl: the closed-form airglow (airglowShellCol)
 #include "sky_atmos.glsl"
 #include "potato_sky.glsl"
 
@@ -60,6 +59,16 @@ vec4  gMoon;                  // the night's key light: xyz direction, w brightn
 vec3  gWb;                    // the exposure over the white balance
 float gNight;                 // sat_sky.frag nightAmt
 float gLimbZ;
+
+// The airglow's patterns over the direction r of the Earth (sat_sky.frag, cloud_march.comp airglowRedMarchCS): x the shimmer,
+// yz the coverage at the seeds a and b; the first `count` of them. (One loop: the noise is most of this shader's size.)
+vec3 airglowPat(vec3 r, vec3 a, vec3 b, int count)
+{
+    vec3 w = airglowWindDir(r), o = airglowTimeOfs(pc.waveTime), n = vec3(0.0);
+    vec3 ofs[3] = vec3[3](o + vec3(0.0, 17.0, -5.0), 0.6 * o + a, 0.6 * o + b);
+    [[dont_unroll]] for (int k = 0; k < count; ++k) n[k] = warpPerlin3(w * (k == 0 ? kAirglowNoiseFreq : 0.5 * kAirglowNoiseFreq) + ofs[k]);
+    return vec3(0.6 + 0.4 * n.x, smoothstep(vec2(-0.2), vec2(0.5), n.yz));
+}
 
 struct Air { vec3 L; vec3 city; vec3 ag; vec3 T; float odR; };
 
@@ -149,25 +158,39 @@ Air airMarch(vec3 ro, vec3 rd, float tEnd, bool ground, bool eye)
         r.T   = exp(-(gBR * odR + gBM * 1.1 * odM));
         r.odR = odR;
     }
-    if (eye) {   // the green and sodium airglow, closed form (sat_sky.frag SKY_LITE)
-        float bL = length(ro + rd * tCl);
-        const float r0 = R_EARTH + kAirglowGreenPeakM;
-        vec3  pA = normalize(ro + rd * (tCl + (roL < r0 ? 1.0 : -1.0) * sqrt(max(r0 * r0 - bL * bL, 0.0))));
-        float sA = dot(pA, sunDir), ev = exp(1.5 * min(sA, 0.0));
+    if (eye) {   // the green and sodium airglow, as the N_VIEW loop holds it: up to the top of the air and no further
+        const float kLo = R_EARTH + 62000.0;
+        float b2 = max(dot(ro, ro) - tCl * tCl, 0.0), xLo = sqrt(max(kLo * kLo - b2, 0.0));
+        float dx = (sqrt(max(R_ATMOS * R_ATMOS - b2, 0.0)) - xLo) / 16.0;
         vec3  ax = vec3(enuX.z, enuY.z, enuZ.z);
-        r.ag = (kAirglowGreenColor * (cloud.airglowGreenGain * (0.85 + 0.4 * ev) * 0.73
-                    * airglowShellCol(r0, kAirglowGreenHalfWidthM, bL, tCl, roL, ground))
-              + kAirglowSodiumColor * (cloud.airglowSodiumGain * (0.9 + 0.2 * ev)
-                    * (1.0 - 0.45 * clamp(dot(pA, ax) * dot(sunDir, ax) * 3.6, -1.0, 1.0))
-                    * airglowShellCol(R_EARTH + kAirglowSodiumPeakM, kAirglowSodiumHalfWidthM, bL, tCl, roL, ground)))
-             * ((1.0 - clamp((sA + 0.15) / 0.3, 0.0, 1.0)) * 0.6 * (1.0 - 0.727 * clamp(cloud.airglowCoverageGain, 0.0, 1.0))
-                * mix(1.0, cloud.skyGlareVisibility, gSpace) * kAirglowScale * cloud.airglowGain);
+        vec2  col = vec2(0.0), pat[2] = vec2[2](vec2(0.0), vec2(0.0));
+        float xC = sqrt(max((R_EARTH + 93000.0) * (R_EARTH + 93000.0) - b2, 0.0));
+        [[dont_unroll]] for (int i = 0; i < 2; ++i) {   // (a wave of 1600 km: one read a crossing)
+            float t = i == 1 ? tCl + xC : tCl - xC;
+            vec3  p = normalize(ro + rd * t);
+            if (t > 0.0 && !(i == 1 && ground) && dot(p, sunDir) < 0.15)
+            {
+                vec3 q = airglowPat(p.x * enuX + p.y * enuY + p.z * enuZ, vec3(3.0, 29.0, -11.0), vec3(-37.0, 6.0, 44.0), 3);
+                pat[i] = q.x * mix(vec2(1.0), q.yz, clamp(cloud.airglowCoverageGain, 0.0, 1.0));
+            }
+        }
+        [[dont_unroll]] for (int i = 0; i < 32; ++i) {   // both crossings of the bands, from the line's lowest point outwards
+            bool  far = (i & 1) == 1;
+            float x = xLo + (float(i >> 1) + 0.5) * dx, t = far ? tCl + x : tCl - x;
+            if (t <= 0.0 || (far && ground) || dx <= 0.0) continue;
+            vec3  p = ro + rd * t;
+            float ln = length(p);
+            vec2  dz = (ln - R_EARTH - vec2(kAirglowGreenPeakM, kAirglowSodiumPeakM)) / vec2(kAirglowGreenHalfWidthM, kAirglowSodiumHalfWidthM);
+            col += exp(-dz * dz) * airglowNightK(p / ln, sunDir, ax).xy * pat[i & 1] * (dx * (1.0 - clamp((dot(p, sunDir) / ln + 0.15) / 0.3, 0.0, 1.0)));
+        }
+        r.ag = (kAirglowGreenColor * (cloud.airglowGreenGain * col.x) + kAirglowSodiumColor * (cloud.airglowSodiumGain * col.y))
+             * (mix(1.0, cloud.skyGlareVisibility, gSpace) * kAirglowScale * cloud.airglowGain);
     }
     return r;
 }
 
-// The red airglow, 100 .. 500 km up (cloud_march.comp airglowRedMarchCS, its mean over the patches): the ray's pieces
-// before and behind the air.
+// The red airglow, 100 .. 500 km up (cloud_march.comp airglowRedMarchCS): the ray's pieces before and behind the air. The
+// patterns, a wave of 1600 km, are read every second sample, every fourth on a short path, the polar one only where it counts.
 vec3 airglowRed(vec3 ro, vec3 rd, float tEnd)
 {
     if (cloud.airglowRedGain <= 0.0) return vec3(0.0);   // (knockout 16 is the full march's cost: Potato has it set)
@@ -186,22 +209,25 @@ vec3 airglowRed(vec3 ro, vec3 rd, float tEnd)
     if (seg <= 0.0) return vec3(0.0);
     const vec3 kPole = vec3(0.0481, -0.1543, 0.9868);        // the geomagnetic pole
     vec3 sE = sunDir.x * enuX + sunDir.y * enuY + sunDir.z * enuZ;
+    vec3 pat = vec3(0.0);
+    int  hold = seg > 250000.0 ? 2 : 4, next = 0;
     [[dont_unroll]] for (int i = 0; i < N; ++i) {
         float sR = (float(i) + 0.5) * seg;
         vec3  p  = ro + rd * (sR >= lN ? f0 + (sR - lN) : n0 + sR);
         float pl = length(p), dz = (pl - R_EARTH - 275000.0) / 75000.0;
         vec3  r  = (p.x * enuX + p.y * enuY + p.z * enuZ) / pl;
         float night = 1.0 - clamp((dot(r, sE) + 0.15) / 0.3, 0.0, 1.0);
-        if (night <= 0.001) continue;
+        if (night <= 0.001 || dz * dz > 6.0) continue;
+        float mz  = abs(dot(r, kPole));
+        if (i >= next) { pat = airglowPat(r, vec3(41.0, -7.0, 12.0), vec3(-19.0, 53.0, 8.0), mz > 0.6 ? 3 : 2); next = i + hold; }
         float H   = atan(sE.x * r.y - sE.y * r.x, dot(sE, r) - sE.z * r.z);
         float cH0 = -r.z * sE.z / max(sqrt(max((1.0 - r.z * r.z) * (1.0 - sE.z * sE.z), 0.0)), 1e-4);
         float hSS = mod(H - acos(clamp(cH0, -1.0, 1.0)), 6.28318531) * (12.0 / 3.14159265);
-        float mz  = abs(dot(r, kPole));
         float eia = exp(-((mz - 0.26) * (mz - 0.26)) * 100.0) * (1.0 - smoothstep(3.0, 7.0, hSS));
-        float pol = 1.0 + 0.4 * cloud.airglowPolarGain * smoothstep(45.0, 12.0, degrees(acos(clamp(mz, 0.0, 1.0))));
-        acc += exp(-dz * dz) * night * (0.66 + 2.06 * exp(-0.5 * hSS)) * (1.0 + 1.5 * eia) * pol;
+        float pol = smoothstep(45.0, 12.0, degrees(acos(clamp(mz, 0.0, 1.0)))) * cloud.airglowPolarGain * pat.z;
+        acc += exp(-dz * dz) * night * (0.66 + 2.06 * exp(-0.5 * hSS)) * (1.0 + 1.5 * eia) * (1.0 + pol) * pat.x * mix(1.0, pat.y, clamp(cloud.airglowCoverageGain, 0.0, 1.0));
     }
-    vec3 c = kAirglowRedColor * (cloud.airglowRedGain * acc * seg * 0.6 * (1.0 - 0.6 * clamp(cloud.airglowCoverageGain, 0.0, 1.0))
+    vec3 c = kAirglowRedColor * (cloud.airglowRedGain * acc * seg
                                  * kAirglowScale * cloud.airglowGain * mix(1.0, cloud.skyGlareVisibility, gSpace));
     return mix(c, cloud.zenithSkyTint.rgb * dot(c, kLum), cloud.zenithSkyTint.w);
 }
