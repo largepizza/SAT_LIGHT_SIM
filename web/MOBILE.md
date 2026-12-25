@@ -457,7 +457,15 @@ goes into the notes of a failed visit too. `VKWGPU_FLIGHT=<ms>` turns it on else
   matters to a shader that waits for another invocation in a loop (none here; barriers, in `sat_orbit_near` only, are safe).
 - Memory leaks: `vkResetDescriptorPool` in drivers 512.597-512.671 (Godot; Dawn never calls it), a clear after a framebuffer fetch (Unity; not used here).
 
-If the recorder names one of the five indirect ones: give it a direct dispatch. If `sat_orbit_near`: append with one atomic an invocation, no barriers.
+**What the recorder said** (2026-12-25, five losses in the orbit view and in San Francisco, two builds). With `VKWGPU_PER=1`, four of four: `sat_orbit_near` x3 was
+the first submit not done, twice after compute or drawing of the same frame that was done in 13-21 ms: this pass, not the start of a frame. Its code has no loop
+without an end and its count no way to be wrong (`sat_near.comp` writes y = z = 1 and at most the whole roster, 21,700 groups; WebGPU runs writes and
+dispatches in the order given); why it stands still is not known. It was the pass with `barrier()` and shared memory in every frame, so a phone's (`SAT_NEAR`) appends with atomics
+alone; lobes and groups have hard limits there. Same counts and picture as before on a PC. Whether that cures it, only quiet time on an S22 tells: 20 minutes in one view.
+
+The recorder also copies each count the GPU wrote (indirect dispatches, point draws) aside and reads it back: `flight: counts, frame n: pass(x y z)`, the last four
+frames'. Of the pass that hangs itself only with `VKWGPU_PER=1`. `Module._vkw_hang(bits)` / `VKWGPU_HANG`: 1 = one small group in a submit of its own opens each frame; 2 = every
+dispatch in its own submit (which of the three stands still); 4 = a dispatch whose count has not changed since it was read back is given it directly, without Dawn's check.
 
 Precautions, none shown to matter:
 
