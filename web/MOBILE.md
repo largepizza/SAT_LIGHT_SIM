@@ -491,6 +491,8 @@ bad number, none on the screen, 0 pixels, and frames 60-330 are alike (66,440-66
 over all logs). With or without the knockout, sent early or at frame 300, counts and covered pixels are the same, and the starts that passed took as
 long in the next frame (342-739 ms against 312-707): it neither draws more nor moves work there. The flares read no occlusion buffer. **Cause not known**;
 only starts on a phone can tell whether a build without the occlusion steps has the same risk.
+`env=SATLIGHTSIM_FLARES_FROM=<n>` in the address (off without it): the first n sky frames clear the flare and glare targets and draw, sum and blur nothing into them.
+With 1, a phone that then stands still at another step says the flares were only the next in line.
 
 Precautions, none shown to matter:
 
