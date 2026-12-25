@@ -616,6 +616,10 @@ set(FLARE_DOWN_SPV "${SHADER_OUT_DIR}/flare_blur_two_down.comp.spv")   # (a phon
 sat_add_shader(${FLARE_DOWN_SPV} "${SHADER_SRC_DIR}/flare_blur_two.comp" "Compiling shader: flare_blur_two.comp (FLARE_DOWN variant)"
                DEFINES -DFLARE_DOWN)
 list(APPEND SPV_FILES ${FLARE_DOWN_SPV})
+set(SKY_TAA_FAST_SPV "${SHADER_OUT_DIR}/sky_taa_fast.comp.spv")   # (a phone's)
+sat_add_shader(${SKY_TAA_FAST_SPV} "${SHADER_SRC_DIR}/sky_taa.comp" "Compiling shader: sky_taa.comp (TAA_FAST variant)"
+               DEFINES -DTAA_FAST)
+list(APPEND SPV_FILES ${SKY_TAA_FAST_SPV})
 
 # The scene meshes' G-buffer pass: sat_mesh.frag -DMESH_GBUF_PASS (SatMeshRenderer, the deferred mesh pipeline).
 foreach(MESH_VARIANT gbuf)

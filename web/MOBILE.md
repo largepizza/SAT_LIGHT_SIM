@@ -163,9 +163,13 @@ settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed ter
   start instead of 768, 22 workers instead of 36 (the first frame asks for 19 at once: with 14 it logged "thread pool is exhausted", and a burst that is
   joined while a worker is missing never ends), 4 threads a burst instead of 8, 2 pipelines compiled at a time.
 - **The phone's own maps** (`tools/phone_maps.py`, part of `build.py`; nothing committed): `phone/` lies over the app's files on a
-  phone, one mip level smaller (elevation 7,500 wide: the streamed tiles have the detail); `phone.astc/` over that on a device
-  without BC textures. The ASTC set needs `pip install astc-encoder-py archspec`. Streamed pictures of the ground are packed
-  while running, BC7 or ASTC 4x4 (`SatelliteSimGroundImagery.cpp`: `giBc7`, `astcBlock`). The S22 has BC.
+  phone, one mip level smaller (elevation 7,500 wide: the streamed tiles have the detail); `phone.astc/` over that, the
+  compressed ones in ASTC 4x4: nearly every phone has it (the S22 has both, and read the BC7 set until 2026-12-25). Decoded, the two differ
+  by 0.07 - 1.2 of 255 on average, 42 at most (day map 52 dB, night map 55, the city lights' detail 42). The pack holds no second BC
+  set for phones (`pack.py`): one with BC alone takes the app's own full-size files, 3 - 4 times the texture memory of these maps, and
+  a device with neither the small `.jpg` ones. The ASTC set needs `pip install astc-encoder-py archspec`; without it `pack.py` stops (`--test`
+  packs all the same). Streamed pictures of the ground are packed while running, BC7
+  where there is BC, else ASTC (`SatelliteSimGroundImagery.cpp`: `giBc7`, `astcBlock`).
 - **Reserving is using** in wasm: no memory is only address space. A `reserve()` for the worst case is a leak here (Kessler's
   5 million pieces were 560 MB). `satOrbits`, the pool and the staging buffers grow by what is asked for.
 - **A table the shaders read is not kept on the CPU** (occlusion masks: file, map, types, shadow copy were four of them).
@@ -196,7 +200,7 @@ What the page's own thread does in a frame, and how it waits. Measured on a PC w
 (`run.js --cpu 4`; workers and the graphics card keep their speed), never on a phone. San Francisco, Planetarium, density 3:
 own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A start: 12.5 -> 7.6 s from "Buffers" to "Starting".
 
-- **One frame on the graphics card** (phones, `vkwgpu/commands.cpp`): the next frame is recorded when the last one is done.
+- **One frame on the graphics card** (phones, `vkwgpu/commands.cpp`): the next frame goes over with the last piece of the one before.
   With two in flight the S22 showed them in pairs, 900 ms then 30-60 ms, and the picture answered input two frames old.
 - **A wait sleeps** until the browser says the work is done; it does not spin. After 5 s it logs "waiting for the GPU for N s now".
 - **The report**: "frames:" every 10 s while the page logs (`phoneReport`): median and worst frame, GPU, wait, own work, the
@@ -232,12 +236,6 @@ On a cable, with USB debugging on: `node web/tools/serve.js`, `adb reverse tcp:8
 Chrome. The server listens to this computer only; an address after the port makes it listen on a network, where a phone would
 refuse WebGPU without https. `chrome://inspect` on the computer shows the phone's console. A site online: README.md, "Publish".
 With `test=1` the page sends its console and the app's own log lines (marked `A`, with a `frames:` report every 10 s) to the server's log.
-
-## The phone as a test bench
-
-`gpu` (a harness command, browser only: a phone has no timestamps) measures with the browser's clock: `gpu time [frames=]` whole frames, `gpu passes
-[frames=]` each pass by itself, `gpu skip <parts of shader names>` leaves shaders out until `gpu skip none`. `gpu_reference_ms` and `gpu_memory_ms` are fixed
-pieces of work (arithmetic; a copy of 64 MB): two samples compare only where these agree, as a warm phone lowers its clocks.
 
 ## The picture
 
@@ -299,11 +297,66 @@ pieces of work (arithmetic; a copy of 64 MB): two samples compare only where the
   phone and in the desktop browser, the same in each constellation; with the sprites 103,656 and 126,729.
 - **The haze volume is 80 columns wide** there (`SKY_AP_COLS`, `skyApCols()`; 160 elsewhere, and where the grid goes round the whole
   horizon). Nine views: no pixel more than 4 of 255 off but for the city lights' twinkle.
-- **Streamed ground** is rebaked into its levels one level every fourth frame while tiles arrive (`recordTerrainClip`).
+- **Streamed ground** is rebaked into its levels one WHOLE level a frame, the coarsest first (`recordTerrainClip`,
+  `tcPhoneBake_`): a jump used to rebuild every level in one frame (a pass of 0.4 - 1 s on an S22). A new epoch marks the
+  levels as old instead of emptying them; tiles that arrive are taken in in sixths of a level.
 - **The boot safety net** is off on a phone (`updateBootSafetyNet`; `SATLIGHTSIM_BOOT_SAFETY_MS` turns it on): its ten frames fall into the
   shaders' compiling. Potato keeps scale 1 and its small sky shader: a lower scale would take the big one.
 - **Heat**: 30 fps by the display's own frames (`vkw_frame_interval`), 20 after 8 s untouched at real time, 10 paused, none
   while the page is hidden. The haze volume is kept up to 7 frames while eye, view and Sun stand still.
+
+## Where a frame's time goes
+
+`gpu passes` in the harness language (`docs/HARNESS.md`) times every pass by itself, on the phone too; `gpu skip <shader,...>` leaves
+passes out, `gpu skip none` brings them back. Each pass is then a submit of its own: an empty one costs 1.5 - 7 ms on an S22, so passes
+are compared with each other, and only the frame's own time (`gpu time`) says what was won. The phone's clock moves by a factor of 2.5: read
+`flare_blur` ms per pass with every measurement (0.97 at full clock) and compare runs at the same clock only.
+
+**One switch for the picture test**: `knockout +beam_tile_cull_disabled` (`phoneCullsOff()`) takes all of the below back to the old
+way; capture with it, without it, and without it again. **Never `knockout none` on a phone**: it turns every pass on, also those that a
+phone never compiled; undo with `knockout -<name>`.
+
+- **What stands still is not drawn again** (`depthStill`): `scene_depth_clip.comp` (twice, 5 - 40 ms: at dusk it marches the ground's shadow
+  through the whole valley) is skipped while eye, view and settings are the same, the Sun has moved under 0.1 degrees and 10 s have not
+  passed; it then waits for a raster with the jitter of the last one, or city lights behind a ridge come and go (`sceneDepthStillPhase`). While the view moves one texel in four marches the shadow and shares it with its neighbours (`SD_WEB` only: `TD_STREAM` is on
+  for Windows too, so it does not say "browser"). Above 60 km the depth takes the smooth Earth.
+- **A still view keeps its sky** (`skyHold_`): the small sky's colours are a function of eye, view, Sun, exposure and its table. Once the
+  upscaler has seen 48 frames of a view, the ground's raster, the sky, the airglow and the upscaler run at least every eighth frame; satellites,
+  stars, lights and the interface are drawn over the kept picture every frame. Still is the picture, not only the camera: drawn every
+  frame with a clock faster than real, with the gyroscope on, with an aurora, a beam or a plume in the view; at once when a level of the
+  ground is done, the table was baked, the Sun moved 3e-4 rad or the exposure 0.1%; and before the waves (6 m/s) have drifted a
+  quarter of the nearest sea's pixel, which is every frame near the ground, every second at 900 m and every eighth from about 10 km up.
+  `state.sky_kept` counts both. The resolution control leaves the kept frames out. A moving view gains nothing: measure it by itself.
+- **The aurora and the airglow** (`cloud_march_nc_glow`): the march's cost is the aurora's, also with none there. `phoneAuroraInView()` asks
+  every 20 s of sky time, and whenever the oval or the eye moves, whether the oval (3 degrees wider, plus its ripple) can reach the view
+  (0.2 rad wider); without it the pass keeps to the airglow, which reads its red layer at 25 corners of a 16 x 16 group. Down to
+  a Sun of 8 degrees below the horizon there is no pass at all without an aurora.
+- **Which satellite parts hide each other** (`sat_occlusion_light`) is kept: a share of the list a frame, no result older than 2 s of sky time or
+  48 frames. New ones are worked out at once. Every satellite keeps its light: `visible_count` is the same.
+- **Beams** are drawn as quads round each beam instead of a loop over all beams in every pixel of the sky.
+- **The bloom** goes down and across in two steps without copying images. A half-float storage image that a shader reads AND writes needs a
+  copy of the whole image in WebGPU before every dispatch; read through a sampler instead.
+- **City lights, comets, Kessler's pool**: only toward the view, only while there are any.
+- **The sky's upscaler** (`sky_taa_fast.comp`, `-DTAA_FAST`): 5 reads of history for 9, 11 exponentials for 18. Its colour reaches the screen in the
+  main pass's first draw together with the depth (`taa_restore_colour.frag`), not in a blit pass: a phone writes its tiles to memory and
+  back once less.
+- **One main pass, no copies of the screen.** The exposure meter needs the finished picture without the interface, so the main pass used
+  to end, the whole screen went to memory and back, and the interface was drawn in a second pass. A phone takes the meter eight times a
+  second and eases the exposure toward its last answer every frame (`meterDue_`). And a phone's frame is drawn into the canvas's own
+  texture (`borrowCanvas`, vkwgpu): taken when the commands are handed over, given back at the present, because it lives only until
+  this turn of the page's loop ends. A frame that waits between its passes (slow frames, `gpu passes`) keeps the copy.
+  `env=VKWGPU_COPY_PRESENT=1` keeps it always.
+- **The gap between two frames.** Handed over when the last one was quite done, a frame left the GPU idle for 12 ms on the S22: the news of
+  the end, this thread's encoding, the browser's copy of the commands. `gpu overlap on` hands it over when only
+  the last PIECE of the one before is left (8 passes a piece, `flight.h`), and with `gpu align off` a frame that is late already does not
+  wait for the display's next one (36 ms of work took 50 on a 60 Hz screen). Both are off until an S22 has run them long enough: they
+  change when work reaches a driver that loses its device now and then.
+- **Uploads**: one `writeBuffer` a submit for all small ones (`vkwgpu`'s stage buffer).
+- **A pass that takes a phone past ~2 s loses the device.** The layer cuts the sky into bands after a frame over 200 ms (`inBands`), each its own
+  submit.
+- **The program's own work**: `fprof` reads the clock hundreds of times a frame, and in a browser each read is a call out of wasm; it is silent
+  unless the page is traced or `gpu` / `perf` asks (`fprof::quiet`). Ambient voices start two at a time: a dozen at once in the first
+  frame took every worker of the thread pool.
 
 ## What an S22's compiler gets wrong
 

@@ -644,7 +644,7 @@ void VulkanContext::createDevice()
     bcCompressionSupported = (available.textureCompressionBC == VK_TRUE);
     if (bcCompressionSupported)
         features.textureCompressionBC = VK_TRUE;
-    astcCompressionSupported = !bcCompressionSupported && available.textureCompressionASTC_LDR == VK_TRUE;
+    astcCompressionSupported = (available.textureCompressionASTC_LDR == VK_TRUE); // (some phones have both)
     if (astcCompressionSupported)
         features.textureCompressionASTC_LDR = VK_TRUE;
     wideLinesSupported = (available.wideLines == VK_TRUE); // optional (MoltenVK has none): the orbit lines are 1 px there
@@ -1560,7 +1560,7 @@ bool VulkanContext::loadSlbcTexture(const char *path, SlbcLoaded &out)
         vkFmt = VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
     else if (hdr.format == slbc::kASTC_SRGB)
         vkFmt = VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
-    if (vkFmt == VK_FORMAT_UNDEFINED || (hdr.format >= slbc::kASTC_UNORM) != astcCompressionSupported)
+    if (vkFmt == VK_FORMAT_UNDEFINED || !(hdr.format >= slbc::kASTC_UNORM ? astcCompressionSupported : bcCompressionSupported))
     {
         std::fclose(f);
         return false;

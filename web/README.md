@@ -31,9 +31,9 @@ python web/tools/pack.py web/build dist   # a static site: files deflated, in pa
 node web/tools/serve.js dist              # try it
 ```
 
-487 MB in 744 files (2026-12-24), 52 MB of them the phones' maps (`phone/`, `phone.astc/`: `tools/phone_maps.py`, MOBILE.md). `files.py`
+475 MB in 773 files (2026-12-25), 35 MB of them the phones' maps (`phone/`, `phone.astc/`: `tools/phone_maps.py`, MOBILE.md). `files.py`
 leaves out what the browser never opens (`UNUSED`: the original of a map that is there ready for the graphics card), 75 MB, and
-`pack.py` the maps' `.jpg` forms, 36 MB: a WebGPU device has BC or ASTC textures. That needs the ASTC set, made only where
+`pack.py` the maps' full `.jpg` forms (31 MB: a WebGPU device has BC or ASTC textures) and the phones' BC forms (17 MB). That needs the ASTC set, made only where
 `pip install astc-encoder-py archspec` was run for the Python that runs `build.py`; without it the pack is over itch.io's size.
 
 **itch.io** (limits: 500 MB unpacked, 1,000 files, 200 MB a file; `pack.py` says how the pack stands against them): `pack.py

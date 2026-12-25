@@ -21,9 +21,25 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 namespace fprof
 {
+    // The clock, ms. In a browser each reading is a call out of the program (a steady_clock's goes through three layers), and
+    // a frame made about 500 of them: a fifth of its own work on a phone, where the sections are off unless somebody reads them.
+    inline bool quiet = false;
+    inline double nowMs()
+    {
+        if (quiet)
+            return 0.0;
+#ifdef __EMSCRIPTEN__
+        return emscripten_get_now();
+#else
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
+    }
     struct Entry
     {
         const char *name;
@@ -74,7 +90,7 @@ namespace fprof
     }
     inline void add(const char *name, float ms)
     {
-        if (!onMain())
+        if (quiet || !onMain())
             return;
         State &s = st();
         for (Entry &e : s.cur)
@@ -92,28 +108,24 @@ namespace fprof
         st().curScale = timeScale;
     }
     // Splits: fprof::mark("x") adds the time since the previous mark (or markReset) to section x (2026-10-21).
-    inline std::chrono::steady_clock::time_point &markT()
-    {
-        static std::chrono::steady_clock::time_point t;
-        return t;
-    }
-    inline void markReset() { markT() = std::chrono::steady_clock::now(); }
+    inline double markT = 0.0;
+    inline void markReset() { markT = nowMs(); }
     inline void mark(const char *name)
     {
-        const auto now = std::chrono::steady_clock::now();
-        add(name, std::chrono::duration<float, std::milli>(now - markT()).count());
-        markT() = now;
+        const double now = nowMs();
+        add(name, (float)(now - markT));
+        markT = now;
     }
     struct Scope
     {
         const char *name;
-        std::chrono::steady_clock::time_point t0;
-        explicit Scope(const char *n) : name(n), t0(std::chrono::steady_clock::now()) {}
+        double t0;
+        explicit Scope(const char *n) : name(n), t0(nowMs()) {}
         // Ends the section early (a function's stretch without a block of its own); the destructor then adds nothing.
         void end()
         {
-            if (name)
-                add(name, std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            if (name && t0 > 0.0) // (0: begun while quiet)
+                add(name, (float)(nowMs() - t0));
             name = nullptr;
         }
         ~Scope() { end(); }

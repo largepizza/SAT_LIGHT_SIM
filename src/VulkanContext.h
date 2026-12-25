@@ -55,7 +55,7 @@ struct VulkanContext {
     uint32_t                 graphicsFamily  = 0;
     uint32_t                 computeFamily   = 0;
     bool                     bcCompressionSupported = false;
-    bool                     astcCompressionSupported = false; // asked for only where BC is not there (some phones)
+    bool                     astcCompressionSupported = false; // a phone's maps (web/tools/phone_maps.py); a file is taken if the device has its family
     bool                     wideLinesSupported = false;   // lines wider than 1 px (the orbit lines); enabled when present
     float                    lineWidthRange[2] = {1.0f, 1.0f};
     bool                     memoryBudgetSupported  = false;

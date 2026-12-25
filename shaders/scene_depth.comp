@@ -96,7 +96,22 @@ float lakeLevelAtEye()
     return lev;
 }
 
-void main() {
+#ifdef SKY_NO_PLANS   // (web/tools/build_shaders.py gives it to the browser's terrain variants, and only to those)
+#define SD_WEB
+#endif
+#ifdef SD_WEB
+// The Sun's shadow march is most of this pass's cost on a phone. While the camera moves (quarterPass -3 or 3) one texel in
+// four marches and its three neighbours on the same ground take its share; standing still each has its own.
+shared vec2 sSun[64];     // x the leader's distance (< 0 none), y its share of the Sun
+bool  gStore = false, gMarch = false, gDry = false;
+vec3  gQ, gUp;
+float gT, gShadow, gLod, gHc;
+#define SD_MAIN sdSurface
+#else
+#define SD_MAIN main
+#endif
+
+void SD_MAIN() {
     ivec2 size  = imageSize(sceneDepth);
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
     if (coord.x >= size.x || coord.y >= size.y) return;
@@ -109,7 +124,7 @@ void main() {
     // ran the whole detail + erosion at the observer for the same number.
     const bool quarter = pc.quarterPass > 0.5 && pc.quarterPass < 1.5;
     const bool trueSurface = pc.quarterPass < -0.5;
-    if (pc.quarterPass > 1.5) {
+    if (pc.quarterPass > 1.5 && pc.quarterPass < 2.5) {
         if (coord == ivec2(0)) {
             // .xyz only: .w is the rain rate at the eye, written by cloud_v2_march.comp (read on the host
             // for the rain ambience).
@@ -192,7 +207,8 @@ void main() {
                 // jitter, so re-reading seedDepthTex every frame shifts half-res silhouettes and strobes occluded
                 // city sprites; hold the previous frame's static terrain/sea/sky depth while still updating sun
                 // shadows and dynamic meshes below.
-#ifdef SKY_NO_PLANS   // (the browser's terrain variants: WebGPU copies an image that is also read whole before every dispatch; no hold there)
+#ifdef SD_WEB   // (WebGPU copies an image that is also read whole before every dispatch. The browser's hold is the program's: in a
+                // still view the pass does not run, and when it does it reads a raster of the same jitter: SatelliteSim.cpp, depthStill)
                 const bool holdSurface = false;
                 const vec2 prevD = vec2(0.0, 3.0);
 #else
@@ -246,8 +262,12 @@ void main() {
                     float lod = tdGeomLodM(tHit, pc.fovYRad / float(2 * size.y));
                     float h0;
                     float hC3 = terrainHeightCoarse(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, lod, kTdCoarseOctaves - 1, h0);
+#ifdef SD_WEB
+                    gMarch = true; gDry = pureDryLand; gQ = q; gUp = upQ; gLod = lod; gHc = hC3;
+#else
                     float sh  = terrainSunShadow(earthElevTex, earthSpecTex, q, upQ, sd, enuX, enuY, enuZ, lod, hC3);
                     shadow = pureDryLand ? sh : -(sh + 1.0);
+#endif
                 }
             }
         }
@@ -264,5 +284,42 @@ void main() {
     float tSurface = (tHit > 0.0) ? tHit : tSeaLvl;
     float tOut = tSurface > 0.0 ? tSurface : kNoSurfaceT;
     // (.g was 3 on a satellite / rocket mesh until 2026-12-08: no mesh is in this depth any more.)
+#ifdef SD_WEB
+    gStore = true; gT = tOut; gShadow = shadow;
+#else
     imageStore(sceneDepth, coord, vec4(tOut, shadow, 0.0, 0.0));
+#endif
 }
+
+#ifdef SD_WEB
+void main() {
+    sdSurface();
+    if (pc.quarterPass > 0.5 && pc.quarterPass < 2.5) {
+        if (gStore) imageStore(sceneDepth, ivec2(gl_GlobalInvocationID.xy), vec4(gT, gShadow, 0.0, 0.0));
+        return;
+    }
+    const bool  shareSun = pc.quarterPass < -2.5 || pc.quarterPass > 2.5;
+    const uvec2 lp   = gl_LocalInvocationID.xy;
+    const uint  cell = (lp.y >> 1) * 8u + (lp.x >> 1);
+    const bool  lead = ((lp.x | lp.y) & 1u) == 0u;
+    vec3 enuX, enuY, enuZ;
+    enuBasis(pc.obsECEFDir.xyz, enuX, enuY, enuZ);
+    float sh   = -1.0;
+    for (int k = 0; k < 2; ++k) {
+        bool go = gMarch && (k == 0 ? (lead || !shareSun) : sh < 0.0);
+        if (k == 1 && go && sSun[cell].x > 0.0 && abs(sSun[cell].x - gT) < 0.05 * gT + 2.0) {
+            sh = sSun[cell].y;
+            go = false;
+        }
+        if (go)
+            sh = terrainSunShadow(earthElevTex, earthSpecTex, gQ, gUp, normalize(pc.sunDirENU.xyz), enuX, enuY, enuZ, gLod, gHc);
+        if (k == 0) {
+            if (lead) sSun[cell] = vec2(gMarch ? gT : -1.0, sh);
+            memoryBarrierShared();
+            barrier();
+        }
+    }
+    if (gMarch) gShadow = gDry ? sh : -(sh + 1.0);
+    if (gStore) imageStore(sceneDepth, ivec2(gl_GlobalInvocationID.xy), vec4(gT, gShadow, 0.0, 0.0));
+}
+#endif

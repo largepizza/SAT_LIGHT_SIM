@@ -16,6 +16,7 @@ static Flight g_ring[kKept];
 static uint64_t g_open = 1, g_told = 0;
 static int g_frame;
 static double g_lastDone;
+static uint64_t g_doneId;         // every submit up to this one is done
 static bool on()
 {
     static const bool o = light() || getenv("VKWGPU_FLIGHT");
@@ -67,6 +68,8 @@ static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
     Flight &f = g_ring[id % kKept];
     const double now = emscripten_get_now(), from = std::max(f.at, g_lastDone);
     g_lastDone = now;
+    g_doneId = std::max(g_doneId, id);
+    vkw_wake(0);
     if (f.id != id) return;
     f.done = now;
     if (now - from > tooLong() && g_told < id) g_told = id, tell("a submit took too long", id);

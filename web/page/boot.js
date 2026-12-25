@@ -236,10 +236,10 @@ const oneCopy = async () => {
   for (let most = 65536; !wasmMemory; most /= 2)
     try { wasmMemory = new WebAssembly.Memory({ initial: num('heap', light ? 192 : 768) * 16, maximum: most, shared: true }); }
     catch (e) { if (most <= 16384) return fail('This browser gives the app no memory: ' + e.message, true); }
-  // The phone's own maps (web/tools/phone_maps.py): smaller ones; and ASTC for whatever has no BC (WebGPU promises one of the
-  // two everywhere, and a published site has no other form of these maps: pack.py).
+  // The phone's own maps (web/tools/phone_maps.py): smaller ones, the compressed ones in ASTC, which nearly every phone has. A
+  // phone without it takes the app's own BC files; with neither (WebGPU promises one of the two) a device takes the small .jpg maps.
   const has = f => device.features.has('texture-compression-' + f);
-  const over = q.get('maps') === '0' ? [] : [...phone ? ['phone/'] : [], ...has('astc') && !has('bc') ? ['phone.astc/'] : []];
+  const over = q.get('maps') === '0' ? [] : [...phone || !has('astc') && !has('bc') ? ['phone/'] : [], ...has('astc') && (phone || !has('bc')) ? ['phone.astc/'] : []];
   Diag.step('program');
   window.Module = {
     canvas, arguments: args, wasmMemory, phone, satSafe: Sat.safe, satWorkers: num('workers', light ? 22 : 36), satCores: light ? 4 : 8, preinitializedWebGPUDevice: device,

@@ -91,6 +91,8 @@ struct VkImage_T
     WGPUTexture was = nullptr;         // a copy for shaders that read and write it (refreshCopy), made on demand
     uint64_t version = 0;              // counts the writes
     void touch() { fresh = false, ++version; }
+    WGPUTexture own = nullptr;         // a swapchain image that stands for the canvas now: its own texture (borrowCanvas)
+    uint32_t turn = 0;                 // counts the changes of tex: views of the one before are made again
     bool is3D = false, fresh = true;   // fresh: nothing has written it, so it still holds zeros
     VmaAllocation alloc = nullptr;
 };
@@ -100,6 +102,7 @@ struct VkImageView_T
     VkImage img = nullptr;
     WGPUTextureViewDescriptor desc{};
     WGPUTextureView view = nullptr, single = nullptr;   // single: its first mip alone, for storage and attachments
+    uint32_t turn = 0;                 // (the image's, when view and single were made)
     uint64_t wasVersion = ~0ull;       // the version of the image this view's part of `was` holds
     WGPUTextureView get(bool oneMip);
 };

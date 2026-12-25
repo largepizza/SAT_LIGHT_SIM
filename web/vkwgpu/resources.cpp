@@ -1266,6 +1266,12 @@ void VkDescriptorSet_T::invalidate()
 }
 WGPUTextureView VkImageView_T::get(bool oneMip)
 {
+    if (turn != img->turn)
+    {
+        if (view) wgpuTextureViewRelease(view);
+        if (single) wgpuTextureViewRelease(single);
+        view = single = nullptr, turn = img->turn;
+    }
     WGPUTextureView &v = oneMip && desc.mipLevelCount > 1 ? single : view;
     if (!v)
     {

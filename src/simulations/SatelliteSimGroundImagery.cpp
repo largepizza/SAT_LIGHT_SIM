@@ -171,7 +171,7 @@ void SatelliteSim::createGroundImagery(VulkanContext &ctx)
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     ctx.createImageEx(ci, giImg, giMem);
-    giAstc = ctx.astcCompressionSupported;
+    giAstc = !ctx.bcCompressionSupported && ctx.astcCompressionSupported;
     giBlocks = ctx.bcCompressionSupported || giAstc;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = giImg;

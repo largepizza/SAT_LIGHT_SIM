@@ -2454,6 +2454,18 @@ void cullBeamsForTile(vec3 cAxis, float tileHalfAngle, vec3 obsPos) {
 // 2026-10-04). They were drawn here (rainDrops: a per-pixel lattice search, review 3-22) into the half-res
 // composite, where the TAA smeared them; the rain map and its bursts are in cloud_lightning.glsl.
 
+#ifdef GLOW_ONLY
+// The red airglow is smooth over many pixels: a workgroup marches it at the corners of its 4-pixel cells, 25 rays for 256
+// pixels, and blends between them. [near, far], as airglowRedMarchCS splits them; w of the first: the ray's class (the air's
+// shell crossed or not, the Earth met or not); a cell whose corners differ in it is marched pixel by pixel.
+shared vec4 sGlowN[25];
+shared vec4 sGlowF[25];
+float glowClass(vec3 obsPos, vec3 dir, float obsEffH) {
+    if (obsEffH < 100000.0) return 0.0;
+    return (raySphere(obsPos, dir, R_ATMOS).x > 0.0 ? 1.0 : 0.0) + (raySphere(obsPos, dir, R_EARTH).x > 0.0 ? 2.0 : 0.0);
+}
+#endif
+
 void main() {
     ivec2 size  = imageSize(targetA);
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
@@ -2498,6 +2510,19 @@ void main() {
     tileViewCone(size, tanHalfFov, camToENU, tileAxis, tileHalfAngle);
     cullBeamsForTile(tileAxis, tileHalfAngle, obsPos);
     if (dustCount > 0u) cullDustForTile(tileAxis, tileHalfAngle);   // dustCount: uniform, so the barriers are too
+#endif
+
+#ifdef GLOW_ONLY
+    const bool glowOn = !(obsEffH < 100000.0 && dot(enuZ, sunDirECEF) > 0.67) && (cloud.dbgDisableMask & 16u) == 0u;
+    if (glowOn && gl_LocalInvocationIndex < 25u) {
+        const ivec2 at = ivec2(gl_WorkGroupID.xy) * 16 + 4 * ivec2(gl_LocalInvocationIndex % 5u, gl_LocalInvocationIndex / 5u);
+        const vec3  nd = tileRayDir(vec2(at) + 0.5, size, tanHalfFov, camToENU);
+        vec3 nf, nn = airglowRedMarchCS(obsPos, nd, enuX, enuY, enuZ, sunDirECEF, obsEffH, kNoSurfaceT, nf);
+        sGlowN[gl_LocalInvocationIndex] = vec4(nn, glowClass(obsPos, nd, obsEffH));
+        sGlowF[gl_LocalInvocationIndex] = vec4(nf, 0.0);
+    }
+    memoryBarrierShared();
+    barrier();
 #endif
 
     if (coord.x >= size.x || coord.y >= size.y) return;
@@ -2817,8 +2842,20 @@ void main() {
 #endif
     if (!agDay && (cloud.dbgDisableMask & 16u) == 0u && !(agUnder && max(A_total.r, max(A_total.g, A_total.b)) < 1e-3)) {
         // (2026-12-15: from above the air its far piece, behind the air the ray crosses, is behind that air's clouds too.)
-        vec3 agFar;
-        vec3 agRed = airglowRedMarchCS(obsPos, dir, enuX, enuY, enuZ, sunDirECEF, obsEffH, tScene, agFar);
+        vec3 agFar, agRed;
+#ifdef GLOW_ONLY
+        const uvec2 lp = gl_LocalInvocationID.xy;
+        const uint  c0 = (lp.y >> 2) * 5u + (lp.x >> 2);
+        const vec2  cf = vec2(lp & 3u) * 0.25;
+        const vec4  n00 = sGlowN[c0], n10 = sGlowN[c0 + 1u], n01 = sGlowN[c0 + 5u], n11 = sGlowN[c0 + 6u];
+        const float cl  = glowClass(obsPos, dir, obsEffH);
+        if (n00.w == cl && n10.w == cl && n01.w == cl && n11.w == cl) {
+            agRed = mix(mix(n00.rgb, n10.rgb, cf.x), mix(n01.rgb, n11.rgb, cf.x), cf.y);
+            agFar = tScene < kNoSurfaceT ? vec3(0.0)
+                  : mix(mix(sGlowF[c0].rgb, sGlowF[c0 + 1u].rgb, cf.x), mix(sGlowF[c0 + 5u].rgb, sGlowF[c0 + 6u].rgb, cf.x), cf.y);
+        } else
+#endif
+        agRed = airglowRedMarchCS(obsPos, dir, enuX, enuY, enuZ, sunDirECEF, obsEffH, tScene, agFar);
         B_total += agRed + agFar * A_total;
         gBA     += agFar * gAA;
     }
