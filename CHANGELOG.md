@@ -47,7 +47,8 @@
   cities on their streets, waves, the aurora, the Milky Way and reflector beams, where it used to be a flat map. Low adds the clouds,
   the weather and the rocket plumes. It costs up to 0.9 ms more a frame on an RTX 3070 Ti (2.3-3.7 ms -> 3.0-3.9).
 - **Potato has the colours of the other modes**: its sky, haze, sea and daylight now follow the full atmosphere for every time and
-  place, twilight and orbit included, at the lowest cost of all modes. Its clouds glow towards a low Sun and in moonlight as theirs do.
+  place, twilight and orbit included, at the lowest cost of all modes. Its clouds glow towards a low Sun and in moonlight as theirs do,
+  and stand where their low clouds are: a clear night is clear in Potato too.
 - **New default look**: a fainter, finer Milky Way, slower and finer star shimmer, softer rocket plumes, clouds and exposure
   as tuned over the last weeks. Settings you changed yourself stay.
 - **Starship flies safe corridors on a steady schedule**: each day's launches are planned together, so rockets leave one

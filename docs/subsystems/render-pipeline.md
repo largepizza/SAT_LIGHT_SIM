@@ -499,8 +499,15 @@ the lookups, the sea with its glint, the Sun, the Moon, the flare.
   at 86-90 and 1.17 / 2.3 at 94-98 / 98-101: the bands' sharp top falls between two rows of the table (~10 km apart there) and is blurred by
   ~5 km, a pixel or two at 720p. **Compare with the Milky Way off**: Potato has none, and behind the thin bands it reads as 15-40% missing airglow.
 - **The deck** (`deckLight`, Potato only) has `cfSlabLit`'s terms (`cv2_far_lit.glsl`): the droplets' phase with its forward peak, the low orders,
-  the diffuse field, the sky from above and below. Plain Lambert light left a brown slab darker than the dusk sky behind it. Optical depth 8 everywhere, a usual low
-  cloud's: with 3 (what its opacity hides) the tops were too dark, from orbit under a low Sun and by moonlight most of all.
+  the diffuse field, the sky from above and below. Plain Lambert light left a brown slab darker than the dusk sky behind it. Its light is that of optical depth 8, a usual
+  low cloud's: with 3 (what its opacity hides) the tops were too dark, from orbit under a low Sun and by moonlight most of all.
+- **Where the deck is** (`deckCover`): `cv2FarColumn` in short, kept in step **by hand**: the weather cube in its drifted frame, moved by the flow, against
+  the meso volume's cells and cluster field, with the far layer's bias and softness; what it hides follows the cloud's own depth, thin at its edges, and
+  `cfDensityScale` (thinner under a low Sun and by night). Until 2026-12-25 the deck read the cube at another drift angle, without flow or cells: closed grey
+  banks where High was clear, black by night and so not noticed until the deck had moonlight on it. Potato has the low cloud only: no altocumulus, no cirrus.
+- **The cells' volume** (binding 8 of `skyDescSet`, `potatoMesoBound`) is made by `updatePotatoDescriptor` when an app that started on a light tier has none
+  (`cv2FullDeferred`): **test Potato from a start in Potato** (`run.py --boot-chooser 2`), not only after High. 9.6 MB; its shader is in the first round of
+  `web/page/warm.json`.
 - **The coast close by**: `sat_sky_minimal.frag` blends the water map's four texels itself near the shore: the sampler's blend has 256 steps between two
   texels of 4.9 km, 19-m teeth along the coast.
 - **Land along a coast** (`potatoLand`): the day map's 5-km texels (a phone's 10) hold land and the map's sea blue mixed, so San Francisco
@@ -572,6 +579,8 @@ The build enforces it: `cmake/CheckSpvSize.cmake` runs after both compiles and f
 (225 KB) / `SKY_MINIMAL_MAX_BYTES` (46 KB) in CMakeLists.txt — ~10% over the trimmed 199 / 41 KB (glslc versions
 differ by a few percent). As of 2026-10-21 they are ~212 / ~41 KB (SKY_LITE grew with the UBO's pad/coast blocks and
 the closed-form airglow limb): ~13 KB of SKY_LITE headroom left. Raise a budget only with a measurement on the target hardware.
+**2026-12-25: the minimal shader is counted without its debug names** (`STRIP`: 44 KB; with them 51). Its code grew 39.3 -> 45.6 KB (stripped) with the deck's
+cover (`deckCover`): in effect a raise of 6 KB, measured on an RTX 3070 Ti only (no difference in the sky pass), not on GCN1 or a phone.
 **2026-11-21: SKY_LITE is 229,584 B of 230,400** (it stood at 230,364, 36 B under, before the mesh composite went in). The
 composite costs +768 B (one `imageLoad` of the mesh distance a pixel, the colour's on a hit, the tests on `meshHit`); it is
 paid for by `MARCH_OUT` (sat_sky.frag, at `tHit`'s declaration): the twelve variables only the terrain march writes are

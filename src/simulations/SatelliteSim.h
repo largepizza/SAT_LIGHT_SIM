@@ -6373,6 +6373,7 @@ private:
     VkDescriptorSet potatoSkySet = VK_NULL_HANDLE;
     VkPipeline potatoSkyPipeline = VK_NULL_HANDLE;
     bool potatoSkyBound = false;                 // binding 15 holds the table
+    bool potatoMesoBound = false;                // binding 8 holds the clouds' cells (cv2MesoTex)
     std::vector<float> potatoSkyKey[2];          // what the sky rows / the rows under them were baked with
     uint32_t potatoSkyBakes = 0, potatoSkyCause = 0;   // (harness `state`: how often, and the key's number that moved most)
     bool ensurePotatoSky(VulkanContext &ctx);

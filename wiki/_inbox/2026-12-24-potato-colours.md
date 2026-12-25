@@ -11,7 +11,8 @@ In a phone's browser Planetarium is drawn by a small shader of its own from the 
 satellite pictures, street asphalt, street lamps, waves, the Milky Way and the aurora. Desktop modes do not use it.
 In a phone's browser every mode puts half an 8-bit step of grain over the sky, so a night or dusk sky has no rings; the desktop's pictures and videos have none.
 Potato's flat cloud deck is lit like the other modes' distant cloud (forward glow towards a low Sun, the Moon by night), and its airglow
-has their patterns and heights.
+has their patterns and heights. The deck stands where the other modes have their low cloud (same map, drift, flow and cells), thin at its edges; Potato has
+no middle or high cloud.
 ## Changed because
 Potato's sky was a closed formula of its own (mean difference 22, up to 43 at sunrise); the desktop's sky shader took 80-96 ms a frame on a
 Galaxy S22 and drew no land.

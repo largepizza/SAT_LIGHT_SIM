@@ -37,7 +37,20 @@ layout(set = 0, binding = 9, std140) uniform CloudParamsSun {
     layout(offset = 816)   vec4  cityLod;     // w = the ground footprint (m a pixel) the night map's texels need
     layout(offset = 11168) vec4  surgeInfo;   // w = the Sun's drawn angular radius (rad)
 } cloud;
-layout(set = 0, binding = 31, std140) uniform CloudsV2Tone { layout(offset = 1776) vec4 tone; } cv2;
+// (... and of the clouds' own (clouds_v2_params.glsl, GpuCloudV2Params): what places them, and the tonemap.)
+layout(set = 0, binding = 31, std140) uniform CloudsV2Tone {
+    layout(offset = 128) vec4 anchorCluster;
+    layout(offset = 144) vec4 anchorCell;
+    layout(offset = 208) vec4 look;
+    layout(offset = 272) vec4 extra;
+    layout(offset = 528) vec4 cover;
+    layout(offset = 736) vec4 anchorFlow;
+    layout(offset = 752) vec4 flow;
+    layout(offset = 1024) vec4 morph;
+    layout(offset = 1056) vec4 farTune;
+    layout(offset = 1776) vec4 tone;
+    layout(offset = 2384) vec4 cloudflip;
+} cv2;
 #include "sky_agx.glsl"
 #include "dither.glsl"
 
@@ -48,10 +61,7 @@ layout(set = 0, binding = 31, std140) uniform CloudsV2Tone { layout(offset = 177
 
 // ── TUNE ─────────────────────────────────────────────────────────────────────────────────────
 const float kCloudShellAltM  = 3000.0; // flat cloud deck altitude (single thin shell)
-const float kCloudCoverage   = 0.55;   // 0..1 — higher = more sky covered
-const float kCloudDensity    = 3.0;    // coverage-threshold hardness (edge sharpness)
 const float kCloudAlphaMax   = 0.95;   // deck never fully opaque
-const float kCloudDriftRate  = 0.03;   // longitude drift per radian of Earth rotation (0 = locked)
 
 
 const float kMoonAngR        = 0.004578 * 3.0; // lunar disc angular radius, drawn 3x for visibility
@@ -62,6 +72,7 @@ layout(set = 0, binding = 4)  uniform sampler2D earthNightTex;
 layout(set = 0, binding = 5)  uniform sampler2D earthElevTex;
 layout(set = 0, binding = 6)  uniform sampler2D earthSpecTex;
 layout(set = 0, binding = 7)  uniform samplerCube earthCloudsCube;   // the v2 weather cube (sat_sky.frag)
+layout(set = 0, binding = 8)  uniform sampler3D mesoTex;             // the clouds' cells (cv2MesoTex; SatelliteSim::updatePotatoDescriptor)
 layout(set = 0, binding = 1)  uniform sampler2D noiseTex;            // RGBA white noise, REPEAT
 layout(set = 0, binding = 2)  uniform sampler2D moonTex;            // lunar albedo, equirect-ish
 layout(set = 0, binding = 15) uniform sampler2D potatoTex;          // potato_sky.comp's picture
@@ -82,9 +93,40 @@ layout(location = 0) out vec4 outColor;
 #include "potato_draw.glsl"  // the table's reads, the sea, the Sun, the Moon, the flare
 
 // ── Flat cloud deck ──────────────────────────────────────────────────────────
-// One thin shell at R_EARTH + kCloudShellAltM: the weather cube at the hit point's geographic lat/lon, thresholded to an
-// alpha. xyz the deck's light there (the table's, by the Sun's height at the CLOUD's own place and the angle to it, and the
-// Moon's by night), w the alpha; t = where.
+// One thin shell at R_EARTH + kCloudShellAltM, its cover where the other modes have their low cloud. xyz the deck's light there
+// (the table's, by the Sun's height at the CLOUD's own place and the angle to it, and the Moon's by night), w how much it
+// hides; t = where.
+vec4 meso(vec4 anchor, vec3 p, float fp) { return textureLod(mesoTex, anchor.xyz + p * anchor.w, log2(fp * anchor.w * 128.0)); }
+// The low cloud's cover at the direction dE (ECEF), up the eye's: clouds_v2_low.glsl cv2FarColumn in short, kept in step BY
+// HAND. The weather map in its drifted frame, moved by the flow, its brightness as the cover; the cells and the cluster field
+// against it, so a broken sky is cells with clear sky between them and not one grey sheet. fp the pixel's footprint (m), mu the Sun's
+// zenith cosine there.
+float deckCover(vec3 dE, vec3 up, float fp, float mu)
+{
+    mat3  dr = mat3(cv2.cover.z, cv2.cover.w, 0.0, -cv2.cover.w, cv2.cover.z, 0.0, 0.0, 0.0, 1.0);   // cv2Drift
+    vec3  wd = dr * dE, sP = (wd - dr * up) * R_EARTH, D = vec3(0.0);
+    // The flow (cv2FlowDisp's eight waves: xyz the direction x the wave number, w the phase).
+    const vec4 kd[8] = vec4[8](vec4(0.6202, 0.4802, 0.6202, 0.3), vec4(-0.8008, 0.3384, 0.7219, 2.1),
+                               vec4(0.1566, -0.8092, 0.2784, 4.4), vec4(1.1152, 0.2755, -0.6297, 1.7),
+                               vec4(-0.2521, -0.4079, -0.5636, 5.6), vec4(0.0758, 1.1675, -0.9704, 3.2),
+                               vec4(-0.8375, -0.3722, 0.1582, 0.9), vec4(0.5323, -0.3509, 1.0284, 2.7));
+    for (int i = 0; i < 8; ++i)
+        D += normalize(kd[i].xyz) * cos(dot(kd[i].xyz, wd) * (6.2831853 * R_EARTH * cv2.anchorFlow.w) + kd[i].w + cv2.anchorFlow.x * 6.2831853);
+    D = cross(wd, D) * (0.5 * cv2.flow.x);
+    vec3  wf = wd + D / R_EARTH;
+    float lW = log2(fp / 5000.0);
+    vec4  cl = meso(cv2.anchorCluster, sP + D, fp), ce = meso(cv2.anchorCell, sP, fp);
+    vec2  w  = textureLod(earthCloudsCube, wf + (vec3(ce.a, cl.a, 0.5 * (ce.a + cl.a)) - 0.5) * cv2.extra.y, lW).rg;
+    vec2  cv = clamp((vec2(w.x, textureLod(earthCloudsCube, wf, max(lW, 3.0)).r) * cv2.look.x - cv2.cover.x) / (cv2.cover.y - cv2.cover.x), 0.0, 1.0);
+    float cov = max(cv.x, 0.5 * cv.y), conv = min(w.y * 2.0, 1.0);   // (conv: the types' look.z, stratus 0 .. cumulus 1)
+    float x   = mix(0.475 + 0.3 * ce.a + 0.2 * ce.g, 0.15 + 0.85 * sqrt(ce.g) * mix(0.6, 1.0, cl.r), conv)
+              + 0.3 * cv2.morph.y * clamp((cl.a - 0.5) / 0.057, -2.5, 2.5) + cv2.farTune.y - 1.0 + cov
+              - cv2.cloudflip.y * (1.0 - smoothstep(0.0, cv2.cloudflip.x + 1e-4, cov));
+    // The share of the pixel under cloud, and the cloud's depth: thin at its edges (farTau's thickness; ~8 for a sheet), and
+    // thinner under a low Sun and by night, as the far layer has it (cfDensityScale).
+    float sig = 0.03 + 0.2 * conv * smoothstep(0.0, 3.0, log2(fp * cv2.anchorCell.w * 128.0)), e = clamp(x / 0.55, 0.0, 1.0);
+    return clamp((x + 0.05) / (1.25 * sig * cv2.farTune.w + 0.1), 0.0, 1.0) * (1.0 - exp(-pow(cv2.farTune.z, 1.0 - exp(-sqrt(1.0 - mu * mu) / max(mu, 1e-3))) * (0.5 + 0.5 * e) * mix(8.0, 33.0 * max(e, 0.1), conv)));
+}
 vec4 flatDeck(vec3 obsPos, vec3 dir, float tGround, vec3 enuX, vec3 enuY, vec3 enuZ, vec3 sunN, out float t) {
 #ifdef POTATO_NO_DECK
     t = 0.0; return vec4(0.0);
@@ -95,13 +137,9 @@ vec4 flatDeck(vec3 obsPos, vec3 dir, float tGround, vec3 enuX, vec3 enuY, vec3 e
 
     vec3  hit = normalize(obsPos + dir * t);
     vec3  dE  = hit.x * enuX + hit.y * enuY + hit.z * enuZ;
-    // Slow longitude drift so the deck isn't frozen to the ground. pc.gmst is Earth's rotation
-    // angle (advances with sim time), so this is a genuine cloud-vs-terrain relative motion.
-    float dph = 6.2831853 * pc.gmst * kCloudDriftRate;
-    float raw = texture(earthCloudsCube, vec3(dE.x * cos(dph) - dE.y * sin(dph), dE.x * sin(dph) + dE.y * cos(dph), dE.z)).r;
-    float alpha = clamp((raw - (1.0 - kCloudCoverage)) * kCloudDensity, 0.0, kCloudAlphaMax);
+    float mu = dot(hit, sunN), alpha = kCloudAlphaMax * deckCover(dE, enuZ, t * pc.fovYRad / cloud.skyScreenH / max(abs(dot(dir, hit)), 0.04), mu);
     if (alpha <= 0.0) return vec4(0.0);
-    float mu = dot(hit, sunN), nightK = 1.0 - min(clamp((mu + 0.2) * 2.0, 0.0, 1.0) * 3.0, 1.0);
+    float nightK = 1.0 - min(clamp((mu + 0.2) * 2.0, 0.0, 1.0) * 3.0, 1.0);
     vec3  L  = tabBlock(kPotatoRowD, kPotatoDeckN, potatoUOfMu(mu), potatoVOfCos(dot(dir, sunN))).rgb;
     if (nightK > 0.0) {
         vec3 moonN = normalize(moonDirENU.xyz);

@@ -1713,7 +1713,7 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     if (potatoSkyMem) vmaFreeMem(device, potatoSkyMem, nullptr);
     potatoSkyPipeline = VK_NULL_HANDLE; potatoSkyPool = VK_NULL_HANDLE; potatoSkySet = VK_NULL_HANDLE;
     potatoSkySampler = VK_NULL_HANDLE; potatoSkyView = VK_NULL_HANDLE; potatoSkyImg = VK_NULL_HANDLE; potatoSkyMem = VK_NULL_HANDLE;
-    potatoSkyBound = false;
+    potatoSkyBound = potatoMesoBound = false;
     if (skyApPipeline) vkDestroyPipeline(device, skyApPipeline, nullptr);
     if (skyApNcPipeline) vkDestroyPipeline(device, skyApNcPipeline, nullptr);
     skyApNcPipeline = VK_NULL_HANDLE;
@@ -2210,12 +2210,27 @@ void SatelliteSim::updatePotatoDescriptor(VulkanContext &ctx, bool potato)
 {
     if (potato && !ensurePotatoSky(ctx))
         return;
+    // Binding 8: the clouds' cells, for the deck of Potato's own shader (a phone's Planetarium has the table but no deck).
+    // An app that started on a light tier has no cloud volume yet: this one is made here, the other two are not needed.
+    // No other sky shader reads the binding but a debug view, so it stays.
+    if (!potatoMesoBound && skyDescSet && (debugDisableMask & 262144u) != 0u && renderScaleNow >= 0.999f)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool made = !cv2MesoView;
+        bakeCv2NoiseMode(ctx, 2);
+        if (made)
+            Log::line("Potato: the clouds' cells made in " + std::to_string((int)std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()) + " ms");
+        const VkDescriptorImageInfo mi{cv2RepeatSampler, cv2MesoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkWriteDescriptorSet mw = imageWrite(skyDescSet, 8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &mi);
+        frameSafeUpdateDescriptorSets(ctx.device, 1, &mw, 0, nullptr);
+        potatoMesoBound = true;
+    }
     if (potato == potatoSkyBound || !skyDescSet)
         return;
     potatoSkyBound = potato;
     VkDescriptorImageInfo ii{potato ? potatoSkySampler : cityNightDetailSampler, potato ? potatoSkyView : cityNightDetailView,
                              potato ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet w = imageWrite(skyDescSet, 15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii);
+    const VkWriteDescriptorSet w = imageWrite(skyDescSet, 15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii);
     frameSafeUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
 }
 

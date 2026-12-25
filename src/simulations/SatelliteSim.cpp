@@ -16286,7 +16286,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
     // Binding 2 = the Moon's albedo + elevation map (sat_sky.frag); Potato's sat_sky_minimal.frag still reads the old
     // face-on photo there, so updateMoonDescriptor() swaps it when that sky is drawn.
     moonDescLegacy = false;
-    potatoSkyBound = false;
+    potatoSkyBound = potatoMesoBound = false;
     VkDescriptorImageInfo moonImgInfo{moonMapSampler, moonMapView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo dayImgInfo{earthDaySampler, earthDayView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo nightImgInfo{earthNightSampler, earthNightView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
