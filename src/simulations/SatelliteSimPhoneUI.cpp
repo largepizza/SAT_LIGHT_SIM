@@ -1083,7 +1083,8 @@ void SatelliteSim::phonePageConstellations(const UIInput &inp, UIRenderer &ui)
     constUiText_.clear();
     CLAY(CLAY_ID("PhConstNote"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .childGap = 6, .childAlignment = {.y = CLAY_ALIGN_Y_BOTTOM}, .layoutDirection = CLAY_LEFT_TO_RIGHT}})
     {
-        CLAY(CLAY_ID("PhConstNoteT"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}})
+        // (a width of its own: left to grow, the line did not break on a phone on its side and pushed the last toggles off the sheet)
+        CLAY(CLAY_ID("PhConstNoteT"), {.layout = {.sizing = {CLAY_SIZING_FIXED(phoneContentW() - 3.0f * (kT + 2.0f + 6.0f)), CLAY_SIZING_FIT(0)}}})
         {
             CLAY_TEXT(txc(Txt::PhNoteConst), CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = 13}));
         }
