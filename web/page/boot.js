@@ -127,7 +127,7 @@ const oneCopy = async () => {
     if (!seen.has(k) && seen.size < 200) { seen.add(k); console.error('[webgpu] ' + m); }
   });
   // Nothing the program does after this reaches the screen: it stays suspended at its next wait (web/vkwgpu/platform.cpp).
-  device.lost.then(i => { window.vkwLost = true; fail('The graphics device was lost: ' + i.message + '\nReload the page to start again.'); });
+  device.lost.then(i => { window.vkwLost = true; window.Module?._vkw_flight_lost?.(); fail('The graphics device was lost: ' + i.message + '\nReload the page to start again.'); });
   window.__gpuErrors = () => nErr;
 
   Diag.step('file list');

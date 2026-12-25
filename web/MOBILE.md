@@ -283,7 +283,8 @@ pictures and maps, read back there as 32-bit floats, agree with a PC's. Marks in
 "ground behind opaque cloud", because the clouds' transmittance reads 0 where the texture holds 1. That read was `texture()` after the terrain
 march. The level then comes from the neighbouring pixels, which is undefined where they left the march differently (GLSL and
 WGSL say so). So the sky reads level 0 by name, and `level_zero` in `tools/build_shaders.py` does the same in every fragment shader
-for the images of `ONE_LEVEL` (those created with a single level). Whether this brings the land back on the phone is **not proven yet**.
+for the images of `ONE_LEVEL` (those created with a single level). Whether this brings the land back on the phone is **not proven**:
+Planetarium there draws `sat_sky_phone.frag` now, which shows it.
 Rewriting all 247 `&&` and `||` branches of the shader changed nothing there.
 
 New shader code for a phone: no `texture()` after a loop or in a branch that differs between pixels; `textureLod` or `textureGrad`
@@ -295,6 +296,18 @@ with a level of one's own.
 real shader's dispatch replayed with one thing changed at a time. `python web/tools/hazelab.py <log> --ref <a PC's log of the same view>` gives the
 verdict; `--probe [view] [variants]` prints it as a script for a page that is already running. `&fault=flush|bit|leak|average` puts a fault in,
 to test the lab itself.
+
+## A lost device: the flight recorder
+
+An S22 loses its device after about 2 s in one submit. Seen on 2026-12-24: a frame that was too heavy (clouds, first use, 2419 ms), and twice, in
+a view untouched at 95-220 ms a frame, one frame of ~2000 ms from nowhere. A frame's forty passes went over in one submit, so
+nothing named the pass. `vkwgpu/flight.h` does, on a phone: a frame goes over in pieces of 8 passes (`VKWGPU_PER`, 0 = in one), and the
+last 64 submits' passes are kept. When a submit runs for more than a second, or the device is lost, the log gets `flight:` lines, one a
+submit: its frame, when it was done or `NOT DONE`, and each pass with its groups or vertices (`?` = the GPU decides). What was not done
+goes into the notes of a failed visit too. `VKWGPU_FLIGHT=<ms>` turns it on elsewhere, with that limit.
+
+Every loop in the shaders has a limit of 1048576 turns for the compiler's sake (`LOOP_CAP`). On a phone it is 16384 (`capLoops`, `VKWGPU_CAP`): a loop
+whose own end came out wrong would otherwise run a million turns in every pixel. No loop is known to have done so.
 
 ## The ground
 

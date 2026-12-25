@@ -51,6 +51,8 @@ struct VkCommandBuffer_T
 };
 struct VkCommandPool_T { std::vector<VkCommandBuffer> bufs; };
 
+extern "C" void vkwStep(const char *what);
+#include "flight.h"
 namespace vkw
 {
 uint64_t submitSerial = 0, doneSerial = 0;
@@ -71,6 +73,7 @@ void waitSerial(uint64_t s)
     for (double say = 5000; doneSerial < s;)
     {
         vkw_can_suspend() ? vkw_sleep(100) : vkw_yield();
+        flight::look();
         if (const double ms = emscripten_get_now() - t0; ms > say)
             logf(1, "waiting for the GPU for %.0f s now: submit %llu of %llu done", ms / 1000, (unsigned long long)doneSerial, (unsigned long long)submitSerial), say *= 2;
     }
@@ -92,6 +95,7 @@ void putBuffer(WGPUBuffer b, uint64_t at, const void *p, uint64_t n)
 }
 void putTexture(WGPUTexelCopyTextureInfo t, const uint8_t *p, uint64_t n, const WGPUTexelCopyBufferLayout &l, const WGPUExtent3D &ex, uint32_t block)
 {
+    flight::note("(texture upload, KB)", (uint32_t)(n >> 10));
     const uint64_t layer = (uint64_t)l.bytesPerRow * l.rowsPerImage;
     if (layer * ex.depthOrArrayLayers <= kPiece || n > layer * ex.depthOrArrayLayers || !l.bytesPerRow)
     {
@@ -521,6 +525,7 @@ struct Encoder
             g_pushNew.send(g_push), g_stageNew.send(g_stage);
             if (g_firstSubmitAt <= 0) g_firstSubmitAt = emscripten_get_now();
             wgpuQueueSubmit(queue(), 1, &c);
+            flight::handed();
         }
         wgpuCommandBufferRelease(c);
         any = false;
@@ -662,7 +667,8 @@ struct Encoder
             endCompute();
             wgpuCommandEncoderCopyBufferToBuffer(e(), gpuOf(ind), indOff, g_push, d + 16, 12);
         }
-        if (g_slowFrame && curPipe != p) flush();
+        if ((g_slowFrame || flight::full()) && curPipe != p) flush();
+        flight::note(p->cs->name.c_str(), ind ? ~0u : x * y * z);
         if (!cp) { cp = wgpuCommandEncoderBeginComputePass(e(), nullptr); resetPass(); }
         if (curPipe != p) wgpuComputePassEncoderSetPipeline(cp, p->cp), curPipe = p;
         for (uint32_t g = 0; g < std::min(p->layout->groupCount, 3u); ++g)
@@ -682,6 +688,7 @@ struct Encoder
              : r.depthBiasEnable ? renderPipeline(p, r.depthBiasConstantFactor, r.depthBiasClamp, r.depthBiasSlopeFactor)
                                  : renderPipeline(p, 0.f, 0.f, 0.f);
     }
+    static const char *nameOf(const VkPipeline p) { return p->fs ? p->fs->name.c_str() : p->vs ? p->vs->name.c_str() : "?"; }
     bool beginDraw(uint32_t firstInstance, bool indexed)
     {
         VkPipeline p = pipe[0];
@@ -731,6 +738,7 @@ struct Encoder
     void beginPass(const Cmd &c, size_t at)
     {
         endCompute();
+        if (flight::full()) flush();
         // Point draws whose count the GPU wrote: {n, 1, first, 0} becomes {6, n, 0, first}, before the pass starts
         VkPipeline p = pipe[0];
         for (size_t k = at + 1; k < cb->cmds.size() && cb->cmds[k].op != Op::EndPass; ++k)
@@ -954,6 +962,7 @@ struct Encoder
     }
     void copyImageToBuffer(VkImage m, VkBuffer d, const VkBufferImageCopy &r)
     {
+        flight::note("(image read back)", r.imageExtent.width * r.imageExtent.height);
         endCompute();
         const FormatInfo fi = formatInfo(m->format);
         const uint32_t w = r.imageExtent.width, h = r.imageExtent.height, z = m->is3D ? r.imageExtent.depth : r.imageSubresource.layerCount;
@@ -986,6 +995,7 @@ struct Encoder
     }
     void blit(VkImage s, VkImage d, const VkImageBlit &r, bool linear)
     {
+        flight::note("(blit)", 1);
         endCompute();
         const FormatInfo si = formatInfo(s->format), di = formatInfo(d->format);
         const auto mip = [](uint32_t v, uint32_t l) { return std::max(1u, v >> l); };
@@ -1103,6 +1113,7 @@ struct Encoder
                 const uint32_t vc = (uint32_t)d.i[0], ic = (uint32_t)d.i[1], fv = (uint32_t)d.i[2], fi = (uint32_t)d.i[3];
                 if (vc && ic) inBands([&] {
                     if (!beginDraw(fi, false)) return;
+                    flight::note(nameOf(pipe[0]), vc * ic);
                     if (pipe[0]->topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && pipe[0]->vs->points) wgpuRenderPassEncoderDraw(rp, 6, vc, 0, fv);
                     else wgpuRenderPassEncoderDraw(rp, vc, ic, fv, fi);
                 });
@@ -1110,11 +1121,12 @@ struct Encoder
             }
             case Op::DrawIndexed:
                 if (d.i[0] && d.i[1] && beginDraw((uint32_t)d.i[4], true))
-                    wgpuRenderPassEncoderDrawIndexed(rp, (uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2], d.i[3], (uint32_t)d.i[4]);
+                    flight::note(nameOf(pipe[0]), (uint32_t)d.i[0] * (uint32_t)d.i[1]), wgpuRenderPassEncoderDrawIndexed(rp, (uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2], d.i[3], (uint32_t)d.i[4]);
                 break;
             case Op::DrawIndirect:
                 inBands([&] {
                     if (!beginDraw(0, false)) return;
+                    flight::note(nameOf(pipe[0]), ~0u);
                     const bool pts = pipe[0]->topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && pipe[0]->vs->points;
                     for (uint32_t q = 0; q < d.n; ++q)
                         if (pts) wgpuRenderPassEncoderDrawIndirect(rp, g_indirect, (uint64_t)(uint32_t)d.i[2] + 16ull * q);
@@ -1375,6 +1387,7 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
 }
 void frameTaken()
 {
+    ++flight::g_frame;
     g_frameBusyMs = g_busyMs, g_busyMs = 0;
     if (g_frameBusyMs > 0) g_gpuEst = g_gpuEst > 0 ? std::min(0.5 * (g_gpuEst + g_frameBusyMs), 1.5 * g_frameBusyMs) : g_frameBusyMs;
 }
@@ -1633,6 +1646,7 @@ VkResult vkQueuePresentKHR(VkQueue, const VkPresentInfoKHR *p)
     wgpuCommandEncoderCopyTextureToTexture(e, &a, &b, &ex);
     WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, nullptr);
     wgpuQueueSubmit(queue(), 1, &c);
+    flight::note("(present)", ex.width * ex.height), flight::handed();
     wgpuCommandBufferRelease(c);
     vkw_presented();
     wgpuCommandEncoderRelease(e);
