@@ -569,6 +569,7 @@ json SatelliteSim::harnessStateJson()
                 {"drawn_radius_deg", glm::degrees(sunAngRTrue * std::clamp(sunSizeScale, 0.25f, 4.0f))}};
     // The global exposure (SatelliteSim.h): the user's EV, the metered auto offset and the meter's
     // last reading of the displayed frame (linear mean, fraction clipped white).
+    j["potato_table"] = {{"bakes", potatoSkyBakes}, {"cause", potatoSkyCause}};
     j["exposure"] = {{"ev", cv2ExposureEV}, {"auto_ev", autoExposureEV}, {"global_ev", globalExposureEV()},
                      {"sat_adapt_mag", satAdaptMag}, {"sat_adapt_lum", satAdaptLum}, {"sat_adapt_frame_lum", satAdaptFrameLum},{"sat_adapt_frame_mag", satAdaptFrameMag}, {"sat_gain_mag", satDisplayGainMag()},
                      {"meter_mean", meterMeanLum}, {"meter_clip", meterClipFrac}};

@@ -37,13 +37,17 @@
 - **Drawn for a phone's screen** (the browser): stars, satellites, glare and orbit lines are as large to the eye as on a monitor, the ground's
   resolution follows what the phone can hold at 30 frames a second, turning the phone keeps the size of everything, and a view nobody
   moves is drawn less often to stay cool. "Point scale (0 = by screen)" in Settings > Photometry sets the first by hand.
+- **Planetarium on a phone shows the land** (the browser): the streamed terrain, satellite pictures, streets, city lights and sea
+  under the right sky, from a small shader made for phones, in a tenth of the time the desktop's took there.
 - **A quicker, steadier phone** (the browser): less work between two pictures, a shorter start, and every step of it named on the screen.
 
 ### Changed
 
 - **Planetarium has the real ground**: it is now the Low preset without the clouds, with streamed terrain and satellite imagery,
   cities on their streets, waves, the aurora, the Milky Way and reflector beams, where it used to be a flat map. Low adds the clouds,
-  the weather and the rocket plumes. It costs up to 0.9 ms more a frame on an RTX 3070 Ti (2.3-3.7 ms -> 3.0-3.9). Potato is unchanged.
+  the weather and the rocket plumes. It costs up to 0.9 ms more a frame on an RTX 3070 Ti (2.3-3.7 ms -> 3.0-3.9).
+- **Potato has the colours of the other modes**: its sky, haze, sea and daylight now follow the full atmosphere for every time and
+  place, twilight and orbit included, at the lowest cost of all modes.
 - **New default look**: a fainter, finer Milky Way, slower and finer star shimmer, softer rocket plumes, clouds and exposure
   as tuned over the last weeks. Settings you changed yourself stay.
 - **Starship flies safe corridors on a steady schedule**: each day's launches are planned together, so rockets leave one

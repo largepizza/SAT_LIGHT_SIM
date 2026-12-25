@@ -5,7 +5,7 @@
 // potato_sky.glsl, `potatoTex`, `noiseTex`, `moonTex`, the CloudParams fields skyScreenH and surgeInfo, `pc`, `enuDir`,
 // `sunDirENU`.
 const float kOceanWaveScale  = 0.0016; // wave-noise frequency (1/metres)
-const float kOceanWaveStr    = 0.03;   // the waves' slopes in the mirror and the glint
+const float kOceanWaveSlope  = 0.12;   // the waves' slopes (rms) at the size of their noise's texels
 const float kOceanS2         = 0.039;  // the glint's slope variance (sat_sky.frag: 0.003 + 0.00512 x 7 m/s)
 const float kMoonRadiance    = 1.0;    // lunar surface brightness (vs the sky it competes with)
 
@@ -14,21 +14,27 @@ vec4 tabBlock(int row0, int n, float u, float v) { return textureLod(potatoTex, 
 vec4 tabRow(int row, float mu) { return textureLod(potatoTex, vec2(potatoUOfMu(mu), (float(kPotatoRowL + row) + 0.5) / float(kPotatoH)), 0.0); }
 vec4 tabHdr(int i) { return texelFetch(potatoTex, ivec2(i, kPotatoRowH), 0); }
 
-// The sea's own light at p (ENU from the Earth's centre, t from the eye): the mirrored sky and the water's colour (the
-// table, the lookup moved by the waves' slopes); the Sun's glint (Beckmann, sat_sky.frag's). One noise read is the waves.
 // (POTATO_LOD: with levels of our own, for a driver that reads wrongly with the automatic ones inside a branch: the S22's)
 #ifdef POTATO_LOD
 #define POTATO_READ(tex, uv, lod) textureLod(tex, uv, lod)
 #else
 #define POTATO_READ(tex, uv, lod) texture(tex, uv)
 #endif
-vec3 potatoSea(vec3 p, vec3 up, vec3 dir, vec3 sunN, vec3 sunLight, float mu, float t, float u, float v)
+
+// The noise's channels are 0.2475 +- 0.0735: the waves' slopes from one of its texels, in units of their rms.
+vec2 potatoWave(vec4 n) { return (n.xy - 0.2475) * (1.0 / 0.0735); }
+
+float seaFresnel(float c) { float m = 1.0 - clamp(c, 0.0, 1.0), m2 = m * m; return 0.02 + 0.98 * m2 * m2 * m; }
+
+// The sea's own light where its up is `up` (ENU): the mirrored sky and the water's colour (the table's, a flat sea's), the
+// sky's light `sky` on what a wave of that slope mirrors more or less than the flat sea does, and the Sun's glint on it
+// (Beckmann, sat_sky.frag's).
+vec3 potatoSea(vec3 up, vec3 dir, vec3 sunN, vec3 sunLight, vec3 sky, float mu, float u, float v, vec2 slope)
 {
-    vec2 slope = (POTATO_READ(noiseTex, p.xy * kOceanWaveScale + pc.gmst * 0.15,
-        log2(max(t * pc.fovYRad / cloud.skyScreenH * kOceanWaveScale * float(textureSize(noiseTex, 0).x), 1.0))).xy - 0.5) * kOceanWaveStr * exp(-t / 40000.0);
-    vec3 surf  = tabBlock(kPotatoRowS, kPotatoGndN, u, clamp(v + slope.x, 0.0, 1.0)).rgb;
+    vec3 N    = normalize(up + vec3(slope, 0.0));
+    vec3 surf = tabBlock(kPotatoRowS, kPotatoGndN, u, v).rgb;
+    surf = max(surf + sky * (seaFresnel(dot(N, -dir)) - seaFresnel(dot(up, -dir))), surf * 0.3);
     if (mu > -0.02) {
-        vec3  N   = normalize(up + vec3(slope, 0.0));
         vec3  H   = normalize(sunN - dir);
         float nh  = max(dot(N, H), 1e-3), cc = nh * nh;
         float D   = exp(-(1.0 - cc) / (cc * kOceanS2)) / (PI * kOceanS2 * cc * cc);

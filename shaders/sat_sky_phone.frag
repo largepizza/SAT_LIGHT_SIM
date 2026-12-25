@@ -85,6 +85,9 @@ layout(location = 1) out float outDepthCopy;
 #include "potato_draw.glsl"
 
 const vec3  kLum   = vec3(0.2126, 0.7152, 0.0722);
+const float kWaveCell   = 3.0;    // the finest waves' cell (m)
+const float kWaveSlope  = 0.35;   // their slopes (rms), and how fast it falls with the size
+const float kWaveFade   = 0.25;
 const float kHazeH = 5000.0;   // the air's scale height for the haze in front of high ground (between the molecules' and the dust's)
 
 // sat_sky.frag's sunlight on a face (sunLit).
@@ -96,6 +99,61 @@ float airShare(float h, float hT)
     float a = max(abs(h - hT) / kHazeH, 1e-3), b = max(h / kHazeH, 1e-3);
     return exp(-min(h, hT) / kHazeH) * (1.0 - exp(-a)) * b / (a * (1.0 - exp(-b)));
 }
+
+// A number's bits stirred: three in 0 .. 1 (pcg).
+vec3 rand3(ivec2 c)
+{
+    uvec3 v = uvec3(c, 91) * 1664525u + 1013904223u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    return vec3(v >> 8u) * (1.0 / 16777216.0);
+}
+
+// A lamp's colour by its number: two in three are LEDs.
+vec3 lampOf(float r) { return mix(kLampSodium, mix(kLampLedW, kLampLedC, 0.5), smoothstep(0.32, 0.38, r)); }
+
+#ifdef TD_CLIPMAP
+// A city's light in points at w (m on the ground), one in each cell of 4 to 8 footprints and few of them bright: x its colour,
+// 1 on the average.
+vec3 cityPoints(vec2 w, float foot, int l)
+{
+    float cell = exp2(float(l) + 2.0), sg = 0.55 * foot;
+    vec2  p = w / cell, i = floor(p);
+    vec3  r = rand3(ivec2(i) + ivec2(l * 7919, 0));
+    vec2  d = (p - i - 0.2 - 0.6 * r.xy) * cell;
+    return lampOf(fract(r.x * 61.0)) * (pow(r.z, 7.0) * 8.0 * min(cell * cell / (6.2832 * sg * sg), 12.0) * exp(-0.5 * dot(d, d) / (sg * sg)));
+}
+
+// sat_sky.frag's cityLightStreets in short: close up the lamps stand beside their streets, one read a pixel; from a few metres a
+// pixel on, a share of the light lies along the streets and the rest stands in points on them. st = stLight there.
+vec3 cityOf(GiMap m, vec4 st, vec2 w, float foot, vec3 mean)
+{
+    float art = mix(cloud.cityLod2.x, 0.25, smoothstep(8.0, 120.0, foot));
+    float lf = log2(max(foot, 1.0)), l0 = floor(lf);
+    vec3  pts = mix(cityPoints(w, foot, int(l0)), cityPoints(w, foot, int(l0) + 1), smoothstep(0.6, 1.0, lf - l0))
+              * (0.7 - 0.7 * smoothstep(200.0, 800.0, foot));             // (from orbit the sprites hold them)
+    vec3  eS = st.x * mean;
+    float wN;
+    vec2  pN = stNearAt(m, wN);
+    float la = length(m.ga), lb = length(m.gb), lA = max(max(la, lb), 1e-3), lX = min(la, lb);
+    wN *= (1.0 - smoothstep(6.0, 14.0, lX)) * (1.0 - smoothstep(40.0, 120.0, lA));
+    if (wN > 0.0) {
+        float mT = m.cosR / (2.0 * giPx[0].z), E = 100.0 * st.z * kStLampM * 0.15915494;   // (m a texel; a lamp's light)
+        vec2  T  = floor(pN), s = floor(texelFetch(stNearTex, ivec2(T) & 2047, 0).xy * 255.0 + 0.5);
+        vec3  hd = eS * (1.0 - kStHeadShare);
+        if (s.x > 0.5) {
+            vec2  at = T + 0.5 + (s - 128.0) / 16.0, d = (at - pN) * mT;
+            vec2  nA = m.gb / lA, s2 = 0.25 * vec2(lA * lA, lX * lX) + 1.44;            // (along the footprint and across)
+            if (la > lb) nA = m.ga / lA;
+            float a = dot(d, nA), b = dot(d, vec2(-nA.y, nA.x));
+            hd += lampOf(rand3(ivec2(floor(at * 4.0 + 0.5)) & 8191).x) * (stPool(at) * E * kStHeadShare / sqrt(s2.x * s2.y) * exp(-0.5 * (a * a / s2.x + b * b / s2.y)));
+        }
+        eS = mix(eS, hd, wN);
+    }
+    return (eS * art + st.x * pts * (1.0 - art)) * mix(0.12, 1.0, smoothstep(0.1 * cloud.cityLod.w, 0.875 * cloud.cityLod.w, foot));
+}
+#endif
 
 void main()
 {
@@ -190,7 +248,21 @@ void main()
 
         vec3 surf;
         if (landK < 0.5) {
-            surf  = potatoSea(p, up, dir, sunN, sunL.rgb, mu, t, u, v);
+            // The waves: noise standing on the ground, always at about the pixel's own size (two neighbouring sizes of it
+            // crossfaded), drifting downwind; flatter with the pixel, whose own average the glint's spread and the table hold.
+            vec3  off  = tdSphereOffset(q);
+#ifdef TD_CLIPMAP
+            vec2  wP   = tcPlane(off.x * enuX + off.y * enuY + off.z * enuZ) + tcObs.xy;
+#else
+            vec2  wP   = off.xy;
+#endif
+            float cell = kWaveCell, fw = max(log2(pixA * t / sqrt(max(-dot(dir, up), 0.02)) / cell) + 1.0, 0.0);
+            float s0   = exp2(-floor(fw)) / (cell * float(textureSize(noiseTex, 0).x));
+            vec2  dr   = vec2(0.8, 0.6) * (pc.gmst * 13713.0 * 6.0);   // m/s (an Earth radian is 13713 s)
+            vec2  wN   = potatoWave(mix(textureLod(noiseTex, (wP + dr) * s0, 0.0), textureLod(noiseTex, (wP + dr) * (0.5 * s0), 0.0), fract(fw)));
+            wN *= kWaveSlope * exp2(-kWaveFade * fw);
+            vec3  skyL = max(tabRow(0, mu).rgb - tabRow(4, mu).rgb * faceLit(mu), vec3(0.0));
+            surf  = potatoSea(up, dir, sunN, sunL.rgb, skyL, mu, u, v, wN);
             alpha = 0.5;
         } else {
             vec3  upE  = tdUpECEF(q, enuX, enuY, enuZ);
@@ -203,6 +275,11 @@ void main()
             GiMap gM = giMapAt(q, dir, t, nrm, pixA, enuX, enuY, enuZ);
             vec4  gi = giGround(gM);
             day = mix(day, gi.rgb, gi.a);
+            if (gM.foot < 7.0) {                                               // the streets' asphalt over the pictures' 10 m
+                float rW, rE = stRoadEdge(gM, rW), rF = 0.5 * gM.foot + 0.15;
+                float road = rW * gi.a * 0.85 * (1.0 - smoothstep(-rF, rF, rE)) * (1.0 - smoothstep(2.5, 7.0, gM.foot));
+                day = mix(day, vec3(1.0, 0.99, 0.97) * min(0.11, 0.35 * dot(day, kLum) + 0.03), road);
+            }
 #endif
             vec4  L  = tabRow(0, mu);
             vec3  l  = L.rgb;
@@ -224,16 +301,15 @@ void main()
                 vec3  lamp = mix(0.5 * (kLampLedW + kLampLedC), kLampSodium, 0.35);
                 float map  = max(dot(textureLod(earthNightTex, uv, mapL).rgb, kLum) - 0.0065, 0.0);
                 float city = map * mix(mix(0.02, 0.06, smoothstep(0.0, 2.0, f1)), 0.4, smoothstep(0.1 * cloud.cityLod.w, 0.6 * cloud.cityLod.w, f1));
+                vec3  cityC = lamp * city;
 #ifdef TD_CLIPMAP
                 if (stPar.x > 0.0) {
-                    // The share of a city's light that lies along its streets (sat_sky.frag cityLightStreets; the rest stands in
-                    // points, the sprites'), and how dark a city is between its lights close up.
                     vec4 st = stLight(gM, 1.0);
-                    city = mix(city, st.x * mix(cloud.cityLod2.x, 0.25, smoothstep(8.0, 120.0, f1))
-                                          * mix(0.12, 1.0, smoothstep(0.1 * cloud.cityLod.w, 0.875 * cloud.cityLod.w, f1)), st.w);
+                    vec3 off = tdSphereOffset(q);
+                    if (st.w > 0.0)
+                        cityC = mix(cityC, cityOf(gM, st, tcPlane(off.x * enuX + off.y * enuY + off.z * enuZ) + tcObs.xy, f1, lamp), st.w);
                 }
 #endif
-                vec3 cityC = lamp * city;
                 surf += cityC * (L.w * cloud.cityLightsStrength);
             }
         }
