@@ -11,7 +11,7 @@ namespace flight
 {
 struct Item { const char *what; uint32_t n, times; };
 struct Flight { uint64_t id = 0; int frame = 0; double at = 0, done = 0; std::vector<Item> items; };
-static constexpr uint64_t kKept = 64;
+static constexpr uint64_t kKept = 192;     // (a frame of short dispatches with VKWGPU_PER=1 is some 70 submits)
 static Flight g_ring[kKept];
 static uint64_t g_open = 1, g_told = 0;
 static int g_frame;
@@ -80,7 +80,7 @@ static void count(WGPUCommandEncoder e, const char *what, WGPUBuffer from, uint6
     if (!g_counting)
     {
         Counts &c = g_counts[g_countAt % kKept];
-        if (c.map) return;                                   // (the GPU is 64 submits behind)
+        if (c.map) return;                                   // (the GPU is kKept submits behind)
         ++g_countAt;
         if (!g_countFree.empty()) c.map = g_countFree.back(), g_countFree.pop_back();
         else

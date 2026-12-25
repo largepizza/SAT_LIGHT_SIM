@@ -222,6 +222,9 @@ void emit(uint idx, SatVisible v) {
 
 void main() {
     uint idx = gl_GlobalInvocationID.x;
+#ifdef SAT_NEAR
+    idx += uint(pc.enuX.w);     // a phone's: where this piece of the dispatch begins (SatelliteSim::phonePieces)
+#endif
     if (idx >= listCount) return;
 
     SatVisible sat = visible[idx];

@@ -329,11 +329,11 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
     What takes time to show (the weather map) needs a comparison with the older build too: two exes, the same script.
   - Run a change to these through the desktop's phone mode as well (`SATLIGHTSIM_PHONE=2.75`): a real Vulkan driver checks what the
     browser's layer lets pass (shader stage bits of a push constant).
-- **The orbit pass runs through a list** (`phoneOrbitDispatch`, `sat_near.comp`, `sat_orbit.comp -DSAT_NEAR`): the satellites that can
+- **The orbit pass runs through a list**, in short pieces ("Short dispatches" below) (`phoneOrbitDispatch`, `sat_near.comp`, `sat_orbit.comp -DSAT_NEAR`): the satellites that can
   stand above the horizon in the next 15 s or within 20 km of travel, some 5% of 1.4 million. The list behind this one is
   filled in 8 slices while this one is in use, and all at once after a jump of the place or the clock. The test is
   conservative and looks at places only; life, brightness and the constellations' switches stay `sat_orbit.comp`'s. A list that
-  does not fit (400,000), an eye above 3000 km or a small roster takes every satellite. The visible count is the same with and without
+  does not fit (600,000; beside a satellite 525 km up it holds 394,000), an eye above 3000 km or a small roster takes every satellite. The visible count is the same with and without
   (`state.satellites.visible_count`, at 1x to 1 day a second, after jumps, from orbit); `satstats` is no test, it has a pass of its own.
   That number holds the city light sprites too, of which a phone draws 1 in 2.3 (above) and Potato none: at night compare with
   `set clouds.city_sprite_gain 0`, and some seconds after a jump, when the launches' trains are in. Los Angeles at night so: 89,325 on a
@@ -529,6 +529,39 @@ Precautions, none shown to matter:
 
 After a loss a visitor gets **Start again**, which goes over `page/again.html`: next to nothing for 6 s (and while offline), so that the old page's
 gigabyte is gone first. An S22's tab died 18 s into a start right on top of a lost page.
+
+### How long a stop lasts
+
+The kernel driver (Google's public tree, not checked against the S22's own) has two clocks. A job of ours may go **2000 ms** without anything finishing.
+When a program of higher priority wants the GPU, the driver asks for a switch, stops that clock and starts another of **10000 ms**. So a stop of 10 s
+means that a switch was asked for and never came; one of 2 s that none was under way when it ended. Neither says which came first.
+
+### Short dispatches
+
+The satellites' passes on a phone run as **short direct dispatches, each in a submit of its own** (`phonePieces`, `vkwApart`): the orbit pass 512
+groups at a time, `sat_flare` 1024, `sat_near` 2048. A visit of 12 minutes on the S22 (2026-12-25, a page with the orbit pass alone, on inputs caught from
+the app, Android's "Disable HW overlays" on, which makes the fault come far oftener) says why:
+
+| The pass | stops | running |
+|---|---|---|
+| one long indirect dispatch, as it was | 16 | 52 s |
+| the same, nothing shown on the screen | 10 | 34 s |
+| pieces of 640 groups, direct, a submit each | **0** | 181 s |
+| plain arithmetic just as long, in its place | **0** | 191 s |
+
+- The same shader, with its shared counters and barriers, is quiet in pieces: the counters are not the cause. Length alone is not either (the
+  arithmetic). Which of the two that the pieces change, the length or the indirect call, is not known; the app changes both.
+- A piece of 640 groups took 2.4 ms there (median; 4.2 at most), so 512 stay about 2 ms.
+- **The count** of a direct dispatch has to be in the program. `sat_near.comp` writes each list's length with its serial number, a readback brings both, and a
+  list made in time is used from then on. One needed at once (a jump, a clock too fast for a list that lasts) gets pieces for the whole roster; past the
+  list's end the threads do nothing. Never a wait, never a satellite missed.
+- `sat_flare` gets pieces for all the threads the orbit pass had: the visible list is no longer than that.
+- Pieces in a frame: 6 - 12 for the orbit pass and 3 - 6 for `sat_flare` in a settled view up to 500 km, up to 19 and 9 to 2,600 km; 46 and 23 in the frame after a jump, in every
+  frame of a fast clock, and above 3,000 km (the whole roster).
+- **Still indirect**: the points' and the flares' draws. Nobody but the graphics card knows their count in time.
+- `SATLIGHTSIM_ORBIT_SHORT=0` in the address or `gpu short off` brings the one long dispatch back; `state.satellites.short` = [on, pieces of
+  `sat_near`, of the orbit pass, of `sat_flare`]. Satellites, beams and pictures are the same either way.
+- `SATLIGHTSIM_ORBIT_SLOTS` (the pass without shared counters) dispatched directly but all at once, in a submit with seven other passes: the S22 was lost 4 of 4.
 
 ## The ground
 
