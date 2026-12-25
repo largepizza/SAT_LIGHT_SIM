@@ -54,14 +54,15 @@ const oneCopy = async () => {
   let logQ = [], logT = 0;
   const flushLog = () => { logT = 0; const b = logQ.join('\n'); logQ = []; if (b) return post('__log', b); };
   const log = (k, s) => { if (test) { logQ.push(k + ' ' + s); if (!logT) logT = setTimeout(flushLog, 100); } };
+  if (test) { const step = Diag.step; Diag.step = s => { step(s); if (!/^launches: (pad|deployment|entry) /.test(s)) log('A', s); }; }   // the app's own log lines (Log::line), "frames:" every 10 s among them
   if (test) for (const k of ['log', 'warn', 'error']) {
     const f = console[k].bind(console);
     console[k] = (...a) => { f(...a); log(k[0].toUpperCase(), a.map(x => x && x.stack ? x.stack : String(x)).join(' ')); };
   }
-  // The last thing the page says. again: a button that loads it anew, where that may help.
+  // The last thing the page says. again: a button that loads it anew, where that may help (over again.html: the old memory goes first).
   const say = (m, again) => {
     note.hidden = false, note.className = '', note.textContent = m;
-    if (again) note.append(Object.assign(document.createElement('button'), { textContent: 'Start again', onclick: () => location.reload() }));
+    if (again) note.append(Object.assign(document.createElement('button'), { textContent: 'Start again', onclick: () => location.replace('again.html' + location.search) }));
     console.error(m);
     if (test) flushLog()?.then(() => post('__exit', '1'));
   };
@@ -135,7 +136,7 @@ const oneCopy = async () => {
     if (!seen.has(k) && seen.size < 200) { seen.add(k); console.error('[webgpu] ' + m); }
   });
   // Nothing the program does after this reaches the screen: it stays suspended at its next wait (web/vkwgpu/platform.cpp).
-  device.lost.then(i => { window.vkwLost = true; fail('The graphics device was lost: ' + i.message, true); });
+  device.lost.then(i => { window.vkwLost = true; window.Module?._vkw_flight_lost?.(); fail('The graphics device was lost: ' + i.message, true); });
   window.__gpuErrors = () => nErr;
 
   Diag.step('file list');

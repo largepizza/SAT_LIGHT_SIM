@@ -7389,6 +7389,11 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
         ++L.nWrites;
         if (budget > 0)
             --budget;
+        if (slot < launchSlotsShared())
+            launchGpuTop_ = std::max(launchGpuTop_, slot + 1);
+        // (a phone: 1200 records, all due at once after a jump, are 17-27 ms of its core; the rest wait for the next frames)
+        if (budget > 0 && phone::active() && writeMs > 3.0)
+            budget = 0;
         return true;
     };
     if (on && LaunchImpl::gExactElems)
@@ -7484,7 +7489,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
                     auto it = std::upper_bound(B.ends.begin(), B.ends.end(), lo);
                     due = it != B.ends.end() && *it <= hi;
                 }
-                if (!due || (budget == 0 && !ch.empty()))
+                if (!due || (budget == 0 && (!ch.empty() || phone::active())))
                 {
                     (kind == 0 ? nT : nR) += B.nUp[kind];
                     if (due)
@@ -7607,7 +7612,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     }
     L.profAdd(3, pt);
     L.prof[8] += (writeMs - L.prof[8]) / 30.0;
-    uint32_t top = launchSlotsShared();
+    uint32_t top = std::min(launchGpuTop_, launchSlotsShared()); // (only down from the last one: all 131072 were 3 MB read a frame)
     while (top > 0 && !L.slots[top - 1].shown) --top;
     launchGpuTop_ = top;     // (the lowest free slots are handed out first: a few thousand of the 131072 at most)
     L.active = top > 0 || std::any_of(L.slots.begin() + launchSlotsShared(), L.slots.end(), [](const SlotInfo &s) { return s.shown; });

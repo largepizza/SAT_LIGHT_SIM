@@ -79,7 +79,7 @@ def main():
         if not re.search(r": uneven ", s):
             print(s[:400])
     print(f"\n{'view':8}{'variant':15}{'slice':9}{'uneven, % (median) per channel':38}" + ("off the PC's, % (median)" if ref else ""))
-    bad = {}
+    bad, wrong = {}, {}     # (wrong: against the reference alone)
     for (at, what, name), a in data.items():
         u, off = uneven(a), ""
         b = ref.get((at, what, name))
@@ -89,6 +89,10 @@ def main():
                 d = [float(np.nanmedian(np.where(abs(b[..., c]) > 0, abs(a[..., c] - b[..., c]) / abs(b[..., c]), np.nan))) if abs(b[..., c]).max() > 0 else float(abs(a[..., c]).max() > 0) for c in range(4)]
             off = " ".join(f"{100 * x:7.2f}" for x in d)
             bad[at, what, name] = [c for c in range(4) if u[c][0] > 0.004 and u[c][0] > 3 * r[c][0]]
+            if not re.match("ray|span|norm", name):
+                holes = [float(np.mean((a[..., c] == 0) & (abs(b[..., c]) > 1e-3 * abs(b[..., c]).max()))) if abs(b[..., c]).max() > 0 else 0 for c in range(4)]
+                wrong[at, what, name] = [f"{CH[re.sub(chr(92) + 'd', '', name)][c]} " + (f"0 in {100 * holes[c]:.0f}% of the tiles" if holes[c] > 0.01 else f"off by {100 * d[c]:.1f}%")
+                                         for c in range(4) if holes[c] > 0.01 or d[c] > 0.003]   # (an S22's right numbers: within 0.1%)
         else:
             bad[at, what, name] = [c for c in range(4) if u[c][0] > 0.02]
         print(f"{at:8}{what:15}{name:9}" + " ".join(f"{100 * m:8.3f}" for m, _ in u) + "   " + off
@@ -99,6 +103,9 @@ def main():
         for (at, what, name), a in data.items():
             Image.fromarray(picture(a)).resize((COLS * 4, ROWS * 4), 0).save(os.path.join(opt["--out"], f"{at}_{what}_{name}.png"))
     print()
+    ramps = [s for s in lines if s.startswith("ramp") and not s.endswith(": ok")]
+    if any(s.startswith("ramp") for s in lines):
+        print("VERDICT ramp: " + ("THE TEXTURES: known numbers do not come back: " + "; ".join(s[5:].split(":")[0] for s in ramps) if ramps else "clean: every half float comes back"))
     for at in dict.fromkeys(k[0] for k in data):
         has = lambda what: any(v for k, v in bad.items() if k[0] == at and k[1] == what and not re.match("ray|span|norm", k[2]))
         ran = [w for w in dict.fromkeys(k[1] for k in data if k[0] == at) if w not in ("volume", "same", "scaled", "plain")]
@@ -106,11 +113,14 @@ def main():
         if not (has("volume") or has("same")):
             v = "clean: the volume is smooth"
         elif not has("plain"):
-            v = "THE STORE: the march's numbers are smooth, the half floats they become are not" + ("" if has("scaled") else "; x 64 they are smooth: SMALL half floats")
+            v = "THE STORE OR THE COMPILER: a copy of the march into plain numbers is smooth, what the shader itself stores is not" + ("" if has("scaled") else "; x 64 they are smooth: SMALL half floats")
         else:
             cure = [w for w in ran if not has(w)]
             v = "THE MARCH: its own numbers are uneven" + (f"; already where it starts: {first}" if first else "") + (f"; smooth without: {', '.join(cure)}" if cure else "; no variant cures it")
-        print(f"VERDICT {at}: {v}")
+        far = [f"{n} {x}" for w in ("same", "volume", "plain") for (k, what, n), l in wrong.items() if k == at and what == w for x in l]
+        if v.startswith("clean") and far:
+            v = "NOT THE PC'S NUMBERS: " + "; ".join(far[:4])
+        print(f"VERDICT {at}: {v}" + ("" if ref or not v.startswith("clean") else " (compared with nothing: --ref <a PC's log of the same view>)"))
 
 
 if __name__ == "__main__":

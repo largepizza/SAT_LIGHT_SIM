@@ -53,7 +53,9 @@ void addToGrid(vec2 px, uint q)
 void main()
 {
     if (gpc.gridW == 0u || gpc.gain <= 0.0) return;
-    uint stride = gl_NumWorkGroups.x * 64u;
+    // The dispatch's 256 groups (SatelliteSim.cpp), as a constant: in the browser gl_NumWorkGroups is a uniform, and a stride that
+    // reads 0 there once is a loop without an end in 16384 threads (web/MOBILE.md, "A lost device").
+    const uint stride = 256u * 64u;
     uint n = drawVertexCount;
     float tanHalfFov = tan(gpc.fovYRad * 0.5);
     for (uint k = gl_GlobalInvocationID.x; k < n; k += stride) {

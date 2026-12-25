@@ -612,6 +612,10 @@ set(SAT_OCC_KEEP_SPV "${SHADER_OUT_DIR}/sat_occlusion_light_keep.comp.spv")   # 
 sat_add_shader(${SAT_OCC_KEEP_SPV} "${SHADER_SRC_DIR}/sat_occlusion_light.comp" "Compiling shader: sat_occlusion_light.comp (OCC_KEEP variant)"
                DEFINES -DOCC_KEEP)
 list(APPEND SPV_FILES ${SAT_OCC_KEEP_SPV})
+set(FLARE_DOWN_SPV "${SHADER_OUT_DIR}/flare_blur_two_down.comp.spv")   # (a phone's bloom, its second step)
+sat_add_shader(${FLARE_DOWN_SPV} "${SHADER_SRC_DIR}/flare_blur_two.comp" "Compiling shader: flare_blur_two.comp (FLARE_DOWN variant)"
+               DEFINES -DFLARE_DOWN)
+list(APPEND SPV_FILES ${FLARE_DOWN_SPV})
 
 # The scene meshes' G-buffer pass: sat_mesh.frag -DMESH_GBUF_PASS (SatMeshRenderer, the deferred mesh pipeline).
 foreach(MESH_VARIANT gbuf)

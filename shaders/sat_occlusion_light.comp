@@ -60,7 +60,7 @@ layout(set = 0, binding = 4) readonly buffer SatOccListBuf {
 };
 #ifdef OCC_KEEP
 // A phone works out a quarter of the satellites a frame (whole workgroups of them); the others, and only while theirs is
-// younger than 12 frames, keep the share of their light that got past their parts. It changes slowly, the light itself does not:
+// young enough (pc.pad[0].z frames), keep the share of their light that got past their parts. It changes slowly, the light itself does not:
 // that is this frame's. A word a satellite, behind the jobs: 10 bits the share, 10 the frame, 12 the index over the million.
 layout(set = 0, binding = 5) buffer SatOccJobBuf {
     SatOccJob jobs[SAT_OCC_MAX_JOBS];
@@ -176,6 +176,19 @@ void sampleOctQuad(uint wordOff, uint res, uint fmt, bool fullSph, vec3 normalT,
     w = vec4((1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy);
 }
 
+#ifdef OCC_KEEP
+// The set bits of a two-part mask, lowest first. A phone's are counted, with plain assignments: "while (mask != 0)" is a loop without
+// an end where a compiler gets one step wrong (web/MOBILE.md, "A lost device": a suspicion about the S22's, not a finding).
+#define EACH_BIT(m) for (uint turn = 0u; turn < 64u && (m.x | m.y) != 0u; ++turn)
+uint takeBit(inout uvec2 m)
+{
+    bool lo = m.x != 0u;
+    uint w = lo ? m.x : m.y, rest = w & (w - 1u);
+    m = uvec2(lo ? rest : 0u, lo ? m.y : rest);
+    return uint(findLSB(w)) + (lo ? 0u : 32u);
+}
+#endif
+
 // Inverted-loop hoisted ray test: poses each candidate occluder ONCE for the lobe, then tests
 // all still-live samples (clearing blocked bits in liveO / liveS). Supports Tier 2 progressive
 // 2-stage 4-sample LOD when lodMode > 0 (1 = 2-stage early-out, 2 = 4-sample cap).
@@ -194,10 +207,15 @@ void evalLiveCrossMask(uint ti, SatLobe L, uvec2 cmask, mat3 F0, mat3 F1, mat3 F
     // Tier 2 progressive LOD: test first 4 farthest-point samples first when lodMode > 0.
     uint passCount = (lodMode > 0u && nS > 4u) ? 4u : nS;
     uvec2 mw = cmask;
+#ifdef OCC_KEEP
+    EACH_BIT(mw) {
+        uint oi = takeBit(mw);
+#else
     while (mw.x != 0u || mw.y != 0u) {
         uint oi;
         if (mw.x != 0u) { oi = uint(findLSB(mw.x)); mw.x &= mw.x - 1u; }
         else            { oi = 32u + uint(findLSB(mw.y)); mw.y &= mw.y - 1u; }
+#endif
         SatOccluder O = occluders[firstOcc + oi];
         mat3 FQ = pickFrame(O.group, F0, F1, F2, F3);
         mat3 invAxes = transpose(mat3(O.axisXT, O.axisYT, O.axisZT));
@@ -258,10 +276,15 @@ void evalLiveCrossMask(uint ti, SatLobe L, uvec2 cmask, mat3 F0, mat3 F1, mat3 F
         }
         // Partial shadow detected on first 4 samples (mag 4.5..6.0): refine remaining samples 4..nS-1.
         mw = cmask;
+#ifdef OCC_KEEP
+        EACH_BIT(mw) {
+            uint oi = takeBit(mw);
+#else
         while (mw.x != 0u || mw.y != 0u) {
             uint oi;
             if (mw.x != 0u) { oi = uint(findLSB(mw.x)); mw.x &= mw.x - 1u; }
             else            { oi = 32u + uint(findLSB(mw.y)); mw.y &= mw.y - 1u; }
+#endif
             SatOccluder O = occluders[firstOcc + oi];
             mat3 FQ = pickFrame(O.group, F0, F1, F2, F3);
             mat3 invAxes = transpose(mat3(O.axisXT, O.axisYT, O.axisZT));
@@ -421,11 +444,18 @@ void main()
                     lost += cs + ce;
                     continue;
                 }
+#ifdef OCC_KEEP
+                EACH_BIT(need) {
+                    uint k = takeBit(need);
+                    bool hi = k >= 32u;
+                    k &= 31u;
+#else
                 while (need.x != 0u || need.y != 0u) {
                     uint k;
                     bool hi;
                     if (need.x != 0u) { k = uint(findLSB(need.x)); need.x &= need.x - 1u; hi = false; }
                     else              { k = uint(findLSB(need.y)); need.y &= need.y - 1u; hi = true; }
+#endif
                     uint bit = 1u << k;
                     float pO0, pO1, pS = 1.0;
                     if (!hi) {
@@ -494,11 +524,18 @@ void main()
         }
 
         // Exact rearranged weighted sum over ONLY the blocked / edge samples!
+#ifdef OCC_KEEP
+        EACH_BIT(need) {
+            uint k = takeBit(need);
+            bool hi = k >= 32u;
+            k &= 31u;
+#else
         while (need.x != 0u || need.y != 0u) {
             uint k;
             bool hi;
             if (need.x != 0u) { k = uint(findLSB(need.x)); need.x &= need.x - 1u; hi = false; }
             else              { k = uint(findLSB(need.y)); need.y &= need.y - 1u; hi = true; }
+#endif
             uint bit = 1u << k;
             float pO, pS;
             if (!hi) {

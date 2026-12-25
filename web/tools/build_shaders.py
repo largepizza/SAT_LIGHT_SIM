@@ -488,6 +488,23 @@ def own_counter(t, a, body, fn0, fn1, end):
     return f"for(var {v} : {kind} = {kind}({d.group(2)}); {cap}; {one[:-1]})\n", decl, steps
 
 
+# Images with a single level. texture() of one in a fragment shader takes its level from the neighbouring pixels, which is
+# undefined past a branch or a loop they left differently: the S22 read 0 there and shaded no ground (web/MOBILE.md, "The
+# missing ground"). Level 0 is what it means everywhere, so say so. (A new image: here only if it is created without mips.)
+ONE_LEVEL = {"cloudTargetA", "cloudTargetB", "sceneDepthTex", "sceneDepth", "skyApTex", "cloudNoiseTex", "auroraNoiseTex",
+             "splatTex", "fieldTex", "gradTex", "frameTex", "glareTex"}
+
+
+def level_zero(t):
+    out, i = [], 0
+    for m in re.finditer(r"\btextureSample(?=\(\(?(\w+?)_texture_\d+\b)", t):
+        if m.group(1) in ONE_LEVEL and m.start() >= i:
+            end = match_close(t, m.end())
+            out += [t[i:m.start()], "textureSampleLevel", level_zero(t[m.end():end]), ", (0.0f))"]
+            i = end + 1
+    return "".join(out) + t[i:]
+
+
 def post(t, stage, points, name="", source=""):
     t = fix_formats(negations(t), name, source)
     # wrapper struct { data : array<T, i32(S)>, } -> a runtime-sized array member
@@ -513,6 +530,8 @@ def post(t, stage, points, name="", source=""):
     t = re.sub(r"\bprecise var\b", "var", t)
     if stage != "compute":
         t = fix_locations(t, stage, source)
+    if stage == "fragment":
+        t = level_zero(t)
     t = fix_atomics(t)
     # Slang puts a combined sampler's texture at N and its sampler at N + 1: move the sampler out of the way
     tex = {(g, v): int(b) for b, g, v in re.findall(r"@binding\((\d+)\) @group\((\d+)\) var (\w+)_texture_\d+ :", t)}

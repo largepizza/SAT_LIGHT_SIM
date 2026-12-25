@@ -736,6 +736,16 @@ void SatelliteSim::cometsRecordSplat(VkCommandBuffer cmd, VulkanContext &ctx)
     for (const CometNow &cn : cometNow_)
         if (cn.tailSlot >= 0) comae++;
     if (total == 0 && comae == 0) return;
+    if (phone::active() && !phoneCullsOff()) // no head within 70 degrees of the picture: no tail in it (three passes)
+    {
+        glm::vec3 axis;
+        float half;
+        phoneViewCone(axis, half);
+        if (std::none_of(cometNow_.begin(), cometNow_.end(), [&](const CometNow &cn) {
+                return cn.tailSlot >= 0 && std::acos(std::clamp(glm::dot(cn.headEnuDrawn, axis), -1.0f, 1.0f)) < half + 1.22f;
+            }))
+            return;
+    }
     const double t = (double)simDayJ2000 * kDay + simSecInDay;
     const double eps = obliquity(t);
     const glm::dvec3 oh = cometObserverHelio(t);
