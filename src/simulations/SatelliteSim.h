@@ -2402,7 +2402,7 @@ static_assert(offsetof(GpuCloudParams, cityLod) == 816, "sat_sky_minimal.frag Cl
 static_assert(offsetof(GpuCloudParams, mwBasisRow0) == 112 && offsetof(GpuCloudParams, mwBasisRow2) == 144 &&
                   offsetof(GpuCloudParams, dbgDisableMask) == 488 && offsetof(GpuCloudParams, skyScreenW) == 524 &&
                   offsetof(GpuCloudParams, terrainShadowStrength) == 640 && offsetof(GpuCloudParams, cityLightsStrength) == 696 &&
-                  offsetof(GpuCloudParams, exposureScale) == 708 && offsetof(GpuCloudParams, moonMisc) == 800 &&
+                  offsetof(GpuCloudParams, exposureScale) == 708 && offsetof(GpuCloudParams, moonMisc) == 800 && offsetof(GpuCloudParams, cityLod2) == 832 &&
                   offsetof(GpuCloudParams, mwLook) == 12256 && offsetof(GpuCloudParams, mwLook2) == 12272,
               "sat_sky_phone.frag CloudParamsPhone offsets");
 static_assert(offsetof(GpuCloudParams, surgeInfo) == 11168, "sat_sky_minimal.frag CloudParamsSun.surgeInfo offset");

@@ -38,6 +38,7 @@ layout(set = 0, binding = 9, std140) uniform CloudParamsPhone {
     layout(offset = 784)   vec4  moonCenter;    // w = the Moon's drawn angular radius
     layout(offset = 800)   vec4  moonMisc;      // w = its distance (km)
     layout(offset = 816)   vec4  cityLod;       // w = the ground footprint (m a pixel) the night map's texels need
+    layout(offset = 832)   vec4  cityLod2;      // x = the streets' share of the light close up
     layout(offset = 11168) vec4  surgeInfo;     // w = the Sun's drawn angular radius (rad)
     layout(offset = 12256) vec4  mwLook;        // the band's gain on the ground / above the air, its contrast there
     layout(offset = 12272) vec4  mwLook2;       // y = night vision's share
@@ -219,17 +220,21 @@ void main()
             if (L.w > 0.0) {
                 surf += day * tabRow(3, dot(nrm, normalize(moonDirENU.xyz))).rgb;
                 float f1 = foot / grz;
-                vec3  city = max(textureLod(earthNightTex, uv, mapL).rgb - vec3(0.006, 0.006, 0.0132), vec3(0.0))
-                           * mix(mix(0.02, 0.06, smoothstep(0.0, 2.0, f1)), 0.4, smoothstep(0.1 * cloud.cityLod.w, 0.6 * cloud.cityLod.w, f1));
+                // (the lamps' mean colour: a third sodium, the rest LEDs of 4000 and 5000 K; the map's own colours are its sensor's)
+                vec3  lamp = mix(0.5 * (kLampLedW + kLampLedC), kLampSodium, 0.35);
+                float map  = max(dot(textureLod(earthNightTex, uv, mapL).rgb, kLum) - 0.0065, 0.0);
+                float city = map * mix(mix(0.02, 0.06, smoothstep(0.0, 2.0, f1)), 0.4, smoothstep(0.1 * cloud.cityLod.w, 0.6 * cloud.cityLod.w, f1));
 #ifdef TD_CLIPMAP
                 if (stPar.x > 0.0) {
+                    // The share of a city's light that lies along its streets (sat_sky.frag cityLightStreets; the rest stands in
+                    // points, the sprites'), and how dark a city is between its lights close up.
                     vec4 st = stLight(gM, 1.0);
-                    // (the lamps' mean colour: a third sodium, the rest LEDs of 4000 and 5000 K)
-                    vec3 sc = mix(0.5 * (kLampLedW + kLampLedC), kLampSodium, 0.35) * st.x;
-                    city = mix(city, sc, st.w);
+                    city = mix(city, st.x * mix(cloud.cityLod2.x, 0.25, smoothstep(8.0, 120.0, f1))
+                                          * mix(0.12, 1.0, smoothstep(0.1 * cloud.cityLod.w, 0.875 * cloud.cityLod.w, f1)), st.w);
                 }
 #endif
-                surf += city * (L.w * cloud.cityLightsStrength);
+                vec3 cityC = lamp * city;
+                surf += cityC * (L.w * cloud.cityLightsStrength);
             }
         }
         xe += T * surf;
