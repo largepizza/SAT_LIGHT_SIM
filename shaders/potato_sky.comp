@@ -45,6 +45,11 @@ layout(set = 1, binding = 0, rgba16f) uniform writeonly image2D potatoImg;
 bool dbgSkipSunOD() { return (cloud.dbgDisableMask & 4u) != 0u; }
 #include "sky_atmos.glsl"
 #include "potato_sky.glsl"
+#include "cv2_optics.glsl"
+layout(set = 0, binding = 14) uniform sampler2DArray cv2SunLutTex;
+const vec3  kMoonColor          = vec3(0.92, 0.95, 1.0);   // == cloud_v2_march.comp
+const float kCityUpwellStrength = 0.004;
+#include "cv2_far_lit.glsl"
 
 const vec3  kLum = vec3(0.2126, 0.7152, 0.0722);
 const float kEclipseMultiScatter = 2.0;     // == sat_sky.frag, like all below
@@ -328,6 +333,43 @@ vec3 seaAt(vec3 p, vec3 rd)
     return mix(kSeaBase * E, sky, fres);
 }
 
+// The flat cloud deck, 3 km up, as the higher modes light theirs (cv2_far_lit.glsl cfSlabLit's terms: the droplets' phase with
+// its forward peak, the low orders, the diffuse field, the sky from above and from below), per share of the sky it hides. mu
+// the Sun's (Moon's) zenith cosine there, cosK the angle to it. Its optical depth is a usual low cloud's, everywhere: a thin edge
+// is less cover (the reader's alpha), not a thinner cloud; as deep towards the light as along the view (the march looks a
+// kilometre towards the light, about the cloud's own thickness, however low the Sun).
+vec3 deckLight(float mu, float cosK, bool moon)
+{
+    const float kTop = 3000.0;
+    const float tau = 8.0;
+    bool  under = gEyeH < kTop;
+    float hor = -sqrt(1.0 - (R_EARTH / (R_EARTH + kTop)) * (R_EARTH / (R_EARTH + kTop)));
+    vec3  uvL = vec3(cv2SunLutUV(mu, kTop), 0.0), key, hU = vec3(0.0), hD = vec3(0.0), night = vec3(0.0);
+    if (moon) {
+        key   = kMoonColor * cloud.moonTint.rgb * gMoon.w * cloud.moonGain * cv2.misc.y;
+        night = key * 0.03 * max(mu, 0.0);
+        key  *= smoothstep(-0.05, 0.1, mu);
+    } else {
+        key = textureLod(cv2SunLutTex, uvL, 0.0).rgb * (smoothstep(hor - 0.004, hor + 0.004, mu) * cv2.look2.y);
+        uvL.z = 2.0; hU = textureLod(cv2SunLutTex, uvL, 0.0).rgb * (0.5 * cv2.amb.y);
+        uvL.z = 3.0; hD = textureLod(cv2SunLutTex, uvL, 0.0).rgb * (0.5 * cv2.amb.y);
+        night = kMoonColor * cloud.terrainErosion.z * (0.2 * cloud.moonGain * cv2.misc.y);
+    }
+    vec3  L = vec3(0.0), sh = cfMicroShape(cfMicroReff(0.5, kTop, kTop - 500.0), cfMicroIce(kTop));
+    float pSS = min(sh.x * cv2HG(cosK, sh.y) + (1.0 - sh.x) * cv2HG(cosK, 0.995), 40.0);
+    const int N = 8;
+    [[dont_unroll]] for (int k = 0; k < N; ++k) {   // equal shares of what the view meets
+        float tv = -log(1.0 - (float(k) + 0.5) / float(N) * (1.0 - exp(-tau)));
+        float z  = under ? tau - tv : tv, hf = 1.0 - z / tau;
+        float hV = 1.0 - exp(-(1.0 - cv2.ms.y * cv2.ms.y) * tv);
+        float ms = cv2.micro.w * tau / (tau + 2.0) * cfDiffuseField(z, tau - z, hV, cosK, sh.z, 0.0) + min(cfMicroOrders(z, cosK, sh), 40.0);
+        float av = 1.0 / (1.0 + 0.066 * z), hue = mix(av, 1.0, cv2.shade.x);
+        float vis = mix(0.7, 1.0, hf) * av, low = (1.0 - hf) * (0.3 + 0.7 * av);
+        L += key * (pSS * exp(-z) + ms) + mix(vec3(dot(hU, kLum)), hU, hue) * vis + mix(vec3(dot(hD, kLum)), hD, hue) * low + night * (vis + 0.35 * low);
+    }
+    return L / float(N);
+}
+
 void main()
 {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy) + ivec2(0, int(pc.info[1].x));
@@ -389,7 +431,7 @@ void main()
         imageStore(potatoImg, px + ivec2(0, kPotatoGndN), vec4(a.T, 1.0));
         return;
     }
-    if (px.y < kPotatoRowH) {                                // by the Sun's (or the Moon's) zenith cosine at the point
+    if (px.y < kPotatoRowD) {                                // by the Sun's (or the Moon's) zenith cosine at the point
         float mu = potatoMuOfU((float(px.x) + 0.5) / float(kPotatoW));
         vec4  o;
         int   row = px.y - kPotatoRowL;
@@ -402,9 +444,8 @@ void main()
                      expo * 0.12 * (1.0 - smoothstep(-0.105, 0.02, mu)));
         } else if (row == 1) {   // the Sun's light on the sea's glint; w the orbit's grade there
             o = vec4(gWb * sunAt(max(mu, 0.0), 0.0) * discVis(mu), smoothstep(-0.10, 0.05, mu));
-        } else if (row == 2) {   // the flat cloud deck, 3 km up: a white cloud under the Sun and the sky
-            o = vec4(gWb * (sunAt(max(mu, -0.03), 3000.0) * (0.75 * smoothstep(-0.035, -0.01, mu) * sqrt(max(mu, 0.02)))
-                            + cv2GroundSkyAt(mu, 3000.0) * 0.22), 1.0);
+        } else if (row == 2) {
+            return;
         } else if (row == 4) {   // the Sun's own part of row 0: x its albedo x sat_sky.frag's sunLit
             vec3  T = sunAt(max(mu, 0.0), 0.0);
             o = vec4(gWb * T * (discVis(mu) / max(max(T.r, max(T.g, T.b)), 0.001)), 1.0);
@@ -413,6 +454,13 @@ void main()
                         + vec3(0.88, 0.93, 1.0) * (0.15 * gMoon.w * smoothstep(-0.05, 0.3, mu) * cloud.moonTint.rgb + cloud.terrainErosion.z)), 1.0);
         }
         imageStore(potatoImg, px, o);
+        return;
+    }
+    if (px.y < kPotatoRowH) {                                // the cloud deck (no phone's Planetarium: it has none)
+        if ((cloud.dbgDisableMask & 262144u) == 0u) return;
+        int row = px.y - kPotatoRowD, n = row % kPotatoDeckN;
+        imageStore(potatoImg, px, vec4(gWb * deckLight(potatoMuOfU((float(px.x) + 0.5) / float(kPotatoW)),
+                                                       potatoCosOfV(float(n) / float(kPotatoDeckN - 1)), row >= kPotatoDeckN), 1.0));
         return;
     }
     // The header (texelFetch'ed): the Sun's and the Moon's own light at the eye.

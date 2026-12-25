@@ -6364,7 +6364,7 @@ private:
     void updateMoonDescriptor(VulkanContext &ctx, bool legacy);
     // Potato's sky tables (potato_sky.comp; SatelliteSimCloudsV2.cpp): one small picture with the full sky's colours, read by
     // sat_sky_minimal.frag at binding 15 (the city detail map's while any other sky is drawn). == include/potato_sky.glsl
-    static constexpr uint32_t kPotatoSkyW = 64, kPotatoSkyH = 166, kPotatoSkyRowA = 64;
+    static constexpr uint32_t kPotatoSkyW = 64, kPotatoSkyH = 198, kPotatoSkyRowA = 64;
     VkImage potatoSkyImg = VK_NULL_HANDLE;
     VmaAllocation potatoSkyMem = VK_NULL_HANDLE;
     VkImageView potatoSkyView = VK_NULL_HANDLE;

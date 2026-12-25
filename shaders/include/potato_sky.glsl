@@ -8,8 +8,9 @@
 //   A, G     kPotatoGndN rows each by the distance of the ground, from straight down to the horizon: the air's light in
 //            front of it (after the exposure; w the air's share of the moonlit veil) and what the air lets through
 //   S        the same for the sea's own light (after the exposure, before the air in front of it)
-//   L        5 single rows: flat land's light (w the cities'), the Sun on the sea (w the orbit's grade), the flat cloud
-//            deck's light, the Moon's and the night sky's light, the Sun's own part of the first (slopes: sat_sky_phone.frag)
+//   L        5 single rows: flat land's light (w the cities'), the Sun on the sea (w the orbit's grade), one free,
+//            the Moon's and the night sky's light, the Sun's own part of the first (slopes: sat_sky_phone.frag)
+//   D        kPotatoDeckN rows each: the flat cloud deck's light under the Sun and under the Moon, by the angle to it (potatoVOfCos)
 //   H        single texels: the Sun's and the Moon's colour at the eye
 const int kPotatoW    = 64;
 const int kPotatoSkyN = 64;
@@ -18,8 +19,10 @@ const int kPotatoRowA = kPotatoSkyN;
 const int kPotatoRowG = kPotatoRowA + kPotatoGndN;
 const int kPotatoRowS = kPotatoRowG + kPotatoGndN;
 const int kPotatoRowL = kPotatoRowS + kPotatoGndN;
-const int kPotatoRowH = kPotatoRowL + 5;
-const int kPotatoH    = kPotatoRowH + 1;   // 166
+const int kPotatoRowD = kPotatoRowL + 5;
+const int kPotatoDeckN = 16;
+const int kPotatoRowH = kPotatoRowD + 2 * kPotatoDeckN;
+const int kPotatoH    = kPotatoRowH + 1;   // 198
 const int kPotatoHdrGlare = 0;   // the Sun's glow, w its wide glow's width (rad)
 const int kPotatoHdrDisc  = 1;   // the Sun's disc, w how far the air lifts it (rad)
 const int kPotatoHdrMoon  = 2;   // what the air leaves of the Moon, w its glow
@@ -30,6 +33,10 @@ const int kPotatoHdrNight = 3;   // the moonlit veil x 16, w the night floor's s
 float potatoVOfS(float s) { float a = sqrt(max(s, 0.0)), b = sqrt(max(1.0 - s, 0.0)); return a / (a + b); }
 float potatoSOfV(float v) { float a = v * v, b = (1.0 - v) * (1.0 - v); return a / (a + b); }
 float potatoVOfAB(float a, float b) { a = sqrt(max(a, 0.0)); b = sqrt(max(b, 0.0)); return a / max(a + b, 1e-20); }
+
+// The angle a to the light, finest at it: v = sqrt(sin(a / 2)), and the cosine back.
+float potatoVOfCos(float c) { return sqrt(sqrt(clamp(0.5 - 0.5 * c, 0.0, 1.0))); }
+float potatoCosOfV(float v) { float s = v * v; return 1.0 - 2.0 * s * s; }
 
 // The azimuth: (cos, sin) of the angle from the Sun's, by the diamond's edge (no arc functions), square root at the Sun.
 float potatoUOfAz(vec2 cs)

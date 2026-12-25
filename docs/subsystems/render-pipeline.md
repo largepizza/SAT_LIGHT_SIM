@@ -478,23 +478,37 @@ Two stand-in fragment shaders, both bound through **`skyBgPipeLayout` / `skyDesc
 
 ### Potato's table, and the phone's Planetarium drawn from it (2026-12-24)
 
-**The table** (`potato_sky.comp`, `include/potato_sky.glsl` = its layout, `SatelliteSim::recordPotatoTable`): a 64 x 166
+**The table** (`potato_sky.comp`, `include/potato_sky.glsl` = its layout, `SatelliteSim::recordPotatoTable`): a 64 x 198
 RGBA16F picture baked with the full sky's own air (single and multiple scattering, ozone, the city glow, the airglow), its
 exposure, white balance and AgX, so a cheap shader only looks colours up. Its `airMarch` is kept in step with `sky_ap.comp`, its
 `finish()` with `sat_sky.frag`'s tonemap block. It sits at binding 15 of the sky's set (the city detail map for every other sky). Columns: the azimuth from the Sun. Row blocks: the
 sky (display colours, alpha = how much Milky Way it leaves), the air in front of the ground (light and transmittance, linear), the flat sea,
-the light on the ground by the LOCAL Sun's height (row 0 all of it, 1 the Sun on the sea's glint, 2 on a flat deck, 3 the Moon and the night,
-4 the Sun's own part of row 0, so that a shader with slopes can swap it for its own), and header texels (Sun disc, glare, Moon, night light, exposure).
+the light on the ground by the LOCAL Sun's height (row 0 all of it, 1 the Sun on the sea's glint, 2 free, 3 the Moon and the night,
+4 the Sun's own part of row 0, so that a shader with slopes can swap it for its own), the flat cloud deck's light (16 rows under the Sun,
+16 under the Moon, by the local height and the angle to it), and header texels (Sun disc, glare, Moon, night light, exposure).
 Rows crowd towards the horizon on both sides of it (`potatoVOfAB`). `include/potato_draw.glsl` holds what both readers draw:
 the lookups, the sea with its glint, the Sun, the Moon, the flare.
 - **It bakes when something moved**, not every frame: `recordPotatoTable` keys every input by the step of it that shows (~0.2% of
   light; the Sun 0.01-0.03 deg). `state` -> `potato_table.bakes` / `.cause` (the key's index that moved most) say how often and why. A new input
   of the bake needs its line in the key, or the table goes stale. A log quantity goes in as its log: the exposure divided by a step
   proportional to itself is a constant, and never triggered a bake (2026-12-25).
+- **The airglow** is the full shader's: the green and sodium bands integrated through the air (16 nodes a side, up to `R_ATMOS` and no
+  further: the closed form for a whole shell was 1.5-2.9x too bright at 98-101 km and glowed on to 110), the red one from 12 samples, all with
+  the real patterns (`airglowPat`, one read a crossing or two samples) in place of one mean level, which was 27% too red in the view to the west. Against
+  Planetarium with the Milky Way and the zodiacal light off, 8 directions from 600 km, linear: red 0.98-1.04 at every height. Green 1.00-1.04 up to 86 km, then 0.81
+  at 86-90 and 1.17 / 2.3 at 94-98 / 98-101: the bands' sharp top falls between two rows of the table (~10 km apart there) and is blurred by
+  ~5 km, a pixel or two at 720p. **Compare with the Milky Way off**: Potato has none, and behind the thin bands it reads as 15-40% missing airglow.
+- **The deck** (`deckLight`, Potato only) has `cfSlabLit`'s terms (`cv2_far_lit.glsl`): the droplets' phase with its forward peak, the low orders,
+  the diffuse field, the sky from above and below. Plain Lambert light left a brown slab darker than the dusk sky behind it. Optical depth 8 everywhere, a usual low
+  cloud's: with 3 (what its opacity hides) the tops were too dark, from orbit under a low Sun and by moonlight most of all.
+- **The coast close by**: `sat_sky_minimal.frag` blends the water map's four texels itself near the shore: the sampler's blend has 256 steps between two
+  texels of 4.9 km, 19-m teeth along the coast.
 - **Land along a coast** (`potatoLand`): the day map's 5-km texels (a phone's 10) hold land and the map's sea blue mixed, so San Francisco
   at 900 m, one or two texels, was as blue as the bay. The sea's part is taken out of the texel by its blue excess, near a shore of the water map only.
 - **Cost** (RTX 3070 Ti, 1920x1080, before the table -> with it, two launches each in turn; the sky pass, ms): SF by day 0.61 -> 0.30, dusk 0.54 -> 0.28,
   SF by night 0.54 -> 0.15, orbit 0.44 -> 0.16. The bake is in the frame's total, which fell by 0.1-0.6 ms too.
+- **A bake** takes 1.0-1.2 ms from orbit at night, 0.65-0.8 from the ground (RTX 3070 Ti), the same with the airglow's patterns and the deck as
+  before them; the noise is read only where it shows (`airglowRed`: every second sample, every fourth on a short path).
 - **On a phone** half of the table a frame (sky rows, then the rest; a jump bakes both), and exposure steps of 0.8%.
 - **Match with the full sky** (512 views: the Sun from 60 to -18 deg, towards it, across and away, at 0 / 900 / 12,000 m / 500 km, over land, sea, city, desert; clouds
   off; CIE76 dE): the sky's mean 22.2 -> 0.7, the ground's 27.1 -> 6.6. Where it still differs: close to the ground (0 m: 11.7), where Potato

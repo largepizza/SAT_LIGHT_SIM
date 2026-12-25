@@ -83,7 +83,8 @@ layout(location = 0) out vec4 outColor;
 
 // ── Flat cloud deck ──────────────────────────────────────────────────────────
 // One thin shell at R_EARTH + kCloudShellAltM: the weather cube at the hit point's geographic lat/lon, thresholded to an
-// alpha. xyz the deck's light there (the table's, by the Sun's height at the CLOUD's own place), w the alpha; t = where.
+// alpha. xyz the deck's light there (the table's, by the Sun's height at the CLOUD's own place and the angle to it, and the
+// Moon's by night), w the alpha; t = where.
 vec4 flatDeck(vec3 obsPos, vec3 dir, float tGround, vec3 enuX, vec3 enuY, vec3 enuZ, vec3 sunN, out float t) {
 #ifdef POTATO_NO_DECK
     t = 0.0; return vec4(0.0);
@@ -99,7 +100,14 @@ vec4 flatDeck(vec3 obsPos, vec3 dir, float tGround, vec3 enuX, vec3 enuY, vec3 e
     float dph = 6.2831853 * pc.gmst * kCloudDriftRate;
     float raw = texture(earthCloudsCube, vec3(dE.x * cos(dph) - dE.y * sin(dph), dE.x * sin(dph) + dE.y * cos(dph), dE.z)).r;
     float alpha = clamp((raw - (1.0 - kCloudCoverage)) * kCloudDensity, 0.0, kCloudAlphaMax);
-    return alpha > 0.0 ? vec4(tabRow(2, dot(hit, sunN)).rgb, alpha) : vec4(0.0);
+    if (alpha <= 0.0) return vec4(0.0);
+    float mu = dot(hit, sunN), nightK = 1.0 - min(clamp((mu + 0.2) * 2.0, 0.0, 1.0) * 3.0, 1.0);
+    vec3  L  = tabBlock(kPotatoRowD, kPotatoDeckN, potatoUOfMu(mu), potatoVOfCos(dot(dir, sunN))).rgb;
+    if (nightK > 0.0) {
+        vec3 moonN = normalize(moonDirENU.xyz);
+        L += tabBlock(kPotatoRowD + kPotatoDeckN, kPotatoDeckN, potatoUOfMu(dot(hit, moonN)), potatoVOfCos(dot(dir, moonN))).rgb * nightK;
+    }
+    return vec4(L, alpha);
 #endif
 }
 
