@@ -390,7 +390,7 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
         c.deadBefore = (int32_t)std::clamp(std::ceil(t - kesslerEpoch() + l.window), -2147483000.0, 2147483000.0);
         c.first = first, c.end = end;
         c.base = base[k], c.cap = kNearCap, c.which = (uint32_t)k, c.finish = finish ? 1u : 0u;
-        vkCmdPushConstants(cmd, p.pipeLayout, kComp, 0, sizeof(c), &c);
+        vkCmdPushConstants(cmd, p.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
         vkCmdDispatch(cmd, finish ? 1u : (end - first + 63u) / 64u, 1, 1);
     };
     const auto reset = [&](int k) {
@@ -443,10 +443,10 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     }
     SatOrbitPC c = orbit;
     c.padMask0 = base[p.use];
-    vkCmdPushConstants(cmd, orbitPipeLayout, kComp, 0, sizeof(c), &c);
+    vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
     vkCmdDispatchIndirect(cmd, p.args, 16u + 16u * (uint32_t)p.use);
     c.padMask0 = 0x80000000u | activeSatCount;
-    vkCmdPushConstants(cmd, orbitPipeLayout, kComp, 0, sizeof(c), &c);
+    vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
     vkCmdDispatch(cmd, (kLaunchCap + kPoolGpu + 63) / 64, 1, 1);
     return true;
 }
