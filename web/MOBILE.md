@@ -321,8 +321,9 @@ phone never compiled; undo with `knockout -<name>`.
   (0.2 rad wider); without it the pass keeps to the airglow, which reads its red layer at 25 corners of a 16 x 16 group. Down to
   a Sun of 8 degrees below the horizon there is no pass at all without an aurora.
 - **The lamps' cells under the picture** (`city_sprites_phone.comp`, `phoneCityBlocks`, `gpu lamps`): a cell is dropped by its place before any
-  texture is read, and the groups that hold no such cell are not dispatched. Over water the lamps' images need a wider wedge than the
-  picture (a wave's side slope swings them), not the whole circle. All round where the zenith or the nadir is in view.
+  texture is read, and the groups that hold no such cell are not dispatched. Over water the wedge is that of the
+  picture enlarged by water_points.comp's own `reach`: four slopes of the waves, so a rough sea can need the whole circle.
+  All round where the zenith or the nadir is in view.
 - **Which satellite parts hide each other** (`sat_occlusion_light`) is kept: a share of the list a frame, no result older than 2 s of sky time or
   48 frames. New ones are worked out at once. Every satellite keeps its light: `visible_count` is the same.
 - **Beams** are drawn as quads round each beam instead of a loop over all beams in every pixel of the sky.

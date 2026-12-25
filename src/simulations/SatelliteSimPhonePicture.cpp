@@ -325,9 +325,9 @@ bool SatelliteSim::phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const
 // Whether the city lights out to radiusM have anything to draw (city_sprites.comp): no light by day, from high up, or where
 // the night map (18 km a texel, a mean: a village lifts it) is dark that far round. What counts as dark is a little over
 // its blue base.
-// The directions on the ground whose lamps the picture can hold: the view's own, a little wider for the glare, and for their
-// images in water as much wider as a wave's side slope can swing them (twice the slope times the sine of how steep one looks
-// down on it; three times the roughest sea's 0.1).
+// The directions on the ground whose lamps the picture can hold: the view's own, a little wider for the glare; and those whose
+// images in water it can: water_points.comp drops a lamp whose image in calm water lies outside the picture enlarged by
+// `reach` (four times the slopes of its waves), and that image stands in the lamp's own direction.
 void SatelliteSim::phoneCityWedge(CitySpritePC &c, bool water) const
 {
     c.wedge = glm::vec4(0.0f, 0.0f, -2.0f, 0.0f);
@@ -338,10 +338,29 @@ void SatelliteSim::phoneCityWedge(CitySpritePC &c, bool water) const
     const float flat = std::sqrt(std::max(1.0f - axis.z * axis.z, 0.0f));
     if (half >= 1.5f || std::sin(half) >= flat * 0.98f)
         return; // (the zenith or the nadir is in the view: all round)
-    const float down = std::min(half - std::asin(std::clamp(axis.z, -1.0f, 1.0f)), 1.5708f); // the steepest look down
-    const float w = std::asin(std::sin(half) / flat) + (water ? 0.6f * std::sin(std::max(down, 0.0f)) + 0.05f : 0.0f);
+    float w = std::asin(std::sin(half) / flat);
+    const glm::vec2 e(axis.x / flat, axis.y / flat);
+    if (water)
+    {
+        if (waterPointsS2 <= 0.0f)
+            return; // (that pass has not run yet: the sea is not known)
+        const glm::mat4 V = camera.viewMatrix();
+        const glm::vec3 right(V[0][0], V[1][0], V[2][0]), up(V[0][1], V[1][1], V[2][1]);
+        const float t = std::tan(glm::radians(camera.fovYDeg) * 0.5f);
+        const float sig = std::max(0.1f, 1.05f * std::sqrt(0.5f * waterPointsS2)); // (its own least; last frame's sea)
+        const float y = t * (1.0f + 4.0f * sig / t + 0.05f), x = y * phoneAspect_;
+        for (int k = 0; k < 4; ++k)
+        {
+            const glm::vec3 d = axis + right * (k & 1 ? x : -x) + up * (k & 2 ? y : -y);
+            const float ahead = d.x * e.x + d.y * e.y, beside = d.x * e.y - d.y * e.x;
+            if (ahead <= 1e-3f)
+                return; // (the enlarged picture holds the nadir or the zenith, or nearly)
+            w = std::max(w, std::atan2(std::abs(beside), ahead));
+        }
+    }
+    w += 0.02f;
     if (w < 3.0f)
-        c.wedge = glm::vec4(axis.x / flat, axis.y / flat, std::cos(w), 0.0f);
+        c.wedge = glm::vec4(e.x, e.y, std::cos(w), 0.0f);
 }
 
 // The blocks of work groups (16 x 16 cells) of one of the lamps' lattices that hold a cell city_sprites.comp -DCITY_PHONE would
