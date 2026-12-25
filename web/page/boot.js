@@ -211,9 +211,10 @@ const oneCopy = async () => {
     let rounds = JSON.parse(textures < 23 ? text.replace(/_clip(?=\.(comp|frag))/g, '') : text);
     // A phone compiles ahead what its two modes draw with: no clouds, no photo mode (they wait until they are asked for),
     // nor the shader an Adreno refuses (SatelliteSim.cpp, occHeavyPipeline).
-    // The open sky's shader and its tiles (skyTilesEnabled) come behind the running app: the fourth round, nothing waits for it.
+    // The open sky's shader and its tiles (skyTilesEnabled), then the satellites' surroundings (SatEnvProbes) come behind the
+    // running app: the fourth round. Nothing waits for it, but a shader in no round counts as there: its first use holds the frame.
     if (Sat.phone) {
-      const sky = rounds.slice(1).flat().filter(l => /sat_sky_taa_only|sky_tile/.test(l.split(' ')[0]));
+      const sky = rounds.slice(1).flat().filter(l => /sat_sky_taa_only|sky_tile|sat_sky_env|env_probe/.test(l.split(' ')[0]));
       rounds = [...rounds.slice(0, 2).map(r => r.filter(l => !/sensor|cloud_(noise|warp)|sat_occlusion_heavy|sat_sky_lite|sky_tile/.test(l.split(' ')[0]))), [], sky]
         .map(r => r.flatMap(phoneShader));
     }
