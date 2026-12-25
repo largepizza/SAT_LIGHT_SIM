@@ -383,7 +383,8 @@ python tools/harness/ui_phone.py gen              # the .satcmd alone, for live.
 ```
 
 It fails a screen when something pressable is under 44 x 44, off the screen or half under another, or when text is under
-13 px, cut sideways, off the screen or over other text. A window taller than the desktop cannot be made: lower the density
+13 px, cut sideways, off the screen or over other text; also a view without the target it is named for (`SHOWS`: a new
+view that must hold something gets a line there), and any command of the script that failed. A window taller than the desktop cannot be made: lower the density
 (the layout is in CSS pixels, so it is the same).
 
 ## Temporal stability (`tools/harness/tstab.py`)
