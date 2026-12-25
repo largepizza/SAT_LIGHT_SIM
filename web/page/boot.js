@@ -49,6 +49,11 @@ const oneCopy = async () => {
   Diag.begin();
   const q = new URLSearchParams(location.search), note = document.getElementById('note'), canvas = document.getElementById('canvas');
   const test = q.has('test') || q.has('earthtest') || q.has('lab');
+  // A phone's address bar takes a quarter of a screen on its side: the first tap (a page may only ask in one) goes full screen, on the whole
+  // page, for its notes lie beside the canvas. The system's Back leaves it, the next tap returns to it. ?full=0: never. Refused (an iPhone): no matter.
+  if (Sat.phone && q.get('full') !== '0' && document.fullscreenEnabled) for (const k of ['pointerup', 'touchend']) addEventListener(k, () => {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+  }, { capture: true, passive: true });
   Error.stackTraceLimit = 60;
   const post = (path, body) => fetch(path, { method: 'POST', body, keepalive: false }).catch(() => {});
   let logQ = [], logT = 0;
