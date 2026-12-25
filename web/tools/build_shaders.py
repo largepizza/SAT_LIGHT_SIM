@@ -694,6 +694,15 @@ def convert(job, tree, out, slangc):
     return name, None
 
 
+# Shaders that may fail to convert: both belong to the old demos that src/main.cpp has switched off (Particles, Scene3DDemo).
+# Any other failure ends the build. Neither is in the pack, so a page that asks for one stops with "Cannot open shader"
+# (VulkanContext::loadShader).
+MAY_FAIL = {
+    "particles_update.comp": "Slang: unhandled use of array-like SSBO",
+    "scene_mesh.vert": "Slang: a function that does not return in every case",
+}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True)
@@ -763,10 +772,13 @@ def main():
                 else:
                     with open(os.path.join(a.out, name + ".hash"), "w") as f:
                         f.write(stamps[name])
+    bad = [n for n in failed if n not in MAY_FAIL]
     for n, e in failed.items():
-        print(f"  FAILED {n}: {e}")
+        print(f"  FAILED {n}: {e}" if n in bad else f"  not converted, not used ({MAY_FAIL[n]}): {n}")
     print(f"shaders: {len(jobs)} wanted, {len(todo)} converted now, {len(failed)} failed")
-    return 0
+    if bad:
+        print(f"ERROR: {len(bad)} shader(s) the browser needs did not convert: {', '.join(bad)}")
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":
