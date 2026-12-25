@@ -89,6 +89,7 @@ const vec3  kLum   = vec3(0.2126, 0.7152, 0.0722);
 const float kWaveCell   = 3.0;    // the finest waves' cell (m)
 const float kWaveSlope  = 0.32;   // their slopes (rms), and how fast it falls with the size
 const float kWaveFade   = 0.6;
+const float kMoonSlope  = 0.75;   // the Moon's path: x those slopes
 const float kHazeH = 5000.0;   // the air's scale height for the haze in front of high ground (between the molecules' and the dust's)
 
 // sat_sky.frag's sunlight on a face (sunLit).
@@ -288,9 +289,13 @@ void main()
             // (far, the pixel holds every slope and all the glitter; near, the noise has its share, and sparkles past white lose theirs)
             float farK = smoothstep(0.0, 4.0, fw);
             surf  = potatoSea(up, dir, sunN, sunL.rgb * mix(1.2, cloud.surgeInfo.z, farK), skyL, mu, u, v, wN, mix(0.02, 0.075, farK));
-            // The Moon's path: sat_sky.frag's own lobe on these waves (L.w is the night's exposure x 0.12, nothing by day).
+            // The Moon's path: sat_sky.frag's own lobe (L.w is the night's exposure x 0.12, nothing by day). Its waves keep their slopes
+            // three octaves out: flatter ones ended the path half way to the horizon.
             float moonK = L.w * moonDirENU.w * clamp(moonDirENU.z, 0.0, 1.0);
-            if (moonK > 0.0) surf += vec3(moonK * (0.006 / 0.12) * 5.093 * pow(max(dot(reflect(dir, normalize(up + vec3(wN, 0.0))), normalize(moonDirENU.xyz)), 0.0), 120.0));
+            if (moonK > 0.0) {
+                vec3 mN = normalize(up + vec3(wN * (kMoonSlope * exp2(kWaveFade * min(fw, 3.0))), 0.0));
+                surf += vec3(moonK * (0.006 / 0.12) * 5.093 * pow(max(dot(reflect(dir, mN), normalize(moonDirENU.xyz)), 0.0), 120.0));
+            }
             alpha = 0.5;
         } else {
             vec3  upE  = tdUpECEF(q, enuX, enuY, enuZ);
