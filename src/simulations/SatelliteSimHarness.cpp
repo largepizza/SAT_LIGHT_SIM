@@ -2460,6 +2460,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         return harnessEvents(a); // the event windows and the explode warning (SatelliteSimEventWindows.cpp)
     if (n == "stars")
         return harnessStars(a); // the star catalogue, the faint-star limit, the supernova (SatelliteSimStars.cpp)
+    if ((n == "sensor" || n == "sensorscene") && phone::active())
+        fail(n + ": no photo mode on a phone");
     if (n == "sensor")
         return harnessSensor(a); // photo mode: instrument, pointing, exposure, electrons (SatelliteSimPhoto.cpp)
     if (n == "sensorscene")
@@ -5426,6 +5428,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 WindowChrome *ch = chromeOf(w);
                 if (!ch)
                     fail("ui open: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, weather, skyevents, satstats, photo, console");
+                if (ch == &photoChrome && phone::active())
+                    fail("ui open photo: no photo mode on a phone");
                 ch->open = true;
                 if (ch == &msChrome)
                 {
