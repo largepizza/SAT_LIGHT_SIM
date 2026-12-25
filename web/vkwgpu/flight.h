@@ -48,6 +48,12 @@ static uint32_t &hang()
     static uint32_t n = getenv("VKWGPU_HANG") ? (uint32_t)atoi(getenv("VKWGPU_HANG")) : 0;
     return n;
 }
+// Whether the counts are copied aside: only when asked for in the address (VKWGPU_FLIGHT or VKWGPU_HANG), a copy ends the compute pass before it.
+static bool counts()
+{
+    static const bool o = getenv("VKWGPU_FLIGHT") || getenv("VKWGPU_HANG");
+    return on() && (o || hang());
+}
 static const Known *known(const void *buf, uint64_t off)
 {
     if (!(hang() & 4)) return nullptr;

@@ -770,7 +770,7 @@ struct Encoder
             d.i[2] = (int32_t)g_indirectAt;
             VkBuffer src = (VkBuffer)d.a;
             syncHost(src);
-            if (flight::on()) flight::count(e(), nameOf(p), gpuOf(src), src->base + d.u[0], 4, src, d.u[0]);
+            if (flight::counts()) flight::count(e(), nameOf(p), gpuOf(src), src->base + d.u[0], 4, src, d.u[0]);
             for (uint32_t q = 0; q < d.n; ++q, g_indirectAt += 16)
             {
                 wgpuQueueWriteBuffer(queue(), g_indirect, g_indirectAt, init, 16);
@@ -1172,7 +1172,7 @@ struct Encoder
                 // the size is copied aside first.
                 WGPUBuffer from = gpuOf(args);
                 uint64_t at = d.u[0];
-                if (flight::on() && pipe[1])
+                if (flight::counts() && pipe[1])
                 {
                     endCompute();
                     flight::count(e(), pipe[1]->cs->name.c_str(), from, args->base + at, 12, args, at);

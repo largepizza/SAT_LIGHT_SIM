@@ -472,12 +472,13 @@ goes into the notes of a failed visit too. `VKWGPU_FLIGHT=<ms>` turns it on else
 **What the recorder said** (2026-12-25, seven losses in the orbit view and in San Francisco, three builds). With `VKWGPU_PER=1`, six of six: `sat_orbit_near` x3 was
 the first submit not done, twice after compute or drawing of the same frame that was done in 13-21 ms: this pass, not the start of a frame. Its code has no loop
 without an end and its count no way to be wrong (`sat_near.comp` writes y = z = 1 and at most the whole roster, 21,700 groups; WebGPU runs writes and
-dispatches in the order given); why it stands still is not known. It was the pass with `barrier()` and shared memory in every frame, so a phone's (`SAT_NEAR`) appends with atomics
-alone; lobes and groups have hard limits there. Same counts and picture as before on a PC. **That is no cure**: two losses in the same pass within ten minutes.
+dispatches in the order given); why it stands still is not known. It is the one pass with `barrier()` and shared memory
+in every frame. A version without them, with hard limits on lobes and groups (3abab7f1, 474a7cc0, not taken) had the same counts and picture and
+lost the device too, twice in the same pass within ten minutes: **no cure**.
 After a stop the driver ends everything still waiting as done without running it (about 2 s; 10 s twice, the length of the kernel driver's own limit for a
 switch to another program's work): "done after 2051 ms" there means thrown away.
 
-The recorder also copies each count the GPU wrote (indirect dispatches, point draws) aside and reads it back: `flight: counts, frame n: pass(x y z)`, the last four
+With `VKWGPU_FLIGHT` or `VKWGPU_HANG` in the address (not otherwise) the recorder also copies each count the GPU wrote (indirect dispatches, point draws) aside and reads it back: `flight: counts, frame n: pass(x y z)`, the last four
 frames'. Of the pass that hangs itself only with `VKWGPU_PER=1`. Each count carries a number of its own, or it is `(not run)`: the read-back buffers are used again,
 last back first out, and without it a hung frame showed the frame before's list backwards. (`_vkw_hang(256)` leaves most copies out, to see that.) `Module._vkw_hang(bits)` / `VKWGPU_HANG`: 1 = one small group in a submit of its own opens each frame; 2 = every
 dispatch in its own submit (which of the three stands still); 4 = a dispatch whose count has not changed since it was read back is given it directly, without Dawn's check.
