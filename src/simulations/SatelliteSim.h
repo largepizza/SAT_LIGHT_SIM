@@ -5737,6 +5737,21 @@ private:
         const uint32_t *back = nullptr;
         uint32_t made_[2] = {}, serial = 0; // the number each list was finished under (sat_near.comp made0, made1)
         glm::dvec3 madeAt[16] = {};      // where the eye was, by serial
+        // What each list was made with, by serial: with its length and the count of those just outside it (sat_near.comp wide0, wide1)
+        // that bounds the length of a later list (nearBound), whose own has not come back yet.
+        struct Made
+        {
+            uint32_t serial = 0, roster = 0, gen = 0;
+            glm::dvec3 up[kNearSlices];
+            double t[kNearSlices], w[kNearSlices];
+            double window = 0;
+            float ring = 0;
+            int32_t dead = 0, deadMost = 0; // over the slices
+            uint32_t threads = 0;        // the fewest the orbit pass worked through it with; 0 = not used yet
+            bool looked = false;         // its length has come back and been held against that
+        } was[16], making;
+        uint32_t gen = 0;                // counts what makes the older ones worthless: other satellites, another buffer
+        double w = 0;                    // the last frame's up.w
     } phoneNear_;
     // The orbit pass without a counter that threads share (sat_orbit.comp -DSAT_SLOTS, then sat_slots.comp; web/MOBILE.md, "A lost
     // device"). `gpu slots`, SATLIGHTSIM_ORBIT_SLOTS: 0 = the pass as it was, 1 = the records stay at their places, 2 = they
@@ -5783,7 +5798,13 @@ private:
         bool on = false;
         uint32_t orbitGroups = 0;           // of the last orbit pass: sat_flare's list is no longer than that
         uint32_t orbitPieces = 0, flarePieces = 0, nearPieces = 0; // of the last frame, for the harness
+        bool bound = true;                  // SATLIGHTSIM_ORBIT_BOUND, `gpu short bound=0`: a list whose length is not back takes the whole roster
+        uint32_t frames[3] = {};            // with the length known, bounded, the whole roster
+        uint32_t looked = 0, missed = 0;    // lists whose length came back later, those longer than what was worked through (must be 0)
+        float holdMs = 0.0f;                // a test's (`gpu short hold=<ms>`): no frame shorter than this
+        double heldAt = 0.0;
     } phoneShort_;
+    uint32_t nearBound(uint32_t serial) const;
     void phonePieces(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t groups, uint32_t piece, void *pc, uint32_t bytes, float &start, uint32_t &count);
     float phoneCityM_ = 0.0f;          // the nearest city's distance (phoneCityLevel) ..
     int   phoneCityCell_ = -1;         // .. from this place
