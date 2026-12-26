@@ -200,6 +200,23 @@ float lampVisible(SatVisible s) {
     return cloudPointVisibilityAt(cloudTargetA, cloudTargetB, uv, s.rangeM, 1.0);
 }
 
+#ifdef PHONE_PIECES
+// A phone's draw of the points can cover no more than so many times its target, whatever the frame holds (web/MOBILE.md, "The points in
+// water"). The pixels are added up in pad0, 16 at a time: past half of the most a point is drawn at its narrowest, past all of it not at
+// all. pad1 = points with a number that is none, pad2 = narrowed or left out. Returns the point's sigma, 0 = not drawn.
+const float kPhoneWaterLayers = 12.0;
+bool none(float x) { return (floatBitsToUint(x) & 0x7F800000u) == 0x7F800000u; }   // (in integers: a compiler may assume there are no NaNs)
+float phoneBound(float w, vec2 psf, vec2 ndc) {
+    if (none(w) || none(psf.x) || none(psf.y) || none(ndc.x) || none(ndc.y)) { atomicAdd(wp.pad1, 1u); return 0.0; }
+    float px = pointStyle.px.x, sigma = clamp(psf.y, 0.0, pointStyle.sigmaMaxPx), size = 2.0 * (3.0 * sigma / px + 1.0);
+    uint  had = atomicAdd(wp.pad0, uint(size * size / 16.0) + 1u);
+    float most = kPhoneWaterLayers * (pc.screenPx.x / px) * (pc.screenPx.y / px) / 16.0;
+    if (float(had) < 0.5 * most) return sigma;
+    atomicAdd(wp.pad2, 1u);
+    return float(had) < most ? min(sigma, pointStyle.sigmaPx) : 0.0;
+}
+#endif
+
 const vec2 kLampFade = vec2(300.0, 1000.0);   // m over the water (== kLampFadeLoM / HiM, SatelliteSimPhotoMirror.cpp; cityMirrorWanted)
 // lamp = a city light (city_sprites.comp).
 void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, vec3 eZ) {
@@ -308,6 +325,10 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
         if (w <= 1e-6) continue;
         vec2 psf = pointPsf(mag - 2.5 * log2(w) * 0.30103);
         if (psf.x <= 0.002) continue;
+#ifdef PHONE_PIECES
+        psf.y = phoneBound(w, psf, ndc);
+        if (psf.y <= 0.0) continue;
+#endif
         uint slot = atomicAdd(wp.pointCount, 1u);
         if (slot >= uint(wp.pts.length())) return;
         vec3 c = mix(vec3(1.0), col, isSat ? 1.0 : clamp(psf.x * 1.5, 0.0, 1.0));

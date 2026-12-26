@@ -681,7 +681,18 @@ the app, Android's "Disable HW overlays" on, which makes the fault come far ofte
 - `sat_flare` gets pieces for all the threads the orbit pass had: the visible list is no longer than that.
 - Pieces in a frame: 6 - 12 for the orbit pass and 3 - 6 for `sat_flare` in a settled view up to 500 km, up to 19 and 9 to 2,600 km; 46 and 23 in the frame after a jump
   and above 3,000 km (the whole roster).
-- **Still indirect**: the draw of the points in water. (The three over the visible list go in direct ranges: "The points' draws".)
+- No point draw is indirect any more: the three over the visible list go in direct ranges ("The points' draws"), and so do the points in water:
+- **The points in water** (`water_points`). In one play of the S22 (site_n11, 941 s) their draw took 771 - 841 ms ten times, 61 - 73 m over the ground, in single frames
+  among others where the same submit took next to nothing. No healthy list can do that: the views measured hold 16 - 94 points on 350 - 3,000 pixels, and the whole
+  buffer of 65,536 points at their widest (38 px) covers 95 Mpx, 1.4 ms on a PC. Points with a broken size (infinite, or 1e5) each cover the whole target here, because a
+  point is a quad: 2,000 of them take a PC 11.3 ms. Which it was on the phone is not known (broken numbers, or the driver standing still on an indirect draw), so
+  none of them is possible now (phones only):
+  - `water_points_phone.comp` leaves out a point with a number that is none (tested in integers: a compiler may assume there are none), and adds up the pixels
+    of the others in the list's head: past 6 times the target a point is drawn at its narrowest, past 12 not at all. Unlimited, the fullest list was 285 times the target.
+  - The draw is direct, 16,384 entries at most in a submit (`recordWaterPointsDraw`), as far as twice the longest of the last eight lengths that came back + 4,096 (the
+    whole buffer for the 6 frames after the pass starts or the place jumps); `water_points_phone.vert` puts what stands behind the list's end out of the picture.
+  - `state.satellites.water_size`: the pixels asked for, points of no number, points held back; `most` = the most of them (after the points) since `gpu short`; `draw` = entries
+    drawn (0 = indirect, `gpu short draws=0`), ranges, lists longer than that, by how much. The log's 10-s line gives the most of the four as "the most in water".
 - `SATLIGHTSIM_ORBIT_SHORT=0` in the address or `gpu short off` brings the one long dispatch back; `state.satellites.short` = [on, pieces of
   `sat_near`, of the orbit pass, of `sat_flare`]. Satellites, beams and pictures are the same either way.
 - `SATLIGHTSIM_ORBIT_SLOTS` (the pass without shared counters) dispatched directly but all at once, in a submit with seven other passes: the S22 was lost 4 of 4.
@@ -796,6 +807,7 @@ The sky's own share is 2 - 6 submits (1 - 3 ms): the upscaling, the sky, the blu
 | `sat_flare` | the visible list | 65,536 (1024) |
 | `glare_cluster` | the visible list | 65,536 |
 | `water_points` | the visible list, 2048 stars, the lamps for the water | 25,000 |
+| the draw of the points in water: direct | their list | 16,384 points a submit, all of them on 12 times the target's pixels at most |
 | `sat_orbit_stats` | the roster | 32,768 |
 | `sat_rebake` | the roster | 131,072 |
 | `sat_orbit_census` (while Missions > Reflectors is open) | the mirrors | 5,000 (79 groups) |

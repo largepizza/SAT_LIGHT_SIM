@@ -6011,6 +6011,23 @@ private:
         VkPipeline tail = VK_NULL_HANDLE;
         VkPipelineLayout tailLayout = VK_NULL_HANDLE;
     } phoneList_;
+    // The points in water: their draw direct too, as far as the last lengths say (web/MOBILE.md, "The points in water").
+    struct PhoneWater
+    {
+        uint32_t seen[8] = {};              // the last lengths that came back
+        uint32_t looks = 0;
+        int all = 0;                        // frames the whole buffer is drawn: nothing is known yet, or the place is another
+        uint64_t last = 0;                  // the last frame with the pass
+        struct Asked { uint64_t frame = 0; uint32_t drawn = 0; } asked[8];
+        uint32_t drawn = 0, ranges = 0;     // of the last frame; 0: indirect
+        uint32_t cut = 0, over = 0;         // lists longer than what was drawn, by how much at most
+        // Of the list that came back last, then the most since the last line of the log and since `gpu short`: points, pixels they cover,
+        // points with a number that is none, points drawn at their narrowest or left out.
+        struct Size { uint32_t points = 0, pixels = 0, none = 0, held = 0; } now, line, most;
+    } phoneWater_;
+    static constexpr uint32_t kWaterDraw = 16384;
+    bool phoneWaterDirect() const;
+    void phoneWaterLook(VulkanContext &ctx);
     static constexpr uint32_t kDrawWalk = 65536, kTailWalk = 131072; // (the tail's: as many as a piece of sat_near, timed on the S22)
     void createPhoneListTail(VulkanContext &ctx);
     void phoneListTail(VkCommandBuffer cmd, VulkanContext &ctx);

@@ -721,6 +721,7 @@ def main():
              for s in ("city_sprites.comp", "bolt_ground.comp", "wildfire_ground.comp", "terrain_probe.comp")]
     jobs.append(("city_sprites_phone.comp", "city_sprites.comp", ["-DCITY_PHONE", "-DTD_CLIPMAP"]))
     jobs += [(f"{s}_phone.comp", f"{s}.comp", ["-DPHONE_PIECES"]) for s in ("glare_cluster", "water_points", "sat_rebake")]
+    jobs.append(("water_points_phone.vert", "water_points.vert", ["-DPHONE_PIECES"]))
     jobs.append(("sat_orbit_stats_phone.comp", "sat_orbit.comp", ["-DSAT_STATS", "-DPHONE_PIECES"]))
     jobs.append(("city_sprites_sensor_clip.comp", "city_sprites.comp", ["-DCITY_SENSOR", "-DTD_CLIPMAP", "-DTD_CLIP_SET=2"]))
     jobs = [(n, s, d + ["-DTD_STREAM", "-DSKY_NO_PLANS"] if "-DTD_CLIPMAP" in d or n in clip else d) for n, s, d in jobs]

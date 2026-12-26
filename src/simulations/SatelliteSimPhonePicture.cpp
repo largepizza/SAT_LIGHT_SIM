@@ -991,6 +991,29 @@ void SatelliteSim::phoneListDraw(VkCommandBuffer cmd, bool cuts)
     }
 }
 
+// The points in water: the lengths that came back, how far this frame's draw goes. Twice the longest of the last eight and a margin; the whole
+// buffer after a jump. What a longer list has over that is missing for the few frames until its length is back.
+bool SatelliteSim::phoneWaterDirect() const { return phoneRest() && phoneShort_.draws != 0; }
+void SatelliteSim::phoneWaterLook(VulkanContext &ctx)
+{
+    PhoneWater &w = phoneWater_;
+    if (const PhoneWater::Asked &a = w.asked[ctx.completedFrame() % 8]; a.frame != 0 && a.frame == ctx.completedFrame() && phoneNear_.back)
+    {
+        const uint32_t *b = phoneNear_.back + 16;
+        w.now = {std::min(b[0], kMaxWaterPoints), b[1] * 16u, b[2], b[3]};
+        w.seen[w.looks++ % 8] = w.now.points;
+        for (PhoneWater::Size *s : {&w.line, &w.most})
+            s->points = std::max(s->points, w.now.points), s->pixels = std::max(s->pixels, w.now.pixels),
+            s->none = std::max(s->none, w.now.none), s->held = std::max(s->held, w.now.held);
+        if (a.drawn != 0 && w.now.points > a.drawn)
+            ++w.cut, w.over = std::max(w.over, w.now.points - a.drawn);
+    }
+    w.all = w.last + 1 != ctx.frameIndex || phoneList_.jump > 0 ? 6 : std::max(w.all - 1, 0);
+    w.last = ctx.frameIndex;
+    w.drawn = !phoneWaterDirect() ? 0u : w.all > 0 ? kMaxWaterPoints : std::min(2u * *std::max_element(std::begin(w.seen), std::end(w.seen)) + 4096u, kMaxWaterPoints);
+    w.asked[ctx.frameIndex % 8] = {ctx.frameIndex, w.drawn};
+}
+
 // One block of a level's lamps, in as many rows of groups at a time as a piece may have.
 void SatelliteSim::phoneCityRecord(VkCommandBuffer cmd, CitySpritePC &c, const std::array<int, 4> &b)
 {
@@ -1521,6 +1544,9 @@ void SatelliteSim::phoneReport(const VulkanContext &ctx)
                            ctx.swapExtent.width, ctx.swapExtent.height, camEyeAltM() / 1000.0,
                            timePaused ? 0.0 : (double)kTimeScales[timeScaleIdx], r.comp[2] / comps, r.comp[1] / comps, r.flames / comps, r.flames ? 100.0 * r.flameShare / r.flames : 0.0, engineLightCount, phoneLights_.share * 100.0,
                            (uint32_t)visibleCount, lit ? (uint32_t)meshDrawn.size() : 0u, models * 100.0, trSectorsDrawn, page[2], page[3], page[4]);
+    if (const PhoneWater::Size &s = phoneWater_.line; s.points > 0)
+        at += std::snprintf(b + at, sizeof(b) - (size_t)at, " (the most in water: %u points on %.2f Mpx, %u of no number, %u held back)", s.points, s.pixels * 1e-6, s.none, s.held);
+    phoneWater_.line = {};
     // The largest sections, by name, a frame; the waits are in the numbers above.
     const auto waits = [](const char *s) {
         return !std::strcmp(s, "gpu.wait") || !std::strcmp(s, "app.wait_fence") || !std::strcmp(s, "app.acquire") || !std::strcmp(s, "app.record_compute");

@@ -12202,7 +12202,7 @@ void SatelliteSim::recordFrameReadbacks(VkCommandBuffer cmd, VulkanContext &ctx)
         }
         if (waterPointsBuf && phoneNear_.args && phoneShort_.waterPieces > 0)
         {
-            const VkBufferCopy c{0, 64, 16};
+            const VkBufferCopy c{16, 64, 16}; // (its points, their pixels and what was held back: PhoneWater)
             vkCmdCopyBuffer(cmd, waterPointsBuf, ctx.readbackBuffer(phoneNear_.rb), 1, &c);
         }
         copy(satOccListBuf, rbSatOcc_, 48);
