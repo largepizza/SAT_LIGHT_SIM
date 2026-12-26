@@ -2,9 +2,12 @@
 // once as a small picture (aurora_tab.comp) and read from it (web/MOBILE.md "Where a frame's time goes").
 #include "SatelliteSim.h"
 
+#include <glm/gtc/quaternion.hpp>
 #include <cmath>
 #include <cstdlib>
 #include <stdexcept>
+
+static constexpr float kEarthR = 6371000.0f;
 
 namespace
 {
@@ -12,21 +15,27 @@ struct AuroraTabPC // aurora_tab.comp
 {
     float t, azFreq, colatFreq, driftRate;
     glm::vec4 airOfs;
-    int32_t row0, pad[3];
+    int32_t row0;
+    float shimmerRate, pad[2];
 };
-constexpr uint32_t kTabW = 512, kTabAuroraH = 256, kTabAirH = 128; // include/aurora_tab.glsl
+struct AuroraFillPC // aurora_fill.comp
+{
+    glm::vec4 q[3], tanOld, err2, vel, up;
+};
+static_assert(sizeof(AuroraFillPC) <= 128);
+constexpr uint32_t kTabW = 512, kTabAuroraH = 256, kTabAirH = 128, kTabShimH = 32; // include/aurora_tab.glsl
 } // namespace
 
 int SatelliteSim::phoneAuroraWay()
 {
-    static const int way = [] { const char *e = std::getenv("SATLIGHTSIM_PHONE_AURORA"); return e && *e ? std::atoi(e) : 1; }();
+    static const int way = [] { const char *e = std::getenv("SATLIGHTSIM_PHONE_AURORA"); return e && *e ? std::atoi(e) : 2; }();
     return way;
 }
 
 void SatelliteSim::createPhoneAurora(VulkanContext &ctx)
 {
     PhoneAuroraTab &a = auroraTab_;
-    ctx.createImage(kTabW, kTabAuroraH + kTabAirH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, a.img, a.mem);
+    ctx.createImage(kTabW, kTabAuroraH + kTabAirH + kTabShimH, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, a.img, a.mem);
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vci.image = a.img;
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -38,13 +47,15 @@ void SatelliteSim::createPhoneAurora(VulkanContext &ctx)
                      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     ctx.endOneTimeCommands(cmd);
 
-    const VkDescriptorSetLayoutBinding lb{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    const VkDescriptorSetLayoutBinding lb[3] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                                {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                                {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
     VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dl.bindingCount = 1, dl.pBindings = &lb;
+    dl.bindingCount = 3, dl.pBindings = lb;
     vkCreateDescriptorSetLayout(ctx.device, &dl, nullptr, &a.setLayout);
-    const VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1};
+    const VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dp.maxSets = 1, dp.poolSizeCount = 1, dp.pPoolSizes = &ps;
+    dp.maxSets = 1, dp.poolSizeCount = 2, dp.pPoolSizes = ps;
     vkCreateDescriptorPool(ctx.device, &dp, nullptr, &a.pool);
     VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     da.descriptorPool = a.pool, da.descriptorSetCount = 1, da.pSetLayouts = &a.setLayout;
@@ -65,7 +76,7 @@ void SatelliteSim::createPhoneAurora(VulkanContext &ctx)
 
     if (!phoneAuroraWay())
         return;
-    const VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(AuroraTabPC)};
+    const VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(AuroraFillPC)};
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pl.setLayoutCount = 1, pl.pSetLayouts = &a.setLayout, pl.pushConstantRangeCount = 1, pl.pPushConstantRanges = &pcr;
     vkCreatePipelineLayout(ctx.device, &pl, nullptr, &a.layout);
@@ -75,12 +86,19 @@ void SatelliteSim::createPhoneAurora(VulkanContext &ctx)
     if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &a.pipe) != VK_SUCCESS)
         throw std::runtime_error("SatelliteSim: failed to create the aurora table's pipeline");
     vkDestroyShaderModule(ctx.device, ci.stage.module, nullptr);
+    if (phoneAuroraWay() < 2)
+        return;
+    ci.stage.module = ctx.loadShader("shaders/aurora_fill.comp.spv");
+    if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &a.fill) != VK_SUCCESS)
+        throw std::runtime_error("SatelliteSim: failed to create the aurora fill's pipeline");
+    vkDestroyShaderModule(ctx.device, ci.stage.module, nullptr);
 }
 
 void SatelliteSim::destroyPhoneAurora(VkDevice device)
 {
     PhoneAuroraTab &a = auroraTab_;
     vkDestroyPipeline(device, a.pipe, nullptr);
+    vkDestroyPipeline(device, a.fill, nullptr);
     vkDestroyPipelineLayout(device, a.layout, nullptr);
     vkDestroyDescriptorPool(device, a.pool, nullptr);
     vkDestroyDescriptorSetLayout(device, a.setLayout, nullptr);
@@ -93,8 +111,8 @@ void SatelliteSim::destroyPhoneAurora(VkDevice device)
     a = {};
 }
 
-// The aurora's edge ripple drifts 0.003 of a noise cell a second, the airglow's patches 4e-5: made again every second and
-// every 40 s of the sky's time (or when a setting moves), each a 200th of a cell.
+// The aurora's edge ripple drifts 0.003 of a noise cell a second, the airglow's patches 4e-5, the curtains' shimmer 0.04: made
+// again every second, every 40 s and four times a second of the sky's time (or when a setting moves), each at most a 100th of a cell.
 void SatelliteSim::recordAuroraTab(VkCommandBuffer cmd, float waveTime)
 {
     PhoneAuroraTab &a = auroraTab_;
@@ -102,15 +120,17 @@ void SatelliteSim::recordAuroraTab(VkCommandBuffer cmd, float waveTime)
         return;
     const glm::vec3 freq(auroraCoverageAzFreq, auroraCoverageFreq, auroraCoverageDriftRate);
     if (freq != a.freq)
-        a.freq = freq, a.madeAt[0] = -1e30;
+        a.freq = freq, a.madeAt[0] = a.madeAt[2] = -1e30;
     bool any = false;
-    for (int k = 0; k < 2; ++k)
+    constexpr double every[3] = {1.0, 40.0, 0.25};
+    constexpr uint32_t row[3] = {0, kTabAuroraH, kTabAuroraH + kTabAirH}, rows[3] = {kTabAuroraH, kTabAirH, kTabShimH};
+    for (int k = 0; k < 3; ++k)
     {
-        if (std::abs((double)waveTime - a.madeAt[k]) < (k == 0 ? 1.0 : 40.0))
+        if (std::abs((double)waveTime - a.madeAt[k]) < every[k])
             continue;
         a.madeAt[k] = waveTime;
         const float th = waveTime * (6.28318531f / 86400.0f); // (cloud_march.comp airglowTimeOfs)
-        const AuroraTabPC pc{waveTime, freq.x, freq.y, freq.z, 0.6f * glm::vec4(std::cos(th), std::sin(th), 0.5f * std::sin(2.0f * th), 0.0f), k == 0 ? 0 : (int32_t)kTabAuroraH, {}};
+        const AuroraTabPC pc{waveTime, freq.x, freq.y, freq.z, 0.6f * glm::vec4(std::cos(th), std::sin(th), 0.5f * std::sin(2.0f * th), 0.0f), (int32_t)row[k], auroraShimmerRate, {}};
         if (!any)
         {
             VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT};
@@ -120,11 +140,87 @@ void SatelliteSim::recordAuroraTab(VkCommandBuffer cmd, float waveTime)
         }
         any = true;
         vkCmdPushConstants(cmd, a.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-        vkCmdDispatch(cmd, kTabW / 8, (k == 0 ? kTabAuroraH : kTabAirH) / 8, 1);
+        vkCmdDispatch(cmd, kTabW / 8, rows[k] / 8, 1);
     }
     if (any)
     {
         VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT};
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     }
+}
+
+// The next layer to march and where from. The layers go round corner by corner (0, 1, 2, 3: ofs() sets them diagonally).
+glm::vec4 SatelliteSim::auroraLayerNext(VulkanContext &ctx)
+{
+    PhoneAuroraTab &a = auroraTab_;
+    if (a.layersOf != cmHalfView[2] || a.targetOf != cloudMarchTargetAView || a.setGen != cloudTargetsGen_)
+    {
+        const VkDescriptorImageInfo in{cloudMarchSampler, cmHalfView[2], VK_IMAGE_LAYOUT_GENERAL}, out{VK_NULL_HANDLE, cloudMarchTargetAView, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet wr[2]{};
+        for (int i = 0; i < 2; ++i)
+            wr[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, a.set, 1u + i, 0, 1, i ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                     i ? &out : &in, nullptr, nullptr};
+        frameSafeUpdateDescriptorSets(ctx.device, 2, wr, 0, nullptr);
+        a.layersOf = cmHalfView[2], a.targetOf = cloudMarchTargetAView, a.setGen = cloudTargetsGen_;
+    }
+    if (a.gen != cloudTargetsGen_)
+    {
+        for (auto &e : a.eye)
+            e.ok = false;
+        a.gen = cloudTargetsGen_;
+    }
+    ++a.frame;
+    PhoneAuroraTab::Eye &e = a.eye[a.frame & 3u];
+    const glm::dvec3 up = glm::normalize(glm::dvec3(obsDir)), east = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), up));
+    e.cam = glm::dmat3(east, glm::cross(up, east), up) * glm::dmat3(glm::transpose(glm::mat3(camera.viewMatrix())));
+    e.at = up * ((double)kEarthR + std::max(obsTerrainH, obsHeightOffset));
+    e.simS = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    e.tanY = std::tan(0.5f * glm::radians(camera.fovYDeg));
+    e.frame = a.frame;
+    e.ok = true;
+    return {(float)(a.frame & 3u), (float)(a.frame >> 2u & 1023u), 1.0f, 0.0f};
+}
+
+void SatelliteSim::recordAuroraFill(VkCommandBuffer cmd, const VulkanContext &ctx, uint32_t w, uint32_t h)
+{
+    PhoneAuroraTab &a = auroraTab_;
+    const PhoneAuroraTab::Eye &now = a.eye[a.frame & 3u];
+    AuroraFillPC pc{};
+    pc.tanOld.w = now.tanY;
+    pc.err2 = glm::vec4(glm::vec3(1e8f), (float)ctx.swapExtent.width / (float)ctx.swapExtent.height);
+    const double pxAngle = 2.0 * now.tanY / h;
+    const glm::dmat3 toCam = glm::transpose(now.cam);
+    glm::dvec3 vel(0.0);
+    const auto old = [&](int j) -> const PhoneAuroraTab::Eye * {
+        const PhoneAuroraTab::Eye &e = a.eye[(a.frame - 1u - j) & 3u];
+        return e.ok && e.frame == a.frame - 1u - j ? &e : nullptr;
+    };
+    for (int j = 0; j < 3; ++j)
+        if (const auto *e = old(j))
+            vel = toCam * (now.at - e->at) * (0.001 / (j + 1)); // (over the longest time known)
+    for (int j = 0; j < 3; ++j)
+    {
+        const auto *e = old(j);
+        pc.q[j] = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), pc.tanOld[j] = now.tanY;
+        if (!e)
+            continue;
+        const glm::dquat q = glm::normalize(glm::quat_cast(glm::transpose(e->cam) * now.cam));
+        pc.q[j] = glm::vec4((float)q.x, (float)q.y, (float)q.z, (float)q.w);
+        pc.tanOld[j] = e->tanY;
+        // What the way worked out for one height leaves over: a third of it (the light stands between 100 and 400 km), all of
+        // what the even speed misses, and the rays' own drift (a texel in 10 s).
+        const glm::dvec3 went = toCam * (now.at - e->at) * 0.001;
+        const double off = (0.3 * glm::length(went) + glm::length(went - vel * (double)(j + 1))) / 200.0 / pxAngle;
+        const double aged = 0.1 * std::abs(now.simS - e->simS);
+        pc.err2[j] = (float)std::min(off * off + aged * aged, 1e8);
+    }
+    pc.vel = glm::vec4(glm::vec3(vel), (float)(glm::length(now.at) * 0.001));
+    pc.up = glm::vec4(glm::vec3(toCam * glm::normalize(now.at)), (float)(a.frame & 3u));
+
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, a.fill);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, a.layout, 0, 1, &a.set, 0, nullptr);
+    vkCmdPushConstants(cmd, a.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+    vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
 }

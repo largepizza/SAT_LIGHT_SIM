@@ -1198,9 +1198,13 @@ float auroraOvalMask(AuroraGeom g, float colat, float az, float t, float storm) 
 // instead of a live warpPerlin3 call — see that file's header and sat_sky.frag's own copy of this
 // function for the full derivation of the UVW mapping and the storm/frequency approximation.
 float auroraCurtainNoise(float colat, float az, float altM, float t, float storm) {
+#ifdef AURORA_TAB
+    float shimmerPhase = textureLod(auroraTab, shimmerTabUv(colat, altM), 0.0).r * 2.5;
+#else
     float shimmerPhase = warpPerlin3(vec3(colat * kAuroraRadialFreq * 0.3,
                                            altM * kAuroraAltFreq * 0.3,
                                            t * cloud.auroraShimmerRate)) * 2.5;
+#endif
     vec3 p = vec3(az * kAuroraTangentFreq * (1.0 + storm * 0.8) + shimmerPhase,
                   altM * kAuroraAltFreq,
                   colat * kAuroraRadialFreq);
@@ -1450,7 +1454,7 @@ vec3 auroraMarchSegment(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
     float sPrev = 0.0, azPrev = 0.0, hPrev = 0.0, oPrev = 0.0;
     vec4  frPrev = vec4(0.0);   // the previous sample's frame: colatitude, azimuth, oval centre (deg)
     bool  havePrev = false;
-#ifdef GLOW_ONLY
+#if defined(GLOW_ONLY) || defined(AURORA_TAB)
     bool  sOwed = false;
 #endif
     float stormK = auroraStormHi() * cloud.auroraStorm.x;
@@ -1466,7 +1470,7 @@ vec3 auroraMarchSegment(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
         vec3 v  = auroraCurtainSample(ap, enuX, enuY, enuZ, sunDirECEF, pc.waveTime, cloud.stormStrength);
         accum += gAurRed;
         if (!wantS && !wantArc) { accum += v; continue; }
-#ifdef GLOW_ONLY
+#if defined(GLOW_ONLY) || defined(AURORA_TAB)
         // Only a step with the oval at one of its ends asks for the index (the same light): elsewhere the frame is carried
         // alone, and the index of the last point worked out when the next one needs it.
         if (gAurOvalN <= 0.001 && oPrev <= 0.001 && v.r + v.g + v.b <= 0.0) {
@@ -1661,7 +1665,7 @@ vec3 auroraMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
     // leg survives) so a far-only ray can't be rejected for having sampled just the near leg.
     float boundLo = nearValid ? atEnter : farEnter;
     float boundHi = farValid ? farExit : atExit;
-#ifdef GLOW_ONLY
+#if defined(GLOW_ONLY) || defined(AURORA_TAB)
     const int kAuroraBoundSamples = 8;
     float ePrev = 0.0, eMin = 1e6;   // (deg) how far outside the oval the ray stays: see below
 #else
@@ -1682,7 +1686,7 @@ vec3 auroraMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
         vec3 bPole    = (dot(bDirECEF, kGeomagPoleECEF) > 0.0) ? kGeomagPoleECEF : -kGeomagPoleECEF;
         minBoundColatDeg = min(minBoundColatDeg, degrees(acos(clamp(dot(bDirECEF, bPole), -1.0, 1.0))));
         float bDot = dot(bDirECEF, sunDirECEF);
-#ifdef GLOW_ONLY
+#if defined(GLOW_ONLY) || defined(AURORA_TAB)
         // The distance past the oval's own edge at this local time (auroraOvalMask's test, auroraStormRed's reach). Along the
         // ray it changes by at most 1.7 times the way (the colatitude by the way itself, the edge by the rest), so between two
         // points it stays over the half of their sum less that. Most of a day's sky from orbit marched 64 steps for nothing.
@@ -1710,7 +1714,7 @@ vec3 auroraMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
     }
     // The largest colatitude the oval can light now (auroraOval2.y) + 10 deg for the 5-sample spacing.
     if (minBoundColatDeg > cloud.auroraOval2.y + 10.0) return vec3(0.0);
-#ifdef GLOW_ONLY
+#if defined(GLOW_ONLY) || defined(AURORA_TAB)
     if (eMin > 0.0) return vec3(0.0);
 #endif
     if (minDayDot > 0.151) return vec3(0.0);
@@ -1743,6 +1747,12 @@ vec3 auroraMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
     {
         float ign = fract(52.9829189 * fract(dot(vec2(gl_GlobalInvocationID.xy), vec2(0.06711056, 0.00583715))));
         gAurJitter = fract(ign + 1.6180340 * (cloud.taaJitter.x + 0.5) + 2.4142136 * (cloud.taaJitter.y + 0.5));
+#ifdef AURORA_TAB
+        if (pc.skyView[3].z > 0.5) {
+            // (each 2 x 2's four a quarter of a step apart: the frames that share a picture do not share an offset)
+            gAurJitter = fract(ign + 0.25 * pc.skyView[3].x + 0.6180340 * pc.skyView[3].y);
+        }
+#endif
     }
     vec3 accumAurora = vec3(0.0);
     if (nearValid) accumAurora += auroraMarchSegment(obsPos, dir, enuX, enuY, enuZ, sunDirECEF, atEnter, atExit);
@@ -2510,6 +2520,10 @@ void cullBeamsForTile(vec3 cAxis, float tileHalfAngle, vec3 obsPos) {
 void main() {
     ivec2 size  = imageSize(targetA);
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+#ifdef AURORA_TAB
+    // A quarter of the texels a frame: skyView[3] = the layer (which of each 2 x 2), its count of visits, 1 = on.
+    if (pc.skyView[3].z > 0.5) coord = coord * 2 + auroraLayerOfs(int(pc.skyView[3].x));
+#endif
 
     // Reconstruct the same view ray sat_sky.vert/sat_sky.frag build, evaluated directly at this
     // half-res texel instead of via vertex interpolation — identical affine transform, just
@@ -3308,6 +3322,12 @@ void main() {
     // smoke: the flag drops the engine light on the cloud BEHIND too, and thin smoke had a grey fringe over a lit cloud)
     bool brickFront = plAir && (dustPad0 & 0x80000000u) != 0u && gPlOp > 0.35 && gPlS1 < 20000.0 && gPlS1 < 0.7 * tCloudMeanT;
     occKm = cloudAlphaFlag(occKm, brickFront || (tCloudMeanT >= kNoSurfaceT && tCloudOcclude < 0.0 && tEmitNear < kNoSurfaceT));
+#ifdef AURORA_TAB
+    if (pc.skyView[3].z > 0.5) {   // (into its layer: aurora_fill.comp makes the picture)
+        imageStore(targetDB, ivec2(gl_GlobalInvocationID.xy) + auroraLayerAt(int(pc.skyView[3].x), size), vec4(B_total, 1.0));
+        return;
+    }
+#endif
     imageStore(targetA, coord, vec4(B_total, occKm));
     imageStore(targetB, coord, vec4(A_total, terrainSunT));
     if (fullRes) {

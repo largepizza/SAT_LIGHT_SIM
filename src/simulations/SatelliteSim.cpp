@@ -4767,8 +4767,20 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             noCloudOnce();
         else if (composite == 2 || !skyHold_)
         {
-        if (composite == 1 && phoneAuroraWay())
+        CloudMarchPC mpc = cpc;
+        // Marched a quarter of its texels a frame: into a layer of its own, B stays "no cloud" (SatelliteSimPhoneAurora.cpp).
+        const bool auroraQuarter = composite == 1 && phoneAuroraWay() >= 2;
+        const bool plainB = auroraTab_.plainB && auroraTab_.gen == cloudTargetsGen_;
+        if (auroraQuarter)
+            mpc.skyView[3] = auroraLayerNext(ctx);   // (before the table: it may write the set the table binds)
+        if (skyNc_ && phoneAuroraWay())
             recordAuroraTab(cmd, cpc.waveTime);
+        if (auroraQuarter && !plainB)
+        {
+            cloudMarchTargetsClear = false;
+            noCloudOnce();
+        }
+        auroraTab_.plainB = auroraQuarter;
         cloudMarchTargetsClear = false;
         // Pre-dispatch: both targets are left in SHADER_READ_ONLY_OPTIMAL after the previous
         // frame's post-dispatch barrier below (or by createCloudMarchResources on the first frame
@@ -4788,7 +4800,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 cloudMarchPipeLayout, 0, 1, &cmSetCur, 0, nullptr);
         vkCmdPushConstants(cmd, cloudMarchPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
-                           0, sizeof(cpc), &cpc);
+                           0, sizeof(mpc), &mpc);
+        if (auroraQuarter)
+        {
+            vkCmdDispatch(cmd, ((halfW + 1) / 2 + 15) / 16, ((halfH + 1) / 2 + 15) / 16, 1);
+            recordAuroraFill(cmd, ctx, halfW, halfH);
+        }
+        else
         vkCmdDispatch(cmd, (halfW + 15) / 16, (halfH + 15) / 16, 1);
         recordCloudCombine(cmd, ctx, cpc);   // S9 full-res clouds: the final targets at full res (else nothing)
         recordNlc(cmd, cpc);   // (2026-11-16) the noctilucent cloud layer onto those targets (nlc_shell.comp)
