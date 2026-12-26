@@ -493,8 +493,11 @@ struct SatNearPC
     glm::vec4 up;
     float deltaT, window, limbR;
     int32_t deadBefore;
-    uint32_t first, end, base, cap, which, finish, pad[2];
+    uint32_t first, end, base, cap, which, finish;
+    float ring;
+    int32_t ringDead;
 };
+static constexpr double kNearDead = 900.0; // s: how far ahead the dead just outside a list are counted
 static_assert(sizeof(SatNearPC) == 64); // sat_near.comp
 
 uint32_t SatelliteSim::phoneNearWords() const { return phone::active() ? 2 * (kNearCap + 64) : 0; }
@@ -502,12 +505,14 @@ uint32_t SatelliteSim::phoneNearWords() const { return phone::active() ? 2 * (kN
 void SatelliteSim::createPhoneNear(VulkanContext &ctx)
 {
     PhoneNear &p = phoneNear_;
-    ctx.createBuffer(48, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    ctx.createBuffer(64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.args, p.argsMem);
-    p.rb = ctx.readbackCreate(16, (void **)&p.back, "satNear");
+    p.rb = ctx.readbackCreate(64, (void **)&p.back, "satNear");
     createPhoneSlots(ctx);
     const char *s = std::getenv("SATLIGHTSIM_ORBIT_SHORT");
     phoneShort_.on = !s || std::atoi(s) != 0;
+    const char *bs = std::getenv("SATLIGHTSIM_ORBIT_BOUND");
+    phoneShort_.bound = !bs || std::atoi(bs) != 0;
     VkDescriptorSetLayoutBinding b[4] = {};
     for (uint32_t i = 0; i < 4; ++i)
         b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
@@ -705,6 +710,36 @@ void SatelliteSim::phonePieces(VkCommandBuffer cmd, VkPipelineLayout layout, uin
     vkwApart(cmd, 0);
 }
 
+// How long the list made under `serial` can be at most, from an earlier one whose length has come back; ~0 = not to say. A satellite
+// is in a list when its direction from the Earth's centre is within lim = w + (its own horizon) + (its motion) * window of the eye's. Between
+// the two makings it went at most kFastest a second and the eye's direction turned by `turn`: all of the new list were within
+// (new w - old w) + turn + kFastest * (time + longer window) of the old one, and those within `ring` of it were counted.
+uint32_t SatelliteSim::nearBound(uint32_t serial) const
+{
+    const PhoneNear &p = phoneNear_;
+    const PhoneNear::Made &a = p.was[serial % 16];
+    uint32_t best = ~0u;
+    if (!p.back || a.serial != serial)
+        return best;
+    constexpr double kFastest = 0.00125; // rad/s: a circular orbit at the ground
+    for (int k = 0; k < 2; ++k)
+    {
+        const uint32_t s = p.back[2 + k];
+        const PhoneNear::Made &b = p.was[s % 16];
+        if (s == 0 || b.serial != s || b.gen != a.gen || b.roster != a.roster || (double)a.deadMost > (double)b.dead + kNearDead)
+            continue;
+        double need = 0.0;
+        for (int i = 0; i < kNearSlices; ++i)
+        {
+            const double turn = std::acos(std::clamp(glm::dot(a.up[i], b.up[i]), -1.0, 1.0));
+            need = std::max(need, a.w[i] - b.w[i] + turn + kFastest * std::max(0.0, std::abs(a.t[i] - b.t[i]) + a.window - b.window));
+        }
+        if (need + 0.002 <= b.ring)
+            best = std::min(best, p.back[k] + p.back[12 + k]);
+    }
+    return best;
+}
+
 // sat_orbit.comp over the satellites that can be seen from here, and over the launch and Kessler records (their orbits change
 // under way: always all of them). A list holds for `window` seconds and `reach` metres; past 35% of either the next one is
 // begun, an eighth of the roster a frame. A jump of the clock or the eye leaves none: then all of it is made in this frame,
@@ -719,7 +754,25 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay, rEye = glm::length(glm::dvec3(obsECI));
     const glm::dvec3 eye(obsECI);
     const double dt = std::abs(t - p.t), step = glm::length(eye - p.eye);
+    const double turned = std::acos(std::clamp(glm::dot(eye / rEye, p.eye / std::max(glm::length(p.eye), 1.0)), -1.0, 1.0));
     p.t = t, p.eye = eye;
+    if (phoneShort_.holdMs > 0.0f)
+    { // (a test: a slow phone's frame)
+        const auto now = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+        while (now() - phoneShort_.heldAt < phoneShort_.holdMs)
+            std::this_thread::yield();
+        phoneShort_.heldAt = now();
+    }
+    if (p.back)
+        for (int k = 0; k < 2; ++k)
+        { // A length that has come back: was enough worked through?
+            PhoneNear::Made &m = p.was[p.back[2 + k] % 16];
+            if (p.back[2 + k] == 0 || m.serial != p.back[2 + k] || m.looked || m.threads == 0)
+                continue;
+            m.looked = true, ++phoneShort_.looked;
+            if (m.threads < (p.back[k] <= kNearCap ? p.back[k] : m.roster) && ++phoneShort_.missed <= 5)
+                Log::line("near list " + std::to_string(m.serial) + ": " + std::to_string(p.back[k]) + " satellites, worked through with room for " + std::to_string(m.threads));
+        }
     const int slots = phoneSlotsMode();
     const bool pieces = phoneShort_.on && slots == 0, direct = pieces || slots != 0;
     phoneShort_.orbitGroups = phoneShort_.orbitPieces = phoneShort_.nearPieces = 0;
@@ -785,6 +838,8 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     };
     constexpr VkPipelineStageFlags kComp = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     constexpr VkAccessFlags kRW = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    bool jumped = false;
+    float ring = 0.0f;
     const auto dispatch = [&](int k, uint32_t first, uint32_t end, bool finish) {
         const PhoneNear::List &l = p.list[k];
         SatNearPC c{};
@@ -796,7 +851,23 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
         c.first = first, c.end = end;
         c.base = base[k], c.cap = kNearCap, c.which = (uint32_t)k, c.finish = finish ? (p.made_[k] = ++p.serial) : 0u;
         if (finish)
+        {
             p.madeAt[p.serial % 16] = eye;
+            PhoneNear::Made m = p.making;
+            m.serial = p.serial, m.window = l.window;
+            p.was[p.serial % 16] = m;
+        }
+        else
+        { // (each slice under its own place and time)
+            PhoneNear::Made &m = p.making;
+            const int from = jumped ? 0 : p.slice - 1, to = jumped ? kNearSlices : p.slice;
+            if (from == 0)
+                m = PhoneNear::Made{}, m.gen = p.gen, m.roster = activeSatCount, m.ring = ring, m.dead = m.deadMost = c.deadBefore;
+            m.dead = std::min(m.dead, c.deadBefore), m.deadMost = std::max(m.deadMost, c.deadBefore);
+            for (int i = from; i < to; ++i)
+                m.up[i] = eye / rEye, m.t[i] = t, m.w[i] = c.up.w;
+            c.ring = m.ring, c.ringDead = (int32_t)std::min((double)c.deadBefore + kNearDead, 2147483000.0);
+        }
         if (finish)
         {
             vkCmdPushConstants(cmd, p.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
@@ -817,6 +888,8 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
         const uint32_t zero = 0;
         barrier(kComp, kRW, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
         vkCmdUpdateBuffer(cmd, p.args, 4u * (uint32_t)k, 4, &zero);
+        vkCmdUpdateBuffer(cmd, p.args, 4u * (uint32_t)(2 + k), 4, &zero); // (its number: a list under way has no length)
+        vkCmdUpdateBuffer(cmd, p.args, 4u * (uint32_t)(12 + k), 4, &zero);
         barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, kComp, kRW);
     };
     // Room for 8 frames of making, the frames it is used for and a clock or an eye that speeds up by half.
@@ -825,7 +898,11 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     if (!spread)
         window = 0.05, reach = 50.0; // (too fast for that: a list for this frame alone)
     const double now = p.use >= 0 ? spent(p.list[p.use]) : 2.0;
-    const bool jumped = now > 1.0;
+    jumped = now > 1.0;
+    // (room for the few frames until this list's length is back, with the eye and the clock getting faster)
+    const double w = std::acos(std::min((double)kEarthR * 0.99995 / (rEye + reach), 1.0)) + reach / rEye;
+    ring = (float)std::min(0.04 + 6.0 * (turned + std::abs(w - p.w) + 0.00125 * dt), 1.5);
+    p.w = w;
     bool worked = false;
     if (jumped || (spread && !waiting() && (p.build >= 0 || now > 0.35)))
     {
@@ -867,8 +944,14 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     if (direct)
     {
         uint32_t n = activeSatCount;    // (the whole roster: the list did not fit, or perhaps will not)
+        int how = 2;
         if (known(p.use))
-            n = p.back[p.use] <= kNearCap ? p.back[p.use] : n;
+            n = p.back[p.use] <= kNearCap ? p.back[p.use] : n, how = n < activeSatCount ? 0 : 2;
+        else if (pieces && phoneShort_.bound)
+        {
+            if (const uint32_t most = nearBound(p.made_[p.use]); most <= kNearCap && most < n)
+                n = most, how = 1;
+        }
         else if (p.back && slots)
         { // A list of this frame's (a clock too fast for one that lasts, a jump): the last one that came back, if from about here, and half as many more
             const int k = p.back[3] > p.back[2] ? 1 : 0;
@@ -877,7 +960,13 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
                 n = std::min(n, was + was / 2);
         }
         if (pieces)
+        {
             inPieces(c, n);
+            ++phoneShort_.frames[how];
+            PhoneNear::Made &m = p.was[p.made_[p.use] % 16];
+            const uint32_t threads = (n + 63u) & ~63u;
+            m.threads = m.threads ? std::min(m.threads, threads) : std::max(threads, 1u);
+        }
         else if (n > 0)
             parts[nParts++] = {c.padMask0, n, orbit.satCount};
     }

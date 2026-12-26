@@ -553,11 +553,20 @@ the app, Android's "Disable HW overlays" on, which makes the fault come far ofte
   arithmetic). Which of the two that the pieces change, the length or the indirect call, is not known; the app changes both.
 - A piece of 640 groups took 2.4 ms there (median; 4.2 at most), so 512 stay about 2 ms.
 - **The count** of a direct dispatch has to be in the program. `sat_near.comp` writes each list's length with its serial number, a readback brings both, and a
-  list made in time is used from then on. One needed at once (a jump, a clock too fast for a list that lasts) gets pieces for the whole roster; past the
-  list's end the threads do nothing. Never a wait, never a satellite missed.
+  list made in time is used from then on. One needed at once (a jump, a clock or an eye too fast for a list that lasts) is used before its length can be
+  back; past the list's end the threads do nothing. Never a wait, never a satellite missed.
+- **A list whose length is not back is bounded by an earlier one** (`nearBound`). An eye that goes over 17 km a frame (a Go to from far away, for seconds; at 10 frames a
+  second three times as many of its frames as at 30) needs a list for each frame, and each took the whole roster: 46 + 23 pieces on the S22. `sat_near.comp` now also
+  counts the satellites within `ring` outside each list. A later list holds only satellites whose direction was within (its cap - the old cap) + the turn of the
+  eye + 0.00125 rad/s x (time + longer window) of the old one, slice by slice; if that is less than the old `ring`, the old length + the old ring's count
+  is the most it can have. Not to be said (other satellites, a jump, the first two frames of a fast clock): the whole roster. `ring` = 0.04 rad + 6 frames of the present motion.
+  At 170 ms a frame a Go to from high up went over 46 + 23 pieces and now 11 - 19 + 5 - 9; 25 steps of 60 - 80 km gave the same satellites and beams either way.
+  `SATLIGHTSIM_ORBIT_BOUND=0` / `gpu short bound=0`: the whole roster as before. Each length that comes back later is held against what was worked through:
+  `state.satellites.near_room` = [frames with the length known, bounded, whole roster, lists looked at, lists cut short]; the last must be 0.
+- `gpu short hold=<ms>` makes no frame shorter than that: a slow phone's lists on a fast PC.
 - `sat_flare` gets pieces for all the threads the orbit pass had: the visible list is no longer than that.
-- Pieces in a frame: 6 - 12 for the orbit pass and 3 - 6 for `sat_flare` in a settled view up to 500 km, up to 19 and 9 to 2,600 km; 46 and 23 in the frame after a jump, in every
-  frame of a fast clock, and above 3,000 km (the whole roster).
+- Pieces in a frame: 6 - 12 for the orbit pass and 3 - 6 for `sat_flare` in a settled view up to 500 km, up to 19 and 9 to 2,600 km; 46 and 23 in the frame after a jump
+  and above 3,000 km (the whole roster).
 - **Still indirect**: the points' and the flares' draws. Nobody but the graphics card knows their count in time.
 - `SATLIGHTSIM_ORBIT_SHORT=0` in the address or `gpu short off` brings the one long dispatch back; `state.satellites.short` = [on, pieces of
   `sat_near`, of the orbit pass, of `sat_flare`]. Satellites, beams and pictures are the same either way.

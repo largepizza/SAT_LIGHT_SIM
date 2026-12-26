@@ -12077,7 +12077,7 @@ void SatelliteSim::recordFrameReadbacks(VkCommandBuffer cmd, VulkanContext &ctx)
     copy(beamGlowDomeBuf, rbBeamGlowDome, sizeof(float) * kNumBeamGlowSectors);
     if (phone::active())
     {
-        copy(phoneNear_.args, phoneNear_.rb, 16);
+        copy(phoneNear_.args, phoneNear_.rb, 64);
         copy(satOccListBuf, rbSatOcc_, 48);
     }
     if (censusRanS[ctx.frameSlot])
@@ -12650,7 +12650,7 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
 {
     if (satOrbits.empty())
         return;
-    phoneNear_.use = phoneNear_.build = -1; // (other satellites, perhaps)
+    phoneNear_.use = phoneNear_.build = -1, ++phoneNear_.gen; // (other satellites, perhaps)
 
     // Per-type reflectance table — written directly into the host-coherent satTypeBuf, after its
     // GpuSatTypeHeader (which recordCompute() rewrites every frame). Rewritten on every rebake
@@ -13024,7 +13024,7 @@ void SatelliteSim::destroySatRosterBuffers(VkDevice device)
 // set 0 / 1, the city-sprite set 0 / 1 (created lazily on the first frame).
 void SatelliteSim::writeSatRosterDescriptors(VulkanContext &ctx, bool noDrain)
 {
-    phoneNear_.use = phoneNear_.build = -1; // (the lists are in satVisibleIdxBuf)
+    phoneNear_.use = phoneNear_.build = -1, ++phoneNear_.gen; // (the lists are in satVisibleIdxBuf)
     VkDescriptorBufferInfo vis{satVisibleBuf, 0, VK_WHOLE_SIZE}, idx{satVisibleIdxBuf, 0, VK_WHOLE_SIZE},
         orb{satOrbitBuf, 0, VK_WHOLE_SIZE}, base{satPhaseBaseBuf, 0, VK_WHOLE_SIZE},
         kes{kesslerBuf, 0, VK_WHOLE_SIZE}, kbase{kPoolBaseBuf, 0, VK_WHOLE_SIZE};
