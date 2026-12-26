@@ -376,6 +376,20 @@ phone never compiled; undo with `knockout -<name>`.
   (0.2 rad wider); without it the pass keeps to the airglow, one march a pixel: marched at 25 corners of a 16 x 16 group in shared
   memory, with a second copy of the march for the groups at an edge, it was slower on the S22 (the pass 139-241 ms against 4-12). Down to
   a Sun of 8 degrees below the horizon there is no pass at all without an aurora.
+- **The aurora's march in orbit** (`SatelliteSimPhoneAurora.cpp`, `env=SATLIGHTSIM_PHONE_AURORA=`; 0 = the march as it was, 1 = the first step, 2 = both,
+  the default): from 40 km up it was 110-170 of an S22's 180-240 ms a frame (2026-12-25).
+  1. *The noises come from a picture* (`aurora_tab.comp`, 512 x 416, `cloud_march.comp -DAURORA_TAB`). Three noises of eight hashed gradients a
+     step (coverage, edge ripple, shimmer) hang on two of azimuth, distance from the pole and height, and drift slowly: made again every 1 s
+     and 0.25 s of sky time. The red airglow asked for three at each of 16 samples once the eye was above its shell; every 40 s.
+     The ends of a ray that are in daylight or outside the oval are left out too, exactly, but that alone is little: at 146 km under the
+     oval 84% of the steps are lit. Every variant for a desktop is the same SPIR-V as without this.
+     A plume or a breakup's dust in view takes the whole composite (`cloud_march_nc_tab`), with the picture, at every texel.
+  2. *A quarter of the texels a frame*, into four layers in one image (`cmHalfImg[2]`); `aurora_fill.comp` makes the picture out of them, each layer
+     turned and moved from where the eye was then, as if the light stood 130 km up. In a still view every texel is its own sample; in a turn the
+     samples are mixed wider, or the few at the edge that comes in stand as blots. The four of each 2 x 2 march a quarter of a
+     step apart: with one offset for all, the march's steps stood as slanting stripes in the curtains at orbital speed.
+  No shared memory, no more than one pass boundary more. Against the old way in the browser on a 3070 Ti (2160 x 3894 at full scale, over
+  the timer's floor of ~3 ms): 9 - 17 ms before, 3 - 9 with 1, 0.5 - 1 with 2, and the fill up to 0.5. No S22 has timed it.
 - **The models' G-buffer** (`SatMeshRenderer::fitGbuf`) holds four samples of 16 bytes: a whole upright screen of it is 128 MB that the GPU
   writes and reads back every frame, however small the model. It is a window over the models instead (4 MB for one 60 pixels long): the
   projection is cropped to it, and three shaders built with `-DMESH_WINDOW` add its first pixel (`marker1.xy`; a multiple of 8, or the

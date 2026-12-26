@@ -4767,6 +4767,20 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             noCloudOnce();
         else if (composite == 2 || !skyHold_)
         {
+        CloudMarchPC mpc = cpc;
+        // Marched a quarter of its texels a frame: into a layer of its own, B stays "no cloud" (SatelliteSimPhoneAurora.cpp).
+        const bool auroraQuarter = composite == 1 && phoneAuroraWay() >= 2;
+        const bool plainB = auroraTab_.plainB && auroraTab_.gen == cloudTargetsGen_;
+        if (auroraQuarter)
+            mpc.skyView[3] = auroraLayerNext(ctx);   // (before the table: it may write the set the table binds)
+        if (skyNc_ && phoneAuroraWay())
+            recordAuroraTab(cmd, cpc.waveTime);
+        if (auroraQuarter && !plainB)
+        {
+            cloudMarchTargetsClear = false;
+            noCloudOnce();
+        }
+        auroraTab_.plainB = auroraQuarter;
         cloudMarchTargetsClear = false;
         // Pre-dispatch: both targets are left in SHADER_READ_ONLY_OPTIMAL after the previous
         // frame's post-dispatch barrier below (or by createCloudMarchResources on the first frame
@@ -4786,7 +4800,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 cloudMarchPipeLayout, 0, 1, &cmSetCur, 0, nullptr);
         vkCmdPushConstants(cmd, cloudMarchPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
-                           0, sizeof(cpc), &cpc);
+                           0, sizeof(mpc), &mpc);
+        if (auroraQuarter)
+        {
+            vkCmdDispatch(cmd, ((halfW + 1) / 2 + 15) / 16, ((halfH + 1) / 2 + 15) / 16, 1);
+            recordAuroraFill(cmd, ctx, halfW, halfH);
+        }
+        else
         vkCmdDispatch(cmd, (halfW + 15) / 16, (halfH + 15) / 16, 1);
         recordCloudCombine(cmd, ctx, cpc);   // S9 full-res clouds: the final targets at full res (else nothing)
         recordNlc(cmd, cpc);   // (2026-11-16) the noctilucent cloud layer onto those targets (nlc_shell.comp)
@@ -10307,6 +10327,7 @@ void SatelliteSim::cleanup(VkDevice device)
     destroyCloudsV2(device);
     vkDestroyPipeline(device, cloudMarchPipeline, nullptr);
     vkDestroyPipeline(device, cloudMarchGlowPipeline, nullptr);
+    destroyPhoneAurora(device);
     destroyPhoneBeams(device);
     vkDestroyPipelineLayout(device, cloudMarchPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, cloudMarchDescPool, nullptr);
@@ -13879,7 +13900,7 @@ void SatelliteSim::createCloudMarchResources(VulkanContext &ctx)
 // textures) — see init() ordering.
 void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
 {
-    VkDescriptorSetLayoutBinding bindings[31] = {};
+    VkDescriptorSetLayoutBinding bindings[32] = {};
     bindings[0] = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     bindings[1] = {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     bindings[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
@@ -13927,13 +13948,16 @@ void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
     // 30: the eye's height above the drawn ground as scene_depth.comp wrote it (the variants without clouds; the others find it again)
     bindings[30] = {30, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
 
+    // 31, a phone's: the aurora's and the airglow's slow noises (createPhoneAurora writes it).
+    bindings[31] = {31, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 31;
+    li.bindingCount = phone::active() ? 32 : 31;
     li.pBindings = bindings;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &cloudMarchDescLayout);
 
     VkDescriptorPoolSize ps[4] = {
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 36},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 38},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4},
         {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 8},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 14}};
@@ -14022,6 +14046,8 @@ void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &frameInfo, nullptr};
     }
     frameSafeUpdateDescriptorSets(ctx.device, 34, writes, 0, nullptr);
+    if (phone::active())
+        createPhoneAurora(ctx);
 }
 
 // ─── createCloudMarchPipeline ──────────────────────────────────────────────────
@@ -14054,7 +14080,7 @@ void SatelliteSim::createCloudMarchPipeline(VulkanContext &ctx)
     cloudMarchGlowPipeline = VK_NULL_HANDLE;
     if (skyNc_) // a phone's: the aurora and the airglow alone (phoneComposite)
     {
-        ci.stage.module = mod = ctx.loadShader("shaders/cloud_march_nc_glow.comp.spv");
+        ci.stage.module = mod = ctx.loadShader(phoneAuroraWay() ? "shaders/cloud_march_nc_aurora.comp.spv" : "shaders/cloud_march_nc_glow.comp.spv");
         if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &cloudMarchGlowPipeline) != VK_SUCCESS)
             throw std::runtime_error("SatelliteSim: failed to create the glow composite's pipeline");
         vkDestroyShaderModule(ctx.device, mod, nullptr);

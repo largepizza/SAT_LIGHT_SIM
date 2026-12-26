@@ -627,7 +627,13 @@ sat_add_shader(${CLOUD_MARCH_NC_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compi
 set(CLOUD_MARCH_GLOW_SPV "${SHADER_OUT_DIR}/cloud_march_nc_glow.comp.spv")   # (nothing but the aurora and the airglow: phoneComposite)
 sat_add_shader(${CLOUD_MARCH_GLOW_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS + GLOW_ONLY variant)"
                DEFINES -DSKY_NO_CLOUDS -DGLOW_ONLY)
-list(APPEND SPV_FILES ${CLOUD_MARCH_NC_SPV} ${CLOUD_MARCH_GLOW_SPV})
+set(CLOUD_MARCH_AURORA_SPV "${SHADER_OUT_DIR}/cloud_march_nc_aurora.comp.spv")   # (... its noises from a picture: SatelliteSimPhoneAurora.cpp)
+sat_add_shader(${CLOUD_MARCH_AURORA_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS + GLOW_ONLY + AURORA_TAB variant)"
+               DEFINES -DSKY_NO_CLOUDS -DGLOW_ONLY -DAURORA_TAB)
+set(CLOUD_MARCH_TAB_SPV "${SHADER_OUT_DIR}/cloud_march_nc_tab.comp.spv")   # (... and the whole composite with it: a plume or a breakup's dust in view)
+sat_add_shader(${CLOUD_MARCH_TAB_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS + AURORA_TAB variant)"
+               DEFINES -DSKY_NO_CLOUDS -DAURORA_TAB)
+list(APPEND SPV_FILES ${CLOUD_MARCH_NC_SPV} ${CLOUD_MARCH_GLOW_SPV} ${CLOUD_MARCH_AURORA_SPV} ${CLOUD_MARCH_TAB_SPV})
 set(FLARE_DOWN_SPV "${SHADER_OUT_DIR}/flare_blur_two_down.comp.spv")   # (a phone's bloom, its second step)
 sat_add_shader(${FLARE_DOWN_SPV} "${SHADER_SRC_DIR}/flare_blur_two.comp" "Compiling shader: flare_blur_two.comp (FLARE_DOWN variant)"
                DEFINES -DFLARE_DOWN)

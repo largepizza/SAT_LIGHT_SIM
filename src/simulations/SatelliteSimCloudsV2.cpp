@@ -5247,7 +5247,10 @@ void SatelliteSim::createCloudCombineTargets(VulkanContext &ctx)
     VkCommandBuffer cmd = ctx.beginOneTimeCommands();
     for (int i = 0; i < 4; ++i)
     {
-        ctx.createImage(he.width, he.height, VK_FORMAT_R16G16B16A16_SFLOAT,
+        VkExtent2D e = he;
+        if (i == 2 && phone::active() && !on) // (a phone's aurora in four layers: SatelliteSimPhoneAurora.cpp)
+            e = computeHalfExtent(ctx), e.width = (e.width + 1) / 2 * 2, e.height = (e.height + 1) / 2 * 2, ++cloudTargetsGen_;
+        ctx.createImage(e.width, e.height, VK_FORMAT_R16G16B16A16_SFLOAT,
                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, cmHalfImg[i], cmHalfMem[i]);
         cmHalfView[i] = makeView(dev, cmHalfImg[i], VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, 0, 1, 1);
         ctx.imageBarrier(cmd, cmHalfImg[i], 0, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,

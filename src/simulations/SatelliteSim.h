@@ -5668,7 +5668,7 @@ private:
     // time in the sky (compiling takes as long). On a phone while no clouds are drawn; swapped when that changes.
     bool skyNoClouds() const;
     void ensurePhoneSky(VulkanContext &ctx);
-    const char *cloudMarchShader() const { return skyNc_ ? "shaders/cloud_march_nc.comp.spv" : "shaders/cloud_march.comp.spv"; }
+    const char *cloudMarchShader() const { return skyNc_ ? (phoneAuroraWay() ? "shaders/cloud_march_nc_tab.comp.spv" : "shaders/cloud_march_nc.comp.spv") : "shaders/cloud_march.comp.spv"; }
     bool skyNc_ = false;
     // ... and drawn by a small shader of its own (sat_sky_phone.frag, over potato_sky.comp's table) in place of sat_sky.frag's.
     // SATLIGHTSIM_PHONE_SKY=0: the big one.
@@ -5687,6 +5687,40 @@ private:
     } phoneAurora_;
     bool phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const;
     VkPipeline cloudMarchGlowPipeline = VK_NULL_HANDLE;
+    // The aurora's and the airglow's slow noises as a picture (aurora_tab.comp, SatelliteSimPhoneAurora.cpp).
+    static int phoneAuroraWay();  // SATLIGHTSIM_PHONE_AURORA: 0 the old march, 1 with that picture, 2 and a quarter of the texels a frame (default)
+    void createPhoneAurora(VulkanContext &ctx);
+    void destroyPhoneAurora(VkDevice device);
+    void recordAuroraTab(VkCommandBuffer cmd, float waveTime);
+    glm::vec4 auroraLayerNext(VulkanContext &ctx); // this frame's layer (cloud_march.comp's skyView[3])
+    void recordAuroraFill(VkCommandBuffer cmd, const VulkanContext &ctx, uint32_t w, uint32_t h);
+    struct PhoneAuroraTab
+    {
+        VkImage img = VK_NULL_HANDLE;
+        VmaAllocation mem = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        double madeAt[3] = {-1e30, -1e30, -1e30}; // the sky's seconds the aurora's, the airglow's and the shimmer's rows stand for
+        glm::vec3 freq{0.0f};
+        // The four layers (aurora_fill.comp; the image is cmHalfImg[2]) and the views they were marched from.
+        VkPipeline fill = VK_NULL_HANDLE;
+        VkImageView layersOf = VK_NULL_HANDLE, targetOf = VK_NULL_HANDLE;
+        uint32_t gen = 0, setGen = 0, frame = 0;
+        bool plainB = false; // cloudMarchTargetB says "no cloud" everywhere
+        struct Eye
+        {
+            glm::dmat3 cam{1.0}; // the camera's axes in the Earth's frame
+            glm::dvec3 at{0.0};  // m
+            double simS = 0.0;
+            float tanY = 0.0f;
+            uint32_t frame = 0;
+            bool ok = false;
+        } eye[4];
+    } auroraTab_;
     struct PhoneModels           // recordMeshScene; `gpu models <m> [shadowed=<n>]`
     {
         float startM = phone::active() ? 3000.0f : 0.0f; // from where on a satellite's model is drawn (0: by its size on the screen alone)
