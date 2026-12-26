@@ -702,6 +702,7 @@ void SatelliteSim::init(VulkanContext &ctx)
 
     phoneDefaults();
     loadSettings(); // override defaults with any previously saved values
+    phoneProtoStart();
     if (phone::active())
         bootStatus(tx(Txt::BootLaunches));
     kesslerInit(ctx); // the scenario's storm, world and cascade worker (needs kessler.* from the settings)

@@ -69,6 +69,7 @@
   // The panel, before anything is loaded: resolves when the visitor has chosen.
   Diag.ask = async () => {
     const how = await ended(), always = on('diag');
+    Sat.badEnd = !!how;
     if (always === false || (!how && !always) || !last) return;
     const box = document.getElementById('diag'), body = text(last, lastNow);
     const said = how === 'running' ? `The last visit stopped while it was running, ${secs(lastNow?.t || 0)} after it began.`

@@ -367,7 +367,7 @@ std::string SatelliteSim::webWhere() const
     bookmarkFill(b);
     return nlohmann::json{{"t", b.simT}, {"dir", {b.obsDir.x, b.obsDir.y, b.obsDir.z}}, {"h", b.heightM}, {"ground", obsTerrainH}, {"az", b.az}, {"el", b.el}, {"fov", b.fov},
                           {"drift", b.driftPhase}, {"rate", b.driftRate}, {"scale", timeScaleIdx}, {"paused", timePaused}, {"back", timeDir < 0.0f},
-                          {"mode", webModeNow()}}
+                          {"mode", webModeNow()}, {"proto", phoneProtoOn()}}
         .dump();
 }
 

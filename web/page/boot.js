@@ -133,6 +133,7 @@ const oneCopy = async () => {
     let where = mode === undefined ? {} : { mode };
     try { if (window.Module?.vkwStarted) where = JSON.parse(Module.webFiles.text(Module._satWhere())); } catch (e) { console.warn('where the app was is not known: ' + e.message); }
     where.why = aside ? 'The browser has put the graphics away.' : `The ${Sat.phone ? "phone's " : ''}graphics stopped.`;
+    where.lost = !(document.hidden || frames() - turned <= 2);     // (in view: whatever was being tried out is off after it)
     if (!kept.set('restarted', 1) || !kept.set('return', where)) return false;
     said = true, note.hidden = false, note.className = '', note.textContent = `${where.why} Starting again${where.dir ? ' where you were' : ''}.`;
     if (aside) Diag.step(`put aside: the browser took the graphics (${m}), frame ${frames()}, ${document.hidden ? 'hidden' : 'in view'}: starting again`);
@@ -366,6 +367,7 @@ const oneCopy = async () => {
       if (earth) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=1', M.ENV.SATLIGHTSIM_GROUND_CHECK = '0';
       for (const e of q.getAll('env').join(',').split(',').filter(Boolean)) { const [k, ...v] = e.split('='); M.ENV[k] = v.length ? v.join('=') : '1'; }
       if (back?.mode !== undefined) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=' + Math.max(back.mode, phone ? 1 : 0);
+      if (back?.lost || Sat.badEnd || Sat.safe) M.ENV.SATLIGHTSIM_PHONE_PROTO_LOST = '1';     // (SatelliteSim::phoneProtoStart)
       if (back?.dir) M.ENV.SATLIGHTSIM_RETURN = JSON.stringify(back);
       M.webFiles.mount('/app', index, over);
       M.webFiles.ahead('/app', first);

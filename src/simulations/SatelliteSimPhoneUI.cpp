@@ -369,6 +369,12 @@ void SatelliteSim::phoneSelection(const char (*lines)[kSelInfoLineLen], bool sat
 void SatelliteSim::phoneBuild(const UIInput &inp, UIRenderer &ui, float dt)
 {
     PhoneUi &P = phoneUi();
+    if (!phoneProtoSay_.empty() && !showIntro && screenshotToastTimer <= 0.0f)
+    {
+        phoneToast(phoneProtoSay_, true);
+        screenshotToastTimer = 8.0f;
+        phoneProtoSay_.clear();
+    }
     if (!P.sel) P.selKey = 0;
     if (P.selKey != P.selKeyPrev)
     {
@@ -1075,6 +1081,11 @@ void SatelliteSim::phonePageView(const UIInput &inp, UIRenderer &ui)
     uiToggleRow(inp, ui, "PhCorona", 0, tx(Txt::LblCoronagraph), inertialOcculter);
     uiToggleRow(inp, ui, "PhGlasses", 0, tx(Txt::LblEclipseGlasses), eclipseGlasses);
     uiToggleRow(inp, ui, "PhTermLine", 0, tx(Txt::BtnTerminator), orbitShowTerminator);
+    phoneHeading("PhViHd", 0, tx(Txt::PhSecProto));
+    CLAY_TEXT(txc(Txt::PhNoteProto), CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = 13}));
+    uiToggleRow(inp, ui, "PhProto", 0, tx(Txt::PhProtoPlumes), phoneProtoPlumes);
+    uiToggleRow(inp, ui, "PhProto", 1, tx(Txt::PhProtoClouds), phoneProtoClouds);
+    uiToggleRow(inp, ui, "PhProto", 2, tx(Txt::PhProtoBeams), phoneProtoBeams);
 }
 
 // Settings > Constellations for a thumb, and the menu's own page: groups, then a line per entry with three toggles.
@@ -1353,5 +1364,5 @@ nlohmann::json SatelliteSim::phoneState()
     const phone::Controls &c = phone::controls();
     return {{"page", P.page == kNone ? "" : kPageName[P.page]}, {"detent", P.page == kNone ? 0 : P.detent}, {"height", P.h}, {"target", P.target}, {"hidden", P.hidden},
             {"bar", 1.0f - P.barY}, {"fly", P.fly}, {"windows", P.stack.size()}, {"selection", P.selKeyPrev}, {"layout", {P.W, P.H}}, {"density", UIRenderer::layoutScale()},
-            {"keyboard", P.kb}, {"controls", {{"move", {c.move.x, c.move.y}}, {"climb", c.climb}, {"boost", c.boost}, {"gyro", c.gyro}}}};
+            {"keyboard", P.kb}, {"prototypes", phoneProtoOn()}, {"controls", {{"move", {c.move.x, c.move.y}}, {"climb", c.climb}, {"boost", c.boost}, {"gyro", c.gyro}}}};
 }

@@ -5660,6 +5660,12 @@ private:
     } phoneRes_;
     void updatePhoneResolution();
     void phoneDefaults();            // before the settings load: what a phone starts with where the file says nothing
+    // Prototypes: the View page's switches, off by default (settings phone.proto_*, env SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams).
+    // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
+    bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false;
+    void phoneProtoStart();          // after the settings load: the env, or all off where the last visit lost the graphics
+    std::string phoneProtoOn() const; // the ones that are on: "plumes+beams"
+    std::string phoneProtoSay_;      // that they were switched off: said once the start is over
     float phoneGpuMs() const;        // this frame's GPU time: the timers', or a browser's submit-to-done time
     // The sunlit ground drawn black (a driver's fault somewhere in the terrain's chain) is given up in two steps: 1 the
     // relief (the day and night maps on a smooth Earth), 2 Potato's own sky. Read from the exposure meter's copy.

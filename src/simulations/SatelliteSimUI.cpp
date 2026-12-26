@@ -10367,6 +10367,13 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         meshShadowMaps = p.value("mesh_shadow_maps", meshShadowMaps);
     }
 
+    if (phone::active() && j.contains("phone"))
+    {
+        auto &p = j["phone"];
+        phoneProtoPlumes = p.value("proto_plumes", phoneProtoPlumes);
+        phoneProtoClouds = p.value("proto_clouds", phoneProtoClouds);
+        phoneProtoBeams = p.value("proto_beams", phoneProtoBeams);
+    }
     if (j.contains("display"))
     {
         auto &d = j["display"];
@@ -11533,6 +11540,8 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"sharp_mirror_reflections", sharpReflections},
         {"mesh_shadow_maps", meshShadowMaps}};
 
+    if (phone::active())
+        j["phone"] = {{"proto_plumes", phoneProtoPlumes}, {"proto_clouds", phoneProtoClouds}, {"proto_beams", phoneProtoBeams}};
     j["display"] = {
         {"ui_scale", uiScaleUser},
         {"ui_auto_scale", uiScaleAuto},
