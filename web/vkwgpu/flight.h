@@ -1,6 +1,6 @@
 // The flight recorder: what the last submits held and which of them the GPU finished, said when one runs for more than a
 // second (while it still runs: a page may die with it) and when the device is lost. On a phone, or with VKWGPU_FLIGHT=<ms>, which sets
-// what counts as long.
+// what counts as long. And every submit of more than a quarter of a second (VKWGPU_NEAR=<ms>), once it is done: the near misses.
 // An S22's driver takes the device away after ~2 s in one submit; a frame of forty passes in one submit named none of them, so
 // a frame goes over in pieces of VKWGPU_PER passes (8; 0 = in one). Names are pointers into the pipelines, kept for good.
 #pragma once
@@ -10,8 +10,8 @@ bool light();
 namespace flight
 {
 struct Item { const char *what; uint32_t n, times; };
-struct Flight { uint64_t id = 0; int frame = 0; double at = 0, done = 0; std::vector<Item> items; };
-static constexpr uint64_t kKept = 192;     // (a frame of short dispatches with VKWGPU_PER=1 is some 70 submits)
+struct Flight { uint64_t id = 0; int frame = 0; double at = 0, done = 0, least = 0, most = 0; std::vector<Item> items; };    // least, most: its own ms, see onDone
+static constexpr uint64_t kKept = 384;     // (a frame of short dispatches is some 70 submits, one of the ground coming in 100)
 static Flight g_ring[kKept];
 static uint64_t g_open = 1, g_told = 0;
 static int g_frame;
@@ -30,6 +30,10 @@ struct Known { uint64_t id; uint32_t v[3]; };                    // the last cou
 static std::map<std::pair<const void *, uint64_t>, Known> g_known;
 static std::map<const void *, uint64_t> g_written;               // the submit that wrote a buffer of counts last
 static uint64_t g_doneId;         // every submit up to this one is done
+// Where the app was in the last frames (vkwWhere, while it records one), and the uploads of each.
+struct Where { int frame = -1; float heightM = 0, speed = 0; uint32_t bakes = 0, uploads = 0; double wall = 0, busy = 0; };
+static Where g_where[16];
+static Where &where(int frame) { Where &w = g_where[frame & 15]; if (w.frame != frame) w = {}, w.frame = frame; return w; }
 static bool on()
 {
     static const bool o = light() || getenv("VKWGPU_FLIGHT");
@@ -72,6 +76,7 @@ static void note(const char *what, uint32_t n)
 {
     if (!on()) return;
     auto &v = g_ring[g_open % kKept].items;
+    if (what[0] == '(' && what[1] == 't') ++where(g_frame).uploads;      // "(texture upload, KB)"
     if (!v.empty() && v.back().what == what) { v.back().n = std::max(v.back().n, n), ++v.back().times; return; }
     v.push_back({what, n, 1});
 }
@@ -140,6 +145,108 @@ static void tellCounts()     // the last four frames'
                         : snprintf(b + k, sizeof b - k, " %.48s(not read)", c.what[i]);
     }
 }
+static int list(char *b, int size, const std::vector<Item> &items)
+{
+    int k = 0;
+    for (const Item &i : items)
+        if (k < size - 120)
+            k += i.n == ~0u ? snprintf(b + k, size - k, " %.60s(?)", i.what) : snprintf(b + k, size - k, " %.60s(%u)", i.what, i.n),
+            k += i.times > 1 ? snprintf(b + k, size - k, "x%u", i.times) : 0;
+    return k;
+}
+// ---- the near misses
+static double nearly()       // ms a submit may take before it is told of; a frame, twice that
+{
+    static const double t = getenv("VKWGPU_NEAR") ? std::max(1.0, atof(getenv("VKWGPU_NEAR"))) : 250;
+    return t;
+}
+// Three lines a second at most, 400 a visit: they go into the page's notes too.
+static bool mayTell()
+{
+    static double since = -1e9;
+    static int n = 0, all = 0, left = 0;
+    const double now = emscripten_get_now();
+    if (now - since > 1000)
+    {
+        if (left) logf(1, "flight: slow: %d more in that second", left);
+        since = now, n = 0, left = 0;
+    }
+    if (all >= 400 || n >= 3) { ++left; return false; }
+    ++n, ++all;
+    return true;
+}
+static int place(char *b, int size, int frame)
+{
+    const Where &w = g_where[frame & 15];
+    if (w.frame != frame) return snprintf(b, size, "?");
+    return snprintf(b, size, "%.0f m up, %.0f m/s, %u bakes, %u uploads", w.heightM, w.speed, w.bakes, w.uploads);
+}
+// Told of a moment later, with how many others came back in the same instant: many when the page (a pause for its memory, another script) or
+// the driver, which ends all that waits when it gives a job up, held the news of them; few when it was this one that took so long.
+static uint64_t g_slow = 0;
+static double g_slowAt = 0;
+static int g_with = 0;
+static void tellSlow()
+{
+    const Flight &f = g_ring[g_slow % kKept];
+    const bool there = g_slow && f.id == g_slow;
+    g_slow = 0;
+    if (!there || !mayTell()) return;
+    char b[1500];
+    int k = f.most - f.least > 20 ? snprintf(b, sizeof b, "flight: slow: #%llu frame %d took %.0f to %.0f ms (the page was busy)", (unsigned long long)f.id, f.frame, f.least, f.most)
+                                  : snprintf(b, sizeof b, "flight: slow: #%llu frame %d took %.0f ms", (unsigned long long)f.id, f.frame, f.most);
+    k += snprintf(b + k, sizeof b - k, ", %d more came back with it; ", g_with);
+    k += place(b + k, (int)sizeof b - k, f.frame);
+    k += snprintf(b + k, sizeof b - k, ":");
+    list(b + k, (int)sizeof b - k, f.items);
+    vkwStep(b);
+}
+// A frame that took long: whose time it was, and the longest submits of it and the one before (which it waits for).
+static void tellFrame(int frame)
+{
+    const Where &w = g_where[frame & 15];
+    if (w.frame != frame || w.wall < 2 * nearly() || !mayTell()) return;
+    const Flight *top[3] = {};
+    double sum = 0;
+    int n = 0;
+    for (const Flight &f : g_ring)
+    {
+        if (!f.id || !f.done || (f.frame != frame && f.frame != frame - 1)) continue;
+        ++n, sum += f.most;
+        const Flight *c = &f;
+        for (const Flight *&t : top)
+            if (c && (!t || c->most > t->most)) std::swap(c, t);
+    }
+    char b[1900];
+    int k = snprintf(b, sizeof b, "flight: slow frame: %d took %.0f ms, the program's own work %.0f, neither that nor its submits %.0f; ", frame, w.wall, w.busy, std::max(w.wall - w.busy - sum, 0.0));
+    k += place(b + k, (int)sizeof b - k, frame);
+    k += snprintf(b + k, sizeof b - k, "; its %d submits and the last frame's %.0f ms, the longest:", n, sum);
+    for (const Flight *t : top)
+        if (t && k < (int)sizeof b - 300)
+        {
+            k += snprintf(b + k, sizeof b - k, " [#%llu %.0f ms:", (unsigned long long)t->id, t->most);
+            k += list(b + k, std::min((int)sizeof b - k, 420), t->items);
+            k += snprintf(b + k, sizeof b - k, "]");
+        }
+    vkwStep(b);
+}
+// A frame is over (commands.cpp, frameTaken)
+static void frameEnds()
+{
+    static double was = 0, slept = 0;
+    double a, z, asleep;
+    vkw_thread(&a, &z, &asleep);
+    const double now = emscripten_get_now();
+    if (on())
+    {
+        tellSlow();
+        Where &w = where(g_frame);
+        w.wall = was > 0 ? now - was : 0, w.busy = std::max(w.wall - (asleep - slept), 0.0);
+        tellFrame(g_frame - 1);        // (its last submits are back by now)
+    }
+    was = now, slept = asleep;
+    ++g_frame;
+}
 // From two before submit `id`, the one that took long or the oldest that is not done
 static void tell(const char *why, uint64_t id)
 {
@@ -153,10 +260,7 @@ static void tell(const char *why, uint64_t id)
         char b[1900];
         int k = snprintf(b, sizeof b, "flight: #%llu frame %d, %.0f ms ago, ", (unsigned long long)id, f.frame, now - f.at);
         k += f.done ? snprintf(b + k, sizeof b - k, "done after %.0f:", f.done - f.at) : snprintf(b + k, sizeof b - k, "NOT DONE:");
-        for (const Item &i : f.items)
-            if (k < (int)sizeof b - 120)
-                k += i.n == ~0u ? snprintf(b + k, sizeof b - k, " %.60s(?)", i.what) : snprintf(b + k, sizeof b - k, " %.60s(%u)", i.what, i.n),
-                k += i.times > 1 ? snprintf(b + k, sizeof b - k, "x%u", i.times) : 0;
+        list(b + k, (int)sizeof b - k, f.items);
         logf(2, "%s", b);
         if (!f.done) vkwStep(b);        // (into the page's notes too: they outlive the page)
     }
@@ -172,7 +276,14 @@ static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
     vkw_wake(0);
     if (f.id != id) return;
     f.done = now;
-    if (now - from > tooLong() && g_told < id) g_told = id, tell("a submit took too long", id);
+    // It ended just now if this thread had been waiting for the news; else at any moment since it last did.
+    double slept, woke, asleep;
+    vkw_thread(&slept, &woke, &asleep);
+    f.most = now - from, f.least = now - slept > 5 ? f.most : std::max(woke - from, 0.0);
+    if (f.most > tooLong() && g_told < id) g_told = id, tell("a submit took too long", id);
+    if (now - g_slowAt < 3) ++g_with;
+    else tellSlow();
+    if (f.least > nearly()) tellSlow(), g_slow = id, g_slowAt = now, g_with = 0;
 }
 // Right after wgpuQueueSubmit
 static void handed()
@@ -216,6 +327,27 @@ static void lost()
 }
 } // namespace flight
 } // namespace vkw
+// While a frame is recorded: the eye's height above the ground, how fast it goes, and how many pieces of the ground were baked.
+extern "C" void vkwWhere(float heightM, float speed, int bakes)
+{
+    if (!vkw::flight::on()) return;
+    auto &w = vkw::flight::where(vkw::flight::g_frame);
+    w.heightM = heightM, w.speed = speed, w.bakes = (uint32_t)bakes;
+}
+// Module._vkw_flight_frame(): what shares a submit, for the last frame that is done
+extern "C" EMSCRIPTEN_KEEPALIVE void vkw_flight_frame()
+{
+    using namespace vkw::flight;
+    for (uint64_t id = g_open > kKept ? g_open - kKept + 1 : 1; id < g_open; ++id)
+    {
+        const Flight &f = g_ring[id % kKept];
+        if (f.id != id || f.frame != g_frame - 2) continue;
+        char b[1500];
+        const int k = snprintf(b, sizeof b, "flight: frame %d #%llu %.1f ms:", f.frame, (unsigned long long)id, f.most);
+        list(b + k, (int)sizeof b - k, f.items);
+        vkw::logf(0, "%s", b);
+    }
+}
 extern "C" EMSCRIPTEN_KEEPALIVE void vkw_flight_lost() { vkw::flight::lost(); }
 extern "C" EMSCRIPTEN_KEEPALIVE void vkw_hang(int bits) { vkw::flight::hang() = (uint32_t)bits; }
 extern "C" EMSCRIPTEN_KEEPALIVE void vkw_per(int n) { vkw::flight::per() = (uint32_t)n; }

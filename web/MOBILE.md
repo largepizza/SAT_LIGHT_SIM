@@ -279,10 +279,16 @@ Nothing is sent. **Graphics the browser took** (the page is hidden, or was withi
 Instance reference no longer exists": Chrome's own graphics process went) are no crash: the page starts itself again over `again.html`, which
 waits until somebody looks and the server answers, and comes back to its place, time, speed and mode (`startOver`, boot.js; `satWhere` and
 `SATLIGHTSIM_RETURN`, SatelliteSimBookmarks.cpp; kept in sessionStorage). What was selected or followed is not kept: the eye stands
-where the camera was. Once only, until a page has run well for 60 s: the second one, and any loss in view, gets the button below.
-A lost graphics device or a full memory shows a page with **Start again**, and the notes then hold 'stopped', which
+where the camera was. **A loss in view** does the same, with "The phone's graphics stopped. Starting again where you were.", but is written down as a crash ('stopped: The graphics device was lost'), and
+the next page keeps the lost one's notes below its own instead of asking (`Diag.follows`). Once only, until a page has run well for 60 s: the second one gets the button below.
+A second lost graphics device or a full memory shows a page with **Start again**, and the notes then hold 'stopped', which
 leaving the page does not overwrite. Tested by crashing a tab (DevTools `Page.crash`) in Chrome on Windows. In
 a frame of another site (itch.io) the browser may refuse the copy: the text is then selected, for its own Copy.
+
+**Near misses.** On a phone the flight recorder (web/vkwgpu/flight.h) writes a line for every submit that took more than 250 ms (`VKWGPU_NEAR=<ms>`), once it is done, and for every frame of more than twice that:
+`flight: slow: #26954 frame 1240 took 640 ms, 0 more came back with it; 5900 m up, 2100 m/s, 11 bakes, 21 uploads: ...` with what was in it; the frame's line has the program's own time, its three longest submits and what was neither.
+"a to b ms (the page was busy)": the news came late, b may be too much. Many that came back with it: the page or the driver held them all, not this one alone. Three lines a second, 400 a visit, in the
+page's notes too. Nothing is measured but the end of each submit, which the recorder always had.
 
 **The test log is whole.** With `test=1` a page keeps the lines it cannot send and sends them later, or its successor in the same tab does, as
 `A (-12.3 s) ...`: so long before they arrived. `page: hidden`, `visible`, `online`, `offline`, `freeze`, `resume` and `pagehide` are among them.
@@ -676,6 +682,37 @@ whole screen written out and read back, 8 bytes a pixel each way (81 MB a frame 
   begin the round anew (a sweep's samples with it). A finished table is the old one bit for bit: `satstats` -> `live.sum`.
 - `sat_rebake` (21,700 groups when the date has moved 7 days) runs in pieces of 2048 in **one** frame: every pass after it counts from the new epoch.
 - `state.satellites.stats_rounds` = [rounds complete, begun anew, their pieces in the last frame that had some, the last rebake's pieces]. `gpu short rest=0`: both in one dispatch, as before.
+
+**The streamed ground** (`phoneGround`; SatelliteSimTerrainClip.cpp, SatelliteSimTerrainRaster.cpp). The S22 was lost at 23:42 on 2026-12-25 on the way down from 414 km, 77 s in, 6 km up: the first submit not done
+held 21 tile uploads, 11 dispatches of `terrain_clip_bake`, `scene_depth_clip`, the drawn ground (257,472 indices five times) and `scene_depth_clip` again. The bakes write the clipmap's textures, and the passes
+behind them read them, in one submit. Which of them stood is not known. Now:
+
+- The tiles' uploads go in submits of six tiles at most, before the bakes (`vkwCutUploads`: a texture upload waits in the queue and goes with the next submit, whatever that holds). A frame of more than 200 ms no longer
+  asks for four times as many tiles in the next.
+- **The bakes**: a submit each, 2048 groups of 8 x 8 texels at most (`kGroundPiece`, an eighth of a level), about 8192 groups a frame (`kGroundMost`). First what came into the windows of the levels that are in use,
+  then the level that is missing, coarse before fine, over two or three frames (`tcBuild_`; its window stays where it was begun, and what the eye moved meanwhile is baked when it is whole). Until then `tcAxU.w` names the next
+  coarser one and the readers use that: never a hole. With nothing baked at all, or five levels and more missing (a jump), a whole level a frame, in eight pieces.
+- A level the eye crosses more than 64 of its 1024 texels of in a frame is given up, and begun again below 32 (it was 512): the strips of all levels together are then no more than a quarter of a level. Before, a fast
+  low flight could bake two whole levels a frame.
+- `scene_depth_clip`'s two dispatches and the drawn ground have submits of their own; the ground is drawn in pieces of six wedges (257,472 indices), its target kept over the cut.
+- `SATLIGHTSIM_GROUND_SHORT=0` in the address or `gpu short ground=0`: as before. 2: small bakes share a submit, up to 2048 groups in it. `state.satellites.ground` in docs/HARNESS.md.
+  The submits cost: 6.3 ms of GPU a frame before, 7.4 now, 7.0 with 2 (Chrome on the PC, a boosted dive from 29 km; two rounds, all alike to 0.1).
+
+What the bake costs: a level is 16,384 groups and 1 - 2 million image writes (one a texel, two from level 3 on), 0.32 ms on an RTX 3070 Ti, 30 - 57 ms on the S22; a piece of 2048 is 0.04 ms there, what a piece of `sat_orbit_near` is (0.037).
+In motion every level whose cell changed bakes a strip of at least one group's width, 128 groups, though one texel came in: 10 - 17 bakes and 1,700 - 5,000 groups a frame between 29 km and 300 m. That is normal
+and not a level baked twice; a margin of eight texels in the readers would make most of them needless.
+
+**What still shares a submit on a phone** (2026-12-26, from `Module._vkw_flight_frame()` in Chrome, which logs what was in each submit of a frame; ms: GPU timestamps of an RTX 3070 Ti, the app as a phone, at 25%, the mean over 60 moving frames):
+
+| Submit | What is in it | ms |
+|---|---|---|
+| the sky's tables | `potato_sky`, `aurora_tab`, `cloud_march_nc_aurora`, `aurora_fill`; `beam_lines`; near a model `mesh_deferred_light` | 0.25 with the aurora in view (414 and 550 km), else 0.04 - 0.08 |
+| the blurs and the sky | `flare_blur_two`, `flare_blur_two_down`, `sat_sky_phone`, `sky_taa_fast` | sky 0.04 - 0.11 (dusk, 6 km); with the bloom's part 0.2 |
+| the screen's pass | the restored background, `sat_point` in up to 7 ranges, stars, planets, `flare_composite`, a model's composite, the UI | 0.15 |
+| the bloom's sources, the glare | `flare_source` / `glare` in 2 - 7 ranges each | in `flare_compute`, 0.09 - 0.22 with everything of the flares |
+| the last piece of the lamps and `phone_list_tail` | `city_sprites` (up to 96 groups), 256 groups that mostly do nothing | not measured by itself |
+| a model near by | `mesh_shadow` and the model's G-buffer | 0.05 |
+| `kessler_fireballs` | one group | not measured by itself |
 
 **Everything that walks the visible list or the satellites on a phone.** The list's length, at the equator at dusk: 205,946 from 35 km, 304,000 from 300 km, 355,000 from 550 km, 512,000 from 2,000 km,
 596,000 from 3,500 km, 1,117,000 from 100,000 km (sea level: 154,920; at 45 deg 118,877, at 70 deg 94,597). The roster: 1,388,617, and 131,072 launch records.

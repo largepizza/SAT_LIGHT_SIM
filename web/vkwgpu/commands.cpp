@@ -86,6 +86,7 @@ bool light()
     return l;
 }
 uint64_t uploaded = 0;
+static uint32_t g_queued = 0;       // uploads since the last submit
 constexpr uint64_t kPiece = 8u << 20;
 void putBuffer(WGPUBuffer b, uint64_t at, const void *p, uint64_t n)
 {
@@ -95,7 +96,7 @@ void putBuffer(WGPUBuffer b, uint64_t at, const void *p, uint64_t n)
 }
 void putTexture(WGPUTexelCopyTextureInfo t, const uint8_t *p, uint64_t n, const WGPUTexelCopyBufferLayout &l, const WGPUExtent3D &ex, uint32_t block)
 {
-    flight::note("(texture upload, KB)", (uint32_t)(n >> 10));
+    flight::note("(texture upload, KB)", (uint32_t)(n >> 10)), ++g_queued;
     const uint64_t layer = (uint64_t)l.bytesPerRow * l.rowsPerImage;
     if (layer * ex.depthOrArrayLayers <= kPiece || n > layer * ex.depthOrArrayLayers || !l.bytesPerRow)
     {
@@ -539,7 +540,7 @@ struct Encoder
             g_pushNew.send(g_push), g_stageNew.send(g_stage);
             if (g_firstSubmitAt <= 0) g_firstSubmitAt = emscripten_get_now();
             wgpuQueueSubmit(queue(), 1, &c);
-            flight::handed();
+            flight::handed(), g_queued = 0;
         }
         wgpuCommandBufferRelease(c);
         any = false;
@@ -1163,7 +1164,11 @@ struct Encoder
             case Op::Apart:
                 if (d.n < 2) apart = d.n != 0;
                 else if (rp) restartPass();
-                else flush();
+                else
+                {
+                    if (d.n == 3 && g_queued) e();
+                    flush();
+                }
                 break;
             case Op::Dispatch:
                 if (apart) flush();
@@ -1441,7 +1446,7 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
 }
 void frameTaken()
 {
-    ++flight::g_frame;
+    flight::frameEnds();
     g_frameBusyMs = g_busyMs, g_busyMs = 0;
     if (g_frameBusyMs > 0) g_gpuEst = g_gpuEst > 0 ? std::min(0.5 * (g_gpuEst + g_frameBusyMs), 1.5 * g_frameBusyMs) : g_frameBusyMs;
 }
@@ -1514,6 +1519,8 @@ void vkCmdDispatch(VkCommandBuffer c, uint32_t x, uint32_t y, uint32_t z) { Cmd 
 extern "C" void vkwApart(VkCommandBuffer c, int on) { c->add(Op::Apart).n = on != 0; }
 // What was recorded so far is one submit, what comes next another; inside a render pass too (its targets are kept over it)
 extern "C" void vkwCut(VkCommandBuffer c) { c->add(Op::Apart).n = 2; }
+// The same where only textures were uploaded since the last one: those wait in the queue and go with the next submit, whatever is in it
+extern "C" void vkwCutUploads(VkCommandBuffer c) { c->add(Op::Apart).n = 3; }
 void vkCmdDispatchIndirect(VkCommandBuffer c, VkBuffer b, VkDeviceSize o) { ++c->points; Cmd &d = c->add(Op::DispatchIndirect); d.a = b, d.u[0] = o; ++c->draws; }
 void vkCmdCopyBuffer(VkCommandBuffer c, VkBuffer s, VkBuffer t, uint32_t n, const VkBufferCopy *r)
 {

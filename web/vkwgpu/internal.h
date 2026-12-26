@@ -28,6 +28,7 @@ extern "C" int vkw_paced(void);          // the app's own frames run at an inter
 extern "C" void vkw_sleep(double ms);    // let the page run until vkw_wake, or for so long
 extern "C" void vkw_wake(int idle);      // from a callback: main() may look again; idle: the GPU has nothing left
 extern "C" double vkw_suspended_ms(void);
+extern "C" void vkw_thread(double *slept, double *woke, double *asleep);
 extern "C" int vkw_gpu_mb(void);
 WGPUStringView sv(const char *s);
 WGPUStringView sv(const std::string &s);

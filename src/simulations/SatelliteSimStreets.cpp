@@ -675,7 +675,7 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
     const double sunAlt = std::asin(std::clamp((double)sunDirENU.w, -1.0, 1.0));
     const bool dusk = sunAlt - std::acos(6371000.0 / (6371000.0 + std::max((double)obsHeightOffset, 0.0))) < glm::radians(6.0);
     const double nowT = glfwGetTime();
-    const int more = stLastT > 0.0 && nowT - stLastT > 0.2 ? 4 : 1;
+    const int more = stLastT > 0.0 && nowT - stLastT > 0.2 && !phoneGround() ? 4 : 1;
     stLastT = nowT;
     std::vector<StTile> got;
     {
@@ -731,6 +731,8 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
         }
         open(near ? openN : openL, near ? stNearImg : stLightImg);
         vkCmdCopyBufferToImage(cmd, a.buf, near ? stNearImg : stLightImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, (uint32_t)mips, c);
+        if (++phoneShort_.groundUploads % 6 == 0)
+            phoneGroundCut(cmd);
     }
     if (openL) stBarrier(cmd, stLightImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
     if (openN) stBarrier(cmd, stNearImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);

@@ -3848,6 +3848,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             ensureTerrainRasterTarget(ctx, (uint32_t)(cpNow.skyScreenW + 0.5f), (uint32_t)(cpNow.skyScreenH + 0.5f));
     }
     recordTerrainClip(cmd, ctx, obsDir, *static_cast<const GpuCloudParams *>((const void *)cloudParamsMapped));
+    phoneSayWhere();
     if ((debugDisableMask & 1024u) == 0u)
     {
         sceneDepthHoldsNoSurface = false;
@@ -3965,6 +3966,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, sceneDepthPipeLayout, 1, 1, &tcSet, 0, nullptr);
             }
             vkCmdPushConstants(cmd, sceneDepthPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(qpc), &qpc);
+            phoneApart(cmd, true); // (a submit each, until behind the half-res pass)
             if (!depthStill)
                 vkCmdDispatch(cmd, 1, 1, 1);
             {
@@ -4060,6 +4062,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                            0, sizeof(dpc), &dpc);
         if (!depthStill)
             vkCmdDispatch(cmd, (halfW + 15) / 16, (halfH + 15) / 16, 1);
+        phoneApart(cmd, false);
 
         // Post-dispatch: GENERAL → SHADER_READ_ONLY_OPTIMAL. dstStage covers BOTH consumer kinds —
         // cloud_march.comp (compute, later this call) and sat_sky.frag / the point draws

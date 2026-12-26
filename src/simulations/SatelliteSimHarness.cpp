@@ -674,6 +674,10 @@ json SatelliteSim::harnessStateJson()
                        {"short", {phoneShort_.on ? 1 : 0, phoneShort_.nearPieces, phoneShort_.orbitPieces, phoneShort_.flarePieces}},
                        // the passes behind them: on, the pieces of the city lamps, of glare_cluster and of water_points
                        {"rest", {phoneShort_.rest ? 1 : 0, phoneShort_.cityPieces, phoneShort_.glarePieces, phoneShort_.waterPieces}},
+                       // the streamed ground's: on, the bakes' pieces, their groups, tiles uploaded, the drawn ground's submits, the most groups in a
+                       // frame since `gpu short`, the level being baked whole + 1 (0: none)
+                       {"ground", {(uint32_t)phoneShort_.ground, phoneShort_.groundPieces, phoneShort_.groundGroups, phoneShort_.groundUploads, phoneShort_.groundDraws,
+                                   phoneShort_.groundMost, (uint32_t)(tcBuild_ + 1)}},
                        // the lights mirrored in water: their points (some frames ago), pieces
                        {"water", {phoneNear_.back && phoneShort_.waterPieces > 0 ? phoneNear_.back[16] : 0u, phoneShort_.waterPieces}},
                        // the visible list: the length its pieces are for, the longest and the most entries a piece of glare_cluster and of water_points
@@ -8272,11 +8276,13 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         {
             const std::string how = lower(pos(1));
             if (how != "on" && how != "off" && !how.empty())
-                fail("gpu short: [on|off] [bound=0|1] [rest=0|1] [draws=0|1|2] [second=0|1|2|-1] [hold=<ms>]");
+                fail("gpu short: [on|off] [bound=0|1] [rest=0|1] [ground=0|1|2] [draws=0|1|2] [second=0|1|2|-1] [hold=<ms>]");
             if (!how.empty())
                 phoneShort_.on = how == "on";
             phoneShort_.bound = c.num("bound", phoneShort_.bound ? 1 : 0) != 0;
             phoneShort_.rest = c.num("rest", phoneShort_.rest ? 1 : 0) != 0;
+            phoneShort_.ground = std::clamp((int)c.num("ground", phoneShort_.ground), 0, 2);
+            phoneShort_.groundMost = 0;
             phoneShort_.holdMs = std::clamp((float)c.num("hold", phoneShort_.holdMs), 0.0f, 1000.0f);
             phoneShort_.draws = std::clamp((int)c.num("draws", phoneShort_.draws), 0, 2);
             phoneRes_.second = std::clamp((int)c.num("second", phoneRes_.second), -1, 2);

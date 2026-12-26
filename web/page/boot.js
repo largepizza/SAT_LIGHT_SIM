@@ -45,7 +45,9 @@ const oneCopy = async () => {
 };
 (async () => {
   if (await oneCopy()) return;
-  await Diag.ask();       // (page/diag.js: what became of the last visit, if it did not end well)
+  // (page/diag.js: what became of the last visit, if it did not end well. One that goes on by itself asks nothing: startOver)
+  const goesOn = (() => { try { return JSON.parse(sessionStorage.getItem('return')); } catch { return null; } })();
+  if (goesOn) Diag.follows(goesOn.why); else await Diag.ask();
   Diag.begin();
   const q = new URLSearchParams(location.search), note = document.getElementById('note'), canvas = document.getElementById('canvas');
   const test = q.has('test') || q.has('earthtest') || q.has('lab');
@@ -122,16 +124,19 @@ const oneCopy = async () => {
       await nap(Math.min(500 << i, 4000));
     }
   };
-  // A browser takes the graphics from a page nobody looks at, or drops them with its own graphics process: no fault of the app's, and nobody
-  // was asked. The page starts anew by itself, back to its place, time and mode. Once: another needs 60 s of good running first.
+  // The graphics are lost: the page starts anew by itself, back to its place, time and mode. Once: another needs 60 s of good running first,
+  // else the button (fail). aside: the browser took them from a page nobody looked at, or dropped them with its own graphics process, no
+  // fault of the app's; otherwise it is a crash, and is written down as one.
   // -> false: not now
-  const startOver = m => {
+  const startOver = (m, aside) => {
     if (q.has('cmds') || kept.get('restarted')) return false;
     let where = mode === undefined ? {} : { mode };
     try { if (window.Module?.vkwStarted) where = JSON.parse(Module.webFiles.text(Module._satWhere())); } catch (e) { console.warn('where the app was is not known: ' + e.message); }
+    where.why = aside ? 'The browser has put the graphics away.' : `The ${Sat.phone ? "phone's " : ''}graphics stopped.`;
     if (!kept.set('restarted', 1) || !kept.set('return', where)) return false;
-    said = true, note.hidden = false, note.className = '', note.textContent = 'The browser has put the graphics away. Starting again.';
-    Diag.step(`put aside: the browser took the graphics (${m}), frame ${frames()}, ${document.hidden ? 'hidden' : 'in view'}: starting again`);
+    said = true, note.hidden = false, note.className = '', note.textContent = `${where.why} Starting again${where.dir ? ' where you were' : ''}.`;
+    if (aside) Diag.step(`put aside: the browser took the graphics (${m}), frame ${frames()}, ${document.hidden ? 'hidden' : 'in view'}: starting again`);
+    else Diag.step(`stopped: The graphics device was lost: ${m}; frame ${frames()}: starting again`), Diag.state('stopped');
     Promise.race([test ? flushLog() : 0, nap(800)]).then(() => { keepLog(); location.replace('again.html' + location.search); });
     return true;
   };
@@ -215,7 +220,7 @@ const oneCopy = async () => {
   device.lost.then(i => {
     window.vkwLost = true; window.Module?._vkw_flight_lost?.();
     // (within two frames of a return: they may be handed over before the browser says so)
-    if ((document.hidden || frames() - turned <= 2 || /external Instance/.test(i.message)) && startOver(i.message)) return;
+    if (startOver(i.message, document.hidden || frames() - turned <= 2 || /external Instance/.test(i.message))) return;
     fail('The graphics device was lost: ' + i.message, true);
   });
   window.__gpuErrors = () => nErr;

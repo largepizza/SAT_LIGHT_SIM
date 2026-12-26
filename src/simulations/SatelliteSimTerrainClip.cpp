@@ -367,6 +367,7 @@ void SatelliteSim::destroyTerrainClip(VulkanContext &ctx)
 void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, const glm::vec3 &obsDirF, const GpuCloudParams &cp)
 {
     tcBakedTexels = 0;
+    phoneShort_.groundPieces = phoneShort_.groundGroups = phoneShort_.groundUploads = phoneShort_.groundDraws = 0;
     if (!tcSupported || !tcUboMapped)
         return;
     if (const bool want = groundWanted(); want != tcGroundHeld_)
@@ -404,6 +405,7 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
             if (tcWinValid[j])
                 tcDirty[j] = {true, tcWinX[j], tcWinY[j], tcWinX[j] + kTcN, tcWinY[j] + kTcN};
         tcPhoneBake_ = TcDirty{};
+        tcBuild_ = -1;
     }
 #endif
     if (reset)
@@ -423,6 +425,7 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         for (TcDirty &d : tcDirty)
             d = TcDirty{};
         tcPhoneBake_ = TcDirty{};
+        tcBuild_ = -1;
 #endif
     }
     const double ox = R * glm::dot(up, tcAxE), oy = R * glm::dot(up, tcAxN), oz = R * glm::dot(up, tcAxU);
@@ -473,8 +476,10 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         u.level[j] = glm::vec4((float)(((cellX[j] % kTcN) + kTcN) % kTcN), (float)(((cellY[j] % kTcN) + kTcN) % kTcN),
                                (float)(ox / texel - fx), (float)(oy / texel - fy));
         u.cell[j] = glm::ivec4((int)cellX[j], (int)cellY[j], 0, 0);
-        // (A level the observer crosses half of in a frame is not kept.)
-        if (moved / texel >= 0.5 * kTcN)
+        // (A level the observer crosses half of in a frame is not kept. In short pieces, a sixteenth of one, and none is begun
+        // at more than half of that: what comes into all levels in a frame is then a quarter of a level at most.)
+        const double crossed = !phoneGround() || j == kTcLevels - 1 ? 0.5 * kTcN : tcWinValid[j] || j == tcBuild_ ? kTcN / 16.0 : kTcN / 32.0;
+        if (moved / texel >= crossed)
         {
             tcWinValid[j] = false;
             finest = std::max(finest, std::min(j + 1, kTcLevels - 1));
@@ -493,8 +498,34 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
 #endif
     // A phone bakes one whole level a frame, the coarsest that is missing first; until the last one is there the ground is
     // read from the levels that are.
+    // In short pieces (phoneGround) it takes some frames: tcBuild_, whose window stays where it was begun until it is whole.
     int whole = -1, ready = finest;
-    if (phone::active())
+    const bool pieces = phoneGround();
+    bool none = pieces;     // nothing to stand on yet: the coarsest in one frame
+    if (pieces)
+    {
+        for (int j = kTcLevels - 1; j >= finest && whole < 0; --j)
+            if (const bool lies = std::abs(cellX[j] - kTcN / 2 - tcWinX[j]) < kTcN / 2 && std::abs(cellY[j] - kTcN / 2 - tcWinY[j]) < kTcN / 2; !tcWinValid[j] || !lies)
+            {
+                whole = j;
+                if (tcBuild_ != j || !lies)
+                {
+                    tcBuild_ = j, tcBuildRows_ = 0;
+                    tcWinX[j] = cellX[j] - kTcN / 2, tcWinY[j] = cellY[j] - kTcN / 2;
+                    tcDirty[j] = TcDirty{};     // (the tiles that come while it is baked count again)
+                    if (tcPhoneLevel_ == j)
+                        tcPhoneBake_ = TcDirty{};
+                }
+                tcWinValid[j] = false;
+            }
+            else
+                none = false;
+        if (whole < 0)
+            tcBuild_ = -1;
+        ready = whole < 0 ? finest : std::min(whole + 1, kTcLevels - 1);     // (whole itself once its last rows are in, below)
+        u.axU.w = (float)ready;
+    }
+    else if (phone::active())
     {
         for (int j = kTcLevels - 1; j >= finest && whole < 0; --j)
             if (!tcWinValid[j] || std::abs(cellX[j] - kTcN / 2 - tcWinX[j]) >= kTcN || std::abs(cellY[j] - kTcN / 2 - tcWinY[j]) >= kTcN)
@@ -515,6 +546,8 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
     }
 
     bool bound = false;
+    const bool together = pieces && phoneShort_.ground == 2;
+    uint32_t held = 0;      // together: groups in the submit so far
     TerrainClipBakePC pc{};
     pc.obsECEFDir = glm::vec4(glm::vec3(up), 0.0f);
     auto bake = [&](int j, int64_t x0, int64_t y0, int64_t w, int64_t h)
@@ -527,12 +560,63 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, tcBakePipeLayout, 0, 1, &tcBakeSet, 0, nullptr);
             bound = true;
         }
-        pc.rect = glm::ivec4((int)x0, (int)y0, (int)w, (int)h);
         pc.lvl = glm::ivec4(j, 0, 0, 0);
-        vkCmdPushConstants(cmd, tcBakePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-        vkCmdDispatch(cmd, (uint32_t)((w + 7) / 8), (uint32_t)((h + 7) / 8), 1);
         tcBakedTexels += (uint32_t)(w * h);
+        const int64_t across = (w + 7) / 8, rows = pieces ? std::max<int64_t>((int64_t)kGroundPiece / across, 1) * 8 : h;
+        if (!together)
+            phoneApart(cmd, true);
+        for (; h > 0; y0 += rows, h -= rows)
+        {
+            const int64_t now = std::min(h, rows);
+            const uint32_t groups = (uint32_t)(across * ((now + 7) / 8));
+            if (together && held != 0 && held + groups > kGroundPiece)
+                phoneDrawCut(cmd), held = 0;
+            held += groups;
+            pc.rect = glm::ivec4((int)x0, (int)y0, (int)w, (int)now);
+            vkCmdPushConstants(cmd, tcBakePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+            vkCmdDispatch(cmd, (uint32_t)across, (uint32_t)((now + 7) / 8), 1);
+            ++phoneShort_.groundPieces;
+            phoneShort_.groundGroups += groups;
+        }
+        if (!together)
+            phoneApart(cmd, false);
     };
+    // What came into a level's window since it was baked: the columns over the whole height, then the rows over the columns kept.
+    const auto strips = [&](int j)
+    {
+        const int64_t N = kTcN, x0 = cellX[j] - N / 2, y0 = cellY[j] - N / 2;
+        const int64_t dx = x0 - tcWinX[j], dy = y0 - tcWinY[j];
+        if (dx > 0) bake(j, tcWinX[j] + N, y0, dx, N);
+        if (dx < 0) bake(j, x0, y0, -dx, N);
+        const int64_t kx0 = std::max(x0, tcWinX[j]), kw = N - std::abs(dx);
+        if (dy > 0) bake(j, kx0, tcWinY[j] + N, kw, dy);
+        if (dy < 0) bake(j, kx0, y0, kw, -dy);
+        tcWinX[j] = x0;
+        tcWinY[j] = y0;
+    };
+    if (pieces)
+    {
+        phoneGroundCut(cmd);    // (the tiles just uploaded)
+        for (int j = finest; j < kTcLevels; ++j)
+            if (tcWinValid[j])
+                strips(j);
+        if (whole >= 0)
+        {
+            const int left = (int)kGroundMost - (int)phoneShort_.groundGroups;
+            // (The ground much coarser than it should be, after a jump: a level a frame, in as many pieces.)
+            const int rows = none || whole - finest >= 4 ? kTcN : std::max(left, (int)kGroundPiece) / (kTcN / 8) * 8;
+            bake(whole, tcWinX[whole], tcWinY[whole] + tcBuildRows_, kTcN, std::min(rows, kTcN - tcBuildRows_));
+            tcBuildRows_ += rows;
+            if (tcBuildRows_ >= kTcN)
+            {
+                tcWinValid[whole] = true;
+                tcBuild_ = -1;
+                strips(whole);
+                static_cast<GpuTerrainClip *>(tcUboMapped)->axU.w = (float)whole;
+            }
+        }
+    }
+    else
     for (int j = finest; j < kTcLevels; ++j)
     {
         const int64_t N = kTcN, x0 = cellX[j] - N / 2, y0 = cellY[j] - N / 2;
@@ -553,12 +637,7 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         }
         else
         {
-            // The columns that came in, over the whole height; then the rows that came in, over the columns kept.
-            if (dx > 0) bake(j, tcWinX[j] + N, y0, dx, N);
-            if (dx < 0) bake(j, x0, y0, -dx, N);
-            const int64_t kx0 = std::max(x0, tcWinX[j]), kw = N - std::abs(dx);
-            if (dy > 0) bake(j, kx0, tcWinY[j] + N, kw, dy);
-            if (dy < 0) bake(j, kx0, y0, kw, -dy);
+            strips(j);
         }
         tcWinValid[j] = true;
         tcWinX[j] = x0;
@@ -572,18 +651,22 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
     const uint32_t most = phone::active() ? 0u : 3u * kTcN * kTcN;
     if (bound)
         ++tcBakesDone_;
-    if (phone::active() && tcBakedTexels < kTcN * kTcN / 12)
+    if (phone::active() && (pieces ? phoneShort_.groundGroups + kTcN * kTcN / 6 / 64 <= kGroundMost : tcBakedTexels < kTcN * kTcN / 12))
     {
         TcDirty &b = tcPhoneBake_;
         for (int n = 0; n < kTcLevels && !b.any; ++n)
         {
             const int j = (first + n) % kTcLevels;
+            if (pieces && j >= finest && !tcWinValid[j])
+                continue;       // (being baked whole: what came meanwhile is for afterwards)
             if (tcDirty[j].any && j >= finest)
                 b = tcDirty[j], tcPhoneLevel_ = j, tcDirtyNext = j + 1;
             else if (tcDirty[j].any)
                 tcWinValid[j] = false;   // (a level not in use is baked whole when it comes back)
             tcDirty[j] = TcDirty{};
         }
+        if (pieces && b.any && !tcWinValid[tcPhoneLevel_])
+            b = TcDirty{};      // (crossed too fast since: it is baked whole)
         if (b.any && tcPhoneLevel_ >= finest)
         {
             const int j = tcPhoneLevel_;
@@ -615,6 +698,9 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
             tcWinValid[j] = false;
     }
 #endif
+    phoneShort_.groundMost = std::max(phoneShort_.groundMost, phoneShort_.groundGroups);
+    if (together && held != 0)
+        phoneDrawCut(cmd);
     if (bound)
         ++tcBakes;
     if (bound)

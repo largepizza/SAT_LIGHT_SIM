@@ -63,6 +63,7 @@
     for (const [k, v] of Object.entries(d)) l.push(`${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`);
     l.push('steps (seconds, step, MB: program / files / graphics / page):');
     for (const [ms, what, a, b, c, e] of t.steps) l.push(`${(ms / 1000).toFixed(1).padStart(6)}  ${what}  ${a}/${b}/${c}/${e}`);
+    if (t.after) l.push('', 'the visit before this one, which it goes on from: ' + t.after);
     return l.join('\n');
   }
   // The panel, before anything is loaded: resolves when the visitor has chosen.
@@ -95,6 +96,8 @@
     });
   };
   // From here on this visit writes its own.
+  // This visit goes on where the last one lost the graphics (boot.js, startOver): nobody is asked, but its notes stay, below this one's.
+  Diag.follows = why => { if (last) trail.after = `${why || ''}\n${text({ ...last, after: '' }, lastNow)}`.slice(0, 30000); };
   Diag.begin = () => {
     written = true;
     trail.safe = Sat.safe, trail.phone = Sat.phone;

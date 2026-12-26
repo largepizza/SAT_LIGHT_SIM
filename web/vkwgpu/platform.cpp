@@ -72,12 +72,19 @@ EM_ASYNC_JS(void, vkw_paced_frame_js, (double ms, double hold), {
 // handler in that gap took itself for main().
 static int suspended = 0;
 static double suspendedMs = 0;      // since the last vkw_suspended_ms: the rest of a frame is this thread's own work
+// News of the GPU reaches this thread only while it is suspended: since when it is (or was last), when it last came back from it, and how
+// long it has been so altogether (flight.h: whether a submit was long, or only its news was late).
+static double sleptAt = 0, wokeAt = 0, sleptMs = 0;
 struct Suspend
 {
     double t0 = emscripten_get_now();
-    Suspend() { ++suspended; }
-    ~Suspend() { --suspended, suspendedMs += emscripten_get_now() - t0; }
+    Suspend() { if (!suspended++) sleptAt = t0; }
+    ~Suspend() { const double t = emscripten_get_now(); if (!--suspended) wokeAt = t, sleptMs += t - t0; suspendedMs += t - t0; }
 };
+extern "C" void vkw_thread(double *slept, double *woke, double *asleep)
+{
+    *slept = sleptAt, *woke = wokeAt, *asleep = sleptMs + (suspended ? emscripten_get_now() - sleptAt : 0);
+}
 extern "C" double vkw_suspended_ms() { const double ms = suspendedMs; suspendedMs = 0; return ms; }
 extern "C" void vkw_sleep(double ms) { Suspend s; vkw_sleep_js(ms); }
 extern "C" void vkw_wake(int idle) { vkw_wake_js(idle); }

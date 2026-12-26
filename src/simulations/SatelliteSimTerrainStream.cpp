@@ -390,7 +390,7 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
     }
 
     // (Limits are per frame: at a few frames a second the tiles would take minutes, and a longer frame is not felt.)
-    const int more = tsLastValid && glfwGetTime() - tsLastT > 0.2 ? 4 : 1;
+    const int more = tsLastValid && glfwGetTime() - tsLastT > 0.2 && !phoneGround() ? 4 : 1;     // (a phone: a slow frame is no reason for a longer one)
     // Arrived bytes to the decoder.
     for (int n = 0; n < 2 * kInFlight * more; ++n)
     {
@@ -474,6 +474,8 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
         c.imageOffset = {(si % kTsTiles) * kTile, (si / kTsTiles) * kTile, 0};
         c.imageExtent = {(uint32_t)kTile, (uint32_t)kTile, 1};
         vkCmdCopyBufferToImage(cmd, a.buf, tsImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        if (++phoneShort_.groundUploads % 6 == 0)
+            phoneGroundCut(cmd);
 
         // What it changes in the clipmap: its footprint and the 24-pixel blend round it, in the anchor's plane, for every
         // level that reads this zoom or falls back to it.

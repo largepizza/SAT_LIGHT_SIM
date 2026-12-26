@@ -9,9 +9,9 @@ const q = new URLSearchParams(location.search), nap = ms => new Promise(r => set
 let left = +(q.get('wait') || 6), back = null;
 q.delete('wait');
 try { back = JSON.parse(sessionStorage.getItem('return')); } catch { /* no storage */ }     // (boot.js, startOver)
-const why = back ? 'The browser has put the graphics away. ' : '';
+const why = back ? (back.why || '') + ' ' : '';
 (async () => {
-  for (; left > 0; left--) { say(`${why}${back?.dir ? 'Back to where you were' : 'Starting again'} in ${left} s…`); await nap(1000); }
+  for (; left > 0; left--) { say(`${why}Starting again${back?.dir ? ' where you were' : ''} in ${left} s…`); await nap(1000); }
   for (;;) {
     while (document.hidden) await nap(200);
     if (await fetch('again.html', { cache: 'no-store' }).then(r => r.ok, () => false)) break;

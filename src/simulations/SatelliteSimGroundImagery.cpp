@@ -374,7 +374,7 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
                               (float)(R * cosLat / K));
     }
     const double nowT = glfwGetTime();
-    const int more = giLastT > 0.0 && nowT - giLastT > 0.2 ? 4 : 1;
+    const int more = giLastT > 0.0 && nowT - giLastT > 0.2 && !phoneGround() ? 4 : 1;
     giLastT = nowT;
     std::vector<GiTile> got;
     {
@@ -428,6 +428,8 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
             off += (VkDeviceSize)N * N * (giBlocks ? 1 : 4);
         }
         vkCmdCopyBufferToImage(cmd, a.buf, giImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kMips, c);
+        if (++phoneShort_.groundUploads % 6 == 0)
+            phoneGroundCut(cmd);
     }
     if (open)
         giBarrier(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);

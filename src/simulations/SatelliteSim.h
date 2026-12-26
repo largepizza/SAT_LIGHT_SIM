@@ -5893,7 +5893,22 @@ private:
         int draws = 1;                      // SATLIGHTSIM_DRAW_RANGES, `gpu short draws=`: the list's draws 0 indirect, 1 in ranges, 2 a submit each
         float holdMs = 0.0f;                // a test's (`gpu short hold=<ms>`): no frame shorter than this
         double heldAt = 0.0;
+        // The streamed ground the same way (phoneGround): uploads, bakes, the drawn ground and its depth in submits of their own, and no more
+        // than kGroundMost groups of bakes a frame. SATLIGHTSIM_GROUND_SHORT=0, `gpu short ground=0`: one submit, as many as there are;
+        // 2: small bakes share a submit, up to kGroundPiece groups in it (a submit costs the S22 0.45 ms).
+        int ground = 1;
+        uint32_t groundPieces = 0, groundGroups = 0, groundUploads = 0, groundDraws = 0; // of the last frame
+        uint32_t groundMost = 0;            // the most groups in one frame since `gpu short`
     } phoneShort_;
+    static constexpr uint32_t kGroundPiece = 2048, kGroundMost = 8192; // groups of 8 x 8 texels: an eighth of a level, half of one
+    int tcBuild_ = -1, tcBuildRows_ = 0;    // the level a phone is baking whole, over some frames, and how far it is
+    glm::dvec3 phoneEyeWas_{0.0};           // for the recorder (phoneSayWhere)
+    double phoneEyeAt_ = 0.0;
+    bool phoneGround() const;
+    void phoneGroundCut(VkCommandBuffer cmd) const;     // after some uploads
+    void phoneApart(VkCommandBuffer cmd, bool on) const; // the ground's dispatches between these: a submit each
+    void phoneDrawCut(VkCommandBuffer cmd) const;
+    void phoneSayWhere();
     uint32_t nearBound(uint32_t serial) const;
     // What reads or adds to the visible list after sat_flare (city lamps, flares, glare, the points in water), the same way: none of it shares
     // a submit with the rest, and no compute piece is longer than these.

@@ -546,6 +546,8 @@ void SatelliteSim::createPhoneNear(VulkanContext &ctx)
     phoneShort_.bound = !bs || std::atoi(bs) != 0;
     const char *rs = std::getenv("SATLIGHTSIM_REST_SHORT");
     phoneShort_.rest = !rs || std::atoi(rs) != 0;
+    const char *gs = std::getenv("SATLIGHTSIM_GROUND_SHORT");
+    phoneShort_.ground = gs ? std::clamp(std::atoi(gs), 0, 2) : 1;
     if (const char *ds = std::getenv("SATLIGHTSIM_DRAW_RANGES"))
         phoneShort_.draws = std::clamp(std::atoi(ds), 0, 2);
     if (const char *ss = std::getenv("SATLIGHTSIM_SECOND_FRAME"))
@@ -730,9 +732,13 @@ void SatelliteSim::destroyPhoneNear(VkDevice device)
 #ifdef __EMSCRIPTEN__
 extern "C" void vkwApart(VkCommandBuffer c, int on); // web/vkwgpu/commands.cpp
 extern "C" void vkwCut(VkCommandBuffer c);
+extern "C" void vkwCutUploads(VkCommandBuffer c);
+extern "C" void vkwWhere(float heightM, float speed, int bakes); // web/vkwgpu/flight.h
 #else
 static void vkwApart(VkCommandBuffer, int) {}
 static void vkwCut(VkCommandBuffer) {}
+static void vkwCutUploads(VkCommandBuffer) {}
+static void vkwWhere(float, float, int) {}
 #endif
 
 // `groups` in direct dispatches of at most `piece`, each with a submit to itself; `start` (a field of pc) is the piece's first thread.
@@ -756,6 +762,37 @@ void SatelliteSim::phoneCut(VkCommandBuffer cmd) const
 {
     if (phoneRest())
         vkwCut(cmd);
+}
+
+// The streamed ground's: SatelliteSimTerrainClip.cpp, web/MOBILE.md "Short dispatches".
+bool SatelliteSim::phoneGround() const { return phone::active() && phoneShort_.ground != 0; }
+void SatelliteSim::phoneGroundCut(VkCommandBuffer cmd) const
+{
+    if (phoneGround())
+        vkwCutUploads(cmd);
+}
+void SatelliteSim::phoneApart(VkCommandBuffer cmd, bool on) const
+{
+    if (phoneGround())
+        vkwApart(cmd, on ? 1 : 0);
+}
+void SatelliteSim::phoneDrawCut(VkCommandBuffer cmd) const
+{
+    if (phoneGround())
+        vkwCut(cmd);
+}
+
+// For the flight recorder, whose lines on slow submits say where the app was: once a frame, when the ground's bakes are known.
+void SatelliteSim::phoneSayWhere()
+{
+    if (!phone::active())
+        return;
+    const double now = nowS(), R = satphot::kEarthRadiusM;
+    const glm::dvec3 eye = glm::normalize(glm::dvec3(obsDir)) * (R + camEyeAltM());
+    const double dt = now - phoneEyeAt_;
+    const float speed = phoneEyeAt_ > 0.0 && dt > 1e-4 ? (float)(glm::length(eye - phoneEyeWas_) / dt) : 0.0f;
+    phoneEyeWas_ = eye, phoneEyeAt_ = now;
+    vkwWhere((float)camEyeAltM() - (tcGroundHeld_ ? (float)obsTerrainH : 0.0f), speed, (int)phoneShort_.groundPieces);
 }
 
 // How long the visible list can be in this frame: its length is known from some frames ago, an eighth is added. When that says nothing (a list
