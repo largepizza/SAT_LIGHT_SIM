@@ -5672,6 +5672,14 @@ private:
     } phoneRes_;
     void updatePhoneResolution();
     void phoneDefaults();            // before the settings load: what a phone starts with where the file says nothing
+    // Prototypes: the View page's switches, off by default (settings phone.proto_*, env SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams).
+    // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
+    bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false;
+    // The ones that do something: only they have a switch (1 plumes, 2 clouds, 4 beams), and with none there is no "Prototypes" on the View page.
+    static constexpr uint32_t kPhoneProtoReady = 0u;
+    void phoneProtoStart();          // after the settings load: the env, or all off where the last visit lost the graphics
+    std::string phoneProtoOn() const; // the ones that are on: "plumes+beams"
+    std::string phoneProtoSay_;      // that they were switched off: said once the start is over
     float phoneGpuMs() const;        // this frame's GPU time: the timers', or a browser's submit-to-done time
     // The sunlit ground drawn black (a driver's fault somewhere in the terrain's chain) is given up in two steps: 1 the
     // relief (the day and night maps on a smooth Earth), 2 Potato's own sky. Read from the exposure meter's copy.
@@ -8115,6 +8123,8 @@ private:
     // Tier gating (2026-10-29): the Weather window and its Settings tab are greyed out without the volumetric
     // clouds (Planetarium, Potato): storms, rain, fog and the radar are all drawn by them.
     bool weatherUnavailable() const { return cloudsV2Off(); }
+    // A phone has no way into Weather (the menu, Settings and its search, the key) until its clouds are switched on.
+    bool weatherHidden() const { return phone::active() && !phoneProtoClouds; }
     // The Potato sky (knockout 262144): no meshes, no cloud composite, no dust / plume list.
     bool potatoSkyOn() const { return (debugDisableMask & 262144u) != 0u; }
     // SKY_LITE (Planetarium until 2026-12-23) or Potato: no env probes (kNoEnvBits), no procedural ground.
@@ -8128,6 +8138,8 @@ private:
     // plume pass was 9.9 ms of Planetarium's 13.5-ms frame). The rocket's point, its 3D model, its flame's Gaussians and
     // its engine light are drawn there: none of them reads the plume.
     bool launchPlumesDrawn() const { return !lightSkyOn() && !cloudlessOn(); }
+    // How a twilight launch is watched: from further back, for its sunlit exhaust, where one is drawn; else beside the pad.
+    double twilightWatchS() const { return launchPlumesDrawn() || phoneProtoPlumes ? kWatchTwilightS : kWatchLiftoffS; }
     // Both cloud marches knocked out: a graphics mode without clouds (Planetarium, Potato), not the Performance tab's
     // single knockout (32768 alone, which leaves the flat stand-in and the plumes).
     bool cloudlessOn() const { return (debugDisableMask & (32768u | 16384u)) == (32768u | 16384u); }

@@ -12853,7 +12853,7 @@ void SatelliteSim::buildLaunchSettingsSection(const UIInput &inp, UIRenderer &ui
                  tx(Txt::TipARocketsExhaustHighUpLit)))
     {
         if (launchGoToNextWhen(why, 1))
-            launchWatchKey(launchFocusKey, kWatchTwilightS, why);
+            launchWatchKey(launchFocusKey, phone::active() ? twilightWatchS() : kWatchTwilightS, why);
         snprintf(kUiMsg, sizeof(kUiMsg), "%s", why.c_str());
     }
     if (uiButton(inp, ui, "LaunchCatch", 0, tx(Txt::BtnWatchAStarshipCatch), tx(Txt::TipAStarshipShipInItsLanding)))

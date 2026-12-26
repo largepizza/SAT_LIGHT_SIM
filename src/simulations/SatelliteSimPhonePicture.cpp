@@ -40,6 +40,47 @@ void SatelliteSim::phoneDefaults()
     camera.fovYDeg = 60.0f; // the shorter side's
 }
 
+// ─── Prototypes ──────────────────────────────────────────────────────────────
+std::string SatelliteSim::phoneProtoOn() const
+{
+    std::string s;
+    for (const auto &[on, name] : {std::pair{phoneProtoPlumes, "plumes"}, std::pair{phoneProtoClouds, "clouds"}, std::pair{phoneProtoBeams, "beams"}})
+        if (on)
+            s += (s.empty() ? "" : "+") + std::string(name);
+    return s;
+}
+
+// A page that starts anew says how the last one ended (web/page/boot.js): SATLIGHTSIM_PHONE_PROTO_LOST when its graphics stopped or it
+// died in view, SATLIGHTSIM_RETURN with the switches as they were (the settings may be some seconds older).
+void SatelliteSim::phoneProtoStart()
+{
+    if (!phone::active())
+        return;
+    const auto take = [this](const std::string &s) {
+        phoneProtoPlumes = s.find("plumes") != std::string::npos;
+        phoneProtoClouds = s.find("clouds") != std::string::npos;
+        phoneProtoBeams = s.find("beams") != std::string::npos;
+    };
+    if (const char *e = std::getenv("SATLIGHTSIM_PHONE_PROTO"))
+        take(e);
+    if (const char *e = std::getenv("SATLIGHTSIM_RETURN"))
+        if (const nlohmann::json j = nlohmann::json::parse(e, nullptr, false); j.is_object() && j.contains("proto") && j["proto"].is_string())
+            take(j["proto"].get<std::string>());
+    const char *lost = std::getenv("SATLIGHTSIM_PHONE_PROTO_LOST");
+    const std::string was = phoneProtoOn();
+    if (lost && *lost == '1' && !was.empty())
+    {
+        const Txt name = was == "plumes" ? Txt::PhProtoPlumes : was == "clouds" ? Txt::PhProtoClouds : was == "beams" ? Txt::PhProtoBeams : Txt::PhSecProto;
+        char buf[160];
+        snprintf(buf, sizeof(buf), tx(Txt::PhFmtProtoOff), tx(name));
+        phoneProtoSay_ = buf;
+        take("");
+        saveSettings(); // (at once: the next start must not find them on)
+    }
+    if (!was.empty())
+        Log::line("phone prototypes: " + was + (phoneProtoSay_.empty() ? " on" : " switched off, the graphics stopped with them on"));
+}
+
 float SatelliteSim::phoneGpuMs() const
 {
 #ifdef __EMSCRIPTEN__

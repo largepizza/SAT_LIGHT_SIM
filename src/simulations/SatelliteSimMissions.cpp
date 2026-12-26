@@ -271,13 +271,14 @@ bool SatelliteSim::missionsWatch(const std::string &what, std::string &msg)
         return false;
     }
     // The twilight Watch frames the sunlit exhaust: not offered where no plume is drawn (Planetarium, Potato;
-    // 2026-11-22). A twilight launch among the next ones is watched at lift-off there, like any other.
-    if (what == "twilight" && !launchPlumesDrawn())
+    // 2026-11-22). A twilight launch among the next ones is watched at lift-off there, like any other; on a phone the
+    // pinned one is too (2026-12-26: the launch happens, so its button works).
+    if (what == "twilight" && !launchPlumesDrawn() && !phone::active())
     {
-        msg = tx(phone::active() ? Txt::PhNoPlumes : Txt::TipTierNeedPlumes);
+        msg = tx(Txt::TipTierNeedPlumes);
         return false;
     }
-    return launchWatchKey(m->key, ((m->twilight || what == "twilight") && launchPlumesDrawn()) ? kWatchTwilightS : kWatchLiftoffS, msg);
+    return launchWatchKey(m->key, (m->twilight || what == "twilight") ? twilightWatchS() : kWatchLiftoffS, msg);
 }
 
 bool SatelliteSim::missionsOngoingAct(int row, bool go, std::string &msg)
@@ -480,10 +481,10 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                                                           .childGap = 4,
                                                           .layoutDirection = CLAY_LEFT_TO_RIGHT}})
                 {
-                    // (the pinned twilight row's Watch is the plume: disabled with its reason where none is drawn)
-                    const char *twWhy = (id == 100 && !launchPlumesDrawn()) ? tx(phone::active() ? Txt::PhNoPlumes : Txt::TipTierNeedPlumes) : nullptr;
+                    // (the pinned twilight row's Watch is the plume: disabled with its reason where none is drawn; not on a phone, where it goes to the lift-off)
+                    const char *twWhy = (id == 100 && !launchPlumesDrawn() && !phone::active()) ? tx(Txt::TipTierNeedPlumes) : nullptr;
                     if (uiButton(inp, ui, "MsWatch", id, tx(Txt::BtnWatch),
-                                 twWhy ? twWhy : ((m.twilight || id == 100) && launchPlumesDrawn()) ? tx(Txt::TipItsExhaustHighUpLitBy)
+                                 twWhy ? twWhy : ((m.twilight || id == 100) && twilightWatchS() == kWatchTwilightS) ? tx(Txt::TipItsExhaustHighUpLitBy)
                                             : tx(Txt::TipTheRocketLiftingOffFromBeside), false, twWhy == nullptr))
                         watchLaunch = id;
                 }
@@ -814,7 +815,7 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
     };
     if (const MissionLaunch *m = launchOf(watchLaunch))
     {
-        launchWatchKey(m->key, ((m->twilight || watchLaunch == 100) && launchPlumesDrawn()) ? kWatchTwilightS : kWatchLiftoffS, msg);
+        launchWatchKey(m->key, (m->twilight || watchLaunch == 100) ? twilightWatchS() : kWatchLiftoffS, msg);
         msStatus = msg;
         msNextWall = msPinWall = -1e300; // rebuilt next frame (Clay still holds this frame's strings)
     }
