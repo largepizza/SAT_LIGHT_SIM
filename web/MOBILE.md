@@ -257,7 +257,9 @@ own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A 
   satellites (the visible list's length: those near the picture, or all over the horizon where `view_list`'s last number is 0), models and their share (0 with none in the picture), pieces of the ground. In the browser also the submits a frame and the eight kinds of submits the
   GPU spent most on (named by their first and last pass: ms a frame, how many a frame), and the middle time of one whose work never changes at one
   picture size (`flare_blur_two`, alone in its submit): if that one grows, the phone's clock has dropped. A submit's time runs from the end of the one
-  before it to its own, as the browser tells it (`vkw_spent`, `flight.h`). The browser may tell of several in one moment; the first then has the
+  before it to its own, as the browser tells it (`vkw_spent`, `flight.h`). Two numbers a kind, at least - at most: the news reaches the page's own thread, which is
+  busy recording the next frame, so the at-most time of a frame's last submits, "(present)" and "(copies only)", holds the program's own work. On the S22 (2026-12-26, 93 lines
+  of the log) the present's was 3.6 ms + 0.30 x `app.submit`, whatever the GPU did: its copy to the canvas costs 3.6 ms at the most. (Without the copy, `VKWGPU_DIRECT_PRESENT=1`, that phone flickered.) The browser may tell of several in one moment; the first then has the
   time of all, and the line says how many of a hundred came so. On a PC, whose submits take hundredths of a ms, 60 do and the list means
   little; it is for a GPU that takes milliseconds over one. The same-work time counts only submits that came back alone (0: none did).
 - **Launches**: missing batches are always built by the job thread; the walk's result stays while a job runs.
