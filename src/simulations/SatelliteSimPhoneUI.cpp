@@ -899,27 +899,37 @@ int SatelliteSim::phoneGrid(const UIInput &inp, UIRenderer &ui, const char *k, c
 // ─── Pages ───────────────────────────────────────────────────────────────────
 void SatelliteSim::phonePageMenu(const UIInput &inp, UIRenderer &ui)
 {
-    static const int icons[] = {kIcSearch, kIcBookmark, kIcSkyEvents, kIcMissions, kIcTrack, kIcClock, kIcView, kIcStats, kIcCamera, kIcPhoto, kIcWeather, kIcSettings};
-    const char *labels[] = {tx(Txt::PhTilePlaces), tx(Txt::PhTileBookmarks), tx(Txt::PhTileSky), tx(Txt::PhTileMissions), tx(Txt::PhTileConst), tx(Txt::PhTileTime),
-                            tx(Txt::PhTileView), tx(Txt::PhTileStats), tx(Txt::PhTilePicture), tx(Txt::PhTileHq), tx(Txt::PhTileWeather), tx(Txt::PhTileSettings)};
+    enum Tile { Places, Bookmarks, Sky, Missions, Satellites, Time, View, Stats, Picture, Hq, Weather, Settings };
+    struct Entry { Tile tile; int icon; Txt name; };
+    static const Entry kTiles[] = {{Places, kIcSearch, Txt::PhTilePlaces}, {Bookmarks, kIcBookmark, Txt::PhTileBookmarks}, {Sky, kIcSkyEvents, Txt::PhTileSky},
+                                   {Missions, kIcMissions, Txt::PhTileMissions}, {Satellites, kIcTrack, Txt::PhTileConst}, {Time, kIcClock, Txt::PhTileTime},
+                                   {View, kIcView, Txt::PhTileView}, {Stats, kIcStats, Txt::PhTileStats}, {Picture, kIcCamera, Txt::PhTilePicture},
+                                   {Hq, kIcPhoto, Txt::PhTileHq}, {Weather, kIcWeather, Txt::PhTileWeather}, {Settings, kIcSettings, Txt::PhTileSettings}};
+    constexpr int kMost = (int)(sizeof(kTiles) / sizeof(kTiles[0]));
+    int icons[kMost], n = 0;
+    const char *labels[kMost];
+    Tile tiles[kMost];
+    for (const Entry &e : kTiles)
+        if (e.tile != Weather || !weatherHidden())
+            tiles[n] = e.tile, icons[n] = e.icon, labels[n++] = tx(e.name);
     // (four to a row on its side: all of them show)
-    const int c = phoneGrid(inp, ui, "PhTile", icons, labels, 12, phoneUi().land ? 4 : 3, 72.0f, -1);
+    const int c = phoneGrid(inp, ui, "PhTile", icons, labels, n, phoneUi().land ? 4 : 3, 72.0f, -1);
+    if (c < 0) return;
     const auto window = [&](WindowChrome &w) { w.open = true; phoneUi().target = 0.0f; };
-    switch (c)
+    switch (tiles[c])
     {
-    case 0: phoneOpenPage(kPlaces); break;
-    case 1: window(bmChrome); break;
-    case 2: window(skChrome); skUpcomingWall = -1e300; break;
-    case 3: window(msChrome); msNextWall = msPinWall = -1e300; break;
-    case 4: phoneOpenPage(kConstPage); break;
-    case 5: phoneOpenPage(kTimePage); break;
-    case 6: phoneOpenPage(kViewPage); break;
-    case 7: window(satStatsChrome); satStatsWant(4); break;
-    case 8: requestScreenshot(false); phoneUi().target = 0.0f; break;
-    case 9: requestPhoto(); phoneUi().target = 0.0f; break;
-    case 10: window(wxChrome); wxRowsWall = -1e300; break;
-    case 11: window(settingsChrome); break;
-    default: break;
+    case Places: phoneOpenPage(kPlaces); break;
+    case Bookmarks: window(bmChrome); break;
+    case Sky: window(skChrome); skUpcomingWall = -1e300; break;
+    case Missions: window(msChrome); msNextWall = msPinWall = -1e300; break;
+    case Satellites: phoneOpenPage(kConstPage); break;
+    case Time: phoneOpenPage(kTimePage); break;
+    case View: phoneOpenPage(kViewPage); break;
+    case Stats: window(satStatsChrome); satStatsWant(4); break;
+    case Picture: requestScreenshot(false); phoneUi().target = 0.0f; break;
+    case Hq: requestPhoto(); phoneUi().target = 0.0f; break;
+    case Weather: window(wxChrome); wxRowsWall = -1e300; break;
+    case Settings: window(settingsChrome); break;
     }
 }
 
@@ -1090,11 +1100,12 @@ void SatelliteSim::phonePageView(const UIInput &inp, UIRenderer &ui)
     uiToggleRow(inp, ui, "PhCorona", 0, tx(Txt::LblCoronagraph), inertialOcculter);
     uiToggleRow(inp, ui, "PhGlasses", 0, tx(Txt::LblEclipseGlasses), eclipseGlasses);
     uiToggleRow(inp, ui, "PhTermLine", 0, tx(Txt::BtnTerminator), orbitShowTerminator);
+    if (kPhoneProtoReady == 0u) return;
     phoneHeading("PhViHd", 0, tx(Txt::PhSecProto));
     CLAY_TEXT(txc(Txt::PhNoteProto), CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = 13}));
-    uiToggleRow(inp, ui, "PhProto", 0, tx(Txt::PhProtoPlumes), phoneProtoPlumes);
-    uiToggleRow(inp, ui, "PhProto", 1, tx(Txt::PhProtoClouds), phoneProtoClouds);
-    uiToggleRow(inp, ui, "PhProto", 2, tx(Txt::PhProtoBeams), phoneProtoBeams);
+    if (kPhoneProtoReady & 1u) uiToggleRow(inp, ui, "PhProto", 0, tx(Txt::PhProtoPlumes), phoneProtoPlumes);
+    if (kPhoneProtoReady & 2u) uiToggleRow(inp, ui, "PhProto", 1, tx(Txt::PhProtoClouds), phoneProtoClouds);
+    if (kPhoneProtoReady & 4u) uiToggleRow(inp, ui, "PhProto", 2, tx(Txt::PhProtoBeams), phoneProtoBeams);
 }
 
 // Settings > Constellations for a thumb, and the menu's own page: groups, then a line per entry with three toggles.

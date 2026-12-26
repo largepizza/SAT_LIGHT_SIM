@@ -1364,6 +1364,8 @@ void SatelliteSim::weatherRadarRaster(const WxRadarFrame &f)
 void SatelliteSim::buildWeatherWindow(const UIInput &inp, UIRenderer &ui)
 {
     FPROF_SCOPE("buildWeatherWindow");
+    if (weatherHidden())
+        wxChrome.open = false; // (the key N, the harness)
     if (!wxChrome.open)
     {
         wxRadarWanted = false;
