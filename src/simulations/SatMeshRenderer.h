@@ -23,6 +23,7 @@
 #include "SatMesh.h"
 
 #include <algorithm>
+#include <functional>
 #include <vector>
 
 struct VulkanContext;
@@ -308,7 +309,7 @@ public:
     // The sharp-reflection G-buffer of the mirror instances' rectangles (mesh_refl_gbuf.comp), before cloud_refl.comp
     // and recordReflections() read it.
     void recordReflGbuf(VkCommandBuffer cmd, const std::vector<VkRect2D> &rects);
-    void recordLighting(VkCommandBuffer cmd);
+    void recordLighting(VkCommandBuffer cmd, const std::function<void()> &between = {}); // between a phone's bands
     // mainPass: the swapchain render pass recordComposite() is recorded inside.
     void createCompositePipelines(VulkanContext &ctx, VkRenderPass mainPass);
     void recordComposite(VkCommandBuffer cmd, uint32_t w, uint32_t h);
@@ -472,6 +473,7 @@ private:
     bool gbufWindowOff_ = false; // (a test: the window is the whole screen)
     uint32_t gbufWantW_ = 0, gbufWantH_ = 0, gbufBuilds_ = 0;
     int gbufFrames_ = 0;
+    static constexpr uint32_t kLightPiecePx = 640u * 1024u; // a phone's lighting: pixels a submit at most (its whole screen is 2.5 M)
     void destroyGbuf();
     void makeGbuf(VulkanContext &ctx, VkCommandBuffer cmd, uint32_t w, uint32_t h);
     void fitGbuf(VkCommandBuffer cmd, const VkRect2D &r);

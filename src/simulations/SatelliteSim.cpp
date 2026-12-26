@@ -4903,7 +4903,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         meshRenderer.setDeferredAp(ap,
                                    cp ? cp->frox : glm::vec4(0.0f, 0.0f, 0.0f, -1.0f));
         phoneSkyCut(cmd);
-        meshRenderer.recordLighting(cmd);
+        meshRenderer.recordLighting(cmd, [&] { phoneSkyCut(cmd); });
         phoneSkyCut(cmd);
     }
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 13);
