@@ -581,10 +581,29 @@ the app, Android's "Disable HW overlays" on, which makes the fault come far ofte
 - `sat_flare` gets pieces for all the threads the orbit pass had: the visible list is no longer than that.
 - Pieces in a frame: 6 - 12 for the orbit pass and 3 - 6 for `sat_flare` in a settled view up to 500 km, up to 19 and 9 to 2,600 km; 46 and 23 in the frame after a jump
   and above 3,000 km (the whole roster).
-- **Still indirect**: the points' and the flares' draws. Nobody but the graphics card knows their count in time.
+- **Still indirect**: the points', the flares', the glare's and the water points' draws. Nobody but the graphics card knows their count in time.
 - `SATLIGHTSIM_ORBIT_SHORT=0` in the address or `gpu short off` brings the one long dispatch back; `state.satellites.short` = [on, pieces of
   `sat_near`, of the orbit pass, of `sat_flare`]. Satellites, beams and pictures are the same either way.
 - `SATLIGHTSIM_ORBIT_SLOTS` (the pass without shared counters) dispatched directly but all at once, in a submit with seven other passes: the S22 was lost 4 of 4.
+
+**The passes behind them** (`phoneRest`, `phoneCut`). With the above in place the S22 was lost once in ordinary play (2 km over a city at night, 178 s in): every
+piece had come back, and the first submit not done held `kessler_fireballs`, 16 dispatches of the city's lamps, both flare draws, `glare_cluster`, `water_points`, the glare
+and a blur. Which of them stood is not known. So what adds to the visible list or reads it has a submit without the others,
+but for the points themselves (`sat_point`, a draw in the screen's pass):
+
+- the lamps: a dispatch each, at most 96 groups of 256 (`kCityPiece`; a dispatch of up to 91 took 2.3 - 3.9 ms on the S22 with an empty submit's 1 - 4 in it), and
+  fewer, larger blocks of cells (`phoneCityBlocks`: a dispatch more is worth 30 groups, not 12);
+- `glare_cluster` in one piece of 256 groups of 64, `water_points` in two of 128 (`-DPHONE_PIECES`: the first group is in the push constants);
+- the flares' draw, the glare's and the water points' draw: a submit each. The last two share a target, which is stored and read again between them (`vkwCut`
+  in a render pass).
+- `kessler_fireballs` stays, in the submit before the lamps: it is one group without a loop, and what it draws on a phone is not Kessler's but the launches'
+  lights, meteors, comets, the Moon bases' glints and wildfires.
+- `SATLIGHTSIM_REST_SHORT=0` in the address or `gpu short rest=0`: together, as before. `state.satellites.rest` = [on, pieces of the lamps, of `glare_cluster`, of
+  `water_points`]. A submit costs the S22 about 0.45 ms, and there are 19 - 28 of them where one was (2 km over San Francisco, Tokyo and Milan: 13 - 21 for the lamps).
+
+**Still long over storage buffers on a phone** (1,388,617 satellites), each in one dispatch: `sat_orbit_stats` (the Statistics window: the whole roster, 23,700 groups, up to
+five times a frame while it is open) and `sat_rebake` (21,700 groups at a start away from the roster's date and whenever the date moves 7 days). With Low or more chosen in the
+settings the clouds' march is dispatched indirectly (`cv2TileBuf`, `cv2RayBuf`); the two modes of the start screen have none.
 
 ## The ground
 

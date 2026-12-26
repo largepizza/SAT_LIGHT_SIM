@@ -37,6 +37,14 @@ layout(set = 0, binding = 10) readonly buffer SatListBuf {
     uint drawVertexCount, drawInstanceCount, drawFirstVertex, drawFirstInstance;
 };
 
+#ifdef PHONE_PIECES    // a phone's dispatch of some of the groups: falloff is its first thread (SatelliteSim::phoneRest)
+#define THREAD (gl_GlobalInvocationID.x + uint(gpc.falloff))
+#define GROUP_0 THREAD < 64u
+#else
+#define THREAD gl_GlobalInvocationID.x
+#define GROUP_0 gl_WorkGroupID.x == 0u
+#endif
+
 void addToGrid(vec2 px, uint q)
 {
     if (q == 0u) return;
@@ -58,7 +66,7 @@ void main()
     const uint stride = 256u * 64u;
     uint n = drawVertexCount;
     float tanHalfFov = tan(gpc.fovYRad * 0.5);
-    for (uint k = gl_GlobalInvocationID.x; k < n; k += stride) {
+    for (uint k = THREAD; k < n; k += stride) {
         SatVisible sat = satellites[k];
         // glare.vert's response, threshold and projection (respecting bloomGlareKeep in sat.color.a).
         float bgKeep = unpackUnorm4x8(sat.color).a;
@@ -77,7 +85,7 @@ void main()
     }
     // The mesh glints (glare_mesh_scene.vert): no occlusion test, as their glare has none. maxPointSize > 0.5 = the
     // list was written this frame.
-    if (gpc.maxPointSize > 0.5 && gl_WorkGroupID.x == 0u) {
+    if (gpc.maxPointSize > 0.5 && GROUP_0) {
         uint nGlints = min(glints.vertexCount, kMaxGlints);
         for (uint i = gl_LocalInvocationID.x; i < nGlints; i += 64u) {
             vec4 p = glints.glintPos[i];
