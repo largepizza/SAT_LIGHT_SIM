@@ -70,6 +70,10 @@
 
 ### Fixed
 
+- **City streets arrive at once** (Windows and the browser): after a start, and near coasts, deserts and ice, a city could stay without its
+  streets for up to a minute, because empty map tiles were taken for a server that refuses. On Windows
+  the satellite pictures of the ground stopped loading there for the same reason. After a real failure the app asks again
+  after a few seconds.
 - **The sea reflects the clouds over it again**: under a grey sky the water is grey, not deep blue. This and Low's cheaper
   cloud rate had been off since v1.2.6.
 - **Track holds a satellite still when you zoom in**: the aim was one frame behind the satellite, so at a narrow field of

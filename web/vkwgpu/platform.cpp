@@ -106,28 +106,37 @@ EM_JS(int, vkw_timers, (), { return Module.preinitializedWebGPUDevice.features.h
 // Tiles of the ground (src/simulations/SatelliteSimTerrainStream.cpp), 256 px: 0 its elevation, Terrain Tiles on AWS's open data
 // (terrarium PNGs); 1 its colour (SatelliteSimGroundImagery.cpp), EOX's Sentinel-2 cloudless 2016 (JPEG); 2 its streets
 // (SatelliteSimStreets.cpp), OpenStreetMap's as OpenFreeMap's vector tiles, whose address has a date in it that their description
-// gives (one byte for a tile that does not exist).
+// gives (one byte for a tile that does not exist; the server's answer for one with nothing in it, sea or ice, is 200 and no bytes).
+// A failure keeps the seconds of Retry-After, where the server lets the page read it.
 EM_JS(void, web_tile_request, (int kind, int id, int z, int x, int y), {
     const done = Module.webTiles || (Module.webTiles = []);
+    let wait = 0;
+    const refused = r => {
+        const h = r.headers.get('retry-after');
+        if (h) wait = Math.max(0, Math.ceil(isNaN(h) ? (Date.parse(h) - Date.now()) / 1000 : +h)) || 0;
+        return null;
+    };
+    const bring = b => done.push([id, b && new Uint8Array(b), Math.min(wait, 86400)]);
     if (kind == 2) {
         const M = Module;
         M.streetTiles = M.streetTiles || fetch('https://tiles.openfreemap.org/planet', { credentials: 'omit', referrerPolicy: 'no-referrer' })
-            .then(r => r.json()).then(j => j.tiles[0]).catch(() => { M.streetTiles = null; return null; });
+            .then(r => r.ok ? r.json() : refused(r)).then(j => j.tiles[0]).catch(() => { M.streetTiles = null; return null; });
         Promise.resolve(M.streetTiles)
             .then(t => t && fetch(t.replace('{z}', z).replace('{x}', x).replace('{y}', y), { cache: 'force-cache', credentials: 'omit', referrerPolicy: 'no-referrer' }))
-            .then(r => !r ? null : r.status == 204 || r.status == 404 ? new ArrayBuffer(1) : r.ok ? r.arrayBuffer() : null).catch(() => null)
-            .then(b => done.push([id, b && new Uint8Array(b)]));
+            .then(r => !r ? null : r.status == 204 || r.status == 404 ? new ArrayBuffer(1) : r.ok ? r.arrayBuffer().then(b => b.byteLength ? b : new ArrayBuffer(1)) : refused(r)).catch(() => null)
+            .then(bring);
         return;
     }
     const url = kind == 0 ? (Module.terrainTiles || 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/') + z + '/' + x + '/' + y + '.png'
               : (Module.colourTiles || 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/') + z + '/' + y + '/' + x + '.jpg';
     fetch(url, { cache: 'force-cache', credentials: 'omit', referrerPolicy: 'no-referrer' })
-        .then(r => r.ok ? r.arrayBuffer() : null).catch(() => null)
-        .then(b => done.push([id, b && new Uint8Array(b)]));
+        .then(r => r.ok ? r.arrayBuffer() : refused(r)).catch(() => null)
+        .then(bring);
 });
 // The oldest arrival: its id (-1: none) and size (0: it failed), then its bytes.
 EM_JS(int, web_tile_id, (), { const t = Module.webTiles; return t && t.length ? t[0][0] : -1; });
 EM_JS(int, web_tile_size, (), { const b = Module.webTiles[0][1]; return b ? b.length : 0; });
+EM_JS(int, web_tile_wait, (), { return Module.webTiles[0][2]; });     // (of a failed one: Retry-After, s)
 EM_JS(void, web_tile_take, (unsigned char *to), { const b = Module.webTiles.shift()[1]; if (b) HEAPU8.set(b, to), Module.webFiles.free(b); });   // (freed at once: files.js)
 
 // No memory left. A request past 4 GB does not reach the browser: sbrk refuses it without a word, and the page said only

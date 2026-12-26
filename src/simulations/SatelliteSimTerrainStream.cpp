@@ -24,6 +24,7 @@
 extern "C" void web_tile_request(int kind, int id, int z, int x, int y);   // kind 0 elevation, 1 ground colour, 2 streets (SatelliteSimGroundImagery.cpp)
 extern "C" int web_tile_id();                       // the oldest arrival's id, -1 = none
 extern "C" int web_tile_size();                     // its size, 0 = it failed
+extern "C" int web_tile_wait();                     // a failed one: the seconds its server asks us to wait (Retry-After), 0 = not said
 extern "C" void web_tile_take(unsigned char *to);   // its bytes, and on to the next
 
 namespace
@@ -116,6 +117,7 @@ void SatelliteSim::tsDecodeLoop()
         if (stIsStreets(in.id))
         {
             StTile t;
+            t.wait = in.len > 0 ? -1 : in.wait;
             const double t0 = glfwGetTime();
             stDecode(in, t);
             std::free(in.data);
@@ -127,7 +129,7 @@ void SatelliteSim::tsDecodeLoop()
         if (giIsImagery(in.id))
         {
             GiTile g;
-            g.z = in.z, g.x = in.x, g.y = in.y;
+            g.z = in.z, g.x = in.x, g.y = in.y, g.wait = in.len > 0 ? -1 : in.wait;
             const double t0 = glfwGetTime();
             giDecode(in, g);
             std::free(in.data);
@@ -390,6 +392,7 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
         if (b.id < 0)
             break;
         b.len = web_tile_size();
+        b.wait = web_tile_wait();
         b.data = b.len > 0 ? static_cast<unsigned char *>(std::malloc((size_t)b.len)) : nullptr;
         web_tile_take(b.data);
         if (giIsImagery(b.id))

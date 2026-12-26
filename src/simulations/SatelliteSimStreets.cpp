@@ -33,7 +33,7 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr int kTile = 256, kMips = 5, kNear = 512;      // a tile's texels in the light and in the near texture
 constexpr int kCell = 16, kGrid = 128;                  // the gain's: per tile, per window
 constexpr int kInFlight = 8, kUploadsPerFrame = 4;
-constexpr int kStIdBase = 3 << 29;
+constexpr int kStIdBase = 3 << 29, kStSerials = 1 << 18;
 constexpr double kEarthRound = 40030174.0;              // 2 pi R_EARTH
 constexpr float kLampStepM = 35.0f;                     // ground_streets.glsl kStLampM
 constexpr float kPoolM = 9.0f, kPoolMax = 4.0f;         // a lamp's pool (sigma, ground_streets.glsl kStPoolM), and the most a texel holds
@@ -699,18 +699,17 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
         if (!t.ok)
         {
             ++stFailed;
-            stPause = std::min(stPause > 0.0 ? stPause * 2.0 : 2.0, 60.0);
-            stPauseUntil = nowT + stPause;
+            if (t.wait >= 0) stPatience.failed(t.id, kStSerials, stSerial, nowT, t.wait);
         }
-        else
-            stPause = 0.0;
+        if (t.wait < 0) stPatience.came(t.id, kStSerials);
         if (s.want != t.id) continue;       // the window moved on, and this slot asked for another tile since
         s.want = -1;
         if (!t.ok)
         {
-            s.retryAt = nowT + 20.0;
+            s.failed(nowT, t.wait >= 0 ? stPatience.until : nowT + 20.0, stPatience.answers);
             continue;
         }
+        s.fails = 0;
         s.x = s.wantX, s.y = s.wantY;
         s.ready = true;
         s.mean = std::move(t.mean);
@@ -765,15 +764,15 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
                 }
                 if (!ask) continue;
                 ++stMissing;
-                if ((s.want >= 0 && s.wantX == x && s.wantY == y) || nowT < s.retryAt) continue;
+                if ((s.want >= 0 && s.wantX == x && s.wantY == y) || s.waits(x, y, nowT)) continue;
                 const double dx = (double)x + 0.5 - giWinX[k] - (double)u.giPx[k].x / kTile, dy = (double)y + 0.5 - giWinY[k] - (double)u.giPx[k].y / kTile;
                 want.push_back({std::sqrt(dx * dx + dy * dy) + 1.5 * (near ? 0.0 : kStLayers - 1 - j), j, x, y});
             }
         u.stWin[j] = near ? glm::ivec4(wx - giWinX[0], wy - giWinY[0], (int)(uint32_t)mask, 0)
                           : glm::ivec4(0, 0, (int)(uint32_t)mask, (int)(uint32_t)(mask >> 32));
     }
-    const int room = kInFlight * more - stLoading;
-    if (room > 0 && !want.empty() && nowT >= stPauseUntil)
+    const int room = stPatience.room(nowT, kInFlight * more - stLoading);
+    if (room > 0 && !want.empty())
     {
         const size_t take = std::min(want.size(), (size_t)room);
         std::partial_sort(want.begin(), want.begin() + (long)take, want.end(), [](const Cand &a, const Cand &b) { return a.key < b.key; });
@@ -783,10 +782,11 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
             const bool near = c.j == kStLayers;
             const int tiles = near ? kStNearTiles : kGiTiles, si = wrap(c.y, tiles) * tiles + wrap(c.x, tiles), z = near ? kGiZoomMax : kGiZoomMax - 2 * c.j;
             StSlot &s = stSlots[c.j][si];
-            stSerial = (stSerial + 1) & 0x3ffff;
+            stSerial = (stSerial + 1) & (kStSerials - 1);
             s.want = kStIdBase | stSerial << 10 | (c.j * 64 + si);
             s.wantX = c.x, s.wantY = c.y;
             web_tile_request(2, s.want, z, wrap(c.x, 1 << z), c.y);
+            stPatience.ask(nowT);
             ++stLoading;
         }
     }
@@ -818,7 +818,7 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
 
 nlohmann::json SatelliteSim::streetsState() const
 {
-    return {{"active", streetsActive()}, {"loaded", stLoaded}, {"loading", stLoading}, {"missing", stMissing}, {"failed", stFailed},
+    return {{"active", streetsActive()}, {"loaded", stLoaded}, {"loading", stLoading}, {"missing", stMissing}, {"failed", stFailed}, {"asked", stPatience.asked}, {"patience_s", stPatience.step}, {"waits_s", std::max(stPatience.until - glfwGetTime(), 0.0)},
             {"mb", (double)stBytesGot / 1048576.0}, {"decode_ms", stDecodeMs}, {"solves", stSolves}};
 }
 
