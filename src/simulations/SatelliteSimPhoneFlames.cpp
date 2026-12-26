@@ -16,6 +16,8 @@ struct FlamePC // phone_flame.frag
     glm::vec2 size;
 };
 constexpr VkFormat kFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr double kSigmas = 6.5;   // at most: 7e-10 of the middle
+constexpr double kUnseen = 5e-5;  // under a third of what skyAgX shows as black, at the frame's exposure
 constexpr size_t kMost = 64; // (every texel of a rectangle walks its group's list: a cascade's hundreds take the composite's tiles)
 } // namespace
 
@@ -39,6 +41,30 @@ bool SatelliteSim::phoneSphereNdc(const glm::vec3 &c, float r, float tX, float t
     return d > -r && span(c.x, tX, ndc.x, ndc.z) && span(c.y, tY, ndc.y, ndc.w);
 }
 
+// The same for a Gaussian, as far out as it shows: planes through the eye that touch its ellipsoid. A flame is long and thin, and from beside
+// it the sphere its cone is made for covers a view the flame crosses in a strip. at: from the eye, m; M: the inverse of its covariance;
+// light: phone_flame.frag's factor before the integral, by the exposure; V: the camera's axes. Narrows ndc; does nothing where the
+// ellipsoid reaches the eye's own plane.
+static void ellipsoidNdc(const glm::dvec3 &at, const glm::dmat3 &M, double light, const glm::dmat3 &V, double tX, double tY, glm::vec4 &ndc)
+{
+    glm::dmat3 S = V * glm::inverse(M) * glm::transpose(V);
+    const double most = light * std::sqrt(6.2832 * std::max(S[0][0] + S[1][1] + S[2][2], 0.0)); // (along its longest axis)
+    const double k = std::min(std::sqrt(2.0 * std::log(std::max(most / kUnseen, 1.65))), kSigmas);
+    S *= k * k;
+    const glm::dvec3 c = V * at;
+    const double A = c.z * c.z - S[2][2];
+    if (!(A > 1e-4 * c.z * c.z) || c.z >= 0.0)
+        return;
+    const auto span = [&](int k, double t, float &lo, float &hi) { // (the plane x = s d touches: a square equation in s)
+        const double B = c[k] * c.z - S[2][k], C = c[k] * c[k] - S[k][k], D = B * B - A * C;
+        if (!(D >= 0.0))
+            return;
+        const double w = std::sqrt(D);
+        lo = std::max(lo, (float)((-B - w) / A / t) - 1e-4f), hi = std::min(hi, (float)((-B + w) / A / t) + 1e-4f);
+    };
+    span(0, tX, ndc.x, ndc.z), span(1, tY, ndc.y, ndc.w);
+}
+
 // The view's Gaussians in groups whose rectangles do not meet. False: something of them needs the composite (exhaust or smoke, which
 // dims what is behind it, a plume's bricks, more than kMost).
 bool SatelliteSim::phoneFlamesPlan(const VulkanContext &ctx)
@@ -60,9 +86,12 @@ bool SatelliteSim::phoneFlamesPlan(const VulkanContext &ctx)
         std::vector<uint32_t> of;
     };
     std::vector<Box> boxes;
+    const double expo = skyExposure();
     size_t all = 0;
     for (uint32_t i = 0; i < n; ++i)
     {
+        if (l[i].c.w == 0.0f)
+            continue; // (the exhaust a flame lights is gone from near by, but still in the list)
         const glm::vec3 c(l[i].cone);
         glm::vec4 b(-1.0f, -1.0f, 1.0f, 1.0f);
         if (l[i].cone.w > 0.01f && glm::dot(c, c) > 0.5f &&
@@ -70,6 +99,11 @@ bool SatelliteSim::phoneFlamesPlan(const VulkanContext &ctx)
             continue;
         if (l[i].col.w > 1.5f || ++all > kMost)
             return false;
+        const glm::dvec4 ia(l[i].ia), ib(l[i].ib);
+        ellipsoidNdc(glm::dvec3(l[i].c), glm::dmat3(ia.x, ib.x, ib.y, ib.x, ia.y, ib.z, ib.y, ib.z, ia.z),
+                     (double)l[i].c.w * ia.w * std::max({l[i].col.x, l[i].col.y, l[i].col.z}) * expo * std::min(n, 64u), glm::dmat3(V), tX, tY, b);
+        if (b.x >= b.z || b.y >= b.w)
+            continue;
         Box q{{std::max((int)std::floor((b.x * 0.5f + 0.5f) * e.width) - 1, 0), std::max((int)std::floor((0.5f - b.w * 0.5f) * e.height) - 1, 0),
                std::min((int)std::ceil((b.z * 0.5f + 0.5f) * e.width) + 1, (int)e.width), std::min((int)std::ceil((0.5f - b.y * 0.5f) * e.height) + 1, (int)e.height)},
               {i}};

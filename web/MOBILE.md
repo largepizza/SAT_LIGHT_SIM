@@ -435,10 +435,11 @@ phone never compiled; undo with `knockout -<name>`.
 - **Flames, streaks and dust** (`SatelliteSimPhoneFlames.cpp`, `phone_flame.frag`, `env=SATLIGHTSIM_PHONE_FLAMES=0` for the old way): Planetarium and Potato draw no
   exhaust (`launchPlumesDrawn`); what a launch puts into the half-size picture is a few Gaussians of the engine's flame, which add light and dim
   nothing. One in view used to take the whole composite (`cloud_march_nc_tab`, barriers and 20 KB of shared memory) at every texel. Now the picture is
-  what it is without a launch (the aurora's, the airglow's or nothing), and the Gaussians are added inside the rectangles their cones reach, rectangles
-  that touch made one, by a plain fragment pass in a submit of its own. The rectangle ends outside the cone (5.5 sigma: 3e-7 of its
-  middle), so there is no edge to see. A flame that fills the view costs the pass at every texel, 4 - 9 Gaussians each: less than the composite it
-  replaces. The whole composite stays for what dims (smoke, bricks), for more than 64 Gaussians in view, and under the culls' knockout.
+  what it is without a launch (the aurora's, the airglow's or nothing), and the Gaussians are added inside rectangles round them, those
+  that touch made one, by a plain fragment pass in a submit of its own. A rectangle ends where the ellipsoid's light is under a third of what the tone curve
+  shows as black (at most at 6.5 sigma), or at the Gaussian's own cone, so there is no edge to see. The ellipsoid counts, and the
+  light: a flame is long and thin. From within a km the eye stands in the wide faint light round it, and the rectangle is the whole view (4 cheap
+  Gaussians a texel; on a PC 0.016 ms over the aurora's pass, the old composite 0.011 - 0.020). The whole composite stays for what dims (smoke, bricks), for more than 64 Gaussians in view, and under the culls' knockout.
 - **The glare of a rocket** (`glare_phone.vert`, `env=SATLIGHTSIM_PHONE_GLARE=0`): each vertex of a source's glare adds up the grid of neighbours it
   shares its streaks with, up to 25 x 25 tiles, one read after another. The phone's copy reads eight at once and adds them in the same order.
 - **Engine lights** (`SatelliteSimPhoneLights.cpp`, `env=SATLIGHTSIM_PHONE_LIGHTS=0` for the old way): a burning engine lights ground and haze up to
