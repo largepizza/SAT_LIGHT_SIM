@@ -20,6 +20,8 @@ extern "C" double vkw_spent(char *b, int size, int top, const char *same, double
 extern "C" int vkw_trace(void);
 #endif
 
+std::string fmtUtcReadable(double tJ2000); // SatelliteSimLaunches.cpp
+
 static constexpr float kEarthR = 6371000.0f;
 
 static double nowS()
@@ -188,6 +190,107 @@ static bool sphereInCone(const glm::vec3 &c, float r, const glm::vec3 &axis, flo
 {
     const float d = glm::length(c);
     return d <= r || std::acos(std::clamp(glm::dot(c, axis) / d, -1.0f, 1.0f)) <= half + std::asin(r / d);
+}
+
+// Where a comet's tail lies: the directions of its particles from the eye, sorted into the 32 x 32 cells of a cube's six sides (3.6 degrees at a
+// side's middle). A cell holds the middle of its particles' distances and motions, and the widest of their Gaussians as the splat draws them.
+void SatelliteSim::phoneCometCells(int slot, const comet::ParticleBuild &b, const glm::dvec3 &obsHelio)
+{
+    constexpr int kSide = 32;
+    struct Sum { glm::dvec3 v{0.0}; double dist = 0.0, light = 0.0; float wide = 0.0f; uint32_t n = 0; };
+    std::vector<Sum> sums(6 * kSide * kSide);
+    const glm::vec3 off(b.anchor - obsHelio);
+    for (const comet::GpuGrain &g : b.grains)
+    {
+        const glm::vec3 d = off + glm::vec3(g.p), a = glm::abs(d);
+        const int ax = a.x >= a.y && a.x >= a.z ? 0 : a.y >= a.z ? 1 : 2;
+        const float m = std::max(a[ax], 1e-12f), u = d[(ax + 1) % 3] / m, w = d[(ax + 2) % 3] / m;
+        const auto at = [&](float x) { return std::clamp((int)((x * 0.5f + 0.5f) * kSide), 0, kSide - 1); };
+        Sum &s = sums[((ax * 2 + (d[ax] < 0.0f ? 1 : 0)) * kSide + at(u)) * kSide + at(w)];
+        const float dist = glm::length(d);
+        s.v += glm::dvec3(glm::vec3(g.v)), s.dist += dist, s.light += g.p.w / (dist * dist), ++s.n;
+        s.wide = std::max(s.wide, 2.6f * g.v.w / std::max(dist, 1e-9f));
+    }
+    std::vector<PhoneComets::Cell> &out = phoneComets_.cells[slot];
+    out.clear();
+    for (int i = 0; i < (int)sums.size(); ++i)
+        if (const Sum &s = sums[i]; s.n > 0)
+        {
+            const int ax = i / (2 * kSide * kSide);
+            glm::vec3 d(0.0f);
+            d[ax] = (i / (kSide * kSide)) % 2 ? -1.0f : 1.0f;
+            d[(ax + 1) % 3] = ((i / kSide) % kSide + 0.5f) * 2.0f / kSide - 1.0f;
+            d[(ax + 2) % 3] = (i % kSide + 0.5f) * 2.0f / kSide - 1.0f;
+            out.push_back({glm::normalize(d) * (float)(s.dist / s.n) - off, glm::vec3(s.v / (double)s.n), std::min(s.wide, 1.6f), (float)s.light});
+        }
+}
+
+// This frame's tails: which of them reach into the picture, over the horizon, and the rectangle of the screen they and their comae can light.
+bool SatelliteSim::phoneCometRect(VulkanContext &ctx, double t, const glm::dvec3 &obsHelio)
+{
+    PhoneComets &pc = phoneComets_;
+    pc.rect = {{0, 0}, ctx.swapExtent};
+    std::fill(std::begin(pc.seen), std::end(pc.seen), true);
+    if (phoneCullsOff())
+        return true;
+    const glm::mat3 V(camera.viewMatrix());
+    const float ty = std::tan(glm::radians(camera.fovYDeg) * 0.5f), tx = ty * phoneAspect_;
+    const double r = glm::length(glm::dvec3(obsECI)), k = std::min((double)kEarthR / r, 1.0);
+    const float limb = -(float)std::acos(k);
+    glm::vec2 lo(1.0f), hi(-1.0f); // -1 .. 1 across the picture, up
+    const float shown = std::exp2(globalExposureEV()) * cometTailGainDisplay;
+    // The light of a cell's particles as comet_splat.vert draws them, spread over the cell: is a hundred times that less than
+    // comet_composite.frag shows? (d from the eye, sun from the Sun, AU)
+    const auto faint = [&](const PhoneComets::Cell &c, const glm::vec3 &d, const glm::vec3 &sun) {
+        const float r2 = std::max(glm::dot(sun, sun), 1e-6f), co = glm::dot(sun, -d) / std::sqrt(r2 * std::max(glm::dot(d, d), 1e-18f));
+        const float phase = std::max(1.0f, 2.05f / std::pow(1.81f - 1.8f * co, 1.5f)); // (its dustPhase, the forward lobe; no less than an ion's 1)
+        const float solid = std::max(0.0035f, 0.46f * c.rad * c.rad);
+        return 100.0f * 2.952e-4f * c.light * phase / std::min(r2, 1.0f) / solid * shown < 1.0f / 1024.0f;
+    };
+    const auto add = [&](const glm::vec3 &enu, float rad) { // a cone of `rad` about a direction: does it come into the picture?
+        if (std::asin(std::clamp(enu.z, -1.0f, 1.0f)) + rad < limb)
+            return false;
+        const glm::vec3 c = V * enu;
+        glm::vec2 a(-1.0f), b(1.0f);
+        for (int i = 0; i < 2; ++i)
+        {
+            // the span of the angle to the side of the view's axis: that of the cone's two tangent planes
+            const float side = std::sqrt(c[i] * c[i] + c.z * c.z), s = std::sin(std::min(rad, 1.5f)) / std::max(side, 1e-6f), m = std::atan2(c[i], -c.z), tn = i ? ty : tx;
+            if (s >= 1.0f)
+                continue; // (round the pole of that angle: any)
+            const float e = std::asin(s), from = m - e, to = m + e, half = std::atan(tn);
+            if (from > half || to < -half)
+                return false;
+            a[i] = from <= -half ? -1.0f : std::tan(from) / tn, b[i] = to >= half ? 1.0f : std::tan(to) / tn;
+        }
+        lo = glm::min(lo, a), hi = glm::max(hi, b);
+        return true;
+    };
+    constexpr float kMargin = 0.0175f; // a degree: the air's lift, the way since the build
+    bool any = false;
+    std::fill(std::begin(pc.seen), std::end(pc.seen), false);
+    for (const CometNow &cn : cometNow_)
+    {
+        if (cn.tailSlot < 0)
+            continue;
+        if (!cn.below) // the coma, as far as comet_composite.frag draws one
+            any |= add(cn.headEnuDrawn, std::min(12.0f * (float)cn.g.comaRad / 2.5f, 1.4f) + kMargin);
+        if (!cn.build)
+            continue;
+        const float dt = (float)((t - cn.build->tBuild) / 86400.0);
+        const glm::vec3 off(cn.build->anchor - obsHelio);
+        for (const PhoneComets::Cell &c : pc.cells[cn.tailSlot])
+            if (const glm::vec3 d = off + c.at + c.v * dt; !faint(c, d, glm::vec3(cn.build->anchor) + c.at + c.v * dt))
+                pc.seen[cn.tailSlot] |= add(cometEnu(glm::dvec3(glm::normalize(d)), t), 0.046f + c.rad + kMargin);
+        any |= pc.seen[cn.tailSlot];
+    }
+    if (!any)
+        return false;
+    const glm::vec2 ext((float)ctx.swapExtent.width, (float)ctx.swapExtent.height);
+    const glm::vec2 p0 = glm::floor((glm::vec2(lo.x, -hi.y) * 0.5f + 0.5f) * ext), p1 = glm::ceil((glm::vec2(hi.x, -lo.y) * 0.5f + 0.5f) * ext);
+    const glm::ivec2 a = glm::clamp(glm::ivec2(p0) - 2, glm::ivec2(0), glm::ivec2(ext) - 1), b = glm::clamp(glm::ivec2(p1) + 2, a + 1, glm::ivec2(ext));
+    pc.rect = {{a.x, a.y}, {(uint32_t)(b.x - a.x), (uint32_t)(b.y - a.y)}};
+    return true;
 }
 
 // The faint streak a beam leaves in the lowest 20 km (50 with the drawn line) of its way down (cloud_march.comp): does it
@@ -787,12 +890,16 @@ void SatelliteSim::destroyPhoneNear(VkDevice device)
 extern "C" void vkwApart(VkCommandBuffer c, int on); // web/vkwgpu/commands.cpp
 extern "C" void vkwCut(VkCommandBuffer c);
 extern "C" void vkwCutUploads(VkCommandBuffer c);
-extern "C" void vkwWhere(float heightM, float speed, int bakes); // web/vkwgpu/flight.h
+extern "C" void vkwWhere(float heightM, float speed, int bakes, const char *at); // web/vkwgpu/flight.h
+extern "C" int vkw_frame(void);
+extern "C" double vkw_slow_in(int frame, const char *pass);
 #else
 static void vkwApart(VkCommandBuffer, int) {}
 static void vkwCut(VkCommandBuffer) {}
 static void vkwCutUploads(VkCommandBuffer) {}
-static void vkwWhere(float, float, int) {}
+static void vkwWhere(float, float, int, const char *) {}
+static int vkw_frame() { return 0; }
+static double vkw_slow_in(int, const char *) { return 0.0; }
 #endif
 
 // `groups` in direct dispatches of at most `piece`, each with a submit to itself; `start` (a field of pc) is the piece's first thread.
@@ -843,6 +950,24 @@ void SatelliteSim::phoneSkyCut(VkCommandBuffer cmd) const
         vkwCut(cmd);
 }
 
+// Where, when and which way: the harness's own commands, to stand there again. Only for a test's log (trace= in the page's address), else nothing.
+const char *SatelliteSim::phonePlace(char *b, size_t size) const
+{
+    b[0] = 0;
+#ifdef __EMSCRIPTEN__
+    static const bool told = vkw_trace() != 0;
+    if (!told)
+        return b;
+#endif
+    std::string when = fmtUtcReadable((double)simDayJ2000 * 86400.0 + simSecInDay); // "2036-11-22 03:39:52 UTC"
+    if (when.size() > 19)
+        when[10] = 'T', when.resize(19), when += 'Z';
+    const PhoneWater::Size &w = phoneWater_.now;
+    std::snprintf(b, size, "observer lat=%.5f lon=%.5f alt=%.0f; camera az=%.1f el=%.1f fov=%.1f roll=%.1f; time set %s; in water last: %u points, %u px", obsLatDeg, obsLonDeg,
+                  camEyeAltM() - 2.0, camera.azDeg, camera.elDeg, camera.fovYDeg, camera.rollDeg, when.c_str(), phoneShort_.waterPieces > 0 ? w.points : 0u, phoneShort_.waterPieces > 0 ? w.pixels : 0u);
+    return b;
+}
+
 // For the flight recorder, whose lines on slow submits say where the app was: once a frame, when the ground's bakes are known.
 void SatelliteSim::phoneSayWhere()
 {
@@ -851,9 +976,10 @@ void SatelliteSim::phoneSayWhere()
     const double now = nowS(), R = satphot::kEarthRadiusM;
     const glm::dvec3 eye = glm::normalize(glm::dvec3(obsDir)) * (R + camEyeAltM());
     const double dt = now - phoneEyeAt_;
+    char at[240];
     const float speed = phoneEyeAt_ > 0.0 && dt > 1e-4 ? (float)(glm::length(eye - phoneEyeWas_) / dt) : 0.0f;
     phoneEyeWas_ = eye, phoneEyeAt_ = now;
-    vkwWhere((float)camEyeAltM() - (tcGroundHeld_ ? (float)obsTerrainH : 0.0f), speed, (int)phoneShort_.groundPieces);
+    vkwWhere((float)camEyeAltM() - (tcGroundHeld_ ? (float)obsTerrainH : 0.0f), speed, (int)phoneShort_.groundPieces, phonePlace(at, sizeof at));
 }
 
 // How long the visible list can be in this frame: its length is known from some frames ago, an eighth is added. When that says nothing (a list
@@ -999,19 +1125,26 @@ void SatelliteSim::phoneWaterLook(VulkanContext &ctx)
     PhoneWater &w = phoneWater_;
     if (const PhoneWater::Asked &a = w.asked[ctx.completedFrame() % 8]; a.frame != 0 && a.frame == ctx.completedFrame() && phoneNear_.back)
     {
-        const uint32_t *b = phoneNear_.back + 16;
-        w.now = {std::min(b[0], kMaxWaterPoints), b[1] * 16u, b[2], b[3]};
+        const uint32_t *b0 = phoneNear_.back + 16;
+        w.now = {std::min(b0[0], kMaxWaterPoints), b0[1] * 16u, b0[2], b0[3]};
         w.seen[w.looks++ % 8] = w.now.points;
         for (PhoneWater::Size *s : {&w.line, &w.most})
             s->points = std::max(s->points, w.now.points), s->pixels = std::max(s->pixels, w.now.pixels),
             s->none = std::max(s->none, w.now.none), s->held = std::max(s->held, w.now.held);
+        if (const double ms = vkw_slow_in(a.page, "water_points.frag"); ms > 0.0) // (a broken list, or a driver that stood still? Its lengths are here only now)
+        {
+            char b[240];
+            std::snprintf(b, sizeof b, "flight: slow: the points in water of frame %d, whose submit took %.0f ms: %u points, %u px, %u of no number, %u held back; drawn to %u",
+                          a.page, ms, b0[0], w.now.pixels, w.now.none, w.now.held, a.drawn);
+            Log::line(b);
+        }
         if (a.drawn != 0 && w.now.points > a.drawn)
             ++w.cut, w.over = std::max(w.over, w.now.points - a.drawn);
     }
     w.all = w.last + 1 != ctx.frameIndex || phoneList_.jump > 0 ? 6 : std::max(w.all - 1, 0);
     w.last = ctx.frameIndex;
     w.drawn = !phoneWaterDirect() ? 0u : w.all > 0 ? kMaxWaterPoints : std::min(2u * *std::max_element(std::begin(w.seen), std::end(w.seen)) + 4096u, kMaxWaterPoints);
-    w.asked[ctx.frameIndex % 8] = {ctx.frameIndex, w.drawn};
+    w.asked[ctx.frameIndex % 8] = {ctx.frameIndex, w.drawn, vkw_frame()};
 }
 
 // One block of a level's lamps, in as many rows of groups at a time as a piece may have.
@@ -1534,7 +1667,7 @@ void SatelliteSim::phoneReport(const VulkanContext &ctx)
     const glm::uvec4 gw = lit ? meshRenderer.gbufWindow() : glm::uvec4(0u);
     const double models = (double)std::min(gw.z, ctx.swapExtent.width) * std::min(gw.w, ctx.swapExtent.height) / ((double)ctx.swapExtent.width * ctx.swapExtent.height);
     const double core = phoneCoreMs(), comps = std::max(r.comp[0] + r.comp[1] + r.comp[2], 1) * 0.01;
-    char b[1800];
+    char b[2300];
     int at = std::snprintf(b, sizeof(b),
                            "frames: %.1f min, %.0f in %.1f s, median %.0f ms, worst %.0f; GPU %.0f ms, waited for it %.0f, own work %.0f; "
                            "core %.2f ms; %s at %.0f%% of %ux%u, %.0f km up, x%g; composite: full %.0f%% of frames, aurora %.0f%%; flames or dust: %.0f%% of frames, on %.0f%% of the picture; engine lights: %u on %.0f%% of the screen; "
@@ -1544,9 +1677,6 @@ void SatelliteSim::phoneReport(const VulkanContext &ctx)
                            ctx.swapExtent.width, ctx.swapExtent.height, camEyeAltM() / 1000.0,
                            timePaused ? 0.0 : (double)kTimeScales[timeScaleIdx], r.comp[2] / comps, r.comp[1] / comps, r.flames / comps, r.flames ? 100.0 * r.flameShare / r.flames : 0.0, engineLightCount, phoneLights_.share * 100.0,
                            (uint32_t)visibleCount, lit ? (uint32_t)meshDrawn.size() : 0u, models * 100.0, trSectorsDrawn, page[2], page[3], page[4]);
-    if (const PhoneWater::Size &s = phoneWater_.line; s.points > 0)
-        at += std::snprintf(b + at, sizeof(b) - (size_t)at, " (the most in water: %u points on %.2f Mpx, %u of no number, %u held back)", s.points, s.pixels * 1e-6, s.none, s.held);
-    phoneWater_.line = {};
     // The largest sections, by name, a frame; the waits are in the numbers above.
     const auto waits = [](const char *s) {
         return !std::strcmp(s, "gpu.wait") || !std::strcmp(s, "app.wait_fence") || !std::strcmp(s, "app.acquire") || !std::strcmp(s, "app.record_compute");
@@ -1569,6 +1699,12 @@ void SatelliteSim::phoneReport(const VulkanContext &ctx)
     if (each > 0.0 && at < (int)sizeof(b) - 60)
         at += std::snprintf(b + at, sizeof(b) - (size_t)at, "; %.0f submits a frame (%.0f%% came back with the one before), the GPU's ms in them:%s; the same work every frame (%s) %.2f ms", each, 100.0 * together, what, kSameWork, same);
 #endif
+    if (const PhoneWater::Size &s = phoneWater_.line; s.points > 0 && at < (int)sizeof(b) - 100)
+        at += std::snprintf(b + at, sizeof(b) - (size_t)at, "; the most in water: %u points on %.3f Mpx, %u of no number, %u held back", s.points, s.pixels * 1e-6, s.none, s.held);
+    phoneWater_.line = {};
+    char where[240];
+    if (*phonePlace(where, sizeof where) && at < (int)sizeof(b) - 260)
+        at += std::snprintf(b + at, sizeof(b) - (size_t)at, "; at %s", where);
     Log::line(b);
     w.walls.clear(), w.sum.clear(), w.worst = {};
     r.gpu.clear();

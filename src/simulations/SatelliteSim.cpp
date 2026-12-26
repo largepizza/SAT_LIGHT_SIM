@@ -18465,7 +18465,7 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
         // source (flareSourcePipeLayout); point sprites up to the device's maxPointSize.
         static const bool eight = [] { const char *e = std::getenv("SATLIGHTSIM_PHONE_GLARE"); return phone::active() && !(e && *e == '0'); }();
         VkShaderModule gv = ctx.loadShader(eight ? "shaders/glare_phone.vert.spv" : "shaders/glare.vert.spv");
-        VkShaderModule gf = ctx.loadShader("shaders/glare.frag.spv");
+        VkShaderModule gf = ctx.loadShader(eight ? "shaders/glare_phone.frag.spv" : "shaders/glare.frag.spv");
         VkPipelineShaderStageCreateInfo gst[2] = {};
         gst[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, gv,
                   "main", nullptr};

@@ -4885,6 +4885,7 @@ private:
     double cometTailPrevT = -1e300, cometTailPrevDt = 0.0; // the last frame's sim time and step (a jump vs warp)
     bool cometParticlesSync = false;         // comets.particles_sync: build on the frame (harness videos: exact)
     float cometSplatScale = 0.5f;            // comets.splat_scale: the splat target's size x the swapchain's
+    bool cometSplatHalf_ = false;            // a phone's: a quarter of the screen, smaller quads (cometsCreateSplatTarget)
     // the splat pass: a half-res RGBA16F target the particles are added into, composited by comet_composite.frag
     VkImage cometSplatImg = VK_NULL_HANDLE;
     VmaAllocation cometSplatMem = VK_NULL_HANDLE;
@@ -4909,6 +4910,17 @@ private:
     bool cometSplatDrawn = false;            // this frame's splat pass ran (the composite reads it)
     void cometsCreateSplatTarget(VulkanContext &ctx);
     void cometsDestroySplatTarget(VkDevice device);
+    // A phone's: where a tail lies on the sky, as cones of ~5 degrees that hold its particles, and the rectangle of the screen it can light
+    // (SatelliteSimPhonePicture.cpp; web/MOBILE.md, "The comets").
+    struct PhoneComets
+    {
+        struct Cell { glm::vec3 at, v; float rad, light; }; // from the build's anchor (AU, ecliptic), AU/day; the particles' own reach (rad), their light
+        std::vector<Cell> cells[3];                   // by tail slot
+        bool seen[3] = {};                            // this frame's
+        VkRect2D rect{};
+    } phoneComets_;
+    void phoneCometCells(int slot, const comet::ParticleBuild &b, const glm::dvec3 &obsHelio);
+    bool phoneCometRect(VulkanContext &ctx, double t, const glm::dvec3 &obsHelio);
     void cometsRecordSplat(VkCommandBuffer cmd, VulkanContext &ctx); // recordCompute's end, outside any pass
     VkBuffer cometBuf = VK_NULL_HANDLE;
     VmaAllocation cometMem = VK_NULL_HANDLE;
@@ -5976,6 +5988,7 @@ private:
     void phoneApart(VkCommandBuffer cmd, bool on) const; // the ground's dispatches between these: a submit each
     void phoneDrawCut(VkCommandBuffer cmd) const;
     void phoneSayWhere();
+    const char *phonePlace(char *b, size_t size) const;
     // The sky's tables, the aurora, the blurs and the sky the same way: SATLIGHTSIM_SKY_SHORT=0, `gpu short sky=0`: together, as they were.
     bool phoneSkyShort_ = true;
     void phoneSkyCut(VkCommandBuffer cmd) const;
@@ -6018,7 +6031,7 @@ private:
         uint32_t looks = 0;
         int all = 0;                        // frames the whole buffer is drawn: nothing is known yet, or the place is another
         uint64_t last = 0;                  // the last frame with the pass
-        struct Asked { uint64_t frame = 0; uint32_t drawn = 0; } asked[8];
+        struct Asked { uint64_t frame = 0; uint32_t drawn = 0; int page = 0; } asked[8]; // (page: the frame's number in the flight recorder)
         uint32_t drawn = 0, ranges = 0;     // of the last frame; 0: indirect
         uint32_t cut = 0, over = 0;         // lists longer than what was drawn, by how much at most
         // Of the list that came back last, then the most since the last line of the log and since `gpu short`: points, pixels they cover,

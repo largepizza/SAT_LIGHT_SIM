@@ -685,6 +685,10 @@ set(GLARE_FIND_WINDOW_SPV "${SHADER_OUT_DIR}/glare_find_window.comp.spv")
 sat_add_shader(${GLARE_FIND_WINDOW_SPV} "${SHADER_SRC_DIR}/glare_find.comp" "Compiling shader: glare_find.comp (windowed)"
                DEFINES -DGLARE_WINDOW)
 list(APPEND SPV_FILES ${GLARE_FIND_WINDOW_SPV})
+set(COMET_PHONE_SPV "${SHADER_OUT_DIR}/comet_composite_phone.frag.spv")
+sat_add_shader(${COMET_PHONE_SPV} "${SHADER_SRC_DIR}/comet_composite.frag" "Compiling shader: comet_composite.frag (PHONE_PIECES variant)"
+               DEFINES -DPHONE_PIECES)
+list(APPEND SPV_FILES ${COMET_PHONE_SPV})
 set(WATER_VERT_PHONE_SPV "${SHADER_OUT_DIR}/water_points_phone.vert.spv")
 sat_add_shader(${WATER_VERT_PHONE_SPV} "${SHADER_SRC_DIR}/water_points.vert" "Compiling shader: water_points.vert (PHONE_PIECES variant)"
                DEFINES -DPHONE_PIECES)
@@ -693,6 +697,10 @@ set(GLARE_PHONE_SPV "${SHADER_OUT_DIR}/glare_phone.vert.spv")   # (a phone's: th
 sat_add_shader(${GLARE_PHONE_SPV} "${SHADER_SRC_DIR}/glare.vert" "Compiling shader: glare.vert (GLARE_GRID_EIGHT variant)"
                DEFINES -DGLARE_GRID_EIGHT)
 list(APPEND SPV_FILES ${GLARE_PHONE_SPV})
+set(GLARE_FRAG_PHONE_SPV "${SHADER_OUT_DIR}/glare_phone.frag.spv")
+sat_add_shader(${GLARE_FRAG_PHONE_SPV} "${SHADER_SRC_DIR}/glare.frag" "Compiling shader: glare.frag (GLARE_GRID_EIGHT variant)"
+               DEFINES -DGLARE_GRID_EIGHT)
+list(APPEND SPV_FILES ${GLARE_FRAG_PHONE_SPV})
 
 add_custom_target(CompileShaders ALL DEPENDS ${SPV_FILES})
 add_dependencies(SatLightSim CompileShaders)

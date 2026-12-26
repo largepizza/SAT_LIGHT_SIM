@@ -158,6 +158,10 @@ void main()
     if (inEye) {
         [[dont_unroll]] for (int pass = 0; pass < 3; ++pass) {
             if (pass == 1 && dot(rgb, vec3(0.2126, 0.7152, 0.0722)) < 1e-9) break;
+#ifdef PHONE_PIECES
+            if (pass == 1 && F.pad[0].x <= 0.0) break;   // (no field was drawn)
+            if (pass == 1 && max(rgb.r, max(rgb.g, rgb.b)) * cloud.exposureScale * pc.misc.x < 1.0 / 4096.0) break;
+#endif
             vec4 geo = pass == 0 ? F.pad[1] : F.pad[2]; // the colour atlas, the field atlas
             vec2 W0 = geo.xy, AT = geo.zw;
             vec2 org = vec2(0.0);
@@ -210,6 +214,9 @@ void main()
     }
     float lum = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
     if (lum <= 1e-7) { outColor = vec4(0.0); return; }
+#ifdef PHONE_PIECES    // a phone's: what no step of the picture can show, before the air, the clouds and the sky are asked (they only take away)
+    if (max(rgb.r, max(rgb.g, rgb.b)) * cloud.exposureScale * pc.misc.x < 1.0 / 1024.0) { outColor = vec4(0.0); return; }
+#endif
     float ext = pow(10.0, -0.4 * atmExtinctionMag(vec3(0.0, 0.0, pc.obs.x), d, 0.0, pc.obs.y));
     float lumObs = lum * ext;
     if (lumObs <= 1e-9) { outColor = vec4(0.0); return; }
