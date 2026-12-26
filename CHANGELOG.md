@@ -16,6 +16,7 @@
   phone. The satellite is in the middle of the picture when you arrive; turn the phone and you look around from there.
 - **The browser version waits for its connection** instead of starting without a map, and when the browser takes the graphics away from a page in
   the background it starts again by itself, at the same place and time. So it does once when a phone's graphics stop.
+- **Faster beside a satellite and in orbit on a phone**: only the satellites that can come into the picture are worked out. None is left out.
 - **On a phone there is no Kessler event and no photo mode**: both need more than a phone has. Every constellation stays, whole. Potato
   draws its plain ground and no longer loads satellite pictures and terrain it does not show.
 - **Photo mode makes videos**: a Video group in the photo mode window writes an MP4 straight from the sensor. Star and

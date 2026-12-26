@@ -1692,6 +1692,7 @@ static_assert(sizeof(GpuSatOrbit) == 64, "GpuSatOrbit layout mismatch");
 static_assert(offsetof(GpuSatOrbit, tumbleAxisX) == 40 && offsetof(GpuSatOrbit, constIdx) == 60,
               "GpuSatOrbit layout mismatch (sat_orbit.comp reads the formation fields by position)");
 constexpr uint32_t kGpuFormationBit = 0x80000000u; // GpuSatOrbit::constIdx flag, sat_orbit.comp mirror
+constexpr uint32_t kGpuEverywhereBit = 0x40000000u; // the same, a phone's: counts out of view too (sat_view.comp)
 
 // The epoch-free phases sat_rebake.comp re-bakes GpuSatOrbit's u0 / tumblePhase / raan from
 // (2026-10-15, branch kessler). Written once with the full upload; 12 B per satellite.
@@ -5838,6 +5839,42 @@ private:
         uint32_t gen = 0;                // counts what makes the older ones worthless: other satellites, another buffer
         double w = 0;                    // the last frame's up.w
     } phoneNear_;
+    // Of the near list the satellites that can come into the picture (sat_view.comp), two lists again: one in use, one whose length is on
+    // its way back. A list holds while the view has turned, and eye and satellites have moved, less than the room it was made with.
+    static constexpr uint32_t kViewCap = 300000;      // satellites in a list (more: the near list, as without)
+    static constexpr uint32_t kViewLeast = 65536;     // a near list shorter than this is not worth it
+    struct PhoneView
+    {
+        VkPipelineLayout pipeLayout = VK_NULL_HANDLE; // (the set: PhoneNear's)
+        VkPipeline pipe = VK_NULL_HANDLE;
+        struct List
+        {
+            glm::vec3 side[4];               // the view's sides, inward normals (ECI)
+            glm::dvec3 eye{0.0};
+            double t = 0, slack = 0, metres = 0;
+            PhoneNear::List from;            // the near list it is part of: good no longer than that
+            int keep[2] = {-1, -1};          // the selected, the followed satellite
+            uint32_t made = 0;               // its number
+        } list[2];
+        int use = -1, build = -1;
+        int last = -1;                   // the list the visible list was made from, -1 = a wider one
+        glm::vec3 side[4] = {};          // the last frame's
+        glm::dvec3 eye{0.0};
+        double t = 0;
+        uint32_t serial = 0;
+        int rest = 0;                    // frames without: a list did not fit
+        int  on = 1;                     // `gpu short view=`, SATLIGHTSIM_ORBIT_VIEW: 0 neither, 1 the lists and sat_orbit.comp's own test, 2 the test alone
+        uint32_t made = 0, frames[2] = {}; // lists made; frames with a list, without
+        bool cull = false, culled = false; // sat_orbit.comp leaves out what is outside the picture itself: this frame, the last with the pass
+        glm::vec3 cullSide[4] = {};        // that one's sides
+    } phoneView_;
+    bool phoneViewMay() const;
+    static constexpr float kCullSlack = 0.12f; // rad
+    void phoneViewHeader(GpuSatTypeHeader &h);
+    void phoneViewSides(const SatOrbitPC &orbit, glm::vec3 (&side)[4]) const;
+    double phoneViewSpent(const PhoneView::List &l, const glm::vec3 (&side)[4], const glm::dvec3 &eye, double t) const; // of its room, > 1 = no good
+    bool phoneViewHolds(const SatOrbitPC &orbit) const; // may the last visible list still be shown?
+    bool phoneViewDispatch(VkCommandBuffer cmd, const SatOrbitPC &orbit, uint32_t src, uint32_t n, uint32_t &base, uint32_t &count);
     // The orbit pass without a counter that threads share (sat_orbit.comp -DSAT_SLOTS, then sat_slots.comp; web/MOBILE.md, "A lost
     // device"). `gpu slots`, SATLIGHTSIM_ORBIT_SLOTS: 0 = the pass as it was, 1 = the records stay at their places, 2 = they
     // are moved together, 3 = moved where fewer than half of the places are filled.
@@ -5924,6 +5961,12 @@ private:
         uint32_t most = 1;                  // no longer than this now, by the length some frames ago; after a jump the longest it can be
         int jump = 0, atOnce = 0;           // frames that is still so for; the lists made at once before it
         bool whole = false;                 // no list of the near ones: the whole roster is asked
+        uint32_t view = 0;                  // the list of those in the picture it is made from, by number
+        bool culled = false;                // only what can come into the picture is in it
+        glm::vec3 side[4] = {};             // the picture's sides then
+        uint32_t looks = 0;
+        float turned[8] = {};               // rad, in each of the last frames with the pass
+        bool turning = false;               // enough for more than an eighth to come in before a length is back
         glm::dvec3 eye{0.0};
         struct Asked { uint64_t frame = 0; uint32_t groups[2] = {}, drawn = 0; } asked[8]; // of 256, a piece of glare_cluster and of water_points
         uint32_t walked[2] = {};            // the most entries one of them walked, by the length that came back for its own frame

@@ -1,0 +1,80 @@
+#version 450
+// Of sat_near.comp's list the satellites that can come into the picture within the next second or so (a phone's,
+// SatelliteSim::phoneView): sat_orbit.comp then works through these. From orbit half a million satellites stand over the
+// horizon and a third of them or fewer in view. Conservative, by the place alone: the four sides of the view (wider than
+// the picture: a glare outside it still reaches in) with room for the view to turn, the eye and the satellites to move.
+// A list is used only while neither has gone further than that room, else sat_orbit.comp takes sat_near.comp's.
+layout(local_size_x = 64) in;
+
+struct SatOrbit {       // sat_orbit.comp's
+    float raan, u0, R_sat, meanMot;
+    float cosI, sinI, cosRaan, sinRaan;
+    float tumbleRate, tumblePhase, tumbleAxisX, tumbleAxisY;
+    float tumbleAxisZ, alignTerminator;
+    uint  typeIdx, constIdx;
+};
+layout(set = 0, binding = 0) readonly buffer SatOrbitBuf { SatOrbit orbits[]; };
+layout(set = 0, binding = 1) readonly buffer KesslerBuf { uint kw[]; };         // words 2 i: the satellite's dead second
+layout(set = 0, binding = 2) buffer ListBuf { uint list[]; };                   // satVisibleIdxBuf: these lists behind sat_near's
+layout(set = 0, binding = 3) buffer NearArgs { uint near[16]; uint n0, n1, made0, made1; };
+
+layout(push_constant) uniform PC {
+    vec4  side[4];      // the view's sides: normals that point in (ECI)
+    vec3  eye;          // ECI (m)
+    float deltaT;       // s since the orbits' epoch
+    uint  first, end;   // this dispatch's places in the near list
+    uint  base, cap;    // this list's place and room in `list`; the words before it as sat_near.comp's
+    uint  src;          // the near list's place
+    uint  which, finish; // finish: 0, or the list's number (the program waits for it with its length)
+    int   deadBefore;   // sat_near.comp's
+    uint  keep0, keep1; // the selected and the followed satellite: wherever they are
+    float slack;        // rad: how far the view may turn
+    float metres;       // how far a satellite may move against the eye
+} pc;
+
+const float TWO_PI = 6.28318530718;
+const float SSO_PREC_RATE = TWO_PI / (365.25 * 86400.0);
+const uint  FORMATION_BIT = 0x80000000u;
+const uint  EVERYWHERE_BIT = 0x40000000u;   // kGpuEverywhereBit: a mirror that lights the ground, seen or not
+
+void main()
+{
+    if (pc.finish != 0u) {
+        if (gl_GlobalInvocationID.x >= 64u) return;
+        uint n = pc.which == 0u ? atomicAdd(n0, 0u) : atomicAdd(n1, 0u);
+        bool fits = n <= pc.cap;
+        uint k = n + gl_LocalInvocationIndex;             // the last group's empty places
+        if (fits && k < ((n + 63u) & ~63u)) list[pc.base + k] = 0xFFFFFFFFu;
+        if (gl_LocalInvocationIndex != 0u) return;
+        list[pc.base - 1u] = fits ? 0u : 1u;
+        list[pc.base - 2u] = n;
+        if (pc.which == 0u) made0 = pc.finish; else made1 = pc.finish;
+        return;
+    }
+    uint at = pc.first + gl_GlobalInvocationID.x;
+    if (at >= pc.end) return;
+    uint i = list[pc.src + at];
+    if (i == 0xFFFFFFFFu) return;
+    SatOrbit o = orbits[i];
+    bool keep = i == pc.keep0 || i == pc.keep1 || (o.constIdx & EVERYWHERE_BIT) != 0u ||
+                ((o.constIdx & FORMATION_BIT) != 0u && int(kw[2u * i]) <= pc.deadBefore);   // (it drifts from its place)
+    if (!keep) {
+        float u = o.u0 + o.meanMot * pc.deltaT;
+        u -= TWO_PI * floor(u / TWO_PI);
+        float cR = o.cosRaan, sR = o.sinRaan;
+        if (o.alignTerminator > 0.5) {
+            float r = o.raan + SSO_PREC_RATE * pc.deltaT;
+            r -= TWO_PI * floor(r / TWO_PI);
+            cR = cos(r);
+            sR = sin(r);
+        }
+        float cU = cos(u), sU = sin(u);
+        vec3  p = vec3(cR * cU - sR * sU * o.cosI, sR * cU + cR * sU * o.cosI, sU * o.sinI) * o.R_sat - pc.eye;
+        float room = -(length(p) * pc.slack + pc.metres);
+        keep = dot(p, pc.side[0].xyz) >= room && dot(p, pc.side[1].xyz) >= room &&
+               dot(p, pc.side[2].xyz) >= room && dot(p, pc.side[3].xyz) >= room;
+    }
+    if (!keep) return;
+    uint s = pc.which == 0u ? atomicAdd(n0, 1u) : atomicAdd(n1, 1u);
+    if (s < pc.cap) list[pc.base + s] = i;
+}

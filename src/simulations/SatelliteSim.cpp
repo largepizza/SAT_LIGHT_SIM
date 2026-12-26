@@ -4221,6 +4221,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             satHdr.occViewR = glm::vec4(glm::vec3(V[0][0], V[1][0], V[2][0]) / tW, (float)(0.8 * glintFlux));
             satHdr.occViewU = glm::vec4(glm::vec3(V[0][1], V[1][1], V[2][1]) / tH, obsHeightOcc < 100000.0f ? 0.35f : 0.0f);
             satHdr.occViewF = glm::vec4(-V[0][2], -V[1][2], -V[2][2], photoLiveNeedsSatSnap() ? 0.0f : 1.0f);
+            if (phone::active())
+                phoneViewHeader(satHdr);
         }
         satHdr.occlusionOn = (uint32_t)satOcclusionMode();
         satHdr.deltaTLo = orbitDeltaTLo;
@@ -4327,10 +4329,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // Note: kFireCount (>= 2 lunar bases) and kPoolGpu (prebaked Kessler pool records) are non-zero in normal
         // sessions, so both are hashed into slowH/fullH rather than required to be 0. Close-range meshes, follow mode,
         // selected satellites, and reflector census always run full rate.
-        const bool canReuseBase = activeSatCount > 0 && !followActive && selectedSatIndex < 0 &&
+        const bool canReuseBase = activeSatCount > 0 && !followActive && (selectedSatIndex < 0 || phone::active()) &&
                                   (phone::active() ? !meshesMove_ : !meshesDrawnThisFrame && meshLaunchSlots.empty()) &&
                                   ctx.frameIndex > censusWantFrame &&
-                                  (debugDisableMask & 262144u) == 0u;
+                                  ((debugDisableMask & 262144u) == 0u || phone::active()) && phoneViewHolds(orbitPc);
         if (photoLiveNeedsSatSnap()) satOrbitCacheFrames = 0; // Live View needs fresh pre-flare satVisibleBuf even if paused
         const bool pausedExact = canReuseBase && satOrbitCacheFrames >= 2 && std::abs(simDt) == 0.0f &&
                                  fullH == satOrbitLastFullHash;
@@ -7636,7 +7638,11 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         meshRenderer.recordScene(cmd, frame, insts, types, dp, rect, shadowPlan);
         if (insts.empty())
             meshSceneDirty = false;
+        if (phone::active() && !meshRenderer.sceneInView())
+            meshesDrawnThisFrame = false; // (models beside or behind the view: nothing to compose, no glints to look for)
     }
+    else if (phone::active())
+        meshRenderer.sceneNone(); // (or the lighting goes on over the last model's place until the targets go, 10 s)
 }
 
 void SatelliteSim::recordDeferredReflections(VkCommandBuffer cmd, VulkanContext &ctx)
@@ -12173,6 +12179,11 @@ void SatelliteSim::recordFrameReadbacks(VkCommandBuffer cmd, VulkanContext &ctx)
     if (phone::active())
     {
         copy(phoneNear_.args, phoneNear_.rb, 64);
+        if (phoneNear_.args)
+        {
+            const VkBufferCopy v{64, 80, 16}; // (sat_view.comp's lists)
+            vkCmdCopyBuffer(cmd, phoneNear_.args, ctx.readbackBuffer(phoneNear_.rb), 1, &v);
+        }
         if (waterPointsBuf && phoneNear_.args && phoneShort_.waterPieces > 0)
         {
             const VkBufferCopy c{0, 64, 16};
@@ -12944,6 +12955,11 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
                 const uint32_t slot = ((first + k) - cc.orbitStart) % C;
                 dst.constIdx |= (C << 8) | (slot << 16);
             }
+            if (phone::active() && src.typeIdx < satTypes.size())
+                for (const AttitudeGroup &g : satTypes[src.typeIdx].groups)
+                    if (g.primaryTarget == AttTarget::SunReflectGroundSite || g.secondaryTarget == AttTarget::SunReflectGroundSite ||
+                        g.jointTarget == AttTarget::SunReflectGroundSite)
+                        dst.constIdx |= kGpuEverywhereBit;
             chunk[k] = dst;
         }
 
@@ -13135,6 +13151,7 @@ void SatelliteSim::destroySatRosterBuffers(VkDevice device)
 void SatelliteSim::writeSatRosterDescriptors(VulkanContext &ctx, bool noDrain)
 {
     phoneNear_.use = phoneNear_.build = -1, ++phoneNear_.gen; // (the lists are in satVisibleIdxBuf)
+    phoneView_.use = phoneView_.build = phoneView_.last = -1;
     VkDescriptorBufferInfo vis{satVisibleBuf, 0, VK_WHOLE_SIZE}, idx{satVisibleIdxBuf, 0, VK_WHOLE_SIZE},
         orb{satOrbitBuf, 0, VK_WHOLE_SIZE}, base{satPhaseBaseBuf, 0, VK_WHOLE_SIZE},
         kes{kesslerBuf, 0, VK_WHOLE_SIZE}, kbase{kPoolBaseBuf, 0, VK_WHOLE_SIZE};
