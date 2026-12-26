@@ -8426,9 +8426,9 @@ private:
         double retryAt = 0.0;
         std::vector<uint16_t> h;               // for cpuTerrainHeightM
     };
-    struct TsBytes { int id = -1, len = 0, z = 0, x = 0, y = 0; unsigned char *data = nullptr; };
+    struct TsBytes { int id = -1, len = 0, z = 0, x = 0, y = 0, wait = 0; unsigned char *data = nullptr; };   // (len 0: it failed; wait: the server's Retry-After)
     struct TsTile { int id = -1; std::vector<float> h; };
-    struct GiTile { int id = -1, z = 0, x = 0, y = 0; std::vector<uint8_t> px; };
+    struct GiTile { int id = -1, z = 0, x = 0, y = 0, wait = -1; std::vector<uint8_t> px; };   // (wait >= 0: the request failed)
     struct TcDirty { bool any = false; int64_t x0 = 0, y0 = 0, x1 = 0, y1 = 0; };   // absolute plane cells
     TsSlot tsSlots[kTsZooms][kTsTiles * kTsTiles];
     TcDirty tcDirty[kTcLevels];
@@ -8465,6 +8465,31 @@ private:
     bool tsGroundNew_ = false; // the ground was brought in and no tile is under the eye yet: its height is over the global map's
     bool terrainStreamHeightM(double latDeg, double lonDeg, float &out) const;
     bool tsHeightFrom(int k0, double latDeg, double lonDeg, float &out, int &zoom, float &lo, float &hi) const;
+    // A tile server that does not answer (docs/subsystems/terrain.md "When a tile fails"): what fails together counts once, then one
+    // request asks whether it is back, after 3 s, 6, 12, ... 60, or what Retry-After says. Times in seconds of glfwGetTime.
+    struct TilePatience
+    {
+        double step = 0.0, until = 0.0, probeAt = -1.0;
+        int asked = 0, answers = 0, mark = -1;  // requests so far, those answered, and the last asked for at the failure that counted
+        bool old(int id, int serials) const { return mark >= 0 && ((mark - (id >> 10)) & (serials - 1)) < serials / 2; }   // (asked before it)
+        void failed(int id, int serials, int serial, double now, int wait)
+        {
+            if (!old(id, serials))
+                step = step > 0.0 ? std::min(step * 2.0, 60.0) : 3.0, until = now + step, mark = serial, probeAt = -1.0;
+            until = std::max(until, now + (double)std::min(wait, 3600));
+        }
+        void came(int id, int serials)
+        {
+            ++answers;
+            if (!old(id, serials))
+                step = 0.0, mark = -1;
+        }
+        // How many to ask for now, of `n` there is room for. (A lost probe is not waited for longer than half a minute.)
+        int room(double now, int n) const { return now < until ? 0 : step <= 0.0 ? n : probeAt < 0.0 || now - probeAt > 30.0 ? 1 : 0; }
+        void ask(double now) { if (step > 0.0) probeAt = now; ++asked; }
+    };
+    // When a slot asks again: with the server's next try the first time, then later and later (this tile may be the one that is bad).
+    static double tileRetryAt(int fails, double now, double until) { return fails <= 1 ? until : std::max(until, now + 20.0 * std::min(1 << (fails - 2), 16)); }
     // The ground's colour tiles.
     nlohmann::json groundImageryState() const;
     static constexpr int kGiZooms = 9, kGiTiles = 8, kGiZoomMax = 14;
@@ -8472,14 +8497,24 @@ private:
     {
         int x = INT32_MIN, y = INT32_MIN;      // the tile held
         int want = -1, wantX = 0, wantY = 0;   // the request in flight
+        int fails = 0, failX = 0, failY = 0, failAnswers = 0;   // how often the tile asked for last has failed
         bool ready = false;
         double retryAt = 0.0;
+        void failed(double now, double until, int answers)
+        {
+            // (Its own fault only where others were answered since: a server that refuses all refuses the nearest tile each time.)
+            fails = fails > 0 && failX == wantX && failY == wantY ? answers != failAnswers ? fails + 1 : std::max(fails, 2) : 1;
+            failAnswers = answers;
+            failX = wantX, failY = wantY, retryAt = tileRetryAt(fails, now, until);
+        }
+        bool waits(int tx, int ty, double now) const { return now < retryAt && failX == tx && failY == ty; }
     };
     GiSlot giSlots[kGiZooms][kGiTiles * kGiTiles];
     int giWinX[kGiZooms] = {}, giWinY[kGiZooms] = {};
     int giSerial = 0, giLoading = 0, giLoaded = 0, giFailed = 0, giMissing = 0;
     size_t giBytesGot = 0;
-    double giLastT = 0.0, giPause = 0.0, giPauseUntil = 0.0;
+    double giLastT = 0.0;
+    TilePatience giPatience;
     double giDecodeMs = 0.0;             // the last tile's (under tsMutex)
     std::deque<GiTile> giOut;            // (under tsMutex)
     bool giBlocks = false, giAstc = false;   // (BC7, or ASTC on a phone without it)
@@ -8497,12 +8532,13 @@ private:
     // The streets' tiles: kStLayers of light (zoom 14, 12, 10, 8, the imagery's windows of those zooms) and the near one's.
     static constexpr int kStLayers = 4, kStNearTiles = 4;
     struct StSlot : GiSlot { std::vector<float> mean; };    // (16 x 16 means of its light, for stSolveGain)
-    struct StTile { int id = -1; bool ok = false; std::vector<uint16_t> light; std::vector<float> mean; std::vector<uint8_t> near; };
+    struct StTile { int id = -1, wait = -1; bool ok = false; std::vector<uint16_t> light; std::vector<float> mean; std::vector<uint8_t> near; };
     StSlot stSlots[kStLayers + 1][kGiTiles * kGiTiles];
     int stNearX = 0, stNearY = 0;
     int stSerial = 0, stLoading = 0, stLoaded = 0, stFailed = 0, stMissing = 0, stSolves = 0;
     size_t stBytesGot = 0;
-    double stLastT = 0.0, stPause = 0.0, stPauseUntil = 0.0;
+    double stLastT = 0.0;
+    TilePatience stPatience;
     double stDecodeMs = 0.0;             // the last tile's (under tsMutex)
     std::deque<StTile> stOut;            // (under tsMutex)
     uint64_t stChange[kStLayers + 1] = {}, stGainKey[kStLayers] = {};

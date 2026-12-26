@@ -415,8 +415,8 @@ Satellite pictures round the observer over the 5-km day map: EOxCloudless 2016 (
 tiles of 256 px, zoom 14-6, fetched like the elevation (same `SAT_TERRAIN_STREAM`). `clouds.ground_imagery` 1 = on.
 
 - **The licence decides the year**: 2016 (world) and 2017 (Europe only) are CC BY 4.0; 2018 on are CC BY-NC-SA. The credit is
-  in Settings > Attributions. The service is free and slows down heavy users: 12 requests in flight, a pause that doubles
-  after a failure (2 s to 60 s). A busy public site needs its own copy of the tiles.
+  in Settings > Attributions. The service is free and slows down heavy users: 12 requests in flight, and patience
+  after a failure ("When a tile fails" below). A busy public site needs its own copy of the tiles.
 - **Read by the sky shader itself** (`giGround`, set 1 binding 5), not baked into the clipmap: the sampler's own trilinear
   and 8x anisotropic filtering on the original pixels is crisper at grazing angles than a resampled level, for one or two
   fetches. The pixel's footprint on the map is worked out from the ray and the DEM's normal, not from `dFdx`: no seams at
@@ -437,6 +437,25 @@ tiles of 256 px, zoom 14-6, fetched like the elevation (same `SAT_TERRAIN_STREAM
   not in the environment probes or the mirrors.
 - Known limits: the pictures have their own sunlight and shadows (mid-morning) baked in; south-west China and parts of the
   tropics are hazy or cloudy in the 2016 mosaic.
+
+### When a tile fails (2026-12-25) — `TilePatience` (`SatelliteSim.h`), the pictures' and the streets' tiles
+
+- **An empty street tile is not a failure.** OpenFreeMap answers for a tile with nothing in it (sea, ice, desert) with 200 and no
+  bytes (`x-ofm-debug: empty tile`); 204 and 404 mean that there is no such tile. All three become the one byte that `stDecode` reads as
+  "nothing here" (`platform.cpp`, `TileFetch.cpp`; not when a Content-Length says there should have been bytes). Counted
+  as failures, the 8 empty ones among the first 32 at the start place doubled the pause eight times: every start in the browser, on
+  the S22 too, was without streets for half a minute, and a shore or a desert did the same, asking for its empty tiles again
+  every 20 s.
+- **Nor is a colour tile without a picture**: EOX sends a PNG of 116 bytes, one deep blue, for open sea (141 of the 1,152 round Tokyo). The
+  browser always took it; the desktop wanted a JPEG and asked for it again and again.
+- **What fails together counts once** (`old`: asked for before the last failure that counted, by the serial in the id). Then one request
+  asks whether the server is back, after 3 s, 6, 12, 24, 48, 60; the first answer opens the way for all. No fewer seconds than
+  Retry-After says, up to an hour (the browser lets the page read it only where the server allows it: neither of the two says so).
+- **A tile that arrives and cannot be read** makes only itself wait. A tile that fails again waits 20 s, and longer each time (40, ... 320)
+  if others were answered since: one bad tile is not the one request that asks for all, and a server that refused all owes no tile a wait.
+- `state.observer.terrain_clip.stream.streets` / `.imagery`: `asked`, `failed`, `patience_s` (0 = all is well), `waits_s`.
+- The desktop's log names the first 16 failures: tile, status, WinHTTP's error, Retry-After.
+- The elevation's tiles have no common pause: each asks again after 20 s, as before.
 
 ### Real streets (2026-12-22) — `shaders/include/ground_streets.glsl`, `SatelliteSimStreets.cpp`
 

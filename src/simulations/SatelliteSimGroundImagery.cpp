@@ -33,7 +33,7 @@ constexpr int kTile = 256, kMips = 5;
 constexpr int kInFlight = 12;
 constexpr int kUploadsPerFrame = 6;
 constexpr float kGiGamma[3] = {0.73f, 0.78f, 1.0f};
-constexpr int kGiIdBase = 1 << 30;
+constexpr int kGiIdBase = 1 << 30, kGiSerials = 1 << 19;
 int wrap(int a, int n) { return ((a % n) + n) % n; }
 
 // The line through a block's 16 colours: mean + ax * t, t from lo to hi.
@@ -393,21 +393,21 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
         GiSlot &s = giSlots[k][si];
         if (t.px.empty())
         {
-            // (The server asks for patience by failing: ask for nothing for a while, longer each time.)
             ++giFailed;
-            giPause = std::min(giPause > 0.0 ? giPause * 2.0 : 2.0, 60.0);
-            giPauseUntil = nowT + giPause;
+            if (t.wait >= 0)
+                giPatience.failed(t.id, kGiSerials, giSerial, nowT, t.wait);
         }
-        else
-            giPause = 0.0;
+        if (t.wait < 0)
+            giPatience.came(t.id, kGiSerials);
         if (s.want != t.id)
             continue;   // the window moved on, and this slot asked for another tile since
         s.want = -1;
         if (t.px.empty())
         {
-            s.retryAt = nowT + 20.0;
+            s.failed(nowT, t.wait >= 0 ? giPatience.until : nowT + 20.0, giPatience.answers);
             continue;
         }
+        s.fails = 0;
         s.x = s.wantX;
         s.y = s.wantY;
         s.ready = true;
@@ -463,15 +463,15 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
                 if (!ask)
                     continue;
                 ++giMissing;
-                if ((s.want >= 0 && s.wantX == x && s.wantY == y) || nowT < s.retryAt)
+                if ((s.want >= 0 && s.wantX == x && s.wantY == y) || s.waits(x, y, nowT))
                     continue;
                 const double dx = (double)x + 0.5 - px[k] / kTile, dy = (double)y + 0.5 - py[k] / kTile, d = std::sqrt(dx * dx + dy * dy);
                 want.push_back({d - 1.2 * (dx * fx + dy * fy) / std::max(d, 1.0) + 0.8 * (kGiZooms - 1 - k), k, x, y});
             }
         u.giWin[k] = glm::ivec4(wrap(giWinX[k], kGiTiles), wrap(giWinY[k], kGiTiles), (int)(uint32_t)mask, (int)(uint32_t)(mask >> 32));
     }
-    const int room = kInFlight * more - giLoading;
-    if (room > 0 && !want.empty() && nowT >= giPauseUntil)
+    const int room = giPatience.room(nowT, kInFlight * more - giLoading);
+    if (room > 0 && !want.empty())
     {
         const size_t take = std::min(want.size(), (size_t)room);
         std::partial_sort(want.begin(), want.begin() + (long)take, want.end(), [](const Cand &a, const Cand &b) { return a.key < b.key; });
@@ -480,11 +480,12 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
             const Cand &c = want[i];
             const int si = wrap(c.y, kGiTiles) * kGiTiles + wrap(c.x, kGiTiles), z = kGiZoomMax - c.k;
             GiSlot &s = giSlots[c.k][si];
-            giSerial = (giSerial + 1) & 0x7ffff;
+            giSerial = (giSerial + 1) & (kGiSerials - 1);
             s.want = kGiIdBase | giSerial << 10 | (c.k * 64 + si);
             s.wantX = c.x;
             s.wantY = c.y;
             web_tile_request(1, s.want, z, wrap(c.x, 1 << z), c.y);
+            giPatience.ask(nowT);
             ++giLoading;
         }
     }
@@ -492,7 +493,7 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
 
 nlohmann::json SatelliteSim::groundImageryState() const
 {
-    return {{"active", groundImageryActive()}, {"loaded", giLoaded}, {"loading", giLoading}, {"missing", giMissing}, {"failed", giFailed},
+    return {{"active", groundImageryActive()}, {"loaded", giLoaded}, {"loading", giLoading}, {"missing", giMissing}, {"failed", giFailed}, {"asked", giPatience.asked}, {"patience_s", giPatience.step}, {"waits_s", std::max(giPatience.until - glfwGetTime(), 0.0)},
             {"mb", (double)giBytesGot / 1048576.0}, {"decode_ms", giDecodeMs}};
 }
 
