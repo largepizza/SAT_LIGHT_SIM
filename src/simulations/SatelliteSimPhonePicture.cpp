@@ -160,6 +160,12 @@ bool SatelliteSim::phoneSkyOn() const
     return skyNc_ && !off && !potatoSkyOn() && (skyTaaFragSpvOverride.empty() || skyTaaFragSpvOverride.find("sat_sky_phone") != std::string::npos);
 }
 
+bool SatelliteSim::phoneReflSmall()
+{
+    static const bool off = [] { const char *e = std::getenv("SATLIGHTSIM_PHONE_REFL"); return e && e[0] == '0'; }();
+    return phone::active() && !off;
+}
+
 void SatelliteSim::ensurePhoneSky(VulkanContext &ctx)
 {
     if (skyNc_ == skyNoClouds())

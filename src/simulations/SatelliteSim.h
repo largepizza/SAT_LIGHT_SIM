@@ -3307,6 +3307,7 @@ private:
     uint64_t envFrame = 0;
     bool envActive() const;
     bool sharpReflActive() const; // the per-pixel mirror reflections, on top of envActive()
+    static bool phoneReflSmall(); // a phone's: from its small sky's table (SATLIGHTSIM_PHONE_REFL=0: the full renderer's)
     // The sky's push constants for the env renderer at posEcef, camera rotation camToEcef (sky camera
     // space → ECEF axes).
     // viewExposure / glareVis: the exposure and sun-glare gate of the view that will SHOW the result (the

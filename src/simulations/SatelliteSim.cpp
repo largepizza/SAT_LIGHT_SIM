@@ -668,7 +668,7 @@ void SatelliteSim::init(VulkanContext &ctx)
         meshRenderer.ensureSceneTarget(ctx, 1, 1);
         meshSceneDirty = false;
         meshRenderer.createBloomPipeline(ctx, flareSourceRenderPass);
-        meshRenderer.createReflPipeline(ctx, skyBgPipeLayout); // sharp reflections: the sky's own layout
+        meshRenderer.createReflPipeline(ctx, skyBgPipeLayout, phoneReflSmall()); // sharp reflections: the sky's own layout
         meshRenderer.createCompositePipelines(ctx, ctx.renderPass); // the meshes over the background, in the main pass
         {
             VkImageView cubes[SatEnvProbes::kProbes];
@@ -6499,8 +6499,10 @@ bool SatelliteSim::sharpReflActive() const
 {
 #ifdef __EMSCRIPTEN__
     // Not in the stand-in (its clouds are not the ones cloud_refl.comp marches), nor before the browser has compiled them.
-    if (webHold.active || !webPipelineMade(cloudReflPipeline) || !webPipelineMade(meshRenderer.reflPipeline())) return false;
+    if (webHold.active || (!phoneReflSmall() && !webPipelineMade(cloudReflPipeline)) || !webPipelineMade(meshRenderer.reflPipeline())) return false;
 #endif
+    // (A phone's comes from its small skies' table: without one the probe's reflection stays.)
+    if (phoneReflSmall() && !phoneSkyOn() && !potatoSkyOn()) return false;
     return sharpReflections && envActive();
 }
 
@@ -7409,6 +7411,8 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             insts[c.i].earthShC.y = 1.0f; // sat_mesh.frag: write the G-buffer for its smooth pixels
             SatDrawPC pc = envSkyPC(instEcef[c.i], glm::dmat3(1.0), fovY, aspect, skyExposure(), skyGlareEased);
             pc.aspect = (float)(2 + c.i + 1); // its slot + 1 (the G-buffer's w); slots 0/1 are the viewer's
+            if (phoneReflSmall())
+                pc.skyView[3] = glm::vec4(skyWhiteBalanceDiv(), std::max(skyExposure(), 1e-4f));
             pendingReflPcs.push_back(pc);
             pendingReflRects.push_back(rr);
 
@@ -7671,11 +7675,13 @@ void SatelliteSim::recordDeferredReflections(VkCommandBuffer cmd, VulkanContext 
     }
     // The mirrors' reflection G-buffer (mesh_refl_gbuf.comp, from the meshes' G-buffer), read by the two passes below.
     // With no mirror on screen it is cleared once.
+    if (!pendingReflPcs.empty())
+        phoneSkyCut(cmd);
     meshRenderer.recordReflGbuf(cmd, pendingReflRects);
     if (pendingReflPcs.empty())
         return;
     // Tier 2: bounced-ray Cloud v2 reflection pass over mirror rects only (0.0 ms when no mirror is on screen).
-    if (!cloudsV2Off() && !cv2FullDeferred && cloudReflPipeline && cloudReflDescSet &&
+    if (!phoneReflSmall() && !cloudsV2Off() && !cv2FullDeferred && cloudReflPipeline && cloudReflDescSet &&
         meshRenderer.sceneReflGView() && meshRenderer.reflCloudView())
     {
         VkMemoryBarrier pre{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -7709,7 +7715,10 @@ void SatelliteSim::recordDeferredReflections(VkCommandBuffer cmd, VulkanContext 
     reflDraws.reserve(pendingReflPcs.size());
     for (size_t k = 0; k < pendingReflPcs.size(); ++k)
         reflDraws.push_back({pendingReflRects[k], &pendingReflPcs[k]});
-    meshRenderer.recordReflections(cmd, skyDescSet, reflDraws, sizeof(SatDrawPC));
+    if (phone::active())
+        meshRenderer.recordReflections(cmd, skyDescSet, reflDraws, sizeof(SatDrawPC), [&] { phoneSkyCut(cmd); });
+    else
+        meshRenderer.recordReflections(cmd, skyDescSet, reflDraws, sizeof(SatDrawPC));
     pendingReflPcs.clear();
     pendingReflRects.clear();
     pendingCloudReflPcs.clear();
