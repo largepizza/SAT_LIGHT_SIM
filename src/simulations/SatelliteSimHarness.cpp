@@ -674,10 +674,18 @@ json SatelliteSim::harnessStateJson()
                        {"short", {phoneShort_.on ? 1 : 0, phoneShort_.nearPieces, phoneShort_.orbitPieces, phoneShort_.flarePieces}},
                        // the passes behind them: on, the pieces of the city lamps, of glare_cluster and of water_points
                        {"rest", {phoneShort_.rest ? 1 : 0, phoneShort_.cityPieces, phoneShort_.glarePieces, phoneShort_.waterPieces}},
-                       // the lights mirrored in water: their points (some frames ago), pieces, entries of the visible list in one of them
-                       {"water", {phoneNear_.back && phoneShort_.waterPieces > 0 ? phoneNear_.back[16] : 0u, phoneShort_.waterPieces, phoneShort_.waterWalk}},
+                       // the lights mirrored in water: their points (some frames ago), pieces
+                       {"water", {phoneNear_.back && phoneShort_.waterPieces > 0 ? phoneNear_.back[16] : 0u, phoneShort_.waterPieces}},
+                       // the visible list: the length its pieces are for, the longest and the most entries a piece of glare_cluster and of water_points
+                       // walked since `gpu short`
+                       {"list", {phoneList_.most, phoneList_.longest, phoneList_.walked[0], phoneList_.walked[1]}},
+                       // the list's draws: records they go over (0: indirect), ranges, pieces of the pass that puts out what is behind its end, lists longer
+                       // than was drawn since `gpu short` (0!), by how much at most
+                       {"draws", {phoneShort_.draws ? phoneList_.drawn : 0u, phoneList_.ranges, phoneList_.tailPieces, phoneList_.cut, phoneList_.over}},
                        // the Statistics window's rounds complete, begun anew, their pieces in the last frame that had some; the last rebake's pieces
                        {"stats_rounds", {phoneShort_.statsRounds, phoneShort_.statsDropped, phoneShort_.statsPieces, phoneShort_.rebakePieces}},
+                       // the satellites' passes every second frame (the last resort): on, frames without them, a model that holds it off
+                       {"second_frame", {phoneRes_.halves() ? 1 : 0, phoneRes_.rested, meshesMove_ ? 1 : 0, phoneRes_.shows ? 1 : 0}},
                        {"near_list", {phoneNear_.use, phoneNear_.back && phoneNear_.use >= 0 ? phoneNear_.back[phoneNear_.use] : 0u, phoneNear_.made, phoneNear_.atOnce}},
                        // frames with the list's length known, bounded, with the whole roster; lists looked at afterwards, those cut short (0!)
                        {"near_room", {phoneShort_.frames[0], phoneShort_.frames[1], phoneShort_.frames[2], phoneShort_.looked, phoneShort_.missed}},
@@ -8264,12 +8272,15 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         {
             const std::string how = lower(pos(1));
             if (how != "on" && how != "off" && !how.empty())
-                fail("gpu short: [on|off] [bound=0|1] [rest=0|1] [hold=<ms>]");
+                fail("gpu short: [on|off] [bound=0|1] [rest=0|1] [draws=0|1|2] [second=0|1|2|-1] [hold=<ms>]");
             if (!how.empty())
                 phoneShort_.on = how == "on";
             phoneShort_.bound = c.num("bound", phoneShort_.bound ? 1 : 0) != 0;
             phoneShort_.rest = c.num("rest", phoneShort_.rest ? 1 : 0) != 0;
             phoneShort_.holdMs = std::clamp((float)c.num("hold", phoneShort_.holdMs), 0.0f, 1000.0f);
+            phoneShort_.draws = std::clamp((int)c.num("draws", phoneShort_.draws), 0, 2);
+            phoneRes_.second = std::clamp((int)c.num("second", phoneRes_.second), -1, 2);
+            phoneList_.longest = phoneList_.walked[0] = phoneList_.walked[1] = phoneList_.cut = phoneList_.over = phoneRes_.rested = 0;
             satOrbitCacheFrames = 0;
             r["message"] = "gpu: short " + how;
             return Status::Done;

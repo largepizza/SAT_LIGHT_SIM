@@ -9,6 +9,15 @@ run in short pieces of about 2 ms on a Galaxy S22, each handed to the graphics c
 In fast flight or with a fast clock the number of satellites to work through is taken from the last count with a margin that no satellite can cross in the time.
 
 What follows them (the lights of cities, bloom, glare, lights mirrored in water) goes to the graphics card in parts of its own too, with the same picture.
+The glare's grouping and the list of lights mirrored in water are cut by how many satellites are in view, so that each part stays about as long.
+
+When a phone is still over its time at the lowest resolution, the satellites' positions are worked out every second frame. A rocket or a pad's tower far away does not hold that off;
+a rocket that moves in the picture does. So do satellites that pass fast (an eye above 270 km, a narrow field of view) and meteors: their points
+would be seen to go in steps.
+
+The points, their bloom and their glare are drawn in ranges of at most 65,536 satellites, with the same picture.
+
+Settings > Performance has no Knockouts group on a phone. Settings saved with Low, Medium, High, Ultra or a Custom mode with clouds start in Planetarium.
 
 The Satellite Light Statistics window on a phone makes its table over about 12 frames, a sweep over a minute or less. Each table is of one moment.
 

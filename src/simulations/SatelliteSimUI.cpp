@@ -5846,6 +5846,8 @@ void SatelliteSim::buildSettingsPerformanceTab(const UIInput &inp, UIRenderer &u
         if (uiButton(inp, ui, "SaveSnapshotBtn", 0, snapshotMsgTimer > 0.0f ? tx(Txt::BtnSaved) : tx(Txt::BtnSaveSnapshot),
                      tx(Txt::TipAppendTheCurrentViewSettingsAnd), snapshotMsgTimer > 0.0f))
             savePerfSnapshot(inp.dt);
+        if (phone::active())
+            return;
         // +2 steps: the baseline, every measured bit, and the trailing baseline re-measure.
         const char *sweepLabel = sweepActive              ? uiKitStr(tx(Txt::FmtSweeping), sweepStep + 1, sweepBitCount + 2)
                                  : sweepDoneMsgTimer > 0.0f ? tx(Txt::ValSweepSaved)
@@ -5860,6 +5862,8 @@ void SatelliteSim::buildSettingsPerformanceTab(const UIInput &inp, UIRenderer &u
     // ── Knockouts: each disables one shader block or dispatch (rendering is wrong while on) to read its cost from
     // the breakdowns above. kDebugToggles drives these rows and the sweep. 1024 (the scene depth pass) reverts the
     // whole shared-depth architecture to pre-unification occlusion.
+    if (phone::active()) // (two of them turn the clouds' march on, which no phone runs: web/MOBILE.md, "Two modes")
+        return;
     uiSection("PerfSec", 3, tx(Txt::SecKnockoutsSkipAPassToMeasure));
     for (int ti = 0; ti < kDebugToggleCount; ++ti)
     {

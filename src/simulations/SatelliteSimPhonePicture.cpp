@@ -546,6 +546,10 @@ void SatelliteSim::createPhoneNear(VulkanContext &ctx)
     phoneShort_.bound = !bs || std::atoi(bs) != 0;
     const char *rs = std::getenv("SATLIGHTSIM_REST_SHORT");
     phoneShort_.rest = !rs || std::atoi(rs) != 0;
+    if (const char *ds = std::getenv("SATLIGHTSIM_DRAW_RANGES"))
+        phoneShort_.draws = std::clamp(std::atoi(ds), 0, 2);
+    if (const char *ss = std::getenv("SATLIGHTSIM_SECOND_FRAME"))
+        phoneRes_.second = std::clamp(std::atoi(ss), -1, 2);
     VkDescriptorSetLayoutBinding b[4] = {};
     for (uint32_t i = 0; i < 4; ++i)
         b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
@@ -752,6 +756,130 @@ void SatelliteSim::phoneCut(VkCommandBuffer cmd) const
 {
     if (phoneRest())
         vkwCut(cmd);
+}
+
+// How long the visible list can be in this frame: its length is known from some frames ago, an eighth is added. When that says nothing (a list
+// made at once, up or down past the height without lists, a leap) the longest there is, until lengths of this place are back.
+void SatelliteSim::phoneListLook(VulkanContext &ctx)
+{
+    PhoneList &l = phoneList_;
+    if (const PhoneList::Asked &a = l.asked[ctx.completedFrame() % 8]; a.frame != 0 && a.frame == ctx.completedFrame())
+    {
+        for (int k = 0; k < 2; ++k)
+            l.walked[k] = std::max(l.walked[k], (uint32_t)((uint64_t)visibleCount * a.groups[k] / 256u));
+        if (a.drawn != 0 && visibleCount > a.drawn)
+            ++l.cut, l.over = std::max(l.over, visibleCount - a.drawn);
+    }
+    l.longest = std::max(l.longest, visibleCount);
+    l.asked[ctx.frameIndex % 8] = {ctx.frameIndex, {}};
+    const glm::dvec3 eye(obsECI);
+    const bool whole = phoneNear_.use < 0;
+    l.jump = phoneNear_.atOnce != l.atOnce || whole != l.whole || glm::length(eye - l.eye) > 5.0e5 ? 4 : std::max(l.jump - 1, 0);
+    l.atOnce = phoneNear_.atOnce, l.whole = whole, l.eye = eye;
+    l.most = std::max(visibleCount + visibleCount / 8u, 1u);
+    if (l.jump > 0)
+        l.most = std::max(l.most, glm::length(eye) < kEarthR + 40000.0 ? kListMost : phoneShort_.orbitGroups * 64u);
+}
+
+// glare_cluster and water_points: their 256 groups share the list out evenly, every 16384th entry a thread, so a piece's share of the groups is
+// its share of the list. As many groups (a multiple of `step`, no more than `most`) as walk `walk` entries.
+uint32_t SatelliteSim::phoneListPiece(VulkanContext &ctx, int which, uint32_t walk, uint32_t step, uint32_t most)
+{
+    const uint32_t piece = std::clamp(256u * walk / phoneList_.most / step * step, step, most);
+    phoneList_.asked[ctx.frameIndex % 8].groups[which] = piece;
+    return piece;
+}
+
+// Would points be seen to go in steps, their places a frame late every second frame? Over a pixel (of the page's, 1/360 of an S22's width)
+// a frame is too much: satellites pass an eye as high as they are at any speed, a narrow field magnifies them, a meteor is quick anywhere.
+bool SatelliteSim::phoneRestShows(double simDt, float pixel)
+{
+    bool quick = false;
+    std::vector<glm::vec3> &last = phoneRes_.fire;
+    const uint32_t n = kFireMapped ? std::min(kFireCount, kFireballMax) : 0u;
+    const GpuFireball *f = n ? reinterpret_cast<const GpuFireball *>(static_cast<const char *>(kFireMapped) + 16) : nullptr;
+    const uint32_t had = (uint32_t)last.size();
+    last.resize(n);
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        const glm::vec3 d(f[i].dirFlare);
+        quick = quick || i >= had || glm::length(d - last[i]) > pixel;
+        last[i] = d;
+    }
+    const double under = 320.0e3 - (glm::length(glm::dvec3(obsECI)) - (double)kEarthR); // the lowest satellites
+    return quick || under < 50.0e3 || 8.0e3 * simDt / under > pixel;
+}
+
+void SatelliteSim::createPhoneListTail(VulkanContext &ctx)
+{
+    PhoneList &l = phoneList_;
+    const VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+    VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    li.setLayoutCount = 1, li.pSetLayouts = &descLayout;
+    li.pushConstantRangeCount = 1, li.pPushConstantRanges = &pcr;
+    vkCreatePipelineLayout(ctx.device, &li, nullptr, &l.tailLayout);
+    VkShaderModule mod = ctx.loadShader("shaders/phone_list_tail.comp.spv");
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
+    ci.layout = l.tailLayout;
+    if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &l.tail) != VK_SUCCESS)
+        throw std::runtime_error("SatelliteSim: failed to create the phone's list tail pipeline");
+    vkDestroyShaderModule(ctx.device, mod, nullptr);
+}
+
+// After the last pass that adds to the list. What the draws go over, and nothing left behind the list's end.
+void SatelliteSim::phoneListTail(VkCommandBuffer cmd, VulkanContext &ctx)
+{
+    PhoneList &l = phoneList_;
+    l.drawn = 0;
+    if (!l.tail || !phoneRest())
+    {
+        l.of = VK_NULL_HANDLE; // (the ends are not kept meanwhile)
+        return;
+    }
+    const uint32_t room = visibleCapacity(), all = l.of != satVisibleBuf ? room : 0u;
+    l.of = satVisibleBuf;
+    l.drawn = std::min(l.most, room);
+    l.asked[ctx.frameIndex % 8].drawn = l.drawn;
+    // How far it may have to go: with nothing special in either list less than their two eighths.
+    const uint32_t far = all ? all : l.jump > 0 || l.was > l.drawn + kDrawWalk / 2u ? std::max(l.was, 1u) : 1u;
+    l.was = l.drawn;
+    const uint32_t piece = std::clamp((uint32_t)(256ull * kTailWalk / far) / 4u * 4u, 4u, 256u);
+    struct { uint32_t first, turn, all, pad; } pc{0, l.turn, all, 0};
+    l.turn ^= 1u;
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, l.tail);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, l.tailLayout, 0, 1, &descSet, 0, nullptr);
+    l.tailPieces = 0;
+    for (uint32_t g = 0; g < 256u; g += piece, ++l.tailPieces)
+    {
+        if (piece < 256u)
+            phoneCut(cmd);
+        pc.first = g * 64u;
+        vkCmdPushConstants(cmd, l.tailLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vkCmdDispatch(cmd, std::min(piece, 256u - g), 1, 1);
+    }
+}
+
+// The points of the visible list, in the list's order either way.
+void SatelliteSim::phoneListDraw(VkCommandBuffer cmd, bool cuts)
+{
+    PhoneList &l = phoneList_;
+    if (!phoneRest() || phoneShort_.draws == 0 || l.drawn == 0)
+    {
+        vkCmdDrawIndirect(cmd, satListBuf, offsetof(GpuSatListHeader, drawVertexCount), 1, 0);
+        return;
+    }
+    l.ranges = 0;
+    for (uint32_t at = 0; at < l.drawn; at += kDrawWalk, ++l.ranges)
+    {
+        if (at != 0 && cuts && phoneShort_.draws == 2)
+            phoneCut(cmd);
+        vkCmdDraw(cmd, std::min(kDrawWalk, l.drawn - at), 1, at, 0);
+    }
 }
 
 // One block of a level's lamps, in as many rows of groups at a time as a piece may have.
