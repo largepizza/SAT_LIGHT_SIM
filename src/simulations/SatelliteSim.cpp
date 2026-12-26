@@ -4331,11 +4331,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                  fullH == satOrbitLastFullHash;
         // (A phone lists the city lamps under the picture alone, with 0.1 rad to spare.)
         const glm::vec3 viewFwd = -glm::transpose(glm::mat3(camera.viewMatrix()))[2];
+        if (phone::active())
+            phoneRes_.shows = phoneRestShows(simDt, satHdr.pixelAngle);
         const float turned = phone::active() ? glm::length(viewFwd - satOrbitLastFwd_) : 0.0f;
-        const bool lowStagger = canReuseBase && (graphicsPreset == GraphicsPreset::Low || phoneRes_.stagger) && !satOrbitSkippedLast &&
+        const bool lowStagger = canReuseBase && (graphicsPreset == GraphicsPreset::Low || phoneRes_.halves()) && !satOrbitSkippedLast &&
                                 satOrbitCacheFrames >= 2 && cv2BvSites == 0 && std::abs(simDt) > 0.0f &&
-                                std::abs(simDt) <= (phoneRes_.stagger ? 0.12f : 0.05f) && slowH == satOrbitLastSlowHash &&
-                                glm::length(obsDir - satOrbitLastObsDir) < 1e-6f && turned < 0.05f &&
+                                std::abs(simDt) <= (phoneRes_.halves() ? 0.12f : 0.05f) && slowH == satOrbitLastSlowHash &&
+                                glm::length(obsDir - satOrbitLastObsDir) < 1e-6f && turned < 0.05f && (!phoneRes_.shows || phoneRes_.second == 2) &&
                                 std::abs(obsHeightOffset - satOrbitLastObsH) < 5.0f;
         satOrbitReuse = pausedExact || lowStagger;
         if (!satOrbitReuse)
@@ -4423,8 +4425,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 uint32_t sat[kMaxNearExact];
                 glm::vec4 rel[kMaxNearExact];
             } tbl{};
-            static_assert(sizeof(NearTable) == sizeof(GpuSatListHeader) - offsetof(GpuSatListHeader, nearExactCount),
-                          "NearTable must match GpuSatListHeader's tail");
+            static_assert(sizeof(NearTable) == offsetof(GpuSatListHeader, listEnd) - offsetof(GpuSatListHeader, nearExactCount),
+                          "NearTable must match GpuSatListHeader");
             // More inside the radius than the list holds: which of them it holds is the append order's accident, so
             // the radius comes in until all fit, and relaxes back (the nearest are the ones whose rounding shows).
             if (nearCandTotal > (uint32_t)kMaxNearCand * 3u / 4u)
@@ -4906,6 +4908,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                  nullptr, 0, nullptr);
             satFlareIdleCleared = true;
         }
+        phoneList_.of = VK_NULL_HANDLE; // (nothing draws the list, and its end is not kept)
         return;
     }
     satFlareIdleCleared = false;
@@ -5086,6 +5089,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         }
     }
 
+    if (phone::active())
+        phoneListTail(cmd, ctx);
+
     // Barrier: sat_flare.comp writes satVisibleBuf → vertex shader reads it (and, when a satellite
     // is selected, the tiny per-frame pick-tracking copy just below also reads it via transfer).
     // satListBuf too: sat_flare.comp wrote its `selected` record, which the per-frame header copy
@@ -5173,7 +5179,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                            0, sizeof(fpc), &fpc);
         // Visible satellites (indirect — the compact list's length is GPU-side), then the sun's
         // virtual point as its own 1-vertex draw, told apart in the shader by firstInstance = 1.
-        vkCmdDrawIndirect(cmd, satListBuf, offsetof(GpuSatListHeader, drawVertexCount), 1, 0);
+        phoneListDraw(cmd, true);
         vkCmdDraw(cmd, 1, 1, 0, 1);
         // Phase 4c: satellite mesh glints seed the same bloom (only while a mesh is drawn).
         if (meshRendererInit && meshesDrawnThisFrame)
@@ -5303,7 +5309,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                         nullptr);
                 vkCmdPushConstants(cmd, glarePipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                    sizeof(gpc), &gpc);
-                vkCmdDrawIndirect(cmd, satListBuf, offsetof(GpuSatListHeader, drawVertexCount), 1, 0);
+                phoneListDraw(cmd, true);
                 // Glare on the mesh glints glare_find.comp listed this frame.
                 if (meshGlareListed && glareMeshPipeline != VK_NULL_HANDLE)
                 {
@@ -10042,7 +10048,7 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         vkCmdPushConstants(cmd, drawPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(pc), &pc);
         // Phase 1b: only the compact visible list (length written by sat_orbit.comp).
-        vkCmdDrawIndirect(cmd, satListBuf, offsetof(GpuSatListHeader, drawVertexCount), 1, 0);
+        phoneListDraw(cmd, false);
     }
 
     // ── Pass 3: background stars (additive blending) ──────────────────────────
@@ -10466,6 +10472,8 @@ void SatelliteSim::cleanup(VkDevice device)
     vkDestroyPipelineLayout(device, glareMeshPipeLayout, nullptr);
     vkDestroyPipeline(device, glareClusterPipeline, nullptr);
     vkDestroyPipelineLayout(device, glareClusterPipeLayout, nullptr);
+    vkDestroyPipeline(device, phoneList_.tail, nullptr);
+    vkDestroyPipelineLayout(device, phoneList_.tailLayout, nullptr);
     vkDestroyPipelineLayout(device, glarePipeLayout, nullptr);
     vkDestroyBuffer(device, glareGridBuf, nullptr);
     vmaFreeMem(device, glareGridMem, nullptr);
@@ -18299,6 +18307,8 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
         if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &glareClusterPipeline) != VK_SUCCESS)
             throw std::runtime_error("SatelliteSim: failed to create glare cluster pipeline");
         vkDestroyShaderModule(ctx.device, mod, nullptr);
+        if (glareClusterPhone_)
+            createPhoneListTail(ctx);
     }
     if (meshRendererInit && meshRenderer.sceneColorView() && meshRenderer.instanceBuffer())
     {

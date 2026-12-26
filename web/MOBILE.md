@@ -301,7 +301,13 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   a job of its own (`web/vkwgpu/commands.cpp`). At the lowest scale and still over: the satellites'
   positions every second frame (`PhoneRes::stagger`; at real time, the eye still, the view turning under 3 degrees a frame). What follows the sky's brightness does not hold that off: with the
   clock running it changes every frame, and until 2026-12-25 the rest never came, wherever one stood. Nor does a model, unless it is in the picture and moves in it (`meshesMove_`, over a
-  quarter of a pixel a frame): a pad's tower counted from 1.4 pixels up, in any direction. `state.satellites.second_frame` = [on, frames without the passes, a model holds it off].
+  quarter of a pixel a frame): a pad's tower counted from 1.4 pixels up, in any direction. `state.satellites.second_frame` = [on, frames without the passes, a model holds it off, points
+  would be seen to go in steps].
+  The points are then in their old places for a frame. That does not show where they move less than a pixel of the page a frame, and otherwise the rest waits (`phoneRestShows`): an eye above 270 km (satellites pass
+  it as near as they like), a narrow field, a meteor or a rocket's light that is quick. Filmed on a PC frame by frame (540 x 974 for 360 x 649 of the page), rest forced on and off: from the sea at 30 frames a second points lag
+  0.2 px (90 in 100), at 15 frames 0.2 (99 in 100: 0.55); in a turn of 10 degrees a second over San Francisco at night the same number of points in every frame and no difference; with a field of 10 degrees 1.6 px;
+  a satellite crossing an eye at 550 km goes 7.8 0 7.3 0 px instead of 3.8 3.7 3.5 3.5. The last two are what the rest now waits for. `SATLIGHTSIM_SECOND_FRAME` in the address / `gpu short second=`: 0 never, -1 over budget
+  only (default), 1 with time to spare too, 2 even where it shows.
 - **Field of view**: the setting is the SHORTER side's. A turn of the phone keeps the focal length in pixels, so nothing
   changes size; upright, the long side shows more. Every view that sets `camera.fovYDeg` goes through `viewFov()`.
 - **Shaders without the clouds** (`-DSKY_NO_CLOUDS`, `skyNoClouds()`): the big sky, the half-size composite. The same picture (block means
@@ -592,7 +598,7 @@ the app, Android's "Disable HW overlays" on, which makes the fault come far ofte
 - `sat_flare` gets pieces for all the threads the orbit pass had: the visible list is no longer than that.
 - Pieces in a frame: 6 - 12 for the orbit pass and 3 - 6 for `sat_flare` in a settled view up to 500 km, up to 19 and 9 to 2,600 km; 46 and 23 in the frame after a jump
   and above 3,000 km (the whole roster).
-- **Still indirect**: the points', the flares', the glare's and the water points' draws. Nobody but the graphics card knows their count in time.
+- **Still indirect**: the draw of the points in water. (The three over the visible list go in direct ranges: "The points' draws".)
 - `SATLIGHTSIM_ORBIT_SHORT=0` in the address or `gpu short off` brings the one long dispatch back; `state.satellites.short` = [on, pieces of
   `sat_near`, of the orbit pass, of `sat_flare`]. Satellites, beams and pictures are the same either way.
 - `SATLIGHTSIM_ORBIT_SLOTS` (the pass without shared counters) dispatched directly but all at once, in a submit with seven other passes: the S22 was lost 4 of 4.
@@ -616,7 +622,18 @@ but for the points themselves (below):
 - `SATLIGHTSIM_REST_SHORT=0` in the address or `gpu short rest=0`: together, as before. `state.satellites.rest` = [on, pieces of the lamps, of `glare_cluster`, of
   `water_points`]. A submit costs the S22 about 0.45 ms, and there are 19 - 28 of them where one was (2 km over San Francisco, Tokyo and Milan: 13 - 21 for the lamps).
 
-**The points' draw** (`sat_point`, which reads the visible list) is inside the screen's own pass. A submit ends right before that pass (`recordPrePass`), so
+**The points' draws** (`flare_source`, `glare`, `sat_point`; `phoneListDraw`) go over the visible list in direct draws of at most 65,536 entries, in the list's order: 3 - 4 below 40 km, 7 at 550 km, 9 at 2,000 km.
+What is drawn is as in the one indirect draw: the first entry is the draw's own (`firstVertex`), so no shader knows of it, and the colours add up in the same order (all three add; the bloom keeps the
+last one's alpha, so the order counts). The length is the one `glare_cluster` goes by, a few frames old and an eighth more. What lies between the list's end and that would be an earlier list's:
+`phone_list_tail.comp` puts it out, after the last pass that adds to the list. Where the last list ended stands in the list's own header (`listEnd`), so in most frames there is next to nothing to do, and that dispatch has
+no submit of its own; after a jump down it goes in pieces. `state.satellites.draws` = [entries drawn, ranges, pieces of the tail, lists longer than what was drawn (must be 0), by how much]. 0 on the PC and in Chrome
+with quick turns over Tokyo, Singapore and San Francisco, the lamps being those under the picture alone.
+The ranges are in one submit. What is known does not say whether that is enough. The kernel's clock runs per submit, so ranges in one do not restart it; but arithmetic just as long as the orbit pass, in one submit,
+never stood still, so a submit's length alone is not the fault. Against it: in the three starts lost in the first frame with the sky the first submit not done was `flare_source` alone, an indirect draw of some
+65,000 entries, no more than one range has now. There the ranges change only that the draw is direct. `SATLIGHTSIM_DRAW_RANGES` in the address / `gpu short draws=`: 0 the indirect draw, 1 the ranges (default), 2 a submit for each range of the bloom's and the glare's (their targets
+are written out and read back between them; `sat_point` stays in the screen's pass).
+
+**The points' own draw** (`sat_point`) is inside the screen's own pass. A submit ends right before that pass (`recordPrePass`), so
 the blurs and the sky are not in the points' submit; between two passes that costs no memory traffic, only the submit. With the points in the pass stay
 the restored background, the stars, the planets and the flares' composite. To cut them off too the pass would have to end and begin again, twice: colour and depth of the
 whole screen written out and read back, 8 bytes a pixel each way (81 MB a frame at 1080 x 2340), for two draws of three vertices and some thousand stars. Not done.
@@ -645,7 +662,8 @@ whole screen written out and read back, 8 bytes a pixel each way (81 MB a frame 
 | `sat_orbit_stats` | the roster | 32,768 |
 | `sat_rebake` | the roster | 131,072 |
 | `sat_orbit_census` (while Missions > Reflectors is open) | the mirrors | 5,000 (79 groups) |
-| `flare_source`, `glare`, `sat_point`: a draw each | the visible list | **all of it**, one indirect draw, six vertices an entry |
+| `flare_source`, `glare`, `sat_point`: direct draws | the visible list | 65,536 a draw, six vertices an entry |
+| `phone_list_tail` | what an earlier, longer list left behind the end | 262,144 (two words written an entry, nothing else) |
 | a tap's copy of the list | the visible list | all of it, 36 bytes an entry (7 MB at 206,000) |
 
 `kessler_fireballs` and `city_sprites` add to the list and do not walk it. The passes of the satellites' shadows on themselves (`sat_occlusion_*`) do not run on a phone, nor do `sat_slots` (a test's) and photo
