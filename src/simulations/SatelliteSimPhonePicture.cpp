@@ -15,6 +15,7 @@
 #ifdef __EMSCRIPTEN__
 extern "C" double vkw_gpu_ms();
 extern "C" void vkw_report(double *o);
+extern "C" double vkw_spent(char *b, int size, int top, const char *same, double *sameMs, double *together); // web/vkwgpu/flight.h
 extern "C" int vkw_trace(void);
 #endif
 
@@ -276,6 +277,11 @@ int SatelliteSim::phoneComposite()
                 return 2;
         }
     }
+    return phoneGlow();
+}
+
+int SatelliteSim::phoneGlow()
+{
     // Both shine only where it is night (the cosine of the Sun's distance from the zenith there under 0.15): within the cap
     // of the shell's top (700 km in a storm) the eye can see. Under a daylit sky neither shows from the ground: the
     // airglow is 1e-6 of it, the aurora is judged against it (darksky.glsl).
@@ -316,37 +322,43 @@ nlohmann::json SatelliteSim::phoneCompositeJson()
             under += any;
         }
     return {{"kind", phoneComposite()}, {"bricks", (hdr[1] & 0x80000000u) != 0u}, {"gaussians", n}, {"in_view", (int)std::count(seen.begin(), seen.end(), true)},
-            {"share", (float)under / (W * H)}, {"lights_share", phoneLights_.share}};
+            {"share", (float)under / (W * H)}, {"flames", {phoneFlames_.groups.size(), phoneFlames_.order.size(), phoneFlames_.share}}, {"lights_share", phoneLights_.share}};
 }
 
-// The part of the screen the engine lights reach (lightning.frag tests every pixel against the same spheres). False: none.
+// How far from an engine light a ray may pass and still show some of it: beyond this, the most phone_lights.comp's haze and lit
+// ground can add there (no air in between, the light overhead) is under a quarter of a display level for all the lights
+// together. Smoke would need its own term: a phone draws none (launchPlumesDrawn).
+static float phoneLightSeen(const glm::vec4 &at, const glm::vec4 &colour, float reach, float eyeM, float exposure, uint32_t lights)
+{
+    const float light = std::max({colour.x, colour.y, colour.z}) * at.w * exposure;
+    const float h = std::max(glm::length(glm::vec3(at) + glm::vec3(0.0f, 0.0f, 6371000.0f + eyeM)) - 6371000.0f, 0.0f);
+    const float haze = 0.25f * 3.1416f * (1.2e-5f * std::exp(-h / 8000.0f) + 2.5e-5f * std::exp(-h / 1500.0f)), least = 0.25f / 255.0f / (float)std::max(lights, 1u);
+    float r = reach;
+    for (int i = 0; i < 64 && r > 1.0f; ++i, r *= 0.9f)
+    {
+        const float q = r * 0.9f, f = glm::clamp((q * q / (reach * reach) - 0.36f) / 0.64f, 0.0f, 1.0f);
+        if (light * (haze / q + 0.15f / (q * q)) * (1.0f - f * f * (3.0f - 2.0f * f)) > least)
+            break;
+    }
+    return r;
+}
+
+// The part of the screen the engine lights reach (lightning.frag tests every pixel against the same spheres) and where they
+// add something that can be seen. False: none.
 bool SatelliteSim::phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const
 {
     const glm::mat3 V(camera.viewMatrix());
     const float tY = std::tan(glm::radians(camera.fovYDeg) * 0.5f), tX = tY * (float)ctx.swapExtent.width / (float)ctx.swapExtent.height;
     const GpuDustCloud *l = reinterpret_cast<const GpuDustCloud *>(static_cast<const char *>(kDustMapped) + 16) + kMaxDustClouds;
+    const float eyeM = std::max(obsHeightOffset, 0.0f);
     float x0 = 1.0f, x1 = -1.0f, y0 = 1.0f, y1 = -1.0f;
     for (uint32_t i = 0; i < engineLightCount; ++i)
     {
         const glm::vec3 c = V * glm::vec3(l[i].c);   // x right, y up, z back
-        const float r = l[i].col.z * 1.001f, d = -c.z;
-        // Between the two planes through the eye that touch the sphere, across and up.
-        const auto span = [&](float a, float t, float &lo, float &hi) {
-            const float q = std::sqrt(a * a + d * d);
-            lo = -1.0f, hi = 1.0f;
-            if (q <= r)
-                return true;
-            const float m = std::atan2(a, d), w = std::asin(r / q), e = std::atan(t);
-            if (m + w < -e || m - w > e)
-                return false;
-            lo = m - w > -e ? std::tan(m - w) / t : -1.0f;
-            hi = m + w < e ? std::tan(m + w) / t : 1.0f;
-            return true;
-        };
-        float a0, a1, b0, b1;
-        if (d <= -r || !span(c.x, tX, a0, a1) || !span(c.y, tY, b0, b1))
+        glm::vec4 b;
+        if (!phoneSphereNdc(c, (phoneLightsWanted() ? phoneLightSeen(l[i].c, l[i].ia, l[i].col.z, eyeM, skyExposure(), engineLightCount) : l[i].col.z) * 1.001f, tX, tY, b))
             continue;
-        x0 = std::min(x0, a0), x1 = std::max(x1, a1), y0 = std::min(y0, b0), y1 = std::max(y1, b1);
+        x0 = std::min(x0, b.x), x1 = std::max(x1, b.z), y0 = std::min(y0, b.y), y1 = std::max(y1, b.w);
     }
     if (x1 <= x0 || y1 <= y0)
         return false;
@@ -1235,6 +1247,8 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     return true;
 }
 
+static constexpr const char *kSameWork = "flare_blur";
+
 double SatelliteSim::phoneCoreMs()
 {
     float sink = 1.0f;
@@ -1279,15 +1293,19 @@ void SatelliteSim::phoneReport(const VulkanContext &ctx)
 #ifdef __EMSCRIPTEN__
     vkw_report(page);
 #endif
+    const glm::uvec4 gw = meshRendererInit && !meshDrawn.empty() ? meshRenderer.gbufWindow() : glm::uvec4(0u);
+    const double models = (double)std::min(gw.z, ctx.swapExtent.width) * std::min(gw.w, ctx.swapExtent.height) / ((double)ctx.swapExtent.width * ctx.swapExtent.height);
     const double core = phoneCoreMs(), comps = std::max(r.comp[0] + r.comp[1] + r.comp[2], 1) * 0.01;
-    char b[768];
+    char b[1800];
     int at = std::snprintf(b, sizeof(b),
                            "frames: %.1f min, %.0f in %.1f s, median %.0f ms, worst %.0f; GPU %.0f ms, waited for it %.0f, own work %.0f; "
-                           "core %.2f ms; %s at %.0f%% of %ux%u, %.0f km up, x%g; composite: full (a plume or dust in view) %.0f%% of frames, aurora %.0f%%; engine lights: %u on %.0f%% of the screen; MB: graphics %.0f, program %.0f, page %.0f; most:",
+                           "core %.2f ms; %s at %.0f%% of %ux%u, %.0f km up, x%g; composite: full %.0f%% of frames, aurora %.0f%%; flames or dust: %.0f%% of frames, on %.0f%% of the picture; engine lights: %u on %.0f%% of the screen; "
+                           "drawn: %u satellites, %u models on %.0f%% of the screen, %u of 256 pieces of the ground; MB: graphics %.0f, program %.0f, page %.0f; most:",
                            (now - r.t0) / 60.0, n, span / 1000.0, median(w.walls), w.worst.netMs, median(r.gpu), page[0] / n,
                            std::max(span - page[1], 0.0) / n, core, kGraphicsPresetNames[(int)graphicsPreset], renderScaleNow * 100.0f,
                            ctx.swapExtent.width, ctx.swapExtent.height, camEyeAltM() / 1000.0,
-                           timePaused ? 0.0 : (double)kTimeScales[timeScaleIdx], r.comp[2] / comps, r.comp[1] / comps, engineLightCount, phoneLights_.share * 100.0, page[2], page[3], page[4]);
+                           timePaused ? 0.0 : (double)kTimeScales[timeScaleIdx], r.comp[2] / comps, r.comp[1] / comps, r.flames / comps, r.flames ? 100.0 * r.flameShare / r.flames : 0.0, engineLightCount, phoneLights_.share * 100.0,
+                           (uint32_t)visibleCount, (uint32_t)meshDrawn.size(), models * 100.0, trSectorsDrawn, page[2], page[3], page[4]);
     // The largest sections, by name, a frame; the waits are in the numbers above.
     const auto waits = [](const char *s) {
         return !std::strcmp(s, "gpu.wait") || !std::strcmp(s, "app.wait_fence") || !std::strcmp(s, "app.acquire") || !std::strcmp(s, "app.record_compute");
@@ -1301,10 +1319,19 @@ void SatelliteSim::phoneReport(const VulkanContext &ctx)
     if (at < (int)sizeof(b) - 60)
         at += std::snprintf(b + at, sizeof(b) - (size_t)at, "; in the worst:");
     list(w.worst.e, 4, 1.0);
+#ifdef __EMSCRIPTEN__
+    // What the GPU did, by submit (named by its first and last pass), and one whose work is the same in every frame: when it takes
+    // longer than in the first lines, the GPU has lowered its clock.
+    char what[512];
+    double same = 0.0, together = 0.0;
+    const double each = vkw_spent(what, (int)sizeof what, 8, kSameWork, &same, &together);
+    if (each > 0.0 && at < (int)sizeof(b) - 60)
+        at += std::snprintf(b + at, sizeof(b) - (size_t)at, "; %.0f submits a frame (%.0f%% came back with the one before), the GPU's ms in them:%s; the same work every frame (%s) %.2f ms", each, 100.0 * together, what, kSameWork, same);
+#endif
     Log::line(b);
     w.walls.clear(), w.sum.clear(), w.worst = {};
     r.gpu.clear();
-    r.comp[0] = r.comp[1] = r.comp[2] = 0;
+    r.comp[0] = r.comp[1] = r.comp[2] = r.flames = 0, r.flameShare = 0.0;
     r.last = now;
 }
 

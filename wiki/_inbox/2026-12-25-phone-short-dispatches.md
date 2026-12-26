@@ -26,6 +26,8 @@ The Satellite Light Statistics window on a phone makes its table over about 12 f
 
 The phone version has two graphics modes, Planetarium and Potato. The volumetric clouds, the weather and the exhaust plumes are not in it.
 
+An engine's flame in view is drawn on a phone inside a rectangle round it; the rest of the sky's picture is made as it is without a launch.
+
 ## History
 2026-12-25: one long pass could stand still on the S22's graphics card, and the browser then lost the device. In a test page with that pass alone it stopped
 26 times in 86 s of running, in pieces never in 181 s.

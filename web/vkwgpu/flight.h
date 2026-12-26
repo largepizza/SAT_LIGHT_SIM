@@ -266,6 +266,28 @@ static void tell(const char *why, uint64_t id)
     }
     tellCounts();
 }
+// For the report every 10 s (vkw_spent): each kind of submit's time since the last one, by its first and last pass.
+struct Spent { const char *first, *last; double ms; uint32_t n; };
+static std::vector<Spent> g_spent;
+static std::vector<float> g_same;      // the submits that hold only the pass whose work never changes
+static const char *g_sameName;
+static uint64_t g_spentId = 1;
+static int g_spentFrame;
+static uint32_t g_together;                // back in the same moment as the one before: their time went to that one
+static void spent(const Flight &f)
+{
+    static float same = 0;                 // (its time is known once the next one came back later than it)
+    const bool with = f.most < 0.03;
+    if (with) ++g_together;
+    else if (same > 0 && g_same.size() < 4096) g_same.push_back(same);
+    same = 0;
+    if (f.items.empty()) return;
+    const char *a = f.items.front().what, *z = f.items.back().what;
+    if (g_sameName && !with && std::all_of(f.items.begin(), f.items.end(), [](const Item &i) { return strstr(i.what, g_sameName) != nullptr; })) same = (float)f.most;
+    for (Spent &s : g_spent)
+        if (s.first == a && s.last == z) { s.ms += f.most, ++s.n; return; }
+    if (g_spent.size() < 256) g_spent.push_back({a, z, f.most, 1});
+}
 static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
 {
     const uint64_t id = (uint64_t)(uintptr_t)ud;
@@ -280,6 +302,7 @@ static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
     double slept, woke, asleep;
     vkw_thread(&slept, &woke, &asleep);
     f.most = now - from, f.least = now - slept > 5 ? f.most : std::max(woke - from, 0.0);
+    spent(f);
     if (f.most > tooLong() && g_told < id) g_told = id, tell("a submit took too long", id);
     if (now - g_slowAt < 3) ++g_with;
     else tellSlow();
@@ -333,6 +356,31 @@ extern "C" void vkwWhere(float heightM, float speed, int bakes)
     if (!vkw::flight::on()) return;
     auto &w = vkw::flight::where(vkw::flight::g_frame);
     w.heightM = heightM, w.speed = speed, w.bakes = (uint32_t)bakes;
+}
+// The `top` kinds of submits the GPU spent most on since the last call, ms a frame and how many of them a frame, into b; returns
+// the submits a frame. *sameMs: the middle time of the submits of the pass called `same` that came
+// back alone (0: none did). *together: the part of all that came back in
+// one moment with the one before, which has their time too: the more, the less the list can be trusted.
+extern "C" double vkw_spent(char *b, int size, int top, const char *same, double *sameMs, double *together)
+{
+    using namespace vkw::flight;
+    b[0] = 0, *sameMs = 0, *together = g_open > g_spentId ? (double)g_together / (double)(g_open - g_spentId) : 0;
+    const int frames = g_frame - g_spentFrame;
+    const double each = frames > 0 && on() ? (double)(g_open - g_spentId) / frames : 0;
+    std::sort(g_spent.begin(), g_spent.end(), [](const Spent &x, const Spent &y) { return x.ms > y.ms; });
+    const auto name = [](const char *n) { static char o[2][48]; static int k; char *c = o[k ^= 1]; snprintf(c, 48, "%.40s", n); if (char *d = strstr(c, ".comp")) *d = 0; if (char *d = strstr(c, ".frag")) *d = 0; return c; };
+    int k = 0;
+    for (const Spent &s : g_spent)
+        if (each > 0 && top-- > 0 && k < size - 110)
+        {
+            k += snprintf(b + k, size - k, " %s", name(s.first));
+            if (s.last != s.first) k += snprintf(b + k, size - k, "..%s", name(s.last));
+            k += snprintf(b + k, size - k, " %.1f (x%.1f)", s.ms / frames, (double)s.n / frames);
+        }
+    if (!g_same.empty())
+        std::nth_element(g_same.begin(), g_same.begin() + (ptrdiff_t)(g_same.size() / 2), g_same.end()), *sameMs = g_same[g_same.size() / 2];
+    g_sameName = same, g_same.clear(), g_spent.clear(), g_together = 0, g_spentId = g_open, g_spentFrame = g_frame;
+    return each;
 }
 // Module._vkw_flight_frame(): what shares a submit, for the last frame that is done
 extern "C" EMSCRIPTEN_KEEPALIVE void vkw_flight_frame()

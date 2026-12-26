@@ -685,6 +685,10 @@ set(GLARE_FIND_WINDOW_SPV "${SHADER_OUT_DIR}/glare_find_window.comp.spv")
 sat_add_shader(${GLARE_FIND_WINDOW_SPV} "${SHADER_SRC_DIR}/glare_find.comp" "Compiling shader: glare_find.comp (windowed)"
                DEFINES -DGLARE_WINDOW)
 list(APPEND SPV_FILES ${GLARE_FIND_WINDOW_SPV})
+set(GLARE_PHONE_SPV "${SHADER_OUT_DIR}/glare_phone.vert.spv")   # (a phone's: the glares' grid read eight tiles at a time)
+sat_add_shader(${GLARE_PHONE_SPV} "${SHADER_SRC_DIR}/glare.vert" "Compiling shader: glare.vert (GLARE_GRID_EIGHT variant)"
+               DEFINES -DGLARE_GRID_EIGHT)
+list(APPEND SPV_FILES ${GLARE_PHONE_SPV})
 
 add_custom_target(CompileShaders ALL DEPENDS ${SPV_FILES})
 add_dependencies(SatLightSim CompileShaders)

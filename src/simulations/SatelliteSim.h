@@ -5672,7 +5672,9 @@ private:
     {
         double t0 = 0.0, last = 0.0;
         std::vector<float> gpu;
-        int comp[3] = {}; // frames by phoneComposite's answer
+        int comp[3] = {}; // frames by the composite that ran
+        int flames = 0; // ... and how many had flames of their own on it, their rectangles' shares added up
+        double flameShare = 0.0;
         volatile float sink = 0.0f;
     } phoneReport_;
     // The sky and the half-size composite without what the clouds bring (-DSKY_NO_CLOUDS): the same picture, 5-22% less
@@ -5688,6 +5690,7 @@ private:
     void phoneViewCone(glm::vec3 &axis, float &half) const;
     bool phoneBeamInView(const glm::vec3 &sat, const glm::vec3 &dir) const;
     int phoneComposite();
+    int phoneGlow();   // ... without the plumes and the dust: 0 or 1
     nlohmann::json phoneCompositeJson();
     bool phoneAuroraInView();
     struct PhoneAurora
@@ -5698,6 +5701,33 @@ private:
         uint32_t sectors = 0; // of 11.25 degrees, from north by east
     } phoneAurora_;
     bool phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const;
+    static bool phoneSphereNdc(const glm::vec3 &c, float r, float tX, float tY, glm::vec4 &ndc);
+    // Flames, re-entry streaks and dust: rectangles onto the half-size picture (SatelliteSimPhoneFlames.cpp).
+    bool phoneFlamesPlan(const VulkanContext &ctx);
+    void createPhoneFlames(VulkanContext &ctx);
+    void recordPhoneFlames(VkCommandBuffer cmd, VulkanContext &ctx, bool clear);
+    void destroyPhoneFlames(VkDevice device);
+    struct PhoneFlames
+    {
+        struct Group { VkRect2D rect; uint32_t first, count; };
+        std::vector<Group> groups;
+        std::vector<uint32_t> order; // their Gaussians in kDustMapped's list, group by group
+        float share = 0.0f;          // of the picture that the groups cover
+        bool plainB = false;         // cloudMarchTargetB says "no cloud" everywhere (they write only A)
+        uint64_t plainGen = 0;
+        VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        VkRenderPass pass[2] = {}; // over what is there, over nothing
+        VkPipeline pipe = VK_NULL_HANDLE;
+        VkFramebuffer fb = VK_NULL_HANDLE;
+        VkImageView depthOf = VK_NULL_HANDLE;
+        uint64_t fbGen = 0;
+        VkBuffer buf = VK_NULL_HANDLE;
+        VmaAllocation mem = VK_NULL_HANDLE;
+        void *mapped = nullptr;
+    } phoneFlames_;
     // The engine lights at the scene depth's texels in place of the screen's (SatelliteSimPhoneLights.cpp).
     static bool phoneLightsWanted();   // SATLIGHTSIM_PHONE_LIGHTS=0: lightning.frag's pass, as on a desktop
     // The search for the models' glints (glare_find.comp) over the models' part of the screen (SatelliteSimPhoneGlints.cpp).

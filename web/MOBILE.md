@@ -253,7 +253,13 @@ own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A 
   With two in flight the S22 showed them in pairs, 900 ms then 30-60 ms, and the picture answered input two frames old.
 - **A wait sleeps** until the browser says the work is done; it does not spin. After 5 s it logs "waiting for the GPU for N s now".
 - **The report**: "frames:" every 10 s while the page logs (`phoneReport`): median and worst frame, GPU, wait, own work, the
-  sections that cost most, render size, memory, minutes since the start.
+  sections that cost most, render size, memory, minutes since the start; which composite, the flames' and the engine lights' share of the screen,
+  satellites, models and their share, pieces of the ground. In the browser also the submits a frame and the eight kinds of submits the
+  GPU spent most on (named by their first and last pass: ms a frame, how many a frame), and the middle time of one whose work never changes at one
+  picture size (`flare_blur_two`, alone in its submit): if that one grows, the phone's clock has dropped. A submit's time runs from the end of the one
+  before it to its own, as the browser tells it (`vkw_spent`, `flight.h`). The browser may tell of several in one moment; the first then has the
+  time of all, and the line says how many of a hundred came so. On a PC, whose submits take hundredths of a ms, 60 do and the list means
+  little; it is for a GPU that takes milliseconds over one. The same-work time counts only submits that came back alone (0: none did).
 - **Launches**: missing batches are always built by the job thread; the walk's result stays while a job runs.
 - **Stars** turn in slices: the brightest every frame, a sixth of the others, as long as the sky turns under a quarter pixel in the
   six frames and nothing else that lights them moved. A jump does all of them at once.
@@ -356,7 +362,7 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   34 for an engine-light pass with no engine in sight, 15 weather dispatches of 7. A pass costs 3-4 ms there whatever it
   does, so a pass first asks whether anything of it can show:
   - The composite (`phoneComposite`): nothing by day away from beams (its targets are cleared once), the aurora and the airglow alone
-    (`cloud_march_nc_glow`, a third of the shader) at night, the whole of it with a breakup's dust or a fireball in the view.
+    (`cloud_march_nc_glow`, a third of the shader) at night; flames and dust in the view are a pass of their own (`phone_flame.frag`).
   - Engine lights: a scissor round the plumes (`phoneLightRect`), no pass with none in the view. City lights: `phoneCityLevel`,
     none by day, from high up, or where the night map is dark that far round. The weather map without clouds
     (`recordHazeWeather`): level 3 alone, every 2 min of sim time or after a jump. Not nothing: the air's haze reads that level
@@ -419,20 +425,30 @@ phone never compiled; undo with `knockout -<name>`.
      and 0.25 s of sky time. The red airglow asked for three at each of 16 samples once the eye was above its shell; every 40 s.
      The ends of a ray that are in daylight or outside the oval are left out too, exactly, but that alone is little: at 146 km under the
      oval 84% of the steps are lit. Every variant for a desktop is the same SPIR-V as without this.
-     A plume or a breakup's dust in view takes the whole composite (`cloud_march_nc_tab`), with the picture, at every texel.
+     An engine's flame or a breakup's dust in view is added to it by a pass of its own (next section).
   2. *A quarter of the texels a frame*, into four layers in one image (`cmHalfImg[2]`); `aurora_fill.comp` makes the picture out of them, each layer
      turned and moved from where the eye was then, as if the light stood 130 km up. In a still view every texel is its own sample; in a turn the
      samples are mixed wider, or the few at the edge that comes in stand as blots. The four of each 2 x 2 march a quarter of a
      step apart: with one offset for all, the march's steps stood as slanting stripes in the curtains at orbital speed.
   No shared memory, no more than one pass boundary more. Against the old way in the browser on a 3070 Ti (2160 x 3894 at full scale, over
   the timer's floor of ~3 ms): 9 - 17 ms before, 3 - 9 with 1, 0.5 - 1 with 2, and the fill up to 0.5. No S22 has timed it.
+- **Flames, streaks and dust** (`SatelliteSimPhoneFlames.cpp`, `phone_flame.frag`, `env=SATLIGHTSIM_PHONE_FLAMES=0` for the old way): Planetarium and Potato draw no
+  exhaust (`launchPlumesDrawn`); what a launch puts into the half-size picture is a few Gaussians of the engine's flame, which add light and dim
+  nothing. One in view used to take the whole composite (`cloud_march_nc_tab`, barriers and 20 KB of shared memory) at every texel. Now the picture is
+  what it is without a launch (the aurora's, the airglow's or nothing), and the Gaussians are added inside the rectangles their cones reach, rectangles
+  that touch made one, by a plain fragment pass in a submit of its own. The rectangle ends outside the cone (5.5 sigma: 3e-7 of its
+  middle), so there is no edge to see. A flame that fills the view costs the pass at every texel, 4 - 9 Gaussians each: less than the composite it
+  replaces. The whole composite stays for what dims (smoke, bricks), for more than 64 Gaussians in view, and under the culls' knockout.
+- **The glare of a rocket** (`glare_phone.vert`, `env=SATLIGHTSIM_PHONE_GLARE=0`): each vertex of a source's glare adds up the grid of neighbours it
+  shares its streaks with, up to 25 x 25 tiles, one read after another. The phone's copy reads eight at once and adds them in the same order.
 - **Engine lights** (`SatelliteSimPhoneLights.cpp`, `env=SATLIGHTSIM_PHONE_LIGHTS=0` for the old way): a burning engine lights ground and haze up to
   300 km round it at night. `lightning.frag` works that out at every pixel of the screen (2.5 million on an S22 in landscape), a long shader that
   also gathers the clouds and writes its own depth. A phone does it at the scene depth's texels instead (`phone_lights.comp`, 25 times fewer, only
   those the lights reach) and lays it over the picture with one read a pixel (`phone_lights.frag`, the same screen blend). A model takes only the haze
-  in front of it. With clouds drawn, and for lightning's own flashes, the old shader stays. The log's "frames:" line says how many engine lights there are,
-  how much of the screen they reach, and how many of its frames took the full composite (a plume or dust in view) or the aurora's;
-  `state.satellites.composite` has the same for one frame, with the Gaussians in view and the share of the screen under them.
+  in front of it. With clouds drawn, and for lightning's own flashes, the old shader stays. The rectangle ends where the most a light can add is under
+  a quarter of a display level (`phoneLightSeen`). The log's "frames:" line says how many engine lights there are and how much of the screen they
+  reach; `state.satellites.composite` has the same for one frame, with the Gaussians in view and the flames' rectangles (`flames`: how many, of how
+  many Gaussians, their share of the picture).
 - **The models' G-buffer** (`SatMeshRenderer::fitGbuf`) holds four samples of 16 bytes: a whole upright screen of it is 128 MB that the GPU
   writes and reads back every frame, however small the model. It is a window over the models instead (4 MB for one 60 pixels long): the
   projection is cropped to it, and three shaders built with `-DMESH_WINDOW` add its first pixel (`marker1.xy`; a multiple of 8, or the

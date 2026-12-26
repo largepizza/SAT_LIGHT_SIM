@@ -4785,11 +4785,18 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         weatherTornadoFixTick();   // a tornado Go to's radar probe: out of the rain (SatelliteSimWeatherWindow.cpp)
         weatherRadarRecord(cmd);   // the Weather window's radar, a few times a second while it is shown
 
-        const int composite = phoneComposite();
-        ++phoneReport_.comp[composite];
+        const int need = phoneComposite();
+        // A flame's rectangle over the cheap picture, unless something in the view dims what is behind it (SatelliteSimPhoneFlames.cpp).
+        const bool cheap = need == 2 && phone::active() && skyNc_ && phoneFlamesPlan(ctx), flames = cheap && !phoneFlames_.groups.empty();
+        const int composite = cheap ? phoneGlow() : need;
+        ++phoneReport_.comp[composite], phoneReport_.flames += flames, phoneReport_.flameShare += flames ? phoneFlames_.share : 0.0f;
+        phoneFlames_.plainB = cloudMarchTargetsClear || (phoneFlames_.plainB && composite < 2 && cloudTargetsGen_ == phoneFlames_.plainGen);
         if (composite == 0)
-            noCloudOnce();
-        else if (composite == 2 || !skyHold_)
+        {
+            if (!flames || !phoneFlames_.plainB)
+                noCloudOnce();
+        }
+        else if (composite == 2 || !skyHold_ || flames)
         {
         CloudMarchPC mpc = cpc;
         // Marched a quarter of its texels a frame: into a layer of its own, B stays "no cloud" (SatelliteSimPhoneAurora.cpp).
@@ -4860,6 +4867,14 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                          VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT); // (+ mesh_deferred_light.comp)
+        }
+        if (flames)
+        {
+            phoneSkyCut(cmd);
+            recordPhoneFlames(cmd, ctx, composite == 0);
+            phoneSkyCut(cmd);
+            phoneFlames_.plainB = true, phoneFlames_.plainGen = cloudTargetsGen_;
+            cloudMarchTargetsClear = false;
         }
         if (composite < 2 && phoneBeamsShown())
         {
@@ -10400,6 +10415,7 @@ void SatelliteSim::cleanup(VkDevice device)
     destroyPhoneAurora(device);
     destroyPhoneBeams(device);
     destroyPhoneLights(device);
+    destroyPhoneFlames(device);
     vkDestroyPipelineLayout(device, cloudMarchPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, cloudMarchDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, cloudMarchDescLayout, nullptr);
@@ -14142,7 +14158,7 @@ void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
     }
     frameSafeUpdateDescriptorSets(ctx.device, 34, writes, 0, nullptr);
     if (phone::active())
-        createPhoneAurora(ctx);
+        createPhoneAurora(ctx), createPhoneFlames(ctx);
 }
 
 // ─── createCloudMarchPipeline ──────────────────────────────────────────────────
@@ -18430,7 +18446,8 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
         // ── Stage 4: glarePipeline — per-satellite glare sprites (glare.vert/.frag), full
         // resolution, additive into glareAccumImg (the composite adds it). Same compact list and descriptor set as the flare
         // source (flareSourcePipeLayout); point sprites up to the device's maxPointSize.
-        VkShaderModule gv = ctx.loadShader("shaders/glare.vert.spv");
+        static const bool eight = [] { const char *e = std::getenv("SATLIGHTSIM_PHONE_GLARE"); return phone::active() && !(e && *e == '0'); }();
+        VkShaderModule gv = ctx.loadShader(eight ? "shaders/glare_phone.vert.spv" : "shaders/glare.vert.spv");
         VkShaderModule gf = ctx.loadShader("shaders/glare.frag.spv");
         VkPipelineShaderStageCreateInfo gst[2] = {};
         gst[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, gv,
