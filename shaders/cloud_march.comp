@@ -164,6 +164,11 @@ layout(set = 0, binding = 28) uniform sampler2D brickTTex;
 layout(set = 0, binding = 29) uniform sampler2D plumeMieTex;
 #ifdef SKY_NO_CLOUDS   // (a phone: the eye's ground once a frame, scene_depth.comp, not once a pixel)
 layout(std430, set = 0, binding = 30) readonly buffer TerrainFrame { vec4 terrainFrame; };
+#ifdef AURORA_TAB
+// A phone's aurora and airglow (SatelliteSimPhoneAurora.cpp): their slow noises come from a small picture (aurora_tab.comp).
+layout(set = 0, binding = 31) uniform sampler2D auroraTab;
+#include "aurora_tab.glsl"
+#endif
 #endif
 #include "plume_mie.glsl"
 float cv2ProfileDepth(uint code) { return exp2(float(code & 0xFFFu) * (27.0 / 4094.0)); }
@@ -1116,31 +1121,7 @@ vec2 optDepth(vec3 p, vec3 d, float segTotal) {
 
 // (rotateZ and remap are in common.glsl.)
 
-uvec3 warpHashU(uvec3 v) {
-    v = v * 1664525u + 1013904223u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    v ^= v >> 16u;
-    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-    return v;
-}
-vec3 warpGradHash(ivec3 c) {
-    return normalize(-1.0 + 2.0 * (vec3(warpHashU(uvec3(c))) * (1.0 / 4294967296.0)));
-}
-float warpPerlin3(vec3 p) {
-    ivec3 i = ivec3(floor(p));
-    vec3  f = fract(p);
-    vec3  u = f * f * (3.0 - 2.0 * f);
-    float v000 = dot(warpGradHash(i),                   f              );
-    float v100 = dot(warpGradHash(i + ivec3(1,0,0)), f - vec3(1,0,0));
-    float v010 = dot(warpGradHash(i + ivec3(0,1,0)), f - vec3(0,1,0));
-    float v110 = dot(warpGradHash(i + ivec3(1,1,0)), f - vec3(1,1,0));
-    float v001 = dot(warpGradHash(i + ivec3(0,0,1)), f - vec3(0,0,1));
-    float v101 = dot(warpGradHash(i + ivec3(1,0,1)), f - vec3(1,0,1));
-    float v011 = dot(warpGradHash(i + ivec3(0,1,1)), f - vec3(0,1,1));
-    float v111 = dot(warpGradHash(i + ivec3(1,1,1)), f - vec3(1,1,1));
-    return mix(mix(mix(v000, v100, u.x), mix(v010, v110, u.x), u.y),
-               mix(mix(v001, v101, u.x), mix(v011, v111, u.x), u.y), u.z);
-}
+#include "warp_perlin.glsl"
 
 
 // ── Aurora sky curtain (moved here from sat_sky.frag this session — perf) ──────────────────────
@@ -1176,9 +1157,16 @@ void auroraFrame(vec3 dirECEF, vec3 poleDir, out float colat, out float az,
     az = atan(dot(localDir, tangentT), dot(localDir, radialT));
 }
 
+#ifdef AURORA_TAB
+vec2 gAurTab = vec2(0.0);   // this sample's coverage noise and edge ripple
+#endif
 float auroraCoverage(float colat, float az, float t, float storm) {
     vec2  azWarp = vec2(cos(az), sin(az)) * cloud.auroraCoverageAzFreq + t * cloud.auroraCoverageDriftRate;
+#ifdef AURORA_TAB
+    float n = gAurTab.r;
+#else
     float n = warpPerlin3(vec3(azWarp, degrees(colat) * cloud.auroraCoverageFreq));
+#endif
     // With arc systems on (auroraStorm.z) a storm no longer fills the whole oval (-0.6: a uniform donut from
     // orbit, issue 20261014_193231); it keeps gaps. Same in sat_sky.frag's copy. (2026-10-21: the setting is 0..1;
     // its old default 2 extrapolated mix(-0.6, -0.35) to -0.1, which is now the value at 1.)
@@ -1194,7 +1182,12 @@ float auroraOvalMask(AuroraGeom g, float colat, float az, float t, float storm) 
     if (cd > cloud.auroraOval2.y || cd < g.polDeg - 0.8 - rip || cd > g.eqDeg + 3.5 + rip)
         return 0.0;
     vec2  ringP  = vec2(cos(az), sin(az)) * kAuroraRingWarpFreq;
+#ifdef AURORA_TAB
+    gAurTab = textureLod(auroraTab, auroraTabUv(az, colat), 0.0).rg;
+    float ripple = gAurTab.g * cloud.auroraOval2.z;
+#else
     float ripple = warpPerlin3(vec3(ringP, t * kAuroraOvalDriftRate)) * cloud.auroraOval2.z;
+#endif
     float band = auroraOvalBand(g, cd, ripple);
     if (band <= 0.0) return 0.0;
     // A substorm fills its bulge in (the coverage gate's threshold falls with the local storm).
@@ -1439,6 +1432,10 @@ float auroraSheetIndexLerp(vec4 fr0, vec4 fr1, float w) {
     return auroraSheetIndex(mix(fr0.x, fr1.x, w), mix(fr0.y, fr1.y, w), pc.waveTime, mix(fr0.z, fr1.z, w));
 }
 
+#ifdef AURORA_TAB
+// The part of the ray that can be lit (auroraMarchCS): every sample outside it is in daylight or past the oval's edge.
+vec2 gAurLit = vec2(0.0);
+#endif
 vec3 auroraMarchSegment(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
                          vec3 sunDirECEF, float segEnter, float segExit) {
     const float kAuroraMaxStepM = 15000.0;
@@ -1458,7 +1455,13 @@ vec3 auroraMarchSegment(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
 #endif
     float stormK = auroraStormHi() * cloud.auroraStorm.x;
     bool  wantArc = cloud.auroraStorm.z > 0.0;
+#ifdef AURORA_TAB
+    // (one step more at each end: a step's sheets are read between its sample and the one before)
+    int i0 = clamp(int(max(gAurLit.x - segEnter, 0.0) / step) - 2, 0, N), i1 = clamp(int(max(gAurLit.y - segEnter, -step) / step) + 3, 0, N);
+    for (int i = i0; i < i1; ++i) {
+#else
     for (int i = 0; i < N; ++i) {
+#endif
         vec3 ap = obsPos + dir * (segEnter + (float(i) + gAurJitter) * step);
         vec3 v  = auroraCurtainSample(ap, enuX, enuY, enuZ, sunDirECEF, pc.waveTime, cloud.stormStrength);
         accum += gAurRed;
@@ -1685,7 +1688,19 @@ vec3 auroraMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
         // points it stays over the half of their sum less that. Most of a day's sky from orbit marched 64 steps for nothing.
         float bCd = degrees(acos(clamp(dot(bDirECEF, bPole), -1.0, 1.0)));
         float bE  = bCd - auroraOvalGeom(bDirECEF).eqDeg - max(3.5 + 1.5 * cloud.auroraOval2.z, 8.4 * auroraStormHi());
+#ifdef AURORA_TAB
+        if (bi > 0) {
+            float bAng = acos(clamp(dot(bDirECEF, bPrevDir), -1.0, 1.0));
+            if (0.5 * (bE + ePrev - 1.7 * degrees(bAng)) <= 0.0 && min(bDot, bPrevDot) - 0.5 * bAng <= 0.151) {
+                float bT = (boundHi - boundLo) / float(kAuroraBoundSamples - 1);
+                if (eMin > 0.0) gAurLit.x = boundLo + bT * float(bi - 1);
+                gAurLit.y = boundLo + bT * float(bi);
+                eMin = 0.0;
+            }
+        }
+#else
         if (bi > 0) eMin = min(eMin, 0.5 * (bE + ePrev - 1.7 * degrees(acos(clamp(dot(bDirECEF, bPrevDir), -1.0, 1.0)))));
+#endif
         ePrev = bE;
 #endif
         if (bi > 0)
@@ -1865,6 +1880,10 @@ const float kAirglowPolarOuterDeg = 45.0; // boost fades to zero by this colatit
 #ifdef SKY_NO_CLOUDS
 // The band's three patterns there: the patches, the coverage, the polar patches (nil outside the polar ramp).
 vec3 airglowPatterns(vec3 rWind) {
+#ifdef AURORA_TAB
+    vec3 q = textureLod(auroraTab, airglowTabUv(rWind), 0.0).rgb;
+    return vec3(0.6 + 0.4 * q.x, smoothstep(-0.2, 0.5, q.y), cloud.airglowPolarGain > 0.0 ? smoothstep(-0.2, 0.5, q.z) : 0.0);
+#endif
     return vec3(0.6 + 0.4 * warpPerlin3(rWind * kAirglowNoiseFreq + airglowTimeOfs(pc.waveTime) + vec3(0.0, 17.0, -5.0)),
                 airglowCoverageMask(rWind, pc.waveTime, vec3(41.0, -7.0, 12.0)),
                 cloud.airglowPolarGain > 0.0 ? airglowCoverageMask(rWind, pc.waveTime, vec3(-19.0, 53.0, 8.0)) : 0.0);
@@ -1909,7 +1928,11 @@ vec3 airglowRedMarchCS(vec3 obsPos, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ,
 #ifdef SKY_NO_CLOUDS
     // The patterns (a wave of 1600 km) at five of the sixteen samples and straight lines between them, from under the
     // shell: three noises of eight hashed gradients each were most of a phone's time here.
+#ifdef AURORA_TAB
+    const bool agNodes = false;
+#else
     const bool agNodes = lN <= 0.0;
+#endif
     vec3 agA = vec3(0.0), agB = vec3(0.0);
 #endif
     vec3  accumAirglowRed = vec3(0.0), accumFar = vec3(0.0);

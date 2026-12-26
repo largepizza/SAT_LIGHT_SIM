@@ -154,7 +154,8 @@ const oneCopy = async () => {
   // A phone's sky is one small shader of its own (SatelliteSim::phoneSkyOn), without the haze's volume, drawn without the stencil; its composite the one without the clouds' part (skyNoClouds).
   // The composite is two there: what is needed at night, and the whole of it (phoneComposite); so is the orbit pass (phoneOrbitDispatch).
   const slots = q.getAll('env').join(',').includes('SATLIGHTSIM_ORBIT_SLOTS=');   // (SatelliteSim::phoneSlotsWanted)
-  const phoneShader = n => n.includes('cloud_march.') ? [n.replace('march.', 'march_nc_glow.'), n.replace('march.', 'march_nc.')]
+  const oldAurora = q.getAll('env').join(',').includes('SATLIGHTSIM_PHONE_AURORA=0');   // (SatelliteSim::phoneAuroraWay)
+  const phoneShader = n => n.includes('cloud_march.') ? (oldAurora ? [n.replace('march.', 'march_nc_glow.')] : [n.replace('march.', 'march_nc_aurora.'), n.replace('cloud_march.', 'aurora_tab.')]).concat(n.replace('march.', 'march_nc.'))
     : n.includes('sat_orbit.') ? [n.replace('sat_orbit.', 'sat_orbit_near.'), n.replace('sat_orbit.', 'sat_near.')].concat(slots ? [n.replace('sat_orbit.', 'sat_orbit_slots.'), n.replace('sat_orbit.', 'sat_slots.')] : []) : n.includes('sat_flare.') ? [n.replace('sat_flare.', 'sat_flare_near.')] : /sat_sky_taa_(terrain|ocean|only)|sky_ap\./.test(n) ? [] : n.replace(/(mesh_deferred_light|(sat_mesh|mesh_refl)_gbuf)\./, '$1_window.').replace('sat_sky_taa', 'sat_sky_phone').replace('city_sprites_clip.', 'city_sprites_phone.').replace('44,1,0,0,0,1,0,0,0,2,255,0,3,0,0,0,2,255,0,3,', '44,1,0,0,0,0,');
   if (Sat.phone) first = first.flatMap(phoneShader);
   const sent = new Map();     // output files already sent: live runs send each batch's own
