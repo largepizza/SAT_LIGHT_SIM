@@ -1,0 +1,263 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// ── A phone's volumetric clouds: the march (web/MOBILE.md "The clouds"; SatelliteSimPhoneClouds.cpp) ──
+// One ray a texel at about a fifth of the screen. Most steps read the cloud map alone (include/phone_cloud_map.glsl); the billow
+// volume is read where the map has cloud. The light is the map's own (pclLight), the colours a small table's (phone_cloud_lut.comp),
+// the air in front the sky's (potato_sky.comp). The middle and the high clouds are two flat layers.
+// Out: A rgb what the clouds add to the picture (display light, x their cover), w what they let through; B x the cloud's distance (km),
+// y the ray's end (km, 60000 = the sky), z the light the clouds leave on the ground behind (a factor on the picture), w free.
+// For the Galaxy S22's compiler: every read with its level, plain if / else on vectors, loops with a counter.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform PC { ivec4 at; } pc;   // xy the first texel of the piece
+
+#include "common.glsl"
+#include "depth.glsl"
+#include "potato_sky.glsl"
+#define PCL_SET 0
+#define PCL_B0 0
+#include "phone_cloud_map.glsl"
+layout(set = 0, binding = 4) uniform sampler3D billowTex;
+layout(set = 0, binding = 5) uniform sampler2D lutTex;
+layout(set = 0, binding = 6) uniform sampler2D potatoTex;
+layout(set = 0, binding = 7) uniform sampler2D sceneDepthTex;
+layout(std430, set = 0, binding = 8) readonly buffer BlueNoise { uint blueNoise[1024]; };   // 64x64, 8-bit ranks
+layout(set = 0, binding = 9, rgba16f)  uniform writeonly image2D outA;
+layout(set = 0, binding = 10, rgba16f) uniform writeonly image2D outB;
+layout(set = 0, binding = 11, std140) uniform CloudsV2Tone { layout(offset = 1776) vec4 tone; } cv2;
+#include "sky_agx.glsl"
+
+vec3  lutMu(int row, float mu) { return textureLod(lutTex, vec2(potatoUOfMu(mu), (float(row) + 0.5) / 32.0), 0.0).rgb; }
+vec3  lutPh(float cosK, float od) { return textureLod(lutTex, vec2((potatoVOfCos(cosK) * 63.0 + 0.5) / 64.0, (8.5 + 23.0 * sqrt(clamp(od, 0.0, 40.0) / 40.0)) / 32.0), 0.0).rgb; }
+vec4  tab(int row0, int n, float u, float v) { return textureLod(potatoTex, vec2(u, (float(row0) + 0.5 + v * float(n - 1)) / float(kPotatoH)), 0.0); }
+
+// The mean of e^(-h / H) between two heights.
+float airMean(float h0, float h1, float H)
+{
+    float a = max(h0, 0.0) / H, b = max(h1, 0.0) / H, d = b - a;
+    if (abs(d) < 0.01) return exp(-0.5 * (a + b));
+    return (exp(-a) - exp(-b)) / d;
+}
+// What the air lets through from the eye to a point t metres off at height h.
+vec3 airT(float t, float h)
+{
+    // (from space the ray meets the air only over its last stretch, whose share of the way is the heights')
+    return exp(-t * (pcl.beta.rgb * airMean(pcl.eye.x, h, 8000.0) + vec3(1.1 * pcl.beta.w * airMean(pcl.eye.x, h, 1200.0))));
+}
+
+// The low clouds' density (0..1) where the map says c, z metres over the base; lob the lobes there (about -0.3 .. 0.3).
+float body(vec4 c, float z, float H, float lob)
+{
+    float up = smoothstep(0.05, 0.45, z / H);
+    float mh = (1.0 - z / H) * mix(6.0, 2.6, c.w);
+    float me = c.x * mix(1.0, 1.2, c.w);
+    float k  = max(0.35 - abs(me - mh), 0.0) * (1.0 / 0.35);
+    float m  = min(me, mh) - k * k * 0.0875;                                  // (a round shoulder)
+    m += lob * pcl.look.z * mix(0.35, 1.0, up) * mix(0.35, 1.0, c.w);
+    return clamp(m * mix(2.0, 2.8, c.w), 0.0, 1.0) * smoothstep(0.0, 50.0, z);
+}
+float lobes(vec3 p, float fp, float lodAdd)
+{
+    vec3  q = vec3(dot(pcl.shp[0].xyz, p), dot(pcl.shp[1].xyz, p), dot(pcl.shp[2].xyz, p));
+    vec3  o = vec3(pcl.shp[0].w, pcl.shp[1].w, pcl.shp[2].w);
+    float lod = log2(max(fp * 128.0 * length(pcl.shp[0].xyz), 1.0)) + lodAdd;
+    vec4  s = textureLod(billowTex, q + o, lod);
+    float n = 0.9 * (s.r - 0.5) + 0.8 * (s.g - 0.45);
+    if (fp < 60.0) {                                                          // (the small lobes on the large, near by)
+        vec4 f = textureLod(billowTex, (q + o) * 4.0 + vec3(0.37, 0.61, 0.13), lod + 2.0);
+        n += (0.45 * (f.r - 0.5) + 0.35 * (f.g - 0.45)) * (1.0 - smoothstep(20.0, 60.0, fp));
+    }
+    return n;
+}
+
+void main()
+{
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy) + pc.at.xy;
+    ivec2 sz = ivec2(pcl.size.xy);
+    if (px.x >= sz.x || px.y >= sz.y) return;
+    vec2  ndc = (vec2(px) + (pcl.jit.xy + 0.5) * 0.5) / pcl.size.xy * 2.0 - 1.0;
+    vec3  dir = normalize(ndc.x * pcl.camX.xyz - ndc.y * pcl.camY.xyz + pcl.camZ.xyz);
+    float eyeH = pcl.eye.x, r0 = kPclR + eyeH, pixA = pcl.eye.z;
+    // A blue-noise offset, another each frame (the golden ratio's sequence).
+    int   bi = (px.x & 63) + 64 * (px.y & 63);
+    float bn = fract((float((blueNoise[bi >> 2] >> uint(8 * (bi & 3))) & 0xFFu) + 0.5) / 256.0 + 0.61803399 * pcl.camX.w);
+
+    // The ray's end: the ground.
+    float tEnd = 1e9;
+    float cSea = eyeH * (2.0 * kPclR + eyeH), bz = r0 * dir.z, disc = bz * bz - cSea;
+    if (eyeH > 60000.0) {
+        if (bz < 0.0 && disc > 0.0) tEnd = cSea / (-bz + sqrt(disc));
+    } else {
+        float d = texelFetch(sceneDepthTex, clamp(ivec2((ndc * 0.5 + 0.5) * vec2(textureSize(sceneDepthTex, 0))), ivec2(0), textureSize(sceneDepthTex, 0) - 1), 0).r;
+        if (d < 0.5 * kNoSurfaceT) tEnd = d;
+        else if (bz < 0.0 && disc > 0.0) tEnd = cSea / (-bz + sqrt(disc));
+    }
+
+    // Where the ray is between two spheres: hLo .. hHi over the sea.
+    const float hLo = 350.0, hHi = 7500.0;
+    float cHi = (eyeH - hHi) * (2.0 * kPclR + eyeH + hHi), dHi = bz * bz - cHi;
+    float cLo = (eyeH - hLo) * (2.0 * kPclR + eyeH + hLo), dLo = bz * bz - cLo;
+    float t0 = 0.0, t1 = 0.0;
+    if (dHi > 0.0) {
+        float s = sqrt(dHi);
+        t0 = max(-bz - s, 0.0);
+        t1 = -bz + s;
+        if (cLo <= 0.0) t0 = max(-bz + sqrt(max(dLo, 0.0)), 0.0);             // (from under the clouds)
+        else if (bz < 0.0 && dLo > 0.0) t1 = -bz - sqrt(dLo);
+    }
+    t1 = min(min(t1, tEnd), t0 + 420000.0);
+
+    vec3  key = pcl.key.xyz;
+    float cosK = dot(dir, key), cosM = dot(dir, pcl.moon.xyz);
+    vec3  nightL = texelFetch(lutTex, ivec2(0, 5), 0).rgb, cityL = texelFetch(lutTex, ivec2(1, 5), 0).rgb;
+
+    // ── The low clouds ───────────────────────────────────────────────────────
+    vec3  L = vec3(0.0);
+    float T = 1.0, tSum = 0.0, wSum = 0.0;
+    vec3  cSun = vec3(0.0), cUp = vec3(0.0), cDn = vec3(0.0), cMoon = vec3(0.0);
+    bool  lit = false;
+    if (t1 > t0 + 1.0) {
+        float span = t1 - t0;
+        float dtMax = max(span / 7.0, 60.0), t = t0, last = 0.0;
+        float tv = 0.0;                                                       // the optical depth so far
+        bool  in_ = false;
+        [[dont_unroll]] for (int i = 0; i < 72; ++i) {
+            // A stride that grows with the distance, a third of it inside a cloud.
+            float dt = min(clamp(span * (1.0 / 26.0), 35.0 + 0.022 * t, 35.0 + 0.075 * t), dtMax);
+            if (in_) dt *= 0.34;
+            if (i == 0) t += dt * bn; else t += dt;
+            if (t > t1) break;
+            vec3  p  = vec3(dir.xy * t, dir.z * t + eyeH);
+            float h  = pclHeight(p), fp = pixA * t;
+            vec4  at;
+            float hash = fract(bn + 0.7548777 * float(i));
+            if (!pclFind(p, fp, hash, at)) { in_ = false; continue; }
+            vec4  c  = textureLod(pclCol, at.xyz, 0.0);
+            float base = 1000.0 * c.y, H = max(1000.0 * c.z, 100.0), z = h - base;
+            if (c.x < -0.9 || z < 0.0 || z > H * 1.45) { in_ = false; continue; }
+            if (!in_) { in_ = true; t -= dt * 0.66; dt *= 0.34; continue; }   // (back to where the stride may have passed the edge)
+            float lod = 0.5 * log2(max(dt * 0.004, 1.0));
+            float lob = lobes(p, fp, lod);
+            float d  = body(c, z, H, lob);
+            if (d <= 0.002) continue;
+            int   l  = int(at.w + 0.5);
+            float ext = mix(pcl.look.x, pcl.look.y, c.w), sig = d * ext;
+            // Where a texel holds many cells its cloud is a share of it, not a thin one: 1 - e^-tau of the column is that share.
+            float farK = 0.0;
+            if (l >= 2) farK = c.w;
+            float fr = clamp(c.x, 0.0, 1.0);
+            sig = mix(sig, -log(1.0 - 0.97 * fr) / H, farK);
+            if (!lit) {
+                lit = true;
+                vec3 up = normalize(vec3(p.xy, kPclR + p.z));
+                float muS = dot(up, pcl.sun.xyz);
+                cSun  = lutMu(0, muS);
+                cUp   = lutMu(2, muS);
+                cDn   = lutMu(3, muS);
+                cMoon = lutMu(4, dot(up, pcl.moon.xyz)) * (1.0 - smoothstep(-0.12, 0.0, muS));
+            }
+            // Toward the light: the map's, between its four heights; and the lobe that stands in the way close by.
+            float hf = clamp(z / H, 0.0, 1.0);
+            vec4  lm = -kPclOd * log(max(textureLod(pclLight, at.xyz, 0.0), vec4(0.002)));
+            float f3 = hf * 3.0;
+            float od = f3 < 1.0 ? mix(lm.x, lm.y, f3) : (f3 < 2.0 ? mix(lm.y, lm.z, f3 - 1.0) : mix(lm.z, lm.w, f3 - 2.0));
+            if (fp < 250.0) {
+                float s1 = 60.0 + 0.12 * H;
+                vec3  p1 = p + key * s1;
+                float d1 = body(c, z + max(key.z, 0.0) * s1, H, lobes(p1, max(fp, 30.0), lod + 0.5));
+                od = 0.75 * od + ext * s1 * d1 * 1.4;
+            }
+            od = mix(od, (1.0 - hf) * ext * H * fr, farK * 0.5);
+            float hV = 1.0 - exp(-0.45 * tv);
+            vec3  phK = lutPh(cosK, od);
+            vec3  S;
+            float above = ext * H * (1.0 - hf) * 0.5, av = 1.0 / (1.0 + 0.066 * above);
+            if (pcl.key.w > 0.5) S = cSun * (phK.x + phK.y * hV);
+            else {
+                S = cMoon * (phK.x + phK.y * hV);
+            }
+            S += cUp * (mix(0.7, 1.0, hf) * av) + cDn * ((1.0 - hf) * (0.3 + 0.7 * av)) + nightL * (mix(0.7, 1.0, hf) * av + 0.35 * (1.0 - hf));
+            S += cityL * (textureLod(pclUp, at.xyz, 0.0).z * exp(-2.0 * hf));
+            float dTau = sig * dt, tr = exp(-dTau);
+            L    += S * (T * (1.0 - tr));
+            tSum += t * T * (1.0 - tr);
+            wSum += T * (1.0 - tr);
+            T    *= tr;
+            tv   += dTau;
+            if (T < 0.015) { T = 0.0; break; }
+        }
+    }
+    float tC = wSum > 1e-5 ? tSum / wSum : 0.0;
+
+    // ── The air: what stands behind a far cloud's light is the sky's (the ground's haze below the horizon) ──
+    vec2  sH = potatoSunAz(pcl.sun.xyz);
+    float uA = potatoUOfAz(vec2(dot(dir.xy, sH), sH.x * dir.y - sH.y * dir.x));
+    float hA = pcl.eye.w, limbZ = -sqrt(hA * (2.0 * kPclR + hA)) / (kPclR + hA);
+    vec3  haze;
+    if (dir.z > limbZ) {
+        float zTop = potatoSkyTop(hA, limbZ, R_ATMOS);
+        haze = tab(0, kPotatoSkyN, uA, potatoVOfAB(max(dir.z - limbZ, 0.0), zTop - dir.z)).rgb;
+    } else {
+        float tHor = sqrt(hA * (2.0 * kPclR + hA)), tG = clamp(hA * (2.0 * kPclR + hA) / max(-bz + sqrt(max(disc, 0.0)), 1.0), hA, tHor * 0.9999);
+        float v = potatoVOfAB(tG - hA, tHor - tG);
+        vec3  G = tab(kPotatoRowG, kPotatoGndN, uA, v).rgb;
+        haze = skyAgX(tab(kPotatoRowA, kPotatoGndN, uA, v).rgb / max(vec3(1.0) - G, vec3(0.02)));
+    }
+    vec3  C = vec3(0.0);                                                       // display light x cover
+    if (T < 0.999) {
+        vec3  aT = airT(tC, 2000.0);
+        float k  = dot(aT, vec3(0.2126, 0.7152, 0.0722));
+        C = mix(haze, skyAgX(L / (1.0 - T) * (aT / max(k, 1e-3))), k) * (1.0 - T);
+    }
+
+    // ── The middle and the high layer ────────────────────────────────────────
+    float Tup = 1.0;
+    [[dont_unroll]] for (int k = 0; k < 2; ++k) {
+        float hL = k == 0 ? 4300.0 : 9300.0;
+        float cL = (eyeH - hL) * (2.0 * kPclR + eyeH + hL), dL = bz * bz - cL;
+        if (dL <= 0.0) continue;
+        float s = sqrt(dL), t = cL > 0.0 ? -bz - s : -bz + s;
+        if (t < 1.0 || t > tEnd || t > 900000.0) continue;
+        vec3  p  = vec3(dir.xy * t, dir.z * t + eyeH), up = normalize(vec3(p.xy, kPclR + p.z));
+        float mu = max(abs(dot(dir, up)), 0.03);
+        vec4  at;
+        if (!pclFind(p, pixA * t / sqrt(mu), bn, at)) continue;
+        vec2  tr = textureLod(pclUp, at.xyz, 0.0).xy;
+        float tau = -log(max(k == 0 ? tr.x : tr.y, 0.004)) / max(mu, 0.12);
+        if (tau < 0.004) continue;
+        float muS = dot(up, pcl.sun.xyz), Tl = exp(-tau);
+        vec3  lit3 = lutMu(k, muS) + lutMu(4, dot(up, pcl.moon.xyz)) * (pcl.key.w > 0.5 ? 0.0 : 1.0);
+        vec3  ph = lutPh(cosK, 0.3 * tau);
+        vec3  S  = lit3 * (k == 0 ? ph.x + 0.5 * ph.y : ph.z) + lutMu(2, muS) + nightL;
+        vec3  aT = airT(t, hL);
+        float kA = dot(aT, vec3(0.2126, 0.7152, 0.0722));
+        vec3  D  = mix(haze, skyAgX(S * (aT / max(kA, 1e-3))), kA) * (1.0 - Tl);
+        if (t < tC || wSum <= 1e-5) { C = D + Tl * C; }                         // (in front of the low clouds)
+        else C += T * Tup * D;
+        Tup *= Tl;
+        if (wSum <= 1e-5 && tC == 0.0) tC = t;
+    }
+    // ── Their shadow on the ground ───────────────────────────────────────────
+    float shade = 1.0;
+    if (tEnd < 5e8 && pcl.jit.z > 0.0) {
+        vec3  p = vec3(dir.xy * tEnd, dir.z * tEnd + eyeH);
+        vec4  at;
+        if (pclFind(p, pixA * tEnd, 0.0, at)) {
+            vec3  up = normalize(vec3(p.xy, kPclR + p.z));
+            float muS = dot(up, pcl.sun.xyz);
+            // (up along the light to the clouds' base)
+            float hB = 1000.0 * textureLod(pclCol, at.xyz, 0.0).y - pclHeight(p), sL = clamp(hB / max(muS, 0.06), 0.0, 20000.0);
+            vec3  p1 = p + pcl.sun.xyz * sL;
+            vec4  a1;
+            if (muS > 0.0 && pclFind(p1, pixA * tEnd, 0.0, a1)) {
+                float sun = exp(kPclOd * log(max(textureLod(pclLight, a1.xyz, 0.0).x, 0.002)) * 0.35);
+                float k = dot(airT(tEnd, 0.0), vec3(0.2126, 0.7152, 0.0722));
+                shade = 1.0 - pcl.jit.z * (1.0 - sun) * k * smoothstep(0.0, 0.12, muS);
+            }
+        }
+    }
+    float w = pcl.jit.w;
+    T = T * Tup;
+    float far = tEnd < 5e8 ? tEnd * 0.001 : 60000.0;
+    imageStore(outA, px, vec4(max(C, vec3(0.0)) * w, mix(1.0, T, w)));
+    imageStore(outB, px, vec4(min(tC * 0.001, 60000.0), min(far, 60000.0), mix(1.0, shade, w), 0.0));
+}

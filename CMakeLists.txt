@@ -506,7 +506,7 @@ sat_add_shader(${SAT_FLARE_NEAR_SPV} "${SHADER_SRC_DIR}/sat_flare.comp" "Compili
                DEFINES -DSAT_NEAR)
 list(APPEND SPV_FILES ${SAT_FLARE_NEAR_SPV})
 # -DPHONE_PIECES: a phone's, some of the groups a dispatch (SatelliteSim::phoneRest).
-foreach(PIECES_SRC glare_cluster water_points sat_rebake)
+foreach(PIECES_SRC glare_cluster water_points sat_rebake cloud_v2_noise)
     set(PIECES_SPV "${SHADER_OUT_DIR}/${PIECES_SRC}_phone.comp.spv")
     sat_add_shader(${PIECES_SPV} "${SHADER_SRC_DIR}/${PIECES_SRC}.comp" "Compiling shader: ${PIECES_SRC}.comp (PHONE_PIECES variant)"
                    DEFINES -DPHONE_PIECES)

@@ -5735,6 +5735,68 @@ private:
         VmaAllocation mem = VK_NULL_HANDLE;
         void *mapped = nullptr;
     } phoneFlames_;
+    // A phone's volumetric clouds (SatelliteSimPhoneClouds.cpp, web/MOBILE.md "The clouds"), behind phoneProtoClouds: off, nothing of
+    // them exists.
+    bool phoneCloudsWanted() const;
+    bool phoneCloudsOn() const;             // they are in the picture (the maps are there: phoneClouds_.mapLayout / mapSet)
+    float phoneCloudsProgress() const;
+    bool phoneCloudsSay_ = false;           // ... and the screen says so
+    void phoneCloudsTick(VulkanContext &ctx);
+    void createPhoneClouds(VulkanContext &ctx);
+    void createPhoneCloudsDraw(VulkanContext &ctx);
+    void destroyPhoneClouds(VkDevice device);
+    void phoneCloudTargets(VulkanContext &ctx);
+    void phoneCloudImage(VulkanContext &ctx, int slot, uint32_t w, uint32_t h, uint32_t layers, VkFormat fmt);
+    void phoneCloudDrop(VkDevice device, int slot);
+    void phoneCloudNoiseBind(VulkanContext &ctx, bool on);
+    void phoneCloudStamp(VkCommandBuffer cmd, const VulkanContext &ctx, int i);
+    void recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &cpc);
+    void drawPhoneClouds(VkCommandBuffer cmd, const VulkanContext &ctx);
+    nlohmann::json phoneCloudsJson();
+    struct PhoneClouds
+    {
+        enum Pass { Noise, Map, Shade, Lut, March, Resolve, Occl, Draw, kPasses };
+        enum { Col, Light, Up, LutImg, NewA, NewB, HistA0, HistA1, HistB0, HistB1, Glow, kImages };
+        static constexpr int kStamps = 5;
+        struct Image
+        {
+            VkImage img = VK_NULL_HANDLE;
+            VmaAllocation mem = VK_NULL_HANDLE;
+            VkImageView view = VK_NULL_HANDLE;
+            uint64_t bytes = 0;
+        } img[kImages];
+        VkDescriptorSetLayout mapLayout = VK_NULL_HANDLE, sl[kPasses] = {}; // mapLayout: include/phone_cloud_map.glsl, for every stage
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet mapSet = VK_NULL_HANDLE, set[kPasses][2] = {};
+        VkPipelineLayout pl[kPasses] = {};
+        VkPipeline pipe[kPasses] = {};
+        VkSampler sampler = VK_NULL_HANDLE;
+        VkBuffer ubo = VK_NULL_HANDLE;
+        VmaAllocation uboMem = VK_NULL_HANDLE;
+        VkImageView bakeView[2] = {}, depthOf = VK_NULL_HANDLE;
+        bool made = false, noiseBound = false, ownNoise[2] = {}, levelsReady = false, drawn = false, noHistory = true;
+        int noiseAt = 0, weatherWait = 0, left = 0; // the noises' next piece; pipelines still being compiled
+        uint64_t targetsGen = 0;
+        VkExtent2D screen{}, half{};
+        uint32_t w = 0, h = 0, frame = 0, cur = 0, bakes = 0, lutAt = ~0u, lutAge = 0;
+        struct Level // of the map: its frame in the clouds' (the weather map's, which drifts), its window's middle, for when and which light
+        {
+            glm::dmat3 axes{1.0};
+            glm::dvec2 mid{0.0};
+            glm::dvec3 key{0.0};
+            double simT = 0.0;
+            int layer = 0;
+            bool ok = false;
+        } level[5] = {{}, {.layer = 1}, {.layer = 2}, {.layer = 3}, {.layer = 4}}, next;
+        int job = -1, piece = 0, spare = 5;
+        float share = 0.0f, shadow = 0.6f, lobes = 0.9f;
+        glm::dmat3 prevView{1.0};
+        glm::dvec3 prevEye{0.0};
+        glm::dvec2 prevTan{1.0};
+        VkQueryPool query = VK_NULL_HANDLE;
+        bool stamped[VulkanContext::kMaxFramesInFlight] = {};
+        float msMean[kStamps] = {}, msMost[kStamps] = {};
+    } phoneClouds_;
     // The engine lights at the scene depth's texels in place of the screen's (SatelliteSimPhoneLights.cpp).
     static bool phoneLightsWanted();   // SATLIGHTSIM_PHONE_LIGHTS=0: lightning.frag's pass, as on a desktop
     // The search for the models' glints (glare_find.comp) over the models' part of the screen (SatelliteSimPhoneGlints.cpp).
@@ -8123,7 +8185,7 @@ private:
     const char *tierNeedReason(uint32_t needs) const
     {
         if ((needs & kNeedClouds) && cloudsV2Off())
-            return tx(phone::active() ? Txt::PhNoClouds : Txt::TipTierNeedClouds);
+            return tx(phoneProtoClouds ? Txt::PhCloudsNoWeather : phone::active() ? Txt::PhNoClouds : Txt::TipTierNeedClouds);
         if ((needs & kNeedAurora) && (debugDisableMask & 32u) != 0u)
             return tx(Txt::TipTierNeedAurora);
         if ((needs & kNeedEclipse) && potatoSkyOn())

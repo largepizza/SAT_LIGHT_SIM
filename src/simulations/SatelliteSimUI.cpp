@@ -4349,7 +4349,7 @@ void SatelliteSim::buildSettingsTabBody(const UIInput &inp, UIRenderer &ui, int 
                                                .backgroundColor = Pal::rowHighlight,
                                                .cornerRadius = CLAY_CORNER_RADIUS(4)})
             {
-                CLAY_TEXT(txc(phone::active() ? Txt::PhNoClouds : Txt::NoteCloudsTabOff),
+                CLAY_TEXT(txc(phoneProtoClouds ? Txt::PhCloudsNoWeather : phone::active() ? Txt::PhNoClouds : Txt::NoteCloudsTabOff),
                           CLAY_TEXT_CONFIG({.textColor = Pal::textWarn, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_WORDS}));
             }
         }
@@ -4379,7 +4379,7 @@ void SatelliteSim::buildSettingsTabBody(const UIInput &inp, UIRenderer &ui, int 
                                            .backgroundColor = Pal::rowHighlight,
                                            .cornerRadius = CLAY_CORNER_RADIUS(4)})
             {
-                CLAY_TEXT(txc(phone::active() ? Txt::PhNoClouds : Txt::NoteWeatherTabOff),
+                CLAY_TEXT(txc(phoneProtoClouds ? Txt::PhCloudsNoWeather : phone::active() ? Txt::PhNoClouds : Txt::NoteWeatherTabOff),
                           CLAY_TEXT_CONFIG({.textColor = Pal::textWarn, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_WORDS}));
             }
         }

@@ -1,0 +1,81 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// ── A phone's cloud map: one level of it, a piece at a time (include/phone_cloud_map.glsl; SatelliteSimPhoneClouds.cpp) ──
+// Where the low clouds stand, how high and how thick, by the desktop's own column (cv2FarColumn: the far cloud layer's, fitted to
+// its march), and what its middle and high layers let through. All the reads that place a cloud are here, once a texel, so the
+// march (phone_cloud_march.comp) finds a cloud with one.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform PC {
+    vec4 ax, ay, az;   // the level's frame in the weather map's: rows; w: the window's middle x, y (m), a texel (m)
+    vec4 up;           // the eye's up in the Earth's frame; w the image layer
+    vec4 at;           // xy the first texel of the piece
+} pc;
+
+#define CLOUD_PARAMS_BINDING 0
+#include "cloud_params.glsl"
+#include "common.glsl"
+#define CV2_PARAMS_BINDING  1
+#define CV2_MORPH_BINDING   20
+#define CV2_WEATHER_BINDING 2
+#define CV2_SHAPE_BINDING   3
+#define CV2_MESO_BINDING    5
+#define CV2_NO_STORM_FIELD
+#define CV2_FAR_MARGIN
+#define CV2_WX_LOD(l) max((l) - 1.0, 0.0)   // (a phone's weather map has 512 texels a face, the desktop's 2048: the same scale)
+#include "clouds_v2.glsl"
+layout(set = 0, binding = 7) uniform sampler2D earthNightTex;
+layout(set = 1, binding = 0, rgba16f) uniform writeonly image2DArray outCol;
+layout(set = 1, binding = 1, rgba8)   uniform writeonly image2DArray outUp;
+
+void main()
+{
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy) + ivec2(pc.at.xy);
+    int   l  = int(pc.up.w);
+    float tx = pc.az.w;
+    vec2  xy = (vec2(px) + 0.5 - 256.0) * tx + vec2(pc.ax.w, pc.ay.w);
+    vec2  q  = xy * (1.0 / R_EARTH);
+    float r2 = min(dot(q, q), 3.9);
+    vec3  a  = vec3(q * sqrt(1.0 - 0.25 * r2), 1.0 - 0.5 * r2);
+    vec3  wd = normalize(a.x * pc.ax.xyz + a.y * pc.ay.xyz + a.z * pc.az.xyz);        // (in the drifted frame)
+    vec3  dE = vec3(wd.x * cv2.cover.z + wd.y * cv2.cover.w, -wd.x * cv2.cover.w + wd.y * cv2.cover.z, wd.z);
+
+    CV2Pos p;
+    p.dirE     = dE;
+    p.seaProjE = (dE - pc.up.xyz) * R_EARTH;
+    p.h        = 1500.0;
+    p.rSeaE    = p.seaProjE + dE * p.h;
+
+    vec4  o = vec4(-4.0, 0.001 * (1000.0 + cv2Ground(dE)), 0.6, 0.0);
+    float fp = tx;
+    CV2Far c = cv2FarColumn(p, fp);
+    if (c.top > 0.0) {
+        float span  = max(c.top - c.base, 200.0);
+        // (a thunderstorm's tower stays a tall cumulus here: storms are phase 2)
+        float conv  = 1.0 - c.strat;
+        float thick = min(span * mix(max(0.3, pow(c.e, 0.83)), mix(0.5, 1.0, c.e), c.strat), 6000.0);
+        o = vec4(clamp(c.margin, -4.0, 4.0), 0.001 * c.base, 0.001 * thick, conv);
+    }
+
+    // The middle and the high layer: optical depths straight up, three samples through each (cloud_v2_far.comp).
+    float tauM = 0.0, tauH = 0.0;
+    {
+        float gl  = cv2Ground(dE) * 0.8;
+        vec3  sP  = cv2Drift(p.seaProjE);
+        float cr  = clamp(0.5 + (textureLod(cv2MesoTex, cv2.anchorCluster.xyz + sP * cv2.anchorCluster.w, cv2Lod(fp, cv2.anchorCluster.w)).r - 0.5) * 4.4, 0.0, 1.0);
+        float mB  = 3000.0 + gl + 2600.0 * cr, mT = mix(1200.0, 450.0, cr);
+        float trop = cv2.types[4].alt.x + (cv2.types[4].alt.y - cv2.types[4].alt.x) * cv2Tropo(wd);
+        float hB  = 0.74 * trop + (textureLod(cv2MesoTex, cv2.anchorCluster.xyz + sP * cv2.anchorCluster.w + vec3(0.41, 0.17, 0.69),
+                                              cv2Lod(fp, cv2.anchorCluster.w)).r - 0.5) * 1200.0;
+        [[dont_unroll]] for (int k = 0; k < 6; ++k) {
+            float fk = (float(k % 3) + 0.5) / 3.0, o1, o2, o3;
+            if (k < 3) { p.h = mB + mT * fk; p.rSeaE = p.seaProjE + dE * p.h; tauM += cv2MidSigma(p, fp, o1, o2, o3) * (mT / 3.0); }
+            else       { p.h = hB + 1100.0 * fk; p.rSeaE = p.seaProjE + dE * p.h; tauH += cv2HighSigma(p, fp, o1, o2) * (1100.0 / 3.0); }
+        }
+    }
+    // The city's light under it, over ~20 km (as the desktop's far layer reads it).
+    vec2  uvN = vec2((atan(dE.y, dE.x) + PI) / (2.0 * PI), (0.5 * PI - asin(clamp(dE.z, -1.0, 1.0))) / PI);
+    float lum = max(dot(textureLod(earthNightTex, uvN, 2.0).rgb, vec3(0.2126, 0.7152, 0.0722)) - 0.002, 0.0);
+    imageStore(outCol, ivec3(px, l), o);
+    imageStore(outUp, ivec3(px, l), vec4(exp(-tauM), exp(-tauH), lum / (lum + 0.08), 1.0));
+}

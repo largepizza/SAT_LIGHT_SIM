@@ -375,6 +375,15 @@ void SatelliteSim::phoneBuild(const UIInput &inp, UIRenderer &ui, float dt)
         screenshotToastTimer = 8.0f;
         phoneProtoSay_.clear();
     }
+    if (phoneCloudsWanted() && !phoneCloudsOn() && !showIntro && (screenshotToastTimer <= 0.0f || phoneCloudsSay_))
+    {
+        char buf[96];
+        snprintf(buf, sizeof(buf), tx(Txt::PhFmtCloudsMaking), (int)(100.0f * phoneCloudsProgress()));
+        phoneToast(buf, false);
+        phoneCloudsSay_ = true;
+    }
+    else
+        phoneCloudsSay_ = false;
     if (!P.sel) P.selKey = 0;
     if (P.selKey != P.selKeyPrev)
     {

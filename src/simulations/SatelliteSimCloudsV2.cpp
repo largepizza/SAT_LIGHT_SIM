@@ -333,6 +333,8 @@ static std::vector<uint8_t> makeBlueNoise64()
     return out;
 }
 
+void cv2NoiseMips(VkCommandBuffer cmd, VkImage img) { genMips3D(cmd, img, kCv2NoiseRes, kCv2NoiseMips); } // (SatelliteSimPhoneClouds.cpp)
+
 void SatelliteSim::bakeCv2NoiseMode(VulkanContext &ctx, int mode)
 {
     VkDevice dev = ctx.device;
@@ -4014,7 +4016,7 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     FPROF_SCOPE("recordWeatherEvolution");
     if (!cv2WxPipeline || cv2WxSets.size() != kCv2WeatherMips)
         return;
-    if (phone::active() && cloudsNotDrawn() && !phoneCullsOff())
+    if (phone::active() && cloudsNotDrawn() && !phoneCullsOff() && !(phoneClouds_.noiseBound && phoneCloudsWanted()))
     {
         cv2WxHash = 0; // (every face and level is baked again when the clouds return)
         recordHazeWeather(cmd);
