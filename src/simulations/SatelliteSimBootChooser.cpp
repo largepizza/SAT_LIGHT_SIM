@@ -58,6 +58,9 @@ namespace
     }
 } // namespace
 
+// (A harness run compiles everything at the start, never waits and keeps the preset it is given; SATLIGHTSIM_WEB_HOLD: as a visitor has it.)
+static bool webAsPlayed() { return !harness::active() || std::getenv("SATLIGHTSIM_WEB_HOLD"); }
+
 #ifdef __EMSCRIPTEN__
 // web/vkwgpu/resources.cpp; web/page/warm.json has the rounds.
 extern "C" void vkwWarm(int rounds, int most);
@@ -68,8 +71,6 @@ EM_JS(void, web_started, (), { Module.vkwStarted = true; Diag.step('the sky is u
 // the last round: something else stands in for its shaders until they are there.
 constexpr int kWarmPotato = 1, kWarmPlanetarium = 3, kWarmFull = 7, kWarmBehind = 8, kWarmAll = 15;
 static int warmOf(int bootMode) { return bootMode == 0 ? kWarmFull : bootMode == 1 ? kWarmPlanetarium : kWarmPotato; }
-// (A harness run compiles everything at the start and never waits; SATLIGHTSIM_WEB_HOLD: as a visitor has it.)
-static bool webAsPlayed() { return !harness::active() || std::getenv("SATLIGHTSIM_WEB_HOLD"); }
 EM_JS(void, web_was_potato, (int is), { try { is ? localStorage.setItem('potato', '1') : localStorage.removeItem('potato'); } catch { /* no storage */ } });
 #endif
 
@@ -190,10 +191,10 @@ void SatelliteSim::applyBootChoice(VulkanContext &ctx, bool crashDetected)
 }
 
 // A phone has Planetarium and Potato (web/MOBILE.md, "Two modes"): settings saved with another one start in Planetarium. A Custom is
-// what its mask draws, as everywhere (bootModeOf).
+// what its mask draws, as everywhere (bootModeOf): with a clouds' march in it, it does not start here either.
 void SatelliteSim::phoneLightModeOnly()
 {
-    if (!phone::active() || harness::active() || bootModeOf((int)graphicsPreset, debugDisableMask) != kBootFull)
+    if (!phone::active() || !webAsPlayed() || (debugDisableMask & kBitNoCloudsB) == kBitNoCloudsB)
         return;
     Log::line(std::string("phone: ") + kGraphicsPresetNames[(int)graphicsPreset] + " was saved, Planetarium instead");
     applyGraphicsPreset(GraphicsPreset::Planetarium);

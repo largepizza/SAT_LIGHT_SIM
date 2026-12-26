@@ -62,7 +62,8 @@ The same phone with this branch at df583f9b, `?earthtest=1&trace=1`, log `phone_
 A phone has **Planetarium** and **Potato**, on the start screen and in Settings > Display. Until 2026-12-25 both offered the rest as well: "Full graphics" was the start screen's first card
 and started Low (`recommendedFullPreset`), the settings had all six. What that gave: another round of shaders to compile while Planetarium runs on, the clouds at 25% of the screen's
 resolution (40-50% with the automatic scale off), and their indirect dispatches. Now `BootChooserSpec::first` leaves the first card out (the numbers stay: `pick=1` is Planetarium), the settings'
-row has two, and settings saved with another mode start in Planetarium (`phoneLightModeOnly`). The texts that said "choose Low or higher" say that the
+row has two, and settings saved with another mode, or a Custom with a clouds' march in it, start in Planetarium (`phoneLightModeOnly`). Settings > Performance has no knockouts
+there: "Volumetric cloud march" and "Cirrus march" switched back on ran the clouds in Planetarium. The texts that said "choose Low or higher" say that the
 phone version has no clouds or plumes. The harness still sets any (`preset Low`), and `SATLIGHTSIM_PHONE` on a PC does too.
 
 ## The interface
@@ -601,11 +602,11 @@ but for the points themselves (below):
 
 - the lamps: a dispatch each, at most 96 groups of 256 (`kCityPiece`; a dispatch of up to 91 took 2.3 - 3.9 ms on the S22 with an empty submit's 1 - 4 in it), and
   fewer, larger blocks of cells (`phoneCityBlocks`: a dispatch more is worth 30 groups, not 12);
-- `glare_cluster` in one piece of 256 groups of 64, `water_points` in pieces of at most 128 (`-DPHONE_PIECES`: the first group is in the push constants).
-  Its 16,384 threads step through the visible list between them, so a piece's share of the groups is its share of the list, and the pieces follow the list's length: 25,000 entries each
-  (`kWaterWalk`), by the count some frames old and an eighth more; for four frames after a list made at once, by the longest there is (`kWaterMost`, 210,000). Entries in the list where
-  the pass runs (below 40 km at night), sea level / 35 km: equator 154,920 / 205,946, 30 deg 137,747 / 176,574, 45 deg 118,877 / 154,459, 55 deg 101,774 / 136,381, 70 deg 94,597 / 117,317:
-  2 - 11 pieces, 18,000 - 22,000 entries each. `glare_cluster` walks the whole list in its one piece: little work an entry;
+- `glare_cluster` and `water_points` by the length of the visible list (`phoneListLook`, `phoneListPiece`; `-DPHONE_PIECES`: the first group is in the push constants).
+  Their 16,384 threads step through the list between them, so a piece's share of the groups is its share of the list. A piece of `water_points` walks 25,000 entries at most (`kWaterWalk`),
+  one of `glare_cluster` 65,536 (`kGlareWalk`: what a piece of `sat_flare` has, whose work on each is more). `glare_cluster` only adds whole numbers to its grid, so the pieces' order says
+  nothing: the same grid bit for bit. The length is some frames old, an eighth is added; for four frames after a list made at once, a step past the height without lists or a leap of
+  500 km it is the longest there can be: 210,000 below 40 km (`kListMost`), above it the threads the orbit pass had;
 - the flares' draw, the glare's and the water points' draw: a submit each. The last two share a target, which is stored and read again between them (`vkwCut`
   in a render pass).
 - `kessler_fireballs` stays, in the submit before the lamps: it is one group without a loop, and what it draws on a phone is not Kessler's but the launches'
@@ -628,6 +629,26 @@ whole screen written out and read back, 8 bytes a pixel each way (81 MB a frame 
   begin the round anew (a sweep's samples with it). A finished table is the old one bit for bit: `satstats` -> `live.sum`.
 - `sat_rebake` (21,700 groups when the date has moved 7 days) runs in pieces of 2048 in **one** frame: every pass after it counts from the new epoch.
 - `state.satellites.stats_rounds` = [rounds complete, begun anew, their pieces in the last frame that had some, the last rebake's pieces]. `gpu short rest=0`: both in one dispatch, as before.
+
+**Everything that walks the visible list or the satellites on a phone.** The list's length, at the equator at dusk: 205,946 from 35 km, 304,000 from 300 km, 355,000 from 550 km, 512,000 from 2,000 km,
+596,000 from 3,500 km, 1,117,000 from 100,000 km (sea level: 154,920; at 45 deg 118,877, at 70 deg 94,597). The roster: 1,388,617, and 131,072 launch records.
+
+| Pass | Walks | Most in one dispatch or draw |
+|---|---|---|
+| `sat_near` | the roster | 131,072 (2048 groups) |
+| `sat_orbit_near` | the near list, or the roster; the launch records | 32,768 (512) |
+| `sat_flare` | the visible list | 65,536 (1024) |
+| `glare_cluster` | the visible list | 65,536 |
+| `water_points` | the visible list, 2048 stars, the lamps for the water | 25,000 |
+| `sat_orbit_stats` | the roster | 32,768 |
+| `sat_rebake` | the roster | 131,072 |
+| `sat_orbit_census` (while Missions > Reflectors is open) | the mirrors | 5,000 (79 groups) |
+| `flare_source`, `glare`, `sat_point`: a draw each | the visible list | **all of it**, one indirect draw, six vertices an entry |
+| a tap's copy of the list | the visible list | all of it, 36 bytes an entry (7 MB at 206,000) |
+
+`kessler_fireballs` and `city_sprites` add to the list and do not walk it. The passes of the satellites' shadows on themselves (`sat_occlusion_*`) do not run on a phone, nor do `sat_slots` (a test's) and photo
+mode's. In milliseconds of an RTX 3070 Ti: a piece of `sat_orbit_near` 0.037, of `sat_flare` 0.013, `glare_cluster` over 204,267 entries in one 0.015 (over 929,752: 0.054), the three draws over 204,267
+0.016 + 0.012 + 0.006, over 929,752 0.057 + 0.052 + 0.045.
 
 Low, Medium, High and Ultra dispatch the clouds' march indirectly (`cv2TileBuf`, `cv2RayBuf`), and no phone has been cured of that: a phone is not offered them ("Two modes").
 

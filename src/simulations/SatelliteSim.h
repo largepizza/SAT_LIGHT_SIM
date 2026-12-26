@@ -5839,7 +5839,6 @@ private:
         uint32_t looked = 0, missed = 0;    // lists whose length came back later, those longer than what was worked through (must be 0)
         bool rest = true;                   // the passes behind them too (phoneRest): SATLIGHTSIM_REST_SHORT=0, `gpu short rest=0`: together, as they were
         uint32_t cityPieces = 0, glarePieces = 0, waterPieces = 0; // of the last frame
-        uint32_t waterWalk = 0;             // entries of the visible list in one of them
         uint32_t statsPieces = 0, rebakePieces = 0; // of the last frame with some, of the last rebake
         uint32_t statsRounds = 0, statsDropped = 0; // the Statistics window's rounds: complete, begun anew
         float holdMs = 0.0f;                // a test's (`gpu short hold=<ms>`): no frame shorter than this
@@ -5848,9 +5847,22 @@ private:
     uint32_t nearBound(uint32_t serial) const;
     // What reads or adds to the visible list after sat_flare (city lamps, flares, glare, the points in water), the same way: none of it shares
     // a submit with the rest, and no compute piece is longer than these.
-    static constexpr uint32_t kCityPiece = 96 /* groups of 256 */, kGlarePiece = 256; // (groups of 64)
-    static constexpr uint32_t kWaterWalk = 25000, kWaterMost = 210000; // entries of the visible list a piece of water_points walks; the most there are where it runs (205,946 measured: the equator from 35 km; web/MOBILE.md)
-    int waterAtOnce_ = 0, waterJump_ = 0;
+    static constexpr uint32_t kCityPiece = 96; // (groups of 256)
+    // Entries of the visible list a piece of water_points / glare_cluster walks (glare_cluster as many as a piece of sat_flare, which does more
+    // for each), and the most there are below 40 km (205,946 measured: the equator from 35 km; web/MOBILE.md).
+    static constexpr uint32_t kWaterWalk = 25000, kGlareWalk = kFlarePiece * 64, kListMost = 210000;
+    struct PhoneList
+    {
+        uint32_t most = 1;                  // no longer than this now, by the length some frames ago; after a jump the longest it can be
+        int jump = 0, atOnce = 0;           // frames that is still so for; the lists made at once before it
+        bool whole = false;                 // no list of the near ones: the whole roster is asked
+        glm::dvec3 eye{0.0};
+        struct Asked { uint64_t frame = 0; uint32_t groups[2] = {}; } asked[8]; // of 256, a piece of glare_cluster and of water_points
+        uint32_t walked[2] = {};            // the most entries one of them walked, by the length that came back for its own frame
+        uint32_t longest = 0;
+    } phoneList_;
+    void phoneListLook(VulkanContext &ctx);
+    uint32_t phoneListPiece(VulkanContext &ctx, int which, uint32_t walk, uint32_t step, uint32_t most);
     static constexpr uint32_t kStatsPieces = 4, kStatsSweepPieces = 8; // of kOrbitPiece, a frame: the Statistics window's round, one with a sweep's samples
     bool phoneRest() const;
     void phoneCut(VkCommandBuffer cmd) const;

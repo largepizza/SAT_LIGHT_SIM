@@ -4494,6 +4494,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                        0, sizeof(orbitPc), &orbitPc);
     if (!phoneOrbitDispatch(cmd, ctx, orbitPc))
         vkCmdDispatch(cmd, (poolIdx0() + kPoolGpu + 63) / 64, 1, 1);
+    if (phoneRest())
+        phoneListLook(ctx);
     fprof::mark("rc.seg6_orbit");
     recordReflectorCensus(cmd, ctx, orbitPc); // only while asked (the Missions window's Reflectors tab, the harness)
 
@@ -5243,13 +5245,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, glareClusterPipeLayout, 0, 2, sets, 0,
                                         nullptr);
                 phoneShort_.glarePieces = 0;
-                const uint32_t piece = phoneRest() ? kGlarePiece : 256u;
+                const uint32_t piece = phoneRest() ? phoneListPiece(ctx, 0, kGlareWalk, 4, 256) : 256u; // (it only adds whole numbers: any order, the same grid)
                 for (uint32_t g = 0; g < 256u; g += piece, ++phoneShort_.glarePieces)
                 {
                     if (glareClusterPhone_)
                         cpc.falloff = (float)(g * 64u); // (glare_cluster.comp -DPHONE_PIECES: the first thread)
                     vkCmdPushConstants(cmd, glareClusterPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
-                    vkCmdDispatch(cmd, piece, 1, 1); // strides over the list (its length is GPU-side)
+                    vkCmdDispatch(cmd, std::min(piece, 256u - g), 1, 1); // strides over the list (its length is GPU-side)
                     phoneCut(cmd);
                 }
                 mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;

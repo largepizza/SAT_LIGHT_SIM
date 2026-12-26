@@ -671,8 +671,11 @@ json SatelliteSim::harnessStateJson()
                        {"short", {phoneShort_.on ? 1 : 0, phoneShort_.nearPieces, phoneShort_.orbitPieces, phoneShort_.flarePieces}},
                        // the passes behind them: on, the pieces of the city lamps, of glare_cluster and of water_points
                        {"rest", {phoneShort_.rest ? 1 : 0, phoneShort_.cityPieces, phoneShort_.glarePieces, phoneShort_.waterPieces}},
-                       // the lights mirrored in water: their points (some frames ago), pieces, entries of the visible list in one of them
-                       {"water", {phoneNear_.back && phoneShort_.waterPieces > 0 ? phoneNear_.back[16] : 0u, phoneShort_.waterPieces, phoneShort_.waterWalk}},
+                       // the lights mirrored in water: their points (some frames ago), pieces
+                       {"water", {phoneNear_.back && phoneShort_.waterPieces > 0 ? phoneNear_.back[16] : 0u, phoneShort_.waterPieces}},
+                       // the visible list: the length its pieces are for, the longest and the most entries a piece of glare_cluster and of water_points
+                       // walked since `gpu short`
+                       {"list", {phoneList_.most, phoneList_.longest, phoneList_.walked[0], phoneList_.walked[1]}},
                        // the Statistics window's rounds complete, begun anew, their pieces in the last frame that had some; the last rebake's pieces
                        {"stats_rounds", {phoneShort_.statsRounds, phoneShort_.statsDropped, phoneShort_.statsPieces, phoneShort_.rebakePieces}},
                        {"near_list", {phoneNear_.use, phoneNear_.back && phoneNear_.use >= 0 ? phoneNear_.back[phoneNear_.use] : 0u, phoneNear_.made, phoneNear_.atOnce}},
@@ -8261,6 +8264,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             phoneShort_.bound = c.num("bound", phoneShort_.bound ? 1 : 0) != 0;
             phoneShort_.rest = c.num("rest", phoneShort_.rest ? 1 : 0) != 0;
             phoneShort_.holdMs = std::clamp((float)c.num("hold", phoneShort_.holdMs), 0.0f, 1000.0f);
+            phoneList_.longest = phoneList_.walked[0] = phoneList_.walked[1] = 0;
             satOrbitCacheFrames = 0;
             r["message"] = "gpu: short " + how;
             return Status::Done;

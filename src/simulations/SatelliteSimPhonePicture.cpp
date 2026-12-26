@@ -724,6 +724,34 @@ void SatelliteSim::phoneCut(VkCommandBuffer cmd) const
         vkwCut(cmd);
 }
 
+// How long the visible list can be in this frame: its length is known from some frames ago, an eighth is added. When that says nothing (a list
+// made at once, up or down past the height without lists, a leap) the longest there is, until lengths of this place are back.
+void SatelliteSim::phoneListLook(VulkanContext &ctx)
+{
+    PhoneList &l = phoneList_;
+    if (const PhoneList::Asked &a = l.asked[ctx.completedFrame() % 8]; a.frame != 0 && a.frame == ctx.completedFrame())
+        for (int k = 0; k < 2; ++k)
+            l.walked[k] = std::max(l.walked[k], (uint32_t)((uint64_t)visibleCount * a.groups[k] / 256u));
+    l.longest = std::max(l.longest, visibleCount);
+    l.asked[ctx.frameIndex % 8] = {ctx.frameIndex, {}};
+    const glm::dvec3 eye(obsECI);
+    const bool whole = phoneNear_.use < 0;
+    l.jump = phoneNear_.atOnce != l.atOnce || whole != l.whole || glm::length(eye - l.eye) > 5.0e5 ? 4 : std::max(l.jump - 1, 0);
+    l.atOnce = phoneNear_.atOnce, l.whole = whole, l.eye = eye;
+    l.most = std::max(visibleCount + visibleCount / 8u, 1u);
+    if (l.jump > 0)
+        l.most = std::max(l.most, glm::length(eye) < kEarthR + 40000.0 ? kListMost : phoneShort_.orbitGroups * 64u);
+}
+
+// glare_cluster and water_points: their 256 groups share the list out evenly, every 16384th entry a thread, so a piece's share of the groups is
+// its share of the list. As many groups (a multiple of `step`, no more than `most`) as walk `walk` entries.
+uint32_t SatelliteSim::phoneListPiece(VulkanContext &ctx, int which, uint32_t walk, uint32_t step, uint32_t most)
+{
+    const uint32_t piece = std::clamp(256u * walk / phoneList_.most / step * step, step, most);
+    phoneList_.asked[ctx.frameIndex % 8].groups[which] = piece;
+    return piece;
+}
+
 // One block of a level's lamps, in as many rows of groups at a time as a piece may have.
 void SatelliteSim::phoneCityRecord(VkCommandBuffer cmd, CitySpritePC &c, const std::array<int, 4> &b)
 {
