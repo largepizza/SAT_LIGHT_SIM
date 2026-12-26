@@ -410,7 +410,8 @@ std::vector<std::array<int, 4>> SatelliteSim::phoneCityBlocks(const CitySpritePC
             if (keep(x, y))
                 row[y][0] = std::min(row[y][0], x), row[y][1] = x + 1;
     }
-    // The cheapest cut into at most three (a dispatch more is worth about 12 groups).
+    // The cheapest cut into at most three (a dispatch more is worth about 12 groups, with a submit of its own 30).
+    const int more = phoneRest() ? 30 : 12;
     const auto box = [&](int y0, int y1) {
         std::array<int, 4> b{n, y1, 0, y0};
         for (int y = y0; y < y1; ++y)
@@ -418,7 +419,7 @@ std::vector<std::array<int, 4>> SatelliteSim::phoneCityBlocks(const CitySpritePC
                 b[0] = std::min(b[0], row[y][0]), b[2] = std::max(b[2], row[y][1]), b[1] = std::min(b[1], y), b[3] = std::max(b[3], y + 1);
         return b;
     };
-    const auto cost = [](const std::array<int, 4> &b) { return b[2] > b[0] && b[3] > b[1] ? (b[2] - b[0]) * (b[3] - b[1]) + 12 : 0; };
+    const auto cost = [&](const std::array<int, 4> &b) { return b[2] > b[0] && b[3] > b[1] ? (b[2] - b[0]) * (b[3] - b[1]) + more : 0; };
     int best = cost(box(0, n)), c1 = n, c2 = n;
     for (int i = 1; i < n; ++i)
         for (int j = i + 1; j <= n; ++j)
@@ -513,6 +514,8 @@ void SatelliteSim::createPhoneNear(VulkanContext &ctx)
     phoneShort_.on = !s || std::atoi(s) != 0;
     const char *bs = std::getenv("SATLIGHTSIM_ORBIT_BOUND");
     phoneShort_.bound = !bs || std::atoi(bs) != 0;
+    const char *rs = std::getenv("SATLIGHTSIM_REST_SHORT");
+    phoneShort_.rest = !rs || std::atoi(rs) != 0;
     VkDescriptorSetLayoutBinding b[4] = {};
     for (uint32_t i = 0; i < 4; ++i)
         b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
@@ -692,8 +695,10 @@ void SatelliteSim::destroyPhoneNear(VkDevice device)
 
 #ifdef __EMSCRIPTEN__
 extern "C" void vkwApart(VkCommandBuffer c, int on); // web/vkwgpu/commands.cpp
+extern "C" void vkwCut(VkCommandBuffer c);
 #else
 static void vkwApart(VkCommandBuffer, int) {}
+static void vkwCut(VkCommandBuffer) {}
 #endif
 
 // `groups` in direct dispatches of at most `piece`, each with a submit to itself; `start` (a field of pc) is the piece's first thread.
@@ -708,6 +713,30 @@ void SatelliteSim::phonePieces(VkCommandBuffer cmd, VkPipelineLayout layout, uin
     }
     start = 0.0f;
     vkwApart(cmd, 0);
+}
+
+bool SatelliteSim::phoneRest() const { return phone::active() && phoneShort_.rest; }
+
+// Here one submit ends and another begins, in a render pass too (its targets are written out and read back in).
+void SatelliteSim::phoneCut(VkCommandBuffer cmd) const
+{
+    if (phoneRest())
+        vkwCut(cmd);
+}
+
+// One block of a level's lamps, in as many rows of groups at a time as a piece may have.
+void SatelliteSim::phoneCityRecord(VkCommandBuffer cmd, CitySpritePC &c, const std::array<int, 4> &b)
+{
+    const uint32_t w = (uint32_t)(b[2] - b[0]), h = (uint32_t)(b[3] - b[1]), rows = phoneRest() ? std::max(kCityPiece / w, 1u) : h;
+    for (uint32_t y = 0; y < h; y += rows, ++phoneShort_.cityPieces)
+    {
+        if (phoneShort_.cityPieces > 0 || kFireCount > 0) // (the first: only buffer fills stand before it)
+            phoneCut(cmd);
+        c.at[0] = b[0] * 16, c.at[1] = (b[1] + (int)y) * 16;
+        vkCmdPushConstants(cmd, citySpritePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
+        vkCmdDispatch(cmd, w, std::min(rows, h - y), 1);
+    }
+    c.at[0] = c.at[1] = 0;
 }
 
 // How long the list made under `serial` can be at most, from an earlier one whose length has come back; ~0 = not to say. A satellite

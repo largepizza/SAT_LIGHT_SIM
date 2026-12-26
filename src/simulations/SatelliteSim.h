@@ -5835,10 +5835,18 @@ private:
         bool bound = true;                  // SATLIGHTSIM_ORBIT_BOUND, `gpu short bound=0`: a list whose length is not back takes the whole roster
         uint32_t frames[3] = {};            // with the length known, bounded, the whole roster
         uint32_t looked = 0, missed = 0;    // lists whose length came back later, those longer than what was worked through (must be 0)
+        bool rest = true;                   // the passes behind them too (phoneRest): SATLIGHTSIM_REST_SHORT=0, `gpu short rest=0`: together, as they were
+        uint32_t cityPieces = 0, glarePieces = 0, waterPieces = 0; // of the last frame
         float holdMs = 0.0f;                // a test's (`gpu short hold=<ms>`): no frame shorter than this
         double heldAt = 0.0;
     } phoneShort_;
     uint32_t nearBound(uint32_t serial) const;
+    // What reads or adds to the visible list after sat_flare (city lamps, flares, glare, the points in water), the same way: none of it shares
+    // a submit with the rest, and no compute piece is longer than these.
+    static constexpr uint32_t kCityPiece = 96 /* groups of 256 */, kGlarePiece = 256, kWaterPiece = 128; // (groups of 64)
+    bool phoneRest() const;
+    void phoneCut(VkCommandBuffer cmd) const;
+    void phoneCityRecord(VkCommandBuffer cmd, CitySpritePC &c, const std::array<int, 4> &b);
     void phonePieces(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t groups, uint32_t piece, void *pc, uint32_t bytes, float &start, uint32_t &count);
     float phoneCityM_ = 0.0f;          // the nearest city's distance (phoneCityLevel) ..
     int   phoneCityCell_ = -1;         // .. from this place
@@ -8620,6 +8628,7 @@ private:
     VkBuffer glareGridBuf = VK_NULL_HANDLE;
     VmaAllocation glareGridMem = VK_NULL_HANDLE;
     VkPipelineLayout glareClusterPipeLayout = VK_NULL_HANDLE, glarePipeLayout = VK_NULL_HANDLE;
+    bool glareClusterPhone_ = false; // built with -DPHONE_PIECES
     VkPipeline glareClusterPipeline = VK_NULL_HANDLE; // compute: not recreated on resize
     GlarePC buildGlarePC(const VulkanContext &ctx, float eyeAdapt) const;
     float glareGridTilePx = 0.0f;                     // this frame's grid (0 = not filled: no clusters)

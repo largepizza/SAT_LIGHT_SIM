@@ -501,7 +501,7 @@ struct Encoder
     std::vector<VkBuffer> hostWritten;
     std::string drawn;          // timed: the shaders of the pass
     double passMb = 0;          // and what its targets load and store
-    std::vector<WGPURenderPassColorAttachment> passColor;    // slow frames: the pass, to begin it again (restartPass)
+    std::vector<WGPURenderPassColorAttachment> passColor;    // slow frames and passes with a vkwCut: the pass, to begin it again (restartPass)
     WGPURenderPassDepthStencilAttachment passDepth{};
     bool passHasDepth = false;
     uint32_t bandTop = 0, bandEnd = ~0u;
@@ -762,9 +762,11 @@ struct Encoder
         if (flight::full()) flush();
         // Point draws whose count the GPU wrote: {n, 1, first, 0} becomes {6, n, 0, first}, before the pass starts
         VkPipeline p = pipe[0];
+        bool cut = false;      // (vkwCut inside)
         for (size_t k = at + 1; k < cb->cmds.size() && cb->cmds[k].op != Op::EndPass; ++k)
         {
             Cmd &d = cb->cmds[k];
+            cut |= d.op == Op::Apart && d.n == 2;
             if (d.op == Op::BindPipeline && !d.compute) p = (VkPipeline)d.a;
             if (d.op != Op::DrawIndirect || !p || p->topology != VK_PRIMITIVE_TOPOLOGY_POINT_LIST || !p->vs || !p->vs->points) continue;
             const uint32_t init[4] = {6, 0, 0, 0};
@@ -849,9 +851,9 @@ struct Encoder
                 if (ca[i].view) passMb += px * samplesOf(r->color[i].attachment) * formatInfo(f->views[r->color[i].attachment]->img->format).bytes * ((ca[i].loadOp == WGPULoadOp_Load) + (ca[i].storeOp == WGPUStoreOp_Store));
             if (r->hasDepth) passMb += px * samplesOf(r->depth.attachment) * 4 * ((da.depthLoadOp == WGPULoadOp_Load) + (da.depthStoreOp == WGPUStoreOp_Store));
         }
-        if (g_slowFrame)
+        if (g_slowFrame) flush();
+        if (g_slowFrame || cut)
         {
-            flush();
             for (auto &c : ca) if (c.view) c.storeOp = WGPUStoreOp_Store;     // (restartPass)
             if (da.depthStoreOp != WGPUStoreOp_Undefined) da.depthStoreOp = WGPUStoreOp_Store;
             if (da.stencilStoreOp != WGPUStoreOp_Undefined) da.stencilStoreOp = WGPUStoreOp_Store;
@@ -1158,7 +1160,11 @@ struct Encoder
                         else syncHost((VkBuffer)d.a), wgpuRenderPassEncoderDrawIndirect(rp, gpuOf((VkBuffer)d.a), d.u[0] + (uint64_t)q * (uint32_t)d.i[0]);
                 });
                 break;
-            case Op::Apart: apart = d.n != 0; break;
+            case Op::Apart:
+                if (d.n < 2) apart = d.n != 0;
+                else if (rp) restartPass();
+                else flush();
+                break;
             case Op::Dispatch:
                 if (apart) flush();
                 if (d.i[0] && d.i[1] && d.i[2] && beginDispatch((uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2], nullptr, 0))
@@ -1506,6 +1512,8 @@ void vkCmdDrawIndirect(VkCommandBuffer c, VkBuffer b, VkDeviceSize o, uint32_t n
 void vkCmdDispatch(VkCommandBuffer c, uint32_t x, uint32_t y, uint32_t z) { Cmd &d = c->add(Op::Dispatch); d.i[0] = (int)x, d.i[1] = (int)y, d.i[2] = (int)z; ++c->draws; }
 // Not Vulkan's: the direct dispatches between vkwApart(c, 1) and (c, 0) get a submit each (SatelliteSim::phonePieces)
 extern "C" void vkwApart(VkCommandBuffer c, int on) { c->add(Op::Apart).n = on != 0; }
+// What was recorded so far is one submit, what comes next another; inside a render pass too (its targets are kept over it)
+extern "C" void vkwCut(VkCommandBuffer c) { c->add(Op::Apart).n = 2; }
 void vkCmdDispatchIndirect(VkCommandBuffer c, VkBuffer b, VkDeviceSize o) { ++c->points; Cmd &d = c->add(Op::DispatchIndirect); d.a = b, d.u[0] = o; ++c->draws; }
 void vkCmdCopyBuffer(VkCommandBuffer c, VkBuffer s, VkBuffer t, uint32_t n, const VkBufferCopy *r)
 {

@@ -505,6 +505,13 @@ set(SAT_FLARE_NEAR_SPV "${SHADER_OUT_DIR}/sat_flare_near.comp.spv")
 sat_add_shader(${SAT_FLARE_NEAR_SPV} "${SHADER_SRC_DIR}/sat_flare.comp" "Compiling shader: sat_flare.comp (SAT_NEAR variant)"
                DEFINES -DSAT_NEAR)
 list(APPEND SPV_FILES ${SAT_FLARE_NEAR_SPV})
+# -DPHONE_PIECES: a phone's, some of the groups a dispatch (SatelliteSim::phoneRest).
+foreach(PIECES_SRC glare_cluster water_points)
+    set(PIECES_SPV "${SHADER_OUT_DIR}/${PIECES_SRC}_phone.comp.spv")
+    sat_add_shader(${PIECES_SPV} "${SHADER_SRC_DIR}/${PIECES_SRC}.comp" "Compiling shader: ${PIECES_SRC}.comp (PHONE_PIECES variant)"
+                   DEFINES -DPHONE_PIECES)
+    list(APPEND SPV_FILES ${PIECES_SPV})
+endforeach()
 # -DSAT_SLOTS with it: the same without a counter that threads share (sat_slots.comp makes the lists).
 set(SAT_SLOTS_SPV "${SHADER_OUT_DIR}/sat_orbit_slots.comp.spv")
 sat_add_shader(${SAT_SLOTS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_SLOTS variant)"

@@ -4950,7 +4950,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                        0, sizeof(pc), &pc);
     // Phase 1b: one invocation per VISIBLE satellite — sat_orbit.comp wrote the group count.
     // A phone's in short direct ones: the list is no longer than the threads the orbit pass had, those past its end leave at once.
-    phoneShort_.flarePieces = 0;
+    phoneShort_.flarePieces = phoneShort_.cityPieces = 0;
+    phoneCityGroups_ = 0;
     if (phone::active() && phoneShort_.on && phoneShort_.orbitGroups > 0)
         phonePieces(cmd, compPipeLayout, std::min(phoneShort_.orbitGroups, (visibleCapacity() + 63) / 64), kFlarePiece, &pc, sizeof(pc), pc.enuX.w, phoneShort_.flarePieces);
     else
@@ -5034,7 +5035,6 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         const bool wedge = citySpritePhone_ && phoneCityBlocks_ && !phoneCullsOff(), blocks = wedge && phoneCityBlocks_ == 1;
         if (wedge)
             phoneCityWedge(cpc, mir);
-        phoneCityGroups_ = 0;
         float prevR = 0.0f, prevAny = 0.0f;
         bool prevOn = false;
         for (int lv = 0; lv < kCitySpriteLevels; ++lv)
@@ -5059,12 +5059,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             {
                 for (const auto &b : phoneCityBlocks(cpc, *static_cast<const GpuCloudParams *>((const void *)cloudParamsMapped)))
                 {
-                    cpc.at[0] = b[0] * 16, cpc.at[1] = b[1] * 16;
-                    vkCmdPushConstants(cmd, citySpritePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
-                    vkCmdDispatch(cmd, (uint32_t)(b[2] - b[0]), (uint32_t)(b[3] - b[1]), 1);
+                    phoneCityRecord(cmd, cpc, b);
                     phoneCityGroups_ += (b[2] - b[0]) * (b[3] - b[1]);
                 }
-                cpc.at[0] = cpc.at[1] = 0;
                 continue;
             }
             phoneCityGroups_ += (int)(groups * groups);
@@ -5148,6 +5145,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         rbi.renderArea = {{0, 0}, flareExtent};
         rbi.clearValueCount = 1;
         rbi.pClearValues = &flareClear;
+        phoneCut(cmd);
         vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
         if (flaresNow)
         {
@@ -5167,6 +5165,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         } // flaresNow
         vkCmdEndRenderPass(cmd);                     // finalLayout=GENERAL — ready for the compute blur below, no
                                                      // extra barrier (same convention skyLowResRenderPass established)
+        phoneCut(cmd);
 
         // Mesh glints for glare (2026-11-30): per-instance bright-region reduction over full-res meshColorImg
         // (glare_find.comp -> glare_finalize.comp -> glintBuf), drawn in recordDraw via glare_mesh_scene.vert.
@@ -5241,8 +5240,16 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, glareClusterPipeline);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, glareClusterPipeLayout, 0, 2, sets, 0,
                                         nullptr);
-                vkCmdPushConstants(cmd, glareClusterPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
-                vkCmdDispatch(cmd, 256, 1, 1); // strides over the list (its length is GPU-side)
+                phoneShort_.glarePieces = 0;
+                const uint32_t piece = phoneRest() ? kGlarePiece : 256u;
+                for (uint32_t g = 0; g < 256u; g += piece, ++phoneShort_.glarePieces)
+                {
+                    if (glareClusterPhone_)
+                        cpc.falloff = (float)(g * 64u); // (glare_cluster.comp -DPHONE_PIECES: the first thread)
+                    vkCmdPushConstants(cmd, glareClusterPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
+                    vkCmdDispatch(cmd, piece, 1, 1); // strides over the list (its length is GPU-side)
+                    phoneCut(cmd);
+                }
                 mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
                 mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
                 vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1,
@@ -5265,6 +5272,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             grbi.renderArea = {{0, 0}, glareExtent};
             grbi.clearValueCount = 1;
             grbi.pClearValues = &glareClear;
+            phoneCut(cmd);
             vkCmdBeginRenderPass(cmd, &grbi, VK_SUBPASS_CONTENTS_INLINE);
             if (flaresNow && glareGain > 0.0f && glarePipeline != VK_NULL_HANDLE)
             {
@@ -5292,8 +5300,12 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 }
             }
             if (waterPts)
+            {
+                phoneCut(cmd);
                 recordWaterPointsDraw(cmd, ctx);
+            }
             vkCmdEndRenderPass(cmd);
+            phoneCut(cmd);
         }
 
         // Stage 2: blur/streak — one pipeline, three dispatches ping-ponging flareSourceImg <->
@@ -18231,7 +18243,8 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
         pli.pPushConstantRanges = &gpcr;
         vkCreatePipelineLayout(ctx.device, &pli, nullptr, &glarePipeLayout);
         pli.setLayoutCount = 1;
-        mod = ctx.loadShader("shaders/glare_cluster.comp.spv");
+        glareClusterPhone_ = phone::active();
+        mod = ctx.loadShader(glareClusterPhone_ ? "shaders/glare_cluster_phone.comp.spv" : "shaders/glare_cluster.comp.spv");
         ci.stage.module = mod;
         ci.layout = glareClusterPipeLayout;
         if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &glareClusterPipeline) != VK_SUCCESS)

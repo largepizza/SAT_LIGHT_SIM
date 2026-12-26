@@ -109,7 +109,7 @@ std::string SatelliteSim::buildWaterPointsPipelines(VulkanContext &ctx)
 {
     if (waterPointsPipeLayout == VK_NULL_HANDLE)
         return "";
-    VkShaderModule comp = ctx.loadShader("shaders/water_points.comp.spv");
+    VkShaderModule comp = ctx.loadShader(phone::active() ? "shaders/water_points_phone.comp.spv" : "shaders/water_points.comp.spv");
     VkShaderModule vert = ctx.loadShader("shaders/water_points.vert.spv");
     VkShaderModule frag = ctx.loadShader("shaders/water_points.frag.spv");
     VkPipeline nc = VK_NULL_HANDLE, nd = VK_NULL_HANDLE;
@@ -213,6 +213,7 @@ bool SatelliteSim::cityMirrorWanted() const
 bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
 {
     waterPointsS2 = 0.0f;
+    phoneShort_.waterPieces = 0;
     if (!waterPointsOn || waterPointsComp == VK_NULL_HANDLE)
         return false;
     const float eyeH = std::max(obsTerrainH, obsHeightOffset) + 2.0f; // observerPos(obsEffH)'s eye
@@ -265,8 +266,15 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
     const VkDescriptorSet sets[2] = {descSet, waterPointsSet};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, waterPointsComp);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, waterPointsPipeLayout, 0, 2, sets, 0, nullptr);
-    vkCmdPushConstants(cmd, waterPointsPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-    vkCmdDispatch(cmd, 256, 1, 1); // strides over the lists (the satellites' length is GPU-side)
+    const uint32_t piece = phoneRest() ? kWaterPiece : 256u;
+    for (uint32_t g = 0; g < 256u; g += piece, ++phoneShort_.waterPieces) // (a phone's in short pieces: the first group is nPlanets' upper half)
+    {
+        if (g > 0)
+            phoneCut(cmd);
+        pc.nPlanets = (pc.nPlanets & 0xFFFFu) | g << 16;
+        vkCmdPushConstants(cmd, waterPointsPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vkCmdDispatch(cmd, piece, 1, 1); // strides over the lists (the satellites' length is GPU-side)
+    }
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
