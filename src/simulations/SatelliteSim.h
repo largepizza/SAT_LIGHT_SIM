@@ -5692,6 +5692,20 @@ private:
     bool phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const;
     // The engine lights at the scene depth's texels in place of the screen's (SatelliteSimPhoneLights.cpp).
     static bool phoneLightsWanted();   // SATLIGHTSIM_PHONE_LIGHTS=0: lightning.frag's pass, as on a desktop
+    // The search for the models' glints (glare_find.comp) over the models' part of the screen (SatelliteSimPhoneGlints.cpp).
+    void recordPhoneGlints(VkCommandBuffer cmd, VulkanContext &ctx, const float pc[4]);
+    void phoneGlintsWay(int way);
+    nlohmann::json phoneGlintsJson() const;
+    struct PhoneGlints
+    {
+        int way = -1; // 0 none (a test), 1 the whole screen, as on a desktop, 2 the models' part, 3 both, compared (a test)
+        uint32_t groups[2] = {};
+        VkBuffer buf = VK_NULL_HANDLE; // 3: what each of the two wrote
+        VmaAllocation mem = VK_NULL_HANDLE;
+        void *mapped = nullptr;
+        bool valid[VulkanContext::kMaxFramesInFlight] = {};
+        uint32_t frames = 0, differ = 0, spots = 0, maxSpots = 0;
+    } phoneGlints_;
     void createPhoneLights(VulkanContext &ctx);
     void createPhoneLightsDraw(VulkanContext &ctx);
     void writePhoneLightsMeshes(VulkanContext &ctx, const VkDescriptorImageInfo &dist);

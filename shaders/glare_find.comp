@@ -58,7 +58,11 @@ layout(push_constant) uniform PC {
     float glareThreshold;
     float modelGlareGain;
     float exposure;
+#ifdef GLARE_WINDOW
+    uint  first;   // the first pixel, x | y << 16: a phone looks only at the models' part of the screen
+#else
     float pad0;
+#endif
 } pc;
 
 const float kGlareRad0 = 1.2, kGlareRad1 = 6.0;
@@ -111,6 +115,9 @@ void main()
 {
     ivec2 size = imageSize(meshColorImg);
     ivec2 base = ivec2(gl_GlobalInvocationID.xy) * 4;
+#ifdef GLARE_WINDOW
+    base += ivec2(pc.first & 0xFFFFu, pc.first >> 16);
+#endif
     if (base.x >= size.x || base.y >= size.y) return;
 
     vec2 invSize = 1.0 / vec2(size);

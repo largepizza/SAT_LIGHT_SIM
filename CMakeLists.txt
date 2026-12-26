@@ -680,6 +680,11 @@ set(MESH_REFL_GBUF_WINDOW_SPV "${SHADER_OUT_DIR}/mesh_refl_gbuf_window.comp.spv"
 sat_add_shader(${MESH_REFL_GBUF_WINDOW_SPV} "${SHADER_SRC_DIR}/mesh_deferred_light.comp" "Compiling shader: mesh_deferred_light.comp (MESH_REFL_GBUF, windowed)"
                DEFINES -DMESH_REFL_GBUF -DMESH_WINDOW)
 list(APPEND SPV_FILES ${MESH_GBUF_WINDOW_SPV} ${MESH_LIGHT_WINDOW_SPV} ${MESH_REFL_GBUF_WINDOW_SPV})
+# The search for the models' glints, over the same part (SatelliteSimPhoneGlints.cpp).
+set(GLARE_FIND_WINDOW_SPV "${SHADER_OUT_DIR}/glare_find_window.comp.spv")
+sat_add_shader(${GLARE_FIND_WINDOW_SPV} "${SHADER_SRC_DIR}/glare_find.comp" "Compiling shader: glare_find.comp (windowed)"
+               DEFINES -DGLARE_WINDOW)
+list(APPEND SPV_FILES ${GLARE_FIND_WINDOW_SPV})
 
 add_custom_target(CompileShaders ALL DEPENDS ${SPV_FILES})
 add_dependencies(SatLightSim CompileShaders)
