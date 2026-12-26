@@ -29,7 +29,7 @@ from ui_lowres import hidden, overlap, rect_in  # noqa: E402
 
 SIZES = ["390x844", "360x780", "844x390", "780x360"]
 MIN = 44
-TABS = ["Display", "Sound", "Constellations", "Photometry", "Sky", "Launches", "Performance", "Terrain", "Attributions", "Clouds", "Weather"]
+TABS = ["Display", "Sound", "Constellations", "Photometry", "Sky", "Launches", "Performance", "Terrain", "Attributions", "Clouds"]
 SCENE = ["observer lat=34.05 lon=-118.25 agl=10", "time set 2040-12-10T02:30:00Z", "time pause", "camera az=270 el=15 fov=70"]
 ISS = 'select const "International Space Station"'
 # (view substring, target id): benign, each with its reason
@@ -64,9 +64,12 @@ def views():
     for t in TABS:
         v.append(("set_" + t.lower().replace(" ", ""), ["ui close all", "wait 2", f'ui open settings tab="{t}"', "wait 4"], "SettingsContent"))
     for w, tabs in (("missions", ["upcoming", "ongoing", "kessler", "reflectors", "mitigation"]), ("skyevents", ["events", "spaceweather"]),
-                    ("satstats", ["counts", "time", "dist"]), ("bookmarks", [""]), ("weather", [""])):  # (the phone's menu leads to these; not to cinematics, photo mode, reports)
+                    ("satstats", ["counts", "time", "dist"]), ("bookmarks", [""])):  # (the phone's menu leads to these; not to cinematics, photo mode, reports)
         for t in tabs:
             v.append((f"{w}{'_' + t if t else ''}", ["ui close all", "wait 2", f"ui open {w}" + (f" tab={t}" if t else ""), "wait 12"], None))
+    # Weather is there with its clouds' switch on only.
+    v += [("set_weather", ["ui close all", "set phone.proto_clouds true", "wait 2", 'ui open settings tab="Weather"', "wait 4"], "SettingsContent"),
+          ("weather", ["ui close all", "wait 2", "ui open weather", "wait 12"], None, ["ui close all", "set phone.proto_clouds false"])]
     # What comes up by itself: the event windows, the opening's captions, the light-preset notice, the storm's banner.
     back = ["intro skip", "wait 5"] + SCENE + ["wait 5"]
     ev = ["events ack", "events off", "time pause"]
