@@ -1938,6 +1938,17 @@ struct GpuRefraction
 };
 static_assert(sizeof(GpuRefraction) == 80 + 2 * 16 * 16 + refr::kTableN * 32 + 32 + 24 * 16 + 12 * 16,
               "GpuRefraction layout mismatch");
+// The beams' light on the ground gathered by site for a phone's sky (sat_sky_phone.frag LightPool; fillPhonePools): that shader
+// cannot walk the list of beams in every pixel. From the observer's sea-level point, like the solar sites.
+static constexpr int kMaxPhonePools = 12;
+struct GpuPhonePool
+{
+    glm::vec4 c;      // xyz the landing point, w = its reach squared (m2)
+    glm::vec4 m0, m1; // the form (distance from the axis / radius)^2: xx yy zz, xy xz yz
+    glm::vec4 dir;    // xyz toward the mirrors, w = 1 / the sine of their elevation (at least 0.15)
+    glm::vec4 light;  // rgb on level ground (the eye's display Suns), w = the brightest beam's glint in the panels
+    glm::vec4 gdir;   // xyz toward that beam's mirror
+};
 struct GpuGroundBeams
 {
     uint32_t count;
@@ -1946,8 +1957,11 @@ struct GpuGroundBeams
     GpuGroundBeam entries[kMaxGroundBeams];
     GpuSolarSite solar[kMaxSolarSites];
     GpuRefraction refr;
+    uint32_t phonePoolCount, phonePad[3];
+    GpuPhonePool phonePools[kMaxPhonePools];
 };
-static_assert(sizeof(GpuGroundBeams) == 16 + kMaxGroundBeams * 40 + kMaxSolarSites * 80 + sizeof(GpuRefraction), "GpuGroundBeams layout mismatch");
+static_assert(sizeof(GpuGroundBeams) == 16 + kMaxGroundBeams * 40 + kMaxSolarSites * 80 + sizeof(GpuRefraction) + 16 + kMaxPhonePools * 96, "GpuGroundBeams layout mismatch");
+static_assert(offsetof(GpuGroundBeams, solar) == 10256 && offsetof(GpuGroundBeams, phonePoolCount) == 28480, "sat_sky_phone.frag SitesBuf offsets");
 static_assert(offsetof(GpuGroundBeams, solar) == 16 + kMaxGroundBeams * 40, "GpuGroundBeams layout mismatch");
 static_assert((16 + kMaxGroundBeams * 40) % 16 == 0, "GpuGroundBeams: the solar sites (vec4s) start on a 16-byte boundary in std430");
 
@@ -12513,6 +12527,7 @@ private:
     // observer ENU; hits: landing points relative to the observer's sea-level point; w: weights).
     struct SolarBeamHit { glm::vec3 hitQ, dirToSat; float weight; };
     void fillSolarSites(GpuGroundBeams &gb, const std::vector<SolarBeamHit> &hits, float dt);
+    void fillPhonePools(GpuGroundBeams &gb, const int *target) const; // (SatelliteSimPhoneBeams.cpp)
     // Fallback used only when reflector_targets.json is absent/unusable: kNumReflectorTargets-1
     // uniformly-random lat/lon points, plus a REAL fixed entry at index 0 for the observer spawn
     // point (67S 67W) — fixes the same "index 0 left as a degenerate zero-vector" bug the JSON

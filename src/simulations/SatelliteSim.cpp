@@ -3156,6 +3156,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 }
                 groundBeams.entries[i].dispK = bvSiteScaleCpu((float)eSite);
             }
+            if (phoneSkyOn())
+                fillPhonePools(groundBeams, gbTarget);
             // A box that is fading in or out (bvSlotW < 1) lights its ground with that share only: the site's spots
             // carry the rest, so the ground keeps its light through a handover. Each of its entries stays behind pad1
             // with w x the share (a solar park's glint reads every entry) and gets a copy in front of pad1 with the

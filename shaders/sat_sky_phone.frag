@@ -58,6 +58,24 @@ layout(set = 0, binding = 13) uniform sampler2D milkyWayTex;
 layout(set = 0, binding = 15) uniform sampler2D potatoTex;      // potato_sky.comp's table
 layout(set = 0, binding = 19) uniform sampler2D sceneDepthTex;  // half size: x = the distance, y = the Sun's shadow
 layout(set = 0, binding = 26, std430) readonly buffer TerrainFrame { vec4 terrainFrame; };   // x = the ground under the eye
+// The Reflect Orbital sites (GpuGroundBeams: the solar parks near the eye, and what this shader alone reads, the mirrors' light on
+// the ground gathered by site: SatelliteSim::fillPhonePools). Everything from the sea level under the eye, as q below.
+struct SolarSite { vec4 centerQ, across, along, normal, params; };                            // (sat_sky.frag's)
+struct LightPool {
+    vec4 c;       // xyz where it lands, w = its reach squared
+    vec4 m0, m1;  // xyz the diagonal and xy, xz, yz of the form whose value is (the distance from the beams' axis / their radius)^2
+    vec4 dir;     // xyz toward the mirrors, w = 1 / the sine of their height
+    vec4 light;   // rgb on level ground, x its albedo, before the exposure; w = the brightest mirror's glint in glass
+    vec4 gdir;    // xyz toward that mirror
+};
+layout(set = 0, binding = 21, std430) readonly buffer SitesBuf {
+    uvec4     siteHead;         // y = the parks
+    vec4      beamsNotHere[640];
+    SolarSite solarSites[8];
+    vec4      refrNotHere[1099];
+    uvec4     poolHead;         // x = the pools
+    LightPool pools[12];
+};
 
 #ifdef TD_CLIPMAP
 #define TD_CLIP_SET 1
@@ -112,6 +130,23 @@ vec3 rand3(ivec2 c)
     v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
     return vec3(v >> 8u) * (1.0 / 16777216.0);
 }
+
+// (terrain_detail.glsl's, for the parks' plots)
+vec3 tdRand3(ivec3 c)
+{
+    uvec3 v = uvec3(c);
+    uint  h = v.x * 0x8da6b343u ^ v.y * 0xd8163841u ^ v.z * 0xcb1ab31fu;
+    h ^= h >> 16; h *= 0x7feb352du;
+    h ^= h >> 15; h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return vec3(float(h >> 21) * (2.0 / 2047.0), float((h >> 10) & 0x7FFu) * (2.0 / 2047.0), float(h & 0x3FFu) * (2.0 / 1023.0)) - 1.0;
+}
+float cityBoxCover(float x, float w, float F)
+{
+    F = max(F, 1e-4);
+    return max(0.0, min(x + 0.5 * F, 0.5 * w) - max(x - 0.5 * F, -0.5 * w)) / F;
+}
+#include "solar_parks.glsl"
 
 // A lamp's colour by its number: two in three are LEDs.
 vec3 lampOf(float r) { return mix(kLampSodium, mix(kLampLedW, kLampLedC, 0.5), smoothstep(0.32, 0.38, r)); }
@@ -321,6 +356,27 @@ void main()
                 day = mix(day, vec3(1.0, 0.99, 0.97) * min(0.11, 0.35 * dot(day, kLum) + 0.03), road);
             }
 #endif
+            // The nearest solar park's rows of glass (one of the eight is worked out: they do not overlap by more than their edges).
+            float pv = 0.0, pvS2 = 1.5e-4;
+            vec3  pvN = up;
+            {
+                int   at = -1;
+                float best = 1e9;
+                for (int i = 0; i < 8; ++i) {
+                    if (i >= int(siteHead.y)) break;
+                    vec4  c = solarSites[i].centerQ;
+                    float r = length(q - c.xyz) / max(c.w, 1.0);
+                    if (r < best) { best = r; at = i; }
+                }
+                if (at >= 0 && best < 1.6 + 4.0 * foot / (grz * solarSites[at].centerQ.w)) {
+                    float blockK, parkK, radK, shade;
+                    float urban = smoothstep(0.004, 0.02, max(dot(textureLod(earthNightTex, uv, mapL).rgb, kLum) - 0.0065, 0.0));
+                    pv  = solarSiteAt(solarSites[at], q, dir, up, sunN, pixA * sqrt(upS), t, urban, blockK, parkK, radK, shade, pvN, pvS2);
+                    day = mix(day, day * vec3(0.88, 0.87, 0.85) * (1.0 - 0.75 * shade), blockK);
+                    if (dot(-dir, pvN) > 0.0) day = mix(day, vec3(0.018, 0.022, 0.036), pv);
+                    else { day = mix(day, vec3(0.16, 0.16, 0.165), pv); pv = 0.0; }      // from behind
+                }
+            }
             vec4  L  = tabRow(0, mu);
             vec3  l  = L.rgb;
             float sh = 1.0;
@@ -334,7 +390,29 @@ void main()
 #endif
             l += tabRow(4, mu).rgb * (faceLit(dot(nrm, sunN)) * mix(0.15, 1.0, sh) - faceLit(mu));
             surf = day * max(l, vec3(0.0));
+            if (pv > 0.0) {                                                    // the glass: the sky in it, and the Sun
+                vec3 skyL = max(L.rgb - tabRow(4, mu).rgb * faceLit(mu), vec3(0.0));
+                surf += skyL * (pv * (0.03 + 0.97 * pow(1.0 - clamp(dot(-dir, pvN), 0.0, 1.0), 5.0)))
+                      + sunL.rgb * (pv * sh * solarGlint(pvN, -dir, sunN, pvS2));
+            }
             if (L.w > 0.0) {
+                // The mirrors' light: a few pools, each one site's beams together. Clouds over a site dim its pool there (light.rgb).
+                vec3  pool = vec3(0.0), gD = up;
+                float gK = 0.0;
+                for (int i = 0; i < 12; ++i) {
+                    if (i >= int(poolHead.x)) break;
+                    vec4 c = pools[i].c;
+                    vec3 d = q - c.xyz;
+                    if (dot(d, d) > c.w) continue;
+                    float u2 = max(dot(pools[i].m0.xyz, d * d) + 2.0 * dot(pools[i].m1.xyz, vec3(d.x * d.y, d.x * d.z, d.y * d.z)), 0.0);
+                    if (u2 > 1.26) continue;
+                    vec4  pd = pools[i].dir, pl = pools[i].light;
+                    float disk = (1.0 - 0.30 * min(u2, 1.0)) * (1.0 - smoothstep(0.68, 1.12, sqrt(u2))) * 1.3996;   // bvDisk
+                    pool += pl.rgb * (disk * (max(dot(nrm, pd.xyz), 0.0) * pd.w + 0.06 * (1.0 + dot(nrm, up))));
+                    if (pl.w * disk > gK) { gK = pl.w * disk; gD = pools[i].gdir.xyz; }
+                }
+                surf += day * pool * (L.w / 0.12);
+                if (pv * gK > 0.0) surf += vec3(1.0, 0.97, 0.92) * (pv * gK * solarGlint(pvN, -dir, gD, pvS2) * (L.w / 0.12));
                 surf += day * tabRow(3, dot(nrm, normalize(moonDirENU.xyz))).rgb;
                 float f1 = foot / grz;
                 // (the lamps' mean colour: a third sodium, the rest LEDs of 4000 and 5000 K; the map's own colours are its sensor's)
@@ -386,8 +464,24 @@ void main()
     // The aurora, the red airglow and the beams (cloud_march.comp's composite; an image of zeros while none can be seen).
     if (sunDirENU.w < 0.05 || pc.obsECEFDir.w > 1e5) {
         vec3 glow = textureLod(cloudTargetA, gl_FragCoord.xy / vec2(cloud.skyScreenW, cloud.skyScreenH), 0.0).rgb;
-        if (max(glow.r, max(glow.g, glow.b)) > 1e-7)
+        if (max(glow.r, max(glow.g, glow.b)) > 1e-7) {
+            // Over a ridge: only the texels that are sky where this pixel is, or ground where it is (dark steps stood in the glow).
+            ivec2 gs = textureSize(cloudTargetA, 0);
+            vec2  gp = gl_FragCoord.xy / vec2(cloud.skyScreenW, cloud.skyScreenH) * vec2(gs) - 0.5, gf = fract(gp);
+            ivec2 g0 = ivec2(floor(gp));
+            vec4  gsum = vec4(0.0);
+            float same = 0.0, here = step(0.0, t);
+            for (int i = 0; i < 4; ++i) {
+                ivec2 o = ivec2(i & 1, i >> 1), at = clamp(g0 + o, ivec2(0), gs - 1);
+                if (abs(step(texelFetch(sceneDepthTex, at, 0).r, 0.5 * kNoSurfaceT) - here) < 0.5) {
+                    vec2 w = mix(vec2(1.0) - gf, gf, vec2(o));
+                    gsum += vec4(texelFetch(cloudTargetA, at, 0).rgb, 1.0) * (w.x * w.y + 1e-3);
+                    same += 1.0;
+                }
+            }
+            if (same > 0.5 && same < 3.5) glow = gsum.rgb / gsum.w;
             color += max(skyAgX(glow * tabHdr(kPotatoHdrExpo).x) - skyAgX(vec3(0.0)), vec3(0.0));
+        }
     }
 
     if (sunDirENU.w > limbZ - 0.05) color += potatoFlare(limbZ);

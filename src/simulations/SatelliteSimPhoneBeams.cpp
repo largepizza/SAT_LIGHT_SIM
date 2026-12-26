@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <vector>
 
 namespace
 {
@@ -16,12 +17,80 @@ struct BeamLinesPC // beam_lines.glsl
     float lineGain, pad[7];
 };
 static_assert(sizeof(BeamLinesPC) == 128, "BeamLinesPC must be 128 bytes");
+constexpr double kEarthR = 6371000.0;
 constexpr VkShaderStageFlags kStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 } // namespace
 
 bool SatelliteSim::phoneBeamsShown() const
 {
     return phoneBeamSeen_ && showBeamDebugRays && (cv2BeamShafts <= 0.0f || cv2BeamLines > 0.0f) && (debugDisableMask & 8192u) == 0u;
+}
+
+// Every site's beams as one pool of light: the beams that land on it together (their forms averaged by their light: the bright
+// common middle is exact, the long far ends of the low ones run together), a beam still on its way there by itself. The brightest
+// for the eye first, twelve of them.
+void SatelliteSim::fillPhonePools(GpuGroundBeams &gb, const int *target) const
+{
+    struct Pool { int target; glm::dvec3 c; glm::mat3 m; glm::vec3 dir, light; float e, r2, glint; glm::vec3 gdir; };
+    std::vector<Pool> pools;
+    gb.phonePoolCount = 0;
+    if ((debugDisableMask & 128u) != 0u || beamGain <= 0.0f)
+        return;
+    const glm::dvec3 up = glm::normalize(glm::dvec3(obsDir)), ex = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), up)), ey = glm::cross(up, ex);
+    const float skyGlow = beamSkyGlowGain / 0.05f, toSuns = 1.0f / (1361.0f * beamGain * 3.14159265f);
+    const uint32_t n = std::min(gb.count, (uint32_t)kMaxGroundBeams);
+    for (uint32_t i = 0; i < n; ++i)
+    {
+        const GpuGroundBeam &b = gb.entries[i];
+        if (!(b.weight > 0.0f) || !(b.invFootprintSq > 0.0f))
+            continue;
+        const int ti = target[i];
+        const double R = ti >= 0 && ti < reflectorTargetCount ? std::max((double)reflectorTargetsRadiusM[ti] - 75.0, kEarthR) : kEarthR;
+        const double x = b.groundHitX, y = b.groundHitY;
+        glm::dvec3 at(x, y, std::sqrt(std::max(R * R - x * x - y * y, 0.0)) - kEarthR);
+        const glm::vec2 e(glm::clamp((float)(int16_t)(b.dirOct & 0xFFFFu) / 32767.0f, -1.0f, 1.0f), glm::clamp((float)(int16_t)(b.dirOct >> 16) / 32767.0f, -1.0f, 1.0f));
+        glm::vec3 s(e, 1.0f - std::fabs(e.x) - std::fabs(e.y));
+        if (s.z < 0.0f)
+            s = glm::vec3((1.0f - std::fabs(e.y)) * (e.x >= 0.0f ? 1.0f : -1.0f), (1.0f - std::fabs(e.x)) * (e.y >= 0.0f ? 1.0f : -1.0f), s.z);
+        s = glm::normalize(s);
+        int key = -1;
+        if (ti >= 0 && ti < reflectorTargetCount)
+        {
+            const glm::dvec3 w = glm::dvec3(reflectorTargetsECEF[ti]) * R;
+            const glm::dvec3 site = glm::dvec3(glm::dot(w, ex), glm::dot(w, ey), glm::dot(w, up)) - glm::dvec3(0.0, 0.0, kEarthR), off = at - site;
+            const double along = glm::dot(off, glm::dvec3(s));
+            if (glm::dot(off, off) - along * along < 0.36 / b.invFootprintSq)
+                key = ti, at = site;
+        }
+        const float sinEl = std::max(s.z, 0.15f), ex1 = std::max(1.0f / sinEl - 1.0f, 0.0f) * atmosRayleighGain;
+        glm::vec3 tint = glm::exp(glm::vec3(-0.04637f, -0.10792f, -0.26460f) * ex1);     // (bvAirTint)
+        tint *= glm::vec3(1.0f, 0.97f, 0.92f) / std::max(glm::dot(tint, glm::vec3(0.2126f, 0.7152f, 0.0722f)), 1e-4f);
+        const float E = b.weight * toSuns * b.invFootprintSq * b.dispK * std::max(cv2BeamLight, 0.0f);
+        const float reach = b.cutoffSq, glint = 4e-8f * 2.0f * b.weight * skyGlow;
+        const glm::mat3 m = (glm::mat3(1.0f) - glm::outerProduct(s, s)) * b.invFootprintSq;
+        Pool *p = nullptr;
+        for (Pool &o : pools)
+            if (key >= 0 && o.target == key)
+                p = &o;
+        if (!p)
+            pools.push_back({key, at, glm::mat3(0.0f), glm::vec3(0.0f), glm::vec3(0.0f), 0.0f, 0.0f, 0.0f, s}), p = &pools.back();
+        p->m += m * E, p->dir += s * E, p->light += tint * E, p->e += E, p->r2 = std::max(p->r2, reach);
+        if (glint > p->glint)
+            p->glint = glint, p->gdir = s;
+    }
+    const double eyeH = followActive ? followRadiusM - kEarthR : (double)obsEyeRadiusM() - kEarthR;
+    auto score = [&](const Pool &p) { const glm::dvec3 d = p.c - glm::dvec3(0.0, 0.0, eyeH); return (double)p.e / (glm::dot(d, d) + 1e8); };
+    std::sort(pools.begin(), pools.end(), [&](const Pool &a, const Pool &b) { return score(a) > score(b); });
+    for (const Pool &p : pools)
+    {
+        if (gb.phonePoolCount >= (uint32_t)kMaxPhonePools)
+            break;
+        const glm::mat3 m = p.m * (1.0f / p.e);
+        const glm::vec3 d = glm::normalize(p.dir);
+        gb.phonePools[gb.phonePoolCount++] = {glm::vec4(glm::vec3(p.c), p.r2), glm::vec4(m[0][0], m[1][1], m[2][2], 0.0f),
+                                              glm::vec4(m[0][1], m[0][2], m[1][2], 0.0f), glm::vec4(d, 1.0f / std::max(d.z, 0.15f)),
+                                              glm::vec4(p.light, p.glint), glm::vec4(p.gdir, 0.0f)};
+    }
 }
 
 void SatelliteSim::createPhoneBeams(VulkanContext &ctx)

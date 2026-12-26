@@ -347,7 +347,13 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   `env=SATLIGHTSIM_PHONE_SKY=0` draws the big one.
 - **The beams' lines** (`SatelliteSimPhoneBeams.cpp`, `beam_lines.vert`) are quads onto the half-size composite; `cloud_march.comp` loops
   over the beams in every texel everywhere else. The aurora and the beams in one shader took 105-120 ms on the S22, apart 8 and 9.
-  They show with their own slider up or the shafts' at 0 (`phoneBeamsShown`).
+  They show with their own slider up or the shafts' at 0 (`phoneBeamsShown`). A line ends at its target's ground, and the air before it is
+  counted as far as the beam only: with the whole ray's air no beam showed in front of the ground.
+- **The Reflect Orbital sites**: the small sky draws the solar parks with `sat_sky.frag`'s own code (`include/solar_parks.glsl`; the nearest
+  of the eight in a pixel), their rows close up and a dark patch from afar. The mirrors' light on the ground is at most 12 pools, one a
+  site, gathered on the CPU (`fillPhonePools`, after `sat_sky.frag`'s spots; one direction and one averaged outline for all of a site's
+  beams). Both stand in the ground beams' buffer (binding 21) behind what `sat_sky.frag` reads. There is no pool on the sea and no panels
+  on roofs.
 - **No shadows between a satellite's parts** (`satOcclusionMode` is 0 on a phone, whatever the setting says; its row is hidden): no queue, no pass, no
   shader, no baked masks (75 MB) and no job list (36 MB) in the graphics memory. Over the start view at dusk 11,000 satellites asked for them on the
   ground and 37,000-39,000 between 111 and 500 km, 1.1 s a frame on an S22 when all were worked out, and it was all of them once a frame
