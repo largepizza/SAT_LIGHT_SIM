@@ -4167,6 +4167,8 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
     // A phone: the strip is a page of its own (search, then the tabs), and a tab the next one; the title's arrow goes back.
     // With a query in the search box the matches stand in the tabs' place.
     const bool onPhone = phone::active();
+    if (settingsActiveTab == 12 && weatherHidden())
+        settingsActiveTab = 4, phoneSettingsList(1);
     const bool phList = onPhone && phoneSettingsList(), phFind = phList && !search_.words.empty();
     if (!onPhone || phList)
     // A scroll view of its own (2026-10-03): with the headings and the advanced tabs the strip is taller than a short
@@ -4262,6 +4264,8 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
                 continue;
             if (onPhone && ti == 2)
                 continue; // Controls: keys and a gamepad (the look speed is on the View page)
+            if (ti == 12 && weatherHidden())
+                continue;
             bool active = search_.words.empty() && (settingsActiveTab == ti || (ti == 2 && settingsActiveTab == 3));
             Clay_Color tabBg = active ? Pal::btnAccent : (hovTab[ti] ? Pal::btnHover : Clay_Color{0, 0, 0, 0});
             CLAY(CLAY_IDI("SettingsTab", ti), {.layout = {
@@ -4409,7 +4413,7 @@ void SatelliteSim::buildSettingsLaunchesTab(const UIInput &inp, UIRenderer &ui)
 {
     // The graphics first (the issue: "primarily the graphics related settings"; the exhaust sliders are what gets
     // tuned), then what happens.
-    if (!launchPlumesDrawn() && !searchActive())
+    if (!launchPlumesDrawn() && !phoneProtoPlumes && !searchActive())
     {
         // Planetarium / Potato (2026-11-22): no exhaust plume is built or drawn there (the rows still edit settings).
         CLAY(CLAY_ID("LaunchPlumesOffNote"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
@@ -6502,7 +6506,7 @@ void SatelliteSim::buildSettingsSearchBody(const UIInput &inp, UIRenderer &ui)
     int tabHits = 0;
     for (int ti : kSettingsStrip)
     {
-        if (ti < 0 || (settingsTabIsAdvanced(ti) && !showAdvancedSettings) || !searchMatch(settingsTabName(ti)))
+        if (ti < 0 || (settingsTabIsAdvanced(ti) && !showAdvancedSettings) || !searchMatch(settingsTabName(ti)) || (ti == 12 && weatherHidden()))
             continue;
         if (tabHits++ == 0)
             uiKV("SrchTabsKV", 0, "", tx(Txt::ValTabs), 4.0f, &Pal::textHint);
@@ -6512,7 +6516,7 @@ void SatelliteSim::buildSettingsSearchBody(const UIInput &inp, UIRenderer &ui)
     S.on = true;
     for (int ti : kSettingsStrip)
     {
-        if (ti < 0 || ti == 11) // headings; Attributions has no settings
+        if (ti < 0 || ti == 11 || (ti == 12 && weatherHidden())) // headings; Attributions has no settings
             continue;
         S.tab = ti;
         S.tabShown = false;

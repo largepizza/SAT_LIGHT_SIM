@@ -108,6 +108,16 @@ phone version has no clouds or plumes. The harness still sets any (`preset Low`)
   (`kesslerEnabled`), so its world is never computed. Every constellation stays, whole. Photo mode opens from nowhere (`photoWindowToggle`);
   the menu's "HQ photo" is a picture of the screen and stays. `kessler_fireballs.comp` stays too: it draws meteors, comets' heads,
   the Moon bases' glints and launches.
+- **Prototypes** (the View page, all off by default; a switch only for those in `kPhoneProtoReady`, no section while that is 0): `phoneProtoPlumes`, `phoneProtoClouds`, `phoneProtoBeams`; settings `phone.proto_plumes`,
+  `proto_clouds`, `proto_beams`; `SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams` (in an address `+` or `.` between them: a comma ends the variable). Off costs
+  nothing: no pass, no memory, no shader in the start's warm-up. They are only ever true while `phone::active()`. **After a loss they are off**
+  (`phoneProtoStart`): a page that starts anew after graphics lost in view, after a visit that died, or as Safe start sets
+  `SATLIGHTSIM_PHONE_PROTO_LOST=1`; what was on (the settings, and `proto` in `SATLIGHTSIM_RETURN`) goes off, is saved so, and one line says it. Graphics
+  taken from a hidden page leave them as they were.
+- **Weather** needs the clouds: without `phoneProtoClouds` there is no way into it (`weatherHidden()`: the menu's tile, the Settings tab, its
+  search, the key N). The menu's tiles are a list of names, so one can be left out.
+- **A twilight launch is watched** like any other: beside the pad at lift-off, or from 12 km where a plume is drawn (`twilightWatchS`). The
+  desktop's light modes keep the pinned row's Watch disabled.
 - The open keyboard is part of `safeArea().bottom`: over 120 CSS pixels the sheet goes to its full height above it.
 
 ## Touch and the gyroscope
