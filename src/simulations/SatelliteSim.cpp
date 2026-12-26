@@ -12202,7 +12202,7 @@ void SatelliteSim::recordFrameReadbacks(VkCommandBuffer cmd, VulkanContext &ctx)
         }
         if (waterPointsBuf && phoneNear_.args && phoneShort_.waterPieces > 0)
         {
-            const VkBufferCopy c{0, 64, 16};
+            const VkBufferCopy c{16, 64, 16}; // (its points, their pixels and what was held back: PhoneWater)
             vkCmdCopyBuffer(cmd, waterPointsBuf, ctx.readbackBuffer(phoneNear_.rb), 1, &c);
         }
         copy(satOccListBuf, rbSatOcc_, 48);
@@ -18465,7 +18465,7 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
         // source (flareSourcePipeLayout); point sprites up to the device's maxPointSize.
         static const bool eight = [] { const char *e = std::getenv("SATLIGHTSIM_PHONE_GLARE"); return phone::active() && !(e && *e == '0'); }();
         VkShaderModule gv = ctx.loadShader(eight ? "shaders/glare_phone.vert.spv" : "shaders/glare.vert.spv");
-        VkShaderModule gf = ctx.loadShader("shaders/glare.frag.spv");
+        VkShaderModule gf = ctx.loadShader(eight ? "shaders/glare_phone.frag.spv" : "shaders/glare.frag.spv");
         VkPipelineShaderStageCreateInfo gst[2] = {};
         gst[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, gv,
                   "main", nullptr};

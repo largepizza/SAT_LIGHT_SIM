@@ -110,7 +110,7 @@ std::string SatelliteSim::buildWaterPointsPipelines(VulkanContext &ctx)
     if (waterPointsPipeLayout == VK_NULL_HANDLE)
         return "";
     VkShaderModule comp = ctx.loadShader(phone::active() ? "shaders/water_points_phone.comp.spv" : "shaders/water_points.comp.spv");
-    VkShaderModule vert = ctx.loadShader("shaders/water_points.vert.spv");
+    VkShaderModule vert = ctx.loadShader(phone::active() ? "shaders/water_points_phone.vert.spv" : "shaders/water_points.vert.spv");
     VkShaderModule frag = ctx.loadShader("shaders/water_points.frag.spv");
     VkPipeline nc = VK_NULL_HANDLE, nd = VK_NULL_HANDLE;
     VkComputePipelineCreateInfo cc{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -280,6 +280,8 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    if (phone::active())
+        phoneWaterLook(ctx);
     return true;
 }
 
@@ -293,5 +295,17 @@ void SatelliteSim::recordWaterPointsDraw(VkCommandBuffer cmd, VulkanContext &ctx
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &sc);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, waterPointsPipeLayout, 0, 2, sets, 0, nullptr);
-    vkCmdDrawIndirect(cmd, waterPointsBuf, 0, 1, 16);
+    PhoneWater &w = phoneWater_;
+    if (!phone::active() || w.drawn == 0)
+    {
+        vkCmdDrawIndirect(cmd, waterPointsBuf, 0, 1, 16);
+        return;
+    }
+    w.ranges = 0;
+    for (uint32_t at = 0; at < w.drawn; at += kWaterDraw, ++w.ranges)
+    {
+        if (at != 0)
+            phoneCut(cmd);
+        vkCmdDraw(cmd, std::min(kWaterDraw, w.drawn - at), 1, at, 0);
+    }
 }

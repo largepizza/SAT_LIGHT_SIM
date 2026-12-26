@@ -87,7 +87,14 @@ vec2 glareProfile(vec2 d, float radius, float spikeW, float srcRadiusPx)
     float spikeWidth = mix(0.75, 0.75 + 0.055 * min(srcRadiusPx, 120.0), ext);
     float inv2W2 = 0.5 / (spikeWidth * spikeWidth);
     float spikes = 0.0;
+#ifdef GLARE_GRID_EIGHT   // (glare_phone.vert: 0 = none that shows)
+    int far = 1;             // from where the next spikes' lines pass 4 px away (they lie within 0.175 of a cell of its middle), only the cell's own
+    if (r * sin(min(0.325 * TWO_PI / n, 1.5)) > 4.0) far = 0;
+    if (spikeW > 0.0)
+    for (int j = -far; j <= far; ++j) {
+#else
     for (int j = -1; j <= 1; ++j) {
+#endif
         float k = k0 + float(j);
         float kk = mod(k, n);                                     // wraps across the -pi seam
         float centre = k + 0.5 + 0.35 * (glareHash(kk * 7.13 + 1.0) - 0.5);

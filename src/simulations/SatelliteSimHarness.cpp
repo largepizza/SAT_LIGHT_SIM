@@ -679,8 +679,13 @@ json SatelliteSim::harnessStateJson()
                        {"ground", {(uint32_t)phoneShort_.ground, phoneShort_.groundPieces, phoneShort_.groundGroups, phoneShort_.groundUploads, phoneShort_.groundDraws,
                                    phoneShort_.groundMost, (uint32_t)(tcBuild_ + 1)}},
                        {"sky_short", phoneSkyShort_},
-                       // the lights mirrored in water: their points (some frames ago), pieces
-                       {"water", {phoneNear_.back && phoneShort_.waterPieces > 0 ? phoneNear_.back[16] : 0u, phoneShort_.waterPieces}},
+                       // the lights mirrored in water: their points (some frames ago), pieces; then the pixels they cover, points with a number that is none,
+                       // held back by the most a phone draws; the most of the four since `gpu short`; what the draw goes over (0: indirect), its ranges, lists
+                       // longer than that, by how much at most
+                       {"water", {phoneShort_.waterPieces > 0 ? phoneWater_.now.points : 0u, phoneShort_.waterPieces}},
+                       {"water_size", {{"pixels", phoneWater_.now.pixels}, {"none", phoneWater_.now.none}, {"held", phoneWater_.now.held},
+                                       {"most", {phoneWater_.most.points, phoneWater_.most.pixels, phoneWater_.most.none, phoneWater_.most.held}},
+                                       {"draw", {phoneWater_.drawn, phoneWater_.ranges, phoneWater_.cut, phoneWater_.over}}}},
                        // the visible list: the length its pieces are for, the longest and the most entries a piece of glare_cluster and of water_points
                        // walked since `gpu short`
                        {"list", {phoneList_.most, phoneList_.longest, phoneList_.walked[0], phoneList_.walked[1]}},
@@ -8295,6 +8300,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             phoneShort_.draws = std::clamp((int)c.num("draws", phoneShort_.draws), 0, 2);
             phoneRes_.second = std::clamp((int)c.num("second", phoneRes_.second), -1, 2);
             phoneList_.longest = phoneList_.walked[0] = phoneList_.walked[1] = phoneList_.cut = phoneList_.over = phoneRes_.rested = 0;
+            phoneWater_.most = {}, phoneWater_.cut = phoneWater_.over = 0;
             satOrbitCacheFrames = 0;
             r["message"] = "gpu: short " + how;
             return Status::Done;
