@@ -2510,7 +2510,7 @@ void SatMeshRenderer::recordReflGbuf(VkCommandBuffer cmd, const std::vector<VkRe
 }
 
 // Lights and resolves the G-buffer over the rectangle recordScene() cleared and drew (mesh_deferred_light.comp).
-void SatMeshRenderer::recordLighting(VkCommandBuffer cmd)
+void SatMeshRenderer::recordLighting(VkCommandBuffer cmd, const std::function<void()> &between)
 {
     if (!lightPipe || !sceneFb || sceneRectLit.extent.width == 0)
         return;
@@ -2526,9 +2526,19 @@ void SatMeshRenderer::recordLighting(VkCommandBuffer cmd)
     const VkDescriptorSet sets[2] = {descSetScene, deferredSet};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, deferredPipeLayout, 0, 2, sets, 0, nullptr);
     const VkRect2D &r = sceneRectLit;
-    const int32_t pc[4] = {r.offset.x, r.offset.y, (int32_t)r.extent.width, (int32_t)r.extent.height};
-    vkCmdPushConstants(cmd, deferredPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
-    vkCmdDispatch(cmd, (r.extent.width + 7) / 8, (r.extent.height + 7) / 8, 1);
+    // A phone's (MESH_QUAD): a thread lights 2x2 pixels, from an even one on; bands of at most kLightPiecePx pixels, with
+    // `between` between them (each a submit of its own).
+    const int32_t px = gbufWindowed_ ? 2 : 1, x0 = r.offset.x & -px, y0 = r.offset.y & -px, group = 8 * px;
+    const int32_t w = r.offset.x + (int32_t)r.extent.width - x0, h = r.offset.y + (int32_t)r.extent.height - y0;
+    const int32_t band = gbufWindowed_ ? std::max((int32_t)(kLightPiecePx / (uint32_t)w) / group, 1) * group : h;
+    for (int32_t y = 0; y < h; y += band)
+    {
+        if (y > 0 && between)
+            between();
+        const int32_t bh = std::min(band, h - y), pc[4] = {x0, y0 + y, w, bh};
+        vkCmdPushConstants(cmd, deferredPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
+        vkCmdDispatch(cmd, (uint32_t)(w + group - 1) / group, (uint32_t)(bh + group - 1) / group, 1);
+    }
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;

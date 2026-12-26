@@ -965,6 +965,9 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
       (RGBA16F, premultiplied), HDR (RGBA32F pre-exposure: the mesh bloom's and `glare_find.comp`'s source) and true
       distance (R32F, 0 = none: never a half-float). It also repeats the Sun's veiling glare and lens flare
       (`include/lens_flare.glsl`) for the pixels a mesh covers.
+      A phone's variant (`-DMESH_WINDOW` -> `MESH_QUAD`) has a `main()` of its own: 2 x 2 pixels a thread, each distinct surface
+      once, in bands (web/MOBILE.md, "The models' light"). The desktop's variants compile to the same SPIR-V as without it:
+      keep it so (compare the .spv after an edit), and change a lighting rule in `shade()`, which both share.
     - **Composite** (`mesh_composite.frag`, main pass, ONE / ONE_MINUS_SRC_ALPHA) over the upscaled background. With
       Sky TAA on, `taa_depth_restore.frag` restores solid terrain/ocean/Moon depth first (`mode 0`), then
       `mesh_composite.frag` runs (so half-res opaque-cloud depth never hard-clips a mesh — clouds veil smoothly via

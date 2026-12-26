@@ -485,6 +485,28 @@ phone never compiled; undo with `knockout -<name>`.
   Its sides come in steps, up at once, down when half would have done for 90 frames. The rectangle has to be tight for this: each
   model's sphere across and up the screen, those beside the view left out, or the ring around a Starmind satellite makes it the whole
   screen. Models spread over the view still do. `gpu models <m> window=0` is the whole screen; `boot.js` compiles the three ahead by name.
+- **The models' light** (`mesh_deferred_light.comp`, `MESH_QUAD`: `-DMESH_WINDOW` without the reflection's G-buffer) took 71 - 75 ms a frame on the S22 with a Starmind close by
+  (24 - 43 with the window over two thirds of the screen), 165 times what a 3070 Ti takes where simple passes take about 55 times. The likely reason is `MeshInstance`: 432 bytes, copied to a thread's
+  own memory for each pixel and again for each function that takes it. On a phone:
+  - One thread lights a block of 2 x 2 pixels, each distinct surface among its 16 samples once (at most 4; the last takes what is left). Same surface = same instance and material, depth within 2%,
+    normals within 16 degrees. Coverage, albedo, a blanket's translucency, the mirror's picture and the tonemap stay each pixel's own, so edges and cell patterns are as sharp as before.
+    Left out of the comparison are the ids' five spare bits: they vary over a blanket, and with them nearly every block of a solar array had 2 to 4 surfaces.
+  - `MeshInstLit` holds the 164 bytes of an instance that the light needs. No array is indexed by what is known only at run time; the G-buffer is read again instead.
+  - The Sun's shadow is the shadow map's (a blanket's lit back too, with its normal turned over). A reflection is not hidden by the model's own parts: undersides and radiators look a little brighter.
+  - The 32 tests of whether the Sun's disc is hidden are made once a group, one a thread, not once a pixel.
+  - A block that is empty now and was empty before is left alone (`outDist` is read for that).
+  - It goes in bands of 640 x 1024 pixels at most, each a submit of its own (`kLightPiecePx`): 4 for a whole screen.
+  - "100% of the screen" in the log's line is the window, not what the models cover: the spheres round all models in view, a third larger and up to the next step. Three thin masts at a pad give 100%.
+  - A 3070 Ti, native, 1947 x 1080, ms, old / this, two runs each within 0.03 (light alone = less the G-buffer and the resolve, measured with an empty shader):
+
+    | View | light alone | all of the GPU |
+    |---|---|---|
+    | Starmind at 60 m, the Sun behind the eye | 0.45 / 0.18 | 1.02 / 0.74 |
+    | Starmind, against the Sun | 0.42 / 0.16 | 1.20 / 0.93 |
+    | ISS at 75 m | 1.52 / 0.39 | 2.45 / 1.31 |
+    | ISS, against the Sun | 2.14 / 0.45 | 3.10 / 1.39 |
+    | a mirror of Reflect Orbital at 60 m | (with the G-buffer) 0.87 / 0.44 | 3.01 / 2.56 |
+    | a pad at 250 m | 0.16 / 0.11 | 0.92 / 0.88 |
 - **The search for bright spots on the models** (`glare_find.comp`, `SatelliteSimPhoneGlints.cpp`) reads the models' lit picture, 16 bytes a pixel,
   40 MB on an S22's whole screen, on every frame that draws any model, a pad's tower of a few pixels too. A phone reads that same window of it
   (`-DGLARE_WINDOW`): its first pixel is a multiple of 8, so the 4 x 4 blocks and their rounded sums are the same ones.
