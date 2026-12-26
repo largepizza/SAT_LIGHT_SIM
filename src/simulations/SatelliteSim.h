@@ -5662,6 +5662,7 @@ private:
     {
         double t0 = 0.0, last = 0.0;
         std::vector<float> gpu;
+        int comp[3] = {}; // frames by phoneComposite's answer
         volatile float sink = 0.0f;
     } phoneReport_;
     // The sky and the half-size composite without what the clouds bring (-DSKY_NO_CLOUDS): the same picture, 5-22% less
@@ -5677,6 +5678,7 @@ private:
     void phoneViewCone(glm::vec3 &axis, float &half) const;
     bool phoneBeamInView(const glm::vec3 &sat, const glm::vec3 &dir) const;
     int phoneComposite();
+    nlohmann::json phoneCompositeJson();
     bool phoneAuroraInView();
     struct PhoneAurora
     {
@@ -5686,6 +5688,31 @@ private:
         uint32_t sectors = 0; // of 11.25 degrees, from north by east
     } phoneAurora_;
     bool phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const;
+    // The engine lights at the scene depth's texels in place of the screen's (SatelliteSimPhoneLights.cpp).
+    static bool phoneLightsWanted();   // SATLIGHTSIM_PHONE_LIGHTS=0: lightning.frag's pass, as on a desktop
+    void createPhoneLights(VulkanContext &ctx);
+    void createPhoneLightsDraw(VulkanContext &ctx);
+    void writePhoneLightsMeshes(VulkanContext &ctx, const VkDescriptorImageInfo &dist);
+    void recordPhoneLights(VkCommandBuffer cmd, VulkanContext &ctx);
+    bool drawPhoneLights(VkCommandBuffer cmd);
+    void destroyPhoneLights(VkDevice device);
+    struct PhoneLights
+    {
+        VkImage img = VK_NULL_HANDLE;
+        VmaAllocation mem = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkExtent2D size{};
+        VkDescriptorSetLayout setLayout[2]{};   // the compute pass's, the draw's
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set[2]{};
+        VkPipelineLayout layout[2]{};
+        VkPipeline work = VK_NULL_HANDLE, draw = VK_NULL_HANDLE;
+        VkRect2D rect{};
+        glm::vec4 strongest{0.0f}; // this frame's light for the models' haze (view space, m; w the core)
+        glm::vec2 tanHalf{1.0f};
+        float share = 0.0f;   // of the screen the lights reach (the "frames:" line of the log)
+        bool ready = false;   // this frame's are in the image
+    } phoneLights_;
     VkPipeline cloudMarchGlowPipeline = VK_NULL_HANDLE;
     // The aurora's and the airglow's slow noises as a picture (aurora_tab.comp, SatelliteSimPhoneAurora.cpp).
     static int phoneAuroraWay();  // SATLIGHTSIM_PHONE_AURORA: 0 the old march, 1 with that picture, 2 and a quarter of the texels a frame (default)

@@ -1116,6 +1116,8 @@ void SatelliteSim::onResize(VulkanContext &ctx)
         vkDestroyPipeline(ctx.device, boltPipeline, nullptr);
         boltPipeline = VK_NULL_HANDLE;
         createLightningPipeline(ctx);
+        if (phoneLights_.pool)
+            createPhoneLightsDraw(ctx);
     }
 
     recreateComputeScaledTargets(ctx);
@@ -4763,6 +4765,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         weatherRadarRecord(cmd);   // the Weather window's radar, a few times a second while it is shown
 
         const int composite = phoneComposite();
+        ++phoneReport_.comp[composite];
         if (composite == 0)
             noCloudOnce();
         else if (composite == 2 || !skyHold_)
@@ -4838,6 +4841,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cloudMarchTargetsClear = false;
         }
     }
+    recordPhoneLights(cmd, ctx);
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 4);
 
     // Deferred sharp mirror reflections (Tier 1 + Tier 2): runs after recordCloudsV2() so
@@ -10341,6 +10345,7 @@ void SatelliteSim::cleanup(VkDevice device)
     vkDestroyPipeline(device, cloudMarchGlowPipeline, nullptr);
     destroyPhoneAurora(device);
     destroyPhoneBeams(device);
+    destroyPhoneLights(device);
     vkDestroyPipelineLayout(device, cloudMarchPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, cloudMarchDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, cloudMarchDescLayout, nullptr);

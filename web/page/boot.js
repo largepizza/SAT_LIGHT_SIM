@@ -155,7 +155,10 @@ const oneCopy = async () => {
   // The composite is two there: what is needed at night, and the whole of it (phoneComposite); so is the orbit pass (phoneOrbitDispatch).
   const slots = q.getAll('env').join(',').includes('SATLIGHTSIM_ORBIT_SLOTS=');   // (SatelliteSim::phoneSlotsWanted)
   const oldAurora = q.getAll('env').join(',').includes('SATLIGHTSIM_PHONE_AURORA=0');   // (SatelliteSim::phoneAuroraWay)
-  const phoneShader = n => n.includes('cloud_march.') ? (oldAurora ? [n.replace('march.', 'march_nc_glow.')] : [n.replace('march.', 'march_nc_aurora.'), n.replace('cloud_march.', 'aurora_tab.'), n.replace('cloud_march.', 'aurora_fill.')]).concat(n.replace('march.', oldAurora ? 'march_nc.' : 'march_nc_tab.'))
+  const lights = !q.getAll('env').join(',').includes('SATLIGHTSIM_PHONE_LIGHTS=0');   // (SatelliteSim::phoneLightsWanted)
+  const phoneShader = n => lights && n.includes('lightning.frag') ? (n.startsWith('shaders/') ? [n, 'shaders/phone_lights.comp.spv', 'shaders/phone_lights.frag.spv']
+      : [n, 'phone_lights.comp 100', 'flare_composite.vert+phone_lights.frag 100 3,0,0,1,0,0,48,1,0,0,0,0,0,0,1,28,1,1,15,1,3,0,0,1,0'])
+    : n.includes('cloud_march.') ? (oldAurora ? [n.replace('march.', 'march_nc_glow.')] : [n.replace('march.', 'march_nc_aurora.'), n.replace('cloud_march.', 'aurora_tab.'), n.replace('cloud_march.', 'aurora_fill.')]).concat(n.replace('march.', oldAurora ? 'march_nc.' : 'march_nc_tab.'))
     : n.includes('sat_orbit.') ? [n.replace('sat_orbit.', 'sat_orbit_near.'), n.replace('sat_orbit.', 'sat_near.')].concat(slots ? [n.replace('sat_orbit.', 'sat_orbit_slots.'), n.replace('sat_orbit.', 'sat_slots.')] : []) : n.includes('sat_flare.') ? [n.replace('sat_flare.', 'sat_flare_near.')] : /sat_sky_taa_(terrain|ocean|only)|sky_ap\./.test(n) ? [] : n.replace(/(mesh_deferred_light|(sat_mesh|mesh_refl)_gbuf)\./, '$1_window.').replace('sat_sky_taa', 'sat_sky_phone').replace('city_sprites_clip.', 'city_sprites_phone.').replace(/(glare_cluster|water_points)\.comp/, '$1_phone.comp').replace('44,1,0,0,0,1,0,0,0,2,255,0,3,0,0,0,2,255,0,3,', '44,1,0,0,0,0,');
   if (Sat.phone) first = first.flatMap(phoneShader);
   const sent = new Map();     // output files already sent: live runs send each batch's own
