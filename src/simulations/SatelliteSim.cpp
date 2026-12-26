@@ -4825,13 +4825,18 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                 cloudMarchPipeLayout, 0, 1, &cmSetCur, 0, nullptr);
         vkCmdPushConstants(cmd, cloudMarchPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, sizeof(mpc), &mpc);
+        phoneSkyCut(cmd); // (the aurora's tables, some 0.01 ms, before; the fill and the beams' lines, as short, after)
         if (auroraQuarter)
         {
             vkCmdDispatch(cmd, ((halfW + 1) / 2 + 15) / 16, ((halfH + 1) / 2 + 15) / 16, 1);
+            phoneSkyCut(cmd);
             recordAuroraFill(cmd, ctx, halfW, halfH);
         }
         else
-        vkCmdDispatch(cmd, (halfW + 15) / 16, (halfH + 15) / 16, 1);
+        {
+            vkCmdDispatch(cmd, (halfW + 15) / 16, (halfH + 15) / 16, 1);
+            phoneSkyCut(cmd);
+        }
         recordCloudCombine(cmd, ctx, cpc);   // S9 full-res clouds: the final targets at full res (else nothing)
         recordNlc(cmd, cpc);   // (2026-11-16) the noctilucent cloud layer onto those targets (nlc_shell.comp)
         recordSmokeLayer(cmd, cpc);   // (2026-11-17) the wildfire smoke layer onto them (smoke_layer.comp)
@@ -4880,7 +4885,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         ap.w = (float)skyApCols();
         meshRenderer.setDeferredAp(ap,
                                    cp ? cp->frox : glm::vec4(0.0f, 0.0f, 0.0f, -1.0f));
+        phoneSkyCut(cmd);
         meshRenderer.recordLighting(cmd);
+        phoneSkyCut(cmd);
     }
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 13);
 
@@ -5424,6 +5431,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                              0, 0, nullptr, 0, nullptr, 1, &flareBarrier);
         } // flaresNow
+        phoneSkyCut(cmd);
     }
 
     recordFrameReadbacks(cmd, ctx);
@@ -17615,6 +17623,7 @@ bool SatelliteSim::recordSkyTaa(VkCommandBuffer cmd, VulkanContext &ctx, uint32_
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyTaaFastPipeline_ && !phoneCullsOff() ? skyTaaFastPipeline_ : skyTaaResolvePipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyTaaResolvePipeLayout, 0, 1, &skyTaaResolveSet[k], 0, nullptr);
     vkCmdPushConstants(cmd, skyTaaResolvePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(tp), &tp);
+    phoneSkyCut(cmd);
     vkCmdDispatch(cmd, (outE.width + 15) / 16, (outE.height + 15) / 16, 1);
 
     // The resolved depth -> the main pass's depth restore (fragment).

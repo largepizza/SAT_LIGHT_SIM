@@ -702,17 +702,39 @@ What the bake costs: a level is 16,384 groups and 1 - 2 million image writes (on
 In motion every level whose cell changed bakes a strip of at least one group's width, 128 groups, though one texel came in: 10 - 17 bakes and 1,700 - 5,000 groups a frame between 29 km and 300 m. That is normal
 and not a level baked twice; a margin of eight texels in the readers would make most of them needless.
 
-**What still shares a submit on a phone** (2026-12-26, from `Module._vkw_flight_frame()` in Chrome, which logs what was in each submit of a frame; ms: GPU timestamps of an RTX 3070 Ti, the app as a phone, at 25%, the mean over 60 moving frames):
+**The sky** (`phoneSkyCut`). Every pass of more than about 0.04 ms on the PC has a submit without the others: `potato_sky`, `cloud_march_nc_aurora`, `sat_sky_phone`, `sky_taa_fast`, near a model `mesh_deferred_light`.
+Shorter ones share: `aurora_tab` alone before the march in the few frames that make it, `aurora_fill` with `beam_lines`, the two blurs. `SATLIGHTSIM_SKY_SHORT=0` in the address or `gpu short sky=0`: together, as before.
 
-| Submit | What is in it | ms |
+ms on an RTX 3070 Ti (GPU timestamps round each pass, the app as a phone at 25%, 1080 x 1947, 60 moving frames a view, seven views from 550 km to 300 m, aurora in view and not): the median, lowest to highest view, and the highest 95th percentile.
+
+| Pass | Median | p95 |
 |---|---|---|
-| the sky's tables | `potato_sky`, `aurora_tab`, `cloud_march_nc_aurora`, `aurora_fill`; `beam_lines`; near a model `mesh_deferred_light` | 0.25 with the aurora in view (414 and 550 km), else 0.04 - 0.08 |
-| the blurs and the sky | `flare_blur_two`, `flare_blur_two_down`, `sat_sky_phone`, `sky_taa_fast` | sky 0.04 - 0.11 (dusk, 6 km); with the bloom's part 0.2 |
-| the screen's pass | the restored background, `sat_point` in up to 7 ranges, stars, planets, `flare_composite`, a model's composite, the UI | 0.15 |
-| the bloom's sources, the glare | `flare_source` / `glare` in 2 - 7 ranges each | in `flare_compute`, 0.09 - 0.22 with everything of the flares |
-| the last piece of the lamps and `phone_list_tail` | `city_sprites` (up to 96 groups), 256 groups that mostly do nothing | not measured by itself |
-| a model near by | `mesh_shadow` and the model's G-buffer | 0.05 |
-| `kessler_fireballs` | one group | not measured by itself |
+| `cloud_march_nc_aurora` | 0.14 - 0.20 with the aurora, 0.005 - 0.013 without | 0.25 |
+| `sat_sky_phone` | 0.04 - 0.10 | 0.11 |
+| `sky_taa_fast` | 0.06 - 0.08 | 0.09 |
+| `potato_sky` | 0.05 - 0.07 | 0.07 |
+| `mesh_deferred_light` | 0.03 | 0.04 |
+| `aurora_tab` / `aurora_fill` / `beam_lines` | 0.002 - 0.010 / 0.007 / 0.007 | 0.014 |
+| `flare_blur_two` / `flare_blur_two_down` | 0.007 / 0.005 | 0.013 |
+| a piece of `city_sprites` / `phone_list_tail` / `kessler_fireballs` | 0.004 - 0.008 / 0.003 / 0.003 | 0.014 |
+
+The march with the aurora in view is the longest pass left in one submit: seven pieces of `sat_orbit_near`.
+
+**Submits a frame** (Chrome on the PC as the S22, moving with boost, medians of 6 - 18 frames; a submit costs the S22 about 0.45 ms). "Before" = `gpu short ground=0 sky=0`. The last two counts hold up to 13 baked tiles, most just after a jump.
+
+| View | Before | Ground in parts | Sky too | At 0.45 ms, before -> now |
+|---|---|---|---|---|
+| 300 m, day, no aurora | 22 | 29 | 41 (12 tiles) | 10 -> 18 |
+| 6 km, dusk | 22 | 33 | 45 (13 tiles) | 10 -> 20 |
+| coming down at 100 / 29 km with the aurora | 34 / 37 | 51 / 47 | 54 / 55 | 15 / 17 -> 24 / 25 |
+| a city at night, 300 m | 36 | 44 | 52 | 16 -> 23 |
+| 550 km with the aurora | 39 | 59 | 63 | 18 -> 28 |
+| near a model | 31 | 35 | 41 | 14 -> 18 |
+
+The sky's own share is 2 - 6 submits (1 - 3 ms): the upscaling, the sky, the blurs; with the aurora `potato_sky`, the march, the fill; near a model its lighting. The rest of the difference between the last two counts is tiles.
+
+**What still shares a submit on a phone** (2026-12-26; `Module._vkw_flight_frame()` logs what was in each submit of a frame): the short passes above; the screen's pass (the restored background, `sat_point` in up to 7 ranges, the stars, the planets,
+`flare_composite`, a model's composite, the UI; 0.15 ms); `flare_source` in 2 - 7 ranges, `glare` in as many; a model's `mesh_shadow` and G-buffer (0.05).
 
 **Everything that walks the visible list or the satellites on a phone.** The list's length, at the equator at dusk: 205,946 from 35 km, 304,000 from 300 km, 355,000 from 550 km, 512,000 from 2,000 km,
 596,000 from 3,500 km, 1,117,000 from 100,000 km (sea level: 154,920; at 45 deg 118,877, at 70 deg 94,597). The roster: 1,388,617, and 131,072 launch records.

@@ -546,6 +546,8 @@ void SatelliteSim::createPhoneNear(VulkanContext &ctx)
     phoneShort_.bound = !bs || std::atoi(bs) != 0;
     const char *rs = std::getenv("SATLIGHTSIM_REST_SHORT");
     phoneShort_.rest = !rs || std::atoi(rs) != 0;
+    const char *ks = std::getenv("SATLIGHTSIM_SKY_SHORT");
+    phoneSkyShort_ = !ks || std::atoi(ks) != 0;
     const char *gs = std::getenv("SATLIGHTSIM_GROUND_SHORT");
     phoneShort_.ground = gs ? std::clamp(std::atoi(gs), 0, 2) : 1;
     if (const char *ds = std::getenv("SATLIGHTSIM_DRAW_RANGES"))
@@ -779,6 +781,13 @@ void SatelliteSim::phoneApart(VkCommandBuffer cmd, bool on) const
 void SatelliteSim::phoneDrawCut(VkCommandBuffer cmd) const
 {
     if (phoneGround())
+        vkwCut(cmd);
+}
+
+// Between two passes of the sky and the blurs that take more than about 0.04 ms on a PC (web/MOBILE.md, "Short dispatches").
+void SatelliteSim::phoneSkyCut(VkCommandBuffer cmd) const
+{
+    if (phone::active() && phoneSkyShort_)
         vkwCut(cmd);
 }
 

@@ -5909,6 +5909,9 @@ private:
     void phoneApart(VkCommandBuffer cmd, bool on) const; // the ground's dispatches between these: a submit each
     void phoneDrawCut(VkCommandBuffer cmd) const;
     void phoneSayWhere();
+    // The sky's tables, the aurora, the blurs and the sky the same way: SATLIGHTSIM_SKY_SHORT=0, `gpu short sky=0`: together, as they were.
+    bool phoneSkyShort_ = true;
+    void phoneSkyCut(VkCommandBuffer cmd) const;
     uint32_t nearBound(uint32_t serial) const;
     // What reads or adds to the visible list after sat_flare (city lamps, flares, glare, the points in water), the same way: none of it shares
     // a submit with the rest, and no compute piece is longer than these.

@@ -8,7 +8,7 @@ run in short pieces of about 2 ms on a Galaxy S22, each handed to the graphics c
 
 In fast flight or with a fast clock the number of satellites to work through is taken from the last count with a margin that no satellite can cross in the time.
 
-What follows them (the lights of cities, bloom, glare, lights mirrored in water) goes to the graphics card in parts of its own too, with the same picture.
+What follows them (the lights of cities, bloom, glare, lights mirrored in water, the aurora, the sky and its upscaling) goes to the graphics card in parts of its own too, with the same picture.
 The glare's grouping and the list of lights mirrored in water are cut by how many satellites are in view, so that each part stays about as long.
 
 The streamed ground is worked out in such parts too: new tiles, the ground's heights at each level of detail, its drawing and its depth. A phone brings in at most about half a level
