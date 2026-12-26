@@ -4,6 +4,7 @@
 #include "../FrameProfile.h"
 #include "../Log.h"
 #include "../Phone.h"
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -287,6 +288,35 @@ int SatelliteSim::phoneComposite()
     const float cap = std::acos(R / (R + h)) + std::acos(R / (R + 700000.0f));
     const float sun = std::acos(std::clamp(sunDirENU.w, -1.0f, 1.0f)) + cap;
     return sun < glm::pi<float>() && std::cos(sun) > 0.151f ? 0 : 1;
+}
+
+nlohmann::json SatelliteSim::phoneCompositeJson()
+{
+    if (!phone::active() || !kDustMapped || !ctx_)
+        return nullptr;
+    const uint32_t *hdr = static_cast<const uint32_t *>(kDustMapped);
+    const GpuDustCloud *d = reinterpret_cast<const GpuDustCloud *>(static_cast<const char *>(kDustMapped) + 16);
+    const uint32_t n = std::min(hdr[0], (uint32_t)kMaxDustClouds);
+    const glm::mat3 cam = glm::transpose(glm::mat3(camera.viewMatrix()));
+    const float tY = std::tan(glm::radians(camera.fovYDeg) * 0.5f), tX = tY * (float)ctx_->swapExtent.width / (float)ctx_->swapExtent.height;
+    constexpr int W = 96, H = 64;
+    std::vector<bool> seen(n);
+    int under = 0;
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+        {
+            const glm::vec3 dir = glm::normalize(cam * glm::vec3(((x + 0.5f) / W * 2.0f - 1.0f) * tX, ((y + 0.5f) / H * 2.0f - 1.0f) * tY, -1.0f));
+            bool any = false;
+            for (uint32_t i = 0; i < n; ++i)
+            {
+                const glm::vec4 c = d[i].cone;
+                if (c.w <= -1.0f || glm::dot(glm::vec3(c), glm::vec3(c)) < 0.5f || glm::dot(glm::vec3(c), dir) >= c.w)
+                    any = true, seen[i] = true;
+            }
+            under += any;
+        }
+    return {{"kind", phoneComposite()}, {"bricks", (hdr[1] & 0x80000000u) != 0u}, {"gaussians", n}, {"in_view", (int)std::count(seen.begin(), seen.end(), true)},
+            {"share", (float)under / (W * H)}, {"lights_share", phoneLights_.share}};
 }
 
 // The part of the screen the engine lights reach (lightning.frag tests every pixel against the same spheres). False: none.
@@ -1075,15 +1105,15 @@ void SatelliteSim::phoneReport(const VulkanContext &ctx)
 #ifdef __EMSCRIPTEN__
     vkw_report(page);
 #endif
-    const double core = phoneCoreMs();
-    char b[640];
+    const double core = phoneCoreMs(), comps = std::max(r.comp[0] + r.comp[1] + r.comp[2], 1) * 0.01;
+    char b[768];
     int at = std::snprintf(b, sizeof(b),
                            "frames: %.1f min, %.0f in %.1f s, median %.0f ms, worst %.0f; GPU %.0f ms, waited for it %.0f, own work %.0f; "
-                           "core %.2f ms; %s at %.0f%% of %ux%u, %.0f km up, x%g; MB: graphics %.0f, program %.0f, page %.0f; most:",
+                           "core %.2f ms; %s at %.0f%% of %ux%u, %.0f km up, x%g; composite: full (a plume or dust in view) %.0f%% of frames, aurora %.0f%%; engine lights: %u on %.0f%% of the screen; MB: graphics %.0f, program %.0f, page %.0f; most:",
                            (now - r.t0) / 60.0, n, span / 1000.0, median(w.walls), w.worst.netMs, median(r.gpu), page[0] / n,
                            std::max(span - page[1], 0.0) / n, core, kGraphicsPresetNames[(int)graphicsPreset], renderScaleNow * 100.0f,
                            ctx.swapExtent.width, ctx.swapExtent.height, camEyeAltM() / 1000.0,
-                           timePaused ? 0.0 : (double)kTimeScales[timeScaleIdx], page[2], page[3], page[4]);
+                           timePaused ? 0.0 : (double)kTimeScales[timeScaleIdx], r.comp[2] / comps, r.comp[1] / comps, engineLightCount, phoneLights_.share * 100.0, page[2], page[3], page[4]);
     // The largest sections, by name, a frame; the waits are in the numbers above.
     const auto waits = [](const char *s) {
         return !std::strcmp(s, "gpu.wait") || !std::strcmp(s, "app.wait_fence") || !std::strcmp(s, "app.acquire") || !std::strcmp(s, "app.record_compute");
@@ -1100,6 +1130,7 @@ void SatelliteSim::phoneReport(const VulkanContext &ctx)
     Log::line(b);
     w.walls.clear(), w.sum.clear(), w.worst = {};
     r.gpu.clear();
+    r.comp[0] = r.comp[1] = r.comp[2] = 0;
     r.last = now;
 }
 

@@ -390,6 +390,13 @@ phone never compiled; undo with `knockout -<name>`.
      step apart: with one offset for all, the march's steps stood as slanting stripes in the curtains at orbital speed.
   No shared memory, no more than one pass boundary more. Against the old way in the browser on a 3070 Ti (2160 x 3894 at full scale, over
   the timer's floor of ~3 ms): 9 - 17 ms before, 3 - 9 with 1, 0.5 - 1 with 2, and the fill up to 0.5. No S22 has timed it.
+- **Engine lights** (`SatelliteSimPhoneLights.cpp`, `env=SATLIGHTSIM_PHONE_LIGHTS=0` for the old way): a burning engine lights ground and haze up to
+  300 km round it at night. `lightning.frag` works that out at every pixel of the screen (2.5 million on an S22 in landscape), a long shader that
+  also gathers the clouds and writes its own depth. A phone does it at the scene depth's texels instead (`phone_lights.comp`, 25 times fewer, only
+  those the lights reach) and lays it over the picture with one read a pixel (`phone_lights.frag`, the same screen blend). A model takes only the haze
+  in front of it. With clouds drawn, and for lightning's own flashes, the old shader stays. The log's "frames:" line says how many engine lights there are,
+  how much of the screen they reach, and how many of its frames took the full composite (a plume or dust in view) or the aurora's;
+  `state.satellites.composite` has the same for one frame, with the Gaussians in view and the share of the screen under them.
 - **The models' G-buffer** (`SatMeshRenderer::fitGbuf`) holds four samples of 16 bytes: a whole upright screen of it is 128 MB that the GPU
   writes and reads back every frame, however small the model. It is a window over the models instead (4 MB for one 60 pixels long): the
   projection is cropped to it, and three shaders built with `-DMESH_WINDOW` add its first pixel (`marker1.xy`; a multiple of 8, or the

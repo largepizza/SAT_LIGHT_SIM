@@ -286,6 +286,8 @@ void SatelliteSim::writeLightningDescriptors(VulkanContext &ctx)
         VkWriteDescriptorSet wc{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, boltDescSet, 12, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &cb, nullptr};
         frameSafeUpdateDescriptorSets(ctx.device, 1, &wc, 0, nullptr);
     }
+    if (phoneLightsWanted())
+        createPhoneLights(ctx);
     if (meshRendererInit)
         writeLightningMeshDescriptor(ctx);
 }
@@ -304,6 +306,7 @@ void SatelliteSim::writeLightningMeshDescriptor(VulkanContext &ctx)
     w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     w.pImageInfo = &md;
     frameSafeUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
+    writePhoneLightsMeshes(ctx, md);
 }
 
 void SatelliteSim::destroyLightningResources(VkDevice device)
@@ -1569,6 +1572,9 @@ void SatelliteSim::recordLightning(VkCommandBuffer cmd, VulkanContext &ctx)
 {
     if (!boltPipeline || (boltFlashCount == 0 && engineLightCount == 0))
         return;
+    const bool lightsDrawn = drawPhoneLights(cmd);
+    if (lightsDrawn && boltFlashCount == 0)
+        return;
     ctx.mirrorDirty(boltFlashMapped, 0, sizeof(GpuBoltFlash) * boltFlashCount);
     if (boltLightMapped)
     {
@@ -1651,7 +1657,7 @@ void SatelliteSim::recordLightning(VkCommandBuffer cmd, VulkanContext &ctx)
     // The burning engines' and the pads' light on the clouds, fog, haze and ground (2026-10-20, mode 2: one
     // full-screen triangle looping over the engine lights; lightning.frag).
     VkRect2D lit{{0, 0}, ctx.swapExtent};
-    const bool lightsSeen = engineLightCount > 0 && (!phone::active() || phoneCullsOff() || engineVolDebug.x != 0.0f || phoneLightRect(ctx, lit));
+    const bool lightsSeen = engineLightCount > 0 && !lightsDrawn && (!phone::active() || phoneCullsOff() || engineVolDebug.x != 0.0f || phoneLightRect(ctx, lit));
     if (phone::active())
         vkCmdSetScissor(cmd, 0, 1, &lit);
     if (lightsSeen)
