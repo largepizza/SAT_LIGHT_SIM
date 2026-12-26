@@ -255,6 +255,7 @@ bool SatelliteSim::bootWait(std::string &line, float &done)
 {
     if (!webAsPlayed())
     {
+        webReturn();
         web_started();
         return false;
     }
@@ -273,8 +274,14 @@ bool SatelliteSim::bootWait(std::string &line, float &done)
     }
     Log::line("web: shaders ready " + std::to_string((int)(t * 1000.0)) + " ms after the start of init");
     webModeReady(want);
+    webReturn();
     web_started();
     return false;
+}
+
+int SatelliteSim::webModeNow() const
+{
+    return webHold.active ? bootModeOf((int)webHold.preset, webHold.mask) : bootModeOf((int)graphicsPreset, debugDisableMask);
 }
 
 // Every shader of these rounds is there: what nothing waits for is compiled behind the running app.

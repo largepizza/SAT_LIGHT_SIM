@@ -1,13 +1,23 @@
 <!DOCTYPE html>
 <!-- Between a page that lost the graphics device and the next start: next to nothing, so that the old page's gigabyte is gone before the new one
-     asks for its own (an S22's tab died 18 s into a start right on top of a lost one). ?wait=<s> (6); the rest of the address goes on. -->
+     asks for its own (an S22's tab died 18 s into a start right on top of a lost one). ?wait=<s> (6); the rest of the address goes on.
+     It goes when somebody looks and the server answers: a start in the background would lose the device again. -->
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Sat Light Sim</title>
-<style>body { margin: 0; height: 100vh; display: grid; place-content: center; background: #000; color: #cfd6e4; font: 16px system-ui, sans-serif }</style>
+<style>body { margin: 0; height: 100vh; display: grid; place-content: center; text-align: center; padding: 0 24px; background: #000; color: #cfd6e4; font: 16px/1.5 system-ui, sans-serif }</style>
 <body><script>
-const q = new URLSearchParams(location.search); let left = +(q.get('wait') || 6); q.delete('wait');
-const step = () => {
-  if (!navigator.onLine) { document.body.textContent = 'No connection: starting again when there is one.'; return addEventListener('online', step, { once: true }); }
-  document.body.textContent = `Starting again in ${left} s…`; left-- > 0 ? setTimeout(step, 1000) : location.replace(location.href.replace(/again\.html.*$/, '') + (q.size ? '?' + q : ''));
-};
-step();
+const q = new URLSearchParams(location.search), nap = ms => new Promise(r => setTimeout(r, ms)), say = m => { document.body.textContent = m; };
+let left = +(q.get('wait') || 6), back = null;
+q.delete('wait');
+try { back = JSON.parse(sessionStorage.getItem('return')); } catch { /* no storage */ }     // (boot.js, startOver)
+const why = back ? 'The browser has put the graphics away. ' : '';
+(async () => {
+  for (; left > 0; left--) { say(`${why}${back?.dir ? 'Back to where you were' : 'Starting again'} in ${left} s…`); await nap(1000); }
+  for (;;) {
+    while (document.hidden) await nap(200);
+    if (await fetch('again.html', { cache: 'no-store' }).then(r => r.ok, () => false)) break;
+    say('No connection. Starting again when it is back.');
+    await nap(2000);
+  }
+  location.replace(location.href.replace(/again\.html.*$/, '') + (q.size ? '?' + q : ''));
+})();
 </script></body></html>

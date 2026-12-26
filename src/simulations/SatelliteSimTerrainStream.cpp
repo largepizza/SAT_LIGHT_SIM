@@ -352,10 +352,17 @@ void SatelliteSim::keepEyeOverGround(float was, float now)
     const float agl = obsHeightOffset - was;
     // (A script's eye moves only when the script gave its height above the ground: an altitude is the altitude asked for.)
     const bool held = harnessHoldsAgl();
+#ifdef __EMSCRIPTEN__
+    const bool back = webBackH_ > 0.0f && glm::distance(obsDir, webBackDir_) < 3e-7f && obsHeightOffset == webBackSet_; // (webReturn, and not moved since)
+#endif
     if (now != was && !followActive && phone::active() && lookupOnGround(now))
         ;
     else if (obsHeightOffset > 0.0f && now != was && agl < 5000.0f && !followActive && (held || !harness::active()))
         obsHeightOffset = std::max(0.0f, obsHeightOffset + (now - was) * (1.0f - glm::smoothstep(1000.0f, 5000.0f, agl)));
+#ifdef __EMSCRIPTEN__
+    if (back && now != was)
+        obsHeightOffset = webBackSet_ = webBackH_;
+#endif
     if (held)
         harnessEyeOff_ = obsHeightOffset;
     obsTerrainH = cpuTerrainHeightM(obsLatDeg, obsLonDeg);

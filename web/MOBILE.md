@@ -229,8 +229,13 @@ visit shows the notes. Neither is new: the build before 2026-12-25 grows the sam
   accounts for at day 30: death buckets 249 (12 if stored sparse), the journal 133, launches' batches 81.
 - Photo mode: 2,080 after the first photo (3000 x 2000), 2,470 after the second, 2,610 after one of 3200 x 3200, never given back.
 
-**A file that does not come** (gone from the server, no network): its open fails (EIO), the log has `[files] <name> is missing: ...` and
-the app's own line, and an open 10 s later asks again. Before, it was an empty file for good.
+**A file that does not come** (`page/files.js`). A connection that breaks, before the answer or in the middle of the bytes, is asked for again
+after 0.5, 1 and 2 s and then every 4 s; what had come of a part is kept, and left out of the next answer. 20 s without a byte count as broken.
+From the fourth try on it waits until the page is looked at, and up to 10 s for a connection. **While the app starts it never gives up**, nor
+on a file asked for then: the loading screen says "No connection to the server" and goes on when it is back. (An S22's start of 2026-12-25 lost its connection
+for a minute, went on without two maps and showed a black Earth.) Later on, the fourth failure ends it, as an answer of 404 always does: the
+open fails (EIO), the log has `[files] <name> is missing: ...`, and an open 10 s later asks again. Bytes that do not inflate, or too few of
+them, are fetched anew past the browser's cache, three times. The page's own files (`need`, boot.js) are waited for in the same way.
 
 **Switches in the address** (each works on a desktop): `phone=0|1`, `nobc=1`, `hide=feature,feature`, `limits=name:number,...`,
 `heap=MB`, `workers=N`, `prewarm=N`, `maps=0` (the app's own maps), `diag=0|1`. `run.js --memlog --q "phone=1&nobc=1"` measures.
@@ -270,9 +275,17 @@ own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A 
 `page/diag.js` writes each step as it begins to localStorage (step, seconds, memory, the shaders being built, the device and its limits).
 If the last visit neither got through nor was left, the next one shows where it stopped before it loads anything, with **Copy
 details**, **Start** and **Safe start** (Potato, one session). `?diag=1` always shows the last visit's notes, `?diag=0` never.
-Nothing is sent. A lost graphics device or a full memory shows a page with **Start again**, and the notes then hold 'stopped', which
+Nothing is sent. **Graphics the browser took** (the page is hidden, or was within the last two frames, or the message is "A valid external
+Instance reference no longer exists": Chrome's own graphics process went) are no crash: the page starts itself again over `again.html`, which
+waits until somebody looks and the server answers, and comes back to its place, time, speed and mode (`startOver`, boot.js; `satWhere` and
+`SATLIGHTSIM_RETURN`, SatelliteSimBookmarks.cpp; kept in sessionStorage). What was selected or followed is not kept: the eye stands
+where the camera was. Once only, until a page has run well for 60 s: the second one, and any loss in view, gets the button below.
+A lost graphics device or a full memory shows a page with **Start again**, and the notes then hold 'stopped', which
 leaving the page does not overwrite. Tested by crashing a tab (DevTools `Page.crash`) in Chrome on Windows. In
 a frame of another site (itch.io) the browser may refuse the copy: the text is then selected, for its own Copy.
+
+**The test log is whole.** With `test=1` a page keeps the lines it cannot send and sends them later, or its successor in the same tab does, as
+`A (-12.3 s) ...`: so long before they arrived. `page: hidden`, `visible`, `online`, `offline`, `freeze`, `resume` and `pagehide` are among them.
 
 ## Trying it on a phone
 

@@ -10518,6 +10518,17 @@ private:
     int  bookmarkAdd(const std::string &name);           // the current view; returns its index
     void bookmarkUpdate(int i);                          // replace a bookmark's view (and thumbnail) with the current one
     void bookmarkGo(int i);
+    void bookmarkFill(Bookmark &b) const;
+    void bookmarkApply(const Bookmark &b);
+#ifdef __EMSCRIPTEN__
+public:
+    std::string webWhere() const; // where the app is, for the page that follows a lost one (SatelliteSimBookmarks.cpp)
+private:
+    void webReturn();
+    glm::vec3 webBackDir_{0.0f};               // where webReturn put the eye, the height it is to have there and has now
+    float webBackH_ = 0.0f, webBackSet_ = 0.0f;
+    int webModeNow() const; // 0 full, 1 Planetarium, 2 Potato: the start menu's answers
+#endif
     void bookmarkDelete(int i);
     void bookmarkFormatMeta(Bookmark &b) const;
     void bookmarkRequestThumb(const std::string &id, int delayFrames = 0);

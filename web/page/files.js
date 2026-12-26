@@ -64,51 +64,105 @@ addToLibrary({
     pending(path) {
       try { const n = FS.lookupPath(path, { follow: true }).node; return n && n.webUrl ? n : null; } catch (e) { return null; }
     },
-    // a file's bytes: [size, deflated, parts, checksum] says how web/tools/pack.py stored it
-    async get(url, [size, small, parts, sum]) {
-      const one = async u => {
-        for (let i = 0; ; i++) {
-          const r = await fetch(u).catch(e => i < 3 ? null : Promise.reject(e));
-          if (r && r.ok) return r;
-          if (r && (r.status < 500 || i >= 3)) throw new Error(`${u}: HTTP ${r.status}`);
-          await new Promise(t => setTimeout(t, 500 << i));
-        }
+    // A connection that breaks costs a wait, twice as long each time; the last try waits until the page is looked at (a phone cuts one in the
+    // background off) and has a connection. After it the file is given up (false), but never while the app starts, nor one it asked for then:
+    // a visit went on without the Earth's map, black to its end, because its connection had broken for a minute.
+    late: new Set(),     // (what the loading screen speaks of: Module.webLate, boot.js)
+    async again(n, tries) {
+      if (tries > 3 && Module.vkwStarted && !n.webMust) return false;
+      const nap = ms => new Promise(r => setTimeout(r, ms));
+      if (tries > 1) webFiles.late.add(n), Module.webLate?.(webFiles.late.size);
+      await nap(250 << Math.min(tries, 4));
+      if (tries > 2) {
+        while (document.hidden) await nap(200);
+        for (let t = 0; !navigator.onLine && t < 10000; t += 200) await nap(200);     // (a phone on a cable is "offline", and reaches its server)
+      }
+      return true;
+    },
+    onTime(n) { if (webFiles.late.delete(n)) Module.webLate?.(webFiles.late.size); },
+    // One stored part, piece by piece, however often its connection breaks: the next one starts over and leaves out what has come.
+    part(n, u, cache) {
+      let body = null, stop, got = 0, skip = 0, tries = 0, still = 0, waits = false, first;
+      // A dead connection may never say so: 20 s without a byte end it (90 s without an answer: it may be waiting its turn).
+      const watch = setInterval(() => { if (!waits || document.hidden) still = 0; else if (++still > (body ? 20 : 90)) still = 0, stop.abort(new Error('nothing came any more')); }, 1000);
+      const open = async () => {
+        stop = new AbortController();
+        const r = await fetch(u, { signal: stop.signal, cache });
+        if (r.ok) return skip = got, r.body.getReader();
+        throw Object.assign(new Error(`${u}: HTTP ${r.status}`), { final: r.status < 500 && r.status !== 408 && r.status !== 429 });
       };
-      const v = sum ? '?v=' + sum : '';
-      const rs = await Promise.all(Array.from({ length: parts }, (_, i) => one((parts > 1 ? `${url}.${i}` : url) + v)));
+      const it = {
+        end() { clearInterval(watch); waits = false; stop?.abort(); },
+        async read() {     // -> a piece, or null at the end
+          for (;;) try {
+            waits = true;
+            body ||= await (first || open());
+            first = null;
+            const { done, value } = await body.read();
+            waits = false, still = 0;
+            if (done) return null;
+            const cut = Math.min(skip, value.length);
+            skip -= cut;
+            if (cut === value.length) { webFiles.free(value); continue; }
+            got += value.length - cut, tries = 0;
+            webFiles.onTime(n);
+            return cut ? value.subarray(cut) : value;
+          } catch (e) {
+            waits = false, still = 0, body = first = null;
+            if (e.final || !await webFiles.again(n, ++tries)) throw Object.assign(e, { final: true });
+          }
+        },
+      };
+      (first = open()).catch(() => {});     // (side by side with the other parts; read() has the error)
+      return it;
+    },
+    // a file's bytes. webPack: [size, deflated, parts, checksum], how web/tools/pack.py stored it
+    async get(n) {
+      for (let i = 1; ; i++) try { return await webFiles.whole(n, i > 1 ? 'reload' : 'default'); } catch (e) {
+        if (e.final || i > 3) throw e;
+        console.warn(`[files] ${n.name} came damaged (${e.message}): once more`);
+        await new Promise(r => setTimeout(r, 500 << i));
+      }
+    },
+    async whole(n, cache) {
+      const url = n.webUrl, [size, small, parts, sum] = n.webPack, v = sum ? '?v=' + sum : '';
+      const all = Array.from({ length: parts }, (_, i) => webFiles.part(n, (parts > 1 ? `${url}.${i}` : url) + v, cache));
       // Straight into an array of the file's size: collected first, a file would be in memory twice.
       let out = new Uint8Array(size), at = 0;
-      const take = async body => {
-        for (const r = body.getReader();;) {
-          const { done, value } = await r.read();
-          if (done) return;
-          if (at + value.length > out.length) { const more = new Uint8Array(at + value.length); more.set(out.subarray(0, at)); out = more; }   // (changed on a test server)
-          out.set(value, at), at += value.length;
-          webFiles.free(value);
-        }
+      const put = value => {
+        if (at + value.length > out.length) { const more = new Uint8Array(at + value.length); more.set(out.subarray(0, at)); out = more; }   // (changed on a test server)
+        out.set(value, at), at += value.length;
+        webFiles.free(value);
       };
-      if (small) {
-        const { readable, writable } = new DecompressionStream('deflate-raw');
-        // (not pipeTo: it leaves every piece to the garbage collector)
-        const w = writable.getWriter(), fill = (async () => {
-          for (const res of rs) for (const r = res.body.getReader();;) {
-            const { done, value } = await r.read();
-            if (done) break;
-            await w.write(value);
-            webFiles.free(value);
-          }
-          await w.close();
-        })();
-        await Promise.all([fill, take(readable)]);
-      } else for (const r of rs) await take(r.body);
+      try {
+        if (small) {
+          const { readable, writable } = new DecompressionStream('deflate-raw');
+          // (not pipeTo: it leaves every piece to the garbage collector)
+          const w = writable.getWriter(), r = readable.getReader();
+          const fill = (async () => {
+            try {
+              for (const p of all) for (let value; (value = await p.read());) {
+                await w.write(value);
+                webFiles.free(value);
+              }
+              await w.close();
+            } catch (e) { w.abort(e).catch(() => {}); throw e; }
+          })();
+          const take = (async () => { for (let a; !(a = await r.read()).done;) put(a.value); })();
+          fill.catch(() => {}), take.catch(() => {});
+          await fill, await take;
+        } else for (const p of all) for (let value; (value = await p.read());) put(value);
+      } finally { for (const p of all) p.end(); }
+      if (sum && at !== size) throw new Error(`${at} bytes of ${size}`);
       return at === out.length ? out : out.slice(0, at);
     },
-    // -> true, or false for one that did not come: its open fails (EIO, so the app says what it misses), and a later open asks again.
+    // -> true, or false for one that did not come (again() above; or the server has not got it): its open fails (EIO, so the app says what it
+    // misses), and a later open asks again.
     fetch(n) {
       if (performance.now() < n.webAgain) return Promise.resolve(false);
       return n.webFetch || (n.webFetch = (async () => {
         const t = performance.now();
-        const b = await webFiles.get(n.webUrl, n.webPack);
+        const b = await webFiles.get(n);
         n.contents = b;
         n.usedBytes = b.length;
         webFiles.here.add(n);
@@ -117,7 +171,7 @@ addToLibrary({
         webFiles.ms = (webFiles.ms || 0) + performance.now() - t;
         n.webUrl = null;
         return true;
-      })().catch(e => { console.error(`[files] ${n.name} is missing: ${e.message}`); n.webFetch = null; n.webAgain = performance.now() + 10000; return false; }));
+      })().catch(e => { console.error(`[files] ${n.name} is missing: ${e.message}`); n.webFetch = null; n.webAgain = performance.now() + 10000; return false; }).finally(() => webFiles.onTime(n)));
     },
   },
   $webFiles__deps: ['$FS', '$UTF8ToString', '$PThread'],
@@ -137,6 +191,7 @@ addToLibrary({
       };
       const n = webFiles.pending(path);
       if (!n) return open();
+      if (!Module.vkwStarted) n.webMust = true;
       return webFiles.fetch(n).then(ok => ok ? open() : -{{{ cDefs.EIO }}});
     } catch (e) {
       if (e.name !== 'ErrnoError') throw e;

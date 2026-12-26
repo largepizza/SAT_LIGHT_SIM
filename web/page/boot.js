@@ -55,18 +55,48 @@ const oneCopy = async () => {
     if (!document.fullscreenElement) document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
   }, { capture: true, passive: true });
   Error.stackTraceLimit = 60;
+  const nap = ms => new Promise(r => setTimeout(r, ms));
+  // What the next page of this tab is to know. (Storage may be refused: then nothing is kept, and nothing starts by itself.)
+  const kept = { get(k) { try { return JSON.parse(sessionStorage.getItem(k)); } catch { return null; } },
+    set(k, v) { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } } };
   const post = (path, body) => fetch(path, { method: 'POST', body, keepalive: false }).catch(() => {});
-  let logQ = [], logT = 0;
-  const flushLog = () => { logT = 0; const b = logQ.join('\n'); logQ = []; if (b) return post('__log', b); };
-  const log = (k, s) => { if (test) { logQ.push(k + ' ' + s); if (!logT) logT = setTimeout(flushLog, 100); } };
-  if (test) { const step = Diag.step; Diag.step = s => { step(s); if (!/^launches: (pad|deployment|entry) /.test(s)) log('A', s); }; }   // the app's own log lines (Log::line), "frames:" every 10 s among them
+  // The log's lines with their own moments: what cannot be sent now (no connection, a page put aside) goes later as "(-12.3 s) ...", from the
+  // next page if this one ends. Such a gap used to hide the very thing that had ended the visit.
+  let logQ = test && kept.get('unsent') || [], logT = 0, sending = null, stored = logQ.length > 0;
+  const keepLog = () => { if (logQ.length || stored) kept.set('unsent', logQ.length ? logQ.slice(-1500) : null), stored = logQ.length > 0; };
+  const flushLog = () => {
+    clearTimeout(logT), logT = 0;
+    return sending ||= (async () => {
+      while (logQ.length) {
+        const some = logQ.slice(0, 500), now = Date.now(), body = some.map(([t, s]) => now - t < 1500 ? s : s.replace(' ', ` (-${((now - t) / 1000).toFixed(1)} s) `)).join('\n');
+        const ok = await fetch('__log', { method: 'POST', body, keepalive: document.hidden && body.length < 2e4 }).then(r => r.ok, () => false);
+        if (!ok) { if (logQ.length > 5000) logQ.splice(1000, logQ.length - 4000); keepLog(); logT = setTimeout(flushLog, 2000); return; }
+        logQ.splice(0, some.length);
+      }
+      if (stored) keepLog();
+    })().finally(() => { sending = null; });
+  };
+  const log = (k, s) => { if (test) { logQ.push([Date.now(), k + ' ' + s]); if (!logT) logT = setTimeout(flushLog, 100); } };
+  let mode;       // the start menu's answer, for a start that ends before there is more to go back to
+  { const step = Diag.step; Diag.step = s => {       // the app's own log lines (Log::line), "frames:" every 10 s among them
+    step(s); if (!/^launches: (pad|deployment|entry) /.test(s)) log('A', s);
+    const m = /^boot chooser: running (\w+)/.exec(s); if (m) mode = m[1] === 'Potato' ? 2 : m[1] === 'Planetarium' ? 1 : 0;
+  }; }
+  // Whether anybody looked: the frame at which the page was last hidden or shown again.
+  const frames = () => window.Module?.frames | 0;
+  let turned = document.hidden ? 0 : -9;
+  let left = false;       // (a page that is replaced is "hidden" after its pagehide: nobody looked away)
+  addEventListener('pagehide', () => { left = true; });
+  addEventListener('visibilitychange', () => { if (left) return; turned = frames(); log('A', 'page: ' + document.visibilityState); if (document.hidden) flushLog(), keepLog(); });
+  if (test) for (const [on, k] of [[window, 'online'], [window, 'offline'], [window, 'pagehide'], [document, 'freeze'], [document, 'resume']]) on.addEventListener(k, () => { log('A', 'page: ' + k); keepLog(); });
   if (test) for (const k of ['log', 'warn', 'error']) {
     const f = console[k].bind(console);
     console[k] = (...a) => { f(...a); log(k[0].toUpperCase(), a.map(x => x && x.stack ? x.stack : String(x)).join(' ')); };
   }
   // The last thing the page says. again: a button that loads it anew, where that may help (over again.html: the old memory goes first).
+  let said = false, lateWas = null;
   const say = (m, again) => {
-    note.hidden = false, note.className = '', note.textContent = m;
+    said = true, note.hidden = false, note.className = '', note.textContent = m;
     if (again) note.append(Object.assign(document.createElement('button'), { textContent: 'Start again', onclick: () => location.replace('again.html' + location.search) }));
     console.error(m);
     if (test) flushLog()?.then(() => post('__exit', '1'));
@@ -74,6 +104,37 @@ const oneCopy = async () => {
   // hard: it was running or could have; the next visit shows the notes, with Safe start. (Not where the browser cannot run it at
   // all, nor when the device went while nobody looked: a phone takes it from a page in the background.)
   const fail = (m, hard) => { Diag.step('stopped: ' + m); if (hard && !document.hidden) Diag.state('stopped'); say(m, hard); };
+  // A connection that breaks while the app starts: files.js and need() go on trying, and this says so.
+  const late = n => {
+    if (said || !n === !lateWas) return;
+    if (!n) { [note.hidden, note.className, note.textContent] = lateWas; lateWas = null; return; }
+    if (window.Module?.vkwStarted) return;
+    lateWas = [note.hidden, note.className, note.textContent];
+    note.hidden = false, note.className = frames() ? 'over' : '', note.textContent = 'No connection to the server.\nLoading goes on as soon as it is back.';
+    console.warn('no connection: waiting for it');
+  };
+  // One of the page's own files, however long it takes; null where the server has not got it.
+  const need = async (u, as = 'text') => {
+    for (let i = 0; ; i++) {
+      const r = await fetch(u).then(async r => r.ok ? { is: await r[as]() } : r.status < 500 ? { is: null } : null).catch(() => null);
+      if (r) { late(0); return r.is; }
+      if (i) late(1);
+      await nap(Math.min(500 << i, 4000));
+    }
+  };
+  // A browser takes the graphics from a page nobody looks at, or drops them with its own graphics process: no fault of the app's, and nobody
+  // was asked. The page starts anew by itself, back to its place, time and mode. Once: another needs 60 s of good running first.
+  // -> false: not now
+  const startOver = m => {
+    if (q.has('cmds') || kept.get('restarted')) return false;
+    let where = mode === undefined ? {} : { mode };
+    try { if (window.Module?.vkwStarted) where = JSON.parse(Module.webFiles.text(Module._satWhere())); } catch (e) { console.warn('where the app was is not known: ' + e.message); }
+    if (!kept.set('restarted', 1) || !kept.set('return', where)) return false;
+    said = true, note.hidden = false, note.className = '', note.textContent = 'The browser has put the graphics away. Starting again.';
+    Diag.step(`put aside: the browser took the graphics (${m}), frame ${frames()}, ${document.hidden ? 'hidden' : 'in view'}: starting again`);
+    Promise.race([test ? flushLog() : 0, nap(800)]).then(() => { keepLog(); location.replace('again.html' + location.search); });
+    return true;
+  };
   addEventListener('error', e => log('E', `${e.message} (${e.filename}:${e.lineno})`));
   addEventListener('unhandledrejection', e => log('E', 'unhandled: ' + (e.reason && e.reason.stack || e.reason)));
 
@@ -88,6 +149,16 @@ const oneCopy = async () => {
     return location.reload();
   }
   sessionStorage.removeItem('isolate');
+  const back = kept.get('return');       // (startOver, in the page before this one)
+  kept.set('return', null);
+  if (!back) kept.set('restarted', null);
+  else {
+    let good = 0, last = 0;
+    const t = setInterval(() => {
+      if (!document.hidden && !window.vkwLost && window.Module?.vkwStarted && frames() > last && (good += 2) >= 60) kept.set('restarted', null), clearInterval(t);
+      last = frames();
+    }, 2000);
+  }
   if (!('Suspending' in WebAssembly)) return fail('This browser lacks WebAssembly promise integration.\nTry a current Chrome or Edge.');
   // Now and then Chrome never answers one of these (seen once on a busy machine): ask again rather than load forever.
   const ask = async (f, n = 4) => {
@@ -141,7 +212,12 @@ const oneCopy = async () => {
     if (!seen.has(k) && seen.size < 200) { seen.add(k); console.error('[webgpu] ' + m); }
   });
   // Nothing the program does after this reaches the screen: it stays suspended at its next wait (web/vkwgpu/platform.cpp).
-  device.lost.then(i => { window.vkwLost = true; window.Module?._vkw_flight_lost?.(); fail('The graphics device was lost: ' + i.message, true); });
+  device.lost.then(i => {
+    window.vkwLost = true; window.Module?._vkw_flight_lost?.();
+    // (within two frames of a return: they may be handed over before the browser says so)
+    if ((document.hidden || frames() - turned <= 2 || /external Instance/.test(i.message)) && startOver(i.message)) return;
+    fail('The graphics device was lost: ' + i.message, true);
+  });
   window.__gpuErrors = () => nErr;
 
   Diag.step('file list');
@@ -149,8 +225,9 @@ const oneCopy = async () => {
   const args = (q.get('args') || '').split(',').filter(Boolean);
   if (q.has('live')) args.push('--live', '/run/live', '--out', '/run/out', '--window', size ? size[0] : '1280x720');
   else if (q.has('cmds')) args.push('--script', '/run/script.satcmd', '--out', '/run/out', '--window', size ? size[0] : earth ? `${innerWidth}x${innerHeight}` : '1280x720');
-  const index = await (await fetch('files.json')).json();
-  let first = q.get('first') === '0' ? [] : await fetch('first.json').then(r => r.ok ? r.json() : []).catch(() => []);
+  const index = await need('files.json', 'json');
+  if (!index) return fail('files.json did not load.', true);
+  let first = q.get('first') !== '0' && await need('first.json', 'json') || [];
   // A phone's sky is one small shader of its own (SatelliteSim::phoneSkyOn), without the haze's volume, drawn without the stencil; its composite the one without the clouds' part (skyNoClouds).
   // The composite is two there: what is needed at night, and the whole of it (phoneComposite); so is the orbit pass (phoneOrbitDispatch).
   const slots = q.getAll('env').join(',').includes('SATLIGHTSIM_ORBIT_SLOTS=');   // (SatelliteSim::phoneSlotsWanted)
@@ -256,8 +333,10 @@ const oneCopy = async () => {
     webgpuAdapterInfo: adapter.info, vkwTrace: +q.get('trace') || 0, vkwFarFields: farFields, vkwTextures: +q.get('textures') || 0,
     vkwPrewarm: q.has('prewarm') ? +q.get('prewarm') : software ? 0 : light ? 2 : Math.min(8, Math.max(4, Math.round((navigator.hardwareConcurrency || 8) / 2))),   // (more only slow each other down: README)
     // (below 23 textures a shader the app has no terrain clipmap, and runs the shaders without it)
-    vkwWarm: warmList(await fetch('warm.json').then(r => r.ok ? r.text() : null).catch(() => null), device.limits.maxSampledTexturesPerShaderStage),
+    vkwWarm: warmList(await need('warm.json'), device.limits.maxSampledTexturesPerShaderStage),
+    webLate: late,
     vkwWaiting: (left, all) => {
+      if (lateWas || said) return;
       if (!left) { if (waitNote) note.hidden = true, waitNote = false; waitSince = 0; return; }
       if (Module.frames && !Module.vkwStarted) return;     // (the app's own loading screen is up)
       waitSince ||= performance.now();
@@ -280,6 +359,8 @@ const oneCopy = async () => {
       if (Sat.safe) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=2';
       if (earth) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=1', M.ENV.SATLIGHTSIM_GROUND_CHECK = '0';
       for (const e of q.getAll('env').join(',').split(',').filter(Boolean)) { const [k, ...v] = e.split('='); M.ENV[k] = v.length ? v.join('=') : '1'; }
+      if (back?.mode !== undefined) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=' + Math.max(back.mode, phone ? 1 : 0);
+      if (back?.dir) M.ENV.SATLIGHTSIM_RETURN = JSON.stringify(back);
       M.webFiles.mount('/app', index, over);
       M.webFiles.ahead('/app', first);
       FS.mkdirTree('/user');
@@ -311,9 +392,9 @@ const oneCopy = async () => {
       note.hidden = true;
     }],
   };
-  const s = document.createElement('script');
-  s.src = 'satlightsim.js';
-  s.onload = () => Diag.step('compiling the program');
-  s.onerror = () => fail('satlightsim.js did not load.', true);
-  document.body.append(s);
+  const load = more => document.body.append(Object.assign(document.createElement('script'), {
+    src: 'satlightsim.js', onload: () => Diag.step('compiling the program'),
+    onerror: async () => { more && await need('satlightsim.js') ? load(more - 1) : fail('satlightsim.js did not load.', true); },
+  }));
+  load(3);
 })();

@@ -21,6 +21,9 @@
 #include "UIPalette.h"
 #include "stb_image.h"
 #include "stb_image_write.h" // the implementation lives in UIRenderer.cpp
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -264,6 +267,15 @@ void SatelliteSim::bookmarkUpdate(int i)
     if (i < 0 || i >= (int)bookmarks_.size())
         return;
     Bookmark &b = bookmarks_[i];
+    bookmarkFill(b);
+    bookmarkFormatMeta(b);
+    bookmarksSave();
+    bookmarkRequestThumb(b.id);
+}
+
+// The view as it is now, into a bookmark.
+void SatelliteSim::bookmarkFill(Bookmark &b) const
+{
     b.simT = (double)simDayJ2000 * 86400.0 + simSecInDay;
     // In follow mode obsDir / obsHeightOffset are the camera beside the satellite (updateFollow), so the
     // bookmark keeps the camera's place; going back to it is a free camera there (the satellite has moved on).
@@ -275,9 +287,6 @@ void SatelliteSim::bookmarkUpdate(int i)
     b.hasDrift = true;
     b.driftPhase = cloudDriftPhase();
     b.driftRate = cloudDriftRate;
-    bookmarkFormatMeta(b);
-    bookmarksSave();
-    bookmarkRequestThumb(b.id);
 }
 
 // The shipped bookmarks that land on nothing in a light graphics mode (2026-10-29): by id, so a user's own copy of a
@@ -301,6 +310,14 @@ void SatelliteSim::bookmarkGo(int i)
     if (i < 0 || i >= (int)bookmarks_.size())
         return;
     const Bookmark &b = bookmarks_[i];
+    bookmarkApply(b);
+    // A bookmark whose thumbnail is missing (deleted, never captured) gets one once the view has settled.
+    if (b.slot < 0 && b.thumbTried)
+        bookmarkRequestThumb(b.id, 45);
+}
+
+void SatelliteSim::bookmarkApply(const Bookmark &b)
+{
     if (followActive)
         stopFollow();
     stopTrack(); // an explicit aim, like any camera key
@@ -330,10 +347,75 @@ void SatelliteSim::bookmarkGo(int i)
     updatePositions(b.simT, 0.0f);
     skyTaaHistValid = false; // a cut: nothing temporal may carry the last view into this one
     cv2HistoryValid = false;
-    // A bookmark whose thumbnail is missing (deleted, never captured) gets one once the view has settled.
-    if (b.slot < 0 && b.thumbTried)
-        bookmarkRequestThumb(b.id, 45);
 }
+
+#ifdef __EMSCRIPTEN__
+// ─── Back to where a visit was (the browser) ─────────────────────────────────
+// A browser takes the graphics device from a page nobody looks at. The page then asks where the app was (satWhere, while the
+// app stands still for good), starts anew and hands it back as SATLIGHTSIM_RETURN (web/page/boot.js).
+static SatelliteSim *webSim = nullptr;
+extern "C" EMSCRIPTEN_KEEPALIVE const char *satWhere() // "" before the sky is up
+{
+    static std::string s;
+    s = webSim ? webSim->webWhere() : std::string();
+    return s.c_str();
+}
+
+std::string SatelliteSim::webWhere() const
+{
+    Bookmark b;
+    bookmarkFill(b);
+    return nlohmann::json{{"t", b.simT}, {"dir", {b.obsDir.x, b.obsDir.y, b.obsDir.z}}, {"h", b.heightM}, {"ground", obsTerrainH}, {"az", b.az}, {"el", b.el}, {"fov", b.fov},
+                          {"drift", b.driftPhase}, {"rate", b.driftRate}, {"scale", timeScaleIdx}, {"paused", timePaused}, {"back", timeDir < 0.0f},
+                          {"mode", webModeNow()}}
+        .dump();
+}
+
+// Behind the loading screen, when everything is there.
+void SatelliteSim::webReturn()
+{
+    webSim = this;
+    const char *e = std::getenv("SATLIGHTSIM_RETURN");
+    const nlohmann::json j = nlohmann::json::parse(e ? e : "", nullptr, false);
+    if (!j.is_object() || !j.contains("dir") || !j["dir"].is_array() || j["dir"].size() != 3)
+        return;
+    Bookmark b;
+    bool back = false;
+    float ground = 0.0f;
+    try
+    {
+        b.simT = j.value("t", 0.0);
+        b.obsDir = glm::normalize(glm::dvec3(j["dir"][0].get<double>(), j["dir"][1].get<double>(), j["dir"][2].get<double>()));
+        b.heightM = j.value("h", 0.0f);
+        b.az = j.value("az", 0.0f);
+        b.el = j.value("el", 10.0f);
+        b.fov = j.value("fov", 60.0f);
+        b.hasDrift = true;
+        b.driftPhase = j.value("drift", 0.0);
+        b.driftRate = j.value("rate", cloudDriftRate);
+        b.lookTimeScaleIdx = j.value("scale", -1);
+        b.lookPaused = j.value("paused", false) ? 1 : 0;
+        back = j.value("back", false);
+        ground = j.value("ground", 0.0f);
+    }
+    catch (const std::exception &x)
+    {
+        Log::line(std::string("the last page's place cannot be read: ") + x.what());
+        return;
+    }
+    showIntro = false; // (it had its turn)
+    bookmarkApply(b);
+    // The height was held over a streamed tile's ground, and that tile is not here yet: the same height over the global map's
+    // until then. As it comes, keepEyeOverGround gives an eye that has not moved the old height itself (it came 29 m lower).
+    const float agl = b.heightM - ground;
+    if (b.heightM > 0.0f && agl < 5000.0f)
+        obsHeightOffset = std::max(0.0f, b.heightM + (obsTerrainH - ground) * (1.0f - glm::smoothstep(1000.0f, 5000.0f, agl)));
+    webBackDir_ = obsDir, webBackH_ = b.heightM, webBackSet_ = obsHeightOffset;
+    if (back)
+        timeDir = -1.0f;
+    Log::line("back to where the last page was");
+}
+#endif
 
 void SatelliteSim::bookmarkDelete(int i)
 {

@@ -14,6 +14,8 @@
   phone up and it shows what is there. Back closes what is open.
 - **Go to with the gyroscope on** (a phone): the view flies to the satellite and rides beside it, and keeps looking where you hold the
   phone. The satellite is in the middle of the picture when you arrive; turn the phone and you look around from there.
+- **The browser version waits for its connection** instead of starting without a map, and when the browser takes the graphics away from a page in
+  the background it starts again by itself, at the same place and time.
 - **On a phone there is no Kessler event and no photo mode**: both need more than a phone has. Every constellation stays, whole. Potato
   draws its plain ground and no longer loads satellite pictures and terrain it does not show.
 - **Photo mode makes videos**: a Video group in the photo mode window writes an MP4 straight from the sensor. Star and
