@@ -299,7 +299,9 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   step up that has to be taken back doubles the wait before the next try. One frame over 500 ms and it is at the lowest at once: a
   driver ends a job of about two seconds, and the device with it. While frames take over 200 ms, or use new shaders, each pass is
   a job of its own (`web/vkwgpu/commands.cpp`). At the lowest scale and still over: the satellites'
-  positions every second frame.
+  positions every second frame (`PhoneRes::stagger`; at real time, the eye still, the view turning under 3 degrees a frame). What follows the sky's brightness does not hold that off: with the
+  clock running it changes every frame, and until 2026-12-25 the rest never came, wherever one stood. Nor does a model, unless it is in the picture and moves in it (`meshesMove_`, over a
+  quarter of a pixel a frame): a pad's tower counted from 1.4 pixels up, in any direction. `state.satellites.second_frame` = [on, frames without the passes, a model holds it off].
 - **Field of view**: the setting is the SHORTER side's. A turn of the phone keeps the focal length in pixels, so nothing
   changes size; upright, the long side shows more. Every view that sets `camera.fovYDeg` goes through `viewFov()`.
 - **Shaders without the clouds** (`-DSKY_NO_CLOUDS`, `skyNoClouds()`): the big sky, the half-size composite. The same picture (block means

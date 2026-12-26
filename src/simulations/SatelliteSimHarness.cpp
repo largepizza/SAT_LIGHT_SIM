@@ -678,6 +678,8 @@ json SatelliteSim::harnessStateJson()
                        {"list", {phoneList_.most, phoneList_.longest, phoneList_.walked[0], phoneList_.walked[1]}},
                        // the Statistics window's rounds complete, begun anew, their pieces in the last frame that had some; the last rebake's pieces
                        {"stats_rounds", {phoneShort_.statsRounds, phoneShort_.statsDropped, phoneShort_.statsPieces, phoneShort_.rebakePieces}},
+                       // the satellites' passes every second frame (the last resort): on, frames without them, a model that holds it off
+                       {"second_frame", {phoneRes_.stagger ? 1 : 0, phoneRes_.rested, meshesMove_ ? 1 : 0}},
                        {"near_list", {phoneNear_.use, phoneNear_.back && phoneNear_.use >= 0 ? phoneNear_.back[phoneNear_.use] : 0u, phoneNear_.made, phoneNear_.atOnce}},
                        // frames with the list's length known, bounded, with the whole roster; lists looked at afterwards, those cut short (0!)
                        {"near_room", {phoneShort_.frames[0], phoneShort_.frames[1], phoneShort_.frames[2], phoneShort_.looked, phoneShort_.missed}},

@@ -3233,6 +3233,7 @@ private:
     // records every frame, so each one's point (bloom, glare, its fading sprite) stays on its mesh at any warp.
     std::vector<uint32_t> meshLaunchSlots;
     bool meshesDrawnThisFrame = false;
+    bool meshesMove_ = false; // a phone's: one of them is in the picture and moves in it (the satellites' every-second-frame rest waits)
     // The selected satellite's direction from the CPU orbit (double), refreshed after
     // updatePositions(): the selection panel places itself with it, so a satellite stays "in view"
     // in Earth's shadow and while its sprite has handed over to a mesh (both have no sprite).
@@ -5648,6 +5649,7 @@ private:
         int   slow = 0;              // readings in a row of twice the budget
         bool  atFloor = false;       // begun at the lowest scale (again after every change to a full tier)
         bool  stagger = false;       // the orbit pass every second frame (updatePhoneResolution's last resort)
+        uint32_t rested = 0;         // frames without one
     } phoneRes_;
     void updatePhoneResolution();
     void phoneDefaults();            // before the settings load: what a phone starts with where the file says nothing
@@ -6101,7 +6103,7 @@ private:
     // half-rate stagger on Low preset at 1x real-time (when observer is still and no meshes/beams active).
     uint64_t satOrbitLastFullHash = 0;
     uint64_t satOrbitLastSlowHash = 0;
-    glm::vec3 satOrbitLastObsDir{0.0f};
+    glm::vec3 satOrbitLastObsDir{0.0f}, satOrbitLastFwd_{0.0f};
     float satOrbitLastObsH = -1e9f;
     uint32_t satOrbitCacheFrames = 0;
     bool satOrbitSkippedLast = false;

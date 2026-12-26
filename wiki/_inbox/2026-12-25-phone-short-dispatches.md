@@ -11,6 +11,9 @@ In fast flight or with a fast clock the number of satellites to work through is 
 What follows them (the lights of cities, bloom, glare, lights mirrored in water) goes to the graphics card in parts of its own too, with the same picture.
 The glare's grouping and the list of lights mirrored in water are cut by how many satellites are in view, so that each part stays about as long.
 
+When a phone is still over its time at the lowest resolution, the satellites' positions are worked out every second frame. A rocket or a pad's tower far away does not hold that off;
+a rocket that moves in the picture does.
+
 Settings > Performance has no Knockouts group on a phone. Settings saved with Low, Medium, High, Ultra or a Custom mode with clouds start in Planetarium.
 
 The Satellite Light Statistics window on a phone makes its table over about 12 frames, a sweep over a minute or less. Each table is of one moment.
