@@ -5198,7 +5198,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             vkCmdPushConstants(cmd, glareFindPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(findPc), findPc);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, glareFindPipeline);
             // Each thread scans a 4x4 block of meshColorImg; 16x16 workgroup covers 64x64 pixels.
-            vkCmdDispatch(cmd, (meshRenderer.sceneWidth() + 63) / 64, (meshRenderer.sceneHeight() + 63) / 64, 1);
+            if (phone::active())
+                recordPhoneGlints(cmd, ctx, findPc); // (the models' part of the screen: SatelliteSimPhoneGlints.cpp)
+            else
+                vkCmdDispatch(cmd, (meshRenderer.sceneWidth() + 63) / 64, (meshRenderer.sceneHeight() + 63) / 64, 1);
 
             VkBufferMemoryBarrier ab{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
             ab.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -10448,6 +10451,7 @@ void SatelliteSim::cleanup(VkDevice device)
     vkDestroyBuffer(device, glintBuf, nullptr);
     vmaFreeMem(device, glintMem, nullptr);
     ctx_->slottedDestroy(&glintReadBuf);
+    ctx_->slottedDestroy(&phoneGlints_.buf);
     vkDestroyPipelineLayout(device, flareCompositePipeLayout, nullptr);
     vkDestroyDescriptorPool(device, flareCompositeDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, flareCompositeDescLayout, nullptr);
@@ -18157,7 +18161,7 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
         ctx.slotted(&glintReadBuf, &glintReadMem, &glintReadMapped, sizeof(GpuGlintList),
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT, VulkanContext::kHostReadProps, "glintRead");
         ctx.createBuffer(sizeof(uint32_t) * 16 * kMaxMeshGlareSlots,
-                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, meshGlareAccumBuf, meshGlareAccumMem);
         VkDescriptorSetLayoutBinding fb[4] = {
             {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -18221,7 +18225,7 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
         pli.pPushConstantRanges = &mpcr;
         vkCreatePipelineLayout(ctx.device, &pli, nullptr, &glareMeshPipeLayout);
 
-        VkShaderModule mod = ctx.loadShader("shaders/glare_find.comp.spv");
+        VkShaderModule mod = ctx.loadShader(phone::active() ? "shaders/glare_find_window.comp.spv" : "shaders/glare_find.comp.spv");
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod,
                     "main", nullptr};

@@ -404,6 +404,14 @@ phone never compiled; undo with `knockout -<name>`.
   Its sides come in steps, up at once, down when half would have done for 90 frames. The rectangle has to be tight for this: each
   model's sphere across and up the screen, those beside the view left out, or the ring around a Starmind satellite makes it the whole
   screen. Models spread over the view still do. `gpu models <m> window=0` is the whole screen; `boot.js` compiles the three ahead by name.
+- **The search for bright spots on the models** (`glare_find.comp`, `SatelliteSimPhoneGlints.cpp`) reads the models' lit picture, 16 bytes a pixel,
+  40 MB on an S22's whole screen, on every frame that draws any model, a pad's tower of a few pixels too. A phone reads that same window of it
+  (`-DGLARE_WINDOW`): its first pixel is a multiple of 8, so the 4 x 4 blocks and their rounded sums are the same ones.
+  `env=SATLIGHTSIM_PHONE_GLINTS=0` or `gpu models glints=whole` is the whole screen; `glints=check` does both and compares every sum.
+  On a 3070 Ti at 1600x738 it saves 0.02 of 0.03 ms, and nothing when a model fills the screen.
+- **A very bright star's neighbours** (`glareSpikeWeight`, in `glare.vert` and `glare_mesh_scene.vert`) are up to some 600 buffer reads one after another
+  in one vertex: 0.1 ms on a 3070 Ti whenever a burning engine or a Sun glint is in view, whatever the size of the picture. It is a wait, not
+  work for many threads. The browser does it six times a star (a point is two triangles there), side by side. Left as it is.
 - **A model's shadow map is kept** while nothing in it has moved by more than a fifth of its texels, seen from the satellite's body
   (`shadowKept_`): the Sun and the joints turn 0.06 degrees a second. At 1x one frame in 8 (the model fills the screen) to 15 draws it, with the clock stopped none.
   `gpu models <m> keep=0` draws it every frame.
