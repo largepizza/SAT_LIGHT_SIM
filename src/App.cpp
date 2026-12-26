@@ -555,9 +555,9 @@ void App::bootCaptureWrite(uint32_t w, uint32_t h)
 // SATLIGHTSIM_BOOT_CHOOSER asks for it, and then it is scripted ("pick=N"): it never waits for input.
 void App::chooserMove(int d)
 {
-    const int n = (int)chooserSpec.options.size();
+    const int first = chooserSpec.first, n = (int)chooserSpec.options.size() - first;
     if (n > 0)
-        chooserSel = ((chooserSel + d) % n + n) % n;
+        chooserSel = first + ((chooserSel - first + d) % n + n) % n;
 }
 
 void App::pollChooserGamepad()
@@ -617,7 +617,7 @@ bool App::runBootChooser()
         return true;
 
     const int n = (int)chooserSpec.options.size();
-    chooserSel = std::clamp(chooserSpec.defaultIdx, 0, n - 1);
+    chooserSel = std::clamp(chooserSpec.defaultIdx, chooserSpec.first, n - 1);
     chooserAsk = chooserSpec.askAgain;
     chooserHovOpt.assign((size_t)n, false);
     chooserDone = false;
@@ -642,7 +642,7 @@ bool App::runBootChooser()
         if (autoPick >= 0)
         {
             if (frame == 2)
-                chooserSel = std::min(autoPick, n - 1);
+                chooserSel = std::clamp(autoPick, chooserSpec.first, n - 1);
             if (frame >= 4)
                 chooserDone = true;
         }
@@ -966,7 +966,7 @@ void App::buildBootPhoneUI()
                     CLAY_TEXT(str(chooserSpec.note), CLAY_TEXT_CONFIG({.textColor = Pal::reticule, .fontSize = 14}));
                 }
             if (land)
-                for (int i = 0; i < n; i += 2)
+                for (int i = chooserSpec.first; i < n; i += 2)
                     CLAY(CLAY_IDI("ChooserPair", i), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .childGap = 8, .layoutDirection = CLAY_LEFT_TO_RIGHT}})
                     {
                         card(i, true);
@@ -974,7 +974,7 @@ void App::buildBootPhoneUI()
                             card(i + 1, true);
                     }
             else
-                for (int i = 0; i < n; ++i)
+                for (int i = chooserSpec.first; i < n; ++i)
                     card(i, false);
         }
         CLAY(CLAY_ID("ChooserFooter"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .padding = {L, R, 8, B}, .childGap = 10,
@@ -1394,8 +1394,8 @@ void App::cbKey(GLFWwindow *w, int key, int, int action, int)
                 app->chooserMove(-1);
             else if (key == GLFW_KEY_RIGHT || key == GLFW_KEY_DOWN || key == GLFW_KEY_TAB)
                 app->chooserMove(+1);
-            else if (key >= GLFW_KEY_1 && key < GLFW_KEY_1 + n)
-                app->chooserSel = key - GLFW_KEY_1;
+            else if (const int first = app->chooserSpec.first; key >= GLFW_KEY_1 && key < GLFW_KEY_1 + n - first)
+                app->chooserSel = first + key - GLFW_KEY_1;
             else if ((key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER || key == GLFW_KEY_SPACE) && action == GLFW_PRESS)
                 app->chooserDone = true;
         }

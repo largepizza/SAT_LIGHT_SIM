@@ -506,7 +506,7 @@ sat_add_shader(${SAT_FLARE_NEAR_SPV} "${SHADER_SRC_DIR}/sat_flare.comp" "Compili
                DEFINES -DSAT_NEAR)
 list(APPEND SPV_FILES ${SAT_FLARE_NEAR_SPV})
 # -DPHONE_PIECES: a phone's, some of the groups a dispatch (SatelliteSim::phoneRest).
-foreach(PIECES_SRC glare_cluster water_points)
+foreach(PIECES_SRC glare_cluster water_points sat_rebake)
     set(PIECES_SPV "${SHADER_OUT_DIR}/${PIECES_SRC}_phone.comp.spv")
     sat_add_shader(${PIECES_SPV} "${SHADER_SRC_DIR}/${PIECES_SRC}.comp" "Compiling shader: ${PIECES_SRC}.comp (PHONE_PIECES variant)"
                    DEFINES -DPHONE_PIECES)
@@ -523,6 +523,10 @@ set(SAT_STATS_SPV "${SHADER_OUT_DIR}/sat_orbit_stats.comp.spv")
 sat_add_shader(${SAT_STATS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_STATS variant)"
                DEFINES -DSAT_STATS)
 list(APPEND SPV_FILES ${SAT_STATS_SPV})
+set(SAT_STATS_PHONE_SPV "${SHADER_OUT_DIR}/sat_orbit_stats_phone.comp.spv")
+sat_add_shader(${SAT_STATS_PHONE_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_STATS PHONE_PIECES variant)"
+               DEFINES -DSAT_STATS -DPHONE_PIECES)
+list(APPEND SPV_FILES ${SAT_STATS_PHONE_SPV})
 
 # Fourth compile, -DSAT_STATS -DSAT_SENSOR: photo mode's satellites (sensor position + physical flux per sub-step
 # boundary; SatelliteSimPhoto.cpp).

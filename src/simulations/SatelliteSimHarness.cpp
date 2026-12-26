@@ -674,6 +674,10 @@ json SatelliteSim::harnessStateJson()
                        {"short", {phoneShort_.on ? 1 : 0, phoneShort_.nearPieces, phoneShort_.orbitPieces, phoneShort_.flarePieces}},
                        // the passes behind them: on, the pieces of the city lamps, of glare_cluster and of water_points
                        {"rest", {phoneShort_.rest ? 1 : 0, phoneShort_.cityPieces, phoneShort_.glarePieces, phoneShort_.waterPieces}},
+                       // the lights mirrored in water: their points (some frames ago), pieces, entries of the visible list in one of them
+                       {"water", {phoneNear_.back && phoneShort_.waterPieces > 0 ? phoneNear_.back[16] : 0u, phoneShort_.waterPieces, phoneShort_.waterWalk}},
+                       // the Statistics window's rounds complete, begun anew, their pieces in the last frame that had some; the last rebake's pieces
+                       {"stats_rounds", {phoneShort_.statsRounds, phoneShort_.statsDropped, phoneShort_.statsPieces, phoneShort_.rebakePieces}},
                        {"near_list", {phoneNear_.use, phoneNear_.back && phoneNear_.use >= 0 ? phoneNear_.back[phoneNear_.use] : 0u, phoneNear_.made, phoneNear_.atOnce}},
                        // frames with the list's length known, bounded, with the whole roster; lists looked at afterwards, those cut short (0!)
                        {"near_room", {phoneShort_.frames[0], phoneShort_.frames[1], phoneShort_.frames[2], phoneShort_.looked, phoneShort_.missed}},
@@ -4319,7 +4323,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             }
             satStatsWant(4);
             reflectorCensusWant(4);
-            if (a.frame < 4)
+            if (a.frame < (phoneRest() ? 30 : 4))
                 return Status::Pending;
             r["mitigation"] = mitigationLabJson();
             return Status::Done;
@@ -8467,19 +8471,20 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 int sm = (m == "night") ? 1 : (m == "24h" ? 2 : ((m == "solstice" || m == "solstices") ? 3 : 0));
                 satStatsStartSweep(sm);
             }
-            a.scratch["start_gen"] = satStatsJson().value("live_gen", (uint64_t)0);
+            const json was = satStatsJson(); // (a round that is under way is of a moment before this command: the next one)
+            a.scratch["start_gen"] = was.value("live_gen", (uint64_t)0) + (was.value("round_under_way", false) ? 1 : 0);
         }
 
         satStatsWant(4);
         const json cur = satStatsJson();
         if (sub == "sweep" && lower(pos(1)) != "live")
         {
-            if (cur["sweep"]["running"].get<bool>() && a.frame < 400)
+            if (cur["sweep"]["running"].get<bool>() && a.frame < (phoneRest() ? 6000 : 400))
                 return Status::Pending;
         }
         else
         {
-            if (cur.value("live_gen", (uint64_t)0) == a.scratch["start_gen"].get<uint64_t>() && a.frame < 60)
+            if (cur.value("live_gen", (uint64_t)0) <= a.scratch["start_gen"].get<uint64_t>() && a.frame < 120)
                 return Status::Pending;
         }
 

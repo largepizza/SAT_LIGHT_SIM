@@ -4349,7 +4349,7 @@ void SatelliteSim::buildSettingsTabBody(const UIInput &inp, UIRenderer &ui, int 
                                                .backgroundColor = Pal::rowHighlight,
                                                .cornerRadius = CLAY_CORNER_RADIUS(4)})
             {
-                CLAY_TEXT(txc(Txt::NoteCloudsTabOff),
+                CLAY_TEXT(txc(phone::active() ? Txt::PhNoClouds : Txt::NoteCloudsTabOff),
                           CLAY_TEXT_CONFIG({.textColor = Pal::textWarn, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_WORDS}));
             }
         }
@@ -4379,7 +4379,7 @@ void SatelliteSim::buildSettingsTabBody(const UIInput &inp, UIRenderer &ui, int 
                                            .backgroundColor = Pal::rowHighlight,
                                            .cornerRadius = CLAY_CORNER_RADIUS(4)})
             {
-                CLAY_TEXT(txc(Txt::NoteWeatherTabOff),
+                CLAY_TEXT(txc(phone::active() ? Txt::PhNoClouds : Txt::NoteWeatherTabOff),
                           CLAY_TEXT_CONFIG({.textColor = Pal::textWarn, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_WORDS}));
             }
         }
@@ -4417,7 +4417,7 @@ void SatelliteSim::buildSettingsLaunchesTab(const UIInput &inp, UIRenderer &ui)
                                               .backgroundColor = Pal::rowHighlight,
                                               .cornerRadius = CLAY_CORNER_RADIUS(4)})
         {
-            CLAY_TEXT(txc(Txt::NoteLaunchPlumesOff),
+            CLAY_TEXT(txc(phone::active() ? Txt::PhNoPlumes : Txt::NoteLaunchPlumesOff),
                       CLAY_TEXT_CONFIG({.textColor = Pal::textWarn, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_WORDS}));
         }
     }
@@ -5498,12 +5498,13 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
         static const GraphicsPreset kPresetValues[6] = {
             GraphicsPreset::Potato, GraphicsPreset::Planetarium, GraphicsPreset::Low,
             GraphicsPreset::Medium, GraphicsPreset::High, GraphicsPreset::Ultra};
+        const int nPresets = phone::active() ? 2 : 6; // (a phone's two: phoneLightModeOnly)
         int cur = -1;
-        for (int i = 0; i < 6; ++i)
+        for (int i = 0; i < nPresets; ++i)
             if (graphicsPreset == kPresetValues[i])
                 cur = i;
         if (int c = uiChoiceRow(inp, ui, "PresetBtn", 0, graphicsPreset == GraphicsPreset::Custom ? tx(Txt::LblPresetCustom) : tx(Txt::LblPreset),
-                                kPresetLabels, 6, cur, tx(Txt::TipSetsEveryQualitySettingAtOnce));
+                                kPresetLabels, nPresets, cur, tx(Txt::TipSetsEveryQualitySettingAtOnce));
             c >= 0)
             applyGraphicsPreset(kPresetValues[c]);
     }

@@ -1711,7 +1711,8 @@ struct SatRebakePC
     uint32_t satCount;
     uint32_t poolCount; // Kessler pool records on the GPU (re-baked after the roster)
     uint32_t poolWord0;
-    uint32_t pad0, pad1;
+    float start = 0.0f; // the first record of a phone's piece (phonePieces; -DPHONE_PIECES)
+    uint32_t pad1 = 0;
 };
 static_assert(sizeof(SatRebakePC) == 32, "SatRebakePC must match sat_rebake.comp");
 
@@ -2698,6 +2699,7 @@ public:
     SatDrawPC buildSkyDrawPC(VulkanContext &ctx);     // sky background (recordPrePass + recordDraw Pass 1)
     PointDrawPC buildPointDrawPC(VulkanContext &ctx); // satellite / star / planet point draws
     void recordPrePass(VkCommandBuffer cmd, VulkanContext &ctx, float dt, uint32_t imgIdx) override;
+    void recordBackground(VkCommandBuffer cmd, VulkanContext &ctx, float dt, uint32_t imgIdx);
     // renderPassLoad when the background was drawn before the pass (renderScale < 1, or the sky TAA path).
     VkRenderPass activeRenderPass(VulkanContext &ctx) override
     {
@@ -5864,17 +5866,23 @@ private:
         uint32_t looked = 0, missed = 0;    // lists whose length came back later, those longer than what was worked through (must be 0)
         bool rest = true;                   // the passes behind them too (phoneRest): SATLIGHTSIM_REST_SHORT=0, `gpu short rest=0`: together, as they were
         uint32_t cityPieces = 0, glarePieces = 0, waterPieces = 0; // of the last frame
+        uint32_t waterWalk = 0;             // entries of the visible list in one of them
+        uint32_t statsPieces = 0, rebakePieces = 0; // of the last frame with some, of the last rebake
+        uint32_t statsRounds = 0, statsDropped = 0; // the Statistics window's rounds: complete, begun anew
         float holdMs = 0.0f;                // a test's (`gpu short hold=<ms>`): no frame shorter than this
         double heldAt = 0.0;
     } phoneShort_;
     uint32_t nearBound(uint32_t serial) const;
     // What reads or adds to the visible list after sat_flare (city lamps, flares, glare, the points in water), the same way: none of it shares
     // a submit with the rest, and no compute piece is longer than these.
-    static constexpr uint32_t kCityPiece = 96 /* groups of 256 */, kGlarePiece = 256, kWaterPiece = 128; // (groups of 64)
+    static constexpr uint32_t kCityPiece = 96 /* groups of 256 */, kGlarePiece = 256; // (groups of 64)
+    static constexpr uint32_t kWaterWalk = 25000, kWaterMost = 210000; // entries of the visible list a piece of water_points walks; the most there are where it runs (205,946 measured: the equator from 35 km; web/MOBILE.md)
+    int waterAtOnce_ = 0, waterJump_ = 0;
+    static constexpr uint32_t kStatsPieces = 4, kStatsSweepPieces = 8; // of kOrbitPiece, a frame: the Statistics window's round, one with a sweep's samples
     bool phoneRest() const;
     void phoneCut(VkCommandBuffer cmd) const;
     void phoneCityRecord(VkCommandBuffer cmd, CitySpritePC &c, const std::array<int, 4> &b);
-    void phonePieces(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t groups, uint32_t piece, void *pc, uint32_t bytes, float &start, uint32_t &count);
+    void phonePieces(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t groups, uint32_t piece, void *pc, uint32_t bytes, float &start, uint32_t &count, uint32_t from = 0);
     float phoneCityM_ = 0.0f;          // the nearest city's distance (phoneCityLevel) ..
     int   phoneCityCell_ = -1;         // .. from this place
     bool  phoneCityLevel(float radiusM, float light);
@@ -7969,7 +7977,7 @@ private:
     const char *tierNeedReason(uint32_t needs) const
     {
         if ((needs & kNeedClouds) && cloudsV2Off())
-            return tx(Txt::TipTierNeedClouds);
+            return tx(phone::active() ? Txt::PhNoClouds : Txt::TipTierNeedClouds);
         if ((needs & kNeedAurora) && (debugDisableMask & 32u) != 0u)
             return tx(Txt::TipTierNeedAurora);
         if ((needs & kNeedEclipse) && potatoSkyOn())
@@ -10835,6 +10843,7 @@ private:
         int      sweepId = 0;      // 0 = live frame, >0 = active sweep generation
         int      sweepIndex = -1;  // sample index inside the sweep
         int      sweepSeries = 0;  // 0 = primary, 1 = winter solstice comparison
+        glm::dvec3 obs{0.0};       // a phone's round: the place it is of (else that of the collecting frame)
     };
     SatStatsDispatchedSlot satStatsDispatchedS[VulkanContext::kMaxFramesInFlight][kSatStatsSlots] = {};
     uint64_t              satStatsWantFrame  = 0;
@@ -10988,6 +10997,9 @@ private:
     void           destroySatStats(VkDevice device);
     void           recordSatStats(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &pc);
     void           satStatsCollect(VulkanContext &ctx);
+    void           recordSatStatsRound(VkCommandBuffer cmd, VulkanContext &ctx);
+    bool           satStatsRoundStale() const;
+    void           satStatsRoundDrop();
     void           satStatsWant(int frames);
     struct SatStatsConstLive
     {
@@ -11685,6 +11697,7 @@ private:
     int deviceRecommendedBootMode(VulkanContext &ctx) const; // 0 Full / 1 Planetarium / 2 Potato — see the .cpp
     GraphicsPreset recommendedFullPreset(VulkanContext &ctx) const;
     void applyBootChoice(VulkanContext &ctx, bool crashDetected);
+    void phoneLightModeOnly();
     bool fullSkyNeeded() const;
     void ensureFullSkyPipelines(VulkanContext &ctx);
 #ifdef __EMSCRIPTEN__

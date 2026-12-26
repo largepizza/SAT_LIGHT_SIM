@@ -571,6 +571,24 @@ struct SatelliteSim::SatStatsState
     GpuSatStatsSlot           baselineSlot{};
     std::vector<StoredSample> baselineCurve;
 
+    // A phone's round: one moment's numbers in short dispatches over several frames (recordSatStatsRound). Everything the
+    // shader is told stays that of the frame it began in; the window gets it when the last piece has run.
+    struct Round
+    {
+        uint32_t mask = 0;            // its slots; 0: none under way
+        uint32_t at = 0, groups = 0;  // pieces done, groups a slot
+        SatOrbitPC pc[kSatStatsSlots]{};
+        GpuSatStatsParams params[kSatStatsSlots]{};
+        SatStatsDispatchedSlot meta[kSatStatsSlots]{};
+        double epochT0 = 0.0;         // the orbit epoch pc.deltaT counts from
+        int sweepGen = 0, taken = 0;  // samples of the sweep's queue in it
+        // What it can not go on without: the same satellites, shown and lit the same way.
+        uint32_t rosterGen = 0;
+        std::vector<bool> shown;
+        float bright = 0.0f, mirror = 0.0f;
+        uint32_t pieces() const { return (groups + SatelliteSim::kOrbitPiece - 1) / SatelliteSim::kOrbitPiece; }
+    } round;
+
     // Export status toast
     std::string exportMsg;
     bool        exportOk = true;
@@ -651,7 +669,7 @@ void SatelliteSim::createSatStats(VulkanContext &ctx)
     pli.pPushConstantRanges = &pcr;
     vkCreatePipelineLayout(ctx.device, &pli, nullptr, &satStatsPipeLayout);
 
-    VkShaderModule mod = ctx.loadShader("shaders/sat_orbit_stats.comp.spv");
+    VkShaderModule mod = ctx.loadShader(phone::active() ? "shaders/sat_orbit_stats_phone.comp.spv" : "shaders/sat_orbit_stats.comp.spv");
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod,
                 "main", nullptr};
@@ -880,7 +898,7 @@ void SatelliteSim::satStatsCollect(VulkanContext &ctx)
             // Append to live rolling tape when recording and sim time moved (or first sample).
             if (st.liveRecording)
             {
-                const glm::dvec3 curObs = glm::normalize(glm::dvec3(obsDir));
+                const glm::dvec3 curObs = glm::length(meta.obs) > 0.5 ? meta.obs : glm::normalize(glm::dvec3(obsDir));
                 const bool movedFar =
                     (st.liveTape.size() > 0) && (glm::length(curObs - st.lastTapeObsDir) > 0.02); // > ~1.1 deg
                 if (movedFar)
@@ -963,6 +981,16 @@ void SatelliteSim::recordSatStats(VkCommandBuffer cmd, VulkanContext &ctx, const
         return;
 
     auto &st = *satStats_;
+    if (st.round.mask)
+    {
+        if (phoneRest() && !satStatsRoundStale())
+        {
+            recordSatStatsRound(cmd, ctx);
+            return;
+        }
+        satStatsRoundDrop();
+    }
+    const int sweepFrom = st.sweepNextDispatch;
     const bool wantLive = satStatsChrome.open || (ctx.frameIndex <= satStatsWantFrame);
     const bool wantSweep = st.sweepRunning && (st.sweepNextDispatch < (int)st.sweepQueue.size());
     if (!wantLive && !wantSweep)
@@ -1071,6 +1099,30 @@ void SatelliteSim::recordSatStats(VkCommandBuffer cmd, VulkanContext &ctx, const
     if (activeMask == 0u)
         return;
 
+    if (phone::active())
+    {
+        const float buildDays = launchDeployEra ? (float)(tNow / 86400.0) : 1e9f; // (GpuSatTypeHeader::buildDays)
+        for (uint32_t s = 0u; s <= hiSlot; ++s)
+            pcBatch[s].enuX.w = 0.0f, paramsBatch[s].meta.z = glm::floatBitsToInt(buildDays);
+    }
+    if (phoneRest())
+    {
+        SatStatsState::Round &q = st.round;
+        q.mask = activeMask, q.at = 0, q.groups = dispatchCount, q.epochT0 = epochT0;
+        q.sweepGen = st.sweepGen, q.taken = st.sweepNextDispatch - sweepFrom;
+        q.rosterGen = phoneNear_.gen, q.bright = brightnessScale, q.mirror = mirrorBoost;
+        q.shown.clear();
+        for (const auto &c : constellations)
+            q.shown.push_back(c.enabled);
+        for (uint32_t s = 0u; s <= hiSlot; ++s)
+        {
+            q.pc[s] = pcBatch[s], q.params[s] = paramsBatch[s], q.meta[s] = satStatsDispatchedS[ctx.frameSlot][s];
+            q.meta[s].obs = obsU;
+        }
+        recordSatStatsRound(cmd, ctx);
+        return;
+    }
+
     const VkDeviceSize paramsBytes = (VkDeviceSize)(hiSlot + 1u) * sizeof(GpuSatStatsParams);
     const VkDeviceSize statsBytes  = (VkDeviceSize)(hiSlot + 1u) * sizeof(GpuSatStatsSlot);
     vkCmdUpdateBuffer(cmd, satStatsParamsBuf, 0, paramsBytes, paramsBatch);
@@ -1103,6 +1155,86 @@ void SatelliteSim::recordSatStats(VkCommandBuffer cmd, VulkanContext &ctx, const
     }
 
     satStatsSlotMaskS[ctx.frameSlot] = activeMask;
+}
+
+// ── A phone's round: the same numbers in short dispatches, a few a frame ─────────────────────
+// (web/MOBILE.md, "Short dispatches".) Each satellite is counted once, by its place in the roster, at the moment the round
+// began. The live slot's first pieces hold the launches' records, which are written anew every frame: all in the first frame.
+void SatelliteSim::recordSatStatsRound(VkCommandBuffer cmd, VulkanContext &ctx)
+{
+    SatStatsState::Round &q = satStats_->round;
+    uint32_t slot[kSatStatsSlots], n = 0u;
+    for (uint32_t s = 0u; s < kSatStatsSlots; ++s)
+        if (q.mask & (1u << s))
+            slot[n++] = s;
+
+    // The orbits' epoch may move meanwhile (a fast clock): the round's moment stays, counted from the new one.
+    const double epochT0 = (double)orbitEpochDay * 86400.0 + orbitEpochSec;
+    const bool moved = epochT0 != q.epochT0;
+    if (moved)
+    {
+        q.epochT0 = epochT0;
+        for (uint32_t k = 0u; k < n; ++k)
+        {
+            const double dT = q.meta[slot[k]].simT - epochT0;
+            q.pc[slot[k]].deltaT = (float)dT;
+            q.params[slot[k]].skyTerms.w = (float)(dT - (double)(float)dT);
+        }
+    }
+    const auto barrier = [&](VkPipelineStageFlags from, VkAccessFlags did) {
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, did, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT};
+        vkCmdPipelineBarrier(cmd, from, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    };
+    if (q.at == 0u || moved)
+    {
+        vkCmdUpdateBuffer(cmd, satStatsParamsBuf, 0, (VkDeviceSize)(slot[n - 1u] + 1u) * sizeof(GpuSatStatsParams), q.params);
+        if (q.at == 0u)
+            vkCmdFillBuffer(cmd, satStatsBuf, 0, (VkDeviceSize)(slot[n - 1u] + 1u) * sizeof(GpuSatStatsSlot), 0u);
+        barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    }
+    else
+        barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT); // (the pieces of the frame before)
+
+    const VkDescriptorSet sets[2] = {orbitDescSet, satStatsDescSet};
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, satStatsPipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, satStatsPipeLayout, 0, 2, sets, 0, nullptr);
+    uint32_t some = q.taken > 0 ? kStatsSweepPieces : kStatsPieces;
+    if (q.at == 0u && slot[0] == 0u)
+        some = std::max(some, (q.groups - activeSatCount / 64u + kOrbitPiece - 1u) / kOrbitPiece);
+    phoneShort_.statsPieces = 0;
+    for (; some > 0u && q.at < q.pieces() * n; --some, ++q.at)
+    {
+        SatOrbitPC &pc = q.pc[slot[q.at / q.pieces()]];
+        const uint32_t to = q.groups - (q.at % q.pieces()) * kOrbitPiece; // (from the roster's end)
+        phonePieces(cmd, satStatsPipeLayout, to, kOrbitPiece, &pc, sizeof(pc), pc.enuX.w, phoneShort_.statsPieces, to > kOrbitPiece ? to - kOrbitPiece : 0u);
+    }
+    phoneCut(cmd);
+    if (q.at < q.pieces() * n)
+        return;
+    for (uint32_t k = 0u; k < n; ++k)
+        satStatsDispatchedS[ctx.frameSlot][slot[k]] = q.meta[slot[k]];
+    satStatsSlotMaskS[ctx.frameSlot] = q.mask;
+    q.mask = 0u;
+    ++phoneShort_.statsRounds;
+}
+
+bool SatelliteSim::satStatsRoundStale() const
+{
+    const SatStatsState::Round &q = satStats_->round;
+    bool same = q.groups == (poolIdx0() + kPoolGpu + 63u) / 64u && q.rosterGen == phoneNear_.gen && q.bright == brightnessScale &&
+                q.mirror == mirrorBoost && (q.taken == 0 || q.sweepGen == satStats_->sweepGen) && q.shown.size() == constellations.size();
+    for (size_t c = 0; same && c < q.shown.size(); ++c)
+        same = q.shown[c] == constellations[c].enabled;
+    return !same;
+}
+
+void SatelliteSim::satStatsRoundDrop()
+{
+    SatStatsState::Round &q = satStats_->round;
+    if (q.sweepGen == satStats_->sweepGen)
+        satStats_->sweepNextDispatch -= q.taken; // (its samples are next again)
+    q.mask = 0u;
+    ++phoneShort_.statsDropped;
 }
 
 // ── Per-constellation live sky readout (used by the Mitigation Lab tab) ──────────────────────
@@ -1326,6 +1458,7 @@ nlohmann::json SatelliteSim::satStatsJson()
     const bool skyGated = (st.magMode == 1);
     j["has_live"] = st.hasLive;
     j["live_gen"] = st.liveGen;
+    j["round_under_way"] = st.round.mask != 0u; // (a phone's)
     j["settings"] = {
         {"mag_mode", skyGated ? "sky_gated" : "physical_v"},
         {"mag_threshold", st.magThresh},
@@ -1351,8 +1484,21 @@ nlohmann::json SatelliteSim::satStatsJson()
     char ubuf[32];
     formatUtcStamp(st.liveSimT, ubuf, sizeof(ubuf), true, false);
     const SliceMetrics m = SatStatsState::evaluateSlot(st.liveSlot, st.magThresh, st.elevIdx, skyGated);
+    // Every number of the slot, for a test (two equal sums, two equal tables): without the eye's, and those (the city's glow moves them).
+    uint64_t sum[2] = {14695981039346656037ull, 14695981039346656037ull};
+    const auto add = [&](int i, const auto &a) {
+        for (uint32_t v : a)
+            sum[i] = (sum[i] ^ v) * 1099511628211ull;
+    };
+    const GpuSatStatsSlot &q = st.liveSlot;
+    add(0, q.totalAboveHoriz), add(0, q.totalSunlit), add(0, q.physPeakFlare), add(0, q.physFluxSum), add(0, q.physFluxBand);
+    add(0, q.physFluxFaintBand), add(0, q.physHist), add(0, q.physOmegaSum);
+    add(1, q.skyPeakFlare), add(1, q.skyHist), add(1, q.skyOmegaSum);
+    char sumHex[40];
+    std::snprintf(sumHex, sizeof(sumHex), "%016llx %016llx", (unsigned long long)sum[0], (unsigned long long)sum[1]);
     j["live"] = {
         {"utc", ubuf},
+        {"t", st.liveSimT}, {"sum", sumHex},
         {"sun_elev_deg", st.liveSunElevDeg},
         {"moon_elev_deg", st.liveMoonElevDeg},
         {"above_horizon", m.aboveHorizon},

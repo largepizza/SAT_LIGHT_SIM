@@ -734,6 +734,8 @@ void SatelliteSim::init(VulkanContext &ctx)
                   kGraphicsPresetNames[(int)from] + " -> " + kGraphicsPresetNames[(int)to]);
     }
 
+    phoneLightModeOnly();
+
     harnessInit(); // docs/HARNESS.md — no-op unless launched with harness flags
     createTerrainProbe(ctx); // harness `probe` (a few KB; the pipeline only runs on request)
     ctx.logVmaStats("init_done");
@@ -9822,7 +9824,15 @@ PointDrawPC SatelliteSim::buildPointDrawPC(VulkanContext &ctx)
     return pc;
 }
 
-void SatelliteSim::recordPrePass(VkCommandBuffer cmd, VulkanContext &ctx, float /*dt*/, uint32_t imgIdx)
+void SatelliteSim::recordPrePass(VkCommandBuffer cmd, VulkanContext &ctx, float dt, uint32_t imgIdx)
+{
+    recordBackground(cmd, ctx, dt, imgIdx);
+    // The blurs and the sky end here and the screen's own pass (the satellites' points are drawn in it) begins a submit: between two
+    // passes this moves no picture out of the GPU's tiles that would not go anyway.
+    phoneCut(cmd);
+}
+
+void SatelliteSim::recordBackground(VkCommandBuffer cmd, VulkanContext &ctx, float /*dt*/, uint32_t imgIdx)
 {
     // The TAA path renders the background here at any render scale (below 100% it upscales); when it
     // does not run, full res draws inline in recordDraw's Pass 1 and a reduced scale takes the
@@ -12116,6 +12126,11 @@ void SatelliteSim::recordFrameReadbacks(VkCommandBuffer cmd, VulkanContext &ctx)
     if (phone::active())
     {
         copy(phoneNear_.args, phoneNear_.rb, 64);
+        if (waterPointsBuf && phoneNear_.args && phoneShort_.waterPieces > 0)
+        {
+            const VkBufferCopy c{0, 64, 16};
+            vkCmdCopyBuffer(cmd, waterPointsBuf, ctx.readbackBuffer(phoneNear_.rb), 1, &c);
+        }
         copy(satOccListBuf, rbSatOcc_, 48);
     }
     if (censusRanS[ctx.frameSlot])
@@ -12952,7 +12967,7 @@ void SatelliteSim::createSatRebake(VulkanContext &ctx)
 
     writeSatRosterDescriptors(ctx); // bindings 0-3
 
-    VkShaderModule mod = ctx.loadShader("shaders/sat_rebake.comp.spv");
+    VkShaderModule mod = ctx.loadShader(phone::active() ? "shaders/sat_rebake_phone.comp.spv" : "shaders/sat_rebake.comp.spv");
     VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     stage.module = mod;
@@ -13000,8 +13015,18 @@ void SatelliteSim::recordSatRebake(VkCommandBuffer cmd)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, satRebakePipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, satRebakePipeLayout, 0, 1, &satRebakeDescSet, 0,
                             nullptr);
-    vkCmdPushConstants(cmd, satRebakePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-    vkCmdDispatch(cmd, (activeSatCount + kPoolGpu + 63) / 64, 1, 1);
+    const uint32_t groups = (activeSatCount + kPoolGpu + 63) / 64;
+    if (phoneRest())
+    {
+        phoneShort_.rebakePieces = 0; // (all of them now: every later pass of this frame counts from the new epoch)
+        phonePieces(cmd, satRebakePipeLayout, groups, kNearPiece, &pc, sizeof(pc), pc.start, phoneShort_.rebakePieces);
+        phoneCut(cmd);
+    }
+    else
+    {
+        vkCmdPushConstants(cmd, satRebakePipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vkCmdDispatch(cmd, groups, 1, 1);
+    }
 
     VkMemoryBarrier kbar{VK_STRUCTURE_TYPE_MEMORY_BARRIER}; // kesslerBuf's records too
     kbar.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;

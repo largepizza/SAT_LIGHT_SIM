@@ -144,11 +144,12 @@ bool SatelliteSim::prepareBootChooser(VulkanContext &ctx, BootChooserSpec &spec)
         {tx(Txt::OptPlanetarium), tx(Txt::ValBootPlanetariumDesc), false},
         {tx(Txt::LblPotatoVeryOldHardware), tx(phone::active() ? Txt::PhBootPotatoDesc : Txt::ValBootPotatoDesc), true},
     };
-    const int rec = deviceRecommendedBootMode(ctx);
+    spec.first = phone::active() ? kBootPlanetarium : kBootFull; // (phoneLightModeOnly)
+    const int rec = std::max(deviceRecommendedBootMode(ctx), spec.first);
     spec.recommendedIdx = rec;
     int def = rec;
     if (bootPeekHasFile && bootPeekPreset >= 0) // a returning player: what they ran last time
-        def = bootModeOf(bootPeekPreset, bootPeekMask);
+        def = std::max(bootModeOf(bootPeekPreset, bootPeekMask), spec.first);
     if (bootPeekCrash)
     { // offer the step down: the last session never reached its clean exit
         def = std::min(def + 1, (int)kBootPotato);
@@ -186,6 +187,16 @@ void SatelliteSim::applyBootChoice(VulkanContext &ctx, bool crashDetected)
     else if (bootChoiceMode == kBootFull && now != kBootFull)
         applyGraphicsPreset(recommendedFullPreset(ctx)); // a full tier already loaded (or Custom) is kept
     Log::line(std::string("boot chooser: running ") + kGraphicsPresetNames[(int)graphicsPreset]);
+}
+
+// A phone has Planetarium and Potato (web/MOBILE.md, "Two modes"): settings saved with another one start in Planetarium. A Custom is
+// what its mask draws, as everywhere (bootModeOf).
+void SatelliteSim::phoneLightModeOnly()
+{
+    if (!phone::active() || harness::active() || bootModeOf((int)graphicsPreset, debugDisableMask) != kBootFull)
+        return;
+    Log::line(std::string("phone: ") + kGraphicsPresetNames[(int)graphicsPreset] + " was saved, Planetarium instead");
+    applyGraphicsPreset(GraphicsPreset::Planetarium);
 }
 
 // The FULL sat_sky.frag is drawn by: the inline sky (no light-tier bit), the low-res prepass (any tier

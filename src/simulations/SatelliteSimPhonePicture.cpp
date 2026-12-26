@@ -538,7 +538,7 @@ void SatelliteSim::createPhoneNear(VulkanContext &ctx)
     PhoneNear &p = phoneNear_;
     ctx.createBuffer(64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.args, p.argsMem);
-    p.rb = ctx.readbackCreate(64, (void **)&p.back, "satNear");
+    p.rb = ctx.readbackCreate(80, (void **)&p.back, "satNear"); // (behind it the water points' draw: their count)
     createPhoneSlots(ctx);
     const char *s = std::getenv("SATLIGHTSIM_ORBIT_SHORT");
     phoneShort_.on = !s || std::atoi(s) != 0;
@@ -732,10 +732,10 @@ static void vkwCut(VkCommandBuffer) {}
 #endif
 
 // `groups` in direct dispatches of at most `piece`, each with a submit to itself; `start` (a field of pc) is the piece's first thread.
-void SatelliteSim::phonePieces(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t groups, uint32_t piece, void *pc, uint32_t bytes, float &start, uint32_t &count)
+void SatelliteSim::phonePieces(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t groups, uint32_t piece, void *pc, uint32_t bytes, float &start, uint32_t &count, uint32_t from)
 {
     vkwApart(cmd, 1);
-    for (uint32_t g = 0; g < groups; g += piece, ++count)
+    for (uint32_t g = from; g < groups; g += piece, ++count)
     {
         start = (float)(g * 64u);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, bytes, pc);

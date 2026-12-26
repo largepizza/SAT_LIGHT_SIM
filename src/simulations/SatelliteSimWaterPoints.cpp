@@ -266,14 +266,25 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
     const VkDescriptorSet sets[2] = {descSet, waterPointsSet};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, waterPointsComp);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, waterPointsPipeLayout, 0, 2, sets, 0, nullptr);
-    const uint32_t piece = phoneRest() ? kWaterPiece : 256u;
-    for (uint32_t g = 0; g < 256u; g += piece, ++phoneShort_.waterPieces) // (a phone's in short pieces: the first group is nPlanets' upper half)
+    // (a phone's in short pieces: the first group is nPlanets' upper half) The 256 groups share the list out evenly, every 16384th entry a
+    // thread, so a piece's share of the groups is its share of the list: no more than kWaterWalk entries. The list's length is known from
+    // some frames ago; right after a jump the most there can be counts instead.
+    uint32_t piece = 256u;
+    if (phoneRest())
+    {
+        waterJump_ = phoneNear_.atOnce != waterAtOnce_ ? 4 : std::max(waterJump_ - 1, 0);
+        waterAtOnce_ = phoneNear_.atOnce;
+        const uint32_t list = std::max(visibleCount + visibleCount / 8u, waterJump_ > 0 ? kWaterMost : 1u);
+        piece = std::clamp(256u * kWaterWalk / list & ~7u, 16u, 128u);
+        phoneShort_.waterWalk = visibleCount * piece / 256u;
+    }
+    for (uint32_t g = 0; g < 256u; g += piece, ++phoneShort_.waterPieces)
     {
         if (g > 0)
             phoneCut(cmd);
         pc.nPlanets = (pc.nPlanets & 0xFFFFu) | g << 16;
         vkCmdPushConstants(cmd, waterPointsPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-        vkCmdDispatch(cmd, piece, 1, 1); // strides over the lists (the satellites' length is GPU-side)
+        vkCmdDispatch(cmd, std::min(piece, 256u - g), 1, 1); // strides over the lists (the satellites' length is GPU-side)
     }
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
