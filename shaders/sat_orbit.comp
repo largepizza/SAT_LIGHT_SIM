@@ -307,7 +307,13 @@ vec3  gStatsLosECI    = vec3(0.0, 0.0, 1.0);
 
 #define EVAL_DELTA_T_LO  statsParams[pc.padMask0].skyTerms.w
 #define EVAL_SCEN_NOW_S  statsParams[pc.padMask0].meta.x
+#ifdef PHONE_PIECES
+#define EVAL_BUILD_DAYS  intBitsToFloat(statsParams[pc.padMask0].meta.z)    // (of the round's moment, SatelliteSimSatStats.cpp)
 #else
+#define EVAL_BUILD_DAYS  buildDays
+#endif
+#else
+#define EVAL_BUILD_DAYS  buildDays
 #define EVAL_DELTA_T_LO  deltaTLo
 #define EVAL_SCEN_NOW_S  scenNowSec
 #endif
@@ -834,8 +840,8 @@ vec2 modelIntensities(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, vec3 s, bool 
             face &= face - 1u;
             SatLobe L = lobes[first + base + k];
             vec3 n = pickFrame(L.group, F0, F1, F2, F3) * L.normalT;
-            if (sunLit)   I.x += lobeIntensityAt(n, L, sunS, o, buildDays, gUnfoldP);
-            if (earthLit) I.y += lobeEarthIntensityAt(n, L, e, ey, earthS, o, buildDays, gUnfoldP);
+            if (sunLit)   I.x += lobeIntensityAt(n, L, sunS, o, EVAL_BUILD_DAYS, gUnfoldP);
+            if (earthLit) I.y += lobeEarthIntensityAt(n, L, e, ey, earthS, o, EVAL_BUILD_DAYS, gUnfoldP);
         }
     }
     return I;
@@ -1790,6 +1796,9 @@ void main()
 void main()
 {
     uint i = gl_GlobalInvocationID.x;
+#ifdef PHONE_PIECES
+    i += uint(pc.enuX.w);       // where this piece of the round begins (SatelliteSim::phonePieces)
+#endif
     if (i >= pc.satCount) return;
 
     SatVisible rec;

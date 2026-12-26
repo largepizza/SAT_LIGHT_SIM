@@ -589,11 +589,15 @@ the app, Android's "Disable HW overlays" on, which makes the fault come far ofte
 **The passes behind them** (`phoneRest`, `phoneCut`). With the above in place the S22 was lost once in ordinary play (2 km over a city at night, 178 s in): every
 piece had come back, and the first submit not done held `kessler_fireballs`, 16 dispatches of the city's lamps, both flare draws, `glare_cluster`, `water_points`, the glare
 and a blur. Which of them stood is not known. So what adds to the visible list or reads it has a submit without the others,
-but for the points themselves (`sat_point`, a draw in the screen's pass):
+but for the points themselves (below):
 
 - the lamps: a dispatch each, at most 96 groups of 256 (`kCityPiece`; a dispatch of up to 91 took 2.3 - 3.9 ms on the S22 with an empty submit's 1 - 4 in it), and
   fewer, larger blocks of cells (`phoneCityBlocks`: a dispatch more is worth 30 groups, not 12);
-- `glare_cluster` in one piece of 256 groups of 64, `water_points` in two of 128 (`-DPHONE_PIECES`: the first group is in the push constants);
+- `glare_cluster` in one piece of 256 groups of 64, `water_points` in pieces of at most 128 (`-DPHONE_PIECES`: the first group is in the push constants).
+  Its 16,384 threads step through the visible list between them, so a piece's share of the groups is its share of the list, and the pieces follow the list's length: 25,000 entries each
+  (`kWaterWalk`), by the count some frames old and an eighth more; for four frames after a list made at once, by the longest there is (`kWaterMost`, 210,000). Entries in the list where
+  the pass runs (below 40 km at night), sea level / 35 km: equator 154,920 / 205,946, 30 deg 137,747 / 176,574, 45 deg 118,877 / 154,459, 55 deg 101,774 / 136,381, 70 deg 94,597 / 117,317:
+  2 - 11 pieces, 18,000 - 22,000 entries each. `glare_cluster` walks the whole list in its one piece: little work an entry;
 - the flares' draw, the glare's and the water points' draw: a submit each. The last two share a target, which is stored and read again between them (`vkwCut`
   in a render pass).
 - `kessler_fireballs` stays, in the submit before the lamps: it is one group without a loop, and what it draws on a phone is not Kessler's but the launches'
@@ -601,9 +605,23 @@ but for the points themselves (`sat_point`, a draw in the screen's pass):
 - `SATLIGHTSIM_REST_SHORT=0` in the address or `gpu short rest=0`: together, as before. `state.satellites.rest` = [on, pieces of the lamps, of `glare_cluster`, of
   `water_points`]. A submit costs the S22 about 0.45 ms, and there are 19 - 28 of them where one was (2 km over San Francisco, Tokyo and Milan: 13 - 21 for the lamps).
 
-**Still long over storage buffers on a phone** (1,388,617 satellites), each in one dispatch: `sat_orbit_stats` (the Statistics window: the whole roster, 23,700 groups, up to
-five times a frame while it is open) and `sat_rebake` (21,700 groups at a start away from the roster's date and whenever the date moves 7 days). With Low or more chosen in the
-settings the clouds' march is dispatched indirectly (`cv2TileBuf`, `cv2RayBuf`); the two modes of the start screen have none.
+**The points' draw** (`sat_point`, which reads the visible list) is inside the screen's own pass. A submit ends right before that pass (`recordPrePass`), so
+the blurs and the sky are not in the points' submit; between two passes that costs no memory traffic, only the submit. With the points in the pass stay
+the restored background, the stars, the planets and the flares' composite. To cut them off too the pass would have to end and begin again, twice: colour and depth of the
+whole screen written out and read back, 8 bytes a pixel each way (81 MB a frame at 1080 x 2340), for two draws of three vertices and some thousand stars. Not done.
+
+**The statistics and the rebake.**
+
+- `sat_orbit_stats` (the Statistics window, 23,700 groups: every record, not the list) is **a round over several frames** (`recordSatStatsRound`): 4 pieces of 512 groups a frame,
+  8 while a sweep runs; 47 for the live table, so a new one every 12 frames. Everything the shader is told is frozen at the round's first frame
+  (`SatStatsState::Round`; the build date too, `EVAL_BUILD_DAYS`), each satellite is counted once by its place in the roster, and the readback waits for the last piece: the
+  window never sees part of a round or two mixed. The launches' records are written anew each frame; they are the first pieces, all in the first frame. If a
+  fast clock moves the orbits' epoch meanwhile, the round's moment is counted from the new epoch. Other satellites, a constellation switched on or off or another brightness
+  begin the round anew (a sweep's samples with it). A finished table is the old one bit for bit: `satstats` -> `live.sum`.
+- `sat_rebake` (21,700 groups when the date has moved 7 days) runs in pieces of 2048 in **one** frame: every pass after it counts from the new epoch.
+- `state.satellites.stats_rounds` = [rounds complete, begun anew, their pieces in the last frame that had some, the last rebake's pieces]. `gpu short rest=0`: both in one dispatch, as before.
+
+Low, Medium, High and Ultra dispatch the clouds' march indirectly (`cv2TileBuf`, `cv2RayBuf`), and no phone has been cured of that.
 
 ## The ground
 
