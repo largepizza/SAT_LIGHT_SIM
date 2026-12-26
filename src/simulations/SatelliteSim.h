@@ -5920,7 +5920,7 @@ private:
         VkPipeline tail = VK_NULL_HANDLE;
         VkPipelineLayout tailLayout = VK_NULL_HANDLE;
     } phoneList_;
-    static constexpr uint32_t kDrawWalk = 65536, kTailWalk = 262144; // (the tail writes two words an entry and does nothing else)
+    static constexpr uint32_t kDrawWalk = 65536, kTailWalk = 131072; // (the tail's: as many as a piece of sat_near, timed on the S22)
     void createPhoneListTail(VulkanContext &ctx);
     void phoneListTail(VkCommandBuffer cmd, VulkanContext &ctx);
     void phoneListDraw(VkCommandBuffer cmd, bool cuts);

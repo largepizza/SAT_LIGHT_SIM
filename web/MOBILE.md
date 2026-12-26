@@ -678,7 +678,7 @@ whole screen written out and read back, 8 bytes a pixel each way (81 MB a frame 
 | `sat_rebake` | the roster | 131,072 |
 | `sat_orbit_census` (while Missions > Reflectors is open) | the mirrors | 5,000 (79 groups) |
 | `flare_source`, `glare`, `sat_point`: direct draws | the visible list | 65,536 a draw, six vertices an entry |
-| `phone_list_tail` | what an earlier, longer list left behind the end | 262,144 (two words written an entry, nothing else) |
+| `phone_list_tail` | what an earlier, longer list left behind the end | 131,072 (two words written an entry, nothing else) |
 | a tap's copy of the list | the visible list | all of it, 36 bytes an entry (7 MB at 206,000) |
 
 `kessler_fireballs` and `city_sprites` add to the list and do not walk it. The passes of the satellites' shadows on themselves (`sat_occlusion_*`) do not run on a phone, nor do `sat_slots` (a test's) and photo
