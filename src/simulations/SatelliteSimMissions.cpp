@@ -274,7 +274,7 @@ bool SatelliteSim::missionsWatch(const std::string &what, std::string &msg)
     // 2026-11-22). A twilight launch among the next ones is watched at lift-off there, like any other.
     if (what == "twilight" && !launchPlumesDrawn())
     {
-        msg = tx(Txt::TipTierNeedPlumes);
+        msg = tx(phone::active() ? Txt::PhNoPlumes : Txt::TipTierNeedPlumes);
         return false;
     }
     return launchWatchKey(m->key, ((m->twilight || what == "twilight") && launchPlumesDrawn()) ? kWatchTwilightS : kWatchLiftoffS, msg);
@@ -481,7 +481,7 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                                                           .layoutDirection = CLAY_LEFT_TO_RIGHT}})
                 {
                     // (the pinned twilight row's Watch is the plume: disabled with its reason where none is drawn)
-                    const char *twWhy = (id == 100 && !launchPlumesDrawn()) ? tx(Txt::TipTierNeedPlumes) : nullptr;
+                    const char *twWhy = (id == 100 && !launchPlumesDrawn()) ? tx(phone::active() ? Txt::PhNoPlumes : Txt::TipTierNeedPlumes) : nullptr;
                     if (uiButton(inp, ui, "MsWatch", id, tx(Txt::BtnWatch),
                                  twWhy ? twWhy : ((m.twilight || id == 100) && launchPlumesDrawn()) ? tx(Txt::TipItsExhaustHighUpLitBy)
                                             : tx(Txt::TipTheRocketLiftingOffFromBeside), false, twWhy == nullptr))

@@ -734,6 +734,8 @@ void SatelliteSim::init(VulkanContext &ctx)
                   kGraphicsPresetNames[(int)from] + " -> " + kGraphicsPresetNames[(int)to]);
     }
 
+    phoneLightModeOnly();
+
     harnessInit(); // docs/HARNESS.md — no-op unless launched with harness flags
     createTerrainProbe(ctx); // harness `probe` (a few KB; the pipeline only runs on request)
     ctx.logVmaStats("init_done");

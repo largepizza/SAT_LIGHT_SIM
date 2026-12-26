@@ -57,6 +57,14 @@ The same phone with this branch at df583f9b, `?earthtest=1&trace=1`, log `phone_
   1.7-1.8 s in Planetarium, one after 180 s at 180-600 ms, each on a frame of about 2 s. The frame's cost is the open problem.
 - The log says a few times that two bindings share a sampler but the app binds two different ones: not looked into.
 
+## Two modes
+
+A phone has **Planetarium** and **Potato**, on the start screen and in Settings > Display. Until 2026-12-25 both offered the rest as well: "Full graphics" was the start screen's first card
+and started Low (`recommendedFullPreset`), the settings had all six. What that gave: another round of shaders to compile while Planetarium runs on, the clouds at 25% of the screen's
+resolution (40-50% with the automatic scale off), and their indirect dispatches. Now `BootChooserSpec::first` leaves the first card out (the numbers stay: `pick=1` is Planetarium), the settings'
+row has two, and settings saved with another mode start in Planetarium (`phoneLightModeOnly`). The texts that said "choose Low or higher" say that the
+phone version has no clouds or plumes. The harness still sets any (`preset Low`), and `SATLIGHTSIM_PHONE` on a PC does too.
+
 ## The interface
 
 `SatelliteSimPhoneUI.cpp`, in place of the corner panels, the popups and the selection's panel; the hooks in
@@ -621,7 +629,7 @@ whole screen written out and read back, 8 bytes a pixel each way (81 MB a frame 
 - `sat_rebake` (21,700 groups when the date has moved 7 days) runs in pieces of 2048 in **one** frame: every pass after it counts from the new epoch.
 - `state.satellites.stats_rounds` = [rounds complete, begun anew, their pieces in the last frame that had some, the last rebake's pieces]. `gpu short rest=0`: both in one dispatch, as before.
 
-Low, Medium, High and Ultra dispatch the clouds' march indirectly (`cv2TileBuf`, `cv2RayBuf`), and no phone has been cured of that.
+Low, Medium, High and Ultra dispatch the clouds' march indirectly (`cv2TileBuf`, `cv2RayBuf`), and no phone has been cured of that: a phone is not offered them ("Two modes").
 
 ## The ground
 

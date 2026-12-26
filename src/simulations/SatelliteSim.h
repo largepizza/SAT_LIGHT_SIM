@@ -7950,7 +7950,7 @@ private:
     const char *tierNeedReason(uint32_t needs) const
     {
         if ((needs & kNeedClouds) && cloudsV2Off())
-            return tx(Txt::TipTierNeedClouds);
+            return tx(phone::active() ? Txt::PhNoClouds : Txt::TipTierNeedClouds);
         if ((needs & kNeedAurora) && (debugDisableMask & 32u) != 0u)
             return tx(Txt::TipTierNeedAurora);
         if ((needs & kNeedEclipse) && potatoSkyOn())
@@ -11670,6 +11670,7 @@ private:
     int deviceRecommendedBootMode(VulkanContext &ctx) const; // 0 Full / 1 Planetarium / 2 Potato — see the .cpp
     GraphicsPreset recommendedFullPreset(VulkanContext &ctx) const;
     void applyBootChoice(VulkanContext &ctx, bool crashDetected);
+    void phoneLightModeOnly();
     bool fullSkyNeeded() const;
     void ensureFullSkyPipelines(VulkanContext &ctx);
 #ifdef __EMSCRIPTEN__
