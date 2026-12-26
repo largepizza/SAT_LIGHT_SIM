@@ -13164,15 +13164,20 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
     if (ctx.framesInFlight <= 1)
         return false; // (one frame in flight: the update in place drains nothing anyway)
     struct Pair { VkDescriptorSet *set; VkDescriptorSetLayout layout; uint32_t first, count; };
-    // The sets writeSatRosterDescriptors writes, with every binding of their layouts (descSet: 1..12).
+    // The sets writeSatRosterDescriptors writes, with every binding of their layouts (descSet: 1..12). Every count below
+    // comes from this table: a written one, left at 10 over 8 rows, crashed at the pool's first growth in the Fury (16,384 records).
     const Pair pairs[] = {{&descSet, descLayout, 1, 12},
                           {&orbitDescSet, orbitDescLayout, 0, 12},
                           {&occDescSet, occDescLayout, 0, 8},
                           {&satRebakeDescSet, satRebakeDescLayout, 0, 4},
-                          {&citySpriteDescSet, citySpriteDescLayout, 0, 9},
+                          {&citySpriteDescSet, citySpriteDescLayout, 0, 10},
                           {&kFireDescSet, kFireDescLayout, 0, 5},
                           {&phoneNear_.set, phoneNear_.layout, 0, 4},    // (a phone's only, and the next)
                           {&phoneSlots_.set, phoneSlots_.layout, 0, 7}};
+    constexpr uint32_t kSets = (uint32_t)std::size(pairs);
+    uint32_t nBind = 0;
+    for (const Pair &p : pairs)
+        nBind += p.count;
     // Old pools whose sets no frame in flight can still use (retired at least framesInFlight + 1 frames ago).
     for (size_t i = 0; i < rosterSetPoolsOld.size();)
         if (rosterSetPoolsOld[i].second + ctx.framesInFlight + 1 < kRetireFrame)
@@ -13182,19 +13187,20 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
         }
         else
             ++i;
-    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 88},
-                                  {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8},
-                                  {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 8}};
+    // (room for every binding in each type the layouts use: which is which they alone know)
+    const VkDescriptorPoolSize ps[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nBind},
+                                       {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nBind},
+                                       {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nBind}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pi.poolSizeCount = 3;
+    pi.poolSizeCount = (uint32_t)std::size(ps);
     pi.pPoolSizes = ps;
-    pi.maxSets = 10;
+    pi.maxSets = kSets;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     if (vkCreateDescriptorPool(ctx.device, &pi, nullptr, &pool) != VK_SUCCESS)
         return false;
-    VkDescriptorSet fresh[10] = {};
+    VkDescriptorSet fresh[kSets] = {};
     std::vector<VkCopyDescriptorSet> copies;
-    for (int k = 0; k < 10; ++k)
+    for (uint32_t k = 0; k < kSets; ++k)
     {
         if (*pairs[k].set == VK_NULL_HANDLE)
             continue;
@@ -13212,7 +13218,7 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
     }
     // Copying FROM a set a pending command buffer uses is allowed (only the destination must not be in use).
     vkUpdateDescriptorSets(ctx.device, 0, nullptr, (uint32_t)copies.size(), copies.data());
-    for (int k = 0; k < 10; ++k)
+    for (uint32_t k = 0; k < kSets; ++k)
         if (fresh[k] != VK_NULL_HANDLE)
             *pairs[k].set = fresh[k];
     if (rosterSetPool != VK_NULL_HANDLE)
@@ -14554,7 +14560,7 @@ void SatelliteSim::createCitySprites(VulkanContext &ctx)
         {6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}}; // the lights water mirrors
+        {9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}}; // the lights water mirrors (one more: swapSatRosterDescriptors' table too)
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.bindingCount = 10;
     li.pBindings = b;
