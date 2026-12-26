@@ -2974,6 +2974,17 @@ void SatMeshRenderer::recordBloom(VkCommandBuffer cmd, uint32_t targetW, uint32_
         return;
     VkViewport vp{0.0f, 0.0f, (float)targetW, (float)targetH, 0.0f, 1.0f};
     VkRect2D sc{{0, 0}, {targetW, targetH}};
+    if (gbufWindowed_)
+    { // (a phone: where the models are lit; the image is empty elsewhere, and a texel reads the s x s pixels at its place x s)
+        const uint32_t s = std::max(1u, (uint32_t)((float)sceneW / (float)targetW + 0.5f));
+        const uint32_t x0 = std::min((uint32_t)sceneRectLit.offset.x / s, targetW), y0 = std::min((uint32_t)sceneRectLit.offset.y / s, targetH);
+        // (the last texels read the last pixels again: out to the edge with a rectangle that touches it)
+        const uint32_t rx = (uint32_t)sceneRectLit.offset.x + sceneRectLit.extent.width, ry = (uint32_t)sceneRectLit.offset.y + sceneRectLit.extent.height;
+        const uint32_t x1 = rx >= sceneW ? targetW : std::min((rx + s - 1) / s, targetW), y1 = ry >= sceneH ? targetH : std::min((ry + s - 1) / s, targetH);
+        if (x1 <= x0 || y1 <= y0)
+            return;
+        sc = {{(int32_t)x0, (int32_t)y0}, {x1 - x0, y1 - y0}};
+    }
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &sc);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomPipe);

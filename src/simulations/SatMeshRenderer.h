@@ -352,6 +352,8 @@ public:
     uint32_t accelLastScene() const { return accelSceneUsed; }
     glm::uvec4 gbufWindow() const { return {gbufX, gbufY, gbufW, gbufH}; } // where on the screen, and its size
     uint32_t gbufBuilds() const { return gbufBuilds_; }
+    bool sceneInView() const { return sceneLit; } // the last recordScene drew models that touch the picture
+    void sceneNone() { sceneRectLit = {}, sceneLit = false; } // a frame without recordScene: nothing to light
     void setGbufWindow(bool on) { gbufWindowOff_ = !on; } // (phones; off = the whole screen)
 
 private:

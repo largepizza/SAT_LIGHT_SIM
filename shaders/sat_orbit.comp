@@ -138,7 +138,7 @@ layout(set = 0, binding = 5) readonly buffer SatTypeBuf {
     uint    occSelectedSatIdx;// selected satellite index (always queued for exact GPU parity)
     vec4    occViewR;         // the view (ENU): right / tan of its half width; w = the flux from which a satellite counts wherever it is
     vec4    occViewU;         // up / tan of its half height; w > 0: the view's image in level water counts too (its slack)
-    vec4    occViewF;         // forward; w = 0: no view test
+    vec4    occViewF;         // forward; w = 0: no view test. (SAT_NEAR, w > 1.5: a phone's picture, pictureHas)
     vec2    earthLut[EARTH_LUT_L * EARTH_LUT_C];
     vec4    earthShA[EARTH_LUT_L * EARTH_LUT_C];
     vec4    earthShB[EARTH_LUT_L * EARTH_LUT_C];
@@ -919,6 +919,16 @@ float orbitPhase(float u0, float n, float dtHi, float dtLo)
     return mod(u, TWO_PI);
 }
 
+#ifdef SAT_NEAR
+// Between the picture's four sides, or near them (r: ENU, m)? occViewR / U: right and up x the cosine of the half angle, its sine in w;
+// occViewF: forward, 2 + the rad to spare. And 60 km: a model beside the eye, a formation drawn at its first member.
+bool pictureHas(vec3 r, float range)
+{
+    float f = dot(r, occViewF.xyz), room = (occViewF.w - 2.0) * range + 60000.0;
+    return abs(dot(r, occViewR.xyz)) <= f * occViewR.w + room && abs(dot(r, occViewU.xyz)) <= f * occViewU.w + room;
+}
+#endif
+
 // Is d (ENU) on the screen, or close to it? (15% and ~2 deg round it: the edge of a glare; or its mirror image in water)
 bool occInView(vec3 d)
 {
@@ -1197,6 +1207,13 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
     // (An elevation angle — asin of dotUp/range — used to be computed here purely so sat_flare.comp
     // could re-run the horizon cull on it. That cull now lives only above, so it's gone.)
     float range = sqrt(lenSq);
+#ifdef SAT_NEAR
+    // A phone: what cannot come into the picture ends here, before its light is worked out (SatelliteSim::phoneViewHeader says when
+    // nothing else counts). Not the mirrors that light the ground, nor the selected satellite and the one the camera rides.
+    if (occViewF.w > 1.5 && i != occSelectedSatIdx && !(nearExactCount > 0u && nearSat[0] == i) &&
+        !pictureHas(vec3(dot(relPos, pc.enuX.xyz), dot(relPos, pc.enuY.xyz), dotUp), range) && (orb.constIdx & 0x40000000u) == 0u)
+        return false;
+#endif
 
     // ── Attitude vectors ──────────────────────────────────────────────────────
     vec3 satNadir = -normalize(satECI);

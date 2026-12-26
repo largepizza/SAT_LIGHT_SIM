@@ -254,7 +254,7 @@ own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A 
 - **A wait sleeps** until the browser says the work is done; it does not spin. After 5 s it logs "waiting for the GPU for N s now".
 - **The report**: "frames:" every 10 s while the page logs (`phoneReport`): median and worst frame, GPU, wait, own work, the
   sections that cost most, render size, memory, minutes since the start; which composite, the flames' and the engine lights' share of the screen,
-  satellites, models and their share, pieces of the ground. In the browser also the submits a frame and the eight kinds of submits the
+  satellites (the visible list's length: those near the picture, or all over the horizon where `view_list`'s last number is 0), models and their share (0 with none in the picture), pieces of the ground. In the browser also the submits a frame and the eight kinds of submits the
   GPU spent most on (named by their first and last pass: ms a frame, how many a frame), and the middle time of one whose work never changes at one
   picture size (`flare_blur_two`, alone in its submit): if that one grows, the phone's clock has dropped. A submit's time runs from the end of the one
   before it to its own, as the browser tells it (`vkw_spent`, `flight.h`). The browser may tell of several in one moment; the first then has the
@@ -332,7 +332,7 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   it as near as they like), a narrow field, a meteor or a rocket's light that is quick. Filmed on a PC frame by frame (540 x 974 for 360 x 649 of the page), rest forced on and off: from the sea at 30 frames a second points lag
   0.2 px (90 in 100), at 15 frames 0.2 (99 in 100: 0.55); in a turn of 10 degrees a second over San Francisco at night the same number of points in every frame and no difference; with a field of 10 degrees 1.6 px;
   a satellite crossing an eye at 550 km goes 7.8 0 7.3 0 px instead of 3.8 3.7 3.5 3.5. The last two are what the rest now waits for. `SATLIGHTSIM_SECOND_FRAME` in the address / `gpu short second=`: 0 never, -1 over budget
-  only (default), 1 with time to spare too, 2 even where it shows.
+  only (default), 1 with time to spare too, 2 even where it shows. Potato rests too (it has one size, so it is the only thing it can give), and a selected satellite does not hold it off; one the eye rides does.
 - **Field of view**: the setting is the SHORTER side's. A turn of the phone keeps the focal length in pixels, so nothing
   changes size; upright, the long side shows more. Every view that sets `camera.fovYDeg` goes through `viewFov()`.
 - **Shaders without the clouds** (`-DSKY_NO_CLOUDS`, `skyNoClouds()`): the big sky, the half-size composite. The same picture (block means
@@ -380,6 +380,34 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   That number holds the city light sprites too, of which a phone draws 1 in 2.3 (above) and Potato none: at night compare with
   `set clouds.city_sprite_gain 0`, and some seconds after a jump, when the launches' trains are in. Los Angeles at night so: 89,325 on a
   phone and in the desktop browser, the same in each constellation; with the sprites 103,656 and 126,729.
+- **Of that list, those that can come into the picture** (`sat_view.comp`, `phoneViewDispatch`): from 730 km up the near list holds 390,000 satellites wherever the eye
+  looks, and a third of them or fewer come into the picture. The second list is by place alone, against the picture's four sides at 1.35 of its half width and height (a glare is
+  drawn out to 1.3), with room for the view to turn 0.12 rad and the eye and the satellites to go 60 km against each other, or ten frames of the present motion if that is
+  more. The next one is made when 40% of the room is spent. It is used once its length is back, as every list here; until then, and whenever the
+  view has gone further than the room (a jump of the view, the place or the clock, another selection), the orbit pass takes the near list. So nothing comes in late.
+  `sat_orbit.comp -DSAT_NEAR` asks the same of each satellite and launch record itself (`pictureHas`, `phoneViewHeader`), before it works out its light: on a frame without the list
+  the visible list, and with it the photometry, the draws and the glare, is still the short one. The test on the bit in `constIdx`, not on the type's groups:
+  that read made the whole pass 35% slower on a 3070 Ti.
+  - In every list, seen or not: mirrors that light the ground (`kGpuEverywhereBit`: beams, the city light under them), the selected satellite and the one the eye rides,
+    a dead formation's members (they drift from their law), and what is within 60 km (a model beside the eye reaches in from outside).
+  - Not used where a satellite out of the picture shows: at night below 40 km the sea mirrors all of the sky (`water_points.comp`: a wave leans a glint by twice its slope, so nearly
+    everything can stand in some picture), under the big sky (`sat_sky.frag` takes the glow and the glints of all) and with part occlusion or the culls' knockout on.
+  - What counts satellites has passes of its own (the Statistics window, the site census). `satellites.visible_count` is shorter now: not a number for the old and new way.
+  - `phoneListLook` takes a new list, or a picture that turned over 0.01 rad in eight frames, as "the last length says nothing": the draws then go as far as the orbit pass was asked.
+  - `gpu short view=0` / `SATLIGHTSIM_ORBIT_VIEW=0`: as before; `2`: the test in the pass alone. `state.satellites.view_list` = [mode, list in use or -1, satellites in it, lists made,
+    frames with one, without, the pass's own test on].
+  - Checked with the clock standing or going in fixed steps (`time add`), the first frame after a turn of 40 and 180 degrees, a zoom, a roll, ten days, 1,700 km; a drag, a roll and a
+    pinch frame by frame, x60 with a turn, a climb: the same satellites in both pictures, the same beams. What differs are city lights (the temporal resolve) and, after a leap of the clock,
+    launch records, which differ between two runs of the old way as well (their writing has a time budget).
+  - A 3070 Ti, native, 1947 x 1080, ms a frame, the near list / this (three runs each, within 0.02):
+
+    | View | all of the GPU | the orbit pass | photometry, bloom, glare's grid | submits (Chrome) |
+    |---|---|---|---|---|
+    | 160 m from a Starmind, 730 km up | 1.59 / 1.10 | 0.68 / 0.28 | 0.18 / 0.10 | 48 / 34 |
+    | 730 km, no model | 1.43 / 1.02 | 0.59 / 0.26 | 0.12 / 0.04 | 43 / 25 |
+    | 5 km by day | 0.71 / 0.50 | 0.37 / 0.19 | 0.04 / 0.01 | |
+    | 5 km at night over the coast | 0.96 / 0.96 | the near list, for the sea | | |
+    | Potato, 418 km | 0.89 / 0.59 | 0.44 / 0.21 | 0.10 / 0.04 | |
 - **The haze volume is 80 columns wide** there (`SKY_AP_COLS`, `skyApCols()`; 160 elsewhere, and where the grid goes round the whole
   horizon). Nine views: no pixel more than 4 of 255 off but for the city lights' twinkle.
 - **Streamed ground** is rebaked into its levels one WHOLE level a frame, the coarsest first (`recordTerrainClip`,
@@ -460,8 +488,12 @@ phone never compiled; undo with `knockout -<name>`.
 - **The search for bright spots on the models** (`glare_find.comp`, `SatelliteSimPhoneGlints.cpp`) reads the models' lit picture, 16 bytes a pixel,
   40 MB on an S22's whole screen, on every frame that draws any model, a pad's tower of a few pixels too. A phone reads that same window of it
   (`-DGLARE_WINDOW`): its first pixel is a multiple of 8, so the 4 x 4 blocks and their rounded sums are the same ones.
+  The models' bloom (`recordBloom`, 16 reads of the same picture a texel) is cut to the lit rectangle on a phone as well.
   `env=SATLIGHTSIM_PHONE_GLINTS=0` or `gpu models glints=whole` is the whole screen; `glints=check` does both and compares every sum.
   On a 3070 Ti at 1600x738 it saves 0.02 of 0.03 ms, and nothing when a model fills the screen.
+- **After a model** its lighting went on over its last place until the targets were let go, 10 s later, and a model beside or behind the view kept the composite, the bloom and the
+  search for glints going: a frame without one in the picture now has none of them (`sceneNone`, `sceneInView`). (The desktop keeps the first; the picture is the same.) With no model near there is no shadow
+  map, no probe and a G-buffer of 1 x 1.
 - **A very bright star's neighbours** (`glareSpikeWeight`, in `glare.vert` and `glare_mesh_scene.vert`) are up to some 600 buffer reads one after another
   in one vertex: 0.1 ms on a 3070 Ti whenever a burning engine or a Sun glint is in view, whatever the size of the picture. It is a wait, not
   work for many threads. The browser does it six times a star (a point is two triangles there), side by side. Left as it is.
@@ -759,7 +791,8 @@ The sky's own share is 2 - 6 submits (1 - 3 ms): the upscaling, the sky, the blu
 | Pass | Walks | Most in one dispatch or draw |
 |---|---|---|
 | `sat_near` | the roster | 131,072 (2048 groups) |
-| `sat_orbit_near` | the near list, or the roster; the launch records | 32,768 (512) |
+| `sat_view` | the near list | 131,072 (2048) |
+| `sat_orbit_near` | the list of those in the picture, the near list or the roster; the launch records | 32,768 (512) |
 | `sat_flare` | the visible list | 65,536 (1024) |
 | `glare_cluster` | the visible list | 65,536 |
 | `water_points` | the visible list, 2048 stars, the lamps for the water | 25,000 |
