@@ -23,7 +23,8 @@ void main()
     vec2  m = (textureLod(fineM, uv, 0.0).rg + textureLod(wideM, w, 0.0).rg) / l.a;
     float T = exp(-l.a), a = 1.0 - T;
     vec3  c = max(skyAgX(l.rgb * (a / l.a * cv2.expo)) - skyAgX(vec3(0.0)), vec3(0.0));
-    float stays = T + clamp(m.x, 0.0, 1.0) * a;
+    // What it takes of the light behind: two thirds of what it scatters goes on forward. What comes from in front stays.
+    float stays = mix(exp(-0.35 * l.a), 1.0, clamp(m.x, 0.0, 1.0));
     // (light added to a bright sky adds less: the curve's shoulder)
     outColor = vec4(c, stays * (1.0 - 0.6 * dot(c, vec3(0.2126, 0.7152, 0.0722))));
     gl_FragDepth = sceneDepthFromDistance(max(m.y, 0.0) * 1e5);

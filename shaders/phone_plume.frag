@@ -2,7 +2,8 @@
 // A piece of a launch's trail (SatelliteSimPhonePlumes.cpp): a round column between two ends of their own radius, whose optical depth
 // along the ray has a closed form. Neighbours share their ends, and the parts of the ray they take add up to one: no
 // beads. All pieces are added; phone_plume_lay.frag lays the sum over the picture.
-// Out: 0 rgb the light x the optical depth, a the optical depth; 1 r what stays of the sky x it, g the distance x it (100 km).
+// A piece wider than high is round in a space stretched along its up: the ray is stretched alike.
+// Out: 0 rgb the light x the optical depth, a the optical depth; 1 r the share of the sky in front x it, g the distance x it (100 km).
 #include "phone_plume.glsl"
 layout(location = 0) in vec3 vDir;
 layout(location = 1) flat in int vPiece;
@@ -20,8 +21,12 @@ float erfA(float x)
 void main()
 {
     vec4  P0 = pieces[vPiece].p0, P1 = pieces[vPiece].p1, k = pieces[vPiece].k, b = pieces[vPiece].b, h = pieces[vPiece].h;
+    vec4  fl = pieces[vPiece].flat_;
     vec3  dir = normalize(vDir);
-    float T = texelFetch(sceneDepthTex, ivec2(gl_FragCoord.xy * pc.size.zw), 0).r;
+    dir += fl.xyz * ((fl.w - 1.0) * dot(dir, fl.xyz));
+    float str = length(dir);
+    dir /= str;
+    float T = texelFetch(sceneDepthTex, ivec2(gl_FragCoord.xy * pc.size.zw), 0).r * str;
     vec3  off, across;      // from the axis to the ray where they pass; along the ray, across the axis
     float t, u, s, sa, lam, part;
     vec2  uv;
@@ -86,6 +91,7 @@ void main()
     float tau = mid * prof * part;
     float cut = 0.7071 * sa / s;
     tau *= (0.5 + 0.5 * erfA((T - t) * cut)) * (0.5 + 0.5 * erfA(t * cut));   // up to the ground, from the eye on
+    tau *= fl.w / str;
     tau *= mix(1.0, max(1.0 + 2.2 * (n - 0.5) * bil, 0.1), min(bil, 1.0));
     if (!(tau > 1e-6)) discard;
     tau = min(tau, 60.0);
@@ -97,7 +103,7 @@ void main()
     float x = 1.8 * tau, ms = 0.075 * (1.0 - exp(-0.6 * x)) + 0.17 * (1.0 - exp(-0.25 * x * x));
     vec4  c = mix(pieces[vPiece].c0, pieces[vPiece].c1, u), i = mix(pieces[vPiece].i0, pieces[vPiece].i1, u);
     vec3  light = c.rgb * ((1.0 + ms * c.w) * shade) + i.rgb * ((0.0795775 + ms) * mix(shade, 1.0, 0.5));
-    float at = T < 2.0e7 ? 0.9 * min(max(t, 0.0), T) : max(t, 0.0);
+    float at = (T < 2.0e7 ? 0.9 * min(max(t, 0.0), T) : max(t, 0.0)) / str;
     outLight = vec4(min(light * tau, vec3(3.0e4)), tau);
     outMore = vec2(i.w * tau, min(at * 1e-5, 500.0) * tau);
 }

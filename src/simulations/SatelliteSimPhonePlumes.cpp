@@ -158,7 +158,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
         const PhoneTrail::Parcel *of;
         double area = 0.0, len = 0.0; // of the piece before it
         glm::vec4 light, round;       // Piece::c0, i0
-        double thin = 1.0, hollow = 0.0, streak = 0.0, billow = 0.0;
+        double thin = 1.0, flat = 1.0, hollow = 0.0, streak = 0.0, billow = 0.0;
         glm::dvec3 rel;
     };
     static std::vector<PhoneTrail::State> ps;
@@ -200,12 +200,12 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                 I += glm::dvec3(lights[i].ia) * (0.6 * (double)k.of->albedo * lights[i].c.w * (1.0 - ss(0.36 * R2, R2, r2)) /
                                                  (r2 + k.sig * k.sig + (double)lights[i].ia.w * lights[i].ia.w));
         }
-        // What of the sky behind stays: the light it scatters on toward the eye, and what the air in front of it gives (by day the sky's blue, by night its glow).
+        // How much of the sky's light comes from in front of it (by day the blue, by night the glow): that stays.
         const double front = (1.0 - seen) / std::max(1.0 - std::pow(10.0, -0.4 * atmExtinctionMag(eye, dir, 0.0, kExt)), 0.02);
         // The eye inside it: thinner round itself. High up at night, exhaust the Sun does not reach would only be a hole in the lit one behind it.
-        k.cond *= mixd(0.1, 1.0, ss(1.3, 3.0, range / k.sig)) *
+        k.cond *= mixd(0.1, 1.0, ss(1.3, 3.0, glm::length(k.rel + ((k.flat - 1.0) * glm::dot(k.rel, C / r)) * (C / r)) / k.sig)) *
                   mixd(1.0, 0.08 + 0.92 * ss(0.0, 0.1, shade * tr.y), (1.0 - dayness) * ss(25000.0, 50000.0, h));
-        k.round = glm::vec4(glm::vec3(I * seen), (float)(1.0 - (1.0 - 0.85 * (double)k.of->albedo) * (1.0 - glm::clamp(front, 0.0, 1.0))));
+        k.round = glm::vec4(glm::vec3(I * seen), (float)glm::clamp(front, 0.0, 1.0));
     };
 
     // Is a ball behind the Earth?
@@ -242,7 +242,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
     const double expo = skyExposure(), stepOf = mixd(0.00005, 0.0006, dayness);
     const auto least = [&](const Knot &k) { // (the light it adds, and what it takes of the sky behind)
         const double L = expo * std::max({(double)k.light.x + 0.08 * k.round.x, (double)k.light.y + 0.08 * k.round.y, (double)k.light.z + 0.08 * k.round.z});
-        return 1.0 / std::clamp(L / stepOf + (1.0 - k.round.w) / mixd(0.01, 0.0015, dayness), 1.0, 2e5);
+        return 1.0 / std::clamp(L / stepOf + 0.35 * (1.0 - k.round.w) / mixd(0.01, 0.0015, dayness), 1.0, 2e5);
     };
     // How far out a piece can be seen, in sigmas, from its optical depth over the least
     const auto reachOf = [](double x) { return glm::clamp(std::sqrt(2.0 * std::log(std::max(x, 1.01))), 1.0, 4.4); };
@@ -275,11 +275,16 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                 {
                     Knot &k = kn[i];
                     k.rel = k.c - eye;
+                    const double h = glm::length(k.c) - kR;
+                    const bool ascentVac = k.of->stage == 1 && !k.of->ground && !k.of->turb && k.of->t0 < w.t2;
+                    // Old exhaust high up lies in layers (SatelliteSimPlumeShell.cpp's heights of them), but for the bell while its streaks show.
+                    const double jelly = ascentVac ? ss(100000.0, 110000.0, h) * (1.0 - ss(0.7 * streakEnd, streakEnd, k.age)) : 0.0;
+                    const double low = glm::clamp(k.sig, 2600.0, 18000.0), layer = ss(60000.0, 80000.0, h) * ss(150.0, 540.0, k.age);
+                    const double high = mixd(mixd(low, glm::clamp(k.sig, 3200.0, 5500.0), layer), glm::clamp(k.sig, 4500.0, 30000.0), ss(92000.0, 108000.0, h));
+                    k.flat = std::pow(std::max(k.sig / high, 1.0), ss(38000.0, 58000.0, h) * ss(75.0, 180.0, k.age) * (1.0 - jelly));
                     const double was = k.cond;
                     lit(k);
                     k.thin = was > 0.0 ? k.cond / was : 1.0;
-                    const double h = glm::length(k.c) - kR;
-                    const bool ascentVac = k.of->stage == 1 && !k.of->ground && !k.of->turb && k.of->t0 < w.t2;
                     k.hollow = ss(55000.0, 75000.0, h) * ss(1200.0, 3000.0, k.sig) * std::max(0.6 * ss(0.3, 2.0, k.sweep), 0.9 * ss(90000.0, 140000.0, h)) *
                                (1.0 - ss(60.0, 240.0, k.age));
                     k.streak = ascentVac ? ss(95000.0, 140000.0, h) * (1.0 - ss(0.35 * (double)launchStreakLengthS, streakEnd, k.age)) * std::min(1.0, (double)launchStreakBright) * ss(2.0, 7.0, k.sig / (texel * glm::length(k.rel))) : 0.0;
@@ -312,13 +317,23 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                     // (end-on the column is the piece's length: seen from there it reaches further out)
                     const glm::dvec3 view = glm::normalize(a.rel + b.rel);
                     const double sine = std::max(glm::length(glm::cross(view, ax)), 0.05);
-                    const double xa = la / (2.5 * sa * sine) / least(a), xb = lb / (2.5 * sb * sine) / least(b);
+                    const double flat = std::sqrt(a.flat * b.flat);
+                    const glm::dvec3 upP = glm::normalize(a.c + b.c);
+                    const double cu = glm::dot(view, upP), fs = flat / std::sqrt(1.0 + (flat * flat - 1.0) * cu * cu);
+                    const double xa = fs * la / (2.5 * sa * sine) / least(a), xb = fs * lb / (2.5 * sb * sine) / least(b);
                     if (std::max(xa, xb) < 1.0)
                         continue;
                     const double ra = std::max(reachOf(xa), a.hollow > 0.02 ? 2.0 : 0.0), rb = std::max(reachOf(xb), b.hollow > 0.02 ? 2.0 : 0.0);
                     Got g;
-                    if (place(q, ra, rb, g))
-                        out.push_back(q), got.push_back(g);
+                    if (!place(q, ra, rb, g))
+                        continue;
+                    const glm::dvec3 U = toEnu(upP), A = toEnu(a.rel), B = toEnu(b.rel);
+                    const glm::dvec3 A1 = A + ((flat - 1.0) * glm::dot(A, U)) * U, B1 = B + ((flat - 1.0) * glm::dot(B, U)) * U;
+                    q.p0 = glm::vec4(glm::vec3(A1), q.p0.w), q.p1 = glm::vec4(glm::vec3(B1), q.p1.w);
+                    const float shorter = (float)(b.len / std::max(glm::length(B1 - A1), 1.0)); // (the same exhaust on the stretched length)
+                    q.k.x *= shorter, q.k.y *= shorter;
+                    q.flat = glm::vec4(glm::vec3(U), (float)flat);
+                    out.push_back(q), got.push_back(g);
                 }
                 kn.resize(first);
             };
@@ -454,6 +469,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                 const double seed = launch::hash01(w.seed ^ (uint64_t)i, 7, 3);
                 q.k = glm::vec4((float)area, (float)area, (float)seed, (float)seed);
                 q.b = glm::vec4(1.0f, 0.0f, 0.0f, -1.0f);
+                q.flat = glm::vec4(0.0f, 0.0f, 1.0f, 1.0f);
                 const float bil = (float)((double)launchPlumeBillows * (P.turb ? 1.4 : 1.0));
                 q.h = glm::vec4(0.0f, 0.0f, bil, bil);
                 Got g;
@@ -479,7 +495,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                     tSun += past(sunL), tUp += past(glm::vec3(0.0f, 0.0f, 1.0f));
                 }
                 // (half of what a droplet scatters goes on forward: it thins slower than the straight beam, and never to black)
-                const float fs = 0.12f + 0.88f * std::exp(-0.22f * tSun), fu = 0.3f + 0.7f * std::exp(-0.12f * tUp);
+                const float fs = 0.12f + 0.88f * std::exp(-0.4f * tSun), fu = 0.3f + 0.7f * std::exp(-0.2f * tUp);
                 q.c0 = q.c1 = glm::vec4(glm::vec3(q.c0) * fs, q.c0.w);
                 q.i0 = q.i1 = glm::vec4(glm::vec3(q.i0) * fu, q.i0.w);
             }
@@ -548,7 +564,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
     p.rect = {{px0, py0}, {(uint32_t)std::max(px1 - px0, 1), (uint32_t)std::max(py1 - py0, 1)}};
     p.ready = px1 > px0 && py1 > py0 && out.size() <= PhonePlumes::kMost;
     for (const PhonePlumes::Piece &q : out) // (nothing broken reaches a draw)
-        for (int i = 0; i < 44; ++i)
+        for (int i = 0; i < 48; ++i)
             if (!std::isfinite((&q.p0.x)[i]))
                 p.ready = false;
     p.planMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - clock0).count();

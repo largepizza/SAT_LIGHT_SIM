@@ -77,15 +77,16 @@ struct SatelliteSim::PhonePlumes
 
     struct Piece // phone_plume.vert / .frag (std430)
     {
-        glm::vec4 p0, p1;      // the ends from the eye (ENU, m), w the radius there (1 sigma, m)
+        glm::vec4 p0, p1;      // the ends from the eye (ENU, m; stretched by flat.w along flat.xyz), w the radius there (1 sigma, m)
         glm::vec4 c0, c1;      // sunlight it scatters toward the eye a unit of optical depth; w x the multiple scattering's share
         glm::vec4 i0, i1;      // light from all round (sky, engines); w how much of what is behind stays, however thick it is
         glm::vec4 k;           // the ends' cross-section a metre (m^2/m; a puff: the whole, in x), the ends' place along the trail (m)
         glm::vec4 b;           // a direction across it; w streaks (0: none), < 0: a puff
         glm::vec4 h;           // the ends' share in a hollow shell, the ends' billows
+        glm::vec4 flat;        // old exhaust high up spreads sideways: its up, and how many times wider than high it is
         glm::vec4 q0, q1;      // the quad: its ends on the picture (tangents) and half-widths there (q0.w < 0: all of the picture); seed
     };
-    static_assert(sizeof(Piece) == 176);
+    static_assert(sizeof(Piece) == 192);
     std::vector<Piece> pieces; // the fine picture's first
     uint32_t fine = 0;         // how many of them
     float cover = 0.0f;        // screens they cover, summed
