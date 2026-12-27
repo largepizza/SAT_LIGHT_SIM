@@ -84,6 +84,9 @@ phone version has no clouds or plumes. The harness still sets any (`preset Low`)
 - **The stick and the climb, boost, gyroscope buttons** (`phoneHolds`) own their fingers (`touchOwn`), beside a finger that looks.
   What a finger holds is decided once, where it lands, against the controls as they were last drawn, and **the controls stand
   still while one is held**: moved from under a thumb, the stick read a push nobody made. Flying does not call the bar back.
+- **The boost button is 0.4 of the boost key** (climb x4, stick x2.5; `touchBoost`): 110 km up after 4 s from the ground, 76 km after 2 s
+  with the key. The owner approved the speed on test pages whose clock ran at a third to a half of real time (a fixed 1/60 s a frame,
+  up to site_n13); a harness page needs `args=--fixed-dt%2C0` to play in real time.
 - **A selection made while flying shows as the name at the top only**, no sheet: its peek would lift the controls. A tap there opens it.
 - **At rest** the time bar and the menu button fade 5 s after the last touch. A tap on empty sky closes the sheet, else
   hides or brings back everything: whoever picks in the sky calls `phoneSkyTap(picked)`. It goes by how the bar stood when the

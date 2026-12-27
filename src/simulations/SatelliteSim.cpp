@@ -1756,7 +1756,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         if (boost)
             fineMoveToggled = false;
         bool fine = fineMoveToggled; // latched by KB_MOVE_FINE (dispatchKeyAction), not held
-        float speed = boost ? 0.5f : fine ? 0.005f
+        // The phone's boost button: 0.4 of the key's (climb x4, the stick x2.5). The owner approved its speed on a page whose
+        // clock ran at a third to a half of real time; at the key's, a climb from the ground is at the 100,000 km limit in 5 s.
+        const float touchBoost = touch.boost ? 0.4f : 1.0f;
+        float speed = boost ? 0.5f * touchBoost : fine ? 0.005f
                                           : 0.08f; // boost = fast, fine = slow, default = normal
         // The speed follows the height above the ground at every height (review 6): "Move speed" x height
         // per second (at least 3 m/s), boost x6.25 and fine x1/16 of it. A fixed ~510 km/s crossed a cloud
@@ -1869,7 +1872,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             // keeps the climb out of the ground from crawling (10 m/s at 1x).
             float rate = std::max(moveSpeedPerHeight, 0.01f) * (10.0f + moveAgl * 0.5f);
             if (boost)
-                rate *= 10.0f;
+                rate *= 10.0f * touchBoost;
             if (fine)
                 rate *= 0.1f;
             // The offset is a height above SEA level and the eye sits at max(ground, offset): an
