@@ -278,7 +278,7 @@ const oneCopy = async () => {
       const caps = () => { try { return FS.readdir('/run/out/captures'); } catch (e) { return []; } };
       for (let i = 0; i < 200; i++) {
         const c = caps(), has = new Set(c);
-        if (c.every(f => !f.endsWith('.json') || /\.(state|layout)\.json$/.test(f) || has.has(f.replace(/json$/, 'png')))) break;
+        if (c.every(f => !f.endsWith('.json') || /\.(state|layout|followlog)\.json$/.test(f) || has.has(f.replace(/json$/, 'png')))) break;
         await sleep(50);
       }
       await sleep(50);
