@@ -23,7 +23,10 @@ layout(set = 0, binding = 7) uniform sampler2D sceneDepthTex;
 layout(std430, set = 0, binding = 8) readonly buffer BlueNoise { uint blueNoise[1024]; };   // 64x64, 8-bit ranks
 layout(set = 0, binding = 9, rgba16f)  uniform writeonly image2D outA;
 layout(set = 0, binding = 10, rgba16f) uniform writeonly image2D outB;
-layout(set = 0, binding = 11, std140) uniform CloudsV2Tone { layout(offset = 1776) vec4 tone; } cv2;
+layout(set = 0, binding = 12) uniform sampler3D mesoTex;
+#define CV2_PARAMS_BINDING 11
+#define CV2_PARAMS_ONLY
+#include "clouds_v2.glsl"
 #include "sky_agx.glsl"
 
 vec3  lutMu(int row, float mu) { return textureLod(lutTex, vec2(potatoUOfMu(mu), (float(row) + 0.5) / 32.0), 0.0).rgb; }
@@ -44,29 +47,66 @@ vec3 airT(float t, float h)
     return exp(-t * (pcl.beta.rgb * airMean(pcl.eye.x, h, 8000.0) + vec3(1.1 * pcl.beta.w * airMean(pcl.eye.x, h, 1200.0))));
 }
 
-// The low clouds' density (0..1) where the map says c, z metres over the base; lob the lobes there (about -0.3 .. 0.3).
-float body(vec4 c, float z, float H, float lob)
+// The low clouds' density (0..1) z metres over the base of the column c, by the desktop's own rules (cv2FieldLow, without storms,
+// showers, the anvil's fibres and the fine erosion, whose mean is in c.x): lobes that carry the edge in and out, large ones and
+// turrets on tall clouds, round bubbles along the edge. q: the place in the clouds' frame from the sea level under the eye (m).
+float body(vec4 c, vec3 q, vec3 up, float z, float fp, float lodAdd)
 {
-    float up = smoothstep(0.05, 0.45, z / H);
-    float mh = (1.0 - z / H) * mix(6.0, 2.6, c.w);
-    float me = c.x * mix(1.0, 1.2, c.w);
-    float k  = max(0.35 - abs(me - mh), 0.0) * (1.0 / 0.35);
-    float m  = min(me, mh) - k * k * 0.0875;                                  // (a round shoulder)
-    m += lob * pcl.look.z * mix(0.35, 1.0, up) * mix(0.35, 1.0, c.w);
-    return clamp(m * mix(2.0, 2.8, c.w), 0.0, 1.0) * smoothstep(0.0, 50.0, z);
-}
-float lobes(vec3 p, float fp, float lodAdd)
-{
-    vec3  q = vec3(dot(pcl.shp[0].xyz, p), dot(pcl.shp[1].xyz, p), dot(pcl.shp[2].xyz, p));
-    vec3  o = vec3(pcl.shp[0].w, pcl.shp[1].w, pcl.shp[2].w);
-    float lod = log2(max(fp * 128.0 * length(pcl.shp[0].xyz), 1.0)) + lodAdd;
-    vec4  s = textureLod(billowTex, q + o, lod);
-    float n = 0.9 * (s.r - 0.5) + 0.8 * (s.g - 0.45);
-    if (fp < 60.0) {                                                          // (the small lobes on the large, near by)
-        vec4 f = textureLod(billowTex, (q + o) * 4.0 + vec3(0.37, 0.61, 0.13), lod + 2.0);
-        n += (0.45 * (f.r - 0.5) + 0.35 * (f.g - 0.45)) * (1.0 - smoothstep(20.0, 60.0, fp));
+    float H = max(1000.0 * c.z, 100.0), cv = c.w, fl = 1.0 - c.w, zeta = z / H;
+    float m0 = min(c.x, 1.0) - pclProf(c, zeta), e = clamp(c.x + 0.3, 0.0, 1.0);
+    float hp = pclHeap(c), zm = mix(0.55, 0.12, hp), vC = max(zeta - zm, 0.0) / (1.0 - zm), uD = clamp((zeta - 0.3) / 0.7, 0.0, 1.0);
+    float liftK  = 2.0 * mix(1.2, 0.5, hp) * min(vC, 1.3) / (1.0 - zm) * min(900.0 / H, 0.7) * cv + fl * 10.0 * uD * (1.0 - uD) * min(600.0 / H, 0.6);
+    float fpFade = mix(1.0, 0.3, smoothstep(100.0, 800.0, fp));
+    float lobeK  = mix(cv2.form.x * (1.0 + 2.0 * fl), 2.5 * mix(cv2.farLight.z, cv2.farLight.w, smoothstep(0.2, 0.9, zeta)), cv) * fpFade;
+    float lobeKL = lobeK * mix(0.4 + 0.6 * smoothstep(0.0, 0.25, e), 1.0, fl) * (1.0 + liftK);
+    float big    = 0.7 * smoothstep(1200.0, 3500.0, H) * cv;
+    float aRamp  = mix(clamp(1.2 * H, 150.0, 700.0), 250.0, fl);
+    float ramp   = smoothstep(0.0, aRamp, z);
+    float A      = lobeKL * mix(max(0.05, cv2.cu.y * max(cv, 0.5 * fl)), 1.0, ramp);
+    float Ash    = cv2.cu.y * 1.5 * e * fpFade * cv * (1.0 - smoothstep(300.0, 1200.0, H));
+    float tur    = cv2.cu3.x * cv * fpFade * 0.5 * (1.0 + liftK) * smoothstep(250.0, 900.0, H);
+    float bub    = min(cv * fpFade * (1.0 + liftK) * smoothstep(60.0, 400.0, H), 1.0) * cv2.cu5.x * (1.0 - smoothstep(150.0, 1000.0, fp));
+
+    vec3  vS = q + up * max(clamp(0.35 * H, 60.0, 400.0) * cv * cv2.cu.y - z, 0.0);
+    vec3  rA = cv2.shapeRotA[0].xyz * vS.x + cv2.shapeRotA[1].xyz * vS.y + cv2.shapeRotA[2].xyz * vS.z;
+    float lod = log2(max(fp * 128.0 * cv2.anchorShape.w, 1.0)) + lodAdd;
+    vec4  s  = textureLod(billowTex, cv2.anchorShapeA.xyz + rA * cv2.anchorShape.w, lod);
+    float lb = s.g * 0.6 + s.b * 0.25 + s.a * 0.15 - 0.47, tu = 0.0;
+    if (big > 0.02 || tur > 0.02 || bub > 0.02) {
+        // (the large lobes, stretched upward and pushed about by the small)
+        vec3  rT = rA - (cv2.shapeRotA[0].xyz * up.x + cv2.shapeRotA[1].xyz * up.y + cv2.shapeRotA[2].xyz * up.z) * (cv2.cu3.y * z)
+                 + (s.gba - vec3(0.45, 0.45, 0.5)) * (4.0 * cv2.ciHu2.z);
+        vec3  u2 = (cv2.anchorStormA.xyz + rT * cv2.anchorStorm.w) * 2.0;
+        vec4  s2 = textureLod(billowTex, u2, max(log2(max(fp * 256.0 * cv2.anchorStorm.w, 1.0)), 0.0));
+        float ls = s2.g * 0.6 + s2.b * 0.25 + s2.a * 0.15 - 0.47;
+        ls += cv2.cu3.w * max(ls, 0.0) * 1.5;
+        lb = mix(lb, 2.5 * ls + cv2.cu.w * lb * (0.35 + 1.3 * clamp(ls + 0.12, 0.0, 0.5)), big);
+        tu = tur * 2.5 * ls;
+        if (bub > 0.02) {
+            float gB = bub * (1.0 - fract(cv2.cu5.w) * (1.0 - smoothstep(0.0, max(0.4 * H, 150.0), z)));
+            float sd = 1.2 * (s2.r - 0.5), sh = 0.45 * cv2.cu5.z * (1.0 - smoothstep(80.0, 400.0, fp));
+            if (sh > 0.0) {
+                float sf = 0.9 * cv2.cu5.z * (textureLod(billowTex, u2 * 4.0 + vec3(0.41, 0.17, 0.73), max(log2(max(fp * 1024.0 * cv2.anchorStorm.w, 1.0)) + lodAdd, 0.0)).r - 0.5);
+                sd *= mix(1.0, smoothstep(250.0, 1800.0, H), floor(cv2.cu5.w) * 0.001);
+                sd  = min(max(sf, sd - sh), sd + sh);
+            }
+            m0 = (m0 + gB * sd * (2.0 * cv2.cu5.y)) / (1.0 + gB);
+        }
     }
-    return n;
+    float mE = m0, gb = 1.0 - smoothstep(0.0, 80.0, z);
+    float m  = m0 + (A + Ash) * lb * 2.0 + tu * mix(0.3, 1.0, ramp) - 0.3 * gb * gb;
+    m = mix(m, max(m, mE), cv2.ciHu2.y * smoothstep(0.0, 0.25, mE));
+    float k = mix(1.0, mix(1.0, cv2.cu4.y, 1.0 - smoothstep(60.0, 600.0, fp)) / clamp(c.x + 0.3, 0.3, 1.0), cv) * cv2.form.w * 1.25;
+    return clamp(m * k, 0.0, 1.0) * smoothstep(0.0, 60.0, z);
+}
+// What the map's texels are too coarse for: the cells' own field at the ray's footprint less what the texel holds of it (in e's units).
+float finer(vec3 q, float fp, float tx, float cv)
+{
+    vec3  u  = cv2.cellA.xyz + (cv2.shapeRotA[0].xyz * q.x + cv2.shapeRotA[1].xyz * q.y + cv2.shapeRotA[2].xyz * q.z) * cv2.anchorCell.w;
+    float k  = 128.0 * cv2.anchorCell.w;
+    vec4  a  = textureLod(mesoTex, u, log2(max(fp * k, 1.0))), b = textureLod(mesoTex, u, log2(max(tx * k, 1.0)));
+    float cu = 0.68 * (sqrt(a.g) - sqrt(b.g)), st = 0.3 * (a.a - b.a) + 0.2 * (a.g - b.g);
+    return mix(st, cu, cv) / 0.55;
 }
 
 void main()
@@ -116,39 +156,59 @@ void main()
     vec3  cSun = vec3(0.0), cUp = vec3(0.0), cDn = vec3(0.0), cMoon = vec3(0.0);
     bool  lit = false;
     if (t1 > t0 + 1.0) {
-        float span = t1 - t0;
-        float dtMax = max(span / 7.0, 60.0), t = t0, last = 0.0;
-        float tv = 0.0;                                                       // the optical depth so far
-        bool  in_ = false;
-        [[dont_unroll]] for (int i = 0; i < 72; ++i) {
-            // A stride that grows with the distance, a third of it inside a cloud.
-            float dt = min(clamp(span * (1.0 / 26.0), 35.0 + 0.022 * t, 35.0 + 0.075 * t), dtMax);
-            if (in_) dt *= 0.34;
-            if (i == 0) t += dt * bn; else t += dt;
+        float span = t1 - t0, dtMax = max(span / 7.0, 60.0), t = t0;
+        // The walk: 0 outside (long strides), 1 near a cloud (a third of one), 2 closing in on its edge between lo and hi, 3 inside
+        // (a stride of one optical depth). One density a turn, whatever the state.
+        int   mode = 0, left = 0;
+        float lo = t0, hi = t0, tv = 0.0, dt = 0.0;
+        [[dont_unroll]] for (int i = 0; i < 80; ++i) {
+            float big = min(clamp(span * (1.0 / 26.0), 35.0 + 0.022 * t, 35.0 + 0.075 * t), dtMax), fine = 0.34 * big;
+            if (i == 0) t += big * bn;
             if (t > t1) break;
             vec3  p  = vec3(dir.xy * t, dir.z * t + eyeH);
             float h  = pclHeight(p), fp = pixA * t;
-            vec4  at;
+            vec4  at, c = vec4(-4.0, 0.0, 1.0, 0.0);
             float hash = fract(bn + 0.7548777 * float(i));
-            if (!pclFind(p, fp, hash, at)) { in_ = false; continue; }
-            vec4  c  = textureLod(pclCol, at.xyz, 0.0);
-            float base = 1000.0 * c.y, H = max(1000.0 * c.z, 100.0), z = h - base;
-            if (c.x < -0.9 || z < 0.0 || z > H * 1.45) { in_ = false; continue; }
-            if (!in_) { in_ = true; t -= dt * 0.66; dt *= 0.34; continue; }   // (back to where the stride may have passed the edge)
-            float lod = 0.5 * log2(max(dt * 0.004, 1.0));
-            float lob = lobes(p, fp, lod);
-            float d  = body(c, z, H, lob);
-            if (d <= 0.002) continue;
+            if (mode >= 2) hash = bn;
+            bool  ok = pclFind(p, fp, hash, at);
+            if (ok) c = textureLod(pclCol, at.xyz, 0.0);
+            float H = max(1000.0 * c.z, 100.0), z = h - 1000.0 * c.y;
+            vec3  up = normalize(vec3(p.xy, kPclR + p.z));
             int   l  = int(at.w + 0.5);
-            float ext = mix(pcl.look.x, pcl.look.y, c.w), sig = d * ext;
-            // Where a texel holds many cells its cloud is a share of it, not a thin one: 1 - e^-tau of the column is that share.
-            float farK = 0.0;
-            if (l >= 2) farK = c.w;
-            float fr = clamp(c.x, 0.0, 1.0);
-            sig = mix(sig, -log(1.0 - 0.97 * fr) / H, farK);
+            ok = ok && c.x > -1.2 && z > 0.0 && z < H * 1.5;
+            if (ok && l > 0) {
+                // (on the sphere at sea level: where the cells are read)
+                vec3 pG = vec3(up.xy, -dot(up.xy, up.xy) / (1.0 + up.z)) * kPclR;
+                c.x += finer(vec3(dot(pcl.shp[0].xyz, pG), dot(pcl.shp[1].xyz, pG), dot(pcl.shp[2].xyz, pG)), max(fp, 60.0), pclTexel(l), c.w);
+            }
+            ok = ok && c.x > -0.6;
+            float d = 0.0, sig = 0.0, fr = 0.0, farK = 0.0, ext = 0.0, lod = 0.5 * log2(max(fine * 0.004, 1.0));
+            vec3  uq = vec3(dot(pcl.shp[0].xyz, up), dot(pcl.shp[1].xyz, up), dot(pcl.shp[2].xyz, up));
+            if (ok) {
+                if (mode == 0) { mode = 1; t = max(t - 0.66 * big, t0); lo = t; if (i > 0) continue; }   // (back to where the stride may have passed the edge)
+                ext  = mix(pcl.look.x, pcl.look.y, c.w) * (1.0 + 2.0 * cv2.cu4.x * pow(z * 0.001, 0.6667));
+                farK = c.w * smoothstep(500.0, 2000.0, fp);
+                fr   = pclShare(c, fp);
+                if (farK < 0.99) d = body(c, vec3(dot(pcl.shp[0].xyz, p), dot(pcl.shp[1].xyz, p), dot(pcl.shp[2].xyz, p)), uq, z, fp, lod);
+                // Where a pixel holds many cells its cloud is a share of it, not a thin one: 1 - e^-tau of the column is that share.
+                sig = mix(d * ext, z < H ? -log(1.0 - 0.97 * fr) / H : 0.0, farK);
+            }
+            if (mode == 2) {
+                if (sig * fine > 0.3) hi = t; else lo = t;
+                --left;
+                if (left > 0) t = 0.5 * (lo + hi); else { t = hi; mode = 3; }
+                continue;
+            }
+            if (sig <= 1e-6) {
+                lo = t;
+                if (ok) { mode = 1; t += fine; } else { mode = 0; t += big; }
+                continue;
+            }
+            if (mode == 1 && sig * fine > 1.0 && t - lo > 20.0) { hi = t; left = 3; mode = 2; t = 0.5 * (lo + hi); continue; }
+            mode = 3;
+            dt = min(fine, max(1.0 / sig, 12.0 + 0.002 * t));
             if (!lit) {
                 lit = true;
-                vec3 up = normalize(vec3(p.xy, kPclR + p.z));
                 float muS = dot(up, pcl.sun.xyz);
                 cSun  = lutMu(0, muS);
                 cUp   = lutMu(2, muS);
@@ -163,20 +223,20 @@ void main()
             if (fp < 250.0) {
                 float s1 = 60.0 + 0.12 * H;
                 vec3  p1 = p + key * s1;
-                float d1 = body(c, z + max(key.z, 0.0) * s1, H, lobes(p1, max(fp, 30.0), lod + 0.5));
+                float d1 = body(c, vec3(dot(pcl.shp[0].xyz, p1), dot(pcl.shp[1].xyz, p1), dot(pcl.shp[2].xyz, p1)), uq, z + max(key.z, 0.0) * s1, max(fp, 30.0), lod + 0.5);
                 od = 0.75 * od + ext * s1 * d1 * 1.4;
             }
-            od = mix(od, (1.0 - hf) * ext * H * fr, farK * 0.5);
+            // (a share of a pixel: the light reaches as deep into its cells as the view does)
+            od = mix(od, -log(1.0 - min((1.0 - T) / max(fr, 0.05), 0.95)) * max(-dot(dir, up), 0.3) / max(dot(up, key), 0.15), farK);
             float hV = 1.0 - exp(-0.45 * tv);
             vec3  phK = lutPh(cosK, od);
             vec3  S;
-            float above = ext * H * (1.0 - hf) * 0.5, av = 1.0 / (1.0 + 0.066 * above);
+            float tU = mix(0.6 * d * ext * max(H - z, 0.0), od * 0.5, farK), aD = 1.0 / (1.0 + 0.11 * tU), hue = mix(aD, 1.0, cv2.shade.x);
+            float aU = mix(0.7, 1.0, hf) * aD * mix(1.0, exp(-150.0 * d * ext), 0.3 * (1.0 - farK)), aL = (1.0 - hf) * (0.3 + 0.7 * aD);
             if (pcl.key.w > 0.5) S = cSun * (phK.x + phK.y * hV);
-            else {
-                S = cMoon * (phK.x + phK.y * hV);
-            }
-            S += cUp * (mix(0.7, 1.0, hf) * av) + cDn * ((1.0 - hf) * (0.3 + 0.7 * av)) + nightL * (mix(0.7, 1.0, hf) * av + 0.35 * (1.0 - hf));
-            S += cityL * (textureLod(pclUp, at.xyz, 0.0).z * exp(-2.0 * hf));
+            else S = cMoon * (phK.x + phK.y * hV);
+            S += mix(vec3(dot(cUp, vec3(0.2126, 0.7152, 0.0722))), cUp, hue) * aU + mix(vec3(dot(cDn, vec3(0.2126, 0.7152, 0.0722))), cDn, hue) * aL + nightL * (aU + 0.35 * aL);
+            S += cityL * (textureLod(pclUp, at.xyz, 0.0).z * 1.8 * exp(-3.0 * hf));
             float dTau = sig * dt, tr = exp(-dTau);
             L    += S * (T * (1.0 - tr));
             tSum += t * T * (1.0 - tr);
@@ -184,6 +244,8 @@ void main()
             T    *= tr;
             tv   += dTau;
             if (T < 0.015) { T = 0.0; break; }
+            lo = t;
+            t += dt;
         }
     }
     float tC = wSum > 1e-5 ? tSum / wSum : 0.0;
@@ -205,14 +267,13 @@ void main()
     vec3  C = vec3(0.0);                                                       // display light x cover
     if (T < 0.999) {
         vec3  aT = airT(tC, 2000.0);
-        float k  = dot(aT, vec3(0.2126, 0.7152, 0.0722));
-        C = mix(haze, skyAgX(L / (1.0 - T) * (aT / max(k, 1e-3))), k) * (1.0 - T);
+        C = mix(haze, skyAgX(L / (1.0 - T)), aT) * (1.0 - T);
     }
 
     // ── The middle and the high layer ────────────────────────────────────────
     float Tup = 1.0;
-    [[dont_unroll]] for (int k = 0; k < 2; ++k) {
-        float hL = k == 0 ? 4300.0 : 9300.0;
+    [[dont_unroll]] for (int k = 0; k < 3; ++k) {
+        float hL = k == 0 ? 2150.0 : (k == 1 ? 4300.0 : 9300.0);
         float cL = (eyeH - hL) * (2.0 * kPclR + eyeH + hL), dL = bz * bz - cL;
         if (dL <= 0.0) continue;
         float s = sqrt(dL), t = cL > 0.0 ? -bz - s : -bz + s;
@@ -221,16 +282,15 @@ void main()
         float mu = max(abs(dot(dir, up)), 0.03);
         vec4  at;
         if (!pclFind(p, pixA * t / sqrt(mu), bn, at)) continue;
-        vec2  tr = textureLod(pclUp, at.xyz, 0.0).xy;
-        float tau = -log(max(k == 0 ? tr.x : tr.y, 0.004)) / max(mu, 0.12);
+        vec4  tr = textureLod(pclUp, at.xyz, 0.0);
+        float tau = -log(max(k == 0 ? tr.w : (k == 1 ? tr.x : tr.y), 0.004)) / max(mu, 0.12);
         if (tau < 0.004) continue;
         float muS = dot(up, pcl.sun.xyz), Tl = exp(-tau);
-        vec3  lit3 = lutMu(k, muS) + lutMu(4, dot(up, pcl.moon.xyz)) * (pcl.key.w > 0.5 ? 0.0 : 1.0);
+        vec3  lit3 = lutMu(k == 2 ? 1 : 0, muS) + lutMu(4, dot(up, pcl.moon.xyz)) * (pcl.key.w > 0.5 ? 0.0 : 1.0);
         vec3  ph = lutPh(cosK, 0.3 * tau);
-        vec3  S  = lit3 * (k == 0 ? ph.x + 0.5 * ph.y : ph.z) + lutMu(2, muS) + nightL;
+        vec3  S  = lit3 * (k < 2 ? ph.x + 0.5 * ph.y : ph.z) + lutMu(2, muS) + nightL;
         vec3  aT = airT(t, hL);
-        float kA = dot(aT, vec3(0.2126, 0.7152, 0.0722));
-        vec3  D  = mix(haze, skyAgX(S * (aT / max(kA, 1e-3))), kA) * (1.0 - Tl);
+        vec3  D  = mix(haze, skyAgX(S), aT) * (1.0 - Tl);
         if (t < tC || wSum <= 1e-5) { C = D + Tl * C; }                         // (in front of the low clouds)
         else C += T * Tup * D;
         Tup *= Tl;
@@ -251,7 +311,7 @@ void main()
             if (muS > 0.0 && pclFind(p1, pixA * tEnd, 0.0, a1)) {
                 float sun = exp(kPclOd * log(max(textureLod(pclLight, a1.xyz, 0.0).x, 0.002)) * 0.35);
                 float k = dot(airT(tEnd, 0.0), vec3(0.2126, 0.7152, 0.0722));
-                shade = 1.0 - pcl.jit.z * (1.0 - sun) * k * smoothstep(0.0, 0.12, muS);
+                shade = 1.0 - pcl.jit.z * (1.0 - sun) * k * smoothstep(0.0, 0.12, muS) * smoothstep(0.0, 0.4, -dot(dir, up));   // (a flat view of water sees the sky in it)
             }
         }
     }

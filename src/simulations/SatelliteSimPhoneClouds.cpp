@@ -109,7 +109,7 @@ void SatelliteSim::createPhoneClouds(VulkanContext &ctx)
     c.sl[P::Map] = layout({{0, IMG}, {1, IMG}}, CS);
     c.sl[P::Shade] = layout({{0, UBO}, {1, TEX}, {4, IMG}}, CS);
     c.sl[P::Lut] = layout({{0, IMG}}, CS);
-    c.sl[P::March] = layout({{0, UBO}, {1, TEX}, {2, TEX}, {3, TEX}, {4, TEX}, {5, TEX}, {6, TEX}, {7, TEX}, {8, SSBO}, {9, IMG}, {10, IMG}, {11, UBO}}, CS);
+    c.sl[P::March] = layout({{0, UBO}, {1, TEX}, {2, TEX}, {3, TEX}, {4, TEX}, {5, TEX}, {6, TEX}, {7, TEX}, {8, SSBO}, {9, IMG}, {10, IMG}, {11, UBO}, {12, TEX}}, CS);
     c.sl[P::Resolve] = layout({{0, UBO}, {3, TEX}, {4, TEX}, {5, TEX}, {6, TEX}, {7, IMG}, {8, IMG}}, CS);
     c.sl[P::Occl] = layout({{0, TEX}, {1, TEX}, {2, TEX}, {3, IMG}, {4, IMG}}, CS);
     c.sl[P::Draw] = layout({{0, TEX}, {1, TEX}}, VK_SHADER_STAGE_FRAGMENT_BIT);
@@ -246,6 +246,7 @@ void SatelliteSim::phoneCloudTargets(VulkanContext &ctx)
         const VkDescriptorSet s = c.set[P::March][0];
         image(s, 4, TEX, cv2ShapeBillowView, cv2RepeatSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         image(s, 5, TEX, view(P::LutImg));
+        image(s, 12, TEX, cv2MesoView, cv2RepeatSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         image(s, 6, TEX, potatoSkyView, potatoSkySampler);
         image(s, 7, TEX, sceneDepthView, sceneDepthSampler);
         buffer(s, 8, SSBO, cv2BlueNoiseBuf, VK_WHOLE_SIZE);
@@ -549,16 +550,10 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
     }
     u.key = glm::vec4(glm::vec3(key), day ? 1.0f : 0.0f);
     u.sun = glm::vec4(glm::vec3(sun), cpc.sunDirENU.w), u.moon = glm::vec4(glm::vec3(moon), cpc.moonDirENU.w);
-    {
-        // The billows' volume in the desktop's frame of it, at 4x its period (phone_cloud_march.comp reads it a second time at 4x).
-        const double period = 4.0 * cv2ShapePeriodM;
-        const glm::dmat3 F(glm::dvec3(v.shapeRotA[0]), glm::dvec3(v.shapeRotA[1]), glm::dvec3(v.shapeRotA[2])), M = F * DE;
-        const glm::dvec3 o = F * (upD * kR + windDir * ((double)cv2WindMps * simT)) / period;
-        for (int k = 0; k < 3; ++k)
-            u.shp[k] = glm::vec4((float)(M[0][k] / period), (float)(M[1][k] / period), (float)(M[2][k] / period), (float)fractD(o[k]));
-    }
+    for (int k = 0; k < 3; ++k)
+        u.shp[k] = glm::vec4((float)DE[0][k], (float)DE[1][k], (float)DE[2][k], 0.0f);
     u.size = glm::vec4((float)c.w, (float)c.h, 2.0f * c.w, 2.0f * c.h);
-    u.jit = glm::vec4(kCell[c.frame & 3u], c.shadow, c.share * c.share * (3.0f - 2.0f * c.share));
+    u.jit = glm::vec4(kCell[c.frame & 3u], c.shadow * (1.0f - 0.6f * glm::smoothstep(20000.0f, 200000.0f, (float)eyeH)), c.share * c.share * (3.0f - 2.0f * c.share));
     u.beta = glm::vec4(glm::vec3(5.8e-6f, 13.5e-6f, 33.1e-6f) * g.atmosRayleighGain, 2.1e-5f * g.atmosMieGain); // (common.glsl)
     u.look = glm::vec4(0.036f * cv2Density, 0.05f * cv2Density, c.lobes, 1.0f);
     vkCmdUpdateBuffer(cmd, c.ubo, 0, sizeof(u), &u);
