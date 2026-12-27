@@ -111,8 +111,8 @@ phone version has no clouds or plumes, and the light-preset notice after the fir
   (`kesslerEnabled`), so its world is never computed. Every constellation stays, whole. Photo mode opens from nowhere (`photoWindowToggle`);
   the menu's "HQ photo" is a picture of the screen and stays. `kessler_fireballs.comp` stays too: it draws meteors, comets' heads,
   the Moon bases' glints and launches.
-- **Prototypes** (the View page, all off by default; a switch only for those in `kPhoneProtoReady`, no section while that is 0): `phoneProtoPlumes`, `phoneProtoClouds`, `phoneProtoBeams`; settings `phone.proto_plumes`,
-  `proto_clouds`, `proto_beams`; `SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams` (in an address `+` or `.` between them: a comma ends the variable). Off costs
+- **Prototypes** (the View page, all off by default; a switch only for those in `kPhoneProtoReady`, no section while that is 0): `phoneProtoPlumes`, `phoneProtoClouds`, `phoneProtoBeams`, `phoneProtoWeather` (the storms; its switch takes the clouds' with it, and `weather` in
+  the variable means both); settings `phone.proto_plumes`, `proto_clouds`, `proto_beams`, `proto_weather`; `SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams+weather` (in an address `+` or `.` between them: a comma ends the variable). Off costs
   nothing: no pass, no memory, no shader in the start's warm-up. They are only ever true while `phone::active()`. **After a loss they are off**
   (`phoneProtoStart`): a page that starts anew after graphics lost in view, after a visit that died, or as Safe start sets
   `SATLIGHTSIM_PHONE_PROTO_LOST=1`; what was on (the settings, and `proto` in `SATLIGHTSIM_RETURN`) goes off, is saved so, and one line says it. Graphics
@@ -534,7 +534,7 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   load otherwise.
 - **On the S22** (2026-12-27, before the moving view had its own march; off to on, 25% scale): still, ground 33.5 to 35.9 ms a frame, 2.5 km up 33.5 to 40.6, 500 km 33.6 to 39.7 - 42.8; turning
   15 degrees a second 2.5 km up 33.5 to 66.4 - 67.0 (GPU 34 to 63 - 65).
-- **Not there**: storms and cyclones as such (a thunderstorm is a tall cumulus), rain, fog, lightning.
+- **Not there**: fog, ordinary rain and snow, a cyclone's arms; without the storms' switch a thunderstorm is a tall cumulus.
 - **A cloud hides a beam in front of it**: the beams' light (`phone_shafts.frag`) is in the background when the clouds are drawn over it, with no distance of its own. It needs an image
   for the light before the cloud (each shaft cut at the cloud's distance, `cloudB.x`, and added after `phone_cloud_draw.frag`): not made.
 - **Known faults of the look**: scattered small cumuli are missing or stand in clumps (the desktop's come from its 3D lobes on columns just short of the
@@ -542,6 +542,22 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **With the light beams on as well**: a far cloud stands as a dark spot before a site's lit air. `phone_cloud_draw.frag` hides everything behind and before the
   cloud alike, also the beams' light between it and the eye (`phone_shafts`, in `cloudMarchTargetA`'s colour). Nor does a cloud dim the beam below it yet
   (`PHONE_BEAM_CLOUDS` is not set).
+
+## The storms (prototype, `phoneProtoWeather`, only with the clouds)
+
+- **The simulation's own** (`updateStorms`, which runs on a phone too): the towers and anvils a desktop draws, at their place, size, height and strength, picked on the
+  CPU: the 16 largest of each from where the eye is, whatever way it looks, the last ones faded so that none comes or goes at once (`recordPhoneStormsPlan`). From orbit that is
+  the 16 largest storms in sight, not all.
+- **A pass of its own before the clouds' march** (`phone_cloud_storm.comp`, `include/phone_storms.glsl`): the same rays, only over the rectangle the storms can be in, at most
+  14,000 rays a submit; none when none is in the picture. The march's second version (`PHONE_STORMS`, `phone_cloud_march_storms.comp.spv`) lays the result before or behind
+  its own clouds by distance, ends behind an opaque storm, and takes the storms' shade onto clouds and ground. It is used only while a storm is in reach: the switch
+  off, or no storm near, the clouds' march is the one they always had.
+- **What each is**: a tower a solid by a margin function (`pstTower`: the desktop's waist, head and rounding) with two reads of the billow noise as its lobes, stepped by its own
+  distance, at most 48 turns and four towers a ray; an anvil a flat capsule, thick over its storm and frayed at the edge, at most three a ray; rain a soft column
+  of falling streaks from the base to the ground; lightning up to four glows inside the towers, on the side the eye is on, on a real-time clock at the desktop's rate for each kind
+  of storm (`kCv2KindRate`), none while the time stands: a draw of its own over the clouds' (`phone_storm_flash.frag`, by the joined clouds' distance, only while something flashes),
+  for in the march it came late and in squares. No bolts, no thunder of their own.
+- **The numbers**: `state` -> phone clouds -> `storms` (towers, anvils, flashes, the rectangle, submits) and `ms.storms`.
 
 ## Where a frame's time goes
 

@@ -45,7 +45,7 @@ void SatelliteSim::phoneDefaults()
 std::string SatelliteSim::phoneProtoOn() const
 {
     std::string s;
-    for (const auto &[on, name] : {std::pair{phoneProtoPlumes, "plumes"}, std::pair{phoneProtoClouds, "clouds"}, std::pair{phoneProtoBeams, "beams"}})
+    for (const auto &[on, name] : {std::pair{phoneProtoPlumes, "plumes"}, std::pair{phoneProtoClouds, "clouds"}, std::pair{phoneProtoBeams, "beams"}, std::pair{phoneProtoWeather, "weather"}})
         if (on)
             s += (s.empty() ? "" : "+") + std::string(name);
     return s;
@@ -59,7 +59,8 @@ void SatelliteSim::phoneProtoStart()
         return;
     const auto take = [this](const std::string &s) {
         phoneProtoPlumes = s.find("plumes") != std::string::npos;
-        phoneProtoClouds = s.find("clouds") != std::string::npos;
+        phoneProtoWeather = s.find("weather") != std::string::npos;
+        phoneProtoClouds = phoneProtoWeather || s.find("clouds") != std::string::npos;
         phoneProtoBeams = s.find("beams") != std::string::npos;
     };
     if (const char *e = std::getenv("SATLIGHTSIM_PHONE_PROTO"))
@@ -71,7 +72,7 @@ void SatelliteSim::phoneProtoStart()
     const std::string was = phoneProtoOn();
     if (lost && *lost == '1' && !was.empty())
     {
-        const Txt name = was == "plumes" ? Txt::PhProtoPlumes : was == "clouds" ? Txt::PhProtoClouds : was == "beams" ? Txt::PhProtoBeams : Txt::PhSecProto;
+        const Txt name = was == "plumes" ? Txt::PhProtoPlumes : was == "clouds" ? Txt::PhProtoClouds : was == "clouds+weather" ? Txt::PhProtoWeather : was == "beams" ? Txt::PhProtoBeams : Txt::PhSecProto;
         char buf[160];
         snprintf(buf, sizeof(buf), tx(Txt::PhFmtProtoOff), tx(name));
         phoneProtoSay_ = buf;

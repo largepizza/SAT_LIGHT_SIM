@@ -512,6 +512,11 @@ foreach(PIECES_SRC glare_cluster water_points sat_rebake cloud_v2_noise)
                    DEFINES -DPHONE_PIECES)
     list(APPEND SPV_FILES ${PIECES_SPV})
 endforeach()
+# -DPHONE_STORMS: a phone's clouds with the thunderstorms in them (SatelliteSimPhoneStorms.cpp).
+set(PHONE_STORMS_SPV "${SHADER_OUT_DIR}/phone_cloud_march_storms.comp.spv")
+sat_add_shader(${PHONE_STORMS_SPV} "${SHADER_SRC_DIR}/phone_cloud_march.comp" "Compiling shader: phone_cloud_march.comp (PHONE_STORMS variant)"
+               DEFINES -DPHONE_STORMS)
+list(APPEND SPV_FILES ${PHONE_STORMS_SPV})
 # -DSAT_SLOTS with it: the same without a counter that threads share (sat_slots.comp makes the lists).
 set(SAT_SLOTS_SPV "${SHADER_OUT_DIR}/sat_orbit_slots.comp.spv")
 sat_add_shader(${SAT_SLOTS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_SLOTS variant)"

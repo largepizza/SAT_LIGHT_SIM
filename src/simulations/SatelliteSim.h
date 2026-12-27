@@ -5714,12 +5714,12 @@ private:
     } phoneCool_;
     void updatePhoneCool();
     void phoneDefaults();            // before the settings load: what a phone starts with where the file says nothing
-    // Prototypes: the View page's switches, off by default (settings phone.proto_*, env SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams).
+    // Prototypes: the View page's switches, off by default (settings phone.proto_*, env SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams+weather).
     // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
-    bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false;
+    bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false, phoneProtoWeather = false; // (the weather only with the clouds)
     int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits
-    // The ones that do something: only they have a switch (1 plumes, 2 clouds, 4 beams), and with none there is no "Prototypes" on the View page.
-    static constexpr uint32_t kPhoneProtoReady = 7u;
+    // The ones that do something: only they have a switch (1 plumes, 2 clouds, 4 beams, 8 weather), and with none there is no "Prototypes" on the View page.
+    static constexpr uint32_t kPhoneProtoReady = 15u;
     void phoneProtoStart();          // after the settings load: the env, or all off where the last visit lost the graphics
     std::string phoneProtoOn() const; // the ones that are on: "plumes+beams"
     std::string phoneProtoSay_;      // that they were switched off: said once the start is over
@@ -5802,6 +5802,7 @@ private:
     void phoneCloudsTick(VulkanContext &ctx);
     void createPhoneClouds(VulkanContext &ctx);
     void createPhoneCloudsDraw(VulkanContext &ctx);
+    static VkPipeline phoneOverlay(VulkanContext &ctx, const char *spv, VkPipelineLayout layout, VkBlendFactor dst); // a picture over the screen, in the main pass
     void destroyPhoneClouds(VkDevice device);
     void phoneCloudTargets(VulkanContext &ctx);
     void phoneCloudImage(VulkanContext &ctx, int slot, uint32_t w, uint32_t h, uint32_t layers, VkFormat fmt);
@@ -5815,7 +5816,7 @@ private:
     {
         enum Pass { Noise, Map, Shade, Lut, March, Resolve, Occl, Draw, kPasses };
         enum { Col, Light, Up, LutImg, NewA, NewB, HistA0, HistA1, HistB0, HistB1, Glow, kImages };
-        static constexpr int kStamps = 5;
+        static constexpr int kStamps = 6;
         struct Image
         {
             VkImage img = VK_NULL_HANDLE;
@@ -5835,6 +5836,7 @@ private:
         bool made = false, noiseBound = false, ownNoise[2] = {}, levelsReady = false, drawn = false, noHistory = true;
         int noiseAt = 0, weatherWait = 0, left = 0; // the noises' next piece; pipelines still being compiled
         uint64_t targetsGen = 0;
+        uint32_t targets = 0; // counts when the sets are written
         VkExtent2D screen{}, half{};
         uint32_t w = 0, h = 0, frame = 0, cur = 0, bakes = 0, lutAt = ~0u, lutAge = 0;
         struct Level // of the map: its frame in the clouds' (the weather map's, which drifts), its window's middle, for when and which light
@@ -5860,6 +5862,36 @@ private:
         bool stamped[VulkanContext::kMaxFramesInFlight] = {};
         float msMean[kStamps] = {}, msMost[kStamps] = {};
     } phoneClouds_;
+    // Its thunderstorms (SatelliteSimPhoneStorms.cpp, web/MOBILE.md "The storms"), behind phoneProtoWeather, only with the clouds.
+    bool phoneStormsWanted() const;
+    void phoneStormsTick(VulkanContext &ctx);
+    void createPhoneStorms(VulkanContext &ctx);
+    void destroyPhoneStorms(VkDevice device);
+    bool recordPhoneStormsPlan(VkCommandBuffer cmd, const glm::dmat3 &DE, double eyeH, const glm::dmat3 &view, const glm::dvec2 &tan, double sunUp);
+    void drawPhoneStorms(VkCommandBuffer cmd, const VulkanContext &ctx);
+    void recordPhoneStorms(VkCommandBuffer cmd, VulkanContext &ctx, uint32_t part);
+    nlohmann::json phoneStormsJson() const;
+    struct PhoneStorms
+    {
+        enum { Rays, March, Flash, kPasses }; // the storms' own rays, the clouds' march with them in it, the lightning's draw
+        VkImage img[2] = {};
+        VmaAllocation mem[2] = {};
+        VkImageView view[2] = {};
+        VkDescriptorSetLayout sl[kPasses] = {};
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set[4] = {}; // (the last two: the draw's, for either of the joined pictures)
+        VkPipelineLayout pl[kPasses] = {};
+        VkPipeline pipe[kPasses] = {};
+        VkExtent2D screen{};
+        VkBuffer ubo = VK_NULL_HANDLE;
+        VmaAllocation uboMem = VK_NULL_HANDLE;
+        bool made = false, fresh = false;
+        uint32_t targets = 0, w = 0, h = 0, submits = 0;
+        glm::ivec4 rect{0};           // where they can be, in the march's texels
+        glm::ivec3 n{0};              // towers, anvils, flashes
+        float share = 0.0f;           // they fade in
+        double clock = 0.0, last = 0.0; // the lightning's (s)
+    } phoneStorms_;
     // The exhaust of the launches in view: tapered pieces of trail onto small pictures, those over the finished sky (SatelliteSimPhonePlumes.cpp).
     void phonePlumesBegin();                                        // before the launches are listed
     void phonePlumesPlan(const VulkanContext &ctx);                 // their pieces this frame, in the view

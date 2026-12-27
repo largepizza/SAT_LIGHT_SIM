@@ -1108,7 +1108,11 @@ void SatelliteSim::phonePageView(const UIInput &inp, UIRenderer &ui)
         CLAY_TEXT(txc(Txt::PhNoteProto), CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = 13}));
     }
     if (kPhoneProtoReady & 1u) uiToggleRow(inp, ui, "PhProto", 0, tx(Txt::PhProtoPlumes), phoneProtoPlumes);
+    const bool sky = phoneProtoClouds, wx = phoneProtoWeather;
     if (kPhoneProtoReady & 2u) uiToggleRow(inp, ui, "PhProto", 1, tx(Txt::PhProtoClouds), phoneProtoClouds);
+    if (kPhoneProtoReady & 8u) uiToggleRow(inp, ui, "PhProto", 3, tx(Txt::PhProtoWeather), phoneProtoWeather);
+    if (phoneProtoWeather && !wx) phoneProtoClouds = true; // (the storms stand in the clouds: one switch takes the other with it)
+    if (!phoneProtoClouds && sky) phoneProtoWeather = false;
     if (kPhoneProtoReady & 4u) uiToggleRow(inp, ui, "PhProto", 2, tx(Txt::PhProtoBeams), phoneProtoBeams);
 }
 

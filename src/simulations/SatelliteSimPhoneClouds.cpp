@@ -270,15 +270,16 @@ void SatelliteSim::phoneCloudTargets(VulkanContext &ctx)
         image(d, 0, TEX, view(P::HistA0 + k)), image(d, 1, TEX, view(P::HistB0 + k));
     }
     vkUpdateDescriptorSets(dev, (uint32_t)w.size(), w.data(), 0, nullptr); // (the frames in flight are over)
+    ++c.targets;
     if (!c.pipe[P::Draw])
         createPhoneCloudsDraw(ctx);
 }
 
 // Over the background, in the main pass: colour + what the clouds let through x what is there.
-void SatelliteSim::createPhoneCloudsDraw(VulkanContext &ctx)
+void SatelliteSim::createPhoneCloudsDraw(VulkanContext &ctx) { phoneClouds_.pipe[PhoneClouds::Draw] = phoneOverlay(ctx, "shaders/phone_cloud_draw.frag.spv", phoneClouds_.pl[PhoneClouds::Draw], VK_BLEND_FACTOR_SRC_ALPHA); }
+VkPipeline SatelliteSim::phoneOverlay(VulkanContext &ctx, const char *spv, VkPipelineLayout layout, VkBlendFactor dst)
 {
-    PhoneClouds &c = phoneClouds_;
-    VkShaderModule vert = ctx.loadShader("shaders/taa_fullscreen.vert.spv"), frag = ctx.loadShader("shaders/phone_cloud_draw.frag.spv");
+    VkShaderModule vert = ctx.loadShader("shaders/taa_fullscreen.vert.spv"), frag = ctx.loadShader(spv);
     const VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr},
                                                    {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr}};
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
@@ -296,7 +297,7 @@ void SatelliteSim::createPhoneCloudsDraw(VulkanContext &ctx)
     ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
     VkPipelineColorBlendAttachmentState a{};
     a.blendEnable = VK_TRUE;
-    a.srcColorBlendFactor = VK_BLEND_FACTOR_ONE, a.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    a.srcColorBlendFactor = VK_BLEND_FACTOR_ONE, a.dstColorBlendFactor = dst;
     a.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO, a.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     a.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
@@ -304,11 +305,13 @@ void SatelliteSim::createPhoneCloudsDraw(VulkanContext &ctx)
     VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     ci.stageCount = 2, ci.pStages = st, ci.pVertexInputState = &vi, ci.pInputAssemblyState = &ia, ci.pViewportState = &vs, ci.pRasterizationState = &rs;
     ci.pMultisampleState = &ms, ci.pDepthStencilState = &ds, ci.pColorBlendState = &cb;
-    ci.layout = c.pl[PhoneClouds::Draw], ci.renderPass = ctx.renderPass;
-    if (vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &c.pipe[PhoneClouds::Draw]) != VK_SUCCESS)
-        throw std::runtime_error("phone clouds: no pipeline phone_cloud_draw.frag");
+    ci.layout = layout, ci.renderPass = ctx.renderPass;
+    VkPipeline p = VK_NULL_HANDLE;
+    if (vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &p) != VK_SUCCESS)
+        throw std::runtime_error(std::string("phone clouds: no pipeline ") + spv);
     vkDestroyShaderModule(ctx.device, vert, nullptr);
     vkDestroyShaderModule(ctx.device, frag, nullptr);
+    return p;
 }
 
 void SatelliteSim::phoneCloudDrop(VkDevice device, int slot)
@@ -324,6 +327,7 @@ void SatelliteSim::phoneCloudDrop(VkDevice device, int slot)
 
 void SatelliteSim::destroyPhoneClouds(VkDevice device)
 {
+    destroyPhoneStorms(device);
     destroyPhoneWeather(device);
     PhoneClouds &c = phoneClouds_;
     if (!c.made)
@@ -397,6 +401,7 @@ void SatelliteSim::phoneCloudsTick(VulkanContext &ctx)
     if (!c.made)
         createPhoneClouds(ctx), createPhoneWeather(ctx);
     phoneCloudTargets(ctx);
+    phoneStormsTick(ctx);
     if (!c.noiseBound && c.noiseAt >= 2 * kNoisePieces)
     {
         ctx.drainFrames();
@@ -704,21 +709,32 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
 
     // ── The march, its frames joined, and what hides the points ──
     // (after a jump one picture without a cloud, then none until the new maps are there)
+    const bool storms = c.share > 0.0f && recordPhoneStormsPlan(cmd, DE, eyeH, glm::dmat3(right, upC, fwd), {tanX, tanY}, sun.z);
+    if (!storms)
+        phoneStorms_.n = glm::ivec3(0);
+    else
+    {
+        barrier(cmd);
+        recordPhoneStorms(cmd, ctx, part);
+        barrier(cmd);
+    }
+    phoneCloudStamp(cmd, ctx, 2);
     if (c.share > 0.0f || !c.blank)
     {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c.pipe[P::March]);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c.pl[P::March], 0, 1, &c.set[P::March][0], 0, nullptr);
+        const VkPipelineLayout pl = storms ? phoneStorms_.pl[1] : c.pl[P::March];
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, storms ? phoneStorms_.pipe[1] : c.pipe[P::March]);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, storms ? &phoneStorms_.set[1] : &c.set[P::March][0], 0, nullptr);
         const uint32_t rows = (c.h + 7) / 8, bands = fewCuts ? (kMarchBands + part - 1) / part : kMarchBands, band = (rows + bands - 1) / bands,
                        across = ((c.w + part - 1) / part + 7) / 8;
         for (uint32_t y = 0; y < rows; y += band)
         {
             const glm::ivec4 at(0, (int)(y * 8), 0, 0);
-            vkCmdPushConstants(cmd, c.pl[P::March], CS, 0, 16, &at);
+            vkCmdPushConstants(cmd, pl, CS, 0, 16, &at);
             vkCmdDispatch(cmd, across, std::min(band, rows - y), 1);
             phoneSkyCut(cmd);
         }
         barrier(cmd);
-        phoneCloudStamp(cmd, ctx, 2);
+        phoneCloudStamp(cmd, ctx, 3);
         c.cur ^= 1u;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c.pipe[P::Resolve]);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c.pl[P::Resolve], 0, 1, &c.set[P::Resolve][c.cur], 0, nullptr);
@@ -727,10 +743,10 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
             phoneSkyCut(cmd);
     }
     else
-        phoneCloudStamp(cmd, ctx, 2);
+        phoneCloudStamp(cmd, ctx, 3);
     c.blank = c.share <= 0.0f;
     barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    phoneCloudStamp(cmd, ctx, 3);
+    phoneCloudStamp(cmd, ctx, 4);
     {
         constexpr VkPipelineStageFlags kReads = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
         ctx.imageBarrier(cmd, cloudMarchTargetBImg, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
@@ -754,7 +770,7 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, kReads);
     }
     phoneSkyCut(cmd);
-    phoneCloudStamp(cmd, ctx, 4);
+    phoneCloudStamp(cmd, ctx, 5);
     c.stamped[ctx.frameSlot] = c.query != VK_NULL_HANDLE;
     c.noHistory = false;
     c.drawn = true;
@@ -772,6 +788,7 @@ void SatelliteSim::drawPhoneClouds(VkCommandBuffer cmd, const VulkanContext &ctx
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c.pl[PhoneClouds::Draw], 0, 2, s, 0, nullptr);
     vkCmdPushConstants(cmd, c.pl[PhoneClouds::Draw], VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);
+    drawPhoneStorms(cmd, ctx);
 }
 
 // From one frame to the next over an hour, and not as part of a fast clock.
@@ -793,15 +810,18 @@ float SatelliteSim::phoneCloudsProgress() const
 
 nlohmann::json SatelliteSim::phoneCloudsJson()
 {
-    PhoneClouds &c = phoneClouds_;
+    using P = PhoneClouds;
+    P &c = phoneClouds_;
     uint64_t bytes = (uint64_t)(c.ownNoise[0] + c.ownNoise[1]) * kNoiseN * kNoiseN * kNoiseN * 4 * 8 / 7;
     for (const auto &i : c.img)
         bytes += i.bytes;
     bytes += phoneWx_.img ? (uint64_t)PhoneWeather::kFace * PhoneWeather::kFace * 6 * 4 * 4 / 3 : 0;
     nlohmann::json j{{"wanted", phoneCloudsWanted()}, {"on", phoneCloudsOn()}, {"progress", phoneCloudsProgress()}, {"share", c.share}, {"mb", (double)bytes / 1048576.0},
                      {"march", {c.w, c.h}}, {"bakes", c.bakes}, {"job", c.job}, {"moving", c.moving}, {"behind", c.behind}};
-    static const char *const kName[4] = {"maps", "march", "resolve", "points"};
-    for (int i = 0; i < 4; ++i)
+    static const char *const kName[P::kStamps - 1] = {"maps", "storms", "march", "resolve", "points"};
+    for (int i = 0; i < P::kStamps - 1; ++i)
         j["ms"][kName[i]] = {{"mean", c.msMean[i]}, {"most", c.msMost[i]}}, c.msMost[i] = 0.0f;
+    if (phoneProtoWeather)
+        j["storms"] = phoneStormsJson();
     return j;
 }
