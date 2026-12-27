@@ -80,13 +80,14 @@ void main()
     tau *= (0.5 + 0.5 * erfA((T - t) * cut)) * (0.5 + 0.5 * erfA(t * cut));   // up to the ground, from the eye on
     tau *= fl.w / str;
     tau *= mix(1.0, max(1.0 + 2.2 * (n - 0.5) * bil, 0.1), min(bil, 1.0));
+    tau *= mix(1.0, smoothstep(0.02, 0.35, tau / clamp(mid, 1e-4, 1.0)), h.w);   // (low down by day its faint skirt is cut, never its middle: a crisp edge)
     if (!(tau > 1e-6)) discard;
     tau = min(tau, 60.0);
 
     // Its own shadow: toward the Sun bright, away from it dark, the more the thicker it is.
     float thick = 1.0 - exp(-0.6 * mid);
     float face = dot(front / R, pc.sun.xyz) + (n - 0.5) * 1.6 * bil;
-    float shade = mix(1.0, 0.28 + 0.72 * smoothstep(-0.7, 0.9, face), thick);
+    float shade = mix(1.0, mix(h.z, 1.0, smoothstep(-0.7, 0.9, face)), thick);
     float x = 1.8 * tau, ms = 0.075 * (1.0 - exp(-0.6 * x)) + 0.17 * (1.0 - exp(-0.25 * x * x));
     vec4  c = mix(pieces[vPiece].c0, pieces[vPiece].c1, u), i = mix(pieces[vPiece].i0, pieces[vPiece].i1, u);
     vec3  light = c.rgb * ((1.0 + ms * c.w) * shade) + i.rgb * ((0.0795775 + ms) * mix(shade, 1.0, 0.5));
