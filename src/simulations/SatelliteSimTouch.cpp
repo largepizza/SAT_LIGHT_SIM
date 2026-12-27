@@ -214,8 +214,22 @@ void SatelliteSim::touchOrbit(const glm::vec2 &dPx)
     az += glm::dot(glm::cross(followBasisT, followBasisN), followBasisR) >= 0.0 ? -dPx.x * k : dPx.x * k;
     const double top = glm::radians(86.0);
     el = std::clamp(el + dPx.y * k, -std::max(top, -el), std::max(top, el));
+    const auto to = [this]() { return -glm::normalize(followOffset.x * followBasisT + followOffset.y * followBasisN + followOffset.z * followBasisR); };
+    const glm::dvec3 was = to();
     followOffset = len * glm::dvec3(std::cos(el) * std::cos(az), std::cos(el) * std::sin(az), std::sin(el));
-    touchCam().centre = !touchCam().gyroLive; // (with the gyroscope the phone points the view)
+    // The view turns by what the eye has gone round, in the same frame. (Left to the easing back alone it was 0.1 s late: the
+    // object trailed the finger for as long as it moved.) With the aim on updateFollow points it.
+    if (!followAimLock && !touchCam().gyroLive)
+        camSetLookDir(glm::mat3_cast(glm::normalize(glm::dquat(was, to()))) * camFwd, 89.0);
+    touchCam().centre = !touchCam().gyroLive; // (looking about with the gyroscope, the aim off: the phone points the view)
+}
+
+void SatelliteSim::touchGyroTurn(double rad)
+{
+    TouchCam &t = touchCam();
+    t.heading = wrapPi(t.heading + rad);
+    if (t.compass)
+        t.headingUser += rad;
 }
 
 // A tap's selection. The scene's own pick order, with its pixels as CSS pixels and a fingertip's reach for satellites; a tap
@@ -404,8 +418,6 @@ void SatelliteSim::touchGyro(float dt)
         // Asked for while the view holds onto something: from here on it is the phone that turns it.
         if (trackActive)
             stopTrack();
-        if (followFlight == 0) // (a flight that began without it lands first)
-            followAimLock = false;
         phone::requestGyro(); // (the HUD's button may have asked already, from the tap: that is fine)
         t.gyroAsked = true;
     }
@@ -418,8 +430,9 @@ void SatelliteSim::touchGyro(float dt)
         t.axesHeld = false;
     glm::quat raw;
     const bool have = want && phone::attitude(raw);
-    // Track wins, beside an object too (followAimLock); the phone's turning counts again when it lets go. Go to moves the eye only.
-    const bool run = have && !trackActive && !(followActive && (followAimLock || (followFlight != 0 && !followGyro)));
+    // Track wins; the phone's turning counts again when it lets go. Go to moves the eye only (a flight that began without the
+    // sensor lands first), and beside an object with the aim on the eye goes round it as the phone turns (updateFollow).
+    const bool run = have && !trackActive && !(followActive && followFlight != 0 && !followGyro);
     if (!run)
     {
         t.level = t.level || (t.gyroLive && !have);
@@ -526,6 +539,8 @@ void SatelliteSim::touchTick(float dt)
             return;
         if (orbiting() && !t.gyroLive)
             touchOrbit(to - from);
+        else if (orbiting() && followAimLock) // round the object by the finger, the height being the phone's (as touchOrbit)
+            touchGyroTurn((to.x - from.x) * kPiD / std::max(1.0, (double)std::min(ctx_->swapExtent.width, ctx_->swapExtent.height)));
         else if (t.gyroLive)
         {
             const double f = touchFocalPx(camera.fovYDeg), y = touchGrab(from, f, to, f, true);

@@ -7872,8 +7872,9 @@ void SatelliteSim::startFollow(int satIndex, bool fly)
     followBasisValid = false;
     updateFollow(0.0f);
     // Review 23: the aim is FREE once there (as on the ground: the mouse looks, WASD moves); a flight aims until it lands.
+    // On a phone every drag goes round the object, which stays in the middle: the aim holds (SatelliteSimTouch.cpp).
     if (!fly)
-        followAimLock = false;
+        followAimLock = phone::active();
 }
 
 void SatelliteSim::stopFollow(bool fly)
@@ -8260,13 +8261,18 @@ void SatelliteSim::updateFollow(float dt)
     // The phone's gyroscope points the view: its direction (on the Earth) is this frame's whatever the eye does, and
     // beside the object the eye keeps its place against the same axes, so an object in the middle stays there. (The
     // object's own frame turns ~4 deg a minute in a low orbit; the phone does not.)
-    const bool gyroView = followFlight != 0 ? followGyro : !followAimLock && touchGyroSteers();
+    // With the aim on (as Go to leaves it on a phone) the eye goes round the object instead, to the side from which it is
+    // straight ahead: however the phone turns, the object is in the middle of this very frame.
+    const bool gyroRound = followFlight == 0 && followAimLock && followBasisValid && touchGyroLive();
+    const bool gyroView = followFlight != 0 ? followGyro : gyroRound || (!followAimLock && touchGyroSteers());
     const glm::dvec3 gyroFwd = camFwd, gyroUp = camUp;
     if (gyroView && followFlight == 0 && followBasisValid)
     {
         const glm::dvec3 o = followOffset.x * followBasisT + followOffset.y * followBasisN + followOffset.z * followBasisR;
         followOffset = glm::dvec3(glm::dot(o, Th), glm::dot(o, Nh), glm::dot(o, Rh));
     }
+    if (gyroRound)
+        followOffset = -glm::length(followOffset) * glm::dvec3(glm::dot(gyroFwd, Th), glm::dot(gyroFwd, Nh), glm::dot(gyroFwd, Rh));
 
     // Review 23: the free aim's view, in LAST frame's satellite frame (this frame's mouse look already applied to
     // obsFacing / elevation), re-applied below in this frame's: the satellite stays where it was on screen. In the
@@ -8306,7 +8312,12 @@ void SatelliteSim::updateFollow(float dt)
         right = glm::clamp(right + gpMoveRight + harnessMove_.y + touch.move.x, -1.0f, 1.0f);
         const float raise = std::max({(glfwGetKey(win, keybindings[KB_RAISE_ELEV].key) == GLFW_PRESS || gpHeld(KB_RAISE_ELEV)) ? 1.0f : 0.0f, gpElevRaise, harnessMove_.z, touch.climb});
         const float lower = std::max({(glfwGetKey(win, keybindings[KB_LOWER_ELEV].key) == GLFW_PRESS || gpHeld(KB_LOWER_ELEV)) ? 1.0f : 0.0f, gpElevLower, -harnessMove_.z, -touch.climb});
-        const float up = raise - lower;
+        float up = raise - lower;
+        if (gyroRound) // (the phone says from which side; the stick only nears and, sideways, turns round it: touchGyroTurn)
+        {
+            touchGyroTurn(-0.6 * (double)right * (double)dt);
+            right = up = 0.0f;
+        }
         if (fwd != 0.0f || right != 0.0f || up != 0.0f)
         {
             double speed = glm::clamp(0.6 * glm::length(followOffset), 0.5, 20000.0);
@@ -8494,7 +8505,7 @@ void SatelliteSim::updateFollow(float dt)
             if (x >= 1.0)
             {
                 followFlight = 0;
-                followAimLock = false;   // review 23: free aim on arrival
+                followAimLock = phone::active();   // review 23: free aim on arrival (a phone's drags go round it instead)
                 // Review 24b: hold the arrival where the flight put it (on the observer's line NOW). The offset was set on
                 // the line as it was at the start, and the satellite moves ~10 km during a flight: the camera jumped
                 // ~1.4 deg on the last frame.
@@ -8512,7 +8523,7 @@ void SatelliteSim::updateFollow(float dt)
         if (r > 1.0 && r < minR)
         {
             followObsEcef *= minR / r;
-            if (followFlight == 0)
+            if (followFlight == 0 && !gyroRound) // (the phone's side is asked again each frame, at the same distance)
             {
                 const glm::dvec3 d = followObsEcef - P;
                 followOffset = glm::dvec3(glm::dot(d, Th), glm::dot(d, Nh), glm::dot(d, Rh));
@@ -8539,7 +8550,9 @@ void SatelliteSim::updateFollow(float dt)
         const glm::dvec3 h = d - glm::dot(d, up) * up;
         const double hl = glm::length(h);
         glm::dvec3 f = camFacing();
-        if (hl > 1e-6)
+        if (phone::active() && followFlight == 0 && hl > 0.03)
+            f = h / hl; // (a finger takes the eye to 4 degrees from straight above: held back, the object left the middle there)
+        else if (hl > 1e-6)
         {
             const glm::dvec3 m = glm::mix(f, h / hl, glm::smoothstep(0.02, 0.2, hl));
             if (glm::length(m) > 1e-6)
@@ -8572,6 +8585,8 @@ void SatelliteSim::updateFollow(float dt)
         }
         camera.fovYDeg = glm::mix(viewFov(50.0f), followSavedFov, k);
     }
+    else if (gyroRound)
+        ; // (the phone's direction, set above: the eye went round to have the object there)
     else if (followAimLock && glm::length(P - followObsEcef) > 0.01)
     {
         const glm::dvec3 toSat = glm::normalize(P - followObsEcef);

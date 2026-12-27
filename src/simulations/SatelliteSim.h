@@ -11468,6 +11468,7 @@ private:
     double touchGrab(const glm::vec2 &p0, double f0, const glm::vec2 &p1, double f1, bool headingOnly);
     void touchFly(const glm::vec2 &dPx);
     void touchOrbit(const glm::vec2 &dPx);
+    void touchGyroTurn(double rad);        // the heading the phone's attitude counts from, turned (+ = to the right)
     void touchTap(const glm::vec2 &p, double now);
     void touchLongPress(const glm::vec2 &p);
     void touchAsk(bool press, const glm::vec2 &p, double now);

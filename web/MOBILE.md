@@ -141,12 +141,18 @@ view) and `UIRenderer::touchFrame` (the UI). `src/PhoneInput.h` is what those fi
   picture (`touchGrab`): a hand holds a phone a few degrees askew, and 10 of them sent the view 30 off. The compass is believed below 20 km over the ground; higher up,
   or without one, the heading the view had is kept and the phone's turns count from there. A drag moves the heading only. The
   filter is slow for noise (0.1 s, longer when zoomed in) and quick for a turn, so the picture is under a degree behind in a slow turn, one or two in a fast one.
-  Track wins over the sensor, beside an object too ("Aim"). A sensor silent for 3 s is turned off with a word (`kGyroWaitS`; not
+  Track wins over the sensor. A sensor silent for 3 s is turned off with a word (`kGyroWaitS`; not
   while iOS asks), or the button would stay lit over a view that no longer turns.
+- **Beside an object it stays in the middle, in the same frame** (the owner, 2026-12-26: satellites "lag behind the camera rotation").
+  Go to leaves the aim on when it lands on a phone (`followAimLock`; the desktop frees it), and a drag takes the eye round the object. With the
+  gyroscope on, the eye goes round to the side from which the object is straight ahead (`gyroRound` in `updateFollow`): the picture's
+  direction is the phone's, the place follows from it. The stick then nears it, and sideways, like a drag, goes round it. "Aim"
+  off = look about from where the eye stands. Why the aim holds: freed, the view was only eased back onto the object (0.1 s), so it
+  trailed the finger for as long as it moved.
 - **Go to with the gyroscope on moves the eye and leaves the view's direction to the phone** (the owner, 2026-12-25), out, beside the
   object and home again. The attitude is read against the axes (east, north, up) of the place Go to began from, held on the Earth
   (`touchGyroHold`): under the eye they would turn by up to ~20 degrees on the way to a satellite. The last 20 km of the flight go round to
-  the side from which the object is straight ahead (`followGyroFar`), wherever the phone points by then. Beside it the eye keeps
+  the side from which the object is straight ahead (`followGyroFar`), wherever the phone points by then. Beside it, with the aim off, the eye keeps
   its place against the same axes, not in the object's own frame, which turns 4 degrees a minute: so a still phone keeps the object in the
   middle, the Earth goes by below and tilts as it does, and coming home ends on the very axes it began with. Left up there
   ("Stay here") the axes go along with the eye and come level below 20 km. With the gyroscope off, Go to is what it was.
