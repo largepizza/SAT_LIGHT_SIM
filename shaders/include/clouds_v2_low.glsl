@@ -1242,7 +1242,11 @@ CV2Far cv2FarColumn(CV2Pos q, float fpM)
                        * smoothstep(0.1, 0.5, ty.look.z);
         float flatK  = ty.alt.z * (1.0 - lowCov);
         float convW  = mix(ty.look.z, 1.0, lowCov) * (1.0 - flatK);
+#ifdef CV2_FAR_MARGIN
+        const float subPix = 0.0;   // (one edge for every level of the map: phone_cloud_map.glsl gives a pixel its share)
+#else
         float subPix = smoothstep(1.0, 3.0, lodCell) * ty.look.z;
+#endif
         float tE     = cv2.tune.x;
         float tP     = cv2.tune.x * (1.0 - smoothstep(0.0, 3.0, lodCell));
         float sigM   = 0.03 + 0.2 * smoothstep(0.0, 3.0, lodCell);           // the march's own presFar spread

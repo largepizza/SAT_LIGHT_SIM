@@ -14,6 +14,7 @@ const int   kPclLevels = 5;
 const float kPclN      = 512.0;
 const float kPclR      = 6371000.0;
 const float kPclOd     = 10.0;
+const float kPclSharp  = 0.4;   // a coarse level's fields are read this much finer than its texels
 
 layout(std140, set = PCL_SET, binding = PCL_B0) uniform PhoneClouds {
     vec4 lx[5], ly[5], lz[5];   // ENU at the eye -> a level's frame (rows); w: the window's middle x, y (m), 1 / its width (1/m)
@@ -27,6 +28,8 @@ layout(std140, set = PCL_SET, binding = PCL_B0) uniform PhoneClouds {
     vec4 jit;                   // xy the 2x2 cell marched this frame, z the ground's shadow, w the clouds' share (fades in)
     vec4 beta;                  // the air's scattering at the sea (1/m): rgb molecules, w dust
     vec4 lay[5];                // x the image layer a level is in now (a sixth is being baked)
+    vec4 fx, fy, fz;            // a level's new map while it fades in: as lx, ly, lz
+    vec4 fade;                  // x that level, y its image layer, z the new map's share (0 none)
     vec4 look;                  // x extinction (1/m) of a sheet, y of a cumulus
 } pcl;
 #ifndef PCL_UBO_ONLY
@@ -39,19 +42,19 @@ layout(set = PCL_SET, binding = PCL_B0 + 3) uniform sampler2DArray pclUp;
 
 float pclTexel(int l) { return 128.0 * float(1 << (2 * l)); }
 
-// The point p (ENU, from the sea level under the eye) in level l: 0..1 inside its window.
-vec2 pclUV(vec3 p, int l)
+// The point p (ENU, from the sea level under the eye) in a level's window: 0..1 inside it.
+vec2 pclUV(vec3 p, vec4 lx, vec4 ly, vec4 lz)
 {
     vec3  q = vec3(p.xy, kPclR + p.z);
-    vec3  v = vec3(dot(pcl.lx[l].xyz, q), dot(pcl.ly[l].xyz, q), dot(pcl.lz[l].xyz, q)) * inversesqrt(dot(q, q));
+    vec3  v = vec3(dot(lx.xyz, q), dot(ly.xyz, q), dot(lz.xyz, q)) * inversesqrt(dot(q, q));
     float s = kPclR * sqrt(2.0 / max(1.0 + v.z, 0.05));
-    return (v.xy * s - vec2(pcl.lx[l].w, pcl.ly[l].w)) * pcl.lz[l].w + 0.5;
+    return (v.xy * s - vec2(lx.w, ly.w)) * lz.w + 0.5;
 }
 // How far inside its window a texel lies: over 0 = usable.
 float pclInside(vec2 uv) { vec2 d = 0.496 - abs(uv - 0.5); return min(d.x, d.y); }
 
-// The level for a footprint fp (m) at p and where it is there: uv, the image layer, the level; dith in 0..1 mixes neighbouring levels (over the last fifth of a window, and
-// between two footprints). False: past the last level.
+// The level for a footprint fp (m) at p and where it is there: uv, the image layer, the level; dith in 0..1 mixes neighbouring levels (over the outer 40% of a window, and
+// between two footprints) and a level's old map with its new one. False: past the last level.
 bool pclFind(vec3 p, float fp, float dith, out vec4 at)
 {
     float lf = max(0.5 * log2(max(fp, 1.0) * (1.0 / 128.0)), pcl.eye.y);
@@ -59,9 +62,12 @@ bool pclFind(vec3 p, float fp, float dith, out vec4 at)
     at = vec4(0.0);
     for (int k = 0; k < kPclLevels; ++k) {
         if (l >= kPclLevels) return false;
-        vec2  uv = pclUV(p, l);
+        float ly = pcl.lay[l].x;
+        vec4  rx = pcl.lx[l], ry = pcl.ly[l], rz = pcl.lz[l];
+        if (l == int(pcl.fade.x) && fract(dith * 5.0 + 0.37) < pcl.fade.z) { rx = pcl.fx; ry = pcl.fy; rz = pcl.fz; ly = pcl.fade.y; }
+        vec2  uv = pclUV(p, rx, ry, rz);
         float d  = pclInside(uv);
-        if (d > (l == kPclLevels - 1 ? 0.0 : 0.08 * dith)) { at = vec4(uv, pcl.lay[l].x, float(l)); return true; }
+        if (d > (l == kPclLevels - 1 ? 0.0 : 0.2 * dith)) { at = vec4(uv, ly, float(l)); return true; }
         ++l;
     }
     return false;

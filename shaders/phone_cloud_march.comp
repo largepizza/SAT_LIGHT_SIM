@@ -50,7 +50,7 @@ vec3 airT(float t, float h)
 // The low clouds' density (0..1) z metres over the base of the column c, by the desktop's own rules (cv2FieldLow, without storms,
 // showers, the anvil's fibres and the fine erosion, whose mean is in c.x): lobes that carry the edge in and out, large ones and
 // turrets on tall clouds, round bubbles along the edge. q: the place in the clouds' frame from the sea level under the eye (m).
-float body(vec4 c, vec3 q, vec3 up, float z, float fp, float lodAdd)
+float body(vec4 c, vec3 q, vec3 up, float z, float fp, float lodAdd, bool small)
 {
     float H = max(1000.0 * c.z, 100.0), cv = c.w, fl = 1.0 - c.w, zeta = z / H;
     float m0 = min(c.x, 1.0) - pclProf(c, zeta), e = clamp(c.x + 0.15, 0.0, 1.0);
@@ -66,6 +66,9 @@ float body(vec4 c, vec3 q, vec3 up, float z, float fp, float lodAdd)
     float Ash    = cv2.cu.y * 1.5 * e * fpFade * cv * (1.0 - smoothstep(300.0, 1200.0, H));
     float tur    = cv2.cu3.x * cv * fpFade * 0.5 * (1.0 + liftK) * smoothstep(250.0, 900.0, H);
     float bub    = min(cv * fpFade * (1.0 + liftK) * smoothstep(60.0, 400.0, H), 1.0) * cv2.cu5.x * (1.0 - smoothstep(150.0, 1000.0, fp));
+
+    // (nothing the lobes could carry this far: no reads)
+    if (m0 + (A + Ash) * 0.6 + tur * 0.8 + bub * 0.2 <= 0.0) return 0.0;
 
     vec3  vS = q + up * max(clamp(0.35 * H, 60.0, 400.0) * cv * cv2.cu.y - z, 0.0);
     vec3  rA = cv2.shapeRotA[0].xyz * vS.x + cv2.shapeRotA[1].xyz * vS.y + cv2.shapeRotA[2].xyz * vS.z;
@@ -85,7 +88,7 @@ float body(vec4 c, vec3 q, vec3 up, float z, float fp, float lodAdd)
         if (bub > 0.02) {
             float gB = bub * (1.0 - fract(cv2.cu5.w) * (1.0 - smoothstep(0.0, max(0.4 * H, 150.0), z)));
             float sd = 1.2 * (s2.r - 0.5), sh = 0.45 * cv2.cu5.z * (1.0 - smoothstep(80.0, 400.0, fp));
-            if (sh > 0.0) {
+            if (sh > 0.01 && small) {
                 float sf = 0.9 * cv2.cu5.z * (textureLod(billowTex, u2 * 4.0 + vec3(0.41, 0.17, 0.73), max(log2(max(fp * 1024.0 * cv2.anchorStorm.w, 1.0)) + lodAdd, 0.0)).r - 0.5);
                 sd *= mix(1.0, smoothstep(250.0, 1800.0, H), floor(cv2.cu5.w) * 0.001);
                 sd  = min(max(sf, sd - sh), sd + sh);
@@ -104,7 +107,7 @@ float finer(vec3 q, float fp, float tx, float cv)
 {
     vec3  u  = cv2.cellA.xyz + (cv2.shapeRotA[0].xyz * q.x + cv2.shapeRotA[1].xyz * q.y + cv2.shapeRotA[2].xyz * q.z) * cv2.anchorCell.w;
     float k  = 128.0 * cv2.anchorCell.w;
-    vec4  a  = textureLod(mesoTex, u, log2(max(fp * k, 1.0))), b = textureLod(mesoTex, u, log2(max(tx * k, 1.0)));
+    vec4  a  = textureLod(mesoTex, u, log2(max(fp * k, 1.0))), b = textureLod(mesoTex, u, log2(max(tx * k * kPclSharp, 1.0)));
     float cu = 0.68 * (sqrt(a.g) - sqrt(b.g)), st = 0.3 * (a.a - b.a) + 0.2 * (a.g - b.g);
     return mix(st, cu, cv) / 0.55;
 }
@@ -191,7 +194,7 @@ void main()
                 ext  = mix(pcl.look.x, pcl.look.y, c.w) * (1.0 + 2.0 * cv2.cu4.x * pow(z * 0.001, 0.6667));
                 farK = c.w * smoothstep(1000.0, 4000.0, fp);
                 fr   = pclShare(c, fp);
-                if (farK < 0.99) d = body(c, vec3(dot(pcl.shp[0].xyz, p), dot(pcl.shp[1].xyz, p), dot(pcl.shp[2].xyz, p)), uq, z, fp, lod);
+                if (farK < 0.99) d = body(c, vec3(dot(pcl.shp[0].xyz, p), dot(pcl.shp[1].xyz, p), dot(pcl.shp[2].xyz, p)), uq, z, fp, lod, mode != 2);
                 // Where a pixel holds many cells its cloud is a share of it, not a thin one: 1 - e^-tau of the column is that share.
                 sig = mix(d * ext, z < H ? -log(1.0 - 0.97 * fr) / H : 0.0, farK);
             }
@@ -226,7 +229,7 @@ void main()
                 float s1 = 45.0 + 0.09 * H;
                 if (T > 0.2) {                                               // (behind that little of it is seen: the last answer)
                     vec3 p1 = p + key * s1;
-                    dK = body(c, vec3(dot(pcl.shp[0].xyz, p1), dot(pcl.shp[1].xyz, p1), dot(pcl.shp[2].xyz, p1)), uq, z + max(key.z, 0.0) * s1, max(fp, 30.0), lod + 0.5);
+                    dK = body(c, vec3(dot(pcl.shp[0].xyz, p1), dot(pcl.shp[1].xyz, p1), dot(pcl.shp[2].xyz, p1)), uq, z + max(key.z, 0.0) * s1, max(fp, 30.0), lod + 0.5, false);
                 }
                 od = lm.w + (od - lm.w) * mix(0.25, 1.0, dK) + ext * s1 * dK;        // (a lobe in the light has little of its cloud before it)
             }

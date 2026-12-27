@@ -41,7 +41,10 @@ constexpr uint32_t kCv2NoiseMips = 8;     // 128 .. 1: the field reads them at t
 // 1024 one index up (the shaders read them through CV2_WX_LOD, logical mip + 1). From orbit the 10-km texels showed as
 // square cells and stair-stepped cloud edges round a hurricane.
 // (A phone, whose tiers have no clouds, keeps 512: 8 MB for 128, and vkwgpu holds each twice. With the clouds on it draws a coarser map.)
-const uint32_t kCv2WeatherFace = phone::active() ? 512 : 2048;
+const uint32_t kCv2WeatherFace = [] {
+    const char *e = phone::active() ? std::getenv("SATLIGHTSIM_PHONE_WX") : nullptr; // (a trial: 1024, 2048)
+    return e ? (uint32_t)std::clamp(std::atoi(e), 512, 2048) : phone::active() ? 512u : 2048u;
+}();
 constexpr uint32_t kCv2WeatherMips = 9;   // 2048 .. 8
 
 VkImageView makeView(VkDevice dev, VkImage img, VkImageViewType type, VkFormat fmt,
@@ -4046,6 +4049,11 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     double due = evolving ? std::clamp(300.0 / std::max((double)cv2EvoWindMps, 1.0), 5.0, 120.0) : 1e30;
     if (stormsStamped)
         due = std::min(due, (double)std::clamp(cv2WxTickS, 0.5f, 120.0f));
+    // A phone's clouds stand in maps of their own that look here every half minute at the soonest: a quarter of a face a frame and no more,
+    // whatever the clock's speed (phoneClouds_). Only after a jump all six at once, a submit each.
+    const bool rare = phone::active();
+    if (rare)
+        due = std::max(due, 60.0);
     // The faces the eye can see (2026-10-25): a face's directions lie within 54.7 deg of its axis; the eye sees a cap of
     // acos(R / (R + h)) about it, + 6 deg for the flow's and the evolution's displacements. Faces out of view are due at
     // a quarter of the rate (a 2048 face is ~1 ms to bake), and are caught up the frame they come into view.
@@ -4068,6 +4076,9 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     // Every face after a settings change or a jump the cube must follow everywhere: cv2WxBakedT < -1e29.
     const double frameDt = std::fabs(t - cv2WxPrevT);
     cv2WxPrevT = t;
+    if (rare && frameDt > 3600.0)
+        for (double &b : cv2WxBakedT)
+            b = -1e30;
     bool anyInvalid = false;
     for (double b : cv2WxBakedT)
         anyInvalid = anyInvalid || b < -1e29;
@@ -4084,7 +4095,7 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     double fullLag[6]{}, visLag[6]{};
     double totalRectShare = 0.0;
     const double faceArea = (double)kCv2WeatherFace * (double)kCv2WeatherFace;
-    const bool rectAllowed = !anyInvalid && cv2WxRectBake && !cv2WxOneFace && (evolving || stormsStamped);
+    const bool rectAllowed = !anyInvalid && !rare && cv2WxRectBake && !cv2WxOneFace && (evolving || stormsStamped);
     if (rectAllowed)
     {
         const double capR = std::acos(std::clamp(satphot::kEarthRadiusM / (satphot::kEarthRadiusM + eyeH), -1.0, 1.0)) +
@@ -4152,8 +4163,8 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     // at its own moment (from orbit: storm clouds stepping, a face at a time). Past a 15-min jump updateStorms makes every
     // face stale each frame, and the worst-first pick then took face 0 every frame: the other five froze until the warp
     // stopped. Then ALL SIX faces are baked together, every frame they are due, at one sim time (z = the faces).
-    const bool warpMode = 6.0 * frameDt > due && !cv2WxOneFace;
-    const bool allSix = (anyInvalid || ((face >= 0 || anyRectDue) && (nDue == 6 || warpMode))) && !cv2WxOneFace;
+    const bool warpMode = 6.0 * frameDt > due && !cv2WxOneFace && !rare;
+    const bool allSix = (anyInvalid || ((face >= 0 || anyRectDue) && ((nDue == 6 && !rare) || warpMode))) && !cv2WxOneFace;
     uint32_t faceMask = 0u;
     uint32_t rectMask = 0u;
     if (allSix && !anyInvalid)
@@ -4348,7 +4359,15 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     }
     faceBarrier(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT,
                 VK_ACCESS_SHADER_WRITE_BIT);
-    if (doAllSix)
+    if (doAllSix && rare)
+    {
+        for (int f = 0; f < 6; ++f)
+        {
+            recordWeatherBakeDispatches(cmd, f, 0u, -1, 0u);
+            phoneSkyCut(cmd);
+        }
+    }
+    else if (doAllSix)
     {
         recordWeatherBakeDispatches(cmd, -1, faceMask, -1, rectMask);
     }

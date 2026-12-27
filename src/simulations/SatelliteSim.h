@@ -5791,6 +5791,7 @@ private:
             bool ok = false;
         } level[5] = {{}, {.layer = 1}, {.layer = 2}, {.layer = 3}, {.layer = 4}}, next;
         int job = -1, piece = 0, spare = 5;
+        float fade = -1.0f; // a finished map's share while it takes the old one's place (< 0: none)
         float share = 0.0f, shadow = 0.45f;
         glm::dmat3 prevView{1.0};
         glm::dvec3 prevEye{0.0};

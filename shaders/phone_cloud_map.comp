@@ -22,7 +22,7 @@ layout(push_constant) uniform PC {
 #define CV2_MESO_BINDING    5
 #define CV2_NO_STORM_FIELD
 #define CV2_FAR_MARGIN
-#define CV2_WX_LOD(l) max((l) - 1.0, 0.0)   // (a phone's weather map has 512 texels a face, the desktop's 2048: the same scale)
+#define CV2_WX_LOD(l) max((l) + log2(float(textureSize(cv2WeatherTex, 0).x)) - 10.0, 0.0)   // (a phone's weather map is smaller than the desktop's 2048 a face: the same scale)
 #include "clouds_v2.glsl"
 layout(set = 0, binding = 7) uniform sampler2D earthNightTex;
 layout(set = 1, binding = 0, rgba16f) uniform writeonly image2DArray outCol;
@@ -47,7 +47,8 @@ void main()
     p.rSeaE    = p.seaProjE + dE * p.h;
 
     vec4  o = vec4(-4.0, 0.001 * (1000.0 + cv2Ground(dE)), 0.6, 0.0);
-    float fp = tx;
+const float kPclSharp = 0.4;   // = include/phone_cloud_map.glsl
+    float fp = tx > 200.0 ? tx * kPclSharp : tx;   // (sharper than its texels, or the cover evens out from level to level; they stand still)
     CV2Far c = cv2FarColumn(p, fp);
     if (c.top > 0.0) {
         // (a thunderstorm's tower stays a tall cumulus here: storms are phase 2)

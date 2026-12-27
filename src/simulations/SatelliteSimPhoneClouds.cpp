@@ -23,6 +23,7 @@ constexpr double kR = 6371000.0;
 constexpr uint32_t kN = 512, kLevels = 5, kLayers = kLevels + 1; // include/phone_cloud_map.glsl
 constexpr uint32_t kNoiseN = 128, kNoiseMips = 8;                // == kCv2NoiseRes, kCv2NoiseMips
 constexpr int kMapPieces = 8, kNoisePieces = 128;
+constexpr double kMarchRays = 66000.0; // a frame
 constexpr uint32_t kMarchBands = 3;
 constexpr VkFormat kHalf = VK_FORMAT_R16G16B16A16_SFLOAT, kByte = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr VkShaderStageFlags CS = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -32,7 +33,7 @@ constexpr VkDescriptorType UBO = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, SSBO = VK_DE
 struct CloudUbo // include/phone_cloud_map.glsl PhoneClouds
 {
     glm::vec4 lx[5], ly[5], lz[5];
-    glm::vec4 eye, camX, camY, camZ, prevX, prevY, prevZ, key, sun, moon, shp[3], size, jit, beta, lay[5], look;
+    glm::vec4 eye, camX, camY, camZ, prevX, prevY, prevZ, key, sun, moon, shp[3], size, jit, beta, lay[5], fx, fy, fz, fade, look;
 };
 struct MapPC { glm::vec4 ax, ay, az, up, at; };
 struct ShadePC { glm::vec4 key, at, mid; };
@@ -205,8 +206,9 @@ void SatelliteSim::phoneCloudTargets(VulkanContext &ctx)
         for (int i = P::NewA; i < P::kImages; ++i)
             phoneCloudDrop(dev, i);
         c.screen = ctx.swapExtent;
-        // (a quarter of the texels a frame of two fifths of the screen)
-        c.w = std::max(8u, (uint32_t)std::lround(ctx.swapExtent.width * 0.2)), c.h = std::max(8u, (uint32_t)std::lround(ctx.swapExtent.height * 0.2));
+        // (a quarter of the texels a frame of two fifths of the screen, and no more rays than kMarchRays whatever the screen: the bands' length)
+        const double k = std::min(0.2, std::sqrt(kMarchRays / ((double)ctx.swapExtent.width * ctx.swapExtent.height)));
+        c.w = std::max(8u, (uint32_t)std::lround(ctx.swapExtent.width * k)), c.h = std::max(8u, (uint32_t)std::lround(ctx.swapExtent.height * k));
         phoneCloudImage(ctx, P::NewA, c.w, c.h, 1, kHalf);
         phoneCloudImage(ctx, P::NewB, c.w, c.h, 1, kHalf);
         for (int i = P::HistA0; i <= P::HistB1; ++i)
@@ -515,16 +517,38 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
         const double dt = simT - l.simT;
         return std::abs(dt) < 1800.0 ? glm::dvec2(glm::transpose(l.axes) * windDir) * (wind * dt) : glm::dvec2(0.0);
     };
+    const auto frameRows = [&](const P::Level &L, int l, glm::vec4 &x, glm::vec4 &y, glm::vec4 &z) {
+        const glm::dmat3 M = glm::transpose(L.axes) * DE; // ENU -> the level's frame
+        const glm::dvec2 mid = L.mid - slide(L);
+        x = glm::vec4((float)M[0][0], (float)M[1][0], (float)M[2][0], (float)mid.x);
+        y = glm::vec4((float)M[0][1], (float)M[1][1], (float)M[2][1], (float)mid.y);
+        z = glm::vec4((float)M[0][2], (float)M[1][2], (float)M[2][2], L.ok ? (float)(1.0 / (kN * texelOf(l))) : 1e3f); // (not there: every point is outside)
+    };
+    // A finished map takes the old one's place over a dozen frames; then the layer it leaves is the spare one.
+    if (c.fade >= 0.0f)
+    {
+        P::Level &old = c.level[c.job];
+        c.fade += old.ok ? 1.0f / 12.0f : 2.0f;
+        if (c.fade >= 1.0f)
+        {
+            if (c.next.layer != old.layer)
+                c.spare = old.layer;
+            old = c.next, c.job = -1, c.fade = -1.0f;
+            ++c.bakes;
+        }
+    }
     CloudUbo u{};
+    u.fade = glm::vec4(-1.0f, 0.0f, 0.0f, 0.0f);
+    if (c.fade >= 0.0f)
+    {
+        frameRows(c.next, c.job, u.fx, u.fy, u.fz);
+        u.fade = glm::vec4((float)c.job, (float)c.next.layer, c.fade, 0.0f);
+    }
     c.levelsReady = true;
     for (int l = 0; l < (int)kLevels; ++l)
     {
         const P::Level &L = c.level[l];
-        const glm::dmat3 M = glm::transpose(L.axes) * DE; // ENU -> the level's frame
-        const glm::dvec2 mid = L.mid - slide(L);
-        u.lx[l] = glm::vec4((float)M[0][0], (float)M[1][0], (float)M[2][0], (float)mid.x);
-        u.ly[l] = glm::vec4((float)M[0][1], (float)M[1][1], (float)M[2][1], (float)mid.y);
-        u.lz[l] = glm::vec4((float)M[0][2], (float)M[1][2], (float)M[2][2], L.ok ? (float)(1.0 / (kN * texelOf(l))) : 1e3f); // (not there: every point is outside)
+        frameRows(L, l, u.lx[l], u.ly[l], u.lz[l]);
         u.lay[l].x = (float)L.layer;
         c.levelsReady = c.levelsReady && (L.ok || l < finest);
     }
@@ -601,7 +625,7 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
                 c.next = c.level[c.job], c.piece = kMapPieces;
         }
     }
-    if (c.job >= 0)
+    if (c.job >= 0 && c.fade < 0.0f)
     {
         P::Level &n = c.next;
         const float tx = (float)texelOf(c.job);
@@ -630,12 +654,8 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
             vkCmdPushConstants(cmd, c.pl[P::Shade], CS, 0, sizeof(pc), &pc);
             vkCmdDispatch(cmd, kN / 8, kN / 8, 1);
             phoneSkyCut(cmd);
-            // (in use from the next frame on; the layer it was in is the spare one now)
-            if (n.layer != c.level[c.job].layer)
-                c.spare = c.level[c.job].layer;
-            c.level[c.job] = n;
-            c.job = -1;
-            ++c.bakes;
+            // (in use from the next frame on; new light alone, on the same layer, is there at once)
+            c.fade = n.layer == c.level[c.job].layer ? 1.0f : 0.0f;
         }
         barrier(cmd);
     }
