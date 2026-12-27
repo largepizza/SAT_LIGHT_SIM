@@ -17,6 +17,10 @@ layout(push_constant) uniform PC { ivec4 at; } pc;   // xy the first texel of th
 #define PST_SET 0
 #define PST_B0 13
 #include "phone_storms.glsl"
+#include "phone_rain.glsl"
+#ifndef kRainLight
+#define kRainLight 1.0
+#endif
 layout(set = 0, binding = 4) uniform sampler3D billowTex;
 layout(set = 0, binding = 5) uniform sampler2D lutTex;
 layout(set = 0, binding = 7) uniform sampler2D sceneDepthTex;
@@ -127,18 +131,17 @@ void main()
             if (t > tB) break;
             vec3  p = vec3(dir.xy * t, dir.z * t + eyeH);
             float fp = 2.0 * pixA * t, sMin = max(60.0, 0.35 * fp), stp = 1e6, rate = dir.z + dot(dir.xy, p.xy) * (1.0 / kPclR);
-            float zeta = 0.0, zk, lat, mT = -1e9, rain = 0.0;
+            float zeta = 0.0, zk, lat, mT = -1e9, rain = 0.0, deep = 0.0;
             int   id = 0;
             for (int k = 0; k < nT; ++k) {
                 int   j = idT[k];
                 float m = pstTower(j, p, zk, lat), H = pst.tc[j].w - pst.tb[j].w;
-                if (m > mT) { mT = m; zeta = zk; id = j; }
+                if (m > mT) { mT = m; zeta = zk; id = j; deep = smoothstep(0.05, 0.5, -lat / pst.ta[j].w); }
                 // (how far to it at the soonest: beside it the way across, over and under it the way to its top or base)
                 float side = lat - kReach, gap = zk < 0.0 ? -zk * H / max(rate, 0.02) : (zk > 1.0 ? (zk - 1.0) * H / max(-rate, 0.02) : 0.0);
                 if (pst.te[j].x > 0.0 && zk < 0.05) {
-                    float in1 = 1.0 - smoothstep(0.35, 0.9, (lat + pst.ta[j].w) / pst.ta[j].w);
-                    rain = max(rain, in1 * pst.te[j].x);
-                    if (lat < 0.0) stp = min(stp, max(0.12 * pst.ta[j].w, 0.1 * t));
+                    rain = max(rain, phoneRainIn(j, zk, lat));
+                    if (lat < 0.0) stp = min(stp, max(0.05 * pst.ta[j].w, 0.03 * t));
                 }
                 if (m <= -kReach) stp = min(stp, max(max(0.65 * side, 0.9 * gap), sMin));
             }
@@ -153,7 +156,7 @@ void main()
                 stp = min(stp, max(max(0.8 * s.z, 0.9 * gap), max(sMin, 0.22 * th / max(abs(rate), 0.12))));
                 if (s.z < 0.0 && s.y > -0.3 && s.y < 1.0 && s.x * pst.sd[j].y >= best.x) { best = vec4(s.x * pst.sd[j].y, s.yzw); ia = j; }
             }
-            float sig = 0.0, rel = 0.0, m = mT, kind = 0.0;   // kind: 0 a tower, 1 an anvil, 2 rain
+            float sig = 0.0, rel = 0.0, m = mT, kind = 0.0, streak = 1.0;   // kind: 0 a tower, 1 an anvil, 2 rain
             if (mT > -kReach) {
                 m = mT + lobes(p, fp, 0.0, rel) * smoothstep(-0.05, 0.12, zeta) * (1.0 - 0.8 * smoothstep(0.85, 1.0, zeta) * pst.td[id].x);
                 stp = min(stp, max(0.6 * abs(m), sMin));
@@ -173,11 +176,13 @@ void main()
                 vec3  u = inClouds(p) * cv2.anchorStorm.w;   // (falling streaks: along the wind's lean, not along the ray)
                 vec3  up = inClouds(pst.tb[id].xyz);
                 float n = textureLod(billowTex, (u - up * (0.93 * dot(u, up))) * 5.0, log2(max(fp * 640.0 * cv2.anchorStorm.w, 1.0))).g;
-                sig = pst.k.z * rain * mix(0.35, 1.65, smoothstep(0.3, 0.7, n)) * (1.0 - smoothstep(-0.05, 0.05, zeta));
+                streak = mix(0.4, 1.5, smoothstep(0.35, 0.65, n));
+                sig = pst.k.z * rain * streak;
                 kind = 2.0;
             }
             float dt = stp * (i == 0 ? bn : 0.8 + 0.4 * fract(bn + 0.7548777 * float(i)));
             if (sig <= 1e-7) { t += dt; continue; }
+            dt = min(dt, tB - t);                                   // (a ray that ends at the sea a few metres on: a whole step of rain there was a square of its own shade)
             if (kind < 1.5) dt = min(dt, max(sMin, 1.2 / sig));
             if (!lit) {
                 lit = true;
@@ -201,24 +206,28 @@ void main()
                 od = pst.k.x * (260.0 * clamp(m1 * (1.0 / 350.0), 0.0, 1.0) + 900.0 * clamp(m2 * (1.0 / 500.0), 0.0, 1.0) + 2500.0 * smoothstep(-800.0, 1200.0, m3));
                 od = min(od, 22.0);
                 float open = mix(0.3, 1.0, smoothstep(-0.7, 0.6, rel));
-                aU = open * mix(0.14, 0.62, smoothstep(0.0, 0.75, zeta));
+                // (the foot of a storm ten kilometres across: the sea and the land under it lie in its own shade)
+                deep *= 1.0 - smoothstep(0.0, 0.2, zeta);
+                aU = open * mix(0.14, 0.62, smoothstep(0.0, 0.75, zeta)) * (1.0 - 0.6 * deep);
                 grey = 0.75;
                 fill = 0.025 * open * smoothstep(-0.1, 0.4, zeta) * smoothstep(0.0, 0.3, muK);
-                aL = 0.7 * (1.0 - smoothstep(0.0, 0.5, zeta));
+                aL = 0.7 * (1.0 - smoothstep(0.0, 0.5, zeta)) * (1.0 - 0.85 * deep);
             } else if (kind < 1.5) {
                 od = odA / max(muK, 0.12);
                 aU = 1.0 / (1.0 + 0.11 * odA);
                 aL = 0.5 * (1.0 - hfA);
                 grey = 0.6;
             } else {
-                od = 14.0;                                      // (in the storm's own shade)
-                aU = 0.22;
-                aL = 0.3;
-                grey = 0.85;
+                // (under ten kilometres of storm: nothing of the Sun, little of the sky, the rest from the open country beside it)
+                od = 0.0;
+                float k = kRainLight * mix(1.2, 0.7, streak / 1.5);
+                aU = k * mix(0.05, 0.02, deep);
+                aL = k * mix(0.14, 0.04, deep);
+                grey = 0.5;
             }
             vec3  ph = lutPh(cosK, od);
             float hV = 1.0 - exp(-0.45 * (-log(max(T, 1e-3)) + 0.5 * sig * dt));
-            vec3  S  = cKey * (ph.x + ph.y * hV + fill) + mix(cUp, vec3(dot(cUp, vec3(0.2126, 0.7152, 0.0722))), grey) * aU + cDn * aL + nightL * (aU + 0.35 * aL) + cityL * (0.15 * aL);
+            vec3  S  = cKey * (kind > 1.5 ? 0.0 : ph.x + ph.y * hV + fill) + mix(cUp, vec3(dot(cUp, vec3(0.2126, 0.7152, 0.0722))), grey) * aU + cDn * aL + nightL * (aU + 0.35 * aL) + cityL * (0.15 * aL);
             float tr = exp(-sig * dt), w = T * (1.0 - tr);
             L += S * w;
             tSum += t * w; hSum += p.z * w; wSum += w;

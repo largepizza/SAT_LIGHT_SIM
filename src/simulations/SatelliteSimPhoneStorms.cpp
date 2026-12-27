@@ -45,11 +45,11 @@ void SatelliteSim::createPhoneStorms(VulkanContext &ctx)
     using S = PhoneStorms;
     PhoneStorms &s = phoneStorms_;
     VkDevice dev = ctx.device;
-    const std::pair<uint32_t, VkDescriptorType> kBind[2][16] = {
+    const std::pair<uint32_t, VkDescriptorType> kBind[2][17] = {
         {{0, UBO}, {4, TEX}, {5, TEX}, {7, TEX}, {8, SSBO}, {9, IMG}, {10, IMG}, {11, UBO}, {13, UBO}},
-        {{0, UBO}, {1, TEX}, {2, TEX}, {3, TEX}, {4, TEX}, {5, TEX}, {6, TEX}, {7, TEX}, {8, SSBO}, {9, IMG}, {10, IMG}, {11, UBO}, {12, TEX}, {13, UBO}, {14, TEX}, {15, TEX}}};
-    const uint32_t kCount[2] = {9, 16};
-    const VkDescriptorPoolSize ps[4] = {{UBO, 12}, {SSBO, 2}, {TEX, 20}, {IMG, 4}};
+        {{0, UBO}, {1, TEX}, {2, TEX}, {3, TEX}, {4, TEX}, {5, TEX}, {6, TEX}, {7, TEX}, {8, SSBO}, {9, IMG}, {10, IMG}, {11, UBO}, {12, TEX}, {13, UBO}, {14, TEX}, {15, TEX}, {16, TEX}}};
+    const uint32_t kCount[2] = {9, 17};
+    const VkDescriptorPoolSize ps[4] = {{UBO, 12}, {SSBO, 2}, {TEX, 24}, {IMG, 4}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = 5, pi.poolSizeCount = 4, pi.pPoolSizes = ps;
     vkCreateDescriptorPool(dev, &pi, nullptr, &s.pool);
@@ -62,7 +62,7 @@ void SatelliteSim::createPhoneStorms(VulkanContext &ctx)
     };
     for (int p = 0; p < 2; ++p)
     {
-        VkDescriptorSetLayoutBinding b[16];
+        VkDescriptorSetLayoutBinding b[17];
         for (uint32_t i = 0; i < kCount[p]; ++i)
             b[i] = {kBind[p][i].first, kBind[p][i].second, 1, CS, nullptr};
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -208,6 +208,7 @@ void SatelliteSim::phoneStormsTick(VulkanContext &ctx)
     image(1, 1, TEX, c.img[P::Col].view), image(1, 2, TEX, c.img[P::Light].view), image(1, 3, TEX, c.img[P::Up].view);
     image(1, 6, TEX, potatoSkyView, potatoSkySampler);
     image(1, 12, TEX, cv2MesoView, cv2RepeatSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    image(1, 16, TEX, phoneWx_.view ? phoneWx_.view : cv2WeatherView, cv2RepeatSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     image(1, 14, TEX, s.view[0]), image(1, 15, TEX, s.view[1]);
     buffer(4, 0, UBO, s.ubo, sizeof(StormUbo)), image(4, 1, TEX, c.img[P::LutImg].view), image(4, 2, TEX, potatoSkyView, potatoSkySampler);
     image(4, 3, TEX, cv2ShapeBillowView, cv2RepeatSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), buffer(4, 4, UBO, cv2ParamsBuf, sizeof(GpuCloudV2Params));
@@ -361,7 +362,7 @@ bool SatelliteSim::recordPhoneStormsPlan(VkCommandBuffer cmd, const glm::dmat3 &
     s.n = glm::ivec3(u.n);
     if (u.n.x + u.n.y == 0)
         return false;
-    u.k = glm::vec4(cv2Types[4].shape.x * cv2Density * std::max(cv2CbColumns, 0.2f), 0.01f * std::max(cv2Anvil, 0.05f), 3.0e-4f, (float)topNow);
+    u.k = glm::vec4(cv2Types[4].shape.x * cv2Density * std::max(cv2CbColumns, 0.2f), 0.01f * std::max(cv2Anvil, 0.05f), 2.0e-3f * std::max(cv2RainAmount, 0.0f), (float)topNow);
     u.light.x = 1.5f * (1.0f - 0.92f * (float)glm::smoothstep(-0.17, 0.05, sunUp));
     if (box.lo[0] < 1.0 && box.lo[1] < 1.0 && box.hi[0] > -1.0 && box.hi[1] > -1.0)
     {

@@ -113,7 +113,7 @@ void SatelliteSim::createPhoneClouds(VulkanContext &ctx)
     c.sl[P::Map] = layout({{0, IMG}, {1, IMG}}, CS);
     c.sl[P::Shade] = layout({{0, UBO}, {1, TEX}, {4, IMG}}, CS);
     c.sl[P::Lut] = layout({{0, IMG}}, CS);
-    c.sl[P::March] = layout({{0, UBO}, {1, TEX}, {2, TEX}, {3, TEX}, {4, TEX}, {5, TEX}, {6, TEX}, {7, TEX}, {8, SSBO}, {9, IMG}, {10, IMG}, {11, UBO}, {12, TEX}}, CS);
+    c.sl[P::March] = layout({{0, UBO}, {1, TEX}, {2, TEX}, {3, TEX}, {4, TEX}, {5, TEX}, {6, TEX}, {7, TEX}, {8, SSBO}, {9, IMG}, {10, IMG}, {11, UBO}, {12, TEX}, {16, TEX}}, CS);
     c.sl[P::Resolve] = layout({{0, UBO}, {3, TEX}, {4, TEX}, {5, TEX}, {6, TEX}, {7, IMG}, {8, IMG}}, CS);
     c.sl[P::Occl] = layout({{0, TEX}, {1, TEX}, {2, TEX}, {3, IMG}, {4, IMG}}, CS);
     c.sl[P::Draw] = layout({{0, TEX}, {1, TEX}}, VK_SHADER_STAGE_FRAGMENT_BIT);
@@ -279,6 +279,7 @@ void SatelliteSim::phoneCloudTargets(VulkanContext &ctx)
         image(s, 4, TEX, cv2ShapeBillowView, cv2RepeatSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         image(s, 5, TEX, view(P::LutImg));
         image(s, 12, TEX, cv2MesoView, cv2RepeatSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        image(s, 16, TEX, phoneWx_.view ? phoneWx_.view : cv2WeatherView, cv2RepeatSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         image(s, 6, TEX, potatoSkyView, potatoSkySampler);
         image(s, 7, TEX, sceneDepthView, sceneDepthSampler);
         buffer(s, 8, SSBO, cv2BlueNoiseBuf, VK_WHOLE_SIZE);
