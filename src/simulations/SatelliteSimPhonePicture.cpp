@@ -1016,14 +1016,15 @@ static double vkw_slow_in(int, const char *) { return 0.0; }
 #endif
 
 // `groups` in direct dispatches of at most `piece`, each with a submit to itself; `start` (a field of pc) is the piece's first thread.
-void SatelliteSim::phonePieces(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t groups, uint32_t piece, void *pc, uint32_t bytes, float &start, uint32_t &count, uint32_t from)
+void SatelliteSim::phonePieces(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t groups, uint32_t piece, void *pc, uint32_t bytes, float &start, uint32_t &count, uint32_t from, uint32_t expect)
 {
     vkwApart(cmd, 1);
-    for (uint32_t g = from; g < groups; g += piece, ++count)
+    for (uint32_t g = from, n; g < groups; g += n, ++count)
     {
+        n = std::min(g >= expect ? std::max(piece, kEmptyPiece) : piece, groups - g);
         start = (float)(g * 64u);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, bytes, pc);
-        vkCmdDispatch(cmd, std::min(piece, groups - g), 1, 1);
+        vkCmdDispatch(cmd, n, 1, 1);
     }
     start = 0.0f;
     vkwApart(cmd, 0);
@@ -1095,6 +1096,12 @@ void SatelliteSim::phoneSayWhere()
     vkwWhere((float)camEyeAltM() - (tcGroundHeld_ ? (float)obsTerrainH : 0.0f), speed, (int)phoneShort_.groundPieces, phonePlace(at, sizeof at));
 }
 
+// Two places (ECI) with about as many satellites in sight: as high and as far north. (The Earth turns with a fast clock: 170 km in a frame at 1 h/s.)
+static bool fromAlike(const glm::dvec3 &a, const glm::dvec3 &b)
+{
+    return std::abs(glm::length(a) - glm::length(b)) < 1.0e5 && std::abs(a.z - b.z) < 5.0e5;
+}
+
 // How long the visible list can be in this frame: its length is known from some frames ago, an eighth is added. When that says nothing (a list
 // made at once, up or down past the height without lists, a leap) the longest there is, until lengths of this place are back.
 void SatelliteSim::phoneListLook(VulkanContext &ctx)
@@ -1121,10 +1128,16 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
     const uint32_t view = phoneView_.last < 0 ? 0u : phoneView_.list[phoneView_.last].made; // (a part of the sky with more in it)
     const bool culled = phoneView_.culled;
     const double went = glm::length(eye - l.eye), high = glm::length(eye) - kEarthR;
-    l.jump = phoneNear_.atOnce != l.atOnce || whole != l.whole || view != l.view || culled != l.culled || went > 5.0e5 ? 4 : std::max(l.jump - 1, 0);
     // On a fast way for the height the list grows by a tenth a frame, and its length here is two frames old: half as many more, not an eighth.
     // (Boosting down through 3.4 km at 40 km/s, 0.1 s a frame: 2,660 of 35,803 were not drawn for a frame.)
     l.hasty = went > std::max(0.25 * high, 2.0e3) ? 4 : std::max(l.hasty - 1, 0);
+    const bool guess = phoneShort_.guess || !phoneShort_.lists;
+    const bool same = whole == l.whole && view == l.view && culled == l.culled && (went <= 5.0e5 || (guess && fromAlike(eye, l.eye)));
+    const bool brief = phoneNear_.atOnce != l.atOnce || (phoneNear_.brief && !phoneShort_.lists);
+    l.steady = same && brief ? l.steady + 1 : 0;
+    l.lengths[l.looks % 8] = visibleCount;
+    const bool known = guess && l.steady > 12;  // (another list each frame, but the lengths that came back are all of such lists)
+    l.jump = !same || (brief && !known) ? 4 : std::max(l.jump - 1, 0);
     l.view = view, l.culled = culled;
     float &turned = l.turned[l.looks++ % 8];
     turned = 0.0f;
@@ -1133,22 +1146,34 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
             turned = std::max(turned, glm::length(phoneView_.cullSide[i] - l.side[i])), l.side[i] = phoneView_.cullSide[i];
     l.turning = culled && std::accumulate(std::begin(l.turned), std::end(l.turned), 0.0f) > 0.01f;
     l.atOnce = phoneNear_.atOnce, l.whole = whole, l.eye = eye;
-    l.most = std::max(visibleCount + visibleCount / (l.hasty > 0 ? 2u : 8u), 1u);
+    const uint32_t share = l.hasty > 0 ? 2u : 8u;
+    l.most = std::max(visibleCount + visibleCount / share, 1u);
+    if (known)
+    { // (the satellites are elsewhere in each frame: twice the difference between the last lengths more than the longest of them)
+        const auto [least, longest] = std::minmax_element(std::begin(l.lengths), std::end(l.lengths));
+        l.most = std::max(*longest + *longest / share + 2u * (*longest - *least), 1u);
+        ++phoneShort_.guessed;
+    }
     // No more than was asked about, and the lamps. In the frames after a jump all are asked about, because the new list's length is not back
     // yet: then no more than there can be, 210,000 below 40 km, else what a list of the near ones holds. (Without that a jump to another view
     // drew 1.5 million places three times over: 80 ms of an S22.)
     const uint32_t asked = std::max(phoneShort_.orbitGroups * 64u, kListMost);
     const uint32_t most = glm::length(eye) < kEarthR + 40000.0 ? kListMost : whole || (phoneNear_.back && phoneNear_.back[phoneNear_.use] > kNearCap) ? asked : std::min(asked, kNearCap + phoneShort_.records[0] + phoneShort_.records[1] + phoneShort_.records[2]);
-    if (l.turning) // (the picture has moved on since that count)
+    if (l.turning && !known) // (the picture has moved on since that count)
         l.most = std::max(l.most, std::min(phoneShort_.orbitGroups * 64u + visibleCount / 8u, most));
     if (l.jump > 0)
         l.most = std::max(l.most, most);
+    else if (known)
+        l.most = std::min(l.most, std::max(most, 1u));
+    l.expect = phoneShort_.guess && l.jump == 0 ? l.most : 0u;
 }
 
 // glare_cluster and water_points: their 256 groups share the list out evenly, every 16384th entry a thread, so a piece's share of the groups is
 // its share of the list. As many groups (a multiple of `step`, no more than `most`) as walk `walk` entries.
 uint32_t SatelliteSim::phoneListPiece(VulkanContext &ctx, int which, uint32_t walk, uint32_t step, uint32_t most)
 {
+    if (which == 0)
+        walk = walk / kOrbitPiece * phoneShort_.piece;
     const uint32_t piece = std::clamp(256u * walk / phoneList_.most / step * step, step, most);
     phoneList_.asked[ctx.frameIndex % 8].groups[which] = piece;
     return piece;
@@ -1295,6 +1320,18 @@ void SatelliteSim::phoneCityRecord(VkCommandBuffer cmd, CitySpritePC &c, const s
 // is in a list when its direction from the Earth's centre is within lim = w + (its own horizon) + (its motion) * window of the eye's. Between
 // the two makings it went at most kFastest a second and the eye's direction turned by `turn`: all of the new list were within
 // (new w - old w) + turn + kFastest * (time + longer window) of the old one, and those within `ring` of it were counted.
+// About how long a near list for one frame is, where nothing bounds it: by the last ones made from about here. It only says how to cut the pass over
+// it into submits: what lies behind this is asked too. 0: nothing to go by.
+uint32_t SatelliteSim::nearExpect() const
+{
+    const PhoneNear &p = phoneNear_;
+    uint32_t n = 0, least = ~0u, longest = 0;
+    for (const PhoneNear::Length &l : p.lengths)
+        if (l.serial != 0 && p.serial - l.serial < 14 && fromAlike(p.eye, p.madeAt[l.serial % 16]))
+            ++n, least = std::min(least, l.n), longest = std::max(longest, l.n);
+    return n >= 3 ? longest + longest / 8u + 2u * (longest - least) : 0u;
+}
+
 uint32_t SatelliteSim::nearBound(uint32_t serial) const
 {
     const PhoneNear &p = phoneNear_;
@@ -1473,7 +1510,7 @@ bool SatelliteSim::phoneViewDispatch(VkCommandBuffer cmd, const SatOrbitPC &orbi
         vkwApart(cmd, 1);
         for (c.first = 0; c.first < n; c.first = c.end, ++phoneShort_.nearPieces)
         {
-            c.end = std::min(c.first + kNearPiece * 64u, n);
+            c.end = std::min(c.first + phoneShort_.piece * 4u * 64u, n);
             vkCmdPushConstants(cmd, v.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
             vkCmdDispatch(cmd, (c.end - c.first + 63u) / 64u, 1, 1);
         }
@@ -1526,6 +1563,7 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
             if (p.back[2 + k] == 0 || m.serial != p.back[2 + k] || m.looked || m.threads == 0)
                 continue;
             m.looked = true, ++phoneShort_.looked;
+            p.lengths[m.serial % 8] = {m.serial, p.back[k]};
             if (m.threads < (p.back[k] <= kNearCap ? p.back[k] : m.roster) && ++phoneShort_.missed <= 5)
                 Log::line("near list " + std::to_string(m.serial) + ": " + std::to_string(p.back[k]) + " satellites, worked through with room for " + std::to_string(m.threads));
         }
@@ -1537,9 +1575,9 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     if (phoneView_.culled)
         phoneViewSides(orbit, phoneView_.cullSide);
     phoneView_.cullWater = phoneView_.water;
-    const auto inPieces = [&](SatOrbitPC c, uint32_t threads) {
+    const auto inPieces = [&](SatOrbitPC c, uint32_t threads, uint32_t expect = 0) {
         const uint32_t groups = (threads + 63) / 64;
-        phonePieces(cmd, orbitPipeLayout, groups, kOrbitPiece, &c, sizeof(c), c.enuX.w, phoneShort_.orbitPieces);
+        phonePieces(cmd, orbitPipeLayout, groups, phoneShort_.piece, &c, sizeof(c), c.enuX.w, phoneShort_.orbitPieces, 0, expect ? (expect + 63) / 64 : UINT32_MAX);
         phoneShort_.orbitGroups += groups;
     };
     struct Part { uint32_t mask, threads, satCount; };
@@ -1570,7 +1608,7 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     // (from high up most of them are in sight)
     if (!p.pipe || phoneCullsOff() || activeSatCount < 50000 || rEye > kEarthR + 3.0e6)
     {
-        p.use = p.build = -1;
+        p.use = p.build = -1, p.brief = false;
         if (pieces)
         {
             inPieces(orbit, poolIdx0() + kPoolGpu);
@@ -1638,7 +1676,7 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
         vkwApart(cmd, pieces);
         for (; c.first < end; c.first = c.end)
         {
-            c.end = pieces ? std::min(c.first + kNearPiece * 64u, end) : end;
+            c.end = pieces ? std::min(c.first + phoneShort_.piece * 4u * 64u, end) : end;
             vkCmdPushConstants(cmd, p.pipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
             vkCmdDispatch(cmd, (c.end - c.first + 63u) / 64u, 1, 1);
             ++phoneShort_.nearPieces;
@@ -1658,8 +1696,13 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     const bool spread = 0.0012 * window + reach / rEye < 0.12;
     if (!spread)
         window = 0.05, reach = 50.0; // (too fast for that: a list for this frame alone)
+    // (Such a list is made by asking the whole roster, and the orbit pass over it does so again, its length being unknown: `lists=0` leaves it out.)
+    p.brief = !spread;
+    const bool bare = pieces && !spread && !phoneShort_.lists;
+    if (bare)
+        p.use = p.build = -1;
     const double now = p.use >= 0 ? spent(p.list[p.use]) : 2.0;
-    jumped = now > 1.0;
+    jumped = now > 1.0 && !bare;
     // (room for the few frames until this list's length is back, with the eye and the clock getting faster)
     const double w = std::acos(std::min((double)kEarthR * 0.99995 / (rEye + reach), 1.0)) + reach / rEye;
     ring = (float)std::min(0.04 + 6.0 * (turned + std::abs(w - p.w) + 0.00125 * dt), 1.5);
@@ -1701,8 +1744,10 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, orbitPipeLayout, 0, 1, &orbitDescSet, 0, nullptr);
     }
     SatOrbitPC c = orbit;
-    c.padMask0 = base[p.use];
-    if (direct)
+    c.padMask0 = bare ? 0u : base[p.use];
+    if (bare)
+        inPieces(c, activeSatCount), ++phoneShort_.frames[2];
+    else if (direct)
     {
         uint32_t n = activeSatCount;    // (the whole roster: the list did not fit, or perhaps will not)
         int how = 2;
@@ -1727,7 +1772,7 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
         }
         else if (pieces)
         {
-            inPieces(c, n);
+            inPieces(c, n, how == 2 && phoneShort_.guess ? nearExpect() : 0u);
             ++phoneShort_.frames[how];
             PhoneNear::Made &m = p.was[p.made_[p.use] % 16];
             const uint32_t threads = (n + 63u) & ~63u;

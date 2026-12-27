@@ -6006,6 +6006,8 @@ private:
             bool looked = false;         // its length has come back and been held against that
         } was[16], making;
         uint32_t gen = 0;                // counts what makes the older ones worthless: other satellites, another buffer
+        bool brief = false;              // the clock or the eye is too fast for a list that lasts
+        struct Length { uint32_t serial = 0, n = 0; } lengths[8]; // that came back, by serial
         double w = 0;                    // the last frame's up.w
     } phoneNear_;
     // Of the near list the satellites that can come into the picture (sat_view.comp), two lists again: one in use, one whose length is on
@@ -6103,6 +6105,12 @@ private:
         uint32_t cityPieces = 0, glarePieces = 0, waterPieces = 0; // of the last frame
         uint32_t statsPieces = 0, rebakePieces = 0; // of the last frame with some, of the last rebake
         uint32_t statsRounds = 0, statsDropped = 0; // the Statistics window's rounds: complete, begun anew
+        // A fast clock from orbit (web/MOBILE.md, "A fast clock"), each `gpu short <name>=`:
+        uint32_t piece = 512;               // groups of the orbit pass in a submit; sat_flare twice, sat_near four times as many, glare_cluster in proportion
+        bool guess = false;                 // submits cut by the lengths that came back last where the length of this frame's list is not known
+        bool lists = true;                  // a list of the near satellites also when it lasts one frame only
+        bool fast = false;                  // the satellites' passes every second frame when a satellite moves over a degree a frame
+        uint32_t guessed = 0;               // frames cut that way
         int draws = 1;                      // SATLIGHTSIM_DRAW_RANGES, `gpu short draws=`: the list's draws 0 indirect, 1 in ranges, 2 a submit each
         float holdMs = 0.0f;                // a test's (`gpu short hold=<ms>`): no frame shorter than this
         double heldAt = 0.0;
@@ -6149,6 +6157,7 @@ private:
     bool phoneSkyShort_ = true;
     void phoneSkyCut(VkCommandBuffer cmd) const;
     uint32_t nearBound(uint32_t serial) const;
+    uint32_t nearExpect() const;
     // What reads or adds to the visible list after sat_flare (city lamps, flares, glare, the points in water), the same way: none of it shares
     // a submit with the rest, and no compute piece is longer than these.
     static constexpr uint32_t kCityPiece = 96; // (groups of 256)
@@ -6177,6 +6186,9 @@ private:
         uint32_t was = 0, ranges = 0, tailPieces = 0;
         uint32_t cut = 0, over = 0;         // lists longer than what was drawn (must be 0), by how much at most
         uint32_t capped = 0;                // ends that were no number a list can have (must be 0)
+        uint32_t lengths[8] = {};           // the last ones that came back
+        int steady = 0;                     // frames of a clock too fast for lists that last, all from one place
+        uint32_t expect = 0;                // about how long it is now, some room added; 0: nothing to go by
         uint32_t now = 0;                   // the length that came back last (visibleCount is the whole roster between updatePositions and the pass)
         uint32_t turn = 0;
         VkBuffer of = VK_NULL_HANDLE;       // the list's buffer the ends are of
@@ -6211,7 +6223,9 @@ private:
     bool phoneRest() const;
     void phoneCut(VkCommandBuffer cmd) const;
     void phoneCityRecord(VkCommandBuffer cmd, CitySpritePC &c, const std::array<int, 4> &b);
-    void phonePieces(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t groups, uint32_t piece, void *pc, uint32_t bytes, float &start, uint32_t &count, uint32_t from = 0);
+    // (`expect`: the groups past it are most likely behind the list's end, where a thread leaves at once: in pieces of kEmptyPiece)
+    void phonePieces(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t groups, uint32_t piece, void *pc, uint32_t bytes, float &start, uint32_t &count, uint32_t from = 0, uint32_t expect = UINT32_MAX);
+    static constexpr uint32_t kEmptyPiece = 8192; // (half a millisecond for 1024 groups that leave at once; if the list went on through all of one, some 50)
     float phoneCityM_ = 0.0f;          // the nearest city's distance (phoneCityLevel) ..
     int   phoneCityCell_ = -1;         // .. from this place
     bool  phoneCityLevel(float radiusM, float light);
