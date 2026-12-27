@@ -979,14 +979,16 @@ void SatelliteSim::putPhonePlumes(VkCommandBuffer cmd, bool joined, VkExtent2D s
             const double v = (glm::clamp(d - 2.473931, -12.47393, 4.026069) + 12.47393) / 16.5, v2 = v * v, v4 = v2 * v2;
             return std::pow(std::max(15.5 * v4 * v2 - 40.14 * v4 * v + 31.96 * v4 - 6.868 * v2 * v + 0.4298 * v2 + 0.1191 * v - 0.00232, 0.0), (double)pc.tone.z);
         };
-        for (int i = 0; i < 12; ++i)
-        {
-            const double want = (i / 11.0) * (i / 11.0);
+        const auto lightOf = [&](double knot) {
+            const double want = (knot / 11.0) * (knot / 11.0);
             double a = -12.0, b = 4.0;
             for (int k = 0; k < 24; ++k)
                 (shown(0.5 * (a + b)) < want ? a : b) = 0.5 * (a + b);
-            p.ev[i / 4][i % 4] = (float)(0.5 * (a + b));
-        }
+            return 0.5 * (a + b);
+        };
+        for (int i = 0; i < 11; ++i)
+            p.ev[i / 4][i % 4] = (float)lightOf(i);
+        p.ev[2][3] = (float)(2.0 * lightOf(10.5) - lightOf(10.0)); // (no light shows as quite 1: the last piece goes through its middle)
         p.evOf = pc.tone;
     }
     pc.ev[0] = p.ev[0], pc.ev[1] = p.ev[1], pc.ev[2] = p.ev[2];

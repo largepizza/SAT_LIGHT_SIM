@@ -43,7 +43,8 @@ void main()
     vec3  e = pow(max(sky, vec3(0.0)), vec3(0.4545455));
     e = mix(vec3(dot(e, vec3(0.2126, 0.7152, 0.0722))), e, 1.0 / max(cv2.tone.y, 0.2));
     vec3  bg = vec3(lightOf(e.r), lightOf(e.g), lightOf(e.b));
-    vec3  c = skyAgX(bg * stays + l.rgb * (a / l.a * cv2.expo)) - skyAgX(bg) + sky * (1.0 - stays);
+    // (what the reading back gets wrong counts for as much as is left of the sky: at its full weight a bright sky dyed thick smoke in bands)
+    vec3  c = skyAgX(bg * stays + l.rgb * (a / l.a * cv2.expo)) - skyAgX(bg) * stays;
     outColor = vec4(max(c, vec3(0.0)), stays);   // (what stands there but the sky, stars, dims alike)
     float depth = sceneDepthFromDistance(max(m.y, 0.0) * 1e5);
 #ifdef LAY_SMALL
