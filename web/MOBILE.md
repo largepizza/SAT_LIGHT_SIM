@@ -557,7 +557,7 @@ phone never compiled; undo with `knockout -<name>`.
   own sky is drawn from: sky, ground, sea, Moon, Milky Way, stars, city lights. The table's sky is in the display's colours; `unAgX` finds the light that the curve turns into them, for the
   mirror is lit as light and goes through the curve with the rest of the model (`pc.skyView[3]`: the white balance and exposure to take out again).
   - Pieces: the G-buffer's, then bands of 160 K pixels (`kReflPiecePx`), each a submit. Only pixels of the mirror's glass are worked out, in its rectangle on the screen.
-  - Not in it: the light spots of beams on the ground, the aurora, launch plumes, the relief of the terrain. The sea in the mirror has the paler blue of the phone's own sea.
+  - Not in it: the aurora, launch plumes, the relief of the terrain. The solar parks and the light of beams on the ground are in the shared code (binding 21), placed from the eye's own ground point; no test has looked for them in a mirror. The sea in the mirror has the paler blue of the phone's own sea.
   - `SATLIGHTSIM_PHONE_REFL=0` is the desktop's shader. Without a small sky the probe's blurred reflection stays.
   - A 3070 Ti, native, 1947 x 1080, `sharp_refl`, ms, old / this: a mirror at 40 m, the Sun behind the eye 1.33 / 0.20; at 25 m 1.73 / 0.21; from below 0.89 / 0.19; from above 0.32 / 0.32 and 0.24 / 0.25.
 - **The search for bright spots on the models** (`glare_find.comp`, `SatelliteSimPhoneGlints.cpp`) reads the models' lit picture, 16 bytes a pixel,
