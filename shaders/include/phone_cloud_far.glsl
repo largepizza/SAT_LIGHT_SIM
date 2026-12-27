@@ -17,6 +17,11 @@ float shell(float bz, float eyeH, float h)
     float c = (eyeH - h) * (2.0 * kPclR + eyeH + h), d = bz * bz - c;
     return bz < 0.0 && d > 0.0 && c > 0.0 ? c / (-bz + sqrt(d)) : -1.0;
 }
+// The clouds give way by night, place by place: the glow in the air and the aurora stand before them and are in the background already, and with the
+// Sun gone nothing is left of a cloud but its cover. (The march's clouds do the same past 25 km.)
+float byNight(float muS) { return smoothstep(-0.13, -0.06, muS); }
+// The Sun on the high clouds: its last rays there pass low over other land, through the air and the clouds of it, and go over 150 km, not at one line.
+vec3  sunHigh(float muS) { return lutMu(1, muS) * smoothstep(-0.053, -0.028, muS); }
 // The air's own light before something far off: the sky's rows over the limb, the ground's haze under it.
 vec3 hazeAt(vec3 dir)
 {

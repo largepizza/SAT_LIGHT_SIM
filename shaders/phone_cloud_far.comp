@@ -90,7 +90,7 @@ void main()
     float eyeH = pcl.eye.x, bz = (kPclR + eyeH) * dir.z;
     const float kLow = 1800.0, kHigh = 9300.0;
     vec3  C = vec3(0.0);
-    float T = 1.0, shade = 1.0;
+    float T = 1.0, shade = 1.0, share = pcl.jit.w;
     float tH = shell(bz, eyeH, kHigh);
     if (tH > 0.0) {
         float tG = shell(bz, eyeH, 0.0), tL = shell(bz, eyeH, kLow), t = tL > 0.0 ? tL : tH;
@@ -106,12 +106,13 @@ void main()
             // (the high clouds stand well over the others: a place of their own on the map)
             { vec2 uv = pclUV(pH, pcl.lx[l], pcl.ly[l], pcl.lz[l]); if (pclInside(uv) > 0.0) upH = textureLod(pclUp, vec3(uv, pcl.lay[l].x), 0.0).y; }
             vec3  wd = inClouds(up), pS = vec3(up.xy, -dot(up.xy, up.xy) / (1.0 + up.z)) * kPclR, q = inClouds(pS);
-            float muS = dot(up, pcl.sun.xyz), H = max(1000.0 * m.col.z, 100.0), lo = 1000.0 * m.col.y;
+            float muS = dot(up, pcl.sun.xyz), day = byNight(muS), H = max(1000.0 * m.col.z, 100.0), lo = 1000.0 * m.col.y;
             vec4  c = m.col;
             float fr = 0.0;
             vec3  key = pcl.key.xyz;
+            share *= day;
             float muK = dot(up, key), relief = 1.0;
-            if (tL > 0.0 && c.x > -1.0) {
+            if (tL > 0.0 && c.x > -1.0 && day > 0.0) {
                 float cv = c.w, fpD = max(0.7 * fp, 60.0);
                 // What the texel does not hold: the noises at the pixel's footprint less at the texel's (whole lods there: a read less).
                 vec3  k = vec3(128.0 * cv2.anchorCell.w, vec2(2048.0, 8192.0) * (cv2.anchorMorph.w * cv2.morph.w)), ld = max(log2(k * fpD), vec3(0.0)), lt = max(floor(log2(k * (tx * kPclSharp)) + 0.5), vec3(0.0));
@@ -166,7 +167,7 @@ void main()
                     shade = 1.0 - pcl.jit.z * (1.0 - s) * dot(airT(tG, 0.0), vec3(0.2126, 0.7152, 0.0722)) * smoothstep(0.0, 0.12, muS) * smoothstep(0.0, 0.4, mu);
                 }
             }
-            if (fr > 0.003 || tauM + tauH > 0.01) {
+            if (day > 0.0 && (fr > 0.003 || tauM + tauH > 0.01)) {
                 vec3  S = vec3(0.0), nightL = vec3(0.0), cityL = vec3(0.0);
                 if (muS < 0.2) { nightL = texelFetch(lutTex, ivec2(0, 5), 0).rgb; cityL = texelFetch(lutTex, ivec2(1, 5), 0).rgb; }
                 vec3  sunL = lutMu(0, muS), cUp = lutMu(2, muS), moonL = vec3(0.0);
@@ -199,15 +200,14 @@ void main()
                 }
                 if (tauH > 0.004) {
                     float Tl = exp(-tauH);
-                    S = ((lutMu(1, muS) + moonL) * lutPh(cosK, 0.3 * tauH).z + cUp + nightL) * (1.0 - Tl) + S * Tl;
+                    S = ((sunHigh(muS) + moonL) * lutPh(cosK, 0.3 * tauH).z + cUp + nightL) * (1.0 - Tl) + S * Tl;
                     T *= Tl;
                 }
                 // (the tone curve and the air once, for all of them)
                 C = mix(hazeAt(dir), skyAgX(S / max(1.0 - T, 1e-3)), airT(t, mix(kHigh, kLow, clamp(fr / max(1.0 - T, 1e-3), 0.0, 1.0)))) * (1.0 - T);
             }
         }
-        float w = pcl.jit.w;
-        C *= w; T = mix(1.0, T, w); shade = mix(1.0, shade, w);
+        C *= share; T = mix(1.0, T, share); shade = mix(1.0, shade, share);
     }
     imageStore(outA, px, clamp(vec4(C, T * shade), vec4(0.0), vec4(4.0, 4.0, 4.0, 1.0)));
 }

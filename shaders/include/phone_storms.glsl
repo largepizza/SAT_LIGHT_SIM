@@ -34,8 +34,13 @@ float pstTower(int i, vec3 p, out float zeta, out float lat)
     o -= c.xyz * (d.z * s * d.x + 0.04 * clamp(hb, 0.0, H));
     float r = mix(a.w * mix(1.0, 0.93, smoothstep(0.03, 0.5, zeta)), d.y, smoothstep(0.6, 0.94, zeta) * d.x);
     float rnd = min(mix(3500.0, 1500.0, d.x), 0.5 * H), zh = clamp((hb - H + rnd) / rnd, 0.0, 1.0);
-    lat = length(o) - r;                                        // (without the round of its top: from over it a walk that took it for the way to its side ran past it)
+#ifdef PST_FAR
+    lat = length(o) - r;                                        // (from over it: without the round of its top, a walk that took that for the way to its side ran past it)
+#endif
     r *= mix(sqrt(max(1.0 - zh * zh, 0.0)), 1.0, 0.45 * d.x);   // (one that reaches its anvil is flat on top)
+#ifndef PST_FAR
+    lat = length(o) - r;                                        // (level past the round of its top the way to its side is that to the round: a walk that took the other for it stood still there)
+#endif
     return min(r - length(o), min(hb, H - hb));
 }
 // Anvil i at p: x 0..1 how much of it (its frayed outline: fray is 1 on average), y the height over its underside (0..1), z how far beside it (m), w its underside (m).

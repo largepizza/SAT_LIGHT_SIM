@@ -560,8 +560,10 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **The same clouds**: the same maps (`pclFind`'s levels, mixed instead of dithered: there is no mean over frames). What a texel is too coarse for comes from the noises the maps were made
   with, at the pixel's footprint less at the texel's (`noises()`: the cells, the imagery's morphology, that four times as fine; each only where the texel does not hold it), and the
   lobes while a pixel is under 900 m. The finest level is picked for a texel of this picture, not of the march.
-- **Its light**: the march's on a slab with two samples, the margin a little way toward the Sun for the relief, the map's light for the shadow on the ground, the air by the same tables. By
-  night it stays (the march's clouds give way to the towns' glow in the air past 25 km, which is under the eye here), and the aurora, which is in the background, is added again before them.
+- **Its light**: the march's on a slab with two samples, the margin a little way toward the Sun for the relief, the map's light for the shadow on the ground, the air by the same tables. The Sun on the high sheet and the anvils
+  goes over some 150 km at dusk (`sunHigh`; the light table ends it within 50 km, a straight edge from orbit). An anvil is as thick and as bright as its place asks (a quarter as thick at its edge, and a thin veil scatters little of its light many times): with one thickness and one share it lay as an orange pattern over 400 km of sea.
+- **By night the clouds and the storms' towers and anvils give way**, by the Sun's height at the place itself (`byNight`: whole at -3.4 degrees, gone at -7.5), as the march's do past 25 km.
+  The glow in the air, the red and green airglow and the towns' light in the air are in the background already and stand before the clouds: a cloud laid over them is a black shape. Flashes stay.
 - **A view that stands keeps the picture** (`farFor`): it is made again when the view has moved by a tenth of a texel, the exposure by 0.0025 EV, the wind by a tenth of a texel, while a map fades in, and at
   the latest after 30 frames. `phone.clouds_motion` 4 makes it every frame, to measure. Drawn at every pixel of the screen (as first made) it was dearer than the march: some 25 reads a pixel.
 - **The change** takes 20 frames, one draw with both pictures in it (`pc.k`; two draws would show the ground through). Going down the march first has ten frames to itself. A jump changes at once.

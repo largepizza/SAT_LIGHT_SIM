@@ -12,6 +12,7 @@
 #include "phone_cloud_map.glsl"
 #define PST_SET 0
 #define PST_B0 0
+#define PST_FAR
 #include "phone_storms.glsl"
 layout(set = 0, binding = 1) uniform sampler2D lutTex;
 layout(set = 0, binding = 2) uniform sampler2D potatoTex;
@@ -82,7 +83,7 @@ void main()
         outColour = vec4(0.0, 0.0, 0.0, 1.0 - a);
         return;
     }
-    float t = 0.0, od = 0.0, aU = 0.6, aL = 0.0, grey = 0.6, fill = 0.0, hAt = 9300.0;
+    float t = 0.0, od = 0.0, aU = 0.6, aL = 0.0, grey = 0.6, fill = 0.0, hAt = 9300.0, hV = 0.75;
     vec3  p = vP;
     if (kind == 2) {
         vec3  c = pst.ta[i].xyz + pst.tb[i].xyz * pst.te[i].z + pst.tc[i].xyz * (0.5 * pst.td[i].z), q = c - eye;
@@ -142,7 +143,7 @@ void main()
         float n = s.g * 0.6 + s.b * 0.25 + s.a * 0.15 - 0.47, r1;
         vec4  v = pstAnvil(i, p, 1.0 + (2.2 + 2.0 * pst.sd[i].z) * n, h);
         vec3  up = normalize(vec3(p.xy, kPclR + p.z));
-        float mu = max(-dot(dir, up), 0.1), muK = max(dot(up, key), 0.12), tau = v.x * v.x * pst.k.y * pst.sd[i].y * pst.sd[i].x * 0.75;
+        float mu = max(-dot(dir, up), 0.1), muK = max(dot(up, key), 0.12), tau = v.x * v.x * pst.k.y * pst.sd[i].y * (pst.sc[i].w - v.w) * 0.75;   // (as thick as it is there: a quarter at its edge)
         a = (1.0 - exp(-tau / mu)) * smoothstep(0.0, 0.06, -dot(dir, up));     // (not on its last row before the sky: phone_cloud_far.comp's dotted line)
         if (a < 0.004) discard;
         // (fibres and the domes over the towers: the light on their slopes)
@@ -150,12 +151,13 @@ void main()
         float n1 = s1.g * 0.6 + s1.b * 0.25 + s1.a * 0.15 - 0.47;
         od = clamp(0.35 * min(tau, 2.0) / muK + 5.0 * (n1 - n) / muK * smoothstep(0.2, 0.8, v.x), 0.05, 8.0);
         aU = 0.9;
+        hV = min(1.0 - exp(-0.45 * tau / mu), 0.75);                // (what scatters many times grows with the depth: a thin veil has little of it)
         aL = 0.15;
     }
     vec3  up = normalize(vec3(p.xy, kPclR + p.z)), nightL = texelFetch(lutTex, ivec2(0, 5), 0).rgb;
     float muS = dot(up, pcl.sun.xyz);
-    vec3  cKey = pcl.key.w > 0.5 ? lutMu(1, muS) : lutMu(4, dot(up, pcl.moon.xyz)) * (1.0 - smoothstep(-0.12, 0.0, muS)), cUp = lutMu(2, muS), ph = lutPh(dot(dir, key), od);
-    L = cKey * (ph.x + ph.y * 0.75 + fill) + mix(cUp, vec3(dot(cUp, vec3(0.2126, 0.7152, 0.0722))), grey) * aU + lutMu(3, muS) * aL + nightL * (aU + 0.35 * aL);
-    a *= pc.k;
+    vec3  cKey = pcl.key.w > 0.5 ? sunHigh(muS) : lutMu(4, dot(up, pcl.moon.xyz)) * (1.0 - smoothstep(-0.12, 0.0, muS)), cUp = lutMu(2, muS), ph = lutPh(dot(dir, key), od);
+    L = cKey * (ph.x + ph.y * hV + fill) + mix(cUp, vec3(dot(cUp, vec3(0.2126, 0.7152, 0.0722))), grey) * aU + lutMu(3, muS) * aL + nightL * (aU + 0.35 * aL);
+    a *= pc.k * byNight(muS);
     outColour = vec4(mix(hazeAt(dir), skyAgX(L), airT(t, hAt)) * a, 1.0 - a);
 }
