@@ -554,9 +554,12 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   CPU: the 16 largest of each from where the eye is, whatever way it looks, the last ones faded so that none comes or goes at once (`recordPhoneStormsPlan`). From orbit that is
   the 16 largest storms in sight, not all.
 - **A pass of its own before the clouds' march** (`phone_cloud_storm.comp`, `include/phone_storms.glsl`): the same rays, only over the rectangle the storms can be in, at most
-  14,000 rays a submit; none when none is in the picture. The march's second version (`PHONE_STORMS`, `phone_cloud_march_storms.comp.spv`) lays the result before or behind
+  7,000 rays a submit; none when none is in the picture. The march's second version (`PHONE_STORMS`, `phone_cloud_march_storms.comp.spv`) lays the result before or behind
   its own clouds by distance, ends behind an opaque storm, and takes the storms' shade onto clouds and ground. It is used only while a storm is in reach: the switch
-  off, or no storm near, the clouds' march is the one they always had.
+  off, or no storm near, the clouds' march is the one they always had. The storms' shade (`pstShade`, a loop over all of them) is asked for twice a ray, after the walk and not inside it, a loop in a loop:
+  the march with it was several times as dear as without on an S22, and a tenth on a PC. (That the place of the loop is the reason is a guess until the phone has timed this.)
+- **On the S22** (n23, a still view with every ray, clouds alone to clouds with storms, ms a frame): 9 km up 49 to 67 - 80, turning 50 to 59, close under one 40 to 84, where the storms' pass took 32 and
+  the march 44 (143 times this PC's, not 55).
 - **What each is**: a tower a solid by a margin function (`pstTower`: the desktop's waist, head and rounding) with two reads of the billow noise as its lobes, stepped by its own
   distance, at most 48 turns and four towers a ray; an anvil a flat capsule, thick over its storm and frayed at the edge, at most three a ray; rain a soft column
   of falling streaks from the base to the ground; lightning up to four glows inside the towers, on the side the eye is on, on a real-time clock at the desktop's rate for each kind

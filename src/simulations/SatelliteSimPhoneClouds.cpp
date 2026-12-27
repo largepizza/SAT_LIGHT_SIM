@@ -742,7 +742,7 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
         const VkPipelineLayout pl = storms ? phoneStorms_.pl[1] : c.pl[P::March];
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, storms ? phoneStorms_.pipe[1] : c.pipe[P::March]);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, storms ? &phoneStorms_.set[1] : &c.set[P::March][0], 0, nullptr);
-        const uint32_t rows = (c.h + 7) / 8, bands = fewCuts ? (kMarchBands + part - 1) / part : kMarchBands, band = (rows + bands - 1) / bands,
+        const uint32_t rows = (c.h + 7) / 8, all = storms ? 2 * kMarchBands : kMarchBands, bands = fewCuts ? (all + part - 1) / part : all, band = (rows + bands - 1) / bands,
                        across = ((c.w + part - 1) / part + 7) / 8;
         for (uint32_t y = 0; y < rows; y += band)
         {

@@ -57,10 +57,11 @@ float pstShade(vec3 p, vec3 dir)
 {
     float od = 0.0, vz = max(dir.z, 0.06), z, l, h;
     for (int i = 0; i < pst.n.x; ++i) {
-        float h0 = max(pst.tb[i].w - p.z, 0.0) / vz, h1 = max(pst.tc[i].w - p.z, 0.0) / vz;
-        if (h1 <= 0.0 || dot(p + dir * h1 - pst.ta[i].xyz, p + dir * h1 - pst.ta[i].xyz) > 9.0 * pst.td[i].w * pst.td[i].w) continue;
-        float m0 = pstTower(i, p + dir * mix(h0, h1, 0.2), z, l), m1 = pstTower(i, p + dir * mix(h0, h1, 0.65), z, l);
-        od += (smoothstep(-3500.0, 4000.0, m0) + smoothstep(-3500.0, 4000.0, m1)) * 8.0 * pst.te[i].y;
+        float h0 = max(pst.tb[i].w - p.z, 0.0) / vz, h1 = max(pst.tc[i].w - p.z, 0.0) / vz, R = pst.td[i].w + 3500.0;
+        if (h1 <= 0.0) continue;
+        vec3  c = p - (pst.ta[i].xyz + pst.tb[i].xyz * pst.te[i].z + pst.tc[i].xyz * (0.5 * pst.td[i].z)), s0 = dir * mix(h0, h1, 0.2), s1 = dir * mix(h0, h1, 0.65);
+        if (dot(c + s0, c + s0) < R * R) od += smoothstep(-3500.0, 4000.0, pstTower(i, p + s0, z, l)) * 8.0 * pst.te[i].y;
+        if (dot(c + s1, c + s1) < R * R) od += smoothstep(-3500.0, 4000.0, pstTower(i, p + s1, z, l)) * 8.0 * pst.te[i].y;
     }
     for (int i = 0; i < pst.n.y; ++i) {
         vec4 s = pstAnvil(i, p + dir * (max(pst.sc[i].w - 0.5 * pst.sd[i].x - p.z, 0.0) / vz), 1.0, h);
