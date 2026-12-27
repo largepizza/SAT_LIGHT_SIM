@@ -328,7 +328,7 @@ own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A 
 
 It does not depend on frames: a thread mixes 200 ms ahead and the browser's audio thread plays that (`src/WebSound.h`; why and the numbers:
 docs/subsystems/sound.md, "In a browser"). With `test=1` the log has a line every 60 s, 10 s after a gap: `sound: 0 gaps (0 ms) in 60 s, 181 of 200 ms ahead, mixing 13.1
-ms a second, the browser's delay 60 ms`. A gap makes it mix further ahead (at most 1.2 s), so "of 300" says that it ran dry once. A tap is heard
+ms a second, the browser's delay 210 ms` (a PC's; a phone's is not known yet). A gap makes it mix further ahead (at most 1.2 s), so "of 300" says that it ran dry once. A tap is heard
 that much later: what is ahead, and the browser's delay. A harness page is silent unless its address has `args=--sound`; a player's page needs nothing.
 `env=SATLIGHTSIM_WEB_SOUND=old` is the way before, to compare; `=400` begins with 400 ms ahead. Sound starts with the first touch, stops while the page is hidden
 and goes on where it was.
