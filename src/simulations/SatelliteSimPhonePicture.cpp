@@ -1188,7 +1188,7 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
     l.turning = culled && std::accumulate(std::begin(l.turned), std::end(l.turned), 0.0f) > 0.01f;
     l.atOnce = phoneNear_.atOnce, l.whole = whole, l.eye = eye;
     const uint32_t share = l.hasty > 0 ? 2u : 8u;
-    l.most = std::max(visibleCount + visibleCount / share, 1u);
+    l.most = visibleCount + visibleCount / share + 64u; // (an eighth of a list of one is none: with every constellation off a satellite was missing for a frame)
     if (guess && brief && l.looks > 16)
     { // (the satellites are elsewhere in each frame: twice the difference between the last lengths more than the longest of them, and some for short lists)
         const auto [least, longest] = std::minmax_element(std::begin(l.lengths), std::end(l.lengths));
@@ -1224,7 +1224,9 @@ uint32_t SatelliteSim::phoneListPiece(VulkanContext &ctx, int which, uint32_t wa
 
 // Would points be seen to go in steps, their places a frame late every second frame? Over a pixel (of the page's, 1/360 of an S22's width)
 // a frame is too much: satellites pass an eye as high as they are at any speed, a narrow field magnifies them, a meteor is quick anywhere.
-bool SatelliteSim::phoneRestShows(double simDt, float pixel)
+// While the eye stands (stands) the pixel is one in the middle of the picture, for the nearest there can be, as it has been; in motion, where it is new
+// that they rest, one anywhere in it (phoneSatWay).
+bool SatelliteSim::phoneRestShows(double simDt, float pixel, bool stands)
 {
     bool quick = false;
     std::vector<glm::vec4> &last = phoneRes_.fire;
@@ -1246,10 +1248,9 @@ bool SatelliteSim::phoneRestShows(double simDt, float pixel)
             quick = i >= had || glm::length(d - glm::normalize(glm::vec3(last[i]) * last[i].w + went)) > pixel;
         last[i] = glm::vec4(d, range);
     }
-    if (phoneShort_.moving)
-        return quick || phoneSatWay(simDt) > pixel;
-    const double room = phoneSatRoom();
-    return quick || room < 50.0e3 || 8.0e3 * simDt / room > pixel;
+    const double room = 320.0e3 - (glm::length(glm::dvec3(obsECI)) - (double)kEarthR);
+    const bool   before = room >= 50.0e3 && 8.0e3 * simDt / room <= pixel;
+    return quick || !(phoneShort_.moving ? (stands && before) || phoneSatWay(simDt) <= pixel : before);
 }
 
 // For how many frames in a row the satellites may rest: from high above them no way they go in as many is a third of a pixel.
@@ -1336,13 +1337,17 @@ glm::dmat3 SatelliteSim::phoneEnu() const
 }
 // In a frame the satellites rest, the list holds directions and distances from where the eye was. The draws take a place as
 // view * (direction, 1 / distance): with the eye's way since then in the last column each thing on the Earth stands where it is seen from here,
-// and a satellite is out by its own way in one frame, as in any rested frame.
-glm::mat4 SatelliteSim::phoneListView() const
+// and a satellite is out by its own way in one frame, as in any rested frame. turned: east, north and up have turned with the way as well (2 of an
+// S22's pixels in 12 km), and the directions are the old ones.
+glm::mat4 SatelliteSim::phoneListView(bool turned) const
 {
     glm::mat4 v = camera.viewMatrix();
     if (!phoneRes_.now || !phone::active())
         return v;
-    v[3] = glm::vec4(glm::mat3(v) * glm::vec3(glm::transpose(phoneEnu()) * (satOrbitLastEye_ - phoneEye())), v[3].w);
+    const glm::dmat3 now = glm::transpose(phoneEnu()), view = glm::dmat3(glm::mat3(v));
+    if (turned)
+        v = glm::mat4(glm::mat3(view * now * phoneCheck_.enu));
+    v[3] = glm::vec4(glm::vec3(view * now * (satOrbitLastEye_ - phoneEye())), 1.0f);
     return v;
 }
 

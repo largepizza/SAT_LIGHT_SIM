@@ -234,7 +234,7 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
     waterPointsS2 = waterSlopeVar(1.0f);
 
     WaterPointsPC pc{};
-    pc.skyView = phoneListView();
+    pc.skyView = phoneListView(false); // (it mirrors about where up is now)
     pc.fovYRad = glm::radians(camera.fovYDeg);
     pc.aspect = (float)ctx.swapExtent.width / (float)ctx.swapExtent.height;
     // The waves' clock: the simulation's, but no faster than real time x 4 (warped, the facets would be noise).

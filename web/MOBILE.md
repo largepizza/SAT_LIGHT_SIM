@@ -1171,10 +1171,21 @@ after a flight down. Two causes that a still view does not show, both off with `
 - **Near lists** (`phoneOrbitDispatch`) were left out from 3,000 km up: 24 pieces, the whole roster, in every frame. Now up to 8,000 km (`listsTo`; `kNearCap` 800,000, 1.6 MB more). A fast flight (18 km a frame
   700 km up) made a list for each frame out of the whole roster; now (`hurry`) one with room for 20 frames is made in four, and begun at a fifth of its room.
 - **Rests in motion.** The visible list holds directions and distances from the eye of its own frame. In a rested frame the draws over it (points, bloom, glare and its grid, the glints in water) get the
-  eye's way since then in the last column of `skyView` (`phoneListView`), as `view * (direction, 1 / distance)`: all that stands on the Earth is exactly where it is seen from here, a satellite is out by its
+  eye's way since then in the last column of `skyView` (`phoneListView`), and in the others how far east, north and up have turned with it (left out, everything in the list was 2 of an S22's pixels off in 12 km
+  a frame; the mirrored lights in water still leave it out), as `view * (direction, 1 / distance)`: a city lamp is where it is seen from here, a satellite is out by its
   own way in one frame, as in any rested frame. So the eye may go 4% of the way to the nearest thing, and turn 0.09 rad less that, between two passes. They rest up to 0.25 s of clock a frame (it was
   0.12: slower frames never rested), from 2,100 km up too (`phoneSatRoom`: the satellites are then below), and four frames in a row where none goes a third of a pixel meanwhile (`phoneRestMost`).
   Between 270 and 2,050 km they still pass in every frame: satellites are all round the eye.
+- **How far off a rested satellite is.** While the eye stands, as before: one pixel of the page (3 of an S22's) in the middle of the picture for a satellite 320 km up, while the frame rate is short of its
+  goal, a third of that else; in the corners that is up to three times as much. In motion one pixel anywhere: `phoneSatWay` takes the most one can go meanwhile
+  anywhere in the picture and 0.1 rad round it: how near the shell they fly in is along each ray, and what an angle is worth there (three times as much in the corners of a 60 degree picture as in its middle).
+  `gpu short check=<n>` measures it, for each n-th satellite in the picture of every rested frame: the place it is drawn at against its orbit at the frame's own time (`satellites.rest_check`).
+- Measured 2026-12-27 (`check=4`, frames of 0.06 s at 1x; still, turning, climbing, flying, both; 36 to 10,000 km), in pixels of a picture 1,080 on its short side: 2.3 at most from 36 km looking up, 1.4 at
+  150 km, 0.7 at 2,500, 0.6 from 3,500 to 7,000, 0.3 at 10,000; at 700 km and at 5 min/s they never rest. In pictures of one instant with and without rests, 0.1 in the middle of the satellites, and the
+  1,985 lamps from 36 km as near to each other as two pictures without. (From 700 km up the lamps are the ground's, not the list's.) Such pictures have to be a multiple of 16 frames apart: the sky's
+  and the aurora's parts take turns, and 33 frames apart they differed by more than anything here.
+- The desktop's `sat_point.vert`, `flare_source.vert`, `glare.vert`, `glare_cluster.comp` and `water_points.comp` compile to the same bytes as without all this: the phone's have the line behind `PHONE_LIST`
+  (`sat_point_phone.vert.spv`, `flare_source_phone.vert.spv`), `GLARE_GRID_EIGHT` and `PHONE_PIECES`.
 - Rockets' lights keep them from it only when they are in the picture and move by themselves (`phoneRestShows`); their number changing somewhere no longer does.
 - `state.satellites.second_frame` counts what kept each frame from resting, and the `frames:` line says in how many percent of the frames they rested.
 

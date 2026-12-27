@@ -4344,16 +4344,18 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         const bool pressed = phoneRes_.stagger || phoneCool_.step > 0 || phoneRes_.second > 0;
         const glm::dvec3 eyeNow = phone::active() ? phoneEye() : glm::dvec3(obsDir) * ((double)kEarthRadius + std::max(obsTerrainH, obsHeightOffset));
         bool eyeStays = glm::length(obsDir - satOrbitLastObsDir) < 1e-6f && std::abs(obsHeightOffset - satOrbitLastObsH) < 5.0f;
+        const float turned = phone::active() ? glm::length(viewFwd - satOrbitLastFwd_) : 0.0f;
         if (phone::active())
         {
-            phoneRes_.shows = phoneRestShows(simDt, pressed ? satHdr.pixelAngle : satHdr.pixelAngle / 3.0f);
+            // (stands: the eye stays, or all but, and the view turns slowly)
+            const bool stands = (eyeStays || (pressed && glm::length(eyeNow - satOrbitLastEye_) < 0.5 * satHdr.pixelAngle * phoneSatRoom())) && turned < 0.05f && std::abs(simDt) <= 0.12f;
+            phoneRes_.shows = phoneRestShows(simDt, pressed ? satHdr.pixelAngle : satHdr.pixelAngle / 3.0f, stands);
             // The draws see the old list from the new place (phoneListView): what is left is that each thing's brightness and what stands
             // before it are a frame old, and that the lamps were listed with 0.1 rad to spare round the picture.
             const double room = std::min((double)(obsHeightOffset - obsTerrainH), phoneSatRoom());
             const double went = glm::length(eyeNow - satOrbitLastEye_);
             eyeStays = eyeStays || (phoneShort_.moving ? went < 0.04 * room && glm::length(viewFwd - satOrbitLastFwd_) + went / std::max(room, 1.0) < 0.09 : pressed && went < 0.5 * satHdr.pixelAngle * room);
         }
-        const float turned = phone::active() ? glm::length(viewFwd - satOrbitLastFwd_) : 0.0f;
         const bool moving = phone::active() && phoneShort_.moving;
         const float turnMost = moving ? 0.09f : 0.05f, dtMost = phoneRes_.halves() ? (moving ? 0.25f : 0.12f) : 0.05f;
         // (`gpu short fast=1`: where a satellite goes over a degree a frame, which no eye follows, all of them stay for one more)

@@ -5720,7 +5720,7 @@ private:
     } phoneCheck_;
     glm::dvec3 phoneEye() const; // Earth-fixed (m)
     glm::dmat3 phoneEnu() const;
-    glm::mat4 phoneListView() const; // the camera's view for draws over the visible list, whose directions may be the last frame's
+    glm::mat4 phoneListView(bool turned = true) const; // the camera's view for draws over the visible list, whose directions may be the last frame's
     void updatePhoneResolution();
     // The step a phone takes when its frames stay long (web/MOBILE.md "A phone that has become warm"): 0 as always, 1 the aurora is marched
     // every second frame in a moving view too, the satellites rest wherever that does not show, a still view by the sea rests as others do.
@@ -6310,7 +6310,7 @@ private:
     void createPhoneListTail(VulkanContext &ctx);
     void phoneListTail(VkCommandBuffer cmd, VulkanContext &ctx);
     void phoneListDraw(VkCommandBuffer cmd, bool cuts);
-    bool phoneRestShows(double simDt, float pixel);
+    bool phoneRestShows(double simDt, float pixel, bool stands);
     void phoneListTrust(double t);
     void phoneListLook(VulkanContext &ctx);
     uint32_t phoneListPiece(VulkanContext &ctx, int which, uint32_t walk, uint32_t step, uint32_t most);
