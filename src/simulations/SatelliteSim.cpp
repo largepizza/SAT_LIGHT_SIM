@@ -4386,6 +4386,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             satOrbitLastSlowHash = slowH;
             satOrbitLastObsDir = obsDir;
             satOrbitLastEye_ = eyeNow;
+            if (phone::active())
+                phoneCheck_.listT = (double)simDayJ2000 * 86400.0 + simSecInDay, phoneCheck_.enu = phoneEnu();
             satOrbitLastFwd_ = viewFwd;
             satOrbitLastObsH = obsHeightOffset;
             satOrbitSkippedLast = false, satOrbitSkips_ = 0;
@@ -4394,6 +4396,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         {
             satOrbitSkippedLast = ++satOrbitSkips_ >= (phone::active() ? phoneRestMost(simDt, satHdr.pixelAngle) : 1);
             ++phoneRes_.rested;
+            if (phone::active() && phoneCheck_.every > 0)
+                phoneRestCheck((double)simDayJ2000 * 86400.0 + simSecInDay);
         }
     }
 
@@ -17887,7 +17891,7 @@ glm::dvec3 skyEarthHelioAt(double t) { return keplerEclipticPos(kEarthElements, 
 // ─── createDrawPipeline ───────────────────────────────────────────────────────
 void SatelliteSim::createDrawPipeline(VulkanContext &ctx)
 {
-    VkShaderModule vert = ctx.loadShader("shaders/sat_point.vert.spv");
+    VkShaderModule vert = ctx.loadShader(phone::active() ? "shaders/sat_point_phone.vert.spv" : "shaders/sat_point.vert.spv");
     VkShaderModule frag = ctx.loadShader("shaders/sat_point.frag.spv");
 
     VkPipelineShaderStageCreateInfo stages[2] = {};
@@ -18258,7 +18262,7 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
 {
     // ── Stage 1: flareSourcePipeline (graphics, point list, additive blend, no depth) ─────────
     {
-        VkShaderModule vert = ctx.loadShader("shaders/flare_source.vert.spv");
+        VkShaderModule vert = ctx.loadShader(phone::active() ? "shaders/flare_source_phone.vert.spv" : "shaders/flare_source.vert.spv");
         VkShaderModule frag = ctx.loadShader("shaders/flare_source.frag.spv");
         VkPipelineShaderStageCreateInfo stages[2] = {};
         stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,

@@ -36,6 +36,8 @@ void SatelliteSim::phoneDefaults()
 {
     if (!phone::active())
         return;
+    if (const char *e = std::getenv("SATLIGHTSIM_PHONE_GLARE"); e && *e == '0')
+        phoneShort_.moving = false; // (glare.vert has no place for the eye's way)
     dynResEnabled = true;
     dynResTargetFps = 30.0f;
     dynResMinScale = 0.25f;
@@ -1244,6 +1246,8 @@ bool SatelliteSim::phoneRestShows(double simDt, float pixel)
             quick = i >= had || glm::length(d - glm::normalize(glm::vec3(last[i]) * last[i].w + went)) > pixel;
         last[i] = glm::vec4(d, range);
     }
+    if (phoneShort_.moving)
+        return quick || phoneSatWay(simDt) > pixel;
     const double room = phoneSatRoom();
     return quick || room < 50.0e3 || 8.0e3 * simDt / room > pixel;
 }
@@ -1251,8 +1255,70 @@ bool SatelliteSim::phoneRestShows(double simDt, float pixel)
 // For how many frames in a row the satellites may rest: from high above them no way they go in as many is a third of a pixel.
 int SatelliteSim::phoneRestMost(double simDt, float pixel) const
 {
-    const double way = 8.0e3 * std::abs(simDt), room = glm::length(glm::dvec3(obsECI)) - (double)kEarthR - 2050.0e3;
-    return room > 0.0 && phoneShort_.moving ? std::clamp((int)(room * pixel / 3.0 / std::max(way, 1.0)), 1, 4) : 1;
+    const double room = glm::length(glm::dvec3(obsECI)) - (double)kEarthR - 2050.0e3;
+    return room > 0.0 && phoneShort_.moving ? std::clamp((int)(pixel / 3.0 / std::max(phoneSatWay(simDt), 1.0e-9)), 1, 4) : 1;
+}
+
+// The most a satellite can move in the picture in simDt by its own way (tan off the middle, as pixelAngle): along rays all over it and 0.1 rad
+// round it, how near the shell they fly in is (320 to 2,050 km; what stands higher is slower and far), and what an angle is worth there, more
+// towards the corners.
+double SatelliteSim::phoneSatWay(double simDt) const
+{
+    const double r = glm::length(phoneEye()), in = (double)kEarthR + 320.0e3, out = (double)kEarthR + 2050.0e3;
+    if (r >= in && r <= out)
+        return 1.0e9;
+    const double tv = std::tan(glm::radians((double)camera.fovYDeg) * 0.5), th = tv * std::max(phoneAspect_, 0.1f);
+    const glm::dvec3 up = glm::dmat3(glm::mat3(camera.viewMatrix()))[2]; // (the view's axes in east, north, up: its third column is up)
+    double most = 0.0;
+    for (int y = -6; y <= 6; ++y)
+        for (int x = -6; x <= 6; ++x)
+        {
+            const double a = x / 6.0 * (th + 0.1), b = y / 6.0 * (tv + 0.1), l2 = 1.0 + a * a + b * b;
+            const double mu = glm::dot(up, glm::dvec3(a, b, -1.0)) / std::sqrt(l2), low = r * r * (1.0 - mu * mu);
+            double d = -1.0;
+            if (r < in)
+                d = mu < 0.0 && low < (double)kEarthR * kEarthR ? -1.0 : std::sqrt(in * in - low) - r * mu;
+            else if (mu < 0.0 && low < out * out)
+                d = -r * mu - std::sqrt(out * out - low);
+            if (d > 0.0)
+                most = std::max(most, l2 / d);
+        }
+    return 8.2e3 * std::abs(simDt) * most;
+}
+
+// `gpu short check=<n>`: in a rested frame, how far each n-th satellite in the picture is drawn from where it is now (the list's place through
+// phoneListView, as the draws take it, against its orbit at this frame's time).
+void SatelliteSim::phoneRestCheck(double t)
+{
+    PhoneRestCheck &k = phoneCheck_;
+    const glm::dmat3 view(glm::mat3(camera.viewMatrix())), now = glm::transpose(phoneEnu()), then = glm::transpose(k.enu);
+    const glm::dmat4 list(phoneListView());
+    const glm::dvec3 eye = phoneEye(), from = satOrbitLastEye_;
+    const double tv = std::tan(glm::radians((double)camera.fovYDeg) * 0.5), th = tv * phoneAspect_, px = 540.0 / std::min(tv, th);
+    const auto place = [](const SatOrbitState &s, double t) {
+        const double a = earthRotationAngle(t), c = std::cos(a), n = std::sin(a);
+        return glm::dvec3(c * s.posEci.x + n * s.posEci.y, -n * s.posEci.x + c * s.posEci.y, s.posEci.z);
+    };
+    ++k.frames;
+    for (size_t i = 0; i < std::min<size_t>(activeSatCount, satOrbits.size()); i += (size_t)k.every)
+    {
+        const SatOrbitElems el = orbitElemsOf(satOrbits[i]);
+        const glm::dvec3 p = place(satOrbitStateAt(el, t), t), to = p - eye;
+        const glm::dvec3 c = view * (now * to);
+        if (c.z >= 0.0 || std::abs(c.x) > -c.z * th || std::abs(c.y) > -c.z * tv)
+            continue;
+        const double along = -glm::dot(eye, to) / glm::dot(to, to); // (behind the Earth)
+        if (along > 0.0 && along < 1.0 && glm::length(eye + along * to) < (double)kEarthR)
+            continue;
+        const glm::dvec3 was = then * (place(satOrbitStateAt(el, k.listT), k.listT) - from);
+        const double range = glm::length(was);
+        const glm::dvec4 d = list * glm::dvec4(was / range, 1.0 / range);
+        const double off = d.z < 0.0 ? px * std::hypot(c.x / c.z - d.x / d.z, c.y / c.z - d.y / d.z) : 1.0e9;
+        ++k.seen;
+        k.over[0] += off > 0.5, k.over[1] += off > 1.0, k.over[2] += off > 3.0;
+        if (off > k.most)
+            k.most = off, k.mostRange = glm::length(to), k.mostR = std::hypot(c.x, c.y) / -c.z, k.mostSat = (int)i;
+    }
 }
 
 // How near a satellite can be: the roster flies between 320 and 2,000 km up (what stands higher is few and far).

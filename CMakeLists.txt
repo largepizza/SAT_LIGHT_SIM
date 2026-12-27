@@ -701,6 +701,13 @@ set(WATER_VERT_PHONE_SPV "${SHADER_OUT_DIR}/water_points_phone.vert.spv")
 sat_add_shader(${WATER_VERT_PHONE_SPV} "${SHADER_SRC_DIR}/water_points.vert" "Compiling shader: water_points.vert (PHONE_PIECES variant)"
                DEFINES -DPHONE_PIECES)
 list(APPEND SPV_FILES ${WATER_VERT_PHONE_SPV})
+# -DPHONE_LIST: a phone's draws over a visible list that may be a frame old (SatelliteSim::phoneListView).
+foreach(LIST_SRC sat_point flare_source)
+    set(LIST_SPV "${SHADER_OUT_DIR}/${LIST_SRC}_phone.vert.spv")
+    sat_add_shader(${LIST_SPV} "${SHADER_SRC_DIR}/${LIST_SRC}.vert" "Compiling shader: ${LIST_SRC}.vert (PHONE_LIST variant)"
+                   DEFINES -DPHONE_LIST)
+    list(APPEND SPV_FILES ${LIST_SPV})
+endforeach()
 set(GLARE_PHONE_SPV "${SHADER_OUT_DIR}/glare_phone.vert.spv")   # (a phone's: the glares' grid read eight tiles at a time)
 sat_add_shader(${GLARE_PHONE_SPV} "${SHADER_SRC_DIR}/glare.vert" "Compiling shader: glare.vert (GLARE_GRID_EIGHT variant)"
                DEFINES -DGLARE_GRID_EIGHT)

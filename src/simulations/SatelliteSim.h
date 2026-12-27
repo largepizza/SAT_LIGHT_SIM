@@ -5706,6 +5706,18 @@ private:
     } phoneRes_;
     double phoneSatRoom() const;
     int phoneRestMost(double simDt, float pixel) const;
+    double phoneSatWay(double simDt) const;
+    void phoneRestCheck(double t); // `gpu short check=1`
+    struct PhoneRestCheck
+    {
+        int    every = 0;            // looks at each n-th satellite (0: off)
+        double listT = 0.0;          // when the list was made (s, J2000), and the directions its places are in
+        glm::dmat3 enu{1.0};
+        uint32_t frames = 0;         // rested frames looked at, satellites in their pictures, those over half a pixel, one, three
+        uint64_t seen = 0, over[3] = {};
+        double most = 0.0, mostRange = 0.0, mostR = 0.0; // the worst (pixels of a picture 1,080 on its short side), its distance (m), its place in the picture (tan)
+        int    mostSat = -1;
+    } phoneCheck_;
     glm::dvec3 phoneEye() const; // Earth-fixed (m)
     glm::dmat3 phoneEnu() const;
     glm::mat4 phoneListView() const; // the camera's view for draws over the visible list, whose directions may be the last frame's
