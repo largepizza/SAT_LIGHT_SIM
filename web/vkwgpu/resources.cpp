@@ -210,6 +210,7 @@ void syncHost(VkBuffer b)
     auto flush = [&](size_t end) {
         if (run == SIZE_MAX) return;
         memcpy(b->sent.data() + run, b->shadow + run, end - run);
+        settle();
         wgpuQueueWriteBuffer(queue(), g, run, b->shadow + run, end - run);
         b->pushed += end - run, ++b->pushes;
         run = SIZE_MAX;
@@ -1138,6 +1139,7 @@ static void joinBuffers(VkBuffer head, VkBuffer tail, uint64_t at)
     d.size = at + tail->size;
     d.usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Storage;
     WGPUBuffer g = wgpuDeviceCreateBuffer(dev(), &d);
+    land();
     for (VkBuffer b : {head, tail})
     {
         if (b->gpu) wgpuBufferRelease(b->gpu);      // not destroyed: commands already recorded may name it
@@ -1258,6 +1260,7 @@ using namespace vkw;
 
 void VkDescriptorSet_T::invalidate()
 {
+    if (!groups.empty()) land();
     for (auto &g : groups)
     {
         wgpuBindGroupRelease(g.group);
@@ -1269,6 +1272,7 @@ WGPUTextureView VkImageView_T::get(bool oneMip)
 {
     if (turn != img->turn)
     {
+        land();
         if (view) wgpuTextureViewRelease(view);
         if (single) wgpuTextureViewRelease(single);
         view = single = nullptr, turn = img->turn;

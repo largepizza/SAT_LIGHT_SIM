@@ -30,6 +30,11 @@ struct Known { uint64_t id; uint32_t v[3]; };                    // the last cou
 static std::map<std::pair<const void *, uint64_t>, Known> g_known;
 static std::map<const void *, uint64_t> g_written;               // the submit that wrote a buffer of counts last
 static uint64_t g_doneId;         // every submit up to this one is done
+// What the browser said of finished submits, written by its own side (stream.h) and read here once a frame and while main() waits: a call into
+// the program for each, and main() woken by it, were a quarter of what a phone's page spent on handing over a frame.
+static constexpr uint32_t kRows = 1024;
+static double g_rows[kRows][4];    // submit, ms, when main() last slept and woke
+static uint32_t g_rowN = 0, g_rowRead = 0;
 // Where the app was in the last frames (vkwWhere, while it records one), and the uploads of each.
 struct Where { int frame = -1; float heightM = 0, speed = 0; uint32_t bakes = 0, uploads = 0; double wall = 0, busy = 0; char at[240] = {}; };   // at: the place, for a test's log only
 static Where g_where[16];
@@ -204,6 +209,7 @@ static void tellSlow()
     list(b + k, (int)sizeof b - k, f.items);
     vkwStep(b);
 }
+static void collect();
 // A frame that took long: whose time it was, and the longest submits of it and the one before (which it waits for).
 static void tellFrame(int frame)
 {
@@ -242,6 +248,7 @@ static void frameEnds()
     const double now = emscripten_get_now();
     if (on())
     {
+        collect();
         tellSlow();
         Where &w = where(g_frame);
         w.wall = was > 0 ? now - was : 0, w.busy = std::max(w.wall - (asleep - slept), 0.0);
@@ -293,19 +300,16 @@ static void spent(const Flight &f)
         if (s.first == a && s.last == z) { s.ms += f.most, s.least += f.least, ++s.n; return; }
     if (g_spent.size() < 256) g_spent.push_back({a, z, f.most, f.least, 1});
 }
-static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
+// slept, woke: when main() last went to sleep and came back, as it was at that moment.
+static void onDone(uint64_t id, double now, double slept, double woke)
 {
-    const uint64_t id = (uint64_t)(uintptr_t)ud;
     Flight &f = g_ring[id % kKept];
-    const double now = emscripten_get_now(), from = std::max(f.at, g_lastDone);
+    const double from = std::max(f.at, g_lastDone);
     g_lastDone = now;
     g_doneId = std::max(g_doneId, id);
-    vkw_wake(0);
     if (f.id != id) return;
     f.done = now;
     // It ended just now if this thread had been waiting for the news; else at any moment since it last did.
-    double slept, woke, asleep;
-    vkw_thread(&slept, &woke, &asleep);
     f.most = now - from, f.least = now - slept > 5 ? f.most : std::max(woke - from, 0.0);
     spent(f);
     if (f.most > tooLong() && g_told < id) g_told = id, tell("a submit took too long", id);
@@ -313,32 +317,69 @@ static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
     else tellSlow();
     if (f.least > nearly()) tellSlow(), g_slows[g_slowN++ & 7] = {f.frame, (float)f.most, f.items}, g_slow = id, g_slowAt = now, g_with = 0;
 }
-// Right after wgpuQueueSubmit
+static void collect()
+{
+    if (g_rowN - g_rowRead > kRows) g_rowRead = g_rowN - kRows;
+    for (; g_rowRead != g_rowN; ++g_rowRead)
+    {
+        const double *r = g_rows[g_rowRead % kRows];
+        onDone((uint64_t)r[0], r[1], r[2], r[3]);
+    }
+}
+// The way before (kOldNews): a call into the program for each submit, and main() woken by it.
+static void told(uint64_t id)
+{
+    double slept, woke, asleep;
+    vkw_thread(&slept, &woke, &asleep);
+    onDone(id, emscripten_get_now(), slept, woke);
+    vkw_wake(0);
+}
+static void track(uint32_t id)
+{
+    if ((oldWays() & (kOldStream | kOldNews)) != (kOldStream | kOldNews)) { vkw_track(id); return; }
+    WGPUQueueWorkDoneCallbackInfo wi{};
+    wi.mode = WGPUCallbackMode_AllowSpontaneous;
+    wi.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *) { told((uint64_t)(uintptr_t)ud); };
+    wi.userdata1 = (void *)(uintptr_t)id;
+    wgpuQueueOnSubmittedWorkDone(queue(), wi);
+}
+// The open submit has all its passes: its number. (Handed over a moment later: gone, for the last n.)
+static uint64_t ended()
+{
+    Flight &f = g_ring[g_open % kKept];
+    if (f.items.empty()) note("(copies only)", 1);
+    if (g_counting) g_counting->id = g_open;
+    f.id = g_open, f.frame = g_frame, f.at = emscripten_get_now(), f.done = 0;
+    ++g_open;
+    g_ring[g_open % kKept].items.clear(), g_ring[g_open % kKept].id = 0;
+    return g_open - 1;
+}
+static void gone(uint32_t n)
+{
+    const double now = emscripten_get_now();
+    for (uint64_t id = g_open - n; id < g_open; ++id) g_ring[id % kKept].at = now;
+}
+static void readCounts()
+{
+    Counts *c = g_counting;
+    if (!c) return;
+    g_counting = nullptr;
+    WGPUBufferMapCallbackInfo mi{};
+    mi.mode = WGPUCallbackMode_AllowSpontaneous, mi.callback = onCounts, mi.userdata1 = c;
+    wgpuBufferMapAsync(c->map, WGPUMapMode_Read, 0, 256, mi);
+}
+// Right after a wgpuQueueSubmit of its own
 static void handed()
 {
     if (!on()) return;
-    Flight &f = g_ring[g_open % kKept];
-    if (f.items.empty()) note("(copies only)", 1);
-    if (Counts *c = g_counting)
-    {
-        g_counting = nullptr, c->id = g_open;
-        WGPUBufferMapCallbackInfo mi{};
-        mi.mode = WGPUCallbackMode_AllowSpontaneous, mi.callback = onCounts, mi.userdata1 = c;
-        wgpuBufferMapAsync(c->map, WGPUMapMode_Read, 0, 256, mi);
-    }
-    f.id = g_open, f.frame = g_frame, f.at = emscripten_get_now(), f.done = 0;
-    WGPUQueueWorkDoneCallbackInfo wi{};
-    wi.mode = WGPUCallbackMode_AllowSpontaneous;
-    wi.callback = onDone;
-    wi.userdata1 = (void *)(uintptr_t)g_open;
-    ++g_open;
-    g_ring[g_open % kKept].items.clear(), g_ring[g_open % kKept].id = 0;
-    wgpuQueueOnSubmittedWorkDone(queue(), wi);
+    track((uint32_t)ended());
+    readCounts();
 }
 // While this thread waits for the GPU
 static void look()
 {
     if (!on()) return;
+    collect();
     for (uint64_t id = g_open > kKept ? g_open - kKept + 1 : 1; id < g_open; ++id)
     {
         const Flight &f = g_ring[id % kKept];
@@ -349,11 +390,23 @@ static void look()
 }
 static void lost()
 {
+    collect();
     uint64_t id = g_open > kKept ? g_open - kKept + 1 : 1;
     while (id + 1 < g_open && g_ring[id % kKept].done) ++id;
     if (on()) tell("THE DEVICE IS LOST", id);
 }
+// What one submit holds: for the browser's messages about it (its commands carry the number, stream.h)
+static void say(uint64_t id)
+{
+    const Flight &f = g_ring[id % kKept];
+    if (!on() || (f.id != id && id != g_open)) return;
+    char b[1500];
+    const int k = snprintf(b, sizeof b, "flight: submit #%llu, frame %d:", (unsigned long long)id, f.id ? f.frame : g_frame);
+    list(b + k, (int)sizeof b - k, f.items);
+    logf(2, "%s", b);
+}
 } // namespace flight
+static void toldBy(uint32_t id) { flight::track(id); }
 } // namespace vkw
 // While a frame is recorded: the eye's height above the ground, how fast it goes, and how many pieces of the ground were baked.
 extern "C" void vkwWhere(float heightM, float speed, int bakes, const char *at)
@@ -382,6 +435,7 @@ extern "C" double vkw_slow_in(int frame, const char *pass)
 extern "C" double vkw_spent(char *b, int size, int top, const char *same, double *sameMs, double *together)
 {
     using namespace vkw::flight;
+    collect();
     b[0] = 0, *sameMs = 0, *together = g_open > g_spentId ? (double)g_together / (double)(g_open - g_spentId) : 0;
     const int frames = g_frame - g_spentFrame;
     const double each = frames > 0 && on() ? (double)(g_open - g_spentId) / frames : 0;
@@ -415,5 +469,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void vkw_flight_frame()
     }
 }
 extern "C" EMSCRIPTEN_KEEPALIVE void vkw_flight_lost() { vkw::flight::lost(); }
+extern "C" EMSCRIPTEN_KEEPALIVE void vkw_told(int id) { vkw::flight::told((uint64_t)id); }
+extern "C" EMSCRIPTEN_KEEPALIVE void vkw_flight_say(int id) { vkw::flight::say((uint64_t)id); }
 extern "C" EMSCRIPTEN_KEEPALIVE void vkw_hang(int bits) { vkw::flight::hang() = (uint32_t)bits; }
 extern "C" EMSCRIPTEN_KEEPALIVE void vkw_per(int n) { vkw::flight::per() = (uint32_t)n; }

@@ -215,7 +215,10 @@ const oneCopy = async () => {
   device.addEventListener('uncapturederror', e => {
     const m = e.error.message, k = m.replace(/\d+/g, '#').slice(0, 300);
     nErr++;
-    if (!seen.has(k) && seen.size < 200) { seen.add(k); console.error('[webgpu] ' + m); }
+    if (seen.has(k) || seen.size >= 200) return;
+    seen.add(k), console.error('[webgpu] ' + m);
+    const at = m.match(/submit #(\d+)/);      // (web/vkwgpu/stream.h: which passes it held)
+    if (at) window.Module?._vkw_flight_say?.(+at[1]);
   });
   // Nothing the program does after this reaches the screen: it stays suspended at its next wait (web/vkwgpu/platform.cpp).
   device.lost.then(i => {
@@ -297,10 +300,13 @@ const oneCopy = async () => {
   const info = adapter.info || {};
   const software = info.isFallbackAdapter || info.architecture === 'swiftshader' || info.vendor === 'swiftshader';
   // A JavaScript error inside the program unwinds it like one of its own exceptions, message lost: traced runs name it.
+  // (Not the ones called hundreds of times a frame: the clock, and vkw_play, which names its own errors. The wrapper was 5 % of a test page's own work.)
+  const oldClock = /VKWGPU_OLD=\S*?(clock|all)/.test(q.getAll('env').join(','));      // (every call wrapped, as before)
+  const often = oldClock ? /^$/ : /^(emscripten_get_now|clock_time_get|vkw_(play|track|wake_js|trace)|emwgpuDelete|emscripten_check_blocking_allowed)$/;
   if (q.has('trace')) for (const n of ['instantiateStreaming', 'instantiate']) {
     const make = WebAssembly[n].bind(WebAssembly);
     WebAssembly[n] = (code, info) => {
-      for (const m of Object.values(info || {})) for (const [k, f] of Object.entries(m)) if (typeof f === 'function')
+      for (const m of Object.values(info || {})) for (const [k, f] of Object.entries(m)) if (typeof f === 'function' && !often.test(k))
         m[k] = function (...a) { try { return f.apply(this, a); } catch (e) { if (e !== 'unwind' && !(e instanceof WebAssembly.Exception) && e?.name !== 'ExitStatus') console.error(`in ${k}: ${e && e.stack || e}`); throw e; } };
       return make(code, info);
     };

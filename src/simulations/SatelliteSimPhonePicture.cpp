@@ -17,6 +17,7 @@
 extern "C" double vkw_gpu_ms();
 extern "C" void vkw_report(double *o);
 extern "C" double vkw_spent(char *b, int size, int top, const char *same, double *sameMs, double *together); // web/vkwgpu/flight.h
+extern "C" void vkw_handing(double *o);
 extern "C" int vkw_trace(void);
 #endif
 
@@ -1768,6 +1769,10 @@ void SatelliteSim::phoneReport(const VulkanContext &ctx)
     const double each = vkw_spent(what, (int)sizeof what, 8, kSameWork, &same, &together);
     if (each > 0.0 && at < (int)sizeof(b) - 60)
         at += std::snprintf(b + at, sizeof(b) - (size_t)at, "; %.0f submits a frame (%.0f%% came back with the one before), the GPU's ms in them:%s; the same work every frame (%s) %.2f ms", each, 100.0 * together, what, kSameWork, same);
+    double hand[3];
+    vkw_handing(hand);
+    if (at < (int)sizeof(b) - 100)
+        at += std::snprintf(b + at, sizeof(b) - (size_t)at, "; handing over %.1f ms of the own work, %.1f in %.0f calls of the browser", hand[0] / n, hand[1] / n, hand[2] / n);
 #endif
     if (const PhoneWater::Size &s = phoneWater_.line; s.points > 0 && at < (int)sizeof(b) - 100)
         at += std::snprintf(b + at, sizeof(b) - (size_t)at, "; the most in water: %u points on %.3f Mpx, %u of no number, %u held back", s.points, s.pixels * 1e-6, s.none, s.held);

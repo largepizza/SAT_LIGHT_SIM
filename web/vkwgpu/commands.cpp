@@ -7,6 +7,7 @@
 #include <emscripten/heap.h>
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
+#include <emscripten/threading.h>
 #include <algorithm>
 #include <map>
 #include <set>
@@ -52,6 +53,7 @@ struct VkCommandBuffer_T
 struct VkCommandPool_T { std::vector<VkCommandBuffer> bufs; };
 
 extern "C" void vkwStep(const char *what);
+#include "stream.h"
 #include "flight.h"
 namespace vkw
 {
@@ -90,12 +92,14 @@ static uint32_t g_queued = 0;       // uploads since the last submit
 constexpr uint64_t kPiece = 8u << 20;
 void putBuffer(WGPUBuffer b, uint64_t at, const void *p, uint64_t n)
 {
+    settle();
     uploaded += n;
     for (uint64_t o = 0; o < n; o += kPiece)
         wgpuQueueWriteBuffer(queue(), b, at + o, (const uint8_t *)p + o, std::min(kPiece, n - o));
 }
 void putTexture(WGPUTexelCopyTextureInfo t, const uint8_t *p, uint64_t n, const WGPUTexelCopyBufferLayout &l, const WGPUExtent3D &ex, uint32_t block)
 {
+    settle();
     flight::note("(texture upload, KB)", (uint32_t)(n >> 10)), ++g_queued;
     const uint64_t layer = (uint64_t)l.bytesPerRow * l.rowsPerImage;
     if (layer * ex.depthOrArrayLayers <= kPiece || n > layer * ex.depthOrArrayLayers || !l.bytesPerRow)
@@ -145,6 +149,28 @@ struct Unsent
     }
 };
 static Unsent g_pushNew, g_stageNew;
+// Submits stay apart, but go over a few at a time: their commands are finished one after another, then the numbers they all read are sent in one
+// write (the browser's costliest call after the submit itself), then each is submitted by itself. An upload that has to land between
+// two submits hands over what waits first (settle). VKWGPU_HOLD=<n> (4), 1: each at once.
+static uint32_t g_held = 0, g_turns = 0;     // turns: hand-overs of this frame: 1 submit, 2, then 4, so that the GPU has the first at once and is not waited for
+static double g_firstSubmitAt;      // when the first of a frame's jobs was handed over
+static void sendRing(WGPUBuffer b, Unsent &u)
+{
+    if (!u.bytes.empty()) put(S_Write, b, u.from, u.bytes.data(), (uint32_t)u.bytes.size()), uploaded += u.bytes.size();
+}
+void settle()
+{
+    if (!g_held) return;
+    sendRing(g_push, g_pushNew), sendRing(g_stage, g_stageNew);
+    put(S_Submit);
+    if (g_firstSubmitAt <= 0) g_firstSubmitAt = emscripten_get_now();
+    flight::gone(g_held);
+    play();
+    g_pushNew.bytes.clear(), g_stageNew.bytes.clear();
+    g_held = 0, ++g_turns;
+}
+// Before something the recorded commands name is let go: the page has its own hold on it once they are played.
+void land() { if (emscripten_is_main_browser_thread()) play(); }
 
 static void ensure(WGPUBuffer &b, uint64_t &cap, uint64_t need, WGPUBufferUsage usage, uint64_t least)
 {
@@ -470,14 +496,14 @@ static WGPURenderPipeline blitPipe(WGPUTextureFormat f, int kind)
 // that alone can take most of it) in bands across the picture, a job each (inBands, restartPass).
 static bool g_slowFrame;
 static int g_bands = 1;
-static double g_firstSubmitAt;      // when the first of a frame's jobs was handed over
+static uint32_t g_stand, g_standTimes, g_standEnd, g_standAt;
+extern "C" EMSCRIPTEN_KEEPALIVE void vkw_stand(int groups, int times, int end) { g_stand = (uint32_t)groups, g_standTimes = (uint32_t)times, g_standEnd = (uint32_t)end; }
 struct Encoder
 {
     bool apart = false;     // each dispatch in a submit of its own (vkwApart)
     VkCommandBuffer cb = nullptr;
-    WGPUCommandEncoder enc = nullptr;
-    WGPUComputePassEncoder cp = nullptr;
-    WGPURenderPassEncoder rp = nullptr;
+    WGPUCommandEncoder enc = nullptr;      // the page's open encoder, where webgpu.h is needed (e())
+    bool cp = false, rp = false;           // a pass is open (stream.h)
     bool any = false;
     // Vulkan state, as recorded
     VkPipeline pipe[2]{};
@@ -509,18 +535,46 @@ struct Encoder
 
     WGPUCommandEncoder e()
     {
-        if (!enc) enc = wgpuDeviceCreateCommandEncoder(dev(), nullptr);
+        play();
+        if (!enc) enc = openEncoder();
         any = true;
         return enc;
     }
     void endCompute()
     {
         if (!cp) return;
-        wgpuComputePassEncoderEnd(cp);
-        wgpuComputePassEncoderRelease(cp);
-        cp = nullptr;
+        put(S_End);
+        cp = false;
         resetPass();
     }
+    void openCompute()
+    {
+        if (cp) return;
+        put(S_Compute);
+        cp = any = true;
+        resetPass();
+    }
+    void openRender(const WGPURenderPassDescriptor &d)
+    {
+        g_ops.insert(g_ops.end(), {S_Render, (uint32_t)d.colorAttachmentCount, d.depthStencilAttachment ? 1u : 0u});
+        for (size_t i = 0; i < d.colorAttachmentCount; ++i)
+        {
+            const auto &c = d.colorAttachments[i];
+            g_ops.insert(g_ops.end(), {word(c.view), word(c.resolveTarget), c.depthSlice, (uint32_t)c.loadOp, (uint32_t)c.storeOp});
+            const double v[4] = {c.clearValue.r, c.clearValue.g, c.clearValue.b, c.clearValue.a};
+            // (whole numbers past what a float holds: an integer target's)
+            const bool whole = std::any_of(v, v + 4, [](double x) { return x != (double)(float)x; }) && std::all_of(v, v + 4, [](double x) { return x >= 0 && x == std::floor(x); });
+            g_ops.push_back(whole);
+            for (double x : v) g_ops.push_back(whole ? (uint32_t)x : word((float)x));
+        }
+        if (const auto *z = d.depthStencilAttachment)
+            g_ops.insert(g_ops.end(), {word(z->view), word(z->depthClearValue), (uint32_t)z->depthLoadOp, (uint32_t)z->depthStoreOp, z->depthReadOnly ? 1u : 0u, z->stencilClearValue,
+                                       (uint32_t)z->stencilLoadOp, (uint32_t)z->stencilStoreOp, z->stencilReadOnly ? 1u : 0u});
+        if (oldWays() & kOldStream) play();
+        rp = any = true;
+        resetPass();
+    }
+    void copyB(WGPUBuffer from, uint64_t at, WGPUBuffer to, uint64_t o, uint64_t n) { put(S_CopyB, from, at, to, o, n), any = true; }
     void resetPass()
     {
         curPipe = nullptr;
@@ -530,26 +584,35 @@ struct Encoder
     }
     void flush()      // submit what is encoded so far: a queue write has to land between two commands
     {
+        static const uint32_t hold = getenv("VKWGPU_HOLD") ? std::clamp(atoi(getenv("VKWGPU_HOLD")), 1, 64) : 4;
         endCompute();
-        if (!enc) return;
-        WGPUCommandBuffer c = wgpuCommandEncoderFinish(enc, nullptr);
-        wgpuCommandEncoderRelease(enc);
-        enc = nullptr;
-        if (any)
-        {
-            g_pushNew.send(g_push), g_stageNew.send(g_stage);
-            if (g_firstSubmitAt <= 0) g_firstSubmitAt = emscripten_get_now();
-            wgpuQueueSubmit(queue(), 1, &c);
-            flight::handed(), g_queued = 0;
-        }
-        wgpuCommandBufferRelease(c);
-        any = false;
+        if (!any) return;
+        if (enc) play(), wgpuCommandEncoderRelease(enc), enc = nullptr;     // (the page keeps the encoder itself)
+        const uint64_t id = flight::ended();
+        put(S_Finish, id, (uint32_t)flight::on());
+        ++g_held, g_queued = 0, any = false;
+        const bool each = g_slowFrame || flight::hang() || flight::g_counting || (oldWays() & (kOldStream | kOldNews));
+        if (each || g_held >= std::min(hold, 1u << std::min(g_turns, 6u))) settle(), flight::readCounts();
+        if (g_stand && ++g_standAt == 6) stand();
+    }
+    // Module._vkw_stand(groups, times, end): a test of the recorder. One submit in the middle of the next frame that runs for long (keep it well under
+    // the 2 s after which the system resets the card); end 1: right after it the page's thread is busy for 700 ms, 2: the device is destroyed.
+    void stand()
+    {
+        const uint32_t groups = g_stand;
+        g_stand = 0;
+        for (uint32_t i = 0; i < g_standTimes; ++i) encodeReference(e(), groups);
+        flight::note("(a test's long one)", groups);
+        flush(), settle();
+        if (g_standEnd == 1) for (const double t0 = emscripten_get_now(); emscripten_get_now() - t0 < 700;) {}
+        if (g_standEnd == 2) vkw_lose();
     }
     void traced(const char *what, const char *name)
     {
-        if ((vkw_trace() < 2 && !g_timing) || !vkw_can_suspend()) return;
+        static const bool all = vkw_trace() >= 2;
+        if ((!all && !g_timing) || !vkw_can_suspend()) return;
         const double t0 = emscripten_get_now();
-        flush();
+        flush(), settle();
         static bool done, failed;
         done = failed = false;
         WGPUQueueWorkDoneCallbackInfo wi{};
@@ -558,7 +621,7 @@ struct Encoder
         wgpuQueueOnSubmittedWorkDone(queue(), wi);
         while (!done) vkw_sleep(100);
         const double ms = emscripten_get_now() - t0;
-        if (vkw_trace() >= 2) logf(0, "%s %s: %.1f ms%s", what, name, ms, failed ? " FAILED" : "");
+        if (all) logf(0, "%s %s: %.1f ms%s", what, name, ms, failed ? " FAILED" : "");
         if (!g_timing) return;
         PassTime &p = g_passTimes[drawn.empty() ? name : drawn];
         p.ms.push_back(ms), p.mb += passMb;
@@ -579,7 +642,7 @@ struct Encoder
     {
         const uint64_t at = g_stageAt, m = (n + 3) & ~3ull;
         if (at + m > g_stageCap) { logf(2, "staging ring overflow"); return 0; }
-        if (m > 65536) g_stageNew.send(g_stage), putBuffer(g_stage, at, p, m);
+        if (m > 65536) settle(), g_stageNew.send(g_stage), putBuffer(g_stage, at, p, m);
         else g_stageNew.add(at, p, m);
         g_stageAt += (m + 15) & ~15ull;
         return at;
@@ -680,18 +743,17 @@ struct Encoder
         if (ind && p->cs->usesDraw)
         {
             endCompute();
-            wgpuCommandEncoderCopyBufferToBuffer(e(), gpuOf(ind), indOff, g_push, d + 16, 12);
+            copyB(gpuOf(ind), indOff, g_push, d + 16, 12);
         }
         if (((g_slowFrame || flight::full()) && curPipe != p) || (flight::hang() & 2)) flush();
         flight::note(p->cs->name.c_str(), ind ? ~0u : x * y * z);
-        if (!cp) { cp = wgpuCommandEncoderBeginComputePass(e(), nullptr); resetPass(); }
-        if (curPipe != p) wgpuComputePassEncoderSetPipeline(cp, p->cp), curPipe = p;
+        openCompute();
+        if (curPipe != p) put(S_Pipe, p->cp), curPipe = p;
         for (uint32_t g = 0; g < std::min(p->layout->groupCount, 3u); ++g)
-            if (curGroup[g] != gs[g]) wgpuComputePassEncoderSetBindGroup(cp, g, gs[g], 0, nullptr), curGroup[g] = gs[g];
+            if (curGroup[g] != gs[g]) put(S_Group, g, gs[g]), curGroup[g] = gs[g];
         if (p->layout->push && (curPush[0] != pushOff || curPush[1] != d))
         {
-            const uint32_t o[2] = {pushOff, d};
-            wgpuComputePassEncoderSetBindGroup(cp, kPushGroup, g_pushGroup, 2, o);
+            put(S_GroupAt, (uint32_t)kPushGroup, g_pushGroup, pushOff, d);
             curPush[0] = pushOff, curPush[1] = d;
         }
         return true;
@@ -726,12 +788,12 @@ struct Encoder
         const float x0 = std::max(0.f, (float)sc.offset.x), y0 = std::max((float)bandTop, (float)sc.offset.y);
         const float x1 = std::min((float)fbW, (float)sc.offset.x + (float)sc.extent.width), y1 = std::min((float)std::min(fbH, bandEnd), (float)sc.offset.y + (float)sc.extent.height);
         if (x1 <= x0 || y1 <= y0 || vp.width <= 0 || vp.height == 0) return false;
-        if (curPipe != w) wgpuRenderPassEncoderSetPipeline(rp, w), curPipe = w;
+        if (curPipe != w) put(S_Pipe, w), curPipe = w;
         for (uint32_t g = 0; g < std::min(by->layout->groupCount, 3u); ++g)
         {
             WGPUBindGroup bg = group(0, g, by->layout->groups[g]);
             if (!bg) return false;
-            if (curGroup[g] != bg) wgpuRenderPassEncoderSetBindGroup(rp, g, bg, 0, nullptr), curGroup[g] = bg;
+            if (curGroup[g] != bg) put(S_Group, g, bg), curGroup[g] = bg;
         }
         if (by->layout->push)
         {
@@ -739,21 +801,20 @@ struct Encoder
             const uint32_t d = drawSlot(p->vs.get(), firstInstance, 0, 0);
             if (curPush[0] != pushOff || curPush[1] != d)
             {
-                const uint32_t o[2] = {pushOff, d};
-                wgpuRenderPassEncoderSetBindGroup(rp, kPushGroup, g_pushGroup, 2, o);
+                put(S_GroupAt, (uint32_t)kPushGroup, g_pushGroup, pushOff, d);
                 curPush[0] = pushOff, curPush[1] = d;
             }
         }
-        if (vpDirty) wgpuRenderPassEncoderSetViewport(rp, vp.x, vp.y, vp.width, vp.height, vp.minDepth, vp.maxDepth), vpDirty = false;
-        if (scDirty) wgpuRenderPassEncoderSetScissorRect(rp, (uint32_t)x0, (uint32_t)y0, (uint32_t)(x1 - x0), (uint32_t)(y1 - y0)), scDirty = false;
-        if (stDirty && p->depthFormat != WGPUTextureFormat_Undefined) wgpuRenderPassEncoderSetStencilReference(rp, stencil), stDirty = false;
+        if (vpDirty) put(S_Viewport, vp.x, vp.y, vp.width, vp.height, vp.minDepth, vp.maxDepth), vpDirty = false;
+        if (scDirty) put(S_Scissor, (uint32_t)x0, (uint32_t)y0, (uint32_t)(x1 - x0), (uint32_t)(y1 - y0)), scDirty = false;
+        if (stDirty && p->depthFormat != WGPUTextureFormat_Undefined) put(S_Stencil, stencil), stDirty = false;
         if (vbDirty)
         {
             for (uint32_t i = 0; i < 8; ++i)
-                if (vb[i].b) syncHost(vb[i].b), wgpuRenderPassEncoderSetVertexBuffer(rp, i, gpuOf(vb[i].b), vb[i].off, vb[i].b->size - vb[i].off);
+                if (vb[i].b) syncHost(vb[i].b), put(S_Vertex, i, gpuOf(vb[i].b), vb[i].off, (uint64_t)(vb[i].b->size - vb[i].off));
             vbDirty = false;
         }
-        if (indexed && ibDirty && ib) syncHost(ib), wgpuRenderPassEncoderSetIndexBuffer(rp, gpuOf(ib), ibFmt, ibOff, ib->size - ibOff), ibDirty = false;
+        if (indexed && ibDirty && ib) syncHost(ib), put(S_Index, gpuOf(ib), (uint32_t)ibFmt, ibOff, (uint64_t)(ib->size - ibOff)), ibDirty = false;
         return true;
     }
 
@@ -778,9 +839,9 @@ struct Encoder
             for (uint32_t q = 0; q < d.n; ++q, g_indirectAt += 16)
             {
                 wgpuQueueWriteBuffer(queue(), g_indirect, g_indirectAt, init, 16);
-                wgpuCommandEncoderCopyBufferToBuffer(e(), gpuOf(src), d.u[0] + (uint64_t)q * (uint32_t)d.i[0], g_indirect, g_indirectAt + 4, 4);
+                copyB(gpuOf(src), d.u[0] + (uint64_t)q * (uint32_t)d.i[0], g_indirect, g_indirectAt + 4, 4);
                 if (caps.indirectFirst)
-                    wgpuCommandEncoderCopyBufferToBuffer(e(), gpuOf(src), d.u[0] + (uint64_t)q * (uint32_t)d.i[0] + 8, g_indirect, g_indirectAt + 12, 4);
+                    copyB(gpuOf(src), d.u[0] + (uint64_t)q * (uint32_t)d.i[0] + 8, g_indirect, g_indirectAt + 12, 4);
             }
         }
         auto *r = (VkRenderPass)c.a;
@@ -860,8 +921,7 @@ struct Encoder
             if (da.stencilStoreOp != WGPUStoreOp_Undefined) da.stencilStoreOp = WGPUStoreOp_Store;
             passColor = ca, passDepth = da, passHasDepth = r->hasDepth;
         }
-        rp = wgpuCommandEncoderBeginRenderPass(e(), &d);
-        resetPass();
+        openRender(d);
     }
     // The same pass again, on what it has drawn so far, as the next job.
     void restartPass()
@@ -874,8 +934,7 @@ struct Encoder
         WGPURenderPassDescriptor d{};
         d.colorAttachmentCount = passColor.size(), d.colorAttachments = passColor.data();
         if (passHasDepth) d.depthStencilAttachment = &passDepth;
-        rp = wgpuCommandEncoderBeginRenderPass(e(), &d);
-        resetPass();
+        openRender(d);
     }
     template <class F> void inBands(F draw)
     {
@@ -892,9 +951,8 @@ struct Encoder
     void endPass()
     {
         if (!rp) return;
-        wgpuRenderPassEncoderEnd(rp);
-        wgpuRenderPassEncoderRelease(rp);
-        rp = nullptr;
+        put(S_End);
+        rp = false;
         resetPass();
     }
 
@@ -909,13 +967,13 @@ struct Encoder
         if (d->shadow)
         {
             Readback *q = readback(d, r.dstOffset, r.size);
-            wgpuCommandEncoderCopyBufferToBuffer(e(), gpuOf(s), s->base + r.srcOffset, q->map, 0, n);
+            copyB(gpuOf(s), s->base + r.srcOffset, q->map, 0, n);
             return;
         }
-        if (gpuSrc) { wgpuCommandEncoderCopyBufferToBuffer(e(), gpuOf(s), s->base + r.srcOffset, gpuOf(d), d->base + r.dstOffset, n); return; }
+        if (gpuSrc) { copyB(gpuOf(s), s->base + r.srcOffset, gpuOf(d), d->base + r.dstOffset, n); return; }
         if (!any && g_newReadbacks.empty() && n > (4u << 20)) { putBuffer(gpuOf(d), d->base + r.dstOffset, s->shadow + r.srcOffset, n); return; }
         const uint64_t at = stage(s->shadow + r.srcOffset, n);
-        wgpuCommandEncoderCopyBufferToBuffer(e(), g_stage, at, gpuOf(d), d->base + r.dstOffset, n);
+        copyB(g_stage, at, gpuOf(d), d->base + r.dstOffset, n);
     }
     static WGPUTexelCopyTextureInfo texel(VkImage m, const VkImageSubresourceLayers &s, const VkOffset3D &o)
     {
@@ -1142,14 +1200,14 @@ struct Encoder
                 if (vc && ic) inBands([&] {
                     if (!beginDraw(fi, false)) return;
                     flight::note(nameOf(pipe[0]), vc * ic);
-                    if (pipe[0]->topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && pipe[0]->vs->points) wgpuRenderPassEncoderDraw(rp, 6, vc, 0, fv);
-                    else wgpuRenderPassEncoderDraw(rp, vc, ic, fv, fi);
+                    if (pipe[0]->topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && pipe[0]->vs->points) put(S_Draw, 6u, vc, 0u, fv);
+                    else put(S_Draw, vc, ic, fv, fi);
                 });
                 break;
             }
             case Op::DrawIndexed:
                 if (d.i[0] && d.i[1] && beginDraw((uint32_t)d.i[4], true))
-                    flight::note(nameOf(pipe[0]), (uint32_t)d.i[0] * (uint32_t)d.i[1]), wgpuRenderPassEncoderDrawIndexed(rp, (uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2], d.i[3], (uint32_t)d.i[4]);
+                    flight::note(nameOf(pipe[0]), (uint32_t)d.i[0] * (uint32_t)d.i[1]), put(S_DrawIndexed, (uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2], d.i[3], (uint32_t)d.i[4]);
                 break;
             case Op::DrawIndirect:
                 inBands([&] {
@@ -1157,8 +1215,8 @@ struct Encoder
                     flight::note(nameOf(pipe[0]), ~0u);
                     const bool pts = pipe[0]->topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && pipe[0]->vs->points;
                     for (uint32_t q = 0; q < d.n; ++q)
-                        if (pts) wgpuRenderPassEncoderDrawIndirect(rp, g_indirect, (uint64_t)(uint32_t)d.i[2] + 16ull * q);
-                        else syncHost((VkBuffer)d.a), wgpuRenderPassEncoderDrawIndirect(rp, gpuOf((VkBuffer)d.a), d.u[0] + (uint64_t)q * (uint32_t)d.i[0]);
+                        if (pts) put(S_DrawInd, g_indirect, (uint64_t)(uint32_t)d.i[2] + 16ull * q);
+                        else syncHost((VkBuffer)d.a), put(S_DrawInd, gpuOf((VkBuffer)d.a), d.u[0] + (uint64_t)q * (uint32_t)d.i[0]);
                 });
                 break;
             case Op::Apart:
@@ -1166,7 +1224,7 @@ struct Encoder
                 else if (rp) restartPass();
                 else
                 {
-                    if (d.n == 3 && g_queued) e();
+                    if (d.n == 3 && g_queued) put(S_Open), any = true;
                     flush();
                 }
                 break;
@@ -1174,7 +1232,7 @@ struct Encoder
                 if (apart) flush();
                 if (d.i[0] && d.i[1] && d.i[2] && beginDispatch((uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2], nullptr, 0))
                 {
-                    wgpuComputePassEncoderDispatchWorkgroups(cp, (uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2]);
+                    put(S_Dispatch, (uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2]);
                     wroteCounts();
                     traced("dispatch", pipe[1]->cs->name.c_str());
                 }
@@ -1196,7 +1254,7 @@ struct Encoder
                     if (const auto *k = flight::known(args, at))
                     {
                         const auto n = k->v;
-                        if (n[0] && n[1] && n[2] && beginDispatch(n[0], n[1], n[2], nullptr, 0)) wgpuComputePassEncoderDispatchWorkgroups(cp, n[0], n[1], n[2]);
+                        if (n[0] && n[1] && n[2] && beginDispatch(n[0], n[1], n[2], nullptr, 0)) put(S_Dispatch, n[0], n[1], n[2]);
                         wroteCounts();
                         break;
                     }
@@ -1204,12 +1262,12 @@ struct Encoder
                 if (pipe[1] && writes(1, args))
                 {
                     endCompute();
-                    wgpuCommandEncoderCopyBufferToBuffer(e(), from, args->base + at, g_indirect, g_indirectAt, 12);
+                    copyB(from, args->base + at, g_indirect, g_indirectAt, 12);
                     from = g_indirect, at = g_indirectAt, g_indirectAt += 16;
                 }
                 if (beginDispatch(1, 1, 1, args, d.u[0]))
                 {
-                    wgpuComputePassEncoderDispatchWorkgroupsIndirect(cp, from, at);
+                    put(S_DispatchInd, from, at);
                     wroteCounts();
                     traced("indirect", pipe[1]->cs->name.c_str());
                 }
@@ -1252,23 +1310,19 @@ struct Encoder
                 n = (n + 3) & ~3ull;
                 if (b->shadow && !b->gpu) { for (uint64_t q = 0; q + 4 <= n; q += 4) memcpy(b->shadow + off + q, &d.n, 4); break; }
                 endCompute();
-                if (d.n == 0) { wgpuCommandEncoderClearBuffer(e(), gpuOf(b), b->base + off, n); break; }
+                if (d.n == 0) { put(S_ClearB, gpuOf(b), b->base + off, n), any = true; break; }
                 static std::vector<uint32_t> pat;
                 pat.assign(std::min<uint64_t>(n, 65536) / 4, d.n);
                 const uint64_t at = stage(pat.data(), pat.size() * 4);
-                for (uint64_t q = 0; q < n; q += 65536) wgpuCommandEncoderCopyBufferToBuffer(e(), g_stage, at, gpuOf(b), b->base + off + q, std::min<uint64_t>(65536, n - q));
+                for (uint64_t q = 0; q < n; q += 65536) copyB(g_stage, at, gpuOf(b), b->base + off + q, std::min<uint64_t>(65536, n - q));
                 break;
             }
             case Op::Stamp:
             {
                 auto *p = (VkQueryPool)d.a;
                 if (!p->set) break;
-                if (rp) wgpuRenderPassEncoderWriteTimestamp(rp, p->set, d.n);
-                else
-                {
-                    if (!cp) { cp = wgpuCommandEncoderBeginComputePass(e(), nullptr); resetPass(); }
-                    wgpuComputePassEncoderWriteTimestamp(cp, p->set, d.n);
-                }
+                if (!rp) openCompute();
+                put(S_Stamp, p->set, d.n);
                 if (p->lo == ~0u) g_stamped.push_back(p);
                 p->lo = std::min(p->lo, d.n), p->hi = std::max(p->hi, d.n + 1);
                 break;
@@ -1278,7 +1332,7 @@ struct Encoder
                 endCompute();
                 if (flight::hang() & 4) flight::g_written[(VkBuffer)d.a] = flight::g_open;
                 const uint64_t at = stage(data, d.n);
-                wgpuCommandEncoderCopyBufferToBuffer(e(), g_stage, at, gpuOf((VkBuffer)d.a), ((VkBuffer)d.a)->base + d.u[0], (d.n + 3) & ~3u);
+                copyB(g_stage, at, gpuOf((VkBuffer)d.a), ((VkBuffer)d.a)->base + d.u[0], (d.n + 3) & ~3u);
                 break;
             }
             }
@@ -1300,6 +1354,9 @@ static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
     g_doneAt = now;
     vkw_wake(doneSerial >= submitSerial);
 }
+// ms since the last call that handing the frames over took of this thread (no waits), of it in the browser's calls, and how many such calls (traced pages).
+static double g_handMs;
+extern "C" void vkw_handing(double *o) { o[0] = g_handMs, o[1] = g_playMs, o[2] = g_plays, g_handMs = g_playMs = 0, g_plays = 0; }
 extern "C" double vkw_gpu_ms() { return g_frameBusyMs; }
 // For a phone's report (SatelliteSim::phoneReport): ms since the last call that this thread waited for the GPU and that it gave
 // the page; then MB of graphics memory, of the program's, and of the page's own.
@@ -1365,14 +1422,25 @@ static bool warmUp(uint32_t n, const VkCommandBuffer *cbs)     // whether any ha
     return true;
 }
 static void borrowCanvas(uint32_t n, const VkCommandBuffer *cbs);
+static uint32_t g_oldNext = ~0u;
+extern "C" void vkw_old(const char *names) { g_oldNext = oldNames(names), vkwOldClock = (g_oldNext & kOldClock) != 0; }      // from the next frame on
 static void submit(uint32_t n, const VkCommandBuffer *cbs)
 {
     runLater();
+    if (static bool begun = false; !begun)
+    {
+        begun = true;
+        double *slept, *woke;
+        vkw_thread_at(&slept, &woke);
+        vkw_stream_init(dev(), queue(), &flight::g_rows[0][0], &flight::g_rowN, flight::kRows, slept, woke, vkw_trace() != 0);
+    }
+    if (const uint32_t w = g_oldNext; w != ~0u) oldWays() = w, g_oldNext = ~0u;
+    vkw_news(!(oldWays() & kOldNews));
     const bool made = warmUp(n, cbs);
     static const bool always = getenv("VKWGPU_SLOW") != nullptr;      // (a test: every frame as a slow one)
     g_slowFrame = light() && (made || always || g_frameBusyMs > 200);
     g_bands = made ? 6 : std::clamp((int)(g_frameBusyMs / 100), 2, 8);
-    g_firstSubmitAt = 0;
+    g_firstSubmitAt = 0, g_turns = g_standAt = 0;
     if (light() && !g_slowFrame && !g_timing && vkw_trace() < 2) borrowCanvas(n, cbs);     // (timed: it waits after every pass)
     uint64_t draws = 0, staging = 0, points = 0;
     for (uint32_t i = 0; i < n; ++i) draws += cbs[i]->draws, staging += cbs[i]->staging, points += cbs[i]->points;
@@ -1402,7 +1470,7 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
     {
         Readback *q = readback(b, 0, b->size);
         q->merge = true;
-        wgpuCommandEncoderCopyBufferToBuffer(en.e(), gpuOf(b), 0, q->map, 0, b->size);
+        en.copyB(gpuOf(b), 0, q->map, 0, b->size);
     }
     for (VkQueryPool p : g_stamped)
     {
@@ -1418,7 +1486,7 @@ static void submit(uint32_t n, const VkCommandBuffer *cbs)
         p->lo = ~0u, p->hi = 0;
     }
     g_stamped.clear();
-    en.flush();
+    en.flush(), settle();
     ++submitSerial;
     for (Stamps *s : g_newStamps)
     {
@@ -1560,11 +1628,13 @@ static void waitNearlyDone()
     // (one piece alone, or pieces of any length while shaders are made: as before)
     if (!g_overlap || !flight::on() || g_slowFrame || g_timing || g_frameEnd < g_frameFirst + 2) { waitSerial(submitSerial); return; }
     const double t0 = emscripten_get_now();
-    while (flight::g_doneId + 2 < g_frameEnd && doneSerial < submitSerial)
+    vkw_want((double)g_frameEnd - 2);
+    while (flight::collect(), flight::g_doneId + 2 < g_frameEnd && doneSerial < submitSerial)
     {
         vkw_sleep(100);
         flight::look();
     }
+    vkw_want(-1);
     g_waitedMs += emscripten_get_now() - t0;
 }
 VkResult vkQueueSubmit(VkQueue, uint32_t n, const VkSubmitInfo *si, VkFence f)
@@ -1582,6 +1652,7 @@ VkResult vkQueueSubmit(VkQueue, uint32_t n, const VkSubmitInfo *si, VkFence f)
     std::vector<VkCommandBuffer> all;      // (one job: the uploads' batch is apart only because of the swapchain's semaphore)
     for (uint32_t i = 0; i < n; ++i) all.insert(all.end(), si[i].pCommandBuffers, si[i].pCommandBuffers + si[i].commandBufferCount);
     submit((uint32_t)all.size(), all.data());
+    g_handMs += emscripten_get_now() - encode0;
     if (f)
     {
         g_frameEnd = flight::g_open;
@@ -1745,11 +1816,19 @@ VkResult vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR s, uint64_t, VkSemaphore
 {
     if (vkw_trace())
     {
-        static int n;
-        static double t;
+        // (one line every two seconds, not one a frame: each went to the test's server too, a request ten times a second that a visitor's page has not)
+        static int n, from;
+        static double t, said;
+        static std::string some;
         const double now = emscripten_get_now();
-        logf(0, "frame %d: %.1f ms, submits %llu done %llu, heap %zu MB", n++, now - t, (unsigned long long)submitSerial, (unsigned long long)doneSerial, emscripten_get_heap_size() >> 20);
-        t = now;
+        char b[16];
+        snprintf(b, sizeof b, " %.0f", std::min(now - t, 99999.0));
+        some += b, t = now, ++n;
+        if (now - said > 2000 || (oldWays() & kOldClock))
+        {
+            logf(0, "frame %d to %d:%s ms, submits %llu done %llu, heap %zu MB", from, n - 1, some.c_str(), (unsigned long long)submitSerial, (unsigned long long)doneSerial, emscripten_get_heap_size() >> 20);
+            some.clear(), from = n, said = now;
+        }
         if (n % 600 == 0) logHost(600);
     }
     giveBackCanvas();      // (a frame that was never presented)
