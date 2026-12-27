@@ -11197,6 +11197,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
             carry("snow_wind", 1.2f, "snow_drift", cv2SnowWind, 0.0f, 4.0f);
         }
         cv2ExposureEV = c.value("exposure_ev", cv2ExposureEV);
+        cv2HighlightProtect = settingClamp(c.value("highlight_protect", cv2HighlightProtect), 0.0f, 1.0f);
         cv2HighlightRolloff = c.value("highlight_rolloff", cv2HighlightRolloff);
         cv2Tonemap      = settingClamp(c.value("tonemap", cv2Tonemap), 0.0f, 1.0f);
         cv2ToneSat      = settingClamp(c.value("tonemap_saturation", cv2ToneSat), 0.0f, 2.0f);
@@ -12091,6 +12092,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"wind_turbulence", cv2RainGusts},
         {"snow_drift", cv2SnowWind},
         {"exposure_ev", cv2ExposureEV},
+        {"highlight_protect", cv2HighlightProtect},
         {"highlight_rolloff", cv2HighlightRolloff},
         {"tonemap", cv2Tonemap},
         {"tonemap_saturation", cv2ToneSat},

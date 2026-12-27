@@ -26,6 +26,7 @@ namespace launchsim { void keepR8(const char *path, const unsigned char *px, int
 #include <cstring>
 #include <ctime>
 #include <algorithm>
+#include <functional>
 #include <array>
 #include <stdexcept>
 #include <fstream>
@@ -11279,7 +11280,8 @@ float SatelliteSim::cpuTerrainHeightM(float latDeg, float lonDeg) const
 
 // ─── The exposure meter's copy ───────────────────────────────────────────────
 // The frame's central 60% (most HUD panels sit outside it), blitted down to 64x36 into a linear RGBA8 image (the blit
-// decodes sRGB) and copied to the host; readExposureMeter() reads it after the next fence. `image` is in
+// decodes sRGB) and copied to the host; readExposureMeter() reads it after the next fence. Under it (rows 36-71) the WHOLE
+// frame at the same size: the highlights' reading (meterHighlightErr), whose blown cloud may well sit at the frame's edge. `image` is in
 // TRANSFER_SRC_OPTIMAL with the frame's writes visible to transfers, and stays so.
 // Taken BEFORE the UI (recordPreUiCopy, every frame the meter runs; issue_20261105_181849): metered after it, an open
 // window in the middle of the screen (the Settings window: a dark panel over ~a third of the metered area) lowered the
@@ -11296,29 +11298,34 @@ void SatelliteSim::recordExposureMeter(VkCommandBuffer cmd, VulkanContext &ctx, 
         meterFloat16_ = (fp.optimalTilingFeatures & need) == need;
         const VkFormat fmt = meterFloat16_ ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
         const VkDeviceSize stride = meterFloat16_ ? 8u : 4u;
-        ctx.createImage(kMeterW, kMeterH, fmt,
+        ctx.createImage(kMeterW, 2 * kMeterH, fmt,
                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, meterImg, meterImgMem);
-        ctx.slotted(&meterBuf, &meterBufMem, &meterMapped, (VkDeviceSize)kMeterW * kMeterH * stride,
+        ctx.slotted(&meterBuf, &meterBufMem, &meterMapped, (VkDeviceSize)kMeterW * 2 * kMeterH * stride,
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT, VulkanContext::kHostReadProps, "exposureMeter");
     }
     ctx.imageBarrier(cmd, meterImg, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
                      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     const int32_t W = (int32_t)ctx.swapExtent.width, Hh = (int32_t)ctx.swapExtent.height;
-    VkImageBlit blit{};
-    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    blit.srcOffsets[0] = {W / 5, Hh / 5, 0};
-    blit.srcOffsets[1] = {W - W / 5, Hh - Hh / 5, 1};
-    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    blit.dstOffsets[1] = {(int32_t)kMeterW, (int32_t)kMeterH, 1};
+    VkImageBlit blit[2]{};
+    blit[0].srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    blit[0].srcOffsets[0] = {W / 5, Hh / 5, 0};
+    blit[0].srcOffsets[1] = {W - W / 5, Hh - Hh / 5, 1};
+    blit[0].dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    blit[0].dstOffsets[1] = {(int32_t)kMeterW, (int32_t)kMeterH, 1};
+    blit[1] = blit[0];
+    blit[1].srcOffsets[0] = {0, 0, 0};
+    blit[1].srcOffsets[1] = {W, Hh, 1};
+    blit[1].dstOffsets[0] = {0, (int32_t)kMeterH, 0};
+    blit[1].dstOffsets[1] = {(int32_t)kMeterW, (int32_t)(2 * kMeterH), 1};
     vkCmdBlitImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, meterImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                   1, &blit, ctx.bestBlitFilter(ctx.swapFormat));
+                   2, blit, ctx.bestBlitFilter(ctx.swapFormat));
     ctx.imageBarrier(cmd, meterImg, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                      VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     VkBufferImageCopy region{};
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.imageExtent = {kMeterW, kMeterH, 1};
+    region.imageExtent = {kMeterW, 2 * kMeterH, 1};
     vkCmdCopyImageToBuffer(cmd, meterImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, meterBuf, 1, &region);
     meterPendingS[ctx.frameSlot] = true;
     meterTakenT_ = glfwGetTime();
@@ -11461,6 +11468,7 @@ void SatelliteSim::readExposureMeter()
     meterLastT = now;
     if (videoForcedActive())
         dt = videoForcedDt_; // an every-frame recording: the exposure eases on the video's clock, not the wall's
+    meterHiDt_ = std::min(meterHiDt_ + dt, 0.5f);
     meterDue_ = !phone::active() || phoneCullsOff() || harnessExposureMode == 2 || videoForcedActive() || now - meterTakenT_ >= 0.12;
     if (!ctx_ || !meterMapped || !meterPendingS[ctx_->frameSlot])
     {
@@ -11475,8 +11483,8 @@ void SatelliteSim::readExposureMeter()
     // One bulk copy out of the mapped memory first (2026-10-23): it is HOST_VISIBLE | HOST_COHERENT without
     // HOST_CACHED, i.e. uncached, and the loop's 9216 single-byte reads were one bus read each — 0.67 ms of every
     // frame's CPU time (FrameProfile `finalizeScreenshot`). The memcpy's wide loads take ~0.03 ms.
-    static thread_local uint8_t meterCopy[kMeterW * kMeterH * 8];
-    const size_t copyBytes = (size_t)kMeterW * kMeterH * (meterFloat16_ ? 8u : 4u);
+    static thread_local uint8_t meterCopy[kMeterW * 2 * kMeterH * 8];
+    const size_t copyBytes = (size_t)kMeterW * 2 * kMeterH * (meterFloat16_ ? 8u : 4u);
     std::memcpy(meterCopy, mapped, copyBytes);
     if (meterFloat16_ && phone::active())
         phoneGroundCheck(reinterpret_cast<const uint16_t *>(meterCopy));
@@ -11585,6 +11593,67 @@ void SatelliteSim::readExposureMeter()
         }
     }
     float want = (wantDown < 0.0f) ? wantDown : wantUp;
+    // ── The highlights (2026-12-27, the owner's look C: `clouds_v2.highlight_protect`) ──
+    // The mean says nothing about a bright part of the picture: 13% of the frame pure white at the terminator from orbit
+    // (the mean counts the black space, and the gate above is the Sun at the observer's nadir), 12% round a low Sun. So a
+    // second want, from the whites alone, and the darker of the two holds. It is on wherever sunlit things can be in the
+    // picture: the Sun over -1 deg (off by -6), or the eye over the air, whatever the hour below it. At night on the
+    // ground it is off (city lamps, flames, the Milky Way).
+    {
+        const float gate = cv2HighlightProtect * std::max(glm::smoothstep(-0.10f, -0.01f, sunDirENU.w),
+                                                          glm::smoothstep(20000.0f, 100000.0f, (float)altM));
+        meterHiWant_ = meterHiLevel_ = 0.0f;
+        if (gate > 0.0f)
+        {
+            // The whole frame's cells (the image's lower half): each one's darkest channel (a cell is white when all three are),
+            // and the mean of the lit ones.
+            float hiCells[kMeterW * kMeterH];
+            double sumLitF = 0.0;
+            int litF = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                float r, g, b;
+                if (meterFloat16_)
+                {
+                    const uint16_t *hp = reinterpret_cast<const uint16_t *>(meterCopy) + (size_t)(n + i) * 4;
+                    r = halfToFloat(hp[0]), g = halfToFloat(hp[1]), b = halfToFloat(hp[2]);
+                }
+                else
+                {
+                    const uint8_t *p8 = meterCopy + (size_t)(n + i) * 4;
+                    r = p8[0] / 255.0f, g = p8[1] / 255.0f, b = p8[2] / 255.0f;
+                }
+                const float l = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                if (l > 0.04f) { sumLitF += l; ++litF; }
+                hiCells[i] = std::min(r, std::min(g, b));
+            }
+            // Not under a third of the target on what is lit: past that the picture is worse than its whites.
+            const float keep = log2f(0.35f * kTarget / std::max((float)(sumLitF / std::max(litF, 1)), 1e-3f));
+            float e = std::max(meterHighlightErr(hiCells), keep);
+            const float loHi = glm::mix(-4.0f, -5.0f, glm::smoothstep(20000.0f, 100000.0f, (float)altM)) * aeStrength;
+            const float raw = std::max(autoExposureEV + e, loHi);
+            // No pumping: down in 0.8 s, up only for whites more than 0.2 EV under the level and in 8 s. Cloud racing past a
+            // low Sun at 60x opens and closes its gaps every second, and the picture breathed with them (+-0.3 EV); this
+            // way it follows the brightest of them. A view turned away from them lets go at the usual 1.6 s.
+            const glm::mat4 vm = camera.viewMatrix();
+            const glm::vec3 fwd = -glm::vec3(vm[0][2], vm[1][2], vm[2][2]);
+            if (raw <= meterHiEV_ + 0.2f)
+                meterHiDir_ = fwd;
+            const float turned = std::acos(std::clamp(glm::dot(fwd, meterHiDir_), -1.0f, 1.0f)) / glm::radians(std::max(camera.fovYDeg, 1.0f));
+            const auto share = [&](float tau) { return harnessExposureMode == 2 ? 0.25f : 1.0f - expf(-meterHiDt_ / tau); };
+            if (raw < meterHiEV_)
+                meterHiEV_ += (raw - meterHiEV_) * share(0.8f);
+            else if (raw > meterHiEV_ + 0.2f)
+                meterHiEV_ += (raw - 0.2f - meterHiEV_) * share(glm::mix(8.0f, 1.6f, glm::smoothstep(0.3f, 1.0f, turned)));
+            meterHiEV_ = std::min(meterHiEV_, 0.0f);
+            meterHiWant_ = meterHiEV_ * gate;
+            if (meterHiWant_ < 0.0f)
+                want = std::min(want, meterHiWant_);
+        }
+        else
+            meterHiEV_ = 0.0f;
+        meterHiDt_ = 0.0f;
+    }
     // The harness's `exposure hold` / `exposure fast` (harnessExposureMode).
     if (harnessExposureMode == 1)
         return;
@@ -11595,6 +11664,47 @@ void SatelliteSim::readExposureMeter()
     }
     meterWant_ = want, meterHasWant_ = true;
     easeExposure(want, dt);
+}
+
+// How far the exposure must move, in stops, to bring the frame's whites to 0.89 of white (negative: down). `m` = the
+// whole frame's 64x36 cells, each its darkest channel, displayed and linear. The level read is the one 1% of the cells
+// are above, after an erosion (a cell counts as its darkest neighbour in 3x3): a white thing narrower than ~3 cells
+// (75 px of 1600) is none, so lamps, glints, stars and an engine's flame do not darken the picture. The Sun's own 3
+// degrees and the models in view (satellites, rockets: their discs) are left out, however large the zoom shows them.
+// A displayed level says how many stops it is off through the tonemap's sigmoid, straight in log2(v / (1 - v)): 1.3-1.4 a
+// stop between 0.5 and 0.8 at the shipped tone. At 0.88-0.91 in this reading 0.5-2% of the picture is white (> 0.95).
+float SatelliteSim::meterHighlightErr(float *m)
+{
+    constexpr int W = (int)kMeterW, H = (int)kMeterH;
+    const auto leaveOut = [&](const glm::vec3 &dir, float radius) {
+        float cx, cy;
+        if (!projectSkyDirToScreen(dir, (float)W, (float)H, cx, cy)) return;
+        const int x0 = std::max(0, (int)std::floor(cx - radius)), x1 = std::min(W - 1, (int)std::ceil(cx + radius));
+        const int y0 = std::max(0, (int)std::floor(cy - radius)), y1 = std::min(H - 1, (int)std::ceil(cy + radius));
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x)
+                if ((x + 0.5f - cx) * (x + 0.5f - cx) + (y + 0.5f - cy) * (y + 0.5f - cy) <= radius * radius)
+                    m[y * W + x] = 0.0f;
+    };
+    const float cellsPerRad = 0.5f * (float)H / std::tan(glm::radians(camera.fovYDeg) * 0.5f);
+    leaveOut(glm::vec3(sunDirENU), std::tan(glm::radians(3.0f)) * cellsPerRad);
+    for (const MeshDrawn &d : meshDrawn)
+        leaveOut(d.enuDir, d.radiusPx * (float)H / (float)std::max(1u, ctx_->swapExtent.height));
+    float e[kMeterW * kMeterH];
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+        {
+            float v = 1.0f;
+            for (int j = std::max(y - 1, 0); j <= std::min(y + 1, H - 1); ++j)
+                for (int i = std::max(x - 1, 0); i <= std::min(x + 1, W - 1); ++i)
+                    v = std::min(v, m[j * W + i]);
+            e[y * W + x] = v;
+        }
+    constexpr int kth = W * H / 100;
+    std::nth_element(e, e + kth, e + W * H, std::greater<float>());
+    meterHiLevel_ = e[kth];
+    const auto stops = [](float v) { v = std::clamp(v, 0.02f, 0.99f); return log2f(v / (1.0f - v)) / 1.35f; };
+    return std::clamp(stops(0.89f) - stops(meterHiLevel_), -1.0f, 3.0f);
 }
 
 void SatelliteSim::easeExposure(float want, float dt)
