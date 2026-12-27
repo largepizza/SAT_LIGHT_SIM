@@ -372,12 +372,13 @@ void main()
         // passed through.
         float tC = clamp(t, h, tHor * 0.9999);
         float v  = potatoVOfAB(tC - h, tHor - tC);
+        vec3  shape = tabRow(2, potatoAirMu(dir, h, sunN)).rgb;               // (A and S are stored over it: the terminator stays the pixel's own)
         vec4  A  = tabBlock(kPotatoRowA, kPotatoGndN, u, v);
         vec3  T  = tabBlock(kPotatoRowG, kPotatoGndN, u, v).rgb;
         float k  = t / tC * airShare(h, max(hT, 0.0));
         vec3  T1 = max(T, vec3(1e-6));
         T1 = exp(log(T1) * k);
-        vec3  xe = A.rgb * ((vec3(1.0) - T1) / max(vec3(1.0) - T, vec3(1e-5)));
+        vec3  xe = A.rgb * shape * ((vec3(1.0) - T1) / max(vec3(1.0) - T, vec3(1e-5)));
         T = T1;
 
         vec3 surf;
@@ -430,7 +431,7 @@ void main()
             // (far, the pixel holds every slope and all the glitter; near, the noise has its share, and sparkles past white, which are not
             // drawn here, would lose theirs: the glint is weaker)
             float farK = smoothstep(0.0, 4.0, fm);
-            surf  = potatoSea(up, dir, sunN, sunL.rgb * mix(0.6, cloud.surgeInfo.z, farK), skyL, mu, u, v, wN, mix(0.04, 0.075, farK));
+            surf  = potatoSea(up, dir, sunN, sunL.rgb * mix(0.6, cloud.surgeInfo.z, farK), skyL, shape, mu, u, v, wN, mix(0.04, 0.075, farK));
             // The Moon's path: sat_sky.frag's own lobe (L.w is the night's exposure x 0.12, nothing by day). Its waves keep their slopes
             // three octaves out: flatter ones ended the path half way to the horizon. And they are as steep along the crests as across:
             // the halved slope there turned the path towards the crests (32 px in 100 rows).
@@ -535,7 +536,7 @@ void main()
     } else {
         // ── Sky ────────────────────────────────────────────────────────────────
         float zTop = potatoSkyTop(h, limbZ, R_ATMOS);
-        vec4  sky  = tabBlock(0, kPotatoSkyN, u, potatoVOfAB(max(dir.z - limbZ, 0.0), zTop - dir.z));
+        vec4  sky  = tabSky(u, potatoVOfAB(max(dir.z - limbZ, 0.0), zTop - dir.z));
 #ifdef PHONE_REFL
         color = unAgX(sky.rgb);       // (the Sun's image is the lighting's own lobe)
 #else

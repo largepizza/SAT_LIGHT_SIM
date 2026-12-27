@@ -25,11 +25,13 @@ vec3 hazeAt(vec3 dir)
     float hA = pcl.eye.w, limbZ = -sqrt(hA * (2.0 * kPclR + hA)) / (kPclR + hA);
     if (dir.z > limbZ) {
         float zTop = potatoSkyTop(hA, limbZ, R_ATMOS);
-        return tab(0, kPotatoSkyN, uA, potatoVOfAB(max(dir.z - limbZ, 0.0), zTop - dir.z)).rgb;
+        vec3  s = tab(0, kPotatoSkyN, uA, potatoVOfAB(max(dir.z - limbZ, 0.0), zTop - dir.z)).rgb;
+        return s * s;                                                                      // (the sky's rows hold roots)
     }
     float b = (kPclR + pcl.eye.x) * dir.z, d = max(b * b - pcl.eye.x * (2.0 * kPclR + pcl.eye.x), 0.0);
     float tHor = sqrt(hA * (2.0 * kPclR + hA)), tG = clamp(hA * (2.0 * kPclR + hA) / max(-b + sqrt(d), 1.0), hA, tHor * 0.9999);
     float v = potatoVOfAB(tG - hA, tHor - tG);
     vec3  G = tab(kPotatoRowG, kPotatoGndN, uA, v).rgb;
-    return skyAgX(tab(kPotatoRowA, kPotatoGndN, uA, v).rgb / max(vec3(1.0) - G, vec3(0.02)));
+    vec3  shape = tab(kPotatoRowL + 2, 1, potatoUOfMu(potatoAirMu(dir, hA, normalize(pcl.sun.xyz))), 0.0).rgb;   // (the A block is stored over it)
+    return skyAgX(tab(kPotatoRowA, kPotatoGndN, uA, v).rgb * shape / max(vec3(1.0) - G, vec3(0.02)));
 }

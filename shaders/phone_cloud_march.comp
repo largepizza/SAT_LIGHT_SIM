@@ -304,11 +304,14 @@ void main()
     if (dir.z > limbZ) {
         float zTop = potatoSkyTop(hA, limbZ, R_ATMOS);
         haze = tab(0, kPotatoSkyN, uA, potatoVOfAB(max(dir.z - limbZ, 0.0), zTop - dir.z)).rgb;
+        haze *= haze;                                                                      // (the sky's rows hold roots)
     } else {
         float tHor = sqrt(hA * (2.0 * kPclR + hA)), tG = clamp(hA * (2.0 * kPclR + hA) / max(-bz + sqrt(max(disc, 0.0)), 1.0), hA, tHor * 0.9999);
         float v = potatoVOfAB(tG - hA, tHor - tG);
         vec3  G = tab(kPotatoRowG, kPotatoGndN, uA, v).rgb;
-        haze = skyAgX(tab(kPotatoRowA, kPotatoGndN, uA, v).rgb / max(vec3(1.0) - G, vec3(0.02)));
+        float muG = potatoAirMu(dir, hA, normalize(pcl.sun.xyz));
+        vec3  shape = tab(kPotatoRowL + 2, 1, potatoUOfMu(muG), 0.0).rgb;                  // (the A block is stored over it)
+        haze = skyAgX(tab(kPotatoRowA, kPotatoGndN, uA, v).rgb * shape / max(vec3(1.0) - G, vec3(0.02)));
     }
     vec3  C = vec3(0.0);                                                       // display light x cover
     if (T < 0.999) {
