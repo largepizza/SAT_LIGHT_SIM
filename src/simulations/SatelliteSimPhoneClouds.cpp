@@ -555,7 +555,7 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
     u.size = glm::vec4((float)c.w, (float)c.h, 2.0f * c.w, 2.0f * c.h);
     u.jit = glm::vec4(kCell[c.frame & 3u], c.shadow * (1.0f - 0.6f * glm::smoothstep(20000.0f, 200000.0f, (float)eyeH)), c.share * c.share * (3.0f - 2.0f * c.share));
     u.beta = glm::vec4(glm::vec3(5.8e-6f, 13.5e-6f, 33.1e-6f) * g.atmosRayleighGain, 2.1e-5f * g.atmosMieGain); // (common.glsl)
-    u.look = glm::vec4(0.036f * cv2Density, 0.05f * cv2Density, c.lobes, 1.0f);
+    u.look = glm::vec4(0.036f * cv2Density, 0.05f * cv2Density, 0.0f, 0.0f);
     vkCmdUpdateBuffer(cmd, c.ubo, 0, sizeof(u), &u);
     barrier(cmd);
 

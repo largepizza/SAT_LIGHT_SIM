@@ -24,8 +24,7 @@ void main()
     vec4  c0 = textureLod(pclCol, vec3(uv, float(l)), 0.0);
     float base = 1000.0 * c0.y, H = 1000.0 * c0.z;
     vec4  od = vec4(0.0);
-    float farK = c0.w * smoothstep(500.0, 2000.0, tx);
-    vec4  z0 = base + H * vec4(0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0);
+    vec4  z0 = base + H * pclTop(c0) * vec4(0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0);
     vec2  q  = ((uv - 0.5) / iw + pc.mid.xy) * (1.0 / kPclR);
     float r2 = min(dot(q, q), 3.9);
     vec3  a  = vec3(q * sqrt(1.0 - 0.25 * r2), 1.0 - 0.5 * r2);           // (straight up there)
@@ -34,17 +33,17 @@ void main()
     dirK *= 1.0 / max(length(dirK), 1e-4);
     float sinK = max(mu, 0.035), cosK = sqrt(1.0 - sinK * sinK);
     // (the first steps inside the texel's own cloud, the last some 6 km out)
-    float s = 0.0, ds = max(90.0, 0.35 * tx);
-    const int N = 9;
+    float s = 0.0, ds = clamp(0.2 * H / sinK, 50.0, max(90.0, 0.35 * tx));
+    const int N = 10;
     [[dont_unroll]] for (int i = 0; i < N; ++i) {
         float sm = s + 0.5 * ds;
         vec2  u  = uv + dirK * (sm * cosK * iw);
         vec4  c  = textureLod(pclCol, vec3(clamp(u, 0.002, 0.998), float(l)), 0.0);
         float lo = 1000.0 * c.y, hi = lo + 1000.0 * c.z;
         vec4  z  = z0 + sm * sinK, ze = (z - lo) / max(hi - lo, 1.0);
-        float sg = mix(pcl.look.x, pcl.look.y, c.w) * (1.0 + 0.4 * c.w * min(hi - lo, 2500.0) * 0.001), sh = pclShare(c, tx);
+        float sg = mix(pcl.look.x, pcl.look.y, c.w) * (1.0 + 0.4 * c.w * min(hi - lo, 2500.0) * 0.001);
         vec4  d;
-        for (int k = 0; k < 4; ++k) d[k] = mix(clamp(2.0 * (c.x - pclProf(c, max(ze[k], 0.0))), 0.0, 1.0), sh, farK);
+        for (int k = 0; k < 4; ++k) d[k] = clamp(2.0 * (c.x - pclProf(c, max(ze[k], 0.0))), 0.0, 1.0);
         od += (sg * ds) * d * smoothstep(vec4(lo - 60.0), vec4(lo + 60.0), z) * (vec4(1.0) - smoothstep(vec4(1.0), vec4(1.3), ze));
         s += ds;
         ds *= 1.45;

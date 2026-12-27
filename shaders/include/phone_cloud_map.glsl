@@ -4,7 +4,7 @@
 // clouds and are baked again only when the eye or the weather has moved on.
 //   pclCol   x how far the column's widest point is inside the cloud's edge (the desktop's coverage units, < 0 clear), y the base over the sea (km),
 //            z the cloud's height there (km), w how convective (0 sheet .. 1 cumulus)
-//   pclLight what comes through toward the Sun (by night the Moon), e^(-od / kPclOd), at 0, 1/3, 2/3 and 1 of the cloud's height
+//   pclLight what comes through toward the Sun (by night the Moon), e^(-od / kPclOd), at 0, 1/3, 2/3 and 1 of the column's own height (pclTop)
 //   pclUp    x / y what the middle and the high layer let through straight up, z the city's light below, w what the thin wisps at 2 km let through
 // Needs PCL_SET, PCL_B0 (the first of its bindings: uniform, pclCol, pclLight, pclUp). PCL_NO_UP: without pclLight and pclUp; PCL_UBO_ONLY: the
 // numbers alone.
@@ -27,7 +27,7 @@ layout(std140, set = PCL_SET, binding = PCL_B0) uniform PhoneClouds {
     vec4 jit;                   // xy the 2x2 cell marched this frame, z the ground's shadow, w the clouds' share (fades in)
     vec4 beta;                  // the air's scattering at the sea (1/m): rgb molecules, w dust
     vec4 lay[5];                // x the image layer a level is in now (a sixth is being baked)
-    vec4 look;                  // x extinction (1/m) of a sheet, y of a cumulus, z how far lobes move the edge, w city light
+    vec4 look;                  // x extinction (1/m) of a sheet, y of a cumulus
 } pcl;
 #ifndef PCL_UBO_ONLY
 layout(set = PCL_SET, binding = PCL_B0 + 1) uniform sampler2DArray pclCol;
@@ -55,7 +55,7 @@ float pclInside(vec2 uv) { vec2 d = 0.496 - abs(uv - 0.5); return min(d.x, d.y);
 bool pclFind(vec3 p, float fp, float dith, out vec4 at)
 {
     float lf = max(0.5 * log2(max(fp, 1.0) * (1.0 / 128.0)), pcl.eye.y);
-    int   l  = int(min(lf + dith * 0.6, float(kPclLevels - 1)));
+    int   l  = int(min(lf + 0.35 + dith * 0.5, float(kPclLevels - 1)));
     at = vec4(0.0);
     for (int k = 0; k < kPclLevels; ++k) {
         if (l >= kPclLevels) return false;
@@ -83,11 +83,18 @@ float pclProf(vec4 c, float zeta)
     float s = pclHeap(c), m = mix(0.55, 0.12, s), v = max(zeta - m, 0.0) / (1.0 - m);
     return mix(1.2 * smoothstep(0.3, 1.0, zeta), mix(1.2, 0.5, s) * v * v, c.w);
 }
+// Where the column itself ends (a share of its height): over it only lobes stand. pclLight's four heights go from the base to there.
+float pclTop(vec4 c)
+{
+    float s = pclHeap(c), m = mix(0.55, 0.12, s), x = max(c.x, 0.0);
+    return clamp(mix(0.3 + 0.6 * sqrt(x * (1.0 / 1.2)), m + (1.0 - m) * sqrt(x / mix(1.2, 0.5, s)), c.w), 0.2, 1.1);
+}
 // The share of a footprint fp (m) that is cloud, where it holds many cells.
 float pclShare(vec4 c, float fp)
 {
     float s = 0.03 + 0.2 * smoothstep(0.0, 3.0, log2(max(fp, 1.0) * (1.0 / 250.0)));
-    return clamp(0.5 + c.x * (0.55 / 2.5) / s, 0.0, 1.0);
+    float b = smoothstep(400.0, 1600.0, fp), w = 1.0 - smoothstep(2000.0, 6000.0, fp);
+    return clamp((c.x * 0.55 - 0.19 * b * w) / (1.9 * s) + 0.5 - 0.35 * w, 0.0, 1.0);   // (as the desktop's far layer, its bias included)
 }
 
 #ifndef PCL_UBO_ONLY

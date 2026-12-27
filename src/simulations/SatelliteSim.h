@@ -5664,7 +5664,7 @@ private:
     // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
     bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false;
     // The ones that do something: only they have a switch (1 plumes, 2 clouds, 4 beams), and with none there is no "Prototypes" on the View page.
-    static constexpr uint32_t kPhoneProtoReady = 0u;
+    static constexpr uint32_t kPhoneProtoReady = 2u;
     void phoneProtoStart();          // after the settings load: the env, or all off where the last visit lost the graphics
     std::string phoneProtoOn() const; // the ones that are on: "plumes+beams"
     std::string phoneProtoSay_;      // that they were switched off: said once the start is over
@@ -5791,7 +5791,7 @@ private:
             bool ok = false;
         } level[5] = {{}, {.layer = 1}, {.layer = 2}, {.layer = 3}, {.layer = 4}}, next;
         int job = -1, piece = 0, spare = 5;
-        float share = 0.0f, shadow = 0.6f, lobes = 0.9f;
+        float share = 0.0f, shadow = 0.45f;
         glm::dmat3 prevView{1.0};
         glm::dvec3 prevEye{0.0};
         glm::dvec2 prevTan{1.0};
