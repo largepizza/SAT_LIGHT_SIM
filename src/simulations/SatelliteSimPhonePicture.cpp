@@ -1119,7 +1119,10 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
     const bool whole = phoneNear_.use < 0;
     const uint32_t view = phoneView_.last < 0 ? 0u : phoneView_.list[phoneView_.last].made; // (a part of the sky with more in it)
     const bool culled = phoneView_.culled;
-    l.jump = phoneNear_.atOnce != l.atOnce || whole != l.whole || view != l.view || culled != l.culled || glm::length(eye - l.eye) > 5.0e5 ? 4 : std::max(l.jump - 1, 0);
+    // (a jump is also a way that changes what is in the picture: a quarter of the height. Boosting at 100 km, 250 km a frame, a list was 2,667
+    // satellites longer than the draw for a frame. An orbit at 60x stays under it: 45 km in a tenth of a second at 400.)
+    const double leap = std::clamp(0.25 * (glm::length(eye) - kEarthR), 5.0e4, 5.0e5);
+    l.jump = phoneNear_.atOnce != l.atOnce || whole != l.whole || view != l.view || culled != l.culled || glm::length(eye - l.eye) > leap ? 4 : std::max(l.jump - 1, 0);
     l.view = view, l.culled = culled;
     float &turned = l.turned[l.looks++ % 8];
     turned = 0.0f;
