@@ -669,6 +669,7 @@ json SatelliteSim::harnessStateJson()
                        // a phone's composite now: its kind (0 nothing, 1 the aurora's, 2 full), the plumes' and dust's Gaussians in
                        // the view, the share of the screen under them; the engine lights' share
                        {"composite", phoneCompositeJson()},
+                       {"clouds", phoneCloudsJson()},
                        // a phone's: the satellites with a shadow job, the mirrors with a beam and, with `gpu slots`, the places of the
                        // orbit pass's last frame, those with a satellite, whether they were moved together
                        {"shadow_jobs", satOccBack_ ? (int)satOccBack_[8] : -1},

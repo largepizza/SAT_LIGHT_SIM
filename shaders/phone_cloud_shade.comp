@@ -1,0 +1,52 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// ── A phone's cloud map: how much of the light reaches the clouds of a level (include/phone_cloud_map.glsl, pclLight) ──
+// From four heights of each column toward the Sun (the Moon), through the columns alone (no lobes). In a level where the cells are
+// smaller than a texel a column is the share of it that is cloud.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform PC {
+    vec4 key;   // the light in the level's frame, w the image layer
+    vec4 at;    // xy the first texel of the piece, z a texel (m)
+    vec4 mid;   // xy the window's middle (m)
+} pc;
+#define PCL_SET 0
+#define PCL_B0 0
+#define PCL_NO_UP
+#include "phone_cloud_map.glsl"
+layout(set = 0, binding = 4, rgba8) uniform writeonly image2DArray outLight;
+
+void main()
+{
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy) + ivec2(pc.at.xy);
+    int   l  = int(pc.key.w);
+    float tx = pc.at.z, iw = 1.0 / (kPclN * tx);
+    vec2  uv = (vec2(px) + 0.5) * (1.0 / kPclN);
+    vec4  c0 = textureLod(pclCol, vec3(uv, float(l)), 0.0);
+    float base = 1000.0 * c0.y, H = 1000.0 * c0.z;
+    vec4  od = vec4(0.0);
+    vec4  z0 = base + H * pclTop(c0) * vec4(0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0);
+    vec2  q  = ((uv - 0.5) / iw + pc.mid.xy) * (1.0 / kPclR);
+    float r2 = min(dot(q, q), 3.9);
+    vec3  a  = vec3(q * sqrt(1.0 - 0.25 * r2), 1.0 - 0.5 * r2);           // (straight up there)
+    float mu = dot(a, pc.key.xyz);
+    vec2  dirK = (pc.key.xyz - mu * a).xy;
+    dirK *= 1.0 / max(length(dirK), 1e-4);
+    float sinK = max(mu, 0.035), cosK = sqrt(1.0 - sinK * sinK);
+    // (the first steps inside the texel's own cloud, the last some 6 km out)
+    float s = 0.0, ds = clamp(0.2 * H / sinK, 50.0, max(90.0, 0.35 * tx));
+    const int N = 10;
+    [[dont_unroll]] for (int i = 0; i < N; ++i) {
+        float sm = s + 0.5 * ds;
+        vec2  u  = uv + dirK * (sm * cosK * iw);
+        vec4  c  = textureLod(pclCol, vec3(clamp(u, 0.002, 0.998), float(l)), 0.0);
+        float lo = 1000.0 * c.y, hi = lo + 1000.0 * c.z;
+        vec4  z  = z0 + sm * sinK, ze = (z - lo) / max(hi - lo, 1.0);
+        float sg = mix(pcl.look.x, pcl.look.y, c.w) * (1.0 + 0.4 * c.w * min(hi - lo, 2500.0) * 0.001);
+        vec4  d;
+        for (int k = 0; k < 4; ++k) d[k] = clamp(2.0 * (c.x - pclProf(c, max(ze[k], 0.0))), 0.0, 1.0);
+        od += (sg * ds) * d * smoothstep(vec4(lo - 60.0), vec4(lo + 60.0), z) * (vec4(1.0) - smoothstep(vec4(1.0), vec4(1.3), ze));
+        s += ds;
+        ds *= 1.45;
+    }
+    imageStore(outLight, ivec3(px, l), exp(-od * (1.0 / kPclOd)));
+}

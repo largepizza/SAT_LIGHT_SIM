@@ -40,8 +40,10 @@ constexpr uint32_t kCv2NoiseMips = 8;     // 128 .. 1: the field reads them at t
 // 2048 (2026-10-25): the finest level matches the 8K source map (~5 km); every other level keeps the scale it had at
 // 1024 one index up (the shaders read them through CV2_WX_LOD, logical mip + 1). From orbit the 10-km texels showed as
 // square cells and stair-stepped cloud edges round a hurricane.
-// (A phone, whose tiers have no clouds, keeps 512: 8 MB for 128, and vkwgpu holds each twice. With the clouds on it draws a coarser map.)
-const uint32_t kCv2WeatherFace = phone::active() ? 512 : 2048;
+// (A phone, whose tiers have no clouds, keeps 512: 8 MB for 128, and vkwgpu holds each twice. Its own clouds read a cube of 1024, made with them: phoneWx_.)
+const uint32_t kCv2WeatherFace = phone::active() ? 512u : 2048u;
+uint32_t gWxFace = kCv2WeatherFace;       // the cube the bakes write: phoneWxSwap
+int gWxLod = 0;                           // which of the desktop's levels its level 0 is
 constexpr uint32_t kCv2WeatherMips = 9;   // 2048 .. 8
 
 VkImageView makeView(VkDevice dev, VkImage img, VkImageViewType type, VkFormat fmt,
@@ -332,6 +334,8 @@ static std::vector<uint8_t> makeBlueNoise64()
         out[i] = (uint8_t)((rank[i] * 256) / NN);
     return out;
 }
+
+void cv2NoiseMips(VkCommandBuffer cmd, VkImage img) { genMips3D(cmd, img, kCv2NoiseRes, kCv2NoiseMips); } // (SatelliteSimPhoneClouds.cpp)
 
 void SatelliteSim::bakeCv2NoiseMode(VulkanContext &ctx, int mode)
 {
@@ -3771,10 +3775,10 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
 SatelliteSim::GpuWeatherPC SatelliteSim::weatherEvoPC(int face, uint32_t mip) const
 {
     GpuWeatherPC pc{};
-    pc.faceSize = (int32_t)(kCv2WeatherFace >> mip);
-    pc.srcLod = (float)mip;   // the 8192-wide source's texel is ~a 2048 face texel
+    pc.faceSize = (int32_t)(gWxFace >> mip);
+    pc.srcLod = (float)((int)mip + gWxLod);   // the 8192-wide source's texel is ~a 2048 face texel
     pc.face = face;
-    pc.pad = mip == 0 ? 2.0f : 1.0f;   // the convective-variance ring's radius in texels x this: the 1024 scale it was tuned at
+    pc.pad = mip == 0 && gWxLod == 0 ? 2.0f : 1.0f;   // the convective-variance ring's radius in texels x this: the 1024 scale it was tuned at
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
     const double P = std::max((double)cv2EvoWindowH, 0.1) * 3600.0;
     const double ph0 = t / P - std::floor(t / P), ph1 = ph0 + 0.5 - std::floor(ph0 + 0.5);
@@ -3851,7 +3855,7 @@ bool SatelliteSim::weatherViewRect(int f, const glm::dvec3 &m, double capR, glm:
         b0 = std::min(b0, b); b1 = std::max(b1, b);
     }
     // (the boundary's samples miss the region's extremes by at most (1 - cos(pi / nS)) of the extent: padded)
-    const double N = (double)kCv2WeatherFace;
+    const double N = (double)gWxFace;
     const double pad = 16.0 + N / 64.0;
     auto tx = [N](double a) { return (a + 1.0) * 0.5 * N; };
     const int x0 = (int)std::clamp(std::floor(tx(a0) - pad), 0.0, N), x1 = (int)std::clamp(std::ceil(tx(a1) + pad), 0.0, N);
@@ -3886,11 +3890,11 @@ void SatelliteSim::recordWeatherBakeDispatches(VkCommandBuffer cmd, int face, ui
                                  nullptr, 0, nullptr);
         }
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2WxPipeLayout, 0, 1, &cv2WxSets[m], 0, nullptr);
-        if ((int)m < cv2WxRectLevels && (kCv2WeatherFace >> m) >= 128u && face < 0 && rectMask != 0u)
+        if ((int)m < cv2WxRectLevels && (gWxFace >> m) >= 128u && face < 0 && rectMask != 0u)
         {
             // The fine levels of the faces baked as a rectangle (the coarser ones two texels wider: level 0 reads level 1
             // filtered, and every level is read filtered); levels under 128 texels a side bake whole.
-            const uint32_t size = kCv2WeatherFace >> m;
+            const uint32_t size = gWxFace >> m;
             const uint32_t all = faceMask == 0u ? 63u : faceMask;
             const uint32_t fullM = all & ~rectMask;
             if (fullM != 0u)
@@ -3923,7 +3927,7 @@ void SatelliteSim::recordWeatherBakeDispatches(VkCommandBuffer cmd, int face, ui
         }
         GpuWeatherPC pcv = weatherEvoPC(face, m);
         pcv.evo1.w = (float)(face < 0 ? faceMask : 0u);
-        const uint32_t size = kCv2WeatherFace >> m;
+        const uint32_t size = gWxFace >> m;
         uint32_t g = std::max(1u, (size + 7) / 8), gy = g;
         if (slice >= 0)
         {
@@ -3942,6 +3946,85 @@ void SatelliteSim::recordWeatherBakeDispatches(VkCommandBuffer cmd, int face, ui
         vkCmdPushConstants(cmd, cv2WxPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pcv), &pcv);
         vkCmdDispatch(cmd, g, gy, nFaces);
     }
+}
+
+// ── A phone's clouds' weather map: 1024 a face, level by level the desktop's one index up (10 km). At 512 a deck of the desktop's was
+// scattered cumulus and the kinds of cloud were others: the bake looks round every texel at a distance of texels. ──
+void SatelliteSim::createPhoneWeather(VulkanContext &ctx)
+{
+    PhoneWeather &k = phoneWx_;
+    if (k.img || !cv2WxPipeline)
+        return;
+    VkDevice dev = ctx.device;
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ci.extent = {PhoneWeather::kFace, PhoneWeather::kFace, 1};
+    ci.mipLevels = kCv2WeatherMips;
+    ci.arrayLayers = 6;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ctx.createImageEx(ci, k.img, k.mem);
+    k.view = makeView(dev, k.img, VK_IMAGE_VIEW_TYPE_CUBE, VK_FORMAT_R8G8B8A8_UNORM, 0, kCv2WeatherMips, 6);
+    const VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * kCv2WeatherMips},
+                                        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kCv2WeatherMips},
+                                        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kCv2WeatherMips}};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.maxSets = kCv2WeatherMips, pi.poolSizeCount = 3, pi.pPoolSizes = ps;
+    vkCreateDescriptorPool(dev, &pi, nullptr, &k.pool);
+    const auto tex = [&](VkSampler s, VkImageView v) {
+        return VkDescriptorImageInfo{v ? s : noiseSampler, v ? v : noiseTexView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    };
+    const VkDescriptorImageInfo cloudsInfo = tex(earthCloudsSampler, earthCloudsView), specInfo = tex(earthSpecSampler, earthSpecView),
+                                elevInfo = tex(earthElevSampler, earthElevView),
+                                l1Info{cv2ClampSampler, cv2WxL1View, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}; // (bound, never read: no level here is the desktop's finest)
+    const VkDescriptorBufferInfo stormInfo{stormBuf, 0, VK_WHOLE_SIZE};
+    for (uint32_t m = 0; m < kCv2WeatherMips; ++m)
+    {
+        k.mips.push_back(makeView(dev, k.img, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R8G8B8A8_UNORM, m, 1, 6));
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = k.pool, ai.descriptorSetCount = 1, ai.pSetLayouts = &cv2WxSetLayout;
+        vkAllocateDescriptorSets(dev, &ai, &set);
+        const VkDescriptorImageInfo outInfo{VK_NULL_HANDLE, k.mips[m], VK_IMAGE_LAYOUT_GENERAL};
+        const VkWriteDescriptorSet w[6] = {imageWrite(set, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cloudsInfo),
+                                           imageWrite(set, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &specInfo),
+                                           imageWrite(set, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &outInfo),
+                                           imageWrite(set, 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &elevInfo),
+                                           bufferWrite(set, 4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &stormInfo),
+                                           imageWrite(set, 5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &l1Info)};
+        vkUpdateDescriptorSets(dev, 6, w, 0, nullptr);
+        k.sets.push_back(set);
+    }
+    VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+    transitionAll(cmd, k.img, kCv2WeatherMips, 6, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT,
+                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    ctx.endOneTimeCommands(cmd);
+}
+
+void SatelliteSim::destroyPhoneWeather(VkDevice device)
+{
+    PhoneWeather &k = phoneWx_;
+    if (!k.img)
+        return;
+    vkDestroyDescriptorPool(device, k.pool, nullptr);
+    for (VkImageView v : k.mips)
+        vkDestroyImageView(device, v, nullptr);
+    vkDestroyImageView(device, k.view, nullptr);
+    vkDestroyImage(device, k.img, nullptr);
+    vmaFreeMem(device, k.mem, nullptr);
+    k = {};
+}
+
+void SatelliteSim::phoneWxSwap()
+{
+    std::swap(cv2WeatherImg, phoneWx_.img);
+    std::swap(cv2WxSets, phoneWx_.sets);
+    const bool own = gWxFace == kCv2WeatherFace;
+    gWxFace = own ? PhoneWeather::kFace : kCv2WeatherFace;
+    gWxLod = own ? 1 : 0;
 }
 
 std::string SatelliteSim::reloadWeatherBake(VulkanContext &ctx, const std::string &spv)
@@ -3998,7 +4081,7 @@ void SatelliteSim::recordHazeWeather(VkCommandBuffer cmd)
     barrier(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
     GpuWeatherPC pc = weatherEvoPC(-1, kLevel);
     pc.evo1.w = 0.0f; // (all six)
-    const uint32_t g = ((kCv2WeatherFace >> kLevel) + 7) / 8;
+    const uint32_t g = ((gWxFace >> kLevel) + 7) / 8;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2WxPipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2WxPipeLayout, 0, 1, &cv2WxSets[kLevel], 0, nullptr);
     vkCmdPushConstants(cmd, cv2WxPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
@@ -4014,12 +4097,22 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     FPROF_SCOPE("recordWeatherEvolution");
     if (!cv2WxPipeline || cv2WxSets.size() != kCv2WeatherMips)
         return;
-    if (phone::active() && cloudsNotDrawn() && !phoneCullsOff())
+    if (phone::active() && cloudsNotDrawn() && !phoneCullsOff() && !(phoneClouds_.noiseBound && phoneCloudsWanted()))
     {
         cv2WxHash = 0; // (every face and level is baked again when the clouds return)
         recordHazeWeather(cmd);
         return;
     }
+    struct Swap // (a phone's clouds: their own cube is the one baked here; the haze keeps its level of the small one)
+    {
+        SatelliteSim &s;
+        bool on;
+        Swap(SatelliteSim &s_, bool on_) : s(s_), on(on_) { if (on) s.phoneWxSwap(); }
+        ~Swap() { if (on) s.phoneWxSwap(); }
+    };
+    if (phoneWx_.img)
+        recordHazeWeather(cmd);
+    const Swap swap(*this, phoneWx_.img != VK_NULL_HANDLE);
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
     const uint64_t h = weatherBakeHash();
     const bool evolving = cv2EvoWindMps > 0.0f || cv2EvoGrowth > 0.0f || cv2EvoDiurnal > 0.0f;
@@ -4044,6 +4137,11 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     double due = evolving ? std::clamp(300.0 / std::max((double)cv2EvoWindMps, 1.0), 5.0, 120.0) : 1e30;
     if (stormsStamped)
         due = std::min(due, (double)std::clamp(cv2WxTickS, 0.5f, 120.0f));
+    // A phone's clouds stand in maps of their own that look here every half minute at the soonest: a quarter of a face a frame and no more,
+    // whatever the clock's speed (phoneClouds_). Only after a jump all six at once, a submit each.
+    const bool rare = phone::active();
+    if (rare)
+        due = std::max(due, 60.0);
     // The faces the eye can see (2026-10-25): a face's directions lie within 54.7 deg of its axis; the eye sees a cap of
     // acos(R / (R + h)) about it, + 6 deg for the flow's and the evolution's displacements. Faces out of view are due at
     // a quarter of the rate (a 2048 face is ~1 ms to bake), and are caught up the frame they come into view.
@@ -4066,6 +4164,9 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     // Every face after a settings change or a jump the cube must follow everywhere: cv2WxBakedT < -1e29.
     const double frameDt = std::fabs(t - cv2WxPrevT);
     cv2WxPrevT = t;
+    if (rare && phoneCloudsJump(frameDt))
+        for (double &b : cv2WxBakedT)
+            b = -1e30;
     bool anyInvalid = false;
     for (double b : cv2WxBakedT)
         anyInvalid = anyInvalid || b < -1e29;
@@ -4081,8 +4182,8 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     bool rok[6]{}, rempty[6]{};
     double fullLag[6]{}, visLag[6]{};
     double totalRectShare = 0.0;
-    const double faceArea = (double)kCv2WeatherFace * (double)kCv2WeatherFace;
-    const bool rectAllowed = !anyInvalid && cv2WxRectBake && !cv2WxOneFace && (evolving || stormsStamped);
+    const double faceArea = (double)gWxFace * (double)gWxFace;
+    const bool rectAllowed = !anyInvalid && !rare && cv2WxRectBake && !cv2WxOneFace && (evolving || stormsStamped);
     if (rectAllowed)
     {
         const double capR = std::acos(std::clamp(satphot::kEarthRadiusM / (satphot::kEarthRadiusM + eyeH), -1.0, 1.0)) +
@@ -4150,8 +4251,8 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     // at its own moment (from orbit: storm clouds stepping, a face at a time). Past a 15-min jump updateStorms makes every
     // face stale each frame, and the worst-first pick then took face 0 every frame: the other five froze until the warp
     // stopped. Then ALL SIX faces are baked together, every frame they are due, at one sim time (z = the faces).
-    const bool warpMode = 6.0 * frameDt > due && !cv2WxOneFace;
-    const bool allSix = (anyInvalid || ((face >= 0 || anyRectDue) && (nDue == 6 || warpMode))) && !cv2WxOneFace;
+    const bool warpMode = 6.0 * frameDt > due && !cv2WxOneFace && !rare;
+    const bool allSix = (anyInvalid || ((face >= 0 || anyRectDue) && ((nDue == 6 && !rare) || warpMode))) && !cv2WxOneFace;
     uint32_t faceMask = 0u;
     uint32_t rectMask = 0u;
     if (allSix && !anyInvalid)
@@ -4274,7 +4375,7 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     // every 1-2 frames (fast time warp, or continuous rect updates at 10x+), avoiding main-thread CPU stalls.
     cv2WxLastAllSix = (doAllSix && warpMode) || (doContRect && frameDt >= 0.5 * rectDue);
 
-    const glm::ivec4 fullRect(0, 0, (int)kCv2WeatherFace, (int)kCv2WeatherFace);
+    const glm::ivec4 fullRect(0, 0, (int)gWxFace, (int)gWxFace);
     if (doAllSix)
     {
         for (int f = 0; f < 6; ++f)
@@ -4346,7 +4447,19 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     }
     faceBarrier(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT,
                 VK_ACCESS_SHADER_WRITE_BIT);
-    if (doAllSix)
+    if (doAllSix && rare)
+    {
+        ++phoneWx_.rev;
+        for (int f = 0; f < 6; ++f)
+        {
+            for (int k = 0; k < kCv2WxSlices; ++k)
+            {
+                recordWeatherBakeDispatches(cmd, f, 0u, k, 0u);
+                phoneSkyCut(cmd);
+            }
+        }
+    }
+    else if (doAllSix)
     {
         recordWeatherBakeDispatches(cmd, -1, faceMask, -1, rectMask);
     }

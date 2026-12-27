@@ -31,6 +31,9 @@
 - **On a phone there is no Kessler event and no photo mode**: both need more than a phone has. Every constellation stays, whole. Potato
   draws its plain ground and no longer loads satellite pictures and terrain it does not show.
 - **Watch keeps its zoom on an upright phone**: an eclipse, a comet or a meeting in the sky no longer opened out to a white picture.
+- **Volumetric clouds on a phone, as a trial** (View > Prototypes > Clouds, off at first): the same weather at the same place and time as on a computer,
+  from the ground, among the clouds and from orbit, by day, at dusk and over a city's lights. They hide what is behind them and shade the
+  ground. Storms, rain, fog and lightning are not in it yet.
 - **Twilight launches can be watched on a phone**, from beside the pad. Weather is not in a phone's menu until its clouds are.
 - **Photo mode makes videos**: a Video group in the photo mode window writes an MP4 straight from the sensor. Star and
   satellite trails that grow as they play (or fade behind like a comet's tail), time-lapses of long exposures, and real-time

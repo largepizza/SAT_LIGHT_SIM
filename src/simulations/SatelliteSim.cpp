@@ -1659,6 +1659,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     {
         FPROF_SCOPE("rc.ensureFullSkyPipelines");
         ensurePhoneSky(ctx);
+        phoneCloudsTick(ctx);
         ensureFullSkyPipelines(ctx);
         ensureCloudsV2Full(ctx);
         if ((!skyApSet || !skyApPipeline) && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)))
@@ -4910,6 +4911,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cloudMarchTargetsClear = false;
         }
         phoneShaftsTick(cmd, ctx, composite < 2);
+        recordPhoneClouds(cmd, ctx, cpc);
     }
     recordPhoneLights(cmd, ctx);
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 4);
@@ -10075,6 +10077,7 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaRestorePipeLayout, 0, 1, &skyTaaRestoreSet[1 - skyTaaHist], 0, nullptr);
         vkCmdPushConstants(cmd, skyTaaRestorePipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(mode), mode);
         vkCmdDraw(cmd, 3, 1, 0, 0);
+        drawPhoneClouds(cmd, ctx);
     }
     else if (renderScaleNow >= 0.999f)
     {
@@ -10502,6 +10505,7 @@ void SatelliteSim::cleanup(VkDevice device)
     destroyPhoneBeams(device);
     destroyPhoneLights(device);
     destroyPhoneFlames(device);
+    destroyPhoneClouds(device);
     vkDestroyPipelineLayout(device, cloudMarchPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, cloudMarchDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, cloudMarchDescLayout, nullptr);
