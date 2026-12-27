@@ -22,8 +22,11 @@ exports.launch = (url, { software = true, headless = true, port = 0, size = '128
   let dead = false;
   const kill = () => {
     if (dead) return; dead = true;
+    // It has ended: its id may be another program's by now (seen here within two minutes), and /T would end that one's children too.
+    const gone = child.exitCode !== null || child.signalCode !== null;
     try {
-      if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+      if (gone) { /* nothing left to end */ }
+      else if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
       else child.kill('SIGKILL');
     } catch (e) {}
     if (!keep) for (let i = 0; i < 10; i++) try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); break; } catch (e) {}

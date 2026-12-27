@@ -43,7 +43,10 @@ def main():
         args, tool = sys.argv[1:], "run.js"
         if args[:1] == ["--tool"]:
             tool, args = args[1], args[2:]
-        return subprocess.call(["node", os.path.join(HERE, tool), "--gpu", *args])
+        rc = subprocess.call(["node", os.path.join(HERE, tool), "--gpu", *args])
+        if rc not in (0, 1):  # (0xC0000005, 0xC0000409: node crashed; 0xFFFFFFFF: stopped from PowerShell. Git Bash says 127 for all of them)
+            print(f"ended: code {rc & 0xFFFFFFFF:#x}", time.strftime("%H:%M:%S"), flush=True)
+        return rc
     finally:
         if ran:
             gate.mark_exit()
