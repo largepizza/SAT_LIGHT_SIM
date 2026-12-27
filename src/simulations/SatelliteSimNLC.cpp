@@ -8,6 +8,7 @@
 #include "SatelliteSim.h"
 #include "../VulkanContext.h"
 #include "../FrameProfile.h"
+#include "../PhoneWork.h"
 #include "../Log.h"
 #include <glm/gtc/packing.hpp>
 #include <nlohmann/json.hpp>
@@ -298,7 +299,7 @@ void SatelliteSim::nlcUpdate(VulkanContext &ctx)
             }
             nlcStartT = tb;
             nlc::Job *jp = job.get();
-            job->th = std::thread([jp] { buildField(*jp); });
+            job->th = std::thread([jp] { phone::Working work(phone::Work::Clouds); buildField(*jp); });
             nlcJob = std::move(job);
         }
     }

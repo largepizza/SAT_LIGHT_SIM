@@ -4304,7 +4304,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         slowH = hashBytes(slowH, &starmindBusPitch30Deg, sizeof(starmindBusPitch30Deg));
         slowH = hashBytes(slowH, &starmindArrayTiltSsoDeg, sizeof(starmindArrayTiltSsoDeg));
         slowH = hashBytes(slowH, &starmindArrayTilt30Deg, sizeof(starmindArrayTilt30Deg));
-        slowH = hashBytes(slowH, &kFireCount, sizeof(kFireCount));
+        if (!phone::active()) // (phoneRestShows looks at each of them; one more or fewer, somewhere, is most of what changed here above the launches)
+            slowH = hashBytes(slowH, &kFireCount, sizeof(kFireCount));
         slowH = hashBytes(slowH, &kPoolGpu, sizeof(kPoolGpu));
 
         // (With the clock running the sky's brightness is a little different every frame. On a phone that does not count: what may be seen
@@ -4341,23 +4342,40 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // At its ease a phone lets the satellites rest where they go under a pixel of its own (a third of the page's) meanwhile; pressed, under
         // one of the page's, and also while the eye drifts so slowly that nothing it can meet moves half of one.
         const bool pressed = phoneRes_.stagger || phoneCool_.step > 0 || phoneRes_.second > 0;
-        const glm::dvec3 eyeNow = glm::dvec3(obsDir) * ((double)kEarthRadius + std::max(obsTerrainH, obsHeightOffset));
+        const glm::dvec3 eyeNow = phone::active() ? phoneEye() : glm::dvec3(obsDir) * ((double)kEarthRadius + std::max(obsTerrainH, obsHeightOffset));
         bool eyeStays = glm::length(obsDir - satOrbitLastObsDir) < 1e-6f && std::abs(obsHeightOffset - satOrbitLastObsH) < 5.0f;
         if (phone::active())
         {
             phoneRes_.shows = phoneRestShows(simDt, pressed ? satHdr.pixelAngle : satHdr.pixelAngle / 3.0f);
-            const double room = std::min((double)(obsHeightOffset - obsTerrainH), 320.0e3 - (double)obsHeightOffset);
-            eyeStays = eyeStays || (pressed && glm::length(eyeNow - satOrbitLastEye_) < 0.5 * satHdr.pixelAngle * room);
+            // The draws see the old list from the new place (phoneListView): what is left is that each thing's brightness and what stands
+            // before it are a frame old, and that the lamps were listed with 0.1 rad to spare round the picture.
+            const double room = std::min((double)(obsHeightOffset - obsTerrainH), phoneSatRoom());
+            const double went = glm::length(eyeNow - satOrbitLastEye_);
+            eyeStays = eyeStays || (phoneShort_.moving ? went < 0.04 * room && glm::length(viewFwd - satOrbitLastFwd_) + went / std::max(room, 1.0) < 0.09 : pressed && went < 0.5 * satHdr.pixelAngle * room);
         }
         const float turned = phone::active() ? glm::length(viewFwd - satOrbitLastFwd_) : 0.0f;
+        const bool moving = phone::active() && phoneShort_.moving;
+        const float turnMost = moving ? 0.09f : 0.05f, dtMost = phoneRes_.halves() ? (moving ? 0.25f : 0.12f) : 0.05f;
         // (`gpu short fast=1`: where a satellite goes over a degree a frame, which no eye follows, all of them stay for one more)
         const bool leaps = phone::active() && phoneShort_.fast && std::abs(simDt) * 1.1e-3f > 0.01745f;
         const bool lowStagger = canReuseBase && (graphicsPreset == GraphicsPreset::Low || phoneRes_.halves() || leaps) && !satOrbitSkippedLast &&
                                 satOrbitCacheFrames >= 2 && cv2BvSites == 0 && std::abs(simDt) > 0.0f &&
-                                (leaps || std::abs(simDt) <= (phoneRes_.halves() ? 0.12f : 0.05f)) && slowH == satOrbitLastSlowHash &&
-                                eyeStays && turned < 0.05f && (!phoneRes_.shows || phoneRes_.second == 2 || leaps) &&
+                                (leaps || std::abs(simDt) <= dtMost) && slowH == satOrbitLastSlowHash &&
+                                eyeStays && turned < turnMost && (!phoneRes_.shows || phoneRes_.second == 2 || leaps) &&
                                 !(skyHold_ && skyKeepMost_ == 1); // (then the sky rests, and the satellites on the frame after: even frames)
         satOrbitReuse = pausedExact || lowStagger;
+        if (phone::active())
+        {
+            PhoneRes &r = phoneRes_;
+            const bool held = !phoneViewHolds(orbitPc);
+            r.now = satOrbitReuse;
+            r.why = satOrbitReuse || satOrbitSkippedLast ? 0u : (uint32_t)(!canReuseBase && !held) | (uint32_t)held << 1 | (uint32_t)(cv2BvSites != 0) << 2 | (uint32_t)(std::abs(simDt) > dtMost) << 3 |
+                                                     (uint32_t)(slowH != satOrbitLastSlowHash) << 4 | (uint32_t)!eyeStays << 5 | (uint32_t)(turned >= turnMost) << 6 | (uint32_t)r.shows << 7 |
+                                                     (uint32_t)(satOrbitCacheFrames < 2) << 8 | (uint32_t)(skyHold_ && skyKeepMost_ == 1) << 9 | (uint32_t)!r.halves() << 10;
+            ++r.frames, ++r.lineFrames, r.lineRested += satOrbitReuse;
+            for (int i = 0; i < 12; ++i)
+                r.stopped[i] += r.why >> i & 1u;
+        }
         if (!satOrbitReuse)
         {
             if (fullH != satOrbitLastFullHash && std::abs(simDt) == 0.0f)
@@ -4370,11 +4388,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             satOrbitLastEye_ = eyeNow;
             satOrbitLastFwd_ = viewFwd;
             satOrbitLastObsH = obsHeightOffset;
-            satOrbitSkippedLast = false;
+            satOrbitSkippedLast = false, satOrbitSkips_ = 0;
         }
         else
         {
-            satOrbitSkippedLast = true;
+            satOrbitSkippedLast = ++satOrbitSkips_ >= (phone::active() ? phoneRestMost(simDt, satHdr.pixelAngle) : 1);
             ++phoneRes_.rested;
         }
     }
@@ -5237,7 +5255,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                            0, sizeof(fpc), &fpc);
         // Visible satellites (indirect — the compact list's length is GPU-side), then the sun's
         // virtual point as its own 1-vertex draw, told apart in the shader by firstInstance = 1.
+        const glm::mat4 listView = phoneListView();
+        const bool listMoved = listView != fpc.skyView;
+        if (listMoved)
+            vkCmdPushConstants(cmd, flareSourcePipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glm::mat4), &listView);
         phoneListDraw(cmd, true);
+        if (listMoved)
+            vkCmdPushConstants(cmd, flareSourcePipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glm::mat4), &fpc.skyView);
         vkCmdDraw(cmd, 1, 1, 0, 1);
         // Phase 4c: satellite mesh glints seed the same bloom (only while a mesh is drawn).
         if (meshRendererInit && meshesDrawnThisFrame)
@@ -5306,6 +5330,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         if (flaresNow && glareGain > 0.0f && glareClusterMerge > 0.0f && glareClusterPipeline != VK_NULL_HANDLE)
         {
             GlarePC cpc = buildGlarePC(ctx, 1.0f);
+            cpc.skyView = phoneListView();
             if (cpc.gridW > 0)
             {
                 glareGridTilePx = cpc.tilePx;
@@ -5368,8 +5393,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, glarePipeline);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, glarePipeLayout, 0, 2, gsets, 0,
                                         nullptr);
+                gpc.skyView = phoneListView();
                 vkCmdPushConstants(cmd, glarePipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                    sizeof(gpc), &gpc);
+                gpc.skyView = camera.viewMatrix();
                 phoneListDraw(cmd, true);
                 // Glare on the mesh glints glare_find.comp listed this frame.
                 if (meshGlareListed && glareMeshPipeline != VK_NULL_HANDLE)
@@ -10164,8 +10191,10 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
                                 drawPipeLayout, 0, 1, &descSet, 0, nullptr);
         // C12 follow-up #33: FRAGMENT added (sat_point.frag now reads screenSizePx for cloud
         // occlusion) — must match drawPipeLayout's push constant range exactly.
+        PointDrawPC listPc = pc;
+        listPc.skyView = phoneListView();
         vkCmdPushConstants(cmd, drawPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                           0, sizeof(pc), &pc);
+                           0, sizeof(listPc), &listPc);
         // Phase 1b: only the compact visible list (length written by sat_orbit.comp).
         phoneListDraw(cmd, false);
     }

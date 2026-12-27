@@ -816,8 +816,9 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
             key = (key ^ v) * 1099511628211ull;
         if (stGainKey[j] == key) continue;
         // (a phone: every tile that comes in changes a layer and those under it, and a solve is a millisecond and a half of a PC.
-        // While they stream in that was one a frame; a quarter of a second apart it ends at the same light.)
-        if (phone::active() && nowT - stSolvedAt < 0.25) break;
+        // While they stream in that was one a frame; a second apart it ends at the same light. At a quarter of a second it was still one a frame on an
+        // S22 just after a flight down, 17 ms of 230.)
+        if (phone::active() && nowT - stSolvedAt < (stLoading > 0 ? 1.0 : 0.25)) break;
         stSolvedAt = nowT;
         FPROF_SCOPE("streets.gain");
         stGainKey[j] = key;

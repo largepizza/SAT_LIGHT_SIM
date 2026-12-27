@@ -89,7 +89,7 @@ void main() {
         rangeM    = sat.rangeM > 0.0 ? sat.rangeM : 5.0e29;
     }
 
-    vec3 cam = (pc.skyView * vec4(skyDir, 0.0)).xyz;
+    vec3 cam = (pc.skyView * vec4(skyDir, 1.0 / rangeM)).xyz;   // (the last column: SatelliteSim::phoneListView, else 0)
 
     if (intensity <= 0.0 || cam.z >= -0.001) {
         gl_Position  = vec4(0.0, 0.0, 2.0, 1.0);

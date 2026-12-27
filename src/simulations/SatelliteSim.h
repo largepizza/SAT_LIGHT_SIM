@@ -5697,8 +5697,18 @@ private:
         bool  halves() const { return phone::active() && second != 0; }
         float eyeWent = 0.0f;        // m, since the last orbit pass
         bool  shows = false;         // something would be seen to go in steps (phoneRestShows)
-        std::vector<glm::vec3> fire; // the last frame's directions of the fireballs, meteors, rockets' lights
+        std::vector<glm::vec4> fire; // the last frame's directions and distances of the fireballs, meteors, rockets' lights
+        glm::dvec3 fireEye{0.0};     // ... seen from here (Earth-fixed, m)
+        bool  now = false;           // this frame's list is the last one's, seen from where the eye is now (phoneListView)
+        uint32_t why = 0;            // what kept this frame from it: bits, SatelliteSim::recordCompute
+        uint32_t frames = 0, stopped[12] = {}; // since `gpu short`: frames, and those each bit stopped
+        uint32_t lineFrames = 0, lineRested = 0; // since the last line of the log
     } phoneRes_;
+    double phoneSatRoom() const;
+    int phoneRestMost(double simDt, float pixel) const;
+    glm::dvec3 phoneEye() const; // Earth-fixed (m)
+    glm::dmat3 phoneEnu() const;
+    glm::mat4 phoneListView() const; // the camera's view for draws over the visible list, whose directions may be the last frame's
     void updatePhoneResolution();
     // The step a phone takes when its frames stay long (web/MOBILE.md "A phone that has become warm"): 0 as always, 1 the aurora is marched
     // every second frame in a moving view too, the satellites rest wherever that does not show, a still view by the sea rests as others do.
@@ -5737,7 +5747,8 @@ private:
     struct PhoneReport
     {
         double t0 = 0.0, last = 0.0;
-        std::vector<float> gpu;
+        std::vector<float> gpu, core;
+        double coreAt = 0.0;
         int comp[3] = {}; // frames by the composite that ran
         int flames = 0; // ... and how many had flames of their own on it, their rectangles' shares added up
         double flameShare = 0.0;
@@ -6022,7 +6033,7 @@ private:
     bool phoneBeamSeen_ = false;
     // The satellites near the eye's sky (sat_near.comp), two lists: one in use, one being made over kNearSlices frames.
     static constexpr int kNearSlices = 8;
-    static constexpr uint32_t kNearCap = 600000;   // satellites in a list; beside a satellite at 525 km 394,000 (more: the whole roster, as without lists)
+    static constexpr uint32_t kNearCap = 800000;   // satellites in a list; beside a satellite at 525 km 394,000 (more: the whole roster, as without lists)
     struct PhoneNear
     {
         VkDescriptorSetLayout layout = VK_NULL_HANDLE;
@@ -6163,6 +6174,8 @@ private:
         uint32_t piece = 1024;              // groups of the orbit pass in a submit; sat_flare twice, sat_near four times as many, glare_cluster in proportion
         bool guess = true;                  // submits cut by the lengths that came back last where the length of this frame's list is not known
         bool lists = true;                  // a list of the near satellites also when it lasts one frame only
+        bool moving = true;                 // `gpu short moving=0`: the lists, the rests and the refraction's tables as they were before (web/MOBILE.md, "The view in motion")
+        double listsTo = 8.0e6;             // m up: lists of the near satellites below that, the whole roster above (`gpu short to=<km>`)
         bool fast = false;                  // the satellites' passes every second frame when a satellite moves over a degree a frame
         uint32_t guessed = 0;               // frames cut that way
         int draws = 1;                      // SATLIGHTSIM_DRAW_RANGES, `gpu short draws=`: the list's draws 0 indirect, 1 in ranges, 2 a submit each
@@ -6533,7 +6546,8 @@ private:
     glm::dvec3 satOrbitLastEye_{0.0};
     float satOrbitLastObsH = -1e9f;
     uint32_t satOrbitCacheFrames = 0;
-    bool satOrbitSkippedLast = false;
+    bool satOrbitSkippedLast = false; // as often in a row as may be (one frame, on a phone high up more)
+    int satOrbitSkips_ = 0;
     bool sceneDepthHoldsNoSurface = true;             // sceneDepthImg/QImg hold kNoSurfaceT (created so; knockout 1024)
     uint64_t sceneDepthHoldHash = 0;                  // still-camera hash for true-surface raster depth hold
     bool sceneDepthHoldValid = false;

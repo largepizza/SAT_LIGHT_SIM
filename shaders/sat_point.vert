@@ -45,7 +45,7 @@ void main() {
     // ── Project ENU sky direction through the camera ──────────────────────────
     // skyView transforms a direction (w=0) from ENU to camera space.
     // In camera space: +X=right, +Y=up, -Z=forward (satellite in front → cam.z < 0).
-    vec3 cam = (pc.skyView * vec4(sat.skyDir, 0.0)).xyz;
+    vec3 cam = (pc.skyView * vec4(sat.skyDir, sat.rangeM > 0.0 ? 1.0 / sat.rangeM : 0.0)).xyz;   // (the last column: SatelliteSim::phoneListView, else 0)
 
     // Invisible (below horizon / shadow / below threshold): clip before rasterization.
     if (sat.flareIntensity <= 0.0) {

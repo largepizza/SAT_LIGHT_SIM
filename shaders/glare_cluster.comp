@@ -73,7 +73,7 @@ void main()
         float b = glareLogB(max(sat.flareIntensity * bgKeep, sat.glareFlare));
         float s = b - gpc.threshold;
         if (s <= 0.0) continue;
-        vec3 cam = (gpc.skyView * vec4(sat.skyDir, 0.0)).xyz;
+        vec3 cam = (gpc.skyView * vec4(sat.skyDir, sat.rangeM > 0.0 ? 1.0 / sat.rangeM : 0.0)).xyz;   // (the last column: SatelliteSim::phoneListView, else 0)
         if (cam.z >= -0.001) continue;
         vec2 ndc = vec2(cam.x / (-cam.z) / (tanHalfFov * gpc.aspect), -cam.y / (-cam.z) / tanHalfFov);
         if (any(greaterThan(abs(ndc), vec2(1.3)))) continue;
