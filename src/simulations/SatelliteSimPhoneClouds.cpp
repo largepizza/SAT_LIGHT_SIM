@@ -508,7 +508,7 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
     const double pix = 2.0 * tanY / (2.0 * c.h);
     const int finest = std::clamp((int)std::floor(0.5 * std::log2(std::max(pix * (eyeH - 4000.0), 1.0) / 128.0)), 0, 3);
 
-    const double dtSim = std::abs(simT - c.prevT);
+    const double simWas = c.prevT, dtSim = std::abs(simT - simWas);
     if (phoneCloudsJump(dtSim) || glm::length(upD - c.prevEye / (glm::length(c.prevEye) + 1.0)) * kR > 200000.0)
     {
         for (P::Level &l : c.level)
@@ -592,20 +592,37 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
                      went = glm::length(eyeD - c.prevEye) / std::max(1000.0, eyeH - 9000.0), m = (turned + went) / (2.0 * pix);
         c.calm = m > 60.0 ? 99 : m > (c.moving ? 0.4 : 0.9) ? 0 : std::min(c.calm + 1, 99); // (a jump of the view has no past to live on: every ray)
         c.moving = !c.noHistory && c.calm < 6 && (c.moving || c.calm == 0);
+        // Does it stand? The eye by a hundredth of a texel, the clock at 1x at most, the exposure settled: after some frames with every ray a part of them does.
+        if (std::abs(std::log2(std::max(g.exposureScale, 1e-9f) / std::max(c.expo, 1e-9f))) > 0.1f)
+            c.expo = g.exposureScale, c.still = 0, c.stillWhy = 1;
+        const bool wx = phoneStormsWanted();
+        // (over the ground: the clouds' frame drifts across it)
+        const glm::dvec3 fE = E * glm::dvec3(fwd), uE = E * glm::dvec3(upC);
+        const double mE = (glm::length(fE - c.stillView[0]) + glm::length(uE - c.stillView[1]) + glm::length(up * (kR + eyeH) - c.stillView[2]) / std::max(1000.0, eyeH - 9000.0)) / (2.0 * pix);
+        c.stillView = glm::dmat3(fE, uE, up * (kR + eyeH));
+        const int why = mE > 0.005 ? 2 : c.noHistory || c.share < 1.0f ? 3 : dtSim > 2.0 || (!timePaused && timeScaleIdx > 0) ? 4 : wx != c.stillWx || (wx && phoneStorms_.share < 1.0f) ? 5 : (phoneCloudsMotion & 4) ? 6 : 0;
+        if (why)
+            c.still = 0, c.stillWhy = why, c.stillBy = (float)mE;
+        else
+            c.still = std::min(c.still + 1, 1000);
+        c.stillWx = wx;
     }
-    const uint32_t part = c.moving && (phoneCloudsMotion & 1) ? 4u : 1u; // of the march's texels one in so many
+    const bool stands = c.still > 16;
+    const uint32_t part = stands || (c.moving && (phoneCloudsMotion & 1)) ? 4u : 1u; // of the march's texels one in so many
     const bool fewCuts = (phoneCloudsMotion & 2) != 0;
     static const glm::vec2 kCell[4] = {{0, 0}, {1, 1}, {1, 0}, {0, 1}};
     if (c.levelsReady)
         c.share = std::min(c.share + 0.06f, 1.0f);
     const bool cut = c.noHistory || glm::length(eyeD - c.prevEye) > std::max(20000.0, 0.3 * eyeH);
-    u.camX = glm::vec4(glm::vec3(right) * tanX, (float)(c.frame & 1023u));
+    // (the blue noise's step: a texel's own from one of its rays to the next, once in 16 frames where the view stands)
+    u.camX = glm::vec4(glm::vec3(right) * tanX, (float)((stands ? c.frame >> 4 : c.frame) & 1023u));
     u.camY = glm::vec4(glm::vec3(upC) * tanY, cut ? 1.0f : 0.0f);
-    u.camZ = glm::vec4(glm::vec3(fwd), 0.0f);
+    u.camZ = glm::vec4(glm::vec3(fwd), simT != simWas ? 1.0f : 0.0f);
     {
-        // A cloud's point p from the eye, a frame ago, in the clouds' frame, which stands still (the wind's slide is a few metres).
+        // A cloud's point p from the eye, a frame ago, in the clouds' frame; there the wind carries them (as slide() and the noises' anchors do), level.
         const glm::dmat3 M = c.prevView * DE;
-        const glm::dvec3 t = c.prevView * (eyeD - c.prevEye), s(1.0 / c.prevTan.x, 1.0 / c.prevTan.y, 1.0);
+        const glm::dvec3 blown = dtSim < 600.0 ? (windDir - upD * glm::dot(windDir, upD)) * (wind * (simT - simWas)) : glm::dvec3(0.0);
+        const glm::dvec3 t = c.prevView * (eyeD - c.prevEye + blown), s(1.0 / c.prevTan.x, 1.0 / c.prevTan.y, 1.0);
         glm::vec4 *const row[3] = {&u.prevX, &u.prevY, &u.prevZ};
         for (int k = 0; k < 3; ++k)
             *row[k] = glm::vec4((float)(M[0][k] * s[k]), (float)(M[1][k] * s[k]), (float)(M[2][k] * s[k]), (float)(t[k] * s[k]));
@@ -621,7 +638,8 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
     u.look = glm::vec4(0.036f * cv2Density, 0.05f * cv2Density, 0.0f, 0.0f);
     static const float kPart[4] = {1.0f, 3.0f, 2.0f, 4.0f};
     if (part > 1) // (pclMarchedX: each cell of each texel once in 16 frames)
-        u.look.w = kPart[(c.frame + (c.frame >> 2)) & 3u];
+        u.look.w = kPart[(c.frame + (c.frame >> 2)) & 3u], u.look.z = stands ? std::clamp(g.exposureScale / std::max(c.expoWas, 1e-9f), 0.9f, 1.1f) : 0.0f;
+    c.expoWas = g.exposureScale;
     vkCmdUpdateBuffer(cmd, c.ubo, 0, sizeof(u), &u);
     barrier(cmd);
 
@@ -724,7 +742,7 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
         const VkPipelineLayout pl = storms ? phoneStorms_.pl[1] : c.pl[P::March];
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, storms ? phoneStorms_.pipe[1] : c.pipe[P::March]);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, storms ? &phoneStorms_.set[1] : &c.set[P::March][0], 0, nullptr);
-        const uint32_t rows = (c.h + 7) / 8, bands = fewCuts ? (kMarchBands + part - 1) / part : kMarchBands, band = (rows + bands - 1) / bands,
+        const uint32_t rows = (c.h + 7) / 8, all = storms ? 2 * kMarchBands : kMarchBands, bands = fewCuts ? (all + part - 1) / part : all, band = (rows + bands - 1) / bands,
                        across = ((c.w + part - 1) / part + 7) / 8;
         for (uint32_t y = 0; y < rows; y += band)
         {
@@ -817,7 +835,7 @@ nlohmann::json SatelliteSim::phoneCloudsJson()
         bytes += i.bytes;
     bytes += phoneWx_.img ? (uint64_t)PhoneWeather::kFace * PhoneWeather::kFace * 6 * 4 * 4 / 3 : 0;
     nlohmann::json j{{"wanted", phoneCloudsWanted()}, {"on", phoneCloudsOn()}, {"progress", phoneCloudsProgress()}, {"share", c.share}, {"mb", (double)bytes / 1048576.0},
-                     {"march", {c.w, c.h}}, {"bakes", c.bakes}, {"job", c.job}, {"moving", c.moving}, {"behind", c.behind}};
+                     {"march", {c.w, c.h}}, {"bakes", c.bakes}, {"job", c.job}, {"moving", c.moving}, {"stands", c.still > 16}, {"stands_not", {c.stillWhy, c.stillBy}}, {"behind", c.behind}};
     static const char *const kName[P::kStamps - 1] = {"maps", "storms", "march", "resolve", "points"};
     for (int i = 0; i < P::kStamps - 1; ++i)
         j["ms"][kName[i]] = {{"mean", c.msMean[i]}, {"most", c.msMost[i]}}, c.msMost[i] = 0.0f;

@@ -535,9 +535,14 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **While the view moves** (over 0.9 march texels between two frames by turn or by flight, until 6 frames under 0.4: a slow device's steps are the large ones, so it is that
   device that saves) the march takes every fourth texel, rows two apart (`pclMarchedX`), another part each frame: each cell of each texel once in 16 frames. The resolve
   counts one of them in each of five rows, with a wide mean (a narrow one shows the pattern as dots in new sky) and holds the past to them by a third only (five that agree by
-  chance cut squares into broken cloud). Two submits of the march in place of five. After a jump of the view (60 texels) and in a view that stands every ray is taken again. Longer strides in place
+  chance cut squares into broken cloud). Two submits of the march in place of five. After a jump of the view (60 texels) and when it comes to rest every ray is taken again. Longer strides in place
   of fewer rays were worse at a tenth of the gain: another cover while the view moves. A 3070 Ti says little here: its march is as long as its longest ray (0.35 ms to 0.21).
-  `phone.clouds_motion` (a setting without a row): 1 fewer rays, 2 fewer submits; 3 as shipped, 0 the old way.
+  `phone.clouds_motion` (a setting without a row): 1 fewer rays, 2 fewer submits, 4 every ray in a view that stands; 3 as shipped, 0 the old way.
+- **Once the view stands** (`PhoneClouds::still`: 16 frames with every ray in which the eye moved by under 0.005 texels, the clock no faster than 1x, the exposure within 0.1 EV; the past is scaled by what it does change) the
+  march takes the same quarter, but the resolve has a path of its own (`stands()`): a texel changes by its own rays only, one in 16 frames, a running mean of at last eleven,
+  and never by its neighbours' mean, so nothing shows which were marched. The mean is some 160 frames long, and near clouds blow half a texel a frame:
+  each frame the past is read where the wind had it (`blown`, the same wind as `slide()` and the noises' anchors) with a sharp filter (`past()`;
+  a bilinear read each frame blurs). Any larger motion of the view, a hand holding the phone with the gyro on too, or a faster clock takes every ray, as before.
 - **The frames joined** (`phone_cloud_resolve.comp`): the past picture at the place its cloud had, by the cloud's distance, kept within the new samples' range.
   New sky at the edge of a turn starts from the mean of the rays round it.
 - **What they hide**: `phone_cloud_occl.comp` writes the two images every point of light already reads (`cloudMarchTargetA`'s alpha and `B`), so stars, satellites,
@@ -569,9 +574,12 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   CPU: the 16 largest of each from where the eye is, whatever way it looks, the last ones faded so that none comes or goes at once (`recordPhoneStormsPlan`). From orbit that is
   the 16 largest storms in sight, not all.
 - **A pass of its own before the clouds' march** (`phone_cloud_storm.comp`, `include/phone_storms.glsl`): the same rays, only over the rectangle the storms can be in, at most
-  14,000 rays a submit; none when none is in the picture. The march's second version (`PHONE_STORMS`, `phone_cloud_march_storms.comp.spv`) lays the result before or behind
+  7,000 rays a submit; none when none is in the picture. The march's second version (`PHONE_STORMS`, `phone_cloud_march_storms.comp.spv`) lays the result before or behind
   its own clouds by distance, ends behind an opaque storm, and takes the storms' shade onto clouds and ground. It is used only while a storm is in reach: the switch
-  off, or no storm near, the clouds' march is the one they always had.
+  off, or no storm near, the clouds' march is the one they always had. The storms' shade (`pstShade`, a loop over all of them) is asked for twice a ray, after the walk and not inside it, a loop in a loop:
+  the march with it was several times as dear as without on an S22, and a tenth on a PC. (That the place of the loop is the reason is a guess until the phone has timed this.)
+- **On the S22** (n23, a still view with every ray, clouds alone to clouds with storms, ms a frame): 9 km up 49 to 67 - 80, turning 50 to 59, close under one 40 to 84, where the storms' pass took 32 and
+  the march 44 (143 times this PC's, not 55).
 - **What each is**: a tower a solid by a margin function (`pstTower`: the desktop's waist, head and rounding) with two reads of the billow noise as its lobes, stepped by its own
   distance, at most 48 turns and four towers a ray; an anvil a flat capsule, thick over its storm and frayed at the edge, at most three a ray; rain a soft column
   of falling streaks from the base to the ground; lightning up to four glows inside the towers, on the side the eye is on, on a real-time clock at the desktop's rate for each kind

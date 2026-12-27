@@ -20,7 +20,7 @@ namespace
 {
 constexpr double kR = 6371000.0;
 constexpr int kMax = 16, kFlashes = 4; // include/phone_storms.glsl
-constexpr uint32_t kRaysASubmit = 14000; // (all of the picture in four: some 3 ms each on an S22)
+constexpr uint32_t kRaysASubmit = 7000; // (all of the picture in four: some 3 ms each on an S22)
 constexpr VkShaderStageFlags CS = VK_SHADER_STAGE_COMPUTE_BIT;
 constexpr VkDescriptorType UBO = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, SSBO = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                            TEX = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, IMG = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
