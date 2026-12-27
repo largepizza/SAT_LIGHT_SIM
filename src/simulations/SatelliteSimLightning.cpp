@@ -296,6 +296,7 @@ void SatelliteSim::writeLightningDescriptors(VulkanContext &ctx)
 // sat_mesh.frag's local lights. Rewritten whenever the mesh scene targets are (writeMeshSceneDescriptors).
 void SatelliteSim::writeLightningMeshDescriptor(VulkanContext &ctx)
 {
+    phoneFx_.distOf = VK_NULL_HANDLE; // (another picture may come back under the same handle)
     if (!boltDescSet || !meshRenderer.sceneDistView())
         return;
     VkDescriptorImageInfo md{VK_NULL_HANDLE, meshRenderer.sceneDistView(), VK_IMAGE_LAYOUT_GENERAL};

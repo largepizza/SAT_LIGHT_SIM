@@ -776,10 +776,10 @@ void SatelliteSim::createPhonePlumes(VulkanContext &ctx)
     ctx.drainFrames();
     if (!p.target[0].fb || p.target[0].size.width != e.width || p.target[0].size.height != e.height)
     {
-        phonePairMake(ctx, p.target[0], p.pass, e);
-        phonePairMake(ctx, p.target[1], p.pass, {(e.width + 1) / 2, (e.height + 1) / 2});
+        phonePairMake(ctx, p.target[0], p.pass, e, fmt[1]);
+        phonePairMake(ctx, p.target[1], p.pass, {(e.width + 1) / 2, (e.height + 1) / 2}, fmt[1]);
         const float s = std::min(2.0f, (float)std::sqrt(kLaidTexels / ((double)e.width * e.height)));
-        phonePairMake(ctx, p.target[2], p.pass, {(uint32_t)((float)e.width * s), (uint32_t)((float)e.height * s)});
+        phonePairMake(ctx, p.target[2], p.pass, {(uint32_t)((float)e.width * s), (uint32_t)((float)e.height * s)}, fmt[1]);
     }
     const VkImageLayout read = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     const VkDescriptorBufferInfo bi{p.buf, 0, VK_WHOLE_SIZE};
@@ -886,7 +886,7 @@ void SatelliteSim::recordPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx)
     createPhoneFx(ctx);
 #ifdef __EMSCRIPTEN__
     // A browser makes a pipeline at its first draw: started here when the switch goes on, and nothing drawn until both are back.
-    const bool made = vkwReady(p.draw), laid = vkwReady(p.lay[phonePlumeCap & 2 ? 1 : 0]), over = !(phonePlumeCap & 2) || vkwReady(phoneFx_.over);
+    const bool made = vkwReady(p.draw), laid = vkwReady(p.lay[phonePlumeCap & 2 ? 1 : 0]), over = !(phonePlumeCap & 2) || vkwReady(phoneFx_.over[1]);
     if (!made || !laid || !over)
     {
         if (p.ready)

@@ -1,6 +1,6 @@
 // A phone's exhaust, at a cost that knows no screen (web/MOBILE.md "Launch plumes", "The ceiling"). The engines' flames and wisps
 // (orbital_fx, on a desktop drawn into the screen itself) go into a small picture first, as many texels as kFlameWork leaves them; the launches' trails
-// (phone_plume_lay.frag) into another. Each picture is a submit of its own, then laid over the screen with two reads a pixel (phone_over.frag).
+// (phone_plume_lay.frag) into another. Each picture is a submit of its own, then laid over the screen with two or three reads a pixel (phone_flames_over.frag, phone_over.frag).
 #include "SatelliteSim.h"
 #include "../VulkanContext.h"
 
@@ -19,11 +19,11 @@ namespace
 constexpr double kFlameWork = 75000.0;
 constexpr double kSprite = 0.04;         // a wisp's pixel beside one of the cone's
 constexpr uint32_t kLong = 768, kShort = 512; // the flames' picture
-struct OverPC // phone_over.frag
+struct OverPC // phone_over.frag (map), phone_flames_over.frag
 {
     glm::vec4 map;
-    glm::vec2 last;
-    float whole, pad;
+    glm::vec2 last{1.0f};
+    float ref = 1.0f, meshes = 0.0f;
 };
 } // namespace
 
@@ -36,6 +36,7 @@ bool SatelliteSim::phoneFxPlan(const VulkanContext &ctx)
     const float tY = std::tan(0.5f * glm::radians(camera.fovYDeg)), tX = tY * W / std::max(H, 1.0f);
     glm::vec2 lo(1e9f), hi(-1e9f); // of all, px
     double work = 0.0;
+    float nearest = 1e9f;
     // The box round a cone from c0 to c1, b0 and b1 wide, on the screen (as orbital_fx.vert's projectConeQuad).
     const auto box = [&](const glm::vec3 &c0, const glm::vec3 &c1, const glm::vec3 &ax, float b0, float b1, glm::vec2 &mn, glm::vec2 &mx) {
         const glm::vec3 u = glm::normalize(glm::cross(ax, std::abs(ax.z) < 0.9f ? glm::vec3(0, 0, 1) : glm::vec3(1, 0, 0))), v = glm::cross(ax, u);
@@ -74,7 +75,7 @@ bool SatelliteSim::phoneFxPlan(const VulkanContext &ctx)
         const glm::vec3 p(v.posR0), ax = glm::normalize(glm::vec3(v.dirLen));
         const float len = v.dirLen.w;
         if (len > 0.1f && v.colLit.a > 1e-4f && box(p - ax * 0.5f, p + ax * len, ax, std::max(2.6f * v.posR0.w, 2.5f), std::max(2.6f * (v.posR0.w + v.opt.x * len), 12.0f), mn, mx))
-            work += (double)(mx.x - mn.x) * (mx.y - mn.y), lo = glm::min(lo, mn), hi = glm::max(hi, mx);
+            work += (double)(mx.x - mn.x) * (mx.y - mn.y), lo = glm::min(lo, mn), hi = glm::max(hi, mx), nearest = std::min(nearest, glm::length(p));
     }
     for (const GpuOrbitalPlume &q : orbitalPlumes_)
     {
@@ -82,6 +83,7 @@ bool SatelliteSim::phoneFxPlan(const VulkanContext &ctx)
         const float r0 = q.posR0.w, len = q.dirLen.w, tan = q.atm.z;
         if (!(len > 0.5f) || !(q.coreCol.a > 1e-4f))
             continue;
+        nearest = std::min(nearest, glm::length(p));
         if (box(p - ax * 1.2f, p + ax * len, ax, std::max(2.4f * r0, 5.0f), std::max(2.6f * (r0 + tan * len * 1.28f), 14.0f), mn, mx))
             work += (double)(mx.x - mn.x) * (mx.y - mn.y), lo = glm::min(lo, mn), hi = glm::max(hi, mx);
         // The wisps along its skirt reach half as far again; the pad's jets lie on the ground.
@@ -102,6 +104,7 @@ bool SatelliteSim::phoneFxPlan(const VulkanContext &ctx)
         }
     }
     f.work = work;
+    f.ref = std::max(nearest, 1.0f);
     if (!(hi.x > lo.x && hi.y > lo.y))
         return false;
     const glm::ivec2 a(glm::floor(lo)), b = glm::min(glm::ivec2(glm::ceil(hi)), glm::ivec2((int)W, (int)H));
@@ -116,20 +119,20 @@ void SatelliteSim::createPhoneFx(VulkanContext &ctx)
     PhoneFx &f = phoneFx_;
     if (f.pool)
         return;
-    const VkFormat fmt[2] = {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16_SFLOAT};
-    const VkDescriptorType img = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    const VkFormat fmt[2] = {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT};
+    const VkDescriptorType img = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, dist = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     const VkShaderStageFlags fs = VK_SHADER_STAGE_FRAGMENT_BIT;
-    const VkDescriptorSetLayoutBinding b[2] = {{0, img, 1, fs, nullptr}, {1, img, 1, fs, nullptr}};
+    const VkDescriptorSetLayoutBinding b[3] = {{0, img, 1, fs, nullptr}, {1, img, 1, fs, nullptr}, {2, dist, 1, fs, nullptr}};
     VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dl.bindingCount = 2, dl.pBindings = b;
-    vkCreateDescriptorSetLayout(ctx.device, &dl, nullptr, &f.setLayout);
-    const VkDescriptorPoolSize ps{img, 4};
+    dl.pBindings = b;
+    for (int i = 0; i < 2; ++i) // (the flames'; the trails', which have no use for the models' distance)
+        dl.bindingCount = i ? 2u : 3u, vkCreateDescriptorSetLayout(ctx.device, &dl, nullptr, &f.setLayout[i]);
+    const VkDescriptorPoolSize ps[2] = {{img, 4}, {dist, 1}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dp.maxSets = 2, dp.poolSizeCount = 1, dp.pPoolSizes = &ps;
+    dp.maxSets = 2, dp.poolSizeCount = 2, dp.pPoolSizes = ps;
     vkCreateDescriptorPool(ctx.device, &dp, nullptr, &f.pool);
     VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    const VkDescriptorSetLayout of[2] = {f.setLayout, f.setLayout};
-    da.descriptorPool = f.pool, da.descriptorSetCount = 2, da.pSetLayouts = of;
+    da.descriptorPool = f.pool, da.descriptorSetCount = 2, da.pSetLayouts = f.setLayout;
     vkAllocateDescriptorSets(ctx.device, &da, f.set);
     VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = si.minFilter = VK_FILTER_LINEAR;
@@ -160,13 +163,16 @@ void SatelliteSim::createPhoneFx(VulkanContext &ctx)
 
     const VkPushConstantRange pcr{fs, 0, sizeof(OverPC)};
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pl.setLayoutCount = 1, pl.pSetLayouts = &f.setLayout, pl.pushConstantRangeCount = 1, pl.pPushConstantRanges = &pcr;
-    vkCreatePipelineLayout(ctx.device, &pl, nullptr, &f.layout);
-    // Laid over the screen; the flames into their picture.
-    const char *vs[2] = {"shaders/flare_composite.vert.spv", "shaders/orbital_fx_tile.vert.spv"}, *fr[2] = {"shaders/phone_over.frag.spv", "shaders/orbital_fx_tile.frag.spv"};
+    pl.setLayoutCount = 1, pl.pushConstantRangeCount = 1, pl.pPushConstantRanges = &pcr;
     for (int i = 0; i < 2; ++i)
+        pl.pSetLayouts = &f.setLayout[i], vkCreatePipelineLayout(ctx.device, &pl, nullptr, &f.layout[i]);
+    // The flames, the trails over the screen; the flames into their picture. (A browser builds of them what is drawn.)
+    const char *vs[3] = {"shaders/flare_composite.vert.spv", "shaders/flare_composite.vert.spv", "shaders/orbital_fx_tile.vert.spv"};
+    const char *fr[3] = {"shaders/phone_flames_over.frag.spv", "shaders/phone_over.frag.spv", "shaders/orbital_fx_tile.frag.spv"};
+    for (int k = 0; k < 3; ++k)
     {
-        VkShaderModule vert = ctx.loadShader(vs[i]), frag = ctx.loadShader(fr[i]);
+        const bool i = k == 2;
+        VkShaderModule vert = ctx.loadShader(vs[k]), frag = ctx.loadShader(fr[k]);
         const VkPipelineShaderStageCreateInfo st[2] = {
             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr},
             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr}};
@@ -195,8 +201,8 @@ void SatelliteSim::createPhoneFx(VulkanContext &ctx)
         VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
         ci.stageCount = 2, ci.pStages = st, ci.pVertexInputState = &vi, ci.pInputAssemblyState = &ia, ci.pViewportState = &vps;
         ci.pRasterizationState = &rs, ci.pMultisampleState = &ms, ci.pDepthStencilState = i ? nullptr : &de, ci.pColorBlendState = &cb, ci.pDynamicState = &ds;
-        ci.layout = i ? orbitalFxPipeLayout : f.layout, ci.renderPass = i ? f.pass : ctx.renderPass;
-        const VkResult ok = vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, i ? &f.flame : &f.over);
+        ci.layout = i ? orbitalFxPipeLayout : f.layout[k], ci.renderPass = i ? f.pass : ctx.renderPass;
+        const VkResult ok = vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, i ? &f.flame : &f.over[k]);
         vkDestroyShaderModule(ctx.device, vert, nullptr);
         vkDestroyShaderModule(ctx.device, frag, nullptr);
         if (ok != VK_SUCCESS)
@@ -205,11 +211,11 @@ void SatelliteSim::createPhoneFx(VulkanContext &ctx)
 }
 
 // A picture and its depth, cleared, added to, then read: what the flames, the trails and the layer go into.
-void SatelliteSim::phonePairMake(VulkanContext &ctx, PhonePair &T, VkRenderPass pass, VkExtent2D size)
+void SatelliteSim::phonePairMake(VulkanContext &ctx, PhonePair &T, VkRenderPass pass, VkExtent2D size, VkFormat more)
 {
     if (T.fb && T.size.width == size.width && T.size.height == size.height)
         return;
-    const VkFormat fmt[2] = {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16_SFLOAT};
+    const VkFormat fmt[2] = {VK_FORMAT_R16G16B16A16_SFLOAT, more};
     phonePairFree(ctx.device, T);
     T.size = size;
     for (int k = 0; k < 2; ++k)
@@ -261,7 +267,7 @@ void SatelliteSim::recordPhoneFx(VkCommandBuffer cmd, VulkanContext &ctx)
     f.idle = 0;
     createPhoneFx(ctx);
 #ifdef __EMSCRIPTEN__
-    const bool a = vkwReady(f.flame), b = vkwReady(f.over);
+    const bool a = vkwReady(f.flame), b = vkwReady(f.over[0]);
     if (!a || !b)
         return;
 #endif
@@ -269,14 +275,14 @@ void SatelliteSim::recordPhoneFx(VkCommandBuffer cmd, VulkanContext &ctx)
     if (!f.flames.fb || f.flames.size.width != size.width)
     {
         ctx.drainFrames();
-        phonePairMake(ctx, f.flames, f.pass, size);
+        phonePairMake(ctx, f.flames, f.pass, size, VK_FORMAT_R16G16B16A16_SFLOAT);
     }
-    if (!phoneFxPlan(ctx))
+    if (!meshRenderer.sceneDistView() || !phoneFxPlan(ctx))
         return;
     const uint32_t w = std::min((uint32_t)std::ceil(f.rect.extent.width * f.scale), size.width), h = std::min((uint32_t)std::ceil(f.rect.extent.height * f.scale), size.height);
     GpuOrbitalFxBuf *buf = orbitalFxFill();
     buf->tile[0] = glm::vec4((float)f.rect.offset.x, (float)f.rect.offset.y, f.scale, 0.0f);
-    buf->tile[1] = glm::vec4((float)w, (float)h, 0.0f, 0.0f);
+    buf->tile[1] = glm::vec4((float)w, (float)h, f.ref, 0.0f);
     OrbitalFxPC pc = orbitalFxPush(ctx);
     phoneSkyCut(cmd);
     VkClearValue none[2]{};
@@ -310,23 +316,27 @@ void SatelliteSim::recordPhoneFx(VkCommandBuffer cmd, VulkanContext &ctx)
 void SatelliteSim::phoneLayOver(VkCommandBuffer cmd, VulkanContext &ctx, int which, const PhonePair &T, const VkRect2D &rect, const glm::vec4 &map, const glm::vec2 &last)
 {
     PhoneFx &f = phoneFx_;
-    if (f.of[which] != T.view[0])
+    const VkImageView dist = which ? VK_NULL_HANDLE : meshRenderer.sceneDistView();
+    if (f.of[which] != T.view[0] || (!which && f.distOf != dist))
     {
         const VkDescriptorImageInfo ii[2] = {{f.smooth, T.view[0], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, {f.smooth, T.view[1], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
-        VkWriteDescriptorSet w[2];
-        for (uint32_t i = 0; i < 2; ++i)
-            w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, f.set[which], i, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii[i], nullptr, nullptr};
-        frameSafeUpdateDescriptorSets(ctx.device, 2, w, 0, nullptr);
+        const VkDescriptorImageInfo md{VK_NULL_HANDLE, dist, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet w[3];
+        for (uint32_t i = 0; i < 3; ++i)
+            w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, f.set[which], i, 0, 1, i == 2 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, i == 2 ? &md : &ii[i], nullptr, nullptr};
+        frameSafeUpdateDescriptorSets(ctx.device, which ? 2u : 3u, w, 0, nullptr);
         f.of[which] = T.view[0];
+        if (!which)
+            f.distOf = dist;
     }
-    const OverPC pc{map, last, which == 1 ? 1.0f : 0.0f, 0.0f};
+    const OverPC pc{map, last, f.ref, meshRendererInit && meshesDrawnThisFrame ? 1.0f : 0.0f};
     const VkViewport vp{0.0f, 0.0f, (float)ctx.swapExtent.width, (float)ctx.swapExtent.height, 0.0f, 1.0f};
     const VkRect2D whole{{0, 0}, ctx.swapExtent};
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, f.over);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, f.over[which]);
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &rect);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, f.layout, 0, 1, &f.set[which], 0, nullptr);
-    vkCmdPushConstants(cmd, f.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, f.layout[which], 0, 1, &f.set[which], 0, nullptr);
+    vkCmdPushConstants(cmd, f.layout[which], VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdSetScissor(cmd, 0, 1, &whole);
 }
@@ -351,12 +361,15 @@ void SatelliteSim::destroyPhoneFx(VkDevice device)
 {
     PhoneFx &f = phoneFx_;
     phonePairFree(device, f.flames);
-    vkDestroyPipeline(device, f.over, nullptr);
     vkDestroyPipeline(device, f.flame, nullptr);
-    vkDestroyPipelineLayout(device, f.layout, nullptr);
+    for (int i = 0; i < 2; ++i)
+    {
+        vkDestroyPipeline(device, f.over[i], nullptr);
+        vkDestroyPipelineLayout(device, f.layout[i], nullptr);
+        vkDestroyDescriptorSetLayout(device, f.setLayout[i], nullptr);
+    }
     vkDestroyRenderPass(device, f.pass, nullptr);
     vkDestroyDescriptorPool(device, f.pool, nullptr);
-    vkDestroyDescriptorSetLayout(device, f.setLayout, nullptr);
     vkDestroySampler(device, f.smooth, nullptr);
     f = {};
 }

@@ -5912,7 +5912,7 @@ private:
         VkExtent2D size{};
     };
     // The engines' flames through a small picture, at a cost that knows no screen (SatelliteSimPhoneFx.cpp).
-    void phonePairMake(VulkanContext &ctx, PhonePair &T, VkRenderPass pass, VkExtent2D size);
+    void phonePairMake(VulkanContext &ctx, PhonePair &T, VkRenderPass pass, VkExtent2D size, VkFormat more);
     void phonePairFree(VkDevice device, PhonePair &T);
     void createPhoneFx(VulkanContext &ctx);
     bool phoneFxPlan(const VulkanContext &ctx);
@@ -5925,13 +5925,14 @@ private:
     {
         PhonePair flames;
         VkRenderPass pass = VK_NULL_HANDLE;
-        VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+        VkDescriptorSetLayout setLayout[2]{};
         VkDescriptorPool pool = VK_NULL_HANDLE;
         VkDescriptorSet set[2]{};  // the flames', the trails'
-        VkImageView of[2]{};
+        VkImageView of[2]{}, distOf = VK_NULL_HANDLE;
         VkSampler smooth = VK_NULL_HANDLE;
-        VkPipelineLayout layout = VK_NULL_HANDLE;
-        VkPipeline over = VK_NULL_HANDLE, flame = VK_NULL_HANDLE;
+        VkPipelineLayout layout[2]{};
+        VkPipeline over[2]{}, flame = VK_NULL_HANDLE;
+        float ref = 1.0f;          // the nearest nozzle, m: the others' distance is told by it
         VkRect2D rect{};           // of the screen
         float scale = 1.0f;        // texels a pixel
         double work = 0.0;         // what they would cost at full size, in pixels of a cone

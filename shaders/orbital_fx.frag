@@ -16,13 +16,14 @@ layout(set = 0, binding = 5) uniform sampler2D brickLTex;   // the plume bricks'
 layout(set = 0, binding = 6) uniform sampler2D brickTTex;   // r its mean distance (m)
 
 #ifdef OFX_TILE
-// A phone's (SatelliteSimPhoneFx.cpp): added up in a small picture, laid over the screen at the light's mean depth (phone_over.frag).
+// A phone's (SatelliteSimPhoneFx.cpp): added up in a small picture, laid over the screen by how far off the light is, its mean and its
+// spread (phone_flames_over.frag). In shares of the nozzle's distance, for a half float's sake.
 #define OFX_PX (gl_FragCoord.xy / ofx.tile[0].z + ofx.tile[0].xy)
-#define OFX_DEPTH(d) float ofxDepth = d
-#define OFX_OUT(c, a) { vec3 ofxC = c; float ofxW = dot(ofxC, vec3(0.2126, 0.7152, 0.0722)); outColor = vec4(ofxC, 0.0); outMore = vec2(ofxW, ofxW * ofxDepth); }
+#define OFX_DEPTH(d, m) float ofxX = clamp((m) / ofx.tile[1].z - 1.0, -1.0, 15.0)
+#define OFX_OUT(c, a) { vec3 ofxC = c; float ofxW = dot(ofxC, vec3(0.2126, 0.7152, 0.0722)); outColor = vec4(ofxC, 0.0); outMore = ofxW * vec4(1.0, ofxX, ofxX * ofxX, 0.0); }
 #else
 #define OFX_PX gl_FragCoord.xy
-#define OFX_DEPTH(d) gl_FragDepth = d
+#define OFX_DEPTH(d, m) gl_FragDepth = d
 #define OFX_OUT(c, a) outColor = vec4(c, a)
 #endif
 
@@ -43,7 +44,7 @@ layout(location = 2) flat in vec4  vMeta;
 
 layout(location = 0) out vec4 outColor;
 #ifdef OFX_TILE
-layout(location = 1) out vec2 outMore;
+layout(location = 1) out vec4 outMore;
 #endif
 
 // Reconstruct world ENU unit ray from gl_FragCoord.xy
@@ -166,7 +167,7 @@ void main()
 
         // Write exact front-surface logarithmic depth so hardware LESS test clips razor-sharp
         // against Starship's 4x MSAA 3D hull without cutting the hull.
-        OFX_DEPTH(sceneDepthFromDistance(tNear));
+        OFX_DEPTH(sceneDepthFromDistance(tNear), tNear);
 
         vec3 upRef = abs(ax.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
         vec3 uB = normalize(cross(ax, upRef));
@@ -283,7 +284,7 @@ void main()
             }
         }
 
-        OFX_DEPTH(sceneDepthFromDistance(tNear));
+        OFX_DEPTH(sceneDepthFromDistance(tNear), tNear);
 
         vec3 upRef = abs(ax.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
         vec3 uB = normalize(cross(ax, upRef));
@@ -440,7 +441,7 @@ void main()
             float dScene = texture(sceneDepthTex, uv).r;
             if (dScene > 0.0 && dScene < distM) discard;
         }
-        OFX_DEPTH(gl_FragCoord.z);
+        OFX_DEPTH(gl_FragCoord.z, distM);
 
         float r2 = dot(vLocal, vLocal);
         if (r2 >= 1.0) discard;

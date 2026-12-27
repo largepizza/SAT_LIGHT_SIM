@@ -1176,8 +1176,9 @@ those march each of up to 256 Gaussians through every pixel, in one long indirec
   - **Flames, wisps, a ship's vents** (`-DOFX_TILE`): into a picture of at most 768x512 round what they cover, in a submit of its own before the main pass. `phoneFxPlan` adds up the pixels their cones cover, and a share for the wisps;
     up to `kFlameWork` = 75,000 the picture has a texel for each pixel (the far view: as before), above it is coarser, so that it never shades more. A wisp is never thinner than a texel, its light spread over it.
   - **The trails' layer** (`-DLAY_SMALL`): at twice the resolution of the pictures it is made of, 936x432 on an S22, after the sky, in a submit of its own.
-  - **`phone_over.frag`** lays either over the screen in the main pass: two reads a pixel. The second picture has the light's mean depth, tested against models and ground. A trail's texel says how much of it is there, so
-    that the trail reaches the ground's edge and leaves no pale line along it.
+  - **Laid over the screen** in the main pass: two or three reads a pixel. `phone_over.frag`, the trails: at their mean depth, tested against models and ground. A texel says how much of it is there, so
+    that the trail reaches the ground's edge and leaves no pale line along it. `phone_flames_over.frag`, the flames: the second picture has the mean and the spread of the light's distance, and a model hides
+    the share that is behind it (its distance: `sceneDistView`). With one depth for all of it the pad's fire drew hard blots on the launch mount.
   - `phone.plume_cap` (for measuring, in no window; default 3): 1 the flames, 2 the trails, 0 straight onto the screen as before. `state.satellites.flames`: `work` in pixels, `scale`, `rect`.
   - The desktop's `orbital_fx` is byte for byte what it was, and a phone does not build it.
 - **Weaker than on a PC**: the long thin bands to both sides at dusk (rounder here), the lumps of the pad's cloud (softer), no fibres.
