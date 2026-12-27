@@ -355,6 +355,9 @@ void main() {
         SatVisible s = satellites[k];
         // Satellites only: fires (glareFlare < -0.5) and the launches' lights lie near the ground; the city's come below.
         if (s.glareFlare < -0.5 || s.rangeM < 100000.0) continue;
+#ifdef PHONE_PIECES
+        s.skyDir = normalize(s.skyDir + transpose(mat3(pc.skyView)) * pc.skyView[3].xyz / s.rangeM);   // (SatelliteSim::phoneListView)
+#endif
         mirror(s, true, false, satIdx[k], eX, eY, eZ);   // (keyed by the satellite: list slots move from frame to frame)
     }
     for (uint k = id; k < pc.nStars; k += stride)   mirror(stars[k], false, false, k + 17u, eX, eY, eZ);

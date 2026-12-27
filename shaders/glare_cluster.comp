@@ -73,7 +73,11 @@ void main()
         float b = glareLogB(max(sat.flareIntensity * bgKeep, sat.glareFlare));
         float s = b - gpc.threshold;
         if (s <= 0.0) continue;
+#ifdef PHONE_PIECES   // (a phone: how far the eye went since the list was made, SatelliteSim::phoneListView)
+        vec3 cam = (gpc.skyView * vec4(sat.skyDir, sat.rangeM > 0.0 ? 1.0 / sat.rangeM : 0.0)).xyz;
+#else
         vec3 cam = (gpc.skyView * vec4(sat.skyDir, 0.0)).xyz;
+#endif
         if (cam.z >= -0.001) continue;
         vec2 ndc = vec2(cam.x / (-cam.z) / (tanHalfFov * gpc.aspect), -cam.y / (-cam.z) / tanHalfFov);
         if (any(greaterThan(abs(ndc), vec2(1.3)))) continue;

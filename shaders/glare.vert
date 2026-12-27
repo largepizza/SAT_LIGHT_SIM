@@ -63,7 +63,11 @@ void main()
     // points; sat.glareFlare already carries the CPU's specular glintShare handoff unaffected by colA.a.
     float b = glareLogB(max(sat.flareIntensity * colA.a, sat.glareFlare));
     float s = b - gpc.threshold;
+#ifdef GLARE_GRID_EIGHT   // (a phone: how far the eye went since the list was made, SatelliteSim::phoneListView)
+    vec3 cam = (gpc.skyView * vec4(sat.skyDir, sat.rangeM > 0.0 ? 1.0 / sat.rangeM : 0.0)).xyz;
+#else
     vec3 cam = (gpc.skyView * vec4(sat.skyDir, 0.0)).xyz;
+#endif
     if (s <= 0.0 || cam.z >= -0.001 || gpc.gain <= 0.0) { cull(); return; }
 
     float tanHalfFov = tan(gpc.fovYRad * 0.5);

@@ -446,7 +446,7 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   stand above the horizon in the next 15 s or within 20 km of travel, some 5% of 1.4 million. The list behind this one is
   filled in 8 slices while this one is in use, and all at once after a jump of the place or the clock. The test is
   conservative and looks at places only; life, brightness and the constellations' switches stay `sat_orbit.comp`'s. A list that
-  does not fit (600,000; beside a satellite 525 km up it holds 394,000), an eye above 3000 km or a small roster takes every satellite. The visible count is the same with and without
+  does not fit (800,000; beside a satellite 525 km up it holds 394,000), an eye above 8000 km or a small roster takes every satellite. The visible count is the same with and without
   (`state.satellites.visible_count`, at 1x to 1 day a second, after jumps, from orbit); `satstats` is no test, it has a pass of its own.
   That number holds the city light sprites too, of which a phone draws 1 in 2.3 (above) and Potato none: at night compare with
   `set clouds.city_sprite_gain 0`, and some seconds after a jump, when the launches' trains are in. Los Angeles at night so: 89,325 on a
@@ -1201,6 +1201,57 @@ On a PC as the S22 (0.1 s a frame, submits a frame by `gpu passes`), 1 h/s from 
 The same satellites (53,293 - 53,306 in the same frame, as far apart as two runs of the old way) and the same number of beams at x1, 1 h/s and 1 d/s, from 300 km and from the ground, also while
 the view turns 25 degrees a second; no list cut short in 760 looked at.
 From over 60 km the depth image is the smooth Earth's and has no shadows: it is no longer made anew because the Sun has moved (three submits a frame with a fast clock).
+
+### The view in motion
+
+The user's own play (n23, 2026-12-27, 11 minutes at the window's 2340 x 1080 and upright) took 75 - 137 ms a frame where the still views of the test pages take 34 - 50, and 200 - 278 for half a minute
+after a flight down. Two causes that a still view does not show, both off with `gpu short moving=0`:
+
+**The satellites' passes.** 10 - 43 ms a frame in motion against 1 - 2 standing still. Their rests and lists were made for an eye that stands.
+- **Near lists** (`phoneOrbitDispatch`) were left out from 3,000 km up: 24 pieces, the whole roster, in every frame. Now up to 8,000 km (`listsTo`; `kNearCap` 800,000, 1.6 MB more). A fast flight (18 km a frame
+  700 km up) made a list for each frame out of the whole roster; now (`hurry`) one with room for 20 frames is made in four, and begun at a fifth of its room.
+- **Rests in motion.** The visible list holds directions and distances from the eye of its own frame. In a rested frame the draws over it (points, bloom, glare and its grid, the glints in water) get the
+  eye's way since then in the last column of `skyView` (`phoneListView`), and in the others how far east, north and up have turned with it (left out, everything in the list was 2 of an S22's pixels off in 12 km
+  a frame; the mirrored lights in water still leave it out), as `view * (direction, 1 / distance)`: a city lamp is where it is seen from here, a satellite is out by its
+  own way in one frame, as in any rested frame. So the eye may go 4% of the way to the nearest thing, and turn 0.09 rad less that, between two passes. They rest up to 0.25 s of clock a frame (it was
+  0.12: slower frames never rested), from 2,100 km up too (`phoneSatRoom`: the satellites are then below), and four frames in a row where none goes a third of a pixel meanwhile (`phoneRestMost`).
+  Between 270 and 2,050 km they still pass in every frame: satellites are all round the eye.
+- **How far off a rested satellite is.** While the eye stands, as before: one pixel of the page (3 of an S22's) in the middle of the picture for a satellite 320 km up, while the frame rate is short of its
+  goal, a third of that else; in the corners that is up to three times as much. In motion one pixel anywhere: `phoneSatWay` takes the most one can go meanwhile
+  anywhere in the picture and 0.1 rad round it: how near the shell they fly in is along each ray, and what an angle is worth there (three times as much in the corners of a 60 degree picture as in its middle).
+  `gpu short check=<n>` measures it, for each n-th satellite in the picture of every rested frame: the place it is drawn at against its orbit at the frame's own time (`satellites.rest_check`).
+- Measured 2026-12-27 (`check=4`, frames of 0.06 s at 1x; still, turning, climbing, flying, both; 36 to 10,000 km), in pixels of a picture 1,080 on its short side: 2.3 at most from 36 km looking up, 1.4 at
+  150 km, 0.7 at 2,500, 0.6 from 3,500 to 7,000, 0.3 at 10,000; at 700 km and at 5 min/s they never rest. In pictures of one instant with and without rests, 0.1 in the middle of the satellites, and the
+  1,985 lamps from 36 km as near to each other as two pictures without. (From 700 km up the lamps are the ground's, not the list's.) Such pictures have to be a multiple of 16 frames apart: the sky's
+  and the aurora's parts take turns, and 33 frames apart they differed by more than anything here.
+- The desktop's `sat_point.vert`, `flare_source.vert`, `glare.vert`, `glare_cluster.comp` and `water_points.comp` compile to the same bytes as without all this: the phone's have the line behind `PHONE_LIST`
+  (`sat_point_phone.vert.spv`, `flare_source_phone.vert.spv`), `GLARE_GRID_EIGHT` and `PHONE_PIECES`.
+- Rockets' lights keep them from it only when they are in the picture and move by themselves (`phoneRestShows`); their number changing somewhere no longer does.
+- `state.satellites.second_frame` counts what kept each frame from resting, and the `frames:` line says in how many percent of the frames they rested.
+
+A PC as the S22 (0.095 s a frame, turning or flying; pieces a frame of `sat_orbit_near` / submits in all, `gpu passes`):
+
+| | n24 | now |
+|---|---|---|
+| 36 km, still, dusk | 3.3 / 46 | 2.3 / 38 |
+| 7,000 km, turning | 24 / not measured | 5 / 42 |
+| climbing past 40,000 km | 24 / 89 | 6 - 12 / 51 - 66 |
+| 100,000 km, still / turning | 24 / 60, 24 / 83 | 6 / 46, 6 / 44 |
+| 700 km, flying | 8 + 7 of `sat_near` / 60 | 7 + 2 / 50 |
+| 700 km, turning | 4 / 36 | the same |
+
+The same satellites with the clock stopped (542,717 at 7,000 km, 65,844 at 60 km, old and new), no list drawn or worked through short of its end.
+
+**What works beside the frame.** The refraction's table was made anew four times a second, on two threads, whenever the eye rose or sank or the Sun stood near the horizon (dusk: where the app starts),
+also with nothing moving. On a PC that is 0.5 - 1.9 s of work a second; on an S22, whose cores take two to three times as long, two of them never came to rest, beside the tiles' decoder (0.4 - 0.5 s a
+second after a flight), the launches' and the browser's own. The user's half minute of 200 - 278 ms had every part of the program's own work three to five times as long at once, as when the cores are
+shared: a conclusion, not a measurement. (With seven times a table's own time between two, 0.34 - 0.38 s a second were left on the PC; eleven has not been measured.) A phone now lets eleven times a table's own time pass before the next, and 2 s where the height has not changed. Each new table also makes the stars' (10 ms of an S22's frame).
+The streets' lamps are solved once a second while tiles come in, not four times (17 ms of the S22's frame there).
+
+**Telling a slow phone from a heavy view**, in each `frames:` line: `the clocks: graphics A ms, its memory B, this thread C (longest D); beside it (ms a second): tiles .. launches .. refraction ..`. A and B are fixed
+work, an eighth of `gpu_reference_ms`' arithmetic or 12 MB copied, in turn twice a second, at the end of the submit that holds nothing but `flare_blur` (none of its own: `flight.h` `clockDue`, 1.3 ms each on an S22), scaled to
+what `gpu time` calls `gpu_reference_ms` and `gpu_memory_ms`: 11.4 and 6.6 on an S22 at its full clock. 0: none came back by itself. C is `core_ms`, 1.2 there, taken once a second: a median
+that is higher means a lower clock, only the longest that others have the cores. "beside it" is what the other threads worked (`PhoneWork.h`).
 
 ## Launch plumes
 
