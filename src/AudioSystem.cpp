@@ -6,6 +6,7 @@
 #include "miniaudio.h"
 
 #include "AudioSystem.h"
+#include "Phone.h"
 #include "AmbientSynth.h"
 #include <algorithm>
 #include <cmath>
@@ -552,12 +553,22 @@ void AudioSystem::applyAmbienceVolume()
 // ── Ambience voices ───────────────────────────────────────────────────────────
 // Loops STREAM in the live app: a voice is created the first time its layer becomes audible, on
 // the main thread, and decoding a 36 s FLAC there would be a visible hitch (and ~9 MB of PCM each).
-// Offline renders outrun the streamer (see loadTrack), so there they are decoded up front.
+// Offline renders outrun the streamer (see loadTrack), so there they are decoded up front. Not on a phone's page: a muted harness
+// run there held some 230 MB of them that a player's page never has (web/MOBILE.md, "Memory"), and records nothing.
+bool AudioSystem::loopsDecoded() const
+{
+#ifdef __EMSCRIPTEN__
+    if (phone::active())
+        return false;
+#endif
+    return offline_;
+}
+
 int AudioSystem::addAmbienceLoop(const std::string& path)
 {
     if (!initialized_ || !ambienceGroup_) return -1;
     auto* snd = new ma_sound;
-    const ma_uint32 flags = (offline_ ? MA_SOUND_FLAG_DECODE : MA_SOUND_FLAG_STREAM) | MA_SOUND_FLAG_NO_SPATIALIZATION;
+    const ma_uint32 flags = (loopsDecoded() ? MA_SOUND_FLAG_DECODE : MA_SOUND_FLAG_STREAM) | MA_SOUND_FLAG_NO_SPATIALIZATION;
     if (ma_sound_init_from_file(engine_, path.c_str(), flags, ambienceGroup_, nullptr, snd) != MA_SUCCESS) {
         fprintf(stderr, "[AudioSystem] Failed to load ambience loop: %s\n", path.c_str());
         delete snd;
@@ -592,7 +603,7 @@ int AudioSystem::addAmbienceSynth(std::unique_ptr<AmbientSynth> synth)
 int AudioSystem::addAmbienceLoopAsync(const std::string& path)
 {
     if (!initialized_ || !ambienceGroup_) return -1;
-    const ma_uint32 flags = (offline_ ? MA_SOUND_FLAG_DECODE : MA_SOUND_FLAG_STREAM) | MA_SOUND_FLAG_NO_SPATIALIZATION;
+    const ma_uint32 flags = (loopsDecoded() ? MA_SOUND_FLAG_DECODE : MA_SOUND_FLAG_STREAM) | MA_SOUND_FLAG_NO_SPATIALIZATION;
     ma_engine* engine = engine_;
     ma_sound_group* group = ambienceGroup_;
     Voice v;

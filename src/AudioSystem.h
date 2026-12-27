@@ -217,6 +217,7 @@ private:
     float gapLeft_     = 0.0f;
     bool initialized_= false;
     bool offline_    = false;
+    bool loopsDecoded() const;  // the ambience's loops whole in memory, not streamed
     bool musicDecoded_ = false; // offline: music loaded fully decoded (see loadTrack)
 
     float masterVol_ = 0.4f;

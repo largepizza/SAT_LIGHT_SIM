@@ -235,6 +235,26 @@ settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed ter
 - The launches' first 4,888 batches are built behind the running app, the most urgent first, not during loading.
 - The noise volumes are 96^3, the clouds' weather cube 512: a cloud mode chosen on a phone is coarser. Not tested on one.
 
+**Does it go on growing?** (2026-12-27; the S22's test page went from 706 to 1,092 MB.) One page, the same circle again and again: Go to the ISS, a hop, home, Sydney, 230 days there and
+back, 1 h/s from 300 km, clouds on and off. A PC as the S22, MB; "in use" is what `malloc` has given out (a counting build), "taken" `sbrk`, "heap" the wasm memory:
+
+| after round | in use | taken | heap | in use, loops streamed | taken | heap |
+|---|---|---|---|---|---|---|
+| start | 666 | 835 | 848 | 627 | 804 | 836 |
+| 1 | 759 | 899 | 995 | 696 | 868 | 964 |
+| 2 | 768 | 963 | 995 | 704 | 868 | 964 |
+| 3 | 821 | 1,027 | 1,123 | 708 | 868 | 964 |
+| 4 | 913 | 1,155 | 1,251 | 721 | 868 | 964 |
+| 6 | 952 | 1,284 | 1,380 | 728 | 868 | 964 |
+| 7 | 954 | 1,284 | 1,380 | 727 | 868 | 964 |
+| 10 | 954 | 1,284 | 1,380 | | | |
+
+It is a high-water mark, not a leak. The large steps were the ambience's loops: a harness page is muted, a muted engine is "offline", and offline each loop is decoded whole when its layer
+is first heard, 12 to 21 MB, and kept: some 230 MB after six rounds. **A player's page has always streamed them**, so this was the test page's own growth. A phone's page streams them now in both cases
+(`AudioSystem::loopsDecoded`); the files stay open for it, 15 to 66 MB in JavaScript. The rest of the rise is launches (60 MB come and go with a leap in time) and the ground's tiles.
+Between "in use" and "taken" lie 130 to 330 MB: mimalloc takes blocks of 16 MB, twice as large after every eighth. Another 96 MB at most, which nothing has touched, are the browser glue's
+growing ahead (`MEMORY_GROWTH_GEOMETRIC_CAP`). One first block of 512 MB and steps of 32 MB left 855 taken instead of 868: not done.
+
 What is left, largest first (graphics, MB): models' targets 201 while one is in view, terrain clipmap 132, screen-sized images ~130,
 satellites' orbits 85, streamed heights 63, pictures 48, visible list 51, model buffers 48, streets 43, roads 41, masks 37.
 In the program: orbits 151, the types' own copies of the models 47, launches' batches 46, the UI's buffers 28. Not done, and what each would take:
