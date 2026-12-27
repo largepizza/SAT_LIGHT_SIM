@@ -918,10 +918,12 @@ those march each of up to 256 Gaussians through every pixel, in one long indirec
   piece's own shadow and what light scattered often adds. The balls of the pad's cloud shade one another (44 at most, each with each). High up at night, exhaust out of the Sun is thinned: it would only be a dark hole in the lit exhaust behind it.
 - **Laid over the sky before the tone curve, not after.** The sky's picture is display light already, so the layer turns the curve round (a 12-step table from the CPU), adds the plume's
   light to the sky's, and takes the difference. The curve of the plume's light alone lost everything faint in its foot: no wide dome, and what was left of it deep blue. Tested against the depth of the models. How much of the sky stays behind it depends on how much of that light comes from in front.
-- **A submit of its own** (`phoneSkyCut` before and after), two render passes, two direct draws. Any number not finite in the list: no draw that frame.
+- **A submit for each of the two pictures** (`phoneSkyCut` before, between and after), one direct draw in each. Any number not finite in the list: no draw that frame.
 - **Off**: no pass, no memory, not in the warm-up lists. On: the shaders start then, "Loading the launch plumes" until they are there. Switched off, all is freed (`recordPhonePlumes`).
 - `state.satellites.plumes`: pieces, screens covered, each launch's share, `plan_ms`. `SATLIGHTSIM_PHONE_PLUMES=desktop` draws the desktop's plumes on a phone's Planetarium instead (a test; they need the
   volumetric clouds for the trail in the lower air).
+- **Cost** (native phone build, 2340x1080, 3070 Ti; whole frame, on less off, two pairs each): 0.12 / 0.14 ms a twilight launch from orbit, 0.20 / 0.12 the bell from 100 km, 0.17 / 0.16 a day launch at 5 km, 0.09 / 0.10 by day
+  from orbit. Times 55: 5 - 11 ms on the S22, an estimate, not measured there. Chrome as the S22: the two pictures 3 - 3.5 ms together, the longer at worst 4.8. CPU 0.2 - 0.6 ms a frame on the PC. Graphics memory about 10 MB, trails 2.5 - 6 MB.
 - **Potato** would need `launchFillVisuals` to list the launches there, the scene depth and the engine lights it leaves out.
 
 ## The ground

@@ -1,7 +1,7 @@
 // A phone's launch plumes (web/MOBILE.md "Launch plumes"; behind phoneProtoPlumes). The exhaust is the desktop's own
 // (LaunchImpl::buildParcels, on a worker); how it is drawn is not: a burn's trail is a chain of tapered pieces, each a quad whose
 // fragment works out its optical depth along the ray (phone_plume.frag), added up in two small pictures and laid over
-// the finished sky and stars at once (phone_plume_lay.frag). At most kMost pieces and kMostTexels texels a frame, in one submit.
+// the finished sky and stars at once (phone_plume_lay.frag). At most kMost pieces and kMostTexels texels a frame, each picture in a submit of its own.
 #include "SatelliteSimPhonePlumes.h"
 #include "SatPhotometry.h"
 
@@ -884,6 +884,8 @@ void SatelliteSim::recordPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx)
     phoneSkyCut(cmd);
     for (int i = 0; i < 2; ++i)
     {
+        if (i)
+            phoneSkyCut(cmd);
         const PhonePlumes::Target &T = p.target[i];
         const float s = i ? p.wideScale : 1.0f;
         const VkViewport vp{0.0f, 0.0f, std::floor(T.size.width * s), std::floor(T.size.height * s), 0.0f, 1.0f};
