@@ -69,12 +69,14 @@ const oneCopy = async () => {
   const flushLog = () => {
     clearTimeout(logT), logT = 0;
     return sending ||= (async () => {
-      while (logQ.length) {
-        const some = logQ.slice(0, 500), now = Date.now(), body = some.map(([t, s]) => now - t < 1500 ? s : s.replace(' ', ` (-${((now - t) / 1000).toFixed(1)} s) `)).join('\n');
+      // (what is here now, not until it is empty: a line a frame and a slower round trip never empty it, and a batch's answer waits for this)
+      for (let n = logQ.length; n > 0;) {
+        const some = logQ.slice(0, Math.min(n, 500)), now = Date.now(), body = some.map(([t, s]) => now - t < 1500 ? s : s.replace(' ', ` (-${((now - t) / 1000).toFixed(1)} s) `)).join('\n');
         const ok = await fetch('__log', { method: 'POST', body, keepalive: document.hidden && body.length < 2e4 }).then(r => r.ok, () => false);
         if (!ok) { if (logQ.length > 5000) logQ.splice(1000, logQ.length - 4000); keepLog(); logT = setTimeout(flushLog, 2000); return; }
-        logQ.splice(0, some.length);
+        logQ.splice(0, some.length), n -= some.length;
       }
+      if (logQ.length && !logT) logT = setTimeout(flushLog, 100);
       if (stored) keepLog();
     })().finally(() => { sending = null; });
   };
