@@ -4355,6 +4355,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             const double room = std::min((double)(obsHeightOffset - obsTerrainH), phoneSatRoom());
             const double went = glm::length(eyeNow - satOrbitLastEye_);
             eyeStays = eyeStays || (phoneShort_.moving ? went < 0.04 * room && glm::length(viewFwd - satOrbitLastFwd_) + went / std::max(room, 1.0) < 0.09 : pressed && went < 0.5 * satHdr.pixelAngle * room);
+            if (phoneShort_.moving && phoneRes_.second != 2) // (none may come over the Earth's edge meanwhile that is not in the list)
+                eyeStays = eyeStays && phoneRimWay((double)simDayJ2000 * 86400.0 + simSecInDay - phoneCheck_.listT, eyeNow - satOrbitLastEye_) < 2.0e3;
         }
         const bool moving = phone::active() && phoneShort_.moving;
         const float turnMost = moving ? 0.09f : 0.05f, dtMost = phoneRes_.halves() ? (moving ? 0.25f : 0.12f) : 0.05f;
@@ -4389,7 +4391,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             satOrbitLastObsDir = obsDir;
             satOrbitLastEye_ = eyeNow;
             if (phone::active())
-                phoneCheck_.listT = (double)simDayJ2000 * 86400.0 + simSecInDay, phoneCheck_.enu = phoneEnu();
+                phoneCheck_.listT = (double)simDayJ2000 * 86400.0 + simSecInDay, phoneCheck_.enu = phoneEnu(), phoneCheck_.view = glm::dmat3(glm::mat3(camera.viewMatrix()));
             satOrbitLastFwd_ = viewFwd;
             satOrbitLastObsH = obsHeightOffset;
             satOrbitSkippedLast = false, satOrbitSkips_ = 0;

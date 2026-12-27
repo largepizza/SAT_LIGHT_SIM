@@ -707,7 +707,8 @@ json SatelliteSim::harnessStateJson()
                        // `gpu short check=<n>`: rested frames looked at, satellites in them, those drawn over 0.5, 1 and 3 pixels off, the most, its distance (km), tan off
                        // the middle, which; and a page's pixel in those
                        {"rest_check", {phoneCheck_.frames, phoneCheck_.seen, phoneCheck_.over[0], phoneCheck_.over[1], phoneCheck_.over[2], phoneCheck_.most, phoneCheck_.mostRange / 1000.0,
-                                       phoneCheck_.mostR, phoneCheck_.mostSat, ctx_ ? pxScale() * 1080.0f / (float)std::max(1u, std::min(ctx_->swapExtent.width, ctx_->swapExtent.height)) : 0.0f}},
+                                       phoneCheck_.mostR, phoneCheck_.mostSat, ctx_ ? pxScale() * 1080.0f / (float)std::max(1u, std::min(ctx_->swapExtent.width, ctx_->swapExtent.height)) : 0.0f,
+                                       phoneCheck_.out[0], phoneCheck_.out[1], phoneCheck_.out[2], phoneCheck_.outExt}},
                        {"near_list", {phoneNear_.use, phoneNear_.back && phoneNear_.use >= 0 ? phoneNear_.back[phoneNear_.use] : 0u, phoneNear_.made, phoneNear_.atOnce}},
                        // frames with the list's length known, bounded, with the whole roster; lists looked at afterwards, those cut short (0!)
                        {"near_room", {phoneShort_.frames[0], phoneShort_.frames[1], phoneShort_.frames[2], phoneShort_.looked, phoneShort_.missed}},
@@ -8338,7 +8339,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             {
                 const int every = std::max(0, (int)c.num("check", phoneCheck_.every));
                 const PhoneRestCheck was = phoneCheck_;
-                phoneCheck_ = {}, phoneCheck_.every = every, phoneCheck_.listT = was.listT, phoneCheck_.enu = was.enu;
+                phoneCheck_ = {}, phoneCheck_.every = every, phoneCheck_.listT = was.listT, phoneCheck_.enu = was.enu, phoneCheck_.view = was.view;
             }
             phoneShort_.fast = c.num("fast", phoneShort_.fast ? 1 : 0) != 0;
             phoneShort_.holdMs = std::clamp((float)c.num("hold", phoneShort_.holdMs), 0.0f, 1000.0f);

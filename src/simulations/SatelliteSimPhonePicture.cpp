@@ -1311,8 +1311,14 @@ void SatelliteSim::phoneRestCheck(double t)
         const double along = -glm::dot(eye, to) / glm::dot(to, to); // (behind the Earth)
         if (along > 0.0 && along < 1.0 && glm::length(eye + along * to) < (double)kEarthR)
             continue;
-        const glm::dvec3 was = then * (place(satOrbitStateAt(el, k.listT), k.listT) - from);
-        const double range = glm::length(was);
+        const glm::dvec3 there = place(satOrbitStateAt(el, k.listT), k.listT) - from, was = then * there, b = k.view * was;
+        const double range = glm::length(was), slack = kCullSlack * range + 60.0e3; // (sat_orbit.comp pictureHas)
+        const double by = -glm::dot(from, there) / glm::dot(there, there), ext = atmExtinctionMag(eye, glm::normalize(to), glm::length(to), (double)extinctionCoeff);
+        const bool aside = std::abs(b.x) > -b.z * th + slack * std::hypot(1.0, th) || std::abs(b.y) > -b.z * tv + slack * std::hypot(1.0, tv);
+        const bool hidden = by > 0.0 && by < 1.0 && glm::length(from + by * there) < (double)kEarthR;
+        k.out[0] += aside, k.out[1] += hidden, k.out[2] += (aside || hidden) && ext < 8.0;
+        if (hidden)
+            k.outExt = std::min(k.outExt, ext);
         const glm::dvec4 d = list * glm::dvec4(was / range, 1.0 / range);
         const double off = d.z < 0.0 ? px * std::hypot(c.x / c.z - d.x / d.z, c.y / c.z - d.y / d.z) : 1.0e9;
         ++k.seen;
@@ -1320,6 +1326,22 @@ void SatelliteSim::phoneRestCheck(double t)
         if (off > k.most)
             k.most = off, k.mostRange = glm::length(to), k.mostR = std::hypot(c.x, c.y) / -c.z, k.mostSat = (int)i;
     }
+}
+
+// How much higher (m) over the Earth's edge a satellite's line of sight can be now than when the list was made, age s ago: one behind the Earth
+// then is not in it. The air takes 8 magnitudes from one 2 km over it. (From the eye to the edge L, from there to the satellite D.)
+double SatelliteSim::phoneRimWay(double age, const glm::dvec3 &went) const
+{
+    const glm::dvec3 eye = phoneEye(), up = glm::normalize(eye);
+    const double Re = (double)kEarthR, r = std::max(glm::length(eye), Re + 1.0), L = std::sqrt(r * r - Re * Re);
+    const double rise = std::abs(glm::dot(went, up)), level = glm::length(went - glm::dot(went, up) * up);
+    double most = 0.0;
+    for (const double h : {320.0e3, 2050.0e3})
+    {
+        const double D = std::sqrt((Re + h) * (Re + h) - Re * Re);
+        most = std::max(most, ((rise * Re + level * L) / r * D + 8.0e3 * std::abs(age) * D / (Re + h) * L) / (L + D));
+    }
+    return most;
 }
 
 // How near a satellite can be: the roster flies between 320 and 2,000 km up (what stands higher is few and far).
