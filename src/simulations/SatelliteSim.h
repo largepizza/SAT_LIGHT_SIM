@@ -6069,6 +6069,7 @@ private:
     {
         uint32_t most = 1;                  // no longer than this now, by the length some frames ago; after a jump the longest it can be
         int jump = 0, atOnce = 0;           // frames that is still so for; the lists made at once before it
+        int hasty = 0;                      // frames since the eye went a quarter of its height in one
         bool whole = false;                 // no list of the near ones: the whole roster is asked
         uint32_t view = 0;                  // the list of those in the picture it is made from, by number
         bool culled = false;                // only what can come into the picture is in it

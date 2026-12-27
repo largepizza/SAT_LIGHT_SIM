@@ -1120,10 +1120,11 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
     const bool whole = phoneNear_.use < 0;
     const uint32_t view = phoneView_.last < 0 ? 0u : phoneView_.list[phoneView_.last].made; // (a part of the sky with more in it)
     const bool culled = phoneView_.culled;
-    // (a jump is also a way that changes what is in the picture: a quarter of the height. Boosting at 100 km, 250 km a frame, a list was 2,667
-    // satellites longer than the draw for a frame. An orbit at 60x stays under it: 45 km in a tenth of a second at 400.)
-    const double leap = std::clamp(0.25 * (glm::length(eye) - kEarthR), 5.0e4, 5.0e5);
-    l.jump = phoneNear_.atOnce != l.atOnce || whole != l.whole || view != l.view || culled != l.culled || glm::length(eye - l.eye) > leap ? 4 : std::max(l.jump - 1, 0);
+    const double went = glm::length(eye - l.eye), high = glm::length(eye) - kEarthR;
+    l.jump = phoneNear_.atOnce != l.atOnce || whole != l.whole || view != l.view || culled != l.culled || went > 5.0e5 ? 4 : std::max(l.jump - 1, 0);
+    // On a fast way for the height the list grows by a tenth a frame, and its length here is two frames old: half as many more, not an eighth.
+    // (Boosting down through 3.4 km at 40 km/s, 0.1 s a frame: 2,660 of 35,803 were not drawn for a frame.)
+    l.hasty = went > std::max(0.25 * high, 2.0e3) ? 4 : std::max(l.hasty - 1, 0);
     l.view = view, l.culled = culled;
     float &turned = l.turned[l.looks++ % 8];
     turned = 0.0f;
@@ -1132,7 +1133,7 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
             turned = std::max(turned, glm::length(phoneView_.cullSide[i] - l.side[i])), l.side[i] = phoneView_.cullSide[i];
     l.turning = culled && std::accumulate(std::begin(l.turned), std::end(l.turned), 0.0f) > 0.01f;
     l.atOnce = phoneNear_.atOnce, l.whole = whole, l.eye = eye;
-    l.most = std::max(visibleCount + visibleCount / 8u, 1u);
+    l.most = std::max(visibleCount + visibleCount / (l.hasty > 0 ? 2u : 8u), 1u);
     // No more than was asked about, and the lamps. In the frames after a jump all are asked about, because the new list's length is not back
     // yet: then no more than there can be, 210,000 below 40 km, else what a list of the near ones holds. (Without that a jump to another view
     // drew 1.5 million places three times over: 80 ms of an S22.)
