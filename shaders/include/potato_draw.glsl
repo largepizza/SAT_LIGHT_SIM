@@ -12,6 +12,8 @@ const float kMoonRadiance    = 1.0;    // lunar surface brightness (vs the sky i
 // The table: a block's rows by v (0 .. 1 from its first row's centre to its last's), a single row, a header texel.
 vec4 tabBlock(int row0, int n, float u, float v) { return textureLod(potatoTex, vec2(u, (float(row0) + 0.5 + v * float(n - 1)) / float(kPotatoH)), 0.0); }
 vec4 tabRow(int row, float mu) { return textureLod(potatoTex, vec2(potatoUOfMu(mu), (float(kPotatoRowL + row) + 0.5) / float(kPotatoH)), 0.0); }
+// (the sky's rows hold roots: where the limb goes dark between two columns, the bright one reached only half as far into the night)
+vec4 tabSky(float u, float v) { vec4 s = tabBlock(0, kPotatoSkyN, u, v); return vec4(s.rgb * s.rgb, s.a); }
 vec4 tabHdr(int i) { return texelFetch(potatoTex, ivec2(i, kPotatoRowH), 0); }
 
 // (POTATO_LOD: with levels of our own, for a driver that reads wrongly with the automatic ones inside a branch: the S22's)
@@ -39,13 +41,13 @@ vec2 potatoWave(vec4 n) { return (n.xy - 0.2475) * (1.0 / 0.0735); }
 
 float seaFresnel(float c) { float m = 1.0 - clamp(c, 0.0, 1.0), m2 = m * m; return 0.02 + 0.98 * m2 * m2 * m; }
 
-// The sea's own light where its up is `up` (ENU): the mirrored sky and the water's colour (the table's, a flat sea's), the
-// sky's light `sky` on what a wave of that slope mirrors more or less than the flat sea does, and the Sun's glint on it
-// (Beckmann, sat_sky.frag's; s2 = the variance of the slopes finer than the pixel).
-vec3 potatoSea(vec3 up, vec3 dir, vec3 sunN, vec3 sunLight, vec3 sky, float mu, float u, float v, vec2 slope, float s2)
+// The sea's own light where its up is `up` (ENU): the mirrored sky and the water's colour (the table's, a flat sea's, over
+// `shape`, its third L row at potatoAirMu), the sky's light `sky` on what a wave of that slope mirrors more or less than the
+// flat sea does, and the Sun's glint on it (Beckmann, sat_sky.frag's; s2 = the variance of the slopes finer than the pixel).
+vec3 potatoSea(vec3 up, vec3 dir, vec3 sunN, vec3 sunLight, vec3 sky, vec3 shape, float mu, float u, float v, vec2 slope, float s2)
 {
     vec3 N    = normalize(up + vec3(slope, 0.0));
-    vec3 surf = tabBlock(kPotatoRowS, kPotatoGndN, u, v).rgb;
+    vec3 surf = tabBlock(kPotatoRowS, kPotatoGndN, u, v).rgb * shape;
     surf = max(surf + sky * (seaFresnel(dot(N, -dir)) - seaFresnel(dot(up, -dir))), surf * 0.3);
     if (mu > -0.02) {
         vec3  H   = normalize(sunN - dir);
