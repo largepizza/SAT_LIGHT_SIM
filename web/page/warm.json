@@ -51,7 +51,7 @@
    "nlc_shell.comp 187",
    "sky_taa.comp 173",
    "terrain_raster.vert+terrain_raster.frag 123 3,0,0,1,0,0,48,1,1,1,4,0,0,0,1,14,1,0,1",
-   "mesh_shadow.vert+mesh_shadow.frag 98 3,0,0,1,1,1,0,0,0,45,1,1,1,3,0,1,0,36,0,3,0,0,106,0,2,0,103,24,3,0,98,32,0,0",
+   "mesh_shadow.vert+mesh_shadow.frag 98 3,0,0,1,1,1,0,0,1500,45,1,1,1,3,0,1,0,36,0,3,0,0,106,0,2,0,103,24,3,0,98,32,0,0",
    "taa_fullscreen.vert+turb_warp.frag 60",
    "glare_mesh_scene.vert+glare_mesh.frag 58 0,0,0,1,0,0,0,1,0,0,0,0,0,0,1,40,1,1,15,1,1,0,1,0,0",
    "sat_mesh_bg.vert+mesh_bloom.frag 27 3,0,0,1,0,0,0,1,0,0,0,0,0,0,1,40,1,1,15,1,1,0,1,0,0",

@@ -376,13 +376,21 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
     const double nowT = glfwGetTime();
     const int more = giLastT > 0.0 && nowT - giLastT > 0.2 && !phoneGround() ? 4 : 1;
     giLastT = nowT;
+    const auto late = [&](const GiTile &t) {     // (as updateTerrainStream's)
+        const int k = (t.id & 1023) / 64;
+        const GiSlot &s = giSlots[k][(t.id & 1023) % 64];
+        return groundFlight_ == GroundFlight::Ahead && (s.want != t.id || t.px.empty() || s.wantX < giWinX[k] || s.wantX >= giWinX[k] + kGiTiles || s.wantY < giWinY[k] || s.wantY >= giWinY[k] + kGiTiles);
+    };
+    const bool ups = groundTiles(1, true) > 0;
+    int most = groundTiles(kUploadsPerFrame * more, true);
     std::vector<GiTile> got;
     {
         std::lock_guard<std::mutex> lk(tsMutex);
-        while (!giOut.empty() && got.size() < (size_t)kUploadsPerFrame * more)
+        while (!giOut.empty() && most > 0)
         {
             got.push_back(std::move(giOut.front()));
             giOut.pop_front();
+            most -= late(got.back()) ? 0 : 1;
         }
     }
     bool open = false;
@@ -401,12 +409,15 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
             giPatience.came(t.id, kGiSerials);
         if (s.want != t.id)
             continue;   // the window moved on, and this slot asked for another tile since
+        const bool gone = late(t);
         s.want = -1;
         if (t.px.empty())
         {
             s.failed(nowT, t.wait >= 0 ? giPatience.until : nowT + 20.0, giPatience.answers);
             continue;
         }
+        if (gone)
+            continue;
         s.fails = 0;
         s.x = s.wantX;
         s.y = s.wantY;
@@ -437,7 +448,7 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
     // What to ask for: the zooms a pixel can resolve from here (the nearest ground is under the eye or beside it), near before
     // far, what is ahead before what is behind, coarse a little before fine, nothing whose window is crossed faster than
     // it could load.
-    const double agl = std::max((double)obsHeightOffset - (double)obsTerrainH, 2.0);
+    const double agl = std::max((double)groundSpot_.height - (double)groundSpot_.terrain, 2.0);
     const double pixA = glm::radians((double)camera.fovYDeg) / std::max(1u, ctx.swapExtent.height);
     const int kMin = std::clamp((int)std::floor(std::log2(std::max(0.7 * agl * pixA / (double)u.giPx[0].w, 1.0))), 0, kGiZooms - 1);
     const double az = glm::radians((double)camera.azDeg), el = glm::radians((double)camera.elDeg);
@@ -449,7 +460,7 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
     {
         uint64_t mask = 0;
         const int n = 1 << (kGiZoomMax - k);
-        const bool ask = on && k >= kMin && speed < 1.5 * kTile * (double)u.giPx[k].w;
+        const bool ask = on && ups && k >= kMin && speed < 1.5 * kTile * (double)u.giPx[k].w;
         for (int j = 0; j < kGiTiles; ++j)
             for (int i = 0; i < kGiTiles; ++i)
             {

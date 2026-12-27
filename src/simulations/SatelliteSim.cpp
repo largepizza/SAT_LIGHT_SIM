@@ -3479,8 +3479,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         cp.auroraSheets = glm::vec4(auroraSheetGain, auroraSheetSpacingDeg, auroraSheetCrisp, auroraSheetFold);
         cp.auroraStorm = glm::vec4(auroraStormFeatures, auroraBlueRayChance, auroraArcSystems, auroraStormRedGain);
         cp.nightKeyENU = snLightK > 0.0f ? nightKeyLightENU() : glm::vec4(0.0f); // the Moon + the supernova (w 0 = the Moon)
-        launchFillPadParams(cp); // the launch pads on the ground (SatelliteSimLaunches.cpp)
-        weatherFillSeaParams(cp); // tropical cyclones' winds on the sea (SatelliteSimWeather.cpp)
+        launchFillPadParams(cp, obsDir); // the launch pads on the ground (SatelliteSimLaunches.cpp)
+        weatherFillSeaParams(cp, obsDir); // tropical cyclones' winds on the sea (SatelliteSimWeather.cpp)
         cp.surgeInfo.z = oceanSunGlitter; // the Sun's sea glitter gain (surgeInfo.z was unused; sat_sky.frag)
         cp.surgeInfo.w = sunAngRTrue * std::clamp(sunSizeScale, 0.25f, 4.0f); // the Sun's drawn radius (rad, "Sun size")
         weatherFillFireParams(cp); // the wildfires' burn scars on the ground (SatelliteSimWildfire.cpp)
@@ -3531,22 +3531,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // double, as an integer 2048-m cell + the offset inside it (terrain_detail.glsl's header).
         // obsDir must be the same vector the shaders get as obsECEFDir.xyz.
         {
-            const double kCell = 2048.0;
-            const glm::dvec3 sea = glm::normalize(glm::dvec3(obsDir)) * 6371000.0; // common.glsl R_EARTH
-            const glm::dvec3 cell = glm::floor(sea / kCell);
-            const glm::dvec3 rel = sea - cell * kCell;
-            cp.terrainAnchorRel = glm::vec4(glm::vec3(rel), 0.0f);
-            cp.terrainAnchorCell = glm::vec4(glm::vec3(cell), 0.0f);
-            // The same point as a DEM texel coordinate, in double (texel centres at +0.5).
-            {
-                const glm::dvec3 d = glm::normalize(glm::dvec3(obsDir));
-                const double lon = std::atan2(d.y, d.x), lat = std::asin(std::clamp(d.z, -1.0, 1.0));
-                const double W = (double)std::max(1, earthElevW), Hh = (double)std::max(1, earthElevH);
-                const double tx = (lon + glm::pi<double>()) / (2.0 * glm::pi<double>()) * W - 0.5;
-                const double ty = (0.5 * glm::pi<double>() - lat) / glm::pi<double>() * Hh - 0.5;
-                cp.terrainObsTexel = glm::vec4((float)std::floor(tx), (float)std::floor(ty),
-                                               (float)(tx - std::floor(tx)), (float)(ty - std::floor(ty)));
-            }
+            fillTerrainAnchor(cp, obsDir);
             cp.terrainDetailStrength = terrainDetailStrength;
             cp.terrainDetailAmpM = terrainDetailAmpM;
             cp.terrainDetailGain = terrainDetailGain;
@@ -8418,6 +8403,7 @@ void SatelliteSim::updateFollow(float dt)
     {
         const glm::dvec3 home = followHomeEcef();
         const glm::dvec3 to   = followFlight == 1 ? followObsEcef : home;
+        followFlightTo = to;
         // Review 24: both ways along the OBSERVER'S line of sight to the satellite (home -> P, re-aimed every frame as
         // the satellite moves), so the side of the satellite the observer sees, and a flare (which only shows along
         // that line), stays in view the whole way in and out. Review 23's line was the start's view, fixed: it drifted

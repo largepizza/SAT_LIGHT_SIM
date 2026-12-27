@@ -975,6 +975,7 @@ struct SatelliteSim::LaunchState
     VmaAllocation stageMem = VK_NULL_HANDLE;
     void *stageMapped = nullptr;
     static constexpr uint32_t kStageRecs = 16384;
+    std::vector<GpuKepOrbit> sent; // a phone: the shared slots as the GPU has them (joinRecords), zero where never written
     uint32_t gpuGen = UINT32_MAX;
     bool clearGpu = true;         // zero the GPU block before anything is written (a reset)
     float lifeScale = -1.0f;      // the planes were built for this "life_scale"
@@ -7011,6 +7012,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     if (L.gpuGen != kesslerBufGen)
     {
         L.gpuGen = kesslerBufGen;
+        L.sent.clear();
         for (SlotInfo &s : L.slots)
         {
             s.shown = false;
@@ -7036,6 +7038,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     if (L.clearGpu)
     {
         L.clearGpu = false;
+        L.sent.clear();
         vkCmdFillBuffer(cmd, kesslerBuf, 4ull * kLaunchWord0, 64ull * kLaunchCap, 0u);
         VkBufferMemoryBarrier fb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
         fb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -7325,11 +7328,18 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     std::vector<VkBufferCopy> copies;
     char *stage = static_cast<char *>(L.stageMapped);
     uint32_t nStage = 0;
+    const bool keepSent = phone::active();
     auto putRecord = [&](uint32_t slot, const GpuKepOrbit &g) {
         if (nStage >= LaunchState::kStageRecs)
             return false;
         memcpy(stage + 64ull * nStage, &g, 64);
         copies.push_back({64ull * nStage, 4ull * kLaunchWord0 + 64ull * slot, 64});
+        if (keepSent && slot < launchSlotsShared())
+        {
+            if (slot >= L.sent.size())
+                L.sent.resize((size_t)slot + 256, GpuKepOrbit{});
+            L.sent[slot] = g;
+        }
         ++nStage;
         return true;
     };
@@ -7719,6 +7729,47 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     L.profAdd(4, pt);
     if (copies.empty())
         return;
+    // A phone: 500 records are 500 copies, each a command with a barrier of its own there (117 ms in one submit of an S22). The shared
+    // slots' go as a few runs: what lies between two of them is sent again as it is (only this function writes them).
+    if (keepSent && copies.size() > 8)
+    {
+        const uint64_t base = 4ull * kLaunchWord0;
+        std::vector<VkBufferCopy> joined;
+        std::vector<uint32_t> slots;
+        for (const VkBufferCopy &c : copies)
+            if (const uint32_t s = (uint32_t)((c.dstOffset - base) / 64); s < launchSlotsShared())
+                slots.push_back(s);
+            else
+                joined.push_back(c);
+        std::sort(slots.begin(), slots.end());
+        const auto runs = [&](uint32_t gap) {
+            uint32_t at = nStage;
+            std::vector<VkBufferCopy> out;
+            for (size_t i = 0; i < slots.size();)
+            {
+                size_t j = i + 1;
+                while (j < slots.size() && slots[j] - slots[j - 1] <= gap)
+                    ++j;
+                const uint32_t n = slots[j - 1] - slots[i] + 1;
+                out.push_back({64ull * at, base + 64ull * slots[i], 64ull * n});
+                at += n;
+                i = j;
+            }
+            return at <= LaunchState::kStageRecs ? out : std::vector<VkBufferCopy>{};
+        };
+        std::vector<VkBufferCopy> r = runs(33);
+        if (r.empty())
+            r = runs(1);
+        if (!r.empty() || slots.empty())
+        {
+            for (const VkBufferCopy &c : r)
+                memcpy(stage + c.srcOffset, &L.sent[(size_t)((c.dstOffset - base) / 64)], (size_t)c.size);
+            joined.insert(joined.end(), r.begin(), r.end());
+            copies.swap(joined);
+        }
+    }
+    if (keepSent && followFlight != 0)
+        groundFlightDone_[3] = std::max(groundFlightDone_[3], (uint32_t)copies.size());
     vkCmdCopyBuffer(cmd, L.stage, kesslerBuf, (uint32_t)copies.size(), copies.data());
     VkBufferMemoryBarrier bmb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     bmb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -15547,7 +15598,7 @@ static glm::dvec3 padPointEcef(const LPad &p, double u, double v, double h)
     return (kR + p.elevM + h) * p.g + u * p.u + v * p.v;
 }
 
-void SatelliteSim::launchFillPadParams(GpuCloudParams &cp)
+void SatelliteSim::launchFillPadParams(GpuCloudParams &cp, const glm::vec3 &at)
 {
     FPROF_SCOPE("launchFillPadParams");
     cp.padInfo = glm::vec4(0.0f);
@@ -15558,8 +15609,8 @@ void SatelliteSim::launchFillPadParams(GpuCloudParams &cp)
     LaunchImpl::ensureCatalog(L);
     if (L.pads.empty())
         return;
-    // The observer's ENU basis exactly as the shaders build it, from its SEA-LEVEL point (as fillSolarSites).
-    const glm::dvec3 up = glm::normalize(glm::dvec3(obsDir));
+    // The ENU basis of `at` (obsDir, or the end of a phone's flight) exactly as the shaders build it, from its SEA-LEVEL point (as fillSolarSites).
+    const glm::dvec3 up = glm::normalize(glm::dvec3(at));
     const glm::dvec3 ex = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), up));
     const glm::dvec3 ey = glm::cross(up, ex);
     auto toEnu = [&](const glm::dvec3 &v) { return glm::dvec3(glm::dot(v, ex), glm::dot(v, ey), glm::dot(v, up)); };

@@ -3425,6 +3425,7 @@ private:
     // last frame's (followBasis*).
     bool       followFlightLine = false;
     glm::dvec3 followFlightTarget0{0.0};
+    glm::dvec3 followFlightTo{0.0};         // where this frame's flight ends (ECEF)
     // Review 24: the line is the OBSERVER'S line of sight to the satellite (the parked ground observer to the satellite,
     // re-aimed every frame), so a flare the observer sees stays in view all the way in and out. Set on a flight's
     // first update (followFlightInit): the starting distance along it and the start's offset from it (faded out).
@@ -4344,8 +4345,8 @@ private:
     // wantNight: the Sun above 10 / below -8 degrees there; vehicle: an id filter.
     bool launchGoToShipLanding(double leadS, double distM, double azDeg, double heightM, int dayNight,
                                const std::string &vehicle, std::string &msg);
-    void launchFillPadParams(GpuCloudParams &cp); // the UBO's pad block (nearest kMaxPadsGpu)
-    void weatherFillSeaParams(GpuCloudParams &cp); // the UBO's cyclones-at-sea block (SatelliteSimWeather.cpp)
+    void launchFillPadParams(GpuCloudParams &cp, const glm::vec3 &at); // the UBO's pad block (nearest kMaxPadsGpu)
+    void weatherFillSeaParams(GpuCloudParams &cp, const glm::vec3 &at); // the UBO's cyclones-at-sea block (SatelliteSimWeather.cpp)
     void launchFillPadLights(); // their floodlights / beacons as point sprites (kFireBuf)
     nlohmann::json launchPadsJson() const;
     bool launchGoToPad(const std::string &site, double distM, double azDeg, double heightM, std::string &msg);
@@ -6114,6 +6115,28 @@ private:
     } phoneShort_;
     static constexpr uint32_t kGroundPiece = 2048, kGroundMost = 8192; // groups of 8 x 8 texels: an eighth of a level, half of one
     int tcBuild_ = -1, tcBuildRows_ = 0;    // the level a phone is baking whole, over some frames, and how far it is
+    // A flight to a satellite or home on a phone (SatelliteSimTerrainClip.cpp, groundInFlight; web/MOBILE.md, "The ground during a
+    // flight"): Leaving = what is there is drawn, nothing is baked or uploaded for it; Ahead = all of it for the place of arrival.
+    enum class GroundFlight { None, Leaving, Ahead };
+    bool groundFlightOn_ = true;            // `gpu flight on|off`
+    GroundFlight groundFlight_ = GroundFlight::None;
+    double tcFlightT_ = 0.0;                // the flight's time a frame ago
+    struct GroundSpot { glm::dvec3 up{0.0, 0.0, 1.0}; float height = 0.0f, terrain = 0.0f, lat = 0.0f, lon = 0.0f; };
+    GroundSpot groundSpot_;                 // what the ground is made for: the eye's place, or a flight's end
+    GroundFlight groundInFlight(const glm::dvec3 &eye);
+    void fillTerrainAnchor(GpuCloudParams &cp, const glm::vec3 &at) const;
+    // Uploads a frame. Ahead: a few heights; of the pictures and the streets one on the way home, none to a satellite (nothing of them
+    // is seen from there before the first seconds after the landing bring them).
+    int groundTiles(int most, bool picture) const
+    {
+        return groundFlight_ == GroundFlight::None ? most : groundFlight_ == GroundFlight::Leaving ? 0 : !picture ? 2 : followFlight == 2 ? 1 : 0;
+    }
+    // The bakes ahead read the numbers of the flight's end instead of the eye's: a set of their own (TdClip and CloudParams).
+    VkDescriptorSet tcBakeSetAhead = VK_NULL_HANDLE;
+    VkBuffer tcAheadBuf[2] = {};
+    VmaAllocation tcAheadMem[2] = {};
+    void *tcAheadMapped[2] = {};
+    uint32_t groundFlightDone_[4] = {};     // state.terrain_clip.flight: frames of flights, pieces and tiles in them, the most copies of launch records in one
     glm::dvec3 phoneEyeWas_{0.0};           // for the recorder (phoneSayWhere)
     double phoneEyeAt_ = 0.0;
     bool phoneGround() const;

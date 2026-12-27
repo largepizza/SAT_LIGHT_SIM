@@ -671,20 +671,32 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
     const double lat = std::asin(std::clamp(up.z, -1.0, 1.0));
     const bool on = streetsActive() && std::abs(lat) < 1.4835;
     u.stPar = glm::vec4(on ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
-    const double agl = std::max((double)obsHeightOffset - (double)obsTerrainH, 2.0);
+    const double agl = std::max((double)groundSpot_.height - (double)groundSpot_.terrain, 2.0);
     // Dusk or night somewhere in sight: the visible ground reaches acos(R / (R + h)) from here.
     const double sunAlt = std::asin(std::clamp((double)sunDirENU.w, -1.0, 1.0));
-    const bool dusk = sunAlt - std::acos(6371000.0 / (6371000.0 + std::max((double)obsHeightOffset, 0.0))) < glm::radians(6.0);
+    const bool dusk = sunAlt - std::acos(6371000.0 / (6371000.0 + std::max((double)groundSpot_.height, 0.0))) < glm::radians(6.0);
     const double nowT = glfwGetTime();
     const int more = stLastT > 0.0 && nowT - stLastT > 0.2 && !phoneGround() ? 4 : 1;
     stLastT = nowT;
+    stNearX = (int)std::lround((double)(giWinX[0] + u.giPx[0].x / (float)kTile)) - kStNearTiles / 2;
+    stNearY = (int)std::lround((double)(giWinY[0] + u.giPx[0].y / (float)kTile)) - kStNearTiles / 2;
+    const auto late = [&](const StTile &t) {     // (as updateTerrainStream's)
+        const int j = (t.id & 1023) / 64;
+        const bool near = j == kStLayers;
+        const int n = near ? kStNearTiles : kGiTiles, wx = near ? stNearX : giWinX[2 * j], wy = near ? stNearY : giWinY[2 * j];
+        const StSlot &s = stSlots[j][(t.id & 1023) % 64];
+        return groundFlight_ == GroundFlight::Ahead && (s.want != t.id || !t.ok || s.wantX < wx || s.wantX >= wx + n || s.wantY < wy || s.wantY >= wy + n);
+    };
+    const bool ups = groundTiles(1, true) > 0;
+    int most = groundTiles(kUploadsPerFrame * more, true);
     std::vector<StTile> got;
     {
         std::lock_guard<std::mutex> lk(tsMutex);
-        while (!stOut.empty() && got.size() < (size_t)kUploadsPerFrame * more)
+        while (!stOut.empty() && most > 0)
         {
             got.push_back(std::move(stOut.front()));
             stOut.pop_front();
+            most -= late(got.back()) ? 0 : 1;
         }
     }
     bool openL = false, openN = false;
@@ -704,12 +716,14 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
         }
         if (t.wait < 0) stPatience.came(t.id, kStSerials);
         if (s.want != t.id) continue;       // the window moved on, and this slot asked for another tile since
+        const bool gone = late(t);
         s.want = -1;
         if (!t.ok)
         {
             s.failed(nowT, t.wait >= 0 ? stPatience.until : nowT + 20.0, stPatience.answers);
             continue;
         }
+        if (gone) continue;
         s.fails = 0;
         s.x = s.wantX, s.y = s.wantY;
         s.ready = true;
@@ -740,8 +754,6 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
 
     // What is there, and what to ask for: the coarse layers first (the finer ones take their light from them), then near before
     // far; the light's only near dusk and at night, the asphalt's only where a pixel is finer than the pictures.
-    stNearX = (int)std::lround((double)(giWinX[0] + u.giPx[0].x / (float)kTile)) - kStNearTiles / 2;
-    stNearY = (int)std::lround((double)(giWinY[0] + u.giPx[0].y / (float)kTile)) - kStNearTiles / 2;
     const double pixA = glm::radians((double)camera.fovYDeg) / std::max(1u, ctx.swapExtent.height);
     struct Cand { double key; int j, x, y; };
     std::vector<Cand> want;
@@ -752,7 +764,7 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
         const int k = near ? 0 : 2 * j, tiles = near ? kStNearTiles : kGiTiles, n = 1 << (kGiZoomMax - k);
         const int wx = near ? stNearX : giWinX[k], wy = near ? stNearY : giWinY[k];
         const double m = (double)u.giPx[k].w;
-        const bool ask = on && speed < 1.5 * kTile * m && (near ? agl * pixA < 4.0 : dusk && (j == kStLayers - 1 || agl * pixA < 4.0 * m));
+        const bool ask = on && ups && speed < 1.5 * kTile * m && (near ? agl * pixA < 4.0 : dusk && (j == kStLayers - 1 || agl * pixA < 4.0 * m));
         uint64_t mask = 0;
         for (int b = 0; b < tiles; ++b)
             for (int a = 0; a < tiles; ++a)
@@ -794,7 +806,7 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
         }
     }
     // The gain of one layer a frame, the coarsest whose tiles, window or parent changed.
-    if (!on) return;
+    if (!on || groundFlight_ != GroundFlight::None) return;     // (a flight's end has them within the next frames)
     for (int j = kStLayers - 1; j >= 0; --j)
     {
         const int k = 2 * j;
