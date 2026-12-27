@@ -1248,6 +1248,9 @@ after a flight down. Two causes that a still view does not show, both off with `
   goal, a third of that else; in the corners that is up to three times as much. In motion one pixel anywhere: `phoneSatWay` takes the most one can go meanwhile
   anywhere in the picture and 0.1 rad round it: how near the shell they fly in is along each ray, and what an angle is worth there (three times as much in the corners of a 60 degree picture as in its middle).
   `gpu short check=<n>` measures it, for each n-th satellite in the picture of every rested frame: the place it is drawn at against its orbit at the frame's own time (`satellites.rest_check`).
+- **None may be missing.** The list leaves out what stands behind the Earth. When the eye climbs or flies high up, satellites come over the Earth's edge from one frame to the next, and a rested frame did not have
+  them: 550 a frame at 3,700 km climbing 12 km a frame, 1,600 at 10,400 km climbing 22, some hardly dimmed by the air. So the satellites rest only while no line of sight can have risen 2 km over the edge since the list was made
+  (`phoneRimWay`: the eye's way across that line and the satellite's own). What comes up below 2 km the air dims by 8 magnitudes. Climbs and flights from 700 km up therefore hardly rest any more; standing and turning do.
 - Measured 2026-12-27 (`check=4`, frames of 0.06 s at 1x; still, turning, climbing, flying, both; 36 to 10,000 km), in pixels of a picture 1,080 on its short side: 2.3 at most from 36 km looking up, 1.4 at
   150 km, 0.7 at 2,500, 0.6 from 3,500 to 7,000, 0.3 at 10,000; at 700 km and at 5 min/s they never rest. In pictures of one instant with and without rests, 0.1 in the middle of the satellites, and the
   1,985 lamps from 36 km as near to each other as two pictures without. (From 700 km up the lamps are the ground's, not the list's.) Such pictures have to be a multiple of 16 frames apart: the sky's

@@ -5708,12 +5708,15 @@ private:
     double phoneSatRoom() const;
     int phoneRestMost(double simDt, float pixel) const;
     double phoneSatWay(double simDt) const;
+    double phoneRimWay(double age, const glm::dvec3 &went) const;
     void phoneRestCheck(double t); // `gpu short check=1`
     struct PhoneRestCheck
     {
         int    every = 0;            // looks at each n-th satellite (0: off)
         double listT = 0.0;          // when the list was made (s, J2000), and the directions its places are in
-        glm::dmat3 enu{1.0};
+        glm::dmat3 enu{1.0}, view{1.0};
+        uint64_t out[3] = {};        // satellites in the picture that the list left out: outside its margin (pictureHas), behind the Earth's edge; those of them the air dims by less than 8 mag
+        double outExt = 99.0;        // ... the least it dims one of these behind the edge now, mag
         uint32_t frames = 0;         // rested frames looked at, satellites in their pictures, those over half a pixel, one, three
         uint64_t seen = 0, over[3] = {};
         double most = 0.0, mostRange = 0.0, mostR = 0.0; // the worst (pixels of a picture 1,080 on its short side), its distance (m), its place in the picture (tan)
