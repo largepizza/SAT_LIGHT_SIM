@@ -219,6 +219,20 @@ Location- and context-aware ambience on its own bus under the music (Settings �
   `voiceSynth()` is null until then, and `Ambience` resolves the synth's parameter indices once it is up). Made on the
   main thread it was a 5-50 ms hitch each time (~50 ms of the first frame). `renderWav` and `clearAmbience` wait for
   voices still being made, so an offline recording hears every voice asked for before it.
+- **In a browser the page's thread neither mixes nor reads** (2026-12-27, `src/WebSound.h`, `web/vkwgpu/sound.cpp`, `web/page/sound.js`;
+  the owner on an S22: "incredibly choppy"). *The cause, measured:* miniaudio's device there is a ScriptProcessorNode of 2048 frames (43 ms)
+  whose callback runs on the page's thread, which is the app's. Late, it is not silent: Chrome plays its two old buffers again. With frames of
+  100-280 ms and one of 700 every 10 s, 37 % of 111 s were such replays (484 of them). *And a second one behind it:* a read of an open file is a call
+  to the page's thread. Decoding ran on a worker, but every 16 KB of an MP3 waited for a frame: with the first cause mended and this one left,
+  the first track (3.4 MB, scanned whole for its length) had not begun after 50 s. *Now:* the engine has no device; a thread mixes 480 frames at a
+  time into a ring, 100 ms ahead (a phone 200; half as much again whenever it ran dry, slowly less when far more than half was never needed),
+  and an AudioWorklet plays it. Files lie whole in memory (compressed: 1-8 MB each; the page's own copy goes when the file is closed). A track is
+  fetched and opened by a worker and starts when it is there (`adoptTrack`), but the start of the program and Replay Intro wait for it (`cued`): the
+  intro is cut to it. The two stems start that much further ahead (`startSynced`): the mixer catches up in bursts. Result under the same load: no
+  gap and no replay, also with every core taken; five minutes with places and tracks changing, the same. Mixing costs 9-17 ms a second of sound, on a
+  worker; it was 40-78 ms of the page's own thread (slowed 4 x for the test, so about 10-20). A hidden page fades out and its context stops; the
+  music goes on from there. While a video records it plays on. Test it with `web/tools/sound_probe.js` (web/README.md, "Test"); `audio state` ->
+  `output`, and the log's `sound:` line every 60 s (10 s after a gap), count the gaps.
 - **Levels.** At level 1, gain 1 and the default bus volume every synth kind measures ≈ −24 LUFS
   (`ambience_solos.satcmd`); samples are normalised to −24 LUFS. The table's gains then set the mix
   so each tour stop totals ≈ 10 dB under the music (≈ −35 against its ≈ −25 LUFS). No tonal
