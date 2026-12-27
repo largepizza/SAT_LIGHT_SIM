@@ -75,6 +75,8 @@ Location- and context-aware ambience on its own bus under the music (Settings â†
   `rain` (group water) plays synth `rain`: a band-passed hiss, a low rumble for heavy rain and a Poisson
   stream of drop ticks (each its own resonance, level and pan), all scaled by `intensity`. Not yet
   loudness-calibrated against the -24 LUFS convention.
+  **A phone** has no such pass: the raw rate is `phoneRain_.rate` (the drawn storms' and cloud map's rain at the eye, one probe point) times the
+  liquid share, and its storms' flashes call `phoneThunder` (web/MOBILE.md "The rain"). Everything after the raw value is shared.
   **Gusts (2026-10-23):** drivers `gust` (the gust fronts' envelope the rain and snow particles are blown by,
   SatelliteSimRain.cpp `surfaceWindAt`: 0 calm .. ~1.5), `surface_wind` (its speed / 15 m/s) and `rain_driven` (the
   rain rate pushed up to +60% by a gust; the rain layer's `intensity` reads it). Layer `wind_gust` (synth `wind`,

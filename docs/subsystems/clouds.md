@@ -705,6 +705,8 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   `cv2PillarOptics` gives nothing for a source above ~25 deg, so beams make no pillar; a real light PILLAR from a
   beam's ground spot (plates reflecting the lit snow below) would need the spots as light sources in the fog/snow
   march — not built.
+  **A phone's** are a shader pair of their own (`phone_rain.vert/.frag`, web/MOBILE.md "The rain"): four boxes, the rate and the light from a
+  one-point probe in place of the lightning pass's output. The shaders above are not used there.
 - **Per-layer scales (pass 10):** the shape period ("Shape period (m) - low cloud") no longer sets the
   cirrus fibres (`cv2CirrusPeriodM`, "Cirrus period") or the altocumulus (`anchorMid`, "Mid layer
   period"); the mid layer has its own density (`atmo.z`) and the anvils only "Anvils" (neither reads

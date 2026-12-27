@@ -57,6 +57,17 @@ vec4 pstAnvil(int i, vec3 p, float fray, out float h)
     float t = d.x * mix(0.25, 1.0, u * u);
     return vec4(u, (h - (c.w - t)) / t, l - 1.5 * r, c.w - t);
 }
+// How far p stands under a tower's foot, 0..1: there the sky's light and the open country's are gone too, not the Sun's alone.
+float pstUnder(vec3 p)
+{
+    float u = 0.0;
+    for (int i = 0; i < pst.n.x; ++i) {
+        vec3  q = p - pst.ta[i].xyz;
+        float z = dot(q, pst.tb[i].xyz);
+        u = max(u, (1.0 - smoothstep(0.75, 1.4, length(q - pst.tb[i].xyz * z) / pst.ta[i].w)) * (1.0 - smoothstep(0.0, 1500.0, z - pst.tb[i].w)) * pst.te[i].y);
+    }
+    return u;
+}
 // How deep the storms stand in the light's way from p toward dir (optical depth), without their lobes.
 float pstShade(vec3 p, vec3 dir)
 {
