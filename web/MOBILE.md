@@ -527,6 +527,9 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **Not there**: storms and cyclones as such (a thunderstorm is a tall cumulus), rain, fog, lightning.
 - **Known faults of the look**: scattered small cumuli are missing or stand in clumps (the desktop's come from its 3D lobes on columns just short of the
   edge; raising the margin instead fills whole decks), and inside a deck's top the picture is paler and softer than the desktop's.
+- **With the light beams on as well**: a far cloud stands as a dark spot before a site's lit air. `phone_cloud_draw.frag` hides everything behind and before the
+  cloud alike, also the beams' light between it and the eye (`phone_shafts`, in `cloudMarchTargetA`'s colour). Nor does a cloud dim the beam below it yet
+  (`PHONE_BEAM_CLOUDS` is not set).
 
 ## Where a frame's time goes
 
