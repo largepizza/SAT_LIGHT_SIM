@@ -17,6 +17,7 @@
 #include <chrono>
 #include "SatelliteSim.h"
 #include "Launches.h"
+#include "SatelliteSimPhonePlumes.h"
 #include "Nlc.h"
 #include "../Log.h"
 #include "../Paths.h"
@@ -1149,6 +1150,8 @@ void SatelliteSim::launchInitBlock(bool keepPlanes)
     {
         FPROF_SCOPE("launch.initBlock.parcelJobs");
         L.parcelJobs.clear(); // (waits for plume builds in flight: their batches go)
+        if (phonePlumes_)
+            phonePlumes_->trails.clear();
         L.parcelJobSeen.clear();
     }
     // (2026-10-21) A Kessler restart keeps the planes, their sites and the candidates / rival day index: they are
@@ -5371,6 +5374,73 @@ static void buildParcels(const SatelliteSim::LaunchState &L, LBatch &B)
     }
 }
 
+// A phone's plumes (SatelliteSimPhonePlumes.cpp): this launch's trail, made once on a worker, and where its engines were in the last seconds.
+static void phonePlume(SatelliteSim &s, SatelliteSim::LaunchState &L, const LBatch &B, uint64_t key, double tau, const glm::dvec3 &padEci,
+                       const glm::dvec3 &eyeEci, double t)
+{
+    using PP = SatelliteSim::PhonePlumes;
+    constexpr double kGone = 3700.0; // the longest a parcel lasts (kPlumeAgeHigh), and some
+    PP &p = *s.phonePlumes_;
+    if (tau < -60.0 || tau > B.t2 + kGone)
+        return;
+    const auto c0 = std::chrono::steady_clock::now();
+    const double eyeAlt = glm::length(eyeEci) - kR;
+    double range = glm::length(padEci - eyeEci);
+    glm::dvec3 P;
+    if (rocketPos(L, B, 1, std::min(tau, B.t2), P))
+        range = std::min(range, glm::length(P - eyeEci));
+    PP::Trail *T = nullptr;
+    const auto it = p.trails.find(key);
+    if (it != p.trails.end())
+        T = &it->second;
+    if (range > 4.5e6 + 2.0 * eyeAlt)
+        return;
+    if (!T || T->growth != s.launchPlumeGrowth || T->dispersal != s.launchPlumeDispersal)
+    {
+        int jobs = 0;
+        for (const auto &[k, o] : p.trails)
+            jobs += o.job.valid();
+        const bool fast = !s.timePaused && kTimeScales[s.timeScaleIdx] > 3600.0f;
+        if (jobs < 2 && !fast && !(T && T->job.valid()) && (T || p.trails.size() < 12))
+        {
+            T = &p.trails[key];
+            T->growth = s.launchPlumeGrowth, T->dispersal = s.launchPlumeDispersal;
+            LBatch Bc = B;
+            Bc.parcels = {};
+            Bc.plumeGrow = T->growth, Bc.plumeDisp = T->dispersal;
+            const SatelliteSim::LaunchState *Lc = &L;
+            T->job = std::async(std::launch::async, [Lc, Bc = std::move(Bc)]() mutable {
+                buildParcels(*Lc, Bc);
+                return PhoneTrail::from(Bc.parcels);
+            });
+        }
+    }
+    if (!T)
+        return;
+    T->seen = p.frame;
+    if (T->job.valid() && T->job.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    {
+        T->appear = T->ready || tau < 2.0 ? 1.0f : 0.0f; // (one that is late eases in)
+        T->t = T->job.get();
+        T->ready = true;
+    }
+    if (T->ready && tau >= 0.0 && !T->t.parcels.empty())
+    {
+        T->appear = std::min(1.0f, T->appear + 1.0f / 20.0f);
+        const launch::Vehicle &vh = L.cat.vehicles[B.veh];
+        PP::View v{};
+        v.trail = T, v.tau = tau, v.t2 = B.t2, v.range = range, v.seed = B.seed;
+        v.streaks = s.launchStreakCount >= 0.5f ? std::min((int)std::lround(s.launchStreakCount), 12) : (vh.upperEngines > 1 ? std::min(vh.upperEngines, 8) : 4);
+        v.stage = tau < vh.t1 ? 0 : tau < B.t2 ? 1 : -1;
+        if (v.stage >= 0)
+            for (int i = 0; i < PP::kYoung; ++i)
+                v.nozzle[i] = rocketEcef(L, B, v.stage, std::max(tau - PP::kYoungAge[i], 0.0), v.nozzleOk[i]);
+        v.rocket = v.nozzle[0];
+        p.views.push_back(v);
+    }
+    p.visitMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
+}
+
 // ── Crew spacecraft (2026-10-20, issue 20261020_214759) ────────────────────────────────────────────────────────
 // After separation the spacecraft is its own object: a pure function of t built per batch (buildCrew), drawn and
 // listed as a transient (kind 8) by launchFillVisuals, docked to its station's port (the station model's
@@ -7966,6 +8036,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
     } profEnd{L, pt};
     L.nRockets = L.nPlumes = L.nReentries = 0;
     L.nFairings = 0;
+    phonePlumesBegin();
     L.plumeDbg.clear();
     L.plumeGrpDbg.assign(L.visList.size(), LaunchState::PlumeGrpDbg{});
     L.plasmaDbg.clear();
@@ -9021,6 +9092,11 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                     g.cone = coneOf(ce, 5.5 * gA);
                 }
             }
+        }
+        if (phonePlumesOn())
+        {
+            LaunchImpl::phonePlume(*this, L, B, L.visList[li].first, tau, ecefToEci(B.G0, t) * kR, eye, t);
+            continue;
         }
         // Plumes: built (once) only for launches that can be seen from here, and not past 1 h/s of warp (a plume lasts
         // about an hour: building one costs a few ms, and at a day a second a dozen launches pass each second).
