@@ -5717,6 +5717,7 @@ private:
     // Prototypes: the View page's switches, off by default (settings phone.proto_*, env SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams).
     // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
     bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false;
+    int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits
     // The ones that do something: only they have a switch (1 plumes, 2 clouds, 4 beams), and with none there is no "Prototypes" on the View page.
     static constexpr uint32_t kPhoneProtoReady = 7u;
     void phoneProtoStart();          // after the settings load: the env, or all off where the last visit lost the graphics
@@ -5846,7 +5847,8 @@ private:
             int layer = 0;
             bool ok = false;
         } level[5] = {{}, {.layer = 1}, {.layer = 2}, {.layer = 3}, {.layer = 4}}, next;
-        int job = -1, piece = 0, spare = 5;
+        int job = -1, piece = 0, spare = 5, calm = 99; // calm: frames since the view last moved
+        bool moving = false, behind = false, blank = false; // behind: a map is missing or long out of date; blank: after a jump, the picture without a cloud is made
         double prevT = 0.0, prevDt = 0.0; // the last frame's moment and what it was after the one before
         bool shown = false;               // they have been in the picture since they were made
         float fade = -1.0f; // a finished map's share while it takes the old one's place (< 0: none)

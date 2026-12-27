@@ -495,7 +495,7 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **The same weather.** Cover, base, top and kind of every column come from the desktop's weather map through the desktop's own column function
   (`cv2FarColumn`, `CV2_FAR_MARGIN` for its margin and thickness), so a cloud stands where the desktop's does at the same time and place.
 - **The maps** (`phone_cloud_map.comp`): five levels round the eye, 512 x 512 texels of 128 m to 32 km, equal-area, in the frame that drifts with the
-  weather: they stand still in the clouds. At most one piece (an eighth of a level) or one light pass (`phone_cloud_shade.comp`: what comes through toward the
+  weather: they stand still in the clouds. A piece is 32 rows of a level, 8 of the two coarsest (`mapRows`: whole eighths of those took an S22 38 ms). At most one piece (two while a map is missing or long out of date) or one light pass (`phone_cloud_shade.comp`: what comes through toward the
   Sun at four heights of each column) a frame, in a submit of its own. A level is baked into a spare layer when the eye has moved by
   7.5% of its window or the weather has aged, and **fades in over 12 frames by dither** (`pcl.fade`): swapped at once it jumps at 60x. Neighbouring
   levels mix over the outer 40% of a window; every level cuts the cover at one edge (`subPix` 0) or the border shows from orbit. The two coarsest (texels of 8 and 32 km) read four places a texel at a footprint of
@@ -505,11 +505,18 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   scattered cumulus. It (`recordWeatherEvolution`) is baked for a phone a quarter of a face a frame at most and no more often than a minute of sim time,
   whatever the clock's speed. After a jump all six faces at once, four submits each; a map made before that is made again (`phoneWx_.rev`).
 - **A jump** (over an hour from one frame to the next and not as part of a fast clock, `phoneCloudsJump`; or 200 km): all maps go at once and the sky is
-  clear until the five new ones are there (some 15 frames, four pieces each), then the clouds fade in. Replaced one by one, two weathers stand side by side
+  clear until the new ones are there that the eye can see to (`need`: near the ground three of the five, some 20 frames of three pieces; the others follow under the clouds), then the clouds fade in.
+  Meanwhile neither the march nor the resolve runs (`blank`). Replaced one by one, two weathers stand side by side
   with a straight border. The passes go on meanwhile without a cloud: the points of light would keep the old one before them.
 - **The march** (`phone_cloud_march.comp`): at most 54,000 rays a frame whatever the screen (`kMarchRays`), in five bands, a submit each. One ray for each 2 x 2 texels of the
   resolved picture. A walk in four states (outside, near, closing in on an edge, inside), at most 96 turns, one density a turn; nothing is read where the lobes cannot
   carry the cloud that far. The lobes and turrets are a short copy of `cv2FieldLow`'s (`body()`); change both.
+- **While the view moves** (over 0.9 march texels between two frames by turn or by flight, until 6 frames under 0.4: a slow device's steps are the large ones, so it is that
+  device that saves) the march takes every fourth texel, rows two apart (`pclMarchedX`), another part each frame: each cell of each texel once in 16 frames. The resolve
+  counts one of them in each of five rows, with a wide mean (a narrow one shows the pattern as dots in new sky) and holds the past to them by a third only (five that agree by
+  chance cut squares into broken cloud). Two submits of the march in place of five. After a jump of the view (60 texels) and in a view that stands every ray is taken again. Longer strides in place
+  of fewer rays were worse at a tenth of the gain: another cover while the view moves. A 3070 Ti says little here: its march is as long as its longest ray (0.35 ms to 0.21).
+  `phone.clouds_motion` (a setting without a row): 1 fewer rays, 2 fewer submits; 3 as shipped, 0 the old way.
 - **The frames joined** (`phone_cloud_resolve.comp`): the past picture at the place its cloud had, by the cloud's distance, kept within the new samples' range.
   New sky at the edge of a turn starts from the mean of the rays round it.
 - **What they hide**: `phone_cloud_occl.comp` writes the two images every point of light already reads (`cloudMarchTargetA`'s alpha and `B`), so stars, satellites,
@@ -524,7 +531,11 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   frame. While the exposure still moves (some 50 frames after a jump of the view) a still view does not keep its sky, 0.03 - 0.05 ms more. Without the cap the same work reads 1.6 times as long: compare only capped runs with capped runs. In PC Chrome
   nearly every dispatch is under 5 ms, some 3 of them the measuring. Memory 64 MB of images, some 84 in the browser with the noises it does not
   load otherwise.
+- **On the S22** (2026-12-27, before the moving view had its own march; off to on, 25% scale): still, ground 33.5 to 35.9 ms a frame, 2.5 km up 33.5 to 40.6, 500 km 33.6 to 39.7 - 42.8; turning
+  15 degrees a second 2.5 km up 33.5 to 66.4 - 67.0 (GPU 34 to 63 - 65).
 - **Not there**: storms and cyclones as such (a thunderstorm is a tall cumulus), rain, fog, lightning.
+- **A cloud hides a beam in front of it**: the beams' light (`phone_shafts.frag`) is in the background when the clouds are drawn over it, with no distance of its own. It needs an image
+  for the light before the cloud (each shaft cut at the cloud's distance, `cloudB.x`, and added after `phone_cloud_draw.frag`): not made.
 - **Known faults of the look**: scattered small cumuli are missing or stand in clumps (the desktop's come from its 3D lobes on columns just short of the
   edge; raising the margin instead fills whole decks), and inside a deck's top the picture is paler and softer than the desktop's.
 - **With the light beams on as well**: a far cloud stands as a dark spot before a site's lit air. `phone_cloud_draw.frag` hides everything behind and before the

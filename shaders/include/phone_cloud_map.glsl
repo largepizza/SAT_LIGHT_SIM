@@ -30,8 +30,10 @@ layout(std140, set = PCL_SET, binding = PCL_B0) uniform PhoneClouds {
     vec4 lay[5];                // x the image layer a level is in now (a sixth is being baked)
     vec4 fx, fy, fz;            // a level's new map while it fades in: as lx, ly, lz
     vec4 fade;                  // x that level, y its image layer, z the new map's share (0 none)
-    vec4 look;                  // x extinction (1/m) of a sheet, y of a cumulus
+    vec4 look;                  // x extinction (1/m) of a sheet, y of a cumulus; w which of its texels the march takes (pclMarchedX)
 } pcl;
+// While the view moves the march takes every fourth of its texels, the rows shifted by two against each other: the first of them in the row y (look.w 1 .. 4; 0: all are taken).
+int pclMarchedX(int y) { return (int(pcl.look.w + 0.5) - 1 + 2 * y) & 3; }
 #ifndef PCL_UBO_ONLY
 layout(set = PCL_SET, binding = PCL_B0 + 1) uniform sampler2DArray pclCol;
 #endif

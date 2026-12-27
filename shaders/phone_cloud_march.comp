@@ -115,6 +115,7 @@ float finer(vec3 q, float fp, float tx, float cv)
 void main()
 {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy) + pc.at.xy;
+    if (pcl.look.w > 0.5) px.x = 4 * px.x + pclMarchedX(px.y);
     ivec2 sz = ivec2(pcl.size.xy);
     if (px.x >= sz.x || px.y >= sz.y) return;
     vec2  ndc = (vec2(px) + (pcl.jit.xy + 0.5) * 0.5) / pcl.size.xy * 2.0 - 1.0;
