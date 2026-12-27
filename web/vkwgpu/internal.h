@@ -6,6 +6,7 @@
 #include <cstring>
 #include <deque>
 
+extern int vkwOldClock;                  // the clock's way before, to compare (platform.cpp)
 namespace vkw
 {
 struct Caps
@@ -29,6 +30,7 @@ extern "C" void vkw_sleep(double ms);    // let the page run until vkw_wake, or 
 extern "C" void vkw_wake(int idle);      // from a callback: main() may look again; idle: the GPU has nothing left
 extern "C" double vkw_suspended_ms(void);
 extern "C" void vkw_thread(double *slept, double *woke, double *asleep);
+extern "C" void vkw_thread_at(double **slept, double **woke);
 extern "C" int vkw_gpu_mb(void);
 WGPUStringView sv(const char *s);
 WGPUStringView sv(const std::string &s);
@@ -77,6 +79,8 @@ extern int readbacksPending;
 // of the largest size it was asked for. uploaded: bytes since the graphics card was last seen idle (vkQueueWaitIdle).
 void putBuffer(WGPUBuffer b, uint64_t at, const void *p, uint64_t n);
 void putTexture(WGPUTexelCopyTextureInfo t, const uint8_t *p, uint64_t n, const WGPUTexelCopyBufferLayout &l, const WGPUExtent3D &ex, uint32_t block);
+void settle();                      // hands over the submits that are finished and still held: before anything that must come after them
+void land();                        // before a view, a group or a buffer is let go while commands are recorded
 extern uint64_t uploaded;
 bool light();                       // a phone, or a safe start (web/page/boot.js): little memory
 } // namespace vkw

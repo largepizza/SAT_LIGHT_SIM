@@ -1,6 +1,7 @@
 // The app's thread is the browser's main thread, which must not block: a wait suspends the WebAssembly stack (JSPI) and
 // lets the page run. Only main()'s own stack can suspend; an event handler that runs meanwhile spins instead.
 #include <unistd.h>
+#include <time.h>
 #include <new>
 #include <emscripten/em_js.h>
 #include <emscripten/proxying.h>
@@ -11,6 +12,8 @@
 #include <cerrno>
 #include <cstdarg>
 #include <cstdint>
+#include <cstring>
+#include <cstdlib>
 
 EM_JS_DEPS(vkw_platform, "$webFiles");
 EM_ASYNC_JS(void, vkw_yield_js, (), {
@@ -85,10 +88,22 @@ extern "C" void vkw_thread(double *slept, double *woke, double *asleep)
 {
     *slept = sleptAt, *woke = wokeAt, *asleep = sleptMs + (suspended ? emscripten_get_now() - sleptAt : 0);
 }
+extern "C" void vkw_thread_at(double **slept, double **woke) { *slept = &sleptAt, *woke = &wokeAt; }
 extern "C" double vkw_suspended_ms() { const double ms = suspendedMs; suspendedMs = 0; return ms; }
 extern "C" void vkw_sleep(double ms) { Suspend s; vkw_sleep_js(ms); }
 extern "C" void vkw_wake(int idle) { vkw_wake_js(idle); }
 extern "C" void vkw_yield() { Suspend s; vkw_yield_js(); }
+// The steady clock of the C++ library: straight from the page's, not through the system's call with its two 64-bit numbers (as BigInts).
+extern "C" int __real_clock_gettime(clockid_t id, struct timespec *t);
+int vkwOldClock = -1;      // 1: the way before, to compare (stream.h, oldWays)
+extern "C" int __wrap_clock_gettime(clockid_t id, struct timespec *t)
+{
+    if (vkwOldClock < 0) { const char *o = getenv("VKWGPU_OLD"); vkwOldClock = o && (strstr(o, "clock") || strstr(o, "all")); }
+    if (id != CLOCK_MONOTONIC || vkwOldClock) return __real_clock_gettime(id, t);
+    const double ms = emscripten_get_now(), s = __builtin_floor(ms * 1e-3);
+    t->tv_sec = (time_t)s, t->tv_nsec = std::clamp((long)((ms - s * 1e3) * 1e6), 0l, 999999999l);
+    return 0;
+}
 static double paceMs = 0;
 extern "C" void vkw_frame_interval(double ms) { paceMs = ms; }
 EM_JS(void, vkw_align_js, (int on), { Module.vkwAlign = !!on; });
