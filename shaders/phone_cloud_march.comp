@@ -313,6 +313,8 @@ void main()
     // ── The storm on this ray, before or behind them ──
     if (stA.w < 0.999) {
         vec3  D = mix(haze, skyAgX(stA.rgb), airT(stB.x, stB.y)) * (1.0 - stA.w);
+        // (by night the towns light the air before it, which neither term knows: else a blue-green storm under an amber sky)
+        D = mix(vec3(1.1, 1.0, 0.82) * dot(D, vec3(0.2126, 0.7152, 0.0722)), D, smoothstep(-0.13, -0.04, pcl.sun.z));
         float front = wSum > 1e-5 ? smoothstep(-1.0, 1.0, (tC - stB.x) / (400.0 + 0.04 * stB.x)) : 1.0;
         C  = D * mix(T, 1.0, front) + C * mix(1.0, stA.w, front);
         tC = (tC * (1.0 - T) + stB.x * (1.0 - stA.w)) / max(2.0 - T - stA.w, 1e-3);
