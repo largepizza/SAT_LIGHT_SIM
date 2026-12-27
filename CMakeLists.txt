@@ -517,6 +517,17 @@ set(PHONE_STORMS_SPV "${SHADER_OUT_DIR}/phone_cloud_march_storms.comp.spv")
 sat_add_shader(${PHONE_STORMS_SPV} "${SHADER_SRC_DIR}/phone_cloud_march.comp" "Compiling shader: phone_cloud_march.comp (PHONE_STORMS variant)"
                DEFINES -DPHONE_STORMS)
 list(APPEND SPV_FILES ${PHONE_STORMS_SPV})
+# -DOFX_TILE, -DLAY_SMALL: a phone's engine flames and launch trails, into small pictures (SatelliteSimPhoneFx.cpp).
+foreach(OFX_STAGE vert frag)
+    set(OFX_TILE_SPV "${SHADER_OUT_DIR}/orbital_fx_tile.${OFX_STAGE}.spv")
+    sat_add_shader(${OFX_TILE_SPV} "${SHADER_SRC_DIR}/orbital_fx.${OFX_STAGE}" "Compiling shader: orbital_fx.${OFX_STAGE} (OFX_TILE variant)"
+                   DEFINES -DOFX_TILE)
+    list(APPEND SPV_FILES ${OFX_TILE_SPV})
+endforeach()
+set(LAY_SMALL_SPV "${SHADER_OUT_DIR}/phone_plume_lay_small.frag.spv")
+sat_add_shader(${LAY_SMALL_SPV} "${SHADER_SRC_DIR}/phone_plume_lay.frag" "Compiling shader: phone_plume_lay.frag (LAY_SMALL variant)"
+               DEFINES -DLAY_SMALL)
+list(APPEND SPV_FILES ${LAY_SMALL_SPV})
 # -DSAT_SLOTS with it: the same without a counter that threads share (sat_slots.comp makes the lists).
 set(SAT_SLOTS_SPV "${SHADER_OUT_DIR}/sat_orbit_slots.comp.spv")
 sat_add_shader(${SAT_SLOTS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_SLOTS variant)"

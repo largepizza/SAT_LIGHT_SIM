@@ -206,14 +206,11 @@ void SatelliteSim::destroyOrbitalFx(VkDevice device)
     orbitalFxMapped = nullptr;
 }
 
-void SatelliteSim::recordOrbitalFx(VkCommandBuffer cmd, VulkanContext &ctx)
+GpuOrbitalFxBuf *SatelliteSim::orbitalFxFill()
 {
     const uint32_t nVents  = std::min((uint32_t)orbitalVents_.size(), kMaxOrbitalVents);
     const uint32_t nColls  = std::min((uint32_t)orbitalColls_.size(), kMaxOrbitalColls);
     const uint32_t nPlumes = std::min((uint32_t)orbitalPlumes_.size(), kMaxOrbitalPlumes);
-    if (!orbitalFxPipeline || !orbitalFxDescSet || !orbitalFxMapped || (nVents == 0 && nColls == 0 && nPlumes == 0))
-        return;
-
     auto *buf = static_cast<GpuOrbitalFxBuf *>(orbitalFxMapped);
     if (nVents > 0)
         std::memcpy(buf->vents, orbitalVents_.data(), nVents * sizeof(GpuOrbitalVent));
@@ -221,7 +218,11 @@ void SatelliteSim::recordOrbitalFx(VkCommandBuffer cmd, VulkanContext &ctx)
         std::memcpy(buf->colls, orbitalColls_.data(), nColls * sizeof(GpuOrbitalColl));
     if (nPlumes > 0)
         std::memcpy(buf->plumes, orbitalPlumes_.data(), nPlumes * sizeof(GpuOrbitalPlume));
+    return buf;
+}
 
+OrbitalFxPC SatelliteSim::orbitalFxPush(const VulkanContext &ctx) const
+{
     const bool manualDepth = renderScaleNow < 0.999f && (debugDisableMask & 1024u) == 0u && !skyTaaUsedThisFrame;
     const float animTimeSec = (float)std::fmod(std::max(simSecInDay, 0.0), 3600.0);
     const float dayness = glm::clamp((sunDirENU.w + 0.1f) / 0.3f, 0.0f, 1.0f);
@@ -234,20 +235,36 @@ void SatelliteSim::recordOrbitalFx(VkCommandBuffer cmd, VulkanContext &ctx)
     pc.screenH = (float)ctx.swapExtent.height;
     pc.sunDirExp = glm::vec4(glm::vec3(sunDirENU), skyExposure());
     pc.aux = glm::vec4(plumeMieActive() ? 1.0f : 0.0f, dayness, !bricks_.empty() && brickMarchPipe && brickLView ? 1.0f : 0.0f, 0.0f);
+    pc.params = glm::vec4(0.0f, 0.0f, manualDepth ? 1.0f : 0.0f, animTimeSec);
+    return pc;
+}
+
+void SatelliteSim::recordOrbitalFx(VkCommandBuffer cmd, VulkanContext &ctx)
+{
+    const bool viaSmall = phone::active() && (phonePlumeCap & 1); // (a phone's flames: through a small picture, SatelliteSimPhoneFx.cpp)
+    if (viaSmall)
+        drawPhoneFx(cmd, ctx);
+    const uint32_t nVents  = viaSmall ? 0u : std::min((uint32_t)orbitalVents_.size(), kMaxOrbitalVents);
+    const uint32_t nColls  = std::min((uint32_t)orbitalColls_.size(), kMaxOrbitalColls);
+    const uint32_t nPlumes = viaSmall ? 0u : std::min((uint32_t)orbitalPlumes_.size(), kMaxOrbitalPlumes);
+    if (!orbitalFxPipeline || !orbitalFxDescSet || !orbitalFxMapped || (nVents == 0 && nColls == 0 && nPlumes == 0))
+        return;
+    orbitalFxFill();
+    OrbitalFxPC pc = orbitalFxPush(ctx);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, orbitalFxPipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, orbitalFxPipeLayout, 0, 1, &orbitalFxDescSet, 0, nullptr);
 
     if (nVents > 0)
     {
-        pc.params = glm::vec4(0.0f, (float)nVents, manualDepth ? 1.0f : 0.0f, animTimeSec);
+        pc.params.x = 0.0f, pc.params.y = (float)nVents;
         vkCmdPushConstants(cmd, orbitalFxPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(pc), &pc);
         vkCmdDraw(cmd, 4, nVents, 0, 0);
     }
     if (nColls > 0)
     {
-        pc.params = glm::vec4(1.0f, (float)nColls, manualDepth ? 1.0f : 0.0f, animTimeSec);
+        pc.params.x = 1.0f, pc.params.y = (float)nColls;
         vkCmdPushConstants(cmd, orbitalFxPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(pc), &pc);
         vkCmdDraw(cmd, 4, nColls * kOrbitalShardsPerColl, 0, 0);
@@ -255,13 +272,13 @@ void SatelliteSim::recordOrbitalFx(VkCommandBuffer cmd, VulkanContext &ctx)
     if (nPlumes > 0)
     {
         // Mode 2: Analytical pressure-responsive rocket plume cones + Mach shock diamonds / barrel shock / vacuum fan
-        pc.params = glm::vec4(2.0f, (float)nPlumes, manualDepth ? 1.0f : 0.0f, animTimeSec);
+        pc.params.x = 2.0f, pc.params.y = (float)nPlumes;
         vkCmdPushConstants(cmd, orbitalFxPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(pc), &pc);
         vkCmdDraw(cmd, 4, nPlumes, 0, 0);
 
         // Mode 3: Shear-layer / skirt transition particles + pad flame-diverter flame + sparks
-        pc.params = glm::vec4(3.0f, (float)nPlumes, manualDepth ? 1.0f : 0.0f, animTimeSec);
+        pc.params.x = 3.0f, pc.params.y = (float)nPlumes;
         vkCmdPushConstants(cmd, orbitalFxPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(pc), &pc);
         vkCmdDraw(cmd, 4, nPlumes * kPlumeParticlesPerStage, 0, 0);

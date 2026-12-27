@@ -95,14 +95,7 @@ struct SatelliteSim::PhonePlumes
     bool ready = false;
     double planMs = 0.0, visitMs = 0.0;
 
-    struct Target
-    {
-        VkImage img[2]{};
-        VmaAllocation mem[2]{};
-        VkImageView view[2]{};
-        VkFramebuffer fb = VK_NULL_HANDLE;
-        VkExtent2D size{};
-    } target[2]; // fine, wide
+    PhonePair target[3]; // fine, wide; the two joined and toned
     VkImage noise = VK_NULL_HANDLE;
     VmaAllocation noiseMem = VK_NULL_HANDLE;
     VkImageView noiseView = VK_NULL_HANDLE;
@@ -112,7 +105,7 @@ struct SatelliteSim::PhonePlumes
     VkDescriptorPool pool = VK_NULL_HANDLE;
     VkDescriptorSet set[3]{}; // the pieces'; the layer's, by which of its two pictures the sky has
     VkPipelineLayout layout[2]{};
-    VkPipeline draw = VK_NULL_HANDLE, lay = VK_NULL_HANDLE;
+    VkPipeline draw = VK_NULL_HANDLE, lay[2]{}; // onto the screen (for measuring), into the third picture
     VkBuffer buf = VK_NULL_HANDLE;
     VmaAllocation mem = VK_NULL_HANDLE;
     void *mapped = nullptr;
