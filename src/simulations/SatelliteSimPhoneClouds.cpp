@@ -621,7 +621,8 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
     barrier(cmd);
 
     // ── One piece of one level: into the spare layer, so that a level is never half old and half new ──
-    if (c.job < 0)
+    const bool wait = phoneWx_.at < PhoneWeather::kPieces && c.share <= 0.0f; // (after a jump: first the weather map)
+    if (c.job < 0 && !wait)
     {
         double worst = 1.0;
         for (int l = (int)kLevels - 1; l >= finest; --l)
@@ -663,7 +664,7 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
                 c.next = c.level[c.job], c.piece = mapPieces(c.job);
         }
     }
-    if (c.job >= 0 && c.fade < 0.0f)
+    if (c.job >= 0 && c.fade < 0.0f && !wait)
     {
         P::Level &n = c.next;
         const float tx = (float)texelOf(c.job);

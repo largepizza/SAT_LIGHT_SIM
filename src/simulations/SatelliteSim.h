@@ -7682,7 +7682,9 @@ private:
         std::vector<VkImageView> mips;
         std::vector<VkDescriptorSet> sets;
         VkDescriptorPool pool = VK_NULL_HANDLE;
-        uint32_t rev = 0; // counts when all six faces are made anew (a jump, a setting, the storms of a paused moment)
+        uint32_t rev = 0; // counts when all six faces have been made anew (a jump, a setting, the storms of a paused moment)
+        static constexpr int kPieces = 24, kPiecesAFrame = 4; // a quarter of a face each: some 5 ms on an S22
+        int at = kPieces; // the next piece of that (kPieces: done)
     } phoneWx_;
     void createPhoneWeather(VulkanContext &ctx);
     void destroyPhoneWeather(VkDevice device);

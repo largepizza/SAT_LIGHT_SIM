@@ -4138,7 +4138,7 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     if (stormsStamped)
         due = std::min(due, (double)std::clamp(cv2WxTickS, 0.5f, 120.0f));
     // A phone's clouds stand in maps of their own that look here every half minute at the soonest: a quarter of a face a frame and no more,
-    // whatever the clock's speed (phoneClouds_). Only after a jump all six at once, a submit each.
+    // whatever the clock's speed (phoneClouds_). After a jump all six, four pieces a frame, and the clouds wait for them.
     const bool rare = phone::active();
     if (rare)
         due = std::max(due, 60.0);
@@ -4170,6 +4170,33 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     bool anyInvalid = false;
     for (double b : cv2WxBakedT)
         anyInvalid = anyInvalid || b < -1e29;
+    if (rare && anyInvalid)
+    {
+        phoneWx_.at = 0, cv2WxSliceFace = -1;
+        for (double &b : cv2WxBakedT)
+            b = t;
+        cv2WxRebakes += 6, ++cv2WxAllSixBakes;
+        if (stormsStamped)
+            buildStormEnvIndex();
+    }
+    if (rare && phoneWx_.at < PhoneWeather::kPieces)
+    {
+        const auto all = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da) {
+            const VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, sa, da, from, to, VK_QUEUE_FAMILY_IGNORED,
+                                         VK_QUEUE_FAMILY_IGNORED, cv2WeatherImg, {VK_IMAGE_ASPECT_COLOR_BIT, 0, kCv2WeatherMips, 0, 6}};
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+        };
+        all(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+        phoneSkyCut(cmd);
+        for (int k = 0; k < PhoneWeather::kPiecesAFrame && phoneWx_.at < PhoneWeather::kPieces; ++k, ++phoneWx_.at)
+        {
+            recordWeatherBakeDispatches(cmd, phoneWx_.at / kCv2WxSlices, 0u, phoneWx_.at % kCv2WxSlices, 0u);
+            phoneSkyCut(cmd);
+        }
+        all(VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        phoneWx_.rev += phoneWx_.at == PhoneWeather::kPieces;
+        return;
+    }
 
     // Continuous visible-rect weather evolution (2026-12-07, issue_20261207_124735 "Cloud steps"):
     // When the eye sees only a small cap of the cube (ground / flight / low altitude, weatherViewRect true),
@@ -4447,19 +4474,7 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     }
     faceBarrier(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT,
                 VK_ACCESS_SHADER_WRITE_BIT);
-    if (doAllSix && rare)
-    {
-        ++phoneWx_.rev;
-        for (int f = 0; f < 6; ++f)
-        {
-            for (int k = 0; k < kCv2WxSlices; ++k)
-            {
-                recordWeatherBakeDispatches(cmd, f, 0u, k, 0u);
-                phoneSkyCut(cmd);
-            }
-        }
-    }
-    else if (doAllSix)
+    if (doAllSix)
     {
         recordWeatherBakeDispatches(cmd, -1, faceMask, -1, rectMask);
     }

@@ -503,7 +503,8 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **The weather map** is a cube of its own, 1024 a face (`phoneWx_`, 32 MB), made and given back with the clouds; the small one stays for the haze. Its level 0 is the
   desktop's level 1 in every number (`gWxLod`): the bake looks round each texel at a distance of texels, and at 512 an overcast sky of the desktop's was
   scattered cumulus. It (`recordWeatherEvolution`) is baked for a phone a quarter of a face a frame at most and no more often than a minute of sim time,
-  whatever the clock's speed. After a jump all six faces at once, four submits each; a map made before that is made again (`phoneWx_.rev`).
+  whatever the clock's speed. After a jump all six faces, four pieces a frame (`PhoneWeather::kPiecesAFrame`, a submit each,
+  some 5 ms on an S22) over six frames, and the clouds' maps wait for them; at once they took it 90 ms a frame. A map made before that is made again (`phoneWx_.rev`).
 - **A jump** (over an hour from one frame to the next and not as part of a fast clock, `phoneCloudsJump`; or 200 km): all maps go at once and the sky is
   clear until the new ones are there that the eye can see to (`need`: near the ground three of the five, some 20 frames of three pieces; the others follow under the clouds), then the clouds fade in.
   Meanwhile neither the march nor the resolve runs (`blank`). Replaced one by one, two weathers stand side by side
