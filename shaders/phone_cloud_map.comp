@@ -77,7 +77,8 @@ void main()
     if (wS > 0.0) {
         o = sum / wS;
         share /= float(nS);
-        if (nS > 1) o.x = share <= 0.0 ? -4.0 : ((share - 0.4) * 1.9 * 0.23 + 0.06) / 0.55 + 0.4 * smoothstep(0.7, 1.0, share);
+        share *= mix(0.65, 1.0, smoothstep(0.85, 1.0, share));   // (measured from 500 km: a broken deck was 0.91 white here, 0.58 on the desktop; a full one stays full)
+        if (nS > 1) o.x = share <= 0.0 ? -4.0 : ((share - 0.4) * 1.9 * 0.23 + 0.06) / 0.55 + 0.4 * smoothstep(0.9, 1.0, share);
     }
 
     // The middle and the high layer: optical depths straight up, three samples through each (cloud_v2_far.comp).

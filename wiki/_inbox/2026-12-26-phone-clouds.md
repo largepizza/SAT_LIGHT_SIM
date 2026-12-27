@@ -6,7 +6,7 @@ code: [src/simulations/SatelliteSimPhoneClouds.cpp, shaders/phone_cloud_map.comp
 A phone's Planetarium can draw volumetric clouds: **View > Prototypes > Clouds** (`phone.proto_clouds`, off by default; it takes a few seconds to
 make them, with a line that says how far it is). They stand where the desktop's do: the cover, the bases and the thickness come from the
 same weather map and the same column rules, baked into five maps round the eye (512 x 512 texels of 128 m to 32 km), and the same noise
-shapes the edges. One ray for each pixel at a fifth of the screen's resolution walks through them; three frames in four come from the picture before,
+shapes the edges. At most 54,000 rays a frame walk through them; three frames in four come from the picture before,
 moved with the eye. Wisps, middle and high clouds are flat layers. The clouds hide stars, satellites, the Moon and the Sun, and shade the ground.
 
 Not there: storms and cyclones as such (a thunderstorm is a tall cumulus), rain, fog, lightning, the Weather window's events.

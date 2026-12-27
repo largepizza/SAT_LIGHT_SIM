@@ -441,7 +441,8 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   weather: they stand still in the clouds. At most one piece (an eighth of a level) or one light pass (`phone_cloud_shade.comp`: what comes through toward the
   Sun at four heights of each column) a frame, in a submit of its own. A level is baked into a spare layer when the eye has moved by
   7.5% of its window or the weather has aged, and **fades in over 12 frames by dither** (`pcl.fade`): swapped at once it jumps at 60x. Neighbouring
-  levels mix over the outer 40% of a window; every level cuts the cover at one edge (`subPix` 0) or the border shows from orbit.
+  levels mix over the outer 40% of a window; every level cuts the cover at one edge (`subPix` 0) or the border shows from orbit. The two coarsest (texels of 8 and 32 km) read four places a texel at a footprint of
+  1 km and keep the margin that gives their share of cover (`pclShare` backwards): one place, or a coarser footprint, lost broken decks past 500 km.
 - **The weather map** is a cube of its own, 1024 a face (`phoneWx_`, 32 MB), made and given back with the clouds; the small one stays for the haze. Its level 0 is the
   desktop's level 1 in every number (`gWxLod`): the bake looks round each texel at a distance of texels, and at 512 an overcast sky of the desktop's was
   scattered cumulus. It (`recordWeatherEvolution`) is baked for a phone a quarter of a face a frame at most and no more often than a minute of sim time,
@@ -457,6 +458,8 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **What they hide**: `phone_cloud_occl.comp` writes the two images every point of light already reads (`cloudMarchTargetA`'s alpha and `B`), so stars, satellites,
   Moon, Sun and glare fade without a change of theirs. `phoneCloudAbove(p)` answers for anything else (the beams).
 - **Not there**: storms and cyclones as such (a thunderstorm is a tall cumulus), rain, fog, lightning.
+- **Known faults of the look**: scattered small cumuli are missing or stand in clumps (the desktop's come from its 3D lobes on columns just short of the
+  edge; raising the margin instead fills whole decks), and inside a deck's top the picture is paler and softer than the desktop's.
 
 ## Where a frame's time goes
 
