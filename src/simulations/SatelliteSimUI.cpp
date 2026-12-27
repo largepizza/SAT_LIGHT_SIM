@@ -4413,7 +4413,7 @@ void SatelliteSim::buildSettingsLaunchesTab(const UIInput &inp, UIRenderer &ui)
 {
     // The graphics first (the issue: "primarily the graphics related settings"; the exhaust sliders are what gets
     // tuned), then what happens.
-    if (!launchPlumesDrawn() && !phoneProtoPlumes && !searchActive())
+    if (!launchPlumesDrawn() && !phonePlumesOn() && !searchActive())
     {
         // Planetarium / Potato (2026-11-22): no exhaust plume is built or drawn there (the rows still edit settings).
         CLAY(CLAY_ID("LaunchPlumesOffNote"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
@@ -5502,12 +5502,20 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
         static const GraphicsPreset kPresetValues[6] = {
             GraphicsPreset::Potato, GraphicsPreset::Planetarium, GraphicsPreset::Low,
             GraphicsPreset::Medium, GraphicsPreset::High, GraphicsPreset::Ultra};
-        const int nPresets = phone::active() ? 2 : 6; // (a phone's two: phoneLightModeOnly)
+        if (phone::active()) // (its own three: phoneSetMode)
+        {
+            static const char *kModes[3] = {tx(Txt::OptPotato), tx(Txt::OptPlanetarium), tx(Txt::OptPhFull)};
+            const int m = phoneModeShown();
+            if (const int c = uiChoiceRow(inp, ui, "PresetBtn", 0, tx(m < 0 ? Txt::LblPresetCustom : Txt::LblPreset), kModes, 3, m < 0 ? -1 : 2 - m, tx(Txt::PhTipPreset)); c >= 0)
+                phoneSetMode(2 - c);
+            phoneSwitchRows(inp, ui);
+        }
+        const int nPresets = 6;
         int cur = -1;
         for (int i = 0; i < nPresets; ++i)
             if (graphicsPreset == kPresetValues[i])
                 cur = i;
-        if (int c = uiChoiceRow(inp, ui, "PresetBtn", 0, graphicsPreset == GraphicsPreset::Custom ? tx(Txt::LblPresetCustom) : tx(Txt::LblPreset),
+        if (int c = phone::active() ? -1 : uiChoiceRow(inp, ui, "PresetBtn", 0, graphicsPreset == GraphicsPreset::Custom ? tx(Txt::LblPresetCustom) : tx(Txt::LblPreset),
                                 kPresetLabels, nPresets, cur, tx(Txt::TipSetsEveryQualitySettingAtOnce));
             c >= 0)
             applyGraphicsPreset(kPresetValues[c]);
@@ -5866,7 +5874,7 @@ void SatelliteSim::buildSettingsPerformanceTab(const UIInput &inp, UIRenderer &u
     // ── Knockouts: each disables one shader block or dispatch (rendering is wrong while on) to read its cost from
     // the breakdowns above. kDebugToggles drives these rows and the sweep. 1024 (the scene depth pass) reverts the
     // whole shared-depth architecture to pre-unification occlusion.
-    if (phone::active()) // (two of them turn the clouds' march on, which no phone runs: web/MOBILE.md, "Two modes")
+    if (phone::active()) // (two of them turn the clouds' march on, which no phone runs: web/MOBILE.md, "Three modes")
         return;
     uiSection("PerfSec", 3, tx(Txt::SecKnockoutsSkipAPassToMeasure));
     for (int ti = 0; ti < kDebugToggleCount; ++ti)
@@ -8845,7 +8853,7 @@ void SatelliteSim::buildCrashRecoveryNotice(float dt, const UIInput &inp, UIRend
                                   .floating = {.offset = {0, 16 + phoneTopInset()}, .zIndex = 25, .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_TOP, .parent = CLAY_ATTACH_POINT_CENTER_TOP}, .attachTo = CLAY_ATTACH_TO_ROOT}})
     {
         std::snprintf(crashNoticeBuf, sizeof(crashNoticeBuf),
-                      tx(Txt::FmtRecoveredFromAnUnexpectedExitLast), kGraphicsPresetNames[(int)graphicsPreset]);
+                      tx(Txt::FmtRecoveredFromAnUnexpectedExitLast), modeName(graphicsPreset));
         CLAY_TEXT((Clay_String{false, (int32_t)std::strlen(crashNoticeBuf), crashNoticeBuf}),
                   CLAY_TEXT_CONFIG({.textColor = Pal::textBright, .fontSize = fs(13)}));
     }

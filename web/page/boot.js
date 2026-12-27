@@ -379,7 +379,7 @@ const oneCopy = async () => {
       if (Sat.safe) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=2';
       if (earth) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=1', M.ENV.SATLIGHTSIM_GROUND_CHECK = '0';
       for (const e of q.getAll('env').join(',').split(',').filter(Boolean)) { const [k, ...v] = e.split('='); M.ENV[k] = v.length ? v.join('=') : '1'; }
-      if (back?.mode !== undefined) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=' + Math.max(back.mode, phone ? 1 : 0);
+      if (back?.mode !== undefined) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=' + Math.max(back.mode, phone && (back.lost || Sat.badEnd) ? 1 : 0);     // (0 on a phone is Full: not again after a loss)
       if (back?.lost || Sat.badEnd || Sat.safe) M.ENV.SATLIGHTSIM_PHONE_PROTO_LOST = '1';     // (SatelliteSim::phoneProtoStart)
       if (back?.dir) M.ENV.SATLIGHTSIM_RETURN = JSON.stringify(back);
       M.webFiles.mount('/app', index, over);

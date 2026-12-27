@@ -5716,12 +5716,18 @@ private:
     } phoneCool_;
     void updatePhoneCool();
     void phoneDefaults();            // before the settings load: what a phone starts with where the file says nothing
-    // Prototypes: the View page's switches, off by default (settings phone.proto_*, env SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams+weather).
+    // What Full adds to Planetarium: four switches under the preset in Settings > Display (settings phone.proto_*, env
+    // SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams+weather). Potato leaves them as they are and draws none of them.
     // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
     bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false, phoneProtoWeather = false; // (the weather only with the clouds)
     int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits; 4 every ray where it stands
-    // The ones that do something: only they have a switch (1 plumes, 2 clouds, 4 beams, 8 weather), and with none there is no "Prototypes" on the View page.
-    static constexpr uint32_t kPhoneProtoReady = 15u;
+    bool phoneProtoAny() const { return phoneProtoPlumes || phoneProtoClouds || phoneProtoBeams || phoneProtoWeather; }
+    bool phoneProtoAll() const { return phoneProtoPlumes && phoneProtoClouds && phoneProtoBeams && phoneProtoWeather; }
+    // A phone's three modes (web/MOBILE.md "Three modes"): Full is the preset Planetarium with all four switches, not a preset of its own.
+    enum PhoneMode : int { kPhoneFull = 0, kPhonePlanetarium = 1, kPhonePotato = 2 };
+    int phoneModeShown() const;      // -1: changed by hand
+    void phoneSetMode(int mode);
+    const char *modeName(GraphicsPreset p) const; // the preset's name, on a phone the mode's
     void phoneProtoStart();          // after the settings load: the env, or all off where the last visit lost the graphics
     std::string phoneProtoOn() const; // the ones that are on: "plumes+beams"
     std::string phoneProtoSay_;      // that they were switched off: said once the start is over
@@ -6001,7 +6007,7 @@ private:
     void createPhoneBeams(VulkanContext &ctx);
     void destroyPhoneBeams(VkDevice device);
     void phoneBeamsReady(VulkanContext &ctx);
-    void phoneShaftsTick(VkCommandBuffer cmd, VulkanContext &ctx, bool draw); // the prototype "Light beams": made, drawn or given back
+    void phoneShaftsTick(VkCommandBuffer cmd, VulkanContext &ctx, bool draw); // "Light beams": made, drawn or given back
     VkPipeline makePhoneBeamPipe(VulkanContext &ctx, const char *vertSpv, const char *fragSpv);
     struct PhoneBeams
     {
@@ -8378,7 +8384,7 @@ private:
     // Tier gating (2026-10-29): the Weather window and its Settings tab are greyed out without the volumetric
     // clouds (Planetarium, Potato): storms, rain, fog and the radar are all drawn by them.
     bool weatherUnavailable() const { return cloudsV2Off(); }
-    // A phone has a page of storms (phonePageWeather) while its prototype storms are on, and no other way into Weather: its Settings tab and window
+    // A phone has a page of storms (phonePageWeather) while its storms are on, and no other way into Weather: its Settings tab and window
     // (the key) never.
     bool weatherSettingsHidden() const { return phone::active(); }
     bool weatherHidden() const { return phone::active() && !phoneStormsWanted(); }
@@ -8399,7 +8405,7 @@ private:
     bool phonePlumesOn() const { return phoneProtoPlumes && phone::active() && cloudlessOn() && !lightSkyOn() && !phonePlumesDesktop() && launchPlumeGain > 0.0f; }
     static bool phonePlumesDesktop(); // SATLIGHTSIM_PHONE_PLUMES=desktop (a test): the desktop's plumes on a phone's Planetarium
     // How a twilight launch is watched: from further back, for its sunlit exhaust, where one is drawn; else beside the pad.
-    double twilightWatchS() const { return launchPlumesDrawn() || phoneProtoPlumes ? kWatchTwilightS : kWatchLiftoffS; }
+    double twilightWatchS() const { return launchPlumesDrawn() || phonePlumesOn() ? kWatchTwilightS : kWatchLiftoffS; }
     // Both cloud marches knocked out: a graphics mode without clouds (Planetarium, Potato), not the Performance tab's
     // single knockout (32768 alone, which leaves the flat stand-in and the plumes).
     bool cloudlessOn() const { return (debugDisableMask & (32768u | 16384u)) == (32768u | 16384u); }
@@ -12171,6 +12177,8 @@ private:
     bool bootChoiceAsk = true;    // the chooser's "ask on every startup" box (applied after loadSettings)
     // A cheap look at settings.json + the crash sentinel BEFORE init (peekBootSettings): what the chooser
     // pre-selects, and which tier init() should build pipelines for.
+    bool bootPeekSwitches = false; // a phone: one of phone.proto_* as saved
+    bool bootChoiceFull = false;   // a phone's chooser: Full (bootChoiceMode says Planetarium, which it is made of)
     bool bootPeekDone = false, bootPeekHasFile = false, bootPeekCrash = false, bootPeekAsk = true;
     int bootPeekPreset = -1;      // display.graphics_preset as saved (-1 = none)
     uint32_t bootPeekMask = 0;    // display.debug_disable_mask as saved
@@ -12947,6 +12955,7 @@ private:
     void phonePagePlaces(const UIInput &inp, UIRenderer &ui);
     void phonePageTime(const UIInput &inp, UIRenderer &ui);
     void phonePageView(const UIInput &inp, UIRenderer &ui);
+    void phoneSwitchRows(const UIInput &inp, UIRenderer &ui); // Settings > Display
     void phonePageWeather(const UIInput &inp, UIRenderer &ui);
     void phonePageConstellations(const UIInput &inp, UIRenderer &ui);
     void phonePageSelection(const UIInput &inp, UIRenderer &ui, bool top);

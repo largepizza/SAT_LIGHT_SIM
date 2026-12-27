@@ -57,14 +57,23 @@ The same phone with this branch at df583f9b, `?earthtest=1&trace=1`, log `phone_
   1.7-1.8 s in Planetarium, one after 180 s at 180-600 ms, each on a frame of about 2 s. The frame's cost is the open problem.
 - The log says a few times that two bindings share a sampler but the app binds two different ones: not looked into.
 
-## Two modes
+## Three modes
 
-A phone has **Planetarium** and **Potato**, on the start screen and in Settings > Display. Until 2026-12-25 both offered the rest as well: "Full graphics" was the start screen's first card
-and started Low (`recommendedFullPreset`), the settings had all six. What that gave: another round of shaders to compile while Planetarium runs on, the clouds at 25% of the screen's
-resolution (40-50% with the automatic scale off), and their indirect dispatches. Now `BootChooserSpec::first` leaves the first card out (the numbers stay: `pick=1` is Planetarium), the settings'
-row has two, and settings saved with another mode, or a Custom with a clouds' march in it, start in Planetarium (`phoneLightModeOnly`). Settings > Performance has no knockouts
-there: "Volumetric cloud march" and "Cirrus march" switched back on ran the clouds in Planetarium. The texts that said "choose Low or higher" say that the
-phone version has no clouds or plumes, and the light-preset notice after the first opening ("try Low ...: it adds them") does not show. The harness still sets any (`preset Low`), and `SATLIGHTSIM_PHONE` on a PC does too.
+A phone has **Full**, **Planetarium** and **Potato**, on the start screen (`prepareBootChooser`) and in Settings > Display (`phoneSetMode`, `phoneModeShown`).
+
+- **Full is Planetarium with four switches on**, not a preset of its own: clouds, thunderstorms, launch plumes, light beams (`phoneProtoClouds`, `phoneProtoWeather`, `phoneProtoPlumes`,
+  `phoneProtoBeams`; settings `phone.proto_*`, the names they had as prototypes, so old settings keep theirs). The switches stand right under the preset (`phoneSwitchRows`), under
+  Planetarium and Full. All on is Full, none Planetarium, some, or an edited render scale, "Preset (custom)" with no button lit. The thunderstorms take the clouds with them, and go with them.
+- **Potato has no such rows and draws none of the four**, whatever the settings say. Choosing a mode sets all four.
+- **The start screen**: a new visitor's card is what the device gets, never Full. A returning one's is the last mode; with any switch on that is Full, and Full then keeps what was
+  chosen by hand, as a desktop's "Full graphics" keeps a Custom. `pick=0` is Full, 1 Planetarium, 2 Potato; `SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams+weather` (in an
+  address `+` or `.` between them: a comma ends the variable) outranks the pick.
+- **After a loss, Planetarium** (`phoneProtoStart`): a page that starts anew after graphics lost in view, after a visit that died, or as Safe start sets `SATLIGHTSIM_PHONE_PROTO_LOST=1`; what
+  was on (the settings, and `proto` in `SATLIGHTSIM_RETURN`) goes off, is saved so, and one line says so, but for whoever then picks Full again or is in Potato. Graphics taken from a hidden page leave all as it was.
+- **Off costs nothing**: no pass, no memory, no shader in the start's warm-up (Full waits for Planetarium's shaders; the rest is made after the start, a word on the screen).
+- **The first opening's notice** says on Planetarium and Potato what Full adds (`PhFmtLightMode`).
+- **No desktop mode**: Low to Ultra march the clouds by indirect dispatches. Settings saved with one of them, or a Custom with a clouds' march in it, start in Planetarium (`phoneLightModeOnly`); Settings >
+  Performance has no knockouts there. The harness still sets any (`preset Low`; `preset Full` is the phone's), and `SATLIGHTSIM_PHONE` on a PC does too.
 
 ## The interface
 
@@ -111,12 +120,6 @@ phone version has no clouds or plumes, and the light-preset notice after the fir
   (`kesslerEnabled`), so its world is never computed. Every constellation stays, whole. Photo mode opens from nowhere (`photoWindowToggle`);
   the menu's "HQ photo" is a picture of the screen and stays. `kessler_fireballs.comp` stays too: it draws meteors, comets' heads,
   the Moon bases' glints and launches.
-- **Prototypes** (the View page, all off by default; a switch only for those in `kPhoneProtoReady`, no section while that is 0): `phoneProtoPlumes`, `phoneProtoClouds`, `phoneProtoBeams`, `phoneProtoWeather` (the storms; its switch takes the clouds' with it, and `weather` in
-  the variable means both); settings `phone.proto_plumes`, `proto_clouds`, `proto_beams`, `proto_weather`; `SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams+weather` (in an address `+` or `.` between them: a comma ends the variable). Off costs
-  nothing: no pass, no memory, no shader in the start's warm-up. They are only ever true while `phone::active()`. **After a loss they are off**
-  (`phoneProtoStart`): a page that starts anew after graphics lost in view, after a visit that died, or as Safe start sets
-  `SATLIGHTSIM_PHONE_PROTO_LOST=1`; what was on (the settings, and `proto` in `SATLIGHTSIM_RETURN`) goes off, is saved so, and one line says it. Graphics
-  taken from a hidden page leave them as they were.
 - **Weather** is a page of storms (`phonePageWeather`: those near and the strongest anywhere, a button each that takes you to it), there while the storms are
   drawn (`weatherHidden()`). The Weather window (radar, controls) and its Settings tab stay closed on a phone (`weatherSettingsHidden()`): next to nothing in them works there. The menu's tiles are a list of names, so one can be left out.
 - **A twilight launch is watched** like any other: beside the pad at lift-off, or from 12 km where a plume is drawn (`twilightWatchS`). The
@@ -411,7 +414,7 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   site, gathered on the CPU (`fillPhonePools`, after `sat_sky.frag`'s spots; one direction and one averaged outline for all of a site's
   beams). Both stand in the ground beams' buffer (binding 21) behind what `sat_sky.frag` reads. There are no panels
   on roofs. On water the same pools give a little light in the water and the mirrors' path on it, toward the mean of the mirrors (toward the brightest one all of the light stood in one grey patch).
-- **The prototype "Light beams"** (`phoneProtoBeams`; Planetarium): the beams as shafts of lit air into the half-size composite, over the lines. `phone_shafts.vert/.frag`:
+- **"Light beams"** (`phoneProtoBeams`; Planetarium): the beams as shafts of lit air into the half-size composite, over the lines. `phone_shafts.vert/.frag`:
   one quad a shaft, the light the air scatters in closed form (`cloud_v2_beamvol.comp`'s for sites without a box), no loop. At most 24: the 12 brightest for the eye, and
   what is left of the nearest two sites' beams gathered by direction (8 + 4); the same ones light the ground singly, up to 36 pools then (`fillPhonePools`). Beams drawn together have no edge of their own (a hard one showed as a line across the hills in front). A pass and a submit
   of its own, no target of its own; its one pipeline is made when the switch goes on (a word on the screen first) and goes with it. `phoneBeamCloud()`
@@ -515,7 +518,7 @@ a pixel of the screen meanwhile (`phoneRestShows` with a third of the page's pix
   `state.satellites.cool` = [step, held at (-1: automatic), changes, marches that rested, median ms between frames]. With the harness it is
   held at 0 unless told. The log's 10-s line ends with "warm step N (most N, changed N times)".
 
-## The clouds (prototype, `phoneProtoClouds`)
+## The clouds (`phoneProtoClouds`)
 
 Volumetric low clouds and flat middle and high layers for a phone's Planetarium, by shaders of their own (`SatelliteSimPhoneClouds.cpp`,
 `phone_cloud_*.comp|frag`, `include/phone_cloud_map.glsl`). The desktop's march needs indirect dispatches, hundreds of steps and a clipmap; none
@@ -577,7 +580,7 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   cloud alike, also the beams' light between it and the eye (`phone_shafts`, in `cloudMarchTargetA`'s colour). Nor does a cloud dim the beam below it yet
   (`PHONE_BEAM_CLOUDS` is not set).
 
-## The storms (prototype, `phoneProtoWeather`, only with the clouds)
+## The storms (`phoneProtoWeather`, only with the clouds)
 
 - **The simulation's own** (`updateStorms`, which runs on a phone too): the towers and anvils a desktop draws, at their place, size, height and strength, picked on the
   CPU: the 16 largest of each from where the eye is, whatever way it looks, the last ones faded so that none comes or goes at once (`recordPhoneStormsPlan`). From orbit that is
@@ -1120,7 +1123,7 @@ The sky's own share is 2 - 6 submits (1 - 3 ms): the upscaling, the sky, the blu
 mode's. In milliseconds of an RTX 3070 Ti: a piece of `sat_orbit_near` 0.037, of `sat_flare` 0.013, `glare_cluster` over 204,267 entries in one 0.015 (over 929,752: 0.054), the three draws over 204,267
 0.016 + 0.012 + 0.006, over 929,752 0.057 + 0.052 + 0.045.
 
-Low, Medium, High and Ultra dispatch the clouds' march indirectly (`cv2TileBuf`, `cv2RayBuf`), and no phone has been cured of that: a phone is not offered them ("Two modes").
+Low, Medium, High and Ultra dispatch the clouds' march indirectly (`cv2TileBuf`, `cv2RayBuf`), and no phone has been cured of that: a phone is not offered them ("Three modes").
 
 ### A fast clock
 
@@ -1171,7 +1174,7 @@ The same satellites (53,293 - 53,306 in the same frame, as far apart as two runs
 the view turns 25 degrees a second; no list cut short in 760 looked at.
 From over 60 km the depth image is the smooth Earth's and has no shadows: it is no longer made anew because the Sun has moved (three submits a frame with a fast clock).
 
-## Launch plumes (a prototype)
+## Launch plumes
 
 `SatelliteSimPhonePlumes.cpp`, `phone_plume.vert/.frag`, `phone_plume_lay.frag`; behind `phoneProtoPlumes`, Planetarium only (`phonePlumesOn`). None of the desktop's plume passes runs:
 those march each of up to 256 Gaussians through every pixel, in one long indirect dispatch.

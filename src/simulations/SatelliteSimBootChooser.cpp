@@ -95,6 +95,9 @@ void SatelliteSim::peekBootSettings()
         nlohmann::json j;
         f >> j;
         bootPeekHasFile = true;
+        if (phone::active() && j.contains("phone") && j["phone"].is_object())
+            for (const char *k : {"proto_plumes", "proto_clouds", "proto_beams", "proto_weather"})
+                bootPeekSwitches |= j["phone"].value(k, false);
         if (j.contains("display") && j["display"].is_object())
         {
             const auto &d = j["display"];
@@ -141,16 +144,19 @@ bool SatelliteSim::prepareBootChooser(VulkanContext &ctx, BootChooserSpec &spec)
     spec.title = tx(Txt::ValChooseAGraphicsMode);
     spec.subtitle = "";
     spec.options = {
-        {tx(Txt::LblFullGraphics), tx(Txt::ValBootFullDesc), false},
+        {tx(phone::active() ? Txt::OptPhFull : Txt::LblFullGraphics), tx(phone::active() ? Txt::PhBootFullDesc : Txt::ValBootFullDesc), false},
         {tx(Txt::OptPlanetarium), tx(Txt::ValBootPlanetariumDesc), false},
-        {tx(Txt::LblPotatoVeryOldHardware), tx(phone::active() ? Txt::PhBootPotatoDesc : Txt::ValBootPotatoDesc), true},
+        {tx(phone::active() ? Txt::OptPotato : Txt::LblPotatoVeryOldHardware), tx(phone::active() ? Txt::PhBootPotatoDesc : Txt::ValBootPotatoDesc), true},
     };
-    spec.first = phone::active() ? kBootPlanetarium : kBootFull; // (phoneLightModeOnly)
-    const int rec = std::max(deviceRecommendedBootMode(ctx), spec.first);
+    const int least = phone::active() ? kBootPlanetarium : kBootFull; // (a phone is never sent to Full: its visitor chooses it)
+    const int rec = std::max(deviceRecommendedBootMode(ctx), least);
     spec.recommendedIdx = rec;
     int def = rec;
     if (bootPeekHasFile && bootPeekPreset >= 0) // a returning player: what they ran last time
-        def = std::max(bootModeOf(bootPeekPreset, bootPeekMask), spec.first);
+        def = std::max(bootModeOf(bootPeekPreset, bootPeekMask), least);
+    const char *lost = std::getenv("SATLIGHTSIM_PHONE_PROTO_LOST");
+    if (phone::active() && bootPeekSwitches && def == kBootPlanetarium)
+        def = bootPeekCrash || !lost || *lost != '1' ? kBootFull : kBootPlanetarium; // (a crash takes its step just below)
     if (bootPeekCrash)
     { // offer the step down: the last session never reached its clean exit
         def = std::min(def + 1, (int)kBootPotato);
@@ -160,7 +166,7 @@ bool SatelliteSim::prepareBootChooser(VulkanContext &ctx, BootChooserSpec &spec)
 #ifdef __EMSCRIPTEN__
     // The question's time counts: the shaders of the likely answer compile while it is on screen.
     if (webAsPlayed())
-        vkwWarm(warmOf(def), 0);
+        vkwWarm(warmOf(std::max(def, least)), 0);
 #endif
     spec.askAgain = bootPeekAsk;
     return bootPeekAsk || bootPeekCrash;
@@ -169,6 +175,9 @@ bool SatelliteSim::prepareBootChooser(VulkanContext &ctx, BootChooserSpec &spec)
 void SatelliteSim::setBootChoice(int option, bool askAgain)
 {
     bootChoiceMode = std::clamp(option, (int)kBootFull, (int)kBootPotato);
+    bootChoiceFull = phone::active() && bootChoiceMode == kBootFull;
+    if (bootChoiceFull)
+        bootChoiceMode = kBootPlanetarium;
     bootChoiceAsk = askAgain;
 }
 
@@ -181,6 +190,27 @@ void SatelliteSim::applyBootChoice(VulkanContext &ctx, bool crashDetected)
     if (crashDetected)
         crashRecoveryMode = true; // still no intro benchmark this launch
     const int now = bootModeOf((int)graphicsPreset, debugDisableMask);
+    if (phone::active())
+    {
+        // As a desktop's "Full graphics" keeps a full tier or a Custom: with any switch on already, Full changes nothing.
+        // (A desktop's preset under them, or one dropped with an older file's: Planetarium below the same switches.)
+        if (bootChoiceFull && now != kBootPotato && phoneProtoAny())
+        {
+            if (now == kBootFull)
+                applyGraphicsPreset(GraphicsPreset::Planetarium);
+        }
+        else
+        {
+            const bool given = std::getenv("SATLIGHTSIM_PHONE_PROTO") != nullptr, p = phoneProtoPlumes, c = phoneProtoClouds, b = phoneProtoBeams, w = phoneProtoWeather;
+            phoneSetMode(bootChoiceFull ? kPhoneFull : bootChoiceMode);
+            if (given) // (a test's address: it says which)
+                phoneProtoPlumes = p, phoneProtoClouds = c, phoneProtoBeams = b, phoneProtoWeather = w;
+        }
+        if (bootChoiceFull || bootChoiceMode == kBootPotato)
+            phoneProtoSay_.clear(); // ("back in Planetarium" is not so)
+        Log::line("boot chooser: running " + std::string(phoneProtoAny() && bootChoiceMode != kBootPotato ? "Full (" + phoneProtoOn() + ")" : kGraphicsPresetNames[(int)graphicsPreset]));
+        return;
+    }
     if (bootChoiceMode == kBootPlanetarium && graphicsPreset != GraphicsPreset::Planetarium)
         applyGraphicsPreset(GraphicsPreset::Planetarium);
     else if (bootChoiceMode == kBootPotato && graphicsPreset != GraphicsPreset::Potato)
@@ -190,7 +220,29 @@ void SatelliteSim::applyBootChoice(VulkanContext &ctx, bool crashDetected)
     Log::line(std::string("boot chooser: running ") + kGraphicsPresetNames[(int)graphicsPreset]);
 }
 
-// A phone has Planetarium and Potato (web/MOBILE.md, "Two modes"): settings saved with another one start in Planetarium. A Custom is
+int SatelliteSim::phoneModeShown() const
+{
+    if (graphicsPreset == GraphicsPreset::Potato)
+        return kPhonePotato;
+    if (graphicsPreset != GraphicsPreset::Planetarium)
+        return -1;
+    return phoneProtoAll() ? kPhoneFull : phoneProtoAny() ? -1 : kPhonePlanetarium;
+}
+
+void SatelliteSim::phoneSetMode(int mode)
+{
+    const GraphicsPreset p = mode == kPhonePotato ? GraphicsPreset::Potato : GraphicsPreset::Planetarium;
+    if (graphicsPreset != p)
+        applyGraphicsPreset(p);
+    phoneProtoPlumes = phoneProtoClouds = phoneProtoBeams = phoneProtoWeather = mode == kPhoneFull;
+}
+
+const char *SatelliteSim::modeName(GraphicsPreset p) const
+{
+    return phone::active() && p == GraphicsPreset::Planetarium && phoneProtoAll() ? tx(Txt::OptPhFull) : kGraphicsPresetNames[(int)p];
+}
+
+// A phone's modes are Full, Planetarium and Potato (web/MOBILE.md, "Three modes"): settings saved with a desktop's start in Planetarium. A Custom is
 // what its mask draws, as everywhere (bootModeOf): with a clouds' march in it, it does not start here either.
 void SatelliteSim::phoneLightModeOnly()
 {
@@ -281,7 +333,10 @@ bool SatelliteSim::bootWait(std::string &line, float &done)
 
 int SatelliteSim::webModeNow() const
 {
-    return webHold.active ? bootModeOf((int)webHold.preset, webHold.mask) : bootModeOf((int)graphicsPreset, debugDisableMask);
+    const int m = webHold.active ? bootModeOf((int)webHold.preset, webHold.mask) : bootModeOf((int)graphicsPreset, debugDisableMask);
+    if (phone::active())
+        return m == kBootPlanetarium && phoneProtoAny() ? kBootFull : std::max(m, (int)kBootPlanetarium);
+    return m;
 }
 
 // Every shader of these rounds is there: what nothing waits for is compiled behind the running app.
@@ -348,7 +403,7 @@ void SatelliteSim::webHoldMode(VulkanContext &ctx)
     if (vkwPipelinesLeft(want, &left) > 0)
     {
         snprintf(graphicsAutoNoticeText, sizeof(graphicsAutoNoticeText), tx(Txt::FmtWebHoldMode),
-                 kGraphicsPresetNames[(int)webHold.preset], secondsShown(left), kGraphicsPresetNames[(int)graphicsPreset]);
+                 modeName(webHold.preset), secondsShown(left), kGraphicsPresetNames[(int)graphicsPreset]);
         graphicsAutoNoticeTimer = std::max(graphicsAutoNoticeTimer, 2.0f);
         return;
     }
