@@ -1940,7 +1940,13 @@ static_assert(sizeof(GpuRefraction) == 80 + 2 * 16 * 16 + refr::kTableN * 32 + 3
               "GpuRefraction layout mismatch");
 // The beams' light on the ground gathered by site for a phone's sky (sat_sky_phone.frag LightPool; fillPhonePools): that shader
 // cannot walk the list of beams in every pixel. From the observer's sea-level point, like the solar sites.
-static constexpr int kMaxPhonePools = 12;
+static constexpr int kMaxPhoneSites = 12, kPhoneShaftsWhole = 12, kPhoneShaftsRest = 8, kPhoneShaftsRest2 = 4;
+static constexpr int kMaxPhoneShafts = kPhoneShaftsWhole + kPhoneShaftsRest + kPhoneShaftsRest2, kMaxPhonePools = kMaxPhoneSites + kMaxPhoneShafts;   // (the shafts' beams light the ground singly: the prototype "Light beams")
+struct GpuPhoneShaft // phone_shafts.glsl
+{
+    glm::vec4 g; // xyz the ground it lands on (ENU from the eye), w = its radius (m)
+    glm::vec4 s; // xyz toward the mirror, w = its light (the eye's display Suns, before the air)
+};
 struct GpuPhonePool
 {
     glm::vec4 c;      // xyz the landing point, w = its reach squared (m2)
@@ -1957,10 +1963,12 @@ struct GpuGroundBeams
     GpuGroundBeam entries[kMaxGroundBeams];
     GpuSolarSite solar[kMaxSolarSites];
     GpuRefraction refr;
-    uint32_t phonePoolCount, phonePad[3];
+    uint32_t phonePoolCount, phoneShaftCount, phonePad[2];
     GpuPhonePool phonePools[kMaxPhonePools];
+    GpuPhoneShaft phoneShafts[kMaxPhoneShafts];
 };
-static_assert(sizeof(GpuGroundBeams) == 16 + kMaxGroundBeams * 40 + kMaxSolarSites * 80 + sizeof(GpuRefraction) + 16 + kMaxPhonePools * 96, "GpuGroundBeams layout mismatch");
+static_assert(sizeof(GpuGroundBeams) == 16 + kMaxGroundBeams * 40 + kMaxSolarSites * 80 + sizeof(GpuRefraction) + 16 + kMaxPhonePools * 96 + kMaxPhoneShafts * 32, "GpuGroundBeams layout mismatch");
+static_assert(offsetof(GpuGroundBeams, phoneShafts) == 31952, "phone_shafts.glsl ShaftBuf offset");
 static_assert(offsetof(GpuGroundBeams, solar) == 10256 && offsetof(GpuGroundBeams, phonePoolCount) == 28480, "sat_sky_phone.frag SitesBuf offsets");
 static_assert(offsetof(GpuGroundBeams, solar) == 16 + kMaxGroundBeams * 40, "GpuGroundBeams layout mismatch");
 static_assert((16 + kMaxGroundBeams * 40) % 16 == 0, "GpuGroundBeams: the solar sites (vec4s) start on a 16-byte boundary in std430");
@@ -5678,7 +5686,7 @@ private:
     // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
     bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false;
     // The ones that do something: only they have a switch (1 plumes, 2 clouds, 4 beams), and with none there is no "Prototypes" on the View page.
-    static constexpr uint32_t kPhoneProtoReady = 0u;
+    static constexpr uint32_t kPhoneProtoReady = 4u;
     void phoneProtoStart();          // after the settings load: the env, or all off where the last visit lost the graphics
     std::string phoneProtoOn() const; // the ones that are on: "plumes+beams"
     std::string phoneProtoSay_;      // that they were switched off: said once the start is over
@@ -5835,6 +5843,9 @@ private:
     void recordPhoneBeams(VkCommandBuffer cmd, VulkanContext &ctx);
     void createPhoneBeams(VulkanContext &ctx);
     void destroyPhoneBeams(VkDevice device);
+    void phoneBeamsReady(VulkanContext &ctx);
+    void phoneShaftsTick(VkCommandBuffer cmd, VulkanContext &ctx, bool draw); // the prototype "Light beams": made, drawn or given back
+    VkPipeline makePhoneBeamPipe(VulkanContext &ctx, const char *vertSpv, const char *fragSpv);
     struct PhoneBeams
     {
         VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
@@ -5844,6 +5855,9 @@ private:
         VkRenderPass pass = VK_NULL_HANDLE;
         VkPipeline pipe = VK_NULL_HANDLE;
         VkFramebuffer fb = VK_NULL_HANDLE;
+        VkDescriptorSet shaftSet = VK_NULL_HANDLE;
+        VkPipeline shaftPipe = VK_NULL_HANDLE;   // only while phoneProtoBeams
+        int  shaftWait = 0;                      // frames until it is made: the word on the screen first
         VkImageView depthOf = VK_NULL_HANDLE;   // what the set was made with
         uint64_t fbGen = 0;
     } phoneBeams_;

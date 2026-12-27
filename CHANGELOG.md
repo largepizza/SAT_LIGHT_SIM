@@ -19,6 +19,8 @@
 - **Faster beside a satellite and in orbit on a phone**: only the satellites that can come into the picture are worked out. None is left out.
 - **Solar parks and the mirrors' light on the ground on a phone** (Planetarium): the Reflect Orbital sites have their panels, up close and
   from afar, and the ground under the beams is lit. The beams end on the ground and also show from the air and from orbit.
+- **Prototype on a phone: light beams** (View > Prototypes, off by default; Planetarium): the Reflect Orbital beams light the air above their
+  sites, not only the ground.
 - **On a phone there is no Kessler event and no photo mode**: both need more than a phone has. Every constellation stays, whole. Potato
   draws its plain ground and no longer loads satellite pictures and terrain it does not show.
 - **Twilight launches can be watched on a phone**, from beside the pad. Weather is not in a phone's menu until its clouds are.

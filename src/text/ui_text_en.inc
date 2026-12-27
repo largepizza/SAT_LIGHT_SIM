@@ -2865,6 +2865,7 @@ UI_TEXT(PhNoteProto, "Unfinished, and they cost speed. If the graphics stop, the
 UI_TEXT(PhProtoPlumes, "Launch plumes")
 UI_TEXT(PhProtoClouds, "Clouds")
 UI_TEXT(PhProtoBeams, "Light beams")
+UI_TEXT(PhProtoBeamsLoad, "Loading the light beams")
 UI_TEXT(PhFmtProtoOff, "%s: switched off, the graphics had stopped")
 UI_TEXT(PhFmtTracking, "Tracking %.*s")
 UI_TEXT(PhSubBuildSel, "Select")
