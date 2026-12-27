@@ -920,12 +920,17 @@ float orbitPhase(float u0, float n, float dtHi, float dtLo)
 }
 
 #ifdef SAT_NEAR
+#include "sat_mirror_view.glsl"
 // Between the picture's four sides, or near them (r: ENU, m)? occViewR / U: right and up x the cosine of the half angle, its sine in w;
 // occViewF: forward, 2 + the rad to spare. And 60 km: a model beside the eye, a formation drawn at its first member.
 bool pictureHas(vec3 r, float range)
 {
     float f = dot(r, occViewF.xyz), room = (occViewF.w - 2.0) * range + 60000.0;
-    return abs(dot(r, occViewR.xyz)) <= f * occViewR.w + room && abs(dot(r, occViewU.xyz)) <= f * occViewU.w + room;
+    if (abs(dot(r, occViewR.xyz)) <= f * occViewR.w + room && abs(dot(r, occViewU.xyz)) <= f * occViewU.w + room) return true;
+    if (occSkyFactor <= 0.0) return false;   // (a phone has no part occlusion: these two say how far mirrored ones reach, and the eye's height)
+    float lr = length(occViewR.xyz), lu = length(occViewU.xyz);
+    return waterMayShow(r, vec3(0.0, 0.0, 1.0), occlusionFluxFloor, occViewR.xyz / lr, occViewU.xyz / lu, occViewF.xyz,
+                        occSkyFactor * (occViewR.w * lu) / (lr * occViewU.w), occSkyFactor, occViewF.w - 2.0, 60000.0);
 }
 #endif
 

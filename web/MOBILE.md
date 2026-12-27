@@ -267,7 +267,9 @@ own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A 
   satellites (the visible list's length: those near the picture, or all over the horizon where `view_list`'s last number is 0), models and their share (0 with none in the picture), pieces of the ground. In the browser also the submits a frame and the eight kinds of submits the
   GPU spent most on (named by their first and last pass: ms a frame, how many a frame), and the middle time of one whose work never changes at one
   picture size (`flare_blur_two`, alone in its submit): if that one grows, the phone's clock has dropped. A submit's time runs from the end of the one
-  before it to its own, as the browser tells it (`vkw_spent`, `flight.h`). The browser may tell of several in one moment; the first then has the
+  before it to its own, as the browser tells it (`vkw_spent`, `flight.h`). Two numbers a kind, at least - at most: the news reaches the page's own thread, which is
+  busy recording the next frame, so the at-most time of a frame's last submits, "(present)" and "(copies only)", holds the program's own work. On the S22 (2026-12-26, 93 lines
+  of the log) the present's was 3.6 ms + 0.30 x `app.submit`, whatever the GPU did: its copy to the canvas costs 3.6 ms at the most. (Without the copy, `VKWGPU_DIRECT_PRESENT=1`, that phone flickered.) The browser may tell of several in one moment; the first then has the
   time of all, and the line says how many of a hundred came so. On a PC, whose submits take hundredths of a ms, 60 do and the list means
   little; it is for a GPU that takes milliseconds over one. The same-work time counts only submits that came back alone (0: none did).
   With `trace=` in the address the line ends with the place (`phonePlace`): latitude, longitude, height, view, date, as the harness commands that lead there. So do the
@@ -409,8 +411,13 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   that read made the whole pass 35% slower on a 3070 Ti.
   - In every list, seen or not: mirrors that light the ground (`kGpuEverywhereBit`: beams, the city light under them), the selected satellite and the one the eye rides,
     a dead formation's members (they drift from their law), and what is within 60 km (a model beside the eye reaches in from outside).
-  - Not used where a satellite out of the picture shows: at night below 40 km the sea mirrors all of the sky (`water_points.comp`: a wave leans a glint by twice its slope, so nearly
-    everything can stand in some picture), under the big sky (`sat_sky.frag` takes the glow and the glints of all) and with part occlusion or the culls' knockout on.
+  - Not used under the big sky (`sat_sky.frag` takes the glow and the glints of all) and with part occlusion or the culls' knockout on.
+  - At night below 40 km water mirrors satellites that stand out of the picture. Those are kept (`waterMayShow`, `sat_mirror_view.glsl`): the mirror image in level water stands as deep under the horizontal
+    as the satellite over it, or deeper by what the height and the Earth's curve add, and `water_points.comp` drops an image further from the picture than four times the waves' lean.
+    `phoneViewWater` works that reach out for the open sea, the roughest water there is, and the eye's height, each up to the next step. Held against the exact mirror in a sphere for 20,000 places of eye, satellite and
+    water level: none lies outside. Same number of points in the water both ways in nine places (up to 474); without the test 318 of 473 were left in a narrow view.
+    `gpu short water=0`: no lists there, as before.
+  - A near list shorter than 16,384 (`kViewLeast`) gets none.
   - What counts satellites has passes of its own (the Statistics window, the site census). `satellites.visible_count` is shorter now: not a number for the old and new way.
   - `phoneListLook` takes a new list, or a picture that turned over 0.01 rad in eight frames, as "the last length says nothing": the draws then go as far as the orbit pass was asked.
   - `gpu short view=0` / `SATLIGHTSIM_ORBIT_VIEW=0`: as before; `2`: the test in the pass alone. `state.satellites.view_list` = [mode, list in use or -1, satellites in it, lists made,
@@ -425,7 +432,9 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
     | 160 m from a Starmind, 730 km up | 1.59 / 1.10 | 0.68 / 0.28 | 0.18 / 0.10 | 48 / 34 |
     | 730 km, no model | 1.43 / 1.02 | 0.59 / 0.26 | 0.12 / 0.04 | 43 / 25 |
     | 5 km by day | 0.71 / 0.50 | 0.37 / 0.19 | 0.04 / 0.01 | |
-    | 5 km at night over the coast | 0.96 / 0.96 | the near list, for the sea | | |
+    | night at sea, the equator, 100 m up (2040-12-21) | 0.55 / 0.47 | 0.095 / 0.071 | 0.15 / 0.14 | orbit pass 7 / 5 |
+    | the same, looking 40 degrees up | 0.37 / 0.33 | 0.098 / 0.057 | 0.12 / 0.10 | 7 / 5 |
+    | the same, from 5 km | 0.51 / 0.45 | 0.10 / 0.08 | 0.21 / 0.19 | 7 / 5 |
     | Potato, 418 km | 0.89 / 0.59 | 0.44 / 0.21 | 0.10 / 0.04 | |
 - **The haze volume is 80 columns wide** there (`SKY_AP_COLS`, `skyApCols()`; 160 elsewhere, and where the grid goes round the whole
   horizon). Nine views: no pixel more than 4 of 255 off but for the city lights' twinkle.
@@ -543,6 +552,14 @@ phone never compiled; undo with `knockout -<name>`.
     | ISS, against the Sun | 2.14 / 0.45 | 3.10 / 1.39 |
     | a mirror of Reflect Orbital at 60 m | (with the G-buffer) 0.87 / 0.44 | 3.01 / 2.56 |
     | a pad at 250 m | 0.16 / 0.11 | 0.92 / 0.88 |
+- **A sharp mirror's picture** (`sat_sky_phone.frag -DPHONE_REFL`, `sat_sky_phone_refl.frag.spv`; `sharpReflActive`, `recordDeferredReflections`). What a Reflect mirror shows was drawn by the
+  desktop's sky shader (`sat_sky_refl.frag`, 395 KB of SPIR-V against 40; 14 s to compile, and in no warm round, so the first mirror held the frame) in one submit with the reflection's G-buffer. A phone draws it from the table its
+  own sky is drawn from: sky, ground, sea, Moon, Milky Way, stars, city lights. The table's sky is in the display's colours; `unAgX` finds the light that the curve turns into them, for the
+  mirror is lit as light and goes through the curve with the rest of the model (`pc.skyView[3]`: the white balance and exposure to take out again).
+  - Pieces: the G-buffer's, then bands of 160 K pixels (`kReflPiecePx`), each a submit. Only pixels of the mirror's glass are worked out, in its rectangle on the screen.
+  - Not in it: the light spots of beams on the ground, the aurora, launch plumes, the relief of the terrain. The sea in the mirror has the paler blue of the phone's own sea.
+  - `SATLIGHTSIM_PHONE_REFL=0` is the desktop's shader. Without a small sky the probe's blurred reflection stays.
+  - A 3070 Ti, native, 1947 x 1080, `sharp_refl`, ms, old / this: a mirror at 40 m, the Sun behind the eye 1.33 / 0.20; at 25 m 1.73 / 0.21; from below 0.89 / 0.19; from above 0.32 / 0.32 and 0.24 / 0.25.
 - **The search for bright spots on the models** (`glare_find.comp`, `SatelliteSimPhoneGlints.cpp`) reads the models' lit picture, 16 bytes a pixel,
   40 MB on an S22's whole screen, on every frame that draws any model, a pad's tower of a few pixels too. A phone reads that same window of it
   (`-DGLARE_WINDOW`): its first pixel is a multiple of 8, so the 4 x 4 blocks and their rounded sums are the same ones.

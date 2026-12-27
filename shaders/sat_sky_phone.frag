@@ -13,6 +13,8 @@
 // Drawn into the sky TAA's target like the variant it replaces: its alpha and depth conventions are sat_sky.frag's.
 // For the Galaxy S22's compiler (2026-12-24): plain if / else on vectors, never `flag ? a : b` (it broke sky_ap.comp), and
 // every texture read with a level of our own (an automatic one inside a branch is undefined, and read 0 there).
+// -DPHONE_REFL (sat_sky_phone_refl.frag.spv; without the terrain's textures): what a mirror shows, as sat_sky.frag's SKY_REFL,
+// from the same table: the reflected rays of the models' reflection G-buffer, radiance out. SatelliteSim::recordDeferredReflections.
 // -DTD_CLIPMAP -DTD_STREAM: with the terrain's textures (CMakeLists.txt); without them a smooth Earth in the maps' colours.
 
 #include "common.glsl"
@@ -77,6 +79,11 @@ layout(set = 0, binding = 21, std430) readonly buffer SitesBuf {
     LightPool pools[12];
 };
 
+#ifdef PHONE_REFL
+layout(set = 0, binding = 25, rgba32ui) uniform readonly uimage2D reflGbuf;     // SatMeshRenderer
+#define STAR_ENV_COUNT 8404 // sat_sky.frag's
+layout(std430, set = 0, binding = 24) readonly buffer StarEnvBuf { vec4 starHdr0, starHdr1; vec4 starRec[STAR_ENV_COUNT * 2]; uint starCells[]; };
+#endif
 #ifdef TD_CLIPMAP
 #define TD_CLIP_SET 1
 #include "terrain_clip.glsl"
@@ -98,7 +105,11 @@ layout(location = 0) in vec3 enuDir;
 layout(location = 1) in flat vec4 sunDirENU;
 layout(location = 2) in flat vec4 moonDirENU;
 layout(location = 0) out vec4 outColor;
+#ifdef PHONE_REFL
+float outDepthCopy;
+#else
 layout(location = 1) out float outDepthCopy;
+#endif
 
 #define POTATO_LOD
 #include "potato_draw.glsl"
@@ -207,17 +218,74 @@ vec3 cityOf(GiMap m, vec4 st, vec2 w, float foot, float upS, vec3 mean)
 }
 #endif
 
+#ifdef PHONE_REFL
+// The light that the display curve turns into d (a colour of the table's sky): d scaled until the curve gives its luminance. The mirror is lit as
+// light and goes through the curve with the rest of the model.
+vec3 unAgX(vec3 d)
+{
+    float want = dot(d, kLum);
+    if (want < 1e-4) return d;
+    want = min(want, 0.95);
+    float s = 1.0;
+    for (int i = 0; i < 4; ++i)
+        s = clamp(s * pow(want / max(dot(skyAgX(d * s), kLum), 1e-4), 1.25), 0.02, 50.0);
+    return d * s;
+}
+
+// sat_sky.frag's envStars (the catalogue by the cell of its direction), at the screen's own pixel.
+vec3 starsAt(vec3 e)
+{
+    float ct = cos(pc.gmst), st = sin(pc.gmst);
+    vec3  d = vec3(ct * e.x - st * e.y, st * e.x + ct * e.y, e.z), a = abs(d), acc = vec3(0.0);
+    uint  G = uint(starHdr1.z + 0.5), face;
+    vec2  c;
+    if (a.x >= a.y && a.x >= a.z) { face = 0u; c = d.yz / a.x; if (d.x <= 0.0) face = 1u; }
+    else if (a.y >= a.z)          { face = 2u; c = d.xz / a.y; if (d.y <= 0.0) face = 3u; }
+    else                          { face = 4u; c = d.xy / a.z; if (d.z <= 0.0) face = 5u; }
+    uvec2 ij = uvec2(clamp(ivec2((c * 0.5 + 0.5) * float(G)), ivec2(0), ivec2(int(G) - 1)));
+    uint  cell = (face * G + ij.y) * G + ij.x;
+    const float k = 1.3287712;     // 0.4 log2(10)
+    float dl = exp2(-k * starHdr0.y * (starHdr0.z - starHdr0.x)), sP = starHdr0.w * starHdr1.x;
+    uint  n1 = starCells[cell + 1u];
+    for (uint n = starCells[cell]; n < n1; ++n) {
+        uint  i  = starCells[n];
+        vec4  r0 = starRec[2u * i];
+        vec3  x  = d - r0.xyz;
+        float D  = max(exp2(-k * starHdr0.y * (r0.w - starHdr0.x)) - dl, 0.0);
+        float sg = clamp(starHdr0.w * sqrt(max(D, 1.0)), starHdr0.w, starHdr1.y) * starHdr1.x, q2 = dot(x, x) / (sg * sg);
+        if (D > 0.0 && q2 < 9.0) acc += starRec[2u * i + 1u].rgb * (D * sP * sP / (sg * sg) * exp(-0.5 * q2));
+    }
+    return acc;
+}
+#endif
+
 void main()
 {
+#ifdef PHONE_REFL
+    vec3 enuX, enuY, enuZ;
+    enuBasis(pc.obsECEFDir.xyz, enuX, enuY, enuZ);
+    uvec4 rg = imageLoad(reflGbuf, ivec2(gl_FragCoord.xy));
+    if (rg.w == 0u || rg.w != uint(pc.aspect + 0.5)) discard;              // (this instance's pixels: its slot + 1)
+    vec2  ro = unpackUnorm2x16(rg.x) * 2.0 - 1.0;
+    vec3  re = vec3(ro, 1.0 - abs(ro.x) - abs(ro.y));
+    if (re.z < 0.0) re.xy = (vec2(1.0) - abs(re.yx)) * (step(vec2(0.0), re.xy) * 2.0 - 1.0);
+    re = normalize(re);
+    vec3  dir = vec3(dot(re, enuX), dot(re, enuY), dot(re, enuZ));
+#else
     vec3 dir = normalize(enuDir + dFdx(enuDir) * cloud.taaJitter.x + dFdy(enuDir) * cloud.taaJitter.y);
     vec3 enuX, enuY, enuZ;
     enuBasis(pc.obsECEFDir.xyz, enuX, enuY, enuZ);
+#endif
     vec3  sunN = normalize(sunDirENU.xyz);
     // The pixel (rad): the resolved picture's for what is drawn sharp (the temporal resolve gathers it over the jitter's phases);
     // x upS = the one drawn here, for what must not fall between two of them (lights, waves).
     float pixA = pc.fovYRad / max(cloud.skyLodScreenH, 1.0), upS = max(cloud.skyLodScreenH / max(cloud.skyScreenH, 1.0), 1.0);
 
+#ifdef PHONE_REFL
+    float h    = max(pc.obsECEFDir.w, 0.0) + 2.0, obsR = R_EARTH + h;
+#else
     float h    = max(terrainFrame.x, max(pc.obsECEFDir.w, 0.0)) + 2.0, obsR = R_EARTH + h;
+#endif
     vec3  eye  = vec3(0.0, 0.0, h);                                        // from the sea level under the eye (terrain_geom.glsl's q)
 
     // The smooth Earth along the ray, without the cancellation of a near root: |obs|^2 - R^2 = h (2 R + h).
@@ -436,7 +504,11 @@ void main()
             }
         }
         xe += T * surf;
+#ifdef PHONE_REFL
+        color = xe;
+#else
         color = potatoGrade(skyAgX(xe), cloud.taaJitter.z * sunL.w);
+#endif
         vec4 nightH = tabHdr(kPotatoHdrNight);
         color += vec3(0.0008, 0.001, 0.002) * nightH.w + nightH.rgb * (A.w / 16.0);
         outDepthCopy = sceneDepthFromDistance(t);
@@ -444,7 +516,11 @@ void main()
         // ── Sky ────────────────────────────────────────────────────────────────
         float zTop = potatoSkyTop(h, limbZ, R_ATMOS);
         vec4  sky  = tabBlock(0, kPotatoSkyN, u, potatoVOfAB(max(dir.z - limbZ, 0.0), zTop - dir.z));
+#ifdef PHONE_REFL
+        color = unAgX(sky.rgb);       // (the Sun's image is the lighting's own lobe)
+#else
         color = sky.rgb + potatoSun(dir, sunN);
+#endif
         float moonCov;
         color += potatoMoon(dir, normalize(moonDirENU.xyz), sunN, cloud.moonCenter.w, vec3(enuX.z, enuY.z, enuZ.z), moonCov);
         if (moonCov > 0.0) alpha = 0.975;
@@ -458,9 +534,16 @@ void main()
             float lm = max(dot(mw, kLum), 1e-8), space = clamp((h - 40000.0) / 60000.0, 0.0, 1.0);
             mw  = mix(mw, vec3(0.90, 1.00, 1.24) * lm, cloud.mwLook2.y * (1.0 - space)) * pow(lm / 0.01, mix(0.0, cloud.mwLook.z - 1.0, space));
             color += mw * (mix(cloud.mwLook.x, cloud.mwLook.y, space) * sky.a * cloud.exposureScale);
+#ifdef PHONE_REFL
+            color += starsAt(re) * (sky.a * smoothstep(0.015, 0.08, length(dir - sunN)));
+#endif
         }
     }
 
+#ifdef PHONE_REFL
+    // Back to the light before the exposure and the white balance (skyView[3]: what the lighting puts it through again), x the mirror's weight.
+    outColor = vec4(max(color, vec3(0.0)) * pc.skyView[3].xyz / pc.skyView[3].w * vec3(unpackHalf2x16(rg.y), unpackHalf2x16(rg.z).x), 1.0);
+#else
     // The aurora, the red airglow and the beams (cloud_march.comp's composite; an image of zeros while none can be seen).
     if (sunDirENU.w < 0.05 || pc.obsECEFDir.w > 1e5) {
         vec3 glow = textureLod(cloudTargetA, gl_FragCoord.xy / vec2(cloud.skyScreenW, cloud.skyScreenH), 0.0).rgb;
@@ -486,4 +569,5 @@ void main()
 
     if (sunDirENU.w > limbZ - 0.05) color += potatoFlare(limbZ);
     outColor = vec4(color, alpha);
+#endif
 }

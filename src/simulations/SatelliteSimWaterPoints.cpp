@@ -209,6 +209,13 @@ bool SatelliteSim::cityMirrorWanted() const
     // the height over the water itself is water_points.comp's, kLampFade: neither of these two heights is that)
 }
 
+float SatelliteSim::waterSlopeVar(float breeze) const
+{
+    const double sea = shipSeaState(glm::normalize(glm::dvec3(obsDir)));
+    const float amp = (float)sea * glm::mix(0.005f, 1.0f, breeze);
+    return (0.003f + 0.00512f * 7.0f * std::clamp((float)sea, 0.2f, 2.5f)) * glm::mix(0.00015f, 1.0f, breeze * breeze) + 0.12f * amp * amp;
+}
+
 // Before the glare pass (recordCompute): the list. true = recordWaterPointsDraw has something to draw.
 bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
 {
@@ -224,11 +231,7 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
     // The waves: the drawn sea's state at the eye, and a lake's (sat_sky.frag gSeaBreeze); the shader picks by the water map.
     const double sea = shipSeaState(glm::normalize(glm::dvec3(obsDir)));
     const float breeze = std::max(0.15f * glm::smoothstep(-0.1f, 0.2f, sunDirENU.w), glm::smoothstep(1.3f, 2.2f, (float)sea));
-    auto slopeVar = [&](float br) {
-        const float amp = (float)sea * glm::mix(0.005f, 1.0f, br);
-        return (0.003f + 0.00512f * 7.0f * std::clamp((float)sea, 0.2f, 2.5f)) * glm::mix(0.00015f, 1.0f, br * br) + 0.12f * amp * amp;
-    };
-    waterPointsS2 = slopeVar(1.0f);
+    waterPointsS2 = waterSlopeVar(1.0f);
 
     WaterPointsPC pc{};
     pc.skyView = camera.viewMatrix();
@@ -247,7 +250,7 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
     pc.s2 = waterPointsS2;
     pc.gain = night * high;
     pc.extK = extinctionCoeff;
-    pc.s2Lake = slopeVar(breeze);
+    pc.s2Lake = waterSlopeVar(breeze);
     pc.screenPx = glm::vec2((float)ctx.swapExtent.width, (float)ctx.swapExtent.height);
     // The bright prefix of the star catalogue (sorted by V): a fainter star's facets are under the limiting magnitude.
     uint32_t n = 0;

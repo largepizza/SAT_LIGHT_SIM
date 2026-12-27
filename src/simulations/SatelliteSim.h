@@ -3321,6 +3321,7 @@ private:
     uint64_t envFrame = 0;
     bool envActive() const;
     bool sharpReflActive() const; // the per-pixel mirror reflections, on top of envActive()
+    static bool phoneReflSmall(); // a phone's: from its small sky's table (SATLIGHTSIM_PHONE_REFL=0: the full renderer's)
     // The sky's push constants for the env renderer at posEcef, camera rotation camToEcef (sky camera
     // space → ECEF axes).
     // viewExposure / glareVis: the exposure and sun-glare gate of the view that will SHOW the result (the
@@ -5906,7 +5907,7 @@ private:
     // Of the near list the satellites that can come into the picture (sat_view.comp), two lists again: one in use, one whose length is on
     // its way back. A list holds while the view has turned, and eye and satellites have moved, less than the room it was made with.
     static constexpr uint32_t kViewCap = 300000;      // satellites in a list (more: the near list, as without)
-    static constexpr uint32_t kViewLeast = 65536;     // a near list shorter than this is not worth it
+    static constexpr uint32_t kViewLeast = 16384;     // a near list shorter than this is not worth it
     struct PhoneView
     {
         VkPipelineLayout pipeLayout = VK_NULL_HANDLE; // (the set: PhoneNear's)
@@ -5918,6 +5919,7 @@ private:
             double t = 0, slack = 0, metres = 0;
             PhoneNear::List from;            // the near list it is part of: good no longer than that
             int keep[2] = {-1, -1};          // the selected, the followed satellite
+            glm::vec2 water{0.0f};           // phoneViewWater's it was made for
             uint32_t made = 0;               // its number
         } list[2];
         int use = -1, build = -1;
@@ -5931,8 +5933,13 @@ private:
         uint32_t made = 0, frames[2] = {}; // lists made; frames with a list, without
         bool cull = false, culled = false; // sat_orbit.comp leaves out what is outside the picture itself: this frame, the last with the pass
         glm::vec3 cullSide[4] = {};        // that one's sides
+        glm::vec2 water{0.0f}, cullWater{0.0f}; // phoneViewWater: this frame, the last with the pass
+        bool wet = true;                   // `gpu short water=`: 0 = no lists where water mirrors satellites, as before
     } phoneView_;
     bool phoneViewMay() const;
+    static constexpr float kViewWide = 1.35f; // of the picture's half sides (glare.vert draws a glare out to 1.3)
+    glm::vec2 phoneViewWater() const;
+    float waterSlopeVar(float breeze) const;
     static constexpr float kCullSlack = 0.12f; // rad
     void phoneViewHeader(GpuSatTypeHeader &h);
     void phoneViewSides(const SatOrbitPC &orbit, glm::vec3 (&side)[4]) const;
@@ -5986,6 +5993,7 @@ private:
         uint32_t orbitPieces = 0, flarePieces = 0, nearPieces = 0; // of the last frame, for the harness
         bool bound = true;                  // SATLIGHTSIM_ORBIT_BOUND, `gpu short bound=0`: a list whose length is not back takes the whole roster
         uint32_t frames[3] = {};            // with the length known, bounded, the whole roster
+        uint32_t records[3] = {};           // launch records, the models' own, Kessler's that the last pass took besides the list
         uint32_t looked = 0, missed = 0;    // lists whose length came back later, those longer than what was worked through (must be 0)
         bool rest = true;                   // the passes behind them too (phoneRest): SATLIGHTSIM_REST_SHORT=0, `gpu short rest=0`: together, as they were
         uint32_t cityPieces = 0, glarePieces = 0, waterPieces = 0; // of the last frame

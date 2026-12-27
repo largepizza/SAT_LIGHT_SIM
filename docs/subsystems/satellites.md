@@ -733,6 +733,7 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     view (`issue_20261124_000411`) and 25.12 ms even when a mirror fills 85% of a 1920×1009 frame with 524
     active beams + live twilight rocket plume (`issue_20261130_213532` Shot 1, down from 34.5 ms), 0.00 ms
     when no sharp mirror is visible.
+    A phone draws the reflections from its own sky's table instead, in short pieces (`sat_sky_phone.frag -DPHONE_REFL`, `phoneReflSmall`): `web/MOBILE.md` "A sharp mirror's picture".
   - **Fallback reflections:** the reflected ray goes into `earthEnv()`, the Potato sky's analytic
     atmosphere, textured ground and flat cloud deck, rewritten in ECEF from any origin and scaled by
     `kEnvToScene` into pre-exposure units. The sun disc is not in it; the GGX sun lobe is the glint.

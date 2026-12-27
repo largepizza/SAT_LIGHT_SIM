@@ -272,7 +272,7 @@ static void tell(const char *why, uint64_t id)
     tellCounts();
 }
 // For the report every 10 s (vkw_spent): each kind of submit's time since the last one, by its first and last pass.
-struct Spent { const char *first, *last; double ms; uint32_t n; };
+struct Spent { const char *first, *last; double ms, least; uint32_t n; };
 static std::vector<Spent> g_spent;
 static std::vector<float> g_same;      // the submits that hold only the pass whose work never changes
 static const char *g_sameName;
@@ -290,8 +290,8 @@ static void spent(const Flight &f)
     const char *a = f.items.front().what, *z = f.items.back().what;
     if (g_sameName && !with && std::all_of(f.items.begin(), f.items.end(), [](const Item &i) { return strstr(i.what, g_sameName) != nullptr; })) same = (float)f.most;
     for (Spent &s : g_spent)
-        if (s.first == a && s.last == z) { s.ms += f.most, ++s.n; return; }
-    if (g_spent.size() < 256) g_spent.push_back({a, z, f.most, 1});
+        if (s.first == a && s.last == z) { s.ms += f.most, s.least += f.least, ++s.n; return; }
+    if (g_spent.size() < 256) g_spent.push_back({a, z, f.most, f.least, 1});
 }
 static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
 {
@@ -373,7 +373,9 @@ extern "C" double vkw_slow_in(int frame, const char *pass)
                 if (strstr(i.what, pass)) return s.ms;
     return 0;
 }
-// The `top` kinds of submits the GPU spent most on since the last call, ms a frame and how many of them a frame, into b; returns
+// The `top` kinds of submits the GPU spent most on since the last call, ms a frame (at least - at most) and how many of them a frame, into b; returns
+// (At most = until the news came; that waits while this thread records the next frame. So the last submits of a frame, "(present)" and "(copies only)",
+// carry the program's own time: on the S22 of 2026-12-26 (present) read 3.6 ms + 0.3 x app.submit whatever the GPU did.)
 // the submits a frame. *sameMs: the middle time of the submits of the pass called `same` that came
 // back alone (0: none did). *together: the part of all that came back in
 // one moment with the one before, which has their time too: the more, the less the list can be trusted.
@@ -391,7 +393,7 @@ extern "C" double vkw_spent(char *b, int size, int top, const char *same, double
         {
             k += snprintf(b + k, size - k, " %s", name(s.first));
             if (s.last != s.first) k += snprintf(b + k, size - k, "..%s", name(s.last));
-            k += snprintf(b + k, size - k, " %.1f (x%.1f)", s.ms / frames, (double)s.n / frames);
+            k += snprintf(b + k, size - k, " %.1f-%.1f (x%.1f)", s.least / frames, s.ms / frames, (double)s.n / frames);
         }
     if (!g_same.empty())
         std::nth_element(g_same.begin(), g_same.begin() + (ptrdiff_t)(g_same.size() / 2), g_same.end()), *sameMs = g_same[g_same.size() / 2];

@@ -20,6 +20,8 @@
 - **Satellite models take a third of the time to light on a phone**, with the same shapes, edges and shadows.
 - **Solar parks and the mirrors' light on the ground on a phone** (Planetarium): the Reflect Orbital sites have their panels, up close and
   from afar, and the ground under the beams is lit. The beams end on the ground and also show from the air and from orbit.
+- **What a mirror satellite reflects costs a phone far less in most views**, and goes to its graphics chip in short pieces.
+- **Faster nights by the sea on a phone**: only the satellites in the picture, or in its water, are worked out.
 - **On a phone there is no Kessler event and no photo mode**: both need more than a phone has. Every constellation stays, whole. Potato
   draws its plain ground and no longer loads satellite pictures and terrain it does not show.
 - **Watch keeps its zoom on an upright phone**: an eclipse, a comet or a meeting in the sky no longer opened out to a white picture.
