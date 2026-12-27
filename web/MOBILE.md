@@ -512,6 +512,9 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **The march** (`phone_cloud_march.comp`): at most 54,000 rays a frame whatever the screen (`kMarchRays`), in five bands, a submit each. One ray for each 2 x 2 texels of the
   resolved picture. A walk in four states (outside, near, closing in on an edge, inside), at most 96 turns, one density a turn; nothing is read where the lobes cannot
   carry the cloud that far. The lobes and turrets are a short copy of `cv2FieldLow`'s (`body()`); change both.
+- **From inside the layer** a level ray has hundreds of kilometres of it before it. There (`within`) the long strides grow by a tenth of the distance instead of a thirteenth, the short
+  ones near a cloud are only taken while the turns left are enough for the rest of the way, and columns that end well under the ray count as clear air. With one stride rule for all heights the
+  96 turns were spent within a few km: every far cloud was gone at the clouds' own height and back again above it. A 3070 Ti, 1,368 m, every ray: the frame 0.62 ms instead of 0.55 (without clouds 0.29).
 - **While the view moves** (over 0.9 march texels between two frames by turn or by flight, until 6 frames under 0.4: a slow device's steps are the large ones, so it is that
   device that saves) the march takes every fourth texel, rows two apart (`pclMarchedX`), another part each frame: each cell of each texel once in 16 frames. The resolve
   counts one of them in each of five rows, with a wide mean (a narrow one shows the pattern as dots in new sky) and holds the past to them by a third only (five that agree by

@@ -183,9 +183,17 @@ void main()
         // The walk: 0 outside (long strides), 1 near a cloud (a third of one), 2 closing in on its edge between lo and hi, 3 inside
         // (a stride of one optical depth). One density a turn, whatever the state.
         int   mode = 0, left = 0;
+        // From inside the layer a level ray has all of it before it, hundreds of kilometres: longer strides, and the short ones near a cloud
+        // only as long as the turns left are enough for the rest of the way (they ran out a few km on: every far cloud was gone).
+        bool  within = t0 < 1.0 && span > 40000.0;
         float went = 0.0, lo = t0, hi = t0, seen = 0.0, tv = 0.0, dt = 0.0, dK = 0.0;
         [[dont_unroll]] for (int i = 0; i < 96; ++i) {
             float big = min(clamp(span * (1.0 / 26.0), 35.0 + 0.022 * t, 35.0 + 0.075 * t), dtMax), fine = 0.34 * big;
+            if (within) {
+                float spare = float(96 - i) - 10.5 * log((t1 + 350.0) / (t + 350.0));
+                big  = min(35.0 + 0.1 * t, span * (1.0 / 14.0)) * clamp(1.0 - 0.03 * spare, 1.0, 1.6);
+                fine = big * mix(0.9, 0.34, smoothstep(0.0, 14.0, spare));
+            }
             if (i == 0) t += big * bn;
             if (t > t1) break;
             vec3  p  = vec3(dir.xy * t, dir.z * t + eyeH);
@@ -229,7 +237,7 @@ void main()
             }
             if (sig <= 1e-6) {
                 lo = t;
-                if (ok || t < seen) { mode = 1; t += fine; } else { mode = 0; went = big; t += big; }
+                if (ok || t < seen) { mode = 1; t += within ? mix(big, fine, smoothstep(-0.5, -0.1, min(c.x, 1.0) - pclProf(cM, max(z / H, 0.0)))) : fine; } else { mode = 0; went = big; t += big; }
                 continue;
             }
             if (mode == 1 && sig * fine > 1.0 && t - lo > 20.0) { hi = t; left = 3; mode = 2; t = 0.5 * (lo + hi); continue; }
