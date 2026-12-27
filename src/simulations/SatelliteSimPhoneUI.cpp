@@ -1102,7 +1102,11 @@ void SatelliteSim::phonePageView(const UIInput &inp, UIRenderer &ui)
     uiToggleRow(inp, ui, "PhTermLine", 0, tx(Txt::BtnTerminator), orbitShowTerminator);
     if (kPhoneProtoReady == 0u) return;
     phoneHeading("PhViHd", 0, tx(Txt::PhSecProto));
-    CLAY_TEXT(txc(Txt::PhNoteProto), CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = 13}));
+    // (a width of its own, as PhConstNoteT: left to grow, the line did not break and pushed the page's buttons off the sheet)
+    CLAY(CLAY_ID("PhProtoNote"), {.layout = {.sizing = {CLAY_SIZING_FIXED(phoneContentW()), CLAY_SIZING_FIT(0)}, .padding = {2, 2, 0, 0}}})
+    {
+        CLAY_TEXT(txc(Txt::PhNoteProto), CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = 13}));
+    }
     if (kPhoneProtoReady & 1u) uiToggleRow(inp, ui, "PhProto", 0, tx(Txt::PhProtoPlumes), phoneProtoPlumes);
     if (kPhoneProtoReady & 2u) uiToggleRow(inp, ui, "PhProto", 1, tx(Txt::PhProtoClouds), phoneProtoClouds);
     if (kPhoneProtoReady & 4u) uiToggleRow(inp, ui, "PhProto", 2, tx(Txt::PhProtoBeams), phoneProtoBeams);
