@@ -5072,6 +5072,8 @@ private:
     bool weatherGoToStorm(uint64_t id, std::string &msg, double distM = 50000.0, float aglM = -1.0f, float elDeg = 8.0f); // stand upwind of its strongest tower
     bool weatherWatchStormNow(uint64_t id, std::string &msg);          // the window's one button: the storm happening, in frame
     bool weatherWatchStorm(uint64_t id, std::string &msg);              // its mature stage at 1x, then Go to
+    const char *weatherStormLine(const WxStormRow &r);                  // a phone's page of storms (phonePageWeather): a line, and its Watch
+    bool phoneWatchStorm(uint64_t id, std::string &msg);
     bool weatherWatchTornado(uint64_t id, std::string &msg);            // a minute before its touchdown, 6 km on its inflow side
     bool weatherWatchPassage(uint64_t id, std::string &msg);            // 20 min before its line reaches you, looking at it
     void weatherStormMilestones(WxStormRow &r);                         // tTorn0/1, tPass for a row
@@ -8370,8 +8372,10 @@ private:
     // Tier gating (2026-10-29): the Weather window and its Settings tab are greyed out without the volumetric
     // clouds (Planetarium, Potato): storms, rain, fog and the radar are all drawn by them.
     bool weatherUnavailable() const { return cloudsV2Off(); }
-    // A phone has no way into Weather (the menu, Settings and its search, the key) until its clouds are switched on.
-    bool weatherHidden() const { return phone::active() && !phoneProtoClouds; }
+    // A phone has a page of storms (phonePageWeather) while its prototype storms are on, and no other way into Weather: its Settings tab and window
+    // (the key) never.
+    bool weatherSettingsHidden() const { return phone::active(); }
+    bool weatherHidden() const { return phone::active() && !phoneStormsWanted(); }
     // The Potato sky (knockout 262144): no meshes, no cloud composite, no dust / plume list.
     bool potatoSkyOn() const { return (debugDisableMask & 262144u) != 0u; }
     // SKY_LITE (Planetarium until 2026-12-23) or Potato: no env probes (kNoEnvBits), no procedural ground.
@@ -12937,6 +12941,7 @@ private:
     void phonePagePlaces(const UIInput &inp, UIRenderer &ui);
     void phonePageTime(const UIInput &inp, UIRenderer &ui);
     void phonePageView(const UIInput &inp, UIRenderer &ui);
+    void phonePageWeather(const UIInput &inp, UIRenderer &ui);
     void phonePageConstellations(const UIInput &inp, UIRenderer &ui);
     void phonePageSelection(const UIInput &inp, UIRenderer &ui, bool top);
 

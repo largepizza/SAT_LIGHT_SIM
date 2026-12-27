@@ -117,8 +117,8 @@ phone version has no clouds or plumes, and the light-preset notice after the fir
   (`phoneProtoStart`): a page that starts anew after graphics lost in view, after a visit that died, or as Safe start sets
   `SATLIGHTSIM_PHONE_PROTO_LOST=1`; what was on (the settings, and `proto` in `SATLIGHTSIM_RETURN`) goes off, is saved so, and one line says it. Graphics
   taken from a hidden page leave them as they were.
-- **Weather** needs the clouds: without `phoneProtoClouds` there is no way into it (`weatherHidden()`: the menu's tile, the Settings tab, its
-  search, the key N). The menu's tiles are a list of names, so one can be left out.
+- **Weather** is a page of storms (`phonePageWeather`: those near and the strongest anywhere, a button each that takes you to it), there while the storms are
+  drawn (`weatherHidden()`). The Weather window (radar, controls) and its Settings tab stay closed on a phone (`weatherSettingsHidden()`): next to nothing in them works there. The menu's tiles are a list of names, so one can be left out.
 - **A twilight launch is watched** like any other: beside the pad at lift-off, or from 12 km where a plume is drawn (`twilightWatchS`). The
   desktop's light modes keep the pinned row's Watch disabled.
 - The open keyboard is part of `safeArea().bottom`: over 120 CSS pixels the sheet goes to its full height above it.

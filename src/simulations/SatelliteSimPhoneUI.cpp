@@ -36,8 +36,8 @@ constexpr float kGyroWaitS = 3.0f;   // a sensor that has said nothing for this 
 float barW(float room, bool beside) { return std::min({room - 2 * kEdge, 440.0f, beside ? std::max(276.0f, room - 2 * (14.0f + 2 * kStickR + 8.0f)) : 440.0f}); }
 enum Ctl { kCtlGyro, kCtlBoost, kCtlUp, kCtlDown, kCtlStick }; // the flying controls (the first four: their order in phoneFlight)
 
-enum Page { kNone = -1, kMenu, kPlaces, kTimePage, kViewPage, kConstPage, kSelPage, kPages };
-const char *const kPageName[kPages] = {"menu", "places", "time", "view", "constellations", "selection"};
+enum Page { kNone = -1, kMenu, kPlaces, kTimePage, kViewPage, kConstPage, kSelPage, kWeatherPage, kPages };
+const char *const kPageName[kPages] = {"menu", "places", "time", "view", "constellations", "selection", "weather"};
 
 // A place to stand (lat, lon, metres above the ground), what to look at from there, and how far up.
 struct Landmark { const char *name; double lat, lon; float aglM; double toLat, toLon; float el; };
@@ -306,12 +306,12 @@ void SatelliteSim::phoneOpenPage(int page)
 {
     PhoneUi &P = phoneUi();
     const bool wasMenu = P.page == kMenu;
-    if (page < 0 || page >= kPages) { P.target = 0; return; }
+    if (page < 0 || page >= kPages || (page == kWeatherPage && weatherHidden())) { P.target = 0; return; }
     P.fromMenu = wasMenu && page != kMenu && page != kSelPage;
     P.page = page;
     P.hidden = false;
     P.resetScroll = true;
-    P.detent = page == kSelPage ? 1 : P.land ? 3 : (page == kPlaces || page == kConstPage) ? 3 : 2;
+    P.detent = page == kSelPage ? 1 : P.land ? 3 : (page == kPlaces || page == kConstPage || page == kWeatherPage) ? 3 : 2;
     P.target = detentH(this, P.H, P.T, P.B, P.land, page, P.detent);
     if (page == kTimePage || page == kPlaces) { P.query.clear(); P.hits.clear(); P.searched = "\x01"; }
 }
@@ -815,7 +815,7 @@ void SatelliteSim::phoneSheet(const UIInput &inp, UIRenderer &ui, float dt)
     }
 
     const int page = P.page;
-    static const Txt kTitle[kPages] = {Txt::PhMenu, Txt::PhPlaces, Txt::PhTime, Txt::PhView, Txt::PhTileConst, Txt::PhMenu};
+    static const Txt kTitle[kPages] = {Txt::PhMenu, Txt::PhPlaces, Txt::PhTime, Txt::PhView, Txt::PhTileConst, Txt::PhMenu, Txt::PhTileWeather};
     const float bodyPadB = P.B + 14.0f;
     Clay_Color bg = Pal::panelSolid;
     bg.a = 255.0f; // (a few percent of a sunlit station is already too much behind text)
@@ -857,6 +857,7 @@ void SatelliteSim::phoneSheet(const UIInput &inp, UIRenderer &ui, float dt)
             case kViewPage: phonePageView(inp, ui); break;
             case kConstPage: phonePageConstellations(inp, ui); break;
             case kSelPage: phonePageSelection(inp, ui, false); break;
+            case kWeatherPage: phonePageWeather(inp, ui); break;
             default: break;
             }
         }
@@ -928,7 +929,7 @@ void SatelliteSim::phonePageMenu(const UIInput &inp, UIRenderer &ui)
     case Stats: window(satStatsChrome); satStatsWant(4); break;
     case Picture: requestScreenshot(false); phoneUi().target = 0.0f; break;
     case Hq: requestPhoto(); phoneUi().target = 0.0f; break;
-    case Weather: window(wxChrome); wxRowsWall = -1e300; break;
+    case Weather: phoneOpenPage(kWeatherPage); wxRowsWall = -1e300; break;
     case Settings: window(settingsChrome); break;
     }
 }
@@ -1114,6 +1115,39 @@ void SatelliteSim::phonePageView(const UIInput &inp, UIRenderer &ui)
     if (phoneProtoWeather && !wx) phoneProtoClouds = true; // (the storms stand in the clouds: one switch takes the other with it)
     if (!phoneProtoClouds && sky) phoneProtoWeather = false;
     if (kPhoneProtoReady & 4u) uiToggleRow(inp, ui, "PhProto", 2, tx(Txt::PhProtoBeams), phoneProtoBeams);
+}
+
+// The storms, a button each that takes you to it: what of the Weather window works on a phone (phoneStormsWanted).
+void SatelliteSim::phonePageWeather(const UIInput &inp, UIRenderer &ui)
+{
+    PhoneUi &P = phoneUi();
+    if (weatherHidden()) { P.target = 0.0f; return; }
+    wxText_.clear(); // (last frame's strings: recorded by now)
+    weatherRefreshRows(false);
+    int idx = 0;
+    uint64_t go = 0;
+    const auto rows = [&](const std::vector<WxStormRow> &v, size_t most) {
+        for (size_t i = 0, n = 0; i < v.size() && n < most; ++i)
+            if (v[i].id != 0)
+            {
+                ++n;
+                if (phoneRow(inp, ui, "PhStorm", idx++, weatherStormLine(v[i]), tx(Txt::BtnWatch), false)) go = v[i].id;
+            }
+    };
+    phoneHeading("PhWxHd", 0, tx(Txt::PhSecStormsNear));
+    rows(wxNearSlots, 4);
+    if (idx == 0)
+        CLAY(CLAY_ID("PhWxNone"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}, .padding = {2, 2, 0, 0}}})
+        {
+            CLAY_TEXT(txc(Txt::NoteNoOrganisedStormNearYou), CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = 13}));
+        }
+    phoneHeading("PhWxHd", 1, tx(Txt::PhSecStormsWorld));
+    rows(wxWorld, 8);
+    if (go == 0) return;
+    std::string msg;
+    const bool ok = phoneWatchStorm(go, msg);
+    phoneToast(msg, !ok);
+    if (ok) P.target = 0.0f;
 }
 
 // Settings > Constellations for a thumb, and the menu's own page: groups, then a line per entry with three toggles.
@@ -1382,7 +1416,7 @@ bool SatelliteSim::phoneCommand(const std::string &what, std::string &msg)
     }
     for (int i = 0; i < kPages; ++i)
         if (what == kPageName[i]) { phoneOpenPage(i); return true; }
-    msg = "ui phone menu|places|time|view|constellations|selection|peek|half|full|close|show|hide|fly|nofly|back";
+    msg = "ui phone menu|places|time|view|constellations|selection|weather|peek|half|full|close|show|hide|fly|nofly|back";
     return false;
 }
 

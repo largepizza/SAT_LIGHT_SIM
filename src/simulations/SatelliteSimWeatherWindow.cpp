@@ -881,6 +881,27 @@ bool SatelliteSim::weatherWatchStormNow(uint64_t id, std::string &msg)
     return true;
 }
 
+// A phone's page of storms: a line for one (its kind and stage, how far and where), and its Watch: the storm as it is, at its height if it
+// still grows, whole in the picture from the height of its middle, upwind of it.
+const char *SatelliteSim::weatherStormLine(const WxStormRow &r) { return wxStr("%s, %s\n%.0f km %s", kindName(r.kind), stageName(r.stage), r.distKm, compass(r.bearingDeg)); }
+bool SatelliteSim::phoneWatchStorm(uint64_t id, std::string &msg)
+{
+    const double now = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    WxStormRow row;
+    if (!weatherStormNow(id, now, row))
+    {
+        msg = tx(Txt::ValThatStormHasGone);
+        return false;
+    }
+    if (row.tMature > now && row.tMature < row.tEnd - 600.0)
+    {
+        simDayJ2000 = (int64_t)std::floor(row.tMature / 86400.0);
+        simSecInDay = row.tMature - (double)simDayJ2000 * 86400.0;
+    }
+    timePaused = false, timeScaleIdx = 0, timeDir = 1.0f;
+    return weatherGoToStorm(id, msg, 95000.0, 6000.0f, 1.0f);
+}
+
 // Watch (harness `weather watch`): the clock to the storm's mature stage (its dominant tower grown, the anvil spread) at 1x, then Go to.
 bool SatelliteSim::weatherWatchStorm(uint64_t id, std::string &msg)
 {
@@ -1364,7 +1385,7 @@ void SatelliteSim::weatherRadarRaster(const WxRadarFrame &f)
 void SatelliteSim::buildWeatherWindow(const UIInput &inp, UIRenderer &ui)
 {
     FPROF_SCOPE("buildWeatherWindow");
-    if (weatherHidden())
+    if (weatherSettingsHidden())
         wxChrome.open = false; // (the key N, the harness)
     if (!wxChrome.open)
     {
