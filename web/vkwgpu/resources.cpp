@@ -991,9 +991,8 @@ void startQueued()
         if (!p || p->failed || p->layout) continue;     // gone, or a submit was first
         const bool was = std::exchange(pipelinesAsync, true);
         if (p->compute) prepare(p);
-        else if (!p->dynBias)
+        else if (const auto &r = p->raster; !p->dynBias || r.depthBiasSlopeFactor)      // (a bias set while drawing: with the one the app names here)
         {
-            const auto &r = p->raster;
             if (r.depthBiasEnable) renderPipeline(p, r.depthBiasConstantFactor, r.depthBiasClamp, r.depthBiasSlopeFactor);
             else renderPipeline(p, 0.f, 0.f, 0.f);
         }

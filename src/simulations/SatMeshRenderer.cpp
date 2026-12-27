@@ -1822,7 +1822,7 @@ bool SatMeshRenderer::ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t
 
 void SatMeshRenderer::recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame,
                                   const std::vector<GpuMeshInstance> &insts, const std::vector<int> &types,
-                                  const DeferredParams &dp, VkRect2D rect, const ShadowPlan &shadows)
+                                  const DeferredParams &dp, VkRect2D rect, const ShadowPlan &shadows, const std::function<void()> &between)
 {
     sceneRectLit = {};
     shadowLayersUsed = shadowDrawsUsed = 0;
@@ -1901,7 +1901,7 @@ void SatMeshRenderer::recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame
         // The Sun's shadow maps of this frame's heroes, drawn before the G-buffer pass; the lighting's UBO with them.
         DeferredParams d = dp;
         recordShadowMaps(cmd, frame, static_cast<GpuMeshInstance *>(instanceMapped) + 2, types, sceneLit ? n : 0, shadows,
-                         d);
+                         d, between);
         memcpy(deferredMapped, &d, sizeof(d));
     }
 
@@ -2066,6 +2066,7 @@ void SatMeshRenderer::createShadowPass(VulkanContext &ctx)
     rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rs.lineWidth = 1.0f;
     rs.depthBiasEnable = VK_TRUE; // slope-scaled, set per pass (vkCmdSetDepthBias)
+    rs.depthBiasSlopeFactor = kShadowSlopeBias; // (Vulkan ignores it with a dynamic bias; the browser compiles ahead with it)
     VkPipelineMultisampleStateCreateInfo msci{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     msci.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
@@ -2148,7 +2149,7 @@ void SatMeshRenderer::ensureShadowMaps(VulkanContext &ctx)
 
 void SatMeshRenderer::recordShadowMaps(VkCommandBuffer cmd, const GpuMeshFrame &frame, GpuMeshInstance *mapped,
                                        const std::vector<int> &types, size_t n, const ShadowPlan &plan,
-                                       DeferredParams &d)
+                                       DeferredParams &d, const std::function<void()> &between)
 {
     for (int k = 0; k < kMaxShadowHeroes; ++k)
     {
@@ -2462,6 +2463,7 @@ void SatMeshRenderer::recordShadowMaps(VkCommandBuffer cmd, const GpuMeshFrame &
         for (const Caster &c : casters)
             draw(c.i);
         vkCmdEndRenderPass(cmd);
+        if (between) between();
     }
     shadowLayersUsed = (uint32_t)nLayers;
 }

@@ -5012,6 +5012,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
 
     // Kessler re-entry fireballs (kessler_fireballs.comp): appended to the finished list before the city lights.
     kesslerRecordFireballs(cmd, ctx);
+    if (kFireCount > 0) // (by themselves: a slow submit's name says which of the list's passes it was)
+        phoneCut(cmd);
     fprof::mark("rc.seg7_flare");
 
     if (cityMirrorBuf)
@@ -6548,7 +6550,7 @@ void SatelliteSim::renderEnvProbe(VkCommandBuffer cmd, int slot, const glm::dvec
     for (int f = 0; f < 6; ++f)
         pcs[f] = envSkyPC(posEcef, SatEnvProbes::faceCamToWorld(f), glm::half_pi<float>(), 1.0f,
                           slot == 0 ? viewerExposureNow : skyExposure(), slot == 0 ? viewerGlareEased : skyGlareEased);
-    envProbes.recordProbe(cmd, slot, skyDescSet, pcs, sizeof(SatDrawPC), faceMask);
+    envProbes.recordProbe(cmd, slot, skyDescSet, pcs, sizeof(SatDrawPC), faceMask, [&] { phoneSkyCut(cmd); });
     envSlots[slot].rendered = true;
     envSlots[slot].posEcef = posEcef;
     envSlots[slot].renderedWall = glfwGetTime();
@@ -7657,7 +7659,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             }
         }
         std::copy(std::begin(shadowHeroSat), std::end(shadowHeroSat), std::begin(meshShadowHeroSat));
-        meshRenderer.recordScene(cmd, frame, insts, types, dp, rect, shadowPlan);
+        meshRenderer.recordScene(cmd, frame, insts, types, dp, rect, shadowPlan, [&] { phoneSkyCut(cmd); });
         if (insts.empty())
             meshSceneDirty = false;
         if (phone::active() && !meshRenderer.sceneInView())

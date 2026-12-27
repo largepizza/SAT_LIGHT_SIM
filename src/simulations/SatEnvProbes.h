@@ -25,6 +25,7 @@
 #include <glm/glm.hpp>
 
 #include <cstdint>
+#include <functional>
 
 struct VulkanContext;
 #ifdef __EMSCRIPTEN__
@@ -73,7 +74,7 @@ public:
     // SH projection. Faces left out keep their last render. Outside any render pass. The probe is
     // SHADER_READ_ONLY afterwards (fragment + compute).
     void recordProbe(VkCommandBuffer cmd, int slot, VkDescriptorSet skyDescSet, const void *pcs, uint32_t pcSize,
-                     uint32_t faceMask = 0x3Fu);
+                     uint32_t faceMask = 0x3Fu, const std::function<void()> &between = {}); // between its passes: a phone's submits
 
     // Cube face f (Vulkan order +X −X +Y −Y +Z −Z): the rotation from the sky shader's camera space
     // (x right, y up, looking down −z) to the probe's world axes (ECEF). faceSelfCheck() verifies the

@@ -10,7 +10,8 @@ bool light();
 namespace flight
 {
 struct Item { const char *what; uint32_t n, times; };
-struct Flight { uint64_t id = 0; int frame = 0; double at = 0, done = 0, least = 0, most = 0; std::vector<Item> items; };    // least, most: its own ms, see onDone
+struct Copy { const char *how, *who; uint64_t bytes; uint32_t times; };      // beside the passes: not counted as one (full), and not what a submit is called by
+struct Flight { uint64_t id = 0; int frame = 0; double at = 0, done = 0, least = 0, most = 0; std::vector<Item> items; std::vector<Copy> copies; };    // least, most: its own ms, see onDone
 static constexpr uint64_t kKept = 384;     // (a frame of short dispatches is some 70 submits, one of the ground coming in 100)
 static Flight g_ring[kKept];
 static uint64_t g_open = 1, g_told = 0;
@@ -84,6 +85,15 @@ static void note(const char *what, uint32_t n)
     if (what[0] == '(' && what[1] == 't') ++where(g_frame).uploads;      // "(texture upload, KB)"
     if (!v.empty() && v.back().what == what) { v.back().n = std::max(v.back().n, n), ++v.back().times; return; }
     v.push_back({what, n, 1});
+}
+static const char *kept(const std::string &n) { static std::set<std::string> all; return all.insert(n).first->c_str(); }
+// A copy, a clear or a write that goes before it, in the open submit (or in submit `id`): whose memory, and how much.
+static void copied(const char *how, const char *who, uint64_t bytes, uint64_t id = 0)
+{
+    if (!on()) return;
+    auto &v = g_ring[(id ? id : g_open) % kKept].copies;
+    for (Copy &c : v) if (c.how == how && c.who == who) { c.bytes += bytes, ++c.times; return; }
+    v.push_back({how, who, bytes, 1});
 }
 static void count(WGPUCommandEncoder e, const char *what, WGPUBuffer from, uint64_t at, uint32_t bytes, const void *buf, uint64_t off)
 {
@@ -159,6 +169,20 @@ static int list(char *b, int size, const std::vector<Item> &items)
             k += i.times > 1 ? snprintf(b + k, size - k, "x%u", i.times) : 0;
     return k;
 }
+// The same with what it copied, the largest first: "[copy sat list 96 KB, write numbers 12 KB x2]"
+static int list(char *b, int size, const Flight &f)
+{
+    int k = list(b, size, f.items);
+    std::vector<Copy> v = f.copies;
+    std::sort(v.begin(), v.end(), [](const Copy &x, const Copy &y) { return x.bytes > y.bytes; });
+    for (size_t i = 0; i < v.size() && i < 6 && k < size - 120; ++i)
+    {
+        k += snprintf(b + k, size - k, "%s%s %.48s %.0f KB", i ? ", " : " [", v[i].how, v[i].who, std::ceil((double)v[i].bytes / 1024.0));
+        if (v[i].times > 1) k += snprintf(b + k, size - k, " x%u", v[i].times);
+    }
+    if (!v.empty()) k += v.size() > 6 ? snprintf(b + k, size - k, ", %d more]", (int)v.size() - 6) : snprintf(b + k, size - k, "]");
+    return k;
+}
 // ---- the near misses
 static double nearly()       // ms a submit may take before it is told of; a frame, twice that
 {
@@ -206,7 +230,7 @@ static void tellSlow()
     k += snprintf(b + k, sizeof b - k, ", %d more came back with it; ", g_with);
     k += place(b + k, (int)sizeof b - k, f.frame);
     k += snprintf(b + k, sizeof b - k, ":");
-    list(b + k, (int)sizeof b - k, f.items);
+    list(b + k, (int)sizeof b - k, f);
     vkwStep(b);
 }
 static void collect();
@@ -234,7 +258,7 @@ static void tellFrame(int frame)
         if (t && k < (int)sizeof b - 300)
         {
             k += snprintf(b + k, sizeof b - k, " [#%llu %.0f ms:", (unsigned long long)t->id, t->most);
-            k += list(b + k, std::min((int)sizeof b - k, 420), t->items);
+            k += list(b + k, std::min((int)sizeof b - k, 420), *t);
             k += snprintf(b + k, sizeof b - k, "]");
         }
     vkwStep(b);
@@ -272,7 +296,7 @@ static void tell(const char *why, uint64_t id)
         char b[1900];
         int k = snprintf(b, sizeof b, "flight: #%llu frame %d, %.0f ms ago, ", (unsigned long long)id, f.frame, now - f.at);
         k += f.done ? snprintf(b + k, sizeof b - k, "done after %.0f:", f.done - f.at) : snprintf(b + k, sizeof b - k, "NOT DONE:");
-        list(b + k, (int)sizeof b - k, f.items);
+        list(b + k, (int)sizeof b - k, f);
         logf(2, "%s", b);
         if (!f.done) vkwStep(b);        // (into the page's notes too: they outlive the page)
     }
@@ -351,7 +375,7 @@ static uint64_t ended()
     if (g_counting) g_counting->id = g_open;
     f.id = g_open, f.frame = g_frame, f.at = emscripten_get_now(), f.done = 0;
     ++g_open;
-    g_ring[g_open % kKept].items.clear(), g_ring[g_open % kKept].id = 0;
+    g_ring[g_open % kKept].items.clear(), g_ring[g_open % kKept].copies.clear(), g_ring[g_open % kKept].id = 0;
     return g_open - 1;
 }
 static void gone(uint32_t n)
@@ -402,7 +426,7 @@ static void say(uint64_t id)
     if (!on() || (f.id != id && id != g_open)) return;
     char b[1500];
     const int k = snprintf(b, sizeof b, "flight: submit #%llu, frame %d:", (unsigned long long)id, f.id ? f.frame : g_frame);
-    list(b + k, (int)sizeof b - k, f.items);
+    list(b + k, (int)sizeof b - k, f);
     logf(2, "%s", b);
 }
 } // namespace flight
@@ -464,7 +488,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void vkw_flight_frame()
         if (f.id != id || f.frame != g_frame - 2) continue;
         char b[1500];
         const int k = snprintf(b, sizeof b, "flight: frame %d #%llu %.1f ms:", f.frame, (unsigned long long)id, f.most);
-        list(b + k, (int)sizeof b - k, f.items);
+        list(b + k, (int)sizeof b - k, f);
         vkw::logf(0, "%s", b);
     }
 }

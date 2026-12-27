@@ -305,7 +305,7 @@ public:
     // `shadows`: the instances that take the Sun's light through a shadow map this frame (count 0 = none).
     void recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame, const std::vector<GpuMeshInstance> &insts,
                      const std::vector<int> &types, const DeferredParams &dp, VkRect2D rect,
-                     const ShadowPlan &shadows); // (no default: GCC rejects ShadowPlan{} inside the enclosing class)
+                     const ShadowPlan &shadows, const std::function<void()> &between = {}); // between: a phone's submits, after each shadow map (no default for the plan: GCC rejects ShadowPlan{} inside the enclosing class)
     // The sharp-reflection G-buffer of the mirror instances' rectangles (mesh_refl_gbuf.comp), before cloud_refl.comp
     // and recordReflections() read it.
     void recordReflGbuf(VkCommandBuffer cmd, const std::vector<VkRect2D> &rects);
@@ -547,7 +547,8 @@ private:
     // Plans and draws the frame's layers; sets the sampled layer of each instance (mapped[i].trans[3].w) and
     // d.shadowVP / shadowInfo.
     void recordShadowMaps(VkCommandBuffer cmd, const GpuMeshFrame &frame, GpuMeshInstance *mapped,
-                          const std::vector<int> &types, size_t n, const ShadowPlan &plan, DeferredParams &d);
+                          const std::vector<int> &types, size_t n, const ShadowPlan &plan, DeferredParams &d,
+                          const std::function<void()> &between);
     // The composite (mesh_composite.frag) in the main pass.
     VkDescriptorSetLayout compositeLayout = VK_NULL_HANDLE;
     VkDescriptorPool compositePool = VK_NULL_HANDLE;

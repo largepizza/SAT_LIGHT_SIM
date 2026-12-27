@@ -795,8 +795,22 @@ but for the points themselves (below):
 What is drawn is as in the one indirect draw: the first entry is the draw's own (`firstVertex`), so no shader knows of it, and the colours add up in the same order (all three add; the bloom keeps the
 last one's alpha, so the order counts). The length is the one `glare_cluster` goes by, a few frames old and an eighth more. What lies between the list's end and that would be an earlier list's:
 `phone_list_tail.comp` puts it out, after the last pass that adds to the list. Where the last list ended stands in the list's own header (`listEnd`), so in most frames there is next to nothing to do, and that dispatch has
-no submit of its own; after a jump down it goes in pieces. `state.satellites.draws` = [entries drawn, ranges, pieces of the tail, lists longer than what was drawn (must be 0), by how much]. 0 on the PC and in Chrome
+no submit of its own; after a jump down it goes in pieces. `state.satellites.draws` = [entries drawn, ranges, pieces of the tail, lists longer than what was drawn (must be 0), by how much, ends that were no number a list can have (must be 0)]. 0 on the PC and in Chrome
 with quick turns over Tokyo, Singapore and San Francisco, the lamps being those under the picture alone.
+That stored end is the one number the pass believes, and a broken one would mean up to 2^18 steps a thread. So it goes no further than the list's room (85 steps), counts how often it had to be held back,
+and the log says so once ("the visible list's end was no number a list can have").
+**One stand is unexplained** (S22, site_n13, 2026-12-26, lat -67.0 lon -67.0 at night, 29 s after both passes had run first): the submit `kessler_fireballs` (1 group: the heads of meteors, comets, Moon bases, fires; it has no loop
+and does not run without a head) + `phone_list_tail` was 1252 ms from hand-over to its news. The list was of its usual length (5448). The frames had grown from 33 to 73 ms in the two seconds before; at the same
+frames, place and time of a second start they stayed at 33. That something outside the app held the graphics is a guess. The heads now have a submit of their own, so the next one names one pass.
+**What the long stands have in common** (every submit of 300 ms and more in the four S22 logs of 26 December, sites n11 to n13). *Compiling is one cause, and shown:* in the first frame of the ground a submit of
+one 567 KB upload stood 358, 558 and 1081 ms in three of four starts, while five shaders in no warm round were compiled inside that frame; they came back after 319 - 458, 454 - 905 and 1125 - 1307 ms. In the fourth start the
+same five took 132 - 433 ms, and nothing stood. They are in the rounds now (`boot.js`, `warmList`), and so is the models' shadow shader, which was listed but passed over because its slope is set while drawing (562 ms at
+the first model). *The others share nothing that the log shows:* the two stands over a second after the start (`terrain_raster` x11, 1150 ms, in the middle of a frame with 26 uploads; "(copies only)", 1087 - 1222 ms,
+first submit of the frame after a jump, no uploads) had no shader being compiled, and the program's memory was the same before and after. Neither the first submit of a frame, uploads, growing memory nor a picture
+read back was there both times.
+**A submit of copies says what it copies**: `(copies only)(1) [copy to <buffer> 96 KB x3, ...]`, by the buffers' own names; behind other passes the same list follows them.
+**After a jump the draws' length** was the whole roster's, 1.5 million entries for a frame, because the rule for a turning view took all orbit groups. It is no more than 210,000 below 40 km and 600,000 above, both beyond any list
+measured there, so no satellite is missing in that frame.
 The ranges are in one submit. What is known does not say whether that is enough. The kernel's clock runs per submit, so ranges in one do not restart it; but arithmetic just as long as the orbit pass, in one submit,
 never stood still, so a submit's length alone is not the fault. Against it: in the three starts lost in the first frame with the sky the first submit not done was `flare_source` alone, an indirect draw of some
 65,000 entries, no more than one range has now. There the ranges change only that the draw is direct. `SATLIGHTSIM_DRAW_RANGES` in the address / `gpu short draws=`: 0 the indirect draw, 1 the ranges (default), 2 a submit for each range of the bloom's and the glare's (their targets
@@ -854,6 +868,9 @@ ms on an RTX 3070 Ti (GPU timestamps round each pass, the app as a phone at 25%,
 | a piece of `city_sprites` / `phone_list_tail` / `kessler_fireballs` | 0.004 - 0.008 / 0.003 / 0.003 | 0.014 |
 
 The march with the aurora in view is the longest pass left in one submit: seven pieces of `sat_orbit_near`.
+
+**Arriving at a model** draws all six faces of the sky's cube around it, their smaller levels, its light, the Sun's shadow maps and the model's own picture. That was one submit of seven kinds of work: 413 ms on the S22 at the
+ISS, 203 ms at a Reflect satellite. Each face, the levels, the light, each shadow map and the picture are submits of their own (`recordProbe`, `recordScene`: `between`). In a frame at rest that is one more, for each shadow map drawn anew.
 
 **Submits a frame** (Chrome on the PC as the S22, moving with boost, medians of 6 - 18 frames; a submit costs the S22 about 0.45 ms). "Before" = `gpu short ground=0 sky=0`. The last two counts hold up to 13 baked tiles, most just after a jump.
 

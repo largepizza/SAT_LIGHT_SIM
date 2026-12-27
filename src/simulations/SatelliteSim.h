@@ -708,7 +708,7 @@ struct GpuSatListHeader
     uint32_t nearPad[2];
     uint32_t nearSat[128];     // satellite index
     glm::vec4 nearRel[128];    // xyz: satellite - eye, ECI, metres
-    uint32_t listEnd[2], endPad[2]; // a phone's (phone_list_tail.comp): where this list and the last one end, by turns
+    uint32_t listEnd[2], capped, cappedAt; // a phone's (phone_list_tail.comp): where this list and the last one end, by turns; ends past the list's room, the last such
 };
 static constexpr int kMaxNearCand = 256;  // = sat_orbit.comp NEAR_CAND_MAX
 static constexpr int kMaxNearExact = 128; // = sat_orbit.comp NEAR_EXACT_MAX
@@ -6049,6 +6049,8 @@ private:
         uint32_t drawn = 0;                 // records the draws go over; 0: indirect
         uint32_t was = 0, ranges = 0, tailPieces = 0;
         uint32_t cut = 0, over = 0;         // lists longer than what was drawn (must be 0), by how much at most
+        uint32_t capped = 0;                // ends that were no number a list can have (must be 0)
+        uint32_t now = 0;                   // the length that came back last (visibleCount is the whole roster between updatePositions and the pass)
         uint32_t turn = 0;
         VkBuffer of = VK_NULL_HANDLE;       // the list's buffer the ends are of
         VkPipeline tail = VK_NULL_HANDLE;

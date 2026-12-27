@@ -218,4 +218,5 @@ struct VmaAllocation_T
     VkDeviceSize size = 0;
     uint32_t memoryType = 0;
     std::string name;                  // who made it (nameAllocation, src/VulkanContext.cpp): the memory account
+    const char *said = nullptr;        // the same for the flight recorder, kept for good (whose)
 };

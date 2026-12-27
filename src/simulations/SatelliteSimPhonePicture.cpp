@@ -1042,6 +1042,13 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
         if (a.drawn != 0 && visibleCount > a.drawn)
             ++l.cut, l.over = std::max(l.over, visibleCount - a.drawn);
     }
+    if (const uint32_t c = static_cast<const GpuSatListHeader *>(pickedVisibleMapped)->capped; l.of != VK_NULL_HANDLE && c != l.capped)
+    {
+        if (l.capped == 0 && c != 0) // (once: a broken number, or a graphics card that lost its place)
+            Log::line("flight: the visible list's end was no number a list can have: " + std::to_string(static_cast<const GpuSatListHeader *>(pickedVisibleMapped)->cappedAt) + " of " + std::to_string(visibleCapacity()) + "; capped");
+        l.capped = c;
+    }
+    l.now = visibleCount;
     l.longest = std::max(l.longest, visibleCount);
     l.asked[ctx.frameIndex % 8] = {ctx.frameIndex, {}};
     const glm::dvec3 eye(obsECI);
@@ -1058,10 +1065,15 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
     l.turning = culled && std::accumulate(std::begin(l.turned), std::end(l.turned), 0.0f) > 0.01f;
     l.atOnce = phoneNear_.atOnce, l.whole = whole, l.eye = eye;
     l.most = std::max(visibleCount + visibleCount / 8u, 1u);
-    if (l.turning) // (the picture has moved on since that count: no more than was asked about, and the lamps)
-        l.most = std::max(l.most, phoneShort_.orbitGroups * 64u + visibleCount / 8u);
+    // No more than was asked about, and the lamps. In the frames after a jump all are asked about, because the new list's length is not back
+    // yet: then no more than there can be, 210,000 below 40 km, else what a list of the near ones holds. (Without that a jump to another view
+    // drew 1.5 million places three times over: 80 ms of an S22.)
+    const uint32_t asked = std::max(phoneShort_.orbitGroups * 64u, kListMost);
+    const uint32_t most = glm::length(eye) < kEarthR + 40000.0 ? kListMost : whole || (phoneNear_.back && phoneNear_.back[phoneNear_.use] > kNearCap) ? asked : std::min(asked, kNearCap + phoneShort_.records[0] + phoneShort_.records[1] + phoneShort_.records[2]);
+    if (l.turning) // (the picture has moved on since that count)
+        l.most = std::max(l.most, std::min(phoneShort_.orbitGroups * 64u + visibleCount / 8u, most));
     if (l.jump > 0)
-        l.most = std::max(l.most, glm::length(eye) < kEarthR + 40000.0 ? kListMost : std::max(phoneShort_.orbitGroups * 64u, kListMost)); // (with lamps)
+        l.most = std::max(l.most, most);
 }
 
 // glare_cluster and water_points: their 256 groups share the list out evenly, every 16384th entry a thread, so a piece's share of the groups is
@@ -1128,7 +1140,7 @@ void SatelliteSim::phoneListTail(VkCommandBuffer cmd, VulkanContext &ctx)
     const uint32_t far = all ? all : l.jump > 0 || l.turning || l.was > l.drawn + kDrawWalk / 2u ? std::max(l.was, 1u) : 1u;
     l.was = l.drawn;
     const uint32_t piece = std::clamp((uint32_t)(256ull * kTailWalk / far) / 4u * 4u, 4u, 256u);
-    struct { uint32_t first, turn, all, pad; } pc{0, l.turn, all, 0};
+    struct { uint32_t first, turn, all, room; } pc{0, l.turn, all, room};
     l.turn ^= 1u;
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -1747,7 +1759,7 @@ void SatelliteSim::phoneReport(const VulkanContext &ctx)
                            std::max(span - page[1], 0.0) / n, core, kGraphicsPresetNames[(int)graphicsPreset], renderScaleNow * 100.0f,
                            ctx.swapExtent.width, ctx.swapExtent.height, camEyeAltM() / 1000.0,
                            timePaused ? 0.0 : (double)kTimeScales[timeScaleIdx], r.comp[2] / comps, r.comp[1] / comps, r.flames / comps, r.flames ? 100.0 * r.flameShare / r.flames : 0.0, engineLightCount, phoneLights_.share * 100.0,
-                           (uint32_t)visibleCount, lit ? (uint32_t)meshDrawn.size() : 0u, models * 100.0, trSectorsDrawn, page[2], page[3], page[4]);
+                           phoneList_.now, lit ? (uint32_t)meshDrawn.size() : 0u, models * 100.0, trSectorsDrawn, page[2], page[3], page[4]);
     // The largest sections, by name, a frame; the waits are in the numbers above.
     const auto waits = [](const char *s) {
         return !std::strcmp(s, "gpu.wait") || !std::strcmp(s, "app.wait_fence") || !std::strcmp(s, "app.acquire") || !std::strcmp(s, "app.record_compute");

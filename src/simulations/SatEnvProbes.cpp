@@ -413,7 +413,7 @@ void SatEnvProbes::cleanup(VkDevice d)
 
 // ─── Probe rendering ──────────────────────────────────────────────────────────────────────────────
 void SatEnvProbes::recordProbe(VkCommandBuffer cmd, int slot, VkDescriptorSet skyDescSet, const void *pcs,
-                               uint32_t pcSize, uint32_t faceMask)
+                               uint32_t pcSize, uint32_t faceMask, const std::function<void()> &between)
 {
     if (!envPipe || slot < 0 || slot >= kLiveProbes || (faceMask & 0x3Fu) == 0u)
         return;
@@ -445,6 +445,7 @@ void SatEnvProbes::recordProbe(VkCommandBuffer cmd, int slot, VkDescriptorSet sk
                            static_cast<const char *>(pcs) + (size_t)f * pcSize);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         vkCmdEndRenderPass(cmd); // mip 0 of face f: TRANSFER_SRC
+        if (between) between();
     }
 
     // Mip chain (a box pyramid: the reflection of rougher surfaces reads coarser levels).
@@ -470,6 +471,7 @@ void SatEnvProbes::recordProbe(VkCommandBuffer cmd, int slot, VkDescriptorSet sk
             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
             kMips, 6);
 
+    if (between) between();
     // SH irradiance of the new probe.
     {
         VkBufferMemoryBarrier pre{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
@@ -496,6 +498,7 @@ void SatEnvProbes::recordProbe(VkCommandBuffer cmd, int slot, VkDescriptorSet sk
                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr,
                              1, &post, 0, nullptr);
     }
+    if (between) between();
 }
 
 // ─── Viewer background ────────────────────────────────────────────────────────────────────────────

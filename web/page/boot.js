@@ -250,7 +250,7 @@ const oneCopy = async () => {
       : [n, 'phone_lights.comp 100', 'flare_composite.vert+phone_lights.frag 100 3,0,0,1,0,0,48,1,0,0,0,0,0,0,1,28,1,1,15,1,3,0,0,1,0', 'flare_composite.vert+phone_flame.frag 100 3,0,0,1,0,0,0,0,0,0,1,40,1,1,15,1,1,0,1,0,0'])
     : n.includes('cloud_march.') ? (oldAurora ? [n.replace('march.', 'march_nc_glow.')] : [n.replace('march.', 'march_nc_aurora.'), n.replace('cloud_march.', 'aurora_tab.'), n.replace('cloud_march.', 'aurora_fill.')]).concat(n.replace('march.', oldAurora ? 'march_nc.' : 'march_nc_tab.'))
     : n.includes('sat_orbit.') ? [n.replace('sat_orbit.', 'sat_orbit_near.'), n.replace('sat_orbit.', 'sat_near.'), n.replace('sat_orbit.', 'sat_view.')].concat(slots ? [n.replace('sat_orbit.', 'sat_orbit_slots.'), n.replace('sat_orbit.', 'sat_slots.')] : []) : n.includes('sat_flare.') ? [n.replace('sat_flare.', 'sat_flare_near.')] : /sat_sky_taa_(terrain|ocean|only)|sky_ap\./.test(n) ? [] : n.replace(/(mesh_deferred_light|(sat_mesh|mesh_refl)_gbuf)\./, '$1_window.').replace('sat_sky_taa', 'sat_sky_phone').replace(bigRefl ? '' : 'sat_sky_refl.', bigRefl ? '' : 'sat_sky_phone_refl.').replace('city_sprites_clip.', 'city_sprites_phone.').replace(/(glare_cluster|water_points|sat_rebake|sat_orbit_stats)\.comp/, '$1_phone.comp').replace(/(water_points\.vert|comet_composite\.frag)/, m => m.replace('.', '_phone.')).replace('44,1,0,0,0,1,0,0,0,2,255,0,3,0,0,0,2,255,0,3,', '44,1,0,0,0,0,');
-  if (Sat.phone) first = first.flatMap(phoneShader);
+  if (Sat.phone) first = first.flatMap(phoneShader).concat(['phone_list_tail.comp', 'flare_blur_two.comp', 'flare_blur_two_down.comp', 'beam_lines.vert', 'beam_lines.frag', 'sky_taa_fast.comp', 'taa_restore_colour.frag'].map(n => `shaders/${n}.spv`));
   const sent = new Map();     // output files already sent: live runs send each batch's own
   // Live tests (web/tools/live.js): each batch goes into the harness's inbox, its captures and answer go back.
   const again = [];
@@ -324,6 +324,10 @@ const oneCopy = async () => {
     // shader in no round counts as there: its first use holds the frame.
     if (Sat.phone) {
       const env = rounds.slice(1).flat().filter(l => /sat_sky_env|env_probe|sat_sky_refl|mesh_refl_gbuf/.test(l.split(' ')[0]));
+      // What only a phone draws with. Left out, these five were compiled inside the first frame of the ground, 1.1-1.3 s on an S22, and a
+      // submit of one 567 KB upload stood as long behind them (2026-12-26).
+      rounds[0].push('phone_list_tail.comp 60', 'flare_blur_two.comp 60', 'flare_blur_two_down.comp 60', 'beam_lines.vert+beam_lines.frag 100 3,0,0,1,0,0,0,0,0,0,1,40,1,1,15,1,1,0,0,1,0');
+      rounds[1].push('sky_taa_fast.comp 170', 'taa_fullscreen.vert+taa_restore_colour.frag 60 3,0,0,1,0,0,48,1,1,1,7,0,0,0,1,28,1,0,15');
       rounds = [...rounds.slice(0, 2).map(r => r.filter(l => !/sensor|cloud_(noise|warp)|sat_occlusion|sat_sky_lite|sky_tile/.test(l.split(' ')[0]))), [], env]
         .map(r => r.flatMap(phoneShader));
     }

@@ -93,7 +93,7 @@ constexpr uint64_t kPiece = 8u << 20;
 void putBuffer(WGPUBuffer b, uint64_t at, const void *p, uint64_t n)
 {
     settle();
-    uploaded += n;
+    uploaded += n, flight::copied("write", "straight", n);
     for (uint64_t o = 0; o < n; o += kPiece)
         wgpuQueueWriteBuffer(queue(), b, at + o, (const uint8_t *)p + o, std::min(kPiece, n - o));
 }
@@ -156,7 +156,7 @@ static uint32_t g_held = 0, g_turns = 0;     // turns: hand-overs of this frame:
 static double g_firstSubmitAt;      // when the first of a frame's jobs was handed over
 static void sendRing(WGPUBuffer b, Unsent &u)
 {
-    if (!u.bytes.empty()) put(S_Write, b, u.from, u.bytes.data(), (uint32_t)u.bytes.size()), uploaded += u.bytes.size();
+    if (!u.bytes.empty()) flight::copied("write", b == g_push ? "numbers" : "staged", u.bytes.size(), flight::g_open - g_held), put(S_Write, b, u.from, u.bytes.data(), (uint32_t)u.bytes.size()), uploaded += u.bytes.size();
 }
 void settle()
 {
@@ -956,6 +956,14 @@ struct Encoder
         resetPass();
     }
 
+    // Whose memory it is, for the flight recorder: the name it was made under, else its size.
+    static const char *whose(VmaAllocation a)
+    {
+        if (!flight::on()) return "";
+        if (!a) return "?";
+        if (!a->said) a->said = flight::kept(a->name.empty() ? "one of " + std::to_string((a->size + 1023) / 1024) + " KB" : a->name);
+        return a->said;
+    }
     void copyBuffer(VkBuffer s, VkBuffer d, const VkBufferCopy &r)
     {
         endCompute();
@@ -967,9 +975,11 @@ struct Encoder
         if (d->shadow)
         {
             Readback *q = readback(d, r.dstOffset, r.size);
+            flight::copied("read back", whose(d->alloc), n);
             copyB(gpuOf(s), s->base + r.srcOffset, q->map, 0, n);
             return;
         }
+        flight::copied("copy to", whose(d->alloc), n);
         if (gpuSrc) { copyB(gpuOf(s), s->base + r.srcOffset, gpuOf(d), d->base + r.dstOffset, n); return; }
         if (!any && g_newReadbacks.empty() && n > (4u << 20)) { putBuffer(gpuOf(d), d->base + r.dstOffset, s->shadow + r.srcOffset, n); return; }
         const uint64_t at = stage(s->shadow + r.srcOffset, n);
@@ -1031,6 +1041,7 @@ struct Encoder
         b.buffer = gpuOf(s);
         b.layout = l;
         b.layout.offset = r.bufferOffset;
+        flight::copied("copy to image", whose(m->alloc), need);
         if (l.bytesPerRow % 256 == 0) { wgpuCommandEncoderCopyBufferToTexture(e(), &b, &t, &ex); return; }
         const WGPUExtent3D row{ex.width, fi.block, 1};      // one row at a time: a lone row needs no padding
         b.layout.bytesPerRow = (l.bytesPerRow + 255) & ~255u;
@@ -1290,6 +1301,7 @@ struct Encoder
                     auto s = texel((VkImage)d.a, r.srcSubresource, r.srcOffset), t = texel((VkImage)d.b, r.dstSubresource, r.dstOffset);
                     const WGPUExtent3D ex{r.extent.width, r.extent.height, ((VkImage)d.a)->is3D ? r.extent.depth : r.srcSubresource.layerCount};
                     ((VkImage)d.b)->touch();
+                    flight::copied("copy to image", whose(((VkImage)d.b)->alloc), (uint64_t)ex.width * ex.height * ex.depthOrArrayLayers * formatInfo(((VkImage)d.b)->format).bytes);
                     wgpuCommandEncoderCopyTextureToTexture(e(), &s, &t, &ex);
                 }
                 break;
@@ -1310,6 +1322,7 @@ struct Encoder
                 n = (n + 3) & ~3ull;
                 if (b->shadow && !b->gpu) { for (uint64_t q = 0; q + 4 <= n; q += 4) memcpy(b->shadow + off + q, &d.n, 4); break; }
                 endCompute();
+                flight::copied("clear", whose(b->alloc), n);
                 if (d.n == 0) { put(S_ClearB, gpuOf(b), b->base + off, n), any = true; break; }
                 static std::vector<uint32_t> pat;
                 pat.assign(std::min<uint64_t>(n, 65536) / 4, d.n);
@@ -1332,6 +1345,7 @@ struct Encoder
                 endCompute();
                 if (flight::hang() & 4) flight::g_written[(VkBuffer)d.a] = flight::g_open;
                 const uint64_t at = stage(data, d.n);
+                flight::copied("copy to", whose(((VkBuffer)d.a)->alloc), d.n);
                 copyB(g_stage, at, gpuOf((VkBuffer)d.a), ((VkBuffer)d.a)->base + d.u[0], (d.n + 3) & ~3u);
                 break;
             }
