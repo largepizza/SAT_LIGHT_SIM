@@ -548,6 +548,29 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   cloud alike, also the beams' light between it and the eye (`phone_shafts`, in `cloudMarchTargetA`'s colour). Nor does a cloud dim the beam below it yet
   (`PHONE_BEAM_CLOUDS` is not set).
 
+### The clouds from high up
+
+- **From 80 km up a flat layer takes the march's place** (`phoneCloudsFarKm`, `phone.clouds_far_km`; going down it gives it back at 68 km): a picture of
+  half the screen each way (`phone_cloud_far.comp`, at most `kFarTexels`, one submit), laid over the background with a sharp filter (`phone_cloud_far.frag`). Nothing is joined over frames, so it is whole in its first and
+  as sharp in a turn as at rest. From orbit the march's picture (two fifths of the
+  screen, a cell of each texel a frame) never came to rest under a view that moves with a satellite.
+- **The same clouds**: the same maps (`pclFind`'s levels, mixed instead of dithered: there is no mean over frames). What a texel is too coarse for comes from the noises the maps were made
+  with, at the pixel's footprint less at the texel's (`noises()`: the cells, the imagery's morphology, that four times as fine; each only where the texel does not hold it), and the
+  lobes while a pixel is under 900 m. The finest level is picked for a texel of this picture, not of the march.
+- **Its light**: the march's on a slab with two samples, the margin a little way toward the Sun for the relief, the map's light for the shadow on the ground, the air by the same tables. By
+  night it stays (the march's clouds give way to the towns' glow in the air past 25 km, which is under the eye here), and the aurora, which is in the background, is added again before them.
+- **A view that stands keeps the picture** (`farFor`): it is made again when the view has moved by a tenth of a texel, the exposure by 0.0025 EV, the wind by a tenth of a texel, while a map fades in, and at
+  the latest after 30 frames. `phone.clouds_motion` 4 makes it every frame, to measure. Drawn at every pixel of the screen (as first made) it was dearer than the march: some 25 reads a pixel.
+- **The change** takes 20 frames, one draw with both pictures in it (`pc.k`; two draws would show the ground through). Going down the march first has ten frames to itself. A jump changes at once.
+- **Then no march, no joining and no storm rays run**; what hides the points of light (`cloudMarchTargetA` / `B`) is wiped once: a rocket under a cloud is seen through it from up here.
+- **The storms** (`phone_storm_far.vert` / `.frag`): 68 rectangles in one draw, always, those without a storm outside the picture: the shadows of 16 towers and 16 anvils, the towers (a walk of at
+  most 18 turns in the solid of `phone_storms.glsl` and five halvings at its face: without them the picture shows the steps), the anvils (a sheet), four flashes.
+- Every layer fades over its last rows before its edge against the sky: a row one texel deep is a dotted line there.
+- The far decks are smoother than the desktop's: from 500 km their pixels are finer than the third and fourth level's texels, and the noises put back only part of the breaks.
+- A 3070 Ti, native, 1947 x 1072, the whole frame, ms: off / made every frame / kept / the march with every ray / with a quarter. 100 km 0.21 / 0.31 / 0.24 / 0.38 / 0.33; 500 km 0.27 / 0.37 / 0.31 / 0.38 / 0.31;
+  2,000 km 0.31 / 0.39 / 0.34 / 0.45 / 0.35. Over storms, made every frame / the march with every ray: 100 km 0.48 / 0.57, 300 km 0.49 / 0.53.
+- `phone.clouds_motion` 8 keeps the march at any height, to compare.
+
 ## The storms (prototype, `phoneProtoWeather`, only with the clouds)
 
 - **The simulation's own** (`updateStorms`, which runs on a phone too): the towers and anvils a desktop draws, at their place, size, height and strength, picked on the
