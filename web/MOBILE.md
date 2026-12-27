@@ -462,7 +462,9 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **What it costs** (native phone build on a 3070 Ti, 1947 x 1072, march 313 x 172, the normal 30 fps cap, all cloud passes but the last draw; an S22 is
   *estimated* at 55 times that): from the ground 0.31 ms (17), over a full sky 0.35 (19), inside a deck at 2.5 km 0.38 (21), 5 km 0.28 (15), 9 and 30 km 0.35
   (19), 100 km 0.23 (13), 500 km 0.13 (7), 2,000 km 0.09 (5).
-  The whole frame's GPU time grows by more, switch off against on, three turns each: 0.48 ms from the ground, 0.56 at 2.5 km, 0.34 at 500 km. Without the cap the same work reads 1.6 times as long: compare only capped runs with capped runs. In PC Chrome
+  The whole frame's GPU time, off against on, the exposure settled: +0.33 ms from the ground, +0.41 at 2.5 km, +0.20 at 500 km: the passes above, and 0.02 - 0.06
+  in the screen's pass (the last draw, `phone_cloud_draw.frag`: where there is no cloud and inside one it reads three texels' worth and no depth). Seven submits more a
+  frame. While the exposure still moves (some 50 frames after a jump of the view) a still view does not keep its sky, 0.03 - 0.05 ms more. Without the cap the same work reads 1.6 times as long: compare only capped runs with capped runs. In PC Chrome
   nearly every dispatch is under 5 ms, some 3 of them the measuring. Memory 64 MB of images, some 84 in the browser with the noises it does not
   load otherwise.
 - **Not there**: storms and cyclones as such (a thunderstorm is a tall cumulus), rain, fog, lightning.
