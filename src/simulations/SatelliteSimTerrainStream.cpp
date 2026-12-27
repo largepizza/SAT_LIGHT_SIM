@@ -430,19 +430,27 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
         }
         tsCv.notify_one();
     }
-    // Decoded tiles to the texture.
+    // Decoded tiles to the texture. (In a flight: groundInFlight. What was asked for on the way and is not of the place of arrival is dropped.)
+    const bool ahead = groundFlight_ == GroundFlight::Ahead;
+    const auto late = [&](const TsTile &t) {
+        const int k = t.id / 1000 % 10;
+        const TsSlot &s = tsSlots[k][t.id % 100];
+        return ahead && (s.want != t.id || t.h.empty() || s.wantX < tsWinX[k] || s.wantX >= tsWinX[k] + kTsTiles || s.wantY < tsWinY[k] || s.wantY >= tsWinY[k] + kTsTiles);
+    };
+    int most = groundTiles(kUploadsPerFrame * more, false);
     std::vector<TsTile> got;
     {
         std::lock_guard<std::mutex> lk(tsMutex);
-        while (!tsOut.empty() && got.size() < (size_t)kUploadsPerFrame * more)
+        while (!tsOut.empty() && most > 0)
         {
             got.push_back(std::move(tsOut.front()));
             tsOut.pop_front();
+            most -= late(got.back()) ? 0 : 1;
         }
     }
     const double nowT = glfwGetTime();
     float groundWas = 0.0f, groundNow = 0.0f;
-    const bool hadGround = !got.empty() && on;
+    const bool hadGround = !got.empty() && on && !ahead;
     // (Before its first tile here, the ground as drawn: the CPU's has no relief below the DEM's texel, 1.7 km off on the
     // Jungfraujoch.)
     if (hadGround && !terrainStreamHeightM(obsLatDeg, obsLonDeg, groundWas))
@@ -455,6 +463,7 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
         TsSlot &s = tsSlots[k][si];
         if (s.want != t.id)
             continue;   // the window moved on, and this slot asked for another tile since
+        const bool gone = late(t);
         s.want = -1;
         if (t.h.empty())
         {
@@ -462,6 +471,8 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
             s.retryAt = nowT + 20.0;
             continue;
         }
+        if (gone)
+            continue;
         tsTake(s, t);
         if (!open)
             tsBarrier(cmd, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -516,7 +527,7 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
     // The windows' tiles that are here, and the next to ask for: near before far, coarse a little before fine, nothing
     // finer than the clipmap reads at this height, nothing whose window is crossed faster than it could load.
     const double dt = std::clamp(nowT - tsLastT, 1e-3, 1.0);
-    const double speed = tsLastValid ? glm::length(up - tsLastUp) * R / dt : 0.0;
+    const double speed = groundFlight_ == GroundFlight::Leaving ? 1e9 : tsLastValid ? glm::length(up - tsLastUp) * R / dt : 0.0;   // (a flight away asks for nothing)
     tsLastT = nowT;
     tsLastUp = up;
     tsLastValid = true;

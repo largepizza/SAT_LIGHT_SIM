@@ -131,6 +131,11 @@ void SatelliteSim::writeTerrainGroundSets(VkDevice dev)
     const VkWriteDescriptorSet w[4] = {tcWrite(tcSet, 1, T, &aS, nullptr), tcWrite(tcSet, 2, T, &bS, nullptr),
                                        tcWrite(tcBakeSet, 3, I, &aI, nullptr), tcWrite(tcBakeSet, 4, I, &bI, nullptr)};
     frameSafeUpdateDescriptorSets(dev, 4, w, 0, nullptr);
+    if (tcBakeSetAhead)
+    {
+        const VkWriteDescriptorSet wa[2] = {tcWrite(tcBakeSetAhead, 3, I, &aI, nullptr), tcWrite(tcBakeSetAhead, 4, I, &bI, nullptr)};
+        frameSafeUpdateDescriptorSets(dev, 2, wa, 0, nullptr);
+    }
 #if SAT_TERRAIN_STREAM
     VkDescriptorImageInfo tiles{tcSamplerA, tsView, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorImageInfo colour{giSampler, giView, VK_IMAGE_LAYOUT_GENERAL};
@@ -140,6 +145,11 @@ void SatelliteSim::writeTerrainGroundSets(VkDevice dev)
                                         tcWrite(tcSet, 6, T, &stLight, nullptr), tcWrite(tcSet, 7, T, &stNear, nullptr),
                                         tcWrite(tcSet, 8, T, &stGainI, nullptr)};
     frameSafeUpdateDescriptorSets(dev, 5, wt, 0, nullptr);
+    if (tcBakeSetAhead)
+    {
+        const VkWriteDescriptorSet wa = tcWrite(tcBakeSetAhead, 6, T, &tiles, nullptr);
+        frameSafeUpdateDescriptorSets(dev, 1, &wa, 0, nullptr);
+    }
 #endif
 }
 
@@ -227,6 +237,12 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
                              "terrainClip");
     tcUboMapped = m;
     if (!tcGroundHeld_) static_cast<GpuTerrainClip *>(m)->axU.w = (float)kTcLevels; // (no level to read)
+    const bool aheadToo = SAT_TERRAIN_STREAM && phone::active();   // (the bakes for a flight's end)
+    if (aheadToo)
+    {
+        tcAheadMapped[0] = createMirrored(ctx, sizeof(GpuTerrainClip), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, tcAheadBuf[0], tcAheadMem[0], false, "terrainClipAhead");
+        tcAheadMapped[1] = createMirrored(ctx, sizeof(GpuCloudParams), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, tcAheadBuf[1], tcAheadMem[1], false, "cloudParamsAhead");
+    }
 
     // The readers' set (set 1 of the scene-depth, sky and terrain-raster pipeline layouts): 0 the UBO, 1 A, 2 B,
     // 3 the rasterized terrain's distance (sat_sky.frag's imageLoad), and 4 the Phase 4 3D sky_ap RGBA16F LUT.
@@ -263,23 +279,25 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
         vkCreateDescriptorSetLayout(dev, &li, nullptr, &tcBakeLayout);
     }
     {
-        VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3},
-                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 10},
-                                      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3}};
+        const uint32_t two = aheadToo ? 1u : 0u;
+        VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3 + 2 * two},
+                                      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 10 + 3 * two},
+                                      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 + 2 * two}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        pi.maxSets = 2;
+        pi.maxSets = 2 + two;
         pi.poolSizeCount = 3;
         pi.pPoolSizes = ps;
         vkCreateDescriptorPool(dev, &pi, nullptr, &tcPool);
-        VkDescriptorSetLayout lays[2] = {tcSetLayout, tcBakeLayout};
-        VkDescriptorSet sets[2] = {};
+        VkDescriptorSetLayout lays[3] = {tcSetLayout, tcBakeLayout, tcBakeLayout};
+        VkDescriptorSet sets[3] = {};
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         ai.descriptorPool = tcPool;
-        ai.descriptorSetCount = 2;
+        ai.descriptorSetCount = 2 + two;
         ai.pSetLayouts = lays;
         vkAllocateDescriptorSets(dev, &ai, sets);
         tcSet = sets[0];
         tcBakeSet = sets[1];
+        tcBakeSetAhead = sets[2];
     }
     {
         VkDescriptorBufferInfo ubo{tcUboBuf, 0, sizeof(GpuTerrainClip)};
@@ -297,6 +315,13 @@ void SatelliteSim::createTerrainClip(VulkanContext &ctx)
                                     tcWrite(tcBakeSet, 0, T, &elev, nullptr), tcWrite(tcBakeSet, 1, T, &spec, nullptr),
                                     tcWrite(tcBakeSet, 2, U, nullptr, &cpUbo), tcWrite(tcBakeSet, 5, U, nullptr, &ubo)};
         frameSafeUpdateDescriptorSets(dev, (uint32_t)(sizeof(w) / sizeof(w[0])), w, 0, nullptr);
+        if (tcBakeSetAhead)
+        {
+            const VkDescriptorBufferInfo uboA{tcAheadBuf[0], 0, sizeof(GpuTerrainClip)}, cpA{tcAheadBuf[1], 0, sizeof(GpuCloudParams)};
+            const VkWriteDescriptorSet wa[4] = {tcWrite(tcBakeSetAhead, 0, T, &elev, nullptr), tcWrite(tcBakeSetAhead, 1, T, &spec, nullptr),
+                                                tcWrite(tcBakeSetAhead, 2, U, nullptr, &cpA), tcWrite(tcBakeSetAhead, 5, U, nullptr, &uboA)};
+            frameSafeUpdateDescriptorSets(dev, 4, wa, 0, nullptr);
+        }
         writeTerrainGroundSets(dev);
     }
     {
@@ -345,12 +370,57 @@ void SatelliteSim::destroyTerrainClip(VulkanContext &ctx)
     if (tcSamplerA) vkDestroySampler(dev, tcSamplerA, nullptr);
     if (tcSamplerB) vkDestroySampler(dev, tcSamplerB, nullptr);
     if (tcUboBuf) destroyMirrored(ctx, tcUboBuf, tcUboMem, tcUboMapped);
+    for (int k = 0; k < 2; ++k)
+        if (tcAheadBuf[k]) destroyMirrored(ctx, tcAheadBuf[k], tcAheadMem[k], tcAheadMapped[k]);
     tcBakePipeline = VK_NULL_HANDLE;
     tcBakePipeLayout = VK_NULL_HANDLE;
     tcPool = VK_NULL_HANDLE;
     tcSetLayout = tcBakeLayout = VK_NULL_HANDLE;
     tcSamplerA = tcSamplerB = VK_NULL_HANDLE;
-    tcSet = tcBakeSet = VK_NULL_HANDLE;
+    tcSet = tcBakeSet = tcBakeSetAhead = VK_NULL_HANDLE;
+}
+
+// The detail's noise lattice at a place on the sea-level sphere, and that place as a DEM texel (GpuCloudParams; the shaders' obsECEFDir must be `at`).
+void SatelliteSim::fillTerrainAnchor(GpuCloudParams &cp, const glm::vec3 &at) const
+{
+    const double kCell = 2048.0;
+    const glm::dvec3 d = glm::normalize(glm::dvec3(at));
+    const glm::dvec3 sea = d * 6371000.0; // common.glsl R_EARTH
+    const glm::dvec3 cell = glm::floor(sea / kCell);
+    const glm::dvec3 rel = sea - cell * kCell;
+    cp.terrainAnchorRel = glm::vec4(glm::vec3(rel), 0.0f);
+    cp.terrainAnchorCell = glm::vec4(glm::vec3(cell), 0.0f);
+    // The same point as a DEM texel coordinate, in double (texel centres at +0.5).
+    const double lon = std::atan2(d.y, d.x), lat = std::asin(std::clamp(d.z, -1.0, 1.0));
+    const double W = (double)std::max(1, earthElevW), Hh = (double)std::max(1, earthElevH);
+    const double tx = (lon + glm::pi<double>()) / (2.0 * glm::pi<double>()) * W - 0.5;
+    const double ty = (0.5 * glm::pi<double>() - lat) / glm::pi<double>() * Hh - 0.5;
+    cp.terrainObsTexel = glm::vec4((float)std::floor(tx), (float)std::floor(ty),
+                                   (float)(tx - std::floor(tx)), (float)(ty - std::floor(ty)));
+}
+
+// A phone's flight (Go to, a hop, home again) takes 0.8 - 2.5 s and passes over ground at up to 1500 km/s: what was baked and uploaded for the
+// place just left, and one whole level a frame for each place on the way (every 300 km a new anchor), were half of its frames' work, and none of
+// it was ever seen. So until the eye is 300 km from the anchor it sees what is there, and from then on all work is for the flight's end, spread
+// over the time that is left; the readers have the global maps until they are over ground that is there.
+SatelliteSim::GroundFlight SatelliteSim::groundInFlight(const glm::dvec3 &eye)
+{
+    groundSpot_ = {eye, obsHeightOffset, obsTerrainH, obsLatDeg, obsLonDeg};
+    if (!phoneGround() || !groundFlightOn_ || !tcBakeSetAhead || !followActive || followFlight == 0 || !tcAnchorValid || glm::length(followFlightTo) < 1.0)
+        return GroundFlight::None;
+    const double far = std::cos(300000.0 / 6371000.0);
+    const glm::dvec3 end = glm::normalize(followFlightTo);
+    // (Home from near by: the ground there is the ground here.)
+    const bool ahead = groundFlight_ == GroundFlight::Ahead || glm::dot(followFlight == 1 ? eye : end, tcAxU) < far;
+    if (!ahead)
+        return followFlight == 1 ? GroundFlight::Leaving : GroundFlight::None;
+    GroundSpot &s = groundSpot_;
+    s.up = end;
+    s.lat = (float)glm::degrees(std::asin(std::clamp(end.z, -1.0, 1.0)));
+    s.lon = (float)glm::degrees(std::atan2(end.y, end.x));
+    s.terrain = cpuTerrainHeightM(s.lat, s.lon);
+    s.height = (float)(glm::length(followFlightTo) - 6371000.0);
+    return GroundFlight::Ahead;
 }
 
 // Once a frame, before the scene-depth passes: the UBO for this frame's observer, and the bake of every texel that
@@ -364,7 +434,7 @@ void SatelliteSim::destroyTerrainClip(VulkanContext &ctx)
 // the distance, so from 5 km up nothing reads the 8-m level.
 // Everything is rebaked when what the detail is made of changes (the terrain sliders, the launch pads' graded ground)
 // and when the observer is 300 km from the anchor (the plane's foreshortening there is 0.1%).
-void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, const glm::vec3 &obsDirF, const GpuCloudParams &cp)
+void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, const glm::vec3 &obsDirF, const GpuCloudParams &eyeCp)
 {
     tcBakedTexels = 0;
     phoneShort_.groundPieces = phoneShort_.groundGroups = phoneShort_.groundUploads = phoneShort_.groundDraws = 0;
@@ -380,7 +450,22 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         return;
     }
     const double R = 6371000.0;   // common.glsl R_EARTH
-    const glm::dvec3 up = glm::normalize(glm::dvec3(obsDirF));
+    const glm::dvec3 eyeUp = glm::normalize(glm::dvec3(obsDirF));
+    groundFlight_ = groundInFlight(eyeUp);
+    const bool ahead = groundFlight_ == GroundFlight::Ahead, leaving = groundFlight_ == GroundFlight::Leaving;
+    const double flightDt = std::max(followFlightT - tcFlightT_, 1e-3);
+    tcFlightT_ = followFlightT;
+    const glm::dvec3 up = groundSpot_.up;   // (the eye's place, but for a phone's flight)
+    if (ahead)
+    {
+        GpuCloudParams &c = *static_cast<GpuCloudParams *>(tcAheadMapped[1]);
+        std::memcpy((void *)&c, (const void *)&eyeCp, sizeof(c));
+        fillTerrainAnchor(c, glm::vec3(up));
+        launchFillPadParams(c, glm::vec3(up));
+        weatherFillSeaParams(c, glm::vec3(up));
+        ctx.mirrorDirty(&c, 0, sizeof(c));
+    }
+    const GpuCloudParams &cp = ahead ? *static_cast<const GpuCloudParams *>(tcAheadMapped[1]) : eyeCp;
 
     uint64_t ep = 0x1234ull;
     for (float v : {cp.terrainDetailStrength, cp.terrainDetailAmpM, cp.terrainDetailGain, cp.terrainDetailErode,
@@ -393,6 +478,8 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         ep = tcMix(ep, cp.padAux[k].y);
         ep = tcMix(ep, cp.padAux[k].z);
     }
+    if (leaving)
+        ep = tcEpoch;   // (the pads near the eye come and go on the way)
     const bool away = !tcAnchorValid || glm::dot(up, tcAxU) < std::cos(300000.0 / R);
     const bool reset = away || (ep != tcEpoch && !(SAT_TERRAIN_STREAM && phone::active()));
 #if SAT_TERRAIN_STREAM
@@ -443,12 +530,13 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
     int finest = 0;
     {
         const double relief = 2.0 * (double)cp.terrainDetailAmpM * (double)cp.terrainDetailStrength;
-        const double eyeH   = (double)std::max(obsTerrainH, obsHeightOffset) + 2.0;
-        const double agl    = std::max(eyeH - ((double)obsTerrainH + relief), 0.0);
+        const GroundSpot &at = groundSpot_;
+        const double eyeH   = (double)std::max(at.terrain, at.height) + 2.0;
+        const double agl    = std::max(eyeH - ((double)at.terrain + relief), 0.0);
         double dMin = agl;
         if (agl > 0.0)
         {
-            const double latR = glm::radians((double)obsLatDeg), cosLat = std::max(std::cos(latR), 0.02);
+            const double latR = glm::radians((double)at.lat), cosLat = std::max(std::cos(latR), 0.02);
             const double base = std::max(agl, 100.0);
             for (int ring = 0; ring < 5 && dMin > 0.0; ++ring)
             {
@@ -457,7 +545,7 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
                 {
                     const double az = (b8 + 0.5 * (ring & 1)) * (glm::pi<double>() / 4.0);
                     const double dLat = glm::degrees(r * std::cos(az) / R), dLon = glm::degrees(r * std::sin(az) / (R * cosLat));
-                    const double h = (double)cpuTerrainHeightM((float)((double)obsLatDeg + dLat), (float)((double)obsLonDeg + dLon)) + relief;
+                    const double h = (double)cpuTerrainHeightM((float)((double)at.lat + dLat), (float)((double)at.lon + dLon)) + relief;
                     dMin = std::min(dMin, h >= eyeH ? r : std::sqrt(r * r + (eyeH - h) * (eyeH - h)));
                 }
             }
@@ -496,13 +584,40 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
 #if SAT_TERRAIN_STREAM
     updateTerrainStream(cmd, ctx, up, finest, u);
 #endif
+    // Ahead: the readers' numbers are the eye's, and a level follows the eye instead of the spot once the two are within a strip of each other.
+    GpuTerrainClip r = u;
+    int64_t eyeX[kTcLevels], eyeY[kTcLevels];
+    std::copy(cellX, cellX + kTcLevels, eyeX);
+    std::copy(cellY, cellY + kTcLevels, eyeY);
+    if (ahead)
+    {
+        const double ex = R * glm::dot(eyeUp, tcAxE), ey = R * glm::dot(eyeUp, tcAxN);
+        r.obs = glm::vec4((float)ex, (float)ey, (float)(R * glm::dot(eyeUp, tcAxU)), u.obs.w);
+        for (int j = 0; j < kTcLevels; ++j)
+        {
+            const double texel = kTcLod0 * std::exp2((double)j) / 3.0, fx = std::floor(ex / texel), fy = std::floor(ey / texel);
+            eyeX[j] = (int64_t)fx;
+            eyeY[j] = (int64_t)fy;
+            r.level[j] = glm::vec4((float)(((eyeX[j] % kTcN) + kTcN) % kTcN), (float)(((eyeY[j] % kTcN) + kTcN) % kTcN), (float)(ex / texel - fx), (float)(ey / texel - fy));
+            r.cell[j] = glm::ivec4((int)eyeX[j], (int)eyeY[j], 0, 0);
+            if (std::abs(eyeX[j] - cellX[j]) < kTcN / 16 && std::abs(eyeY[j] - cellY[j]) < kTcN / 16)
+                cellX[j] = eyeX[j], cellY[j] = eyeY[j];
+        }
+#if SAT_TERRAIN_STREAM
+        const auto psi = [](double z) { return std::asinh(std::tan(std::clamp(std::asin(std::clamp(z, -1.0, 1.0)), -1.4835, 1.4835))); };
+        const double dLon = std::remainder(std::atan2(eyeUp.y, eyeUp.x) - std::atan2(up.y, up.x), glm::two_pi<double>()), dPsi = psi(eyeUp.z) - psi(up.z);
+        const double cosE = std::max(std::sqrt(std::max(1.0 - eyeUp.z * eyeUp.z, 0.0)), 0.02);
+        for (glm::vec4 &g : r.giPx)
+            g = glm::vec4(g.x + (float)(dLon * g.z), g.y - (float)(dPsi * g.z), g.z, (float)(R * cosE / g.z));
+#endif
+    }
     // A phone bakes one whole level a frame, the coarsest that is missing first; until the last one is there the ground is
     // read from the levels that are.
     // In short pieces (phoneGround) it takes some frames: tcBuild_, whose window stays where it was begun until it is whole.
     int whole = -1, ready = finest;
     const bool pieces = phoneGround();
     bool none = pieces;     // nothing to stand on yet: the coarsest in one frame
-    if (pieces)
+    if (pieces && !leaving)
     {
         for (int j = kTcLevels - 1; j >= finest && whole < 0; --j)
             if (const bool lies = std::abs(cellX[j] - kTcN / 2 - tcWinX[j]) < kTcN / 2 && std::abs(cellY[j] - kTcN / 2 - tcWinY[j]) < kTcN / 2; !tcWinValid[j] || !lies)
@@ -525,7 +640,7 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         ready = whole < 0 ? finest : std::min(whole + 1, kTcLevels - 1);     // (whole itself once its last rows are in, below)
         u.axU.w = (float)ready;
     }
-    else if (phone::active())
+    else if (phone::active() && !leaving)
     {
         for (int j = kTcLevels - 1; j >= finest && whole < 0; --j)
             if (!tcWinValid[j] || std::abs(cellX[j] - kTcN / 2 - tcWinX[j]) >= kTcN || std::abs(cellY[j] - kTcN / 2 - tcWinY[j]) >= kTcN)
@@ -537,7 +652,13 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
             ready = std::max(ready, whole);
         u.axU.w = (float)ready;
     }
-    std::memcpy(tcUboMapped, &u, sizeof(u));
+    r.axU.w = u.axU.w;
+    std::memcpy(tcUboMapped, &r, sizeof(r));
+    if (ahead)
+    {
+        std::memcpy(tcAheadMapped[0], &u, sizeof(u));
+        ctx.mirrorDirty(tcAheadMapped[0], 0, sizeof(u));
+    }
     if (!active)
     {
         for (int j = 0; j < kTcLevels; ++j)
@@ -557,7 +678,7 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         if (!bound)
         {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, tcBakePipeline);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, tcBakePipeLayout, 0, 1, &tcBakeSet, 0, nullptr);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, tcBakePipeLayout, 0, 1, ahead ? &tcBakeSetAhead : &tcBakeSet, 0, nullptr);
             bound = true;
         }
         pc.lvl = glm::ivec4(j, 0, 0, 0);
@@ -604,7 +725,14 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
         {
             const int left = (int)kGroundMost - (int)phoneShort_.groundGroups;
             // (The ground much coarser than it should be, after a jump: a level a frame, in as many pieces.)
-            const int rows = none || whole - finest >= 4 ? kTcN : std::max(left, (int)kGroundPiece) / (kTcN / 8) * 8;
+            int rows = none || whole - finest >= 4 ? kTcN : std::max(left, (int)kGroundPiece) / (kTcN / 8) * 8;
+            if (ahead)
+            {
+                // (Nobody stands on it yet: as many pieces a frame as end with the flight, half a level at most.)
+                const double due = std::max(followFlightDur * 0.85 - followFlightT, 1e-3);
+                const double open = (double)(whole - finest + 1) * (kTcN / 128) - tcBuildRows_ / 128;
+                rows = std::clamp((int)std::ceil(open * flightDt / due), 1, 4) * 128;
+            }
             bake(whole, tcWinX[whole], tcWinY[whole] + tcBuildRows_, kTcN, std::min(rows, kTcN - tcBuildRows_));
             tcBuildRows_ += rows;
             if (tcBuildRows_ >= kTcN)
@@ -614,6 +742,19 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
                 strips(whole);
                 static_cast<GpuTerrainClip *>(tcUboMapped)->axU.w = (float)whole;
             }
+        }
+        if (ahead || leaving)
+        {
+            // What the eye may read: the levels that lie round it, from the coarsest on.
+            int from = kTcLevels;
+            while (from > finest && tcWinValid[from - 1] && tcWinX[from - 1] == eyeX[from - 1] - kTcN / 2 && tcWinY[from - 1] == eyeY[from - 1] - kTcN / 2)
+                --from;
+            GpuTerrainClip &g = *static_cast<GpuTerrainClip *>(tcUboMapped);
+            g.axU.w = (float)from;
+#if SAT_TERRAIN_STREAM
+            if (ahead && from == kTcLevels)
+                g.obs.w = g.stPar.x = 0.0f;     // (the pictures and the streets of a place far away)
+#endif
         }
     }
     else
@@ -651,7 +792,7 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
     const uint32_t most = phone::active() ? 0u : 3u * kTcN * kTcN;
     if (bound)
         ++tcBakesDone_;
-    if (phone::active() && (pieces ? phoneShort_.groundGroups + kTcN * kTcN / 6 / 64 <= kGroundMost : tcBakedTexels < kTcN * kTcN / 12))
+    if (phone::active() && !leaving && (pieces ? phoneShort_.groundGroups + kTcN * kTcN / 6 / 64 <= kGroundMost : tcBakedTexels < kTcN * kTcN / 12))
     {
         TcDirty &b = tcPhoneBake_;
         for (int n = 0; n < kTcLevels && !b.any; ++n)
@@ -701,6 +842,12 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
     phoneShort_.groundMost = std::max(phoneShort_.groundMost, phoneShort_.groundGroups);
     if (together && held != 0)
         phoneDrawCut(cmd);
+    if (followFlight != 0)
+    {
+        ++groundFlightDone_[0];
+        groundFlightDone_[1] += phoneShort_.groundPieces;
+        groundFlightDone_[2] += phoneShort_.groundUploads;
+    }
     if (bound)
         ++tcBakes;
     if (bound)

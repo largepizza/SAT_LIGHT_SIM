@@ -1693,13 +1693,13 @@ double SatelliteSim::surgeAtDir(const glm::dvec3 &earthDir, double *peakOut) con
 
 // The two tropical cyclones nearest the observer, for the sea state (sat_sky.frag oceanSeaState: the waves, whitecaps and
 // surf follow the storm's wind field, as the rain and the ambience do through surfaceWindAt) and the storm surge.
-void SatelliteSim::weatherFillSeaParams(GpuCloudParams &cp)
+void SatelliteSim::weatherFillSeaParams(GpuCloudParams &cp, const glm::vec3 &at)
 {
     for (int k = 0; k < 2; ++k) { cp.seaCycA[k] = glm::vec4(0.0f); cp.seaCycB[k] = glm::vec4(0.0f); }
     for (int k = 0; k < 2; ++k) { cp.surgeA[k] = glm::vec4(0.0f); cp.surgeB[k] = glm::vec4(0.0f, 0.0f, 0.0f, 2.0f); }
     cp.surgeInfo = glm::vec4(0.0f);
     if (!stormObjects) return;
-    const glm::dvec3 up = glm::normalize(glm::dvec3(obsDir));
+    const glm::dvec3 up = glm::normalize(glm::dvec3(at));
     std::vector<std::pair<double, size_t>> near;
     for (size_t i = 0; i < stormCyclonesNow.size(); ++i)
     {
