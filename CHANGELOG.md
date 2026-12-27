@@ -26,6 +26,8 @@
 - **Faster nights by the sea on a phone**: only the satellites in the picture, or in its water, are worked out.
 - **Steadier first moments on a phone**: what the ground and the first satellite need is made ready on the loading screen, and coming
   up to a satellite or jumping to a place no longer hands the graphics chip one long piece of work.
+- **Prototype on a phone: light beams** (View > Prototypes, off by default; Planetarium): the Reflect Orbital beams light the air above their
+  sites, not only the ground.
 - **On a phone there is no Kessler event and no photo mode**: both need more than a phone has. Every constellation stays, whole. Potato
   draws its plain ground and no longer loads satellite pictures and terrain it does not show.
 - **Watch keeps its zoom on an upright phone**: an eclipse, a comet or a meeting in the sky no longer opened out to a white picture.

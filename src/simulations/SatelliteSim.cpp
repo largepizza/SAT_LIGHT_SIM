@@ -4906,6 +4906,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             recordPhoneBeams(cmd, ctx);
             cloudMarchTargetsClear = false;
         }
+        phoneShaftsTick(cmd, ctx, composite < 2);
     }
     recordPhoneLights(cmd, ctx);
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 4);

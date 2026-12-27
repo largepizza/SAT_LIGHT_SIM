@@ -377,8 +377,13 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
 - **The Reflect Orbital sites**: the small sky draws the solar parks with `sat_sky.frag`'s own code (`include/solar_parks.glsl`; the nearest
   of the eight in a pixel), their rows close up and a dark patch from afar. The mirrors' light on the ground is at most 12 pools, one a
   site, gathered on the CPU (`fillPhonePools`, after `sat_sky.frag`'s spots; one direction and one averaged outline for all of a site's
-  beams). Both stand in the ground beams' buffer (binding 21) behind what `sat_sky.frag` reads. There is no pool on the sea and no panels
-  on roofs.
+  beams). Both stand in the ground beams' buffer (binding 21) behind what `sat_sky.frag` reads. There are no panels
+  on roofs. On water the same pools give a little light in the water and the mirrors' path on it, toward the mean of the mirrors (toward the brightest one all of the light stood in one grey patch).
+- **The prototype "Light beams"** (`phoneProtoBeams`; Planetarium): the beams as shafts of lit air into the half-size composite, over the lines. `phone_shafts.vert/.frag`:
+  one quad a shaft, the light the air scatters in closed form (`cloud_v2_beamvol.comp`'s for sites without a box), no loop. At most 24: the 12 brightest for the eye, and
+  what is left of the nearest two sites' beams gathered by direction (8 + 4); the same ones light the ground singly, up to 36 pools then (`fillPhonePools`). Beams drawn together have no edge of their own (a hard one showed as a line across the hills in front). A pass and a submit
+  of its own, no target of its own; its one pipeline is made when the switch goes on (a word on the screen first) and goes with it. `phoneBeamCloud()`
+  (`include/phone_beam_cloud.glsl`) is the one place where clouds are to dim a beam: 1 today. Potato would need the composite and the pools read in `sat_sky_minimal.frag`.
 - **No shadows between a satellite's parts** (`satOcclusionMode` is 0 on a phone, whatever the setting says; its row is hidden): no queue, no pass, no
   shader, no baked masks (75 MB) and no job list (36 MB) in the graphics memory. Over the start view at dusk 11,000 satellites asked for them on the
   ground and 37,000-39,000 between 111 and 500 km, 1.1 s a frame on an S22 when all were worked out, and it was all of them once a frame

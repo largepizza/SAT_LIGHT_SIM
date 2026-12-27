@@ -68,7 +68,7 @@ struct LightPool {
     vec4 m0, m1;  // xyz the diagonal and xy, xz, yz of the form whose value is (the distance from the beams' axis / their radius)^2
     vec4 dir;     // xyz toward the mirrors, w = 1 / the sine of their height
     vec4 light;   // rgb on level ground, x its albedo, before the exposure; w = the brightest mirror's glint in glass
-    vec4 gdir;    // xyz toward that mirror
+    vec4 gdir;    // xyz toward that mirror, w = 0 one beam .. 1 many
 };
 layout(set = 0, binding = 21, std430) readonly buffer SitesBuf {
     uvec4     siteHead;         // y = the parks
@@ -76,7 +76,7 @@ layout(set = 0, binding = 21, std430) readonly buffer SitesBuf {
     SolarSite solarSites[8];
     vec4      refrNotHere[1099];
     uvec4     poolHead;         // x = the pools
-    LightPool pools[12];
+    LightPool pools[36];
 };
 
 #ifdef PHONE_REFL
@@ -158,6 +158,7 @@ float cityBoxCover(float x, float w, float F)
     return max(0.0, min(x + 0.5 * F, 0.5 * w) - max(x - 0.5 * F, -0.5 * w)) / F;
 }
 #include "solar_parks.glsl"
+#include "phone_beam_cloud.glsl"
 
 // A lamp's colour by its number: two in three are LEDs.
 vec3 lampOf(float r) { return mix(kLampSodium, mix(kLampLedW, kLampLedC, 0.5), smoothstep(0.32, 0.38, r)); }
@@ -258,6 +259,12 @@ vec3 starsAt(vec3 e)
     return acc;
 }
 #endif
+
+// The mirrors' light in the water, and their path on it (sat_sky.frag: the lobe of its waves).
+vec3 poolOnWater(vec3 pool, vec3 poolE, vec3 n, vec3 dir, vec3 toMirror)
+{
+    return pool * vec3(0.05, 0.08, 0.13) + poolE * min(solarGlint(n, -dir, toMirror, 0.045), 25.0);
+}
 
 void main()
 {
@@ -374,6 +381,33 @@ void main()
         T = T1;
 
         vec3 surf;
+        // The mirrors' light: a few pools, each one site's beams together (the prototype "Light beams": the nearest site's beams singly).
+        vec3  pool = vec3(0.0), poolE = vec3(0.0), poolD = 1e-6 * up, gD = up;   // (poolD: toward the mirrors, by their light)
+        float gK = 0.0;
+        vec4  L  = tabRow(0, mu);                                              // (w: the night's exposure x 0.12, nothing by day)
+        if (landK < 0.5) nrm = up;
+        if (L.w > 0.0) {
+            for (int i = 0; i < 36; ++i) {
+                if (i >= int(poolHead.x)) break;
+                vec4 c = pools[i].c;
+                vec3 d = q - c.xyz;
+                if (dot(d, d) > c.w) continue;
+                float u2 = max(dot(pools[i].m0.xyz, d * d) + 2.0 * dot(pools[i].m1.xyz, vec3(d.x * d.y, d.x * d.z, d.y * d.z)), 0.0);
+                // one beam: bvDisk; many together have no edge of their own (the same light in both)
+                float many = max(1.0 - 0.5 * u2, 0.0);
+                float disk = mix((1.0 - 0.30 * min(u2, 1.0)) * (1.0 - smoothstep(0.68, 1.12, sqrt(u2))) * 1.3996, 1.5 * many * many, pools[i].gdir.w);
+                if (disk <= 0.0) continue;
+                vec4  pd = pools[i].dir, pl = pools[i].light;
+                pool  += pl.rgb * (disk * (max(dot(nrm, pd.xyz), 0.0) * pd.w + 0.06 * (1.0 + dot(nrm, up))));
+                poolE += pl.rgb * disk;
+                poolD += pd.xyz * (pl.g * disk);
+                if (pl.w * disk > gK) { gK = pl.w * disk; gD = pools[i].gdir.xyz; }
+            }
+            if (pool.r > 0.0) {
+                float cl = phoneBeamCloud(q, gD) * (L.w / 0.12);
+                pool *= cl; poolE *= cl; gK *= cl;
+            }
+        }
         if (landK < 0.5) {
             // The waves: noise standing on the ground, stretched along the crests, between the drawn pixel's size and the resolved one's
             // (two neighbouring sizes of it crossfaded), drifting downwind; flatter with the pixel, whose own average the glint's
@@ -392,7 +426,6 @@ void main()
             wP  = vec2(dot(wP, wd), 0.5 * dot(wP, wc));
             vec2  wN = potatoWave(mix(textureLod(noiseTex, wP * s0, 0.0), textureLod(noiseTex, wP * (0.5 * s0), 0.0), fract(fw)));
             wN = (wd * wN.x + wc * (0.5 * wN.y)) * (kWaveSlope * exp2(-kWaveFade * fm));
-            vec4  L    = tabRow(0, mu);
             vec3  skyL = max(L.rgb - tabRow(4, mu).rgb * faceLit(mu), vec3(0.0));
             // (far, the pixel holds every slope and all the glitter; near, the noise has its share, and sparkles past white, which are not
             // drawn here, would lose theirs: the glint is weaker)
@@ -406,6 +439,7 @@ void main()
                 vec3 mN = normalize(up + vec3((wN + wc * dot(wN, wc)) * (kMoonSlope * exp2(kWaveFade * min(fm, 3.0))), 0.0));
                 surf += vec3(moonK * (0.006 / 0.12) * 5.093 * pow(max(dot(reflect(dir, mN), normalize(moonDirENU.xyz)), 0.0), 120.0));
             }
+            if (pool.r > 0.0) surf += poolOnWater(pool, poolE, normalize(up + vec3(wN * kMoonSlope, 0.0)), dir, normalize(poolD));
             alpha = 0.5;
         } else {
             vec3  upE  = tdUpECEF(q, enuX, enuY, enuZ);
@@ -445,7 +479,6 @@ void main()
                     else { day = mix(day, vec3(0.16, 0.16, 0.165), pv); pv = 0.0; }      // from behind
                 }
             }
-            vec4  L  = tabRow(0, mu);
             vec3  l  = L.rgb;
             float sh = 1.0;
 #ifdef TD_CLIPMAP
@@ -464,23 +497,10 @@ void main()
                       + sunL.rgb * (pv * sh * solarGlint(pvN, -dir, sunN, pvS2));
             }
             if (L.w > 0.0) {
-                // The mirrors' light: a few pools, each one site's beams together. Clouds over a site dim its pool there (light.rgb).
-                vec3  pool = vec3(0.0), gD = up;
-                float gK = 0.0;
-                for (int i = 0; i < 12; ++i) {
-                    if (i >= int(poolHead.x)) break;
-                    vec4 c = pools[i].c;
-                    vec3 d = q - c.xyz;
-                    if (dot(d, d) > c.w) continue;
-                    float u2 = max(dot(pools[i].m0.xyz, d * d) + 2.0 * dot(pools[i].m1.xyz, vec3(d.x * d.y, d.x * d.z, d.y * d.z)), 0.0);
-                    if (u2 > 1.26) continue;
-                    vec4  pd = pools[i].dir, pl = pools[i].light;
-                    float disk = (1.0 - 0.30 * min(u2, 1.0)) * (1.0 - smoothstep(0.68, 1.12, sqrt(u2))) * 1.3996;   // bvDisk
-                    pool += pl.rgb * (disk * (max(dot(nrm, pd.xyz), 0.0) * pd.w + 0.06 * (1.0 + dot(nrm, up))));
-                    if (pl.w * disk > gK) { gK = pl.w * disk; gD = pools[i].gdir.xyz; }
-                }
-                surf += day * pool * (L.w / 0.12);
-                if (pv * gK > 0.0) surf += vec3(1.0, 0.97, 0.92) * (pv * gK * solarGlint(pvN, -dir, gD, pvS2) * (L.w / 0.12));
+                // (near a coast the streamed heights give the sea 0 and it is drawn from the pictures: its light is the water's all the same)
+                if (spec > 0.5 && hT < 0.02) surf += poolOnWater(pool, poolE, up, dir, normalize(poolD));
+                else surf += day * pool;
+                if (pv * gK > 0.0) surf += vec3(1.0, 0.97, 0.92) * (pv * gK * solarGlint(pvN, -dir, gD, pvS2));
                 surf += day * tabRow(3, dot(nrm, normalize(moonDirENU.xyz))).rgb;
                 float f1 = foot / grz;
                 // (the lamps' mean colour: a third sodium, the rest LEDs of 4000 and 5000 K; the map's own colours are its sensor's)

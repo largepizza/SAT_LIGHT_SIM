@@ -553,7 +553,8 @@ nlohmann::json SatelliteSim::phoneCompositeJson()
             }
             under += any;
         }
-    return {{"kind", phoneComposite()}, {"bricks", (hdr[1] & 0x80000000u) != 0u}, {"gaussians", n}, {"in_view", (int)std::count(seen.begin(), seen.end(), true)},
+    const GpuGroundBeams *gb = static_cast<const GpuGroundBeams *>(groundBeamsMapped);
+    return {{"kind", phoneComposite()}, {"light_pools", gb ? gb->phonePoolCount : 0u}, {"light_shafts", gb && phoneBeams_.shaftPipe ? gb->phoneShaftCount : 0u}, {"bricks", (hdr[1] & 0x80000000u) != 0u}, {"gaussians", n}, {"in_view", (int)std::count(seen.begin(), seen.end(), true)},
             {"share", (float)under / (W * H)}, {"flames", {phoneFlames_.groups.size(), phoneFlames_.order.size(), phoneFlames_.share}}, {"lights_share", phoneLights_.share}};
 }
 
