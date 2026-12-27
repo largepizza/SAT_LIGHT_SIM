@@ -21,6 +21,8 @@
 - **Solar parks and the mirrors' light on the ground on a phone** (Planetarium): the Reflect Orbital sites have their panels, up close and
   from afar, and the ground under the beams is lit. The beams end on the ground and also show from the air and from orbit.
 - **What a mirror satellite reflects costs a phone far less in most views**, and goes to its graphics chip in short pieces.
+- **A phone that has become warm keeps its pace better**: it draws the aurora's changes less often and lets the satellites' places rest where that does
+  not show, and does less from the start while the view stands still.
 - **Faster nights by the sea on a phone**: only the satellites in the picture, or in its water, are worked out.
 - **Steadier first moments on a phone**: what the ground and the first satellite need is made ready on the loading screen, and coming
   up to a satellite or jumping to a place no longer hands the graphics chip one long piece of work.

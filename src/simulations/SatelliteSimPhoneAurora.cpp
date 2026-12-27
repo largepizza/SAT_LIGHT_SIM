@@ -20,7 +20,7 @@ struct AuroraTabPC // aurora_tab.comp
 };
 struct AuroraFillPC // aurora_fill.comp
 {
-    glm::vec4 q[3], tanOld, err2, vel, up;
+    glm::vec4 q[4], tanOld, err2, vel, up;
 };
 static_assert(sizeof(AuroraFillPC) <= 128);
 constexpr uint32_t kTabW = 512, kTabAuroraH = 256, kTabAirH = 128, kTabShimH = 32; // include/aurora_tab.glsl
@@ -170,21 +170,50 @@ glm::vec4 SatelliteSim::auroraLayerNext(VulkanContext &ctx)
         a.gen = cloudTargetsGen_;
     }
     ++a.frame;
-    PhoneAuroraTab::Eye &e = a.eye[a.frame & 3u];
+    a.rested = false;
+    a.eye[a.frame & 3u] = auroraEye();
+    return {(float)(a.frame & 3u), (float)(a.frame >> 2u & 1023u), 1.0f, 0.0f};
+}
+
+SatelliteSim::PhoneAuroraTab::Eye SatelliteSim::auroraEye() const
+{
+    PhoneAuroraTab::Eye e;
     const glm::dvec3 up = glm::normalize(glm::dvec3(obsDir)), east = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), up));
     e.cam = glm::dmat3(east, glm::cross(up, east), up) * glm::dmat3(glm::transpose(glm::mat3(camera.viewMatrix())));
     e.at = up * ((double)kEarthR + std::max(obsTerrainH, obsHeightOffset));
     e.simS = (double)simDayJ2000 * 86400.0 + simSecInDay;
     e.tanY = std::tan(0.5f * glm::radians(camera.fovYDeg));
-    e.frame = a.frame;
+    e.frame = auroraTab_.frame;
     e.ok = true;
-    return {(float)(a.frame & 3u), (float)(a.frame >> 2u & 1023u), 1.0f, 0.0f};
+    return e;
 }
 
-void SatelliteSim::recordAuroraFill(VkCommandBuffer cmd, const VulkanContext &ctx, uint32_t w, uint32_t h)
+// Every second frame of a warm phone (phoneCool_): with four layers that fit this view well enough to be turned to it.
+int SatelliteSim::phoneAuroraRest(VulkanContext &)
 {
     PhoneAuroraTab &a = auroraTab_;
-    const PhoneAuroraTab::Eye &now = a.eye[a.frame & 3u];
+    if (phoneCool_.step < 1 || a.rested || skyRested_ || // (after a frame that kept its sky the march has rested)
+        a.gen != cloudTargetsGen_ || a.setGen != a.gen || a.layersOf != cmHalfView[2] || a.targetOf != cloudMarchTargetAView)
+        return 0;
+    const PhoneAuroraTab::Eye now = auroraEye();
+    for (uint32_t j = 0; j < 4u; ++j)
+    {
+        const PhoneAuroraTab::Eye &e = a.eye[(a.frame - j) & 3u];
+        if (!e.ok || e.frame != a.frame - j || std::abs(e.tanY - now.tanY) > 1e-5f * now.tanY || std::abs(e.simS - now.simS) > 1.0 || glm::length(e.at - now.at) > 5000.0)
+            return 0;
+    }
+    a.rested = true, ++a.restedN;
+    const PhoneAuroraTab::Eye &e = a.eye[a.frame & 3u];
+    return e.at == now.at && e.cam == now.cam && phoneFlames_.groups.empty() ? 2 : 1;
+}
+
+// `rest`: no layer is this frame's, the newest is the last frame's and the way to it half of that between two layers.
+void SatelliteSim::recordAuroraFill(VkCommandBuffer cmd, const VulkanContext &ctx, uint32_t w, uint32_t h, bool rest)
+{
+    PhoneAuroraTab &a = auroraTab_;
+    const PhoneAuroraTab::Eye now = rest ? auroraEye() : a.eye[a.frame & 3u];
+    const uint32_t newest = rest ? a.frame : a.frame - 1u;
+    const double lead = rest ? 0.5 : 1.0;
     AuroraFillPC pc{};
     pc.tanOld.w = now.tanY;
     pc.err2 = glm::vec4(glm::vec3(1e8f), (float)ctx.swapExtent.width / (float)ctx.swapExtent.height);
@@ -192,30 +221,35 @@ void SatelliteSim::recordAuroraFill(VkCommandBuffer cmd, const VulkanContext &ct
     const glm::dmat3 toCam = glm::transpose(now.cam);
     glm::dvec3 vel(0.0);
     const auto old = [&](int j) -> const PhoneAuroraTab::Eye * {
-        const PhoneAuroraTab::Eye &e = a.eye[(a.frame - 1u - j) & 3u];
-        return e.ok && e.frame == a.frame - 1u - j ? &e : nullptr;
+        const PhoneAuroraTab::Eye &e = a.eye[(newest - j) & 3u];
+        return e.ok && e.frame == newest - j ? &e : nullptr;
     };
     for (int j = 0; j < 3; ++j)
         if (const auto *e = old(j))
-            vel = toCam * (now.at - e->at) * (0.001 / (j + 1)); // (over the longest time known)
-    for (int j = 0; j < 3; ++j)
+            vel = toCam * (now.at - e->at) * (0.001 / (j + lead)); // (over the longest time known)
+    pc.q[3] = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+    for (int j = 0; j < (rest ? 4 : 3); ++j)
     {
         const auto *e = old(j);
-        pc.q[j] = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), pc.tanOld[j] = now.tanY;
+        pc.q[j] = glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+        if (j < 3)
+            pc.tanOld[j] = now.tanY;
         if (!e)
             continue;
         const glm::dquat q = glm::normalize(glm::quat_cast(glm::transpose(e->cam) * now.cam));
         pc.q[j] = glm::vec4((float)q.x, (float)q.y, (float)q.z, (float)q.w);
+        if (j == 3) // (phoneAuroraRest has seen that it is there and its zoom the same; its age: aurora_fill.comp)
+            continue;
         pc.tanOld[j] = e->tanY;
         // What the way worked out for one height leaves over: a third of it (the light stands between 100 and 400 km), all of
         // what the even speed misses, and the rays' own drift (a texel in 10 s).
         const glm::dvec3 went = toCam * (now.at - e->at) * 0.001;
-        const double off = (0.3 * glm::length(went) + glm::length(went - vel * (double)(j + 1))) / 200.0 / pxAngle;
+        const double off = (0.3 * glm::length(went) + glm::length(went - vel * (j + lead))) / 200.0 / pxAngle;
         const double aged = 0.1 * std::abs(now.simS - e->simS);
         pc.err2[j] = (float)std::min(off * off + aged * aged, 1e8);
     }
     pc.vel = glm::vec4(glm::vec3(vel), (float)(glm::length(now.at) * 0.001));
-    pc.up = glm::vec4(glm::vec3(toCam * glm::normalize(now.at)), (float)(a.frame & 3u));
+    pc.up = glm::vec4(glm::vec3(toCam * glm::normalize(now.at)), (float)((newest + 1u) & 3u) + (rest ? 4.0f : 0.0f));
 
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
