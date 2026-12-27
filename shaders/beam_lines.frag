@@ -17,13 +17,17 @@ void main() {
     if (t < 0.0) { t = 0.0; s = clamp(e, 0.0, vDir.w); }
     float perp = length(vSat + vDir.xyz * s - dir * t), radius = max(kLineRadiusM, t * kLineMinAngRad);
     if (perp > radius * 4.0) discard;
-    if (t > texelFetch(sceneDepthTex, ivec2(gl_FragCoord.xy), 0).r) discard;     // (kNoSurfaceT: the sky)
+    float room = texelFetch(sceneDepthTex, ivec2(gl_FragCoord.xy), 0).r - t;     // to the ground behind it (kNoSurfaceT: the sky)
+    if (room <= 0.0) discard;
     vec3  eye  = vec3(0.0, 0.0, R_EARTH + pc.obsEffH + 2.0);
     float alt  = length(eye + vSat + vDir.xyz * s) - R_EARTH;
     float fade = 1.0 - smoothstep(pc.shafts > 0.0 ? 1000.0 : 8000.0, lineTopM(), alt);
     if (fade <= 0.0) discard;
+    // (the air as far as the beam: on to the end of a ray that meets the ground it is a hundred airmasses, and no beam showed
+    // in front of the ground)
     float lit = mix(1.0, smoothstep(vK.y - 500.0, vK.y, alt), vK.z);     // the beam's own light past the clouds over this point
     vec3  col = pc.shafts > 0.0 ? vec3(0.29, 0.55, 1.0) * (0.004 * 0.93 / 0.55 * pc.lineGain) : vec3(1.0, 0.95, 0.72) * 0.004;
     outColor = vec4(col * (0.05 * 2.7e-4 * vK.x * exp(-(perp * perp) / (2.0 * radius * radius)) * fade * fade * lit
-                           * pow(10.0, -0.4 * atmExtinctionMag(eye, dir, 0.0, pc.extinction))), 0.0);
+                           * smoothstep(0.0, 2.0 * radius, room)      // its foot melts into the ground
+                           * pow(10.0, -0.4 * atmExtinctionMag(eye, dir, max(t, 1.0), pc.extinction))), 0.0);
 }
