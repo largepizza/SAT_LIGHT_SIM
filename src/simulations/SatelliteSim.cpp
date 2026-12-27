@@ -4908,6 +4908,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         recordPhoneClouds(cmd, ctx, cpc);
     }
     recordPhonePlumes(cmd, ctx);
+    recordPhoneFx(cmd, ctx);
     recordPhoneLights(cmd, ctx);
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 4);
 
@@ -9971,6 +9972,7 @@ PointDrawPC SatelliteSim::buildPointDrawPC(VulkanContext &ctx)
 void SatelliteSim::recordPrePass(VkCommandBuffer cmd, VulkanContext &ctx, float dt, uint32_t imgIdx)
 {
     recordBackground(cmd, ctx, dt, imgIdx);
+    layPhonePlumes(cmd, ctx);
     // The blurs and the sky end here and the screen's own pass (the satellites' points are drawn in it) begins a submit: between two
     // passes this moves no picture out of the GPU's tiles that would not go anyway.
     phoneCut(cmd);
@@ -10506,6 +10508,7 @@ void SatelliteSim::cleanup(VkDevice device)
     destroyPhoneFlames(device);
     destroyPhoneClouds(device);
     destroyPhonePlumes(device);
+    destroyPhoneFx(device);
     vkDestroyPipelineLayout(device, cloudMarchPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, cloudMarchDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, cloudMarchDescLayout, nullptr);

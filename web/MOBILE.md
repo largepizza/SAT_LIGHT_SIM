@@ -1163,12 +1163,23 @@ those march each of up to 256 Gaussians through every pixel, in one long indirec
   `cloud_march.comp` does. Without it a thick trail loses as much light as it adds: it faded out halfway down. Below 3 - 12 km its faint skirt is cut (`Piece::h.w`), a crisp edge.
 - **The pad's cloud by day has its own light** (`plume_brick.comp`'s): grey droplets, not the ice's colours (olive), nothing given back (blue holes), the sunlit ground's light, the sky's, and a Sun's shadow that
   ends at an optical depth of 2, for one sees its skin. The factors are fitted to the PC's pictures at 14, 40 and 100 s, each over its own exposure. The jets leave six at a time, each its own way: every second one is one side of the cloud, so another half is taken each time.
-- **A submit for each of the two pictures** (`phoneSkyCut` before, between and after), one direct draw in each. Any number not finite in the list: no draw that frame.
+- **A submit for each of the three pictures** (`phoneSkyCut` before, between and after), one direct draw in each. Any number not finite in the list: no draw that frame.
 - **Off**: no pass, no memory, not in the warm-up lists. On: the shaders start then, "Loading the launch plumes" until they are there. Switched off, all is freed (`recordPhonePlumes`).
 - `state.satellites.plumes`: pieces, screens covered, each launch's share, `plan_ms`. `SATLIGHTSIM_PHONE_PLUMES=desktop` draws the desktop's plumes on a phone's Planetarium instead (a test; they need the
   volumetric clouds for the trail in the lower air).
 - **Cost** (native phone build, 2340x1080, 3070 Ti; whole frame, on less off, two pairs each): 0.12 / 0.14 ms a twilight launch from orbit, 0.20 / 0.12 the bell from 100 km, 0.17 / 0.16 a day launch at 5 km, at the pad by day 0.02 - 0.05 at 14 s, 0.10 / 0.11 at 40 s, 0.13 / 0.14 at 100 s, 0.09 / 0.10 by day
-  from orbit. Times 55: 2 - 11 ms on the S22, an estimate, not measured there. Chrome as the S22: the two pictures 1 - 3.6 ms together, a single one at worst 5.1. CPU 0.2 - 0.6 ms a frame on the PC. Graphics memory about 10 MB, trails 2.5 - 6 MB.
+  from orbit. Times 55: 2 - 11 ms on the S22, an estimate, not measured there. Chrome as the S22: the two pictures 1 - 3.6 ms together, a single one at worst 6.1. CPU 0.2 - 0.6 ms a frame on the PC. Graphics memory about 10 MB, trails 2.5 - 6 MB.
+- **The ceiling** (`SatelliteSimPhoneFx.cpp`): nothing of the exhaust works out its light a pixel of the screen. On 27 Dec the user stood beside a burning ship 81 km up and the S22 took 301 ms a frame, 70 - 88 of it
+  in the main pass.
+  - It was the engine's flame, not the trail: `orbital_fx`'s cone goes 32 steps along the ray in every pixel of the screen, and up to 512 wisps of up to 280 pixels lie over it. In the same place the PC's main pass took 4.35 ms with it, 0.45 without;
+    the trail's layer, over all of the screen, 0.08 of that.
+  - **Flames, wisps, a ship's vents** (`-DOFX_TILE`): into a picture of at most 768x512 round what they cover, in a submit of its own before the main pass. `phoneFxPlan` adds up the pixels their cones cover, and a share for the wisps;
+    up to `kFlameWork` = 75,000 the picture has a texel for each pixel (the far view: as before), above it is coarser, so that it never shades more. A wisp is never thinner than a texel, its light spread over it.
+  - **The trails' layer** (`-DLAY_SMALL`): at twice the resolution of the pictures it is made of, 936x432 on an S22, after the sky, in a submit of its own.
+  - **`phone_over.frag`** lays either over the screen in the main pass: two reads a pixel. The second picture has the light's mean depth, tested against models and ground. A trail's texel says how much of it is there, so
+    that the trail reaches the ground's edge and leaves no pale line along it.
+  - `phone.plume_cap` (for measuring, in no window; default 3): 1 the flames, 2 the trails, 0 straight onto the screen as before. `state.satellites.flames`: `work` in pixels, `scale`, `rect`.
+  - The desktop's `orbital_fx` is byte for byte what it was, and a phone does not build it.
 - **Weaker than on a PC**: the long thin bands to both sides at dusk (rounder here), the lumps of the pad's cloud (softer), no fibres.
 - **Potato** would need `launchFillVisuals` to list the launches there, the scene depth and the engine lights it leaves out.
 

@@ -2,6 +2,9 @@
 // A phone's launch plumes over the finished sky and stars: phone_plume.frag's two pictures, one optical depth, one tone curve (the sky's).
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 outColor;   // the blend: rgb + what is there x a
+#ifdef LAY_SMALL
+layout(location = 1) out vec2 outMore;    // into a small picture, whose own cost knows no screen (phone_over.frag lays it over): 1, the depth
+#endif
 layout(set = 0, binding = 0) uniform sampler2D fineL;
 layout(set = 0, binding = 1) uniform sampler2D wideL;
 layout(set = 0, binding = 2) uniform sampler2D fineM;
@@ -42,5 +45,10 @@ void main()
     vec3  bg = vec3(lightOf(e.r), lightOf(e.g), lightOf(e.b));
     vec3  c = skyAgX(bg * stays + l.rgb * (a / l.a * cv2.expo)) - skyAgX(bg) + sky * (1.0 - stays);
     outColor = vec4(max(c, vec3(0.0)), stays);   // (what stands there but the sky, stars, dims alike)
-    gl_FragDepth = sceneDepthFromDistance(max(m.y, 0.0) * 1e5);
+    float depth = sceneDepthFromDistance(max(m.y, 0.0) * 1e5);
+#ifdef LAY_SMALL
+    outMore = vec2(1.0, depth);
+#else
+    gl_FragDepth = depth;
+#endif
 }

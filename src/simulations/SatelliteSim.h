@@ -1008,6 +1008,7 @@ struct GpuOrbitalFxBuf
     GpuOrbitalVent  vents[kMaxOrbitalVents];
     GpuOrbitalColl  colls[kMaxOrbitalColls];
     GpuOrbitalPlume plumes[kMaxOrbitalPlumes];
+    glm::vec4 tile[2];     // a phone's picture of the flames (-DOFX_TILE, SatelliteSimPhoneFx.cpp)
 };
 
 // ── Lightning channels (SatelliteSimLightning.cpp, lightning.vert/.frag, 2026-10-05) ──
@@ -5720,6 +5721,7 @@ private:
     // SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams+weather). Potato leaves them as they are and draws none of them.
     // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
     bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false, phoneProtoWeather = false; // (the weather only with the clouds)
+    int phonePlumeCap = 3;     // (for measuring, in no window) 1 the engines' flames, 2 the launches' trails through a small picture; 0 straight onto the screen
     int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits
     bool phoneProtoAny() const { return phoneProtoPlumes || phoneProtoClouds || phoneProtoBeams || phoneProtoWeather; }
     bool phoneProtoAll() const { return phoneProtoPlumes && phoneProtoClouds && phoneProtoBeams && phoneProtoWeather; }
@@ -5900,11 +5902,49 @@ private:
         float share = 0.0f;           // they fade in
         double clock = 0.0, last = 0.0; // the lightning's (s)
     } phoneStorms_;
+    // Two small pictures drawn into, cleared, then read: light and a depth.
+    struct PhonePair
+    {
+        VkImage img[2]{};
+        VmaAllocation mem[2]{};
+        VkImageView view[2]{};
+        VkFramebuffer fb = VK_NULL_HANDLE;
+        VkExtent2D size{};
+    };
+    // The engines' flames through a small picture, at a cost that knows no screen (SatelliteSimPhoneFx.cpp).
+    void phonePairMake(VulkanContext &ctx, PhonePair &T, VkRenderPass pass, VkExtent2D size);
+    void phonePairFree(VkDevice device, PhonePair &T);
+    void createPhoneFx(VulkanContext &ctx);
+    bool phoneFxPlan(const VulkanContext &ctx);
+    void recordPhoneFx(VkCommandBuffer cmd, VulkanContext &ctx);
+    void drawPhoneFx(VkCommandBuffer cmd, VulkanContext &ctx);
+    void phoneLayOver(VkCommandBuffer cmd, VulkanContext &ctx, int which, const PhonePair &T, const VkRect2D &rect, const glm::vec4 &map, const glm::vec2 &last);
+    void destroyPhoneFx(VkDevice device);
+    nlohmann::json phoneFxJson() const;
+    struct PhoneFx
+    {
+        PhonePair flames;
+        VkRenderPass pass = VK_NULL_HANDLE;
+        VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set[2]{};  // the flames', the trails'
+        VkImageView of[2]{};
+        VkSampler smooth = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        VkPipeline over = VK_NULL_HANDLE, flame = VK_NULL_HANDLE;
+        VkRect2D rect{};           // of the screen
+        float scale = 1.0f;        // texels a pixel
+        double work = 0.0;         // what they would cost at full size, in pixels of a cone
+        uint32_t idle = 0;
+        bool ready = false;        // this frame's are in the picture
+    } phoneFx_;
     // The exhaust of the launches in view: tapered pieces of trail onto small pictures, those over the finished sky (SatelliteSimPhonePlumes.cpp).
     void phonePlumesBegin();                                        // before the launches are listed
     void phonePlumesPlan(const VulkanContext &ctx);                 // their pieces this frame, in the view
     void recordPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx); // onto the small pictures, in a submit of its own
+    void layPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx);   // the two joined, toned beside the finished sky, into a third
     void drawPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx);  // over the stars, in the main pass
+    void putPhonePlumes(VkCommandBuffer cmd, bool joined, VkExtent2D size, const VkRect2D &part);
     void createPhonePlumes(VulkanContext &ctx);
     void createPhonePlumesNoise(VulkanContext &ctx);
     void destroyPhonePlumes(VkDevice device);
@@ -12715,6 +12755,8 @@ private:
     void writeOrbitalFxDescriptors(VulkanContext &ctx);
     void destroyOrbitalFx(VkDevice device);
     void recordOrbitalFx(VkCommandBuffer cmd, VulkanContext &ctx);
+    GpuOrbitalFxBuf *orbitalFxFill();   // this frame's lists into the buffer
+    OrbitalFxPC orbitalFxPush(const VulkanContext &ctx) const;
     VkDescriptorSetLayout orbitalFxDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool orbitalFxDescPool = VK_NULL_HANDLE;
     VkDescriptorSet orbitalFxDescSet = VK_NULL_HANDLE;

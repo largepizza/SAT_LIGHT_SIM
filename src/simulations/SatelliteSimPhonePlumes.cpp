@@ -16,6 +16,7 @@ namespace
 {
 constexpr double kR = (double)satphot::kEarthRadiusM;
 constexpr double kMostTexels = 1.8e6;  // written a frame, both pictures together
+constexpr double kLaidTexels = 6.5e5;  // of the picture that is laid over the screen, at most
 constexpr double kVacNightBoost = 5.0; // (SatelliteSimLaunches.cpp's)
 struct DrawPC // phone_plume.vert / .frag
 {
@@ -715,12 +716,17 @@ void SatelliteSim::createPhonePlumes(VulkanContext &ctx)
             throw std::runtime_error("SatelliteSim: failed to create the plumes' render pass");
 
         const VkPushConstantRange pcr[2] = {{both, 0, sizeof(DrawPC)}, {fs, 0, sizeof(LayPC)}};
-        const char *vs[2] = {"shaders/phone_plume.vert.spv", "shaders/flare_composite.vert.spv"}, *fr[2] = {"shaders/phone_plume.frag.spv", "shaders/phone_plume_lay.frag.spv"};
         for (int i = 0; i < 2; ++i)
         {
             VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
             pl.setLayoutCount = 1, pl.pSetLayouts = &p.setLayout[i], pl.pushConstantRangeCount = 1, pl.pPushConstantRanges = &pcr[i];
             vkCreatePipelineLayout(ctx.device, &pl, nullptr, &p.layout[i]);
+        }
+        // The pieces; the layer onto the screen, into the small picture. (A browser builds of them only what is drawn.)
+        const char *vs[3] = {"shaders/phone_plume.vert.spv", "shaders/flare_composite.vert.spv", "shaders/flare_composite.vert.spv"};
+        const char *fr[3] = {"shaders/phone_plume.frag.spv", "shaders/phone_plume_lay.frag.spv", "shaders/phone_plume_lay_small.frag.spv"};
+        for (int i = 0; i < 3; ++i)
+        {
             VkShaderModule vert = ctx.loadShader(vs[i]), frag = ctx.loadShader(fr[i]);
             const VkPipelineShaderStageCreateInfo st[2] = {
                 {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr},
@@ -740,7 +746,7 @@ void SatelliteSim::createPhonePlumes(VulkanContext &ctx)
             VkPipelineDepthStencilStateCreateInfo de{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
             de.depthTestEnable = VK_TRUE, de.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL; // (behind the models)
             VkPipelineColorBlendAttachmentState ba[2]{};
-            ba[0].blendEnable = VK_TRUE;
+            ba[0].blendEnable = i < 2;
             ba[0].srcColorBlendFactor = ba[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
             // All added; then the light over the picture, of which the alpha says how much stays.
             ba[0].dstColorBlendFactor = i ? VK_BLEND_FACTOR_SRC_ALPHA : VK_BLEND_FACTOR_ONE;
@@ -750,12 +756,12 @@ void SatelliteSim::createPhonePlumes(VulkanContext &ctx)
             ba[0].colorWriteMask = 0xF;
             ba[1] = ba[0];
             VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-            cb.attachmentCount = i ? 1u : 2u, cb.pAttachments = ba;
+            cb.attachmentCount = i == 1 ? 1u : 2u, cb.pAttachments = ba;
             VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
             ci.stageCount = 2, ci.pStages = st, ci.pVertexInputState = &vi, ci.pInputAssemblyState = &ia, ci.pViewportState = &vps;
-            ci.pRasterizationState = &rs, ci.pMultisampleState = &ms, ci.pDepthStencilState = i ? &de : nullptr, ci.pColorBlendState = &cb, ci.pDynamicState = &ds;
-            ci.layout = p.layout[i], ci.renderPass = i ? ctx.renderPass : p.pass;
-            const VkResult ok = vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, i ? &p.lay : &p.draw);
+            ci.pRasterizationState = &rs, ci.pMultisampleState = &ms, ci.pDepthStencilState = i == 1 ? &de : nullptr, ci.pColorBlendState = &cb, ci.pDynamicState = &ds;
+            ci.layout = p.layout[i ? 1 : 0], ci.renderPass = i == 1 ? ctx.renderPass : p.pass;
+            const VkResult ok = vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, i ? &p.lay[i - 1] : &p.draw);
             vkDestroyShaderModule(ctx.device, vert, nullptr);
             vkDestroyShaderModule(ctx.device, frag, nullptr);
             if (ok != VK_SUCCESS)
@@ -769,29 +775,12 @@ void SatelliteSim::createPhonePlumes(VulkanContext &ctx)
         return;
     ctx.drainFrames();
     if (!p.target[0].fb || p.target[0].size.width != e.width || p.target[0].size.height != e.height)
-        for (int i = 0; i < 2; ++i)
-        {
-            PhonePlumes::Target &T = p.target[i];
-            vkDestroyFramebuffer(ctx.device, T.fb, nullptr);
-            T.size = i ? VkExtent2D{(e.width + 1) / 2, (e.height + 1) / 2} : e;
-            for (int k = 0; k < 2; ++k)
-            {
-                vkDestroyImageView(ctx.device, T.view[k], nullptr);
-                if (T.img[k])
-                {
-                    vkDestroyImage(ctx.device, T.img[k], nullptr);
-                    vmaFreeMem(ctx.device, T.mem[k], nullptr);
-                }
-                ctx.createImage(T.size.width, T.size.height, fmt[k], VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, T.img[k], T.mem[k]);
-                VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-                vci.image = T.img[k], vci.viewType = VK_IMAGE_VIEW_TYPE_2D, vci.format = fmt[k];
-                vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-                vkCreateImageView(ctx.device, &vci, nullptr, &T.view[k]);
-            }
-            VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-            fi.renderPass = p.pass, fi.attachmentCount = 2, fi.pAttachments = T.view, fi.width = T.size.width, fi.height = T.size.height, fi.layers = 1;
-            vkCreateFramebuffer(ctx.device, &fi, nullptr, &T.fb);
-        }
+    {
+        phonePairMake(ctx, p.target[0], p.pass, e);
+        phonePairMake(ctx, p.target[1], p.pass, {(e.width + 1) / 2, (e.height + 1) / 2});
+        const float s = std::min(2.0f, (float)std::sqrt(kLaidTexels / ((double)e.width * e.height)));
+        phonePairMake(ctx, p.target[2], p.pass, {(uint32_t)((float)e.width * s), (uint32_t)((float)e.height * s)});
+    }
     const VkImageLayout read = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     const VkDescriptorBufferInfo bi{p.buf, 0, VK_WHOLE_SIZE};
     const VkDescriptorImageInfo ii[6] = {{sceneDepthSampler, sceneDepthView, read}, {p.noiseSampler, p.noiseView, read}, {p.smooth, p.target[0].view[0], read}, {p.smooth, p.target[1].view[0], read},
@@ -894,10 +883,11 @@ void SatelliteSim::recordPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx)
     phonePlumesPlan(ctx);
     PhonePlumes &p = *phonePlumes_;
     createPhonePlumes(ctx);
+    createPhoneFx(ctx);
 #ifdef __EMSCRIPTEN__
     // A browser makes a pipeline at its first draw: started here when the switch goes on, and nothing drawn until both are back.
-    const bool made = vkwReady(p.draw), laid = vkwReady(p.lay);
-    if (!made || !laid)
+    const bool made = vkwReady(p.draw), laid = vkwReady(p.lay[phonePlumeCap & 2 ? 1 : 0]), over = !(phonePlumeCap & 2) || vkwReady(phoneFx_.over);
+    if (!made || !laid || !over)
     {
         if (p.ready)
             phoneToast(tx(Txt::PhPlumesLoading), false);
@@ -918,7 +908,7 @@ void SatelliteSim::recordPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx)
     {
         if (i)
             phoneSkyCut(cmd);
-        const PhonePlumes::Target &T = p.target[i];
+        const PhonePair &T = p.target[i];
         const float s = i ? p.wideScale : 1.0f;
         const VkViewport vp{0.0f, 0.0f, std::floor(T.size.width * s), std::floor(T.size.height * s), 0.0f, 1.0f};
         const VkRect2D sc{{0, 0}, {(uint32_t)vp.width, (uint32_t)vp.height}};
@@ -940,12 +930,43 @@ void SatelliteSim::recordPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx)
     phoneSkyCut(cmd);
 }
 
+// Joined and toned beside the finished sky, no finer than the pictures they are made of: after the sky, before the main pass, in a submit of its own.
+void SatelliteSim::layPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx)
+{
+    if (!phonePlumes_ || !phonePlumes_->ready || !(phonePlumeCap & 2))
+        return;
+    PhonePlumes &p = *phonePlumes_;
+    const PhonePair &T = p.target[2];
+    const double kx = (double)T.size.width / ctx.swapExtent.width, ky = (double)T.size.height / ctx.swapExtent.height;
+    const int x0 = std::max((int)(p.rect.offset.x * kx) - 2, 0), x1 = std::min((int)((p.rect.offset.x + (double)p.rect.extent.width) * kx) + 3, (int)T.size.width);
+    const int y0 = std::max((int)(p.rect.offset.y * ky) - 2, 0), y1 = std::min((int)((p.rect.offset.y + (double)p.rect.extent.height) * ky) + 3, (int)T.size.height);
+    phoneSkyCut(cmd);
+    VkClearValue none[2]{};
+    none[0].color.float32[3] = 1.0f; // (all of what is there stays)
+    VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    bi.renderPass = p.pass, bi.framebuffer = T.fb, bi.renderArea = {{0, 0}, T.size}, bi.clearValueCount = 2, bi.pClearValues = none;
+    vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
+    putPhonePlumes(cmd, true, T.size, {{x0, y0}, {(uint32_t)std::max(x1 - x0, 1), (uint32_t)std::max(y1 - y0, 1)}});
+    vkCmdEndRenderPass(cmd);
+    phoneSkyCut(cmd);
+}
+
 void SatelliteSim::drawPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx)
 {
     if (!phonePlumes_ || !phonePlumes_->ready)
         return;
+    const PhonePlumes &p = *phonePlumes_;
+    if (phonePlumeCap & 2)
+        return phoneLayOver(cmd, ctx, 1, p.target[2], p.rect, glm::vec4(0.0f, 0.0f, 1.0f / (float)ctx.swapExtent.width, 1.0f / (float)ctx.swapExtent.height), glm::vec2(1.0f));
+    putPhonePlumes(cmd, false, ctx.swapExtent, p.rect);
+    const VkRect2D whole{{0, 0}, ctx.swapExtent};
+    vkCmdSetScissor(cmd, 0, 1, &whole);
+}
+
+void SatelliteSim::putPhonePlumes(VkCommandBuffer cmd, bool joined, VkExtent2D size, const VkRect2D &part)
+{
     PhonePlumes &p = *phonePlumes_;
-    const PhonePlumes::Target &T = p.target[1];
+    const PhonePair &T = p.target[1];
     LayPC pc{};
     pc.tone = static_cast<const GpuCloudV2Params *>(cv2ParamsMapped)->tone;
     pc.expo = skyExposure();
@@ -973,15 +994,13 @@ void SatelliteSim::drawPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx)
     pc.thins = (float)mixd(0.6, 1.0, glm::clamp(((double)sunDirENU.w + 0.1) / 0.3, 0.0, 1.0));
     pc.wide = std::floor(T.size.width * p.wideScale) / (float)T.size.width; // (both sides of it are cut alike, to a texel)
     pc.high = std::floor(T.size.height * p.wideScale) / (float)T.size.height;
-    const VkViewport vp{0.0f, 0.0f, (float)ctx.swapExtent.width, (float)ctx.swapExtent.height, 0.0f, 1.0f};
-    const VkRect2D whole{{0, 0}, ctx.swapExtent};
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.lay);
+    const VkViewport vp{0.0f, 0.0f, (float)size.width, (float)size.height, 0.0f, 1.0f};
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.lay[joined ? 1 : 0]);
     vkCmdSetViewport(cmd, 0, 1, &vp);
-    vkCmdSetScissor(cmd, 0, 1, &p.rect);
+    vkCmdSetScissor(cmd, 0, 1, &part);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout[1], 0, 1, &p.set[1 + skyTaaHist], 0, nullptr);
     vkCmdPushConstants(cmd, p.layout[1], VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);
-    vkCmdSetScissor(cmd, 0, 1, &whole);
 }
 
 void SatelliteSim::destroyPhonePlumes(VkDevice device)
@@ -990,24 +1009,17 @@ void SatelliteSim::destroyPhonePlumes(VkDevice device)
         return;
     PhonePlumes &p = *phonePlumes_;
     vkDestroyPipeline(device, p.draw, nullptr);
-    vkDestroyPipeline(device, p.lay, nullptr);
+    vkDestroyPipeline(device, p.lay[0], nullptr);
+    vkDestroyPipeline(device, p.lay[1], nullptr);
     vkDestroyRenderPass(device, p.pass, nullptr);
     vkDestroyDescriptorPool(device, p.pool, nullptr);
     for (int i = 0; i < 2; ++i)
     {
         vkDestroyPipelineLayout(device, p.layout[i], nullptr);
         vkDestroyDescriptorSetLayout(device, p.setLayout[i], nullptr);
-        vkDestroyFramebuffer(device, p.target[i].fb, nullptr);
-        for (int k = 0; k < 2; ++k)
-        {
-            vkDestroyImageView(device, p.target[i].view[k], nullptr);
-            if (p.target[i].img[k])
-            {
-                vkDestroyImage(device, p.target[i].img[k], nullptr);
-                vmaFreeMem(device, p.target[i].mem[k], nullptr);
-            }
-        }
     }
+    for (PhonePair &T : p.target)
+        phonePairFree(device, T);
     vkDestroySampler(device, p.noiseSampler, nullptr);
     vkDestroySampler(device, p.smooth, nullptr);
     vkDestroyImageView(device, p.noiseView, nullptr);
