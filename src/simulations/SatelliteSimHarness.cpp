@@ -580,7 +580,8 @@ json SatelliteSim::harnessStateJson()
     j["sky_kept"] = {{"kept", skyKeptN_}, {"drawn", skyDrawnN_}, {"why", skyDrawnWhy_}};   // (a phone's still view: SatelliteSim.h, skyHold_)
     j["exposure"] = {{"ev", cv2ExposureEV}, {"auto_ev", autoExposureEV}, {"global_ev", globalExposureEV()},
                      {"sat_adapt_mag", satAdaptMag}, {"sat_adapt_lum", satAdaptLum}, {"sat_adapt_frame_lum", satAdaptFrameLum},{"sat_adapt_frame_mag", satAdaptFrameMag}, {"sat_gain_mag", satDisplayGainMag()},
-                     {"meter_mean", meterMeanLum}, {"meter_clip", meterClipFrac}};
+                     {"meter_mean", meterMeanLum}, {"meter_clip", meterClipFrac},
+                     {"hi_level", meterHiLevel_}, {"hi_want", meterHiWant_}};
     j["moon"] = {{"az_deg", azDegOf(moon)}, {"el_deg", elDegOf(moon)}, {"illum", moonIllumFrac}, {"brightness_vs_full", moonDirENU.w},
                  {"dist_km", moonDistM * 1e-3},
                  {"sep_from_sun_deg", glm::degrees(std::acos(std::clamp(glm::dot(glm::normalize(moon), glm::normalize(sun)), -1.0f, 1.0f)))},
@@ -1974,6 +1975,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["global_ev"] = globalExposureEV();
         r["meter_mean"] = meterMeanLum;
         r["meter_clip"] = meterClipFrac;
+        r["hi_level"] = meterHiLevel_; // the whites' reading and what they ask for (meterHighlightErr)
+        r["hi_want"] = meterHiWant_;
         char buf[128];
         snprintf(buf, sizeof(buf), "exposure %s: ev %.2f, auto %.3f, meter mean %.3f, clipped %.3f", mode, cv2ExposureEV,
                  autoExposureEV, meterMeanLum, meterClipFrac);

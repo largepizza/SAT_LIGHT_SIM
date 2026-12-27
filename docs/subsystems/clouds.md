@@ -3035,7 +3035,9 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     `pd.tone.x`) scales the scene's log contrast about mid grey before the curve; BELOW mid grey the extra contrast
     saturates 1.5 EV down (`1.5 tanh(d / 1.5)`, the curve stays smooth: at 1.4x everywhere the ground at a low Sun went
     black; a 2.5-EV knee still took a low Sun's ground nearly to black). "Auto exposure target" (`clouds_v2.auto_exposure_target`, slot 538; was the constant 0.32) is the meter's
-    frame mean (below 100 km; the orbit spot meter keeps its 0.47). Contrast (a power on the display curve, about 0, not
+    frame mean (below 100 km; the orbit spot meter keeps its 0.47). Defaults since 2026-12-27 (the owner's choice from a sheet): target 0.40, range
+    1.4, density 1.0. At 0.60 / 0.95 / 0.5 a large cumulus' base had 0.30 of its lit side's light in the scene and 0.65 on screen; smaller
+    ones were too thin for a dark base (17 clouds, median base / lit: scene 0.62 -> 0.45, screen 0.88 -> 0.74). Contrast (a power on the display curve, about 0, not
     mid grey) darkens everything, lit faces included: "punchy" (contrast 1.35, saturation 1.4) took the ratio 3.6 -> 5.2
     but lit Y 0.71 -> 0.61, i.e. greyer. Measured on opaque cloud pixels (mask = `debugview cloudalpha` r; lit / shaded =
     the brightest / darkest tenth, `cstat_light3.py`), Darwin cumulus from the ground at Sun 5 deg, auto exposure settled
@@ -3045,6 +3047,26 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     4.7; frame time unchanged within noise, sky pass 7.21 vs 7.05 ms contended). Defaults since: range 1.4,
     saturation 1.35, contrast 1.15, target 0.40. What it costs: at a 2-deg Sun from 14 km the lit tops reach the shoulder
     (lit Y 0.98) and lose a little gold (b/r 0.85 -> 0.93).
+  - **The auto exposure protects the whites (2026-12-27, `clouds_v2.highlight_protect`, json only, 0..1, default 1).** The mean says
+    nothing about a bright part: with target 0.40 / range 1.4 and Exposure 0.95 a 3-deg Sun over Darwin had 12% of the frame
+    pure white (every channel > 0.95 linear) and the terminator from 420 km 13%, at +0.95 EV with no auto exposure at all (the
+    black of space keeps the mean low, and the orbit spot meter is only 13% in at that height). So `readExposureMeter` has a second
+    want, and the darker of the two holds. The meter's one blit has a second region: the WHOLE frame into rows 36-71 of the
+    same small image (no new pass; the mean and `phoneGroundCheck` still read the central 60% in rows 0-35).
+    `meterHighlightErr`: each cell's darkest channel, a 3x3 erosion (a white thing narrower than ~3 of 64 cells is none: lamps,
+    glints, stars, flames), the Sun's 3 deg and the drawn models' discs left out, and the level 1% of the cells exceed is brought to
+    0.89. The display curve is a sigmoid, so the error in stops is the difference in log2(v / (1 - v)) / 1.35 (measured slope).
+    Gate: the Sun over -1 deg (off by -6) or the eye over 20-100 km; at night on the ground it is off. Floor -4 EV (-5 from
+    space), and never under 0.35 of the target on what is lit.
+    No pumping: the want has its own easing, down in 0.8 s, up in 8 s and only for whites more than 0.2 EV under the level. At 60x cloud
+    racing past a low Sun drops the level from 0.9 to 0.3 for a second at a time: with the usual 1.6 s up the exposure
+    reversed 9 times by more than 0.1 EV over a sunset; now once (2 without the protection). A view turned away by more than its
+    field of view lets go at 1.6 s (`meterHiDir_`). Measured off -> on at Exposure 0.95, 1600x900: sunset -1.14 -> -2.43 EV, white
+    12.0 -> 0.5%; terminator +0.95 -> -0.06, 13.2 -> 1.0% (16 -> 4% over sRGB 242: a pale core stays); orbit by day, clear day,
+    desert, three cumulus views, two cities at night, the Milky Way, a launch, a satellite close by: within 0.01 EV. At Exposure 0
+    the sunset moves by -0.35, the terminator by -0.06, the rest by 0. Auto exposure off, `exposure hold` and photo mode's
+    sensor (its own exposure) never see it; HQ photos and videos use the player's meter, so they do. `state` ->
+    `exposure.hi_level`, `hi_want`.
   - **The white balance's illuminant is the clouds' sunlight (light3, `cloud.wbRef.y`).** The reference took the sky's
     Rayleigh (0.98 in the user's settings) and no ozone, while the Sun table that lights the clouds takes "Cloud sunlight
     Rayleigh" (0.65) and the ozone (`cloud_v2_sunlut.comp` sunTransmit), so the reference was yellower than the light it
