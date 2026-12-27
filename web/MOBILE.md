@@ -1183,7 +1183,7 @@ A PC as the S22 (0.095 s a frame, turning or flying; pieces a frame of `sat_orbi
 | | n24 | now |
 |---|---|---|
 | 36 km, still, dusk | 3.3 / 46 | 2.3 / 38 |
-| 7,000 km, turning | 24 / 84 | 5 / 42 |
+| 7,000 km, turning | 24 / not measured | 5 / 42 |
 | climbing past 40,000 km | 24 / 89 | 6 - 12 / 51 - 66 |
 | 100,000 km, still / turning | 24 / 60, 24 / 83 | 6 / 46, 6 / 44 |
 | 700 km, flying | 8 + 7 of `sat_near` / 60 | 7 + 2 / 50 |
@@ -1194,7 +1194,7 @@ The same satellites with the clock stopped (542,717 at 7,000 km, 65,844 at 60 km
 **What works beside the frame.** The refraction's table was made anew four times a second, on two threads, whenever the eye rose or sank or the Sun stood near the horizon (dusk: where the app starts),
 also with nothing moving. On a PC that is 0.5 - 1.9 s of work a second; on an S22, whose cores take two to three times as long, two of them never came to rest, beside the tiles' decoder (0.4 - 0.5 s a
 second after a flight), the launches' and the browser's own. The user's half minute of 200 - 278 ms had every part of the program's own work three to five times as long at once, as when the cores are
-shared: a conclusion, not a measurement. A phone now lets eleven times a table's own time pass before the next, and 2 s where the height has not changed. Each new table also makes the stars' (10 ms of an S22's frame).
+shared: a conclusion, not a measurement. (With seven times a table's own time between two, 0.34 - 0.38 s a second were left on the PC; eleven has not been measured.) A phone now lets eleven times a table's own time pass before the next, and 2 s where the height has not changed. Each new table also makes the stars' (10 ms of an S22's frame).
 The streets' lamps are solved once a second while tiles come in, not four times (17 ms of the S22's frame there).
 
 **Telling a slow phone from a heavy view**, in each `frames:` line: `the clocks: graphics A ms, its memory B, this thread C (longest D); beside it (ms a second): tiles .. launches .. refraction ..`. A and B are fixed
