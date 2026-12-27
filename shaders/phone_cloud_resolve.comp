@@ -2,7 +2,8 @@
 // ── A phone's clouds: this frame's quarter of the picture joined to the frames before (web/MOBILE.md "The clouds") ──
 // The march draws one pixel of each 2 x 2; the other three come from the last picture, turned and moved from where the eye was then
 // (at the cloud's own distance), and held to what this frame's neighbours allow. A pixel without a past (the edge that comes in
-// during a turn) takes its neighbours' smooth mean instead of one noisy ray.
+// during a turn) takes its neighbours' smooth mean instead of one noisy ray. While the view moves the march takes a part of
+// its texels (pclMarchedX): only those count here.
 layout(local_size_x = 8, local_size_y = 8) in;
 #define PCL_SET 0
 #define PCL_B0 0
@@ -21,23 +22,43 @@ void main()
     ivec2 px = ivec2(gl_GlobalInvocationID.xy), sz = ivec2(pcl.size.zw), ms = ivec2(pcl.size.xy);
     if (px.x >= sz.x || px.y >= sz.y) return;
     ivec2 m = px >> 1, cell = px & 1, jc = ivec2(pcl.jit.xy + 0.5);
-    bool  own = cell == jc;
+    bool  all = pcl.look.w < 0.5, own = cell == jc;
     vec2  off = (vec2(cell) - vec2(jc)) * 0.5;                    // from the ray of this texel, in march texels
     vec4  sum = vec4(0.0), m1 = vec4(0.0), m2 = vec4(0.0), mid = vec4(0.0);
-    float wsum = 0.0, tMin = 2.0;
-    ivec2 best = m;
-    for (int k = 0; k < 9; ++k) {
-        ivec2 o = ivec2(k % 3, k / 3) - 1, q = clamp(m + o, ivec2(0), ms - 1);
-        vec4  c = texelFetch(newA, q, 0);
-        vec2  d = vec2(o) - off;
-        float w = exp(-1.6 * dot(d, d));
-        sum += c * w; wsum += w;
-        m1 += c; m2 += c * c;
-        if (k == 4) mid = c;
-        if (c.a < tMin) { tMin = c.a; best = q; }
+    float wsum = 0.0, tMin = 2.0, n = 9.0;
+    ivec2 best = m, near = clamp(m, ivec2(0), ms - 1);
+    if (all) {
+        for (int k = 0; k < 9; ++k) {
+            ivec2 o = ivec2(k % 3, k / 3) - 1, q = clamp(m + o, ivec2(0), ms - 1);
+            vec4  c = texelFetch(newA, q, 0);
+            vec2  d = vec2(o) - off;
+            float w = exp(-1.6 * dot(d, d));
+            sum += c * w; wsum += w;
+            m1 += c; m2 += c * c;
+            if (k == 4) mid = c;
+            if (c.a < tMin) { tMin = c.a; best = q; }
+        }
+    } else {
+        // One in each of five rows, the nearest there; a wide mean, or new sky shows the pattern as dots.
+        float dMin = 1e3;
+        n = 0.0;
+        for (int k = 0; k < 5; ++k) {
+            int   y = m.y + k - 2, ox = ((pclMarchedX(y) - m.x + 2) & 3) - 2;
+            if (ox == -2 && (off.x > 0.0 || m.x < 2)) ox = 2;
+            ivec2 q = ivec2(m.x + ox, y);
+            if (q.x < 0 || q.y < 0 || q.x >= ms.x || q.y >= ms.y) continue;
+            vec4  c = texelFetch(newA, q, 0);
+            vec2  d = vec2(q - m) - off;
+            float dd = dot(d, d), w = exp(-0.6 * dd);
+            sum += c * w; wsum += w;
+            m1 += c; m2 += c * c; n += 1.0;
+            if (c.a < tMin) { tMin = c.a; best = q; }
+            if (dd < dMin) { dMin = dd; near = q; mid = c; }
+        }
+        own = own && near == m;
     }
     vec4  soft = sum / wsum;
-    vec4  bN = texelFetch(newB, best, 0), bM = texelFetch(newB, clamp(m, ivec2(0), ms - 1), 0);
+    vec4  bN = texelFetch(newB, best, 0), bM = texelFetch(newB, near, 0);
     vec4  cur = soft;
     if (own) cur = mid;
 
@@ -56,9 +77,10 @@ void main()
         vec4  h = textureLod(oldA, uv, 0.0), hb = textureLod(oldB, uv, 0.0);
         vec2  went = (uv - (vec2(px) + 0.5) / pcl.size.zw) * pcl.size.zw;
         float mv = smoothstep(0.5, 8.0, length(went));
-        vec4  mean = m1 / 9.0, sd = sqrt(max(m2 / 9.0 - mean * mean, vec4(0.0)));
+        vec4  mean = m1 / n, sd = sqrt(max(m2 / n - mean * mean, vec4(0.0)));
         vec4  g = sd * mix(2.2, 1.3, mv) + vec4(0.004);
         vec4  hc = clamp(h, mean - g, mean + g);
+        if (!all) hc = mix(h, hc, 0.35);                        // (five that agree by chance are no reason to cut: squares)
         float pull = clamp(length((h - hc) * vec4(1.0, 1.0, 1.0, 0.5)) * 4.0, 0.0, 1.0);
         age = min(hb.w * (1.0 - 0.5 * pull) + 1.0, mix(24.0, 10.0, mv));
         float a = 1.0 / (age + 1.0);
