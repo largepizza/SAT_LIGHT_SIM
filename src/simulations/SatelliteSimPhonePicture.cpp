@@ -1044,35 +1044,48 @@ uint32_t SatelliteSim::nearBound(uint32_t serial) const
 
 // ── The satellites in the picture (sat_view.comp) ───────────────────────────────────────────────────────────────────
 // Where nothing but what is seen counts: a phone's small sky takes neither the glow nor the glints of satellites elsewhere, the mirrors that
-// light the ground are in every list, and sources mirrored in water (night, below 40 km: water_points.comp) can stand anywhere.
+// light the ground are in every list, and those that water can mirror into the picture are (phoneViewWater).
 bool SatelliteSim::phoneViewMay() const
 {
-    const bool water = waterPointsOn && waterPointsComp != VK_NULL_HANDLE && sunDirENU.w < 0.0f && std::max(obsTerrainH, obsHeightOffset) < 40000.0f;
-    return phoneView_.on && phoneView_.pipe && !water && (phoneSkyOn() || potatoSkyOn()) && !phoneCullsOff();
+    return phoneView_.on && phoneView_.pipe && (phoneView_.wet || phoneViewWater().x <= 0.0f) && (phoneSkyOn() || potatoSkyOn()) && !phoneCullsOff();
+}
+
+// Where water mirrors satellites (night, below 40 km: recordWaterPoints): x = the tangent, up the picture, out to which water_points.comp
+// draws the glints of one (its `reach`, for the open sea's waves, the roughest there are), y = the eye's height over the lowest water (m). 0 = it does not.
+// Both a step up, or a list would be made for every metre climbed.
+glm::vec2 SatelliteSim::phoneViewWater() const
+{
+    const float h = std::max({obsTerrainH, obsHeightOffset, 0.0f});
+    if (!waterPointsOn || waterPointsComp == VK_NULL_HANDLE || sunDirENU.w >= 0.0f || h >= 40000.0f)
+        return glm::vec2(0.0f);
+    const auto step = [](float v, float ratio) { return std::pow(ratio, std::ceil(std::log(v) / std::log(ratio))); };
+    const float tanHalf = std::tan(glm::radians(camera.fovYDeg) * 0.5f);
+    return {step(1.02f * (1.05f * tanHalf + 4.0f * std::sqrt(0.5f * waterSlopeVar(1.0f))), 1.1f), step(h + 100.0f, 1.25f)};
 }
 
 // The same question for sat_orbit.comp itself, about each satellite and launch record it works on (pictureHas).
 void SatelliteSim::phoneViewHeader(GpuSatTypeHeader &h)
 {
     phoneView_.cull = phoneViewMay() && satOcclusionMode() == 0;
+    phoneView_.water = phoneViewWater();
     if (!phoneView_.cull)
         return;
     const glm::mat4 V = camera.viewMatrix(); // ENU -> camera
     const auto row = [&](int r) { return glm::vec3(V[0][r], V[1][r], V[2][r]); };
-    const float th = 1.35f * std::tan(glm::radians(camera.fovYDeg) * 0.5f), tw = th * phoneAspect_;
+    const float th = kViewWide * std::tan(glm::radians(camera.fovYDeg) * 0.5f), tw = th * phoneAspect_;
     const float ch = 1.0f / std::sqrt(1.0f + th * th), cw = 1.0f / std::sqrt(1.0f + tw * tw);
     h.occViewR = glm::vec4(row(0) * cw, tw * cw);
     h.occViewU = glm::vec4(row(1) * ch, th * ch);
     h.occViewF = glm::vec4(-row(2), 2.0f + kCullSlack);
+    h.occSkyFactor = phoneView_.water.x, h.occlusionFluxFloor = phoneView_.water.y;
 }
 
-// Out to 1.35 of the picture's half sides (glare.vert draws a glare out to 1.3).
 void SatelliteSim::phoneViewSides(const SatOrbitPC &orbit, glm::vec3 (&side)[4]) const
 {
     const glm::mat4 V = camera.viewMatrix(); // ENU -> camera
     const auto eci = [&](int row) { return V[0][row] * glm::vec3(orbit.enuX) + V[1][row] * glm::vec3(orbit.enuY) + V[2][row] * glm::vec3(orbit.enuZ); };
     const glm::vec3 r = eci(0), u = eci(1), f = -eci(2);
-    const float th = 1.35f * std::tan(glm::radians(camera.fovYDeg) * 0.5f), tw = th * phoneAspect_;
+    const float th = kViewWide * std::tan(glm::radians(camera.fovYDeg) * 0.5f), tw = th * phoneAspect_;
     side[0] = glm::normalize(f * tw - r), side[1] = glm::normalize(f * tw + r);
     side[2] = glm::normalize(f * th - u), side[3] = glm::normalize(f * th + u);
 }
@@ -1088,6 +1101,11 @@ double SatelliteSim::phoneViewSpent(const PhoneView::List &l, const glm::vec3 (&
     for (int i = 0; i < kNearSlices; ++i)
         if (std::abs(t - l.from.t[i]) > l.from.window || glm::length(eye - l.from.eye[i]) > l.from.reach)
             return 2.0;
+    const glm::vec2 w = phoneViewWater();
+    if (w.x > l.water.x || w.y > l.water.y)
+        return 2.0;
+    if (w.x * 1.1f > l.water.x || w.y * 1.25f > l.water.y) // (the next step up would be too much)
+        s = std::max(s, w.x > 0.0f ? 0.45 : 0.0);
     return s;
 }
 
@@ -1101,6 +1119,8 @@ bool SatelliteSim::phoneViewHolds(const SatOrbitPC &orbit) const
         for (int i = 0; i < 4; ++i)
             if (glm::length(side[i] - phoneView_.cullSide[i]) > 0.9f * kCullSlack)
                 return false;
+    if (const glm::vec2 w = phoneViewWater(); phoneView_.culled && (w.x > phoneView_.cullWater.x || w.y > phoneView_.cullWater.y))
+        return false;
     if (phoneView_.last < 0)
         return phoneViewMay();
     return phoneViewMay() && phoneViewSpent(phoneView_.list[phoneView_.last], side, glm::dvec3(obsECI), (double)simDayJ2000 * 86400.0 + simSecInDay) <= 1.0;
@@ -1147,6 +1167,7 @@ bool SatelliteSim::phoneViewDispatch(VkCommandBuffer cmd, const SatOrbitPC &orbi
         std::copy(std::begin(side), std::end(side), std::begin(l.side));
         l.eye = eye, l.t = t, l.slack = slack, l.metres = metres, l.from = p.list[p.use];
         l.keep[0] = selectedSatIndex, l.keep[1] = followActive ? followSatIndex : -1;
+        l.water = phoneViewWater() * glm::vec2(1.22f, 1.57f); // (two steps up)
         l.made = ++v.serial;
         v.build = k, ++v.made;
         const auto barrier = [&](VkPipelineStageFlags from, VkAccessFlags wrote, VkPipelineStageFlags to, VkAccessFlags reads) {
@@ -1164,7 +1185,7 @@ bool SatelliteSim::phoneViewDispatch(VkCommandBuffer cmd, const SatOrbitPC &orbi
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, v.pipeLayout, 0, 1, &p.set, 0, nullptr);
         SatViewPC c{};
         for (int i = 0; i < 4; ++i)
-            c.side[i] = glm::vec4(side[i], 0.0f);
+            c.side[i] = glm::vec4(side[i], i < 2 ? l.water[i] : 0.0f);
         c.eye = glm::vec3(eye), c.deltaT = orbit.deltaT;
         c.base = at[k], c.cap = kViewCap, c.src = src, c.which = (uint32_t)k;
         c.deadBefore = (int32_t)std::clamp(std::ceil(t - kesslerEpoch() + l.from.window), -2147483000.0, 2147483000.0);
@@ -1236,6 +1257,7 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     phoneView_.culled = phoneView_.cull;
     if (phoneView_.culled)
         phoneViewSides(orbit, phoneView_.cullSide);
+    phoneView_.cullWater = phoneView_.water;
     const auto inPieces = [&](SatOrbitPC c, uint32_t threads) {
         const uint32_t groups = (threads + 63) / 64;
         phonePieces(cmd, orbitPipeLayout, groups, kOrbitPiece, &c, sizeof(c), c.enuX.w, phoneShort_.orbitPieces);
@@ -1440,7 +1462,7 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
         vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
         vkCmdDispatchIndirect(cmd, p.args, 16u + 16u * (uint32_t)p.use);
     }
-    // (the launch records in use, a few hundred of 131072; then the meshes' own at the block's end and the Kessler pool)
+    // (the launch records up to the last in use: 34,000 satellites on their way up or down among 60,000 places in December 2040; then the meshes' own at the block's end and the Kessler pool)
     const uint32_t shared = std::min(launchSlotsShared(), launchGpuTop_), last = std::min(launchSlotsShared(), kLaunchCap);
     const auto records = [&](uint32_t from, uint32_t n) {
         c.padMask0 = 0x80000000u | (activeSatCount + from);
@@ -1460,6 +1482,7 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     // The prebaked story's records (hundreds of thousands) are only read while one of them flies.
     const int32_t scen = (int32_t)std::clamp(std::floor(t - kesslerEpoch()), -2147483000.0, 2147483000.0);
     const uint32_t pool = scen >= kPoolSpan_[0] - 1 && scen <= kPoolSpan_[1] ? kPoolGpu : 0u, own = kLaunchCap - last;
+    phoneShort_.records[0] = shared, phoneShort_.records[1] = own, phoneShort_.records[2] = pool;
     if (own + pool > 0)
         records(last, own + pool);
     if (slots)

@@ -4221,8 +4221,6 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             satHdr.occViewR = glm::vec4(glm::vec3(V[0][0], V[1][0], V[2][0]) / tW, (float)(0.8 * glintFlux));
             satHdr.occViewU = glm::vec4(glm::vec3(V[0][1], V[1][1], V[2][1]) / tH, obsHeightOcc < 100000.0f ? 0.35f : 0.0f);
             satHdr.occViewF = glm::vec4(-V[0][2], -V[1][2], -V[2][2], photoLiveNeedsSatSnap() ? 0.0f : 1.0f);
-            if (phone::active())
-                phoneViewHeader(satHdr);
         }
         satHdr.occlusionOn = (uint32_t)satOcclusionMode();
         satHdr.deltaTLo = orbitDeltaTLo;
@@ -4238,6 +4236,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         satHdr.buildDays = launchDeployEra ? (float)(((double)simDayJ2000 * 86400.0 + simSecInDay) / 86400.0) : 1e9f;
         satHdr.occSkyFactor = occSkyFac;
         satHdr.occExtinctCoeff = extinctionCoeff;
+        if (phone::active())
+            phoneViewHeader(satHdr);
         satHdr.occSelectedSatIdx = (selectedSatIndex >= 0) ? (uint32_t)selectedSatIndex : 0xFFFFFFFFu;
         satHdr.scenNowSec = (int32_t)std::clamp(std::floor((double)simDayJ2000 * 86400.0 + simSecInDay - kesslerEpoch()),
                                                 -2147483000.0, 2147483000.0);

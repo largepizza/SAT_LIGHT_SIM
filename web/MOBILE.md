@@ -392,8 +392,13 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   that read made the whole pass 35% slower on a 3070 Ti.
   - In every list, seen or not: mirrors that light the ground (`kGpuEverywhereBit`: beams, the city light under them), the selected satellite and the one the eye rides,
     a dead formation's members (they drift from their law), and what is within 60 km (a model beside the eye reaches in from outside).
-  - Not used where a satellite out of the picture shows: at night below 40 km the sea mirrors all of the sky (`water_points.comp`: a wave leans a glint by twice its slope, so nearly
-    everything can stand in some picture), under the big sky (`sat_sky.frag` takes the glow and the glints of all) and with part occlusion or the culls' knockout on.
+  - Not used under the big sky (`sat_sky.frag` takes the glow and the glints of all) and with part occlusion or the culls' knockout on.
+  - At night below 40 km water mirrors satellites that stand out of the picture. Those are kept (`waterMayShow`, `sat_mirror_view.glsl`): the mirror image in level water stands as deep under the horizontal
+    as the satellite over it, or deeper by what the height and the Earth's curve add, and `water_points.comp` drops an image further from the picture than four times the waves' lean.
+    `phoneViewWater` works that reach out for the open sea, the roughest water there is, and the eye's height, each up to the next step. Held against the exact mirror in a sphere for 20,000 places of eye, satellite and
+    water level: none lies outside. Same number of points in the water both ways in nine places (up to 474); without the test 318 of 473 were left in a narrow view.
+    `gpu short water=0`: no lists there, as before.
+  - A near list shorter than 16,384 (`kViewLeast`) gets none.
   - What counts satellites has passes of its own (the Statistics window, the site census). `satellites.visible_count` is shorter now: not a number for the old and new way.
   - `phoneListLook` takes a new list, or a picture that turned over 0.01 rad in eight frames, as "the last length says nothing": the draws then go as far as the orbit pass was asked.
   - `gpu short view=0` / `SATLIGHTSIM_ORBIT_VIEW=0`: as before; `2`: the test in the pass alone. `state.satellites.view_list` = [mode, list in use or -1, satellites in it, lists made,
@@ -408,7 +413,9 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
     | 160 m from a Starmind, 730 km up | 1.59 / 1.10 | 0.68 / 0.28 | 0.18 / 0.10 | 48 / 34 |
     | 730 km, no model | 1.43 / 1.02 | 0.59 / 0.26 | 0.12 / 0.04 | 43 / 25 |
     | 5 km by day | 0.71 / 0.50 | 0.37 / 0.19 | 0.04 / 0.01 | |
-    | 5 km at night over the coast | 0.96 / 0.96 | the near list, for the sea | | |
+    | night at sea, the equator, 100 m up (2040-12-21) | 0.55 / 0.47 | 0.095 / 0.071 | 0.15 / 0.14 | orbit pass 7 / 5 |
+    | the same, looking 40 degrees up | 0.37 / 0.33 | 0.098 / 0.057 | 0.12 / 0.10 | 7 / 5 |
+    | the same, from 5 km | 0.51 / 0.45 | 0.10 / 0.08 | 0.21 / 0.19 | 7 / 5 |
     | Potato, 418 km | 0.89 / 0.59 | 0.44 / 0.21 | 0.10 / 0.04 | |
 - **The haze volume is 80 columns wide** there (`SKY_AP_COLS`, `skyApCols()`; 160 elsewhere, and where the grid goes round the whole
   horizon). Nine views: no pixel more than 4 of 255 off but for the city lights' twinkle.
