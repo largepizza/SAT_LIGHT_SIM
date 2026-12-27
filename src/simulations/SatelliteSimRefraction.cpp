@@ -140,8 +140,10 @@ void SatelliteSim::updateRefraction()
     const bool sunLow = std::abs(eSun - eLimb) < 0.08;
     const double dh = std::abs(h0 - refrTable.h0);
     const bool moved = dh > 0.02 * std::max(h0, 0.0) + 0.3;
-    const double interval = sunLow ? 0.1 : 1.0;
-    const int threads = std::max(1, (int)std::thread::hardware_concurrency() / 2);
+    // (a phone: four a second at most, on two threads. While the eye rose one followed on the other without a pause, on half of its cores.)
+    const bool onPhone = phone::active();
+    const double interval = sunLow && !onPhone ? 0.1 : sunLow ? 0.25 : 1.0;
+    const int threads = onPhone ? 2 : std::max(1, (int)std::thread::hardware_concurrency() / 2);
     if (!refrTable.valid)
     {
         // The first table on this frame (a start, a load): no frame without one.
@@ -154,7 +156,7 @@ void SatelliteSim::updateRefraction()
         refrLastStart = now;
         took = true;
     }
-    else if (!refrJob.valid() && (since > interval || moved))
+    else if (!refrJob.valid() && (since > interval || (moved && (!onPhone || since > 0.25))))
     {
         refrJobProfile = refrProfileAt(simT);
         refrLastStart = now;
