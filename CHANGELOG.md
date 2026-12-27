@@ -24,6 +24,8 @@
 - **A phone that has become warm keeps its pace better**: it draws the aurora's changes less often and lets the satellites' places rest where that does
   not show, and does less from the start while the view stands still.
 - **Faster nights by the sea on a phone**: only the satellites in the picture, or in its water, are worked out.
+- **Music and ambience without stutter in the browser**, on a phone too: they no longer wait for the picture. They stop while the page is hidden and go
+  on where they were.
 - **Steadier first moments on a phone**: what the ground and the first satellite need is made ready on the loading screen, and coming
   up to a satellite or jumping to a place no longer hands the graphics chip one long piece of work.
 - **Prototype on a phone: light beams** (View > Prototypes, off by default; Planetarium): the Reflect Orbital beams light the air above their

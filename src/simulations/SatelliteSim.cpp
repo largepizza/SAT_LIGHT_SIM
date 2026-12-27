@@ -11170,7 +11170,7 @@ void SatelliteSim::startIntroReplay()
     if (audio_) // the opening is cut to the first track
     {
         audio_->setMusicPaused(false);
-        audio_->playTrack(0);
+        audio_->playTrack(0, true);
     }
 }
 

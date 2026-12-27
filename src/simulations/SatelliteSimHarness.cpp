@@ -13,6 +13,7 @@
 #include "Launches.h"
 #include "Ambience.h"
 #include "../AudioSystem.h"
+#include "../WebSound.h"
 #include "../Harness.h"
 #include "../Log.h"
 #include "../MusicAnalysis.h"
@@ -7847,6 +7848,13 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         {
             r = ambience_->stateJson();
             r["tonality"] = tonalityJson();
+#ifdef __EMSCRIPTEN__
+            {
+                const websound::Stats o = websound::stats();
+                r["output"] = {{"playing", o.running}, {"gaps", o.gaps}, {"gap_ms", o.gapMs}, {"ahead_ms", o.aheadMs}, {"target_ms", o.targetMs},
+                               {"mixed_s", o.mixedS}, {"mix_ms", o.mixMs}, {"browser_delay_ms", o.latencyMs}};
+            }
+#endif
             if (!pos(1).empty())
             {
                 const std::string path = harnessRunner_->capturePath(safeName(pos(1)), ".audio.json");

@@ -324,6 +324,15 @@ own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A 
 - **Every step has a name on the loading screen**; a new slow step in `init` needs its own `bootStatus`.
 - `files.js` fetches ahead in the order of `first.json`; two lanes take the small files alone, or 400 of them wait behind the maps.
 
+## Sound
+
+It does not depend on frames: a thread mixes 200 ms ahead and the browser's audio thread plays that (`src/WebSound.h`; why and the numbers:
+docs/subsystems/sound.md, "In a browser"). With `test=1` the log has a line every 60 s, 10 s after a gap: `sound: 0 gaps (0 ms) in 60 s, 181 of 200 ms ahead, mixing 13.1
+ms a second, the browser's delay 210 ms` (a PC's; a phone's is not known yet). A gap makes it mix further ahead (at most 1.2 s), so "of 300" says that it ran dry once. A tap is heard
+that much later: what is ahead, and the browser's delay. A harness page is silent unless its address has `args=--sound`; a player's page needs nothing.
+`env=SATLIGHTSIM_WEB_SOUND=old` is the way before, to compare; `=400` begins with 400 ms ahead. Sound starts with the first touch, stops while the page is hidden
+and goes on where it was.
+
 ## When a start fails: the notes
 
 `page/diag.js` writes each step as it begins to localStorage (step, seconds, memory, the shaders being built, the device and its limits).
