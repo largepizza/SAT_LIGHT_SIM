@@ -23,6 +23,7 @@
 #include "SatMesh.h"
 
 #include <algorithm>
+#include <functional>
 #include <vector>
 
 struct VulkanContext;
@@ -308,7 +309,7 @@ public:
     // The sharp-reflection G-buffer of the mirror instances' rectangles (mesh_refl_gbuf.comp), before cloud_refl.comp
     // and recordReflections() read it.
     void recordReflGbuf(VkCommandBuffer cmd, const std::vector<VkRect2D> &rects);
-    void recordLighting(VkCommandBuffer cmd);
+    void recordLighting(VkCommandBuffer cmd, const std::function<void()> &between = {}); // between a phone's bands
     // mainPass: the swapchain render pass recordComposite() is recorded inside.
     void createCompositePipelines(VulkanContext &ctx, VkRenderPass mainPass);
     void recordComposite(VkCommandBuffer cmd, uint32_t w, uint32_t h);
@@ -327,7 +328,8 @@ public:
     // instance (its own SatDrawPC: the instance's position as the observer, slot + 1 in `aspect`), inside
     // its screen rectangle, into an RGBA16F target, which recordLighting() adds to those pixels.
     // skyLayout: SatelliteSim's skyBgPipeLayout (the pass binds the sky's own set).
-    void createReflPipeline(VulkanContext &ctx, VkPipelineLayout skyLayout);
+    // small: a phone's (sat_sky_phone.frag -DPHONE_REFL, from its own sky's table; pc.skyView[3] = white balance, exposure).
+    void createReflPipeline(VulkanContext &ctx, VkPipelineLayout skyLayout, bool small);
     VkImageView sceneReflGView() const { return sceneReflGViewH; }
     VkImageView reflCloudView() const { return reflCloudViewH; }
     struct ReflDraw
@@ -335,8 +337,10 @@ public:
         VkRect2D rect;       // its pixels on screen (scissor)
         const void *pc;      // SatDrawPC, pcSize bytes
     };
+    // between: a phone draws them in bands of kReflPiecePx pixels at most, a render pass each, and calls it before every one.
     void recordReflections(VkCommandBuffer cmd, VkDescriptorSet skyDescSet, const std::vector<ReflDraw> &draws,
-                           uint32_t pcSize);
+                           uint32_t pcSize, const std::function<void()> &between = {});
+    static constexpr uint32_t kReflPiecePx = 160u * 1024u;
 
     // ── Shadow-ray acceleration (2026-10-20) ────────────────────────────────────────────────────
     // Per drawn instance (the largest kAccelScene on screen, the viewer and the check), the CPU poses its
@@ -472,6 +476,7 @@ private:
     bool gbufWindowOff_ = false; // (a test: the window is the whole screen)
     uint32_t gbufWantW_ = 0, gbufWantH_ = 0, gbufBuilds_ = 0;
     int gbufFrames_ = 0;
+    static constexpr uint32_t kLightPiecePx = 640u * 1024u; // a phone's lighting: pixels a submit at most (its whole screen is 2.5 M)
     void destroyGbuf();
     void makeGbuf(VulkanContext &ctx, VkCommandBuffer cmd, uint32_t w, uint32_t h);
     void fitGbuf(VkCommandBuffer cmd, const VkRect2D &r);

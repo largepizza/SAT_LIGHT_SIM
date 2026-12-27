@@ -1938,6 +1938,17 @@ struct GpuRefraction
 };
 static_assert(sizeof(GpuRefraction) == 80 + 2 * 16 * 16 + refr::kTableN * 32 + 32 + 24 * 16 + 12 * 16,
               "GpuRefraction layout mismatch");
+// The beams' light on the ground gathered by site for a phone's sky (sat_sky_phone.frag LightPool; fillPhonePools): that shader
+// cannot walk the list of beams in every pixel. From the observer's sea-level point, like the solar sites.
+static constexpr int kMaxPhonePools = 12;
+struct GpuPhonePool
+{
+    glm::vec4 c;      // xyz the landing point, w = its reach squared (m2)
+    glm::vec4 m0, m1; // the form (distance from the axis / radius)^2: xx yy zz, xy xz yz
+    glm::vec4 dir;    // xyz toward the mirrors, w = 1 / the sine of their elevation (at least 0.15)
+    glm::vec4 light;  // rgb on level ground (the eye's display Suns), w = the brightest beam's glint in the panels
+    glm::vec4 gdir;   // xyz toward that beam's mirror
+};
 struct GpuGroundBeams
 {
     uint32_t count;
@@ -1946,8 +1957,11 @@ struct GpuGroundBeams
     GpuGroundBeam entries[kMaxGroundBeams];
     GpuSolarSite solar[kMaxSolarSites];
     GpuRefraction refr;
+    uint32_t phonePoolCount, phonePad[3];
+    GpuPhonePool phonePools[kMaxPhonePools];
 };
-static_assert(sizeof(GpuGroundBeams) == 16 + kMaxGroundBeams * 40 + kMaxSolarSites * 80 + sizeof(GpuRefraction), "GpuGroundBeams layout mismatch");
+static_assert(sizeof(GpuGroundBeams) == 16 + kMaxGroundBeams * 40 + kMaxSolarSites * 80 + sizeof(GpuRefraction) + 16 + kMaxPhonePools * 96, "GpuGroundBeams layout mismatch");
+static_assert(offsetof(GpuGroundBeams, solar) == 10256 && offsetof(GpuGroundBeams, phonePoolCount) == 28480, "sat_sky_phone.frag SitesBuf offsets");
 static_assert(offsetof(GpuGroundBeams, solar) == 16 + kMaxGroundBeams * 40, "GpuGroundBeams layout mismatch");
 static_assert((16 + kMaxGroundBeams * 40) % 16 == 0, "GpuGroundBeams: the solar sites (vec4s) start on a 16-byte boundary in std430");
 
@@ -3307,6 +3321,7 @@ private:
     uint64_t envFrame = 0;
     bool envActive() const;
     bool sharpReflActive() const; // the per-pixel mirror reflections, on top of envActive()
+    static bool phoneReflSmall(); // a phone's: from its small sky's table (SATLIGHTSIM_PHONE_REFL=0: the full renderer's)
     // The sky's push constants for the env renderer at posEcef, camera rotation camToEcef (sky camera
     // space → ECEF axes).
     // viewExposure / glareVis: the exposure and sun-glare gate of the view that will SHOW the result (the
@@ -4885,6 +4900,7 @@ private:
     double cometTailPrevT = -1e300, cometTailPrevDt = 0.0; // the last frame's sim time and step (a jump vs warp)
     bool cometParticlesSync = false;         // comets.particles_sync: build on the frame (harness videos: exact)
     float cometSplatScale = 0.5f;            // comets.splat_scale: the splat target's size x the swapchain's
+    bool cometSplatHalf_ = false;            // a phone's: a quarter of the screen, smaller quads (cometsCreateSplatTarget)
     // the splat pass: a half-res RGBA16F target the particles are added into, composited by comet_composite.frag
     VkImage cometSplatImg = VK_NULL_HANDLE;
     VmaAllocation cometSplatMem = VK_NULL_HANDLE;
@@ -4909,6 +4925,17 @@ private:
     bool cometSplatDrawn = false;            // this frame's splat pass ran (the composite reads it)
     void cometsCreateSplatTarget(VulkanContext &ctx);
     void cometsDestroySplatTarget(VkDevice device);
+    // A phone's: where a tail lies on the sky, as cones of ~5 degrees that hold its particles, and the rectangle of the screen it can light
+    // (SatelliteSimPhonePicture.cpp; web/MOBILE.md, "The comets").
+    struct PhoneComets
+    {
+        struct Cell { glm::vec3 at, v; float rad, light; }; // from the build's anchor (AU, ecliptic), AU/day; the particles' own reach (rad), their light
+        std::vector<Cell> cells[3];                   // by tail slot
+        bool seen[3] = {};                            // this frame's
+        VkRect2D rect{};
+    } phoneComets_;
+    void phoneCometCells(int slot, const comet::ParticleBuild &b, const glm::dvec3 &obsHelio);
+    bool phoneCometRect(VulkanContext &ctx, double t, const glm::dvec3 &obsHelio);
     void cometsRecordSplat(VkCommandBuffer cmd, VulkanContext &ctx); // recordCompute's end, outside any pass
     VkBuffer cometBuf = VK_NULL_HANDLE;
     VmaAllocation cometMem = VK_NULL_HANDLE;
@@ -5892,7 +5919,7 @@ private:
     // Of the near list the satellites that can come into the picture (sat_view.comp), two lists again: one in use, one whose length is on
     // its way back. A list holds while the view has turned, and eye and satellites have moved, less than the room it was made with.
     static constexpr uint32_t kViewCap = 300000;      // satellites in a list (more: the near list, as without)
-    static constexpr uint32_t kViewLeast = 65536;     // a near list shorter than this is not worth it
+    static constexpr uint32_t kViewLeast = 16384;     // a near list shorter than this is not worth it
     struct PhoneView
     {
         VkPipelineLayout pipeLayout = VK_NULL_HANDLE; // (the set: PhoneNear's)
@@ -5904,6 +5931,7 @@ private:
             double t = 0, slack = 0, metres = 0;
             PhoneNear::List from;            // the near list it is part of: good no longer than that
             int keep[2] = {-1, -1};          // the selected, the followed satellite
+            glm::vec2 water{0.0f};           // phoneViewWater's it was made for
             uint32_t made = 0;               // its number
         } list[2];
         int use = -1, build = -1;
@@ -5917,8 +5945,13 @@ private:
         uint32_t made = 0, frames[2] = {}; // lists made; frames with a list, without
         bool cull = false, culled = false; // sat_orbit.comp leaves out what is outside the picture itself: this frame, the last with the pass
         glm::vec3 cullSide[4] = {};        // that one's sides
+        glm::vec2 water{0.0f}, cullWater{0.0f}; // phoneViewWater: this frame, the last with the pass
+        bool wet = true;                   // `gpu short water=`: 0 = no lists where water mirrors satellites, as before
     } phoneView_;
     bool phoneViewMay() const;
+    static constexpr float kViewWide = 1.35f; // of the picture's half sides (glare.vert draws a glare out to 1.3)
+    glm::vec2 phoneViewWater() const;
+    float waterSlopeVar(float breeze) const;
     static constexpr float kCullSlack = 0.12f; // rad
     void phoneViewHeader(GpuSatTypeHeader &h);
     void phoneViewSides(const SatOrbitPC &orbit, glm::vec3 (&side)[4]) const;
@@ -5972,6 +6005,7 @@ private:
         uint32_t orbitPieces = 0, flarePieces = 0, nearPieces = 0; // of the last frame, for the harness
         bool bound = true;                  // SATLIGHTSIM_ORBIT_BOUND, `gpu short bound=0`: a list whose length is not back takes the whole roster
         uint32_t frames[3] = {};            // with the length known, bounded, the whole roster
+        uint32_t records[3] = {};           // launch records, the models' own, Kessler's that the last pass took besides the list
         uint32_t looked = 0, missed = 0;    // lists whose length came back later, those longer than what was worked through (must be 0)
         bool rest = true;                   // the passes behind them too (phoneRest): SATLIGHTSIM_REST_SHORT=0, `gpu short rest=0`: together, as they were
         uint32_t cityPieces = 0, glarePieces = 0, waterPieces = 0; // of the last frame
@@ -5996,6 +6030,7 @@ private:
     void phoneApart(VkCommandBuffer cmd, bool on) const; // the ground's dispatches between these: a submit each
     void phoneDrawCut(VkCommandBuffer cmd) const;
     void phoneSayWhere();
+    const char *phonePlace(char *b, size_t size) const;
     // The sky's tables, the aurora, the blurs and the sky the same way: SATLIGHTSIM_SKY_SHORT=0, `gpu short sky=0`: together, as they were.
     bool phoneSkyShort_ = true;
     void phoneSkyCut(VkCommandBuffer cmd) const;
@@ -6031,6 +6066,23 @@ private:
         VkPipeline tail = VK_NULL_HANDLE;
         VkPipelineLayout tailLayout = VK_NULL_HANDLE;
     } phoneList_;
+    // The points in water: their draw direct too, as far as the last lengths say (web/MOBILE.md, "The points in water").
+    struct PhoneWater
+    {
+        uint32_t seen[8] = {};              // the last lengths that came back
+        uint32_t looks = 0;
+        int all = 0;                        // frames the whole buffer is drawn: nothing is known yet, or the place is another
+        uint64_t last = 0;                  // the last frame with the pass
+        struct Asked { uint64_t frame = 0; uint32_t drawn = 0; int page = 0; } asked[8]; // (page: the frame's number in the flight recorder)
+        uint32_t drawn = 0, ranges = 0;     // of the last frame; 0: indirect
+        uint32_t cut = 0, over = 0;         // lists longer than what was drawn, by how much at most
+        // Of the list that came back last, then the most since the last line of the log and since `gpu short`: points, pixels they cover,
+        // points with a number that is none, points drawn at their narrowest or left out.
+        struct Size { uint32_t points = 0, pixels = 0, none = 0, held = 0; } now, line, most;
+    } phoneWater_;
+    static constexpr uint32_t kWaterDraw = 16384;
+    bool phoneWaterDirect() const;
+    void phoneWaterLook(VulkanContext &ctx);
     static constexpr uint32_t kDrawWalk = 65536, kTailWalk = 131072; // (the tail's: as many as a piece of sat_near, timed on the S22)
     void createPhoneListTail(VulkanContext &ctx);
     void phoneListTail(VkCommandBuffer cmd, VulkanContext &ctx);
@@ -12540,6 +12592,7 @@ private:
     // observer ENU; hits: landing points relative to the observer's sea-level point; w: weights).
     struct SolarBeamHit { glm::vec3 hitQ, dirToSat; float weight; };
     void fillSolarSites(GpuGroundBeams &gb, const std::vector<SolarBeamHit> &hits, float dt);
+    void fillPhonePools(GpuGroundBeams &gb, const int *target) const; // (SatelliteSimPhoneBeams.cpp)
     // Fallback used only when reflector_targets.json is absent/unusable: kNumReflectorTargets-1
     // uniformly-random lat/lon points, plus a REAL fixed entry at index 0 for the observer spawn
     // point (67S 67W) — fixes the same "index 0 left as a degenerate zero-vector" bug the JSON

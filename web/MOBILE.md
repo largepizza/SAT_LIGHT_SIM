@@ -19,8 +19,8 @@ The browser build (README.md) with a phone's screen, fingers and memory. Branch 
 
 ## What a real phone said
 
-Galaxy S22 (SM-S901U, Adreno 7xx, Chrome 159), 2026-12-24, the build before this branch (107f0b34), log
-`E:/mobiletmp/phone/S22_run1_potato_old_build.log` on the owner's PC:
+Galaxy S22 (SM-S901U, Adreno 7xx, Chrome 159), 2026-12-24, the build before this branch (107f0b34), log `S22_run1_potato_old_build.log`
+on the owner's PC:
 
 - BC textures are supported; `float32-filterable` is not. 48 textures and 16 storage buffers a stage, 2D 16384.
 - Every pipeline of Potato's and Planetarium's rounds compiled in ~25 s (the big sky shader 25.4 s), except
@@ -30,7 +30,7 @@ Galaxy S22 (SM-S901U, Adreno 7xx, Chrome 159), 2026-12-24, the build before this
   231 MB, wasm 1067 MB and 526 MB of files in JavaScript, about 3.1 GB. On a PC the wasm heap goes from 1067 to 1752 MB just after.
   No sky was drawn.
 
-The same phone with `mobile/boot`'s memory work (ee898a95), log `E:/mobiletmp/phone/S22_run4_boot_build.log`:
+The same phone with `mobile/boot`'s memory work (ee898a95), log `S22_run4_boot_build.log`:
 
 - **The tab stays alive**: 100 s of Planetarium, then 80 s of Potato. Graphics 1,377 MB (Planetarium) / 1,186 MB (Potato), program
   1,032 MB, JavaScript about 40-100 MB.
@@ -267,9 +267,14 @@ own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A 
   satellites (the visible list's length: those near the picture, or all over the horizon where `view_list`'s last number is 0), models and their share (0 with none in the picture), pieces of the ground. In the browser also the submits a frame and the eight kinds of submits the
   GPU spent most on (named by their first and last pass: ms a frame, how many a frame), and the middle time of one whose work never changes at one
   picture size (`flare_blur_two`, alone in its submit): if that one grows, the phone's clock has dropped. A submit's time runs from the end of the one
-  before it to its own, as the browser tells it (`vkw_spent`, `flight.h`). The browser may tell of several in one moment; the first then has the
+  before it to its own, as the browser tells it (`vkw_spent`, `flight.h`). Two numbers a kind, at least - at most: the news reaches the page's own thread, which is
+  busy recording the next frame, so the at-most time of a frame's last submits, "(present)" and "(copies only)", holds the program's own work. On the S22 (2026-12-26, 93 lines
+  of the log) the present's was 3.6 ms + 0.30 x `app.submit`, whatever the GPU did: its copy to the canvas costs 3.6 ms at the most. (Without the copy, `VKWGPU_DIRECT_PRESENT=1`, that phone flickered.) The browser may tell of several in one moment; the first then has the
   time of all, and the line says how many of a hundred came so. On a PC, whose submits take hundredths of a ms, 60 do and the list means
   little; it is for a GPU that takes milliseconds over one. The same-work time counts only submits that came back alone (0: none did).
+  With `trace=` in the address the line ends with the place (`phonePlace`): latitude, longitude, height, view, date, as the harness commands that lead there. So do the
+  recorder's lines on slow submits, slow frames and a lost device. Without `trace=` (a public build) no place is written anywhere. A slow submit of the points in water gets a second
+  line when that frame's counts are back: how many points it was given, their pixels, how many without a number, and how far the draw went.
 - **Launches**: missing batches are always built by the job thread; the walk's result stays while a job runs.
 - **Stars** turn in slices: the brightest every frame, a sixth of the others, as long as the sky turns under a quarter pixel in the
   six frames and nothing else that lights them moved. A jump does all of them at once.
@@ -357,7 +362,13 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   `env=SATLIGHTSIM_PHONE_SKY=0` draws the big one.
 - **The beams' lines** (`SatelliteSimPhoneBeams.cpp`, `beam_lines.vert`) are quads onto the half-size composite; `cloud_march.comp` loops
   over the beams in every texel everywhere else. The aurora and the beams in one shader took 105-120 ms on the S22, apart 8 and 9.
-  They show with their own slider up or the shafts' at 0 (`phoneBeamsShown`).
+  They show with their own slider up or the shafts' at 0 (`phoneBeamsShown`). A line ends at its target's ground, and the air before it is
+  counted as far as the beam only: with the whole ray's air no beam showed in front of the ground.
+- **The Reflect Orbital sites**: the small sky draws the solar parks with `sat_sky.frag`'s own code (`include/solar_parks.glsl`; the nearest
+  of the eight in a pixel), their rows close up and a dark patch from afar. The mirrors' light on the ground is at most 12 pools, one a
+  site, gathered on the CPU (`fillPhonePools`, after `sat_sky.frag`'s spots; one direction and one averaged outline for all of a site's
+  beams). Both stand in the ground beams' buffer (binding 21) behind what `sat_sky.frag` reads. There is no pool on the sea and no panels
+  on roofs.
 - **No shadows between a satellite's parts** (`satOcclusionMode` is 0 on a phone, whatever the setting says; its row is hidden): no queue, no pass, no
   shader, no baked masks (75 MB) and no job list (36 MB) in the graphics memory. Over the start view at dusk 11,000 satellites asked for them on the
   ground and 37,000-39,000 between 111 and 500 km, 1.1 s a frame on an S22 when all were worked out, and it was all of them once a frame
@@ -400,8 +411,13 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   that read made the whole pass 35% slower on a 3070 Ti.
   - In every list, seen or not: mirrors that light the ground (`kGpuEverywhereBit`: beams, the city light under them), the selected satellite and the one the eye rides,
     a dead formation's members (they drift from their law), and what is within 60 km (a model beside the eye reaches in from outside).
-  - Not used where a satellite out of the picture shows: at night below 40 km the sea mirrors all of the sky (`water_points.comp`: a wave leans a glint by twice its slope, so nearly
-    everything can stand in some picture), under the big sky (`sat_sky.frag` takes the glow and the glints of all) and with part occlusion or the culls' knockout on.
+  - Not used under the big sky (`sat_sky.frag` takes the glow and the glints of all) and with part occlusion or the culls' knockout on.
+  - At night below 40 km water mirrors satellites that stand out of the picture. Those are kept (`waterMayShow`, `sat_mirror_view.glsl`): the mirror image in level water stands as deep under the horizontal
+    as the satellite over it, or deeper by what the height and the Earth's curve add, and `water_points.comp` drops an image further from the picture than four times the waves' lean.
+    `phoneViewWater` works that reach out for the open sea, the roughest water there is, and the eye's height, each up to the next step. Held against the exact mirror in a sphere for 20,000 places of eye, satellite and
+    water level: none lies outside. Same number of points in the water both ways in nine places (up to 474); without the test 318 of 473 were left in a narrow view.
+    `gpu short water=0`: no lists there, as before.
+  - A near list shorter than 16,384 (`kViewLeast`) gets none.
   - What counts satellites has passes of its own (the Statistics window, the site census). `satellites.visible_count` is shorter now: not a number for the old and new way.
   - `phoneListLook` takes a new list, or a picture that turned over 0.01 rad in eight frames, as "the last length says nothing": the draws then go as far as the orbit pass was asked.
   - `gpu short view=0` / `SATLIGHTSIM_ORBIT_VIEW=0`: as before; `2`: the test in the pass alone. `state.satellites.view_list` = [mode, list in use or -1, satellites in it, lists made,
@@ -416,7 +432,9 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
     | 160 m from a Starmind, 730 km up | 1.59 / 1.10 | 0.68 / 0.28 | 0.18 / 0.10 | 48 / 34 |
     | 730 km, no model | 1.43 / 1.02 | 0.59 / 0.26 | 0.12 / 0.04 | 43 / 25 |
     | 5 km by day | 0.71 / 0.50 | 0.37 / 0.19 | 0.04 / 0.01 | |
-    | 5 km at night over the coast | 0.96 / 0.96 | the near list, for the sea | | |
+    | night at sea, the equator, 100 m up (2040-12-21) | 0.55 / 0.47 | 0.095 / 0.071 | 0.15 / 0.14 | orbit pass 7 / 5 |
+    | the same, looking 40 degrees up | 0.37 / 0.33 | 0.098 / 0.057 | 0.12 / 0.10 | 7 / 5 |
+    | the same, from 5 km | 0.51 / 0.45 | 0.10 / 0.08 | 0.21 / 0.19 | 7 / 5 |
     | Potato, 418 km | 0.89 / 0.59 | 0.44 / 0.21 | 0.10 / 0.04 | |
 - **The haze volume is 80 columns wide** there (`SKY_AP_COLS`, `skyApCols()`; 160 elsewhere, and where the grid goes round the whole
   horizon). Nine views: no pixel more than 4 of 255 off but for the city lights' twinkle.
@@ -480,6 +498,23 @@ phone never compiled; undo with `knockout -<name>`.
   Gaussians a texel; on a PC 0.016 ms over the aurora's pass, the old composite 0.011 - 0.020). The whole composite stays for what dims (smoke, bricks), for more than 64 Gaussians in view, and under the culls' knockout.
 - **The glare of a rocket** (`glare_phone.vert`, `env=SATLIGHTSIM_PHONE_GLARE=0`): each vertex of a source's glare adds up the grid of neighbours it
   shares its streaks with, up to 25 x 25 tiles, one read after another. The phone's copy reads eight at once and adds them in the same order.
+- **The size of a glare** (`glare_phone.vert` / `.frag`, the same switch): a bright satellite's is a square up to a few hundred of the eye's pixels wide, on a phone whose target
+  is 851 x 393 of them, and most of it is empty: the halo's sigma is a twentieth of the radius, and in a crowd a source keeps no spikes. The phone's is drawn as far as its halo
+  adds a 16384th; spikes that would add less than a 2048th are not worked out; the source's visibility (five reads of the pictures, the same for the whole sprite) is found once in
+  the vertex shader. The shape is that of the full radius, so nothing moves. A pixel adds up only its own tile's spikes where the neighbours' are over 4 px away.
+  Under two mirror trains (2340 x 1080, RTX 3070 Ti, a fixed time): 0.76 to 0.22 ms and 1.18 to 0.30 ms, the picture within 1 - 2 of 255, as two runs of the old one are.
+- **The comets** (`phoneCometRect`): a comet's tail cost an S22 the splat of up to 180,000 particles, twice, and a composite of 18 reads a pixel on the whole screen. In the play of
+  site_n11 the two submits with them took 7 - 44 and 10 - 28 ms a frame, and 4 - 7 for the second as soon as the tail was gone, with 101,851 satellites in the list: the points beside it
+  in that submit were not what cost. Now, on phones:
+  - Its passes run only for a tail that is in the picture. As a build of particles is uploaded, their directions are sorted into cones of ~5 degrees (`phoneCometCells`: 97 - 651 of
+    them); a frame tests the cones, with their particles' width, against the picture and the horizon. A cone whose light could not show at this exposure, were it a hundred times
+    as dense as its mean, is left out. (Before: any comet within 70 degrees of the picture's edge.) `comets state` has `phone`: tails seen, rectangle, cones.
+  - The composite is drawn in the rectangle of those cones and the coma, and ends early where the tail's light is under a quarter of a display step (`comet_composite_phone.frag`).
+  - The detail field (bands in the dust, a second splat into 32-bit floats and 12 more reads) only below 40 degrees across the shorter side: wider, it changed 0.09% of the pixels, by at most 13 of 255.
+  - The splat target is a quarter of the screen instead of half (`env=SATLIGHTSIM_PHONE_COMET=0`), still finer to the eye than a monitor's, and
+    a particle goes to the next coarser level at half the width (a quarter of the pixels). On the two views of a comet compared, 12 and 67 degrees high, this softens the rim of a comet's head by a pixel (up to 40 of 255
+    on 2 - 3 px); away from the head it is within 4. Each splat is a submit of its own.
+  - In milliseconds of an RTX 3070 Ti, all of the GPU: a tail behind the eye 5.79 to 5.21 on the ground and 2.63 to 2.12 in orbit, which is what no tail costs; the submit with the splats, from the smaller target, 0.73 to 0.50 and 0.44 to 0.34 with the tail in view, 1.00 to 0.64 with a hill before it (the test knows the horizon, not the hills).
 - **Engine lights** (`SatelliteSimPhoneLights.cpp`, `env=SATLIGHTSIM_PHONE_LIGHTS=0` for the old way): a burning engine lights ground and haze up to
   300 km round it at night. `lightning.frag` works that out at every pixel of the screen (2.5 million on an S22 in landscape), a long shader that
   also gathers the clouds and writes its own depth. A phone does it at the scene depth's texels instead (`phone_lights.comp`, 25 times fewer, only
@@ -495,6 +530,36 @@ phone never compiled; undo with `knockout -<name>`.
   Its sides come in steps, up at once, down when half would have done for 90 frames. The rectangle has to be tight for this: each
   model's sphere across and up the screen, those beside the view left out, or the ring around a Starmind satellite makes it the whole
   screen. Models spread over the view still do. `gpu models <m> window=0` is the whole screen; `boot.js` compiles the three ahead by name.
+- **The models' light** (`mesh_deferred_light.comp`, `MESH_QUAD`: `-DMESH_WINDOW` without the reflection's G-buffer) took 71 - 75 ms a frame on the S22 with a Starmind close by
+  (24 - 43 with the window over two thirds of the screen), 165 times what a 3070 Ti takes where simple passes take about 55 times. The likely reason is `MeshInstance`: 432 bytes, copied to a thread's
+  own memory for each pixel and again for each function that takes it. On a phone:
+  - One thread lights a block of 2 x 2 pixels, each distinct surface among its 16 samples once (at most 4; the last takes what is left). Same surface = same instance and material, depth within 2%,
+    normals within 16 degrees. Coverage, albedo, a blanket's translucency, the mirror's picture and the tonemap stay each pixel's own, so edges and cell patterns are as sharp as before.
+    Left out of the comparison are the ids' five spare bits: they vary over a blanket, and with them nearly every block of a solar array had 2 to 4 surfaces.
+  - `MeshInstLit` holds the 164 bytes of an instance that the light needs. No array is indexed by what is known only at run time; the G-buffer is read again instead.
+  - The Sun's shadow is the shadow map's (a blanket's lit back too, with its normal turned over). A reflection is not hidden by the model's own parts: undersides and radiators look a little brighter.
+  - The 32 tests of whether the Sun's disc is hidden are made once a group, one a thread, not once a pixel.
+  - A block that is empty now and was empty before is left alone (`outDist` is read for that).
+  - It goes in bands of 640 x 1024 pixels at most, each a submit of its own (`kLightPiecePx`): 4 for a whole screen.
+  - "100% of the screen" in the log's line is the window, not what the models cover: the spheres round all models in view, a third larger and up to the next step. Three thin masts at a pad give 100%.
+  - A 3070 Ti, native, 1947 x 1080, ms, old / this, two runs each within 0.03 (light alone = less the G-buffer and the resolve, measured with an empty shader):
+
+    | View | light alone | all of the GPU |
+    |---|---|---|
+    | Starmind at 60 m, the Sun behind the eye | 0.45 / 0.18 | 1.02 / 0.74 |
+    | Starmind, against the Sun | 0.42 / 0.16 | 1.20 / 0.93 |
+    | ISS at 75 m | 1.52 / 0.39 | 2.45 / 1.31 |
+    | ISS, against the Sun | 2.14 / 0.45 | 3.10 / 1.39 |
+    | a mirror of Reflect Orbital at 60 m | (with the G-buffer) 0.87 / 0.44 | 3.01 / 2.56 |
+    | a pad at 250 m | 0.16 / 0.11 | 0.92 / 0.88 |
+- **A sharp mirror's picture** (`sat_sky_phone.frag -DPHONE_REFL`, `sat_sky_phone_refl.frag.spv`; `sharpReflActive`, `recordDeferredReflections`). What a Reflect mirror shows was drawn by the
+  desktop's sky shader (`sat_sky_refl.frag`, 395 KB of SPIR-V against 40; 14 s to compile, and in no warm round, so the first mirror held the frame) in one submit with the reflection's G-buffer. A phone draws it from the table its
+  own sky is drawn from: sky, ground, sea, Moon, Milky Way, stars, city lights. The table's sky is in the display's colours; `unAgX` finds the light that the curve turns into them, for the
+  mirror is lit as light and goes through the curve with the rest of the model (`pc.skyView[3]`: the white balance and exposure to take out again).
+  - Pieces: the G-buffer's, then bands of 160 K pixels (`kReflPiecePx`), each a submit. Only pixels of the mirror's glass are worked out, in its rectangle on the screen.
+  - Not in it: the light spots of beams on the ground, the aurora, launch plumes, the relief of the terrain. The sea in the mirror has the paler blue of the phone's own sea.
+  - `SATLIGHTSIM_PHONE_REFL=0` is the desktop's shader. Without a small sky the probe's blurred reflection stays.
+  - A 3070 Ti, native, 1947 x 1080, `sharp_refl`, ms, old / this: a mirror at 40 m, the Sun behind the eye 1.33 / 0.20; at 25 m 1.73 / 0.21; from below 0.89 / 0.19; from above 0.32 / 0.32 and 0.24 / 0.25.
 - **The search for bright spots on the models** (`glare_find.comp`, `SatelliteSimPhoneGlints.cpp`) reads the models' lit picture, 16 bytes a pixel,
   40 MB on an S22's whole screen, on every frame that draws any model, a pad's tower of a few pixels too. A phone reads that same window of it
   (`-DGLARE_WINDOW`): its first pixel is a multiple of 8, so the 4 x 4 blocks and their rounded sums are the same ones.
@@ -691,7 +756,18 @@ the app, Android's "Disable HW overlays" on, which makes the fault come far ofte
 - `sat_flare` gets pieces for all the threads the orbit pass had: the visible list is no longer than that.
 - Pieces in a frame: 6 - 12 for the orbit pass and 3 - 6 for `sat_flare` in a settled view up to 500 km, up to 19 and 9 to 2,600 km; 46 and 23 in the frame after a jump
   and above 3,000 km (the whole roster).
-- **Still indirect**: the draw of the points in water. (The three over the visible list go in direct ranges: "The points' draws".)
+- No point draw is indirect any more: the three over the visible list go in direct ranges ("The points' draws"), and so do the points in water:
+- **The points in water** (`water_points`). In one play of the S22 (site_n11, 941 s) their draw took 771 - 841 ms ten times, 61 - 73 m over the ground, in single frames
+  among others where the same submit took next to nothing. No healthy list can do that: the views measured hold 16 - 94 points on 350 - 3,000 pixels, and the whole
+  buffer of 65,536 points at their widest (38 px) covers 95 Mpx, 1.4 ms on a PC. Points with a broken size (infinite, or 1e5) each cover the whole target here, because a
+  point is a quad: 2,000 of them take a PC 11.3 ms. Which it was on the phone is not known (broken numbers, or the driver standing still on an indirect draw), so
+  none of them is possible now (phones only):
+  - `water_points_phone.comp` leaves out a point with a number that is none (tested in integers: a compiler may assume there are none), and adds up the pixels
+    of the others in the list's head: past 6 times the target a point is drawn at its narrowest, past 12 not at all. Unlimited, the fullest list was 285 times the target.
+  - The draw is direct, 16,384 entries at most in a submit (`recordWaterPointsDraw`), as far as twice the longest of the last eight lengths that came back + 4,096 (the
+    whole buffer for the 6 frames after the pass starts or the place jumps); `water_points_phone.vert` puts what stands behind the list's end out of the picture.
+  - `state.satellites.water_size`: the pixels asked for, points of no number, points held back; `most` = the most of them (after the points) since `gpu short`; `draw` = entries
+    drawn (0 = indirect, `gpu short draws=0`), ranges, lists longer than that, by how much. The log's 10-s line gives the most of the four as "the most in water".
 - `SATLIGHTSIM_ORBIT_SHORT=0` in the address or `gpu short off` brings the one long dispatch back; `state.satellites.short` = [on, pieces of
   `sat_near`, of the orbit pass, of `sat_flare`]. Satellites, beams and pictures are the same either way.
 - `SATLIGHTSIM_ORBIT_SLOTS` (the pass without shared counters) dispatched directly but all at once, in a submit with seven other passes: the S22 was lost 4 of 4.
@@ -806,6 +882,7 @@ The sky's own share is 2 - 6 submits (1 - 3 ms): the upscaling, the sky, the blu
 | `sat_flare` | the visible list | 65,536 (1024) |
 | `glare_cluster` | the visible list | 65,536 |
 | `water_points` | the visible list, 2048 stars, the lamps for the water | 25,000 |
+| the draw of the points in water: direct | their list | 16,384 points a submit, all of them on 12 times the target's pixels at most |
 | `sat_orbit_stats` | the roster | 32,768 |
 | `sat_rebake` | the roster | 131,072 |
 | `sat_orbit_census` (while Missions > Reflectors is open) | the mirrors | 5,000 (79 groups) |

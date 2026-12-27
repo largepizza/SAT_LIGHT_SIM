@@ -17,10 +17,19 @@ layout(set = 0, binding = 5) uniform sampler2D cloudTargetA;  // a = tCloudOcclu
 layout(set = 0, binding = 6) uniform sampler2D cloudTargetB;  // rgb = cloud transmittance
 layout(set = 0, binding = 7) uniform sampler2D sceneDepthTex; // terrain/ocean distance
 
+#ifdef GLARE_GRID_EIGHT
+layout(location = 6) flat in vec2 gDrawn;   // half the size it is drawn at (px), the source's visibility (glare.vert found it)
+#endif
+
 layout(location = 0) out vec4 outColor;
 
 void main()
 {
+#ifdef GLARE_GRID_EIGHT
+    vec2  d = (gl_PointCoord - 0.5) * (2.0 * gDrawn.x);
+    float vis = gDrawn.y;
+    if (dot(d, d) >= gDrawn.x * gDrawn.x) discard;
+#else
     vec2 d = (gl_PointCoord - 0.5) * (2.0 * gRadiusPx); // pixels from the source
     if (gStrength <= 0.0 || dot(d, d) >= gRadiusPx * gRadiusPx) discard;
 
@@ -29,6 +38,7 @@ void main()
     float vis = cloudPointVisibilityAt(cloudTargetA, cloudTargetB, gSrc.xy, gSrc.z, 1.0);
     if (textureLod(sceneDepthTex, gSrc.xy, 0.0).r < gSrc.z) vis = 0.0;
     if (vis <= 0.001) discard;
+#endif
 
     vec2 g = glareProfile(d, gRadiusPx, gSpikeW);
     // The glint's tint, whitening toward the centre as a bright source reads.

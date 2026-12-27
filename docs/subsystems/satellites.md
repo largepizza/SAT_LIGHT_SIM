@@ -733,6 +733,7 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     view (`issue_20261124_000411`) and 25.12 ms even when a mirror fills 85% of a 1920×1009 frame with 524
     active beams + live twilight rocket plume (`issue_20261130_213532` Shot 1, down from 34.5 ms), 0.00 ms
     when no sharp mirror is visible.
+    A phone draws the reflections from its own sky's table instead, in short pieces (`sat_sky_phone.frag -DPHONE_REFL`, `phoneReflSmall`): `web/MOBILE.md` "A sharp mirror's picture".
   - **Fallback reflections:** the reflected ray goes into `earthEnv()`, the Potato sky's analytic
     atmosphere, textured ground and flat cloud deck, rewritten in ECEF from any origin and scaled by
     `kEnvToScene` into pre-exposure units. The sun disc is not in it; the GGX sun lobe is the glint.
@@ -965,6 +966,9 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
       (RGBA16F, premultiplied), HDR (RGBA32F pre-exposure: the mesh bloom's and `glare_find.comp`'s source) and true
       distance (R32F, 0 = none: never a half-float). It also repeats the Sun's veiling glare and lens flare
       (`include/lens_flare.glsl`) for the pixels a mesh covers.
+      A phone's variant (`-DMESH_WINDOW` -> `MESH_QUAD`) has a `main()` of its own: 2 x 2 pixels a thread, each distinct surface
+      once, in bands (web/MOBILE.md, "The models' light"). The desktop's variants compile to the same SPIR-V as without it:
+      keep it so (compare the .spv after an edit), and change a lighting rule in `shade()`, which both share.
     - **Composite** (`mesh_composite.frag`, main pass, ONE / ONE_MINUS_SRC_ALPHA) over the upscaled background. With
       Sky TAA on, `taa_depth_restore.frag` restores solid terrain/ocean/Moon depth first (`mode 0`), then
       `mesh_composite.frag` runs (so half-res opaque-cloud depth never hard-clips a mesh — clouds veil smoothly via

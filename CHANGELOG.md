@@ -17,8 +17,14 @@
 - **The browser version waits for its connection** instead of starting without a map, and when the browser takes the graphics away from a page in
   the background it starts again by itself, at the same place and time. So it does once when a phone's graphics stop.
 - **Faster beside a satellite and in orbit on a phone**: only the satellites that can come into the picture are worked out. None is left out.
+- **Satellite models take a third of the time to light on a phone**, with the same shapes, edges and shadows.
+- **Solar parks and the mirrors' light on the ground on a phone** (Planetarium): the Reflect Orbital sites have their panels, up close and
+  from afar, and the ground under the beams is lit. The beams end on the ground and also show from the air and from orbit.
+- **What a mirror satellite reflects costs a phone far less in most views**, and goes to its graphics chip in short pieces.
+- **Faster nights by the sea on a phone**: only the satellites in the picture, or in its water, are worked out.
 - **On a phone there is no Kessler event and no photo mode**: both need more than a phone has. Every constellation stays, whole. Potato
   draws its plain ground and no longer loads satellite pictures and terrain it does not show.
+- **Watch keeps its zoom on an upright phone**: an eclipse, a comet or a meeting in the sky no longer opened out to a white picture.
 - **Twilight launches can be watched on a phone**, from beside the pad. Weather is not in a phone's menu until its clouds are.
 - **Photo mode makes videos**: a Video group in the photo mode window writes an MP4 straight from the sensor. Star and
   satellite trails that grow as they play (or fade behind like a comet's tail), time-lapses of long exposures, and real-time

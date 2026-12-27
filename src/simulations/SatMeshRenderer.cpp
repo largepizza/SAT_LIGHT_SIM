@@ -1362,11 +1362,12 @@ void SatMeshRenderer::createScenePass(VulkanContext &ctx)
     VkAttachmentDescription ra{};
     ra.format = VK_FORMAT_R16G16B16A16_SFLOAT;
     ra.samples = VK_SAMPLE_COUNT_1_BIT;
-    ra.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    // (A phone draws it in several passes and keeps what is there: only pixels the reflection G-buffer names are read.)
+    ra.loadOp = phone::active() ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
     ra.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     ra.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     ra.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    ra.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    ra.initialLayout = phone::active() ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED;
     ra.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
     VkAttachmentReference rref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     VkSubpassDescription rsub{};
@@ -2510,7 +2511,7 @@ void SatMeshRenderer::recordReflGbuf(VkCommandBuffer cmd, const std::vector<VkRe
 }
 
 // Lights and resolves the G-buffer over the rectangle recordScene() cleared and drew (mesh_deferred_light.comp).
-void SatMeshRenderer::recordLighting(VkCommandBuffer cmd)
+void SatMeshRenderer::recordLighting(VkCommandBuffer cmd, const std::function<void()> &between)
 {
     if (!lightPipe || !sceneFb || sceneRectLit.extent.width == 0)
         return;
@@ -2526,9 +2527,19 @@ void SatMeshRenderer::recordLighting(VkCommandBuffer cmd)
     const VkDescriptorSet sets[2] = {descSetScene, deferredSet};
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, deferredPipeLayout, 0, 2, sets, 0, nullptr);
     const VkRect2D &r = sceneRectLit;
-    const int32_t pc[4] = {r.offset.x, r.offset.y, (int32_t)r.extent.width, (int32_t)r.extent.height};
-    vkCmdPushConstants(cmd, deferredPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
-    vkCmdDispatch(cmd, (r.extent.width + 7) / 8, (r.extent.height + 7) / 8, 1);
+    // A phone's (MESH_QUAD): a thread lights 2x2 pixels, from an even one on; bands of at most kLightPiecePx pixels, with
+    // `between` between them (each a submit of its own).
+    const int32_t px = gbufWindowed_ ? 2 : 1, x0 = r.offset.x & -px, y0 = r.offset.y & -px, group = 8 * px;
+    const int32_t w = r.offset.x + (int32_t)r.extent.width - x0, h = r.offset.y + (int32_t)r.extent.height - y0;
+    const int32_t band = gbufWindowed_ ? std::max((int32_t)(kLightPiecePx / (uint32_t)w) / group, 1) * group : h;
+    for (int32_t y = 0; y < h; y += band)
+    {
+        if (y > 0 && between)
+            between();
+        const int32_t bh = std::min(band, h - y), pc[4] = {x0, y0 + y, w, bh};
+        vkCmdPushConstants(cmd, deferredPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
+        vkCmdDispatch(cmd, (uint32_t)(w + group - 1) / group, (uint32_t)(bh + group - 1) / group, 1);
+    }
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -2780,13 +2791,13 @@ void SatMeshRenderer::writeShadowAccel(uint32_t slot, GpuMeshInstance &inst, int
 
 // ─── Sharp reflections (2026-09-25) ───────────────────────────────────────────────────────────────
 
-void SatMeshRenderer::createReflPipeline(VulkanContext &ctx, VkPipelineLayout skyLayout)
+void SatMeshRenderer::createReflPipeline(VulkanContext &ctx, VkPipelineLayout skyLayout, bool small)
 {
     skyLayout_ = skyLayout;
     // SKY_REFL: the sky's own vertex shader (its ray is unused) and layout, one attachment, no depth.
     {
         VkShaderModule vs = ctx.loadShader("shaders/sat_sky.vert.spv");
-        VkShaderModule fs = ctx.loadShader("shaders/sat_sky_refl.frag.spv");
+        VkShaderModule fs = ctx.loadShader(small ? "shaders/sat_sky_phone_refl.frag.spv" : "shaders/sat_sky_refl.frag.spv");
         VkPipelineShaderStageCreateInfo st[2] = {};
         st[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs,
                  "main", nullptr};
@@ -2837,7 +2848,7 @@ void SatMeshRenderer::createReflPipeline(VulkanContext &ctx, VkPipelineLayout sk
 }
 
 void SatMeshRenderer::recordReflections(VkCommandBuffer cmd, VkDescriptorSet skyDescSet,
-                                        const std::vector<ReflDraw> &draws, uint32_t pcSize)
+                                        const std::vector<ReflDraw> &draws, uint32_t pcSize, const std::function<void()> &between)
 {
     if (draws.empty() || !reflPipe || !reflFb || reflDiv == 0u || reflW == 0u || reflH == 0u)
         return;
@@ -2848,17 +2859,36 @@ void SatMeshRenderer::recordReflections(VkCommandBuffer cmd, VkDescriptorSet sky
     rbi.renderArea = {{0, 0}, {reflW, reflH}};
     rbi.clearValueCount = 1;
     rbi.pClearValues = &clear;
-    vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     const VkViewport vp{0.0f, 0.0f, (float)reflW, (float)reflH, 0.0f, 1.0f};
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, reflPipe);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyLayout_, 0, 1, &skyDescSet, 0, nullptr);
-    for (const ReflDraw &d : draws)
-    {
-        vkCmdSetScissor(cmd, 0, 1, &d.rect);
-        vkCmdPushConstants(cmd, skyLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, pcSize, d.pc);
+    const auto begin = [&] {
+        vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, reflPipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyLayout_, 0, 1, &skyDescSet, 0, nullptr);
+    };
+    const auto draw = [&](const VkRect2D &r, const void *pc) {
+        vkCmdSetScissor(cmd, 0, 1, &r);
+        vkCmdPushConstants(cmd, skyLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, pcSize, pc);
         vkCmdDraw(cmd, 3, 1, 0, 0);
+    };
+    if (between)
+    {
+        for (const ReflDraw &d : draws)
+        {
+            const uint32_t rows = std::max(kReflPiecePx / std::max(d.rect.extent.width, 1u), 1u);
+            for (uint32_t y = 0; y < d.rect.extent.height; y += rows)
+            {
+                between();
+                begin();
+                draw({{d.rect.offset.x, d.rect.offset.y + (int32_t)y}, {d.rect.extent.width, std::min(rows, d.rect.extent.height - y)}}, d.pc);
+                vkCmdEndRenderPass(cmd);
+            }
+        }
+        return;
     }
+    begin();
+    for (const ReflDraw &d : draws)
+        draw(d.rect, d.pc);
     vkCmdEndRenderPass(cmd); // (recordLighting reads the result: the pass's own dependency covers it)
 }
 

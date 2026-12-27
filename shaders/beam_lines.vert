@@ -20,8 +20,11 @@ void main() {
     if (b.intensity <= 0.0 || fade <= 0.0) return;
 
     // The piece of it in the air that shows: under 20 km (50 with the shafts off), and 2 km for single precision.
+    // It ends on its target's ground (the target stands 75 m over it: computeReflectorTargetElevationRadius), not at the sea's level
+    // under it: from there a low beam went on for kilometres beyond a high site, and its foot stood inside the hills.
     vec3  eye = vec3(0.0, 0.0, R_EARTH + pc.obsEffH + 2.0);
-    vec2  g   = raySphere(eye + b.satENU, b.reflectDirENU, R_EARTH);
+    float rG  = max(length(eye + b.targetENU) - 75.0, R_EARTH);
+    vec2  g   = raySphere(eye + b.satENU, b.reflectDirENU, rG);
     float len = g.x > 0.0 ? min(g.x, kLineMaxLenM) : kLineMaxLenM;
     vec2  top = raySphere(eye + b.satENU, b.reflectDirENU, R_EARTH + lineTopM() + 2000.0);
     float s0  = max(top.x, 0.0), s1 = min(len, top.y);

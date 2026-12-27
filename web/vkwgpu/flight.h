@@ -31,7 +31,7 @@ static std::map<std::pair<const void *, uint64_t>, Known> g_known;
 static std::map<const void *, uint64_t> g_written;               // the submit that wrote a buffer of counts last
 static uint64_t g_doneId;         // every submit up to this one is done
 // Where the app was in the last frames (vkwWhere, while it records one), and the uploads of each.
-struct Where { int frame = -1; float heightM = 0, speed = 0; uint32_t bakes = 0, uploads = 0; double wall = 0, busy = 0; };
+struct Where { int frame = -1; float heightM = 0, speed = 0; uint32_t bakes = 0, uploads = 0; double wall = 0, busy = 0; char at[240] = {}; };   // at: the place, for a test's log only
 static Where g_where[16];
 static Where &where(int frame) { Where &w = g_where[frame & 15]; if (w.frame != frame) w = {}, w.frame = frame; return w; }
 static bool on()
@@ -179,10 +179,13 @@ static int place(char *b, int size, int frame)
 {
     const Where &w = g_where[frame & 15];
     if (w.frame != frame) return snprintf(b, size, "?");
-    return snprintf(b, size, "%.0f m up, %.0f m/s, %u bakes, %u uploads", w.heightM, w.speed, w.bakes, w.uploads);
+    return std::min(size - 1, snprintf(b, size, "%.0f m up, %.0f m/s, %u bakes, %u uploads%s%s%s", w.heightM, w.speed, w.bakes, w.uploads, w.at[0] ? " (at " : "", w.at, w.at[0] ? ")" : ""));
 }
 // Told of a moment later, with how many others came back in the same instant: many when the page (a pause for its memory, another script) or
 // the driver, which ends all that waits when it gives a job up, held the news of them; few when it was this one that took so long.
+struct Slow { int frame = -1; float ms = 0; std::vector<Item> items; };
+static Slow g_slows[8];     // the last slow submits, for vkw_slow_in
+static int g_slowN = 0;
 static uint64_t g_slow = 0;
 static double g_slowAt = 0;
 static int g_with = 0;
@@ -251,7 +254,9 @@ static void frameEnds()
 static void tell(const char *why, uint64_t id)
 {
     const double now = emscripten_get_now();
-    logf(2, "flight: %s, frame %d; submit #%llu:", why, g_frame, (unsigned long long)id);
+    char p[400];
+    place(p, (int)sizeof p, g_ring[id % kKept].id == id ? g_ring[id % kKept].frame : g_frame);
+    logf(2, "flight: %s, frame %d; submit #%llu; %s:", why, g_frame, (unsigned long long)id, p);
     const uint64_t end = std::min(g_open, id + 10);
     for (id = id > 2 ? id - 2 : 1; id < end; ++id)
     {
@@ -267,7 +272,7 @@ static void tell(const char *why, uint64_t id)
     tellCounts();
 }
 // For the report every 10 s (vkw_spent): each kind of submit's time since the last one, by its first and last pass.
-struct Spent { const char *first, *last; double ms; uint32_t n; };
+struct Spent { const char *first, *last; double ms, least; uint32_t n; };
 static std::vector<Spent> g_spent;
 static std::vector<float> g_same;      // the submits that hold only the pass whose work never changes
 static const char *g_sameName;
@@ -285,8 +290,8 @@ static void spent(const Flight &f)
     const char *a = f.items.front().what, *z = f.items.back().what;
     if (g_sameName && !with && std::all_of(f.items.begin(), f.items.end(), [](const Item &i) { return strstr(i.what, g_sameName) != nullptr; })) same = (float)f.most;
     for (Spent &s : g_spent)
-        if (s.first == a && s.last == z) { s.ms += f.most, ++s.n; return; }
-    if (g_spent.size() < 256) g_spent.push_back({a, z, f.most, 1});
+        if (s.first == a && s.last == z) { s.ms += f.most, s.least += f.least, ++s.n; return; }
+    if (g_spent.size() < 256) g_spent.push_back({a, z, f.most, f.least, 1});
 }
 static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
 {
@@ -306,7 +311,7 @@ static void onDone(WGPUQueueWorkDoneStatus, WGPUStringView, void *ud, void *)
     if (f.most > tooLong() && g_told < id) g_told = id, tell("a submit took too long", id);
     if (now - g_slowAt < 3) ++g_with;
     else tellSlow();
-    if (f.least > nearly()) tellSlow(), g_slow = id, g_slowAt = now, g_with = 0;
+    if (f.least > nearly()) tellSlow(), g_slows[g_slowN++ & 7] = {f.frame, (float)f.most, f.items}, g_slow = id, g_slowAt = now, g_with = 0;
 }
 // Right after wgpuQueueSubmit
 static void handed()
@@ -351,13 +356,26 @@ static void lost()
 } // namespace flight
 } // namespace vkw
 // While a frame is recorded: the eye's height above the ground, how fast it goes, and how many pieces of the ground were baked.
-extern "C" void vkwWhere(float heightM, float speed, int bakes)
+extern "C" void vkwWhere(float heightM, float speed, int bakes, const char *at)
 {
     if (!vkw::flight::on()) return;
     auto &w = vkw::flight::where(vkw::flight::g_frame);
     w.heightM = heightM, w.speed = speed, w.bakes = (uint32_t)bakes;
+    snprintf(w.at, sizeof w.at, "%s", at);
 }
-// The `top` kinds of submits the GPU spent most on since the last call, ms a frame and how many of them a frame, into b; returns
+extern "C" int vkw_frame() { return vkw::flight::g_frame; }
+// How long a slow submit of that frame took that held this pass (0: none was slow). The app knows what it gave the pass once the frame's counts are back.
+extern "C" double vkw_slow_in(int frame, const char *pass)
+{
+    for (const auto &s : vkw::flight::g_slows)
+        if (s.frame == frame)
+            for (const auto &i : s.items)
+                if (strstr(i.what, pass)) return s.ms;
+    return 0;
+}
+// The `top` kinds of submits the GPU spent most on since the last call, ms a frame (at least - at most) and how many of them a frame, into b; returns
+// (At most = until the news came; that waits while this thread records the next frame. So the last submits of a frame, "(present)" and "(copies only)",
+// carry the program's own time: on the S22 of 2026-12-26 (present) read 3.6 ms + 0.3 x app.submit whatever the GPU did.)
 // the submits a frame. *sameMs: the middle time of the submits of the pass called `same` that came
 // back alone (0: none did). *together: the part of all that came back in
 // one moment with the one before, which has their time too: the more, the less the list can be trusted.
@@ -375,7 +393,7 @@ extern "C" double vkw_spent(char *b, int size, int top, const char *same, double
         {
             k += snprintf(b + k, size - k, " %s", name(s.first));
             if (s.last != s.first) k += snprintf(b + k, size - k, "..%s", name(s.last));
-            k += snprintf(b + k, size - k, " %.1f (x%.1f)", s.ms / frames, (double)s.n / frames);
+            k += snprintf(b + k, size - k, " %.1f-%.1f (x%.1f)", s.least / frames, s.ms / frames, (double)s.n / frames);
         }
     if (!g_same.empty())
         std::nth_element(g_same.begin(), g_same.begin() + (ptrdiff_t)(g_same.size() / 2), g_same.end()), *sameMs = g_same[g_same.size() / 2];
