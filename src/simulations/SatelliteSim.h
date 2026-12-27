@@ -5720,7 +5720,8 @@ private:
     // SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams+weather). Potato leaves them as they are and draws none of them.
     // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
     bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false, phoneProtoWeather = false; // (the weather only with the clouds)
-    int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits; 4 every ray where it stands
+    int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits; 4 every ray where it stands, 8 the march at any height
+    float phoneCloudsFarKm = 80.0f; // from this height up a flat layer at every pixel in place of the march (web/MOBILE.md "The clouds from high up")
     bool phoneProtoAny() const { return phoneProtoPlumes || phoneProtoClouds || phoneProtoBeams || phoneProtoWeather; }
     bool phoneProtoAll() const { return phoneProtoPlumes && phoneProtoClouds && phoneProtoBeams && phoneProtoWeather; }
     // A phone's three modes (web/MOBILE.md "Three modes"): Full is the preset Planetarium with all four switches, not a preset of its own.
@@ -5810,7 +5811,8 @@ private:
     void phoneCloudsTick(VulkanContext &ctx);
     void createPhoneClouds(VulkanContext &ctx);
     void createPhoneCloudsDraw(VulkanContext &ctx);
-    static VkPipeline phoneOverlay(VulkanContext &ctx, const char *spv, VkPipelineLayout layout, VkBlendFactor dst); // a picture over the screen, in the main pass
+    static VkPipeline phoneOverlay(VulkanContext &ctx, const char *spv, VkPipelineLayout layout, VkBlendFactor dst, const char *vs = "shaders/taa_fullscreen.vert.spv",
+                                   VkRenderPass own = VK_NULL_HANDLE, VkExtent2D size = {}); // a picture over the screen, in the main pass (own: over a picture of ours, its alpha what comes through)
     void destroyPhoneClouds(VkDevice device);
     void phoneCloudTargets(VulkanContext &ctx);
     void phoneCloudImage(VulkanContext &ctx, int slot, uint32_t w, uint32_t h, uint32_t layers, VkFormat fmt);
@@ -5819,11 +5821,12 @@ private:
     void phoneCloudStamp(VkCommandBuffer cmd, const VulkanContext &ctx, int i);
     void recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &cpc);
     void drawPhoneClouds(VkCommandBuffer cmd, const VulkanContext &ctx);
+    void drawPhoneCloudsFar(VkCommandBuffer cmd, const VulkanContext &ctx);
     nlohmann::json phoneCloudsJson();
     struct PhoneClouds
     {
-        enum Pass { Noise, Map, Shade, Lut, March, Resolve, Occl, Draw, kPasses };
-        enum { Col, Light, Up, LutImg, NewA, NewB, HistA0, HistA1, HistB0, HistB1, Glow, kImages };
+        enum Pass { Noise, Map, Shade, Lut, March, Resolve, Occl, Far, Draw, FarDraw, kPasses }; // (from Draw on: in the main pass)
+        enum { Col, Light, Up, LutImg, NewA, NewB, HistA0, HistA1, HistB0, HistB1, FarA, Glow, kImages };
         static constexpr int kStamps = 6;
         struct Image
         {
@@ -5869,6 +5872,16 @@ private:
         bool shown = false;               // they have been in the picture since they were made
         float fade = -1.0f; // a finished map's share while it takes the old one's place (< 0: none)
         float share = 0.0f, shadow = 0.45f;
+        bool farOn = false;  // high up: the flat layer in place of the march; and how much of it is in the picture (0..1), frames marched since it gives way
+        float far = 0.0f;
+        int marched = 0;
+        uint32_t fw = 0, fh = 0;     // the flat layer's picture, and what it was made for: a view that stands keeps it
+        glm::dmat4 farFor{0.0};
+        int farAge = 1000;
+        VkRenderPass farPass = VK_NULL_HANDLE; // the storms go onto it
+        VkFramebuffer farFb = VK_NULL_HANDLE;
+        bool night = false;
+        uint64_t blankOf = ~0ull; // cloudTargetsGen_ when the points' images were last wiped for it
         glm::dmat3 prevView{1.0};
         glm::dvec3 prevEye{0.0};
         glm::dvec2 prevTan{1.0};
@@ -5887,13 +5900,13 @@ private:
     nlohmann::json phoneStormsJson() const;
     struct PhoneStorms
     {
-        enum { Rays, March, Flash, kPasses }; // the storms' own rays, the clouds' march with them in it, the lightning's draw
+        enum { Rays, March, Flash, Far, FarFlash, kPasses }; // the storms' own rays, the clouds' march with them in it, the lightning's draw, from high up the storms and their lightning
         VkImage img[2] = {};
         VmaAllocation mem[2] = {};
         VkImageView view[2] = {};
         VkDescriptorSetLayout sl[kPasses] = {};
         VkDescriptorPool pool = VK_NULL_HANDLE;
-        VkDescriptorSet set[4] = {}; // (the last two: the draw's, for either of the joined pictures)
+        VkDescriptorSet set[5] = {}; // (2 and 3: the lightning's, for either of the joined pictures; 4 the far draw's)
         VkPipelineLayout pl[kPasses] = {};
         VkPipeline pipe[kPasses] = {};
         VkExtent2D screen{};

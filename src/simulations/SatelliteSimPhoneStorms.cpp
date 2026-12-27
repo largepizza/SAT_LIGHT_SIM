@@ -49,9 +49,9 @@ void SatelliteSim::createPhoneStorms(VulkanContext &ctx)
         {{0, UBO}, {4, TEX}, {5, TEX}, {7, TEX}, {8, SSBO}, {9, IMG}, {10, IMG}, {11, UBO}, {13, UBO}},
         {{0, UBO}, {1, TEX}, {2, TEX}, {3, TEX}, {4, TEX}, {5, TEX}, {6, TEX}, {7, TEX}, {8, SSBO}, {9, IMG}, {10, IMG}, {11, UBO}, {12, TEX}, {13, UBO}, {14, TEX}, {15, TEX}}};
     const uint32_t kCount[2] = {9, 16};
-    const VkDescriptorPoolSize ps[4] = {{UBO, 10}, {SSBO, 2}, {TEX, 17}, {IMG, 4}};
+    const VkDescriptorPoolSize ps[4] = {{UBO, 12}, {SSBO, 2}, {TEX, 20}, {IMG, 4}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pi.maxSets = 4, pi.poolSizeCount = 4, pi.pPoolSizes = ps;
+    pi.maxSets = 5, pi.poolSizeCount = 4, pi.pPoolSizes = ps;
     vkCreateDescriptorPool(dev, &pi, nullptr, &s.pool);
     static const char *const kSpv[2] = {"shaders/phone_cloud_storm.comp.spv", "shaders/phone_cloud_march_storms.comp.spv"};
     const auto newSet = [&](int p, VkDescriptorSet &out) {
@@ -92,6 +92,20 @@ void SatelliteSim::createPhoneStorms(VulkanContext &ctx)
         pl.setLayoutCount = 1, pl.pSetLayouts = &s.sl[S::Flash], pl.pushConstantRangeCount = 1, pl.pPushConstantRanges = &pr;
         vkCreatePipelineLayout(dev, &pl, nullptr, &s.pl[S::Flash]);
         newSet(S::Flash, s.set[2]), newSet(S::Flash, s.set[3]);
+    }
+    // All of it from high up, over the clouds' own flat layer.
+    {
+        const VkShaderStageFlags fs = VK_SHADER_STAGE_FRAGMENT_BIT;
+        const VkDescriptorSetLayoutBinding b[5] = {{0, UBO, 1, fs | VK_SHADER_STAGE_VERTEX_BIT, nullptr}, {1, TEX, 1, fs, nullptr}, {2, TEX, 1, fs, nullptr}, {3, TEX, 1, fs, nullptr}, {4, UBO, 1, fs, nullptr}};
+        VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        li.bindingCount = 5, li.pBindings = b;
+        vkCreateDescriptorSetLayout(dev, &li, nullptr, &s.sl[S::Far]);
+        const VkPushConstantRange pr{fs, 0, 16};
+        const VkDescriptorSetLayout sets[2] = {s.sl[S::Far], phoneClouds_.mapLayout};
+        VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pl.setLayoutCount = 2, pl.pSetLayouts = sets, pl.pushConstantRangeCount = 1, pl.pPushConstantRanges = &pr;
+        vkCreatePipelineLayout(dev, &pl, nullptr, &s.pl[S::Far]);
+        newSet(S::Far, s.set[4]);
     }
     ctx.createBuffer(sizeof(StormUbo), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, s.ubo, s.uboMem);
     s.made = true;
@@ -161,8 +175,11 @@ void SatelliteSim::phoneStormsTick(VulkanContext &ctx)
     if (s.screen.width != c.screen.width || s.screen.height != c.screen.height || !s.pipe[PhoneStorms::Flash])
     {
         s.screen = c.screen;
-        vkDestroyPipeline(ctx.device, s.pipe[PhoneStorms::Flash], nullptr);
+        for (int p : {PhoneStorms::Flash, PhoneStorms::Far, PhoneStorms::FarFlash})
+            vkDestroyPipeline(ctx.device, s.pipe[p], nullptr), s.pipe[p] = VK_NULL_HANDLE;
         s.pipe[PhoneStorms::Flash] = phoneOverlay(ctx, "shaders/phone_storm_flash.frag.spv", s.pl[PhoneStorms::Flash], VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR);
+        s.pipe[PhoneStorms::Far] = phoneOverlay(ctx, "shaders/phone_storm_far.frag.spv", s.pl[PhoneStorms::Far], VK_BLEND_FACTOR_SRC_ALPHA, "shaders/phone_storm_far.vert.spv", c.farPass, {c.fw, c.fh});
+        s.pipe[PhoneStorms::FarFlash] = phoneOverlay(ctx, "shaders/phone_storm_far.frag.spv", s.pl[PhoneStorms::Far], VK_BLEND_FACTOR_SRC_ALPHA, "shaders/phone_storm_far.vert.spv");
     }
     using P = PhoneClouds;
     std::vector<VkWriteDescriptorSet> w;
@@ -192,6 +209,8 @@ void SatelliteSim::phoneStormsTick(VulkanContext &ctx)
     image(1, 6, TEX, potatoSkyView, potatoSkySampler);
     image(1, 12, TEX, cv2MesoView, cv2RepeatSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     image(1, 14, TEX, s.view[0]), image(1, 15, TEX, s.view[1]);
+    buffer(4, 0, UBO, s.ubo, sizeof(StormUbo)), image(4, 1, TEX, c.img[P::LutImg].view), image(4, 2, TEX, potatoSkyView, potatoSkySampler);
+    image(4, 3, TEX, cv2ShapeBillowView, cv2RepeatSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), buffer(4, 4, UBO, cv2ParamsBuf, sizeof(GpuCloudV2Params));
     for (int k = 0; k < 2; ++k)
     {
         image(2 + k, 0, TEX, c.img[P::HistA0 + k].view), image(2 + k, 1, TEX, c.img[P::HistB0 + k].view);
