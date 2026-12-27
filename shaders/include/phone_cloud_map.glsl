@@ -93,8 +93,7 @@ float pclTop(vec4 c)
 float pclShare(vec4 c, float fp)
 {
     float s = 0.03 + 0.2 * smoothstep(0.0, 3.0, log2(max(fp, 1.0) * (1.0 / 250.0)));
-    float b = smoothstep(400.0, 1600.0, fp), w = 1.0 - smoothstep(2000.0, 6000.0, fp);
-    return clamp((c.x * 0.55 - 0.19 * b * w) / (1.9 * s) + 0.5 - 0.35 * w, 0.0, 1.0);   // (as the desktop's far layer, its bias included)
+    return clamp((c.x * 0.55 - 0.06) / (1.9 * s) + 0.4, 0.0, 1.0);
 }
 
 #ifndef PCL_UBO_ONLY
