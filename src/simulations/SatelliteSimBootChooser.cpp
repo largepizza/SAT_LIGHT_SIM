@@ -234,6 +234,8 @@ void SatelliteSim::phoneSetMode(int mode)
     const GraphicsPreset p = mode == kPhonePotato ? GraphicsPreset::Potato : GraphicsPreset::Planetarium;
     if (graphicsPreset != p)
         applyGraphicsPreset(p);
+    else if (mode == kPhoneFull)
+        phoneRes_.atFloor = false; // (from the lowest picture scale again, as Planetarium starts)
     phoneProtoPlumes = phoneProtoClouds = phoneProtoBeams = phoneProtoWeather = mode == kPhoneFull;
 }
 
