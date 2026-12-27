@@ -11204,7 +11204,7 @@ void SatelliteSim::finishIntro(bool cutShort)
     // default. A replay is not a first run; `intro play first=1` / `bench=1` are (the harness).
     const bool firstOpening = (!introIsReplay || introBenchHarness_ || introFirstHarness_) && !firstRunDone;
     const bool lightPreset = graphicsPreset == GraphicsPreset::Planetarium || graphicsPreset == GraphicsPreset::Potato;
-    if (firstOpening && lightPreset && !lightPresetNoticed_)
+    if (firstOpening && lightPreset && !lightPresetNoticed_ && !phone::active()) // (a phone has no preset with clouds or plumes to send anyone to)
     {
         lightPresetNoticed_ = true;
         snprintf(graphicsAutoNoticeText, sizeof(graphicsAutoNoticeText),

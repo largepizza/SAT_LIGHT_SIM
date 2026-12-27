@@ -64,7 +64,7 @@ and started Low (`recommendedFullPreset`), the settings had all six. What that g
 resolution (40-50% with the automatic scale off), and their indirect dispatches. Now `BootChooserSpec::first` leaves the first card out (the numbers stay: `pick=1` is Planetarium), the settings'
 row has two, and settings saved with another mode, or a Custom with a clouds' march in it, start in Planetarium (`phoneLightModeOnly`). Settings > Performance has no knockouts
 there: "Volumetric cloud march" and "Cirrus march" switched back on ran the clouds in Planetarium. The texts that said "choose Low or higher" say that the
-phone version has no clouds or plumes. The harness still sets any (`preset Low`), and `SATLIGHTSIM_PHONE` on a PC does too.
+phone version has no clouds or plumes, and the light-preset notice after the first opening ("try Low ...: it adds them") does not show. The harness still sets any (`preset Low`), and `SATLIGHTSIM_PHONE` on a PC does too.
 
 ## The interface
 
