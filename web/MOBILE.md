@@ -1073,14 +1073,35 @@ Low, Medium, High and Ultra dispatch the clouds' march indirectly (`cv2TileBuf`,
 At 1 h/s from 300 km the S22 took 116 ms a frame, 33.5 at real time (n16, 2026-12-27). A satellite goes 26 degrees in such a frame, so no near list lasts: each frame
 asks the whole roster for one (`sat_near`, 12 submits), and the orbit pass, `sat_flare`, `glare_cluster` and the draws over the list have room for the longest there
 can be, because its length comes back some frames later: 117 submits, of which most hold threads that leave at once. An empty submit is 1.2 ms there. Four
-switches, all as before until a phone has measured them (`gpu short`, `state.satellites.fast_clock`):
-- **`piece=`** 512 (as before), 1024, 2048, 4096 groups of the orbit pass in a submit; `sat_flare` twice, `sat_near` four times as many, `glare_cluster` in proportion. By the
+switches (`gpu short`, `state.satellites.fast_clock`); a phone runs `piece=1024 guess=1 lists=1 fast=0` since the S22 has measured them (n20, below):
+- **`piece=`** 512 (as it was), 1024 (now), 2048, 4096 groups of the orbit pass in a submit; `sat_flare` twice, `sat_near` four times as many, `glare_cluster` in proportion. By the
   S22's times a full piece is some 6, 13 and 26 ms.
-- **`guess=1`**: how long the near list and the visible list are is taken from the lengths that came back last (the longest, an eighth, and twice what they differ by: `nearExpect`,
+- **`guess=1`** (now): how long the near list and the visible list are is taken from the lengths that came back last (the longest, an eighth, and twice what they differ by: `nearExpect`,
   `PhoneList::expect`). For the compute passes this only says where the small pieces end; the rest of the roster follows in pieces of 8192 groups (`kEmptyPiece`), so nothing can
-  be missed. The three draws over the list do end there, as they do at real time with an eighth more: `draws`' fourth number counts lists longer than that and must stay 0.
+  be missed. The three draws over the list do end there, as they do at real time with an eighth more: they may only while the last lengths can be trusted (next).
 - **`lists=0`**: no list for a single frame, the orbit pass asks the roster itself.
-- **`fast=1`**: the satellites' passes every second frame where one goes over a degree a frame. All are drawn in both, at their last place.
+- **`fast=1`**: the satellites' passes every second frame where one goes over a degree a frame. All are drawn in both, at their last place. Uneven, so it stays off.
+
+The S22, 300 km at 1 h/s (n20, A B A B): 117 ms a frame before, 107 with `piece=2048` alone, **82** with `piece=1024 guess=1` (GPU 111 to 73, own work 53 to 40), 82 to 87 with
+`piece=2048 guess=1`, 67 to 75 with `fast=1`.
+
+**When the last lengths are trusted** (`phoneListTrust`, before the orbit pass; `PhoneList::doubt`, `dusk`). A list longer than the draws go over loses its last satellites for that
+frame, and the first version did lose some in a Go to at 1 h/s. The lengths say something about the next list only while nothing but the clock moves, and that evenly. Else, and for 20 frames
+after, the draws take the longest list there can be, as before:
+- a satellite is followed or flown to, or the flight home is on;
+- the clock leaps, stops, turns round, or takes steps four times as long or as short;
+- the view has turned (or its width changed) by 0.05 rad within 8 frames, or the eye has gone 5 km or a tenth of its height;
+- constellations are switched, a visibility setting or the roster's size changed;
+- a list was longer than the lengths before it said, though it was drawn whole;
+- below 100 km no list of the last 16 was counted under a sky as dark as this one (Sun and Moon within 2 degrees of what they were for it): dusk triples a list within
+  some frames of 1 h/s. Without this rule two frames of 300 on the ground lost up to 4,642 satellites.
+
+The estimate is the longest of 16 lengths, an eighth, twice what they differ by, and 8192. It stays an estimate, so every frame is checked when its own length is back: `state.satellites.draws`
+= [.., lists longer than was drawn (must be 0), by how much, .., frames checked, frames the estimate alone would have cut, frames of doubt left, the last reason].
+A PC as the S22: 11,910 frames checked one by one, none cut, 7,904 of them drawn by the estimate; it alone would have cut 41. Go to, hop and the way home at x1, 5 min/s, 1 h/s and 1 d/s;
+turns of 3 to 90 degrees a second, other views and widths, other places, leaps, reverse, every speed after another, constellations off and on; 24 stands of 150 to 500 frames from 2 m to
+2,000 km at 5 min/s to 1 month/s. The clock stopped at one time: 56,746 visible from 300 km, 44,372 to 44,388 from the ground, old and new.
+A stopped clock lets the satellites' passes rest only after the draws are back at the list's own length: before, a pause from a fast clock could leave them at 210,000 to 670,000 places.
 
 On a PC as the S22 (0.1 s a frame, submits a frame by `gpu passes`), 1 h/s from 300 km:
 

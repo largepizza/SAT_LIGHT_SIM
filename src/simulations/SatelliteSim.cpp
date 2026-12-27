@@ -4284,6 +4284,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         slowH = hashBytes(slowH, &daySuppression, sizeof(daySuppression));
         slowH = hashBytes(slowH, &visThresh, sizeof(visThresh));
         slowH = hashBytes(slowH, &highlightFlare, sizeof(highlightFlare));
+        // (what decides how many are visible, without what a fast clock changes in every frame: phoneListTrust)
+        phoneList_.set = hashBytes(hashBytes(hashBytes(hashBytes(14695981039346656037ull, satHdr.constEnabled, sizeof(satHdr.constEnabled)), satHdr.constHighlight, sizeof(satHdr.constHighlight)),
+                                             &daySuppression, sizeof(daySuppression)), &visThresh, sizeof(visThresh));
         slowH = hashBytes(slowH, &moonSuppression, sizeof(moonSuppression));
         slowH = hashBytes(slowH, &skyGateValid_, sizeof(skyGateValid_)); // the naked-eye gate (sat_flare.comp)
         easedH = hashBytes(easedH, &skyGateLimMag_, sizeof(skyGateLimMag_));
@@ -4330,7 +4333,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                   ctx.frameIndex > censusWantFrame &&
                                   ((debugDisableMask & 262144u) == 0u || phone::active()) && phoneViewHolds(orbitPc);
         if (photoLiveNeedsSatSnap()) satOrbitCacheFrames = 0; // Live View needs fresh pre-flare satVisibleBuf even if paused
-        const bool pausedExact = canReuseBase && satOrbitCacheFrames >= 2 && std::abs(simDt) == 0.0f &&
+        // (A phone's draws go over the longest list there can be until lengths of this one are back: not while the clock stands.)
+        const bool pausedExact = canReuseBase && satOrbitCacheFrames >= 2 && std::abs(simDt) == 0.0f && (!phoneRest() || (phoneList_.jump == 0 && !phoneList_.turning) || satOrbitCacheFrames >= 16) &&
                                  fullH == satOrbitLastFullHash;
         // (A phone lists the city lamps under the picture alone, with 0.1 rad to spare.)
         const glm::vec3 viewFwd = -glm::transpose(glm::mat3(camera.viewMatrix()))[2];
@@ -4521,6 +4525,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                             orbitPipeLayout, 0, 1, &orbitDescSet, 0, nullptr);
     vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT,
                        0, sizeof(orbitPc), &orbitPc);
+    if (phoneRest())
+        phoneListTrust((double)simDayJ2000 * 86400.0 + simSecInDay);
     if (!phoneOrbitDispatch(cmd, ctx, orbitPc))
         vkCmdDispatch(cmd, (poolIdx0() + kPoolGpu + 63) / 64, 1, 1);
     if (phoneRest())
