@@ -14,6 +14,7 @@ layout(set = 0, binding = 2) uniform sampler2D billowTex;       // rounded lumps
 
 float erfA(float x)
 {
+    x = clamp(x, -9.0, 9.0);   // (the sky is 1e30 away)
     float x2 = x * x;
     return sign(x) * sqrt(max(1.0 - exp(-x2 * (1.2732395 + 0.147 * x2) / (1.0 + 0.147 * x2)), 0.0));
 }

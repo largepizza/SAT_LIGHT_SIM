@@ -907,15 +907,17 @@ those march each of up to 256 Gaussians through every pixel, in one long indirec
   closed form, that of a line of round Gaussians (`erf` along, a Gaussian across; an open end is as round as the column): one evaluation a pixel and piece, no march. The pad's cloud and the burst at
   staging are balls. No hollow shell: its ends were cut straight, a bright box in the bell.
 - **Old exhaust high up lies in layers**: kilometres high, far wider. Its pieces are round in a space stretched along their up (`flat_`), with the heights `SatelliteSimPlumeShell.cpp` gives it. Round, the eye
-  seemed to stand inside them and they were thinned away: no wide dome.
-- **The streaks at the ship** are threads of their own round the bell, `launchFillVisuals`' numbers: up to 8, 40% of the exhaust there.
+  seemed to stand inside them and they were thinned away: no wide dome. The PC lays that exhaust in a map of 25 - 40 km a texel, which blurs it: so near exhaust above 105 - 125 km
+  is at least 40 km wide (the dome over a twilight launch), and what is wider than 70 - 130 km fades to a fifth.
+- **The streaks at the ship** are threads of their own round the bell, `launchFillVisuals`' numbers: up to 8, half of the exhaust there.
 - **How many**: `kMost` = 384 pieces a frame, shared by the nearest four launches on the picture. Knots are thinned by powers of two, by their width and size on the picture, and slide onto their
   neighbours' middle before they go. A launch with more than its share gets longer pieces (`coarse`, up to x64), at once; it is never left out.
 - **How many pixels**: thin pieces go to a picture of the sky's size, wide ones to one of half that. Together at most `kMostTexels` = 1.8 million pixels are shaded; above it more pieces go to the
   wide picture and that one shrinks, down to 0.3 of its width. A piece behind the Earth or fainter than a step of the screen is not drawn.
 - **Light, once a knot, on the CPU**: the Sun through air and ozone with the Earth's shadow, the ice's phase and colour by height, the sky, the engine lights. In the shader the
   piece's own shadow and what light scattered often adds. The balls of the pad's cloud shade one another (44 at most, each with each). High up at night, exhaust out of the Sun is thinned: it would only be a dark hole in the lit exhaust behind it.
-- **Laid over the sky** with the sky's own tone curve, tested against the depth of the models. How much of the sky stays behind it depends on how much of that light comes from in front.
+- **Laid over the sky before the tone curve, not after.** The sky's picture is display light already, so the layer turns the curve round (a 12-step table from the CPU), adds the plume's
+  light to the sky's, and takes the difference. The curve of the plume's light alone lost everything faint in its foot: no wide dome, and what was left of it deep blue. Tested against the depth of the models. How much of the sky stays behind it depends on how much of that light comes from in front.
 - **A submit of its own** (`phoneSkyCut` before and after), two render passes, two direct draws. Any number not finite in the list: no draw that frame.
 - **Off**: no pass, no memory, not in the warm-up lists. On: the shaders start then, "Loading the launch plumes" until they are there. Switched off, all is freed (`recordPhonePlumes`).
 - `state.satellites.plumes`: pieces, screens covered, each launch's share, `plan_ms`. `SATLIGHTSIM_PHONE_PLUMES=desktop` draws the desktop's plumes on a phone's Planetarium instead (a test; they need the

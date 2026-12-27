@@ -5691,7 +5691,7 @@ private:
     // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
     bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false;
     // The ones that do something: only they have a switch (1 plumes, 2 clouds, 4 beams), and with none there is no "Prototypes" on the View page.
-    static constexpr uint32_t kPhoneProtoReady = 0u;
+    static constexpr uint32_t kPhoneProtoReady = 1u;
     void phoneProtoStart();          // after the settings load: the env, or all off where the last visit lost the graphics
     std::string phoneProtoOn() const; // the ones that are on: "plumes+beams"
     std::string phoneProtoSay_;      // that they were switched off: said once the start is over

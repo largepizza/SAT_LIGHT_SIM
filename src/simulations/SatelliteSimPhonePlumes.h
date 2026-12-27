@@ -110,11 +110,12 @@ struct SatelliteSim::PhonePlumes
     VkRenderPass pass = VK_NULL_HANDLE;
     VkDescriptorSetLayout setLayout[2]{};
     VkDescriptorPool pool = VK_NULL_HANDLE;
-    VkDescriptorSet set[2]{};
+    VkDescriptorSet set[3]{}; // the pieces'; the layer's, by which of its two pictures the sky has
     VkPipelineLayout layout[2]{};
     VkPipeline draw = VK_NULL_HANDLE, lay = VK_NULL_HANDLE;
     VkBuffer buf = VK_NULL_HANDLE;
     VmaAllocation mem = VK_NULL_HANDLE;
     void *mapped = nullptr;
-    VkImageView depthOf = VK_NULL_HANDLE;
+    VkImageView depthOf = VK_NULL_HANDLE, skyOf = VK_NULL_HANDLE;
+    glm::vec4 ev[3]{}, evOf{0.0f}; // the tone curve turned round (phone_plume_lay.frag), and the settings it was made for
 };

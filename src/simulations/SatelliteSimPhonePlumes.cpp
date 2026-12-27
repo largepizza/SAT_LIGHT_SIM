@@ -24,8 +24,8 @@ struct DrawPC // phone_plume.vert / .frag
 };
 struct LayPC // phone_plume_lay.frag
 {
-    glm::vec4 tone;
-    float expo, wide, high, pad;
+    glm::vec4 tone, ev[3];
+    float expo, wide, high, sky;
 };
 
 double mixd(double a, double b, double f) { return a + (b - a) * f; }
@@ -158,7 +158,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
         const PhoneTrail::Parcel *of;
         double area = 0.0, len = 0.0; // of the piece before it
         glm::vec4 light, round;       // Piece::c0, i0
-        double thin = 1.0, flat = 1.0, streak = 0.0, billow = 0.0;
+        double thin = 1.0, flat = 1.0, old = 0.0, streak = 0.0, billow = 0.0;
         glm::dvec3 rel;
     };
     static std::vector<PhoneTrail::State> ps;
@@ -186,8 +186,8 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
         icePhase(iceRadiusUm(h), glm::dot(dir, sun), ph, ice);
         const double vac = (1.0 - dayness) * ss(70000.0, 130000.0, h);
         const double seen = std::pow(10.0, -0.4 * std::min(atmExtinctionMag(eye, dir, range, kExt), 30.0));
-        const glm::dvec3 tint = glm::dvec3(k.of->tint) * (double)k.of->albedo;
-        const glm::dvec3 S = tr * ice * tint * (night * (1.0 + (kVacNightBoost - 1.0) * vac) * shade * (double)launchPlumeBright * seen);
+        const glm::dvec3 tint = glm::dvec3(k.of->tint) * ((double)k.of->albedo * mixd(k.of->turb ? 0.5 : 1.0, k.of->ground ? 1.5 : 1.2, dayness)); // (by eye, beside the PC's)
+        const glm::dvec3 S = tr * ice * tint * (night * (1.0 + (mixd(kVacNightBoost, 1.35, k.old * ss(160.0, 690.0, k.age)) - 1.0) * vac) * shade * (double)launchPlumeBright * seen);
         k.light = glm::vec4(glm::vec3(S * (ph / unit)), (float)(unit / ph));
         const double amb = ss(-0.1, 0.25, cz) * std::exp(-std::max(h, 0.0) / 15000.0);
         glm::dvec3 I = glm::dvec3(0.62, 0.78, 1.0) * tint * (unit * amb * 0.18 * (double)launchPlumeBright);
@@ -248,7 +248,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
     const auto reachOf = [](double x) { return glm::clamp(std::sqrt(2.0 * std::log(std::max(x, 1.01))), 1.0, 4.4); };
 
     std::sort(p.views.begin(), p.views.end(), [](const PhonePlumes::View &a, const PhonePlumes::View &b) { return a.range < b.range; });
-    constexpr double kStreakShare = 0.4;
+    constexpr double kStreakShare = 0.5;
     static const double kShare[4] = {0.4, 0.45, 0.5, 1.0}; // of what the nearer ones left
     const size_t nv = p.views.size();
     size_t shown = 0; // launches with a piece on the picture: the nearest four of them
@@ -262,7 +262,10 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
         const double gain = (double)launchPlumeGain * T.appear;
         ps.resize(n), ok.resize(n);
         for (size_t i = 0; i < n; ++i)
+        {
             ok[i] = tr.at(i, w.tau - tr.parcels[i].t0, ps[i]);
+            ps[i].sig *= launchPlumeWidth;
+        }
         const auto at = [&](size_t i) { return tr.parcels[i].p0 + glm::dvec3(ps[i].off); };
         const double streakEnd = std::min((double)launchStreakLengthS * (1.0 + 1.0 / std::max((double)launchStreakDiffusion, 0.05)), 120.0);
 
@@ -282,11 +285,15 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                     const double jelly = ascentVac ? ss(100000.0, 110000.0, h) * (1.0 - ss(0.7 * streakEnd, streakEnd, k.age)) : 0.0;
                     const double low = glm::clamp(k.sig, 2600.0, 18000.0), layer = ss(60000.0, 80000.0, h) * ss(150.0, 540.0, k.age);
                     const double high = mixd(mixd(low, glm::clamp(k.sig, 3200.0, 5500.0), layer), glm::clamp(k.sig, 4500.0, 30000.0), ss(92000.0, 108000.0, h));
-                    k.flat = std::pow(std::max(k.sig / high, 1.0), ss(38000.0, 58000.0, h) * ss(75.0, 180.0, k.age) * (1.0 - jelly));
-                    const double was = k.cond;
+                    k.old = ss(38000.0, 58000.0, h) * ss(75.0, 180.0, k.age) * (1.0 - jelly);
+                    k.flat = std::pow(std::max(k.sig / high, 1.0), k.old);
+                    // The PC lays this exhaust in a map of 25 - 40 km a texel: the near of it widens to a dome, the far and widest of it all but goes.
+                    const double was = k.cond, wide = mixd(k.sig, std::max(k.sig, 40000.0), k.old * ss(105000.0, 125000.0, h));
+                    k.cond *= 1.0 - 0.8 * k.old * ss(70000.0, 130000.0, k.sig);
+                    k.flat *= wide / k.sig, k.sig = wide;
                     lit(k);
                     k.thin = was > 0.0 ? k.cond / was : 1.0;
-                    k.streak = ascentVac ? ss(95000.0, 140000.0, h) * (1.0 - ss(0.35 * (double)launchStreakLengthS, streakEnd, k.age)) * std::min(1.0, (double)launchStreakBright) * ss(2.0, 7.0, k.sig / (texel * glm::length(k.rel))) : 0.0;
+                    k.streak = ascentVac ? ss(95000.0, 140000.0, h) * (1.0 - ss(0.35 * (double)launchStreakLengthS, streakEnd, k.age)) * std::min(1.0, (double)launchStreakBright) * ss(0.5, 2.5, k.sig / (texel * glm::length(k.rel))) : 0.0;
                     k.billow = 0.6 * (double)launchPlumeBillows * (1.0 - ss(45000.0, 90000.0, h)) * ss(0.2, 2.0, k.age) * ss(2.0, 7.0, k.sig / (texel * glm::length(k.rel))); // (too fine for the picture: none)
                 }
                 for (size_t i = first + 1; i < kn.size(); ++i)
@@ -452,7 +459,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                             continue;
                         const PhoneTrail::Parcel &A = tr.parcels[lo], &B = tr.parcels[hi];
                         const double f = B.t0 > A.t0 ? glm::clamp((te - A.t0) / (B.t0 - A.t0), 0.0, 1.0) : 0.0;
-                        Knot k{w.nozzle[a] + glm::mix(glm::dvec3(sl.off), glm::dvec3(sh.off), f), mixd(sl.sig, sh.sig, f), mixd(sl.cond, sh.cond, f),
+                        Knot k{w.nozzle[a] + glm::mix(glm::dvec3(sl.off), glm::dvec3(sh.off), f), mixd(sl.sig, sh.sig, f) * launchPlumeWidth, mixd(sl.cond, sh.cond, f),
                                mixd(sl.sweep, sh.sweep, f), age, mixd(A.along, B.along, f), &A};
                         sum = prev > 0.0 ? mixd(A.area / A.dt, B.area / B.dt, f) * (prev - age) : 0.0;
                         // (those closer together than the picture shows are one)
@@ -525,7 +532,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                     tSun += past(sunL), tUp += past(glm::vec3(0.0f, 0.0f, 1.0f));
                 }
                 // (half of what a droplet scatters goes on forward: it thins slower than the straight beam, and never to black)
-                const float fs = 0.12f + 0.88f * std::exp(-0.4f * tSun), fu = 0.3f + 0.7f * std::exp(-0.2f * tUp);
+                const float fs = 0.2f + 0.8f * std::exp(-0.25f * tSun), fu = 0.5f + 0.5f * std::exp(-0.15f * tUp);
                 q.c0 = q.c1 = glm::vec4(glm::vec3(q.c0) * fs, q.c0.w);
                 q.i0 = q.i1 = glm::vec4(glm::vec3(q.i0) * fu, q.i0.w);
             }
@@ -635,18 +642,19 @@ void SatelliteSim::createPhonePlumes(VulkanContext &ctx)
     if (!p.pool)
     {
         const VkDescriptorSetLayoutBinding work[3] = {{0, buf, 1, both, nullptr}, {1, img, 1, fs, nullptr}, {2, img, 1, fs, nullptr}};
-        const VkDescriptorSetLayoutBinding lay[4] = {{0, img, 1, fs, nullptr}, {1, img, 1, fs, nullptr}, {2, img, 1, fs, nullptr}, {3, img, 1, fs, nullptr}};
+        const VkDescriptorSetLayoutBinding lay[5] = {{0, img, 1, fs, nullptr}, {1, img, 1, fs, nullptr}, {2, img, 1, fs, nullptr}, {3, img, 1, fs, nullptr}, {4, img, 1, fs, nullptr}};
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         dl.bindingCount = 3, dl.pBindings = work;
         vkCreateDescriptorSetLayout(ctx.device, &dl, nullptr, &p.setLayout[0]);
-        dl.bindingCount = 4, dl.pBindings = lay;
+        dl.bindingCount = 5, dl.pBindings = lay;
         vkCreateDescriptorSetLayout(ctx.device, &dl, nullptr, &p.setLayout[1]);
-        const VkDescriptorPoolSize ps[2] = {{buf, 1}, {img, 6}};
+        const VkDescriptorPoolSize ps[2] = {{buf, 1}, {img, 12}};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dp.maxSets = 2, dp.poolSizeCount = 2, dp.pPoolSizes = ps;
+        dp.maxSets = 3, dp.poolSizeCount = 2, dp.pPoolSizes = ps;
         vkCreateDescriptorPool(ctx.device, &dp, nullptr, &p.pool);
         VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        da.descriptorPool = p.pool, da.descriptorSetCount = 2, da.pSetLayouts = p.setLayout;
+        const VkDescriptorSetLayout of[3] = {p.setLayout[0], p.setLayout[1], p.setLayout[1]}; // (the last two: the sky's two pictures)
+        da.descriptorPool = p.pool, da.descriptorSetCount = 3, da.pSetLayouts = of;
         vkAllocateDescriptorSets(ctx.device, &da, p.set);
         p.mapped = createMirrored(ctx, sizeof(PhonePlumes::Piece) * PhonePlumes::kMost, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, p.buf, p.mem, false, "phonePlumes");
         createPhonePlumesNoise(ctx);
@@ -725,7 +733,7 @@ void SatelliteSim::createPhonePlumes(VulkanContext &ctx)
     if (!p.ready) // (no launch on the picture yet: only the shaders)
         return;
     const VkExtent2D e = computeHalfExtent(ctx);
-    if (p.target[0].fb && p.target[0].size.width == e.width && p.target[0].size.height == e.height && p.depthOf == sceneDepthView)
+    if (p.target[0].fb && p.target[0].size.width == e.width && p.target[0].size.height == e.height && p.depthOf == sceneDepthView && p.skyOf == skyTaaHistColorView[0])
         return;
     ctx.drainFrames();
     if (!p.target[0].fb || p.target[0].size.width != e.width || p.target[0].size.height != e.height)
@@ -757,11 +765,17 @@ void SatelliteSim::createPhonePlumes(VulkanContext &ctx)
     const VkDescriptorImageInfo ii[6] = {{sceneDepthSampler, sceneDepthView, read}, {p.noiseSampler, p.noiseView, read}, {p.smooth, p.target[0].view[0], read}, {p.smooth, p.target[1].view[0], read},
                                          {p.smooth, p.target[0].view[1], read}, {p.smooth, p.target[1].view[1], read}};
     const VkStructureType ty = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    VkWriteDescriptorSet w[7] = {{ty, nullptr, p.set[0], 0, 0, 1, buf, nullptr, &bi, nullptr}, {ty, nullptr, p.set[0], 1, 0, 1, img, &ii[0], nullptr, nullptr}, {ty, nullptr, p.set[0], 2, 0, 1, img, &ii[1], nullptr, nullptr}};
-    for (uint32_t k = 0; k < 4; ++k)
-        w[3 + k] = {ty, nullptr, p.set[1], k, 0, 1, img, &ii[2 + k], nullptr, nullptr};
-    vkUpdateDescriptorSets(ctx.device, 7, w, 0, nullptr);
-    p.depthOf = sceneDepthView;
+    VkWriteDescriptorSet w[13] = {{ty, nullptr, p.set[0], 0, 0, 1, buf, nullptr, &bi, nullptr}, {ty, nullptr, p.set[0], 1, 0, 1, img, &ii[0], nullptr, nullptr}, {ty, nullptr, p.set[0], 2, 0, 1, img, &ii[1], nullptr, nullptr}};
+    VkDescriptorImageInfo sky[2];
+    for (uint32_t s = 0; s < 2; ++s)
+    {
+        const VkImageView v = skyTaaHistColorView[s];
+        sky[s] = {p.smooth, v ? v : p.target[0].view[0], v ? VK_IMAGE_LAYOUT_GENERAL : read};
+        for (uint32_t k = 0; k < 5; ++k)
+            w[3 + s * 5 + k] = {ty, nullptr, p.set[1 + s], k, 0, 1, img, k < 4 ? &ii[2 + k] : &sky[s], nullptr, nullptr};
+    }
+    vkUpdateDescriptorSets(ctx.device, 13, w, 0, nullptr);
+    p.depthOf = sceneDepthView, p.skyOf = skyTaaHistColorView[0];
 }
 
 // The billows: rounded lumps at three sizes (a cell's distance to its nearest point, turned over), the same on opposite edges. x the lumps,
@@ -896,11 +910,32 @@ void SatelliteSim::drawPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx)
 {
     if (!phonePlumes_ || !phonePlumes_->ready)
         return;
-    const PhonePlumes &p = *phonePlumes_;
+    PhonePlumes &p = *phonePlumes_;
     const PhonePlumes::Target &T = p.target[1];
     LayPC pc{};
     pc.tone = static_cast<const GpuCloudV2Params *>(cv2ParamsMapped)->tone;
     pc.expo = skyExposure();
+    // sky_agx.glsl's curve for a grey, turned round: what light shows as (i / 11)^2, encoded.
+    if (p.evOf != pc.tone)
+    {
+        const auto shown = [&](double ev) {
+            double d = ev + 2.473931;
+            d += ((double)pc.tone.w - 1.0) * (d < 0.0 ? 1.5 * std::tanh(d / 1.5) : d);
+            const double v = (glm::clamp(d - 2.473931, -12.47393, 4.026069) + 12.47393) / 16.5, v2 = v * v, v4 = v2 * v2;
+            return std::pow(std::max(15.5 * v4 * v2 - 40.14 * v4 * v + 31.96 * v4 - 6.868 * v2 * v + 0.4298 * v2 + 0.1191 * v - 0.00232, 0.0), (double)pc.tone.z);
+        };
+        for (int i = 0; i < 12; ++i)
+        {
+            const double want = (i / 11.0) * (i / 11.0);
+            double a = -12.0, b = 4.0;
+            for (int k = 0; k < 24; ++k)
+                (shown(0.5 * (a + b)) < want ? a : b) = 0.5 * (a + b);
+            p.ev[i / 4][i % 4] = (float)(0.5 * (a + b));
+        }
+        p.evOf = pc.tone;
+    }
+    pc.ev[0] = p.ev[0], pc.ev[1] = p.ev[1], pc.ev[2] = p.ev[2];
+    pc.sky = skyTaaUsedThisFrame && skyTaaHistColorView[0] ? 1.0f : -(float)mixd(0.004, 0.35, glm::clamp(((double)sunDirENU.w + 0.1) / 0.3, 0.0, 1.0));
     pc.wide = std::floor(T.size.width * p.wideScale) / (float)T.size.width; // (both sides of it are cut alike, to a texel)
     pc.high = std::floor(T.size.height * p.wideScale) / (float)T.size.height;
     const VkViewport vp{0.0f, 0.0f, (float)ctx.swapExtent.width, (float)ctx.swapExtent.height, 0.0f, 1.0f};
@@ -908,7 +943,7 @@ void SatelliteSim::drawPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.lay);
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &p.rect);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout[1], 0, 1, &p.set[1], 0, nullptr);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p.layout[1], 0, 1, &p.set[1 + skyTaaHist], 0, nullptr);
     vkCmdPushConstants(cmd, p.layout[1], VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdSetScissor(cmd, 0, 1, &whole);
