@@ -47,7 +47,7 @@ void main()
     p.rSeaE    = p.seaProjE + dE * p.h;
 
     // The low clouds. A texel of 8 km and more holds many cells: four places in it at a footprint of 1 km, and what the texel keeps is
-    // the margin whose share (pclShare) is that of the places under cloud. One place, or a coarser footprint, loses the broken decks there.
+    // the margin whose share (pclShare) is that of the places under cloud (each place's own share: pclShare at 1 km, as wide as the desktop's far layer has it; a harder edge made broken decks too solid). One place, or a coarser footprint, loses the broken decks there.
     const float kPclSharp = 0.4;   // = include/phone_cloud_map.glsl
     int   nS = tx > 4000.0 ? 4 : 1;
     float fp = tx > 200.0 ? tx * kPclSharp : tx;   // (sharper than its texels, or the cover evens out from level to level; they stand still)
@@ -69,7 +69,7 @@ void main()
         // (a thunderstorm's tower stays a tall cumulus here: storms are phase 2)
         float H = min(c.thick * max(c.top - c.base, 1.0), 5000.0);
         H = min(H * (1.0 + cv2.pucks.y * c.heap * (1.0 - smoothstep(350.0, 900.0, H))), max(c.top - c.base, 1.0));
-        float in01 = clamp(4.0 * c.margin + 0.5, 0.0, 1.0), wk = in01 + 0.01;
+        float in01 = clamp((c.margin * 0.55 - 0.06) * (1.0 / (1.9 * 0.178)) + 0.4, 0.0, 1.0), wk = in01 + 0.01;
         share += in01;
         sum   += vec4(clamp(c.margin, -2.0, 2.0), 0.001 * c.base, 0.001 * max(H, 100.0), c.conv) * wk;
         wS    += wk;
@@ -77,7 +77,6 @@ void main()
     if (wS > 0.0) {
         o = sum / wS;
         share /= float(nS);
-        share *= mix(0.65, 1.0, smoothstep(0.85, 1.0, share));   // (measured from 500 km: a broken deck was 0.91 white here, 0.58 on the desktop; a full one stays full)
         if (nS > 1) o.x = share <= 0.0 ? -4.0 : ((share - 0.4) * 1.9 * 0.23 + 0.06) / 0.55 + 0.4 * smoothstep(0.9, 1.0, share);
     }
 

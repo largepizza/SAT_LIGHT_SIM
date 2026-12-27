@@ -457,6 +457,13 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   New sky at the edge of a turn starts from the mean of the rays round it.
 - **What they hide**: `phone_cloud_occl.comp` writes the two images every point of light already reads (`cloudMarchTargetA`'s alpha and `B`), so stars, satellites,
   Moon, Sun and glare fade without a change of theirs. `phoneCloudAbove(p)` answers for anything else (the beams).
+- **One map a ray from far** (footprint over 800 m): a map drawn anew at each step would take cloud from either of the two maps that mix there. Near by
+  it is drawn at each step. The flat sheets have no end by distance: one at 900 km was a sharp arc across the view from 500 km.
+- **What it costs** (native phone build on a 3070 Ti, 1947 x 1072, march 313 x 172, the normal 30 fps cap, all cloud passes but the last draw; an S22 is
+  *estimated* at 55 times that): from the ground 0.31 ms (17), over a full sky 0.35 (19), inside a deck at 2.5 km 0.38 (21), 5 km 0.28 (15), 9 and 30 km 0.35
+  (19), 500 km 0.13 (7), 2,000 km 0.08 (5). Without the cap the same work reads 1.6 times as long: compare only capped runs with capped runs. In PC Chrome
+  nearly every dispatch is under 5 ms, some 3 of them the measuring. Memory 64 MB of images, some 84 in the browser with the noises it does not
+  load otherwise.
 - **Not there**: storms and cyclones as such (a thunderstorm is a tall cumulus), rain, fog, lightning.
 - **Known faults of the look**: scattered small cumuli are missing or stand in clumps (the desktop's come from its 3D lobes on columns just short of the
   edge; raising the margin instead fills whole decks), and inside a deck's top the picture is paler and softer than the desktop's.
