@@ -57,7 +57,7 @@ void main()
     if (rho > 4.6 || part < 1e-4) discard;
 
     // Billows: read on the side toward the eye, round the axis and along the trail as it was laid, at two sizes that follow its radius.
-    float bil = puff ? h.z : mix(h.z, h.w, u) * smoothstep(0.3, 0.8, sa), n = 0.5;   // (end-on the lumps along it would only be stripes)
+    float bil = puff ? h.x : mix(h.x, h.y, u) * smoothstep(0.3, 0.8, sa), n = 0.5;   // (end-on the lumps along it would only be stripes)
     float R = 1.35, dep = sqrt(max(R * R - rho * rho, 0.0));
     vec3  front = off / s - across * dep;           // that side's point (radii from the axis)
     if (bil > 0.01) {
@@ -73,20 +73,6 @@ void main()
         rho *= 1.0 + bil * 0.9 * (0.5 - n);         // its outline
     }
     float prof = exp(-0.5 * rho * rho);
-    float hol = puff ? 0.0 : mix(h.x, h.y, u);
-    if (hol > 0.01) {                               // gas that runs outward all at one speed: a shell, bright where it is seen edge-on
-        float q = rho * (1.0 / 1.6);
-        prof = mix(prof, 1.25 * (1.0 - smoothstep(0.86, 1.14, q)) * (0.42 + 0.95 * smoothstep(0.4, 1.0, q)), hol);
-        float st = mix(pieces[vPiece].q1.z, pieces[vPiece].q1.w, u);
-        if (st > 0.01 && b.w > 0.5) {               // where the engines' plumes meet: sheets, seen on the near and the far side
-            vec3  c2 = cross(ax, b.xyz), o = off / s;
-            float dp = sqrt(max(1.21 - rho * rho, 0.0));
-            vec3  f0 = o - across * dp, f1 = o + across * dp;
-            float a0 = cos(0.5 * b.w * atan(dot(f0, c2), dot(f0, b.xyz))), a1 = cos(0.5 * b.w * atan(dot(f1, c2), dot(f1, b.xyz)));
-            a0 *= a0, a1 *= a1, a0 *= a0 * a0, a1 *= a1 * a1; // (^6: a mean of 0.31)
-            prof *= mix(1.0, 0.45 + 0.9 * (a0 + a1), st);
-        }
-    }
     float mid = puff ? k.x / (6.2831853 * s * s) : mix(k.x, k.y, u) / (2.5066283 * s * sa);   // through the middle
     float tau = mid * prof * part;
     float cut = 0.7071 * sa / s;

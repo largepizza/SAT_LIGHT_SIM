@@ -158,7 +158,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
         const PhoneTrail::Parcel *of;
         double area = 0.0, len = 0.0; // of the piece before it
         glm::vec4 light, round;       // Piece::c0, i0
-        double thin = 1.0, flat = 1.0, hollow = 0.0, streak = 0.0, billow = 0.0;
+        double thin = 1.0, flat = 1.0, streak = 0.0, billow = 0.0;
         glm::dvec3 rel;
     };
     static std::vector<PhoneTrail::State> ps;
@@ -248,6 +248,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
     const auto reachOf = [](double x) { return glm::clamp(std::sqrt(2.0 * std::log(std::max(x, 1.01))), 1.0, 4.4); };
 
     std::sort(p.views.begin(), p.views.end(), [](const PhonePlumes::View &a, const PhonePlumes::View &b) { return a.range < b.range; });
+    constexpr double kStreakShare = 0.4;
     static const double kShare[4] = {0.4, 0.45, 0.5, 1.0}; // of what the nearer ones left
     const size_t nv = p.views.size();
     size_t shown = 0; // launches with a piece on the picture: the nearest four of them
@@ -285,8 +286,6 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                     const double was = k.cond;
                     lit(k);
                     k.thin = was > 0.0 ? k.cond / was : 1.0;
-                    k.hollow = ss(55000.0, 75000.0, h) * ss(1200.0, 3000.0, k.sig) * std::max(0.6 * ss(0.3, 2.0, k.sweep), 0.9 * ss(90000.0, 140000.0, h)) *
-                               (1.0 - ss(60.0, 240.0, k.age));
                     k.streak = ascentVac ? ss(95000.0, 140000.0, h) * (1.0 - ss(0.35 * (double)launchStreakLengthS, streakEnd, k.age)) * std::min(1.0, (double)launchStreakBright) * ss(2.0, 7.0, k.sig / (texel * glm::length(k.rel))) : 0.0;
                     k.billow = 0.6 * (double)launchPlumeBillows * (1.0 - ss(45000.0, 90000.0, h)) * ss(0.2, 2.0, k.age) * ss(2.0, 7.0, k.sig / (texel * glm::length(k.rel))); // (too fine for the picture: none)
                 }
@@ -302,7 +301,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                         return A / std::max(L, 1.0);
                     };
                     PhonePlumes::Piece q{};
-                    const double la = lam(i - 1) * a.thin, lb = lam(i) * b.thin;
+                    const double la = lam(i - 1) * a.thin * (1.0 - kStreakShare * a.streak), lb = lam(i) * b.thin * (1.0 - kStreakShare * b.streak);
                     // (never thinner on the picture than most of a texel: the same cross-section, wider)
                     const double sa = std::max(a.sig, 0.7 * texel * glm::length(a.rel)), sb = std::max(b.sig, 0.7 * texel * glm::length(b.rel));
                     q.p0 = glm::vec4(glm::vec3(toEnu(a.rel)), (float)sa), q.p1 = glm::vec4(glm::vec3(toEnu(b.rel)), (float)sb);
@@ -311,9 +310,8 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                     const glm::dvec3 ax = (b.c - a.c) / b.len;
                     glm::dvec3 side = glm::cross(ax, a.c);
                     side = glm::length(side) > 1e-3 * glm::length(a.c) ? glm::normalize(side) : east;
-                    q.b = glm::vec4(glm::vec3(toEnu(side)), a.streak + b.streak > 0.01 ? (float)w.streaks : 0.0f);
-                    q.h = glm::vec4((float)a.hollow, (float)b.hollow, (float)a.billow, (float)b.billow);
-                    q.q1.z = (float)a.streak, q.q1.w = (float)b.streak;
+                    q.b = glm::vec4(glm::vec3(toEnu(side)), 0.0f);
+                    q.h = glm::vec4((float)a.billow, (float)b.billow, 0.0f, 0.0f);
                     // (end-on the column is the piece's length: seen from there it reaches further out)
                     const glm::dvec3 view = glm::normalize(a.rel + b.rel);
                     const double sine = std::max(glm::length(glm::cross(view, ax)), 0.05);
@@ -323,7 +321,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                     const double xa = fs * la / (2.5 * sa * sine) / least(a), xb = fs * lb / (2.5 * sb * sine) / least(b);
                     if (std::max(xa, xb) < 1.0)
                         continue;
-                    const double ra = std::max(reachOf(xa), a.hollow > 0.02 ? 2.0 : 0.0), rb = std::max(reachOf(xb), b.hollow > 0.02 ? 2.0 : 0.0);
+                    const double ra = reachOf(xa), rb = reachOf(xb);
                     Got g;
                     if (!place(q, ra, rb, g))
                         continue;
@@ -334,6 +332,38 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                     q.k.x *= shorter, q.k.y *= shorter;
                     q.flat = glm::vec4(glm::vec3(U), (float)flat);
                     out.push_back(q), got.push_back(g);
+                }
+                // The streaks where the engines' plumes meet: threads round the bell, each with its share (launchFillVisuals' numbers).
+                const auto side = [&](size_t i, int k) {
+                    const glm::dvec3 ax = glm::normalize(kn[std::min(i + 1, kn.size() - 1)].c - kn[i > first ? i - 1 : i].c + glm::dvec3(1e-3, 0, 0));
+                    glm::dvec3 r1 = glm::cross(ax, glm::normalize(kn[i].c));
+                    r1 = glm::length(r1) > 1e-6 ? glm::normalize(r1) : glm::dvec3(1, 0, 0);
+                    const double ang = glm::two_pi<double>() * (launch::hash01(w.seed, 41, 2) + (k + 0.5) / w.streaks);
+                    return kn[i].rel + (1.0 + 0.8 * launch::hash01(w.seed, 42 + (uint64_t)k, 3)) * (double)launchStreakSpread * kn[i].sig *
+                                           (std::cos(ang) * r1 + std::sin(ang) * glm::cross(ax, r1));
+                };
+                const auto thread = [&](const Knot &k) { return std::max(0.1 * k.sig * (1.0 + 3.0 * (double)launchStreakDiffusion * k.age / std::max((double)launchStreakLengthS, 1.0)), 60.0); };
+                for (size_t i = first + 1; i < kn.size(); ++i)
+                {
+                    const Knot &a = kn[i - 1], &b = kn[i];
+                    if (!(a.streak + b.streak > 0.02) || !(b.area > 1.0) || !(b.len > 0.5))
+                        continue;
+                    for (int k = 0; k < w.streaks; ++k)
+                    {
+                        const glm::dvec3 A = side(i - 1, k), B = side(i, k);
+                        const double len = std::max(glm::length(B - A), 1.0), each = kStreakShare * b.area / (len * w.streaks);
+                        const double sa = std::max(thread(a), 0.7 * texel * glm::length(A)), sb = std::max(thread(b), 0.7 * texel * glm::length(B));
+                        PhonePlumes::Piece q{};
+                        q.p0 = glm::vec4(glm::vec3(toEnu(A)), (float)sa), q.p1 = glm::vec4(glm::vec3(toEnu(B)), (float)sb);
+                        q.c0 = a.light, q.c1 = b.light, q.i0 = a.round, q.i1 = b.round;
+                        q.k = glm::vec4((float)(each * a.streak * a.thin), (float)(each * b.streak * b.thin), 0.0f, 0.0f);
+                        q.b = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+                        q.flat = glm::vec4(0.0f, 0.0f, 1.0f, 1.0f);
+                        const double xa = q.k.x / (2.5 * sa) / least(a), xb = q.k.y / (2.5 * sb) / least(b);
+                        Got g;
+                        if (std::max(xa, xb) > 1.0 && place(q, reachOf(xa), reachOf(xb), g))
+                            out.push_back(q), got.push_back(g);
+                    }
                 }
                 kn.resize(first);
             };
@@ -471,7 +501,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                 q.b = glm::vec4(1.0f, 0.0f, 0.0f, -1.0f);
                 q.flat = glm::vec4(0.0f, 0.0f, 1.0f, 1.0f);
                 const float bil = (float)((double)launchPlumeBillows * (P.turb ? 1.4 : 1.0));
-                q.h = glm::vec4(0.0f, 0.0f, bil, bil);
+                q.h = glm::vec4(bil, bil, 0.0f, 0.0f);
                 Got g;
                 const double r = reachOf(x);
                 if (place(q, r, r, g))
