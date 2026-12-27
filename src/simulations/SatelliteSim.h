@@ -4800,6 +4800,7 @@ private:
     // The generated meteors per (shower, band, time bin), kept while the eye stays within 30 km of where they were
     // generated: each frame generates only the bins that have just begun (a bin is 2 s for the faint bands).
     std::unordered_map<uint64_t, std::vector<meteors::Meteor>> meteorBinCache_;
+    std::shared_ptr<const meteors::Cells> meteorCells_[meteors::kBands]; // per band, for meteorCacheEye_
     glm::dvec3 meteorCacheEye_{0.0};
     glm::dvec3 meteorPrevEye_{0.0};       // last frame's eye (ECEF): the faint bands wait while it outruns the cache
     double meteorCacheGain_[2] = {-1.0, -1.0};
