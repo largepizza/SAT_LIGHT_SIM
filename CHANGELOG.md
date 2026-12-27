@@ -4,6 +4,7 @@
 
 ### Added
 
+- **The line between day and night is smooth from high orbit** on a phone and in Potato: it had saw teeth as large as a country.
 - **A phone's own interface** (browser): the sky has the whole screen, with a slim time bar and a menu button that fade away.
   One sheet slides up for places, time, view, constellations and the selected satellite; Settings, Missions and the other
   windows open full screen with a back button. A stick and climb buttons for flying, shown when you want them. Portrait and

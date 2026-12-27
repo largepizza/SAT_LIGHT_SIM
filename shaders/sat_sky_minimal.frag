@@ -197,6 +197,10 @@ void main() {
         vec2  uv = posToUV(p.x * enuX + p.y * enuY + p.z * enuZ);
         float mu = dot(up, sunN);                                   // the local Sun: the terminator is where it is
         vec4  sunL = tabRow(1, mu);
+        // What A and S are stored over (potatoAirMu, in this shader's own numbers: its size has a limit).
+        float hA    = min(18000.0, 0.5 * h), cA = c2 - hA * (2.0 * R_EARTH + hA);
+        vec3  shape = tabRow(2, dot(normalize(obsPos + dir * (cA / (sqrt(max(b * b - cA, 0.0)) - b))), sunN)).rgb;
+        A.rgb *= shape;
         vec3  surf;
         float water = texture(earthSpecTex, uv).r;
         // Close by, a shore blended here: the sampler's blend has 256 steps between two texels, teeth of 19 m along the coast.
@@ -209,7 +213,7 @@ void main() {
             // (one noise read is the waves)
             vec2 slope = potatoWave(texture(noiseTex, p.xy * kOceanWaveScale + pc.gmst * 0.15)) * (kOceanWaveSlope * exp(-tGround / 40000.0));
             vec3 sky   = max(tabRow(0, mu).rgb - tabRow(4, mu).rgb * clamp(mu * 1.5, 0.0, 1.0), vec3(0.0));
-            surf = potatoSea(up, dir, sunN, sunL.rgb, sky, mu, u, v, slope, kOceanS2);
+            surf = potatoSea(up, dir, sunN, sunL.rgb, sky, shape, mu, u, v, slope, kOceanS2);
         } else {
             // The cities are the night map alone, at every height (2026-11-21, issue_20261121_160405 shot 10: the tiled
             // city detail textures that were blended in within 300 km drew each lit texel of the map as a 20-km square
@@ -234,7 +238,7 @@ void main() {
     } else {
         // ── Sky ────────────────────────────────────────────────────────────────
         float zTop = potatoSkyTop(h, limbZ, R_ATMOS);
-        vec3  sky  = tabBlock(0, kPotatoSkyN, u, potatoVOfAB(dir.z - limbZ, zTop - dir.z)).rgb;
+        vec3  sky  = tabSky(u, potatoVOfAB(dir.z - limbZ, zTop - dir.z)).rgb;
         color = sky;
 
         color += potatoSun(dir, sunN);

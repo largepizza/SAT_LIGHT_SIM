@@ -483,11 +483,21 @@ RGBA16F picture baked with the full sky's own air (single and multiple scatterin
 exposure, white balance and AgX, so a cheap shader only looks colours up. Its `airMarch` is kept in step with `sky_ap.comp`, its
 `finish()` with `sat_sky.frag`'s tonemap block. It sits at binding 15 of the sky's set (the city detail map for every other sky). Columns: the azimuth from the Sun. Row blocks: the
 sky (display colours, alpha = how much Milky Way it leaves), the air in front of the ground (light and transmittance, linear), the flat sea,
-the light on the ground by the LOCAL Sun's height (row 0 all of it, 1 the Sun on the sea's glint, 2 free, 3 the Moon and the night,
+the light on the ground by the LOCAL Sun's height (row 0 all of it, 1 the Sun on the sea's glint, 2 what the other blocks are divided by (below), 3 the Moon and the night,
 4 the Sun's own part of row 0, so that a shader with slopes can swap it for its own), the flat cloud deck's light (16 rows under the Sun,
 16 under the Moon, by the local height and the angle to it), and header texels (Sun disc, glare, Moon, night light, exposure).
 Rows crowd towards the horizon on both sides of it (`potatoVOfAB`). `include/potato_draw.glsl` holds what both readers draw:
 the lookups, the sea with its glint, the Sun, the Moon, the flare.
+- **The terminator is not the grid's** (2026-12-27; user on a phone: "from high orbit, the atmosphere shader shows blockiness on the terminator line"). The
+  air's light in front of the ground (block A) falls by a factor of thousands within the 8 deg of `atmosTermWidth`, and from high up that line crosses a grid of
+  azimuth x distance whose texels are 4-5 deg of the Earth: read bilinearly it was a row of saw teeth, one a column, as large as France. What showed it: a grid of
+  the texels drawn over the picture (the teeth sit on the columns), the air alone (all of the teeth), the surface alone (none), a cubic read (still there: the
+  texels miss the edge), a table 8x finer each way (gone). So A and S are stored over a **shape** in the local Sun's height, and the readers multiply it
+  back with their own pixel's (row 2: `airShape` = six heights of a column of air). Only a slowly changing quotient is
+  interpolated. The height is that of the air which gives the light, not of the ground: `potatoAirMu` (18 km up on the ray). With ONE height in `airShape` the quotient's blue ran away below the horizon and red and yellow patches stood along the line.
+  **Every reader of the blocks needs the factor** (`phone_cloud_march.comp`'s haze too), and a bake and its readers must compute the same height.
+  The sky's rows, which are screen colours, hold **roots** (`tabSky`): between the last bright column of the limb and the first dark one a thin blue arc ran on into
+  the night, now half as bright. A shape over them as well drew stripes above the horizon from 12 km (linear reads of the shape's own row against its exact value in the bake).
 - **It bakes when something moved**, not every frame: `recordPotatoTable` keys every input by the step of it that shows (~0.2% of
   light; the Sun 0.01-0.03 deg). `state` -> `potato_table.bakes` / `.cause` (the key's index that moved most) say how often and why. A new input
   of the bake needs its line in the key, or the table goes stale. A log quantity goes in as its log: the exposure divided by a step

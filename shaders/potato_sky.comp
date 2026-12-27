@@ -306,6 +306,29 @@ vec3 sunAt(float mu, float h)
 vec3 skyLight(float mu, float h) { return cv2GroundSkyAt(mu, h) * (0.4 / 3.2) * cloud.terrainErosion.w; }
 float discVis(float mu) { return smoothstep(-0.0046, 0.0046, mu) * smoothstep(-0.03, 0.02, mu); }
 
+// What the A and S blocks are divided by, and the skies multiply back with their pixel's own Sun (row 2 of L): the light of a
+// column of air straight below under a Sun of that zenith cosine. From high up the terminator (the gate of
+// cloud.atmosTermWidth, 8 deg wide, over an exponential) crosses the blocks at a slant, whose texels are 4 - 5 deg of the
+// ground there: read between them it was a staircase of diamonds, up to 3 stops off. Six heights: below the horizon the light
+// comes from ever higher up, and with one height the quotient's hue jumped (red patches). The airglow keeps the quotient
+// even by night, the floor is well under the darkest tone.
+vec3 airShape(float mu)
+{
+    const float hE[7] = float[7](0.0, 5000.0, 12000.0, 21000.0, 32000.0, 46000.0, 64000.0);
+    float w = mix(1.0, smoothstep(-max(1e-4, cloud.atmosTermWidth), max(1e-4, cloud.atmosTermWidth), mu), gSpace * clamp(cloud.atmosTermStrength, 0.0, 1.0));
+    vec3  s = vec3(sqrt(max(1.0 - mu * mu, 0.0)), 0.0, mu), L = vec3(0.0);
+    [[dont_unroll]] for (int i = 0; i < 6; ++i) {
+        float hS = 0.5 * (hE[i] + hE[i + 1]), dR = exp(-hS / H_R) * (hE[i + 1] - hE[i]);
+        vec3  p  = vec3(0.0, 0.0, R_EARTH + hS);
+        vec2  c  = sunPathCols(p, s);
+        L += exp(-gBR * (H_R * exp(-hS / H_R))) * gBR * dR
+           * (SUN_INTENSITY * w * exp(-min(gBR * c.x + gBM * 1.1 * c.y + atmOzoneTau(p, s), vec3(80.0))) + cv2SkyPsiAt(mu, hS));
+    }
+    vec3  g = kAirglowGreenColor * (cloud.airglowGreenGain * kAirglowGreenHalfWidthM) + kAirglowSodiumColor * (cloud.airglowSodiumGain * kAirglowSodiumHalfWidthM);
+    L += g * (mix(1.0, cloud.skyGlareVisibility, gSpace) * kAirglowScale * cloud.airglowGain * (1.0 - clamp((mu + 0.15) / 0.3, 0.0, 1.0)));
+    return gWb * L + 1.5e-4;
+}
+
 // The sea's state (sat_sky.frag oceanSeaState without the cyclones).
 float seaStateAt(vec3 dE)
 {
@@ -415,7 +438,7 @@ void main()
         float z  = mix(gLimbZ, potatoSkyTop(h, gLimbZ, R_ATMOS), s);
         z = max(z, gLimbZ + max(1e-5, abs(gLimbZ) * 2e-5));
         vec3  rd = vec3(dH * sqrt(max(1.0 - z * z, 0.0)), z);
-        imageStore(potatoImg, px, vec4(finish(airMarch(ro, rd, 1e12, false, true), ro, rd), milkyWayK(ro, rd)));
+        imageStore(potatoImg, px, vec4(sqrt(finish(airMarch(ro, rd, 1e12, false, true), ro, rd)), milkyWayK(ro, rd)));
         return;
     }
     if (px.y < kPotatoRowL) {                                // the ground: the air in front of it, and the sea there
@@ -425,9 +448,10 @@ void main()
         float t  = mix(h, tH * 0.9999, potatoSOfV(float((px.y - kPotatoRowA) - part * kPotatoGndN) / float(kPotatoGndN - 1)));
         float z  = clamp(-(h * (2.0 * R_EARTH + h) + t * t) / (2.0 * ro.z * t), -1.0, 0.0);
         vec3  rd = vec3(dH * sqrt(max(1.0 - z * z, 0.0)), z);
-        if (part == 2) { imageStore(potatoImg, px, vec4(gWb * seaAt(ro + rd * t, rd), 1.0)); return; }
+        vec3  sh = gWb / airShape(potatoAirMu(rd, h, sunDir));
+        if (part == 2) { imageStore(potatoImg, px, vec4(sh * seaAt(ro + rd * t, rd), 1.0)); return; }
         Air   a  = airMarch(ro, rd, t, true, true);
-        imageStore(potatoImg, px, vec4(gWb * (a.L + a.city + a.ag + (gSpace > 0.0 ? airglowRed(ro, rd, t) : vec3(0.0))), 1.0 - exp(-a.odR / 5000.0)));
+        imageStore(potatoImg, px, vec4(sh * (a.L + a.city + a.ag + (gSpace > 0.0 ? airglowRed(ro, rd, t) : vec3(0.0))), 1.0 - exp(-a.odR / 5000.0)));
         imageStore(potatoImg, px + ivec2(0, kPotatoGndN), vec4(a.T, 1.0));
         return;
     }
@@ -444,8 +468,8 @@ void main()
                      expo * 0.12 * (1.0 - smoothstep(-0.105, 0.02, mu)));
         } else if (row == 1) {   // the Sun's light on the sea's glint; w the orbit's grade there
             o = vec4(gWb * sunAt(max(mu, 0.0), 0.0) * discVis(mu), smoothstep(-0.10, 0.05, mu));
-        } else if (row == 2) {
-            return;
+        } else if (row == 2) {   // what the A and S blocks are divided by
+            o = vec4(airShape(mu), 1.0);
         } else if (row == 4) {   // the Sun's own part of row 0: x its albedo x sat_sky.frag's sunLit
             vec3  T = sunAt(max(mu, 0.0), 0.0);
             o = vec4(gWb * T * (discVis(mu) / max(max(T.r, max(T.g, T.b)), 0.001)), 1.0);
