@@ -26,6 +26,7 @@ struct LayPC // phone_plume_lay.frag
 {
     glm::vec4 tone, ev[3];
     float expo, wide, high, sky;
+    float thins, pad[3];
 };
 
 double mixd(double a, double b, double f) { return a + (b - a) * f; }
@@ -159,6 +160,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
         double area = 0.0, len = 0.0; // of the piece before it
         glm::vec4 light, round;       // Piece::c0, i0
         double thin = 1.0, flat = 1.0, old = 0.0, streak = 0.0, billow = 0.0;
+        glm::vec3 steam, blue;        // the pad's cloud by day: the sunlight on it, grey; the sky's
         glm::dvec3 rel;
     };
     static std::vector<PhoneTrail::State> ps;
@@ -167,6 +169,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
     std::vector<PhonePlumes::Piece> &out = p.pieces;
     struct Got { float cover; bool wide; };
     static std::vector<Got> got;
+    static std::vector<std::pair<glm::vec3, glm::vec3>> steam; // of the puffs: Knot::steam, blue
     got.clear();
 
     // The light on a knot: the Sun through the air and the ozone, the ice's colour and phase, the blue sky's, the engines' (as
@@ -186,11 +189,15 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
         icePhase(iceRadiusUm(h), glm::dot(dir, sun), ph, ice);
         const double vac = (1.0 - dayness) * ss(70000.0, 130000.0, h);
         const double seen = std::pow(10.0, -0.4 * std::min(atmExtinctionMag(eye, dir, range, kExt), 30.0));
-        const glm::dvec3 tint = glm::dvec3(k.of->tint) * ((double)k.of->albedo * mixd(k.of->turb ? 0.5 : 1.0, k.of->ground ? 1.5 : 1.2, dayness)); // (by eye, beside the PC's)
+        const glm::dvec3 tint = glm::dvec3(k.of->tint) * ((double)k.of->albedo * mixd(k.of->turb ? 0.5 : 1.0, k.of->ground ? 1.5 : 1.5 - 0.3 * ss(3000.0, 12000.0, h), dayness)); // (by eye, beside the PC's)
         const glm::dvec3 S = tr * ice * tint * (night * (1.0 + (mixd(kVacNightBoost, 1.35, k.old * ss(160.0, 690.0, k.age)) - 1.0) * vac) * shade * (double)launchPlumeBright * seen);
         k.light = glm::vec4(glm::vec3(S * (ph / unit)), (float)(unit / ph));
         const double amb = ss(-0.1, 0.25, cz) * std::exp(-std::max(h, 0.0) / 15000.0);
         glm::dvec3 I = glm::dvec3(0.62, 0.78, 1.0) * tint * (unit * amb * 0.18 * (double)launchPlumeBright);
+        k.steam = glm::vec3(tr * glm::dvec3(k.of->tint) * ((double)k.of->albedo * night * shade * (double)launchPlumeBright * seen));
+        k.blue = glm::vec3(I * (seen / 1.5));
+        if (k.of->ground)
+            I *= 1.0 - dayness;       // (in blue)
         const glm::dvec3 q = toEnu(k.rel);
         for (uint32_t i = 0; i < engineLightCount; ++i)
         {
@@ -205,7 +212,9 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
         // The eye inside it: thinner round itself. High up at night, exhaust the Sun does not reach would only be a hole in the lit one behind it.
         k.cond *= mixd(0.1, 1.0, ss(1.3, 3.0, glm::length(k.rel + ((k.flat - 1.0) * glm::dot(k.rel, C / r)) * (C / r)) / k.sig)) *
                   mixd(1.0, 0.08 + 0.92 * ss(0.0, 0.1, shade * tr.y), (1.0 - dayness) * ss(25000.0, 50000.0, h));
-        k.round = glm::vec4(glm::vec3(I * seen), (float)glm::clamp(front, 0.0, 1.0));
+        // By day thin exhaust scatters as much of the sky toward the eye as it hides (cloud_march.comp's give-back); the pad's cloud has its own light.
+        const double back = k.of->ground ? 0.0 : 0.85 * (double)k.of->albedo * dayness, fr = glm::clamp(front, 0.0, 1.0);
+        k.round = glm::vec4(glm::vec3(I * seen), (float)(fr + (1.0 - fr) * back));
     };
 
     // Is a ball behind the Earth?
@@ -258,7 +267,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
         PhonePlumes::Trail &T = *w.trail;
         const PhoneTrail &tr = T.t;
         const size_t n = tr.parcels.size(), before = out.size();
-        const int most = nv == 1 ? 200 : (int)(kShare[shown] * (double)(PhonePlumes::kMost - before)), puffs = std::min(most * 3 / 10, 44);
+        const int most = nv == 1 ? 200 : (int)(kShare[shown] * (double)(PhonePlumes::kMost - before)), puffs = std::min((int)(most * mixd(0.3, 0.5, dayness)), (int)mixd(44.0, 80.0, dayness));
         const double gain = (double)launchPlumeGain * T.appear;
         ps.resize(n), ok.resize(n);
         for (size_t i = 0; i < n; ++i)
@@ -318,7 +327,7 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                     glm::dvec3 side = glm::cross(ax, a.c);
                     side = glm::length(side) > 1e-3 * glm::length(a.c) ? glm::normalize(side) : east;
                     q.b = glm::vec4(glm::vec3(toEnu(side)), 0.0f);
-                    q.h = glm::vec4((float)a.billow, (float)b.billow, 0.0f, 0.0f);
+                    q.h = glm::vec4((float)a.billow, (float)b.billow, 0.28f, (float)(0.7 * dayness * (1.0 - ss(3000.0, 12000.0, 0.5 * (glm::length(a.c) + glm::length(b.c)) - kR))));
                     // (end-on the column is the piece's length: seen from there it reaches further out)
                     const glm::dvec3 view = glm::normalize(a.rel + b.rel);
                     const double sine = std::max(glm::length(glm::cross(view, ax)), 0.05);
@@ -476,18 +485,25 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
             const int step = std::max(1, (tr.puffs + puffs - 1) / puffs);
             const int stepBurst = most < 50 ? 2 : 1; // (the staging's burst: 18 lobes)
             const size_t firstPuff = out.size();
+            steam.clear();
             int c = 0, cb = 0;
             for (size_t i = 0; i < n; ++i)
             {
                 const PhoneTrail::Parcel &P = tr.parcels[i];
-                if (P.stream >= 0 || (P.ground ? c++ % step : cb++ % stepBurst))
+                // (the pad's jets leave six at a time, each its own way: a share that is no third takes others of them each time, else one side is empty)
+                if (P.stream >= 0 || (P.ground ? (c + (step == 3 ? 0 : c / 6)) % step : cb % stepBurst))
+                {
+                    if (P.stream < 0)
+                        ++(P.ground ? c : cb);
                     continue;
+                }
+                ++(P.ground ? c : cb);
                 if (!ok[i])
                     continue;
                 const double age = w.tau - P.t0, wr = (double)ps[i].sig / std::max((double)P.len, 1.0);
                 const double more = std::exp2(glm::clamp(std::min(std::log2(std::max(wr, 1e-6) / 1.5), (age - 20.0) / 4.0), 0.0, 4.0));
                 const int m = P.ground ? step : stepBurst;
-                Knot k{at(i), ps[i].sig * std::pow((double)m, 0.12), ps[i].cond, 0.0, age, 0.0, &P};
+                Knot k{at(i), ps[i].sig * std::pow((double)m, P.ground ? mixd(0.12, 0.2, dayness) : 0.12), ps[i].cond, 0.0, age, 0.0, &P};
                 k.rel = k.c - eye;
                 double area = P.area * k.cond * gain * more * m * (P.turb ? (double)launchStagingCloud : P.ground ? (double)launchGroundCloudGain : 1.0);
                 const double s = std::max(k.sig, 0.7 * texel * glm::length(k.rel));
@@ -507,12 +523,15 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                 q.k = glm::vec4((float)area, (float)area, (float)seed, (float)seed);
                 q.b = glm::vec4(1.0f, 0.0f, 0.0f, -1.0f);
                 q.flat = glm::vec4(0.0f, 0.0f, 1.0f, 1.0f);
-                const float bil = (float)((double)launchPlumeBillows * (P.turb ? 1.4 : 1.0));
-                q.h = glm::vec4(bil, bil, 0.0f, 0.0f);
+                const float bil = (float)((double)launchPlumeBillows * (P.turb ? 1.4 : P.ground ? mixd(1.0, 0.8, dayness) : 1.0));
+                q.h = glm::vec4(bil, bil, P.ground ? (float)mixd(0.28, 0.9, dayness) : 0.28f, P.ground ? (float)(0.8 * dayness) : 0.0f);
                 Got g;
                 const double r = reachOf(x);
                 if (place(q, r, r, g))
+                {
                     out.push_back(q), got.push_back(g);
+                    steam.push_back({P.ground ? k.steam : glm::vec3(0.0f), k.blue});
+                }
             }
             // The cloud's own shadow: what of the others stands between a puff and the Sun, and above it. (44^2 at most.)
             const glm::vec3 sunL(toEnu(sun));
@@ -535,6 +554,19 @@ void SatelliteSim::phonePlumesPlan(const VulkanContext &ctx)
                 const float fs = 0.2f + 0.8f * std::exp(-0.25f * tSun), fu = 0.5f + 0.5f * std::exp(-0.15f * tUp);
                 q.c0 = q.c1 = glm::vec4(glm::vec3(q.c0) * fs, q.c0.w);
                 q.i0 = q.i1 = glm::vec4(glm::vec3(q.i0) * fu, q.i0.w);
+                // The pad's cloud by day, as plume_brick.comp lights it: grey droplets, the sunlit ground's light on their shaded side, the sky's.
+                const auto &[S, B] = steam[i - firstPuff];
+                if (dayness > 0.0 && S.x > 0.0f)
+                {
+                    const float c = glm::dot(glm::normalize(glm::vec3(q.p0)), sunL), own = q.k.x / (6.2832f * q.p0.w * q.p0.w);
+                    const float hg = 0.45f * 0.36f / std::pow(1.64f - 1.6f * c, 1.5f) * 0.0795775f + 0.55f * 0.0795775f;
+                    const float ms = 1.0f - std::exp(-0.8f * (tSun + own));
+                    const float t = 2.0f * (1.0f - std::exp(-0.5f * tSun)); // (what one sees of it is its lit skin, not its middle)
+                    const glm::vec3 L = S * glm::vec3(0.8f, 0.79f, 0.9f) * (hg * std::exp(-t) + ms * (0.17f * std::exp(-0.45f * t) + 0.06f * std::exp(-0.1f * t)) +
+                                                                       glm::vec3(1.0f, 0.96f, 0.9f) * (0.055f * std::max(sunL.z, 0.0f))) +
+                                        B * (0.32f * fu);
+                    q.c0 = q.c1 = glm::mix(q.c0, glm::vec4(L, 0.0f), (float)dayness);
+                }
             }
             const size_t made = out.size() - before;
             p.views[v].knots = (int)made;
@@ -938,6 +970,7 @@ void SatelliteSim::drawPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx)
     }
     pc.ev[0] = p.ev[0], pc.ev[1] = p.ev[1], pc.ev[2] = p.ev[2];
     pc.sky = skyTaaUsedThisFrame && skyTaaHistColorView[0] ? 1.0f : -(float)mixd(0.004, 0.35, glm::clamp(((double)sunDirENU.w + 0.1) / 0.3, 0.0, 1.0));
+    pc.thins = (float)mixd(0.6, 1.0, glm::clamp(((double)sunDirENU.w + 0.1) / 0.3, 0.0, 1.0));
     pc.wide = std::floor(T.size.width * p.wideScale) / (float)T.size.width; // (both sides of it are cut alike, to a texel)
     pc.high = std::floor(T.size.height * p.wideScale) / (float)T.size.height;
     const VkViewport vp{0.0f, 0.0f, (float)ctx.swapExtent.width, (float)ctx.swapExtent.height, 0.0f, 1.0f};

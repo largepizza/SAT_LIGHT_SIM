@@ -918,13 +918,17 @@ those march each of up to 256 Gaussians through every pixel, in one long indirec
   piece's own shadow and what light scattered often adds. The balls of the pad's cloud shade one another (44 at most, each with each). High up at night, exhaust out of the Sun is thinned: it would only be a dark hole in the lit exhaust behind it.
 - **Laid over the sky before the tone curve, not after.** The sky's picture is display light already, so the layer turns the curve round (a 12-step table from the CPU), adds the plume's
   light to the sky's, and takes the difference. The curve of the plume's light alone lost everything faint in its foot: no wide dome, and what was left of it deep blue. Tested against the depth of the models. How much of the sky stays behind it depends on how much of that light comes from in front.
+- **By day it gives the sky back** (`dayness`; at dusk and by night nothing of this and the next line): what thin exhaust hides of a bright sky it scatters toward the eye again, 0.85 x its albedo, as
+  `cloud_march.comp` does. Without it a thick trail loses as much light as it adds: it faded out halfway down. Below 3 - 12 km its faint skirt is cut (`Piece::h.w`), a crisp edge.
+- **The pad's cloud by day has its own light** (`plume_brick.comp`'s): grey droplets, not the ice's colours (olive), nothing given back (blue holes), the sunlit ground's light, the sky's, and a Sun's shadow that
+  ends at an optical depth of 2, for one sees its skin. The factors are fitted to the PC's pictures at 14, 40 and 100 s, each over its own exposure. The jets leave six at a time, each its own way: every second one is one side of the cloud, so another half is taken each time.
 - **A submit for each of the two pictures** (`phoneSkyCut` before, between and after), one direct draw in each. Any number not finite in the list: no draw that frame.
 - **Off**: no pass, no memory, not in the warm-up lists. On: the shaders start then, "Loading the launch plumes" until they are there. Switched off, all is freed (`recordPhonePlumes`).
 - `state.satellites.plumes`: pieces, screens covered, each launch's share, `plan_ms`. `SATLIGHTSIM_PHONE_PLUMES=desktop` draws the desktop's plumes on a phone's Planetarium instead (a test; they need the
   volumetric clouds for the trail in the lower air).
-- **Cost** (native phone build, 2340x1080, 3070 Ti; whole frame, on less off, two pairs each): 0.12 / 0.14 ms a twilight launch from orbit, 0.20 / 0.12 the bell from 100 km, 0.17 / 0.16 a day launch at 5 km, 0.07 / 0.03 at the pad, 0.09 / 0.10 by day
+- **Cost** (native phone build, 2340x1080, 3070 Ti; whole frame, on less off, two pairs each): 0.12 / 0.14 ms a twilight launch from orbit, 0.20 / 0.12 the bell from 100 km, 0.17 / 0.16 a day launch at 5 km, at the pad by day 0.02 - 0.05 at 14 s, 0.10 / 0.11 at 40 s, 0.13 / 0.14 at 100 s, 0.09 / 0.10 by day
   from orbit. Times 55: 2 - 11 ms on the S22, an estimate, not measured there. Chrome as the S22: the two pictures 1 - 3.6 ms together, a single one at worst 5.1. CPU 0.2 - 0.6 ms a frame on the PC. Graphics memory about 10 MB, trails 2.5 - 6 MB.
-- **Weaker than on a PC**: the trail by day from the pad (40 s after lift-off it fades halfway down), the long thin bands to both sides at dusk (rounder here), no fibres.
+- **Weaker than on a PC**: the long thin bands to both sides at dusk (rounder here), the lumps of the pad's cloud (softer), no fibres.
 - **Potato** would need `launchFillVisuals` to list the launches there, the scene depth and the engine lights it leaves out.
 
 ## The ground
