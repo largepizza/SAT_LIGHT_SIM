@@ -559,6 +559,65 @@ phone never compiled; undo with `knockout -<name>`.
 - **The program's own work**: `fprof` reads the clock hundreds of times a frame, and in a browser each read is a call out of wasm; it is silent
   unless the page is traced or `gpu` / `perf` asks (`fprof::quiet`). Ambient voices start two at a time: a dozen at once in the first
   frame took every worker of the thread pool.
+- **The app's steps that ran more than they had to** (the S22's log of site_n11, 93 windows; what each is worth on the phone is not measured yet):
+  - *Launches* (4.0 ms a frame, 12 - 16 in the slow stretches): the landing ships were looked for three times a frame, and the sounds once, among all ~5300 live batches.
+    The walk now leaves a list of the ships that are out (`shipList`) and the liftoff times beside each other in memory (`liveTL`). Past 1 h/s the walk's window
+    is good for 0.4 days on a phone, 300 s before (`walkMargin`), so it is not made anew every few frames.
+  - *Streets*: their light's gain is solved four times a second at most while tiles stream in (it was solved for every tile that landed).
+  - *Meteors* (`meteorsFill`, 14 ms at worst in a time-lapse): every call of `meteors::generate` made the same list of 1-degree cells anew, and worked out the radiant's height
+    before a draw that is nearly always empty. The cells are kept until the eye has moved 30 km (`cellsInReach`), and the draw is held against the bin's largest possible rate
+    first. The same meteors to the last bit (59.7 million compared, on the desktop too): 4.0 - 4.3 ms to 0.8 from 60 km at 1 h/s, 3.1 to 0.3 from 300 km, on the PC.
+  - *Comets*: a tail is built on the worker; after a jump in time the comet is without it for some frames. In a steady time-lapse the last tail stays however far behind it is.
+    A Watch builds on the frame, because it frames the tail.
+  - *Refraction*: four tables a second at most, on two threads (one followed on the other while the eye rose, on half the cores).
+  - `kesslerFillDust` on a phone is not Kessler: it holds the meteors, the comets' heads and the re-entries, and those 15.8 ms were `meteorsFill`.
+
+### Handing a frame over
+
+In the S22's play of site_n11 `vkQueueSubmit` took 18 - 160 ms a frame: 58 % of it was waiting for the GPU, the rest 1.5 ms + 0.24 ms for every submit
+(93 windows of 10 s, correlation 0.87), and a frame has 18 - 163 of them, because short submits are what keeps the device ("Short dispatches"). On a PC with
+the page's thread slowed to a fifth, a submit's share went to: the news of its end 21 - 26 %, `queue.submit` itself 15 - 25 %, the encoder's three calls 10 - 13 %, buffer writes
+8 - 12 %, pipelines, groups, draws and dispatches 8 - 11 %, passes 6 - 8 %, the layer 9 - 12 %. Bind groups are kept already. Three changes, none of which joins or reorders a submit:
+
+- **One call for several submits** (`vkwgpu/stream.h`). A call out of the program costs a crossing, a look-up and its 64-bit numbers as BigInts. The layer now writes a frame's
+  commands into a list of 32-bit words and one JavaScript function plays them: 499 - 3154 calls a frame became 12 - 39. The first submit of a frame goes over
+  alone and at once, then two, then four together (`VKWGPU_HOLD`), so the GPU has work as early as before; each is still a `queue.submit` of its own. The dispatches' and
+  draws' numbers of those submits go in one `writeBuffer`. An upload that has to land between two submits hands over what stands before it first
+  (`settle`); whatever is let go while commands are recorded plays them first (`land`), since the list holds handles. Image copies, blits and other rare commands go through `webgpu.h` as before.
+- **The news of a finished submit** is written down by the page's own side at that moment (number, time, and when `main()` last slept and woke) and read once a frame
+  and while `main()` waits (`flight::collect`). It was a call into the program and a wake-up of `main()` for each. Every submit is still recorded.
+- **The clock** (`__wrap_clock_gettime`): `steady_clock` asks the page directly instead of through the system call's emulation.
+
+Old and new in turn within one page (`gpu old all` / `gpu old none`), RTX 3070 Ti, not slowed, ms a frame, middle of three:
+
+| View | own work | of it handing over | GPU |
+|---|---|---|---|
+| Los Angeles at dusk, 1 km, 10x | 6.99 to 4.91 | 3.51 to 1.49 | 7.44, 7.53 |
+| 300 km, 1 h/s | 12.13 to 7.02 | 5.08 to 1.77 | 15.04, 14.66 |
+| 77 km, 1x | 3.35 to 2.51 | 1.50 to 0.78 | 4.57, 4.72 |
+
+`env=VKWGPU_OLD=stream.news.clock` (any of them, or `all`) in the address is the way before, from the start. The log's 10-s line has "handing over" and "calls of the browser".
+
+The picture is the same: with the clock stopped and the exposure held (`exposure hold`), 8 frames each of new, old, new, old: Potato to the last bit; Planetarium and the desktop's page
+differ between old and new by as much as between two runs of one way (0.01 - 0.02 and 0.06 - 0.08 of 255 in the mean, 7 at most, their jitter). `visible_count` is equal in all.
+Compare it only when the launches' schedule is in (`walk_complete`): it grows by some satellites until then.
+
+**Mistakes keep their submit.** A test page's encoders are called `submit #n`, so the browser's own message about a mistake names it, and the log then lists its passes
+(`vkw_flight_say`); an exception inside `vkw_play` says the submit, the command and its place in the list. `gpu stand` puts one long submit into a frame to test the recorder:
+with 180 ms the old way and the new name the same one; with the page's thread held up for 700 ms after it, both name the submit that waited first and list the long one as not done.
+With the device destroyed while it ran (`then=lost`), both say THE DEVICE IS LOST with the oldest open submit's number and list every open one, the long one among them.
+A real loss by the driver was not tried.
+
+**A test page is slower than a visitor's**: `trace=` wrapped every call out of the program to name errors (the ones called hundreds of times a frame are left out now), and wrote a log
+line for every frame, which was a request to the test's server ten times a second (one line every two seconds now, with every frame's time in it). The page's thread, RTX 3070 Ti, ms a frame, the pages in turn (means of 2 - 4 windows of 90 frames):
+
+| View | public, old | public, new | test page, old | test page, new |
+|---|---|---|---|---|
+| Los Angeles at dusk, 1 km, 10x | 5.9 | 5.35 | 7.7 | 5.3 |
+| 77 km, 1x | 3.9 | 3.4 | 4.6 | 3.6 |
+
+Old and new in turn inside one public page (four windows of 3 s each, no compiler running): 300 km at 1 h/s 12.8 to 9.8, 1 km 5.65 to 4.95, 77 km 3.8 to 3.5.
+So a visitor gains 8 - 24 %; the rest of what the first table shows was the test page's own cost.
 
 ## What an S22's compiler gets wrong
 
