@@ -4885,6 +4885,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cloudMarchTargetsClear = false;
         }
     }
+    recordPhonePlumes(cmd, ctx);
     recordPhoneLights(cmd, ctx);
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 4);
 
@@ -10124,6 +10125,8 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         recordPlanetDiscs(cmd, pc);                  // the resolved discs (SatelliteSimPlanets.cpp)
     }
 
+    drawPhonePlumes(cmd, ctx); // (a phone's launches: over the sky and the stars, under the glare)
+
     // ── Pass 3.7: orbit lines and the reference circles (SatelliteSimOrbitLines.cpp; nothing while none is on) ──
     recordOrbitLines(cmd, ctx);
 
@@ -10423,6 +10426,7 @@ void SatelliteSim::cleanup(VkDevice device)
     destroyPhoneBeams(device);
     destroyPhoneLights(device);
     destroyPhoneFlames(device);
+    destroyPhonePlumes(device);
     vkDestroyPipelineLayout(device, cloudMarchPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, cloudMarchDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, cloudMarchDescLayout, nullptr);

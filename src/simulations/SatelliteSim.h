@@ -5737,6 +5737,18 @@ private:
         VmaAllocation mem = VK_NULL_HANDLE;
         void *mapped = nullptr;
     } phoneFlames_;
+    // The exhaust of the launches in view: tapered pieces of trail onto small pictures, those over the finished sky (SatelliteSimPhonePlumes.cpp).
+    void phonePlumesBegin();                                        // before the launches are listed
+    void phonePlumesPlan(const VulkanContext &ctx);                 // their pieces this frame, in the view
+    void recordPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx); // onto the small pictures, in a submit of its own
+    void drawPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx);  // over the stars, in the main pass
+    void createPhonePlumes(VulkanContext &ctx);
+    void createPhonePlumesNoise(VulkanContext &ctx);
+    void destroyPhonePlumes(VkDevice device);
+    nlohmann::json phonePlumesJson() const;
+    struct PhonePlumes;
+    struct PhonePlumesDelete { void operator()(PhonePlumes *p) const; };
+    std::unique_ptr<PhonePlumes, PhonePlumesDelete> phonePlumes_;
     // The engine lights at the scene depth's texels in place of the screen's (SatelliteSimPhoneLights.cpp).
     static bool phoneLightsWanted();   // SATLIGHTSIM_PHONE_LIGHTS=0: lightning.frag's pass, as on a desktop
     // The search for the models' glints (glare_find.comp) over the models' part of the screen (SatelliteSimPhoneGlints.cpp).
@@ -8107,7 +8119,10 @@ private:
     // built and drawn: not on Planetarium or Potato (2026-11-22, issue_20261121_160405: near a twilight launch the
     // plume pass was 9.9 ms of Planetarium's 13.5-ms frame). The rocket's point, its 3D model, its flame's Gaussians and
     // its engine light are drawn there: none of them reads the plume.
-    bool launchPlumesDrawn() const { return !lightSkyOn() && !cloudlessOn(); }
+    bool launchPlumesDrawn() const { return (!lightSkyOn() && !cloudlessOn()) || phonePlumesDesktop(); }
+    // A phone's own exhaust (SatelliteSimPhonePlumes.cpp), behind its switch: neither the parcels' Gaussians nor the bricks.
+    bool phonePlumesOn() const { return phoneProtoPlumes && phone::active() && cloudlessOn() && !lightSkyOn() && !phonePlumesDesktop() && launchPlumeGain > 0.0f; }
+    static bool phonePlumesDesktop(); // SATLIGHTSIM_PHONE_PLUMES=desktop (a test): the desktop's plumes on a phone's Planetarium
     // How a twilight launch is watched: from further back, for its sunlit exhaust, where one is drawn; else beside the pad.
     double twilightWatchS() const { return launchPlumesDrawn() || phoneProtoPlumes ? kWatchTwilightS : kWatchLiftoffS; }
     // Both cloud marches knocked out: a graphics mode without clouds (Planetarium, Potato), not the Performance tab's

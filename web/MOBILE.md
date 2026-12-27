@@ -819,6 +819,28 @@ mode's. In milliseconds of an RTX 3070 Ti: a piece of `sat_orbit_near` 0.037, of
 
 Low, Medium, High and Ultra dispatch the clouds' march indirectly (`cv2TileBuf`, `cv2RayBuf`), and no phone has been cured of that: a phone is not offered them ("Two modes").
 
+## Launch plumes (a prototype)
+
+`SatelliteSimPhonePlumes.cpp`, `phone_plume.vert/.frag`, `phone_plume_lay.frag`; behind `phoneProtoPlumes`, Planetarium only (`phonePlumesOn`). None of the desktop's plume passes runs:
+those march each of up to 256 Gaussians through every pixel, in one long indirect dispatch.
+
+- **The same exhaust as a PC's.** `buildParcels` makes a launch's parcels once on a worker (at most two at a time, none while time runs faster than x3600). `PhoneTrail`
+  keeps their paths at 36 ages, 0.5 - 0.7 MB a launch. A trail that is late eases in; one out of the list for 300 frames is dropped.
+- **Pieces, not Gaussians.** A burn is a chain of round columns between knots; neighbours share the knot, so there are no beads. Along a ray a column's optical depth has a
+  closed form (`erf` along, a Gaussian or a hollow shell across): one evaluation a pixel and piece, no march. The pad's cloud and the burst at staging are balls.
+- **How many**: `kMost` = 384 pieces a frame, shared by the nearest four launches on the picture. Knots are thinned by powers of two, by their width and size on the picture, and slide onto their
+  neighbours' middle before they go. A launch with more than its share gets longer pieces (`coarse`, up to x64), at once; it is never left out.
+- **How many pixels**: thin pieces go to a picture of the sky's size, wide ones to one of half that. Together at most `kMostTexels` = 1.8 million pixels are shaded; above it more pieces go to the
+  wide picture and that one shrinks, down to 0.3 of its width. A piece behind the Earth or fainter than a step of the screen is not drawn.
+- **Light, once a knot, on the CPU**: the Sun through air and ozone with the Earth's shadow, the ice's phase and colour by height, the sky, the engine lights. In the shader the
+  piece's own shadow and what light scattered often adds. High up at night, exhaust out of the Sun is thinned: it would only be a dark hole in the lit exhaust behind it.
+- **Laid over the sky** with the sky's own tone curve, tested against the depth of the models. How much of the sky stays behind it depends on how much of that light comes from in front.
+- **A submit of its own** (`phoneSkyCut` before and after), two render passes, two direct draws. Any number not finite in the list: no draw that frame.
+- **Off**: no pass, no memory, not in the warm-up lists. On: the shaders start then, "Loading the launch plumes" until they are there. Switched off, all is freed (`recordPhonePlumes`).
+- `state.satellites.plumes`: pieces, screens covered, each launch's share, `plan_ms`. `SATLIGHTSIM_PHONE_PLUMES=desktop` draws the desktop's plumes on a phone's Planetarium instead (a test; they need the
+  volumetric clouds for the trail in the lower air).
+- **Potato** would need `launchFillVisuals` to list the launches there, the scene depth and the engine lights it leaves out.
+
 ## The ground
 
 What the S22 showed on 2026-12-24 (Planetarium, 930 ms a frame): no sky, no ground, and a black rectangle over the top left 0.6 x 0.6 of
