@@ -5719,7 +5719,7 @@ private:
     // Prototypes: the View page's switches, off by default (settings phone.proto_*, env SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams+weather).
     // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
     bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false, phoneProtoWeather = false; // (the weather only with the clouds)
-    int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits
+    int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits; 4 every ray where it stands
     // The ones that do something: only they have a switch (1 plumes, 2 clouds, 4 beams, 8 weather), and with none there is no "Prototypes" on the View page.
     static constexpr uint32_t kPhoneProtoReady = 15u;
     void phoneProtoStart();          // after the settings load: the env, or all off where the last visit lost the graphics
@@ -5852,6 +5852,12 @@ private:
             bool ok = false;
         } level[5] = {{}, {.layer = 1}, {.layer = 2}, {.layer = 3}, {.layer = 4}}, next;
         int job = -1, piece = 0, spare = 5, calm = 99; // calm: frames since the view last moved
+        int still = 0;       // frames in which nothing moved at all, and what else that hangs on
+        float expo = 1.0f, expoWas = 1.0f;
+        bool stillWx = false;
+        int stillWhy = 0;    // what last ended it (state: 1 exposure, 2 the view, 3 no clouds yet, 4 the clock, 5 the storms, 6 clouds_motion) and by how many texels
+        float stillBy = 0.0f;
+        glm::dmat3 stillView{0.0}; // the view's axis and its up on the Earth, and the eye there
         bool moving = false, behind = false, blank = false; // behind: a map is missing or long out of date; blank: after a jump, the picture without a cloud is made
         double prevT = 0.0, prevDt = 0.0; // the last frame's moment and what it was after the one before
         bool shown = false;               // they have been in the picture since they were made

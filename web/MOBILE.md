@@ -515,9 +515,14 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **While the view moves** (over 0.9 march texels between two frames by turn or by flight, until 6 frames under 0.4: a slow device's steps are the large ones, so it is that
   device that saves) the march takes every fourth texel, rows two apart (`pclMarchedX`), another part each frame: each cell of each texel once in 16 frames. The resolve
   counts one of them in each of five rows, with a wide mean (a narrow one shows the pattern as dots in new sky) and holds the past to them by a third only (five that agree by
-  chance cut squares into broken cloud). Two submits of the march in place of five. After a jump of the view (60 texels) and in a view that stands every ray is taken again. Longer strides in place
+  chance cut squares into broken cloud). Two submits of the march in place of five. After a jump of the view (60 texels) and when it comes to rest every ray is taken again. Longer strides in place
   of fewer rays were worse at a tenth of the gain: another cover while the view moves. A 3070 Ti says little here: its march is as long as its longest ray (0.35 ms to 0.21).
-  `phone.clouds_motion` (a setting without a row): 1 fewer rays, 2 fewer submits; 3 as shipped, 0 the old way.
+  `phone.clouds_motion` (a setting without a row): 1 fewer rays, 2 fewer submits, 4 every ray in a view that stands; 3 as shipped, 0 the old way.
+- **Once the view stands** (`PhoneClouds::still`: 16 frames with every ray in which the eye moved by under 0.005 texels, the clock no faster than 1x, the exposure within 0.1 EV; the past is scaled by what it does change) the
+  march takes the same quarter, but the resolve has a path of its own (`stands()`): a texel changes by its own rays only, one in 16 frames, a running mean of at last eleven,
+  and never by its neighbours' mean, so nothing shows which were marched. The mean is some 160 frames long, and near clouds blow half a texel a frame:
+  each frame the past is read where the wind had it (`blown`, the same wind as `slide()` and the noises' anchors) with a sharp filter (`past()`;
+  a bilinear read each frame blurs). Any larger motion of the view, a hand holding the phone with the gyro on too, or a faster clock takes every ray, as before.
 - **The frames joined** (`phone_cloud_resolve.comp`): the past picture at the place its cloud had, by the cloud's distance, kept within the new samples' range.
   New sky at the edge of a turn starts from the mean of the rays round it.
 - **What they hide**: `phone_cloud_occl.comp` writes the two images every point of light already reads (`cloudMarchTargetA`'s alpha and `B`), so stars, satellites,
