@@ -136,7 +136,7 @@ void main()
             for (int k = 0; k < nT; ++k) {
                 int   j = idT[k];
                 float m = pstTower(j, p, zk, lat), H = pst.tc[j].w - pst.tb[j].w;
-                if (m > mT) { mT = m; zeta = zk; id = j; deep = smoothstep(0.05, 0.5, -lat / pst.ta[j].w); }
+                if (m > mT) { mT = m; zeta = zk; id = j; deep = smoothstep(-0.1, 0.25, -lat / pst.ta[j].w); }
                 // (how far to it at the soonest: beside it the way across, over and under it the way to its top or base)
                 float side = lat - kReach, gap = zk < 0.0 ? -zk * H / max(rate, 0.02) : (zk > 1.0 ? (zk - 1.0) * H / max(-rate, 0.02) : 0.0);
                 if (pst.te[j].x > 0.0 && zk < 0.05) {
@@ -221,13 +221,14 @@ void main()
                 // (under ten kilometres of storm: nothing of the Sun, little of the sky, the rest from the open country beside it)
                 od = 0.0;
                 float k = kRainLight * mix(1.2, 0.7, streak / 1.5);
-                aU = k * mix(0.05, 0.02, deep);
-                aL = k * mix(0.14, 0.04, deep);
+                aU = k * mix(0.05, 0.045, deep);
+                aL = k * mix(0.12, 0.085, deep);
                 grey = 0.5;
             }
             vec3  ph = lutPh(cosK, od);
             float hV = 1.0 - exp(-0.45 * (-log(max(T, 1e-3)) + 0.5 * sig * dt));
-            vec3  S  = cKey * (kind > 1.5 ? 0.0 : ph.x + ph.y * hV + fill) + mix(cUp, vec3(dot(cUp, vec3(0.2126, 0.7152, 0.0722))), grey) * aU + cDn * aL + nightL * (aU + 0.35 * aL) + cityL * (0.15 * aL);
+            vec3  S  = cKey * (kind > 1.5 ? 0.0 : (ph.x + ph.y * hV + fill) * (kind < 0.5 ? 1.0 - 0.9 * deep : 1.0)) + mix(cUp, vec3(dot(cUp, vec3(0.2126, 0.7152, 0.0722))), grey) * aU + cDn * aL + nightL * (aU + 0.35 * aL) + cityL * (0.15 * aL);
+            if (kind > 1.5 || deep > 0.0) S = mix(S, vec3(dot(S, vec3(0.2126, 0.7152, 0.0722))), kind > 1.5 ? 0.5 : 0.5 * deep);   // (grey: what comes there has been through the cloud many times)
             float tr = exp(-sig * dt), w = T * (1.0 - tr);
             L += S * w;
             tSum += t * w; hSum += p.z * w; wSum += w;

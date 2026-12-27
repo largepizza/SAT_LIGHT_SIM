@@ -571,7 +571,7 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   load otherwise.
 - **On the S22** (2026-12-27, before the moving view had its own march; off to on, 25% scale): still, ground 33.5 to 35.9 ms a frame, 2.5 km up 33.5 to 40.6, 500 km 33.6 to 39.7 - 42.8; turning
   15 degrees a second 2.5 km up 33.5 to 66.4 - 67.0 (GPU 34 to 63 - 65).
-- **Not there**: fog, the far curtains of ordinary rain and snow (at the eye they fall, "The rain"), a cyclone's arms; without the storms' switch a thunderstorm is a tall cumulus.
+- **Not there**: fog, a cyclone's arms; without the storms' switch a thunderstorm is a tall cumulus.
 - **A cloud hides a beam in front of it**: the beams' light (`phone_shafts.frag`) is in the background when the clouds are drawn over it, with no distance of its own. It needs an image
   for the light before the cloud (each shaft cut at the cloud's distance, `cloudB.x`, and added after `phone_cloud_draw.frag`): not made.
 - **Known faults of the look**: scattered small cumuli are missing or stand in clumps (the desktop's come from its 3D lobes on columns just short of the
@@ -618,8 +618,8 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **On the S22** (n23, a still view with every ray, clouds alone to clouds with storms, ms a frame): 9 km up 49 to 67 - 80, turning 50 to 59, close under one 40 to 84, where the storms' pass took 32 and
   the march 44 (143 times this PC's, not 55).
 - **What each is**: a tower a solid by a margin function (`pstTower`: the desktop's waist, head and rounding) with two reads of the billow noise as its lobes, stepped by its own
-  distance, at most 48 turns and four towers a ray; an anvil a flat capsule, thick over its storm and frayed at the edge, at most three a ray; rain a soft column
-  of falling streaks from the base to the ground; lightning up to four glows inside the towers, on the side the eye is on, on a real-time clock at the desktop's rate for each kind
+  distance, at most 48 turns and four towers a ray; an anvil a flat capsule, thick over its storm and frayed at the edge, at most three a ray; the rain under it is the
+  curtain of "The rain"; lightning up to four glows inside the towers, on the side the eye is on, on a real-time clock at the desktop's rate for each kind
   of storm (`kCv2KindRate`), none while the time stands: a draw of its own over the clouds' (`phone_storm_flash.frag`, by the joined clouds' distance, only while something flashes),
   for in the march it came late and in squares. No bolts; a flash within 45 km thunders ("The rain").
 - **The numbers**: `state` -> phone clouds -> `storms` (towers, anvils, flashes, the rectangle, submits) and `ms.storms`.
@@ -629,6 +629,13 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **How hard it rains at a point is one function** (`include/phone_rain.glsl`), and the far curtain (`phone_cloud_storm.comp`), the streaks and the sound all take it from
   there: `phoneRainStorms` for the towers' cores (`te.x`), `phoneRainMap` for the weather map's rain under ordinary raining clouds. 0..1, 60 x rate^1.5 mm/h, as
   the desktop's. A desktop reads its rain map and its lightning pass for this; a phone has neither (`cloudsV2Off()`), which is why it had been dry and silent.
+- **The curtain** under a storm (`phone_cloud_storm.comp`, kind 2) and under the raining clouds (a block of `phone_cloud_march.comp`: five places along the ray below 1,500 m, up to 40 km; where the
+  weather map is dry, which is most of the sky, a place is one read). Its depth is the desktop's (0.002 a metre at the full rate: a few km are opaque), in streaks along the fall. No Sun reaches it,
+  a twentieth of the sky's light and a tenth of the open country's.
+- **Under a storm all is dark** (`pstUnder`: how far a point stands under a tower's foot): the foot itself, the low clouds there, their rain, and the ground and the sea, which have no sky to show. The storms' shade
+  (`pstShade`) takes the Sun alone; with only that the sea shone and the clouds overhead were white over the rain.
+- A step of the storms' walk ends where the ray does: a whole step of rain on a ray that meets the sea after a few metres gave each ray a shade of its own, squares of 15 px.
+- By night the march's storms give way with the distance from high up, as its clouds do.
 - **The probe** (`phone_rain_probe.comp`, `recordPhoneRain`): one work group of one, in the clouds' part of the frame: the rate at the eye and the light a drop there has (sky, Sun
   through the cloud, city glow, a flash). The streaks read its buffer in the same frame; the CPU gets it by the frame slot's readback, a frame or two late, with no
   wait. Every fourth frame while it is dry, none with the eye over 6 km. Nothing falls above the cloud's base.
@@ -642,6 +649,7 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   (lat, lon, rate, km: where to stand to be rained on).
 - **What it costs** (native phone build on a 3070 Ti, 2145 x 990, under a storm, drops on and off three times): no difference in the frame's GPU time (medians within 0.003 ms; the first
   pair, taken while the view still settled, left out). It resolves some 0.01 ms, 1.5 ms of an S22 at 145 times; a phone has not timed it.
+- The curtain's cost, same card, native, every ray, the whole frame in ms, before / with it: 10 km from a storm's middle 0.94 / 0.71 (an opaque curtain ends the rays), over a dry sea 0.80 / 0.80.
 - **Watch does not put you in the rain**: the page of storms stops some 35 km from the storm; the core is a few km wide under it.
 
 ## Where a frame's time goes
