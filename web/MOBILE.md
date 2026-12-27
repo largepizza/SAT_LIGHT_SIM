@@ -1096,6 +1096,26 @@ the screen with no point of light in it. Two faults:
   textures' sizes or formats: `?earthtest=save` on a PC, then `earthtest.py <log> --save`.
   The script holds each view with `wait seconds 3` (`wait seconds=3` returns at once: the next view's textures are read then).
 
+### The ground during a flight
+
+A Go to, a hop or the way home takes 0.8 - 2.5 s, at up to 1,500 km/s. On the S22 (2026-12-27, site n15c) ground to the ISS drew 5 frames in 2.0 s:
+the ground under the eye went on being made, a new anchor every 300 km and with it a whole level in one frame, for places nobody saw. Now
+(`groundInFlight`, `GroundFlight`; `gpu flight on|off`):
+- **Leaving** (until the eye is 300 km from the anchor): what is there is drawn; nothing is baked, uploaded or asked for.
+- **Ahead** (the rest; at once on the way home from further than that): all work is for the flight's END, 1 - 4 pieces a frame so that the levels are
+  there when it ends, and a few tiles a frame (`groundTiles`: 2 of the heights; of the pictures and the streets 1 on the way home and none to a
+  satellite). Tiles still arriving for the place that was left are dropped before they cost an upload.
+- The bakes ahead have a set of their own (`tcBakeSetAhead`): the clipmap's numbers and a copy of `CloudParams` for the flight's end, because the noise anchor, the
+  DEM texel, the pads and the coast patches in it are relative to the place (`fillTerrainAnchor`, `launchFillPadParams`, `weatherFillSeaParams` take one).
+  The readers have the eye's numbers, and the global maps until they are over levels that lie round them.
+- On a PC as the S22 (0.1 s a frame, 24 frames a flight) off / on: ground to the ISS 130 / 73 pieces, ISS to a Starlink 115 / 37, home 138 / 124; tiles 18 / 28, 53 / 28,
+  16 / 74. At the landing off had 24 height tiles missing and drew a flat ground 34 m too low, on had them all; whole after the same time. The frame times of a PC
+  do not differ.
+- **`mesh_shadow` was compiled in the flight** (396 ms): `warm.json` still had its state from before the pipeline named its slope bias. A pipeline whose state
+  changes needs its line there changed (`warm_list.py` names it).
+- **The launch records** went to the graphics card one copy each, over 500 in a submit. The shared slots' now go in a few runs, what lies between two of
+  them sent again from the program's own copy (`LaunchState::sent`).
+
 What each link asks of a device (all of it is there on the S22 by its feature list, unless said):
 
 | Link | Asks |
