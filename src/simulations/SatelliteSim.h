@@ -4883,6 +4883,7 @@ private:
     uint64_t cometUploadBytes = 0;
     double cometLastBuildMs = 0.0;
     uint64_t cometSyncBuilds = 0;
+    bool cometTailNow = false;                             // cometsWatch: this update's tail on the frame, also on a phone
     double cometTailPrevT = -1e300, cometTailPrevDt = 0.0; // the last frame's sim time and step (a jump vs warp)
     bool cometParticlesSync = false;         // comets.particles_sync: build on the frame (harness videos: exact)
     float cometSplatScale = 0.5f;            // comets.splat_scale: the splat target's size x the swapchain's
