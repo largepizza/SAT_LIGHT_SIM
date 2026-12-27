@@ -8706,6 +8706,7 @@ private:
     StSlot stSlots[kStLayers + 1][kGiTiles * kGiTiles];
     int stNearX = 0, stNearY = 0;
     int stSerial = 0, stLoading = 0, stLoaded = 0, stFailed = 0, stMissing = 0, stSolves = 0;
+    double stSolvedAt = -1.0; // (a phone solves four layers a second at most)
     size_t stBytesGot = 0;
     double stLastT = 0.0;
     TilePatience stPatience;
