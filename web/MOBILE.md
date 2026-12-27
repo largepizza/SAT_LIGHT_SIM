@@ -1000,6 +1000,34 @@ mode's. In milliseconds of an RTX 3070 Ti: a piece of `sat_orbit_near` 0.037, of
 
 Low, Medium, High and Ultra dispatch the clouds' march indirectly (`cv2TileBuf`, `cv2RayBuf`), and no phone has been cured of that: a phone is not offered them ("Two modes").
 
+### A fast clock
+
+At 1 h/s from 300 km the S22 took 116 ms a frame, 33.5 at real time (n16, 2026-12-27). A satellite goes 26 degrees in such a frame, so no near list lasts: each frame
+asks the whole roster for one (`sat_near`, 12 submits), and the orbit pass, `sat_flare`, `glare_cluster` and the draws over the list have room for the longest there
+can be, because its length comes back some frames later: 117 submits, of which most hold threads that leave at once. An empty submit is 1.2 ms there. Four
+switches, all as before until a phone has measured them (`gpu short`, `state.satellites.fast_clock`):
+- **`piece=`** 512 (as before), 1024, 2048, 4096 groups of the orbit pass in a submit; `sat_flare` twice, `sat_near` four times as many, `glare_cluster` in proportion. By the
+  S22's times a full piece is some 6, 13 and 26 ms.
+- **`guess=1`**: how long the near list and the visible list are is taken from the lengths that came back last (the longest, an eighth, and twice what they differ by: `nearExpect`,
+  `PhoneList::expect`). For the compute passes this only says where the small pieces end; the rest of the roster follows in pieces of 8192 groups (`kEmptyPiece`), so nothing can
+  be missed. The three draws over the list do end there, as they do at real time with an eighth more: `draws`' fourth number counts lists longer than that and must stay 0.
+- **`lists=0`**: no list for a single frame, the orbit pass asks the roster itself.
+- **`fast=1`**: the satellites' passes every second frame where one goes over a degree a frame. All are drawn in both, at their last place.
+
+On a PC as the S22 (0.1 s a frame, submits a frame by `gpu passes`), 1 h/s from 300 km:
+
+| | sat_near | orbit | sat_flare | glare_cluster | places drawn over | all submits |
+|---|---|---|---|---|---|---|
+| as before | 12 | 46 | 23 | 11 | 664,000 | 117 |
+| `piece=1024` | 6 | 24 | 12 | 6 | 664,000 | |
+| `piece=1024 guess=1` | 6 | 9 | 4 | 1 | 104,000 | 45 |
+| `piece=2048 guess=1` | 3 | 7 | 4 | 1 | 104,000 | 35 |
+| `piece=1024 guess=1 lists=0` | 0 | 24 | 4 | 1 | 104,000 | 52 |
+
+The same satellites (53,293 - 53,306 in the same frame, as far apart as two runs of the old way) and the same number of beams at x1, 1 h/s and 1 d/s, from 300 km and from the ground, also while
+the view turns 25 degrees a second; no list cut short in 760 looked at.
+From over 60 km the depth image is the smooth Earth's and has no shadows: it is no longer made anew because the Sun has moved (three submits a frame with a fast clock).
+
 ## The ground
 
 What the S22 showed on 2026-12-24 (Planetarium, 930 ms a frame): no sky, no ground, and a black rectangle over the top left 0.6 x 0.6 of

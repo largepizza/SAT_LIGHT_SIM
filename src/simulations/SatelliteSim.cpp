@@ -3884,7 +3884,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         bool depthShareSun = false;
         if (depthMayHold)
         {
-            if (phoneSkyOn() && obsHeightOffset > 60000.0f && !trOn)
+            const bool smooth = phoneSkyOn() && obsHeightOffset > 60000.0f && !trOn;
+            if (smooth)
                 dpc.debugDisableMask |= 1u;
             const std::array<float, 16> key{(float)halfW, (float)halfH, dpc.fovYRad, dpc.aspect, dpc.obsECEFDir.x, dpc.obsECEFDir.y, dpc.obsECEFDir.z, dpc.obsECEFDir.w,
                                             (float)dpc.debugDisableMask, dpc.sunDirENU.w, trOn ? terrainRaster : -1.0f, tcOn ? 1.0f : 0.0f, terrainDetailStrength,
@@ -3895,7 +3896,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             // Made again for the Sun's sake it takes the raster of the same jitter as the last time (16 drawn frames to wait for it at
             // most): with another one the half-size ridges move, and city lights behind them come and go (issue_20261203_193906).
             const uint32_t phase = (skyTaaFrame - 1u) % 16u;
-            const float sunMoved = glm::length(sunNow - sceneDepthStillSun);
+            const float sunMoved = smooth ? 0.0f : glm::length(sunNow - sceneDepthStillSun);  // (the smooth Earth has no shadow of a hill: with a fast clock the same image was made every frame)
             const bool due = now - sceneDepthStillAt >= 10.0 || sunMoved >= 0.0017f;
             depthStill = sceneDepthStillAt >= 0.0 && key == sceneDepthStillKey && !moved && !sceneDepthSharedSun &&
                          !(due && (phase == sceneDepthStillPhase || sunMoved > 0.005f));
@@ -4341,10 +4342,12 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             eyeStays = eyeStays || (pressed && glm::length(eyeNow - satOrbitLastEye_) < 0.5 * satHdr.pixelAngle * room);
         }
         const float turned = phone::active() ? glm::length(viewFwd - satOrbitLastFwd_) : 0.0f;
-        const bool lowStagger = canReuseBase && (graphicsPreset == GraphicsPreset::Low || phoneRes_.halves()) && !satOrbitSkippedLast &&
+        // (`gpu short fast=1`: where a satellite goes over a degree a frame, which no eye follows, all of them stay for one more)
+        const bool leaps = phone::active() && phoneShort_.fast && std::abs(simDt) * 1.1e-3f > 0.01745f;
+        const bool lowStagger = canReuseBase && (graphicsPreset == GraphicsPreset::Low || phoneRes_.halves() || leaps) && !satOrbitSkippedLast &&
                                 satOrbitCacheFrames >= 2 && cv2BvSites == 0 && std::abs(simDt) > 0.0f &&
-                                std::abs(simDt) <= (phoneRes_.halves() ? 0.12f : 0.05f) && slowH == satOrbitLastSlowHash &&
-                                eyeStays && turned < 0.05f && (!phoneRes_.shows || phoneRes_.second == 2) &&
+                                (leaps || std::abs(simDt) <= (phoneRes_.halves() ? 0.12f : 0.05f)) && slowH == satOrbitLastSlowHash &&
+                                eyeStays && turned < 0.05f && (!phoneRes_.shows || phoneRes_.second == 2 || leaps) &&
                                 !(skyHold_ && skyKeepMost_ == 1); // (then the sky rests, and the satellites on the frame after: even frames)
         satOrbitReuse = pausedExact || lowStagger;
         if (!satOrbitReuse)
@@ -5011,7 +5014,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     phoneShort_.flarePieces = phoneShort_.cityPieces = 0;
     phoneCityGroups_ = 0;
     if (phone::active() && phoneShort_.on && phoneShort_.orbitGroups > 0)
-        phonePieces(cmd, compPipeLayout, std::min(phoneShort_.orbitGroups, (visibleCapacity() + 63) / 64), kFlarePiece, &pc, sizeof(pc), pc.enuX.w, phoneShort_.flarePieces);
+        phonePieces(cmd, compPipeLayout, std::min(phoneShort_.orbitGroups, (visibleCapacity() + 63) / 64), phoneShort_.piece * 2, &pc, sizeof(pc), pc.enuX.w, phoneShort_.flarePieces, 0,
+                    phoneList_.expect ? (phoneList_.expect + 63) / 64 : UINT32_MAX);
     else
         vkCmdDispatchIndirect(cmd, satListBuf, offsetof(GpuSatListHeader, dispatchX));
 
