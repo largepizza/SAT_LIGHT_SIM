@@ -4815,6 +4815,7 @@ private:
     // The generated meteors per (shower, band, time bin), kept while the eye stays within 30 km of where they were
     // generated: each frame generates only the bins that have just begun (a bin is 2 s for the faint bands).
     std::unordered_map<uint64_t, std::vector<meteors::Meteor>> meteorBinCache_;
+    std::shared_ptr<const meteors::Cells> meteorCells_[meteors::kBands]; // per band, for meteorCacheEye_
     glm::dvec3 meteorCacheEye_{0.0};
     glm::dvec3 meteorPrevEye_{0.0};       // last frame's eye (ECEF): the faint bands wait while it outruns the cache
     double meteorCacheGain_[2] = {-1.0, -1.0};
@@ -4897,6 +4898,7 @@ private:
     uint64_t cometUploadBytes = 0;
     double cometLastBuildMs = 0.0;
     uint64_t cometSyncBuilds = 0;
+    bool cometTailNow = false;                             // cometsWatch: this update's tail on the frame, also on a phone
     double cometTailPrevT = -1e300, cometTailPrevDt = 0.0; // the last frame's sim time and step (a jump vs warp)
     bool cometParticlesSync = false;         // comets.particles_sync: build on the frame (harness videos: exact)
     float cometSplatScale = 0.5f;            // comets.splat_scale: the splat target's size x the swapchain's
@@ -8742,6 +8744,7 @@ private:
     StSlot stSlots[kStLayers + 1][kGiTiles * kGiTiles];
     int stNearX = 0, stNearY = 0;
     int stSerial = 0, stLoading = 0, stLoaded = 0, stFailed = 0, stMissing = 0, stSolves = 0;
+    double stSolvedAt = -1.0; // (a phone solves four layers a second at most)
     size_t stBytesGot = 0;
     double stLastT = 0.0;
     TilePatience stPatience;

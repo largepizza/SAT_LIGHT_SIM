@@ -275,6 +275,8 @@ void SatelliteSim::cometsBuildTails(double t, const glm::dvec3 &oh)
     // perihelion the grid step is 8-500 s and a build on every frame cost ~20 ms each (hitches, 2026-10-28).
     const double frameDt = std::abs(t - cometTailPrevT);
     const bool jumped = !(frameDt <= 4.0 * std::max(cometTailPrevDt, 1.0));
+    const double jumpS = 16.0 * std::max(cometTailPrevDt, 1.0); // (a phone's: a slow frame is not a jump)
+    constexpr double kStale = -1e300;                           // jobT of a build started before a phone's jump: not drawn
     cometTailPrevDt = frameDt;
     cometTailPrevT = t;
     for (CometNow &cn : cometNow_)
@@ -324,13 +326,26 @@ void SatelliteSim::cometsBuildTails(double t, const glm::dvec3 &oh)
         auto take = [&](std::shared_ptr<const comet::ParticleBuild> b) {
             if (b && (!slot->cur || b->tBuild != slot->cur->tBuild)) { slot->cur = std::move(b); cometTailBuilds++; }
         };
-        if (slot->job.valid() && slot->job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) take(slot->job.get());
+        if (slot->job.valid() && slot->job.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        {
+            auto b = slot->job.get();
+            if (slot->jobT != kStale) take(std::move(b));
+        }
         const bool need = !slot->cur || slot->cur->tBuild != tg;
         if (need)
         {
             const double lag = slot->cur ? std::abs(t - slot->cur->tBuild) : 1e300;
-            const bool far = !slot->cur || cometParticlesSync ||
-                             (lag > 3.0 * step && (jumped || lag > 8.0 * std::max(frameDt, 1.0)));
+            bool far = !slot->cur || cometParticlesSync ||
+                       (lag > 3.0 * step && (jumped || lag > 8.0 * std::max(frameDt, 1.0)));
+            // A phone builds on the worker, but for a Watch, which frames the tail (138 ms in a frame on an S22 otherwise). After a jump the comet is without its tail until
+            // the build is there, some frames; behind in a steady time-lapse the last one stays, or none would ever be new enough to draw.
+            if (phone::active() && !cometParticlesSync && !cometTailNow)
+            {
+                far = false;
+                const double gone = std::max(3.0 * step, jumpS);
+                if (jumped && slot->job.valid() && std::abs(t - slot->jobT) > gone) slot->jobT = kStale;
+                if (jumped && slot->cur && lag > gone) slot->cur.reset(), slot->uploadedSlot = -1;
+            }
             if (far)
             {
                 if (slot->job.valid())
@@ -1039,7 +1054,9 @@ bool SatelliteSim::cometWatchAt(int idx, double t, double sunMaxDeg, bool fromOr
     obsHeightOffset = fromOrbit ? 420000.0f : std::max(0.0f, cpuTerrainHeightM(obsLatDeg, obsLonDeg)) + 2.0f;
     updatePositions(t, 0.0f);
     cometsRefreshCatalog(t, true);
+    cometTailNow = true; // (the framing below needs the tail)
     cometsUpdate();
+    cometTailNow = false;
     idx = cometIndexByName(el.name);
     if (idx < 0) return false;
     selectedSatIndex = -1;

@@ -1048,7 +1048,7 @@ struct SatelliteSim::LaunchState
     uint64_t shipMeshKey[SatelliteSim::kShipMeshSlots] = {}; // the landing ships drawn, per reserved slot (batch key)
     uint32_t nShips = 0, nShipRobots = 0;
     double lastFullFreeT = -1e300; // the last full pass over the batches (launchUpdate's freeing)
-    // (2026-10-20, CPU) The window walk's result, reused while sim time stays within kWalkMarginS (300 s) of walkT:
+    // (2026-10-20, CPU) The window walk's result, reused while sim time stays within walkMargin of walkT:
     // every plane and a hash lookup per batch each frame was ~0.33 ms with Starmind's ~5300 live batches.
     std::vector<std::pair<uint64_t, LBatch *>> walkList; // sorted by key; invalid batches too (they are touched)
     double walkT = -1e300;
@@ -1068,6 +1068,9 @@ struct SatelliteSim::LaunchState
         double tD, tA, tEnd; // tEnd = the last retiree's re-entry + 1 s
     };
     std::vector<LiveTimes> liveT;
+    std::vector<double> liveTL; // ... and its liftoff (launchSoundCandidates: ~5300 look-ups into the batches otherwise)
+    std::vector<LBatch *> shipList; // ... those with a landing ship out within walkMargin of walkT, in the same order (forEachShip, several times a frame)
+    double walkMargin = 300.0;  // how far from walkT the walk stands
     // ... and the interval of t in which its last look found nothing due, with its counts then (2026-10-20, CPU).
     struct LiveSkip
     {
@@ -1218,6 +1221,7 @@ void SatelliteSim::launchInitBlock(bool keepPlanes)
     L.active = false;
     L.live.clear();
     L.livePtr.clear();
+    L.shipList.clear();
 }
 
 void SatelliteSim::launchDestroy(VkDevice device)
@@ -7057,8 +7061,10 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
     std::vector<std::pair<uint64_t, LBatch *>> touchedP;
     auto pt = std::chrono::steady_clock::now();
-    constexpr double kWalkMarginS = 300.0;
-    bool reuseWalk = on && L.walkOk && L.walkEpoch == L.batchEpoch && std::abs(t - L.walkT) < kWalkMarginS;
+    // A phone past 1 h/s, where every frame is more than 300 s on: 0.4 days (the window's edges are 1 and 1.5 days from anything that happens).
+    // The list is then longer than it need be, so back at a slower rate it is made again at once.
+    const double kWalkMarginS = phone::active() && !timePaused && kTimeScales[timeScaleIdx] > 3600.0f ? 0.4 * kDay : 300.0;
+    bool reuseWalk = on && L.walkOk && L.walkEpoch == L.batchEpoch && L.walkMargin <= kWalkMarginS && std::abs(t - L.walkT) < L.walkMargin;
     // A phone's background build of the start takes ~40 s, and until it is through every frame walked all 2,628 planes again
     // (4-14 ms of its core): what is finished is taken in twice a second there.
     if (on && !reuseWalk && phone::active() && L.job && L.walkFrame != UINT32_MAX && L.walkEpoch == L.batchEpoch &&
@@ -7252,7 +7258,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
         }
         std::sort(L.walkList.begin(), L.walkList.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
         L.walkOk = !incomplete && !L.job;
-        L.walkT = t;
+        L.walkT = t, L.walkMargin = kWalkMarginS;
         L.walkWall = pt;
         L.walkFrame = L.frame;
         L.walkEpoch = L.batchEpoch;
@@ -7270,6 +7276,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
         L.live.resize(touchedP.size());
         L.livePtr.resize(touchedP.size());
         L.liveT.resize(touchedP.size());
+        L.liveTL.resize(touchedP.size());
         L.liveSkip.assign(touchedP.size(), LaunchState::LiveSkip{});
         L.liveCh.resize(touchedP.size());
         for (size_t i = 0; i < touchedP.size(); ++i)
@@ -7278,6 +7285,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
             LBatch *pb = touchedP[i].second;
             L.livePtr[i] = pb;
             pb->liveIdx = (uint32_t)i;
+            L.liveTL[i] = pb->tL;
             L.liveT[i] = {pb->tD, pb->tA, pb->ends.empty() ? pb->tA : pb->ends.back() + 1.0};
             L.liveCh[i] = pb->inChunked ? 1 : 0;
         }
@@ -7298,6 +7306,10 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
             if (rocket || re)
                 L.visList.push_back({touched[i], L.livePtr[i]});
         }
+        L.shipList.clear();
+        for (LBatch *pb : L.livePtr)
+            if (pb->landKind == kLandShip && pb->ship >= 0 && t + kWalkMarginS >= pb->tShipOn && t - kWalkMarginS <= pb->tShipGone)
+                L.shipList.push_back(pb);
         // (2026-10-20) The crew spacecraft flying or docked now (a few at most).
         L.crewList.clear();
         for (size_t i = 0; i < touched.size(); ++i)
@@ -12961,17 +12973,16 @@ const std::vector<uint64_t> &SatelliteSim::launchSoundCandidates(double now, con
     launchSoundCandEye_ = eyeEcef;
     launchSoundCandLive_ = L.live.size();
     launchSoundCands_.clear();
-    for (uint64_t key : L.live)
+    for (size_t i = 0; i < L.live.size(); ++i)
     {
-        auto it = L.batches.find(key);
+        if (now < L.liveTL[i] - 32.0 || now > L.liveTL[i] + 1502.0)
+            continue;
+        auto it = L.batches.find(L.live[i]);
         if (it == L.batches.end())
             continue;
-        const LBatch &B = it->second;
-        if (now < B.tL - 32.0 || now > B.tL + 1502.0)
+        if (glm::length(it->second.G0 * kR - eyeEcef) > 3.0e6 + 10000.0)
             continue;
-        if (glm::length(B.G0 * kR - eyeEcef) > 3.0e6 + 10000.0)
-            continue;
-        launchSoundCands_.push_back(key);
+        launchSoundCands_.push_back(L.live[i]);
     }
     return launchSoundCands_;
 }
@@ -16318,7 +16329,7 @@ glm::dvec3 shipPointEcef(const LBatch &B, double t, double u, double v, double h
 // enforce that; MSVC does not), so it is deduced from the member functions that call this.
 template <typename LS, typename F> void forEachShip(LS &L, double t, F f)
 {
-    for (LBatch *pb : L.livePtr)
+    for (LBatch *pb : std::abs(t - L.walkT) <= L.walkMargin ? L.shipList : L.livePtr) // (a time the walk did not look at: all of them)
     {
         const LBatch &B = *pb;
         if (!B.valid || B.landKind != kLandShip || B.ship < 0 || t < B.tShipOn || t > B.tShipGone)

@@ -11,6 +11,7 @@
 // (0: none near), z = the distance to the edge of the asphalt, 4 a metre + 128, w = the lamps' light x 100.
 #include "SatelliteSim.h"
 #include "Log.h"
+#include "../FrameProfile.h"
 
 #include "stb_image.h"
 
@@ -802,6 +803,11 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
         for (uint64_t v : {(uint64_t)(uint32_t)giWinX[k], (uint64_t)(uint32_t)giWinY[k], (uint64_t)stChange[j], j + 1 < kStLayers ? stGainKey[j + 1] : 0ull})
             key = (key ^ v) * 1099511628211ull;
         if (stGainKey[j] == key) continue;
+        // (a phone: every tile that comes in changes a layer and those under it, and a solve is a millisecond and a half of a PC.
+        // While they stream in that was one a frame; a quarter of a second apart it ends at the same light.)
+        if (phone::active() && nowT - stSolvedAt < 0.25) break;
+        stSolvedAt = nowT;
+        FPROF_SCOPE("streets.gain");
         stGainKey[j] = key;
         stSolveGain(j, (float)std::max(std::cos(lat), 0.1));
         const VulkanContext::StagingAlloc a = ctx.stagingAlloc(stGainPx.size() * 4);

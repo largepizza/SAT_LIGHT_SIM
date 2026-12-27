@@ -182,6 +182,7 @@ void SatelliteSim::meteorsFill(GpuDustCloud *out, uint32_t &n, double toSky, dou
     if (glm::length(eyeEcef - meteorCacheEye_) > kMeteorCacheRadiusM || meteorCacheGain_[0] != meteorRateGain || meteorCacheGain_[1] != meteorFireballGain)
     {
         meteorBinCache_.clear();
+        for (auto &c : meteorCells_) c.reset();
         meteorCacheEye_ = eyeEcef;
         meteorCacheGain_[0] = meteorRateGain;
         meteorCacheGain_[1] = meteorFireballGain;
@@ -246,6 +247,10 @@ void SatelliteSim::meteorsFill(GpuDustCloud *out, uint32_t &n, double toSky, dou
         }
         std::vector<std::vector<meteors::Meteor>> gen(missing.size());
         std::vector<int> draws(runs.size(), 0);
+        constexpr double kCullMag = 10.0; // (fixed: the cache must not depend on the exposure; pointEffLimitMag ~8-9)
+        for (const Run &r : runs)
+            if (auto &c = meteorCells_[missing[r.first].b]; !c)
+                c = meteors::cellsInReach(meteorCacheEye_, kMeteorCacheRadiusM, kCullMag, missing[r.first].b);
         auto run = [&](size_t ri) {
             const Run &r = runs[ri];
             const BinKey &b0 = missing[r.first];
@@ -255,11 +260,12 @@ void SatelliteSim::meteorsFill(GpuDustCloud *out, uint32_t &n, double toSky, dou
             gp.tB = (double)(b0.k + (int64_t)r.count) * T;
             gp.eyeEcef = meteorCacheEye_;
             gp.eyeMarginM = kMeteorCacheRadiusM; // valid for every eye the cache serves
-            gp.cullMag = 10.0; // (fixed: the cache must not depend on the exposure; pointEffLimitMag ~8-9)
+            gp.cullMag = kCullMag;
             gp.rateGain = meteorRateGain;
             gp.fireballGain = meteorFireballGain;
             gp.onlyShower = b0.s;
             gp.onlyBand = b0.b;
+            gp.cells = meteorCells_[b0.b].get();
             draws[ri] = meteors::generate(gp, [&](const meteors::Meteor &m) {
                 const int64_t off = m.bin - b0.k;
                 if (off >= 0 && off < (int64_t)r.count) gen[r.first + (size_t)off].push_back(m);
