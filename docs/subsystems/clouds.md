@@ -3035,7 +3035,9 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     `pd.tone.x`) scales the scene's log contrast about mid grey before the curve; BELOW mid grey the extra contrast
     saturates 1.5 EV down (`1.5 tanh(d / 1.5)`, the curve stays smooth: at 1.4x everywhere the ground at a low Sun went
     black; a 2.5-EV knee still took a low Sun's ground nearly to black). "Auto exposure target" (`clouds_v2.auto_exposure_target`, slot 538; was the constant 0.32) is the meter's
-    frame mean (below 100 km; the orbit spot meter keeps its 0.47). Contrast (a power on the display curve, about 0, not
+    frame mean (below 100 km; the orbit spot meter keeps its 0.47). Defaults since 2026-12-27 (the owner's choice from a sheet): target 0.40, range
+    1.4, density 1.0. At 0.60 / 0.95 / 0.5 a large cumulus' base had 0.30 of its lit side's light in the scene and 0.65 on screen; smaller
+    ones were too thin for a dark base (17 clouds, median base / lit: scene 0.62 -> 0.45, screen 0.88 -> 0.74). Contrast (a power on the display curve, about 0, not
     mid grey) darkens everything, lit faces included: "punchy" (contrast 1.35, saturation 1.4) took the ratio 3.6 -> 5.2
     but lit Y 0.71 -> 0.61, i.e. greyer. Measured on opaque cloud pixels (mask = `debugview cloudalpha` r; lit / shaded =
     the brightest / darkest tenth, `cstat_light3.py`), Darwin cumulus from the ground at Sun 5 deg, auto exposure settled

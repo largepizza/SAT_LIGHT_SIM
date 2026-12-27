@@ -7145,7 +7145,7 @@ private:
     float cv2Coverage = 0.75f;          // x the weather map's brightness before the remap below (was 0.42, 2026-11-15 bake)
     float cv2CoverClear = 0.0f;       // map brightness that is clear sky ... (was 0.0026, 2026-11-10 bake)
     float cv2CoverFull = 0.54f;         // ... and that is overcast (thin cloud is grey in the imagery) (was 0.45, 2026-11-15 bake)
-    float cv2Density = 0.5f;           // x every type's extinction (was 1.6, 2026-11-15 bake)
+    float cv2Density = 1.0f;           // x every type's extinction (0.5 until 2026-12-27: smaller cumulus too thin for a dark base)
     float cv2Detail = 0.17f;            // erosion detail strength (was 0.18, 2026-12-22 bake)
     float cv2Wobble = 0.2f;           // 3D noise on a column's edge (fraction of the span): bulges, turrets (was 0.21, 2026-11-10 bake)
     float cv2Lean = 0.15f;             // horizontal shift of a tower per metre of height
@@ -7410,7 +7410,7 @@ private:
     float cv2Tonemap = 1.0f;              // 0 = 1 - e^-x (with "Highlight roll-off"), 1 = AgX
     float cv2ToneSat = 1.4f;             // AgX look: saturation about the luminance (1.15 before light3) (was 1.35, 2026-11-10 bake)
     float cv2ToneContrast = 1.5f;        // AgX look: power on the curve's output (contrast about mid grey) (was 1.15, 2026-11-10 bake)
-    float cv2ToneRange = 0.95f;            // AgX range (light3; 1 = before): x the scene's log contrast about mid grey before the curve (was 1.4, 2026-11-10 bake)
+    float cv2ToneRange = 1.4f;            // AgX range (light3; 1 = before): x the scene's log contrast about mid grey before the curve (0.95 until 2026-12-27)
     float cv2LobeOcclusion = 0.0f;        // sky light darker in the creases between lobes, brighter on their tips
     float cv2LightFootprint = 0.0f;       // the light march's samples read the field at this x its length (0 = point samples). 0.08 hid grain but a cumulus lost its self-shadow: flat, glowing (issue 20261013_181252)
     float cv2SampClampSd = 1.4f;         // the history clamp in motion (sd of the new samples around)
@@ -7534,7 +7534,7 @@ private:
     float cv2WbHoldDeg = 2.5f;        // the white balance is full down to this Sun elevation, off at ~1 deg (was 11.5) (was 6.0, 2026-11-10 bake)
     float cv2BeamShafts = 1.0f;        // beams as light in the volumetric march (0 = the old drawn line)
     float cv2AutoExposure = 1.0f;      // 0..1: how far the metered auto exposure may darken a bright day
-    float cv2AutoExposureTarget = 0.6f; // (0.32 before light3) the meter's goal: the displayed frame's linear mean (light3: was a constant) (was 0.4, 2026-12-22 bake)
+    float cv2AutoExposureTarget = 0.4f; // (0.32 before light3) the meter's goal: the displayed frame's linear mean (light3: was a constant) (0.6 until 2026-12-27: it flattened lit and shaded cloud together)
     // ── Global exposure (2026-09-28) ──
     // The scene is an HDR composite: the sky is tonemapped from radiance, and the post-tonemap terms
     // (satellites, stars, planets, the Milky Way, zodiacal light) carry their own photometry. ONE

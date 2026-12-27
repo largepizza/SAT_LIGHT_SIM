@@ -66,6 +66,8 @@
 
 ### Changed
 
+- **Clouds have dark undersides**: the picture is exposed a little darker with more room for highlights, and clouds are denser. White tops stay white and
+  the sky is a deeper blue. (Defaults: density 1.0, auto exposure target 0.40, AgX range 1.4; your own saved settings are kept.)
 - **Planetarium has the real ground**: it is now the Low preset without the clouds, with streamed terrain and satellite imagery,
   cities on their streets, waves, the aurora, the Milky Way and reflector beams, where it used to be a flat map. Low adds the clouds,
   the weather and the rocket plumes. It costs up to 0.9 ms more a frame on an RTX 3070 Ti (2.3-3.7 ms -> 3.0-3.9).
