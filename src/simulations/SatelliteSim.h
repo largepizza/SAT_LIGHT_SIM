@@ -5740,7 +5740,6 @@ private:
     // A phone's volumetric clouds (SatelliteSimPhoneClouds.cpp, web/MOBILE.md "The clouds"), behind phoneProtoClouds: off, nothing of
     // them exists.
     bool phoneCloudsWanted() const;
-    int phoneCloudTest_ = 0; // TEMP
     bool phoneCloudsJump(double dt) const; // dt (s of sim time since the last frame) is a jump
     bool phoneCloudsOn() const;             // they are in the picture (the maps are there: phoneClouds_.mapLayout / mapSet)
     float phoneCloudsProgress() const;

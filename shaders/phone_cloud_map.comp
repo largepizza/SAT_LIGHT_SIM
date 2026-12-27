@@ -46,15 +46,38 @@ void main()
     p.h        = 1500.0;
     p.rSeaE    = p.seaProjE + dE * p.h;
 
-    vec4  o = vec4(-4.0, 0.001 * (1000.0 + cv2Ground(dE)), 0.6, 0.0);
-const float kPclSharp = 0.4;   // = include/phone_cloud_map.glsl
+    // The low clouds. A texel of 8 km and more holds many cells: four places in it at a footprint of 1 km, and what the texel keeps is
+    // the margin whose share (pclShare) is that of the places under cloud. One place, or a coarser footprint, loses the broken decks there.
+    const float kPclSharp = 0.4;   // = include/phone_cloud_map.glsl
+    int   nS = tx > 4000.0 ? 4 : 1;
     float fp = tx > 200.0 ? tx * kPclSharp : tx;   // (sharper than its texels, or the cover evens out from level to level; they stand still)
-    CV2Far c = cv2FarColumn(p, fp);
-    if (c.top > 0.0) {
+    vec4  o  = vec4(-4.0, 0.001 * (1000.0 + cv2Ground(dE)), 0.6, 0.0), sum = vec4(0.0);
+    float share = 0.0, wS = 0.0;
+    [[dont_unroll]] for (int k = 0; k < nS; ++k) {
+        CV2Pos q = p;
+        if (nS > 1) {
+            vec2 qk = (xy + (vec2(k & 1, k >> 1) - 0.5) * 0.5 * tx) * (1.0 / R_EARTH);
+            float rk = min(dot(qk, qk), 3.9);
+            vec3 ak = vec3(qk * sqrt(1.0 - 0.25 * rk), 1.0 - 0.5 * rk);
+            vec3 wk = normalize(ak.x * pc.ax.xyz + ak.y * pc.ay.xyz + ak.z * pc.az.xyz);
+            q.dirE     = vec3(wk.x * cv2.cover.z + wk.y * cv2.cover.w, -wk.x * cv2.cover.w + wk.y * cv2.cover.z, wk.z);
+            q.seaProjE = (q.dirE - pc.up.xyz) * R_EARTH;
+            q.rSeaE    = q.seaProjE + q.dirE * q.h;
+        }
+        CV2Far c = cv2FarColumn(q, nS > 1 ? 1000.0 : fp);
+        if (c.top <= 0.0) continue;
         // (a thunderstorm's tower stays a tall cumulus here: storms are phase 2)
         float H = min(c.thick * max(c.top - c.base, 1.0), 5000.0);
         H = min(H * (1.0 + cv2.pucks.y * c.heap * (1.0 - smoothstep(350.0, 900.0, H))), max(c.top - c.base, 1.0));
-        o = vec4(clamp(c.margin, -2.0, 2.0), 0.001 * c.base, 0.001 * max(H, 100.0), c.conv);
+        float in01 = clamp(4.0 * c.margin + 0.5, 0.0, 1.0), wk = in01 + 0.01;
+        share += in01;
+        sum   += vec4(clamp(c.margin, -2.0, 2.0), 0.001 * c.base, 0.001 * max(H, 100.0), c.conv) * wk;
+        wS    += wk;
+    }
+    if (wS > 0.0) {
+        o = sum / wS;
+        share /= float(nS);
+        if (nS > 1) o.x = share <= 0.0 ? -4.0 : ((share - 0.4) * 1.9 * 0.23 + 0.06) / 0.55 + 0.4 * smoothstep(0.7, 1.0, share);
     }
 
     // The middle and the high layer: optical depths straight up, three samples through each (cloud_v2_far.comp).
