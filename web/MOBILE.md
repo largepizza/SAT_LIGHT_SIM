@@ -429,6 +429,35 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
 - **Heat**: 30 fps by the display's own frames (`vkw_frame_interval`), 20 after 8 s untouched at real time, 10 paused, none
   while the page is hidden. The haze volume is kept up to 7 frames while eye, view and Sun stand still.
 
+## The clouds (prototype, `phoneProtoClouds`)
+
+Volumetric low clouds and flat middle and high layers for a phone's Planetarium, by shaders of their own (`SatelliteSimPhoneClouds.cpp`,
+`phone_cloud_*.comp|frag`, `include/phone_cloud_map.glsl`). The desktop's march needs indirect dispatches, hundreds of steps and a clipmap; none
+of that is here. Off: no pass, no image, no shader. On: the shaders and images are made with a line on the screen; switched off they are given back.
+
+- **The same weather.** Cover, base, top and kind of every column come from the desktop's weather map through the desktop's own column function
+  (`cv2FarColumn`, `CV2_FAR_MARGIN` for its margin and thickness), so a cloud stands where the desktop's does at the same time and place.
+- **The maps** (`phone_cloud_map.comp`): five levels round the eye, 512 x 512 texels of 128 m to 32 km, equal-area, in the frame that drifts with the
+  weather: they stand still in the clouds. At most one piece (an eighth of a level) or one light pass (`phone_cloud_shade.comp`: what comes through toward the
+  Sun at four heights of each column) a frame, in a submit of its own. A level is baked into a spare layer when the eye has moved by
+  7.5% of its window or the weather has aged, and **fades in over 12 frames by dither** (`pcl.fade`): swapped at once it jumps at 60x. Neighbouring
+  levels mix over the outer 40% of a window; every level cuts the cover at one edge (`subPix` 0) or the border shows from orbit.
+- **The weather map** is a cube of its own, 1024 a face (`phoneWx_`, 32 MB), made and given back with the clouds; the small one stays for the haze. Its level 0 is the
+  desktop's level 1 in every number (`gWxLod`): the bake looks round each texel at a distance of texels, and at 512 an overcast sky of the desktop's was
+  scattered cumulus. It (`recordWeatherEvolution`) is baked for a phone a quarter of a face a frame at most and no more often than a minute of sim time,
+  whatever the clock's speed. After a jump all six faces at once, four submits each; a map made before that is made again (`phoneWx_.rev`).
+- **A jump** (over an hour from one frame to the next and not as part of a fast clock, `phoneCloudsJump`; or 200 km): all maps go at once and the sky is
+  clear until the five new ones are there (some 15 frames, four pieces each), then the clouds fade in. Replaced one by one, two weathers stand side by side
+  with a straight border. The passes go on meanwhile without a cloud: the points of light would keep the old one before them.
+- **The march** (`phone_cloud_march.comp`): at most 54,000 rays a frame whatever the screen (`kMarchRays`), in five bands, a submit each. One ray for each 2 x 2 texels of the
+  resolved picture. A walk in four states (outside, near, closing in on an edge, inside), at most 96 turns, one density a turn; nothing is read where the lobes cannot
+  carry the cloud that far. The lobes and turrets are a short copy of `cv2FieldLow`'s (`body()`); change both.
+- **The frames joined** (`phone_cloud_resolve.comp`): the past picture at the place its cloud had, by the cloud's distance, kept within the new samples' range.
+  New sky at the edge of a turn starts from the mean of the rays round it.
+- **What they hide**: `phone_cloud_occl.comp` writes the two images every point of light already reads (`cloudMarchTargetA`'s alpha and `B`), so stars, satellites,
+  Moon, Sun and glare fade without a change of theirs. `phoneCloudAbove(p)` answers for anything else (the beams).
+- **Not there**: storms and cyclones as such (a thunderstorm is a tall cumulus), rain, fog, lightning.
+
 ## Where a frame's time goes
 
 `gpu passes` in the harness language (`docs/HARNESS.md`) times every pass by itself, on the phone too; `gpu skip <shader,...>` leaves

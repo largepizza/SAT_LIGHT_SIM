@@ -23,8 +23,8 @@ constexpr double kR = 6371000.0;
 constexpr uint32_t kN = 512, kLevels = 5, kLayers = kLevels + 1; // include/phone_cloud_map.glsl
 constexpr uint32_t kNoiseN = 128, kNoiseMips = 8;                // == kCv2NoiseRes, kCv2NoiseMips
 constexpr int kMapPieces = 8, kNoisePieces = 128;
-constexpr double kMarchRays = 66000.0; // a frame
-constexpr uint32_t kMarchBands = 3;
+constexpr double kMarchRays = 54000.0; // a frame
+constexpr uint32_t kMarchBands = 5;
 constexpr VkFormat kHalf = VK_FORMAT_R16G16B16A16_SFLOAT, kByte = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr VkShaderStageFlags CS = VK_SHADER_STAGE_COMPUTE_BIT;
 constexpr VkDescriptorType UBO = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, SSBO = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -55,7 +55,7 @@ void barrier(VkCommandBuffer cmd, VkPipelineStageFlags to = VK_PIPELINE_STAGE_CO
 } // namespace
 
 bool SatelliteSim::phoneCloudsWanted() const { return phone::active() && phoneProtoClouds && cloudsNotDrawn() && !photoSceneBusy(); }
-bool SatelliteSim::phoneCloudsOn() const { return phoneClouds_.made && phoneClouds_.levelsReady && phoneCloudsWanted(); }
+bool SatelliteSim::phoneCloudsOn() const { return phoneClouds_.shown && phoneCloudsWanted(); }
 
 // ─── Made when switched on, given back when switched off ─────────────────────
 
@@ -322,6 +322,7 @@ void SatelliteSim::phoneCloudDrop(VkDevice device, int slot)
 
 void SatelliteSim::destroyPhoneClouds(VkDevice device)
 {
+    destroyPhoneWeather(device);
     PhoneClouds &c = phoneClouds_;
     if (!c.made)
         return;
@@ -353,10 +354,13 @@ void SatelliteSim::phoneCloudNoiseBind(VulkanContext &ctx, bool on)
         return VkDescriptorImageInfo{cv2RepeatSampler, v ? v : cv2BvDummyView, v ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
     };
     const VkDescriptorImageInfo ii[2] = {info(on ? cv2ShapeBillowView : VK_NULL_HANDLE), info(on || !phoneClouds_.ownNoise[0] ? cv2MesoView : VK_NULL_HANDLE)};
-    VkWriteDescriptorSet w[4]{};
+    const VkDescriptorImageInfo wx{cv2RepeatSampler, on && phoneWx_.view ? phoneWx_.view : cv2WeatherView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w[6]{};
+    for (int i = 0; i < 2; ++i)
+        w[4 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, i ? cv2MarchDescSetAlt : cv2MarchDescSet, 2u, 0, 1, TEX, &wx, nullptr, nullptr};
     for (int i = 0; i < 4; ++i)
         w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, i < 2 ? cv2MarchDescSet : cv2MarchDescSetAlt, (i & 1) ? 5u : 3u, 0, 1, TEX, &ii[i & 1], nullptr, nullptr};
-    vkUpdateDescriptorSets(ctx.device, 4, w, 0, nullptr);
+    vkUpdateDescriptorSets(ctx.device, 6, w, 0, nullptr);
 }
 
 // At the start of a frame, before anything binds a set.
@@ -389,7 +393,7 @@ void SatelliteSim::phoneCloudsTick(VulkanContext &ctx)
         return;
     }
     if (!c.made)
-        createPhoneClouds(ctx);
+        createPhoneClouds(ctx), createPhoneWeather(ctx);
     phoneCloudTargets(ctx);
     if (!c.noiseBound && c.noiseAt >= 2 * kNoisePieces)
     {
@@ -487,6 +491,7 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
     const double eyeH = (ground > 0.0 ? ground : (double)cpc.obsEffH) + 2.0;
     const double simT = (double)simDayJ2000 * 86400.0 + simSecInDay;
     const glm::dmat3 DE = rotZ(cloudDriftPhase()) * E; // ENU -> the clouds' frame (the weather map's, which drifts)
+    // A jump in time or place (not a fast clock, not a flight): the clouds of there and then all belong to another sky. None for a second, then the new ones.
     const glm::dvec3 upD = DE[2], eyeD = upD * (kR + eyeH), windDir = glm::normalize(glm::dvec3(0.83, 0.52, 0.19)); // (fillCloudsV2Params)
     const double wind = (double)cv2WindMps * 0.85;
     const glm::dvec3 sun = glm::normalize(glm::dvec3(cpc.sunDirENU)), moon = glm::normalize(glm::dvec3(cpc.moonDirENU));
@@ -495,6 +500,15 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
     const float tanY = std::tan(0.5f * glm::radians(camera.fovYDeg)), tanX = tanY * (float)ctx.swapExtent.width / (float)ctx.swapExtent.height;
     const double pix = 2.0 * tanY / (2.0 * c.h);
     const int finest = std::clamp((int)std::floor(0.5 * std::log2(std::max(pix * (eyeH - 4000.0), 1.0) / 128.0)), 0, 3);
+
+    const double dtSim = std::abs(simT - c.prevT);
+    if (c.levelsReady && (phoneCloudsJump(dtSim) || glm::length(upD - c.prevEye / (glm::length(c.prevEye) + 1.0)) * kR > 200000.0))
+    {
+        for (P::Level &l : c.level)
+            l.ok = false;
+        c.job = -1, c.fade = -1.0f, c.share = 0.0f;
+    }
+    c.prevT = simT, c.prevDt = dtSim;
 
     // ── The light's table: after the sky's own bake, and now and then for what that does not follow ──
     if (c.lutAt != potatoSkyBakes || ++c.lutAge > 40)
@@ -552,13 +566,15 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
         u.lay[l].x = (float)L.layer;
         c.levelsReady = c.levelsReady && (L.ok || l < finest);
     }
+    c.shown = c.shown || c.levelsReady;
+    c.noHistory = c.noHistory || !c.levelsReady;
     u.eye = glm::vec4((float)eyeH, (float)finest, (float)pix, cpc.obsEffH + 2.0f);
     const glm::mat4 V = camera.viewMatrix();
     const glm::dvec3 right(V[0][0], V[1][0], V[2][0]), upC(V[0][1], V[1][1], V[2][1]), fwd(-V[0][2], -V[1][2], -V[2][2]);
     ++c.frame;
     static const glm::vec2 kCell[4] = {{0, 0}, {1, 1}, {1, 0}, {0, 1}};
     if (c.levelsReady)
-        c.share = std::min(c.share + 0.04f, 1.0f);
+        c.share = std::min(c.share + 0.06f, 1.0f);
     const bool cut = c.noHistory || glm::length(eyeD - c.prevEye) > std::max(20000.0, 0.3 * eyeH);
     u.camX = glm::vec4(glm::vec3(right) * tanX, (float)(c.frame & 1023u));
     u.camY = glm::vec4(glm::vec3(upC) * tanY, cut ? 1.0f : 0.0f);
@@ -579,7 +595,7 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
     u.size = glm::vec4((float)c.w, (float)c.h, 2.0f * c.w, 2.0f * c.h);
     u.jit = glm::vec4(kCell[c.frame & 3u], c.shadow * (1.0f - 0.6f * glm::smoothstep(20000.0f, 200000.0f, (float)eyeH)), c.share * c.share * (3.0f - 2.0f * c.share));
     u.beta = glm::vec4(glm::vec3(5.8e-6f, 13.5e-6f, 33.1e-6f) * g.atmosRayleighGain, 2.1e-5f * g.atmosMieGain); // (common.glsl)
-    u.look = glm::vec4(0.036f * cv2Density, 0.05f * cv2Density, 0.0f, 0.0f);
+    u.look = glm::vec4(0.036f * cv2Density, 0.05f * cv2Density, (float)phoneCloudTest_, 0.0f);
     vkCmdUpdateBuffer(cmd, c.ubo, 0, sizeof(u), &u);
     barrier(cmd);
 
@@ -596,7 +612,7 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
             {
                 const glm::dvec2 off = glm::abs(place(L, upD) - (L.mid - slide(L)));
                 const double moved = std::max(off.x, off.y) / (0.075 * kN * tx), aged = std::abs(simT - L.simT) / std::min(0.2 * tx, 900.0);
-                s = std::max(moved, aged);
+                s = std::max({moved, aged, L.wx != phoneWx_.rev ? 1.5 : 0.0});
             }
             if (s > worst)
                 worst = s, c.job = l;
@@ -612,7 +628,7 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
             }
             const double tx = texelOf(c.job);
             n.mid = glm::floor(place(n, upD) / tx + 0.5) * tx;
-            n.simT = simT, n.layer = c.spare, n.ok = true;
+            n.wx = phoneWx_.rev, n.simT = simT, n.layer = c.spare, n.ok = true;
             c.piece = 0;
         }
         else // (nothing to bake: the light that has moved on most)
@@ -660,8 +676,8 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
         barrier(cmd);
     }
     phoneCloudStamp(cmd, ctx, 1);
-    if (!c.levelsReady)
-        return;
+    if (!c.shown)
+        return; // (after a jump the passes go on without a cloud, or the points of light keep the old ones before them)
 
     // ── The march, its frames joined, and what hides the points ──
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c.pipe[P::March]);
@@ -726,6 +742,9 @@ void SatelliteSim::drawPhoneClouds(VkCommandBuffer cmd, const VulkanContext &ctx
     vkCmdDraw(cmd, 3, 1, 0, 0);
 }
 
+// From one frame to the next over an hour, and not as part of a fast clock.
+bool SatelliteSim::phoneCloudsJump(double dt) const { return dt > 3600.0 && dt > 30.0 * phoneClouds_.prevDt; }
+
 // How far they are, 0..1 (1: nothing to wait for).
 float SatelliteSim::phoneCloudsProgress() const
 {
@@ -746,6 +765,7 @@ nlohmann::json SatelliteSim::phoneCloudsJson()
     uint64_t bytes = (uint64_t)(c.ownNoise[0] + c.ownNoise[1]) * kNoiseN * kNoiseN * kNoiseN * 4 * 8 / 7;
     for (const auto &i : c.img)
         bytes += i.bytes;
+    bytes += phoneWx_.img ? (uint64_t)PhoneWeather::kFace * PhoneWeather::kFace * 6 * 4 * 4 / 3 : 0;
     nlohmann::json j{{"wanted", phoneCloudsWanted()}, {"on", phoneCloudsOn()}, {"progress", phoneCloudsProgress()}, {"share", c.share}, {"mb", (double)bytes / 1048576.0},
                      {"march", {c.w, c.h}}, {"bakes", c.bakes}, {"job", c.job}};
     static const char *const kName[4] = {"maps", "march", "resolve", "points"};

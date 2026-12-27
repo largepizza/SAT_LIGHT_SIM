@@ -5740,6 +5740,8 @@ private:
     // A phone's volumetric clouds (SatelliteSimPhoneClouds.cpp, web/MOBILE.md "The clouds"), behind phoneProtoClouds: off, nothing of
     // them exists.
     bool phoneCloudsWanted() const;
+    int phoneCloudTest_ = 0; // TEMP
+    bool phoneCloudsJump(double dt) const; // dt (s of sim time since the last frame) is a jump
     bool phoneCloudsOn() const;             // they are in the picture (the maps are there: phoneClouds_.mapLayout / mapSet)
     float phoneCloudsProgress() const;
     bool phoneCloudsSay_ = false;           // ... and the screen says so
@@ -5787,10 +5789,13 @@ private:
             glm::dvec2 mid{0.0};
             glm::dvec3 key{0.0};
             double simT = 0.0;
+            uint32_t wx = 0; // the weather map's phoneWx_.rev it was made from
             int layer = 0;
             bool ok = false;
         } level[5] = {{}, {.layer = 1}, {.layer = 2}, {.layer = 3}, {.layer = 4}}, next;
         int job = -1, piece = 0, spare = 5;
+        double prevT = 0.0, prevDt = 0.0; // the last frame's moment and what it was after the one before
+        bool shown = false;               // they have been in the picture since they were made
         float fade = -1.0f; // a finished map's share while it takes the old one's place (< 0: none)
         float share = 0.0f, shadow = 0.45f;
         glm::dmat3 prevView{1.0};
@@ -7507,6 +7512,21 @@ private:
     GpuWeatherPC weatherEvoPC(int face, uint32_t mip) const;
     uint64_t weatherBakeHash() const;  // the settings the weather cube was baked with (a change re-bakes every face)
     void recordWeatherEvolution(VkCommandBuffer cmd);
+    // A phone's clouds' own weather map, made and given back with them (phoneClouds_).
+    struct PhoneWeather
+    {
+        static constexpr uint32_t kFace = 1024;
+        VkImage img = VK_NULL_HANDLE;
+        VmaAllocation mem = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        std::vector<VkImageView> mips;
+        std::vector<VkDescriptorSet> sets;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        uint32_t rev = 0; // counts when all six faces are made anew (a jump, a setting, the storms of a paused moment)
+    } phoneWx_;
+    void createPhoneWeather(VulkanContext &ctx);
+    void destroyPhoneWeather(VkDevice device);
+    void phoneWxSwap(); // the bakes' image and sets: that one's for the small one's, and back
     void recordHazeWeather(VkCommandBuffer cmd); // a phone's without clouds: the one level the air's haze reads
     double phoneWxT_ = -1e30, phoneWxPrevT_ = -1e30;
     uint64_t phoneWxHash_ = 0, phoneWxSig_ = 0;
