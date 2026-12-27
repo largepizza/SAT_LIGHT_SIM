@@ -696,7 +696,7 @@ json SatelliteSim::harnessStateJson()
                        {"list", {phoneList_.most, phoneList_.longest, phoneList_.walked[0], phoneList_.walked[1]}},
                        // the list's draws: records they go over (0: indirect), ranges, pieces of the pass that puts out what is behind its end, lists longer
                        // than was drawn since `gpu short` (0!), by how much at most
-                       {"draws", {phoneShort_.draws ? phoneList_.drawn : 0u, phoneList_.ranges, phoneList_.tailPieces, phoneList_.cut, phoneList_.over, phoneList_.capped}},
+                       {"draws", {phoneShort_.draws ? phoneList_.drawn : 0u, phoneList_.ranges, phoneList_.tailPieces, phoneList_.cut, phoneList_.over, phoneList_.capped, phoneList_.held, phoneList_.saved, phoneList_.doubt, phoneList_.why}},
                        // the Statistics window's rounds complete, begun anew, their pieces in the last frame that had some; the last rebake's pieces
                        {"stats_rounds", {phoneShort_.statsRounds, phoneShort_.statsDropped, phoneShort_.statsPieces, phoneShort_.rebakePieces}},
                        // the satellites' passes every second frame (the last resort): on, frames without them, a model that holds it off
@@ -8331,7 +8331,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             phoneShort_.holdMs = std::clamp((float)c.num("hold", phoneShort_.holdMs), 0.0f, 1000.0f);
             phoneShort_.draws = std::clamp((int)c.num("draws", phoneShort_.draws), 0, 2);
             phoneRes_.second = std::clamp((int)c.num("second", phoneRes_.second), -1, 2);
-            phoneList_.longest = phoneList_.walked[0] = phoneList_.walked[1] = phoneList_.cut = phoneList_.over = phoneRes_.rested = 0;
+            phoneList_.longest = phoneList_.walked[0] = phoneList_.walked[1] = phoneList_.cut = phoneList_.over = phoneList_.held = phoneList_.saved = phoneRes_.rested = 0;
             phoneWater_.most = {}, phoneWater_.cut = phoneWater_.over = 0;
             satOrbitCacheFrames = 0;
             r["message"] = "gpu: short " + how;

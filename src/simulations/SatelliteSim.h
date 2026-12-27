@@ -6025,8 +6025,8 @@ private:
         uint32_t statsPieces = 0, rebakePieces = 0; // of the last frame with some, of the last rebake
         uint32_t statsRounds = 0, statsDropped = 0; // the Statistics window's rounds: complete, begun anew
         // A fast clock from orbit (web/MOBILE.md, "A fast clock"), each `gpu short <name>=`:
-        uint32_t piece = 512;               // groups of the orbit pass in a submit; sat_flare twice, sat_near four times as many, glare_cluster in proportion
-        bool guess = false;                 // submits cut by the lengths that came back last where the length of this frame's list is not known
+        uint32_t piece = 1024;              // groups of the orbit pass in a submit; sat_flare twice, sat_near four times as many, glare_cluster in proportion
+        bool guess = true;                  // submits cut by the lengths that came back last where the length of this frame's list is not known
         bool lists = true;                  // a list of the near satellites also when it lasts one frame only
         bool fast = false;                  // the satellites' passes every second frame when a satellite moves over a degree a frame
         uint32_t guessed = 0;               // frames cut that way
@@ -6095,7 +6095,7 @@ private:
         float turned[8] = {};               // rad, in each of the last frames with the pass
         bool turning = false;               // enough for more than an eighth to come in before a length is back
         glm::dvec3 eye{0.0};
-        struct Asked { uint64_t frame = 0; uint32_t groups[2] = {}, drawn = 0; } asked[8]; // of 256, a piece of glare_cluster and of water_points
+        struct Asked { uint64_t frame = 0; uint32_t groups[2] = {}, drawn = 0, guess = 0; glm::vec2 lit{1000.0f}; } asked[8]; // of 256, a piece of glare_cluster and of water_points
         uint32_t walked[2] = {};            // the most entries one of them walked, by the length that came back for its own frame
         uint32_t longest = 0;
         // The draws over the list (sat_point, flare_source, glare): direct, of kDrawWalk records at most, as far as it can go. Behind its end
@@ -6104,7 +6104,22 @@ private:
         uint32_t was = 0, ranges = 0, tailPieces = 0;
         uint32_t cut = 0, over = 0;         // lists longer than what was drawn (must be 0), by how much at most
         uint32_t capped = 0;                // ends that were no number a list can have (must be 0)
-        uint32_t lengths[8] = {};           // the last ones that came back
+        uint32_t lengths[16] = {};          // the last ones that came back
+        glm::vec2 lits[16] = {};            // how high Sun and Moon were for them (deg, where it brightens the sky)
+        glm::vec2 lit{0.0f};                // and are now
+        bool dusk = false;                  // none of them is of a sky like this one
+        // What they say about the next one holds as long as nothing but the clock moves, and that evenly (phoneListTrust):
+        int doubt = 0;                      // frames still to go by the longest there can be
+        bool leapt = false;                 // the clock did, in this frame
+        double t = 0.0, step = 0.0;         // the clock at the last pass, and its step then
+        glm::mat3 look{1.0f};               // the view (ENU), its width, the eye (ECEF, m), the settings' hash then
+        float fov = 0.0f;
+        glm::dvec3 place{0.0};
+        uint64_t settings = 0, set = 0;     // (set: this frame's)
+        uint32_t roster = 0;
+        int why = 0;                        // the last reason: 1 the clock leapt, 2 follows or flies, 4 turned, 8 moved, 16 a setting, 32 the list grew faster
+        float swung[8] = {}, went[8] = {};  // rad and m in each of the last frames
+        uint32_t held = 0, saved = 0;       // frames whose own length was held against what was drawn; those the last lengths alone would have cut
         int steady = 0;                     // frames of a clock too fast for lists that last, all from one place
         uint32_t expect = 0;                // about how long it is now, some room added; 0: nothing to go by
         uint32_t now = 0;                   // the length that came back last (visibleCount is the whole roster between updatePositions and the pass)
@@ -6135,6 +6150,7 @@ private:
     void phoneListTail(VkCommandBuffer cmd, VulkanContext &ctx);
     void phoneListDraw(VkCommandBuffer cmd, bool cuts);
     bool phoneRestShows(double simDt, float pixel);
+    void phoneListTrust(double t);
     void phoneListLook(VulkanContext &ctx);
     uint32_t phoneListPiece(VulkanContext &ctx, int which, uint32_t walk, uint32_t step, uint32_t most);
     static constexpr uint32_t kStatsPieces = 4, kStatsSweepPieces = 8; // of kOrbitPiece, a frame: the Statistics window's round, one with a sweep's samples

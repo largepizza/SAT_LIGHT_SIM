@@ -1101,6 +1101,37 @@ static bool fromAlike(const glm::dvec3 &a, const glm::dvec3 &b)
     return std::abs(glm::length(a) - glm::length(b)) < 1.0e5 && std::abs(a.z - b.z) < 5.0e5;
 }
 
+// Do the last lengths say how long the next list is? With a clock too fast for near lists that last each frame has other satellites in sight, about
+// as many as the frames before: from one place, in one direction, the clock at one speed. In a flight, following a satellite, after a leap of the
+// clock or of the eye, another speed, another setting, in a quick turn they do not, and not until lengths from after it are back: then the longest
+// there can be is drawn, so that no satellite is missing, also not for one frame.
+void SatelliteSim::phoneListTrust(double t)
+{
+    PhoneList &l = phoneList_;
+    const glm::mat3 look(camera.viewMatrix());
+    const double height = std::max((double)obsHeightOffset, 0.0);
+    const glm::dvec3 place = glm::dvec3(obsDir) * (kEarthR + height);
+    const double step = t - l.t, less = std::min(std::abs(step), std::abs(l.step)), more = std::max(std::abs(step), std::abs(l.step));
+    l.leapt = more > 2.0 && (step * l.step <= 0.0 || more > 4.0 * less);
+    float &swung = l.swung[l.looks % 8], &went = l.went[l.looks % 8];
+    swung = std::abs(camera.fovYDeg - l.fov) * 0.01745f;
+    for (int i = 0; i < 3; ++i)
+        swung = std::max(swung, glm::length(look[i] - l.look[i]));
+    went = (float)glm::length(place - l.place);
+    const float turn = std::accumulate(std::begin(l.swung), std::end(l.swung), 0.0f), way = std::accumulate(std::begin(l.went), std::end(l.went), 0.0f);
+    const bool other = l.settings != l.set || std::abs((double)activeSatCount - l.roster) > activeSatCount / 16.0;
+    const int why = (l.leapt ? 1 : 0) | (followActive || followFlight != 0 ? 2 : 0) | (turn > 0.05f ? 4 : 0) | (way > std::max(5.0e3, 0.1 * height) ? 8 : 0) | (other ? 16 : 0);
+    if (why)
+        l.why = why;
+    l.doubt = why ? 20 : std::max(l.doubt - 1, 0);
+    // From the ground dusk triples them within some frames of 1 h/s, and a moonset adds some: the sky has to be as dark as one that was counted.
+    const glm::vec3 up = glm::normalize(obsECI);
+    l.lit = height > 1.0e5 ? glm::vec2(0.0f) : glm::vec2(std::clamp(glm::degrees(std::asin(std::clamp(glm::dot(up, sunDirECI), -1.0f, 1.0f))), -20.0f, 10.0f),
+                                                         std::clamp(glm::degrees(std::asin(std::clamp(glm::dot(up, moonDirECI), -1.0f, 1.0f))), -3.0f, 15.0f));
+    l.dusk = std::none_of(std::begin(l.lits), std::end(l.lits), [&](const glm::vec2 &a) { return glm::length(a - l.lit) < 2.0f; });
+    l.t = t, l.step = step, l.look = look, l.fov = camera.fovYDeg, l.place = place, l.settings = l.set, l.roster = activeSatCount;
+}
+
 // How long the visible list can be in this frame: its length is known from some frames ago, an eighth is added. When that says nothing (a list
 // made at once, up or down past the height without lists, a leap) the longest there is, until lengths of this place are back.
 void SatelliteSim::phoneListLook(VulkanContext &ctx)
@@ -1112,6 +1143,9 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
             l.walked[k] = std::max(l.walked[k], (uint32_t)((uint64_t)visibleCount * a.groups[k] / 256u));
         if (a.drawn != 0 && visibleCount > a.drawn)
             ++l.cut, l.over = std::max(l.over, visibleCount - a.drawn);
+        l.held += a.drawn != 0;
+        if (a.guess != 0 && visibleCount > a.guess) // (they grow faster than the last ones say)
+            l.doubt = 20, l.why = 32, l.saved += visibleCount <= a.drawn;
     }
     if (const uint32_t c = static_cast<const GpuSatListHeader *>(pickedVisibleMapped)->capped; l.of != VK_NULL_HANDLE && c != l.capped)
     {
@@ -1121,7 +1155,9 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
     }
     l.now = visibleCount;
     l.longest = std::max(l.longest, visibleCount);
+    l.lits[l.looks % 16] = l.asked[ctx.completedFrame() % 8].frame == ctx.completedFrame() ? l.asked[ctx.completedFrame() % 8].lit : glm::vec2(1000.0f);
     l.asked[ctx.frameIndex % 8] = {ctx.frameIndex, {}};
+    l.asked[ctx.frameIndex % 8].lit = l.lit;
     const glm::dvec3 eye(obsECI);
     const bool whole = phoneNear_.use < 0;
     const uint32_t view = phoneView_.last < 0 ? 0u : phoneView_.list[phoneView_.last].made; // (a part of the sky with more in it)
@@ -1130,9 +1166,9 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
     const bool same = whole == l.whole && view == l.view && culled == l.culled && (glm::length(eye - l.eye) <= 5.0e5 || (guess && fromAlike(eye, l.eye)));
     const bool brief = phoneNear_.atOnce != l.atOnce || (phoneNear_.brief && !phoneShort_.lists);
     l.steady = same && brief ? l.steady + 1 : 0;
-    l.lengths[l.looks % 8] = visibleCount;
-    const bool known = guess && l.steady > 12;  // (another list each frame, but the lengths that came back are all of such lists)
-    l.jump = !same || (brief && !known) ? 4 : std::max(l.jump - 1, 0);
+    l.lengths[l.looks % 16] = visibleCount;
+    const bool known = guess && l.steady > 20 && l.doubt == 0 && !l.dusk;  // (another list each frame, but the lengths that came back are all of such lists)
+    l.jump = !same || (brief && !known) || (guess && l.leapt) ? 4 : std::max(l.jump - 1, 0);
     l.view = view, l.culled = culled;
     float &turned = l.turned[l.looks++ % 8];
     turned = 0.0f;
@@ -1142,11 +1178,13 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
     l.turning = culled && std::accumulate(std::begin(l.turned), std::end(l.turned), 0.0f) > 0.01f;
     l.atOnce = phoneNear_.atOnce, l.whole = whole, l.eye = eye;
     l.most = std::max(visibleCount + visibleCount / 8u, 1u);
-    if (known)
-    { // (the satellites are elsewhere in each frame: twice the difference between the last lengths more than the longest of them)
+    if (guess && brief && l.looks > 16)
+    { // (the satellites are elsewhere in each frame: twice the difference between the last lengths more than the longest of them, and some for short lists)
         const auto [least, longest] = std::minmax_element(std::begin(l.lengths), std::end(l.lengths));
-        l.most = std::max(*longest + *longest / 8u + 2u * (*longest - *least), 1u);
-        ++phoneShort_.guessed;
+        const uint32_t next = std::max(*longest + *longest / 8u + 2u * (*longest - *least) + 8192u, 1u);
+        l.asked[ctx.frameIndex % 8].guess = next;
+        if (known)
+            l.most = next, ++phoneShort_.guessed;
     }
     // No more than was asked about, and the lamps. In the frames after a jump all are asked about, because the new list's length is not back
     // yet: then no more than there can be, 210,000 below 40 km, else what a list of the near ones holds. (Without that a jump to another view
@@ -1320,6 +1358,8 @@ uint32_t SatelliteSim::nearExpect() const
 {
     const PhoneNear &p = phoneNear_;
     uint32_t n = 0, least = ~0u, longest = 0;
+    if (phoneList_.doubt > 0)
+        return 0u; // (phoneListTrust: a longer one than expected would go in long pieces)
     for (const PhoneNear::Length &l : p.lengths)
         if (l.serial != 0 && p.serial - l.serial < 14 && fromAlike(p.eye, p.madeAt[l.serial % 16]))
             ++n, least = std::min(least, l.n), longest = std::max(longest, l.n);
