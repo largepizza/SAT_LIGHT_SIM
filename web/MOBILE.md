@@ -922,8 +922,9 @@ those march each of up to 256 Gaussians through every pixel, in one long indirec
 - **Off**: no pass, no memory, not in the warm-up lists. On: the shaders start then, "Loading the launch plumes" until they are there. Switched off, all is freed (`recordPhonePlumes`).
 - `state.satellites.plumes`: pieces, screens covered, each launch's share, `plan_ms`. `SATLIGHTSIM_PHONE_PLUMES=desktop` draws the desktop's plumes on a phone's Planetarium instead (a test; they need the
   volumetric clouds for the trail in the lower air).
-- **Cost** (native phone build, 2340x1080, 3070 Ti; whole frame, on less off, two pairs each): 0.12 / 0.14 ms a twilight launch from orbit, 0.20 / 0.12 the bell from 100 km, 0.17 / 0.16 a day launch at 5 km, 0.09 / 0.10 by day
-  from orbit. Times 55: 5 - 11 ms on the S22, an estimate, not measured there. Chrome as the S22: the two pictures 3 - 3.5 ms together, the longer at worst 4.8. CPU 0.2 - 0.6 ms a frame on the PC. Graphics memory about 10 MB, trails 2.5 - 6 MB.
+- **Cost** (native phone build, 2340x1080, 3070 Ti; whole frame, on less off, two pairs each): 0.12 / 0.14 ms a twilight launch from orbit, 0.20 / 0.12 the bell from 100 km, 0.17 / 0.16 a day launch at 5 km, 0.07 / 0.03 at the pad, 0.09 / 0.10 by day
+  from orbit. Times 55: 2 - 11 ms on the S22, an estimate, not measured there. Chrome as the S22: the two pictures 1 - 3.6 ms together, a single one at worst 5.1. CPU 0.2 - 0.6 ms a frame on the PC. Graphics memory about 10 MB, trails 2.5 - 6 MB.
+- **Weaker than on a PC**: the trail by day from the pad (40 s after lift-off it fades halfway down), the long thin bands to both sides at dusk (rounder here), no fibres.
 - **Potato** would need `launchFillVisuals` to list the launches there, the scene depth and the engine lights it leaves out.
 
 ## The ground
