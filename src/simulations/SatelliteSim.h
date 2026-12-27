@@ -5681,11 +5681,27 @@ private:
         bool  stagger = false;       // the orbit pass every second frame (updatePhoneResolution's last resort)
         uint32_t rested = 0;         // frames without one
         int   second = -1;           // SATLIGHTSIM_SECOND_FRAME, `gpu short second=`: 0 never, 1 with time to spare too, 2 even where it shows, -1 when over budget
-        bool  halves() const { return second < 0 ? stagger : second > 0; }
+        bool  halves() const { return phone::active() && second != 0; }
+        float eyeWent = 0.0f;        // m, since the last orbit pass
         bool  shows = false;         // something would be seen to go in steps (phoneRestShows)
         std::vector<glm::vec3> fire; // the last frame's directions of the fireballs, meteors, rockets' lights
     } phoneRes_;
     void updatePhoneResolution();
+    // The step a phone takes when its frames stay long (web/MOBILE.md "A phone that has become warm"): 0 as always, 1 the aurora is marched
+    // every second frame in a moving view too, the satellites rest wherever that does not show, a still view by the sea rests as others do.
+    static constexpr int kPhoneCoolMost = 1;
+    struct PhoneCool
+    {
+        int    step = 0, most = 0, changes = 0;  // now; the highest since the last line of the log; how often it changed
+        int    fixed = -2;                       // -1 automatic, 0.. this one (SATLIGHTSIM_PHONE_COOL, `gpu cool`); -2 not read yet
+        std::vector<float> ms;                   // the frames of this window
+        double last = 0.0, t0 = 0.0, movedAt = 0.0;
+        double overFrom = 0.0, wellFrom = 0.0;   // since when they are too long, or as short as they can be (0: they are not)
+        double upAt = -1e9, holdS = 60.0;        // the last step back up; how long all must be well before the next
+        float  medianMs = 0.0f, before = 0.0f;   // (before: the frame before this one)
+        glm::dvec3 eye{0.0}, fwd{0.0};
+    } phoneCool_;
+    void updatePhoneCool();
     void phoneDefaults();            // before the settings load: what a phone starts with where the file says nothing
     // Prototypes: the View page's switches, off by default (settings phone.proto_*, env SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams).
     // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
@@ -5810,7 +5826,8 @@ private:
     void destroyPhoneAurora(VkDevice device);
     void recordAuroraTab(VkCommandBuffer cmd, float waveTime);
     glm::vec4 auroraLayerNext(VulkanContext &ctx); // this frame's layer (cloud_march.comp's skyView[3])
-    void recordAuroraFill(VkCommandBuffer cmd, const VulkanContext &ctx, uint32_t w, uint32_t h);
+    int phoneAuroraRest(VulkanContext &ctx);       // may the march rest this frame: 0 no, 1 yes, its layers turned to this view, 2 yes, the picture as it is
+    void recordAuroraFill(VkCommandBuffer cmd, const VulkanContext &ctx, uint32_t w, uint32_t h, bool rest);
     struct PhoneAuroraTab
     {
         VkImage img = VK_NULL_HANDLE;
@@ -5837,7 +5854,10 @@ private:
             uint32_t frame = 0;
             bool ok = false;
         } eye[4];
+        bool rested = false;     // the last frame's march did
+        uint32_t restedN = 0;
     } auroraTab_;
+    PhoneAuroraTab::Eye auroraEye() const;
     struct PhoneModels           // recordMeshScene; `gpu models <m> [shadowed=<n>]`
     {
         float startM = phone::active() ? 3000.0f : 0.0f; // from where on a satellite's model is drawn (0: by its size on the screen alone)
@@ -6317,6 +6337,7 @@ private:
     uint64_t satOrbitLastFullHash = 0;
     uint64_t satOrbitLastSlowHash = 0;
     glm::vec3 satOrbitLastObsDir{0.0f}, satOrbitLastFwd_{0.0f};
+    glm::dvec3 satOrbitLastEye_{0.0};
     float satOrbitLastObsH = -1e9f;
     uint32_t satOrbitCacheFrames = 0;
     bool satOrbitSkippedLast = false;
@@ -6335,7 +6356,9 @@ private:
     // upscaler then run every eighth frame (sooner when the waves, the Sun, the exposure or the table moved by what shows); the satellites, stars,
     // lights and the interface are drawn over the kept picture every frame.
     bool skyHold_ = false;             // this frame keeps the picture
+    bool skyRested_ = false;           // the last one did
     int skySettled_ = 0, skyKept_ = 0; // drawn since the view last changed; kept since the last drawn
+    int skyKeepMost_ = 7;              // so many in a row: 1 with an aurora or a beam in the view
     glm::vec3 skyDrawnSun_{0.0f};
     float skyDrawnExposure_ = 0.0f;
     uint32_t skyDrawnBakes_ = 0;

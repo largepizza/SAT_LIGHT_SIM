@@ -1641,9 +1641,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     refreshPxScale(ctx);
     updatePhoneFov(ctx);
     updatePhoneIdle();
+    updatePhoneCool();
     phoneReport(ctx);
     updateDynamicResolution();
-    skyHold_ = false; // (the last frame's until here; decided anew before the ground is drawn)
+    skyRested_ = skyHold_, skyHold_ = false; // (the last frame's until here; decided anew before the ground is drawn)
     updateOrbitRenderScale();
     if (skyTaaColorImg && skyTaaOutWanted() != skyTaaOutScale_)
     {
@@ -3926,14 +3927,16 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             const float ty = std::tan(0.5f * dpc.fovYRad), tx = ty * dpc.aspect;
             const float lowZ = (-dpc.skyView[2][2] - ty * std::abs(dpc.skyView[2][1]) - tx * std::abs(dpc.skyView[2][0])) / std::sqrt(1.0f + tx * tx + ty * ty);
             const float seaPx = lowZ < 0.0f ? 2.0f * ty / (float)std::max(1u, skyTaaInExtent(ctx).height) * (std::max(obsHeightOffset, 0.0f) + 2.0f) / -lowZ : 1e9f;
-            const bool pictureStill = (timePaused || kTimeScales[timeScaleIdx] <= 1.0f) && !touchGyroLive() &&
-                                      6.0 * std::abs(simNow - skyDrawnSimS_) < 0.25 * seaPx; // (6 m/s: sat_sky_phone.frag's dr)
+            // An aurora, a beam's streak: every second frame. They change over seconds, and the points are drawn on the frames between.
+            const bool waves = 6.0 * std::abs(simNow - skyDrawnSimS_) >= 0.25 * seaPx; // (6 m/s: sat_sky_phone.frag's dr)
+            const bool pictureStill = (timePaused || kTimeScales[timeScaleIdx] <= 1.0f) && !touchGyroLive() && (!waves || phoneCool_.step > 0);
+            skyKeepMost_ = waves || phoneBeamsShown() || (comp == 1 && phoneAuroraInView()) ? 1 : 7;
             if (!sameView || depthShareSun)
                 skySettled_ = 0;
             // (in this order; the first that says no is counted: harness `state`, sky_kept.why)
-            const char *const no = !sameView ? "view" : !pictureStill ? "waves, clock or gyro" : skySettled_ < 48 ? "settling"
-                                   : skyKept_ >= 7 ? "eighth" : !(skyTaaWanted() && skyTaaHistValid && skyTaaUsedThisFrame && skyTaaRestoreColourPipeline_) ? "no upscaler"
-                                   : comp == 2 || (comp == 1 && phoneAuroraInView()) ? "aurora or plume" : phoneBeamsShown() ? "beams" : !depthStill ? "ground"
+            const char *const no = !sameView ? "view" : !pictureStill ? "waves, clock or gyro" : skySettled_ < (phoneCool_.step > 0 ? 16 : 48) ? "settling"
+                                   : skyKept_ >= skyKeepMost_ ? (skyKeepMost_ == 1 ? "second" : "eighth") : !(skyTaaWanted() && skyTaaHistValid && skyTaaUsedThisFrame && skyTaaRestoreColourPipeline_) ? "no upscaler"
+                                   : comp == 2 ? "plume" : !depthStill ? "ground"
                                    : glm::length(sunNow - skyDrawnSun_) >= 3e-4f ? "sun" : std::abs(expo / std::max(skyDrawnExposure_, 1e-9f) - 1.0f) >= 0.001f ? "exposure"
                                    : skyDrawnBakes_ != (uint32_t)potatoSkyBakes ? "table" : nullptr;
             skyHold_ = !no;
@@ -4341,14 +4344,23 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                  fullH == satOrbitLastFullHash;
         // (A phone lists the city lamps under the picture alone, with 0.1 rad to spare.)
         const glm::vec3 viewFwd = -glm::transpose(glm::mat3(camera.viewMatrix()))[2];
+        // At its ease a phone lets the satellites rest where they go under a pixel of its own (a third of the page's) meanwhile; pressed, under
+        // one of the page's, and also while the eye drifts so slowly that nothing it can meet moves half of one.
+        const bool pressed = phoneRes_.stagger || phoneCool_.step > 0 || phoneRes_.second > 0;
+        const glm::dvec3 eyeNow = glm::dvec3(obsDir) * ((double)kEarthRadius + std::max(obsTerrainH, obsHeightOffset));
+        bool eyeStays = glm::length(obsDir - satOrbitLastObsDir) < 1e-6f && std::abs(obsHeightOffset - satOrbitLastObsH) < 5.0f;
         if (phone::active())
-            phoneRes_.shows = phoneRestShows(simDt, satHdr.pixelAngle);
+        {
+            phoneRes_.shows = phoneRestShows(simDt, pressed ? satHdr.pixelAngle : satHdr.pixelAngle / 3.0f);
+            const double room = std::min((double)(obsHeightOffset - obsTerrainH), 320.0e3 - (double)obsHeightOffset);
+            eyeStays = eyeStays || (pressed && glm::length(eyeNow - satOrbitLastEye_) < 0.5 * satHdr.pixelAngle * room);
+        }
         const float turned = phone::active() ? glm::length(viewFwd - satOrbitLastFwd_) : 0.0f;
         const bool lowStagger = canReuseBase && (graphicsPreset == GraphicsPreset::Low || phoneRes_.halves()) && !satOrbitSkippedLast &&
                                 satOrbitCacheFrames >= 2 && cv2BvSites == 0 && std::abs(simDt) > 0.0f &&
                                 std::abs(simDt) <= (phoneRes_.halves() ? 0.12f : 0.05f) && slowH == satOrbitLastSlowHash &&
-                                glm::length(obsDir - satOrbitLastObsDir) < 1e-6f && turned < 0.05f && (!phoneRes_.shows || phoneRes_.second == 2) &&
-                                std::abs(obsHeightOffset - satOrbitLastObsH) < 5.0f;
+                                eyeStays && turned < 0.05f && (!phoneRes_.shows || phoneRes_.second == 2) &&
+                                !(skyHold_ && skyKeepMost_ == 1); // (then the sky rests, and the satellites on the frame after: even frames)
         satOrbitReuse = pausedExact || lowStagger;
         if (!satOrbitReuse)
         {
@@ -4359,6 +4371,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             satOrbitLastFullHash = fullH;
             satOrbitLastSlowHash = slowH;
             satOrbitLastObsDir = obsDir;
+            satOrbitLastEye_ = eyeNow;
             satOrbitLastFwd_ = viewFwd;
             satOrbitLastObsH = obsHeightOffset;
             satOrbitSkippedLast = false;
@@ -4796,20 +4809,26 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         const int composite = cheap ? phoneGlow() : need;
         ++phoneReport_.comp[composite], phoneReport_.flames += flames, phoneReport_.flameShare += flames ? phoneFlames_.share : 0.0f;
         phoneFlames_.plainB = cloudMarchTargetsClear || (phoneFlames_.plainB && composite < 2 && cloudTargetsGen_ == phoneFlames_.plainGen);
-        if (composite == 0)
+        // Marched a quarter of its texels a frame: into a layer of its own, B stays "no cloud" (SatelliteSimPhoneAurora.cpp).
+        const bool auroraQuarter = composite == 1 && phoneAuroraWay() >= 2;
+        // On a frame that keeps its sky nobody reads the picture; where the march rests in a still view it stays as it is.
+        const bool keeps = composite < 2 && skyHold_ && !flames;
+        const int rests = auroraQuarter && !keeps ? phoneAuroraRest(ctx) : 0;
+        if (keeps || rests == 2)
+        {
+        }
+        else if (composite == 0)
         {
             if (!flames || !phoneFlames_.plainB)
                 noCloudOnce();
         }
-        else if (composite == 2 || !skyHold_ || flames)
+        else
         {
         CloudMarchPC mpc = cpc;
-        // Marched a quarter of its texels a frame: into a layer of its own, B stays "no cloud" (SatelliteSimPhoneAurora.cpp).
-        const bool auroraQuarter = composite == 1 && phoneAuroraWay() >= 2;
         const bool plainB = auroraTab_.plainB && auroraTab_.gen == cloudTargetsGen_;
-        if (auroraQuarter)
+        if (auroraQuarter && !rests)
             mpc.skyView[3] = auroraLayerNext(ctx);   // (before the table: it may write the set the table binds)
-        if (skyNc_ && phoneAuroraWay())
+        if (skyNc_ && phoneAuroraWay() && !rests)
             recordAuroraTab(cmd, cpc.waveTime);
         if (auroraQuarter && !plainB)
         {
@@ -4840,9 +4859,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         phoneSkyCut(cmd); // (the aurora's tables, some 0.01 ms, before; the fill and the beams' lines, as short, after)
         if (auroraQuarter)
         {
-            vkCmdDispatch(cmd, ((halfW + 1) / 2 + 15) / 16, ((halfH + 1) / 2 + 15) / 16, 1);
+            if (!rests)
+                vkCmdDispatch(cmd, ((halfW + 1) / 2 + 15) / 16, ((halfH + 1) / 2 + 15) / 16, 1);
             phoneSkyCut(cmd);
-            recordAuroraFill(cmd, ctx, halfW, halfH);
+            recordAuroraFill(cmd, ctx, halfW, halfH, rests != 0);
         }
         else
         {
@@ -4881,7 +4901,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             phoneFlames_.plainB = true, phoneFlames_.plainGen = cloudTargetsGen_;
             cloudMarchTargetsClear = false;
         }
-        if (composite < 2 && phoneBeamsShown())
+        if (composite < 2 && !keeps && rests < 2 && phoneBeamsShown())
         {
             recordPhoneBeams(cmd, ctx);
             cloudMarchTargetsClear = false;

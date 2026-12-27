@@ -447,6 +447,27 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
 - **Heat**: 30 fps by the display's own frames (`vkw_frame_interval`), 20 after 8 s untouched at real time, 10 paused, none
   while the page is hidden. The haze volume is kept up to 7 frames while eye, view and Sun stand still.
 
+## A phone that has become warm
+
+After about three minutes an S22 lowers its clocks (the graphics chip's to some 70%, the processor's to 50-70%; play_1226_eve_site_n12b): the
+same still view went from 53 to 79 ms. A page is told neither that nor the temperature. Two things are done about it.
+
+**At its ease a phone does less** where nobody sees it, since what it works is what warms it: a still view with an aurora or a beam in it is
+drawn every second frame ("A still view keeps its sky"), and the satellites' passes rest every second frame where none can move
+a pixel of the screen meanwhile (`phoneRestShows` with a third of the page's pixel; before only when over budget).
+
+**A step** (`updatePhoneCool`, `phoneCool_`), from the time between frames alone, a median over 2 s, not from the GPU's:
+- Down when frames stay over 1.35 times what they are to be (33 ms, 50 while nothing is touched) for 4 s; back up when they have been within
+  1.12 times for a minute. A step up that has to be taken back within a minute doubles that wait, up to 10 minutes.
+- Made while the view moves; in a still one only after 20 s more. No step changes a size, a colour or a count.
+- **Step 1**: the aurora is marched every second frame in a moving view as well (`phoneAuroraRest`; `aurora_fill.comp` turns the four old
+  layers to the view on the others); the satellites rest with a whole page pixel to spare, and also while the eye drifts slower than half a
+  pixel of the nearest thing; a still view settles after 16 frames and rests every second frame also where waves move.
+- Frames stay even: where the sky rests every second frame, the satellites rest on the other one (`skyKeepMost_`).
+- `env=SATLIGHTSIM_PHONE_COOL=0` in the page's address holds it at none, `=1` at the first; the harness: `gpu cool auto|0|1`, and
+  `state.satellites.cool` = [step, held at (-1: automatic), changes, marches that rested, median ms between frames]. With the harness it is
+  held at 0 unless told. The log's 10-s line ends with "warm step N (most N, changed N times)".
+
 ## Where a frame's time goes
 
 `gpu passes` in the harness language (`docs/HARNESS.md`) times every pass by itself, on the phone too; `gpu skip <shader,...>` leaves
@@ -464,8 +485,9 @@ phone never compiled; undo with `knockout -<name>`.
   for Windows too, so it does not say "browser"). Above 60 km the depth takes the smooth Earth.
 - **A still view keeps its sky** (`skyHold_`): the small sky's colours are a function of eye, view, Sun, exposure and its table. Once the
   upscaler has seen 48 frames of a view, the ground's raster, the sky, the airglow and the upscaler run at least every eighth frame; satellites,
-  stars, lights and the interface are drawn over the kept picture every frame. Still is the picture, not only the camera: drawn every
-  frame with a clock faster than real, with the gyroscope on, with an aurora, a beam or a plume in the view; at once when a level of the
+  stars, lights and the interface are drawn over the kept picture every frame. With an aurora or a beam in the view, which change over seconds,
+  every second frame is kept. Still is the picture, not only the camera: drawn every
+  frame with a clock faster than real, with the gyroscope on, with a plume in the view; at once when a level of the
   ground is done, the table was baked, the Sun moved 3e-4 rad or the exposure 0.1%; and before the waves (6 m/s) have drifted a
   quarter of the nearest sea's pixel, which is every frame near the ground, every second at 900 m and every eighth from about 10 km up.
   `state.sky_kept` counts both. The resolution control leaves the kept frames out. A moving view gains nothing: measure it by itself.

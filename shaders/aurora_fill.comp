@@ -3,13 +3,14 @@
 // the others one to three frames ago, from where the eye was and looked then. Every texel looks up its ray in each and
 // takes the samples by their distance, in texels: in a still view its own one alone, so nothing is blurred; in a turn
 // the nearest of what stands scattered round it. What an old sample is off by because the eye moved counts as distance.
+// On a frame whose march rests (a warm phone's every second) all four are old: up.w is 4 more, the newest half a step back.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant) uniform PC {
-    vec4 q[3];     // the camera now -> the camera 1, 2, 3 frames ago (a quaternion)
+    vec4 q[4];     // the camera now -> the camera 1, 2, 3 (4) frames ago (a quaternion)
     vec4 tanOld;   // xyz their tan(fovY / 2), w this one's
     vec4 err2;     // xyz how far off those samples are beyond what is worked out here (texels^2; large: not to be used), w the aspect
     vec4 vel;      // xyz how far the eye moved a frame (camera's axes, km), w its distance from the Earth's centre (km)
-    vec4 up;       // xyz up in the camera's axes, w the newest layer
+    vec4 up;       // xyz up in the camera's axes, w the newest layer (+ 4: that one is the oldest)
 } pc;
 layout(set = 0, binding = 1) uniform sampler2D layers;
 layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D targetA;
@@ -30,21 +31,25 @@ vec4 one(int k, ivec2 c, vec2 at, ivec2 size, float e2) {
 void main() {
     ivec2 size = imageSize(targetA), px = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(px, size))) return;
-    int   k0  = int(pc.up.w);
+    int   k0  = int(pc.up.w) & 3;
+    bool  rest = pc.up.w > 3.5;
     vec2  at  = vec2(px) + 0.5, ndc = at / vec2(size) * 2.0 - 1.0;
     vec3  v   = normalize(vec3(ndc.x * pc.tanOld.w * pc.err2.w, -ndc.y * pc.tanOld.w, -1.0));
     // Where the light stands on this ray, for the eye's own way: at 130 km, or at the ray's lowest point above that.
     float R = pc.vel.w, b = dot(v, pc.up.xyz) * R, r = 6501.0, disc = b * b - R * R + r * r;
     float t = disc <= 0.0 ? max(-b, 100.0) : R > r ? (b < 0.0 ? -b - sqrt(disc) : 100.0) : sqrt(disc) - b;
     vec4 sum = vec4(0.0);
-    for (int j = 0; j < 3; ++j) {
-        vec3 o = turned(pc.q[j], v * max(t, 100.0) + pc.vel.xyz * float(j + 1));
+    for (int j = 0; j < (rest ? 4 : 3); ++j) {
+        vec3 o = turned(pc.q[j], v * max(t, 100.0) + pc.vel.xyz * (float(j) + (rest ? 0.5 : 1.0)));
         if (o.z > -1.0) continue;
-        vec2 s = (vec2(o.x / pc.err2.w, -o.y) / (-o.z * pc.tanOld[j]) * 0.5 + 0.5) * vec2(size);
+        vec2 s = (vec2(o.x / pc.err2.w, -o.y) / (-o.z * (j < 3 ? pc.tanOld[j] : pc.tanOld.w)) * 0.5 + 0.5) * vec2(size);
         int  k = (k0 + 3 - j) & 3;
         if (j == 0) gSoft = 0.01 + 0.5 * min(dot(s - at, s - at), 1.0);
-        sum += one(k, ivec2(round((s - 0.5 - vec2(auroraLayerOfs(k))) * 0.5)), s, size, pc.err2[j]);
+        ivec2 c = ivec2(round((s - 0.5 - vec2(auroraLayerOfs(k))) * 0.5));
+        if (rest) c = clamp(c, ivec2(0), (size - 1 - auroraLayerOfs(k)) / 2);   // (nothing else stands at the edge a turn brings in)
+        sum += one(k, c, s, size, j < 3 ? pc.err2[j] : 1.6 * pc.err2.z);
     }
+    if (rest) { imageStore(targetA, px, vec4(sum.rgb / max(sum.a, 1e-20), -60000.0)); return; }
     ivec2 c0  = ivec2(floor((vec2(px) - vec2(auroraLayerOfs(k0))) * 0.5));
     sum += one(k0, c0, at, size, 0.0) + one(k0, c0 + ivec2(1, 0), at, size, 0.0) + one(k0, c0 + ivec2(0, 1), at, size, 0.0) + one(k0, c0 + ivec2(1, 1), at, size, 0.0);
     imageStore(targetA, px, vec4(sum.rgb / max(sum.a, 1e-20), -60000.0));   // (the no-cloud mark: include/cloud_occlusion.glsl)

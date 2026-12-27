@@ -194,6 +194,70 @@ void SatelliteSim::updatePhoneResolution()
     ++r.steps;
 }
 
+// ─── A phone that has become warm ────────────────────────────────────────────
+// It lowers its clocks after some minutes, and a browser says neither that nor how warm it is: what can be seen is that frames stay long.
+// Over a third longer than they are to be for 4 s and more: a step down. As short as they are to be for a minute: one back up, and after
+// one that had to be taken back within a minute twice as long the next time (up to 10 min). Each is made while the view moves, and in a still
+// one after 20 s more.
+void SatelliteSim::updatePhoneCool()
+{
+    PhoneCool &c = phoneCool_;
+    if (!phone::active())
+        return;
+    if (c.fixed == -2)
+    {
+        const char *e = std::getenv("SATLIGHTSIM_PHONE_COOL");
+        c.fixed = e && *e ? std::clamp(std::atoi(e), 0, kPhoneCoolMost) : harnessRunner_ ? 0 : -1;
+        if (e && *e)
+            Log::line("phone: the step for a warm phone is held at " + std::to_string(c.fixed));
+    }
+    const double now = nowS();
+    const float ms = (float)((now - c.last) * 1000.0);
+    c.last = now;
+    if (glm::length(c.fwd - camFwd) > 2e-3 || glm::length(c.eye - camEyeDir) > 1e-7)
+        c.movedAt = now, c.fwd = camFwd, c.eye = camEyeDir;
+    const int was = c.step;
+    if (c.fixed >= 0)
+        c.step = c.fixed;
+    else if (phoneIdleCap_ > 0.0f && phoneIdleCap_ < 15.0f)
+        c.ms.clear(), c.overFrom = c.wellFrom = 0.0; // (paused, ten frames a second: they say nothing)
+    else if (ms < 1000.0f) // (longer: a page that was in the background, or the start)
+    {
+        if (c.ms.empty())
+            c.t0 = now;
+        c.ms.push_back(0.5f * (ms + c.before)); // (two frames: where the sky rests every second one, long and short take turns)
+        const float cap = targetFpsCap(), want = 1000.0f / std::clamp(cap > 0.0f ? cap : 30.0f, 15.0f, 30.0f);
+        if (now - c.t0 >= 2.0 && c.ms.size() >= 12)
+        {
+            std::nth_element(c.ms.begin(), c.ms.begin() + (ptrdiff_t)(c.ms.size() / 2), c.ms.end());
+            c.medianMs = c.ms[c.ms.size() / 2];
+            c.overFrom = c.medianMs <= 1.35f * want ? 0.0 : c.overFrom > 0.0 ? c.overFrom : c.t0;
+            c.wellFrom = c.medianMs >= 1.12f * want ? 0.0 : c.wellFrom > 0.0 ? c.wellFrom : c.t0;
+            c.ms.clear();
+        }
+        c.before = ms;
+        const bool moves = now - c.movedAt < 0.2;
+        if (c.step < kPhoneCoolMost && c.overFrom > 0.0 && now - c.overFrom >= (moves ? 4.0 : 24.0))
+        {
+            c.holdS = now - c.upAt < 60.0 ? std::min(2.0 * c.holdS, 600.0) : 60.0;
+            ++c.step;
+        }
+        else if (c.step > 0 && c.wellFrom > 0.0 && now - c.wellFrom >= c.holdS + (moves ? 0.0 : 20.0))
+            --c.step, c.upAt = now;
+    }
+    if (c.step != was)
+    {
+        ++c.changes, c.ms.clear(), c.overFrom = c.wellFrom = 0.0;
+        if (c.fixed < 0)
+        {
+            char b[120];
+            std::snprintf(b, sizeof(b), "phone: step %d for a warm phone (was %d), frames of %.0f ms", c.step, was, c.medianMs);
+            Log::line(b);
+        }
+    }
+    c.most = std::max(c.most, c.step);
+}
+
 bool SatelliteSim::skyNoClouds() const { return phone::active() && cloudlessOn(); }
 
 bool SatelliteSim::phoneSkyOn() const
@@ -1772,6 +1836,9 @@ void SatelliteSim::phoneReport(const VulkanContext &ctx)
     if (const PhoneWater::Size &s = phoneWater_.line; s.points > 0 && at < (int)sizeof(b) - 100)
         at += std::snprintf(b + at, sizeof(b) - (size_t)at, "; the most in water: %u points on %.3f Mpx, %u of no number, %u held back", s.points, s.pixels * 1e-6, s.none, s.held);
     phoneWater_.line = {};
+    if (at < (int)sizeof(b) - 60)
+        at += std::snprintf(b + at, sizeof(b) - (size_t)at, "; warm step %d (most %d, changed %d times)", phoneCool_.step, phoneCool_.most, phoneCool_.changes);
+    phoneCool_.most = phoneCool_.step;
     char where[240];
     if (*phonePlace(where, sizeof where) && at < (int)sizeof(b) - 260)
         at += std::snprintf(b + at, sizeof(b) - (size_t)at, "; at %s", where);
