@@ -11,7 +11,7 @@ layout(push_constant) uniform PC {
     vec4  sun;                         // xyz toward the Sun
 } pc;
 struct Shaft {
-    vec4 g;    // xyz the ground it lands on (ENU from the eye), w = its radius there (m)
+    vec4 g;    // xyz the ground it lands on (ENU from the eye), w = its radius there (m), below 0: several beams together
     vec4 s;    // xyz toward its mirror, w = its light (the eye's display Suns, before the air)
 };
 layout(std430, set = 0, binding = 0) readonly buffer ShaftBuf { vec4 notHere[1997]; Shaft shafts[SHAFT_MAX]; };   // (GpuGroundBeams)

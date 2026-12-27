@@ -1944,7 +1944,7 @@ static constexpr int kMaxPhoneSites = 12, kPhoneShaftsWhole = 12, kPhoneShaftsRe
 static constexpr int kMaxPhoneShafts = kPhoneShaftsWhole + kPhoneShaftsRest + kPhoneShaftsRest2, kMaxPhonePools = kMaxPhoneSites + kMaxPhoneShafts;   // (the shafts' beams light the ground singly: the prototype "Light beams")
 struct GpuPhoneShaft // phone_shafts.glsl
 {
-    glm::vec4 g; // xyz the ground it lands on (ENU from the eye), w = its radius (m)
+    glm::vec4 g; // xyz the ground it lands on (ENU from the eye), w = its radius (m), below 0: several beams together
     glm::vec4 s; // xyz toward the mirror, w = its light (the eye's display Suns, before the air)
 };
 struct GpuPhonePool
@@ -1953,7 +1953,7 @@ struct GpuPhonePool
     glm::vec4 m0, m1; // the form (distance from the axis / radius)^2: xx yy zz, xy xz yz
     glm::vec4 dir;    // xyz toward the mirrors, w = 1 / the sine of their elevation (at least 0.15)
     glm::vec4 light;  // rgb on level ground (the eye's display Suns), w = the brightest beam's glint in the panels
-    glm::vec4 gdir;   // xyz toward that beam's mirror
+    glm::vec4 gdir;   // xyz toward that beam's mirror, w = 0 one beam .. 1 many
 };
 struct GpuGroundBeams
 {

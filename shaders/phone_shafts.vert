@@ -17,7 +17,9 @@ void main() {
     const vec2 kQuad[6] = vec2[6](vec2(-1, -1), vec2(1, -1), vec2(1, 1), vec2(-1, -1), vec2(1, 1), vec2(-1, 1));   // along, across
     vec2  q  = kQuad[gl_VertexIndex % 6];
     vec2  tn = vec2(pc.tanHalf * pc.aspect, pc.tanHalf);
-    float R  = 1.1 * b.g.w, s1 = kShaftTopM / max(b.s.z, 0.08);
+    float R  = 1.1 * b.g.w;
+    if (b.g.w < 0.0) R = 1.62 * -b.g.w;             // (several beams together: out to its soft edge)
+    float s1 = kShaftTopM / max(b.s.z, 0.08);
     float sN = clamp(-dot(b.g.xyz, b.s.xyz), 0.0, s1);
     float near = length(b.g.xyz + b.s.xyz * sN);
     if (near < 2.5 * R || dot(tn, tn) > 6.0) {      // in it or beside it: all of the image

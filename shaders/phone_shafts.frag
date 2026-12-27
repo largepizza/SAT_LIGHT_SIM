@@ -21,13 +21,15 @@ void main() {
     vec2  ndc = gl_FragCoord.xy / vec2(pc.width, pc.height) * 2.0 - 1.0;
     vec3  dir = normalize(transpose(mat3(pc.view)) * vec3(ndc.x * pc.tanHalf * pc.aspect, -ndc.y * pc.tanHalf, -1.0));
     vec3  S   = vS.xyz, c0 = -vG.xyz;
-    float R   = vG.w, b = dot(dir, S), e = dot(c0, S);
+    bool  many = vG.w < 0.0;                             // several beams together: no edge of its own, 3 (1 - r2 / 2.5 R2)^2 / 2.5
+    float R   = abs(vG.w), b = dot(dir, S), e = dot(c0, S);
     vec3  a   = dir - S * b, p0 = c0 - S * e;            // across the axis: the ray's way, and the eye
     float A = dot(a, a), B = dot(a, p0), C = dot(p0, p0);
     float tc = 0.0, d2 = C;
     if (A > 1e-7) { tc = -B / A; d2 = max(C - B * B / A, 0.0); }
     // The edge is soft: a texel at the beam's distance, and the Sun's disc in the mirror (bvDisk).
     float Ro = R + max(0.06 * R, 1.5 * max(tc, 0.0) * pc.pixA);
+    if (many) Ro = max(1.5811 * R, Ro);
     if (d2 >= Ro * Ro) discard;
     float hw = 1.0e6;
     if (A > 1e-7) hw = sqrt((Ro * Ro - d2) / A);
@@ -40,6 +42,11 @@ void main() {
     if (t1 <= t0) discard;
     vec3  eye = vec3(0.0, 0.0, R_EARTH + pc.eyeH);
     float len = t1 - t0, tq = max(t0 + 0.4 * len, 1.0);
+    float lit = len * (R * R) / (Ro * Ro);
+    if (many) {
+        float k = 1.0 - d2 / (Ro * Ro), qa = A / (Ro * Ro), ta = t0 - tc, tb = t1 - tc, xa = qa * ta * ta, xb = qa * tb * tb;
+        lit = 3.0 * (R * R) / (Ro * Ro) * (tb * (k * k - 0.66667 * k * xb + 0.2 * xb * xb) - ta * (k * k - 0.66667 * k * xa + 0.2 * xa * xa));
+    }
     float h0 = length(eye + dir * t0) - R_EARTH, h1 = length(eye + dir * t1) - R_EARTH;
     vec3  X  = eye + dir * tq;
     float hM = max(length(X) - R_EARTH, 0.0);
@@ -50,6 +57,6 @@ void main() {
     vec3  up = normalize(X);
     float sinE = max(dot(S, up), 0.05), day = clamp((dot(up, pc.sun.xyz) + 0.2) / 0.5, 0.0, 1.0);
     vec3  air = bvAirTransmit(sinE, hM, pc.rayleigh, pc.mie) * bvAirTint(sinE, hM, pc.rayleigh);
-    vec3  L = sc * air * exp(-tau) * vec3(1.0, 0.97, 0.92) * (vS.w * pc.gain * (1.0 - day) * len * (R * R) / (Ro * Ro));
+    vec3  L = sc * air * exp(-tau) * vec3(1.0, 0.97, 0.92) * (vS.w * pc.gain * (1.0 - day) * max(lit, 0.0));
     outColor = vec4(clamp(L, vec3(0.0), vec3(64.0)), 0.0);
 }

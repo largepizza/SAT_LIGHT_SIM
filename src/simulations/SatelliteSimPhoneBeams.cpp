@@ -46,9 +46,9 @@ bool SatelliteSim::phoneBeamsShown() const
 // for the eye first, twelve of them.
 void SatelliteSim::fillPhonePools(GpuGroundBeams &gb, const int *target) const
 {
-    struct Beam { int target; glm::dvec3 at; glm::vec3 s, tint; float R, e, top, reach, glint, w; double score; };
+    struct Beam { int target; glm::dvec3 at; glm::vec3 s, tint; float R, e, top, reach, glint, w; double score; bool many = false; };
     std::vector<Beam> beams;
-    struct Pool { int target; glm::dvec3 c; glm::mat3 m; glm::vec3 dir, light; float e, r2, glint; glm::vec3 gdir; };
+    struct Pool { int target; glm::dvec3 c; glm::mat3 m; glm::vec3 dir, light; float e, r2, glint; glm::vec3 gdir; float e2; bool many; };
     std::vector<Pool> pools;
     gb.phonePoolCount = 0, gb.phoneShaftCount = 0;
     if ((debugDisableMask & 128u) != 0u || beamGain <= 0.0f)
@@ -114,7 +114,7 @@ void SatelliteSim::fillPhonePools(GpuGroundBeams &gb, const int *target) const
         const double cut = beams.size() > (size_t)kPhoneShaftsWhole ? beams[kPhoneShaftsWhole].score : 0.0;
         auto put = [&](const Beam &b, float air) {
             if (air > 0.0f && b.top > 0.0f)
-                gb.phoneShafts[gb.phoneShaftCount++] = {glm::vec4(glm::vec3(b.at - eyeQ), b.R), glm::vec4(b.s, b.top * air)};
+                gb.phoneShafts[gb.phoneShaftCount++] = {glm::vec4(glm::vec3(b.at - eyeQ), b.many ? -b.R : b.R), glm::vec4(b.s, b.top * air)};
         };
         for (int i = 0; i < 2 && i < (int)site.size(); ++i)
             near2[i] = site[i].first;
@@ -156,7 +156,7 @@ void SatelliteSim::fillPhonePools(GpuGroundBeams &gb, const int *target) const
                 Sum &t = sum[j];
                 if (t.top <= 0.0f)
                     continue;
-                t.b.s = glm::normalize(t.s), t.b.R = std::sqrt(t.top / t.r), t.b.e = t.e, t.b.top = t.top, t.b.reach = t.reach;
+                t.b.s = glm::normalize(t.s), t.b.R = std::sqrt(t.top / t.r), t.b.e = t.e, t.b.top = t.top, t.b.reach = t.reach, t.b.many = true;
                 put(t.b, air);
                 own.push_back(t.b);
             }
@@ -180,8 +180,8 @@ void SatelliteSim::fillPhonePools(GpuGroundBeams &gb, const int *target) const
             if (key >= 0 && o.target == key)
                 p = &o;
         if (!p)
-            pools.push_back({key, at, glm::mat3(0.0f), glm::vec3(0.0f), glm::vec3(0.0f), 0.0f, 0.0f, 0.0f, s}), p = &pools.back();
-        p->m += m * E, p->dir += s * E, p->light += tint * E, p->e += E, p->r2 = std::max(p->r2, reach);
+            pools.push_back({key, at, glm::mat3(0.0f), glm::vec3(0.0f), glm::vec3(0.0f), 0.0f, 0.0f, 0.0f, s, 0.0f, b.many}), p = &pools.back();
+        p->m += m * E, p->dir += s * E, p->light += tint * E, p->e += E, p->e2 += E * E, p->r2 = std::max(p->r2, reach);
         if (glint > p->glint)
             p->glint = glint, p->gdir = s;
     }
@@ -193,9 +193,10 @@ void SatelliteSim::fillPhonePools(GpuGroundBeams &gb, const int *target) const
             break;
         const glm::mat3 m = p.m * (1.0f / p.e);
         const glm::vec3 d = glm::normalize(p.dir);
-        gb.phonePools[gb.phonePoolCount++] = {glm::vec4(glm::vec3(p.c), p.r2), glm::vec4(m[0][0], m[1][1], m[2][2], 0.0f),
+        const float many = p.many ? 1.0f : glm::clamp(2.0f - 2.0f * p.e2 / (p.e * p.e), 0.0f, 1.0f);
+        gb.phonePools[gb.phonePoolCount++] = {glm::vec4(glm::vec3(p.c), (1.0f + 0.6f * many) * p.r2), glm::vec4(m[0][0], m[1][1], m[2][2], 0.0f),
                                               glm::vec4(m[0][1], m[0][2], m[1][2], 0.0f), glm::vec4(d, 1.0f / std::max(d.z, 0.15f)),
-                                              glm::vec4(p.light, p.glint), glm::vec4(p.gdir, 0.0f)};
+                                              glm::vec4(p.light, p.glint), glm::vec4(p.gdir, many)};
     }
 }
 

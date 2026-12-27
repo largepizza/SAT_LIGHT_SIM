@@ -66,7 +66,7 @@ struct LightPool {
     vec4 m0, m1;  // xyz the diagonal and xy, xz, yz of the form whose value is (the distance from the beams' axis / their radius)^2
     vec4 dir;     // xyz toward the mirrors, w = 1 / the sine of their height
     vec4 light;   // rgb on level ground, x its albedo, before the exposure; w = the brightest mirror's glint in glass
-    vec4 gdir;    // xyz toward that mirror
+    vec4 gdir;    // xyz toward that mirror, w = 0 one beam .. 1 many
 };
 layout(set = 0, binding = 21, std430) readonly buffer SitesBuf {
     uvec4     siteHead;         // y = the parks
@@ -208,6 +208,12 @@ vec3 cityOf(GiMap m, vec4 st, vec2 w, float foot, float upS, vec3 mean)
 }
 #endif
 
+// The mirrors' light in the water, and their path on it (sat_sky.frag: the lobe of its waves).
+vec3 poolOnWater(vec3 pool, vec3 poolE, vec3 n, vec3 dir, vec3 toMirror)
+{
+    return pool * vec3(0.05, 0.08, 0.13) + poolE * min(solarGlint(n, -dir, toMirror, 0.045), 25.0);
+}
+
 void main()
 {
     vec3 dir = normalize(enuDir + dFdx(enuDir) * cloud.taaJitter.x + dFdy(enuDir) * cloud.taaJitter.y);
@@ -308,7 +314,7 @@ void main()
 
         vec3 surf;
         // The mirrors' light: a few pools, each one site's beams together (the prototype "Light beams": the nearest site's beams singly).
-        vec3  pool = vec3(0.0), poolE = vec3(0.0), gD = up;
+        vec3  pool = vec3(0.0), poolE = vec3(0.0), poolD = 1e-6 * up, gD = up;   // (poolD: toward the mirrors, by their light)
         float gK = 0.0;
         vec4  L  = tabRow(0, mu);                                              // (w: the night's exposure x 0.12, nothing by day)
         if (landK < 0.5) nrm = up;
@@ -319,11 +325,14 @@ void main()
                 vec3 d = q - c.xyz;
                 if (dot(d, d) > c.w) continue;
                 float u2 = max(dot(pools[i].m0.xyz, d * d) + 2.0 * dot(pools[i].m1.xyz, vec3(d.x * d.y, d.x * d.z, d.y * d.z)), 0.0);
-                if (u2 > 1.26) continue;
+                // one beam: bvDisk; many together have no edge of their own (the same light in both)
+                float many = max(1.0 - 0.5 * u2, 0.0);
+                float disk = mix((1.0 - 0.30 * min(u2, 1.0)) * (1.0 - smoothstep(0.68, 1.12, sqrt(u2))) * 1.3996, 1.5 * many * many, pools[i].gdir.w);
+                if (disk <= 0.0) continue;
                 vec4  pd = pools[i].dir, pl = pools[i].light;
-                float disk = (1.0 - 0.30 * min(u2, 1.0)) * (1.0 - smoothstep(0.68, 1.12, sqrt(u2))) * 1.3996;   // bvDisk
                 pool  += pl.rgb * (disk * (max(dot(nrm, pd.xyz), 0.0) * pd.w + 0.06 * (1.0 + dot(nrm, up))));
                 poolE += pl.rgb * disk;
+                poolD += pd.xyz * (pl.g * disk);
                 if (pl.w * disk > gK) { gK = pl.w * disk; gD = pools[i].gdir.xyz; }
             }
             if (pool.r > 0.0) {
@@ -362,9 +371,7 @@ void main()
                 vec3 mN = normalize(up + vec3((wN + wc * dot(wN, wc)) * (kMoonSlope * exp2(kWaveFade * min(fm, 3.0))), 0.0));
                 surf += vec3(moonK * (0.006 / 0.12) * 5.093 * pow(max(dot(reflect(dir, mN), normalize(moonDirENU.xyz)), 0.0), 120.0));
             }
-            if (pool.r > 0.0)                                                  // the mirrors' light in the water, and their path on it
-                surf += pool * vec3(0.05, 0.08, 0.13)
-                      + poolE * min(solarGlint(normalize(up + vec3(wN * kMoonSlope, 0.0)), -dir, gD, 0.045), 25.0);
+            if (pool.r > 0.0) surf += poolOnWater(pool, poolE, normalize(up + vec3(wN * kMoonSlope, 0.0)), dir, normalize(poolD));
             alpha = 0.5;
         } else {
             vec3  upE  = tdUpECEF(q, enuX, enuY, enuZ);
@@ -422,7 +429,9 @@ void main()
                       + sunL.rgb * (pv * sh * solarGlint(pvN, -dir, sunN, pvS2));
             }
             if (L.w > 0.0) {
-                surf += day * pool;
+                // (near a coast the streamed heights give the sea 0 and it is drawn from the pictures: its light is the water's all the same)
+                if (spec > 0.5 && hT < 0.02) surf += poolOnWater(pool, poolE, up, dir, normalize(poolD));
+                else surf += day * pool;
                 if (pv * gK > 0.0) surf += vec3(1.0, 0.97, 0.92) * (pv * gK * solarGlint(pvN, -dir, gD, pvS2));
                 surf += day * tabRow(3, dot(nrm, normalize(moonDirENU.xyz))).rgb;
                 float f1 = foot / grz;
