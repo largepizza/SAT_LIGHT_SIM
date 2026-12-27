@@ -8390,7 +8390,16 @@ void SatelliteSim::updateFollow(float dt)
         // Review 24: on the observer's line of sight (the ground observer to the satellite), so the arrival keeps the
         // side of the satellite, and its flare, that the observer sees.
         const glm::dvec3 back = followGyro ? -camFwd * 10.0 : followHomeEcef() - P; // (gyroscope: the object ahead)
-        if (glm::length(back) > 1.0)
+        // On a phone, to an object below the observer's horizon: the default place, behind and a little above it. The
+        // line to the observer ends under it, through the Earth, and the arc comes from above: the eye went round to
+        // the other side in the last frame or two (118 deg at 30 frames a second).
+        bool hidden = false;
+        if (phone::active() && !followGyro)
+        {
+            const double tc = std::clamp(-glm::dot(P, back) / std::max(glm::dot(back, back), 1e-9), 0.0, 1.0);
+            hidden = glm::length(P + tc * back) < (double)kEarthRadius;
+        }
+        if (glm::length(back) > 1.0 && !hidden)
         {
             const glm::dvec3 d = glm::normalize(back) * followDefaultDist;
             followOffset = glm::dvec3(glm::dot(d, Th), glm::dot(d, Nh), glm::dot(d, Rh));
@@ -8482,7 +8491,25 @@ void SatelliteSim::updateFollow(float dt)
             followObsEcef = P + nO * s + followFlightDelta0 * (1.0 - glm::smoothstep(0.0, 0.4, u));
         }
         else
+        {
             followObsEcef = followFlightPos(followFlightFrom, to, u);
+            // On a phone the arc's second half goes by the distance to the object, as the line does, a constant ratio
+            // easing out, and turns to the landing's side over it. The arc itself eases the height above the ground: the
+            // last 100 km took ten frames at 30 a second, the last kilometre and the whole turn one.
+            constexpr double kJoin = 0.5, kTurned = 0.9;
+            if (phone::active() && followFlight == 1 && x > kJoin)
+            {
+                const auto arc = [&](double at) { return followFlightPos(followFlightFrom, to, at * at * (3.0 - 2.0 * at)) - P; };
+                const double lJ = std::log(std::max(glm::length(arc(kJoin)), 1.0)), lB = std::log(std::max(glm::length(to - P), 1.0));
+                const double m = (lJ - std::log(std::max(glm::length(arc(kJoin - 0.01)), 1.0))) / 0.01 * (1.0 - kJoin); // (its speed there)
+                const double t = (x - kJoin) / (1.0 - kJoin), t2 = t * t, t3 = t2 * t;
+                const double l = (2.0 * t3 - 3.0 * t2 + 1.0) * lJ + (t3 - 2.0 * t2 + t) * std::clamp(m, -3.0 * std::abs(lB - lJ), 0.0) + (3.0 * t2 - 2.0 * t3) * lB;
+                glm::dvec3 dir = glm::normalize(arc(std::min(x, kTurned)));
+                if (!followGyro) // (with the gyroscope the phone's side, below)
+                    dir = glm::normalize(glm::slerp(glm::dquat(1.0, 0.0, 0.0, 0.0), glm::normalize(glm::dquat(dir, glm::normalize(to - P))), glm::smoothstep(kJoin, kTurned, x)) * dir);
+                followObsEcef = P + std::exp(l) * dir;
+            }
+        }
         if (followFlight == 1 && followGyro)
         {
             // The last kilometres go round to the side from which the object is straight ahead, wherever the phone

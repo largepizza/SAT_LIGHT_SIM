@@ -156,6 +156,10 @@ view) and `UIRenderer::touchFrame` (the UI). `src/PhoneInput.h` is what those fi
   its place against the same axes, not in the object's own frame, which turns 4 degrees a minute: so a still phone keeps the object in the
   middle, the Earth goes by below and tilts as it does, and coming home ends on the very axes it began with. Left up there
   ("Stay here") the axes go along with the eye and come level below 20 km. With the gyroscope off, Go to is what it was.
+- **Landing on a phone**: the second half of the arc goes by the distance to the object (a constant ratio, easing out) and turns to
+  the landing's side over it; an object below the observer's horizon is met from behind and a little above, not on the line through
+  the Earth. Measured at 30 frames a second, ground to the ISS on the far side: the eye went round it 165 degrees in the last frame,
+  now 6 at most; from one satellite to the next it landed 64 degrees off the middle, now 0.
 - **Permissions.** iOS asks for the sensor from a tap: `touchend` asks again if the app's own request came a frame too late. In a
   page inside another page (itch.io) the outer one must allow `accelerometer; gyroscope; magnetometer`.
 - **Back** closes what is open, then leaves Go to, Track and the selection, and only then says "Back once more to leave". It takes a
