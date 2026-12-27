@@ -36,7 +36,7 @@ bool SatelliteSim::phoneBeamsShown() const
     return phoneBeamSeen_ && showBeamDebugRays && (cv2BeamShafts <= 0.0f || cv2BeamLines > 0.0f) && (debugDisableMask & 8192u) == 0u;
 }
 
-// (the prototype "Light beams") The beams as shafts of air, kMaxPhoneShafts at most: the brightest for the eye singly, and what is left of the
+// ("Light beams") The beams as shafts of air, kMaxPhoneShafts at most: the brightest for the eye singly, and what is left of the
 // nearest two sites' gathered by its direction, 8 and 4 of them round the compass. Nothing steps: a single beam's share runs over into the
 // gathered ones towards the first beam left out, and a gathered one shares each beam with its neighbour. Against every beam of its own the
 // light in the air is 1 - 7% off at four views (E, at the site: 0.5 - 1%); the 16 brightest with the whole site's light were 4 - 29%.
@@ -93,7 +93,7 @@ void SatelliteSim::fillPhonePools(GpuGroundBeams &gb, const int *target) const
     const glm::dvec3 eyeQ(0.0, 0.0, eyeH);
     std::vector<Beam> own;       // the shafts' beams of the nearest two sites: pools of their own
     int near2[2] = {-2, -2};
-    if (phoneProtoBeams && !beams.empty())
+    if (phoneProtoBeams && !potatoSkyOn() && !beams.empty())
     {
         std::vector<std::pair<int, double>> site;
         for (Beam &b : beams)
@@ -348,13 +348,13 @@ void SatelliteSim::recordPhoneBeams(VkCommandBuffer cmd, VulkanContext &ctx)
     vkCmdEndRenderPass(cmd);
 }
 
-// The prototype "Light beams" (phoneProtoBeams): the chosen beams (fillPhonePools) as shafts of lit air over the lines, a pass and a submit of
+// "Light beams" (phoneProtoBeams): the chosen beams (fillPhonePools) as shafts of lit air over the lines, a pass and a submit of
 // their own: at most kMaxPhoneShafts quads of the half-size composite. Their pipeline is all there is to make, a word on the screen
 // before it, and it goes when the switch does.
 void SatelliteSim::phoneShaftsTick(VkCommandBuffer cmd, VulkanContext &ctx, bool draw)
 {
     PhoneBeams &p = phoneBeams_;
-    if (!phoneProtoBeams)
+    if (!phoneProtoBeams || potatoSkyOn())
     {
         p.shaftWait = 0;
         if (p.shaftPipe)

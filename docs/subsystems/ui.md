@@ -828,8 +828,8 @@ is deleted; its one card that was not about the controls, the light presets' "Gr
 When a **first run's opening ends** (`finishIntro`, cut short or not) on **Planetarium or Potato**, the
 `GraphicsAutoNotice` band (top centre, 16 px down or 8 px below whatever already sits at the top across its width:
 `SelSatChip`, `FollowHud`, `FollowAgainBtn`, `CineHud`; z 25, `Pal::toastInfo`) says what the preset leaves out and
-where to change it, for `kLightPresetNoticeS` (20 s), once a session (`lightPresetNoticed_`). Not on a phone
-(`phone::active()`), which has only Planetarium and Potato: no preset there adds clouds or plumes. Its two texts:
+where to change it, for `kLightPresetNoticeS` (20 s), once a session (`lightPresetNoticed_`). On a phone it says what
+Full adds (`PhFmtLightMode`; web/MOBILE.md, "Three modes"). Else its two texts:
 - after the benchmark decided (`introBenchDecision`, which also writes the band): `FmtGraphicsSetToALightPreset`
   ("Graphics set to %s for this computer, a light preset without clouds or rocket plumes. If it runs smoothly, try Low
   in Settings > Display > Preset: it adds them."), replacing the benchmark's one-line "Graphics set to %s" text;

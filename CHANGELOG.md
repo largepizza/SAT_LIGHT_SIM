@@ -26,15 +26,13 @@
 - **Faster nights by the sea on a phone**: only the satellites in the picture, or in its water, are worked out.
 - **Steadier first moments on a phone**: what the ground and the first satellite need is made ready on the loading screen, and coming
   up to a satellite or jumping to a place no longer hands the graphics chip one long piece of work.
-- **Prototype on a phone: light beams** (View > Prototypes, off by default; Planetarium): the Reflect Orbital beams light the air above their
-  sites, not only the ground.
+- **Full graphics on a phone**: a third mode above Planetarium, on the start screen and in Settings > Display, with volumetric clouds, thunderstorms,
+  launch plumes and light beams. Each also has its own switch under the preset. The clouds and storms are a computer's, at the same place and
+  time. If the graphics stop, the app comes back in Planetarium.
 - **On a phone there is no Kessler event and no photo mode**: both need more than a phone has. Every constellation stays, whole. Potato
   draws its plain ground and no longer loads satellite pictures and terrain it does not show.
 - **Watch keeps its zoom on an upright phone**: an eclipse, a comet or a meeting in the sky no longer opened out to a white picture.
-- **Volumetric clouds on a phone, as a trial** (View > Prototypes > Clouds, off at first): the same weather at the same place and time as on a computer,
-  from the ground, among the clouds and from orbit, by day, at dusk and over a city's lights. They hide what is behind them and shade the
-  ground. Storms, rain, fog and lightning are not in it yet.
-- **Twilight launches can be watched on a phone**, from beside the pad. Weather is not in a phone's menu until its clouds are.
+- **Twilight launches can be watched on a phone**, from beside the pad. Weather is in a phone's menu while its thunderstorms are on.
 - **Photo mode makes videos**: a Video group in the photo mode window writes an MP4 straight from the sensor. Star and
   satellite trails that grow as they play (or fade behind like a comet's tail), time-lapses of long exposures, and real-time
   or slow-motion video, also of the app's own view as a monochrome tracking camera would film it. Exposure and brightness
