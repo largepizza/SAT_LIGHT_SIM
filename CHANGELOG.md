@@ -25,6 +25,8 @@
 - **A phone that has become warm keeps its pace better**: it draws the aurora's changes less often and lets the satellites' places rest where that does
   not show, and does less from the start while the view stands still.
 - **Faster nights by the sea on a phone**: only the satellites in the picture, or in its water, are worked out.
+- **Music and ambience without stutter in the browser**, on a phone too: they no longer wait for the picture. They stop while the page is hidden and go
+  on where they were.
 - **Steadier first moments on a phone**: what the ground and the first satellite need is made ready on the loading screen, and coming
   up to a satellite or jumping to a place no longer hands the graphics chip one long piece of work.
 - **Prototype on a phone: light beams** (View > Prototypes, off by default; Planetarium): the Reflect Orbital beams light the air above their
@@ -35,6 +37,8 @@
 - **Volumetric clouds on a phone, as a trial** (View > Prototypes > Clouds, off at first): the same weather at the same place and time as on a computer,
   from the ground, among the clouds and from orbit, by day, at dusk and over a city's lights. They hide what is behind them and shade the
   ground. Storms, rain, fog and lightning are not in it yet.
+- **Rain falls on you on a phone** (with the clouds' trial; under a thunderstorm with the storms' too): streaks at the eye, snow in the cold, the sound of
+  rain and gusts as hard as it rains there, and thunder that comes later the farther the flash was. Dry and quiet away from it.
 - **Twilight launches can be watched on a phone**, from beside the pad. Weather is not in a phone's menu until its clouds are.
 - **Photo mode makes videos**: a Video group in the photo mode window writes an MP4 straight from the sensor. Star and
   satellite trails that grow as they play (or fade behind like a comet's tail), time-lapses of long exposures, and real-time

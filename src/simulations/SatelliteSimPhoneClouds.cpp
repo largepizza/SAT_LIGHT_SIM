@@ -320,14 +320,14 @@ void SatelliteSim::createPhoneCloudsDraw(VulkanContext &ctx)
     c.pipe[P::Draw] = phoneOverlay(ctx, "shaders/phone_cloud_draw.frag.spv", c.pl[P::Draw], VK_BLEND_FACTOR_SRC_ALPHA);
     c.pipe[P::FarDraw] = phoneOverlay(ctx, "shaders/phone_cloud_far.frag.spv", c.pl[P::FarDraw], VK_BLEND_FACTOR_SRC_ALPHA);
 }
-VkPipeline SatelliteSim::phoneOverlay(VulkanContext &ctx, const char *spv, VkPipelineLayout layout, VkBlendFactor dst, const char *vertex, VkRenderPass own, VkExtent2D size)
+VkPipeline SatelliteSim::phoneOverlay(VulkanContext &ctx, const char *spv, VkPipelineLayout layout, VkBlendFactor dst, const char *vertex, VkRenderPass own, VkExtent2D size, bool strips)
 {
     VkShaderModule vert = ctx.loadShader(vertex), frag = ctx.loadShader(spv);
     const VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr},
                                                    {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr}};
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    ia.topology = strips ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     if (!own)
         size = ctx.swapExtent;
     const VkViewport vp{0, 0, (float)size.width, (float)size.height, 0, 1};
@@ -374,6 +374,7 @@ void SatelliteSim::phoneCloudDrop(VkDevice device, int slot)
 
 void SatelliteSim::destroyPhoneClouds(VkDevice device)
 {
+    destroyPhoneRain(device);
     destroyPhoneStorms(device);
     destroyPhoneWeather(device);
     PhoneClouds &c = phoneClouds_;
@@ -451,6 +452,7 @@ void SatelliteSim::phoneCloudsTick(VulkanContext &ctx)
         createPhoneClouds(ctx), createPhoneWeather(ctx);
     phoneCloudTargets(ctx);
     phoneStormsTick(ctx);
+    phoneRainTick(ctx);
     if (!c.noiseBound && c.noiseAt >= 2 * kNoisePieces)
     {
         ctx.drainFrames();
@@ -473,7 +475,7 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
 {
     using P = PhoneClouds;
     PhoneClouds &c = phoneClouds_;
-    c.drawn = false;
+    c.drawn = false, phoneRain_.shown = false;
     if (!c.made || !phoneCloudsWanted() || !cv2ParamsMapped || !cloudParamsMapped)
         return;
     c.left = 0; // (a browser compiles in the background)
@@ -801,6 +803,8 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
             recordPhoneStorms(cmd, ctx, part);
         barrier(cmd);
     }
+    if (c.share > 0.0f)
+        recordPhoneRain(cmd, ctx, storms, eyeH);
     phoneCloudStamp(cmd, ctx, 2);
     if (c.far > 0.0f)
     {
@@ -965,6 +969,7 @@ nlohmann::json SatelliteSim::phoneCloudsJson()
     static const char *const kName[P::kStamps - 1] = {"maps", "storms", "march", "resolve", "points"};
     for (int i = 0; i < P::kStamps - 1; ++i)
         j["ms"][kName[i]] = {{"mean", c.msMean[i]}, {"most", c.msMost[i]}}, c.msMost[i] = 0.0f;
+    j["rain"] = phoneRainJson();
     if (phoneProtoWeather)
         j["storms"] = phoneStormsJson();
     return j;

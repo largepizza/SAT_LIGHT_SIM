@@ -5806,7 +5806,7 @@ private:
     void createPhoneClouds(VulkanContext &ctx);
     void createPhoneCloudsDraw(VulkanContext &ctx);
     static VkPipeline phoneOverlay(VulkanContext &ctx, const char *spv, VkPipelineLayout layout, VkBlendFactor dst, const char *vs = "shaders/taa_fullscreen.vert.spv",
-                                   VkRenderPass own = VK_NULL_HANDLE, VkExtent2D size = {}); // a picture over the screen, in the main pass (own: over a picture of ours, its alpha what comes through)
+                                   VkRenderPass own = VK_NULL_HANDLE, VkExtent2D size = {}, bool strips = false); // a picture over the screen, in the main pass (own: over a picture of ours, its alpha what comes through; strips: its vertices are strips)
     void destroyPhoneClouds(VkDevice device);
     void phoneCloudTargets(VulkanContext &ctx);
     void phoneCloudImage(VulkanContext &ctx, int slot, uint32_t w, uint32_t h, uint32_t layers, VkFormat fmt);
@@ -5912,7 +5912,34 @@ private:
         glm::ivec3 n{0};              // towers, anvils, flashes
         float share = 0.0f;           // they fade in
         double clock = 0.0, last = 0.0; // the lightning's (s)
+        float rainKm = 1e4f;            // the nearest of them that rains: how far, and its latitude, longitude and rain (state)
+        glm::vec3 rainAt{0.0f};
     } phoneStorms_;
+    // Its rain at the eye, from both (SatelliteSimPhoneRain.cpp, web/MOBILE.md "The rain"): the drops, and what the sound and the wind take from it.
+    void phoneRainTick(VulkanContext &ctx);
+    void destroyPhoneRain(VkDevice device);
+    void recordPhoneRain(VkCommandBuffer cmd, VulkanContext &ctx, bool storms, double eyeH);
+    void drawPhoneRain(VkCommandBuffer cmd, const VulkanContext &ctx, const glm::dvec3 &vel, double agl);
+    void phoneThunder(uint32_t id, const glm::dvec3 &at, double groundR); // at: the Earth's frame (m)
+    nlohmann::json phoneRainJson() const;
+    struct PhoneRain
+    {
+        VkDescriptorSetLayout sl[2] = {}; // the probe's, the drops'
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set[2] = {};
+        VkPipelineLayout pl[2] = {};
+        VkPipeline pipe[2] = {};
+        VkBuffer buf = VK_NULL_HANDLE, empty = VK_NULL_HANDLE, storms = VK_NULL_HANDLE; // storms: the one bound
+        VmaAllocation mem = VK_NULL_HANDLE, emptyMem = VK_NULL_HANDLE;
+        VkExtent2D screen{};
+        uint32_t targets = ~0u;
+        bool made = false, known = false, shown = false; // known: the buffer holds an answer; shown: this frame has one
+        bool ran[VulkanContext::kMaxFramesInFlight] = {};
+        int age = 0;
+        float rate = 0.0f, fromStorm = 0.0f, fromMap = 0.0f; // a frame or two old
+    } phoneRain_;
+    int phoneRainRb_ = -1;                 // (for good: 48 bytes)
+    const float *phoneRainBack_ = nullptr;
     // The exhaust of the launches in view: tapered pieces of trail onto small pictures, those over the finished sky (SatelliteSimPhonePlumes.cpp).
     void phonePlumesBegin();                                        // before the launches are listed
     void phonePlumesPlan(const VulkanContext &ctx);                 // their pieces this frame, in the view

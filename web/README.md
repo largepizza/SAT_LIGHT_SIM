@@ -64,6 +64,7 @@ A visitor downloads only the files the app opens.
 | `tools/pipe_time.js <shaders> <names> --out <dir>` | The time the browser takes to build each pipeline alone, and Dawn's HLSL for it. On the real card: `gpu_run.py --tool pipe_time.js`. |
 | `tools/draw_check.js <shaders> <name>` | One pixel drawn with one shader on the software adapter: finds the shader that takes the graphics process down. |
 | `run.js --cpu 4` (also with `gpu_run.py`) | The page's thread 4 times slower (DevTools), the workers and the graphics card at their speed: a phone's core for frames and the start (MOBILE.md, "Frames and the start"). |
+| `run.js --sound --probe --q "block=phone"` (`&busy=20`), then `tools/sound_gaps.py <out> [from] [to]` | Records what reaches the speakers while the page's thread is held as a phone's frames hold it (`sound_probe.js`; `busy`: workers that take every core), and counts the gaps. `--env SATLIGHTSIM_WEB_SOUND=old` is miniaudio's device, `=disk` the new way with files read while they play. The browser itself is muted. |
 | `run.js --memlog [--memdetail s] --q "phone=1&nobc=1"` | What the page, the program and the graphics hold, by name, as a phone starts it (MOBILE.md, "Memory"). |
 | `tools/bake_noise.py` | The three noise volumes, computed on the CPU. The software adapter would need an hour for them, so `run.js` leaves them blank without this. |
 
@@ -117,6 +118,12 @@ What WebGPU lacks, and what stands in for it:
   Kessler log (44 MB) waits until the Fury is 60 days away; its first bytes are a file of their own (`.head`, `files.py`).
   The soundtrack's analysis is shipped (`web/music_analysis`: copies of the app's `user_data/music_analysis/*.json` with
   the track's CRC-32 as `track_crc`), so that no track is fetched before it plays.
+- **Sound** (`src/WebSound.h`, `vkwgpu/sound.cpp`, `page/sound.js`): a thread mixes it ahead (100 ms, a phone 200; more where that runs dry) into
+  a ring in the program's memory, and an AudioWorklet, the browser's own audio thread, plays that. miniaudio's device was a ScriptProcessorNode,
+  whose callback runs on the page's thread and holds 43 ms: every longer frame was a gap. The files are read whole into memory by a worker before
+  they play, because each read of an open file is a call to the page's thread. A hidden page fades out and stops, and goes on from there. Numbers:
+  docs/subsystems/sound.md, "In a browser". Not used: miniaudio's own worklet mode (`-sAUDIO_WORKLET -sWASM_WORKERS`) mixes on the audio thread
+  itself, 128 frames at a time, where one lock or a slow synth is a gap.
 - **Files for the visitor** (screenshots, photo and table exports): `page/exports.js` watches the app's folders for them,
   hands each over as a download once it is complete (a folder as one .zip) and removes it.
 - **Video export**: `vkwgpu/video.cpp` stands in for ffmpeg and `page/video.js` does the work: the browser's own encoders

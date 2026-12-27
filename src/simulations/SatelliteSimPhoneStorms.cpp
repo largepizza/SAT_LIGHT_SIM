@@ -250,7 +250,7 @@ bool SatelliteSim::recordPhoneStormsPlan(VkCommandBuffer cmd, const glm::dmat3 &
             p.score = cut > 0.0f ? std::clamp((p.score / cut - 1.0f) / 0.3f, 0.0f, 1.0f) : 1.0f;
     };
     StormUbo u{};
-    s.share = std::min(s.share + 0.05f, 1.0f);
+    s.share = std::min(s.share + 0.05f, 1.0f), s.rainKm = 1e4f;
 
     std::vector<Pick> v;
     const uint32_t nT = (uint32_t)std::min(stormTowers.size(), stormGpuTowers.size());
@@ -309,6 +309,8 @@ bool SatelliteSim::recordPhoneStormsPlan(VkCommandBuffer cmd, const glm::dmat3 &
         const int k = u.n.x++;
         u.ta[k] = glm::vec4(glm::vec3(foot), (float)Rc), u.tb[k] = glm::vec4(glm::vec3(up), (float)base), u.tc[k] = glm::vec4(glm::vec3(wind), (float)top);
         u.td[k] = glm::vec4((float)fl, (float)head, (float)drift, (float)r), u.te[k] = glm::vec4((float)(rain * w), (float)(w * w), (float)(0.5 * top), 0.0f);
+        if (const double away = glm::length(foot - glm::dvec3(eye.x, eye.y, 0.0)); rain * w > 0.05 && away < s.rainKm * 1000.0)
+            s.rainKm = (float)(away * 0.001), s.rainAt = {(float)glm::degrees(std::asin(std::clamp(t.dir.z, -1.0, 1.0))), (float)glm::degrees(std::atan2(ey, ex)), (float)(rain * w)};
         topNow = std::max(topNow, top);
         see(foot + up * (0.5 * top) + wind * (0.5 * drift * fl), r);
         // Its lightning, on a clock of its own: as often a real minute as the desktop's a minute of sim time (cloud_v2_lightning.comp kCv2KindRate), a few strokes each.
@@ -328,6 +330,11 @@ bool SatelliteSim::recordPhoneStormsPlan(VkCommandBuffer cmd, const glm::dmat3 &
         // (on the side the eye is on: what flashes behind twenty kilometres of cloud is not seen)
         const double az = 2.6 * (unit(mix32(h ^ 2u)) - 0.5), out = Rc * (0.5 + 0.4 * unit(mix32(h ^ 3u))), z = base + (top - base) * (0.15 + 0.6 * unit(mix32(h ^ 4u)));
         const glm::dvec3 side = glm::normalize(glm::cross(up, eye - foot)), toUs = glm::cross(side, up), where = foot + up * z + (toUs * std::cos(az) + side * std::sin(az)) * out;
+        {
+            const double a0 = cloudDriftPhase(); // (the storms' frame drifts over the Earth's)
+            const glm::dvec3 q = DE * (where + glm::dvec3(0.0, 0.0, kR));
+            phoneThunder(h, glm::dvec3(q.x * std::cos(a0) + q.y * std::sin(a0), -q.x * std::sin(a0) + q.y * std::cos(a0), q.z), kR + ground);
+        }
         sparks.push_back({lit * w / std::max(glm::length(where - eye), 5000.0), glm::vec4(glm::vec3(where), (float)(lit * w))});
     }
     std::sort(sparks.begin(), sparks.end(), [](const Spark &a, const Spark &b) { return a.i > b.i; });
@@ -415,6 +422,6 @@ void SatelliteSim::drawPhoneStorms(VkCommandBuffer cmd, const VulkanContext &ctx
 nlohmann::json SatelliteSim::phoneStormsJson() const
 {
     const PhoneStorms &s = phoneStorms_;
-    return {{"wanted", phoneStormsWanted()}, {"made", s.made}, {"towers", s.n.x}, {"anvils", s.n.y}, {"flashes", s.n.z}, {"submits", s.submits},
+    return {{"wanted", phoneStormsWanted()}, {"made", s.made}, {"towers", s.n.x}, {"anvils", s.n.y}, {"flashes", s.n.z}, {"submits", s.submits}, {"rain_nearest", s.rainKm < 1e4f ? nlohmann::json{{"lat", s.rainAt.x}, {"lon", s.rainAt.y}, {"rate", s.rainAt.z}, {"km", s.rainKm}} : nlohmann::json{}},
             {"rect", {s.rect.x, s.rect.y, s.rect.z, s.rect.w}}, {"mb", s.made ? 2.0 * s.w * s.h * 8.0 / 1048576.0 : 0.0}};
 }

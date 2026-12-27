@@ -235,6 +235,26 @@ settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed ter
 - The launches' first 4,888 batches are built behind the running app, the most urgent first, not during loading.
 - The noise volumes are 96^3, the clouds' weather cube 512: a cloud mode chosen on a phone is coarser. Not tested on one.
 
+**Does it go on growing?** (2026-12-27; the S22's test page went from 706 to 1,092 MB.) One page, the same circle again and again: Go to the ISS, a hop, home, Sydney, 230 days there and
+back, 1 h/s from 300 km, clouds on and off. A PC as the S22, MB; "in use" is what `malloc` has given out (a counting build), "taken" `sbrk`, "heap" the wasm memory:
+
+| after round | in use | taken | heap | in use, loops streamed | taken | heap |
+|---|---|---|---|---|---|---|
+| start | 666 | 835 | 848 | 627 | 804 | 836 |
+| 1 | 759 | 899 | 995 | 696 | 868 | 964 |
+| 2 | 768 | 963 | 995 | 704 | 868 | 964 |
+| 3 | 821 | 1,027 | 1,123 | 708 | 868 | 964 |
+| 4 | 913 | 1,155 | 1,251 | 721 | 868 | 964 |
+| 6 | 952 | 1,284 | 1,380 | 728 | 868 | 964 |
+| 7 | 954 | 1,284 | 1,380 | 727 | 868 | 964 |
+| 10 | 954 | 1,284 | 1,380 | | | |
+
+It is a high-water mark, not a leak. The large steps were the ambience's loops: a harness page is muted, a muted engine is "offline", and offline each loop is decoded whole when its layer
+is first heard, 12 to 21 MB, and kept: some 230 MB after six rounds. **A player's page has always streamed them**, so this was the test page's own growth. A phone's page streams them now in both cases
+(`AudioSystem::loopsDecoded`); the files stay open for it, 15 to 66 MB in JavaScript. The rest of the rise is launches (60 MB come and go with a leap in time) and the ground's tiles.
+Between "in use" and "taken" lie 130 to 330 MB: mimalloc takes blocks of 16 MB, twice as large after every eighth. Another 96 MB at most, which nothing has touched, are the browser glue's
+growing ahead (`MEMORY_GROWTH_GEOMETRIC_CAP`). One first block of 512 MB and steps of 32 MB left 855 taken instead of 868: not done.
+
 What is left, largest first (graphics, MB): models' targets 201 while one is in view, terrain clipmap 132, screen-sized images ~130,
 satellites' orbits 85, streamed heights 63, pictures 48, visible list 51, model buffers 48, streets 43, roads 41, masks 37.
 In the program: orbits 151, the types' own copies of the models 47, launches' batches 46, the UI's buffers 28. Not done, and what each would take:
@@ -303,6 +323,15 @@ own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A 
   in no round counts as there (`webPipelineMade`), so what a phone's mode draws with has to be in one.
 - **Every step has a name on the loading screen**; a new slow step in `init` needs its own `bootStatus`.
 - `files.js` fetches ahead in the order of `first.json`; two lanes take the small files alone, or 400 of them wait behind the maps.
+
+## Sound
+
+It does not depend on frames: a thread mixes 200 ms ahead and the browser's audio thread plays that (`src/WebSound.h`; why and the numbers:
+docs/subsystems/sound.md, "In a browser"). With `test=1` the log has a line every 60 s, 10 s after a gap: `sound: 0 gaps (0 ms) in 60 s, 181 of 200 ms ahead, mixing 13.1
+ms a second, the browser's delay 210 ms` (a PC's; a phone's is not known yet). A gap makes it mix further ahead (at most 1.2 s), so "of 300" says that it ran dry once. A tap is heard
+that much later: what is ahead, and the browser's delay. A harness page is silent unless its address has `args=--sound`; a player's page needs nothing.
+`env=SATLIGHTSIM_WEB_SOUND=old` is the way before, to compare; `=400` begins with 400 ms ahead. Sound starts with the first touch, stops while the page is hidden
+and goes on where it was.
 
 ## When a start fails: the notes
 
@@ -542,7 +571,7 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   load otherwise.
 - **On the S22** (2026-12-27, before the moving view had its own march; off to on, 25% scale): still, ground 33.5 to 35.9 ms a frame, 2.5 km up 33.5 to 40.6, 500 km 33.6 to 39.7 - 42.8; turning
   15 degrees a second 2.5 km up 33.5 to 66.4 - 67.0 (GPU 34 to 63 - 65).
-- **Not there**: fog, ordinary rain and snow, a cyclone's arms; without the storms' switch a thunderstorm is a tall cumulus.
+- **Not there**: fog, the far curtains of ordinary rain and snow (at the eye they fall, "The rain"), a cyclone's arms; without the storms' switch a thunderstorm is a tall cumulus.
 - **A cloud hides a beam in front of it**: the beams' light (`phone_shafts.frag`) is in the background when the clouds are drawn over it, with no distance of its own. It needs an image
   for the light before the cloud (each shaft cut at the cloud's distance, `cloudB.x`, and added after `phone_cloud_draw.frag`): not made.
 - **Known faults of the look**: scattered small cumuli are missing or stand in clumps (the desktop's come from its 3D lobes on columns just short of the
@@ -592,8 +621,28 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   distance, at most 48 turns and four towers a ray; an anvil a flat capsule, thick over its storm and frayed at the edge, at most three a ray; rain a soft column
   of falling streaks from the base to the ground; lightning up to four glows inside the towers, on the side the eye is on, on a real-time clock at the desktop's rate for each kind
   of storm (`kCv2KindRate`), none while the time stands: a draw of its own over the clouds' (`phone_storm_flash.frag`, by the joined clouds' distance, only while something flashes),
-  for in the march it came late and in squares. No bolts, no thunder of their own.
+  for in the march it came late and in squares. No bolts; a flash within 45 km thunders ("The rain").
 - **The numbers**: `state` -> phone clouds -> `storms` (towers, anvils, flashes, the rectangle, submits) and `ms.storms`.
+
+## The rain (with `phoneProtoClouds`; under a thunderstorm also `phoneProtoWeather`)
+
+- **How hard it rains at a point is one function** (`include/phone_rain.glsl`), and the far curtain (`phone_cloud_storm.comp`), the streaks and the sound all take it from
+  there: `phoneRainStorms` for the towers' cores (`te.x`), `phoneRainMap` for the weather map's rain under ordinary raining clouds. 0..1, 60 x rate^1.5 mm/h, as
+  the desktop's. A desktop reads its rain map and its lightning pass for this; a phone has neither (`cloudsV2Off()`), which is why it had been dry and silent.
+- **The probe** (`phone_rain_probe.comp`, `recordPhoneRain`): one work group of one, in the clouds' part of the frame: the rate at the eye and the light a drop there has (sky, Sun
+  through the cloud, city glow, a flash). The streaks read its buffer in the same frame; the CPU gets it by the frame slot's readback, a frame or two late, with no
+  wait. Every fourth frame while it is dry, none with the eye over 6 km. Nothing falls above the cloud's base.
+- **The streaks** (`phone_rain.vert/.frag`, `drawPhoneRain` from `recordRainParticles`): the desktop's boxes of drops (4 m x 2^k), four of them with 3,500 each, one instanced draw in
+  the main pass, none while the rate is 0. No depth test (the ground is a plane below the eye: a drop under it is left out), no wake, no pass of its own. A drop
+  is brighter than the ground behind it and darker than a day sky, as the lens it is. Snow by the same draw, by the liquid share of the eye's temperature.
+- **The sound** needs nothing of its own: driver `rain` = rate x liquid share, eased as on the desktop, and `rain_driven`, `gust`, `surface_wind` from the same gust fronts.
+- **The thunder** (`phoneThunder`): each flash of the storms' own clock within 45 km puts a channel into the sound's list, one in three to the ground; the delay by distance and
+  the roll are the desktop's.
+- **The numbers**: `state` -> `satellites.clouds.rain` (rate, from the storm and from the map, drops, temperature, light, thunder sources) and `storms.rain_nearest`
+  (lat, lon, rate, km: where to stand to be rained on).
+- **What it costs** (native phone build on a 3070 Ti, 2145 x 990, under a storm, drops on and off three times): no difference in the frame's GPU time (medians within 0.003 ms; the first
+  pair, taken while the view still settled, left out). It resolves some 0.01 ms, 1.5 ms of an S22 at 145 times; a phone has not timed it.
+- **Watch does not put you in the rain**: the page of storms stops some 35 km from the storm; the core is a few km wide under it.
 
 ## Where a frame's time goes
 

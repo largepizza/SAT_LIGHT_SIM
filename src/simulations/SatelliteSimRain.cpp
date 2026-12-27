@@ -210,6 +210,11 @@ void SatelliteSim::recordRainParticles(VkCommandBuffer cmd, VulkanContext &ctx, 
     rainPrevEye = eye;
     rainPrevEyeValid = true;
 
+    if (phoneClouds_.made) // (a phone: from its own clouds, SatelliteSimPhoneRain.cpp)
+    {
+        drawPhoneRain(cmd, ctx, vel, eyeAsl - (double)ground);
+        return;
+    }
     const bool lightRan = cv2LightningRanThisFrame;
     cv2LightningRanThisFrame = false;
     if (!rainPipeline || !rainDescSet || !lightRan || !cv2FlashMapped || cv2RainStreaks <= 0.0f || eyeAsl > 6000.0 || !precipParticles)
@@ -481,6 +486,8 @@ void SatelliteSim::updateRainMotion(GpuCloudV2Params &p)
             centre = glm::vec2((float)(sx / sw), (float)(sy / sw));
         if (!std::isfinite(rate)) rate = 0.0f;
     }
+    if (phoneClouds_.made)
+        rate = phoneRain_.rate;
     rainRateEased += (rate - rainRateEased) * easeRate;
     const float rN = std::clamp(rainRateEased / 0.6f, 0.0f, 1.0f);
 
