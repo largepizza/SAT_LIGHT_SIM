@@ -20,6 +20,7 @@
 - **Satellite models take a third of the time to light on a phone**, with the same shapes, edges and shadows.
 - **On a phone there is no Kessler event and no photo mode**: both need more than a phone has. Every constellation stays, whole. Potato
   draws its plain ground and no longer loads satellite pictures and terrain it does not show.
+- **Watch keeps its zoom on an upright phone**: an eclipse, a comet or a meeting in the sky no longer opened out to a white picture.
 - **Twilight launches can be watched on a phone**, from beside the pad. Weather is not in a phone's menu until its clouds are.
 - **Photo mode makes videos**: a Video group in the photo mode window writes an MP4 straight from the sensor. Star and
   satellite trails that grow as they play (or fade behind like a comet's tail), time-lapses of long exposures, and real-time

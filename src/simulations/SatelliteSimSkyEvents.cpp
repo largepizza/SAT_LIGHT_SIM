@@ -817,7 +817,11 @@ void SatelliteSim::skyEventsTick()
         skAimA = skAimB = -1;
         return;
     }
-    skyAimAt(skAimA, skAimB, camera.fovYDeg, skAimUntil);
+    // The zoom stays the viewer's. (skyAimAt takes the shorter side's angle: handing it the vertical one widened an
+    // upright phone's view on every frame, past 180 deg within a second.)
+    const float fov = camera.fovYDeg;
+    skyAimAt(skAimA, skAimB, shortFov(fov), skAimUntil);
+    camera.fovYDeg = fov;
 }
 
 bool SatelliteSim::skyWatchSolar(const sky::Event &e, std::string &msg)
