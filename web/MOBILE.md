@@ -640,6 +640,8 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   in the deepest of them: taken from the one with the lowest foot, the sky had bright slabs with straight edges that jumped as the eye moved. By night from over 20 - 60 km the ground's part goes, as the storm itself does there.
 - A step of the storms' walk ends where the ray does: a whole step of rain on a ray that meets the sea after a few metres gave each ray a shade of its own, squares of 15 px.
 - By night the march's storms give way with the distance from high up, as its clouds do.
+- The curtain under ordinary clouds gives itself out as 4 km away at the least: the engine lights take a cloud's distance for a lit wall, and its own is a guess a ray (a coarse grain round a flame).
+- `phone_cloud_occl.comp` clears the last bit of the distance it hands on: the engine lights read it as "light of its own" (`cloudAlphaIsEmit`), and left to chance every other texel of a cloud over a flame stayed dark.
 - **The probe** (`phone_rain_probe.comp`, `recordPhoneRain`): one work group of one, in the clouds' part of the frame: the rate at the eye and the light a drop there has (sky, Sun
   through the cloud, city glow, a flash). The streaks read its buffer in the same frame; the CPU gets it by the frame slot's readback, a frame or two late, with no
   wait. Every fourth frame while it is dry, none with the eye over 6 km. Nothing falls above the cloud's base.

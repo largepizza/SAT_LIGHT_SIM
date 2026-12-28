@@ -391,7 +391,7 @@ void main()
                 S = mix(haze, skyAgX(S), airT(tR, 500.0));
                 C = S * (1.0 - F) + F * (C + S * (T * (1.0 - B)));
                 T *= F * B;
-                if (wSum <= 1e-5) tC = tR;
+                if (wSum <= 1e-5) tC = max(tR, 4000.0);   // (no nearer: engine lights take a cloud's distance for a lit wall, and this one's is a guess a ray, specks round a flame)
                 wSum += 1.0 - F * B;
             }
         }
