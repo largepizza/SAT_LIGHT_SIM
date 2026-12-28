@@ -523,10 +523,10 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 
 - **The same weather.** Cover, base, top and kind of every column come from the desktop's weather map through the desktop's own column function
   (`cv2FarColumn`, `CV2_FAR_MARGIN` for its margin and thickness), so a cloud stands where the desktop's does at the same time and place.
-- **The maps** (`phone_cloud_map.comp`): five levels round the eye, 512 x 512 texels of 128 m to 32 km, equal-area, in the frame that drifts with the
+- **The maps** (`phone_cloud_map.comp`): five levels round the eye and one of the globe, 512 x 512 texels of 128 m to 32 km, equal-area, in the frame that drifts with the
   weather: they stand still in the clouds. A piece is 32 rows of a level, 8 of the two coarsest (`mapRows`: whole eighths of those took an S22 38 ms). At most one piece (two while a map is missing or long out of date) or one light pass (`phone_cloud_shade.comp`: what comes through toward the
   Sun at four heights of each column) a frame, in a submit of its own. A level is baked into a spare layer when the eye has moved by
-  7.5% of its window or the weather has aged, and **fades in over 12 frames by dither** (`pcl.fade`): swapped at once it jumps at 60x. Neighbouring
+  7.5% of its window or the weather has aged, and **fades in over 0.2 s by dither** (`pcl.fade`): swapped at once it jumps at 60x. Neighbouring
   levels mix over the outer 40% of a window; every level cuts the cover at one edge (`subPix` 0) or the border shows from orbit. The two coarsest (texels of 8 and 32 km) read four places a texel at a footprint of
   1 km and keep the margin that gives their share of cover (`pclShare` backwards): one place, or a coarser footprint, lost broken decks past 500 km.
 - **The weather map** is a cube of its own, 1024 a face (`phoneWx_`, 32 MB), made and given back with the clouds; the small one stays for the haze. Its level 0 is the
@@ -534,10 +534,19 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   scattered cumulus. It (`recordWeatherEvolution`) is baked for a phone a quarter of a face a frame at most and no more often than a minute of sim time,
   whatever the clock's speed. After a jump all six faces, four pieces a frame (`PhoneWeather::kPiecesAFrame`, a submit each,
   some 5 ms on an S22) over six frames, and the clouds' maps wait for them; at once they took it 90 ms a frame. A map made before that is made again (`phoneWx_.rev`).
-- **A jump** (over an hour from one frame to the next and not as part of a fast clock, `phoneCloudsJump`; or 200 km): all maps go at once and the sky is
-  clear until the new ones are there that the eye can see to (`need`: near the ground three of the five, some 20 frames of three pieces; the others follow under the clouds), then the clouds fade in.
+- **A sixth level holds the whole globe** (`kWhole`, 50 km a texel, the window as wide as Lambert's disc): made first after a jump high up, else when nothing is due, made again
+  only for its age. So there is a cloud wherever the eye gets to before the other maps do. 4 MB.
+- **In flight** (boost: 2.5 heights a second sideways, 2 up or down; 5 to 6 frames a second on an S22 with models in view) no map is thrown away: each stays in use for the places it
+  holds until its successor has faded in, and where none of the finer ones is, the coarser one stands (`pclFind`; `maps()` in the flat layer mixes them by how far each is there). Maps are baked for where
+  the eye will be when they are ready (`ahead`, from `vel`); a level the eye would have left by then is not begun (`outrun`), and one under way is dropped for that, or when a dive has made finer ones due.
+  Until this, 200 km between two frames threw all five away: at 14,600 km that is any flight, and the sky stayed empty until the eye rested.
+- **Fades go by time**, at least the old number of frames at 60: a new map 0.2 s, the clouds 0.28 s, march to flat layer 0.4 s (0.15 s in a fast climb or dive); at five frames a second twelve frames were two seconds and more.
+  While a map is missing a slow phone also bakes more pieces a frame, one for each 22 ms of its frame, 7 at most, and the light pass in the same frame, each a submit of its own as before (some 5 ms on an S22).
+- **A jump in time** (over an hour from one frame to the next and not as part of a fast clock, `phoneCloudsJump`): all maps go at once and the sky is
+  clear until the new ones are there that the eye can see to (`need`: near the ground three, some 20 frames of three pieces; from high up the globe's alone; the others follow under the clouds), then the clouds fade in.
   Meanwhile neither the march nor the resolve runs (`blank`). Replaced one by one, two weathers stand side by side
-  with a straight border. The passes go on meanwhile without a cloud: the points of light would keep the old one before them.
+  with a straight border. The passes go on meanwhile without a cloud: the points of light would keep the old one before them. **A jump to another place** (`jumped`: over 0.3 of the height and
+  20 km in one frame, out of nothing) near the ground does the same, unless a map that serves there holds the place; from high up it keeps the clouds.
 - **The march** (`phone_cloud_march.comp`): at most 54,000 rays a frame whatever the screen (`kMarchRays`), in five bands, a submit each. One ray for each 2 x 2 texels of the
   resolved picture. A walk in four states (outside, near, closing in on an edge, inside), at most 96 turns, one density a turn; nothing is read where the lobes cannot
   carry the cloud that far. The lobes and turrets are a short copy of `cv2FieldLow`'s (`body()`); change both.
