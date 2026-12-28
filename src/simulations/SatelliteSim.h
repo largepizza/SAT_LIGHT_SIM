@@ -25,6 +25,16 @@
 #include "SpaceWeather.h"  // aurora activity over sim time + the oval (2026-10-03)
 #include "Kessler.h"       // Kessler syndrome: breakups, the debris pool, the cascade (2026-10-16)
 #include "Weather.h"       // weather events: storm objects (2026-10-22, .plans/WEATHER_EVENTS_PLAN.md)
+// Before the definition of a very large function that seldom runs (a command, the settings or a report as JSON). A browser compiles
+// a function anew, optimised, after a few calls of it, and that takes memory by its size: harnessExec 199 MB and 1.4 s beside
+// the first picture (web/MOBILE.md, "Memory"). Empty on the desktop.
+#ifdef __EMSCRIPTEN__
+#define SAT_SELDOM __attribute__((minsize, noinline))
+#else
+#define SAT_SELDOM
+#endif
+#define SAT_OWN [&]() SAT_SELDOM -> harness::Status      // `if (..) return SAT_OWN { .. }();`: a block as a function of its own
+#define SAT_OWN_JSON [&]() SAT_SELDOM -> nlohmann::json
 // Haboobs retired (2026-11-06, Weather v2: the user, they never looked right and their spawning caused issues): no dust
 // walls, no haboob events. SatelliteSimHaboob.cpp's fills return nothing; the march binds its dust-free pipeline.
 inline constexpr bool kHaboobsRetired = true;     // Weather v2: the one wind (2026-11-06)

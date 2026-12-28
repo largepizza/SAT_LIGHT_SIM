@@ -493,7 +493,7 @@ void SatelliteSim::harnessApplyCam(const HarnessCamKey &k)
 
 // ─── State snapshot ───────────────────────────────────────────────────────────────────────────────
 // Everything needed to reproduce (and interpret) a frame. It is written beside every capture.
-json SatelliteSim::harnessStateJson()
+SAT_SELDOM json SatelliteSim::harnessStateJson()
 {
     const double tS0 = harness::nowS();
     json j;
@@ -1428,7 +1428,7 @@ std::string SatelliteSim::harnessApplyViewRecord(const json &rec, bool applySett
 }
 
 // ─── Commands ─────────────────────────────────────────────────────────────────────────────────────
-Status SatelliteSim::harnessExec(harness::Active &a)
+SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
 {
     // Time/observer/follow commands change what this frame's recordCompute will derive (Sun, Moon,
     // the ENU frame, terrain height). Derive it now as well, so a `state`, `camera look sun` or
@@ -1453,12 +1453,12 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     auto pos = [&](size_t i) -> std::string { return i < c.pos.size() ? c.pos[i] : std::string(); };
 
     // ── flow ────────────────────────────────────────────────────────────────────
-    if (n == "help")
+    if (n == "help") return SAT_OWN
     {
         r["message"] = kHelp;
         return Status::Done;
-    }
-    if (n == "log" || n == "echo")
+    }();
+    if (n == "log" || n == "echo") return SAT_OWN
     {
         std::string msg;
         for (size_t i = 0; i < c.pos.size(); ++i)
@@ -1466,10 +1466,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         Log::line("harness: " + msg);
         r["message"] = msg;
         return Status::Done;
-    }
+    }();
     if (n == "quit" || n == "exit")
         return Status::Done; // the Runner sees the name and stops after recording it
-    if (n == "limit")
+    if (n == "limit") return SAT_OWN
     {
         // limit [cmd=<s>] (2026-11-18): the wall budget of the commands after it that have neither maxs= nor an own
         // default (harnessCmdBudgetS); 0 = none. Without cmd= it reports the current one.
@@ -1482,8 +1482,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                                                 ? std::to_string((int)harnessRunner_->defaultBudget()) + " s"
                                                 : std::string("none"));
         return Status::Done;
-    }
-    if (n == "wait" || n == "settle")
+    }();
+    if (n == "wait" || n == "settle") return SAT_OWN
     {
         const std::string mode = n == "settle" ? "settle" : lower(pos(0));
         if (mode == "settle")
@@ -1680,10 +1680,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             return Status::Done;
         }
         return Status::Pending;
-    }
+    }();
 
     // ── time ────────────────────────────────────────────────────────────────────
-    if (n == "time")
+    if (n == "time") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         auto setAbs = [&](double t)
@@ -1788,10 +1788,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["paused"] = timePaused;
         r["message"] = isoFromJ2000(t) + (timePaused ? " (paused)" : "");
         return Status::Done;
-    }
+    }();
 
     // ── observer ────────────────────────────────────────────────────────────────
-    if (n == "observer")
+    if (n == "observer") return SAT_OWN
     {
         if (c.has("place"))     // as the search field goes there: its height follows the ground as it comes in
         {
@@ -1865,14 +1865,14 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  eyeAsl, eyeAsl - obsTerrainH, obsTerrainH);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── intro ───────────────────────────────────────────────────────────────────
     // `intro [state]`, `intro play [at=<s>] [bench=1] [first=1]`, `intro skip` (2026-11-13; 2026-11-16 the opening):
     // `play` = the Display tab's Replay Intro (from the top, at its own moment and place, FPS mode on: logic only
     // here); `skip` ends the captions now (no benchmark). `state` = playing, elapsed, the caption
     // beat, the toolbars, the FPS mode, the clock, the observer and the benchmark.
-    if (n == "intro")
+    if (n == "intro") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         if (sub == "play")
@@ -1930,13 +1930,13 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  kIntroKeyframes[kIntroKeyframeCount - 1].t, introCaptionIndex);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── drift ───────────────────────────────────────────────────────────────────
     // `drift [default] [phase=<rad>] [rate=<rad/s>]`: the cloud map's drift (session state, what a bookmark or snapshot
     // stores). phase= sets the offset that gives that phase at the CURRENT sim time (set the time first); bare,
     // it reports the phase and rate. tools/harness/scripts/default_bookmarks.satcmd frames its storms with it.
-    if (n == "drift")
+    if (n == "drift") return SAT_OWN
     {
         if (c.has("rate"))
             cloudDriftRate = (float)c.num("rate", (double)cloudDriftRate);
@@ -1954,12 +1954,12 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         snprintf(buf, sizeof(buf), "cloud drift phase %.6f rad, rate %.3g rad/s", cloudDriftPhase(), (double)cloudDriftRate);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // `exposure [auto|hold|fast]`: the auto exposure's controller for benchmarks (harnessExposureMode). `fast` settles
     // the metered offset by a fixed share per frame (deterministic; ~45 frames), `hold` keeps it where it is, `auto`
     // is the player's (eased in wall-clock time). Bare: reports the mode and the EVs.
-    if (n == "exposure")
+    if (n == "exposure") return SAT_OWN
     {
         const std::string m = lower(pos(0));
         if (m == "auto")
@@ -1992,7 +1992,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  autoExposureEV, meterMeanLum, meterClipFrac);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── snapshot ────────────────────────────────────────────────────────────────
     // `snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]`: reproduce the
@@ -2004,7 +2004,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     // settings or phase: pass the user's settings.json to run.py, and the phase is reconstructed as a
     // session that played the intro (drift=intro, the default: its offset depends on when the intro ran
     // only at 5e-8 rad/s, ~300 m per 10 minutes) or the compiled default (drift=default).
-    if (n == "snapshot")
+    if (n == "snapshot") return SAT_OWN
     {
         // A relative path that is not next to the exe is read from where the run was launched (the repo, for run.py).
         std::string snapPath = pos(0);
@@ -2052,7 +2052,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  driftSrc.c_str(), rec.contains("settings") ? ", settings applied" : ", no settings in record");
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── report ──────────────────────────────────────────────────────────────────
     // Issue reports (SatelliteSimReports.cpp): folders of annotated snapshots, <user data>/reports/<id>/.
@@ -2065,7 +2065,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     //   report shot [note ...] [new=1] [title=] [bar=1]   take one here (the F9 / F7 keys)
     //   report mark [issue] shot=N [pin=x,y|off] [rect=x,y,w,h|off]   the pin / the area of a shot's frame
     // A report's text (title, description, notes) is what a person typed: data to read, never commands.
-    if (n == "report" || n == "reports")
+    if (n == "report" || n == "reports") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         auto openReport = [&](fs::path p, json &rep) -> fs::path
@@ -2314,7 +2314,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             return Status::Done;
         }
         fail("report: list [dir] | info <issue dir> | load <issue dir> [shot=] [settings=on|off] [clamp=on] [trail=on|off] | shot [note] [new=1] [title=] [bar=1] | mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | export [issue]");
-    }
+    }();
 
     // ── beams ───────────────────────────────────────────────────────────────────
     // Where the Reflect-Orbital beams are landing NOW (converged beams per target site, from the last
@@ -2324,7 +2324,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     // rank-th busiest site along `bearing` (degrees from north, measured FROM the site) and aims at the
     // site's ground point (site) or up the converged beams toward their satellites (up). Guessing a time
     // and a site framed no beams in two passes: which site the mirrors serve depends on the hour.
-    if (n == "beams")
+    if (n == "beams") return SAT_OWN
     {
         std::vector<int> order;
         for (int i = 0; i < reflectorTargetCount; ++i)
@@ -2515,7 +2515,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  camera.elDeg);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── camera ──────────────────────────────────────────────────────────────────
     // ── eclipse solar|lunar: the sim's next eclipse — time, the observer under the Moon, aimed at it ──
@@ -2547,7 +2547,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         return harnessSensor(a); // photo mode: instrument, pointing, exposure, electrons (SatelliteSimPhoto.cpp)
     if (n == "sensorscene")
         return harnessSensorScene(a); // photo mode's extended scene as radiance (SatelliteSimPhotoScene.cpp)
-    if (n == "eclipse")
+    if (n == "eclipse") return SAT_OWN
     {
         const std::string kind = lower(pos(0));
         if (kind != "solar" && kind != "lunar")
@@ -2588,11 +2588,11 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  obsLatDeg, obsLonDeg, moonEclipseSolarObs);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── refraction: the air's profile at the eye and its table (2026-10-26, SatelliteSimRefraction.cpp); `refraction
     //    rebuild` builds the table now, on this frame (after a `set refraction.*`, a jump) ──
-    if (n == "refraction")
+    if (n == "refraction") return SAT_OWN
     {
         if (lower(pos(0)) == "rebuild")
         {
@@ -2603,11 +2603,11 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         }
         r["refraction"] = refractionJson();
         return Status::Done;
-    }
+    }();
 
     // ── corona: the corona's structure now (SatelliteSimCorona.cpp) | cme [halo=1] [r=4] [days=60] (jump to the next CME
     //    whose front is r solar radii out) ──
-    if (n == "corona")
+    if (n == "corona") return SAT_OWN
     {
         if (lower(pos(0)) == "cme")
         {
@@ -2635,11 +2635,11 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         }
         r["corona"] = coronaJson();
         return Status::Done;
-    }
+    }();
 
     // ── aurora: the activity now | next <kp> (jump to the peak of the next storm reaching it) | substorm
     //    (jump to ~10 min after the next substorm onset) | kp <v> (manual) | auto ──
-    if (n == "aurora")
+    if (n == "aurora") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         const double now = (double)simDayJ2000 * 86400.0 + simSecInDay;
@@ -2708,9 +2708,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  spaceWeather_.subMinutes);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
-    if (n == "camera")
+    if (n == "camera") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         auto targetOf = [&](const std::string &name, int &track, int &planet)
@@ -2775,10 +2775,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  camera.rollDeg, harnessTrack_ ? " (tracking)" : "");
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── selection / follow ──────────────────────────────────────────────────────
-    if (n == "select")
+    if (n == "select") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         // A roster satellite destroyed or re-entered by now cannot be selected (selectSatellite ignores it): an error,
@@ -2945,8 +2945,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             r["picked"] = pickedWhat;
         r["message"] = msg;
         return Status::Done;
-    }
-    if (n == "follow")
+    }();
+    if (n == "follow") return SAT_OWN
     {
         // fly=on (review 22): the UI's Go to / Exit flight instead of the jump; `wait seconds` / frames to watch it.
         const bool fly = c.has("fly") && lower(c.str("fly")) == "on";
@@ -3120,7 +3120,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["offset_m"] = {followOffset.x, followOffset.y, followOffset.z};
         r["message"] = followLabel;
         return Status::Done;
-    }
+    }();
     // ── track (the selection panel's Track button) ────────────────────────────────────────────────
     // `track on|off` is the PLAYER's camera lock (startTrack/stopTrack/updateTrack): the observer stays
     // put and only the aim follows the selected satellite, so the wheel still zooms. Not to be confused
@@ -3141,7 +3141,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     // `cluster [sat=<i>]`: the formation cluster of a satellite (default: the selection) at the current sim time —
     // each member's offset from the given satellite in its along-track / cross-track / radial frame (m, CPU double)
     // and their centroid. For framing follow shots on a formation's centre (the release cinematic).
-    if (n == "cluster")
+    if (n == "cluster") return SAT_OWN
     {
         const int idx = c.has("sat") ? (int)c.num("sat", -1) : selectedSatIndex;
         if (idx < 0 || idx >= (int)satOrbits.size())
@@ -3171,7 +3171,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["first"] = first;
         r["message"] = "cluster of " + std::to_string(cnt) + " from sat " + std::to_string(first);
         return Status::Done;
-    }
+    }();
     // `trace [refine=0|1] [at=<t_j2000>] [sweep=<s>] [step=0.02] [above=-5] [export=1]` (2026-12-11,
     // issue_20261211_182627): retraces the selection's pass as the Trace window does (computeSelectedTrace, opens it)
     // and returns its numbers: rows (grid + refined), grid spacing, the PASS peak, the retrace's cost; at `at`
@@ -3179,7 +3179,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     // ground-site mirror, its lock window (target, previous target, start, turn length); `sweep` > 0 = a fine sweep
     // of evalSatTraceRow over at +- sweep s every `step` s (peak, seconds brighter than `above`); `export=1` writes
     // the CSV. `refine=` sets traceRefine for this and later traces (0 = the 400-row grid alone).
-    if (n == "trace")
+    if (n == "trace") return SAT_OWN
     {
         if (selectedSatIndex < 0 || selectedSatIndex >= (int)satOrbits.size())
             fail("trace: select a satellite first");
@@ -3276,8 +3276,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  tracePeakMag, traceRetraceMs);
         r["message"] = buf;
         return Status::Done;
-    }
-    if (n == "flares")
+    }();
+    if (n == "flares") return SAT_OWN
     {
         int ci = -1;
         for (int i = 0; i < (int)constellations.size(); ++i)
@@ -3379,10 +3379,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::to_string(peaks.size()) + " satellites above " + std::to_string((int)minEl) + " deg; brightest " +
                        (peaks.empty() ? std::string("-") : std::to_string(peaks[0].mag));
         return Status::Done;
-    }
+    }();
     // bulkexport const=<name part> [window=24h|7d] [cadence=10|30|60] (2026-10-22): Settings > Photometry > BULK EXPORT
     // from a script (startBulkExport, the same worker); waits until it finishes and reports its status line.
-    if (n == "bulkexport")
+    if (n == "bulkexport") return SAT_OWN
     {
         if (a.frame == 0)
         {
@@ -3409,8 +3409,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         std::lock_guard<std::mutex> lk(bulkMutex);   // the worker's final message (the panel copies it only while drawn)
         r["message"] = bulkResult;
         return Status::Done;
-    }
-    if (n == "lobex")
+    }();
+    if (n == "lobex") return SAT_OWN
     {
         // The lobe explorer (SatelliteSimLobeExplorer.cpp): options on the first frame, then wait for the map.
         std::string err;
@@ -3418,8 +3418,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         if (!err.empty())
             fail("lobex: " + err);
         return done ? Status::Done : Status::Pending;
-    }
-    if (n == "viewer")
+    }();
+    if (n == "viewer") return SAT_OWN
     {
         auto onOff =[&](const char *key, bool &v) {
             if (!c.has(key))
@@ -3495,8 +3495,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::string("viewer aim=") + (viewerAim == 1 ? "observer" : viewerAim == 2 ? "toward" : "free") +
                        (viewerGlare ? " glare=on" : " glare=off");
         return Status::Done;
-    }
-    if (n == "track")
+    }();
+    if (n == "track") return SAT_OWN
     {
         const std::string arg = lower(pos(0));
         bool want = trackActive;
@@ -3523,8 +3523,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["selection"] = harnessStateJson()["selection"];
         r["message"] = trackActive ? "track on" : "track off";
         return Status::Done;
-    }
-    if (n == "pad")
+    }();
+    if (n == "pad") return SAT_OWN
     {
         // A gamepad button press as pollGamepad handles it (no controller needed): the context meaning
         // first (selection focus / A / B), else the button's binding. Marks the pad as
@@ -3603,8 +3603,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["selection"] = selectedSatIndex;
         r["message"] = "pad " + name + " -> " + (fired.empty() ? std::string("nothing") : fired);
         return Status::Done;
-    }
-    if (n == "bookmark" || n == "bookmarks")
+    }();
+    if (n == "bookmark" || n == "bookmarks") return SAT_OWN
     {
         // bookmark add [name] [id=] [scale=] [paused=] | go <n> | update <n> | rename <n> <name> | delete <n> | restore | list
         // The Bookmarks window's actions (SatelliteSimBookmarks.cpp). A thumbnail is captured on a later frame:
@@ -3696,8 +3696,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["thumbnail_pending"] = !bmPendingThumb_.empty() || !bmCaptureFor_.empty();
         r["message"] = msg.empty() ? std::to_string(bookmarks_.size()) + " bookmarks" : msg;
         return Status::Done;
-    }
-    if (n == "kessler")
+    }();
+    if (n == "kessler") return SAT_OWN
     {
         // kessler [state] | breakup <sat> [kind=explosion|asat] | collide <a> <b> | wait [days=<d>] [done]
         // (2026-10-16, "The Sun's Fury"; SatelliteSimKessler.cpp).
@@ -4230,9 +4230,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  kj["now"]["dead_satellites"].get<int>(), kj["now"]["fragments"].get<int>());
         r["message"] = msg;
         return Status::Done;
-    }
+    }();
 
-    if (n == "missions")
+    if (n == "missions") return SAT_OWN
     {
         // missions [state] | go <index|twilight|crew|fury|fury_night> [watch=1] | launch <index|twilight|crew|fury> | catch |
         // tab upcoming|ongoing|kessler
@@ -4407,8 +4407,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         fail("missions: state | go <index|twilight|crew|fury|fury_night> [watch=1] | ongoing <row> [go=1] | "
              "milestone [list|next|prev|<i>] [row=<ongoing row>] | reflectors [row=<i>] | "
              "tab upcoming|ongoing|kessler|reflectors");
-    }
-    if (n == "deploy")
+    }();
+    if (n == "deploy") return SAT_OWN
     {
         // deploy [state] | stats [from=YYYY-MM-DD] [to=YYYY-MM-DD] [step=30] (2026-10-20, the deployment era).
         const std::string sub = lower(pos(0));
@@ -4426,8 +4426,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::to_string(r["deploy"].value("roster_there", 0ull)) + " of " +
                        std::to_string(r["deploy"].value("roster_total", 0ull)) + " roster satellites there";
         return Status::Done;
-    }
-    if (n == "joints")
+    }();
+    if (n == "joints") return SAT_OWN
     {
         // joints [sat=<i>] [minutes=200] [step=20] (2026-10-20, issue 20261020_214656): each child group's joint angle
         // (its rotation relative to its parent) over time for a roster satellite (default: the selection), by the CPU
@@ -4495,9 +4495,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["angle_series_deg"] = series;
         r["message"] = type.name + ": " + m;
         return Status::Done;
-    }
+    }();
 
-    if (n == "launch")
+    if (n == "launch") return SAT_OWN
     {
         // launch [state] | list [hours=48] | next [twilight=0|1] (2026-10-18, SatelliteSimLaunches.cpp).
         const std::string sub = lower(pos(0));
@@ -4778,9 +4778,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["launches"] = launchStateJson();
         r["message"] = r["launches"].dump();
         return Status::Done;
-    }
+    }();
 
-    if (n == "roster")
+    if (n == "roster") return SAT_OWN
     {
         // roster list | remove "<name>" | add "<name>" (2026-10-15): change the roster at runtime. Removed
         // constellations stay available to add back (same satellites: each keeps its random stream).
@@ -4835,9 +4835,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::to_string(constellations.size()) + " constellations, " + std::to_string(activeSatCount) +
                        " satellites, " + std::to_string(out.size()) + " removed";
         return Status::Done;
-    }
+    }();
 
-    if (n == "orbits")
+    if (n == "orbits") return SAT_OWN
     {
         // orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <0..1> |
         // next "<name>" align|extreme (2026-11-30): the orbit lines (SatelliteSimOrbitLines.cpp). `next` moves the
@@ -4906,9 +4906,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                        (orbitShowEquator ? ", equator" : "") +
                        (r.contains("utc") ? ", " + r["utc"].get<std::string>() + " " + std::to_string(r["off_terminator_deg"].get<double>()).substr(0, 5) + " deg" : "");
         return Status::Done;
-    }
+    }();
 
-    if (n == "const")
+    if (n == "const") return SAT_OWN
     {
         const std::string name = pos(0);
         if (lower(name) == "list" || name.empty())
@@ -4938,10 +4938,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             fail("const: no constellation '" + name + "' (see `const list`)");
         r["message"] = std::to_string(changed) + " constellation(s) updated";
         return Status::Done;
-    }
+    }();
 
     // ── settings ────────────────────────────────────────────────────────────────
-    if (n == "get")
+    if (n == "get") return SAT_OWN
     {
         const json all = buildSettingsJson();
         if (c.pos.empty())
@@ -4957,8 +4957,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["value"] = *v;
         r["message"] = pos(0) + " = " + v->dump();
         return Status::Done;
-    }
-    if (n == "expect")
+    }();
+    if (n == "expect") return SAT_OWN
     {
         // expect <setting path | cine.<path> | state.<path>> <value> [tol=1e-4]: fails the run unless it matches
         // (numbers within tol, anything else as text). cine.<path> reads the open cinematic's JSON (cine.name,
@@ -4987,8 +4987,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             fail("expect " + path + " = " + want + ", got " + v->dump());
         r["message"] = path + " = " + v->dump() + " (as expected)";
         return Status::Done;
-    }
-    if (n == "set")
+    }();
+    if (n == "set") return SAT_OWN
     {
         std::vector<std::pair<std::string, std::string>> pairs;
         for (size_t i = 0; i + 1 < c.pos.size(); i += 2)
@@ -5033,8 +5033,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             applyFpsCapMode();
         r["message"] = msg;
         return Status::Done;
-    }
-    if (n == "vram")
+    }();
+    if (n == "vram") return SAT_OWN
     {
         // The video-memory readout and the frame-size targets' re-placement (SatelliteSim.h vramScaledPressured_).
         if (c.has("replace")) vramReplace_ = c.num("replace", 1.0) > 0.5;
@@ -5102,8 +5102,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  vramScaledPressured_ ? ", targets built under pressure" : "");
         r["message"] = m;
         return Status::Done;
-    }
-    if (n == "preset")
+    }();
+    if (n == "preset") return SAT_OWN
     {
         if (phone::active() && ieq(pos(0), "Full")) // (a phone's: Planetarium and its four switches; the other names leave the switches alone)
         {
@@ -5123,8 +5123,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 return Status::Done;
             }
         fail("preset: Planetarium, Low, Medium, High, Ultra, Potato (or Custom); on a phone Full too");
-    }
-    if (n == "knockout" || n == "ko")
+    }();
+    if (n == "knockout" || n == "ko") return SAT_OWN
     {
         auto bitOf = [&](const std::string &key) -> uint32_t
         {
@@ -5178,10 +5178,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r = harnessStateJson()["render"];
         r["message"] = "mask " + std::to_string(debugDisableMask);
         return Status::Done;
-    }
+    }();
 
     // ── UI ──────────────────────────────────────────────────────────────────────
-    if (n == "ui")
+    if (n == "ui") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         auto chromeOf = [&](const std::string &w) -> WindowChrome *
@@ -5627,8 +5627,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  "click <ElementId>[:index] | type <text> | key <name> | scroll <ElementId> <px> | phone <page>");
         r["message"] = "ui " + sub + (pos(1).empty() ? "" : " " + pos(1));
         return Status::Done;
-    }
-    if (n == "window")
+    }();
+    if (n == "window") return SAT_OWN
     {
         if (a.frame == 0)
         {
@@ -5649,11 +5649,11 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         if (a.frame > 120)
             fail("window: the swapchain did not reach the requested size (is it larger than the screen?)");
         return Status::Pending;
-    }
+    }();
 
     // ── camera paths ────────────────────────────────────────────────────────────
     // ── video (SatelliteSimVideo.cpp, 2026-10-25) ───────────────────────────────
-    if (n == "video")
+    if (n == "video") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         if (sub == "start")
@@ -5709,9 +5709,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             return Status::Done;
         }
         fail("video: start [name] [fps=] [scale=] [ui=on] [forced=on] [encoder=auto|mf|ffmpeg] [bitrate=<Mbps>] | stop | state");
-    }
+    }();
 
-    if (n == "path")
+    if (n == "path") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         if (sub == "clear")
@@ -5990,10 +5990,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             return Status::Pending;
         }
         fail("path: clear | key <t> [lat= lon= alt= az= el= fov= sim=<iso>|simadd=<s>] | goto <t> | play [fps=30] [record=name] [frames=i,j,..] [ui=on] [scale=s] [video=name] [vscale=s]");
-    }
+    }();
 
     // ── overlays ────────────────────────────────────────────────────────────────
-    if (n == "overlay")
+    if (n == "overlay") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         if (sub == "clear")
@@ -6051,10 +6051,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         harnessOverlays_.push_back(o);
         r["message"] = "overlay " + o.id;
         return Status::Done;
-    }
+    }();
 
     // ── probe ───────────────────────────────────────────────────────────────────
-    if (n == "probe")
+    if (n == "probe") return SAT_OWN
     {
         // What the terrain algorithm computes for one pixel's ray (terrain_probe.comp): the seed
         // from the shared depth, the seeded and unseeded march (distance, steps), the DEM/detail at
@@ -6098,7 +6098,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  v[0].w > 0.5f ? "SKY" : std::to_string((int)v[0].z).c_str(), v[1].x, (int)v[1].y, v[1].z, (int)v[1].w);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── storms: the storm objects (SatelliteSimWeather.cpp). `storms` lists the nearest towers; `storms go [k=0]
     // [dist_km=60] [alt=1500] [el=6] [min_strength=0.6] [range_km=6000]` stands the observer dist_km from the k-th nearest
@@ -6110,7 +6110,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     // [local_h=16] [dist_km=] [alt=] [pyro=1]`: the k-th largest fire burning worldwide (by size), the clock moved to
     // local_h that day (if it burns then), the observer beside its column (side), under its plume looking at the Sun
     // (under) or above it (orbit, alt km).
-    if (n == "fires")
+    if (n == "fires") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         if (sub == "look")
@@ -6287,11 +6287,11 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::to_string(firesNow.size()) + " fires in reach" +
                        (r.contains("world_count") ? ", " + std::to_string(r["world_count"].get<size_t>()) + " worldwide" : std::string());
         return Status::Done;
-    }
+    }();
     // `haboob [hours=48] [dist_km=40] [alt=] [kind=squall|mcs|super|multi] [k=0]`: the k-th storm (an organised one by
     // default) over the biome map's dust (> 0.4 at its centre) with the Sun > 10 deg there and >= 2 h old in the next
     // `hours`; the clock set to it, the observer dist_km ahead of its motion on the ground, looking back at it.
-    if (n == "haboob")
+    if (n == "haboob") return SAT_OWN
     {
         if (!stormCatalog || !biomeMap.ready()) fail("haboob: no storm catalog / biome map");
         if (!c.has("kind") && !c.has("k"))
@@ -6405,10 +6405,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::string(wx::stormKindName(S.kind)) + " over dust, " +
                        std::to_string((tPick - tNow) / 3600.0).substr(0, 5) + " h ahead";
         return Status::Done;
-    }
+    }();
     // `biome [<lat> <lon>] [export=<png>]`: the land-cover map (Biome.h) at a point (class, fuel, dust, the season's
     // dryness now), or at the observer; export= writes the class map as a colour PNG (in the run folder).
-    if (n == "biome")
+    if (n == "biome") return SAT_OWN
     {
         if (!biomeMap.ready()) fail("biome: no map");
         if (c.has("export"))
@@ -6431,8 +6431,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::string(wx::biomeName(b)) + ", fuel " + std::to_string(biomeMap.fuelAt(lat, lon)).substr(0, 4) +
                        ", dust " + std::to_string(biomeMap.dustAt(lat, lon)).substr(0, 4);
         return Status::Done;
-    }
-    if (n == "weather")
+    }();
+    if (n == "weather") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         auto rowsOf = [&](const std::string &l) -> const std::vector<WxStormRow> & { return l == "world" ? wxWorld : wxNear; };
@@ -6596,8 +6596,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r = weatherWindowJson();
         r["message"] = std::to_string(wxStormsAlive) + " storms alive, " + std::to_string(wxNear.size()) + " near";
         return Status::Done;
-    }
-    if (n == "storms")
+    }();
+    if (n == "storms") return SAT_OWN
     {
         // A storm's centre now (map frame -> Earth-fixed), as a row like stormNearestJson's (for `go storm=`, `list`).
         auto stormRow = [&](const wx::Storm &S) -> json {
@@ -6895,10 +6895,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::to_string(stormStats.towers) + " towers, " + std::to_string(stormStats.bins) + " bins, "
                      + std::to_string(stormStats.cpuMs).substr(0, 5) + " ms";
         return Status::Done;
-    }
+    }();
 
     // ── lightning: the flashes in progress (the previous frame's list, cloud_lightning.glsl) ──
-    if (n == "lightning")
+    if (n == "lightning") return SAT_OWN
     {
         // `lightning spawn kind=cg|ic|spider|sprite dist_km= az= [seed=] [base_m=1500] [top_m=10000] [ground_km=4]
         // [ground_az=<az + 90>] [dur=]`: a flash placed by hand (SatelliteSimLightning.cpp). base_m / top_m are above
@@ -7367,10 +7367,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["drawn_segments"] = boltSegCount;
         r["message"] = std::to_string(cnt) + " flash(es) in progress";
         return Status::Done;
-    }
+    }();
 
     // ── shader hot reload (clouds v2 march + resolve) ───────────────────────────
-    if (n == "shaders")
+    if (n == "shaders") return SAT_OWN
     {
         if (lower(pos(0)) != "reload" || !ctx_)
             fail("shaders reload [march=<spv path>]");
@@ -7474,10 +7474,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = "reloaded cloud_v2_march (wg " + std::to_string(cv2MarchWg[0]) + "x" + std::to_string(cv2MarchWg[1])
                      + ") / cloud_v2_resolve / cloud_v2_lightning / cloud_march" + (stats.empty() ? std::string() : ": " + stats);
         return Status::Done;
-    }
+    }();
 
     // ── debug views ─────────────────────────────────────────────────────────────
-    if (n == "debugview")
+    if (n == "debugview") return SAT_OWN
     {
         // Terrain debug views (sat_sky.frag, cloud.terrainDebugView). Not persisted.
         static const char *kViews[] = {"off", "normals", "detail", "steps", "albedo", "shadow", "rough", "elevzebra", "distzebra",
@@ -7522,11 +7522,11 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         terrainDebugView = idx;
         r["message"] = std::string("debug view ") + (idx < viewCount ? kViews[idx] : kOceanViews[idx - 40]);
         return Status::Done;
-    }
+    }();
 
     // ── photo: the HQ photo (requestPhoto), saved as a capture ──────────────────
     // ── cine: the cinematic (review 17, Cinematic.h; `path key` edits the current shot's keys) ──────────
-    if (n == "cine")
+    if (n == "cine") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         auto shotJson = [&]()
@@ -7747,9 +7747,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         }
         fail("cine: new [name] | name <n> | shot add|del|<n>|look [clear]|simrate <x>|simnow | key [t=] | play [shot] | "
              "export preview|hq [fps=] [scale=] [frames=] [blur=] [shot] | preview <file> [shot=] [scale=0.5] [fps=30] | save [file] | load <file> | state | stop");
-    }
+    }();
 
-    if (n == "photo")
+    if (n == "photo") return SAT_OWN
     {
         const bool busy = photoState != 0 || screenshotRequested || screenshotCopyPending || screenshotEncoding.load();
         if (!a.scratch.contains("requested"))
@@ -7779,10 +7779,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["width"] = w;
         r["height"] = h;
         return Status::Done;
-    }
+    }();
 
     // ── capture / state ─────────────────────────────────────────────────────────
-    if (n == "capture" || n == "screenshot")
+    if (n == "capture" || n == "screenshot") return SAT_OWN
     {
         const bool busy = screenshotRequested || screenshotCopyPending || screenshotEncoding.load();
         if (!a.scratch.contains("requested"))
@@ -7852,8 +7852,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["height"] = h;
         r["message"] = name + ".png " + std::to_string(w) + "x" + std::to_string(h);
         return Status::Done;
-    }
-    if (n == "state")
+    }();
+    if (n == "state") return SAT_OWN
     {
         harnessStateStv_ = c.flag("sun_volume", false);
         r = harnessStateJson();
@@ -7867,14 +7867,14 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = r["time"]["utc"].get<std::string>() + "  " + std::to_string(obsLatDeg) + ", " +
                        std::to_string(obsLonDeg);
         return Status::Done;
-    }
+    }();
 
     // ── audio ───────────────────────────────────────────────────────────────────
     // `audio [state [name]]` — the ambience context and layer gains. `audio record <name> [seconds=8]
     // [bus=ambience|music|sfx|all|music+ambience] [solo=<layer>]` — renders the mix offline into
     // captures/<name>.wav (+ <name>.json: the state and the levels). `audio force <layer> <gain>|off`
     // pins a layer's gain (calibrating one voice anywhere); `audio force off` releases them all.
-    if (n == "audio")
+    if (n == "audio") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         if (!ambience_)
@@ -8135,10 +8135,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         a.error = "audio [state [name]] | record <name> [seconds=] [bus=] [solo=<layer>[+<layer>]] | expect <layers> [absent=<layers>] "
                   "[min=] | force <layer> <gain|off> | force off | music [...] | tonality [wait]";
         return Status::Error;
-    }
+    }();
 
     // ── hitches (src/FrameProfile.h) ────────────────────────────────────────────────
-    if (n == "hitches")
+    if (n == "hitches") return SAT_OWN
     {
         fprof::State &fs = fprof::st();
         if (pos(0) == "clear")
@@ -8213,10 +8213,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  fs.hitches.size(), (double)fs.thresholdMs);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── perf ────────────────────────────────────────────────────────────────────
-    if (n == "perf")
+    if (n == "perf") return SAT_OWN
     {
         static constexpr const char *const *kBucketKeys = kGpuBucketKeys;
         static const char *kCpuKeys[CPU_COUNT] = {"build_ui", "update_positions", "beam_readback", "update_stars",
@@ -8305,7 +8305,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  r["gpu_total_ms"]["p90"].get<double>(), r["wall_frame_ms"]["mean"].get<double>(), frames);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
     // ── gpu ─────────────────────────────────────────────────────────────────────
     // The browser's own clock (no timestamps on a phone): whole frames, each pass by itself, and shaders left out by name.
     if (n == "gpu")
@@ -8611,7 +8611,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         fail("gpu: the browser build's (here: perf, knockout)");
 #endif
     }
-    if (n == "sweep")
+    if (n == "sweep") return SAT_OWN
     {
         if (a.frame == 0)
         {
@@ -8629,9 +8629,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = "sweep: " + std::to_string(r["knockout_sweep"]["steps"].size()) + " steps, baseline " +
                        std::to_string(r["knockout_sweep"]["baseline"]["total"].get<double>()) + " ms";
         return Status::Done;
-    }
+    }();
 
-    if (n == "satstats")
+    if (n == "satstats") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         // Apply any configuration flags on every subcommand.
@@ -8734,7 +8734,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                            std::to_string(r["satstats"]["sweep"].value("total", 0));
         }
         return Status::Done;
-    }
+    }();
 
     fail("unknown command '" + n + "' (try `help`)");
 }

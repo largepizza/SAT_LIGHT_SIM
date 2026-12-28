@@ -11072,7 +11072,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
 }
 
 // ── Readouts, harness, UI ───────────────────────────────────────────────────────────────────────
-nlohmann::json SatelliteSim::launchStateJson() const
+SAT_SELDOM nlohmann::json SatelliteSim::launchStateJson() const
 {
     nlohmann::json j;
     j["enabled"] = launchesEnabled;

@@ -11494,7 +11494,7 @@ void SatelliteSim::webAutosave()
 #endif
 
 // Everything saveSettings persists, as one object. Also the harness's `get` (docs/HARNESS.md).
-nlohmann::json SatelliteSim::buildSettingsJson()
+SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
 {
     nlohmann::json j;
 
@@ -11502,7 +11502,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
     j["app_version"] = APP_VERSION;
     j["git_commit"] = APP_GIT_COMMIT;
 
-    j["photometry"] = {
+    j["photometry"] = SAT_OWN_JSON { return {
         {"brightness_scale", brightnessScale},
         {"day_suppression", daySuppression},
         {"mirror_boost", mirrorBoost},
@@ -11565,11 +11565,11 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"sat_part_occlusion", satPartOcclusion},
         {"full_renderer_reflections", envReflections},
         {"sharp_mirror_reflections", sharpReflections},
-        {"mesh_shadow_maps", meshShadowMaps}};
+        {"mesh_shadow_maps", meshShadowMaps}}; }();
 
     if (phone::active())
         j["phone"] = {{"proto_plumes", phoneProtoPlumes}, {"proto_clouds", phoneProtoClouds}, {"clouds_motion", phoneCloudsMotion}, {"clouds_far_km", phoneCloudsFarKm}, {"plume_cap", phonePlumeCap}, {"proto_beams", phoneProtoBeams}, {"proto_weather", phoneProtoWeather}, {"sea_waves", phoneSeaWaves}};
-    j["display"] = {
+    j["display"] = SAT_OWN_JSON { return {
         {"ui_scale", uiScaleUser},
         {"ui_auto_scale", uiScaleAuto},
         {"render_scale", renderScale},
@@ -11607,7 +11607,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"video_fps", videoFpsSetting},
         {"video_scale", videoScaleSetting},
         {"video_sound", videoSoundSetting},
-        {"photo_frames", photoSettleFrames}};
+        {"photo_frames", photoSettleFrames}}; }();
     if (settingsChrome.x >= 0.0f)
     {
         j["display"]["win_x"] = settingsChrome.x;
@@ -11623,7 +11623,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
     j["hud"]["movement_panel"] = {{"open", hudMove.open && hudMove.pinned}, {"pinned", hudMove.pinned}, {"x", hudMove.x}, {"y", hudMove.y}};
     j["hud"]["view_panel"] = {{"open", hudView.open && hudView.pinned}, {"pinned", hudView.pinned}, {"x", hudView.x}, {"y", hudView.y}};
 
-    j["audio"] = {
+    j["audio"] = SAT_OWN_JSON { return {
         {"master_vol", audio_ ? audio_->getMasterVolume() : masterVol_},
         {"music_vol", audio_ ? audio_->getMusicVolume() : musicVol_},
         {"sfx_vol", audio_ ? audio_->getSfxVolume() : sfxVol_},
@@ -11634,7 +11634,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"ambience_root_hz", ambRootHz},
         {"ambience_root_follow_music", ambRootFollowMusic},
         {"sound_quick", ambSoundQuick},
-        {"sound_instant", ambSoundInstant}};
+        {"sound_instant", ambSoundInstant}}; }();
     {
         nlohmann::json g = nlohmann::json::object();
         for (size_t k = 0; k < Ambience::groupNames().size() && k < 7; ++k)
@@ -11658,7 +11658,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
 
     j["time"] = {{"scale_idx", timeScaleIdx}};
 
-    j["clouds"] = {
+    j["clouds"] = SAT_OWN_JSON { return {
         {"coverage", cloudCoverage},
         {"density", cloudDensity},
         {"top_alt_m", cloudTopAltM},
@@ -11797,8 +11797,8 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"atmos_rayleigh_gain", atmosRayleighGain},
         {"atmos_mie_gain", atmosMieGain},
         {"atmos_term_strength", atmosTermStrength},
-        {"atmos_term_width", atmosTermWidth}};
-    j["clouds_v2"] = {
+        {"atmos_term_width", atmosTermWidth}}; }();
+    j["clouds_v2"] = SAT_OWN_JSON { return {
         {"coverage", cv2Coverage},
         {"density", cv2Density},
         {"detail", cv2Detail},
@@ -12163,7 +12163,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"anvil_thick_km", cv2AnvilThickKm},
         {"anvil_hang_km", cv2AnvilHangKm},
         {"auto_exposure", cv2AutoExposure},
-        {"auto_exposure_target", cv2AutoExposureTarget}};
+        {"auto_exposure_target", cv2AutoExposureTarget}}; }();
 
     nlohmann::json kbArr = nlohmann::json::array();
     for (const auto &kb : keybindings)
@@ -12216,7 +12216,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         planetArr.push_back({{"name", kPlanetNames[pi]}, {"enabled", planetEnabled[pi]}});
     j["planets"] = {{"show_planets", showPlanets}, {"resolved_discs", planetDiscs}, {"disc_gain", planetDiscGain}, {"list", planetArr}};
     // Kessler ("The Sun's Fury"): applied at launch (the world is built once the roster is).
-    j["kessler"] = {{"enabled", kesslerEnabled || phone::active()}, // (a phone cannot choose: the desktop's default)
+    j["kessler"] = SAT_OWN_JSON { return {{"enabled", kesslerEnabled || phone::active()}, // (a phone cannot choose: the desktop's default)
                     {"rate_multiplier", kesslerRateMult},
                     {"avoidance", kesslerAvoidance},
                     {"horizon_years", kesslerHorizonYears},
@@ -12227,8 +12227,8 @@ nlohmann::json SatelliteSim::buildSettingsJson()
                     {"dust_ring_gain", kesslerDustRingGain},
                     {"small_reentry_gain", kesslerSmallReGain},
                     {"fireball_colors", kesslerFireColor},
-                    {"snapshots", kesslerSnapshots}};
-    j["refraction"] = {{"enabled", refrEnabled},
+                    {"snapshots", kesslerSnapshots}}; }();
+    j["refraction"] = SAT_OWN_JSON { return {{"enabled", refrEnabled},
                        {"mirage", refrMirage},
                        {"turbulence", refrTurbulence},
                        {"dispersion", refrDispersion},
@@ -12239,7 +12239,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
                        {"force_sea_air_dt", refrForceDt},
                        {"force_inversion_m", refrForceInvZ},
                        {"force_inversion_dt", refrForceInvDT},
-                       {"force_inversion_dz", refrForceInvDz}};
+                       {"force_inversion_dz", refrForceInvDz}}; }();
     j["comets"] = {{"enabled", cometsEnabled}, {"minor", cometsMinor}, {"tails", cometTailsEnabled}, {"tail_gain", cometTailGain},
                    {"display_gain", cometTailGainDisplay}, {"particles_sync", cometParticlesSync},
                    {"tail_detail", cometTailDetail}, {"tail_debug", cometTailDebug}, {"field_floor_px", cometFieldFloorPx}};
@@ -12251,7 +12251,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
                   {"betelgeuse_variable", betelgeuseVariable}};
     j["sky_events"] = {{"windows", eventWinEnabled}};
     // Launches (SatelliteSimLaunches.cpp).
-    j["launches"] = {{"enabled", launchesEnabled},
+    j["launches"] = SAT_OWN_JSON { return {{"enabled", launchesEnabled},
                      {"life_scale", launchLifeScale},
                      {"plume_gain", launchPlumeGain}, {"plume_bricks", plumeBricksOn}, {"plume_shell", plumeShellOn}, {"plume_brick_lobes", plumeBrickLobes}, {"plume_iridescence", plumeIridescence}, {"plume_mie", plumeMieOn}, {"nlc", nlcOn}, {"nlc_fibres", nlcFibres},
                      {"rocket_gain", launchRocketGain},
@@ -12276,7 +12276,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
                      {"after_storm", launchAfterStorm},
                      {"pad_graphics", launchPadGraphics},
                      {"deployment_era", launchDeployEra},
-                     {"era_benchmark_shells", launchEraBenchmarkShells}};
+                     {"era_benchmark_shells", launchEraBenchmarkShells}}; }();
     return j;
 }
 

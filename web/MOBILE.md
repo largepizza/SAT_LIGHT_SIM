@@ -290,6 +290,15 @@ is first heard, 12 to 21 MB, and kept: some 230 MB after six rounds. **A player'
 Between "in use" and "taken" lie 130 to 330 MB: mimalloc takes blocks of 16 MB, twice as large after every eighth. Another 96 MB at most, which nothing has touched, are the browser glue's
 growing ahead (`MEMORY_GROWTH_GEOMETRIC_CAP`). One first block of 512 MB and steps of 32 MB left 855 taken instead of 868: not done.
 
+**Just after the picture** (2026-12-28, PC Chrome as the phone, Full, one run each before and after). Two things happen, and only one is memory:
+- *The number for "taken" steps up by about 100 MB* 2 to 3 s after the picture. That is the glue's growing ahead: the launches' worker (`LaunchImpl::keepRivals`, the first plan of the launches) asks for
+  12 MB more than there is, the rule adds a fifth. The step takes 1 to 5 ms, and the page's resident memory rises by 8 MB with it. The plan itself holds some 33 MB and stays. A smaller step would only change the number.
+- *The browser compiles a function anew, optimised, after a few calls*, on a worker, and that takes memory by the function's size. A function counts by its length, so a very large one is due after four or
+  five calls, however seldom it runs. `harnessExec` (618 KB, every command of a test page) took **199 MB for 1.45 s** beside the first picture, `buildSettingsJson` (252 KB, each player's autosave every 4 s)
+  112 MB for 0.46 s about 16 s after it, `harnessStateJson` 103 MB for 0.4 s. Such functions are now in pieces and made small (`SAT_SELDOM`, `SAT_OWN`, `SAT_OWN_JSON` in `SatelliteSim.h`; a new command's block in
+  `harnessExec` starts with `return SAT_OWN` and ends with `}();`): the largest left takes 23 MB for 0.09 s (by size `launchFillVisuals` or `recordCompute`, 90 KB each). The page's resident peak in the first 2 s went from 1,022 to 805 MB.
+  The PC's times; a phone's were not measured. To see it: Chrome's tracing with `disabled-by-default-v8.turbofan` (`absolute_max_allocated_bytes` in the `V8.TF...` events).
+
 The same tour on the build of 2026-12-27 before these cuts and after them (PC Chrome as the phone, MB; before -> after): the page's resident memory 1,121 -> 955 in Planetarium and
 1,081 -> 935 in Full, the program in use 756 -> 644 (taken 766 -> 725), graphics 1,080 -> 1,039 and 1,309 -> 1,268, the graphics process's own allocations 99 -> 45. The median frame is the same 33 ms.
 `MIMALLOC_ARENA_RESERVE=0` changes nothing (644 of 725 with and without): not set.

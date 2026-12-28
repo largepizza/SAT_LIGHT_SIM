@@ -5361,7 +5361,7 @@ nlohmann::json SatelliteSim::kesslerMemJson()
 }
 
 
-nlohmann::json SatelliteSim::kesslerStateJsonImpl(bool full) const
+SAT_SELDOM nlohmann::json SatelliteSim::kesslerStateJsonImpl(bool full) const
 {
     nlohmann::json j;
     j["enabled"] = kesslerEnabled;

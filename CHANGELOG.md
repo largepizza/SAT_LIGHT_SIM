@@ -23,6 +23,7 @@
   phone. The satellite is in the middle of the picture when you arrive; turn the phone and you look around from there.
 - **Less memory on a phone** in every mode, with the same picture. A mode chosen while the connection is away waits for it, with a note on
   the screen; it stopped the app before.
+- **Browser: no short memory peak after the start**: the browser needed about 110 MB more for a moment some 16 s after the first picture.
 - **Choosing Full on a phone no longer stops the picture**: what it adds is prepared while the old picture runs, then the clouds come on, and the plumes and beams after them.
 - **The browser version waits for its connection** instead of starting without a map, and when the browser takes the graphics away from a page in
   the background it starts again by itself, at the same place and time. So it does once when a phone's graphics stop.
