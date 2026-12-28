@@ -125,13 +125,32 @@ perf commands `perf name=<view>_<variant>_r<k>`). Never print a `perf` or `state
 **Verification gates** (see `docs/QA_LOOP.md` for which apply to what):
 
 ```bash
-python tools/harness/selftest.py                     # the harness's own suite, ~2 min, ~12 launches
+python tools/harness/selftest.py                     # the harness's own suite, ~13 min alone (when: see below)
 cmake --build build --target accuracy-gate           # photometry gate (cmake/AccuracyGate.cmake)
 python tools/harness/ui_lowres.py run && python tools/harness/ui_lowres.py check <run>
 python tools/harness/tstab.py ...                    # temporal stability (ghosting / smearing), adds motion
 python tools/harness/hitch_check.py                  # frame-hitch regression over the time-scale ladder
 python tools/check_cloud_params.py                   # after any cloud parameter change
 ```
+
+**How much to test** (user's decision, 2026-12-27, after an audit of 83 h of work by 22 agents: 42 % of their time
+was waiting for the one launch slot, 11 % thinking and writing; the full selftest ran 13 times and found nothing):
+
+1. **The checks match the change.** Name what the diff can reach and test only that. One shader or one setting:
+   about 10 minutes, the views it touches, before / after. The full view list, browser set or `hitch_check.py` only when
+   shared code, passes, the frame loop or resources changed. Do not repeat what another agent proved on the same commit.
+2. **Few long runs, not many short ones.** Every run costs about 35 s of start and end plus the 30 s gap. Put all views and
+   variants of a question into one script, or keep one `live.py` app. Wait for a condition (`wait terrain`,
+   `wait settle auto`), not for a fixed number of frames. The 30 s gap itself stays (docs/FREEZES.md).
+3. **At most three agents use the launch slot at a time.** The coordinator names them; the others read, write and build,
+   and take a place when one is handed on.
+4. **`selftest.py` once per merge into the user's desktop branch, and only if desktop C++ or the harness changed.**
+   Never before a phone or browser link. If one check fails, repeat that check (`-k name`), not the suite. A check that
+   fails for no fault of the program gets repaired the same day. Motion (cars, waves, clouds) is judged in motion, never in stills.
+5. **Finished work goes out.** A feature that passed its checks goes into the next build at once; a build does not wait
+   for unfinished work, and nothing finished waits for a full list.
+6. **Nights have a work list.** Before the user leaves, the coordinator writes down ordered work for the whole night;
+   waiting for the user's next test never stops the rest.
 
 ## 7. The QA loop (how work arrives)
 

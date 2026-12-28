@@ -769,7 +769,8 @@ overridden, so sky rows show the ordinary sky in every view - check `geodot`'s B
 
 ## Verifying the harness
 
-`python tools/harness/selftest.py` (≈2 minutes) runs real scripts and checks capture sizes and
+`python tools/harness/selftest.py` (about 13 minutes alone on the machine: every test is a launch with the 30 s
+gap; AGENTS.md §6 "How much to test" says when to run it) runs real scripts and checks capture sizes and
 sidecars, bit-identical determinism, a knockout changing and then restoring the image, settings
 round-trips and error reporting, script parse errors, `wait settle` holding time, `time sun`
 accuracy, perf and sweep numbers, selection/follow/`ui dump`, `probe` (the seeded march agrees
