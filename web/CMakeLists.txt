@@ -75,3 +75,11 @@ target_link_options(satlightsim PRIVATE ${COMMON} -O1 -Wno-pthreads-mem-growth
     -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,callMain -sINCOMING_MODULE_JS_API=canvas,wasmMemory,preRun,print,printErr,arguments,onExit,onAbort,locateFile,noExitRuntime
     -sENVIRONMENT=web,worker --profiling-funcs)
 set_target_properties(satlightsim PROPERTIES SUFFIX ".js")
+option(SAT_HEAP_WHO "A measuring build: who holds the program's memory (tools/heap_who.cpp)" OFF)
+if(SAT_HEAP_WHO)
+    target_sources(satlightsim PRIVATE tools/heap_who.cpp)
+    foreach(f malloc calloc realloc free memalign aligned_alloc posix_memalign _Znwm _Znam _ZnwmRKSt9nothrow_t _ZnamRKSt9nothrow_t _ZnwmSt11align_val_t
+            _ZnamSt11align_val_t _ZdlPv _ZdaPv _ZdlPvm _ZdaPvm _ZdlPvSt11align_val_t _ZdaPvSt11align_val_t _ZdlPvmSt11align_val_t _ZdaPvmSt11align_val_t)
+        target_link_options(satlightsim PRIVATE -Wl,--wrap=${f})
+    endforeach()
+endif()
