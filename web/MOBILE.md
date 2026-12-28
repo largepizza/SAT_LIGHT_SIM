@@ -1058,7 +1058,12 @@ gigabyte is gone first. An S22's tab died 18 s into a start right on top of a lo
 **`again.html` is served without COOP and COEP**, unlike every other page: a page without them may not share a process with one that has them, so the browser starts
 another and ends the old one. With the headers it stayed in the same process, whose program memory outlives its page by minutes (Chrome, a PC): 960 MB settled, 1,592
 after a reload, 2,251 after a loss and its restart, 2,863 after one more. Destroying the device and ending the workers in `pagehide` changed nothing, nor did asking for
-1.6 GB of buffers. So a reload goes that way too (`ran` in sessionStorage, boot.js), and a tab that leaves its memory to another. Not in a frame (itch.io's page): there the process stays.
+1.6 GB of buffers. So a reload goes that way too (`ran` in sessionStorage, boot.js), and a tab that leaves its memory to another. With it: 1,009 after a reload, 1,160 after a loss
+and its restart, 1,241 after one more (some 80 - 180 MB of each stay, of what is not known). Not tried on an S22.
+  - **A host must leave the two headers off `again.html`**, or all of this is lost without a word. To check: `curl -sI <address>/again.html | grep -i cross-origin` prints nothing (or `unsafe-none`),
+    and the same for `<address>/index.html` prints both. `serve.js`, `_headers` (`pack.py`; not tried on Cloudflare or Netlify) and `isolate.js` do so.
+  - **Not on itch.io.** The app stands in a frame of its page there, which stays in its process whatever the headers, and itch.io sends them with every file: a reload or a restart stacks up as in
+    the numbers without the cure (1,592, 2,251, 2,863 MB). Only a fresh tab starts clean there. Expected from how frames work, not measured in such a frame.
 
 ### How long a stop lasts
 
