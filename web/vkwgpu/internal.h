@@ -75,6 +75,7 @@ void runLater();                        // frees what worker threads gave up (ma
 VkBuffer liveBuffer(uint64_t id);
 void onSubmitted();
 void dropModules();
+void warmStep();                                 // the next line of the rounds that are made while a picture is drawn
 void takeReloads();
 void retireQueries(VkQueryPool p);                              // shaders the page wants replaced (testing)
 void waitSerial(uint64_t serial);

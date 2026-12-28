@@ -962,10 +962,13 @@ static int rankOf(VkPipeline p) { return vkw_warm_rank(fullName(p).c_str()); }
 // Whose turn is first: the order of the list, but for the longest (a mode waits for all of its rounds, and ends with
 // whichever of those is started last). Not in the last round: nothing waits for that one.
 static double warmMs(int rank);
-static int turnOf(int rank) { return rank >= 0 && rank < 3000 && warmMs(rank) >= 10000 ? rank - 3000 : rank; }
+// A phone's switches (rounds 4 to 7, vkwWarmSoon): someone waits for them, so before that one.
+constexpr int kRounds = 8;
+static int turnOf(int rank) { return rank >= 4000 ? 2000 + (rank - 4000) / 1000 * 100 + rank % 1000 : rank >= 0 && rank < 3000 && warmMs(rank) >= 10000 ? rank - 3000 : rank; }
 static int g_rounds = 0;                                // the rounds wanted so far, a bit each (vkwWarm)
 static bool inRounds(int rank, int rounds) { return rank >= 0 && (rounds >> rank / 1000 & 1); }
 static int g_most = 0;                                  // compiles at a time
+static std::deque<std::pair<int, int>> g_soon;          // lines (round, place) whose turn to be read has not come (vkwWarmSoon)
 EM_JS(int, vkw_test_textures, (), { return Module.vkwTextures | 0; });
 // Whether using this pipeline now would not make anyone wait. (One that is not built ahead is made on its first use, so: yes.)
 extern "C" int webPipelineMade(VkPipeline p)
@@ -1055,6 +1058,7 @@ extern "C" int vkwPipelinesLeft(int rounds, double *seconds)
         if (q.rank == -2) q.rank = rankOf(*q.self), q.turn = turnOf(q.rank);
         if (inRounds(q.rank, rounds) && !(*q.self)->layout) add(q.rank, 0);
     }
+    for (const auto &[r, i] : g_soon) if (rounds >> r & 1) add(1000 * r + i, 0);
     if (seconds) *seconds = std::max(longest, sum / std::max(g_most, 1)) / 1000;
     return n;
 }
@@ -2090,6 +2094,36 @@ static std::shared_ptr<Module> moduleOf(std::string n, std::map<uint32_t, uint32
     if (m && all && !m->overrides.empty()) return nullptr;      // (which constants? the app's own pipeline has them)
     return m;
 }
+// One line of warm.json, made without the app, into the queue. False: past the round's end.
+static bool warmLine(int r, int i)
+{
+    char *line = vkw_warm_line(r, i);
+    if (!line) return false;
+    char name[256], state[1024];
+    double ms = 0;
+    const int got = sscanf(line, "%255s %lf %1023s", name, &ms, state);
+    free(line);
+    if (got < 2) return true;
+    g_warm[1000 * r + i] = ms;
+    const std::string n = name;
+    const size_t plus = n.find('+');
+    auto *p = new VkPipeline_T;
+    bool all = false;
+    if (plus == std::string::npos) p->compute = true, p->cs = moduleOf(n, p->csSpec, all);
+    else if (got == 3)
+    {
+        p->vs = moduleOf(n.substr(0, plus), p->vsSpec, all);
+        if (n.substr(plus + 1) != "-" && !(p->fs = moduleOf(n.substr(plus + 1), p->fsSpec, all))) p->vs = nullptr;
+        if (p->vs && !readState(p, state)) logf(2, "warm.json: the state of %s does not read", name), p->vs = nullptr;
+    }
+    if (!p->cs && !p->vs) { delete p; return true; }
+    p->key = fullName(p);
+    std::lock_guard<std::mutex> l(g_pipelinesLock);
+    if (std::any_of(g_pipelines.begin(), g_pipelines.end(), [&](VkPipeline q) { return q->key == p->key; })) { delete p; return true; }    // (the app was first)
+    { std::lock_guard<std::mutex> l2(g_spareLock); g_spare.emplace(p->key, p); }
+    queuePipeline(p);
+    return true;
+}
 // These rounds of warm.json are wanted too (a bit each), `most` compiles at a time (0: as many as the page says): everything
 // in them that can be made without the app goes into the queue now.
 extern "C" void vkwWarm(int rounds, int most)
@@ -2101,33 +2135,44 @@ extern "C" void vkwWarm(int rounds, int most)
     for (int r = 0; r < 4; ++r) if (more >> r & 1) vkw_warm_fetch(r);
     for (int r = 0; r < 4; ++r)
         for (int i = 0; more >> r & 1; ++i)
+            if (!warmLine(r, i)) break;
+    startQueued();
+}
+// The same while a picture is drawn (a phone's switches): the files are fetched beside it, and warmStep reads one line a frame,
+// none whose file is not here yet, so no frame waits for the network or parses more than one pipeline's shaders.
+extern "C" void vkwWarmSoon(int rounds)
+{
+    if (vkw_prewarm() <= 0) return;
+    const int more = rounds & ~g_rounds;
+    g_rounds |= rounds;
+    for (int r = 0; r < kRounds; ++r)
+    {
+        if (!(more >> r & 1)) continue;
+        vkw_warm_fetch(r);
+        for (int i = 0; char *line = vkw_warm_line(r, i); ++i)
         {
-            char *line = vkw_warm_line(r, i);
-            if (!line) break;
-            char name[256], state[1024];
             double ms = 0;
-            const int got = sscanf(line, "%255s %lf %1023s", name, &ms, state);
+            sscanf(line, "%*s %lf", &ms);
             free(line);
-            if (got < 2) continue;
             g_warm[1000 * r + i] = ms;
-            const std::string n = name;
-            const size_t plus = n.find('+');
-            auto *p = new VkPipeline_T;
-            bool all = false;
-            if (plus == std::string::npos) p->compute = true, p->cs = moduleOf(n, p->csSpec, all);
-            else if (got == 3)
-            {
-                p->vs = moduleOf(n.substr(0, plus), p->vsSpec, all);
-                if (n.substr(plus + 1) != "-" && !(p->fs = moduleOf(n.substr(plus + 1), p->fsSpec, all))) p->vs = nullptr;
-                if (p->vs && !readState(p, state)) logf(2, "warm.json: the state of %s does not read", name), p->vs = nullptr;
-            }
-            if (!p->cs && !p->vs) { delete p; continue; }
-            p->key = fullName(p);
-            std::lock_guard<std::mutex> l(g_pipelinesLock);
-            if (std::any_of(g_pipelines.begin(), g_pipelines.end(), [&](VkPipeline q) { return q->key == p->key; })) { delete p; continue; }    // (the app was first)
-            { std::lock_guard<std::mutex> l2(g_spareLock); g_spare.emplace(p->key, p); }
-            queuePipeline(p);
+            g_soon.push_back({r, i});
         }
+    }
+}
+// (its open would wait: asked for once more if it had failed, for as long as it takes)
+EM_JS(int, vkw_warm_here, (int round, int i), {
+    const W = Module.webFiles, names = Module.vkwWarm.rounds[round][i].split(' ')[0].replace(/[[][^[]*?]/g, '').split('+').filter(x => x !== '-');
+    const away = W ? names.map(x => W.pending(`/app/shaders/${x}.spv`)).filter(Boolean) : [];
+    for (const n of away) n.webMust = true, W.fetch(n);
+    return away.length ? 0 : 1;
+});
+void vkw::warmStep()
+{
+    if (g_soon.empty() || pipelinesPending >= std::max(g_most, 1)) return;
+    const auto [r, i] = g_soon.front();
+    if (!vkw_warm_here(r, i)) return;
+    g_soon.pop_front();
+    warmLine(r, i);
     startQueued();
 }
 // With the device, before the app has read its settings: Planetarium's rounds, which every mode but Potato needs (and the
