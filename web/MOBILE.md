@@ -346,7 +346,8 @@ own work 26 -> 17 ms a frame, the 99th percentile 135 -> 45 ms (2 s samples). A 
 - **Asking for a pipeline early never waits** (`vkwReady`): it builds beside the page also after the first frame. The satellites'
   surroundings (`SatEnvProbes`) are the warm-up's last round, behind the running app: built on the spot they held the first look at
   a satellite for 2.2-6 s. A phone asks for them once the ground has arrived (`webLateShaders`: 15 s after the picture at the
-  earliest, 60 s at the latest, at once when a model is drawn): beside the first arrival their 6.5-10 s on an S22 took part of its frames. A shader
+  earliest, 60 s at the latest, at once when a model is drawn): beside the first arrival their 6.5-10 s on an S22 took part of its frames
+  (`env=SATLIGHTSIM_LATE%3D0` in the address: at once, as before). A shader
   in no round counts as there (`webPipelineMade`), so what a phone's mode draws with has to be in one.
 - **Every step has a name on the loading screen**; a new slow step in `init` needs its own `bootStatus`.
 - `files.js` fetches ahead in the order of `first.json`; two lanes take the small files alone, or 400 of them wait behind the maps.

@@ -347,8 +347,10 @@ void SatelliteSim::webModeReady(int rounds)
     webHold.have |= rounds;
     if (rounds != kWarmPotato)
     {
-        vkwWarm(rounds | (phone::active() ? 0 : kWarmBehind), rounds == kWarmFull ? 4 : 2);
-        if (phone::active() && webBoot.late == 0.0)
+        static const char *l = std::getenv("SATLIGHTSIM_LATE"); // (0: at once, to compare: ?env=SATLIGHTSIM_LATE%3D0)
+        const bool hold = phone::active() && !(l && *l == '0');
+        vkwWarm(rounds | (hold ? 0 : kWarmBehind), rounds == kWarmFull ? 4 : 2);
+        if (hold && webBoot.late == 0.0)
             webBoot.late = steadyNowS();
     }
     web_was_potato(rounds == kWarmPotato);
