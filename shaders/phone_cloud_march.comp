@@ -436,7 +436,7 @@ void main()
         if (!pclFind(p, pixA * t / sqrt(mu), bn, at)) continue;
         vec4  tr = textureLod(pclUp, at.xyz, 0.0);
         float tau = -log(max(k == 0 ? tr.w : (k == 1 ? tr.x : tr.y), 0.004)) / max(mu, 0.12);
-        tau *= k == 0 ? smoothstep(200.0, 1500.0, abs(eyeH - hL)) : smoothstep(50.0, 280.0, abs(eyeH - hL));                         // (a sheet has a height: no veil over all of the view from beside it)
+        tau *= k == 0 ? smoothstep(200.0, 1500.0, abs(eyeH - hL)) : smoothstep(50.0, k == 1 ? 280.0 : 900.0, abs(eyeH - hL));                         // (a sheet has a height: no veil over all of the view from beside it)
         if (tau < 0.004) continue;
         float muS = dot(up, pcl.sun.xyz), Tl = exp(-tau);
         vec3  lit3 = lutMu(k == 2 ? 1 : 0, muS) + lutMu(4, dot(up, pcl.moon.xyz)) * (pcl.key.w > 0.5 ? 0.0 : 1.0);
