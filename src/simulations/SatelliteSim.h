@@ -5754,6 +5754,7 @@ private:
     int phonePlumeCap = 3;     // (for measuring, in no window) 1 the engines' flames, 2 the launches' trails through a small picture; 0 straight onto the screen
     int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits; 4 every ray where it stands, 8 the march at any height
     float phoneCloudsFarKm = 80.0f; // from this height up a flat layer at every pixel in place of the march (web/MOBILE.md "The clouds from high up")
+    bool phoneSeaWaves = true; // phone.sea_waves: the waves of a phone's sea; for the harness's A/B, on again whenever a mode is chosen (every start)
     bool phoneProtoAny() const { return phoneProtoPlumes || phoneProtoClouds || phoneProtoBeams || phoneProtoWeather; }
     bool phoneProtoAll() const { return phoneProtoPlumes && phoneProtoClouds && phoneProtoBeams && phoneProtoWeather; }
     // A phone's three modes (web/MOBILE.md "Three modes"): Full is the preset Planetarium with all four switches, not a preset of its own.
@@ -7040,6 +7041,10 @@ private:
     VkImage noiseTex = VK_NULL_HANDLE;
     VmaAllocation noiseTexMem = VK_NULL_HANDLE;
     VkImageView noiseTexView = VK_NULL_HANDLE;
+    struct { VkImage img = VK_NULL_HANDLE; VmaAllocation mem = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; VkSampler sampler = VK_NULL_HANDLE; bool bound = false; } phoneSea_; // SatelliteSimPhoneSea.cpp
+    VkDescriptorImageInfo phoneSeaImage(VulkanContext &ctx);
+    void phoneSeaBind(VulkanContext &ctx);
+    void phoneSeaDestroy(VkDevice device);
     VkSampler noiseSampler = VK_NULL_HANDLE;
     // Moon texture (binding 2): near-side face disc image for surface detail.
     VkImage moonTex = VK_NULL_HANDLE;

@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Phones: real waves on the sea** (Planetarium and Full): the desktop's waves, displaced near the eye, in the colour of the desktop's
+  sea, with the Sun's glitter on their faces. Lakes and sheltered water are calmer.
+- **Phones: satellites are mirrored in water only**: they stood on the paving of some quays, and were missing from the middle of
+  narrow bays (San Francisco).
 - **Satellites, stars and planets mirrored in water stand still**: their glints twinkle in place on the waves and stretch smoothly into a
   broken column toward the horizon. They used to swing up and down the column.
 - **The line between day and night is smooth from high orbit** on a phone and in Potato: it had saw teeth as large as a country.

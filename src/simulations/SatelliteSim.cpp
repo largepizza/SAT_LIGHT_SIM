@@ -1679,6 +1679,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // anything below binds skyDescSet.
     updateMoonDescriptor(ctx, (debugDisableMask & 262144u) != 0u);
     // Binding 15: Potato's sky tables while its own shader draws (at 100% render scale) or a phone's Planetarium, the city detail map otherwise.
+    if (phoneSkyOn())
+        phoneSeaBind(ctx);
     updatePotatoDescriptor(ctx, ((debugDisableMask & 262144u) != 0u && renderScaleNow >= 0.999f) || (phoneSkyOn() && skyTaaWanted()));
     // The half-res compute targets follow the render scale (computeHalfExtent): recreate them when the
     // slider, a preset, the harness, the settings load or the automatic scale moved it. Before anything is
@@ -3389,6 +3391,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // maxPushConstantsSize floor. skyGlareEased / beamProximityGlow are both
         // updated earlier in this same recordCompute() call, before this fill.
         cp.dbgDisableMask = debugDisableMask | (phoneGroundStep_ > 0 ? 1u : 0u) // (bit 1: the relief; phoneGroundCheck)
+                          | (phoneSeaWaves ? 0u : 268435456u)   // (sat_sky_phone.frag: a phone's sea without its waves)
                           | (phone::active() ? 134217728u : 0u);        // (sat_sky_minimal.frag: the 8-bit screen's grain)
         cp.showBeamDebugRays = showBeamDebugRays ? 1u : 0u;
         cp.skyGlareVisibility = skyGlareEased;
@@ -3478,6 +3481,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cp.oceanState = glm::vec4((float)(cityOffsetEastM - kSeaPeriodXM * std::floor(cityOffsetEastM / kSeaPeriodXM)),
                                       (float)(cityOffsetNorthM - kSeaPeriodYM * std::floor(cityOffsetNorthM / kSeaPeriodYM)),
                                       oceanSeaStateGain, oceanWhitecapGain);
+            if (phoneSkyOn()) // (that shader has no weather map: the state itself, at the eye)
+                cp.oceanState.z = (float)shipSeaState(glm::normalize(glm::dvec3(obsDir)));
         }
         cp.auroraSheets = glm::vec4(auroraSheetGain, auroraSheetSpacingDeg, auroraSheetCrisp, auroraSheetFold);
         cp.auroraStorm = glm::vec4(auroraStormFeatures, auroraBlueRayChance, auroraArcSystems, auroraStormRedGain);
@@ -11122,6 +11127,7 @@ void SatelliteSim::cleanup(VkDevice device)
     destroyLightningResources(device);
     destroyOrbitLines(device); // (its layout holds starDescLayout)
     destroyWaterPoints(device);
+    phoneSeaDestroy(device);
     destroyWaterLand(device);
     vkDestroyPipeline(device, starPipeline, nullptr);
     vkDestroyPipelineLayout(device, starPipeLayout, nullptr);
@@ -14748,7 +14754,7 @@ void SatelliteSim::createSceneDepthPipeline(VulkanContext &ctx)
     vkDestroyShaderModule(ctx.device, mod, nullptr);
     if (tcSupported)
     {
-        VkShaderModule cmod = ctx.loadShader("shaders/scene_depth_clip.comp.spv");
+        VkShaderModule cmod = ctx.loadShader(phone::active() ? "shaders/scene_depth_phone.comp.spv" : "shaders/scene_depth_clip.comp.spv");
         ci.stage.module = cmod;
         if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &sceneDepthClipPipeline) != VK_SUCCESS)
             throw std::runtime_error("SatelliteSim: failed to create scene_depth (clipmap) compute pipeline");
@@ -16875,7 +16881,7 @@ void SatelliteSim::createGlowResources(VulkanContext &ctx)
     // Binding 2 = the Moon's albedo + elevation map (sat_sky.frag); Potato's sat_sky_minimal.frag still reads the old
     // face-on photo there, so updateMoonDescriptor() swaps it when that sky is drawn.
     moonDescLegacy = false;
-    potatoSkyBound = potatoMesoBound = false;
+    potatoSkyBound = potatoMesoBound = phoneSea_.bound = false;
     VkDescriptorImageInfo moonImgInfo{moonMapSampler, moonMapView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo dayImgInfo{earthDaySampler, earthDayView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo nightImgInfo{earthNightSampler, earthNightView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
