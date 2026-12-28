@@ -6,6 +6,7 @@
 #include "vk_mem_alloc.h"
 
 #include <cstdint>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <string>
@@ -45,6 +46,7 @@ struct Module    // shared by the VkShaderModule and the pipelines made from it
     std::vector<std::pair<uint32_t, bool>> overrides;   // @id numbers present in the text
     bool points = false, usesPush = false, usesDraw = false;
     bool keep = false;                                  // its text is not the file's (takeReloads): never dropped
+    std::atomic<bool> open{false};                      // the app still has the VkShaderModule: more pipelines may come from it
     WGPUShaderModule mod = nullptr, flat = nullptr;
     WGPUShaderModule get(bool noDepth = false);         // noDepth: for a pass without a depth aspect (see its body)
     ~Module();

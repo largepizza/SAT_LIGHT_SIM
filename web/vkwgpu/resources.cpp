@@ -258,8 +258,9 @@ WGPUShaderModule Module::get(bool noDepth)
     }
     if (!mod)
     {
-        if (code.empty() && !keep)                      // dropped (dropModules), and a pipeline wants it after all
+        if (code.empty() && !keep)                      // dropped (dropModules): only `web reload` of its pipeline's other shader asks again
         {
+            logf(1, "[webgpu] %s: its text is read again", name.c_str());
             std::ifstream f("shaders/" + name + ".spv", std::ios::binary);
             const std::string text((std::istreambuf_iterator<char>(f)), {});
             if (!text.empty()) code = std::move(parseModule(text.data(), text.size())->code);
@@ -1808,9 +1809,14 @@ void vkDestroyFramebuffer(VkDevice, VkFramebuffer f, const VkAllocationCallbacks
 VkResult vkCreateShaderModule(VkDevice, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *, VkShaderModule *o)
 {
     *o = new VkShaderModule_T{parseModule((const char *)ci->pCode, ci->codeSize)};
+    if ((*o)->m) (*o)->m->open = true;
     return VK_SUCCESS;
 }
-void vkDestroyShaderModule(VkDevice, VkShaderModule m, const VkAllocationCallbacks *) { delete m; }
+void vkDestroyShaderModule(VkDevice, VkShaderModule m, const VkAllocationCallbacks *)
+{
+    if (m && m->m) m->m->open = false;
+    delete m;
+}
 static std::set<VkPipeline> g_pipelines;
 static std::mutex g_pipelinesLock;                      // the app makes pipelines on several threads at once
 // The app's new pipeline: one it already has that is the same, one compiled before it was asked for, or p itself.
@@ -2133,7 +2139,8 @@ VkPipeline vkw::standIn(VkPipeline p)
 }
 // While the page holds a shader module, the browser's graphics process keeps the parsed program (half a megabyte and more
 // each, some 280 of them: 180 MB, counted in the 80 KB blocks of its parser). On a phone a module is let go once every
-// pipeline made from it is there; one whose depth bias is set while drawing may need it again.
+// pipeline made from it is there and the app has closed it, so nobody can ask for it again (a new pipeline opens the file itself);
+// not one whose depth bias is set while drawing: that makes pipelines as it goes.
 void vkw::dropModules()
 {
     static double next = 0;
@@ -2152,7 +2159,7 @@ void vkw::dropModules()
     int n = 0;
     for (Module *m : done)
     {
-        if (m->keep || (!m->mod && !m->flat) || wanted.count(m)) continue;
+        if (m->keep || m->open || (!m->mod && !m->flat) || wanted.count(m)) continue;
         if (m->mod) wgpuShaderModuleRelease(m->mod);
         if (m->flat) wgpuShaderModuleRelease(m->flat);
         m->mod = m->flat = nullptr;
