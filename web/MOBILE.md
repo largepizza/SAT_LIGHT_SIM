@@ -759,7 +759,7 @@ phone never compiled; undo with `knockout -<name>`.
 - **The draws go over the lit ones alone** (`phoneLit`, `gpu short lit=0`). Of the 800,000 records of the visible list 14,600 km up some 36,000 have light to draw: the others are in shadow or too faint and
   stay in the list as dark records, which the points, the bloom, the glare and `glare_cluster` each read and turned away. `sat_flare_near`, `city_sprites_phone` and `kessler_fireballs_phone` write a record with light
   a second time behind the list's room (262,144 at most), and those four go over them: a quarter more than came back last and 8,192, in motion three times as many and 24,576; what lies between is cleared, so a
-  draw past the end is dark. After a leap of the clock or the eye, with other constellations, at dusk under a fast clock and while they are more than half the room, over the list as before. The light is the
+  draw past the end is dark. After a leap of the clock or the eye, a turn of 20 degrees within eight lists, with the exposure up by a stop, with other constellations, at dusk under a fast clock and while they are more than half the room, over the list as before. The light is the
   displayed one, the exposure in it. `state.satellites.lit_list`: the third number, lists longer than was drawn, must be 0. `water_points` still walks the whole list.
 - **The size of a glare** (`glare_phone.vert` / `.frag`, the same switch): a bright satellite's is a square up to a few hundred of the eye's pixels wide, on a phone whose target
   is 851 x 393 of them, and most of it is empty: the halo's sigma is a twentieth of the radius, and in a crowd a source keeps no spikes. The phone's is drawn as far as its halo

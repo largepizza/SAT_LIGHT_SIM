@@ -1130,6 +1130,11 @@ void SatelliteSim::phoneListTrust(double t)
     if (why)
         l.why = why;
     l.doubt = why ? 20 : std::max(l.doubt - 1, 0);
+    // The lit ones are those in the picture, by the exposure it has: from the dark side of the sky round to the Earth in eight frames, 36,000 km
+    // up, some 40,000 were lit under the exposure still open for the dark, of 1,600 counted before: 9,361 were missing for a frame.
+    const float ev = globalExposureEV(), rise = ev - *std::min_element(std::begin(l.bright), std::end(l.bright));
+    l.swept = turn > 0.35f || rise > 1.0f, l.opening = rise > 0.25f;
+    l.bright[l.looks % 8] = ev;
     // From the ground dusk triples them within some frames of 1 h/s, and a moonset adds some: the sky has to be as dark as one that was counted.
     const glm::vec3 up = glm::normalize(obsECI);
     l.lit = height > 1.0e5 ? glm::vec2(0.0f) : glm::vec2(std::clamp(glm::degrees(std::asin(std::clamp(glm::dot(up, sunDirECI), -1.0f, 1.0f))), -20.0f, 10.0f),
@@ -1196,7 +1201,7 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
     const bool known = guess && l.steady > 20 && l.doubt == 0 && !l.dusk;  // (another list each frame, but the lengths that came back are all of such lists)
     l.jump = !same || l.other || (brief && !known) || (guess && l.leapt) ? 4 : std::max(l.jump - 1, 0);
     // (Another list of those near the eye or in the picture holds the same lit ones.)
-    l.litAll = culled != l.culled || (went > 5.0e5 && !fromAlike(eye, l.eye)) || l.other || l.leapt ? 6 : std::max(l.litAll - 1, 0);
+    l.litAll = culled != l.culled || (went > 5.0e5 && !fromAlike(eye, l.eye)) || l.other || l.leapt || l.swept ? 6 : std::max(l.litAll - 1, 0);
     l.view = view, l.culled = culled;
     float &turned = l.turned[l.looks++ % 8];
     turned = 0.0f;
@@ -1511,7 +1516,7 @@ void SatelliteSim::phoneLit(VkCommandBuffer cmd)
     if (!count)
         l.litAll = 6;
     // (`loose`: the picture, the place or the clock move on faster than lengths come back)
-    const bool loose = l.turning || l.hasty > 0 || l.doubt > 0 || l.jump > 0;
+    const bool loose = l.turning || l.opening || l.hasty > 0 || l.doubt > 0 || l.jump > 0;
     const uint32_t least = *std::min_element(std::begin(l.litOnes), std::end(l.litOnes));
     l.shown = !count || l.litWide || l.litAll > 0 || l.dusk ? 0u : std::min({loose ? 3u * most + 24576u : most + most / 4u + 2u * (most - least) + 8192u, l.most, kLitRoom});
     l.asked[ctx_->frameIndex % 8].shown = l.shown;

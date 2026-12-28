@@ -6392,6 +6392,9 @@ private:
         // What they say about the next one holds as long as nothing but the clock moves, and that evenly (phoneListTrust):
         int doubt = 0;                      // frames still to go by the longest there can be
         bool leapt = false;                 // the clock did, in this frame
+        bool swept = false;                 // the lengths that came back say nothing of the lit ones: the view has turned far since, or the exposure risen
+        bool opening = false;               // the exposure is on its way up
+        float bright[8] = {};               // it was this (EV) for the last lists
         bool other = false;                 // another roster or other constellations than in the last
         double t = 0.0, step = 0.0;         // the clock at the last pass, and its step then
         glm::mat3 look{1.0f};               // the view (ENU), its width, the eye (ECEF, m), the settings' hash then
