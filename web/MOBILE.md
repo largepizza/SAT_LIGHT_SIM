@@ -636,10 +636,12 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **Then no march, no joining and no storm rays run**; what hides the points of light (`cloudMarchTargetA` / `B`) is wiped once: a rocket under a cloud is seen through it from up here.
 - **The storms** (`phone_storm_far.vert` / `.frag`): 68 rectangles in one draw, always, those without a storm outside the picture: the shadows of 16 towers and 16 anvils, the towers (a walk of at
   most 24 turns in the solid of `phone_storms.glsl` and five halvings at its face: without them the picture shows the steps), the anvils (a sheet), four flashes.
-- **The walk goes by the height over the round of the head** (`gPstOver`) while it is over one. By the margin alone, there the way to a side far below, it crept until its turns ran out: slits and holes with the sea in them, worst in a phone's
-  narrow picture from 60 - 150 km. A model of the walk loses 33 - 43% of the rays that should hit at 20 - 30 degrees in 18 turns, under 1% so with 24. The furthest tower is drawn first (the order they are written in).
-- **Open: towers that touch are discs over one another**, each with its own wall, where the desktop melts them into one body. Tried (a tower and three neighbours in every step; and each alone, less what lies inside a neighbour):
-  both had holes. That was with the old walk.
+- **The walk goes by the height over the round of the head** (`gPstOver`) while it is over one, as fast as that fell since the last place, and by at least a fifth of the margin (800 - 2,500 m) while the lobes are out of reach. By the margin
+  alone (over a head that is to a side far below) and 450 m at least, it crept until its turns ran out: slits and holes with the sea in them, worst in a phone's narrow picture from 60 - 150 km; the last of them the neck under a
+  head that leans toward the eye by up to 17 km. By the height alone it went through the lip of such a head. A model of the walk with that storm's numbers, 36 places from 60 - 400 km: 0.4% of a storm's rays were holes, 0.01% now. In Chrome
+  (that storm from eight directions, three other views): no slit; single pixels of sea at the outline in two of the eleven. Not looked at in motion, not timed.
+- **Open: towers that touch are discs over one another**, each with its own wall, where the desktop melts them into one body. Tried on the old walk (a tower and three neighbours in every step; and each alone, less what lies
+  inside a neighbour): both had holes. Not tried on this one. The furthest is drawn first (the order they are written in).
 - Every layer fades over its last rows before its edge against the sky: a row one texel deep is a dotted line there.
 - A 3070 Ti, native, 1947 x 1072, the whole frame, ms: off / made every frame / kept / the march with every ray / with a quarter. 100 km 0.21 / 0.31 / 0.24 / 0.38 / 0.33; 500 km 0.27 / 0.37 / 0.31 / 0.38 / 0.31;
   2,000 km 0.31 / 0.39 / 0.34 / 0.45 / 0.35. Over storms, made every frame / the march with every ray: 100 km 0.48 / 0.57, 300 km 0.49 / 0.53.

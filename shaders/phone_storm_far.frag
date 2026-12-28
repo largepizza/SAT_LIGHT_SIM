@@ -39,27 +39,13 @@ float lobes(vec3 p, float fp, out float rel)
     rel = clamp(5.0 * (0.7 * la + 0.3 * lb), -1.0, 1.0);
     return 9000.0 * la + 2400.0 * lb;
 }
-// Tower i without its lobes. zeta: the height in it; inner: how deep under its head, of its radius; way: how far to it at the soonest.
-void one(int i, vec3 p, vec3 dir, out float m, out float zeta, out float inner, out float way)
+// Tower i. zeta: the height in it; lat: how far outside its side; own: its margin without its lobes.
+float tower(int i, vec3 p, float fp, out float zeta, out float lat, out float own, out float rel)
 {
-    float lat;
-    m = pstTower(i, p, zeta, lat);
-    inner = -lat / pst.ta[i].w;
-    // (beside it the way across, over it the way down to the round of its top: the margin there is that to a side far below, and a walk by it crept over the head until its turns ran out, a third of the rays at 30 degrees)
-    float dn = max(-dot(dir, pst.tb[i].xyz), 0.05);
-    way = m > -2600.0 ? -0.6 * m : max(0.7 * (lat - 1200.0), 0.9 * (zeta > 1.0 ? (zeta - 1.0) * (pst.tc[i].w - pst.tb[i].w) / dn : 0.0) - 500.0);
-    if (lat < 0.0) way = max(way, m > -2600.0 ? 0.85 * gPstOver / dn : 0.9 * gPstOver / dn - 500.0);
-}
-float tower(int i, vec3 p, vec3 dir, float fp, out float zeta, out float inner, out float way, out float rel)
-{
-    float m;
-    one(i, p, dir, m, zeta, inner, way);
+    own = pstTower(i, p, zeta, lat);
     rel = 0.0;
-    if (m <= -2600.0) return m;
-    float k = smoothstep(-0.05, 0.12, zeta) * (1.0 - 0.4 * smoothstep(0.85, 1.0, zeta) * pst.td[i].x);
-    float add = lobes(p, fp, rel) * k, own = m;
-    m += add;
-    if (m > -2600.0) way = max(-0.6 * m, own > -2600.0 && inner > 0.0 ? 0.85 * (gPstOver - add) / max(-dot(dir, pst.tb[i].xyz), 0.05) : 0.0);
+    if (own <= -2600.0) return own;
+    float k = smoothstep(-0.05, 0.12, zeta) * (1.0 - 0.4 * smoothstep(0.85, 1.0, zeta) * pst.td[i].x), m = own + lobes(p, fp, rel) * k;
     rel *= k;
     return m;
 }
@@ -123,18 +109,30 @@ void main()
         float R = pst.td[i].w, b = dot(q, dir), s = b * b - dot(q, q) + R * R;
         if (s <= 0.0) discard;
         s = sqrt(s);
-        float t1 = b + s, fp = pc.pix * b, m = -1e9, best = -1e9, rel = 0.0, zeta = 0.0, inner, way, tB = 0.0, was = -1.0;
+        float t1 = b + s, fp = pc.pix * b, m = -1e9, best = -1e9, rel = 0.0, zeta = 0.0, lat, own, tB = 0.0, was = -1.0, overWas = 0.0, dn = max(-dot(dir, pst.tb[i].xyz), 0.05), H = pst.tc[i].w - pst.tb[i].w;
         bool  hit = false;
         if (tG > 0.0) t1 = min(t1, tG);
         t = max(b - s, 0.0);
         [[dont_unroll]] for (int k = 0; k < 24; ++k) {
             if (t > t1) break;
             p = eye + dir * t;
-            m = tower(i, p, dir, fp, zeta, inner, way, rel);
+            m = tower(i, p, fp, zeta, lat, own, rel);
             if (m > best) { best = m; tB = t; }
             if (m > 0.0) { hit = true; break; }
+            // Over the head the way down to its round, as fast as it came nearer since the last place: further in the head is higher, and a step by the height alone went through its lip.
+            float falls = was >= 0.0 ? max((overWas - gPstOver) / (t - was), dn) : dn, way, least = 450.0;
+            if (m < -2600.0) {
+                // (the least of it by the margin: a ray close under the lip of a leaning head is near its side but far from its neck, and its turns ran out before that)
+                way = max(0.7 * (lat - 1200.0), 0.9 * max(zeta - 1.0, 0.0) * H / dn - 500.0);
+                if (lat < 0.0) way = max(way, 0.9 * gPstOver / falls - 500.0);
+                least = clamp(-0.2 * own, 800.0, 2500.0);
+            } else {
+                way = -0.6 * m;
+                if (lat < 0.0) way = max(way, 0.85 * (gPstOver - m + own) / falls);
+            }
             was = t;
-            t += max(way, max(450.0, fp));
+            overWas = gPstOver;
+            t += max(way, max(least, fp));
         }
         if (hit && was >= 0.0) {
             // (the face is between the last two places: without this the picture has the steps of the walk in it)
@@ -142,7 +140,7 @@ void main()
             [[dont_unroll]] for (int k = 0; k < 5; ++k) {
                 t = 0.5 * (t0 + tE);
                 p = eye + dir * t;
-                if (tower(i, p, dir, fp, zeta, inner, way, rel) > 0.0) tE = t; else t0 = t;
+                if (tower(i, p, fp, zeta, lat, own, rel) > 0.0) tE = t; else t0 = t;
             }
             tB = tE;
         }
@@ -151,9 +149,8 @@ void main()
         if (a < 0.01) discard;
         t = tB;
         p = eye + dir * t;
-        float r0, r1, z1, n1, w1, s1 = max(800.0, 1.5 * fp), s2 = max(1100.0, 3.0 * fp), m0 = tower(i, p, dir, max(fp, 700.0), zeta, inner, way, r0);
-        float m1 = tower(i, p + key * s1, dir, max(fp, 700.0), z1, n1, w1, r1) - m0, m2 = tower(i, p + key * s2, dir, 2.0 * fp, z1, n1, w1, r1), m3;
-        one(i, p + key * 3500.0, dir, m3, z1, n1, w1);
+        float r0, r1, z1, l1, o1, s1 = max(800.0, 1.5 * fp), s2 = max(1100.0, 3.0 * fp), m0 = tower(i, p, max(fp, 700.0), zeta, lat, own, r0), inner = -lat / pst.ta[i].w;
+        float m1 = tower(i, p + key * s1, max(fp, 700.0), z1, l1, o1, r1) - m0, m2 = tower(i, p + key * s2, 2.0 * fp, z1, l1, o1, r1), m3 = pstTower(i, p + key * 3500.0, z1, l1);
         // (how the face stands to the light, then what is in the way further on)
         od = min(0.4 + 1.6 * smoothstep(-1.2, 1.0, m1 / s1) + pst.k.x * (150.0 * smoothstep(-200.0, 1400.0, m1 * (300.0 / s1)) + 900.0 * smoothstep(-1400.0, 2600.0, m2) + 2500.0 * smoothstep(-2400.0, 2800.0, m3)), 22.0);
         float open = mix(0.3, 1.0, smoothstep(-0.7, 0.6, r0));
