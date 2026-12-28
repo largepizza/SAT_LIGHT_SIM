@@ -101,7 +101,7 @@ async function slowCpu(port, rate) {
     log: s => logf.write(s.split('\n').map(l => `${since()} ${l}`).join('\n') + '\n'),
     file: (p, b) => { const f = path.join(opt.out, path.normalize(p).replace(/^(\.\.[\\/])+/, '')); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, b); files++; },
     exit: finish,
-    inject: opt.probe && fs.readFileSync(path.join(__dirname, 'sound_probe.js'), 'utf8'),
+    inject: (opt.probe || opt.inject) && fs.readFileSync(opt.inject || path.join(__dirname, 'sound_probe.js'), 'utf8'),
     sent: (url, n) => sent.push([n, since(), url]),
     send: (text, r) => { const id = String(++nBatch).padStart(4, '0'); waiting.set(id, r); queue.push({ id, text }); give(); },
     next: r => { idle.push(r); give(); setTimeout(() => { const i = idle.indexOf(r); if (i >= 0) { idle.splice(i, 1); r.statusCode = 204; r.end(); } }, 20000); },

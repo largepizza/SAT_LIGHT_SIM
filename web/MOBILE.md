@@ -220,6 +220,13 @@ settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed ter
   a device with neither the small `.jpg` ones. The ASTC set needs `pip install astc-encoder-py archspec`; without it `pack.py` stops (`--test`
   packs all the same). Streamed pictures of the ground are packed while running, BC7
   where there is BC, else ASTC (`SatelliteSimGroundImagery.cpp`: `giBc7`, `astcBlock`).
+- **Who counts in a map's full size there** (a shader with a fixed level or a texel's size written as a number reads a phone's map one level, twice as wide, too coarse). Only the weather's cloud picture is measured,
+  the rest is read from the code, not measured, and left as it is:
+  - the weather bake: the cloud picture lacks two levels, and `weatherEvoPC` counts them (one number for the shader's three maps: water and elevation, which lack one, are read one too fine);
+  - the city light under the clouds (`phone_cloud_map.comp`): by `textureSize`;
+  - too coarse: the Earth in rough mirrors (`earth_env.glsl`, 4,900 m a texel), planet discs close up (`planet_disc.frag`, 1024 x 512), the height of the relief (`tdDemAt`, level 3 of the elevation: over 43 km, not 21), the
+    big sky's fixed levels (`sat_sky.frag`, which a phone's Planetarium does not draw). These are the desktop's shaders: to be put right from the C++ side or in a phone's variant;
+  - right: the phone's sky (day, night, Milky Way), the terrain's slopes, the water map's scale, the CPU's reads (sizes from the files), the Moon.
 - **Reserving is using** in wasm: no memory is only address space. A `reserve()` for the worst case is a leak here (Kessler's
   5 million pieces were 560 MB). `satOrbits`, the pool and the staging buffers grow by what is asked for.
 - **A table the shaders read is not kept on the CPU** (occlusion masks: file, map, types, shadow copy were four of them).
