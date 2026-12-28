@@ -3412,7 +3412,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             const float sprOn = citySpriteGainAt();
             const float reach = sprOn > 0.0f ? 64.0f * float(1 << (kCitySpriteLevels - 1)) * 250.0f : 0.0f;
             cp.cityParams = glm::vec4(cityTwinkleRate, glm::mix(1.0f, citySpriteGround, std::min(sprOn, 1.0f)), reach,
-                                      citySpriteStartFootM);
+                                      citySpriteStartNow());
             cp.cityLod  = glm::vec4(cityPostsFootM, cityGridFootM, cityRoadsFootM, cityLayoutFootM);
             cp.cityLod2 = glm::vec4(cityStreetShareNear, cityStreetShareFar, std::clamp(oceanWaveRangeFade, 0.05f, 1.0f), std::clamp(oceanStormTrails, 0.0f, 1.0f));
         }
@@ -4297,7 +4297,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         slowH = hashBytes(slowH, &citySpriteGain, sizeof(citySpriteGain));
         slowH = hashBytes(slowH, &cityLightsStrength, sizeof(cityLightsStrength));
         slowH = hashBytes(slowH, &cityTwinkleRate, sizeof(cityTwinkleRate));
-        slowH = hashBytes(slowH, &citySpriteStartFootM, sizeof(citySpriteStartFootM));
+        { const float at = citySpriteStartNow(); slowH = hashBytes(slowH, &at, sizeof(at)); }
         slowH = hashBytes(slowH, &beamGain, sizeof(beamGain));
         slowH = hashBytes(slowH, &reflectorTargetCount, sizeof(reflectorTargetCount));
         slowH = hashBytes(slowH, &flareMitigationTiltDeg, sizeof(flareMitigationTiltDeg));
@@ -5094,7 +5094,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // All only append (atomic slots), near levels first, so a full list drops the farthest lights.
         cpc.twinkleRate = cityTwinkleRate;
         cpc.pixAng = cityPixAng(ctx);
-        cpc.startFootM = citySpriteStartFootM;
+        cpc.startFootM = citySpriteStartNow();
         {
             // The lamps' mix: the dome's (the observer's 0.25-degree cell, photo::lampMixAt), as the LED offset the
             // ground's density ramp takes (0.55 = its value at the regional mean) and the LEDs' cool-white share.

@@ -8880,10 +8880,9 @@ private:
     // ── The real streets (SatelliteSimStreets.cpp, shaders/include/ground_streets.glsl) ──
     // OpenStreetMap's: the cities' lights at night and the asphalt by day. "clouds.ground_streets" 1.
     float groundStreets = 1.0f;
-    // The lamps in rows: near the eye a street's light is its lamps' alone, evenly spaced, one colour a neighbourhood, side streets with
-    // fewer and weaker ones, and a few faint windows on the lots (stPar.y). "clouds.city_road_lamps" 0 / 1, -1 = on a phone only.
-    float cityRoadLamps = -1.0f;
-    bool roadLampsOn() const { return cityRoadLamps < 0.0f ? phone::active() : cityRoadLamps > 0.5f; }
+    // The lamps in rows: near the eye a street's light is its lamps' alone, evenly spaced, one colour a block, side streets with
+    // fewer and weaker ones, and a few faint windows on the lots (stPar.y). "clouds.city_road_lamps".
+    bool cityRoadLamps = true;
     std::atomic<bool> stRows{false};     // (what the decoder is to draw)
     bool streetsActive() const { return SAT_TERRAIN_STREAM && terrainClipActive() && groundStreets > 0.5f; }
 #if SAT_TERRAIN_STREAM
@@ -10010,9 +10009,17 @@ private:
     {
         return glm::radians(camera.fovYDeg) / std::max(1.0f, (float)c.swapExtent.height);
     }
+    // Over real streets with their lamps in rows they begin farther out: a sprite stands anywhere on a street and is larger than a lamp there.
+    float citySpriteStartNow() const
+    {
+#if SAT_TERRAIN_STREAM
+        if (cityRoadLamps && streetsActive() && stLoaded > 0) return std::max(citySpriteStartFootM, 30.0f);
+#endif
+        return citySpriteStartFootM;
+    }
     float citySpriteMinRangeM(const VulkanContext &c) const
     {
-        return glm::clamp(citySpriteStartFootM / std::max(5.0f * cityPixAng(c), 1e-6f), 500.0f, 400000.0f);
+        return glm::clamp(citySpriteStartNow() / std::max(5.0f * cityPixAng(c), 1e-6f), 500.0f, 400000.0f);
     }
     // The sprites' gain after the eye-altitude fade (off by 150 km: from orbit the ground's glitter).
     float citySpriteGainAt() const

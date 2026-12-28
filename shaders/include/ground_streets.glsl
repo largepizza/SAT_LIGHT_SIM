@@ -8,6 +8,7 @@ const float kStLampM  = 35.0;     // the metres of street a lamp stands for (Sat
 const float kStPoolM  = 9.0;      // a lamp's pool on the ground (sigma, kPoolM there): neighbours meet, a lit road with peaks of ~3:1
 const float kStHeadShare = 0.7;  // of a lamp's light in its bright head (kCityHeadShare for the made-up streets): more in the pools and they clip to white discs
 
+#include "city_lamps.glsl"
 layout(set = TD_CLIP_SET, binding = 6) uniform sampler2DArray stLightTex;   // 100 x lit metres of street a m^2
 layout(set = TD_CLIP_SET, binding = 7) uniform sampler2D      stNearTex;    // xy = to the nearest lamp, z = to the asphalt's edge, w = the lamps' pools
 layout(set = TD_CLIP_SET, binding = 8) uniform sampler2DArray stGainTex;    // x = the light one of stLightTex's units is, y = the mean light round here
@@ -53,6 +54,30 @@ vec2 stNearAt(GiMap m, out float w) {
 float stPool(vec2 p) {
     float v = textureLod(stNearTex, p / 2048.0, 0.0).w;
     return 4.0 * v * v;                                           // (kPoolMax)
+}
+
+// The lamps in rows (stPar.y). Their colour at p (a texel of the near texture's): white LEDs, but in some of the blocks between main roads,
+// the last bit of w, still sodium. A main road is white all along it.
+vec3 stLampAt(vec2 p) {
+    int w = int(texelFetch(stNearTex, ivec2(floor(p)) & 2047, 0).w * 255.0 + 0.5);
+    return (w & 1) != 0 ? kLampAmber : 0.5 * (kLampLedW + kLampLedC);
+}
+// (round pN, over a few texels: a pool's)
+vec3 stLampNear(vec2 pN) {
+    return 0.25 * (stLampAt(pN + vec2(2.0, 1.0)) + stLampAt(pN + vec2(-1.0, 2.0)) + stLampAt(pN + vec2(-2.0, -1.0)) + stLampAt(pN + vec2(1.0, -2.0)));
+}
+// And the windows beside a street: one lot of 16 m in four has one, 5 to 15 m from the asphalt. c = floor(pN / 4), r = its random numbers,
+// mT = m a texel, the footprint's axes nA lA lX, l2 = its half-width's share squared. Times the lamps' E.
+vec3 stWindows(vec2 pN, vec2 c, vec3 r, float mT, vec2 nA, float lA, float lX, float l2, float town) {
+    if (r.z >= 0.25) return vec3(0.0);
+    vec2  at = (c + 0.2 + 0.6 * r.xy) * 4.0, d = (at - pN) * mT;
+    float eg = texelFetch(stNearTex, ivec2(floor(at)) & 2047, 0).z * 63.75 - 32.0;
+    float wl = smoothstep(4.0, 7.0, eg) * (1.0 - smoothstep(13.0, 16.0, eg)) * smoothstep(0.02, 0.12, town);
+    if (wl <= 0.0) return vec3(0.0);
+    vec2  h2 = l2 * vec2(lA * lA, lX * lX) + 0.25;
+    float a = dot(d, nA), b = dot(d, vec2(-nA.y, nA.x));
+    return mix(kLampAmber, kLampLedW, 0.65 + 0.3 * fract(r.x * 61.0))
+         * (0.006 * wl * (0.3 + fract(r.y * 61.0)) / sqrt(h2.x * h2.y) * exp(-0.5 * (a * a / h2.x + b * b / h2.y)));
 }
 
 // Metres to the edge of the nearest street's asphalt (negative on it), and in w how much of the near texture there is.

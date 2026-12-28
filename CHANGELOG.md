@@ -27,8 +27,9 @@
 - **Faster nights by the sea on a phone**: only the satellites in the picture, or in its water, are worked out.
 - **Music and ambience without stutter in the browser**, on a phone too: they no longer wait for the picture. They stop while the page is hidden and go
   on where they were.
-- **Street lamps in rows on a phone**: close over a city the lights stand along its streets as lamps do, evenly and in turn on either side, one colour a neighbourhood,
-  fewer on side streets, in place of dots scattered over the road.
+- **Street lamps in rows**: close over a city the lights stand along its streets as lamps do, evenly and in turn on either side, white on the
+  main roads and amber in some of the blocks between them, fewer on side streets, in place of dots scattered over the road. "Street lamps in rows" under
+  Settings > Display.
 - **Steadier first moments on a phone**: what the ground and the first satellite need is made ready on the loading screen, and coming
   up to a satellite or jumping to a place no longer hands the graphics chip one long piece of work.
 - **Full graphics on a phone**: a third mode above Planetarium, on the start screen and in Settings > Display, with volumetric clouds, thunderstorms,

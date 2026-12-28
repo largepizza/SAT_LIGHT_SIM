@@ -1275,6 +1275,8 @@ the screen with no point of light in it. Two faults:
   streamed tiles, the clipmap. `python web/tools/earthtest.py <log>` prints them and writes the pictures. After a change of the
   textures' sizes or formats: `?earthtest=save` on a PC, then `earthtest.py <log> --save`.
   The script holds each view with `wait seconds 3` (`wait seconds=3` returns at once: the next view's textures are read then).
+- **Street lamps in rows** (2026-12-27; `clouds.city_road_lamps`, on; terrain.md "Real streets"):
+  the lamps are in the decoded street tiles and cost no pass.
 
 ### The ground during a flight
 

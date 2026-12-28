@@ -484,12 +484,17 @@ Tucson's on the Catalinas), and our own street plan, which matched no real road.
 - **Lamps** stand every 35 m on a world grid along the road's steeper axis, on alternating sides, so the same lamp comes out of
   every tile that sees its street. Their pools are drawn into the texture as a sum: the nearest lamp alone cut the pools at
   the line between two lamps. Which lamps (sodium or LED) goes by neighbourhoods of 256 m.
-- **The lamps in rows** (2026-12-27, `clouds.city_road_lamps`: 1 on, 0 off, -1 = on a phone alone; `stPar.y`): close up a street's light is its lamps' and nothing
+- **The lamps in rows** (2026-12-27, `clouds.city_road_lamps`, on everywhere, Settings > Display "Street lamps in rows"; `stPar.y`): close up a street's light is its lamps' and nothing
   stands at random on it. The dots that did were the ground's own points (`cityPoints` in `sat_sky_phone.frag`, `cityGlitter` here), one in each 4-m cell of a lit
   street, not `city_sprites.comp`'s, which begin farther out. The decoder (`Draw::rows`) spaces the lamps evenly, sides in turn; a one-way carriageway (the tiles'
   `oneway`) has its at the outer edge; a side street every second one at 1.5 times its light, a motorway's carriageway every second at 1.6. A slow wave across parallel streets keeps them
   out of step. Changing the setting draws the near tiles anew. On a phone the street also keeps an even glow: with pools alone an interchange fell apart into blobs from
-  800 m up. One colour for each square km (`lampZone`), which goes over into the city's mean as the pixels grow; a faint window on one lot in three. From ~6 m a pixel on the points come back as they were.
+  800 m up. Their colour: main roads are white
+  LEDs all along; sodium is left in some of the blocks main roads enclose (`Draw::solveAmber`: a flood fill on a 16-m grid, two blocks in five; one that touches the tile's edge
+  has none, since two tiles would judge it), the last bit of the near texture's w (`stLampAt`), so no road changes colour on its way. `kLampAmber` is redder than sodium's
+  own chromaticity because look C's curve turns orange toward lemon as it brightens. The colour goes over into the city's mean as the pixels grow; a faint window on one lot in four.
+  From ~6 m a pixel on the ground's points come back as they were; `city_sprites.comp`'s, which stand anywhere on a street and are larger than a lamp close by, begin at 30 m
+  a pixel then (`citySpriteStartNow`), not at `citySpriteStartFootM`.
 - **Shares**: of the light in sight `kStShareFar` 0.25 lies along the streets from afar and `cityStreetShareNear` close up; the rest stands
   in the glitter's points and in the sprites, which take their light and their chance from the same map (`stLight`).
 - **What still uses the old way**: where the streets have not arrived (`stOld`), the probes and mirrors, offline.

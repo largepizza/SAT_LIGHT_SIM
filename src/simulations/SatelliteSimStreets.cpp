@@ -134,6 +134,10 @@ struct Draw
     std::vector<float> town, lit;           // the part of it that says "a town"; the share of the lamps that stand (kLit^2)
     std::vector<float> edge, lampD, pool;   // kNear^2
     std::vector<uint8_t> near;
+    // The near tile's roads. (rows)
+    struct Road { std::vector<Pt> p; int c, way; };
+    std::vector<Road> roads;
+    std::vector<uint8_t> amber;             // kBlk^2: a block with sodium lamps
 
     void street(const std::vector<Pt> &p, float w, std::vector<float> &light)
     {
@@ -286,6 +290,52 @@ struct Draw
             }
         }
     }
+    // Which blocks still have sodium lamps (2040: few). A block is what the main roads enclose, their own strip left out, so no road changes
+    // colour on its way; one that reaches over the tile's edge would be seen by two tiles and has none.
+    static constexpr int kBlk = 128;
+    void solveAmber()
+    {
+        amber.assign((size_t)kBlk * kBlk, 0);
+        static thread_local std::vector<uint8_t> wall;
+        static thread_local std::vector<int> run;
+        wall.assign((size_t)kBlk * kBlk, 0);
+        const float r = std::max(20.0f / (mpp * (float)(kNear / kBlk)), 0.75f);
+        for (const Road &q : roads)
+        {
+            if (kRoads[q.c].town) continue;
+            for (size_t i = 0; i + 1 < q.p.size(); ++i)
+            {
+                const float ax = q.p[i].x * kBlk, ay = q.p[i].y * kBlk, dx = q.p[i + 1].x * kBlk - ax, dy = q.p[i + 1].y * kBlk - ay;
+                const int n = std::max((int)(std::max(std::abs(dx), std::abs(dy)) * 2.0f), 1);
+                for (int s = 0; s <= n; ++s)
+                {
+                    const float X = ax + dx * (float)s / (float)n, Y = ay + dy * (float)s / (float)n;
+                    for (int y = std::max((int)std::floor(Y - r), 0); y <= std::min((int)std::floor(Y + r), kBlk - 1); ++y)
+                        for (int x = std::max((int)std::floor(X - r), 0); x <= std::min((int)std::floor(X + r), kBlk - 1); ++x)
+                            wall[(size_t)y * kBlk + x] = 1;
+                }
+            }
+        }
+        for (int i = 0; i < kBlk * kBlk; ++i)
+        {
+            if (wall[(size_t)i]) continue;
+            run.clear(), run.push_back(i), wall[(size_t)i] = 1;
+            bool edge = false;
+            int64_t sx = 0, sy = 0;
+            for (size_t k = 0; k < run.size(); ++k)
+            {
+                const int px = run[k] % kBlk, py = run[k] / kBlk;
+                sx += px, sy += py;
+                edge = edge || px == 0 || py == 0 || px == kBlk - 1 || py == kBlk - 1;
+                const int at[4] = {px > 0 ? run[k] - 1 : -1, px < kBlk - 1 ? run[k] + 1 : -1, py > 0 ? run[k] - kBlk : -1, py < kBlk - 1 ? run[k] + kBlk : -1};
+                for (int a : at)
+                    if (a >= 0 && !wall[(size_t)a]) wall[(size_t)a] = 1, run.push_back(a);
+            }
+            const int64_t n = (int64_t)run.size();
+            if (edge || (hash2(x * 2 + (int)(2 * sx / (n * kBlk)), y * 2 + (int)(2 * sy / (n * kBlk))) >> 16 & 255) > 100) continue;
+            for (int a : run) amber[(size_t)a] = 1;
+        }
+    }
     // Which roads have lamps: those among side streets and built-up land. A highway between towns has none (the map does not
     // tag it, and lit ones drew strings of beads across the deserts, seen from orbit).
     static constexpr int kLit = 32;
@@ -396,8 +446,9 @@ struct Draw
             if (!roads) fill(geom, scale, kAreas[c].light);
             else
                 paths(geom, scale, [&](const std::vector<Pt> &p) {
-                    if (nearTile) asphalt(p, kRoads[c], way);
-                    else street(p, kRoads[c].light, light);
+                    if (nearTile && rows) this->roads.push_back({p, c, way});
+                    if (!nearTile) street(p, kRoads[c].light, light);
+                    else if (!rows) asphalt(p, kRoads[c], way);
                     if (kRoads[c].town) street(p, kRoads[c].light, town);
                 });
         }
@@ -443,6 +494,7 @@ void SatelliteSim::stDecode(const TsBytes &in, StTile &out)
     static Draw d;                          // (this thread's only)
     const bool near = (in.id & 1023) / 64 == kStLayers;
     d.rows = stRows.load();
+    d.roads.clear();
     const int side = near ? kNear : kTile;
     d.z = in.z, d.x = in.x, d.y = in.y;
     const double lat = std::atan(std::sinh(kPi * (1.0 - 2.0 * (in.y + 0.5) / std::exp2((double)in.z))));
@@ -479,10 +531,17 @@ void SatelliteSim::stDecode(const TsBytes &in, StTile &out)
     });
     if (near)
     {
+        if (d.rows)
+        {
+            d.solveAmber();
+            for (const Draw::Road &r : d.roads) d.asphalt(r.p, kRoads[r.c], r.way);
+        }
         for (size_t i = 0; i < d.edge.size(); ++i)
         {
             d.near[4 * i + 2] = (uint8_t)std::clamp((int)std::lround(d.edge[i] * 4.0f) + 128, 0, 255);
             d.near[4 * i + 3] = (uint8_t)std::lround(std::sqrt(std::min(d.pool[i] * d.litAt(((float)(i % kNear) + 0.5f) / kNear, ((float)(i / kNear) + 0.5f) / kNear) / kPoolMax, 1.0f)) * 255.0f);
+            if (d.rows)     // (its last bit: sodium lamps here)
+                d.near[4 * i + 3] = (uint8_t)((d.near[4 * i + 3] & 254) | d.amber[(i / kNear) / (kNear / Draw::kBlk) * Draw::kBlk + (i % kNear) / (kNear / Draw::kBlk)]);
         }
         out.near = d.near;
         return;
@@ -693,8 +752,8 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
 {
     const double lat = std::asin(std::clamp(up.z, -1.0, 1.0));
     const bool on = streetsActive() && std::abs(lat) < 1.4835;
-    u.stPar = glm::vec4(on ? 1.0f : 0.0f, roadLampsOn() ? 1.0f : 0.0f, 0.0f, 0.0f);
-    if (stRows.exchange(roadLampsOn()) != roadLampsOn())
+    u.stPar = glm::vec4(on ? 1.0f : 0.0f, cityRoadLamps ? 1.0f : 0.0f, 0.0f, 0.0f);
+    if (stRows.exchange(cityRoadLamps) != cityRoadLamps)
         for (StSlot &s : stSlots[kStLayers]) s.ready = false, s.want = -1;     // (the near tiles are drawn anew)
     const double agl = std::max((double)groundSpot_.height - (double)groundSpot_.terrain, 2.0);
     // Dusk or night somewhere in sight: the visible ground reaches acos(R / (R + h)) from here.
