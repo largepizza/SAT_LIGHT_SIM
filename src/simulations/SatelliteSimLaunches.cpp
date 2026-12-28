@@ -3419,6 +3419,8 @@ static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &
     // Members.
     const double T = B.tA - B.tD;
     B.mem.clear();
+    if (!pg.crew)
+        B.mem.reserve(m1 - m0); // (400 bytes each, thousands of launches: grown by doubling, a third of it was slack)
     for (size_t m = m0; m < m1 && !pg.crew; ++m) // a crew flight carries no train
     {
         LMember mb;
