@@ -5815,12 +5815,18 @@ private:
     int phoneGlow();   // ... without the plumes and the dust: 0 or 1
     nlohmann::json phoneCompositeJson();
     bool phoneAuroraInView();
+    bool phoneAuroraShows(); // the same from the ground of a quiet night: is it bright enough for the display to show?
     struct PhoneAurora
     {
         double t = -1e30, h = 0.0;
         glm::dvec3 up{0.0};
         AuroraGpu g{};
         uint32_t sectors = 0; // of 11.25 degrees, from north by east
+        // Below 40 km on a quiet night (phoneAuroraShows): the oval's light along 32 x 12 directions, how much of it the air lets through, and
+        // the brightest of those in the view as it is displayed.
+        std::array<std::array<glm::vec2, 12>, 32> ray{};
+        bool shows = false;
+        float most = 0.0f;
     } phoneAurora_;
     bool phoneLightRect(const VulkanContext &ctx, VkRect2D &out) const;
     static bool phoneSphereNdc(const glm::vec3 &c, float r, float tX, float tY, glm::vec4 &ndc);

@@ -443,7 +443,7 @@ bool SatelliteSim::phoneAuroraInView()
         glm::length(a.g.oval - auroraGpu_.oval) > 0.5f || glm::length(a.g.oval2 - auroraGpu_.oval2) > 0.5f ||
         glm::length(a.g.sub - auroraGpu_.sub) > 0.2f || (a.g.oval2.x > 0.0f) != (auroraGpu_.oval2.x > 0.0f))
     {
-        a.t = t, a.up = up, a.h = h, a.g = auroraGpu_, a.sectors = 0;
+        a.t = t, a.up = up, a.h = h, a.g = auroraGpu_, a.sectors = 0, a.ray[0][0].x = -1.0f;
         AuroraGpu g = auroraGpu_;
         const float storm = glm::smoothstep(5.0f, 8.5f, g.midnight.w);   // (auroraStormHi)
         const double cap = std::acos(R / (R + h)) + std::acos(R / (R + 410000.0 + 290000.0 * storm));
@@ -472,6 +472,8 @@ bool SatelliteSim::phoneAuroraInView()
             }
         }
     }
+    if (h < 40000.0 && auroraGpu_.midnight.w < 5.0f)
+        return a.sectors != 0u && phoneAuroraShows();
     if (a.sectors == 0u || a.sectors == 0xFFFFFFFFu)
         return a.sectors != 0u;
     glm::vec3 axis;
@@ -485,6 +487,73 @@ bool SatelliteSim::phoneAuroraInView()
         if ((a.sectors >> k & 1u) != 0u && std::abs(std::remainder(((float)k + 0.5f) * (6.2831853f / 32.0f) - az, 6.2831853f)) < w)
             return true;
     return false;
+}
+
+// San Francisco lies 20 degrees from the oval: its upper edge stands there under 5 degrees of height behind 5 magnitudes of air and a city's sky,
+// nothing the display shows, but by the oval's reach alone it was "in the view" of 40 degrees either side of north, marched, and the sky with it
+// drawn anew every second frame. So the light is asked for: along 32 x 12 directions the oval's weight (its edge moved out by the ripple) times
+// the way through the shell, as cloud_march.comp's auroraMarchCS lays it over the sky (its scale, its judgement against the sky, the air), at
+// kBright times the mean of the curtains, which is their brightest. Less than half a step of the display: not there.
+bool SatelliteSim::phoneAuroraShows()
+{
+    PhoneAurora &a = phoneAurora_;
+    static constexpr float kEl[12] = {0.7f, 2.0f, 4.0f, 7.0f, 11.0f, 16.0f, 23.0f, 32.0f, 43.0f, 56.0f, 70.0f, 85.0f}; // degrees over the horizon
+    static constexpr float kBright = 6.0f, kStep = 0.5f / 255.0f / 12.92f;
+    const double R = kEarthR, dip = std::acos(R / (R + a.h));
+    if (a.ray[0][0].x < 0.0f)
+    {
+        AuroraGpu g = a.g;
+        const float wide = 1.5f * std::abs(g.oval2.z) + 0.3f;
+        g.oval.x += wide, g.oval.y += wide, g.oval2.y += wide;
+        g.oval.z -= wide, g.oval.w -= wide;
+        const glm::dvec3 east = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), a.up)), north = glm::cross(a.up, east), eye = a.up * (R + a.h);
+        const double th = earthRotationAngle(a.t), c = std::cos(th), s = std::sin(th);
+        const glm::dvec3 se(sunDirECI), sun = glm::normalize(glm::dvec3(c * se.x + s * se.y, -s * se.x + c * se.y, se.z));
+        const auto to = [&](double e, double top) { // the way to a height
+            const double b = (R + a.h) * std::sin(e);
+            return std::sqrt(b * b + (R + top) * (R + top) - (R + a.h) * (R + a.h)) - b;
+        };
+        for (int k = 0; k < 32; ++k)
+            for (int j = 0; j < 12; ++j)
+            {
+                const double az = (k + 0.5) * (glm::two_pi<double>() / 32.0), e = glm::radians((double)kEl[j]) - dip;
+                const glm::dvec3 d = std::cos(e) * (std::cos(az) * north + std::sin(az) * east) + std::sin(e) * a.up;
+                constexpr int kN = 16;
+                const double from = to(e, 90000.0), step = (to(e, 380000.0) - from) / kN;
+                double sum = 0.0;
+                for (int i = 0; i < kN; ++i)
+                {
+                    const glm::dvec3 p = eye + d * (from + (i + 0.5) * step);
+                    const double l = glm::length(p), top = l - R - 300000.0;
+                    const glm::dvec3 q = p / l;
+                    if (glm::dot(q, sun) < 0.15)
+                        sum += auroraOvalWeightCpu(g, q) * (top > 0.0 ? std::exp(-top / 15000.0) : 1.0);
+                }
+                a.ray[k][j] = {(float)(sum * step), sum > 0.0 ? (float)std::pow(10.0, -0.4 * atmExtinctionMag(eye, d, 0.0, extinctionCoeff)) : 0.0f};
+            }
+    }
+    glm::vec3 axis;
+    float half;
+    phoneViewCone(axis, half);
+    const float reach = std::cos(std::min(half + 0.15f, 3.1f)), expo = exp2f(globalExposureEV());
+    const auto seen = [](float object, float sky) { return 1.0f / (1.0f + std::exp(-1.4f * (sky - object + 0.6f))); }; // (darksky.glsl darkSkyVis)
+    a.most = 0.0f;
+    for (int k = 0; k < 32; ++k)
+        for (int j = 0; j < 12; ++j)
+        {
+            const glm::vec2 r = a.ray[k][j];
+            if (r.x <= 0.0f)
+                continue;
+            const float az = ((float)k + 0.5f) * (6.2831853f / 32.0f), e = glm::radians(kEl[j]) - (float)dip;
+            const glm::vec3 d(std::cos(e) * std::sin(az), std::cos(e) * std::cos(az), std::sin(e));
+            if (glm::dot(d, axis) < reach)
+                continue;
+            const float light = 0.75e-6f * auroraGain * kBright * r.x, mag = 19.5f - 2.5f * std::log10(light / 0.02f);
+            const float sky = 22.0f - 2.5f * std::log10(1.0f + skyglowRatioAt(az, d.z));
+            a.most = std::max(a.most, light * r.y * expo * std::min(seen(mag, sky) / std::max(seen(mag, 22.0f), 1e-4f), 1.0f));
+        }
+    a.shows = a.most > (a.shows ? 0.5f : 1.0f) * kStep;
+    return a.shows;
 }
 
 // What the half-size composite (cloud_march.comp) can still draw with the clouds off, from here and in this direction:
@@ -556,7 +625,7 @@ nlohmann::json SatelliteSim::phoneCompositeJson()
             under += any;
         }
     const GpuGroundBeams *gb = static_cast<const GpuGroundBeams *>(groundBeamsMapped);
-    return {{"kind", phoneComposite()}, {"light_pools", gb ? gb->phonePoolCount : 0u}, {"light_shafts", gb && phoneBeams_.shaftPipe ? gb->phoneShaftCount : 0u}, {"bricks", (hdr[1] & 0x80000000u) != 0u}, {"gaussians", n}, {"in_view", (int)std::count(seen.begin(), seen.end(), true)},
+    return {{"kind", phoneComposite()}, {"aurora", {phoneAurora_.sectors != 0u, phoneAurora_.shows, phoneAurora_.most * 12.92f * 255.0f}}, {"light_pools", gb ? gb->phonePoolCount : 0u}, {"light_shafts", gb && phoneBeams_.shaftPipe ? gb->phoneShaftCount : 0u}, {"bricks", (hdr[1] & 0x80000000u) != 0u}, {"gaussians", n}, {"in_view", (int)std::count(seen.begin(), seen.end(), true)},
             {"share", (float)under / (W * H)}, {"flames", {phoneFlames_.groups.size(), phoneFlames_.order.size(), phoneFlames_.share}}, {"lights_share", phoneLights_.share}};
 }
 
