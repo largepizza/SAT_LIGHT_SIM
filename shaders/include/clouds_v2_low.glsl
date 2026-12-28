@@ -1167,7 +1167,8 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
 // at this footprint; kept in step BY HAND): its strength e (0 at the edge .. 1 well inside), the share of the
 // pixel the unresolved cells cover (frac, cv2FieldLow's presFar), the type's extinction, base and top.
 #ifdef CV2_FAR_MARGIN   // (a phone's cloud map, phone_cloud_map.comp: the margin itself, for its own edge)
-struct CV2Far { float e; float eRaw; float frac; float sigma; float base; float top; float msBright; float strat; float deep; float covE; float margin; float thick; float conv; float heap; };
+struct CV2Far { float e; float eRaw; float frac; float sigma; float base; float top; float msBright; float strat; float deep; float covE; float margin; float thick; float conv; float heap; float open; };
+bool gCv2FarOwn = false;   // the coarse levels: the far layer's own edge and share (open: that share, not clamped)
 #else
 struct CV2Far { float e; float eRaw; float frac; float sigma; float base; float top; float msBright; float strat; float deep; float covE; };
 #endif
@@ -1176,7 +1177,7 @@ CV2Far cv2FarColumn(CV2Pos q, float fpM)
     CV2Far r;
     r.e = 0.0; r.eRaw = -1.0; r.frac = 0.0; r.sigma = 0.0; r.base = 0.0; r.top = 0.0; r.msBright = 1.0; r.strat = 0.0; r.deep = 0.0; r.covE = 0.0;
 #ifdef CV2_FAR_MARGIN
-    r.margin = -4.0; r.thick = 0.0; r.conv = 0.0; r.heap = 0.0;
+    r.margin = -4.0; r.thick = 0.0; r.conv = 0.0; r.heap = 0.0; r.open = -6.0;
 #endif
     vec3  wd    = cv2Drift(q.dirE);
     vec3  sP    = cv2Drift(q.seaProjE);
@@ -1243,7 +1244,7 @@ CV2Far cv2FarColumn(CV2Pos q, float fpM)
         float flatK  = ty.alt.z * (1.0 - lowCov);
         float convW  = mix(ty.look.z, 1.0, lowCov) * (1.0 - flatK);
 #ifdef CV2_FAR_MARGIN
-        const float subPix = 0.0;   // (one edge for every level of the map: phone_cloud_map.glsl gives a pixel its share)
+        float subPix = gCv2FarOwn ? smoothstep(1.0, 3.0, lodCell) * ty.look.z : 0.0;   // (the fine levels: one edge, phone_cloud_map.glsl gives a pixel its share)
 #else
         float subPix = smoothstep(1.0, 3.0, lodCell) * ty.look.z;
 #endif
@@ -1293,6 +1294,9 @@ CV2Far cv2FarColumn(CV2Pos q, float fpM)
     // while the cells resolve, its 3D lobes (zero mean, ~+-0.05 field units) move the edge both ways (lobeW).
     float lobeW = 0.1 * (1.0 - smoothstep(1.0, 3.0, lodCell));
     r.frac  = clamp((xe0 - xeMin + 0.5 * lobeW) / (1.25 * sigU + lobeW), 0.0, 1.0);
+#ifdef CV2_FAR_MARGIN
+    r.open  = clamp((xe0 - xeMin + 0.5 * lobeW) / (1.25 * sigU + lobeW), -6.0, 6.0);
+#endif
     r.covE  = covT;
     float tropo  = cv2Tropo(wd);
     float lift   = cv2Ground(q.dirE) * mix(0.6, 0.9, ty.look.z);

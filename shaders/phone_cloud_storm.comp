@@ -223,8 +223,8 @@ void main()
                 // (under ten kilometres of storm: nothing of the Sun, little of the sky, the rest from the open country beside it)
                 od = 0.0;
                 float k = kRainLight * mix(1.2, 0.7, streak / 1.5);
-                aU = k * mix(0.05, 0.045, deep);
-                aL = k * mix(0.12, 0.085, deep);
+                aU = k * mix(0.05, 0.028, deep);
+                aL = k * mix(0.12, 0.052, deep);
                 grey = 0.5;
             }
             vec3  ph = lutPh(cosK, od);
