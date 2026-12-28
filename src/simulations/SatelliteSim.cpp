@@ -13033,6 +13033,8 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
             {
                 GpuSatLobe L = type.lobes[li];
                 L.sampleFirst += firstSample; // type-relative -> buffer offset
+                if (occ.samples.empty())
+                    L.sampleCount = 0; // (a phone: the points are not there, whatever a shader is asked for)
                 lobeDst[li] = L;
                 GpuSatLobeOccMeta m{};
                 if (li < occ.lobeMeta.size())
@@ -13086,9 +13088,6 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
         ctx.mirrorDirty(satLobeSampleMapped, 0, sizeof(GpuSatLobeSample) * firstSample);
         if (satOccMaskMapped)
             ctx.mirrorDirty(satOccMaskMapped, 0, sizeof(uint32_t) * nextMaskWord);
-        else // (a phone: no pass reads them)
-            for (SatelliteType &t : satTypes)
-                freeMemory(t.occlusionGpu.maskWords);
     }
 
     // A rebake re-writes what every dispatch index means, but TargetedReflector selection and
@@ -21199,6 +21198,15 @@ void SatelliteSim::loadDefinitions()
                  cacheHits, order.size(), nThreadsUsed);
         Log::line(msg);
     }
+    // No shadows between a satellite's parts on a phone (satOcclusionMode): the sample points (32 MB, and 7 on the
+    // graphics side) and the masks have no reader there. The occluders stay: the models cast their own shadows with them.
+    if (phone::active())
+        for (SatelliteType &t : satTypes)
+        {
+            freeMemory(t.occlusion.lobes);
+            freeMemory(t.occlusionGpu.samples);
+            freeMemory(t.occlusionGpu.maskWords);
+        }
 
     hovConst.assign(constellations.size(), false);
     hovHighlightConst.assign(constellations.size(), false);
