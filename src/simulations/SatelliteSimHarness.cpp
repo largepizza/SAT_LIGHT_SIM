@@ -4404,14 +4404,15 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         if (sub == "wait")
         {
             // launch wait [maxs=30]: until every batch around the clock is built and moved in (after a jump of the clock the
-            // background job takes seconds, however few or many frames those are). Fails at maxs.
+            // background job takes seconds, however few or many frames those are) and every satellite up has its record on the
+            // GPU (1200 a frame). Fails at maxs.
             if (a.frame == 0)
                 a.scratch["t0"] = harness::nowS();
             const double took = harness::nowS() - a.scratch["t0"].get<double>();
-            if (a.frame < 3 || !launchesSettled()) // (3: the jump's own walk has run)
+            if (a.frame < 3 || !launchesSettled() || launchRecordsDue()) // (3: the jump's own walk has run)
             {
                 if (took > c.num("maxs", 30.0))
-                    fail("launch wait: the batches are still being built after " + std::to_string((int)took) + " s");
+                    fail("launch wait: after " + std::to_string((int)took) + " s " + (launchesSettled() ? std::to_string(launchRecordsDue()) + " records are not written yet" : "the batches are still being built"));
                 return Status::Pending;
             }
             r["seconds"] = took;

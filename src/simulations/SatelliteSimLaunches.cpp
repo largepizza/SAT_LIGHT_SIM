@@ -989,6 +989,14 @@ struct SatelliteSim::LaunchState
 
 void SatelliteSim::LaunchStateDelete::operator()(LaunchState *s) const { delete s; }
 bool SatelliteSim::launchesSettled() const { return !launchesEnabled || !launchState || (launchState->walkOk && !launchState->job); }
+// Satellites up whose record is not on the GPU yet, or records of ones that are not up (at most 1200 are written in a frame).
+int SatelliteSim::launchRecordsDue() const
+{
+    if (!launchesEnabled || !launchState)
+        return 0;
+    const auto &s = launchState->slots;
+    return std::abs((int)(launchState->nTrain + launchState->nRetire) - (int)std::count_if(s.begin(), s.end(), [](const SlotInfo &x) { return x.shown; }));
+}
 
 // ── Setup ───────────────────────────────────────────────────────────────────────────────────────
 void SatelliteSim::launchInitBlock(bool keepPlanes)
