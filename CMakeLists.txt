@@ -408,7 +408,7 @@ function(sat_add_shader SPV_OUT SRC_FILE COMMENT_STR)
     set(multiValueArgs DEFINES)
     cmake_parse_arguments(ARG "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
     # The streamed ground: every reader of the terrain clipmap, its bake and the raster mesh.
-    if(SAT_TERRAIN_STREAM AND ("-DTD_CLIPMAP" IN_LIST ARG_DEFINES OR SRC_FILE MATCHES "terrain_clip_bake.comp|terrain_raster.vert|water_land.comp"))
+    if(SAT_TERRAIN_STREAM AND ("-DTD_CLIPMAP" IN_LIST ARG_DEFINES OR SRC_FILE MATCHES "terrain_clip_bake.comp|terrain_raster.vert|water_land.comp|road_cars.vert"))
         list(APPEND ARG_DEFINES -DTD_STREAM)
     endif()
     set(_opt_cmd "")

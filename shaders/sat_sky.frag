@@ -1529,6 +1529,10 @@ vec3 cityLightStreets(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, GiMap m, vec4 L, 
     vec2  pN = stNearAt(m, wN);
     float la = length(m.ga), lb = length(m.gb), lA = max(max(la, lb), 1e-3), lX = min(la, lb);
     wN *= (1.0 - smoothstep(6.0, 14.0, foot)) * (1.0 - smoothstep(40.0, 120.0, lA));
+    if (stPar.y > 0.5) {                                            // (the lamps in rows, clouds.city_road_lamps: no points among them)
+        eG  *= 1.0 - wN;
+        art  = mix(art, 0.45, wN);
+    }
     if (wN > 0.0) {
         float mT = m.cosR / (2.0 * giPx[0].z);                      // m a texel
         vec2  nA = (la > lb ? m.ga : m.gb) / lA;                    // along the footprint
@@ -1545,7 +1549,10 @@ vec3 cityLightStreets(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, GiMap m, vec4 L, 
             for (int i = -nP; i <= nP; ++i) po += stPool(pN + nA * (float(i) * lA / (float(2 * nP + 1) * mT)));
             po /= float(2 * nP + 1);
         }
-        vec3 poC = cityLampZone(zone, lp);
+        bool rows = stPar.y > 0.5;
+        // (rows: each block's own colour, and from afar the city's; never at once where the near texture ends)
+        float own = 1.0 - 0.75 * max(smoothstep(1.0, 5.0, lX), smoothstep(1000.0, 3200.0, length(q.xy)));
+        vec3 poC = rows ? mix(meanC, stLampNear(pN), own) : cityLampZone(zone, lp);
         poolC    = poC * (po * E * (1.0 - kStHeadShare) / (kStPoolM * kStPoolM) * wN * wP * art);
         // Their heads.
         vec2  s2 = 0.25 * vec2(lA * lA, lX * lX);
@@ -1563,9 +1570,13 @@ vec3 cityLightStreets(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, GiMap m, vec4 L, 
             vec2  d = (at - pN) * mT;
             float a = dot(d, nA), b = dot(d, vec2(-nA.y, nA.x));
             ivec2 id = ivec2(floor(at * 16.0 + 0.5)) & 32767;
-            hd += cityLampZone(clamp(zone + 0.12 * tdRand3(ivec3(id, 91)).x, 0.0, 1.0), lp) * (stPool(at) * exp(-0.5 * (a * a / hd2.x + b * b / hd2.y)));
+            hd += (rows ? mix(meanC, stLampAt(at), own) : cityLampZone(clamp(zone + 0.12 * tdRand3(ivec3(id, 91)).x, 0.0, 1.0), lp)) * (stPool(at) * exp(-0.5 * (a * a / hd2.x + b * b / hd2.y)));
         }
         eS = mix(eS, hd * (E * kStHeadShare / sqrt(hd2.x * hd2.y)) + eS * ((1.0 - kStHeadShare) * (1.0 - wP)), wN);
+        if (rows) {
+            vec2 c = floor(pN / 4.0);
+            eS += (E * wN) * stWindows(pN, c, tdRand3(ivec3(ivec2(c) & 511, 92)) * 0.5 + 0.5, mT, nA, lA, lX, 0.25, L.y);
+        }
     }
     // Close up a city is mostly dark between its lights (cityLightPattern's ramp).
     float e = mix(0.12, 1.0, smoothstep(0.1 * cloud.cityLod.w, 0.875 * cloud.cityLod.w, foot));

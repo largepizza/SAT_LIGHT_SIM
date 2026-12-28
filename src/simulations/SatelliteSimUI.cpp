@@ -5579,6 +5579,10 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
         };
         buildCloudSliderRows(inp, ui, taa, 2, false);
     }
+#if SAT_TERRAIN_STREAM
+    uiToggleRow(inp, ui, "TerrRoadLamps", 0, tx(Txt::LblStreetLamps), cityRoadLamps, tx(Txt::TipStreetLamps));
+    uiToggleRow(inp, ui, "TerrRoadCars", 0, tx(Txt::LblRoadCars), roadCars, tx(Txt::TipRoadCars));
+#endif
     {
         // MAILBOX was the old unconditional default, which runs the GPU flat out on a laptop; V-Sync (FIFO) is.
         static const char *kFpsCapLabels[5] = {tx(Txt::LblOff), "30", "60", "120", tx(Txt::OptVSync)};
@@ -11290,6 +11294,11 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         terrainStream = settingClamp(c.value("terrain_stream", terrainStream), 0.0f, 1.0f);
         groundImagery = settingClamp(c.value("ground_imagery", groundImagery), 0.0f, 1.0f);
         groundStreets = settingClamp(c.value("ground_streets", groundStreets), 0.0f, 1.0f);
+        // (numbers from before there was a switch: 0 = off, all else on)
+        const auto flag = [&](const char *k, bool v) { const auto it = c.find(k); return it == c.end() ? v : it->is_boolean() ? it->get<bool>() : it->is_number() ? it->get<double>() != 0.0 : v; };
+        cityRoadLamps = flag("city_road_lamps", cityRoadLamps);
+        roadCars = flag("city_cars", roadCars);
+        roadCarGain = settingClamp(c.value("city_cars_gain", roadCarGain), 0.0f, 10.0f);
         terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 5.0f);
         terrainRasterLift = settingClamp(c.value("terrain_raster_lift", terrainRasterLift), 0.0f, 1.0f);
         terrainRasterSamples = settingClamp(c.value("terrain_raster_samples", terrainRasterSamples), 1.0f, 5.0f);
@@ -11676,6 +11685,9 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"terrain_stream", terrainStream},
         {"ground_imagery", groundImagery},
         {"ground_streets", groundStreets},
+        {"city_road_lamps", cityRoadLamps},
+        {"city_cars", roadCars},
+        {"city_cars_gain", roadCarGain},
         {"terrain_raster", terrainRaster},
         {"terrain_raster_lift", terrainRasterLift},
         {"terrain_raster_samples", terrainRasterSamples},

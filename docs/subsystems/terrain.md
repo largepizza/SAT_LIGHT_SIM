@@ -484,6 +484,39 @@ Tucson's on the Catalinas), and our own street plan, which matched no real road.
 - **Lamps** stand every 35 m on a world grid along the road's steeper axis, on alternating sides, so the same lamp comes out of
   every tile that sees its street. Their pools are drawn into the texture as a sum: the nearest lamp alone cut the pools at
   the line between two lamps. Which lamps (sodium or LED) goes by neighbourhoods of 256 m.
+- **The lamps in rows** (2026-12-27, `clouds.city_road_lamps`, on everywhere, Settings > Display "Street lamps in rows"; `stPar.y`): close up a street's light is its lamps' and nothing
+  stands at random on it. The dots that did were the ground's own points (`cityPoints` in `sat_sky_phone.frag`, `cityGlitter` here), one in each 4-m cell of a lit
+  street, not `city_sprites.comp`'s, which begin farther out. The decoder (`Draw::rows`) spaces the lamps evenly, sides in turn; a one-way carriageway (the tiles'
+  `oneway`) has its at the outer edge; a side street every second one at 1.5 times its light, a motorway's carriageway every second at 1.6. A slow wave across parallel streets keeps them
+  out of step. Changing the setting draws the near tiles anew. On a phone the street also keeps an even glow: with pools alone an interchange fell apart into blobs from
+  800 m up. Their colour: main roads are white
+  LEDs all along; sodium is left in some of the blocks main roads enclose (`Draw::solveAmber`: a flood fill on a 16-m grid, two blocks in five; one that touches the tile's edge
+  has none, since two tiles would judge it), the last bit of the near texture's w (`stLampAt`), so no road changes colour on its way. `kLampAmber` is redder than sodium's
+  own chromaticity because look C's curve turns orange toward lemon as it brightens. The colour goes over into the city's mean as the pixels grow; a faint window on one lot in four.
+  From ~6 m a pixel on the ground's points come back as they were; `city_sprites.comp`'s, which stand anywhere on a street and are larger than a lamp close by, begin at 30 m
+  a pixel then (`citySpriteStartNow`), not at `citySpriteStartFootM`.
+- **Cars** (2026-12-27, `SatelliteSimCars.cpp`, `road_cars.vert` / `.frag`; `clouds.city_cars`, on everywhere, "Cars at night"): headlights and tail lights on those
+  streets from dusk to dawn, near the ground only: to 1.5 km and 1,200 m up on a phone, 3 km and 2,500 m on the desktop (never past the near window's tiles), faded
+  out over the last 30-40%. By day nothing is listed and nothing drawn.
+  - *Where they drive*: the decoder keeps a near tile's roads as runs (`cars::build`): the map cuts a road at every crossing and bridge, so lines of one class that meet
+    within 35 degrees are joined. No tunnels, service roads or paths, no side street under 150 m. One-way roads run one way; else each keeps to its side by country
+    (`cars::leftHand`, boxes: coarse at some land borders). A one-way road's lamps stand on that side too.
+  - *When*: nothing is kept from frame to frame. A run has an endless timetable a direction: slot k enters at its own jittered time, five slots share one density
+    (groups and gaps), and a car is there while its hash is under the hour's traffic (`hourly`, the hour of the Sun's day, UTC + longitude / 15). So a pause stops them, time
+    runs either way, and one time gives one picture. `kFlow` has the densities at the evening's busiest: a motorway's carriageway 14 a km, a side street 0.15 (one
+    car in ten minutes or so); between towns 40% of it, on ramps 30%.
+  - *At a rate* of 10x a car is a stroke as long as it moves in a frame. From there to 60x the cars give way to the same roads' mean light in stretches of 60 m,
+    which stands still.
+  - *Ends*: they fade over 35 m at a run's end. A motorway's run ends at the tile's edge: the tiles overlap by 30 m and one's cars fade out where the other's
+    fade in, so the stream has no gap, but no single car crosses it.
+  - *Drawing*: one instanced draw in the main pass, 18 vertices a car: two headlights, two tail lights, the light on the road. Each is a stroke at least a pixel wide with
+    the light it would have, put on the ground of the terrain's clipmap (`tsGround`), dimmed behind hills (the farthest of 3x3 scene depths) and, on the desktop,
+    clouds; on a phone it comes before the clouds are laid over the picture. Not in photo mode's sensor image, mirrors or probes, and not under Potato (no streets there).
+  - *Cost* (RTX 3070 Ti, 1600x900, High, 2 x 60 frames, GPU ms of the frame with both / with the lamps alone / with neither): the quiet street at 35.171 N 106.516 W
+    15.62 / 15.63 / 15.73, over I-25 / I-40 18.50 / 18.71 / 18.69 and 16.52 / 16.56 / 16.62 from 140 m up, so below what the runs differ by; the list takes the CPU 0.3-0.6 ms (58-257 cars), 0.1-0.25 ms in Chrome
+    as a phone (22-65 cars), where the cars cost 0.15-0.2 ms of 4.6-6.0. The roads of the 16 near tiles take 0.2-0.3 MB, the list 32 KB on a phone.
+  - *Left out*: turning at crossings, traffic lights, stops and collisions. A car at a crossing drives through the others, one on a street that ends in a T
+    fades there, and one on a bridge drives on the ground below it.
 - **Shares**: of the light in sight `kStShareFar` 0.25 lies along the streets from afar and `cityStreetShareNear` close up; the rest stands
   in the glitter's points and in the sprites, which take their light and their chance from the same map (`stLight`).
 - **What still uses the old way**: where the streets have not arrived (`stOld`), the probes and mirrors, offline.

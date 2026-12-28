@@ -1,6 +1,7 @@
 #pragma once
 #define GLFW_INCLUDE_VULKAN
 #define GLFW_INCLUDE_NONE // see VulkanContext.h — must be repeated at every raw glfw3.h include site
+#include "SatelliteSimCars.h"
 #include "Cinematic.h"
 #include <array>
 #include <cstddef>   // offsetof (GpuCloudParams offset asserts)
@@ -8980,6 +8981,13 @@ private:
     // ── The real streets (SatelliteSimStreets.cpp, shaders/include/ground_streets.glsl) ──
     // OpenStreetMap's: the cities' lights at night and the asphalt by day. "clouds.ground_streets" 1.
     float groundStreets = 1.0f;
+    // The lamps in rows: near the eye a street's light is its lamps' alone, evenly spaced, one colour a block, side streets with
+    // fewer and weaker ones, and a few faint windows on the lots (stPar.y). "clouds.city_road_lamps".
+    bool cityRoadLamps = true;
+    // Cars on those streets by night (SatelliteSimCars.cpp, shaders/road_cars.vert): "clouds.city_cars", and how bright, "clouds.city_cars_gain".
+    bool roadCars = true;
+    float roadCarGain = 1.0f;
+    std::atomic<bool> stRows{false}, stRuns{false};     // (what the decoder is to draw, and to keep for the cars)
     bool streetsActive() const { return SAT_TERRAIN_STREAM && terrainClipActive() && groundStreets > 0.5f; }
 #if SAT_TERRAIN_STREAM
     static constexpr int kTsZooms = 7, kTsTiles = 6, kTsZoomMax = 13;
@@ -9097,10 +9105,11 @@ private:
     void updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, double speed, GpuTerrainClip &u);
     // The streets' tiles: kStLayers of light (zoom 14, 12, 10, 8, the imagery's windows of those zooms) and the near one's.
     static constexpr int kStLayers = 4, kStNearTiles = 4;
-    struct StSlot : GiSlot { std::vector<float> mean; };    // (16 x 16 means of its light, for stSolveGain)
-    struct StTile { int id = -1, wait = -1; bool ok = false; std::vector<uint16_t> light; std::vector<float> mean; std::vector<uint8_t> near; };
+    struct StSlot : GiSlot { std::vector<float> mean; cars::Tile cars; float born = 0.0f; };    // (16 x 16 means of its light, for stSolveGain; a near one's roads for the cars, and since when)
+    struct StTile { int id = -1, wait = -1; bool ok = false; std::vector<uint16_t> light; std::vector<float> mean; std::vector<uint8_t> near; cars::Tile cars; };
     StSlot stSlots[kStLayers + 1][kGiTiles * kGiTiles];
     int stNearX = 0, stNearY = 0;
+    double stObsX = 0.0, stObsY = 0.0, stTileM = 0.0; // the observer in tiles of zoom 14, and the side of one there (m)
     int stSerial = 0, stLoading = 0, stLoaded = 0, stFailed = 0, stMissing = 0, stSolves = 0;
     double stSolvedAt = -1.0; // (a phone solves four layers a second at most)
     size_t stBytesGot = 0;
@@ -9127,6 +9136,32 @@ private:
     void destroyStreets(VulkanContext &ctx);
     void updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, double speed, GpuTerrainClip &u);
     nlohmann::json streetsState() const;
+    // The cars: a list made anew each frame on the CPU, one instanced draw in the main pass.
+    struct RoadCars
+    {
+        static constexpr uint32_t kMost = 4096, kPhone = 1024;
+        struct Car { glm::vec4 at, how; };                     // == road_cars.vert
+        struct Push { glm::mat4 skyView; glm::vec4 proj, obs, tone, look; };
+        std::vector<Car> list;
+        uint32_t n = 0, drawn = 0, over = 0;
+        double ms = 0.0;
+        VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        VkExtent2D size{};
+        VkBuffer buf = VK_NULL_HANDLE;
+        VmaAllocation mem = VK_NULL_HANDLE;
+        void *mapped = nullptr;
+        VkImageView depthOf = VK_NULL_HANDLE, cloudOf = VK_NULL_HANDLE, elevOf = VK_NULL_HANDLE;
+    } roadCars_;
+    static_assert(sizeof(RoadCars::Push) == 128);
+    void recordRoadCars(VkCommandBuffer cmd, VulkanContext &ctx);
+    void createRoadCars(VulkanContext &ctx);
+    void drawRoadCars(VkCommandBuffer cmd, VulkanContext &ctx);
+    void destroyRoadCars(VulkanContext &ctx);
+    nlohmann::json roadCarsState() const;
 #endif
     uint32_t tcBakesDone_ = 0;           // counts the levels a phone has finished
     uint32_t tcBakes = 0;                // counts the frames that baked: what holds a frame's depth over checks it
@@ -10105,9 +10140,17 @@ private:
     {
         return glm::radians(camera.fovYDeg) / std::max(1.0f, (float)c.swapExtent.height);
     }
+    // Over real streets with their lamps in rows they begin farther out: a sprite stands anywhere on a street and is larger than a lamp there.
+    float citySpriteStartNow() const
+    {
+#if SAT_TERRAIN_STREAM
+        if (cityRoadLamps && streetsActive() && stLoaded > 0) return std::max(citySpriteStartFootM, 30.0f);
+#endif
+        return citySpriteStartFootM;
+    }
     float citySpriteMinRangeM(const VulkanContext &c) const
     {
-        return glm::clamp(citySpriteStartFootM / std::max(5.0f * cityPixAng(c), 1e-6f), 500.0f, 400000.0f);
+        return glm::clamp(citySpriteStartNow() / std::max(5.0f * cityPixAng(c), 1e-6f), 500.0f, 400000.0f);
     }
     // The sprites' gain after the eye-altitude fade (off by 150 km: from orbit the ground's glitter).
     float citySpriteGainAt() const

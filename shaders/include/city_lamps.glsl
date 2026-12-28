@@ -12,6 +12,9 @@
 #ifndef CITY_LAMPS_GLSL
 #define CITY_LAMPS_GLSL
 const vec3 kLampSodium = vec3(1.307, 0.924, 0.102);   // high-pressure sodium   (direct, unscattered)
+// The sodium lamp near the eye (the lamps in rows, 2026-12-27): 2,050 K at the same luminance. The display curve turns an orange toward yellow as it gets brighter
+// (skyAgX: from dim to bright this one comes out at 28, 44, 58 degrees of hue, the one above at 45, 51, 60, a lemon), so an amber has to go in redder than it is to come out.
+const vec3 kLampAmber  = vec3(2.000, 0.720, 0.060);
 const vec3 kLampLedW   = vec3(1.258, 0.948, 0.672);   // warm-white LED, 4000 K (direct, unscattered)
 const vec3 kLampLedC   = vec3(1.100, 0.950, 0.848);   // cool-white LED, 5000 K (direct, unscattered)
 const vec3 kLampHalide = vec3(1.241, 0.959, 0.712);   // metal halide, ~4200 K  (direct, unscattered)

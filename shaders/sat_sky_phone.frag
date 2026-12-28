@@ -160,8 +160,8 @@ float cityBoxCover(float x, float w, float F)
 #include "solar_parks.glsl"
 #include "phone_beam_cloud.glsl"
 
-// A lamp's colour by its number: two in three are LEDs.
-vec3 lampOf(float r) { return mix(kLampSodium, mix(kLampLedW, kLampLedC, 0.5), smoothstep(0.32, 0.38, r)); }
+// A lamp's colour by its number: four in five are LEDs.
+vec3 lampOf(float r) { return mix(kLampAmber, mix(kLampLedW, kLampLedC, 0.5), smoothstep(0.17, 0.23, r)); }
 
 #ifdef TD_CLIPMAP
 // A city's light in points at w (m on the ground), one in each cell of 4 to 8 footprints and few of them bright: x its colour,
@@ -188,9 +188,12 @@ vec3 cityGlint(vec2 uv, float fp)
     return c;
 }
 
+const float kRowShare = 0.45;     // of a street's light in its lamps close up when they alone stand for it
 // sat_sky.frag's cityLightStreets in short: close up the lamps stand beside their streets, one read a pixel; from a few metres a
 // pixel on, a share of the light lies along the streets and the rest stands in points on them. st = stLight there; the points are
 // at least upS footprints wide (a drawn pixel).
+// The lamps in rows (stPar.y): close up a street's light is its lamps' and their pools', one colour for a block between main roads, and on
+// the lots along it a window here and there; nothing at random on the street.
 vec3 cityOf(GiMap m, vec4 st, vec2 w, float foot, float upS, vec3 mean)
 {
     float art = mix(cloud.cityLod2.x, 0.25, smoothstep(8.0, 120.0, foot));
@@ -202,6 +205,32 @@ vec3 cityOf(GiMap m, vec4 st, vec2 w, float foot, float upS, vec3 mean)
     vec2  pN = stNearAt(m, wN);
     float la = length(m.ga), lb = length(m.gb), lA = max(max(la, lb), 1e-3), lX = min(la, lb);
     wN *= (1.0 - smoothstep(6.0, 14.0, lX)) * (1.0 - smoothstep(40.0, 120.0, lA));
+    if (wN > 0.0 && stPar.y > 0.5) {
+        float mT = m.cosR / (2.0 * giPx[0].z), E = 100.0 * st.z * kStLampM * 0.15915494 * kRowShare;
+        vec2  nA = (la > lb ? m.ga : m.gb) / lA, s2 = 0.25 * upS * upS * vec2(lA * lA, lX * lX) + 1.44, last = vec2(-1e6);
+        float po = 0.0, wP = (1.0 - smoothstep(0.3, 1.5, lX)) * (1.0 - smoothstep(30.0, 80.0, lA));
+        int   n  = lA > 12.0 ? 1 : 0;                              // (a long pixel sees the lamps before and behind too)
+        vec3  hd = vec3(0.0), zone = stLampNear(pN);
+        float own = 1.0 - 0.75 * smoothstep(1.0, 5.0, lX);         // (from afar the city is of the colour its points have there)
+        for (int i = -n; i <= n; ++i) {
+            vec2 P = pN + nA * (float(i) * 0.4 * lA / mT), T = floor(P);
+            po += stPool(P);
+            vec2 s = floor(texelFetch(stNearTex, ivec2(T) & 2047, 0).xy * 255.0 + 0.5);
+            if (s.x < 0.5) continue;
+            vec2 at = T + 0.5 + (s - 128.0) / 16.0, d = (at - pN) * mT;
+            if (dot(at - last, at - last) < 0.01) continue;
+            last = at;
+            float a = dot(d, nA), b = dot(d, vec2(-nA.y, nA.x));
+            hd += mix(mean, stLampAt(at), own) * (stPool(at) * exp(-0.5 * (a * a / s2.x + b * b / s2.y)));
+        }
+        // Under them the street's own glow, so that it stays a line from any height, and close up their pools in it.
+        vec3 near = hd * (E * kStHeadShare / sqrt(s2.x * s2.y)) + st.x * mix(mean, zone, 0.5 * own) * mix(0.12, 0.06, wP)
+                  + zone * (po / float(2 * n + 1) * E / (kStPoolM * kStPoolM) * 0.22 * wP);
+        vec2 c = floor(pN / 4.0);
+        near += E * stWindows(pN, c, rand3((ivec2(c) & 511) + 4001), mT, nA, lA, lX, 0.25 * upS * upS, st.y);
+        vec3 far = eS * art + st.x * pts * (1.0 - art);
+        return mix(far, near, wN) * mix(0.12, 1.0, smoothstep(0.1 * cloud.cityLod.w, 0.875 * cloud.cityLod.w, foot));
+    }
     if (wN > 0.0) {
         float mT = m.cosR / (2.0 * giPx[0].z), E = 100.0 * st.z * kStLampM * 0.15915494;   // (m a texel; a lamp's light)
         vec2  T  = floor(pN), s = floor(texelFetch(stNearTex, ivec2(T) & 2047, 0).xy * 255.0 + 0.5);
@@ -504,8 +533,8 @@ void main()
                 if (pv * gK > 0.0) surf += vec3(1.0, 0.97, 0.92) * (pv * gK * solarGlint(pvN, -dir, gD, pvS2));
                 surf += day * tabRow(3, dot(nrm, normalize(moonDirENU.xyz))).rgb;
                 float f1 = foot / grz;
-                // (the lamps' mean colour: a third sodium, the rest LEDs of 4000 and 5000 K; the map's own colours are its sensor's)
-                vec3  lamp = mix(0.5 * (kLampLedW + kLampLedC), kLampSodium, 0.35);
+                // (the lamps' mean colour: a fifth sodium, the rest LEDs of 4000 and 5000 K; the map's own colours are its sensor's)
+                vec3  lamp = mix(0.5 * (kLampLedW + kLampLedC), kLampAmber, 0.2);
                 float map  = max(dot(textureLod(earthNightTex, uv, mapL).rgb, kLum) - 0.0065, 0.0);
                 float city = map * mix(mix(0.02, 0.06, smoothstep(0.0, 2.0, f1)), 0.4, smoothstep(0.1 * cloud.cityLod.w, 0.6 * cloud.cityLod.w, f1));
                 vec3  cityC = lamp * city;

@@ -84,6 +84,7 @@ void SatelliteSim::destroyTerrainStream(VulkanContext &ctx)
     tsImg = VK_NULL_HANDLE;
     tsMem = VK_NULL_HANDLE;
     destroyGroundImagery(ctx);
+    destroyRoadCars(ctx);
     destroyStreets(ctx);
 }
 
