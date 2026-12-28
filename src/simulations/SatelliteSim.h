@@ -6654,6 +6654,10 @@ private:
     uint32_t satOrbitCacheFrames = 0;
     bool satOrbitSkippedLast = false; // as often in a row as may be (one frame, on a phone high up more)
     int satOrbitSkips_ = 0;
+    uint64_t satOrbitLastEased_ = 0;     // a phone's: phoneGateStep's when the list was made
+    std::vector<float> phoneGateWas_;    // the naked-eye gate as it was at the last step of phoneGateStep
+    uint32_t phoneGateSteps_ = 0;
+    uint32_t phoneGateStep(float cluster); // one more each time a value of the gate (skyGateGrid_, skyGateLimMag_, SatOrbitPC::gateClusterRad) has moved by 0.3%
     bool sceneDepthHoldsNoSurface = true;             // sceneDepthImg/QImg hold kNoSurfaceT (created so; knockout 1024)
     uint64_t sceneDepthHoldHash = 0;                  // still-camera hash for true-surface raster depth hold
     bool sceneDepthHoldValid = false;

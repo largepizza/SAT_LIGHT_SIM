@@ -393,6 +393,9 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   0.2 px (90 in 100), at 15 frames 0.2 (99 in 100: 0.55); in a turn of 10 degrees a second over San Francisco at night the same number of points in every frame and no difference; with a field of 10 degrees 1.6 px;
   a satellite crossing an eye at 550 km goes 7.8 0 7.3 0 px instead of 3.8 3.7 3.5 3.5. The last two are what the rest now waits for. `SATLIGHTSIM_SECOND_FRAME` in the address / `gpu short second=`: 0 never, -1 over budget
   only (default), 1 with time to spare too, 2 even where it shows. Potato rests too (it has one size, so it is the only thing it can give), and a selected satellite does not hold it off; one the eye rides does.
+- **With the clock stopped the city glow does not keep them awake.** It eases out with 2.1 s behind a town, and two frames are alike to the last bit only after some 40 s. Until then every satellite
+  was made again in every frame (2026-12-27, an S22 at 14,600 km: 35-37 ms a frame after a fresh start, 55 ms and no rest for 29 s after a town by night). What the naked-eye gate moved by under 0.3% (0.003 mag) since the list was made does not count now
+  (`phoneGateStep`), and where only that light eases they rest every second frame, as with the clock running.
 - **Field of view**: the setting is the SHORTER side's. A turn of the phone keeps the focal length in pixels, so nothing
   changes size; upright, the long side shows more. Every view that sets `camera.fovYDeg` goes through `viewFov()`.
 - **Shaders without the clouds** (`-DSKY_NO_CLOUDS`, `skyNoClouds()`): the big sky, the half-size composite. The same picture (block means
