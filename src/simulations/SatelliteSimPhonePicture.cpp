@@ -778,6 +778,7 @@ struct SatNearPC
     float ring;
     int32_t ringDead;
 };
+static constexpr uint32_t kAllSats = 0xFFFFFFFFu; // sat_view.comp's ALL
 static constexpr double kNearDead = 900.0; // s: how far ahead the dead just outside a list are counted
 static_assert(sizeof(SatNearPC) == 64); // sat_near.comp
 struct SatViewPC
@@ -785,7 +786,9 @@ struct SatViewPC
     glm::vec4 side[4];
     glm::vec3 eye;
     float deltaT;
-    uint32_t first, end, base, cap, src, which, finish;
+    uint32_t first, end, base;
+    float far;
+    uint32_t src, which, finish;
     int32_t deadBefore;
     int32_t keep[2];
     float slack, metres;
@@ -1125,7 +1128,7 @@ void SatelliteSim::phoneListTrust(double t)
         swung = std::max(swung, glm::length(look[i] - l.look[i]));
     went = (float)glm::length(place - l.place);
     const float turn = std::accumulate(std::begin(l.swung), std::end(l.swung), 0.0f), way = std::accumulate(std::begin(l.went), std::end(l.went), 0.0f);
-    const bool other = l.settings != l.set || std::abs((double)activeSatCount - l.roster) > activeSatCount / 16.0;
+    const bool other = l.other = l.settings != l.set || std::abs((double)activeSatCount - l.roster) > activeSatCount / 16.0;
     const int why = (l.leapt ? 1 : 0) | (followActive || followFlight != 0 ? 2 : 0) | (turn > 0.05f ? 4 : 0) | (way > std::max(5.0e3, 0.1 * height) ? 8 : 0) | (other ? 16 : 0);
     if (why)
         l.why = why;
@@ -1143,25 +1146,41 @@ void SatelliteSim::phoneListTrust(double t)
 void SatelliteSim::phoneListLook(VulkanContext &ctx)
 {
     PhoneList &l = phoneList_;
-    if (const PhoneList::Asked &a = l.asked[ctx.completedFrame() % 8]; a.frame != 0 && a.frame == ctx.completedFrame())
+    // (the records in it: visibleCount has the members a merged formation's first one stands for too)
+    const GpuSatListHeader *const head = static_cast<const GpuSatListHeader *>(pickedVisibleMapped);
+    const uint32_t listed = head->meshCandPad[0] ? visibleCount : head->count;
+    // The header here is the last finished frame's, and that of the last list made by then: while the satellites rest that is one of some frames
+    // before. (Asked for by the finished frame alone it matched next to never from 14,600 km, where they rest four frames in five: the draws
+    // over the lit ones did not begin, and no list was held against what had been drawn of it.)
+    const PhoneList::Asked *made = nullptr;
+    for (const PhoneList::Asked &a : l.asked)
+        if (a.frame > l.answered && a.frame <= ctx.completedFrame() && (!made || a.frame > made->frame))
+            made = &a;
+    if (made)
     {
+        const PhoneList::Asked &a = *made;
+        l.answered = a.frame;
         for (int k = 0; k < 2; ++k)
-            l.walked[k] = std::max(l.walked[k], (uint32_t)((uint64_t)visibleCount * a.groups[k] / 256u));
-        if (a.drawn != 0 && visibleCount > a.drawn)
-            ++l.cut, l.over = std::max(l.over, visibleCount - a.drawn);
+            l.walked[k] = std::max(l.walked[k], (uint32_t)((uint64_t)listed * a.groups[k] / 256u));
+        if (a.drawn != 0 && listed > a.drawn)
+            ++l.cut, l.over = std::max(l.over, listed - a.drawn);
         l.held += a.drawn != 0;
-        if (a.guess != 0 && visibleCount > a.guess) // (they grow faster than the last ones say)
-            l.doubt = 20, l.why = 32, l.saved += visibleCount <= a.drawn;
+        l.litNow = head->litCount;
+        l.litOnes[l.looks % 8] = l.litNow;
+        if (a.shown != 0 && l.litNow > a.shown)
+            ++l.litCut, l.litLeft = std::max(l.litLeft, l.litNow - a.shown);
+        if (a.guess != 0 && listed > a.guess) // (they grow faster than the last ones say)
+            l.doubt = 20, l.why = 32, l.saved += listed <= a.drawn;
     }
-    if (const uint32_t c = static_cast<const GpuSatListHeader *>(pickedVisibleMapped)->capped; l.of != VK_NULL_HANDLE && c != l.capped)
+    if (const uint32_t c = head->capped; l.of != VK_NULL_HANDLE && c != l.capped)
     {
         if (l.capped == 0 && c != 0) // (once: a broken number, or a graphics card that lost its place)
-            Log::line("flight: the visible list's end was no number a list can have: " + std::to_string(static_cast<const GpuSatListHeader *>(pickedVisibleMapped)->cappedAt) + " of " + std::to_string(visibleCapacity()) + "; capped");
+            Log::line("flight: the visible list's end was no number a list can have: " + std::to_string(head->cappedAt) + " of " + std::to_string(visibleCapacity()) + "; capped");
         l.capped = c;
     }
-    l.now = visibleCount;
-    l.longest = std::max(l.longest, visibleCount);
-    l.lits[l.looks % 16] = l.asked[ctx.completedFrame() % 8].frame == ctx.completedFrame() ? l.asked[ctx.completedFrame() % 8].lit : glm::vec2(1000.0f);
+    l.now = listed;
+    l.longest = std::max(l.longest, listed);
+    l.lits[l.looks % 16] = made ? made->lit : glm::vec2(1000.0f);
     l.asked[ctx.frameIndex % 8] = {ctx.frameIndex, {}};
     l.asked[ctx.frameIndex % 8].lit = l.lit;
     const glm::dvec3 eye(obsECI);
@@ -1176,9 +1195,11 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
     const bool same = whole == l.whole && view == l.view && culled == l.culled && (went <= 5.0e5 || (guess && fromAlike(eye, l.eye)));
     const bool brief = phoneNear_.atOnce != l.atOnce || (phoneNear_.brief && !phoneShort_.lists);
     l.steady = same && brief ? l.steady + 1 : 0;
-    l.lengths[l.looks % 16] = visibleCount;
+    l.lengths[l.looks % 16] = listed;
     const bool known = guess && l.steady > 20 && l.doubt == 0 && !l.dusk;  // (another list each frame, but the lengths that came back are all of such lists)
-    l.jump = !same || (brief && !known) || (guess && l.leapt) ? 4 : std::max(l.jump - 1, 0);
+    l.jump = !same || l.other || (brief && !known) || (guess && l.leapt) ? 4 : std::max(l.jump - 1, 0);
+    // (Another list of those near the eye or in the picture holds the same lit ones.)
+    l.litAll = culled != l.culled || (went > 5.0e5 && !fromAlike(eye, l.eye)) || l.other || l.leapt ? 6 : std::max(l.litAll - 1, 0);
     l.view = view, l.culled = culled;
     float &turned = l.turned[l.looks++ % 8];
     turned = 0.0f;
@@ -1187,8 +1208,8 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
             turned = std::max(turned, glm::length(phoneView_.cullSide[i] - l.side[i])), l.side[i] = phoneView_.cullSide[i];
     l.turning = culled && std::accumulate(std::begin(l.turned), std::end(l.turned), 0.0f) > 0.01f;
     l.atOnce = phoneNear_.atOnce, l.whole = whole, l.eye = eye;
-    const uint32_t share = l.hasty > 0 ? 2u : 8u;
-    l.most = visibleCount + visibleCount / share + 64u; // (an eighth of a list of one is none: with every constellation off a satellite was missing for a frame)
+    const uint32_t share = l.hasty > 0 ? 2u : phoneView_.pixel > 0.0f ? 4u : 8u; // (a list of merged formations changes faster: one becomes ten)
+    l.most = listed + listed / share + 64u; // (an eighth of a list of one is none: with every constellation off a satellite was missing for a frame)
     if (guess && brief && l.looks > 16)
     { // (the satellites are elsewhere in each frame: twice the difference between the last lengths more than the longest of them, and some for short lists)
         const auto [least, longest] = std::minmax_element(std::begin(l.lengths), std::end(l.lengths));
@@ -1203,7 +1224,7 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
     const uint32_t asked = std::max(phoneShort_.orbitGroups * 64u, kListMost);
     const uint32_t most = glm::length(eye) < kEarthR + 40000.0 ? kListMost : whole || (phoneNear_.back && phoneNear_.back[phoneNear_.use] > kNearCap) ? asked : std::min(asked, kNearCap + phoneShort_.records[0] + phoneShort_.records[1] + phoneShort_.records[2]);
     if (l.turning && !known) // (the picture has moved on since that count)
-        l.most = std::max(l.most, std::min(phoneShort_.orbitGroups * 64u + visibleCount / 8u, most));
+        l.most = std::max(l.most, std::min(phoneShort_.orbitGroups * 64u + listed / 8u, most));
     if (l.jump > 0)
         l.most = std::max(l.most, most);
     else if (known)
@@ -1215,9 +1236,10 @@ void SatelliteSim::phoneListLook(VulkanContext &ctx)
 // its share of the list. As many groups (a multiple of `step`, no more than `most`) as walk `walk` entries.
 uint32_t SatelliteSim::phoneListPiece(VulkanContext &ctx, int which, uint32_t walk, uint32_t step, uint32_t most)
 {
+    const uint32_t over = which == 0 && phoneList_.shown ? phoneList_.shown : phoneList_.most;
     if (which == 0)
         walk = walk / kOrbitPiece * phoneShort_.piece;
-    const uint32_t piece = std::clamp(256u * walk / phoneList_.most / step * step, step, most);
+    const uint32_t piece = std::clamp(256u * walk / over / step * step, step, most);
     phoneList_.asked[ctx.frameIndex % 8].groups[which] = piece;
     return piece;
 }
@@ -1253,6 +1275,22 @@ bool SatelliteSim::phoneRestShows(double simDt, float pixel, bool stands)
     return quick || !(phoneShort_.moving ? (stands && before) || phoneSatWay(simDt) <= pixel : before);
 }
 
+uint32_t SatelliteSim::phoneGateStep(float cluster)
+{
+    const size_t n = std::size(skyGateGrid_);
+    std::vector<float> &was = phoneGateWas_;
+    bool moved = was.size() != n + 2 || !(std::abs(was[n] - skyGateLimMag_) <= 0.003f) || !(std::abs(was[n + 1] - cluster) <= 0.003f * was[n + 1]);
+    for (size_t i = 0; i < n && !moved; ++i)
+        moved = was[i] != skyGateGrid_[i] && !(std::abs(was[i] - skyGateGrid_[i]) <= 0.003f * std::abs(was[i]));
+    if (moved)
+    {
+        was.assign(std::begin(skyGateGrid_), std::end(skyGateGrid_));
+        was.push_back(skyGateLimMag_), was.push_back(cluster);
+        ++phoneGateSteps_;
+    }
+    return phoneGateSteps_;
+}
+
 // For how many frames in a row the satellites may rest: from high above them no way they go in as many is a third of a pixel.
 int SatelliteSim::phoneRestMost(double simDt, float pixel) const
 {
@@ -1285,6 +1323,40 @@ double SatelliteSim::phoneSatWay(double simDt) const
                 most = std::max(most, l2 / d);
         }
     return 8.2e3 * std::abs(simDt) * most;
+}
+
+// With the clock and the eye still all of the satellites should rest: where they have not for 60 frames, the log says what differs from frame
+// to frame (its line in SatelliteSim.cpp), or which condition holds them, at most every 10 s.
+void SatelliteSim::phoneRestSay(bool still, bool base)
+{
+    PhoneRestNote &n = phoneRestNote_;
+    if (!still || phoneRes_.now)
+    {
+        n.frames = 0;
+        for (PhoneRestNote::Input &e : n.in)
+            e.changed = 0;
+        return;
+    }
+    const double now = nowS();
+    if (++n.frames < 60 || now - n.said < 10.0)
+        return;
+    n.said = now;
+    std::string s;
+    const auto add = [&](const std::string &w) { s += (s.empty() ? "" : ", ") + w; };
+    if (!base)
+    {
+        if (followActive) add("a satellite is followed");
+        if (meshesMove_) add("a model moves in the picture");
+        if (ctx_ && ctx_->frameIndex <= censusWantFrame) add("the mirrors are counted");
+        if (activeSatCount == 0) add("no satellites");
+        if (s.empty()) add("their list is not for this view");
+    }
+    for (const PhoneRestNote::Input &e : n.in)
+        if (e.changed > 1)
+            add("SatelliteSim.cpp:" + std::to_string(e.line) + " (" + std::to_string(e.bytes) + " B) changed " + std::to_string(e.changed) + " times");
+    if (s.empty())
+        add("the list's length is not back (jump " + std::to_string(phoneList_.jump) + ", turning " + std::to_string((int)phoneList_.turning) + ")");
+    Log::line("phone: clock and eye still, but the satellites did not rest for " + std::to_string(n.frames) + " frames: " + s);
 }
 
 // `gpu short check=<n>`: in a rested frame, how far each n-th satellite in the picture is drawn from where it is now (the list's place through
@@ -1427,7 +1499,37 @@ void SatelliteSim::phoneListTail(VkCommandBuffer cmd, VulkanContext &ctx)
     }
 }
 
-// The points of the visible list, in the list's order either way.
+uint32_t SatelliteSim::visibleRecords() const { return visibleCapacity() + (phone::active() ? kLitRoom : 0u); }
+
+// The satellites, lamps and heads with light to draw once more, behind the visible list: some ten thousand among hundreds of thousands (the others,
+// in shadow or too faint, stay in the list as dark records), and points, bloom, glare and its grid had to turn each of those away. After the orbit pass,
+// before the first pass that adds to them. How many there are is known some frames later (phoneListLook), so more are drawn, in motion three times as
+// many; what lies between is dark. Where the last lengths say nothing, or they are more than half the room, the draws go over the list itself.
+void SatelliteSim::phoneLit(VkCommandBuffer cmd)
+{
+    PhoneList &l = phoneList_;
+    const uint32_t most = *std::max_element(std::begin(l.litOnes), std::end(l.litOnes));
+    l.litWide = most > (l.litWide ? kLitRoom * 2u / 5u : kLitRoom / 2u);
+    const bool count = phoneShort_.lit && phoneRest() && phoneShort_.draws != 0 && (citySpritePhone_ || citySpritePipeline == VK_NULL_HANDLE);
+    if (!count)
+        l.litAll = 6;
+    // (`loose`: the picture, the place or the clock move on faster than lengths come back)
+    const bool loose = l.turning || l.hasty > 0 || l.doubt > 0 || l.jump > 0;
+    const uint32_t least = *std::min_element(std::begin(l.litOnes), std::end(l.litOnes));
+    l.shown = !count || l.litWide || l.litAll > 0 || l.dusk ? 0u : std::min({loose ? 3u * most + 24576u : most + most / 4u + 2u * (most - least) + 8192u, l.most, kLitRoom});
+    l.asked[ctx_->frameIndex % 8].shown = l.shown;
+    const uint32_t head[4] = {0u, visibleCapacity(), count ? kLitRoom : 0u, l.shown ? 1u : 0u};
+    static_assert(offsetof(GpuSatListHeader, litCount) == 32 + 4 * 5016 && offsetof(GpuSatListHeader, litCount) == offsetof(GpuSatListHeader, meshCand) + sizeof(GpuSatListHeader::meshCand) + 4 * 904);
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    vkCmdUpdateBuffer(cmd, satListBuf, offsetof(GpuSatListHeader, litCount), sizeof(head), head);
+    if (l.shown)
+        vkCmdFillBuffer(cmd, satVisibleBuf, sizeof(GpuSatVisible) * (VkDeviceSize)visibleCapacity(), sizeof(GpuSatVisible) * (VkDeviceSize)l.shown, 0u);
+    mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+}
+
+// The points of the visible list, in the list's order either way; or its lit ones.
 void SatelliteSim::phoneListDraw(VkCommandBuffer cmd, bool cuts)
 {
     PhoneList &l = phoneList_;
@@ -1436,12 +1538,13 @@ void SatelliteSim::phoneListDraw(VkCommandBuffer cmd, bool cuts)
         vkCmdDrawIndirect(cmd, satListBuf, offsetof(GpuSatListHeader, drawVertexCount), 1, 0);
         return;
     }
+    const uint32_t from = l.shown ? visibleCapacity() : 0u, n = l.shown ? l.shown : l.drawn;
     l.ranges = 0;
-    for (uint32_t at = 0; at < l.drawn; at += kDrawWalk, ++l.ranges)
+    for (uint32_t at = 0; at < n; at += kDrawWalk, ++l.ranges)
     {
         if (at != 0 && cuts && phoneShort_.draws == 2)
             phoneCut(cmd);
-        vkCmdDraw(cmd, std::min(kDrawWalk, l.drawn - at), 1, at, 0);
+        vkCmdDraw(cmd, std::min(kDrawWalk, n - at), 1, from + at, 0);
     }
 }
 
@@ -1560,6 +1663,9 @@ void SatelliteSim::phoneViewHeader(GpuSatTypeHeader &h)
 {
     phoneView_.cull = phoneViewMay() && satOcclusionMode() == 0;
     phoneView_.water = phoneViewWater();
+    phoneView_.pixel = phoneView_.merge && phoneView_.cull && phoneShort_.on && h.formationMerge >= 1.0f ? h.pixelAngle : 0.0f;
+    if (satOcclusionMode() == 0) // (what it is for does not run: below 0, sat_orbit.comp leaves a merged formation to its first member)
+        h.occExtinctCoeff = phoneView_.pixel > 0.0f ? -1.0f : 0.0f;
     if (!phoneView_.cull)
         return;
     const glm::mat4 V = camera.viewMatrix(); // ENU -> camera
@@ -1590,9 +1696,15 @@ double SatelliteSim::phoneViewSpent(const PhoneView::List &l, const glm::vec3 (&
     double s = (8000.0 * std::abs(t - l.t) + glm::length(eye - l.eye)) / l.metres;
     for (int i = 0; i < 4; ++i)
         s = std::max(s, (double)glm::length(side[i] - l.side[i]) / l.slack);
-    for (int i = 0; i < kNearSlices; ++i)
+    for (int i = 0; i < kNearSlices && !l.all; ++i)
         if (std::abs(t - l.from.t[i]) > l.from.window || glm::length(eye - l.from.eye[i]) > l.from.reach)
             return 2.0;
+    if (l.pixel > 0.0f)
+    { // (narrower than that, or every member wanted again: some are missing in it)
+        if (phoneView_.pixel < l.pixel)
+            return 2.0;
+        s = std::max(s, phoneView_.pixel < l.pixel * 1.1f ? 0.45 : 0.0);
+    }
     const glm::vec2 w = phoneViewWater();
     if (w.x > l.water.x || w.y > l.water.y)
         return 2.0;
@@ -1618,7 +1730,7 @@ bool SatelliteSim::phoneViewHolds(const SatOrbitPC &orbit) const
     return phoneViewMay() && phoneViewSpent(phoneView_.list[phoneView_.last], side, glm::dvec3(obsECI), (double)simDayJ2000 * 86400.0 + simSecInDay) <= 1.0;
 }
 
-// The near list at `src` with its `n` satellites: true = a list of those in the picture instead, at `base`. Makes the next one where the last has
+// The near list at `src` with its `n` satellites (kAllSats: the whole roster): true = a list of those in the picture instead, at `base`. Makes the next one where the last has
 // spent 40% of its room; it is used once its length is back, so every dispatch over it is a direct one.
 bool SatelliteSim::phoneViewDispatch(VkCommandBuffer cmd, const SatOrbitPC &orbit, uint32_t src, uint32_t n, uint32_t &base, uint32_t &count)
 {
@@ -1636,7 +1748,8 @@ bool SatelliteSim::phoneViewDispatch(VkCommandBuffer cmd, const SatOrbitPC &orbi
     v.t = t, v.eye = eye;
     if (v.rest > 0)
         --v.rest;
-    if (!phoneViewMay() || v.on != 1 || !p.back || n < kViewLeast || n > kNearCap || p.use < 0 || v.rest > 0)
+    const bool all = src == kAllSats;
+    if (!phoneViewMay() || v.on != 1 || !p.back || n < kViewLeast || (!all && (n > kNearCap || p.use < 0)) || v.rest > 0)
     {
         v.use = v.build = -1, ++v.frames[1];
         return false;
@@ -1651,13 +1764,17 @@ bool SatelliteSim::phoneViewDispatch(VkCommandBuffer cmd, const SatOrbitPC &orbi
     if (spent > 1.0)
         v.use = -1;
     // Room for ten frames like the last one: some until the length is back, the rest in use.
-    const double slack = std::max(10.0 * turned, 0.12), metres = std::max(10.0 * moved, 60.0e3);
-    if (v.build < 0 && v.rest == 0 && slack < 0.5 && metres < 6.0e5 && (spent > 0.4 || v.list[v.use].slack > 2.5 * slack))
+    // (High up everything is far: a list with more room in it is hardly longer and lasts, for it asks the whole roster.)
+    const double high = all ? glm::length(eye) - (double)kEarthR : 0.0;
+    const double slack = std::max(10.0 * turned, 0.12), metres = std::max({10.0 * moved, 60.0e3, 0.02 * high});
+    if (v.build < 0 && v.rest == 0 && slack < 0.5 && metres < std::max(6.0e5, 0.15 * high) && (spent > 0.4 || v.list[v.use].slack > 2.5 * slack))
     {
         const int k = v.use == 0 ? 1 : 0;
         PhoneView::List &l = v.list[k];
         std::copy(std::begin(side), std::end(side), std::begin(l.side));
-        l.eye = eye, l.t = t, l.slack = slack, l.metres = metres, l.from = p.list[p.use];
+        l.eye = eye, l.t = t, l.slack = slack, l.metres = metres, l.all = all, l.pixel = v.pixel * 0.8f;
+        if (!all)
+            l.from = p.list[p.use];
         l.keep[0] = selectedSatIndex, l.keep[1] = followActive ? followSatIndex : -1;
         l.water = phoneViewWater() * glm::vec2(1.22f, 1.57f); // (two steps up)
         l.made = ++v.serial;
@@ -1679,8 +1796,8 @@ bool SatelliteSim::phoneViewDispatch(VkCommandBuffer cmd, const SatOrbitPC &orbi
         for (int i = 0; i < 4; ++i)
             c.side[i] = glm::vec4(side[i], i < 2 ? l.water[i] : 0.0f);
         c.eye = glm::vec3(eye), c.deltaT = orbit.deltaT;
-        c.base = at[k], c.cap = kViewCap, c.src = src, c.which = (uint32_t)k;
-        c.deadBefore = (int32_t)std::clamp(std::ceil(t - kesslerEpoch() + l.from.window), -2147483000.0, 2147483000.0);
+        c.base = at[k], c.far = l.pixel > 0.0f ? 1.0f / l.pixel : 0.0f, c.src = src, c.which = (uint32_t)k;
+        c.deadBefore = (int32_t)std::clamp(std::ceil(t - kesslerEpoch() + (all ? metres / 8000.0 + 1.0 : l.from.window)), -2147483000.0, 2147483000.0);
         c.keep[0] = l.keep[0], c.keep[1] = l.keep[1];
         c.slack = (float)slack * 1.02f, c.metres = (float)(metres * 1.02 + 2000.0); // (a formation's few km; the floats)
         vkwApart(cmd, 1);
@@ -1781,10 +1898,43 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
         }
         phoneSlotsFinish(cmd, orbit, places, from);
     };
+    SatOrbitPC c = orbit;
+    // (the launch records up to the last in use: 34,000 satellites on their way up or down among 60,000 places in December 2040; then the meshes' own at the block's end and the Kessler pool)
+    const uint32_t shared = std::min(launchSlotsShared(), launchGpuTop_), last = std::min(launchSlotsShared(), kLaunchCap);
+    const auto records = [&](uint32_t from, uint32_t n) {
+        c.padMask0 = 0x80000000u | (activeSatCount + from);
+        c.satCount = std::min(orbit.satCount, activeSatCount + from + n);
+        if (slots)
+        {
+            parts[nParts++] = {c.padMask0, n, c.satCount};
+            return;
+        }
+        if (pieces)
+            return inPieces(c, n);
+        vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
+        vkCmdDispatch(cmd, (n + 63) / 64, 1, 1);
+    };
+    const auto others = [&]() {
+        if (shared > 0)
+            records(0, shared);
+        // The prebaked story's records (hundreds of thousands) are only read while one of them flies.
+        const int32_t scen = (int32_t)std::clamp(std::floor(t - kesslerEpoch()), -2147483000.0, 2147483000.0);
+        const uint32_t pool = scen >= kPoolSpan_[0] - 1 && scen <= kPoolSpan_[1] ? kPoolGpu : 0u, own = kLaunchCap - last;
+        phoneShort_.records[0] = shared, phoneShort_.records[1] = own, phoneShort_.records[2] = pool;
+        if (own + pool > 0)
+            records(last, own + pool);
+    };
     // (from high up most of them are in sight)
     if (!p.pipe || phoneCullsOff() || activeSatCount < 50000 || rEye > kEarthR + (phoneShort_.moving ? phoneShort_.listsTo : 3.0e6))
     {
         p.use = p.build = -1, p.brief = false;
+        if (uint32_t in = 0, some = 0; pieces && phoneView_.high && p.pipe && !phoneCullsOff() && activeSatCount >= 50000 && phoneViewDispatch(cmd, orbit, kAllSats, activeSatCount, in, some))
+        { // (but a third of them in the picture, and most of those in formations that are one point: sat_view.comp)
+            c.padMask0 = in;
+            inPieces(c, some);
+            others();
+            return true;
+        }
         if (pieces)
         {
             inPieces(orbit, poolIdx0() + kPoolGpu);
@@ -1925,7 +2075,6 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, orbitPipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, orbitPipeLayout, 0, 1, &orbitDescSet, 0, nullptr);
     }
-    SatOrbitPC c = orbit;
     c.padMask0 = bare ? 0u : base[p.use];
     if (bare)
         inPieces(c, activeSatCount), ++phoneShort_.frames[2];
@@ -1968,29 +2117,7 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
         vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
         vkCmdDispatchIndirect(cmd, p.args, 16u + 16u * (uint32_t)p.use);
     }
-    // (the launch records up to the last in use: 34,000 satellites on their way up or down among 60,000 places in December 2040; then the meshes' own at the block's end and the Kessler pool)
-    const uint32_t shared = std::min(launchSlotsShared(), launchGpuTop_), last = std::min(launchSlotsShared(), kLaunchCap);
-    const auto records = [&](uint32_t from, uint32_t n) {
-        c.padMask0 = 0x80000000u | (activeSatCount + from);
-        c.satCount = std::min(orbit.satCount, activeSatCount + from + n);
-        if (slots)
-        {
-            parts[nParts++] = {c.padMask0, n, c.satCount};
-            return;
-        }
-        if (pieces)
-            return inPieces(c, n);
-        vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
-        vkCmdDispatch(cmd, (n + 63) / 64, 1, 1);
-    };
-    if (shared > 0)
-        records(0, shared);
-    // The prebaked story's records (hundreds of thousands) are only read while one of them flies.
-    const int32_t scen = (int32_t)std::clamp(std::floor(t - kesslerEpoch()), -2147483000.0, 2147483000.0);
-    const uint32_t pool = scen >= kPoolSpan_[0] - 1 && scen <= kPoolSpan_[1] ? kPoolGpu : 0u, own = kLaunchCap - last;
-    phoneShort_.records[0] = shared, phoneShort_.records[1] = own, phoneShort_.records[2] = pool;
-    if (own + pool > 0)
-        records(last, own + pool);
+    others();
     if (slots)
         placed();
     return true;

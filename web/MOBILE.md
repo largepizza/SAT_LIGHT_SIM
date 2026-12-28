@@ -381,6 +381,11 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   0.2 px (90 in 100), at 15 frames 0.2 (99 in 100: 0.55); in a turn of 10 degrees a second over San Francisco at night the same number of points in every frame and no difference; with a field of 10 degrees 1.6 px;
   a satellite crossing an eye at 550 km goes 7.8 0 7.3 0 px instead of 3.8 3.7 3.5 3.5. The last two are what the rest now waits for. `SATLIGHTSIM_SECOND_FRAME` in the address / `gpu short second=`: 0 never, -1 over budget
   only (default), 1 with time to spare too, 2 even where it shows. Potato rests too (it has one size, so it is the only thing it can give), and a selected satellite does not hold it off; one the eye rides does.
+- **With the clock stopped the city glow does not keep them awake.** It eases out with 2.1 s behind a town, and two frames are alike to the last bit only after some 40 s. Until then every satellite
+  was made again in every frame (2026-12-27, an S22 at 14,600 km: 35-37 ms a frame after a fresh start, 55 ms and no rest for 29 s after a town by night). What the naked-eye gate moved by under 0.3% (0.003 mag) since the list was made does not count now
+  (`phoneGateStep`), and where only that light eases they rest every second frame, as with the clock running.
+- **What keeps them from resting is in the log.** With the clock and the eye still all of them should rest. Where they have not for 60 frames, one line (at most every 10 s) names the condition, or each
+  input that differed from frame to frame by the line that hashes it: `phone: clock and eye still, but the satellites did not rest for 60 frames: SatelliteSim.cpp:4311 (4 B) changed 60 times` (`phoneRestSay`).
 - **Field of view**: the setting is the SHORTER side's. A turn of the phone keeps the focal length in pixels, so nothing
   changes size; upright, the long side shows more. Every view that sets `camera.fovYDeg` goes through `viewFov()`.
 - **Shaders without the clouds** (`-DSKY_NO_CLOUDS`, `skyNoClouds()`): the big sky, the half-size composite. The same picture (block means
@@ -449,6 +454,12 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
   that read made the whole pass 35% slower on a 3070 Ti.
   - In every list, seen or not: mirrors that light the ground (`kGpuEverywhereBit`: beams, the city light under them), the selected satellite and the one the eye rides,
     a dead formation's members (they drift from their law), and what is within 60 km (a model beside the eye reaches in from outside).
+  - **A formation that is one point** (a Starmind ring, ten satellites within 6 km): once the whole of it is no wider than a pixel its first member is drawn with the light of all
+    and the others with none (`mergeF`, on every machine). A phone leaves those others out, in `sat_view.comp` and, on frames without its list, in `sat_orbit.comp`: they were
+    worked through, judged and drawn three times as nothing. The list is made for a pixel a quarter narrower than now and is made anew when the view zooms in past that, so a ring that
+    comes apart (between one and three pixels its members take their light back) has all ten. The selected and the followed member stay. `visible_count` counts them all, `listed` the records. `gpu short merge=0`: all in.
+  - **Above 8,000 km**, where the near list would hold nearly everybody, this list is made from the whole roster (`kAllSats`): the four sides, the limb, the formations. Six pieces of a light pass, anew when
+    a tenth of a second's motion ten times over or 2% of the height is spent, for 24 pieces of the orbit pass in every frame. `gpu short high=0`: as before.
   - Not used under the big sky (`sat_sky.frag` takes the glow and the glints of all) and with part occlusion or the culls' knockout on.
   - At night below 40 km water mirrors satellites that stand out of the picture. Those are kept (`waterMayShow`, `sat_mirror_view.glsl`): the mirror image in level water stands as deep under the horizontal
     as the satellite over it, or deeper by what the height and the Earth's curve add, and `water_points.comp` drops an image further from the picture than four times the waves' lean.
@@ -639,6 +650,11 @@ phone never compiled; undo with `knockout -<name>`.
   Gaussians a texel; on a PC 0.016 ms over the aurora's pass, the old composite 0.011 - 0.020). The whole composite stays for what dims (smoke, bricks), for more than 64 Gaussians in view, and under the culls' knockout.
 - **The glare of a rocket** (`glare_phone.vert`, `env=SATLIGHTSIM_PHONE_GLARE=0`): each vertex of a source's glare adds up the grid of neighbours it
   shares its streaks with, up to 25 x 25 tiles, one read after another. The phone's copy reads eight at once and adds them in the same order.
+- **The draws go over the lit ones alone** (`phoneLit`, `gpu short lit=0`). Of the 800,000 records of the visible list 14,600 km up some 36,000 have light to draw: the others are in shadow or too faint and
+  stay in the list as dark records, which the points, the bloom, the glare and `glare_cluster` each read and turned away. `sat_flare_near`, `city_sprites_phone` and `kessler_fireballs_phone` write a record with light
+  a second time behind the list's room (262,144 at most), and those four go over them: a quarter more than came back last and 8,192, in motion three times as many and 24,576; what lies between is cleared, so a
+  draw past the end is dark. After a leap of the clock or the eye, with other constellations, at dusk under a fast clock and while they are more than half the room, over the list as before. The light is the
+  displayed one, the exposure in it. `state.satellites.lit_list`: the third number, lists longer than was drawn, must be 0. `water_points` still walks the whole list.
 - **The size of a glare** (`glare_phone.vert` / `.frag`, the same switch): a bright satellite's is a square up to a few hundred of the eye's pixels wide, on a phone whose target
   is 851 x 393 of them, and most of it is empty: the halo's sigma is a twentieth of the radius, and in a crowd a source keeps no spikes. The phone's is drawn as far as its halo
   adds a 16384th; spikes that would add less than a 2048th are not worked out; the source's visibility (five reads of the pictures, the same for the whole sprite) is found once in

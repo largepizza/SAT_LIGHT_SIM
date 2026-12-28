@@ -32,6 +32,7 @@
 #include <filesystem>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 #ifdef __EMSCRIPTEN__
 extern "C" double vkw_gpu_ms();
@@ -228,7 +229,7 @@ const char *kHelp =
     "const <name|all> on|off [highlight=on|off] | const list; roster list | sets | set <id>|main | remove <name> | add <name>; orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <a> | next <name> align|extreme; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
     "exposure [auto|hold|fast]; "
     "preset <name>; vram [replace=0|1] [margin_mb=] [rebuild=1] [list=<n>] [hog=<MB>]; knockout <none|mask|+key|-key ...> | knockout list; capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]; photo <name> [scale=1-4] [frames=N]; "
-    "state [name]; probe <x> <y>; perf [frames=N] [name=]; gpu time|passes [frames=N] [turn=<deg/s>] [quiet=1]|old <stream.news.clock>|none|stand [groups=] [times=] [then=busy|lost]|skip <shader,...|none>|overlap on|off|align on|off|pieces <n>|shadows <s>|cool auto|0|1|flight on|off|lamps on|off|check|models <m> [shadowed=] [window=0|1] [keep=0|1] [glints=window|whole|off|check]|slots on|off|stay|move|short [on|off] [bound=0|1] [rest=0|1] [view=0|1|2] [water=0|1] [hold=<ms>] [moving=0|1] [check=<n>] [piece=] [guess=0|1] [lists=0|1] [fast=0|1]; hitches [clear|threshold <ms>] [top=] [list=]; sweep; shaders reload [march=<spv>] [walk=<spv>] [light=<spv>] [shade=<spv>] [composite=<spv>] [cdc=<spv>] [far=<spv>] [brick=<spv>] [nlc=<spv>] [smoke_layer=<spv>] [bolt=<spv>] [sky=<spv>] [sky_taa=<spv>] [sky_lite=<spv>] [wg=<X>x<Y>]; lightning [spawn kind= dist_km= az= ...|check [off]|rebuild|ground [level=] [line=] [point=] [rain=]|light [side=] [single=] [src_m=] [level=] [ncap=] [e_side=] [e_single=] [e_skin_m=] [e_level=] [e_od=] [e_od_light=] [e_view=]|color [gain=] [core=r,g,b] [sheath=r,g,b] [sheath_share=] [sheath_order=] [sheath_leader=] [sheath_m=] [sheath_taper=] [glow=r,g,b] [glow_share=] [wet=r,g,b] [wet_share=] [wet_wide=] [wet_floor=] [wet_gain=] [air=r,g,b] [cloud=r,g,b] [reset=1] [knock=<bits>]|stats on|off|reset|[name]|goto id=|t= [at=] [sync=1]|map [minutes=5] [range=] [rows=] [open=1] [strikes=0|1] [clear=1]] | lightning thunder log on|off|clear | state [name] | save <name> | load <file> | sim [name] [dt_ms=] [seconds=] [speed=] [hold_at=] [hold_s=] [jitter=]; eclipse solar|lunar; skyevents [state]|events|list <kind>|watch <solar|lunar|conjunction|occultation|moonglint|meteors|comet|supernova|cme|cometstorm|row|special <0-3>|aurora [t=]> [n=]|spaceweather; stars [state]|find <name>|select <name>|skymag [az= el=]; sensor [state]|list|use <id> [mode=window|binned] [bin=] [dx= dy=] [filter=<B|V|R|I|L|g|r|ha|oiii|sii|none>]|point [az= alt=|ra= dec=|sat=<i>|best lead=<s>] [roll=]|set [track=fixed|altaz|equatorial|sat] [sat=] [t=] [substep=] [seeing=] [extinction=] [sky=<mag>|model] [stars= planets= sats= bg= nebulae=] [underlay=] [satlimit=] [accum=auto|compute] [filter=] [scene= scenemw=counts|panorama|0|1 scenezod= occlude=0|1] [scenesplit=auto|0|1] [sceneframes=] [sceneage=<s>] [city=0|1] [mirror=0|1]|star ra= dec= mag=|maglim=<offset> [bv=]|star here mag=|maglim=|star clear|expose [t=] [live=1] [wait=1]|stats [x= y=|ra= dec=] [r=]|sats [n=]|dump [file=]|png [file=] [black= white= beta=]|stretch [auto] [black= white= beta=] [linked=0|1] [neutral=0|1]|view on|off|clear|off|psf [model=pupil|gaussian] [defocus=<waves>] [focus_um=] [mask=none|bahtinov|instrument] [maskrot=] [period=] [vanes=<n>|instrument] [vanewidth=] [vanerot=] [blades=<n>|instrument] [bladerot=] [floor=<sigma>] [budget=] [far=0|1] [wing=0|1] [smooth=0|1] [grid=] [reset=1] [ee=<r_px,..> [phase=<fx>,<fy>] [band=<i>]]; sensorscene [state]|render [id=<instrument>|fw= fh=] [az= alt= roll=] [g=<pre-gain>|auto] [gains=physical|eye] [bg= mw= zod=0|1] [airglow=0|1] [frames=]|probe [x= y=|az= alt=] [r=] [id=]|dump [file=]|png [file=] [black= white= beta=]|off; sensor cam [state]|on|off|set [seed= bias= hot= hotrate= shot= read= combine=mean|sigclip|live kappa= align=sky|sensor save= budget= starlimit=]|seq n= [t=] [gap=] [live=1] [wait=0] [save=]|stop|wait|recombine [combine=] [kappa=]|view electrons|raw|stack|rejected|live|live_rejected|export|stats [what=] [x= y= w= h=]|png [what=] [file=] [black= white= beta= linked=0|1]|bench [w= h=]|display [mode=camera|auto|manual|default] [black= mid= white=]|hist [bins=1]|save [fmt=png|jpg] [path=]; sensor sky [deep= fill= dso=0|1] [frac=<f>] [cap=<n>] [once=0|1] [path=0|1] [pathtol=<px>] [pathsig=<f>]|sky stars [file=]|sky objects|sky reload [dir=]; sensor nebula [on|off|list] [underlay=0|1] [nodes=0|1] [feather=<f>] [cache=<MB>] [flush=1]; moonbase [state]|windows [days=] [limit=] [jitter=]|base <i> [lean=] [jitter=]; meteors [state]|count [minutes=] [lm=] [shower=]|force [kind=meteor|fireball|bolide] [shower=] [mag=] [az=] [el=] [v=] [delay=]|go [shower=]; comets [state]|list [days=]|watch [k|great] [days=] [sun_max=] [orbit=1]; aurora [next <kp>|substorm|kp <v>|auto]; missions [state]|go <i|twilight|crew|fury|fury_night> [watch=1]|reflectors [row=<i>]|mitigation [focus=starmind|reflect]|watch <k>|watch ev=<i>|tab <name>; weather [state]|radar [range=50|150|400] [clouds=] [labels=] [loop=]|go <k> [list=near|world]|watch <k>|cyclones [basin=]|cyclone <name> [go=near|orbit|eye|landfall] [watch=1] [milestone=]|tab <name>; launch [state]|list [hours=]|next [when=any|twilight|day|night]|look [stage=]|select [kind=] [member=] [easing=1]|reentry|vent|ship|check|padstats [hours=]|range [hours=] [tracks=] [vehicle=] [file=]; deploy [state]|stats [from=] [to=] [step=]; bookmark add [name] [id=] [scale=] [paused=]|go <n>|update <n>|rename <n> <name>|delete <n>|restore|list; pad <a|b|x|y|start|view|up|down|left|right|...> [x= y=]; fps on|off|state; mouse move dx= dy= [frames=] | mouse click left|right [x= y=] | mouse scroll dy= | mouse aim <Id>[:i] [tol=] [frames=]; hints on|off|reset|state|set <gate> [0|1]|force <n>|gap [s=] [pad=0|1]; events list|state|on|off|fire <id> [total=0|1]|ack [choice=1|2|3] [soft=1]; debugview <off|normals|detail|steps|albedo|shadow|rough|elevzebra|distzebra|oceanrefl..|cloudairsplit..|mwskymag>; ui show|hide|scale <x> [auto=0|1] [dpi=<x>]|open <win> [tab=]|close <win|all>|click <Id>[:i]|hover <Id>[:i]|off|type <text>|key <name>|scroll <Id>[:i] <px|+px>|dump [name]|phone <menu|places|time|view|constellations|selection|peek|half|full|close|show|hide|fly|nofly|back>; cine new|name|shot|key|play|export|preview <file> [shot=] [scale=] [fps=]|save|load|state|stop; "
+    "state [name]; probe <x> <y>; perf [frames=N] [name=]; gpu time|passes [frames=N] [turn=<deg/s>] [quiet=1]|old <stream.news.clock>|none|stand [groups=] [times=] [then=busy|lost]|skip <shader,...|none>|overlap on|off|align on|off|pieces <n>|shadows <s>|cool auto|0|1|flight on|off|lamps on|off|check|models <m> [shadowed=] [window=0|1] [keep=0|1] [glints=window|whole|off|check]|slots on|off|stay|move|list [w=] [h=]|short [on|off] [bound=0|1] [rest=0|1] [view=0|1|2] [merge=0|1] [high=0|1] [lit=0|1] [water=0|1] [hold=<ms>] [moving=0|1] [check=<n>] [piece=] [guess=0|1] [lists=0|1] [fast=0|1]; hitches [clear|threshold <ms>] [top=] [list=]; sweep; shaders reload [march=<spv>] [walk=<spv>] [light=<spv>] [shade=<spv>] [composite=<spv>] [cdc=<spv>] [far=<spv>] [brick=<spv>] [nlc=<spv>] [smoke_layer=<spv>] [bolt=<spv>] [sky=<spv>] [sky_taa=<spv>] [sky_lite=<spv>] [wg=<X>x<Y>]; lightning [spawn kind= dist_km= az= ...|check [off]|rebuild|ground [level=] [line=] [point=] [rain=]|light [side=] [single=] [src_m=] [level=] [ncap=] [e_side=] [e_single=] [e_skin_m=] [e_level=] [e_od=] [e_od_light=] [e_view=]|color [gain=] [core=r,g,b] [sheath=r,g,b] [sheath_share=] [sheath_order=] [sheath_leader=] [sheath_m=] [sheath_taper=] [glow=r,g,b] [glow_share=] [wet=r,g,b] [wet_share=] [wet_wide=] [wet_floor=] [wet_gain=] [air=r,g,b] [cloud=r,g,b] [reset=1] [knock=<bits>]|stats on|off|reset|[name]|goto id=|t= [at=] [sync=1]|map [minutes=5] [range=] [rows=] [open=1] [strikes=0|1] [clear=1]] | lightning thunder log on|off|clear | state [name] | save <name> | load <file> | sim [name] [dt_ms=] [seconds=] [speed=] [hold_at=] [hold_s=] [jitter=]; eclipse solar|lunar; skyevents [state]|events|list <kind>|watch <solar|lunar|conjunction|occultation|moonglint|meteors|comet|supernova|cme|cometstorm|row|special <0-3>|aurora [t=]> [n=]|spaceweather; stars [state]|find <name>|select <name>|skymag [az= el=]; sensor [state]|list|use <id> [mode=window|binned] [bin=] [dx= dy=] [filter=<B|V|R|I|L|g|r|ha|oiii|sii|none>]|point [az= alt=|ra= dec=|sat=<i>|best lead=<s>] [roll=]|set [track=fixed|altaz|equatorial|sat] [sat=] [t=] [substep=] [seeing=] [extinction=] [sky=<mag>|model] [stars= planets= sats= bg= nebulae=] [underlay=] [satlimit=] [accum=auto|compute] [filter=] [scene= scenemw=counts|panorama|0|1 scenezod= occlude=0|1] [scenesplit=auto|0|1] [sceneframes=] [sceneage=<s>] [city=0|1] [mirror=0|1]|star ra= dec= mag=|maglim=<offset> [bv=]|star here mag=|maglim=|star clear|expose [t=] [live=1] [wait=1]|stats [x= y=|ra= dec=] [r=]|sats [n=]|dump [file=]|png [file=] [black= white= beta=]|stretch [auto] [black= white= beta=] [linked=0|1] [neutral=0|1]|view on|off|clear|off|psf [model=pupil|gaussian] [defocus=<waves>] [focus_um=] [mask=none|bahtinov|instrument] [maskrot=] [period=] [vanes=<n>|instrument] [vanewidth=] [vanerot=] [blades=<n>|instrument] [bladerot=] [floor=<sigma>] [budget=] [far=0|1] [wing=0|1] [smooth=0|1] [grid=] [reset=1] [ee=<r_px,..> [phase=<fx>,<fy>] [band=<i>]]; sensorscene [state]|render [id=<instrument>|fw= fh=] [az= alt= roll=] [g=<pre-gain>|auto] [gains=physical|eye] [bg= mw= zod=0|1] [airglow=0|1] [frames=]|probe [x= y=|az= alt=] [r=] [id=]|dump [file=]|png [file=] [black= white= beta=]|off; sensor cam [state]|on|off|set [seed= bias= hot= hotrate= shot= read= combine=mean|sigclip|live kappa= align=sky|sensor save= budget= starlimit=]|seq n= [t=] [gap=] [live=1] [wait=0] [save=]|stop|wait|recombine [combine=] [kappa=]|view electrons|raw|stack|rejected|live|live_rejected|export|stats [what=] [x= y= w= h=]|png [what=] [file=] [black= white= beta= linked=0|1]|bench [w= h=]|display [mode=camera|auto|manual|default] [black= mid= white=]|hist [bins=1]|save [fmt=png|jpg] [path=]; sensor sky [deep= fill= dso=0|1] [frac=<f>] [cap=<n>] [once=0|1] [path=0|1] [pathtol=<px>] [pathsig=<f>]|sky stars [file=]|sky objects|sky reload [dir=]; sensor nebula [on|off|list] [underlay=0|1] [nodes=0|1] [feather=<f>] [cache=<MB>] [flush=1]; moonbase [state]|windows [days=] [limit=] [jitter=]|base <i> [lean=] [jitter=]; meteors [state]|count [minutes=] [lm=] [shower=]|force [kind=meteor|fireball|bolide] [shower=] [mag=] [az=] [el=] [v=] [delay=]|go [shower=]; comets [state]|list [days=]|watch [k|great] [days=] [sun_max=] [orbit=1]; aurora [next <kp>|substorm|kp <v>|auto]; missions [state]|go <i|twilight|crew|fury|fury_night> [watch=1]|reflectors [row=<i>]|mitigation [focus=starmind|reflect]|watch <k>|watch ev=<i>|tab <name>; weather [state]|radar [range=50|150|400] [clouds=] [labels=] [loop=]|go <k> [list=near|world]|watch <k>|cyclones [basin=]|cyclone <name> [go=near|orbit|eye|landfall] [watch=1] [milestone=]|tab <name>; launch [state]|list [hours=]|next [when=any|twilight|day|night]|look [stage=]|select [kind=] [member=] [easing=1]|reentry|vent|ship|check|padstats [hours=]|range [hours=] [tracks=] [vehicle=] [file=]; deploy [state]|stats [from=] [to=] [step=]; bookmark add [name] [id=] [scale=] [paused=]|go <n>|update <n>|rename <n> <name>|delete <n>|restore|list; pad <a|b|x|y|start|view|up|down|left|right|...> [x= y=]; fps on|off|state; mouse move dx= dy= [frames=] | mouse click left|right [x= y=] | mouse scroll dy= | mouse aim <Id>[:i] [tol=] [frames=]; hints on|off|reset|state|set <gate> [0|1]|force <n>|gap [s=] [pad=0|1]; events list|state|on|off|fire <id> [total=0|1]|ack [choice=1|2|3] [soft=1]; debugview <off|normals|detail|steps|albedo|shadow|rough|elevzebra|distzebra|oceanrefl..|cloudairsplit..|mwskymag>; ui show|hide|scale <x> [auto=0|1] [dpi=<x>]|open <win> [tab=]|close <win|all>|click <Id>[:i]|hover <Id>[:i]|off|type <text>|key <name>|scroll <Id>[:i] <px|+px>|dump [name]|phone <menu|places|time|view|constellations|selection|peek|half|full|close|show|hide|fly|nofly|back>; cine new|name|shot|key|play|export|preview <file> [shot=] [scale=] [fps=]|save|load|state|stop; "
     "sensor set fnum=<N>|wide (a camera lens's stop); sensor set sunflare=0|1 (the Sun's flare for the instrument); sensor set solar=nd5|nd3.8|none (a solar filter on any instrument); sensor set track=sun [sunoff=<right>,<up> arcsec] (the disc centred, its axis up); sensor video [state]|start [mode=trails|lapse|realtime source=sensor|eye t= gap= subs= tail= stack=lighten|add speed= frames= seconds= fps= size=WxH iso= skye=r,g,b white= levels=night|asshot|auto|manual sky= gain= neutral= grain= scene= settle= mono= samples= eyegain= kbps= seed= out= keeptime= keep= wait=0]|set ...|wait|stop; sensor live [on|off]; sensor meter [mode=average|centre|highlight] [comp=<EV>] [auto=0|1] [frames=] [every=<s>] [read=0] [apply=1] [shoot=1 [n=] [gap=] [live=1] [wait=0] [check=1] [png=<name>]]; "
     "touch tap|press x= y= | drag|flick|pan2 x0= y0= x1= y1= | pinch x= y= d0= d1= | twist x= y= d= deg= [s=] | gyro on|off | tilt alpha= beta= gamma= [screen=] [north=0] | tilt off | move [x=] [y=] [climb=] [boost=] | check | state (phone mode; CSS pixels); "
     "window <W>x<H>; path clear|key <t> ...|goto <t>|play [fps=] [record=] [frames=] [video=]; video start [name] [fps=] [scale=] [ui=on] [forced=on] [sound=all|ambience|off]|stop|state; overlay text|label|clear ...; "
@@ -709,6 +710,9 @@ json SatelliteSim::harnessStateJson()
                        {"rest_check", {phoneCheck_.frames, phoneCheck_.seen, phoneCheck_.over[0], phoneCheck_.over[1], phoneCheck_.over[2], phoneCheck_.most, phoneCheck_.mostRange / 1000.0,
                                        phoneCheck_.mostR, phoneCheck_.mostSat, ctx_ ? pxScale() * 1080.0f / (float)std::max(1u, std::min(ctx_->swapExtent.width, ctx_->swapExtent.height)) : 0.0f,
                                        phoneCheck_.out[0], phoneCheck_.out[1], phoneCheck_.out[2], phoneCheck_.outExt}},
+                       // the draws over the lit ones: records gone over (0: the whole list), lit ones that came back, lists longer than was drawn (0!), by how much at most
+                       {"lit_list", {phoneList_.shown, phoneList_.litNow, phoneList_.litCut, phoneList_.litLeft}},
+                       {"listed", phoneList_.now},
                        {"near_list", {phoneNear_.use, phoneNear_.back && phoneNear_.use >= 0 ? phoneNear_.back[phoneNear_.use] : 0u, phoneNear_.made, phoneNear_.atOnce}},
                        // frames with the list's length known, bounded, with the whole roster; lists looked at afterwards, those cut short (0!)
                        {"near_room", {phoneShort_.frames[0], phoneShort_.frames[1], phoneShort_.frames[2], phoneShort_.looked, phoneShort_.missed}},
@@ -8320,7 +8324,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         {
             const std::string how = lower(pos(1));
             if (how != "on" && how != "off" && !how.empty())
-                fail("gpu short: [on|off] [bound=0|1] [rest=0|1] [ground=0|1|2] [sky=0|1] [view=0|1|2] [water=0|1] [draws=0|1|2] [second=0|1|2|-1] [hold=<ms>] [piece=512|1024|2048|4096] [guess=0|1] [lists=0|1] [fast=0|1] [moving=0|1] [to=<km>] [check=<n>]");
+                fail("gpu short: [on|off] [bound=0|1] [rest=0|1] [ground=0|1|2] [sky=0|1] [view=0|1|2] [merge=0|1] [high=0|1] [lit=0|1] [water=0|1] [draws=0|1|2] [second=0|1|2|-1] [hold=<ms>] [piece=512|1024|2048|4096] [guess=0|1] [lists=0|1] [fast=0|1] [moving=0|1] [to=<km>] [check=<n>]");
             if (!how.empty())
                 phoneShort_.on = how == "on";
             phoneShort_.bound = c.num("bound", phoneShort_.bound ? 1 : 0) != 0;
@@ -8329,8 +8333,11 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             phoneShort_.groundMost = 0;
             phoneSkyShort_ = c.num("sky", phoneSkyShort_ ? 1 : 0) != 0;
             phoneView_.on = std::clamp((int)c.num("view", phoneView_.on), 0, 2);
+            phoneView_.merge = c.num("merge", phoneView_.merge ? 1 : 0) != 0, phoneView_.high = c.num("high", phoneView_.high ? 1 : 0) != 0;
+            phoneShort_.lit = c.num("lit", phoneShort_.lit ? 1 : 0) != 0, phoneList_.litCut = phoneList_.litLeft = 0;
             phoneView_.wet = c.num("water", phoneView_.wet ? 1 : 0) != 0;
             phoneView_.made = phoneView_.frames[0] = phoneView_.frames[1] = 0;
+            phoneView_.rest = 0, phoneView_.use = phoneView_.build = -1;
             phoneShort_.piece = std::clamp((uint32_t)c.num("piece", phoneShort_.piece), 512u, 4096u) / 512u * 512u;
             phoneShort_.guess = c.num("guess", phoneShort_.guess ? 1 : 0) != 0, phoneShort_.guessed = 0;
             phoneShort_.lists = c.num("lists", phoneShort_.lists ? 1 : 0) != 0;
@@ -8350,6 +8357,85 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             phoneWater_.most = {}, phoneWater_.cut = phoneWater_.over = 0;
             satOrbitCacheFrames = 0;
             r["message"] = "gpu: short " + how;
+            return Status::Done;
+        }
+        if (sub == "list") // what is in the last visible list, on a screen `w` x `h` with this view's field (a PC: it waits for the graphics card)
+        {
+            VulkanContext &ctx = *ctx_;
+            vkDeviceWaitIdle(ctx.device);
+            const auto readBack = [&](VkBuffer from, VkDeviceSize at, size_t bytes) {
+                std::vector<uint8_t> out(bytes);
+                if (bytes == 0)
+                    return out;
+                VkBuffer buf = VK_NULL_HANDLE;
+                VmaAllocation mem = VK_NULL_HANDLE;
+                ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, buf, mem);
+                VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+                const VkBufferCopy part{at, 0, bytes};
+                vkCmdCopyBuffer(cmd, from, buf, 1, &part);
+                ctx.endOneTimeCommands(cmd);
+                void *p = nullptr;
+                vmaMapMem(ctx.device, mem, 0, VK_WHOLE_SIZE, 0, &p);
+                std::memcpy(out.data(), p, bytes);
+                vmaUnmapMem(ctx.device, mem);
+                ctx.deferDestroy(buf, mem);
+                return out;
+            };
+            // (header and records of the same frame, the last one)
+            const std::vector<uint8_t> headBytes = readBack(satListBuf, 0, sizeof(GpuSatListHeader));
+            const GpuSatListHeader &head = *reinterpret_cast<const GpuSatListHeader *>(headBytes.data());
+            const uint32_t count = std::min(head.count, visibleCapacity());
+            const std::vector<uint8_t> all = readBack(satVisibleBuf, 0, (size_t)count * sizeof(GpuSatVisible));
+            const GpuSatVisible *s = reinterpret_cast<const GpuSatVisible *>(all.data());
+            if (const std::string file = c.str("file", ""); !file.empty())
+            { // the lit ones: satellite (u32), record
+                const std::vector<uint8_t> which = readBack(satVisibleIdxBuf, 0, (size_t)count * 4u);
+                std::error_code ec;
+                std::filesystem::create_directories(harnessRunner_->runDir() + "/captures", ec);
+                std::ofstream f(harnessRunner_->runDir() + "/captures/" + file, std::ios::binary);
+                for (uint32_t i = 0; i < count; ++i)
+                    if (std::max(s[i].flareIntensity, s[i].meshPx) > 0.0f)
+                        f.write(reinterpret_cast<const char *>(which.data()) + 4u * i, 4), f.write(reinterpret_cast<const char *>(s + i), sizeof(s[i]));
+            }
+            if (phoneList_.shown > 0)
+            { // are those the draws go over just the lit ones of this list?
+                const std::vector<uint8_t> some = readBack(satVisibleBuf, (VkDeviceSize)visibleCapacity() * sizeof(GpuSatVisible), (size_t)phoneList_.shown * sizeof(GpuSatVisible));
+                const GpuSatVisible *u = reinterpret_cast<const GpuSatVisible *>(some.data());
+                std::unordered_map<std::string_view, int> left;
+                const auto key = [](const GpuSatVisible &v) { return std::string_view(reinterpret_cast<const char *>(&v), sizeof(v)); };
+                uint32_t missing = 0, extra = 0;
+                for (uint32_t i = 0; i < count; ++i)
+                    if (std::max(s[i].flareIntensity, s[i].meshPx) > 0.0f)
+                        ++left[key(s[i])];
+                for (uint32_t i = 0; i < phoneList_.shown; ++i)
+                    if (std::max(u[i].flareIntensity, u[i].meshPx) > 0.0f)
+                        if (const auto it = left.find(key(u[i])); it == left.end() || it->second-- <= 0)
+                            ++extra;
+                for (const auto &e : left)
+                    missing += (uint32_t)std::max(e.second, 0);
+                r["lit_list"] = {{"shown", phoneList_.shown}, {"count", head.litCount}, {"missing", missing}, {"extra", extra}};
+            }
+            const double W = c.num("w", 1080), H = c.num("h", 2340), k = 0.5 * H / std::tan(glm::radians((double)camera.fovYDeg) * 0.5);
+            const glm::dmat3 V(glm::mat3(camera.viewMatrix()));
+            uint64_t lit = 0, bloom = 0, glare = 0, seen = 0, size = 0;
+            std::unordered_map<uint64_t, uint32_t> cells, half, alike;
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const float a = (float)(s[i].color >> 24) / 255.0f, f = std::max(s[i].flareIntensity * a, s[i].meshPx);
+                lit += s[i].flareIntensity > 0.0f, bloom += s[i].flareIntensity * a > 1.0f, glare += 0.5f * std::log2(std::max(f, 1.0f)) > glareThreshold;
+                const glm::dvec3 p = V * glm::dvec3(s[i].skyDir);
+                const double x = p.x / -p.z * k + W / 2, y = -p.y / -p.z * k + H / 2;
+                if (s[i].flareIntensity <= 0.0f || p.z >= 0.0 || x < 0 || y < 0 || x >= W || y >= H)
+                    continue;
+                const double e = std::abs(s[i].angularSize);
+                ++seen, size += (uint64_t)(e * e);
+                ++cells[(uint64_t)x << 20 | (uint64_t)y], ++half[(uint64_t)(2 * x) << 20 | (uint64_t)(2 * y)], ++alike[(uint64_t)x << 40 | (uint64_t)y << 20 | (uint64_t)e];
+            }
+            uint32_t crowd = 0;
+            for (const auto &e : cells)
+                crowd = std::max(crowd, e.second);
+            r["list"] = {{"entries", count}, {"lit", lit}, {"bloom", bloom}, {"glare", glare}, {"lit_in_picture", seen}, {"px_of_them", size}, {"pixels", cells.size()}, {"half_pixels", half.size()}, {"pixels_by_size", alike.size()}, {"most_in_one", crowd}};
+            r["message"] = "gpu: list " + r["list"].dump();
             return Status::Done;
         }
         if (sub == "lamps") // (a phone's, with SATLIGHTSIM_PHONE here too: the city lamps' cells, only those under the picture, or the whole lattice)

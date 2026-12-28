@@ -35,6 +35,10 @@ layout(set = 0, binding = 10) readonly buffer SatListBuf {
     uint listCount;
     uint dispatchX, dispatchY, dispatchZ;
     uint drawVertexCount, drawInstanceCount, drawFirstVertex, drawFirstInstance;
+#ifdef PHONE_PIECES
+    uint between[5016];
+    uint litCount, litBase, litRoom, litOn;   // those with light in them once more, for the draws (SatelliteSim::phoneLit)
+#endif
 };
 
 #ifdef PHONE_PIECES    // a phone's dispatch of some of the groups: falloff is its first thread (SatelliteSim::phoneRest)
@@ -66,8 +70,15 @@ void main()
     const uint stride = 256u * 64u;
     uint n = drawVertexCount;
     float tanHalfFov = tan(gpc.fovYRad * 0.5);
+#ifdef PHONE_PIECES
+    uint from = 0u;
+    if (litOn != 0u) n = min(litCount, litRoom), from = litBase;
+    for (uint k = THREAD; k < n; k += stride) {
+        SatVisible sat = satellites[from + k];
+#else
     for (uint k = THREAD; k < n; k += stride) {
         SatVisible sat = satellites[k];
+#endif
         // glare.vert's response, threshold and projection (respecting bloomGlareKeep in sat.color.a).
         float bgKeep = unpackUnorm4x8(sat.color).a;
         float b = glareLogB(max(sat.flareIntensity * bgKeep, sat.glareFlare));

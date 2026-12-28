@@ -709,6 +709,8 @@ struct GpuSatListHeader
     uint32_t nearSat[128];     // satellite index
     glm::vec4 nearRel[128];    // xyz: satellite - eye, ECI, metres
     uint32_t listEnd[2], capped, cappedAt; // a phone's (phone_list_tail.comp): where this list and the last one end, by turns; ends past the list's room, the last such
+    uint32_t litCount, litBase, litRoom, litOn; // a phone's (SatelliteSim::phoneLit): the records with light in them, once more
+                       // behind the list's room: how many, from where, for how many there is room, do glare_cluster and the draws go over them alone
 };
 static constexpr int kMaxNearCand = 256;  // = sat_orbit.comp NEAR_CAND_MAX
 static constexpr int kMaxNearExact = 128; // = sat_orbit.comp NEAR_EXACT_MAX
@@ -5229,6 +5231,9 @@ private:
     uint32_t poolIdx0() const { return activeSatCount + kLaunchCap; }
     uint32_t launchSlotsShared() const;
     uint32_t launchGpuTop_ = kLaunchCap;  // of those, the ones below which every record that is sent stands (launchUpdate)
+    // Behind the visible list a phone has the lit ones once more (phoneLit).
+    static constexpr uint32_t kLitRoom = 262144;
+    uint32_t visibleRecords() const; // satVisibleBuf's: visibleCapacity() and that
     uint32_t visibleCapacity() const { return std::max<uint32_t>(activeSatCount, 1u) + kLaunchCap + kPoolCap + kCitySpriteMax; }
     uint32_t kLaunchWord0 = 0;            // first launch-record word
     uint32_t kesslerBufGen = 0;           // bumped whenever kesslerBuf is (re)created (the launch records are re-sent)
@@ -5704,6 +5709,16 @@ private:
         uint32_t frames = 0, stopped[12] = {}; // since `gpu short`: frames, and those each bit stopped
         uint32_t lineFrames = 0, lineRested = 0; // since the last line of the log
     } phoneRes_;
+    // What keeps the satellites from resting with the clock and the eye still: each input of recordCompute's hash by the line that hashes it.
+    struct PhoneRestNote
+    {
+        struct Input { uint64_t h = 0; int line = 0; uint32_t bytes = 0, changed = 0; };
+        std::vector<Input> in;
+        size_t at = 0;               // the next one of this frame
+        uint32_t frames = 0;         // in a row without a rest
+        double said = -1.0e9;        // s, wall clock
+    } phoneRestNote_;
+    void phoneRestSay(bool still, bool base);
     double phoneSatRoom() const;
     int phoneRestMost(double simDt, float pixel) const;
     double phoneSatWay(double simDt) const;
@@ -6092,7 +6107,9 @@ private:
     } phoneNear_;
     // Of the near list the satellites that can come into the picture (sat_view.comp), two lists again: one in use, one whose length is on
     // its way back. A list holds while the view has turned, and eye and satellites have moved, less than the room it was made with.
-    static constexpr uint32_t kViewCap = 300000;      // satellites in a list (more: the near list, as without)
+    // Above PhoneShort::listsTo, where there is no near list, they are lists of the whole roster, asked in a few pieces every ten seconds or so.
+    // Of a formation that is one point at every width and distance the list is good for only the first member is in it (`gpu short merge=0`: all).
+    static constexpr uint32_t kViewCap = 520000;      // = sat_view.comp's CAP: satellites in a list (more: the near list, as without)
     static constexpr uint32_t kViewLeast = 16384;     // a near list shorter than this is not worth it
     struct PhoneView
     {
@@ -6107,6 +6124,8 @@ private:
             int keep[2] = {-1, -1};          // the selected, the followed satellite
             glm::vec2 water{0.0f};           // phoneViewWater's it was made for
             uint32_t made = 0;               // its number
+            bool all = false;                // made from the whole roster, no near list
+            float pixel = 0.0f;              // rad a pixel it is good down to; 0: with every member of a formation
         } list[2];
         int use = -1, build = -1;
         int last = -1;                   // the list the visible list was made from, -1 = a wider one
@@ -6120,6 +6139,8 @@ private:
         bool cull = false, culled = false; // sat_orbit.comp leaves out what is outside the picture itself: this frame, the last with the pass
         glm::vec3 cullSide[4] = {};        // that one's sides
         glm::vec2 water{0.0f}, cullWater{0.0f}; // phoneViewWater: this frame, the last with the pass
+        float pixel = 0.0f;                // rad a pixel has in this frame where formations are left to their first member, else 0
+        bool merge = true, high = true;    // `gpu short merge=`, `high=`: that; lists of the whole roster high up
         bool wet = true;                   // `gpu short water=`: 0 = no lists where water mirrors satellites, as before
     } phoneView_;
     bool phoneViewMay() const;
@@ -6181,6 +6202,7 @@ private:
         uint32_t frames[3] = {};            // with the length known, bounded, the whole roster
         uint32_t records[3] = {};           // launch records, the models' own, Kessler's that the last pass took besides the list
         uint32_t looked = 0, missed = 0;    // lists whose length came back later, those longer than what was worked through (must be 0)
+        bool lit = true;                    // `gpu short lit=0`: points, bloom and glare over the whole visible list, as they were
         bool rest = true;                   // the passes behind them too (phoneRest): SATLIGHTSIM_REST_SHORT=0, `gpu short rest=0`: together, as they were
         uint32_t cityPieces = 0, glarePieces = 0, waterPieces = 0; // of the last frame
         uint32_t statsPieces = 0, rebakePieces = 0; // of the last frame with some, of the last rebake
@@ -6259,7 +6281,8 @@ private:
         float turned[8] = {};               // rad, in each of the last frames with the pass
         bool turning = false;               // enough for more than an eighth to come in before a length is back
         glm::dvec3 eye{0.0};
-        struct Asked { uint64_t frame = 0; uint32_t groups[2] = {}, drawn = 0, guess = 0; glm::vec2 lit{1000.0f}; } asked[8]; // of 256, a piece of glare_cluster and of water_points
+        struct Asked { uint64_t frame = 0; uint32_t groups[2] = {}, drawn = 0, guess = 0; glm::vec2 lit{1000.0f}; uint32_t shown = 0; } asked[8]; // of 256, a piece of glare_cluster and of water_points
+        uint64_t answered = 0;              // the last of them whose length came back
         uint32_t walked[2] = {};            // the most entries one of them walked, by the length that came back for its own frame
         uint32_t longest = 0;
         // The draws over the list (sat_point, flare_source, glare): direct, of kDrawWalk records at most, as far as it can go. Behind its end
@@ -6275,6 +6298,7 @@ private:
         // What they say about the next one holds as long as nothing but the clock moves, and that evenly (phoneListTrust):
         int doubt = 0;                      // frames still to go by the longest there can be
         bool leapt = false;                 // the clock did, in this frame
+        bool other = false;                 // another roster or other constellations than in the last
         double t = 0.0, step = 0.0;         // the clock at the last pass, and its step then
         glm::mat3 look{1.0f};               // the view (ENU), its width, the eye (ECEF, m), the settings' hash then
         float fov = 0.0f;
@@ -6287,6 +6311,10 @@ private:
         int steady = 0;                     // frames of a clock too fast for lists that last, all from one place
         uint32_t expect = 0;                // about how long it is now, some room added; 0: nothing to go by
         uint32_t now = 0;                   // the length that came back last (visibleCount is the whole roster between updatePositions and the pass)
+        // The lit ones (phoneLit): what the draws go over, 0 = the list itself; the lengths that came back; frames until they say something.
+        uint32_t shown = 0, litNow = 0, litOnes[8] = {}, litCut = 0, litLeft = 0;
+        int litAll = 6;
+        bool litWide = false;            // more than half of the room is in use: the list itself, until they are fewer
         uint32_t turn = 0;
         VkBuffer of = VK_NULL_HANDLE;       // the list's buffer the ends are of
         VkPipeline tail = VK_NULL_HANDLE;
@@ -6312,6 +6340,7 @@ private:
     static constexpr uint32_t kDrawWalk = 65536, kTailWalk = 131072; // (the tail's: as many as a piece of sat_near, timed on the S22)
     void createPhoneListTail(VulkanContext &ctx);
     void phoneListTail(VkCommandBuffer cmd, VulkanContext &ctx);
+    void phoneLit(VkCommandBuffer cmd);
     void phoneListDraw(VkCommandBuffer cmd, bool cuts);
     bool phoneRestShows(double simDt, float pixel, bool stands);
     void phoneListTrust(double t);
@@ -6563,6 +6592,10 @@ private:
     uint32_t satOrbitCacheFrames = 0;
     bool satOrbitSkippedLast = false; // as often in a row as may be (one frame, on a phone high up more)
     int satOrbitSkips_ = 0;
+    uint64_t satOrbitLastEased_ = 0;     // a phone's: phoneGateStep's when the list was made
+    std::vector<float> phoneGateWas_;    // the naked-eye gate as it was at the last step of phoneGateStep
+    uint32_t phoneGateSteps_ = 0;
+    uint32_t phoneGateStep(float cluster); // one more each time a value of the gate (skyGateGrid_, skyGateLimMag_, SatOrbitPC::gateClusterRad) has moved by 0.3%
     bool sceneDepthHoldsNoSurface = true;             // sceneDepthImg/QImg hold kNoSurfaceT (created so; knockout 1024)
     uint64_t sceneDepthHoldHash = 0;                  // still-camera hash for true-surface raster depth hold
     bool sceneDepthHoldValid = false;
