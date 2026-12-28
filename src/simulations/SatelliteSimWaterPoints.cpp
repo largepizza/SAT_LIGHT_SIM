@@ -35,7 +35,7 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
     ctx.createBuffer(16 + (VkDeviceSize)kMaxCityMirror * 32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cityMirrorBuf, cityMirrorMem);
 
-    VkDescriptorSetLayoutBinding b[8] = {};
+    VkDescriptorSetLayoutBinding b[9] = {};
     b[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     b[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     b[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
@@ -45,10 +45,11 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     b[6] = {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     b[7] = {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-    li.bindingCount = 8;
+    b[8] = {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}; // (a phone's waves: phone_sea.glsl)
+    li.bindingCount = phone::active() ? 9 : 8;
     li.pBindings = b;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &waterPointsLayout);
-    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 3;
     pi.pPoolSizes = ps;
@@ -77,6 +78,12 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
         return; // no water map: no pass
     frameSafeUpdateDescriptorSets(ctx.device, 7, w, 0, nullptr);
     writeWaterPointsLandImage(ctx.device);
+    if (phone::active())
+    {
+        const VkDescriptorImageInfo sea = phoneSeaImage(ctx);
+        const VkWriteDescriptorSet ws{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, waterPointsSet, 8, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &sea, nullptr, nullptr};
+        frameSafeUpdateDescriptorSets(ctx.device, 1, &ws, 0, nullptr);
+    }
 
     // Set 0 = descSet (the satellite list, the clouds, the scene depth, the point style), which follows resizes by itself.
     const VkDescriptorSetLayout sl[2] = {descLayout, waterPointsLayout};
@@ -242,9 +249,10 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
         const double now = (double)simDayJ2000 * 86400.0 + simSecInDay;
         const double dSim = std::abs(now - waterPointsLast_);
         waterPointsLast_ = now;
-        waterPointsClock_ = std::fmod(waterPointsClock_ + std::min(dSim, 4.0 * std::clamp((double)skyTaaFrameDt, 0.0, 0.1)), 4096.0);
+        const double most = 4.0 * std::clamp((double)skyTaaFrameDt, 0.0, 0.1);
+        waterPointsClock_ = std::fmod(waterPointsClock_ + std::min(dSim, most), 4096.0);
+        pc.waveTime = phone::active() && dSim <= most ? (float)simSecInDay : (float)waterPointsClock_; // (a phone's: the clock of the waves it draws, SatelliteSim.cpp pc.pad)
     }
-    pc.waveTime = (float)waterPointsClock_;
     pc.landK = waterLandNow_;
     pc.obsECEFDir = glm::vec4(obsDir, sunDirENU.w);
     pc.s2 = waterPointsS2;
@@ -257,6 +265,12 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
     while (n < starDrawCount && n < 2048u && starInfo_[n].vmag < 4.5f)
         ++n;
     pc.nStars = n;
+    if (phone::active()) // (where the eye is in the waves' field: water_points.comp kAspect, kNStars; sat_sky.frag's periods)
+    {
+        constexpr double kY = 1200.0 / 0.056, kX = kY / 0.75;
+        pc.aspect = (float)(cityOffsetEastM - kX * std::floor(cityOffsetEastM / kX));
+        pc.nStars |= std::min((uint32_t)((cityOffsetNorthM / kY - std::floor(cityOffsetNorthM / kY)) * 1048576.0), 1048575u) << 12;
+    }
     pc.nPlanets = showPlanets ? (uint32_t)kPlanetCount : 0u;
 
     const uint32_t head[8] = {0, 1, 0, 0, 0, 0, 0, 0};

@@ -7030,6 +7030,10 @@ private:
     VkImage noiseTex = VK_NULL_HANDLE;
     VmaAllocation noiseTexMem = VK_NULL_HANDLE;
     VkImageView noiseTexView = VK_NULL_HANDLE;
+    struct { VkImage img = VK_NULL_HANDLE; VmaAllocation mem = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; VkSampler sampler = VK_NULL_HANDLE; bool bound = false; } phoneSea_; // SatelliteSimPhoneSea.cpp
+    VkDescriptorImageInfo phoneSeaImage(VulkanContext &ctx);
+    void phoneSeaBind(VulkanContext &ctx);
+    void phoneSeaDestroy(VkDevice device);
     VkSampler noiseSampler = VK_NULL_HANDLE;
     // Moon texture (binding 2): near-side face disc image for surface detail.
     VkImage moonTex = VK_NULL_HANDLE;

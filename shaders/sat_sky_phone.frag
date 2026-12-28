@@ -18,6 +18,7 @@
 // -DTD_CLIPMAP -DTD_STREAM: with the terrain's textures (CMakeLists.txt); without them a smooth Earth in the maps' colours.
 
 #include "common.glsl"
+#define SHELTER_LOD (log2(float(textureSize(specTex, 0).x)) - 10.5)   // 2.5 on the full map
 #include "terrain.glsl"
 #include "terrain_geom.glsl"
 #include "depth.glsl"
@@ -37,6 +38,7 @@ layout(set = 0, binding = 9, std140) uniform CloudParamsPhone {
     layout(offset = 640)   float terrainShadowStrength;
     layout(offset = 696)   float cityLightsStrength;
     layout(offset = 708)   float exposureScale;
+    layout(offset = 736)   vec4  oceanState;    // xy = the eye in the waves' field (m, wrapped), z = the sea state
     layout(offset = 768)   vec4  taaJitter;     // xy = the jitter (pixels), z = the orbit's grade
     layout(offset = 784)   vec4  moonCenter;    // w = the Moon's drawn angular radius
     layout(offset = 800)   vec4  moonMisc;      // w = its distance (km)
@@ -57,6 +59,9 @@ layout(set = 0, binding = 5)  uniform sampler2D earthElevTex;
 layout(set = 0, binding = 6)  uniform sampler2D earthSpecTex;
 layout(set = 0, binding = 10) uniform sampler2D cloudTargetA;   // rgb = the aurora, the airglow's patches, the beams (cloud_march.comp)
 layout(set = 0, binding = 13) uniform sampler2D milkyWayTex;
+#ifndef PHONE_REFL
+layout(set = 0, binding = 14) uniform sampler2D seaTileTex;     // one octave of the waves (phone_sea.glsl)
+#endif
 layout(set = 0, binding = 15) uniform sampler2D potatoTex;      // potato_sky.comp's table
 layout(set = 0, binding = 19) uniform sampler2D sceneDepthTex;  // half size: x = the distance, y = the Sun's shadow
 layout(set = 0, binding = 26, std430) readonly buffer TerrainFrame { vec4 terrainFrame; };   // x = the ground under the eye
@@ -260,6 +265,10 @@ vec3 starsAt(vec3 e)
 }
 #endif
 
+#ifndef PHONE_REFL
+#include "phone_sea.glsl"
+#endif
+
 // The mirrors' light in the water, and their path on it (sat_sky.frag: the lobe of its waves).
 vec3 poolOnWater(vec3 pool, vec3 poolE, vec3 n, vec3 dir, vec3 toMirror)
 {
@@ -324,11 +333,12 @@ void main()
 #endif
     vec3 q = eye + t * dir;
     vec2 uv = vec2(0.0);
-    float spec = 0.0;
+    float spec = 0.0, waterG = 0.0;
     if (t > 0.0) {
         uv = tdUV(q, enuX, enuY, enuZ);
         vec2 wm = textureLod(earthSpecTex, uv, 0.0).rg;
         spec = wm.r;
+        waterG = wm.g;
         bool  water = spec > 0.5;
         if (!water) landK = 1.0;
 #ifdef TD_CLIPMAP
@@ -427,11 +437,56 @@ void main()
             wP  = vec2(dot(wP, wd), 0.5 * dot(wP, wc));
             vec2  wN = potatoWave(mix(textureLod(noiseTex, wP * s0, 0.0), textureLod(noiseTex, wP * (0.5 * s0), 0.0), fract(fw)));
             wN = (wd * wN.x + wc * (0.5 * wN.y)) * (kWaveSlope * exp2(-kWaveFade * fm));
+#ifdef PHONE_REFL
+            const float waveK = 0.0, colK = 0.0, calm = 1.0;
+#else
+            // Near: the desktop's waves themselves, each where it hides the ones behind it.
+            // (their slopes over a pixel as long as between its width and its length on the water: crests alternate along the view)
+            float foot = px / sqrt(sqrt(max(-dot(dir, up), 0.02)));
+            float waveK = (1.0 - smoothstep(9.0, 26.0, foot)) * (1.0 - smoothstep(3000.0, 7000.0, t)), crest = 0.0, sea = cloud.oceanState.z;
+            float offM = (spec - 0.5) * 2.0 * kShoreSdfMaxM, br = 1.0;
+            bool  lake = waterG > 15.5 / 255.0;
+            if (!lake && sunDirENU.w < 0.2 && offM < 14000.0) br = shelterBreeze(seaShelter(earthSpecTex, uv, offM), sunDirENU.w, sea);
+            float amp = phoneSeaAmp(sea, lake, offM, br, sunDirENU.w), calm = clamp(amp, 0.12, 1.0);   // (calm: a sheltered lake's small slopes, 1 the sea's)
+            wN *= sqrt(calm);
+            // Beyond the drawn waves, the same water: its faces seen lean to the eye on average and mirror a higher sky than a level sea would.
+            // From 3 .. 12 km away and 1 .. 3 km up it is the level sea of the table.
+            float colK = max(waveK, (1.0 - smoothstep(3000.0, 12000.0, t)) * (1.0 - smoothstep(1000.0, 3000.0, h)));
+            vec2  lean = normalize(dir.xy + 1e-6) * (-0.13 * colK * (1.0 - waveK) * sqrt(calm));
+            if (waveK > 0.0) {
+                float chop = phoneSeaChop(sea), down = max(-dir.z, 1e-3), tW = t;
+                float rise = amp * (1.0 - smoothstep(300.0, 1000.0, h)) * waveK;
+                vec2  sl, wo = cloud.oceanState.xy;
+                if (rise > 0.02) tW = phoneSeaTrace(dir, down, t * down, wo, pc.pad, rise, px, chop);
+                crest = amp * phoneSea(dir.xy * tW + wo, pc.pad, 5, max(foot * tW / t, 0.2), chop, sl);
+                wN = mix(wN, -sl * amp, waveK);
+                float nv = dot(vec3(wN, 1.0), -dir);           // (a face turned from the eye is one the trace went past: leaned back)
+                if (nv < 0.05) wN -= normalize(dir.xy) * ((0.05 - nv) / max(length(dir.xy), 0.1));
+            }
+#endif
             vec3  skyL = max(L.rgb - tabRow(4, mu).rgb * faceLit(mu), vec3(0.0));
             // (far, the pixel holds every slope and all the glitter; near, the noise has its share, and sparkles past white, which are not
             // drawn here, would lose theirs: the glint is weaker)
             float farK = smoothstep(0.0, 4.0, fm);
-            surf  = potatoSea(up, dir, sunN, sunL.rgb * mix(0.6, cloud.surgeInfo.z, farK), skyL, shape, mu, u, v, wN, mix(0.04, 0.075, farK));
+            surf  = potatoSea(up, dir, sunN, sunL.rgb * mix(0.6, cloud.surgeInfo.z, max(farK, colK)), skyL, shape, mu, u, v, wN, mix(0.04, 0.075, farK) * calm);
+#ifndef PHONE_REFL
+            if (colK > 0.0) {
+                // What a wave's face mirrors: the sky where the reflected ray goes, which the table holds as the flat sea's mirror of it, at the
+                // distance where a level sea would send the eye there; steeper up, the sky's mean. A face that mirrors the next wave
+                // shows that one's water. (sat_sky.frag getSeaColor: its Fresnel, its water, its light in the crests.)
+                vec3  N  = normalize(vec3(wN + lean, 1.0)), rd = reflect(dir, N), flat0 = tabBlock(kPotatoRowS, kPotatoGndN, u, v).rgb * shape;
+                float c0 = max(-dot(dir, up), 0.0), F = min(pow(clamp(1.0 + dot(dir, N), 0.0, 1.0), 3.0), 0.5), er = max(rd.z, 0.02);
+                float tr = clamp(h / er, h, tHor * 0.9999), fr = min(pow(1.0 - er, 3.0), 0.5);
+                vec3  water = vec3(0.01, 0.04, 0.08) * L.rgb * (1.0 / 1.1), mir;
+                vec3  dr = normalize(vec3(rd.xy + 1e-6, -er));
+                mir = tabBlock(kPotatoRowS, kPotatoGndN, potatoUOfAz(vec2(dot(dr.xy, sH), sH.x * dr.y - sH.y * dr.x)), potatoVOfAB(tr - h, tHor - tr)).rgb
+                    * tabRow(2, potatoAirMu(dr, h, sunN)).rgb;
+                mir = mix(max(mir - water * (1.0 - fr), vec3(0.0)) / max(fr, 0.02), skyL, smoothstep(0.35, 0.7, er));
+                mir = mix(mir, water + skyL * 0.15, smoothstep(0.0, 0.12, -rd.z));
+                vec3  body = mix(water, mir, F) + vec3(0.02, 0.05, 0.085) * L.rgb * (0.16 * max(crest - 2.0, 0.0) * max(1.0 - t * t * 1e-5, 0.0));
+                surf += (body - max(flat0 + skyL * (seaFresnel(dot(normalize(up + vec3(wN, 0.0)), -dir)) - seaFresnel(c0)), flat0 * 0.3)) * colK;
+            }
+#endif
             // The Moon's path: sat_sky.frag's own lobe (L.w is the night's exposure x 0.12, nothing by day). Its waves keep their slopes
             // three octaves out: flatter ones ended the path half way to the horizon. And they are as steep along the crests as across:
             // the halved slope there turned the path towards the crests (32 px in 100 rows).

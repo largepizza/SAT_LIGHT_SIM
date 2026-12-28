@@ -1426,6 +1426,40 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   Measured at Big Sur, 20 m, Sun 4 deg: the period-4-px energy was 4.4x its neighbours' (5.0x with the TAA), now
   1.0x. **Anything that reads the cloud shadow must read `cloudShadowT`, never `cloudB.a` / `cloudBCenter.a`.**
 
+### The sea on a phone (2026-12-27) — `phone_sea.glsl`, `sat_sky_phone.frag`, `SatelliteSimPhoneSea.cpp`
+
+- **The desktop's waves read from one picture.** Every octave of `seaHeight` is the same shape (`seaOctave`) at two turns, its own scale
+  and speed. The shape before its last power, its slope and a smooth noise stand in one 512 x 512 RGBA8 picture of 30 cells that repeats
+  (made once on the CPU, 1.4 MB with mips; binding 14 of the sky's set, 8 of `water_points`), so an octave is two texels instead of some
+  forty hashes. The chop is a power taken after the read. Field coordinates, periods (28571 x 21429 m), the integer octave matrix, the slow
+  bend of the ridges (its noise from the picture too) and the clock (`pc.pad`) are the desktop's: same height and slope statistics (sd 1.04 /
+  1.03 m, 0.227 / 0.234), not the same waves. 30 cells is the picture's repeat, 536 m for the longest waves; the bend and the five
+  octaves' different turns and scales hide it.
+- **Displaced near the eye**: `phoneSeaTrace` walks from the crests down to the troughs in six steps of two octaves and closes in three
+  times; the eye stands over 0.8 of the highest crest, as the desktop's does. The displacement fades from 300 m to 1 km up, the waves' slopes where a
+  pixel holds a whole long wave (`foot` 9 .. 26 m) or 3 .. 7 km away; from there on it is the noise normal the phone had before.
+- **`foot`, the pixel on the water, is taken between its width and its length** (by the length alone, the desktop's rule, the waves would
+  end 110 m from an eye 2 m up at a phone's 25% size; the width alone left a grain on the crests), and never under 0.2 m.
+- **Its colour**: the desktop's Fresnel (min((1 - c)^3, 0.5)), its water `kSeaBase` and its light in the crests; the mirrored sky is the
+  table's sea row at the distance where a level sea would send the eye to the reflected height, and the sky's mean from 20 degrees up. A face
+  that mirrors the next wave shows that one's water. (The table's own sea row was used for every face until then: pale and grey at noon.) Beyond the drawn waves the same colour
+  stands on faces that lean 0.13 to the eye, or the far sea was a lighter strip under the horizon, plain at dusk; from 3 .. 12 km away and 1 .. 3 km up
+  it is the table's level sea again.
+- **Calm water** (`phoneSeaAmp`: lakes, sheltered sea, the last 150 m before the shore) has lower waves and a narrower Sun path.
+- Potato keeps its sea. The mirrored scene of the satellites' models (PHONE_REFL) has the noise normal alone. No whitecaps.
+- **Where a phone's glints may stand is the drawn coast, not the water map's** (2026-12-27): `scene_depth_clip.comp` marks what the
+  streamed ground says of a texel in its `.g`, inside the class every other reader takes as 2.0 (2.125 water, 1.95 land), and
+  `water_points_phone.comp` reads the mark; the map only where there is none (Potato, past the drawn ground). A browser's water map is half the
+  size, a mean: it said land in the middle of San Francisco Bay (37.78, -122.36: 125.9 of 255, the full map 133) and water on the quay at the
+  Ferry Building (37.7955, -122.3937: 128.3, the full map 127.0), so satellites were mirrored in the paving and not in the bay. In Chrome now: 0 points
+  on the quay, 92 on the bay. (Lifting a texel to 129 where two of its four are water had given the bay back and made the quay worse.)
+  The desktop reads its full map as before.
+- `seaShelter` reads the map at a fixed width (`SHELTER_LOD`: 2.5 on the full map).
+- Cost on a 3070 Ti at a phone's 156k pixels, the sky pass: +0.03 ms at 2 m, +0.04 at 30 m, +0.02 at 1 km (S22 about x 55). The desktop's own waves ported as they
+  are: +0.48 / +0.51 / +0.10.
+- **The glints of `water_points` within 60 .. 200 m read the same waves**: a place shines when the drawn wave leans its way. The eye's place in the
+  field goes over in `aspect` and in `nStars`' upper 20 bits, the clock is the drawn sea's (time run faster than x4: the glints' own).
+
 ### Night water (2026-12-21) — `sat_sky.frag` seaNightSky / gSeaBreeze, `water_points.comp`, `SatelliteSimWaterPoints.cpp`
 
 - **The night sky the sea mirrors is display light, added after the tonemap** (`seaNightSky` -> `gSeaNight`): the Milky
@@ -1462,8 +1496,8 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   flat mirror's own, and a near image leans with the long waves under it (`waveTilt`, 5% of the slope sd), the same for neighbours: an array
   keeps its spacing. Until 2026-12-27 the slopes themselves swung: an image crossed the whole column at 0.9-3.1 rad/s, up to 80 px a frame
   at slope sd 0.12 and 160 at 0.25 (60 fps, 45 px a degree; now 1.4 and 2.7), and N jumped from 1, a still mirror image, to 2.
-  In the app, frames 0.1 s apart: at 30 m over a rough sea none of the old images was within 1.5 px of one in the next
-  frame, now the glints stand and only their light changes (desktop 92%; a phone's narrow picture 45%, where the satellites themselves move).
+  In the app, 30 m over a rough sea, desktop, frames 0.12 s apart: 0.3% of the old images stood within 1.5 px of one in the next frame, 92% now;
+  30 m over the bay on a phone's picture, 0.4 s apart: 2% and 45% (in that time the satellites themselves move).
   A city's lamps keep the swing: their images jump as well, but standing ones lose the streaks' length and softness, which are the sum of the
   swinging ones (held side by side); photo mode's images never moved (an exposure draws the column). The images
   share the source's light x Fresnel (n = 1.333) x Smith masking x the facet's projected area, so calm water shows a near

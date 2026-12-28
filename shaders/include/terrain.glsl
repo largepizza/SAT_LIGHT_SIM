@@ -173,8 +173,11 @@ float waterAdjustHeight(float hDem, vec2 wm, float dOff, sampler2D elevTex, samp
 // Sheltered sea (2026-12-22): 1 = a harbour, a fjord, a sound .. 0 = an open coast and the open sea. d = metres offshore.
 // The mean of the shore distance over ~30 km: 0.5 on a straight coast, under it where land closes round the water (New York
 // 0.38-0.42, San Francisco 0.45, Vancouver 0.39, Milford 0.44; Nice 0.56, Big Sur 0.71).
+#ifndef SHELTER_LOD    // (a phone's water map is half the size in the browser: the level as wide there)
+#define SHELTER_LOD 2.5
+#endif
 float seaShelter(sampler2D specTex, vec2 uv, float d) {
-    return (1.0 - smoothstep(0.45, 0.51, textureLod(specTex, uv, 2.5).r)) * (1.0 - smoothstep(4000.0, 14000.0, d));
+    return (1.0 - smoothstep(0.45, 0.51, textureLod(specTex, uv, SHELTER_LOD).r)) * (1.0 - smoothstep(4000.0, 14000.0, d));
 }
 // Its breeze (sat_sky.frag gSeaBreeze) with the Sun at sine sunS: like a lake's, the wind drops at dusk; less than a lake's.
 const float kShelterNight = 0.08;
