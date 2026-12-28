@@ -1486,9 +1486,19 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
 - **Points mirrored in water** (`clouds.ocean_point_reflections`, on): `water_points.comp` runs once a frame over the compact
   satellite list, the catalogue's stars to V 4.5 and the planets, before the glare pass. A source is mirrored about the LOCAL
   vertical at the point that reflects it (iterated on the sphere of that water's own level, from the water map: a lake's
-  level, the Earth's curvature) and drawn as N images of itself, the glints of N wave facets: slopes from the water's own
-  slope variance (`shipSeaState`'s sea at the eye, a lake's by the rule above), swinging sinusoidally with a Rayleigh
-  amplitude (Gaussian over time), N = one per ~4 m of the column on the water, at most 2.5 / sin(depression) and 16. The images
+  level, the Earth's curvature) and drawn as N images of itself, the glints of N places on the water. Each stands where a facet of
+  one slope of the water's distribution (`shipSeaState`'s sea at the eye, a lake's by the rule above) mirrors the source, stays there, and
+  lights up while the waves there lean that way (`facetFlash`: two swings an axis, 60% of the variance; the ripples' 40% make it shine a
+  while; its mean over the waves is 1, so the column's light is the old one's within a tenth). The number is a real one: one per ~4 m of the
+  column on the water, at most 2.5 / sin(depression) and 16, never more than the column's pixels hold; the last image is partly lit
+  and the places spread by 1 - 1/N, so a source going down stretches from one image into a column without a step. The first place is the
+  flat mirror's own, and a near image leans with the long waves under it (`waveTilt`, 5% of the slope sd), the same for neighbours: an array
+  keeps its spacing. Until 2026-12-27 the slopes themselves swung: an image crossed the whole column at 0.9-3.1 rad/s, up to 80 px a frame
+  at slope sd 0.12 and 160 at 0.25 (60 fps, 45 px a degree; now 1.4 and 2.7), and N jumped from 1, a still mirror image, to 2.
+  In the app, frames 0.1 s apart: at 30 m over a rough sea none of the old images was within 1.5 px of one in the next
+  frame, now the glints stand and only their light changes (desktop 92%; a phone's narrow picture 45%, where the satellites themselves move).
+  A city's lamps keep the swing: their images jump as well, but standing ones lose the streaks' length and softness, which are the sum of the
+  swinging ones (held side by side); photo mode's images never moved (an exposure draws the column). The images
   share the source's light x Fresnel (n = 1.333) x Smith masking x the facet's projected area, so calm water shows a near
   image and rough water a long, dim, broken column. Each image is a `pointPsf` point: a source whose images fall below the
   limiting magnitude costs its first test only. An image is drawn only where the frame's own surface along its ray is water
