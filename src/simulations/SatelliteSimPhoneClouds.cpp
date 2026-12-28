@@ -673,17 +673,20 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
                      went = glm::length(eyeD - c.prevEye) / std::max(1000.0, eyeH - 9000.0), m = (turned + went) / (2.0 * pix);
         c.calm = m > 60.0 ? 99 : m > (c.moving ? 0.4 : 0.9) ? 0 : std::min(c.calm + 1, 99); // (a jump of the view has no past to live on: every ray)
         c.moving = !c.noHistory && c.calm < 6 && (c.moving || c.calm == 0);
-        // Does it stand? The eye by a hundredth of a texel, the clock at 1x at most, the exposure settled: after some frames with every ray a part of them does.
+        // Does it stand? The eye in its place, the view by less than a texel a frame (a phone in a hand, its gyroscope on, is never quite still), the clock at 1x
+        // at most, the exposure settled: after some frames with every ray a part of them does.
         if (std::abs(std::log2(std::max(g.exposureScale, 1e-9f) / std::max(c.expo, 1e-9f))) > 0.1f)
             c.expo = g.exposureScale, c.still = 0, c.stillWhy = 1;
         const bool wx = phoneStormsWanted();
         // (over the ground: the clouds' frame drifts across it)
         const glm::dvec3 fE = E * glm::dvec3(fwd), uE = E * glm::dvec3(upC);
-        const double mE = (glm::length(fE - c.stillView[0]) + glm::length(uE - c.stillView[1]) + glm::length(up * (kR + eyeH) - c.stillView[2]) / std::max(1000.0, eyeH - 9000.0)) / (2.0 * pix);
+        const double tE = (glm::length(fE - c.stillView[0]) + glm::length(uE - c.stillView[1]) * 0.5 * (double)tanY) / (2.0 * pix),
+                     mE = glm::length(up * (kR + eyeH) - c.stillView[2]) / std::max(1000.0, eyeH - 9000.0) / (2.0 * pix);
         c.stillView = glm::dmat3(fE, uE, up * (kR + eyeH));
-        const int why = mE > 0.005 ? 2 : c.noHistory || c.share < 1.0f ? 3 : dtSim > 2.0 || (!timePaused && timeScaleIdx > 0) ? 4 : wx != c.stillWx || (wx && phoneStorms_.share < 1.0f) ? 5 : (phoneCloudsMotion & 4) ? 6 : 0;
+        c.sway = tE > 0.002 || mE > 0.0005 ? (float)(2.0 * tE) : 0.0f; // (in texels of the joined picture)
+        const int why = mE > 0.005 || tE > ((phoneCloudsMotion & 16) ? 0.005 : 0.9) || c.moving ? 2 : c.noHistory || c.share < 1.0f ? 3 : dtSim > 2.0 || (!timePaused && timeScaleIdx > 0) ? 4 : wx != c.stillWx || (wx && phoneStorms_.share < 1.0f) ? 5 : (phoneCloudsMotion & 4) ? 6 : 0;
         if (why)
-            c.still = 0, c.stillWhy = why, c.stillBy = (float)mE;
+            c.still = 0, c.stillWhy = why, c.stillBy = (float)(tE + mE);
         else
             c.still = std::min(c.still + 1, 1000);
         c.stillWx = wx;
@@ -720,6 +723,7 @@ void SatelliteSim::recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, co
     static const float kPart[4] = {1.0f, 3.0f, 2.0f, 4.0f};
     if (part > 1) // (pclMarchedX: each cell of each texel once in 16 frames)
         u.look.w = kPart[(c.frame + (c.frame >> 2)) & 3u], u.look.z = stands ? std::clamp(g.exposureScale / std::max(c.expoWas, 1e-9f), 0.9f, 1.1f) : 0.0f;
+    u.fade.w = c.sway;
     c.expoWas = g.exposureScale;
     vkCmdUpdateBuffer(cmd, c.ubo, 0, sizeof(u), &u);
     barrier(cmd);

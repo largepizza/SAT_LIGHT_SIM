@@ -29,7 +29,7 @@ layout(std140, set = PCL_SET, binding = PCL_B0) uniform PhoneClouds {
     vec4 beta;                  // the air's scattering at the sea (1/m): rgb molecules, w dust
     vec4 lay[6];                // x the image layer a level is in now (one more is being baked)
     vec4 fx, fy, fz;            // a level's new map while it fades in: as lx, ly, lz
-    vec4 fade;                  // x that level, y its image layer, z the new map's share (0 none)
+    vec4 fade;                  // x that level, y its image layer, z the new map's share (0 none); w how far the standing view turned since the last frame (texels of the joined picture)
     vec4 look;                  // x extinction (1/m) of a sheet, y of a cumulus; z not 0: the view stands (by how much the exposure rose since the last frame); w which of its texels the march takes (pclMarchedX)
 } pcl;
 // While the view moves, and once it stands, the march takes every fourth of its texels, the rows shifted by two against each other: the first of them in the row y (look.w 1 .. 4; 0: all are taken).

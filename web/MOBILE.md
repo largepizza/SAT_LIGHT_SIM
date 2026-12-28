@@ -566,7 +566,9 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   march takes the same quarter, but the resolve has a path of its own (`stands()`): a texel changes by its own rays only, one in 16 frames, a running mean of at last eleven,
   and never by its neighbours' mean, so nothing shows which were marched. The mean is some 160 frames long, and near clouds blow half a texel a frame:
   each frame the past is read where the wind had it (`blown`, the same wind as `slide()` and the noises' anchors) with a sharp filter (`past()`;
-  a bilinear read each frame blurs). Any larger motion of the view, a hand holding the phone with the gyro on too, or a faster clock takes every ray, as before.
+  a bilinear read each frame blurs). Any larger motion of the view or a faster clock takes every ray, as before.
+- **A hand's tremor counts as standing**: a view that turns by at most 0.9 march texels between two frames with the eye in its place (`c.sway`) keeps the quarter and the resolve's path of its own;
+  each texel's past is read where the view had it (`pcl.fade.w`: the sway in texels of the joined picture, 0 at rest) with the same sharp filter. `phone.clouds_motion` 16 takes every ray there, to compare.
 - **The frames joined** (`phone_cloud_resolve.comp`): the past picture at the place its cloud had, by the cloud's distance, kept within the new samples' range. A clear ray is taken where it ends (the ground), not as
   infinitely far: far off, it keeps the picture's old clouds, a row of dashes behind each in a fast dive or climb. Past the Earth's edge and more than
   25 km up (the highest storm drawn: 15 km) nothing of the past picture is kept.

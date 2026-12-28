@@ -48,38 +48,49 @@ vec4 halves(vec4 v, ivec2 px)
     vec4 r = fract(52.9829189 * fract(vec4(dot(vec2(px), vec2(0.06711056, 0.00583715))) + vec4(0.0, 0.25, 0.5, 0.75)) + pcl.jit.x * 0.5 + pcl.camX.w * 0.61803399 + pcl.look.w * 0.754877);
     return floor(v / step + r) * step;
 }
-void stands(ivec2 px, ivec2 sz)
+// False: this texel has no past (new sky at the edge of a small turn).
+bool stands(ivec2 px, ivec2 sz)
 {
     vec4  h = texelFetch(oldA, px, 0), hb = texelFetch(oldB, px, 0);
-    if (pcl.camZ.w > 0.5) {
+    bool  sway = pcl.fade.w > 0.0;                                // (a hand's tremor: all of the picture is carried, not the clouds in the wind alone)
+    if (pcl.camZ.w > 0.5 || sway) {
         float t = h.a, dist = hb.x;                               // (the densest round it: an edge goes with its cloud)
         for (int k = 0; k < 4; ++k) {
             ivec2 q = clamp(px + ivec2(2 * (k & 1) - 1, (k & 2) - 1), ivec2(0), sz - 1);
             float a = texelFetch(oldA, q, 0).a;
             if (a < t) { t = a; dist = texelFetch(oldB, q, 0).x; }
         }
-        vec2  at = vec2(px) + 0.5, uv = before(at, 1000.0 * dist);
-        if (t < 0.985 && dist > 0.0 && length(uv * vec2(sz) - at) > 0.002 && uv.x > 0.0 && uv.y > 0.0 && uv.x < 1.0 && uv.y < 1.0) h = past(uv, vec2(sz));
+        bool  cloud = t < 0.985 && dist > 0.0;
+        if (cloud || sway) {
+            vec2  at = vec2(px) + 0.5, uv = before(at, cloud ? 1000.0 * dist : 1e7);
+            bool  in1 = uv.x > 0.0 && uv.y > 0.0 && uv.x < 1.0 && uv.y < 1.0;
+            if (sway && !in1) return false;
+            if (in1 && length(uv * vec2(sz) - at) > 0.002) {
+                h = past(uv, vec2(sz));
+                if (sway) hb = texelFetch(oldB, clamp(ivec2(uv * vec2(sz)), ivec2(0), sz - 1), 0);
+            }
+        }
     }
     h.rgb *= pcl.look.z;
     ivec2 m = px >> 1;
     if ((px & 1) == ivec2(pcl.jit.xy + 0.5) && (m.x & 3) == pclMarchedX(m.y)) {
         vec4  c = texelFetch(newA, m, 0), b = texelFetch(newB, m, 0);
-        float a = 1.0 / (1.0 + clamp(0.25 * hb.w, 2.0, 10.0));    // (its age counts frames: four to a ray of its own)
+        float a = 1.0 / (1.0 + clamp(0.25 * hb.w, 2.0, sway ? 5.0 : 10.0));   // (its age counts frames: four to a ray of its own; carried on every frame it blurs a little: a shorter mean)
         h  = mix(h, c, a);
         hb = vec4(b.xy, mix(hb.z, b.z, 0.4), min(hb.w + 4.0, 40.0));
     }
     h = clamp(h, vec4(0.0), vec4(4.0, 4.0, 4.0, 1.0));
-    if (pcl.camZ.w > 0.5) h = halves(h, px);
+    if (pcl.camZ.w > 0.5 || sway) h = halves(h, px);
     imageStore(outA, px, h);
     imageStore(outB, px, hb);
+    return true;
 }
 
 void main()
 {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy), sz = ivec2(pcl.size.zw), ms = ivec2(pcl.size.xy);
     if (px.x >= sz.x || px.y >= sz.y) return;
-    if (pcl.look.z > 0.5) { stands(px, sz); return; }
+    if (pcl.look.z > 0.5 && stands(px, sz)) return;
     ivec2 m = px >> 1, cell = px & 1, jc = ivec2(pcl.jit.xy + 0.5);
     bool  all = pcl.look.w < 0.5, own = cell == jc;
     vec2  off = (vec2(cell) - vec2(jc)) * 0.5;                    // from the ray of this texel, in march texels

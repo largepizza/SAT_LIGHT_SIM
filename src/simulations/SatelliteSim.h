@@ -5747,7 +5747,7 @@ private:
     // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
     bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false, phoneProtoWeather = false; // (the weather only with the clouds)
     int phonePlumeCap = 3;     // (for measuring, in no window) 1 the engines' flames, 2 the launches' trails through a small picture; 0 straight onto the screen
-    int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits; 4 every ray where it stands, 8 the march at any height
+    int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits; 4 every ray where it stands, 8 the march at any height, 16 every ray for a hand's tremor
     float phoneCloudsFarKm = 80.0f; // from this height up a flat layer at every pixel in place of the march (web/MOBILE.md "The clouds from high up")
     bool phoneProtoAny() const { return phoneProtoPlumes || phoneProtoClouds || phoneProtoBeams || phoneProtoWeather; }
     bool phoneProtoAll() const { return phoneProtoPlumes && phoneProtoClouds && phoneProtoBeams && phoneProtoWeather; }
@@ -5893,7 +5893,7 @@ private:
         float expo = 1.0f, expoWas = 1.0f;
         bool stillWx = false;
         int stillWhy = 0;    // what last ended it (state: 1 exposure, 2 the view, 3 no clouds yet, 4 the clock, 5 the storms, 6 clouds_motion) and by how many texels
-        float stillBy = 0.0f;
+        float stillBy = 0.0f, sway = 0.0f; // sway: how far the view turned since the last frame, though it counts as standing (texels of the joined picture)
         glm::dmat3 stillView{0.0}; // the view's axis and its up on the Earth, and the eye there
         bool moving = false, behind = false, blank = false; // behind: a map is missing or long out of date; blank: after a jump, the picture without a cloud is made
         double prevT = 0.0, prevDt = 0.0; // the last frame's moment and what it was after the one before
