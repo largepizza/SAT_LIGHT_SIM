@@ -1529,6 +1529,10 @@ vec3 cityLightStreets(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, GiMap m, vec4 L, 
     vec2  pN = stNearAt(m, wN);
     float la = length(m.ga), lb = length(m.gb), lA = max(max(la, lb), 1e-3), lX = min(la, lb);
     wN *= (1.0 - smoothstep(6.0, 14.0, foot)) * (1.0 - smoothstep(40.0, 120.0, lA));
+    if (stPar.y > 0.5) {                                            // (the lamps in rows, clouds.city_road_lamps: no points among them)
+        eG  *= 1.0 - wN;
+        art  = mix(art, 0.45, wN);
+    }
     if (wN > 0.0) {
         float mT = m.cosR / (2.0 * giPx[0].z);                      // m a texel
         vec2  nA = (la > lb ? m.ga : m.gb) / lA;                    // along the footprint

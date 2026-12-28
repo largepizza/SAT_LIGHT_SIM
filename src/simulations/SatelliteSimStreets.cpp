@@ -88,8 +88,8 @@ struct Pb
 };
 struct Pt { float x, y; };
 // Light a metre (a side street under its lamps ~0.6), half its width, whether it is one a town has (Draw::lit).
-struct RoadClass { std::string_view name; float light, halfM; bool town; };
-constexpr RoadClass kRoads[] = {{"motorway", 1.2f, 6.0f, false}, {"trunk", 1.2f, 5.5f, false}, {"primary", 1.5f, 6.0f, false},
+struct RoadClass { std::string_view name; float light, halfM; bool town, fast = false; };
+constexpr RoadClass kRoads[] = {{"motorway", 1.2f, 6.0f, false, true}, {"trunk", 1.2f, 5.5f, false, true}, {"primary", 1.5f, 6.0f, false},
                                 {"secondary", 1.3f, 5.5f, false}, {"tertiary", 1.0f, 4.5f, false}, {"minor", 0.6f, 3.6f, true},
                                 {"service", 0.25f, 2.4f, true}, {"busway", 0.5f, 3.5f, true}, {"pedestrian", 0.5f, 0.0f, true}};
 struct AreaClass { std::string_view name; float light; };           // 100 x lit street metres a m^2, as zoom 12 has them there
@@ -126,6 +126,7 @@ template <class F> void paths(Pb g, float scale, F &&path)
 
 struct Draw
 {
+    bool rows = false;                      // the lamps in rows (SatelliteSim::cityRoadLamps)
     int z = 0, x = 0, y = 0;
     float mpp = 1.0f, lpp = 1.0f;           // metres a texel of what is drawn, and of the light
     std::vector<float> light;               // kTile^2: 100 x lit metres a m^2
@@ -180,7 +181,8 @@ struct Draw
                 near[4 * i] = (uint8_t)qx, near[4 * i + 1] = (uint8_t)qy;
             }
     }
-    void asphalt(const std::vector<Pt> &p, const RoadClass &c)
+    // way: 1 = one way, along the line, -1 = against it, 0 = both
+    void asphalt(const std::vector<Pt> &p, const RoadClass &c, int way)
     {
         const float N = (float)kNear;
         const float reach = c.halfM > 0.0f ? (c.halfM + 16.0f) / mpp + 1.0f : 0.0f;
@@ -203,7 +205,7 @@ struct Draw
             const bool ax0 = std::abs(dx) >= std::abs(dy);
             const float u0 = ax0 ? ax : ay, du = ax0 ? dx : dy, lo = std::min(u0, u0 + du), hi = std::max(u0, u0 + du);
             const double org = (double)(ax0 ? x : y) * kNear;
-            const float sg = du < 0.0f ? -1.0f : 1.0f, nx = -dy * sg / len, ny = dx * sg / len;   // (to its left, going east / south)
+            const float sg = du < 0.0f ? -1.0f : 1.0f, nx = -dy * sg / len, ny = dx * sg / len;   // (to its right, going east / south)
             for (double k = std::ceil((org + lo) / step); k * step < org + hi; k += 1.0)
             {
                 const float t = du != 0.0f ? (float)((k * step - org) - u0) / du : 0.0f;
@@ -214,6 +216,20 @@ struct Draw
                 const float side = ((kk ^ cross) & 1) ? 1.0f : -1.0f, off = side * (c.halfM + 0.8f) / mpp;
                 const float al = ((float)(h & 255) / 255.0f - 0.5f) * 0.35f * step;       // (not in rows across parallel streets)
                 const uint32_t own = h >> 8 & 255;
+                if (rows)
+                {
+                    // In rows: evenly spaced, the sides in turn (one way: all at its outer edge), each nearly as bright as the next. A side
+                    // street has every second one, weaker; a motorway's carriageway too, stronger. Parallel streets are out of step by a wave across them, slow enough that a slanting street keeps its spacing.
+                    if (own < 8) continue;
+                    const bool few = c.town || (way && c.fast);
+                    if (few && (kk & 1)) continue;
+                    const int n = few ? kk >> 1 : kk;
+                    const float turn = (float)((ax0 ? y : x) & 255) * (float)kNear + (ax0 ? Y : X), wave = 0.3f * step * std::sin(turn * (6.2831853f / 128.0f));
+                    const float o = (way ? sg * (float)way : n & 1 ? 1.0f : -1.0f) * (c.halfM + 0.8f) / mpp, l = std::max(std::abs(du), 1e-3f);
+                    lamp(X + nx * o + dx * wave / l, Y + ny * o + dy * wave / l,
+                         c.light * len / l * step * mpp / kLampStepM * (c.town ? 1.5f : few ? 1.6f : 1.0f) * (0.85f + 0.3f * (float)own / 255.0f));
+                    continue;
+                }
                 if (own < 26) continue;                                                   // (one in ten is dark, the others each their own)
                 lamp(X + nx * off + dx / len * al, Y + ny * off + dy / len * al,
                      c.light * len / std::max(std::abs(du), 1e-3f) * step * mpp / kLampStepM * (0.55f + 1.13f * (float)own / 255.0f));
@@ -336,16 +352,21 @@ struct Draw
         const bool roads = name == "transportation";
         if (!roads && name != "landuse") return true;
         if (!extent) return false;
-        int kClass = -1, kBrunnel = -1;
+        int kClass = -1, kBrunnel = -1, kWay = -1;
         for (size_t i = 0; i < keys.size(); ++i)
             if (keys[i].text() == "class") kClass = (int)i;
             else if (keys[i].text() == "brunnel") kBrunnel = (int)i;
+            else if (keys[i].text() == "oneway") kWay = (int)i;
+        std::vector<int> num(vals.size(), 0);       // per value: the number it is, -1 / 0 / 1
         std::vector<int> cls(vals.size(), -1);      // per value: which class it names (-2: a tunnel)
         for (size_t i = 0; i < vals.size(); ++i)
         {
             Pb s{nullptr, nullptr};
             Pb q = vals[i];
-            if (!q.next(f, s, v) || f != 1) continue;
+            if (!q.next(f, s, v)) continue;
+            if (f == 6) v = v >> 1 ^ (0 - (v & 1));                 // (zigzag)
+            if (f >= 4 && f <= 7) num[i] = std::clamp((int)(int64_t)v, -1, 1);
+            if (f != 1) continue;
             const std::string_view t = s.text();
             if (t == "tunnel") cls[i] = -2;
             if (roads) { for (size_t c = 0; c < std::size(kRoads); ++c) if (kRoads[c].name == t) cls[i] = (int)c; }
@@ -362,11 +383,12 @@ struct Draw
                 else if (f == 3) type = v;
                 else if (f == 4) geom = sub;
             }
-            int c = -1;
+            int c = -1, way = 0;
             while (tags.p < tags.e && !tags.bad)
             {
                 const uint64_t k = tags.num(), w = tags.num();
                 if (w >= cls.size()) continue;
+                if ((int)k == kWay) way = num[(size_t)w];
                 if ((int)k == kClass) c = c == -2 ? -2 : cls[(size_t)w];
                 else if ((int)k == kBrunnel && cls[(size_t)w] == -2) c = -2;
             }
@@ -374,7 +396,7 @@ struct Draw
             if (!roads) fill(geom, scale, kAreas[c].light);
             else
                 paths(geom, scale, [&](const std::vector<Pt> &p) {
-                    if (nearTile) asphalt(p, kRoads[c]);
+                    if (nearTile) asphalt(p, kRoads[c], way);
                     else street(p, kRoads[c].light, light);
                     if (kRoads[c].town) street(p, kRoads[c].light, town);
                 });
@@ -420,6 +442,7 @@ void SatelliteSim::stDecode(const TsBytes &in, StTile &out)
     if (!in.data || in.len < 1) return;
     static Draw d;                          // (this thread's only)
     const bool near = (in.id & 1023) / 64 == kStLayers;
+    d.rows = stRows.load();
     const int side = near ? kNear : kTile;
     d.z = in.z, d.x = in.x, d.y = in.y;
     const double lat = std::atan(std::sinh(kPi * (1.0 - 2.0 * (in.y + 0.5) / std::exp2((double)in.z))));
@@ -670,7 +693,9 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
 {
     const double lat = std::asin(std::clamp(up.z, -1.0, 1.0));
     const bool on = streetsActive() && std::abs(lat) < 1.4835;
-    u.stPar = glm::vec4(on ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+    u.stPar = glm::vec4(on ? 1.0f : 0.0f, roadLampsOn() ? 1.0f : 0.0f, 0.0f, 0.0f);
+    if (stRows.exchange(roadLampsOn()) != roadLampsOn())
+        for (StSlot &s : stSlots[kStLayers]) s.ready = false, s.want = -1;     // (the near tiles are drawn anew)
     const double agl = std::max((double)groundSpot_.height - (double)groundSpot_.terrain, 2.0);
     // Dusk or night somewhere in sight: the visible ground reaches acos(R / (R + h)) from here.
     const double sunAlt = std::asin(std::clamp((double)sunDirENU.w, -1.0, 1.0));

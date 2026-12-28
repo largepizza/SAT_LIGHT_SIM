@@ -8880,6 +8880,11 @@ private:
     // ── The real streets (SatelliteSimStreets.cpp, shaders/include/ground_streets.glsl) ──
     // OpenStreetMap's: the cities' lights at night and the asphalt by day. "clouds.ground_streets" 1.
     float groundStreets = 1.0f;
+    // The lamps in rows: near the eye a street's light is its lamps' alone, evenly spaced, one colour a neighbourhood, side streets with
+    // fewer and weaker ones, and a few faint windows on the lots (stPar.y). "clouds.city_road_lamps" 0 / 1, -1 = on a phone only.
+    float cityRoadLamps = -1.0f;
+    bool roadLampsOn() const { return cityRoadLamps < 0.0f ? phone::active() : cityRoadLamps > 0.5f; }
+    std::atomic<bool> stRows{false};     // (what the decoder is to draw)
     bool streetsActive() const { return SAT_TERRAIN_STREAM && terrainClipActive() && groundStreets > 0.5f; }
 #if SAT_TERRAIN_STREAM
     static constexpr int kTsZooms = 7, kTsTiles = 6, kTsZoomMax = 13;

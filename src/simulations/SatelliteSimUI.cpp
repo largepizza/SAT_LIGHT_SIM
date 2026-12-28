@@ -11289,6 +11289,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         terrainStream = settingClamp(c.value("terrain_stream", terrainStream), 0.0f, 1.0f);
         groundImagery = settingClamp(c.value("ground_imagery", groundImagery), 0.0f, 1.0f);
         groundStreets = settingClamp(c.value("ground_streets", groundStreets), 0.0f, 1.0f);
+        cityRoadLamps = settingClamp(c.value("city_road_lamps", cityRoadLamps), -1.0f, 1.0f);
         terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 5.0f);
         terrainRasterLift = settingClamp(c.value("terrain_raster_lift", terrainRasterLift), 0.0f, 1.0f);
         terrainRasterSamples = settingClamp(c.value("terrain_raster_samples", terrainRasterSamples), 1.0f, 5.0f);
@@ -11675,6 +11676,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"terrain_stream", terrainStream},
         {"ground_imagery", groundImagery},
         {"ground_streets", groundStreets},
+        {"city_road_lamps", cityRoadLamps},
         {"terrain_raster", terrainRaster},
         {"terrain_raster_lift", terrainRasterLift},
         {"terrain_raster_samples", terrainRasterSamples},

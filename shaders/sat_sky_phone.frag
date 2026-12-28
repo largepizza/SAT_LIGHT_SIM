@@ -188,9 +188,20 @@ vec3 cityGlint(vec2 uv, float fp)
     return c;
 }
 
+// The lamps' colour at p (a texel of the near texture's): one for each square of a km; between two of them it turns within s texels.
+vec3 lampZone(vec2 p, float s)
+{
+    vec2 q = p / 256.0 - 0.5, i = floor(q), f = clamp((q - i - 0.5) * (256.0 / s) + 0.5, 0.0, 1.0);
+    ivec2 c = ivec2(i);
+    return mix(mix(lampOf(rand3(c & 7).x), lampOf(rand3((c + ivec2(1, 0)) & 7).x), f.x),
+               mix(lampOf(rand3((c + ivec2(0, 1)) & 7).x), lampOf(rand3((c + 1) & 7).x), f.x), f.y);
+}
+const float kRowShare = 0.45;     // of a street's light in its lamps close up when they alone stand for it
 // sat_sky.frag's cityLightStreets in short: close up the lamps stand beside their streets, one read a pixel; from a few metres a
 // pixel on, a share of the light lies along the streets and the rest stands in points on them. st = stLight there; the points are
 // at least upS footprints wide (a drawn pixel).
+// The lamps in rows (stPar.y): close up a street's light is its lamps' and their pools', one colour for each neighbourhood of a km, and on
+// the lots along it a window here and there; nothing at random on the street.
 vec3 cityOf(GiMap m, vec4 st, vec2 w, float foot, float upS, vec3 mean)
 {
     float art = mix(cloud.cityLod2.x, 0.25, smoothstep(8.0, 120.0, foot));
@@ -202,6 +213,42 @@ vec3 cityOf(GiMap m, vec4 st, vec2 w, float foot, float upS, vec3 mean)
     vec2  pN = stNearAt(m, wN);
     float la = length(m.ga), lb = length(m.gb), lA = max(max(la, lb), 1e-3), lX = min(la, lb);
     wN *= (1.0 - smoothstep(6.0, 14.0, lX)) * (1.0 - smoothstep(40.0, 120.0, lA));
+    if (wN > 0.0 && stPar.y > 0.5) {
+        float mT = m.cosR / (2.0 * giPx[0].z), E = 100.0 * st.z * kStLampM * 0.15915494 * kRowShare;
+        vec2  nA = (la > lb ? m.ga : m.gb) / lA, s2 = 0.25 * upS * upS * vec2(lA * lA, lX * lX) + 1.44, last = vec2(-1e6);
+        float po = 0.0, wP = (1.0 - smoothstep(0.3, 1.5, lX)) * (1.0 - smoothstep(30.0, 80.0, lA));
+        int   n  = lA > 12.0 ? 1 : 0;                              // (a long pixel sees the lamps before and behind too)
+        vec3  hd = vec3(0.0), zone = lampZone(pN, 16.0);
+        float own = 1.0 - 0.75 * smoothstep(1.0, 5.0, lX);         // (from afar the city is of the colour its points have there)
+        for (int i = -n; i <= n; ++i) {
+            vec2 P = pN + nA * (float(i) * 0.4 * lA / mT), T = floor(P);
+            po += stPool(P);
+            vec2 s = floor(texelFetch(stNearTex, ivec2(T) & 2047, 0).xy * 255.0 + 0.5);
+            if (s.x < 0.5) continue;
+            vec2 at = T + 0.5 + (s - 128.0) / 16.0, d = (at - pN) * mT;
+            if (dot(at - last, at - last) < 0.01) continue;
+            last = at;
+            float a = dot(d, nA), b = dot(d, vec2(-nA.y, nA.x));
+            hd += mix(mean, lampZone(at, 0.01), own) * (stPool(at) * exp(-0.5 * (a * a / s2.x + b * b / s2.y)));
+        }
+        // Under them the street's own glow, so that it stays a line from any height, and close up their pools in it.
+        vec3 near = hd * (E * kStHeadShare / sqrt(s2.x * s2.y)) + st.x * mix(mean, zone, 0.5 * own) * mix(0.12, 0.06, wP)
+                  + zone * (po / float(2 * n + 1) * E / (kStPoolM * kStPoolM) * 0.22 * wP);
+        // The windows: one lot of 16 m in three, 5 to 15 m from the asphalt.
+        vec2 c = floor(pN / 4.0);
+        vec3 r = rand3((ivec2(c) & 511) + 4001);
+        if (r.z < 0.33) {
+            vec2  at = (c + 0.2 + 0.6 * r.xy) * 4.0, d = (at - pN) * mT;
+            float eg = texelFetch(stNearTex, ivec2(floor(at)) & 2047, 0).z * 63.75 - 32.0, l2 = 0.25 * upS * upS;
+            float wl = smoothstep(4.0, 7.0, eg) * (1.0 - smoothstep(13.0, 16.0, eg)) * smoothstep(0.02, 0.12, st.y);
+            vec2  h2 = l2 * vec2(lA * lA, lX * lX) + 0.25;
+            float a = dot(d, nA), b = dot(d, vec2(-nA.y, nA.x));
+            if (wl > 0.0) near += mix(kLampSodium, kLampLedW, 0.3 + 0.4 * fract(r.x * 61.0))
+                                * (E * 0.006 * wl * (0.3 + fract(r.y * 61.0)) / sqrt(h2.x * h2.y) * exp(-0.5 * (a * a / h2.x + b * b / h2.y)));
+        }
+        vec3 far = eS * art + st.x * pts * (1.0 - art);
+        return mix(far, near, wN) * mix(0.12, 1.0, smoothstep(0.1 * cloud.cityLod.w, 0.875 * cloud.cityLod.w, foot));
+    }
     if (wN > 0.0) {
         float mT = m.cosR / (2.0 * giPx[0].z), E = 100.0 * st.z * kStLampM * 0.15915494;   // (m a texel; a lamp's light)
         vec2  T  = floor(pN), s = floor(texelFetch(stNearTex, ivec2(T) & 2047, 0).xy * 255.0 + 0.5);
