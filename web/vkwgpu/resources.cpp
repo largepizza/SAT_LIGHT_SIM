@@ -231,6 +231,7 @@ void syncHost(VkBuffer b)
 extern "C" void vkwHostUsed(VkBuffer b, uint64_t bytes) { b->used = (bytes + 15) & ~15ull; }
 
 // ------------------------------------------------------------------------------------------------ shader modules
+static std::shared_ptr<Module> parseModule(const char *text, size_t n);
 Module::~Module()
 {
     if (mod) wgpuShaderModuleRelease(mod);
@@ -257,6 +258,12 @@ WGPUShaderModule Module::get(bool noDepth)
     }
     if (!mod)
     {
+        if (code.empty() && !keep)                      // dropped (dropModules), and a pipeline wants it after all
+        {
+            std::ifstream f("shaders/" + name + ".spv", std::ios::binary);
+            const std::string text((std::istreambuf_iterator<char>(f)), {});
+            if (!text.empty()) code = std::move(parseModule(text.data(), text.size())->code);
+        }
         WGPUShaderSourceWGSL src{};
         src.chain.sType = WGPUSType_ShaderSourceWGSL;
         src.code = sv(code);
@@ -2124,6 +2131,35 @@ VkPipeline vkw::standIn(VkPipeline p)
         if (is(q, "sat_sky_taa_clip") && q->ds.stencilTestEnable == p->ds.stencilTestEnable && !q->failed && q->colorFormats == p->colorFormats && q->depthFormat == p->depthFormat) return q;
     return nullptr;
 }
+// While the page holds a shader module, the browser's graphics process keeps the parsed program (half a megabyte and more
+// each, some 280 of them: 180 MB, counted in the 80 KB blocks of its parser). On a phone a module is let go once every
+// pipeline made from it is there; one whose depth bias is set while drawing may need it again.
+void vkw::dropModules()
+{
+    static double next = 0;
+    const double now = emscripten_get_now();
+    if (!light() || pipelinesPending || now < next) return;
+    next = now + 5000;
+    std::set<Module *> done, wanted;
+    const auto look = [&](VkPipeline p) {
+        const bool made = p->failed || (p->compute ? p->cp != nullptr : !p->dynBias && drawable(p));
+        for (auto *m : {p->vs.get(), p->fs.get(), p->cs.get()}) if (m) (made ? done : wanted).insert(m);
+    };
+    std::lock_guard<std::mutex> l(g_pipelinesLock);
+    std::lock_guard<std::mutex> l2(g_spareLock);
+    for (VkPipeline p : g_pipelines) look(p);
+    for (auto &kv : g_spare) look(kv.second);
+    int n = 0;
+    for (Module *m : done)
+    {
+        if (m->keep || (!m->mod && !m->flat) || wanted.count(m)) continue;
+        if (m->mod) wgpuShaderModuleRelease(m->mod);
+        if (m->flat) wgpuShaderModuleRelease(m->flat);
+        m->mod = m->flat = nullptr;
+        ++n;
+    }
+    if (n && vkw_trace()) logf(0, "%d shader modules let go", n);
+}
 // Testing (web/tools/live.js, `web reload <shader>`): the page fetched a new text for a shader; every pipeline made
 // from the old one is made again at its next use.
 EM_JS(char *, vkw_take_reload, (), { const q = Module.vkwReload; return q && q.length ? stringToNewUTF8(q.shift()) : 0; });
@@ -2132,6 +2168,7 @@ void vkw::takeReloads()
     while (char *text = vkw_take_reload())
     {
         const auto m = parseModule(text, strlen(text));
+        m->keep = true;
         free(text);
         int n = 0;
         for (VkPipeline p : g_pipelines)

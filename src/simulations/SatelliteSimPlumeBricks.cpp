@@ -5,6 +5,7 @@
 // Recorded by recordCompute right before the composite. docs/subsystems/launches.md "Plume bricks".
 
 #include "SatelliteSim.h"
+#include "../Log.h"
 #include "../VulkanContext.h"
 #include <algorithm>
 #include <cstring>

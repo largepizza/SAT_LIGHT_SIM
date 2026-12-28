@@ -1847,6 +1847,7 @@ VkResult vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR s, uint64_t, VkSemaphore
     }
     giveBackCanvas();      // (a frame that was never presented)
     takeReloads();
+    dropModules();
     vkw_next_frame(light() ? holdMs() : 0);
     frameTaken();
     g_gate = light() && vkw_paced();

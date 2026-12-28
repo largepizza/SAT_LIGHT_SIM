@@ -70,6 +70,7 @@ WGPUBindGroup emptyGroup();
 void runLater();                        // frees what worker threads gave up (main thread)
 VkBuffer liveBuffer(uint64_t id);
 void onSubmitted();
+void dropModules();
 void takeReloads();
 void retireQueries(VkQueryPool p);                              // shaders the page wants replaced (testing)
 void waitSerial(uint64_t serial);
