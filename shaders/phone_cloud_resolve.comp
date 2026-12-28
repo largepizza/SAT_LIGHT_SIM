@@ -166,7 +166,13 @@ void main()
         // (young: still the neighbours' mean, a ray of its own is too noisy)
         cur  = mix(cur, soft, smoothstep(6.0, 1.0, age));
         outC = mix(hc, cur, a);
-        shade = mix(hb.z, bM.z, max(a, 0.1));
+        // (the sea's shadow stands on the sea: beside a cloud its past is where this ray ends, not where the cloud was; read there it went along with the cloud, grey bars in a dive)
+        float was = hb.z;
+        if (tMin < 0.985 && bN.x > 0.0 && bM.y > 0.0 && bM.y < 59000.0) {
+            vec2  us = before(vec2(px) + 0.5, 1000.0 * bM.y);
+            was = us.x > 0.0 && us.y > 0.0 && us.x < 1.0 && us.y < 1.0 ? textureLod(oldB, us, 0.0).z : bM.z;
+        }
+        shade = mix(was, bM.z, max(a, 0.1));
     }
     imageStore(outA, px, clamp(outC, vec4(0.0), vec4(4.0, 4.0, 4.0, 1.0)));
     imageStore(outB, px, vec4(bN.x, bM.y, shade, age));
