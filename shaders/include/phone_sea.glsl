@@ -36,21 +36,40 @@ float phoneSea(vec2 p, float t, int n, float foot, float chop, out vec2 slope)
 }
 
 // Where the ray dir (down = the sine of its angle under the horizontal), whose level water lies eyeW under the eye, meets the waves, and how
-// far that is: over the crests down to the troughs in six steps, no farther than 160 m, to the FIRST crossing, then three times between.
+// far that is: over the crests down to the troughs in steps of 7 m (20 at most), no farther than 160 m, to the FIRST crossing, then up to six
+// times between, to half a pixel: a root found loosely lands on another part of the crest in each pixel, and the crest is grain.
+// Where the ray came nearest between two steps (the parabola through three of them) it looks once more: a crest narrower than a step
+// is met or missed as a whole, not in splinters. edge = that place on a crest the ray clears by less than a pixel (pixR: a pixel's angle), .y how much of the pixel is the crest's.
 // The eye stands over 0.8 of the highest crest, as the desktop's does. rise: the waves' height, x sea state 1's.
-float phoneSeaTrace(vec3 dir, float down, float eyeW, vec2 wo, float t, float rise, float px, float chop)
+float phoneSeaTrace(vec3 dir, float down, float eyeW, vec2 wo, float t, float rise, float px, float chop, float pixR, out vec2 edge)
 {
     vec2  sl;
     float top = kSeaTop * rise, eyeT = max(eyeW, 0.976 * top + 1.0), t1 = eyeT / down, t0 = max((eyeT - top) / down, t1 - 160.0);
-    float tA = t0, hA = eyeT - t0 * down - rise * phoneSea(dir.xy * t0 + wo, t, 2, px, chop, sl), tB = t1, hB = -1e-3;
+    int   n  = int(clamp(ceil((t1 - t0) / 7.0), 4.0, 20.0));
+    float dt = (t1 - t0) / float(n), hA = eyeT - t0 * down - rise * phoneSea(dir.xy * t0 + wo, t, 2, px, chop, sl), h2 = 1e9;
+    float tA = t0, tB = t1, hB = -1e-3;
+    edge = vec2(t1, 0.0);
     if (hA <= 0.0) return t0;
-    for (int i = 1; i <= 6; ++i) {
-        float ti = mix(t0, t1, float(i) / 6.0), hi = eyeT - ti * down - rise * phoneSea(dir.xy * ti + wo, t, 2, px, chop, sl);
+    for (int i = 1; i <= n; ++i) {
+        float ti = t0 + dt * float(i), hi = eyeT - ti * down - rise * phoneSea(dir.xy * ti + wo, t, 2, px, chop, sl);
         if (hi < 0.0) { tB = ti; hB = hi; break; }
-        tA = ti; hA = hi;
+        if (hA < h2 && hA < hi && i > 1) {
+            float d = 0.5 * (h2 - hi) / (h2 - 2.0 * hA + hi);                 // (-0.5 .. 0.5 steps from the middle one)
+            if (hA - 0.25 * (h2 - hi) * d < 0.15 * rise) {
+                float tv = tA + d * dt, hv = eyeT - tv * down - rise * phoneSea(dir.xy * tv + wo, t, 2, px, chop, sl);
+                if (hv < 0.0) {
+                    tB = tv; hB = hv;
+                    if (d < 0.0) { tA -= dt; hA = h2; }
+                    break;
+                }
+                float c = 1.0 - smoothstep(0.0, 1.2, hv / (tv * pixR));
+                if (c > edge.y) edge = vec2(tv, c);
+            }
+        }
+        h2 = hA; tA = ti; hA = hi;
     }
-    for (int i = 0; i < 3; ++i) {
-        float ti = mix(tA, tB, clamp(hA / (hA - hB), 0.05, 0.95)), hi = eyeT - ti * down - rise * phoneSea(dir.xy * ti + wo, t, 2, px, chop, sl);
+    for (int i = 0; i < 6 && tB - tA > 0.05 + 0.5 * tA * pixR; ++i) {
+        float ti = mix(tA, tB, (i & 1) == 1 ? 0.5 : clamp(hA / (hA - hB), 0.05, 0.95)), hi = eyeT - ti * down - rise * phoneSea(dir.xy * ti + wo, t, 2, px, chop, sl);
         if (hi < 0.0) { tB = ti; hB = hi; } else { tA = ti; hA = hi; }
     }
     return mix(tA, tB, hA / (hA - hB));

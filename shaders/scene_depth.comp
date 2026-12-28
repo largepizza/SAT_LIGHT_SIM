@@ -239,9 +239,9 @@ void SD_MAIN() {
     //   1.75        = unshadowed strictly dry land (BIT_LAND)
     //   2.0         = pure sky (when .r >= 0.5*kNoSurfaceT) or coastal/mixed surface (BIT_LAND|BIT_OCEAN)
     //   2.25        = strictly open ocean (tHit < 0, earthSpecTex.r > 0.70, BIT_OCEAN)
-    //   1.95, 2.125 = 2.0 where the streamed ground says which: land, water (water_points.comp on a phone; 2.0 to the others)
+    //   1.95, 2.125 = 2.0 where the streamed ground says which: land, water (a phone's, for water_points.comp; 2.0 to the others)
     float shadow = 2.0;
-#ifdef TD_STREAM
+#if defined(TD_STREAM) && defined(PHONE_PIECES)
     int   wet    = -1;     // the streamed ground's word: 1 water, 0 land, -1 none
 #endif
     if (!quarter && tHit > 0.0) {
@@ -250,7 +250,7 @@ void SD_MAIN() {
         float wSdf = textureLod(earthSpecTex, posToUV(pE), 0.0).r;
         float h0d, hM3;
         tdSurfAt(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, tdGeomLodM(tHit, pc.fovYRad / float(2 * size.y)), h0d, hM3);
-#ifdef TD_STREAM
+#if defined(TD_STREAM) && defined(PHONE_PIECES)
         wet = hM3 <= kTdWaterMark ? 1 : 0;
 #endif
         if (trueSurface && hM3 <= kTdWaterMark && h0d <= 0.0) {
@@ -285,7 +285,7 @@ void SD_MAIN() {
         if (wSdf > 0.70)
             shadow = 2.25;
     }
-#ifdef TD_STREAM
+#if defined(TD_STREAM) && defined(PHONE_PIECES)
     if (shadow == 2.0 && wet >= 0) shadow = wet == 1 ? 2.125 : 1.95;
 #endif
     // Same "effective surface distance" definition as sat_sky.frag's tSurface: terrain if the

@@ -444,6 +444,8 @@ void main()
             // (their slopes over a pixel as long as between its width and its length on the water: crests alternate along the view)
             float foot = px / sqrt(sqrt(max(-dot(dir, up), 0.02)));
             float waveK = (1.0 - smoothstep(9.0, 26.0, foot)) * (1.0 - smoothstep(3000.0, 7000.0, t)), crest = 0.0, sea = cloud.oceanState.z;
+            const bool noSea = (cloud.dbgDisableMask & 268435456u) != 0u;   // phone.sea_waves off (the harness)
+            if (noSea) waveK = 0.0;
             float offM = (spec - 0.5) * 2.0 * kShoreSdfMaxM, br = 1.0;
             bool  lake = waterG > 15.5 / 255.0;
             if (!lake && sunDirENU.w < 0.2 && offM < 14000.0) br = shelterBreeze(seaShelter(earthSpecTex, uv, offM), sunDirENU.w, sea);
@@ -452,13 +454,21 @@ void main()
             // Beyond the drawn waves, the same water: its faces seen lean to the eye on average and mirror a higher sky than a level sea would.
             // From 3 .. 12 km away and 1 .. 3 km up it is the level sea of the table.
             float colK = max(waveK, (1.0 - smoothstep(3000.0, 12000.0, t)) * (1.0 - smoothstep(1000.0, 3000.0, h)));
+            if (noSea) colK = 0.0;
             vec2  lean = normalize(dir.xy + 1e-6) * (-0.13 * colK * (1.0 - waveK) * sqrt(calm));
             if (waveK > 0.0) {
                 float chop = phoneSeaChop(sea), down = max(-dir.z, 1e-3), tW = t;
                 float rise = amp * (1.0 - smoothstep(300.0, 1000.0, h)) * waveK;
-                vec2  sl, wo = cloud.oceanState.xy;
-                if (rise > 0.02) tW = phoneSeaTrace(dir, down, t * down, wo, pc.pad, rise, px, chop);
+                vec2  sl, wo = cloud.oceanState.xy, edge = vec2(0.0);
+                if (rise > 0.02) tW = phoneSeaTrace(dir, down, t * down, wo, pc.pad, rise, px, chop, pixA * sqrt(upS), edge);
                 crest = amp * phoneSea(dir.xy * tW + wo, pc.pad, 5, max(foot * tW / t, 0.2), chop, sl);
+                float fv = min(tW * pixA * sqrt(upS) / max(dot(normalize(vec3(-sl * amp, 1.0)), -dir), 0.05), 3.0);   // the pixel on the face itself
+                if (fv > 1.5 * max(foot * tW / t, 0.2)) phoneSea(dir.xy * tW + wo, pc.pad, 5, fv, chop, sl);
+                if (edge.y > 0.0) {                            // a crest the ray just clears has its share of the pixel
+                    vec2 sE;
+                    crest = mix(crest, amp * phoneSea(dir.xy * edge.x + wo, pc.pad, 5, max(foot * edge.x / t, 0.2), chop, sE), edge.y);
+                    sl = mix(sl, sE, edge.y);
+                }
                 wN = mix(wN, -sl * amp, waveK);
                 float nv = dot(vec3(wN, 1.0), -dir);           // (a face turned from the eye is one the trace went past: leaned back)
                 if (nv < 0.05) wN -= normalize(dir.xy) * ((0.05 - nv) / max(length(dir.xy), 0.1));

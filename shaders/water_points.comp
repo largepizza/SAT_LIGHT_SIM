@@ -384,9 +384,9 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
 #ifdef PHONE_PIECES
         float nearK = lamp ? 0.0 : (1.0 - smoothstep(60.0, 200.0, tHit)) * spread;
         if (nearK > 0.0) {
-            vec2  sl;
-            float px = pc.fovYRad / pc.screenPx.y * 2.0 * tHit / sqrt(max(cosV, 0.02)), foot = max(px / sqrt(sqrt(max(cosV, 0.02))), 0.2);
-            phoneSea(d.xy * phoneSeaTrace(d, max(-d.z, 1e-3), h, seaFrom, pc.waveTime, amp, px, chop) + seaFrom, pc.waveTime, 5, foot, chop, sl);
+            vec2  sl, edge;
+            float pr = pc.fovYRad / pc.screenPx.y * 2.0, px = pr * tHit / sqrt(max(cosV, 0.02)), foot = max(px / sqrt(sqrt(max(cosV, 0.02))), 0.2);
+            phoneSea(d.xy * phoneSeaTrace(d, max(-d.z, 1e-3), h, seaFrom, pc.waveTime, amp, px, chop, pr, edge) + seaFrom, pc.waveTime, 5, foot, chop, sl);
             sl *= -amp / sig;
             float f2 = facetFlash(vec2(a - lean.x, b - lean.y) / (sig * spread), vec2(dot(sl, toward), dot(sl, vec2(-toward.y, toward.x))), 1.0 - seen * mix(1.0, 0.6, smoothstep(0.3, 2.0, foot)));
             flash = mix(flash, f2 * min(n - float(k), 1.0), nearK);

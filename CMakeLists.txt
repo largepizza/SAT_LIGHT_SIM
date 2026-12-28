@@ -583,6 +583,11 @@ set(DEPTH_CLIP_SPV "${SHADER_OUT_DIR}/scene_depth_clip.comp.spv")
 sat_add_shader(${DEPTH_CLIP_SPV} "${SHADER_SRC_DIR}/scene_depth.comp" "Compiling shader: scene_depth.comp (TD_CLIPMAP variant)"
                DEFINES -DTD_CLIPMAP)
 list(APPEND SPV_FILES ${DEPTH_CLIP_SPV})
+# A phone's: it marks what the streamed ground says of a texel, water or land, for the points mirrored in the water.
+set(DEPTH_PHONE_SPV "${SHADER_OUT_DIR}/scene_depth_phone.comp.spv")
+sat_add_shader(${DEPTH_PHONE_SPV} "${SHADER_SRC_DIR}/scene_depth.comp" "Compiling shader: scene_depth.comp (TD_CLIPMAP + PHONE_PIECES variant)"
+               DEFINES -DTD_CLIPMAP -DPHONE_PIECES)
+list(APPEND SPV_FILES ${DEPTH_PHONE_SPV})
 # What is stood on the ground reads the streamed ground too.
 if(SAT_TERRAIN_STREAM)
     foreach(GROUND_USER city_sprites bolt_ground wildfire_ground terrain_probe)

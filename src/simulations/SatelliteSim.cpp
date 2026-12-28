@@ -3389,6 +3389,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // maxPushConstantsSize floor. skyGlareEased / beamProximityGlow are both
         // updated earlier in this same recordCompute() call, before this fill.
         cp.dbgDisableMask = debugDisableMask | (phoneGroundStep_ > 0 ? 1u : 0u) // (bit 1: the relief; phoneGroundCheck)
+                          | (phoneSeaWaves ? 0u : 268435456u)   // (sat_sky_phone.frag: a phone's sea without its waves)
                           | (phone::active() ? 134217728u : 0u);        // (sat_sky_minimal.frag: the 8-bit screen's grain)
         cp.showBeamDebugRays = showBeamDebugRays ? 1u : 0u;
         cp.skyGlareVisibility = skyGlareEased;
@@ -14715,7 +14716,7 @@ void SatelliteSim::createSceneDepthPipeline(VulkanContext &ctx)
     vkDestroyShaderModule(ctx.device, mod, nullptr);
     if (tcSupported)
     {
-        VkShaderModule cmod = ctx.loadShader("shaders/scene_depth_clip.comp.spv");
+        VkShaderModule cmod = ctx.loadShader(phone::active() ? "shaders/scene_depth_phone.comp.spv" : "shaders/scene_depth_clip.comp.spv");
         ci.stage.module = cmod;
         if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &sceneDepthClipPipeline) != VK_SUCCESS)
             throw std::runtime_error("SatelliteSim: failed to create scene_depth (clipmap) compute pipeline");

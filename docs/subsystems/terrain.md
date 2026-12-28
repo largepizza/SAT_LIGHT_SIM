@@ -1435,11 +1435,16 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   bend of the ridges (its noise from the picture too) and the clock (`pc.pad`) are the desktop's: same height and slope statistics (sd 1.04 /
   1.03 m, 0.227 / 0.234), not the same waves. 30 cells is the picture's repeat, 536 m for the longest waves; the bend and the five
   octaves' different turns and scales hide it.
-- **Displaced near the eye**: `phoneSeaTrace` walks from the crests down to the troughs in six steps of two octaves and closes in three
-  times; the eye stands over 0.8 of the highest crest, as the desktop's does. The displacement fades from 300 m to 1 km up, the waves' slopes where a
+- **Displaced near the eye**: `phoneSeaTrace` walks from the crests down to the troughs in steps of 7 m (4 to 20 of them, two octaves), looks
+  once more where the ray came nearest between two steps, and closes in to half a pixel. (Six steps whatever the way, and three
+  times closing in, until 2026-12-28: crests in splinters with hard edges near the horizon, and grain along them, where each pixel's
+  loosely found root lay on another part of the crest.) A crest the ray clears by less than a pixel has its share of the pixel; the eye stands over 0.8 of the highest crest, as the desktop's does. The displacement fades from 300 m to 1 km up, the waves' slopes where a
   pixel holds a whole long wave (`foot` 9 .. 26 m) or 3 .. 7 km away; from there on it is the noise normal the phone had before.
 - **`foot`, the pixel on the water, is taken between its width and its length** (by the length alone, the desktop's rule, the waves would
-  end 110 m from an eye 2 m up at a phone's 25% size; the width alone left a grain on the crests), and never under 0.2 m.
+  end 110 m from an eye 2 m up at a phone's 25% size; the width alone left a grain on the crests), and never under 0.2 m. A
+  face seen at a low angle takes the pixel on the face itself, up to 3 m (30 m up: specks 2.6 -> 1.6% of the pixels while the waves run).
+- What stays at 2 m is the picture's own size: where a wave passes, the upscaler has no history and shows the bare input pixels, dotted along a
+  crest. Taking the sea between its samples there (a tent in `sky_taa.comp` TAA_FAST) was tried: edges no smoother, more flicker; not kept.
 - **Its colour**: the desktop's Fresnel (min((1 - c)^3, 0.5)), its water `kSeaBase` and its light in the crests; the mirrored sky is the
   table's sea row at the distance where a level sea would send the eye to the reflected height, and the sky's mean from 20 degrees up. A face
   that mirrors the next wave shows that one's water. (The table's own sea row was used for every face until then: pale and grey at noon.) Beyond the drawn waves the same colour
@@ -1447,7 +1452,7 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   it is the table's level sea again.
 - **Calm water** (`phoneSeaAmp`: lakes, sheltered sea, the last 150 m before the shore) has lower waves and a narrower Sun path.
 - Potato keeps its sea. The mirrored scene of the satellites' models (PHONE_REFL) has the noise normal alone. No whitecaps.
-- **Where a phone's glints may stand is the drawn coast, not the water map's** (2026-12-27): `scene_depth_clip.comp` marks what the
+- **Where a phone's glints may stand is the drawn coast, not the water map's** (2026-12-27): `scene_depth_phone.comp` (scene_depth.comp -DPHONE_PIECES) marks what the
   streamed ground says of a texel in its `.g`, inside the class every other reader takes as 2.0 (2.125 water, 1.95 land), and
   `water_points_phone.comp` reads the mark; the map only where there is none (Potato, past the drawn ground). A browser's water map is half the
   size, a mean: it said land in the middle of San Francisco Bay (37.78, -122.36: 125.9 of 255, the full map 133) and water on the quay at the
