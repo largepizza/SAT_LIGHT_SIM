@@ -42,6 +42,13 @@ layout(set = 0, binding = 15) uniform sampler2D stormB;
 #endif
 
 vec3  lutMu(int row, float mu) { return textureLod(lutTex, vec2(potatoUOfMu(mu), (float(row) + 0.5) / 32.0), 0.0).rgb; }
+// The Sun on a cloud h metres up: between the two rows a depth goes as the air's dust.
+vec3  sunAt(float mu, float h)
+{
+    float m = mu + sqrt(2.0 * max(h, 0.0) / kPclR);
+    vec3  a = max(lutMu(6, m), vec3(1e-6)), b = max(lutMu(7, m), vec3(1e-6));
+    return b * pow(a / b, vec3(clamp((exp(h * (-1.0 / 1200.0)) - 0.2865) * 2.03, -0.4, 1.0)));
+}
 vec4  lutPh(float cosK, float od) { return textureLod(lutTex, vec2((potatoVOfCos(cosK) * 63.0 + 0.5) / 64.0, (8.5 + 23.0 * sqrt(clamp(od, 0.0, 40.0) / 40.0)) / 32.0), 0.0); }
 vec4  tab(int row0, int n, float u, float v) { return textureLod(potatoTex, vec2(u, (float(row0) + 0.5 + v * float(n - 1)) / float(kPotatoH)), 0.0); }
 
@@ -252,8 +259,7 @@ void main()
             if (!lit) {
                 lit = true;
                 float muS = dot(up, pcl.sun.xyz);
-                cSun  = lutMu(0, muS);
-                cSun *= pow(max(lutMu(6, muS), vec3(1e-7)) / max(cSun, vec3(1e-7)), vec3(clamp((exp(h * (-1.0 / 1200.0)) - 0.2865) * 2.03, 0.0, 1.0)));   // (between 1.5 km and 300 m: a depth goes as the air's dust)
+                cSun  = sunAt(muS, h);
                 cUp   = lutMu(2, muS);
                 cDn   = lutMu(3, muS);
                 cMoon = lutMu(4, dot(up, pcl.moon.xyz)) * (1.0 - smoothstep(-0.12, 0.0, muS));
@@ -284,6 +290,8 @@ void main()
             }
             // A sheet under a low Sun lies in its own shadow far beyond the map's reach (the desktop's cv2KeyOD).
             od = max(od, ext * max(rise / max(upK, 0.03) - 2000.0, 0.0) * (1.0 - cM.w) * 0.5);
+            // (seen from above, what lies this deep for the eye lies far deeper for a low Sun; half of it: the heads stand up into the light)
+            od = max(od, 0.5 * tv * max(-dot(dir, up), 0.0) / max(upK, 0.04));
             // (a share of a pixel: the light reaches as deep into its cells as the view does)
             od = mix(od, -log(1.0 - min((1.0 - T) / max(fr, 0.05), 0.95)) * max(-dot(dir, up), 0.3) / max(upK, 0.15) + 0.6 * lm.w, farK);
             float hV = 1.0 - exp(-0.45 * (tv + 0.5 * sig * dt));
