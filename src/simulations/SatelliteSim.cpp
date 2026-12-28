@@ -518,6 +518,8 @@ void SatelliteSim::init(VulkanContext &ctx)
     // Launch breadcrumbs: one fsynced `init: <step>` log line before each step (a launch that dies
     // names the step it died in), and a bootStatus() line for the loading screen (App), which
     // presents a frame per step.
+    if (phone::active())
+        rosterReserve();
     Log::line("init: buffers");
     bootStatus(tx(Txt::BootBuffers));
     createBuffers(ctx);
@@ -14876,49 +14878,56 @@ void SatelliteSim::createCitySprites(VulkanContext &ctx)
 void SatelliteSim::createCityRoads(VulkanContext &ctx)
 {
     bootStatus(tx(Txt::BootRoads));
-    std::vector<uint32_t> words;
+    // From the file to the card 4 MB at a time: whole, the list and its staging copy were 86 MB of a phone's memory in
+    // one go, for nothing (wasm memory never shrinks).
+    const char *path = "assets/textures/city_roads.bin";
+    Log::line(std::string("init: data: ") + path);
+    FILE *f = std::fopen(path, "rb");
+    VkDeviceSize bytes = 0;
+    uint32_t head[4] = {0x44524C53u, 0u, 0u, 0u};
+    if (f)
     {
-        const char *path = "assets/textures/city_roads.bin";
-        Log::line(std::string("init: data: ") + path);
-        FILE *f = std::fopen(path, "rb");
-        if (f)
+        std::fseek(f, 0, SEEK_END);
+        const long len = std::ftell(f);
+        std::fseek(f, 0, SEEK_SET);
+        if (len >= 16 && len % 4 == 0 && std::fread(head, 4, 4, f) == 4 && head[0] == 0x44524C53u)
+            bytes = (VkDeviceSize)len;
+        std::fseek(f, 0, SEEK_SET);
+    }
+    const auto make = [&](VkDeviceSize n) {
+        ctx.createBuffer(n, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cityRoadsBuf, cityRoadsMem);
+    };
+    if (bytes)
+    {
+        make(bytes);
+        std::vector<uint8_t> piece((size_t)std::min<VkDeviceSize>(bytes, 4u << 20));
+        for (VkDeviceSize at = 0; at < bytes;)
         {
-            std::fseek(f, 0, SEEK_END);
-            const long len = std::ftell(f);
-            std::fseek(f, 0, SEEK_SET);
-            if (len >= 16 && len % 4 == 0)
+            const size_t n = (size_t)std::min<VkDeviceSize>(piece.size(), bytes - at);
+            if (std::fread(piece.data(), 1, n, f) != n)
             {
-                words.resize((size_t)len / 4);
-                if (std::fread(words.data(), 4, words.size(), f) != words.size() || words[0] != 0x44524C53u)
-                    words.clear();
+                vkDestroyBuffer(ctx.device, cityRoadsBuf, nullptr);
+                vmaFreeMem(ctx.device, cityRoadsMem, nullptr);
+                bytes = 0;
+                break;
             }
-            std::fclose(f);
-        }
-        if (words.empty())
-        {
-            Log::line("init: city roads missing (tools/make_city_roads.py): none");
-            words = {0x44524C53u, 0u, 0u, 0u};
+            ctx.uploadBuffer(cityRoadsBuf, at, piece.data(), n);
+            at += n;
         }
     }
-    const VkDeviceSize bytes = (VkDeviceSize)words.size() * 4;
-    VkBuffer stageBuf;
-    VmaAllocation stageMem;
-    ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stageBuf, stageMem);
-    void *mapped;
-    vmaMapMem(ctx.device, stageMem, 0, bytes, 0, &mapped);
-    std::memcpy(mapped, words.data(), (size_t)bytes);
-    vmaUnmapMem(ctx.device, stageMem);
-    ctx.createBuffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cityRoadsBuf, cityRoadsMem);
-    VkCommandBuffer cmd = ctx.beginOneTimeCommands();
-    VkBufferCopy cp{0, 0, bytes};
-    vkCmdCopyBuffer(cmd, stageBuf, cityRoadsBuf, 1, &cp);
-    ctx.endOneTimeCommands(cmd);
-    vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-    vmaFreeMem(ctx.device, stageMem, nullptr);
-    Log::line("init: city roads " + std::to_string(words.size() > 3 ? words[3] : 0) + " segments, " +
-              std::to_string(bytes / 1000000) + " MB");
+    if (f)
+        std::fclose(f);
+    if (!bytes)
+    {
+        Log::line("init: city roads missing (tools/make_city_roads.py): none");
+        const uint32_t none[4] = {0x44524C53u, 0u, 0u, 0u};
+        bytes = sizeof(none);
+        make(bytes);
+        ctx.uploadBuffer(cityRoadsBuf, 0, none, bytes);
+        head[3] = 0;
+    }
+    Log::line("init: city roads " + std::to_string(head[3]) + " segments, " + std::to_string(bytes / 1000000) + " MB");
 }
 
 // ─── createMilkyWayBaked ─────────────────────────────────────────────────────
@@ -14976,18 +14985,21 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
         const float c = i / 255.0f;
         lut[i] = c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
     }
-    // Every level in float, box-filtered down, then packed to half.
-    std::vector<VkBufferImageCopy> regions(mips);
-    size_t totalTexels = 0;
-    for (uint32_t m = 0; m < mips; ++m)
-        totalTexels += (size_t)std::max(1u, w >> m) * std::max(1u, h >> m);
-    std::vector<uint16_t> data(totalTexels * 4);
-    std::vector<glm::vec3> cur((size_t)w * h), nxt;
-    for (size_t i = 0; i < (size_t)w * h; ++i)
-        cur[i] = glm::vec3(lut[px[4 * i]], lut[px[4 * i + 1]], lut[px[4 * i + 2]]);
-    stbi_image_free(px);
+    // Row by row: the photograph's row in float, its colour and level from Gaia (below), packed to half and sent 4 MB
+    // at a time, box-filtered down on the way. The whole of it in float, half and a staging copy was 70 MB of a
+    // phone's memory (1.1 GB on a desktop) in one go. `cur` holds a level after the first.
+    std::vector<glm::vec3> rowBuf[2] = {std::vector<glm::vec3>(w), std::vector<glm::vec3>(w)};
+    std::vector<glm::vec3> cur, nxt;
+    const auto photoRow = [&](uint32_t y, glm::vec3 *row) {
+        const stbi_uc *p = px + (size_t)y * w * 4;
+        for (uint32_t x = 0; x < w; ++x)
+            row[x] = glm::vec3(lut[p[4 * x]], lut[p[4 * x + 1]], lut[p[4 * x + 2]]);
+    };
     const auto bakeT0 = std::chrono::steady_clock::now();
     const glm::vec3 kLumW(0.2126f, 0.7152f, 0.0722f);
+    std::vector<int> colA(w), colB(w);
+    std::vector<float> colF(w);
+    std::array<glm::vec3, 48> ratio;
     {
         // THE BAND IN GAIA'S COLOUR (2026-12-16, issue_20261215_203134; sky-bodies.md "The Milky Way in Gaia's colour").
         // Photo mode draws the Milky Way from Gaia's star counts, in that starlight's colour through the colour lens;
@@ -15009,8 +15021,8 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
                                         1.01f, 0.90f, 0.80f, 0.74f, 1.00f, 0.91f, 0.77f, 0.73f, 0.94f, 0.94f, 0.82f, 0.74f,
                                         0.82f, 0.80f, 0.74f, 0.72f, 0.76f, 0.76f, 0.72f, 0.72f, 0.83f, 0.83f, 0.76f, 0.72f,
                                         0.95f, 0.91f, 0.82f, 0.74f, 1.19f, 1.00f, 0.86f, 0.77f, 1.30f, 1.08f, 0.90f, 0.78f};
-        std::vector<int> colCell(w), colA(w), colB(w), rowBand(h);
-        std::vector<float> colF(w), rowCos(h);
+        std::vector<int> colCell(w), rowBand(h);
+        std::vector<float> rowCos(h);
         for (uint32_t x = 0; x < w; ++x)
         {
             // u = 0.5 + lon / 360 and the panorama's longitude is -l
@@ -15031,14 +15043,14 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
         std::array<glm::dvec3, 48> pan{};
         for (uint32_t y = 0; y < h; ++y)
         {
-            const glm::vec3 *row = &cur[(size_t)y * w];
+            glm::vec3 *row = rowBuf[0].data();
+            photoRow(y, row);
             glm::dvec3 acc[12] = {};
             for (uint32_t x = 0; x < w; ++x)
                 acc[colCell[x]] += glm::dvec3(row[x]);
             for (int i = 0; i < 12; ++i)
                 pan[i * 4 + rowBand[y]] += acc[i] * (double)rowCos[y];
         }
-        std::array<glm::vec3, 48> ratio;
         for (int i = 0; i < 48; ++i)
         {
             double st[3];
@@ -15048,26 +15060,24 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
             ratio[i] = glm::vec3((float)(st[0] / std::max(pc.x, 1e-3)), (float)(st[1] / std::max(pc.y, 1e-3)),
                                  (float)(st[2] / std::max(pc.z, 1e-3)));
         }
-        for (uint32_t y = 0; y < h; ++y)
-        {
-            const double bAbs = std::abs(((y + 0.5) / h - 0.5) * 180.0);
-            const double bI = bAbs < 10.0 ? std::clamp((bAbs - 2.5) / 7.5, 0.0, 1.0)
-                              : bAbs < 22.5 ? 1.0 + (bAbs - 10.0) / 12.5 : 2.0 + std::min((bAbs - 22.5) / 37.5, 1.0);
-            const int b0 = std::min((int)bI, 2);
-            const float bf = (float)(bI - b0);
-            glm::vec3 rowTab[12];
-            for (int i = 0; i < 12; ++i)
-                rowTab[i] = glm::mix(ratio[i * 4 + b0], ratio[i * 4 + b0 + 1], bf);
-            glm::vec3 *row = &cur[(size_t)y * w];
-            for (uint32_t x = 0; x < w; ++x)
-            {
-                const glm::vec3 v = row[x] * glm::mix(rowTab[colA[x]], rowTab[colB[x]], colF[x]);
-                const float lv = glm::dot(v, kLumW);
-                if (lv > 0.0f)
-                    row[x] = v * (glm::dot(row[x], kLumW) / lv);
-            }
-        }
     }
+    const auto colourRow = [&](uint32_t y, glm::vec3 *row) {
+        const double bAbs = std::abs(((y + 0.5) / h - 0.5) * 180.0);
+        const double bI = bAbs < 10.0 ? std::clamp((bAbs - 2.5) / 7.5, 0.0, 1.0)
+                          : bAbs < 22.5 ? 1.0 + (bAbs - 10.0) / 12.5 : 2.0 + std::min((bAbs - 22.5) / 37.5, 1.0);
+        const int b0 = std::min((int)bI, 2);
+        const float bf = (float)(bI - b0);
+        glm::vec3 rowTab[12];
+        for (int i = 0; i < 12; ++i)
+            rowTab[i] = glm::mix(ratio[i * 4 + b0], ratio[i * 4 + b0 + 1], bf);
+        for (uint32_t x = 0; x < w; ++x)
+        {
+            const glm::vec3 v = row[x] * glm::mix(rowTab[colA[x]], rowTab[colB[x]], colF[x]);
+            const float lv = glm::dot(v, kLumW);
+            if (lv > 0.0f)
+                row[x] = v * (glm::dot(row[x], kLumW) / lv);
+        }
+    };
     // THE BAND'S LEVEL FROM GAIA (same day, same issue; sky-bodies.md "The Milky Way's level from Gaia").
     // The panorama is a stretched photograph: against Gaia's starlight its galactic centre stands 2 to 5 x too far
     // over the rest of the band (Cygnus, Carina, the anticentre), where photo mode's Milky Way (Gaia's counts) is
@@ -15120,44 +15130,89 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
         r1 = r0 + lvlW;
         return (float)(fy - y0);
     };
-    if (!lvl.empty())
-    {
-        lvlColumns(w);
-        for (uint32_t y = 0; y < h; ++y)
+    const auto levelRow = [&](uint32_t y, glm::vec3 *row) { // (the first level's columns)
+        const float *r0, *r1;
+        const float fy = lvlRow(y, h, r0, r1);
+        for (uint32_t x = 0; x < w; ++x)
         {
-            const float *r0, *r1;
-            const float fy = lvlRow(y, h, r0, r1);
-            glm::vec3 *row = &cur[(size_t)y * w];
-            for (uint32_t x = 0; x < w; ++x)
-            {
-                const float k = glm::mix(glm::mix(r0[lvX0[x]], r0[lvX1[x]], lvFx[x]), glm::mix(r1[lvX0[x]], r1[lvX1[x]], lvFx[x]), fy);
-                if (k == 1.0f)
-                    continue;
-                const float a = halfToFloat(glow[(size_t)y * w + x]);
-                const float l = glm::dot(row[x], kLumW);
-                const float wq = (1.0f - glm::smoothstep(0.003f, 0.012f, a)) * glm::smoothstep(1.0f, 1.5f, k);
-                row[x] = (l > 1e-8f ? row[x] * (glm::mix(l, a, wq) / l) : glm::vec3(a * wq)) * k;
-            }
+            const float k = glm::mix(glm::mix(r0[lvX0[x]], r0[lvX1[x]], lvFx[x]), glm::mix(r1[lvX0[x]], r1[lvX1[x]], lvFx[x]), fy);
+            if (k == 1.0f)
+                continue;
+            const float a = halfToFloat(glow[(size_t)y * w + x]);
+            const float l = glm::dot(row[x], kLumW);
+            const float wq = (1.0f - glm::smoothstep(0.003f, 0.012f, a)) * glm::smoothstep(1.0f, 1.5f, k);
+            row[x] = (l > 1e-8f ? row[x] * (glm::mix(l, a, wq) / l) : glm::vec3(a * wq)) * k;
         }
-    }
-    const double bakeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - bakeT0).count();
+    };
+
+    ctx.createImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    milkyWayImg, milkyWayMem, mips);
+    milkyWayMips = mips;
+    const auto barrier = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags src, VkAccessFlags dst,
+                             VkPipelineStageFlags sStage, VkPipelineStageFlags dStage) {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = milkyWayImg;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1};
+        b.oldLayout = from;
+        b.newLayout = to;
+        b.srcAccessMask = src;
+        b.dstAccessMask = dst;
+        auto cmd = ctx.beginOneTimeCommands();
+        vkCmdPipelineBarrier(cmd, sStage, dStage, 0, 0, nullptr, 0, nullptr, 1, &b);
+        ctx.endOneTimeCommands(cmd);
+    };
+    barrier(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+    const size_t kPiece = 4u << 20;
+    VkBuffer stageBuf;
+    VmaAllocation stageMem;
+    ctx.createBuffer(kPiece, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stageBuf, stageMem);
+    void *mapped;
+    vmaMapMem(ctx.device, stageMem, 0, kPiece, 0, &mapped);
+    size_t staged = 0;
+    std::vector<VkBufferImageCopy> regions;
+    const auto send = [&]() {
+        if (regions.empty())
+            return;
+        auto cmd = ctx.beginOneTimeCommands();
+        vkCmdCopyBufferToImage(cmd, stageBuf, milkyWayImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, (uint32_t)regions.size(),
+                               regions.data());
+        ctx.endOneTimeCommands(cmd);
+        regions.clear();
+        staged = 0;
+    };
+
     size_t off = 0;
     uint32_t cw = w, chh = h;
     for (uint32_t m = 0; m < mips; ++m)
     {
-        regions[m] = {};
-        regions[m].bufferOffset = off * 8;
-        regions[m].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
-        regions[m].imageExtent = {cw, chh, 1};
+        const bool down = m + 1 < mips;
+        const uint32_t nw = std::max(1u, cw >> 1), nh = std::max(1u, chh >> 1);
+        const size_t rowBytes = (size_t)cw * 8;
+        if (down)
+            nxt.assign((size_t)nw * nh, glm::vec3(0.0f));
         if (!lvl.empty())
-        {
-            // A's levels are the file's own 2 x 2 means: each x k at its texel's centre (k is smooth over degrees).
             lvlColumns(cw);
-            for (uint32_t y = 0; y < chh; ++y)
+        for (uint32_t y = 0; y < chh; ++y)
+        {
+            const auto rowAt = [&](uint32_t yy) { return m == 0 ? rowBuf[yy & 1].data() : &cur[(size_t)yy * cw]; };
+            glm::vec3 *row = rowAt(y);
+            if (m == 0)
             {
+                photoRow(y, row);
+                colourRow(y, row);
+                if (!lvl.empty())
+                    levelRow(y, row);
+            }
+            uint16_t *g = &glow[off + (size_t)y * cw];
+            if (!lvl.empty())
+            {
+                // A's levels are the file's own 2 x 2 means: each x k at its texel's centre (k is smooth over degrees).
                 const float *r0, *r1;
                 const float fy = lvlRow(y, chh, r0, r1);
-                uint16_t *g = &glow[off + (size_t)y * cw];
                 for (uint32_t x = 0; x < cw; ++x)
                 {
                     const float k = glm::mix(glm::mix(r0[lvX0[x]], r0[lvX1[x]], lvFx[x]), glm::mix(r1[lvX0[x]], r1[lvX1[x]], lvFx[x]), fy);
@@ -15165,71 +15220,52 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
                         g[x] = floatToHalf(halfToFloat(g[x]) * k);
                 }
             }
-        }
-        for (size_t i = 0; i < (size_t)cw * chh; ++i)
-        {
-            const glm::uvec2 rg = glm::uvec2(glm::packHalf2x16(glm::vec2(cur[i].r, cur[i].g)));
-            uint16_t *o = &data[(off + i) * 4];
-            o[0] = (uint16_t)(rg.x & 0xFFFFu);
-            o[1] = (uint16_t)(rg.x >> 16);
-            o[2] = (uint16_t)(glm::packHalf2x16(glm::vec2(cur[i].b, 0.0f)) & 0xFFFFu);
-            o[3] = glow[off + i];
-        }
-        off += (size_t)cw * chh;
-        if (m + 1 < mips)
-        {
-            const uint32_t nw = std::max(1u, cw >> 1), nh = std::max(1u, chh >> 1);
-            nxt.assign((size_t)nw * nh, glm::vec3(0.0f));
-            for (uint32_t y = 0; y < nh; ++y)
+            if (staged + rowBytes > kPiece)
+                send();
+            if (y == 0 || regions.empty())
+            {
+                VkBufferImageCopy r{};
+                r.bufferOffset = staged;
+                r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
+                r.imageOffset = {0, (int32_t)y, 0};
+                r.imageExtent = {cw, 0, 1};
+                regions.push_back(r);
+            }
+            uint16_t *o = reinterpret_cast<uint16_t *>(static_cast<uint8_t *>(mapped) + staged);
+            for (uint32_t x = 0; x < cw; ++x, o += 4)
+            {
+                const glm::uvec2 rg = glm::uvec2(glm::packHalf2x16(glm::vec2(row[x].r, row[x].g)));
+                o[0] = (uint16_t)(rg.x & 0xFFFFu);
+                o[1] = (uint16_t)(rg.x >> 16);
+                o[2] = (uint16_t)(glm::packHalf2x16(glm::vec2(row[x].b, 0.0f)) & 0xFFFFu);
+                o[3] = g[x];
+            }
+            staged += rowBytes;
+            ++regions.back().imageExtent.height;
+            if (down && ((y & 1) || chh == 1))
+            {
+                const glm::vec3 *a = rowAt(y & ~1u), *b = row;
+                glm::vec3 *n = &nxt[(size_t)(y >> 1) * nw];
                 for (uint32_t x = 0; x < nw; ++x)
                 {
                     const uint32_t x0 = std::min(2 * x, cw - 1), x1 = std::min(2 * x + 1, cw - 1);
-                    const uint32_t y0 = std::min(2 * y, chh - 1), y1 = std::min(2 * y + 1, chh - 1);
-                    nxt[(size_t)y * nw + x] = 0.25f * (cur[(size_t)y0 * cw + x0] + cur[(size_t)y0 * cw + x1] +
-                                                       cur[(size_t)y1 * cw + x0] + cur[(size_t)y1 * cw + x1]);
+                    n[x] = 0.25f * (a[x0] + a[x1] + b[x0] + b[x1]);
                 }
-            cur.swap(nxt);
-            cw = nw;
-            chh = nh;
+            }
         }
+        if (m == 0)
+            stbi_image_free(px);
+        off += (size_t)cw * chh;
+        cur.swap(nxt);
+        cw = nw;
+        chh = nh;
     }
+    send();
     freeMemory(glow);
-
-    const VkDeviceSize bytes = (VkDeviceSize)data.size() * 2;
-    VkBuffer stageBuf;
-    VmaAllocation stageMem;
-    ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stageBuf, stageMem);
-    {
-        void *mapped;
-        vmaMapMem(ctx.device, stageMem, 0, bytes, 0, &mapped);
-        std::memcpy(mapped, data.data(), (size_t)bytes);
-        vmaUnmapMem(ctx.device, stageMem);
-    }
-    freeMemory(data);
-    ctx.createImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                    milkyWayImg, milkyWayMem, mips);
-    milkyWayMips = mips;
-    {
-        auto cmd = ctx.beginOneTimeCommands();
-        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        b.image = milkyWayImg;
-        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1};
-        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
-                             nullptr, 1, &b);
-        vkCmdCopyBufferToImage(cmd, stageBuf, milkyWayImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, mips, regions.data());
-        b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
-                             0, nullptr, 1, &b);
-        ctx.endOneTimeCommands(cmd);
-    }
+    barrier(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    const double bakeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - bakeT0).count();
+    vmaUnmapMem(ctx.device, stageMem);
     vkDestroyBuffer(ctx.device, stageBuf, nullptr);
     vmaFreeMem(ctx.device, stageMem, nullptr);
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -20169,6 +20205,39 @@ void SatelliteSim::writeResolvedSatTypes() const
     std::ofstream f(std::filesystem::path(userDataDir_) / "satellite_types_resolved.json");
     if (f.is_open())
         f << out.dump(4) << '\n';
+}
+
+// The satellites' list is the program's largest block (150 MB). Taken before the maps are decoded, it lies below what
+// they need for a moment; taken after them it fits none of the holes they leave, and wasm memory never shrinks. The
+// count comes from the roster file as loadDefinitions reads it (planes x satellites, the shells' tables, a list's
+// members at most 4,096): too large by a little costs address space, too small and buildOrbits takes its own block.
+void SatelliteSim::rosterReserve()
+{
+    std::ifstream f(std::filesystem::path(exeDir_) / "constellations.json");
+    const nlohmann::json j = f.is_open() ? nlohmann::json::parse(f, nullptr, false) : nlohmann::json();
+    if (!j.is_object() || !j.contains("constellations") || !j["constellations"].is_array())
+        return;
+    size_t n = 0;
+    try
+    {
+        for (const auto &c : j["constellations"])
+        {
+            n += (size_t)std::max(c.value("num_planes", 0), 0) * (size_t)std::max(c.value("per_plane", 0), 0);
+            if (c.contains("groups"))
+                for (const auto &g : c["groups"])
+                    n += (size_t)std::max(1, g.value("shells", 1)) * (size_t)std::max(1, g.value("planes_per_shell", 1)) *
+                         (size_t)std::max(0, g.value("per_plane", 0));
+            if (c.contains("members") || c.contains("members_file"))
+                n += 4096;
+        }
+    }
+    catch (const nlohmann::json::exception &)
+    {
+        return; // (loadDefinitions says what is wrong with it)
+    }
+    n = std::min<size_t>(n, MAX_SATELLITES) + kLaunchCap;
+    satOrbits.reserve(n);
+    Log::line("init: room for " + std::to_string(n) + " orbits");
 }
 
 void SatelliteSim::initConstellation()

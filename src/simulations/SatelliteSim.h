@@ -7096,6 +7096,7 @@ private:
     VkBuffer cityRoadsBuf = VK_NULL_HANDLE;
     VmaAllocation cityRoadsMem = VK_NULL_HANDLE;
     void createCityRoads(VulkanContext &ctx);
+    void rosterReserve(); // phone: the satellites' list before the maps (wasm memory never shrinks)
     // City lights as satellite point sprites (city_sprites.comp, .plans/CITIES_PLAN.md): appended to
     // the compact visible list after sat_flare.comp; kCitySpriteMax extra slots are reserved there.
     static constexpr uint32_t kCitySpriteMax = 131072;
