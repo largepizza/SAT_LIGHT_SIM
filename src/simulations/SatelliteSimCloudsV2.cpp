@@ -3776,7 +3776,9 @@ SatelliteSim::GpuWeatherPC SatelliteSim::weatherEvoPC(int face, uint32_t mip) co
 {
     GpuWeatherPC pc{};
     pc.faceSize = (int32_t)(gWxFace >> mip);
-    pc.srcLod = (float)((int)mip + gWxLod);   // the 8192-wide source's texel is ~a 2048 face texel
+    // The 8192-wide source's texel is ~a 2048 face texel. A phone's page has the source without its largest levels (web/tools/phone_maps.py): its level 0 is a
+    // later one of the full map. Read as if it were the full one, broken cloud had no variance left and became closed decks. Below 0 the sampler takes level 0.
+    pc.srcLod = (float)((int)mip + gWxLod - std::max(14 - (int)earthCloudsMips, 0));
     pc.face = face;
     pc.pad = mip == 0 && gWxLod == 0 ? 2.0f : 1.0f;   // the convective-variance ring's radius in texels x this: the 1024 scale it was tuned at
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;

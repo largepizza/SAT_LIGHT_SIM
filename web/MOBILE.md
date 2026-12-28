@@ -534,7 +534,8 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   1 km and keep the margin that gives their share of cover (`pclShare` backwards): one place, or a coarser footprint, lost broken decks past 500 km.
 - **The weather map** is a cube of its own, 1024 a face (`phoneWx_`, 32 MB), made and given back with the clouds; the small one stays for the haze. Its level 0 is the
   desktop's level 1 in every number (`gWxLod`): the bake looks round each texel at a distance of texels, and at 512 an overcast sky of the desktop's was
-  scattered cumulus. It (`recordWeatherEvolution`) is baked for a phone a quarter of a face a frame at most and no more often than a minute of sim time,
+  scattered cumulus. The cloud picture it is made from is 2048 wide on a phone's page, not 8192 (web/tools/phone_maps.py), and `weatherEvoPC` counts the missing levels (`earthCloudsMips`): read as if it
+  were the full one, broken cloud had no variance left, became closed decks, and open sea lay under a smooth veil. With them counted, 2048 gives the full map's pictures (correlation 0.99 and up). It (`recordWeatherEvolution`) is baked for a phone a quarter of a face a frame at most and no more often than a minute of sim time,
   whatever the clock's speed. After a jump all six faces, four pieces a frame (`PhoneWeather::kPiecesAFrame`, a submit each,
   some 5 ms on an S22) over six frames, more of them on a slow phone without a cloud yet (two fifths of its frame), and the clouds' maps wait for them; at once they took it 90 ms a frame. A map made before that is made again (`phoneWx_.rev`).
   After a jump the bake waits for the storms of the new time (a worker's index, 115 ms on an S22) and is begun again if they come later still.
