@@ -525,6 +525,16 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
 - **Heat**: 30 fps by the display's own frames (`vkw_frame_interval`), 20 after 8 s untouched at real time, 10 paused, none
   while the page is hidden. The haze volume is kept up to 7 frames while eye, view and Sun stand still.
 
+- **The Moon** (`phoneMoon`, `sat_sky_phone.frag`) is the desktop's body: the map (`moon_maps.rgba16f`) read in the IAU frame of `cloud.moonPole` / `moonPrime`, relief,
+  Lommel-Seeliger light at Allen's phase law, lunar eclipses with the red umbra, the air's lift and flattening (Bennett) for each ray, a limb one pixel of the picture wide. Left
+  out: the terrain's cast shadows, colours in the bent rays. Checked against an own calculation (Meeus ch. 47, 48, 53) at full, quarter and waning, 35 N and 35 S, high and low: the
+  drawn face is within 2 degrees of it, as the desktop's is. What it adds is `skyAgX(behind + moon) - skyAgX(behind)`, on the sky's own colour: a mix with the round trip through
+  `unAgX` made the disc's dark part a black hole in a twilight sky. **One factor for the disc** keeps a full Moon's seas readable (its middle grey at most 1.1 before the curve): the
+  night's exposure burns it white, as on the desktop.
+- **The air's shimmer** (`turb_warp_grid.vert/.frag` in place of `turb_warp.frag`): the field at the corners of an 8-pixel grid, not in every pixel (six octaves of eight hashes a
+  pixel: 28 ms of an S22's frame at 2.1 degrees; the grid evaluates 1/32 as many points, its time on an S22 not measured). Its finest cells are 12 pixels, about 5 of a monitor's to the eye;
+  finer ones count as blur, which costs its six reads only from 0.3 px x the screen's scale on. Clouds in front do not weaken it. At 9.8 degrees and wider the pass does not run.
+
 ## A phone that has become warm
 
 After about three minutes an S22 lowers its clocks (the graphics chip's to some 70%, the processor's to 50-70%; play_1226_eve_site_n12b): the

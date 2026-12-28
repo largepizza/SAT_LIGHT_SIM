@@ -106,6 +106,8 @@
 
 ### Fixed
 
+- **The Moon on a phone shows its real face**, the right way up for your place and time, with a sharp edge, craters along the shadow line and lunar
+  eclipses. The whole map, far side included, was pressed into the disc, and the edge was blurred. Zoomed in on it, the shimmer of the air costs a phone far less.
 - **City streets arrive at once** (Windows and the browser): after a start, and near coasts, deserts and ice, a city could stay without its
   streets for up to a minute, because empty map tiles were taken for a server that refuses. On Windows
   the satellite pictures of the ground stopped loading there for the same reason. After a real failure the app asks again
