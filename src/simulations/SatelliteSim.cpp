@@ -7286,12 +7286,23 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         }
         meshSceneDirty = true;
         meshIdleS = 0.0f;
+        meshHeldSat_ = instSat[0];
+        if (followActive && std::find(instSat.begin(), instSat.end(), followSatIndex) != instSat.end())
+            meshHeldSat_ = followSatIndex;
     }
-    else if (phone::active() && meshRenderer.sceneWidth() > 1u && !meshSceneDirty && (meshIdleS += dt) > 10.0f)
+    else if (phone::active() && meshRenderer.sceneWidth() > 1u && !meshSceneDirty)
     {
-        // A phone's memory does not keep them (200 MB at its resolution) for a model that may come back: 1x1 again.
-        meshRenderer.ensureSceneTarget(ctx, 1, 1);
-        writeMeshSceneDescriptors(ctx);
+        // A phone's memory does not keep them (200 MB at its resolution) for a model that may come back: 1x1 again. Kept while the
+        // last one is still near, however long the camera looks away from it: turning back must not wait for them.
+        const double heldM = 1.5 * std::max(phoneModels_.startM, 1000.0f);
+        const bool near = meshHeldSat_ >= 0 && meshHeldSat_ < (int)satOrbits.size() &&
+                          glm::length(satOrbitStateAt(orbitElemsOf(satOrbits[meshHeldSat_]), tNow).posEci - obsEci) < heldM;
+        meshIdleS = near ? 0.0f : meshIdleS + dt;
+        if (meshIdleS > 10.0f)
+        {
+            meshRenderer.ensureSceneTarget(ctx, 1, 1);
+            writeMeshSceneDescriptors(ctx);
+        }
     }
     if (envActive() && !insts.empty())
     {

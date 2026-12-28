@@ -3247,7 +3247,8 @@ private:
     };
     std::vector<MeshDrawn> meshDrawn;
     int meshSceneSatIdx = -1;     // the FOLLOWED satellite drawn this frame (-1 none) — its sprite fade
-    float meshIdleS = 0.0f;       // seconds without a model in view (a phone then gives the full-res targets back)
+    float meshIdleS = 0.0f;       // seconds without a model in view, and the last one far off (a phone then gives the full-res targets back)
+    int meshHeldSat_ = -1;        // the last one: the followed craft, else the largest
     bool meshSceneDirty = false;  // true while full-res mesh targets hold non-zero data (cleared on next empty frame)
                                   // goes through SatFlarePC; GPU candidates fade their own
     std::vector<GpuSatListHeader::MeshCandidate> meshCandidates; // last frame's (read with the header)
