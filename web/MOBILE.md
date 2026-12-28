@@ -642,8 +642,10 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - A 3070 Ti, native, 1947 x 1072, the whole frame, ms: off / made every frame / kept / the march with every ray / with a quarter. 100 km 0.21 / 0.31 / 0.24 / 0.38 / 0.33; 500 km 0.27 / 0.37 / 0.31 / 0.38 / 0.31;
   2,000 km 0.31 / 0.39 / 0.34 / 0.45 / 0.35. Over storms, made every frame / the march with every ray: 100 km 0.48 / 0.57, 300 km 0.49 / 0.53.
 - **Open against the desktop, from high up** (covered share of the picture, phone / desktop, 3070 Ti, at noon): 200 km 0.81 / 0.90, 400 km 0.51 / 0.38 and 0.49 / 0.44, 600 km 0.41 / 0.49, 980 km 0.36 / 0.33, 1,500 km 0.25 / 0.27.
-  The 2 km level is made at a footprint of 819 m. At 400 m the first of the two 400 km views is right (0.38), but the 200 km view falls to 0.67, the other at 400 km to 0.39 with a closed deck beside a storm torn
-  further, 600 km to 0.37: one footprint does not fit them all. The desktop itself covers 0.90 of that sea from 200 km and 0.38 from 400 km.
+  The 2 km level is made at a footprint of 819 m. At 400 m the low clouds are the desktop's in both views from 400 km (0.38 in the first), but the 200 km view falls to 0.67 and 600 km to 0.37: one footprint
+  does not fit them all. The desktop itself covers 0.90 of that sea from 200 km and 0.38 from 400 km.
+- **Missing: a young storm's closed white field.** The second view from 400 km (13.2 N, 112.65 W, 22:30 UTC) has one on the desktop, over the same small low clouds the phone shows. It is not the low deck; most likely it is the
+  shield's plate (`cv2ShieldPlateA`), which recedes with the shield's age (gone at 0.6) and which a phone does not draw at any age. Not tried.
 - **Open on a storm seen from beside it** (`phone_cloud_storm.comp`): its sunlit side is grey with white outlines where the desktop's is white. Counting the bulk toward the light from the place itself, not from the solid's edge, and
   weaker lobes in its way made the white areas as large as the desktop's (a quarter of the tower), but left the outlines.
 - `phone.clouds_motion` 8 keeps the march at any height, to compare.
