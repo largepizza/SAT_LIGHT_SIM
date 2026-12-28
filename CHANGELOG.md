@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Satellites, stars and planets mirrored in water stand still**: their glints twinkle in place on the waves and stretch smoothly into a
+  broken column toward the horizon. They used to swing up and down the column.
 - **The line between day and night is smooth from high orbit** on a phone and in Potato: it had saw teeth as large as a country.
 - **A phone's own interface** (browser): the sky has the whole screen, with a slim time bar and a menu button that fade away.
   One sheet slides up for places, time, view, constellations and the selected satellite; Settings, Missions and the other
