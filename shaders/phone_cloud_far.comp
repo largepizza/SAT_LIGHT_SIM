@@ -189,9 +189,10 @@ void main()
                     float lumU = dot(cUp, vec3(0.2126, 0.7152, 0.0722)), lumD = dot(cDn, vec3(0.2126, 0.7152, 0.0722));
                     [[unroll]] for (int i = 0; i < 2; ++i) {
                         float tv = -log(1.0 - (float(i) + 0.5) * 0.5 * (1.0 - Ts)), z = min(tv * max(mu, 0.3), tau), hf = 1.0 - z / tau;
-                        vec3  ph = lutPh(cosK, od0 + z / muL);
+                        vec4  ph = lutPh(cosK, od0 + z / muL);
+                        float dif = mix(ph.w, ph.y, min(min((tau - z) / muL, ext * cv2.ms.w) * (1.0 / 6.0), 1.2));
                         float aD = 1.0 / (1.0 + 0.066 * z), hue = mix(aD, 1.0, cv2.shade.x * aD);
-                        L += kL * ((ph.x + ph.y * (1.0 - exp(-0.45 * tv))) * relief) + mix(vec3(lumU), cUp, hue) * (mix(0.7, 1.0, hf) * aD)
+                        L += kL * ((ph.x + dif * (1.0 - exp(-0.45 * tv))) * relief) + mix(vec3(lumU), cUp, hue) * (mix(0.7, 1.0, hf) * aD)
                              + mix(vec3(lumD), cDn, hue) * ((1.0 - hf) * (0.3 + 0.7 * aD)) + nightL * aD;
                     }
                     L = L * 0.5 + cityL * (m.up.z * 0.3);
@@ -202,7 +203,7 @@ void main()
                 // The middle and the high clouds over them: thin, one depth each.
                 if (tauM > 0.004) {
                     float Tl = exp(-tauM);
-                    vec3  ph = lutPh(cosK, 0.3 * tauM);
+                    vec4  ph = lutPh(cosK, 0.3 * tauM);
                     S = ((sunL + moonL) * (ph.x + 0.5 * ph.y) + cUp + nightL) * (1.0 - Tl) + S * Tl;
                     T *= Tl;
                 }

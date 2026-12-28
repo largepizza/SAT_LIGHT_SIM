@@ -156,7 +156,7 @@ void main()
     }
     vec3  up = normalize(vec3(p.xy, kPclR + p.z)), nightL = texelFetch(lutTex, ivec2(0, 5), 0).rgb;
     float muS = dot(up, pcl.sun.xyz);
-    vec3  cKey = pcl.key.w > 0.5 ? sunHigh(muS) : lutMu(4, dot(up, pcl.moon.xyz)) * (1.0 - smoothstep(-0.12, 0.0, muS)), cUp = lutMu(2, muS), ph = lutPh(dot(dir, key), od);
+    vec3  cKey = pcl.key.w > 0.5 ? sunHigh(muS) : lutMu(4, dot(up, pcl.moon.xyz)) * (1.0 - smoothstep(-0.12, 0.0, muS)), cUp = lutMu(2, muS), ph = lutPh(dot(dir, key), od).rgb;
     L = cKey * (ph.x + ph.y * hV + fill) + mix(cUp, vec3(dot(cUp, vec3(0.2126, 0.7152, 0.0722))), grey) * aU + lutMu(3, muS) * aL + nightL * (aU + 0.35 * aL);
     a *= pc.k * byNight(muS);
     outColour = vec4(mix(hazeAt(dir), skyAgX(L), airT(t, hAt)) * a, 1.0 - a);
