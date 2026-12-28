@@ -231,8 +231,9 @@ void main()
                 farK = c.w * smoothstep(1000.0, 4000.0, fp);
                 fr   = pclShare(c, fp);
                 if (farK < 0.99) d = body(c, vec3(dot(pcl.shp[0].xyz, p), dot(pcl.shp[1].xyz, p), dot(pcl.shp[2].xyz, p)), uq, z, fp, lod, mode != 2);
-                // Where a pixel holds many cells its cloud is a share of it, not a thin one: 1 - e^-tau of the column is that share.
-                sig = mix(d * ext, z < H ? -log(1.0 - 0.97 * fr) / H : 0.0, farK);
+                // Where a pixel holds many cells its cloud is a share of it, not a thin one: 1 - e^-tau of the column is that share. (Its feet are
+                // not all at one height: a level view drew the deck's base as a ruled line across whatever stood behind.)
+                sig = mix(d * ext, z < H ? -log(1.0 - 0.97 * fr) / (0.9 * H) * min(z / (0.2 * H), 1.0) : 0.0, farK);
             }
             if (mode == 2) {
                 if (sig * fine > 0.3) hi = t; else lo = t;
