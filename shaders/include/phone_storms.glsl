@@ -33,15 +33,20 @@ float pstTower(int i, vec3 p, out float zeta, out float lat)
     float s = smoothstep(0.55, 1.0, zeta);
     o -= c.xyz * (d.z * s * d.x + 0.04 * clamp(hb, 0.0, H));
     float r = mix(a.w * mix(1.0, 0.93, smoothstep(0.03, 0.5, zeta)), d.y, smoothstep(0.6, 0.94, zeta) * d.x);
-    float rnd = min(mix(3500.0, 1500.0, d.x), 0.5 * H), zh = clamp((hb - H + rnd) / rnd, 0.0, 1.0);
+    // (none is round from over it: two and three bulges round its axis, its own, and its top lower toward them)
+    float l = length(o), A = pst.te[i].w, B = 1.0 - 2.0 * abs(A);
+    vec2  g = vec2(dot(o, c.xyz), dot(o, cross(b.xyz, c.xyz))) / max(l, 1.0);
+    r *= 1.0 + 0.2 * ((g.x * g.x - g.y * g.y) * A + 2.0 * g.x * g.y * B + 0.8 * (g.x * (4.0 * g.x * g.x - 3.0) * (1.0 - 2.0 * B * B) + g.y * (3.0 - 4.0 * g.y * g.y) * A));
+    float up = H - 0.16 * H * min(l * l / (r * r), 1.0);
+    float rnd = min(3500.0, 0.5 * H), zh = clamp((hb - up + rnd) / rnd, 0.0, 1.0);
 #ifdef PST_FAR
-    lat = length(o) - r;                                        // (from over it: without the round of its top, a walk that took that for the way to its side ran past it)
+    lat = l - r;                                                // (from over it: without the round of its top, a walk that took that for the way to its side ran past it)
 #endif
-    r *= mix(sqrt(max(1.0 - zh * zh, 0.0)), 1.0, 0.45 * d.x);   // (one that reaches its anvil is flat on top)
+    r *= mix(sqrt(max(1.0 - zh * zh, 0.0)), 1.0, 0.3 * d.x);   // (one that reaches its anvil is flatter on top)
 #ifndef PST_FAR
-    lat = length(o) - r;                                        // (level past the round of its top the way to its side is that to the round: a walk that took the other for it stood still there)
+    lat = l - r;                                                // (level past the round of its top the way to its side is that to the round: a walk that took the other for it stood still there)
 #endif
-    return min(r - length(o), min(hb, H - hb));
+    return min(r - l, min(hb, up - hb));
 }
 // Anvil i at p: x 0..1 how much of it (its frayed outline: fray is 1 on average), y the height over its underside (0..1), z how far beside it (m), w its underside (m).
 vec4 pstAnvil(int i, vec3 p, float fray, out float h)

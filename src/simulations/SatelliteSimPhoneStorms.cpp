@@ -240,14 +240,23 @@ bool SatelliteSim::recordPhoneStormsPlan(VkCommandBuffer cmd, const glm::dmat3 &
     };
     const auto tropo = [&](const glm::dvec3 &d) { return 1.35 + (0.8 - 1.35) * glm::smoothstep(15.0, 65.0, glm::degrees(std::abs(std::asin(std::clamp(d.z, -1.0, 1.0))))); };
     struct Pick { float score; uint32_t i; };
-    // The largest from here, whatever way the eye looks; the last quarter of the scale fades, so that none comes or goes at once.
+    // What the eye looks at first: a cyclone's twenty towers behind it took every place. By how far a sphere lies beside or over the picture, over some 15 degrees: turning fades them, none jumps.
+    const auto seen = [&](const glm::dvec3 &c, double r) {
+        const glm::dvec3 q = glm::transpose(view) * (c - eye);
+        const double l = glm::length(q);
+        if (l < 2.0 * r)
+            return 1.0;
+        const double out = std::max(std::atan2(std::abs(q.x), q.z) - std::atan(tan.x), std::atan2(std::abs(q.y), q.z) - std::atan(tan.y));
+        return 1.0 - 0.8 * glm::smoothstep(0.0, 0.25, out - std::asin(r / l));
+    };
+    // The largest from here; the last few hundredths of the scale fade, so that none comes or goes at once (a quarter of it hid a whole line of equal ones).
     const auto best = [&](std::vector<Pick> &v) {
         const size_t n = std::min(v.size(), (size_t)kMax + 1);
         std::partial_sort(v.begin(), v.begin() + (ptrdiff_t)n, v.end(), [](const Pick &a, const Pick &b) { return a.score > b.score; });
         const float cut = v.size() > (size_t)kMax ? v[kMax].score : 0.0f;
         v.resize(std::min(v.size(), (size_t)kMax));
         for (Pick &p : v)
-            p.score = cut > 0.0f ? std::clamp((p.score / cut - 1.0f) / 0.3f, 0.0f, 1.0f) : 1.0f;
+            p.score = cut > 0.0f ? std::clamp((p.score / cut - 1.0f) / 0.06f, 0.0f, 1.0f) : 1.0f;
     };
     StormUbo u{};
     s.share = std::min(s.share + 0.05f, 1.0f), s.rainKm = 1e4f;
@@ -261,11 +270,15 @@ bool SatelliteSim::recordPhoneStormsPlan(VkCommandBuffer cmd, const glm::dmat3 &
         if (t.strength < 0.12f)
             break; // (the strongest first)
         glm::dvec3 up;
-        const double d = glm::length(place(t.dir, up) - eye), R = Rb * (0.7 + 0.6 * t.size) * (0.75 + 0.25 * t.role);
+        const glm::dvec3 at = place(t.dir, up);
+        const double d = glm::length(at - eye), R = Rb * (0.7 + 0.6 * t.size) * (0.75 + 0.25 * t.role);
         if (d < sight + R)
-            v.push_back({(float)(R * glm::smoothstep(0.1f, 0.5f, t.strength) * (0.4 + 0.6 * t.role) / std::max(d, R)), i});
+            v.push_back({(float)(R * glm::smoothstep(0.1f, 0.5f, t.strength) * (0.4 + 0.6 * t.role) / std::max(d, R) * seen(at, R + 10000.0)), i});
     }
     best(v);
+    // The furthest first: from high up they are drawn over one another in this order.
+    const auto away = [&](const Pick &p) { glm::dvec3 up; return glm::length(place(stormTowers[p.i].dir, up) - eye); };
+    std::sort(v.begin(), v.end(), [&](const Pick &a, const Pick &b) { return away(a) > away(b); });
     struct Box { double lo[2] = {1e9, 1e9}, hi[2] = {-1e9, -1e9}; } box;
     const auto see = [&](const glm::dvec3 &c, double r) { // the part of the picture a sphere can be in
         const glm::dvec3 q = glm::transpose(view) * (c - eye);
@@ -305,10 +318,10 @@ bool SatelliteSim::recordPhoneStormsPlan(VkCommandBuffer cmd, const glm::dmat3 &
         const double Rc = Rb * (0.7 + 0.6 * t.size) * (0.8 + 0.2 * glm::smoothstep(0.1f, 0.6f, t.strength)) * (0.75 + 0.25 * t.role), fl = glm::smoothstep(0.1f, 0.35f, t.strength) * full;
         const double head = Rc * std::clamp(flare * anvilK, 0.7, 1.15), drift = cv2CbHeadDriftKm * 1000.0 * driftK;
         const double w = p.score * s.share, rain = glm::smoothstep(0.8, 1.0, (double)glm::smoothstep(0.02f, 0.6f, t.strength) * t.role) * glm::smoothstep(0.1f, 0.5f, t.strength);
-        const double r = std::sqrt(std::pow(std::max(Rc, head * fl) + 2800.0 + 0.5 * drift * fl, 2.0) + 0.25 * top * top) + 300.0;
+        const double r = std::sqrt(std::pow(1.3 * std::max(Rc, head * fl) + 2800.0 + 0.5 * drift * fl, 2.0) + 0.25 * top * top) + 300.0;
         const int k = u.n.x++;
         u.ta[k] = glm::vec4(glm::vec3(foot), (float)Rc), u.tb[k] = glm::vec4(glm::vec3(up), (float)base), u.tc[k] = glm::vec4(glm::vec3(wind), (float)top);
-        u.td[k] = glm::vec4((float)fl, (float)head, (float)drift, (float)r), u.te[k] = glm::vec4((float)(rain * w), (float)(w * w), (float)(0.5 * top), 0.0f);
+        u.td[k] = glm::vec4((float)fl, (float)head, (float)drift, (float)r), u.te[k] = glm::vec4((float)(rain * w), (float)(w * w), (float)(0.5 * top), (float)(t.seed % 1021u) / 510.0f - 1.0f);
         if (const double away = glm::length(foot - glm::dvec3(eye.x, eye.y, 0.0)); rain * w > 0.05 && away < s.rainKm * 1000.0)
             s.rainKm = (float)(away * 0.001), s.rainAt = {(float)glm::degrees(std::asin(std::clamp(t.dir.z, -1.0, 1.0))), (float)glm::degrees(std::atan2(ey, ex)), (float)(rain * w)};
         topNow = std::max(topNow, top);
@@ -341,6 +354,8 @@ bool SatelliteSim::recordPhoneStormsPlan(VkCommandBuffer cmd, const glm::dmat3 &
     for (size_t i = 0; i < std::min(sparks.size(), (size_t)kFlashes); ++i)
         u.fl[u.n.z++] = sparks[i].at;
 
+    u.k = glm::vec4(cv2Types[4].shape.x * cv2Density * std::max(cv2CbColumns, 0.2f), 0.01f * std::max(cv2Anvil, 0.05f), 2.0e-3f * std::max(cv2RainAmount, 0.0f), 0.0f);
+    s.deepest = 0.0f;
     v.clear();
     for (uint32_t i = 0; i < (uint32_t)stormShields.size(); ++i)
     {
@@ -348,9 +363,10 @@ bool SatelliteSim::recordPhoneStormsPlan(VkCommandBuffer cmd, const glm::dmat3 &
         if (t.strength < 0.05f)
             continue;
         glm::dvec3 up;
-        const double R = std::max(t.rA, t.rB), d = glm::length(place(glm::normalize(t.a + t.b), up) - eye);
+        const glm::dvec3 at = place(glm::normalize(t.a + t.b), up);
+        const double R = std::max(t.rA, t.rB), d = glm::length(at - eye);
         if (d < sight + R)
-            v.push_back({(float)(R * t.strength / std::max(d, R)), i});
+            v.push_back({(float)(R * t.strength / std::max(d, R) * seen(at, R + 0.5 * glm::length(t.a - t.b) * kR)), i});
     }
     best(v);
     for (const Pick &p : v)
@@ -360,16 +376,22 @@ bool SatelliteSim::recordPhoneStormsPlan(VkCommandBuffer cmd, const glm::dmat3 &
         const glm::dvec3 a = place(t.a, up), b0 = place(t.b, upB) - a, b = b0 - up * glm::dot(b0, up);
         const double top = cv2Types[4].alt.x + (cv2Types[4].alt.y - cv2Types[4].alt.x) * tropo(t.a) - 250.0, R = std::max(t.rA, t.rB);
         const double thick = std::clamp((double)cv2AnvilThickKm * 1000.0 + (double)cv2AnvilHangKm * 600.0, 600.0, 2500.0) * std::max((double)t.thick, 0.2);
+        // As the desktop's (cv2AnvilSigmaP): thin ice of "Anvil thickness" over the whole of it, the low clouds seen through it. (The sheet drawn is thicker than
+        // that, for its rays' steps, and as much thinner in its substance.) The desktop's plate of the storm's own cloud inside it hardly shows from over it: as a second sheet it was a white slab.
+        const double depth = 0.0085 * std::max((double)cv2Anvil, 0.05) * std::pow(glm::smoothstep(0.05, 0.6, (double)t.strength), 2.0) * 1000.0 * (double)cv2AnvilThickKm * t.strength * t.thick * (1.0 - 0.5 * t.age01);
+        if (cv2Anvil <= 0.0f || depth < 0.03)
+            continue;
+        s.deepest = std::max(s.deepest, (float)depth);
         const int k = u.n.y++;
-        u.sa[k] = glm::vec4(glm::vec3(a), std::max(t.rA, 1000.0f)), u.sb[k] = glm::vec4(glm::vec3(b), std::max(t.rB, 1000.0f)), u.sc[k] = glm::vec4(glm::vec3(up), (float)top);
-        u.sd[k] = glm::vec4((float)thick, t.strength * (1.0f - 0.5f * t.age01) * p.score * s.share, t.age01, t.eyeR);
+        u.sa[k] = glm::vec4(glm::vec3(a), (float)t.rA), u.sb[k] = glm::vec4(glm::vec3(b), (float)t.rB), u.sc[k] = glm::vec4(glm::vec3(up), (float)top);
+        u.sd[k] = glm::vec4((float)thick, (float)(depth / (thick * u.k.y)) * p.score * s.share, t.age01, t.eyeR);
         topNow = std::max(topNow, top);
         see(a + 0.5 * b + up * top, 0.5 * glm::length(b) + 1.55 * R);
     }
     s.n = glm::ivec3(u.n);
     if (u.n.x + u.n.y == 0)
         return false;
-    u.k = glm::vec4(cv2Types[4].shape.x * cv2Density * std::max(cv2CbColumns, 0.2f), 0.01f * std::max(cv2Anvil, 0.05f), 2.0e-3f * std::max(cv2RainAmount, 0.0f), (float)topNow);
+    u.k.w = (float)topNow;
     u.light.x = 1.5f * (1.0f - 0.92f * (float)glm::smoothstep(-0.17, 0.05, sunUp));
     if (box.lo[0] < 1.0 && box.lo[1] < 1.0 && box.hi[0] > -1.0 && box.hi[1] > -1.0)
     {
@@ -422,6 +444,6 @@ void SatelliteSim::drawPhoneStorms(VkCommandBuffer cmd, const VulkanContext &ctx
 nlohmann::json SatelliteSim::phoneStormsJson() const
 {
     const PhoneStorms &s = phoneStorms_;
-    return {{"wanted", phoneStormsWanted()}, {"made", s.made}, {"towers", s.n.x}, {"anvils", s.n.y}, {"flashes", s.n.z}, {"submits", s.submits}, {"rain_nearest", s.rainKm < 1e4f ? nlohmann::json{{"lat", s.rainAt.x}, {"lon", s.rainAt.y}, {"rate", s.rainAt.z}, {"km", s.rainKm}} : nlohmann::json{}},
+    return {{"wanted", phoneStormsWanted()}, {"made", s.made}, {"towers", s.n.x}, {"anvils", s.n.y}, {"anvil_depth", s.deepest}, {"flashes", s.n.z}, {"submits", s.submits}, {"rain_nearest", s.rainKm < 1e4f ? nlohmann::json{{"lat", s.rainAt.x}, {"lon", s.rainAt.y}, {"rate", s.rainAt.z}, {"km", s.rainKm}} : nlohmann::json{}},
             {"rect", {s.rect.x, s.rect.y, s.rect.z, s.rect.w}}, {"mb", s.made ? 2.0 * s.w * s.h * 8.0 / 1048576.0 : 0.0}};
 }
