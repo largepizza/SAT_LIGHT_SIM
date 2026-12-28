@@ -10387,6 +10387,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         phoneProtoWeather = p.value("proto_weather", phoneProtoWeather);
         phoneCloudsMotion = p.value("clouds_motion", phoneCloudsMotion);
         phoneCloudsFarKm = p.value("clouds_far_km", phoneCloudsFarKm);
+        phonePlumeCap = p.value("plume_cap", phonePlumeCap);
         phoneProtoBeams = p.value("proto_beams", phoneProtoBeams);
     }
     if (j.contains("display"))
@@ -11557,7 +11558,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"mesh_shadow_maps", meshShadowMaps}};
 
     if (phone::active())
-        j["phone"] = {{"proto_plumes", phoneProtoPlumes}, {"proto_clouds", phoneProtoClouds}, {"clouds_motion", phoneCloudsMotion}, {"clouds_far_km", phoneCloudsFarKm}, {"proto_beams", phoneProtoBeams}, {"proto_weather", phoneProtoWeather}};
+        j["phone"] = {{"proto_plumes", phoneProtoPlumes}, {"proto_clouds", phoneProtoClouds}, {"clouds_motion", phoneCloudsMotion}, {"clouds_far_km", phoneCloudsFarKm}, {"plume_cap", phonePlumeCap}, {"proto_beams", phoneProtoBeams}, {"proto_weather", phoneProtoWeather}};
     j["display"] = {
         {"ui_scale", uiScaleUser},
         {"ui_auto_scale", uiScaleAuto},

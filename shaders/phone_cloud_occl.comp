@@ -19,6 +19,7 @@ void main()
     float d = texelFetch(cloudB, ivec2(uv * vec2(textureSize(cloudB, 0))), 0).x;
     float a = -60000.0;
     if (T < 0.995 && d > 0.0) { a = -d; if (T < 0.06) a = d; }
+    a = unpackHalf2x16(packHalf2x16(vec2(a, 0.0)) & ~1u).x;   // (its last bit says "light of its own", cloudAlphaIsEmit(): left to chance, every other texel under a flame stayed dark)
     imageStore(outA, px, vec4(texelFetch(glow, px, 0).rgb, a));
     imageStore(outB, px, vec4(T));
 }

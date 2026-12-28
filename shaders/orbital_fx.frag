@@ -15,12 +15,24 @@ layout(set = 0, binding = 4) uniform sampler2D sceneDepthTex;
 layout(set = 0, binding = 5) uniform sampler2D brickLTex;   // the plume bricks' march (plume_brick.comp): a optical depth
 layout(set = 0, binding = 6) uniform sampler2D brickTTex;   // r its mean distance (m)
 
+#ifdef OFX_TILE
+// A phone's (SatelliteSimPhoneFx.cpp): added up in a small picture, laid over the screen by how far off the light is, its mean and its
+// spread (phone_flames_over.frag). In shares of the nozzle's distance, for a half float's sake.
+#define OFX_PX (gl_FragCoord.xy / ofx.tile[0].z + ofx.tile[0].xy)
+#define OFX_DEPTH(d, m) float ofxX = clamp((m) / ofx.tile[1].z - 1.0, -1.0, 15.0)
+#define OFX_OUT(c, a) { vec3 ofxC = c; float ofxW = dot(ofxC, vec3(0.2126, 0.7152, 0.0722)); outColor = vec4(ofxC, 0.0); outMore = ofxW * vec4(1.0, ofxX, ofxX * ofxX, 0.0); }
+#else
+#define OFX_PX gl_FragCoord.xy
+#define OFX_DEPTH(d, m) gl_FragDepth = d
+#define OFX_OUT(c, a) outColor = vec4(c, a)
+#endif
+
 // What the exhaust volumes (the lift-off's ground cloud) let through from distance dist: this pass draws over the composited
 // frame, and the pad's flame shone through the smoke in front of it. Half the cloud at its mean distance.
 float brickThrough(float dist)
 {
     if (pc.aux.z < 0.5) return 1.0;
-    vec2 uvB = gl_FragCoord.xy / vec2(max(pc.screenW, 1.0), max(pc.screenH, 1.0));
+    vec2 uvB = OFX_PX / vec2(max(pc.screenW, 1.0), max(pc.screenH, 1.0));
     float tb = textureLod(brickLTex, uvB, 0.0).a;
     if (tb < 1e-4) return 1.0;
     return exp(-tb * smoothstep(0.7, 1.3, dist / max(textureLod(brickTTex, uvB, 0.0).r, 1.0)));
@@ -31,11 +43,14 @@ layout(location = 1) flat in vec4  vColor;
 layout(location = 2) flat in vec4  vMeta;
 
 layout(location = 0) out vec4 outColor;
+#ifdef OFX_TILE
+layout(location = 1) out vec4 outMore;
+#endif
 
 // Reconstruct world ENU unit ray from gl_FragCoord.xy
 vec3 pixelRayEnu(out vec2 uv)
 {
-    uv = gl_FragCoord.xy / vec2(max(pc.screenW, 1.0), max(pc.screenH, 1.0));
+    uv = OFX_PX / vec2(max(pc.screenW, 1.0), max(pc.screenH, 1.0));
     vec2 ndc = uv * 2.0 - 1.0;
     float tanHalfY = tan(0.5 * pc.fovYRad);
     vec3 dirCam = normalize(vec3(ndc.x * tanHalfY * pc.aspect, -ndc.y * tanHalfY, -1.0));
@@ -152,7 +167,7 @@ void main()
 
         // Write exact front-surface logarithmic depth so hardware LESS test clips razor-sharp
         // against Starship's 4x MSAA 3D hull without cutting the hull.
-        gl_FragDepth = sceneDepthFromDistance(tNear);
+        OFX_DEPTH(sceneDepthFromDistance(tNear), tNear);
 
         vec3 upRef = abs(ax.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
         vec3 uB = normalize(cross(ax, upRef));
@@ -212,7 +227,7 @@ void main()
         vec3 disp = skyAgX(L * expo);
         // Purely additive scatter (alpha = 0) so the crisp vent cone NEVER punches a dark hole in the
         // sunlit blue volumetric plume behind it (issue_20261216_183909 Shot 7).
-        outColor = vec4(disp, 0.0);
+        OFX_OUT(disp, 0.0);
         return;
     }
 
@@ -269,7 +284,7 @@ void main()
             }
         }
 
-        gl_FragDepth = sceneDepthFromDistance(tNear);
+        OFX_DEPTH(sceneDepthFromDistance(tNear), tNear);
 
         vec3 upRef = abs(ax.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
         vec3 uB = normalize(cross(ax, upRef));
@@ -409,7 +424,7 @@ void main()
         if (lum < 1e-4) discard;
 
         vec3 disp = skyAgX(L * expo);
-        outColor = vec4(disp * brickThrough(max(dot(P.posR0.xyz, dir), 1.0)), 0.0); // purely additive luminous plasma
+        OFX_OUT(disp * brickThrough(max(dot(P.posR0.xyz, dir), 1.0)), 0.0); // purely additive luminous plasma
         return;
     }
 
@@ -422,11 +437,11 @@ void main()
         float distM = vMeta.z;
         if (pc.params.z > 0.5)
         {
-            vec2 uv = gl_FragCoord.xy / vec2(max(pc.screenW, 1.0), max(pc.screenH, 1.0));
+            vec2 uv = OFX_PX / vec2(max(pc.screenW, 1.0), max(pc.screenH, 1.0));
             float dScene = texture(sceneDepthTex, uv).r;
             if (dScene > 0.0 && dScene < distM) discard;
         }
-        gl_FragDepth = gl_FragCoord.z;
+        OFX_DEPTH(gl_FragCoord.z, distM);
 
         float r2 = dot(vLocal, vLocal);
         if (r2 >= 1.0) discard;
@@ -452,12 +467,17 @@ void main()
         }
         if (cov <= 1e-3) discard;
 
+#ifdef OFX_TILE
+        vec3 disp = vColor.rgb * cov;   // (toned in the vertex shader; no bricks on a phone)
+#else
         vec3 disp = skyAgX(vColor.rgb * expo) * (cov * brickThrough(distM));
+#endif
         float a = vColor.a * cov;
-        outColor = vec4(disp, a);
+        OFX_OUT(disp, a);
         return;
     }
 
+#ifndef OFX_TILE
     // ── Mode 1: Rotating & glittering collision micro-debris shards ──
     float drawW = vMeta.x;
     float drawH = vMeta.y;
@@ -492,4 +512,5 @@ void main()
     vec3 disp = skyAgX(vColor.rgb * expo) * cov;
     float a = vColor.a * cov;
     outColor = vec4(disp, a);
+#endif
 }

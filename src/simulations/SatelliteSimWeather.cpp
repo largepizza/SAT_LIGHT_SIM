@@ -6,6 +6,7 @@
 // rewritten on the CPU whenever sim time or the storm settings moved: positions and strengths change continuously.
 // Single frame in flight: the previous frame's GPU work has finished when buildUI/recordCompute run.
 #include "../FrameProfile.h"
+#include "../PhoneWork.h"
 #include "../Phone.h"
 #include "SatelliteSim.h"
 #include "SatPhotometry.h"
@@ -384,6 +385,7 @@ void ownThreadEntries(uint32_t n, std::vector<E> &out, F &&body)
     const uint32_t per = (nc + nt - 1) / nt;   // chunks per thread, contiguous: their lists join in i order
     for (uint32_t k = 1; k < nt; ++k)
         fs.push_back(std::async(std::launch::async, [&, k] {
+            phone::Working work(phone::Work::Weather);
             const uint32_t i0 = std::min(n, k * per * kChunk), i1 = std::min(n, (k + 1) * per * kChunk);
             for (uint32_t i = i0; i < i1; ++i) body(i, parts[k]);
         }));
@@ -1040,7 +1042,7 @@ void SatelliteSim::startStormEnvJob()
     if (stormEnvHoldFrame)
         return;
     stormEnvJobT = (double)simDayJ2000 * 86400.0 + simSecInDay;
-    stormEnvJob = std::async(std::launch::async, [this] { return buildStormEnvIndexWork(true); });
+    stormEnvJob = std::async(std::launch::async, [this] { phone::Working work(phone::Work::Weather); return buildStormEnvIndexWork(true); });
 }
 
 void SatelliteSim::finishStormEnvIndex()

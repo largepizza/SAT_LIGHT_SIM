@@ -5,8 +5,9 @@
 //   rows 0 .. 4, by the zenith cosine of the light at the cloud (potatoUOfMu):
 //     0 the Sun on a cloud 1.5 km up, 1 the same 9 km up, 2 the sky's light from above, 3 from below, 4 the Moon (by ITS cosine)
 //   row 5: texel 0 the night's own light, 1 the city's, 2 x the ground's share of light in a cloud's shadow by day
+//   rows 6, 7 the Sun on a cloud 300 m and 1.5 km up, by its cosine over THAT height's horizon (sunAt): at a low Sun a few hundred metres are day or night
 //   rows 8 .. 31, by the angle to the light (potatoVOfCos) and the optical depth toward it (row - 8 = 23 sqrt(od / 40)):
-//     x the light scattered once and a few times, y the diffuse field's, z ice (thin high cloud)
+//     x the light scattered once and a few times, y the diffuse field's with 6 of depth behind it, w the same with none (a cloud's foot), z ice (thin high cloud)
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant) uniform PC {        // == CloudMarchPC (cloud_v2_march.comp)
     mat4  info;
@@ -46,6 +47,7 @@ void main()
         float bk = 6.0, tC = od + bk;
         o.x = pSS * exp(-od) + min(cfMicroOrders(od, cosK, sh), 40.0);
         o.y = cv2.micro.w * tC / (tC + 2.0) * cfDiffuseField(od, bk, 1.0, cosK, sh.z, 0.0);
+        o.w = cv2.micro.w * od / (od + 2.0) * cfDiffuseField(od, 0.0, 1.0, cosK, sh.z, 0.0);
         o.z = min(0.45 * cv2HG(cosK, 0.995) + 0.55 * cv2HG(cosK, 0.55), 40.0) * 0.5 + 0.5 * cv2HG(cosK, 0.3);
         imageStore(outLut, px, o);
         return;
@@ -68,8 +70,9 @@ void main()
         gWb /= mix(vec3(1.0), clamp(wb, vec3(0.4), vec3(2.5)), cloud.whiteBalance * smoothstep(cloud.wbRef.z, cloud.wbRef.w, cW));
     }
     float mu = potatoMuOfU(u);
-    if (px.y < 2) {
-        float hC = px.y == 0 ? 1500.0 : 9000.0, hor = -sqrt(1.0 - (R_EARTH / (R_EARTH + hC)) * (R_EARTH / (R_EARTH + hC)));
+    if (px.y < 2 || px.y > 5) {
+        float hC = px.y == 6 ? 300.0 : (px.y == 1 ? 9000.0 : 1500.0), hor = -sqrt(1.0 - (R_EARTH / (R_EARTH + hC)) * (R_EARTH / (R_EARTH + hC)));
+        if (px.y > 5) mu += hor;
         vec3  e = vec3(1.0);
         if (cloud.moonMisc.y > 0.5) { float v = eclipseSunVis(vec3(0.0, 0.0, (R_EARTH + hC) * 1e-3), normalize(pc.sunDirENU.xyz), 0.0); e = vec3(v); }
         o.rgb = gWb * e * textureLod(cv2SunLutTex, vec3(cv2SunLutUV(mu, hC), 0.0), 0.0).rgb * (smoothstep(hor - 0.004, hor + 0.004, mu) * cv2.look2.y);

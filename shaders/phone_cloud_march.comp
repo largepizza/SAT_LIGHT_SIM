@@ -25,7 +25,8 @@ layout(set = 0, binding = 9, rgba16f)  uniform writeonly image2D outA;
 layout(set = 0, binding = 10, rgba16f) uniform writeonly image2D outB;
 layout(set = 0, binding = 12) uniform sampler3D mesoTex;
 #define CV2_PARAMS_BINDING 11
-#define CV2_PARAMS_ONLY
+#define CV2_WEATHER_BINDING 16
+#define CV2_WEATHER_ONLY
 #include "clouds_v2.glsl"
 #include "sky_agx.glsl"
 #ifdef PHONE_STORMS   // (with the thunderstorms of phone_cloud_storm.comp in it; the C++ takes it while one is near)
@@ -35,9 +36,20 @@ layout(set = 0, binding = 12) uniform sampler3D mesoTex;
 layout(set = 0, binding = 14) uniform sampler2D stormA;
 layout(set = 0, binding = 15) uniform sampler2D stormB;
 #endif
+#include "phone_rain.glsl"
+#ifndef kRainLight
+#define kRainLight 1.0
+#endif
 
 vec3  lutMu(int row, float mu) { return textureLod(lutTex, vec2(potatoUOfMu(mu), (float(row) + 0.5) / 32.0), 0.0).rgb; }
-vec3  lutPh(float cosK, float od) { return textureLod(lutTex, vec2((potatoVOfCos(cosK) * 63.0 + 0.5) / 64.0, (8.5 + 23.0 * sqrt(clamp(od, 0.0, 40.0) / 40.0)) / 32.0), 0.0).rgb; }
+// The Sun on a cloud h metres up: between the two rows a depth goes as the air's dust.
+vec3  sunAt(float mu, float h)
+{
+    float m = mu + sqrt(2.0 * max(h, 0.0) / kPclR);
+    vec3  a = max(lutMu(6, m), vec3(1e-6)), b = max(lutMu(7, m), vec3(1e-6));
+    return b * pow(a / b, vec3(clamp((exp(h * (-1.0 / 1200.0)) - 0.2865) * 2.03, -0.4, 1.0)));
+}
+vec4  lutPh(float cosK, float od) { return textureLod(lutTex, vec2((potatoVOfCos(cosK) * 63.0 + 0.5) / 64.0, (8.5 + 23.0 * sqrt(clamp(od, 0.0, 40.0) / 40.0)) / 32.0), 0.0); }
 vec4  tab(int row0, int n, float u, float v) { return textureLod(potatoTex, vec2(u, (float(row0) + 0.5 + v * float(n - 1)) / float(kPotatoH)), 0.0); }
 
 // The mean of e^(-h / H) between two heights.
@@ -226,8 +238,9 @@ void main()
                 farK = c.w * smoothstep(1000.0, 4000.0, fp);
                 fr   = pclShare(c, fp);
                 if (farK < 0.99) d = body(c, vec3(dot(pcl.shp[0].xyz, p), dot(pcl.shp[1].xyz, p), dot(pcl.shp[2].xyz, p)), uq, z, fp, lod, mode != 2);
-                // Where a pixel holds many cells its cloud is a share of it, not a thin one: 1 - e^-tau of the column is that share.
-                sig = mix(d * ext, z < H ? -log(1.0 - 0.97 * fr) / H : 0.0, farK);
+                // Where a pixel holds many cells its cloud is a share of it, not a thin one: 1 - e^-tau of the column is that share. (Its feet are
+                // not all at one height: a level view drew the deck's base as a ruled line across whatever stood behind.)
+                sig = mix(d * ext, z < H ? -log(1.0 - 0.97 * fr) / (0.9 * H) * min(z / (0.2 * H), 1.0) : 0.0, farK);
             }
             if (mode == 2) {
                 if (sig * fine > 0.3) hi = t; else lo = t;
@@ -246,33 +259,50 @@ void main()
             if (!lit) {
                 lit = true;
                 float muS = dot(up, pcl.sun.xyz);
-                cSun  = lutMu(0, muS);
+                cSun  = sunAt(muS, h);
                 cUp   = lutMu(2, muS);
                 cDn   = lutMu(3, muS);
                 cMoon = lutMu(4, dot(up, pcl.moon.xyz)) * (1.0 - smoothstep(-0.12, 0.0, muS));
+                // Under a sheet of the middle or the high clouds: less of the Sun straight, some of it from all over the sheet, less of the sky (the desktop's gnd term).
+                vec4  sh = textureLod(pclUp, at.xyz, 0.0);
+                float tS = -log(max(mix(sh.x, 1.0, smoothstep(2500.0, 4000.0, h)) * sh.y, 0.004));
+                if (tS > 0.02) {
+                    float tdD = 1.0 / (1.0 + 0.11 * tS), dir1 = exp(-tS / max(muS, 0.1)), mK = max(muS, 0.0);
+                    vec3  sDn = cSun * (2.0 * mK * max(min((0.5 + 0.75 * mK) * tdD, 1.0) - dir1, 0.0));
+                    cSun *= dir1; cMoon *= exp(-tS / max(dot(up, pcl.moon.xyz), 0.1));
+                    cUp = cUp * tdD + sDn; cDn = cDn * tdD + cv2.amb.z * sDn;
+                }
             }
             // Toward the light: the map's, between its four heights; and the lobe that stands in the way close by.
             float hf = clamp(z / H, 0.0, 1.0);
             vec4  lm = -kPclOd * log(max(textureLod(pclLight, at.xyz, 0.0), vec4(0.002)));
             float f3 = clamp(z / (H * pclTop(cM)), 0.0, 1.0) * 3.0;
             float od = f3 < 1.0 ? mix(lm.x, lm.y, f3) : (f3 < 2.0 ? mix(lm.y, lm.z, f3 - 1.0) : mix(lm.z, lm.w, f3 - 2.0));
+            float rise = max(H * pclTop(cM) - z, 0.0), upK = dot(up, key), way = rise / max(upK, 0.05);
             if (fp < 2500.0) {
                 float s1 = 45.0 + 0.09 * H;
                 if (T > 0.2) {                                               // (behind that little of it is seen: the last answer)
                     vec3 p1 = p + key * s1;
                     dK = body(c, vec3(dot(pcl.shp[0].xyz, p1), dot(pcl.shp[1].xyz, p1), dot(pcl.shp[2].xyz, p1)), uq, z + max(key.z, 0.0) * s1, max(fp, 30.0), lod + 0.5, false);
                 }
-                od = lm.w + (od - lm.w) * mix(0.25, 1.0, dK) + ext * s1 * dK;        // (a lobe in the light has little of its cloud before it)
+                // (a lobe in the light has little of its cloud before it; where the way out is far longer than the step, one place says little about it)
+                od = lm.w + (od - lm.w) * mix(1.0 - 0.75 * min(4.0 * s1 / max(way, 1.0), 1.0), 1.0, dK) + ext * s1 * dK;
             }
+            // A sheet under a low Sun lies in its own shadow far beyond the map's reach (the desktop's cv2KeyOD).
+            od = max(od, ext * max(rise / max(upK, 0.03) - 2000.0, 0.0) * (1.0 - cM.w) * 0.5);
+            // (seen from above, what lies this deep for the eye lies far deeper for a low Sun; half of it: the heads stand up into the light)
+            od = max(od, 0.5 * tv * max(-dot(dir, up), 0.0) / max(upK, 0.04));
             // (a share of a pixel: the light reaches as deep into its cells as the view does)
-            od = mix(od, -log(1.0 - min((1.0 - T) / max(fr, 0.05), 0.95)) * max(-dot(dir, up), 0.3) / max(dot(up, key), 0.15), farK);
+            od = mix(od, -log(1.0 - min((1.0 - T) / max(fr, 0.05), 0.95)) * max(-dot(dir, up), 0.3) / max(upK, 0.15) + 0.6 * lm.w, farK);
             float hV = 1.0 - exp(-0.45 * (tv + 0.5 * sig * dt));
-            vec3  phK = lutPh(cosK, od);
+            vec4  phK = lutPh(cosK, od);
+            // (the cloud behind the point, away from the light, throws the light back: near its foot there is little: the desktop's odBk. Not by the density here: at the edge, where it is seen, that is a tenth of what lies behind)
+            float bk = ext * max(d, mix(0.6, 1.0, farK)) * min(z / max(dot(up, key), 0.1), cv2.ms.w), dif = mix(phK.w, phK.y, min(bk * (1.0 / 6.0), 1.2)) * hV;
             vec3  S;
-            float tU = mix(0.6 * d * ext * max(H - z, 0.0), od * 0.5, farK), aD = 1.0 / (1.0 + 0.11 * tU), hue = mix(aD, 1.0, cv2.shade.x * aD);   // (deep under a cloud the light is grey: most of it was the Sun's)
+            float tU = mix(0.6 * max(d, 0.6) * ext * rise, od * 0.5, farK), aD = 1.0 / (1.0 + 0.11 * tU), hue = mix(aD, 1.0, cv2.shade.x * aD);   // (deep under a cloud the light is grey: most of it was the Sun's)
             float aU = mix(0.7, 1.0, hf) * aD * mix(1.0, exp(-150.0 * d * ext), 0.3 * (1.0 - farK)), aL = (1.0 - hf) * (0.3 + 0.7 * aD);
-            if (pcl.key.w > 0.5) S = cSun * (phK.x + phK.y * hV);
-            else S = cMoon * (phK.x + phK.y * hV);
+            if (pcl.key.w > 0.5) S = cSun * (phK.x + dif);
+            else S = cMoon * (phK.x + dif);
 #ifdef PHONE_STORMS
             Lk += S * (T * (1.0 - exp(-sig * dt)));                     // (what a storm's shadow takes from: after the walk, one answer a ray)
             Lu += mix(vec3(dot(cUp, vec3(0.2126, 0.7152, 0.0722))), cUp, hue) * (aU * T * (1.0 - exp(-sig * dt)));
@@ -295,13 +325,16 @@ void main()
 #ifdef PHONE_STORMS
     // The storms' shadow, on this ray's cloud and on the ground behind it (each only where it is seen): out here and not in the walk, a loop
     // over all storms inside its loop: with it a phone took several times as long for the whole march, a PC a tenth more.
-    vec2 sSt = vec2(1.0);
+    vec2 sSt = vec2(1.0), uSt = vec2(0.0);
     [[dont_unroll]] for (int k = 0; k < 2; ++k) {
         if (k == 0 ? wSum <= 1e-5 : (tEnd > 5e8 || pcl.jit.z <= 0.0 || pcl.sun.z <= -0.05 || T < 0.001 || stA.w < 0.001)) continue;
         float t = k == 0 ? tC : tEnd, s = pstShade(vec3(dir.xy * t, dir.z * t + eyeH), k == 0 ? key : pcl.sun.xyz);
         if (k == 0) sSt.x = exp(-0.3 * s); else sSt.y = exp(-0.35 * s);
     }
+    if (wSum > 1e-5) uSt.x = pstUnder(vec3(dir.xy * tC, dir.z * tC + eyeH));
+    if (tEnd < 5e8) uSt.y = pstUnder(vec3(dir.xy * tEnd, dir.z * tEnd + eyeH));
     L += Lk * sSt.x + mix(vec3(dot(Lu, vec3(0.2126, 0.7152, 0.0722))), Lu, 0.3 + 0.7 * sSt.x) * (0.35 + 0.65 * sSt.x);
+    L = mix(L, vec3(dot(L, vec3(0.2126, 0.7152, 0.0722))), 0.5 * uSt.x) * (1.0 - 0.8 * uSt.x);
 #endif
 
     // ── The air: what stands behind a far cloud's light is the sky's (the ground's haze below the horizon) ──
@@ -336,6 +369,8 @@ void main()
 
 #ifdef PHONE_STORMS
     // ── The storm on this ray, before or behind them ──
+    // (by night from high up it gives way as they do: a black disc before the glow in the air)
+    if (pcl.key.w < 0.5) stA.w = mix(1.0, stA.w, mix(1.0, exp(-max(stB.x - 25000.0, 0.0) * (1.0 / 40000.0)), smoothstep(20000.0, 60000.0, eyeH)));
     if (stA.w < 0.999) {
         vec3  D = mix(haze, skyAgX(stA.rgb), airT(stB.x, stB.y)) * (1.0 - stA.w);
         // (by night the towns light the air before it, which neither term knows: else a blue-green storm under an amber sky)
@@ -348,6 +383,44 @@ void main()
         wSum += 1.0 - stA.w;
     }
 #endif
+
+    // ── The rain under the clouds themselves (the storms' own is phone_cloud_storm.comp's): five places along the ray below their feet ──
+    {
+        const float hR = 1500.0;
+        float cR = (eyeH - hR) * (2.0 * kPclR + eyeH + hR), dR = bz * bz - cR, a = 0.0, b = 0.0;
+        if (dR > 0.0) { float s = sqrt(dR); a = cR > 0.0 ? -bz - s : 0.0; b = -bz + s; }
+        b = min(min(b, tEnd), a + 40000.0);
+        if (a >= 0.0 && b > a + 100.0 && T > 0.02) {
+            float tauF = 0.0, tauB = 0.0, tR = 0.0;
+            [[dont_unroll]] for (int k = 0; k < 5; ++k) {
+                float x = (float(k) + bn) * 0.2, t = a + (b - a) * x * x, dt = (b - a) * 0.4 * x;     // (closer together near the eye)
+                vec3  p = vec3(dir.xy * t, dir.z * t + eyeH);
+                vec3  up = normalize(vec3(p.xy, kPclR + p.z)), uq = vec3(dot(pcl.shp[0].xyz, up), dot(pcl.shp[1].xyz, up), dot(pcl.shp[2].xyz, up));
+                vec4  at, wx = textureLod(cv2WeatherTex, uq, 0.0);
+                if (phoneRainWet(wx) < 0.02 || !pclFind(p, max(pixA * t, 0.2 * dt), bn, at)) continue;     // (dry over most of the sky: a read a place)
+                float r = phoneRainMap(wx, textureLod(pclCol, at.xyz, 0.0), pclHeight(p));
+                if (r <= 0.0) continue;
+                vec3  q = vec3(dot(pcl.shp[0].xyz, p), dot(pcl.shp[1].xyz, p), dot(pcl.shp[2].xyz, p)) * cv2.anchorStorm.w;
+                float n = textureLod(billowTex, (q - uq * (0.93 * dot(q, uq))) * 5.0, log2(max(max(pixA * t, 0.1 * dt) * 640.0 * cv2.anchorStorm.w, 1.0))).g;
+                float tau = 0.0012 * r * mix(0.4, 1.6, smoothstep(0.35, 0.65, n)) * dt;
+                if (wSum <= 1e-5 || t < tC) tauF += tau; else tauB += tau;
+                tR += t * tau;
+            }
+            if (tauF + tauB > 0.004) {
+                tR /= tauF + tauB;
+                float muS = dot(normalize(vec3(dir.xy * tR, kPclR + eyeH + dir.z * tR)), pcl.sun.xyz), F = exp(-tauF), B = exp(-tauB);
+                vec3  cU = lutMu(2, muS), S = mix(cU, vec3(dot(cU, vec3(0.2126, 0.7152, 0.0722))), 0.5) * (0.07 * kRainLight) + lutMu(3, muS) * (0.12 * kRainLight) + nightL * 0.2 + cityL * 0.05;
+#ifdef PHONE_STORMS
+                S *= 1.0 - 0.6 * max(uSt.x, uSt.y);
+#endif
+                S = mix(haze, skyAgX(S), airT(tR, 500.0));
+                C = S * (1.0 - F) + F * (C + S * (T * (1.0 - B)));
+                T *= F * B;
+                if (wSum <= 1e-5) tC = max(tR, 4000.0);   // (no nearer: engine lights take a cloud's distance for a lit wall, and this one's is a guess a ray, specks round a flame)
+                wSum += 1.0 - F * B;
+            }
+        }
+    }
 
     // ── The middle and the high layer ────────────────────────────────────────
     float Tup = 1.0;
@@ -363,11 +436,11 @@ void main()
         if (!pclFind(p, pixA * t / sqrt(mu), bn, at)) continue;
         vec4  tr = textureLod(pclUp, at.xyz, 0.0);
         float tau = -log(max(k == 0 ? tr.w : (k == 1 ? tr.x : tr.y), 0.004)) / max(mu, 0.12);
-        tau *= k == 0 ? smoothstep(200.0, 1500.0, abs(eyeH - hL)) : smoothstep(50.0, 280.0, abs(eyeH - hL));                         // (a sheet has a height: no veil over all of the view from beside it)
+        tau *= k == 0 ? smoothstep(200.0, 1500.0, abs(eyeH - hL)) : smoothstep(50.0, k == 1 ? 280.0 : 900.0, abs(eyeH - hL));                         // (a sheet has a height: no veil over all of the view from beside it)
         if (tau < 0.004) continue;
         float muS = dot(up, pcl.sun.xyz), Tl = exp(-tau);
         vec3  lit3 = lutMu(k == 2 ? 1 : 0, muS) + lutMu(4, dot(up, pcl.moon.xyz)) * (pcl.key.w > 0.5 ? 0.0 : 1.0);
-        vec3  ph = lutPh(cosK, 0.3 * tau);
+        vec3  ph = lutPh(cosK, 0.3 * tau).rgb;
         vec3  S  = lit3 * (k < 2 ? ph.x + 0.5 * ph.y : ph.z) + lutMu(2, muS) + nightL;
         vec3  aT = airT(t, hL);
         vec3  D  = mix(haze, skyAgX(S), aT) * (1.0 - Tl);
@@ -398,6 +471,10 @@ void main()
             }
         }
     }
+#ifdef PHONE_STORMS
+    // (under a storm the sea has no sky to show, whatever way it is seen; by night from high up that goes with the storm itself: a black disc)
+    shade *= 1.0 - 0.72 * uSt.y * (pcl.key.w < 0.5 ? 1.0 - smoothstep(20000.0, 60000.0, eyeH) : 1.0);
+#endif
     float w = pcl.jit.w;
     T = T * Tup;
     float far = tEnd < 5e8 ? tEnd * 0.001 : 60000.0;

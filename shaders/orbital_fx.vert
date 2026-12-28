@@ -7,6 +7,9 @@
 #define CV2_PARAMS_ONLY
 #include "clouds_v2.glsl"
 #include "orbital_fx.glsl"
+#ifdef OFX_TILE
+#include "sky_agx.glsl"
+#endif
 
 layout(location = 0) out vec2       vLocal;   // quad local [-1, 1]
 layout(location = 1) flat out vec4  vColor;   // mode 1/3: pre-tonemap linear rgb, a = coverage/alpha (mode 3 acoustic: xyz=center, w=R)
@@ -25,6 +28,17 @@ vec3 ofxRnd(uint a, uint b, uint c)
 {
     return vec3(ofxPcg3d(uvec3(a, b, c)) >> 8u) * (1.0 / 16777216.0);
 }
+
+// Where of the picture: on a phone a part of the screen, at the size the budget leaves (-DOFX_TILE).
+#ifdef OFX_TILE
+vec2 onPicture(vec2 ndc)
+{
+    vec2 px = (ndc * 0.5 + 0.5) * vec2(pc.screenW, pc.screenH);
+    return (px - ofx.tile[0].xy) * ofx.tile[0].z / ofx.tile[1].xy * 2.0 - 1.0;
+}
+#else
+#define onPicture(ndc) ndc
+#endif
 
 void cullVert()
 {
@@ -121,7 +135,7 @@ void main()
             return;
         }
         vec2 ndc = mix(mn, mx, 0.5 * corner + 0.5);
-        gl_Position = vec4(ndc, 0.0, 1.0);
+        gl_Position = vec4(onPicture(ndc), 0.0, 1.0);
         vLocal = corner;
         vColor = vec4(0.0);
         vMeta  = vec4(float(vi), 0.0, 0.0, 0.0);
@@ -155,7 +169,7 @@ void main()
             return;
         }
         vec2 ndc = mix(mn, mx, 0.5 * corner + 0.5);
-        gl_Position = vec4(ndc, 0.0, 1.0);
+        gl_Position = vec4(onPicture(ndc), 0.0, 1.0);
         vLocal = corner;
         vColor = vec4(0.0);
         vMeta  = vec4(float(pi), 0.0, 0.0, 0.0);
@@ -346,6 +360,13 @@ void main()
         float maxPx  = (shapeKind > 0.5) ? 64.0 : 280.0;
         float drawW  = clamp(physLen * pxPerM, minPx, maxPx);
         float drawH  = clamp(physWid * pxPerM, minPx, maxPx);
+#ifdef OFX_TILE
+        // Never thinner than the picture's texels, the light spread over what it covers more; one that would not show is not drawn.
+        float thin = 1.8 / ofx.tile[0].z, W0 = drawW, H0 = drawH;
+        drawW = max(drawW, thin), drawH = max(drawH, thin);
+        rad = skyAgX(rad * pc.sunDirExp.w) * (W0 * H0 / (drawW * drawH));
+        if (max(rad.r, max(rad.g, rad.b)) < 4e-4) { cullVert(); return; }
+#endif
 
         // Project 3D velocity axis to screen space so motion streaks align cleanly with flow
         vec2 ndcTip;
@@ -370,7 +391,7 @@ void main()
         vec2 ndcOff = vec2(pxOff.x * (2.0 / max(pc.screenW, 1.0)), pxOff.y * (2.0 / max(pc.screenH, 1.0)));
 
         float zDepth = sceneDepthFromDistance(distM);
-        gl_Position = vec4(ndc + ndcOff, zDepth, 1.0);
+        gl_Position = vec4(onPicture(ndc + ndcOff), zDepth, 1.0);
         vLocal = corner;
         vColor = vec4(rad, alpha);
         vMeta  = vec4(drawW, drawH, distM, shapeKind);

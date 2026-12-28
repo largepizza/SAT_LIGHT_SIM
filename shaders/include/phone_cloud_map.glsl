@@ -10,14 +10,14 @@
 // numbers alone.
 #ifndef PHONE_CLOUD_MAP_GLSL
 #define PHONE_CLOUD_MAP_GLSL
-const int   kPclLevels = 5;
+const int   kPclLevels = 6;
 const float kPclN      = 512.0;
 const float kPclR      = 6371000.0;
 const float kPclOd     = 10.0;
 const float kPclSharp  = 0.4;   // a coarse level's fields are read this much finer than its texels
 
 layout(std140, set = PCL_SET, binding = PCL_B0) uniform PhoneClouds {
-    vec4 lx[5], ly[5], lz[5];   // ENU at the eye -> a level's frame (rows); w: the window's middle x, y (m), 1 / its width (1/m)
+    vec4 lx[6], ly[6], lz[6];   // ENU at the eye -> a level's frame (rows); w: the window's middle x, y (m), 1 / its width (1/m)
     vec4 eye;                   // x its height over the sea (m), y the finest level in use, z the pixel (rad, the resolved picture's), w the eye's height for the air
     vec4 camX, camY, camZ;      // the ray of (x, y) in -1..1: x camX + y camY + camZ (ENU); camX.w / camY.w the frame's number / 1 = no history
     vec4 prevX, prevY, prevZ;   // a point from the eye (ENU, m) -> last frame's x, y (-1..1, times -z) and depth
@@ -27,9 +27,9 @@ layout(std140, set = PCL_SET, binding = PCL_B0) uniform PhoneClouds {
     vec4 size;                  // xy the march's picture, zw the resolved one's
     vec4 jit;                   // xy the 2x2 cell marched this frame, z the ground's shadow, w the clouds' share (fades in)
     vec4 beta;                  // the air's scattering at the sea (1/m): rgb molecules, w dust
-    vec4 lay[5];                // x the image layer a level is in now (a sixth is being baked)
+    vec4 lay[6];                // x the image layer a level is in now (one more is being baked)
     vec4 fx, fy, fz;            // a level's new map while it fades in: as lx, ly, lz
-    vec4 fade;                  // x that level, y its image layer, z the new map's share (0 none)
+    vec4 fade;                  // x that level, y its image layer, z the new map's share (0 none); w how far the standing view turned since the last frame (texels of the joined picture)
     vec4 look;                  // x extinction (1/m) of a sheet, y of a cumulus; z not 0: the view stands (by how much the exposure rose since the last frame); w which of its texels the march takes (pclMarchedX)
 } pcl;
 // While the view moves, and once it stands, the march takes every fourth of its texels, the rows shifted by two against each other: the first of them in the row y (look.w 1 .. 4; 0: all are taken).
@@ -42,7 +42,7 @@ layout(set = PCL_SET, binding = PCL_B0 + 2) uniform sampler2DArray pclLight;
 layout(set = PCL_SET, binding = PCL_B0 + 3) uniform sampler2DArray pclUp;
 #endif
 
-float pclTexel(int l) { return 128.0 * float(1 << (2 * l)); }
+float pclTexel(int l) { return l > 4 ? 50000.0 : 128.0 * float(1 << (2 * l)); }
 
 // The point p (ENU, from the sea level under the eye) in a level's window: 0..1 inside it.
 vec2 pclUV(vec3 p, vec4 lx, vec4 ly, vec4 lz)
@@ -60,7 +60,7 @@ float pclInside(vec2 uv) { vec2 d = 0.496 - abs(uv - 0.5); return min(d.x, d.y);
 bool pclFind(vec3 p, float fp, float dith, out vec4 at)
 {
     float lf = max(0.5 * log2(max(fp, 1.0) * (1.0 / 128.0)), pcl.eye.y);
-    int   l  = int(min(lf + 0.35 + dith * 0.5, float(kPclLevels - 1)));
+    int   l  = int(min(lf + 0.35 + dith * 0.5, 4.0));
     at = vec4(0.0);
     for (int k = 0; k < kPclLevels; ++k) {
         if (l >= kPclLevels) return false;

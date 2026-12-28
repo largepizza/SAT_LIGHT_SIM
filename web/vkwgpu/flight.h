@@ -314,16 +314,39 @@ static std::vector<float> g_same;      // the submits that hold only the pass wh
 static const char *g_sameName;
 static uint64_t g_spentId = 1;
 static int g_spentFrame;
+// Twice a second a fixed piece of arithmetic or of copying goes with such a submit (commands.cpp, clockWork): a phone that has lowered its clock, or shares it,
+// takes longer for that, a view that has more in it does not.
+static const char *const kClock[2] = {"(clock)", "(memory clock)"};
+static std::vector<float> g_clock[2];
+static bool clockDue()
+{
+    static double next = 0;
+    const auto &v = g_ring[g_open % kKept].items;
+    if (!on() || !g_sameName || v.empty() || !std::all_of(v.begin(), v.end(), [](const Item &i) { return strstr(i.what, g_sameName) != nullptr; })) return false;
+    const double now = emscripten_get_now();
+    if (now < next) return false;
+    next = now + 500;
+    return true;
+}
 static uint32_t g_together;                // back in the same moment as the one before: their time went to that one
 static void spent(const Flight &f)
 {
     static float same = 0;                 // (its time is known once the next one came back later than it)
+    static int clock = -1;
     const bool with = f.most < 0.03;
     if (with) ++g_together;
-    else if (same > 0 && g_same.size() < 4096) g_same.push_back(same);
+    else if (clock >= 0) g_clock[clock].push_back(same), same = 0;
+    clock = -1;
+    if (with) same = 0;
+    if (same > 0 && g_same.size() < 4096) g_same.push_back(same);
     same = 0;
     if (f.items.empty()) return;
     const char *a = f.items.front().what, *z = f.items.back().what;
+    if (z == kClock[0] || z == kClock[1])
+    {
+        if (!with) clock = z == kClock[1], same = (float)f.most;
+        return;
+    }
     if (g_sameName && !with && std::all_of(f.items.begin(), f.items.end(), [](const Item &i) { return strstr(i.what, g_sameName) != nullptr; })) same = (float)f.most;
     for (Spent &s : g_spent)
         if (s.first == a && s.last == z) { s.ms += f.most, s.least += f.least, ++s.n; return; }
@@ -454,6 +477,17 @@ extern "C" double vkw_slow_in(int frame, const char *pass)
             for (const auto &i : s.items)
                 if (strstr(i.what, pass)) return s.ms;
     return 0;
+}
+// The clocks since the last vkw_spent, to be asked before it: the middle times of clockWork's two pieces, as long as vkw_gpu_reference's and
+// vkw_gpu_memory_reference's whole ones take (0: none came back alone).
+extern "C" void vkw_clocks(double *ms)
+{
+    using namespace vkw::flight;
+    collect();
+    const auto middle = [](std::vector<float> v) { return v.empty() ? 0.0 : (std::nth_element(v.begin(), v.begin() + (ptrdiff_t)(v.size() / 2), v.end()), (double)v[v.size() / 2]); };
+    const double same = middle(g_same);
+    for (int i = 0; i < 2; ++i)
+        ms[i] = g_clock[i].empty() ? 0.0 : std::max(middle(g_clock[i]) - same, 0.0) * (i ? 64.0 / 12.0 : 256.0 / 32.0), g_clock[i].clear();
 }
 // The `top` kinds of submits the GPU spent most on since the last call, ms a frame (at least - at most) and how many of them a frame, into b; returns
 // (At most = until the news came; that waits while this thread records the next frame. So the last submits of a frame, "(present)" and "(copies only)",

@@ -4097,7 +4097,7 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     FPROF_SCOPE("recordWeatherEvolution");
     if (!cv2WxPipeline || cv2WxSets.size() != kCv2WeatherMips)
         return;
-    if (phone::active() && cloudsNotDrawn() && !phoneCullsOff() && !(phoneClouds_.noiseBound && phoneCloudsWanted()))
+    if (phone::active() && cloudsNotDrawn() && !phoneCullsOff() && !(phoneClouds_.made && phoneCloudsWanted()))
     {
         cv2WxHash = 0; // (every face and level is baked again when the clouds return)
         recordHazeWeather(cmd);
@@ -4164,23 +4164,36 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     // Every face after a settings change or a jump the cube must follow everywhere: cv2WxBakedT < -1e29.
     const double frameDt = std::fabs(t - cv2WxPrevT);
     cv2WxPrevT = t;
-    if (rare && phoneCloudsJump(frameDt))
+    // (the storms of another moment arrive some frames after it, also while the clock runs: the clouds of the old ones stood for a minute)
+    phoneWx_.young = std::max(phoneWx_.young - 1, 0);
+    const bool late = rare && phoneWx_.young > 0 && sig != phoneWx_.sig && std::abs((double)(sig >> 40) - (double)(phoneWx_.sig >> 40)) > 0.1 * (double)(sig >> 40);
+    if (rare && (late || phoneCloudsJump(frameDt)))
+    {
+        phoneWx_.young = late ? 0 : 200;
         for (double &b : cv2WxBakedT)
             b = -1e30;
+    }
     bool anyInvalid = false;
     for (double b : cv2WxBakedT)
         anyInvalid = anyInvalid || b < -1e29;
+    if (rare && anyInvalid && stormsStamped && stormEnvAsync && stormEnvHoldFrame)
+        return; // (the last index only gets to the GPU now: the next frame starts this moment's)
     if (rare && anyInvalid)
     {
         phoneWx_.at = 0, cv2WxSliceFace = -1;
         for (double &b : cv2WxBakedT)
             b = t;
         cv2WxRebakes += 6, ++cv2WxAllSixBakes;
+        phoneWx_.sig = sig;
         if (stormsStamped)
+        {
             buildStormEnvIndex();
+            return; // (a worker's: this frame's pieces go to the GPU before it is there)
+        }
     }
     if (rare && phoneWx_.at < PhoneWeather::kPieces)
     {
+        const int many = phoneClouds_.share > 0.0f ? PhoneWeather::kPiecesAFrame : std::clamp((int)(80.0 * phoneClouds_.sec), PhoneWeather::kPiecesAFrame, 12); // (no clouds yet: two fifths of a slow frame)
         const auto all = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da) {
             const VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, sa, da, from, to, VK_QUEUE_FAMILY_IGNORED,
                                          VK_QUEUE_FAMILY_IGNORED, cv2WeatherImg, {VK_IMAGE_ASPECT_COLOR_BIT, 0, kCv2WeatherMips, 0, 6}};
@@ -4188,7 +4201,7 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
         };
         all(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
         phoneSkyCut(cmd);
-        for (int k = 0; k < PhoneWeather::kPiecesAFrame && phoneWx_.at < PhoneWeather::kPieces; ++k, ++phoneWx_.at)
+        for (int k = 0; k < many && phoneWx_.at < PhoneWeather::kPieces; ++k, ++phoneWx_.at)
         {
             recordWeatherBakeDispatches(cmd, phoneWx_.at / kCv2WxSlices, 0u, phoneWx_.at % kCv2WxSlices, 0u);
             phoneSkyCut(cmd);

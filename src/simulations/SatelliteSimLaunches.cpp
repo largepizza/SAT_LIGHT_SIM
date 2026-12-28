@@ -13,6 +13,7 @@
 // as they move (a few tens of thousands at most). Rockets are point sprites in kFireBuf, their flames emissive
 // Gaussians and their exhaust scattering Gaussians in the dust list (cloud_march.comp).
 #include "../FrameProfile.h"
+#include "../PhoneWork.h"
 #include "../Phone.h"
 #include <chrono>
 #include "SatelliteSim.h"
@@ -5412,6 +5413,7 @@ static void phonePlume(SatelliteSim &s, SatelliteSim::LaunchState &L, const LBat
             Bc.plumeGrow = T->growth, Bc.plumeDisp = T->dispersal;
             const SatelliteSim::LaunchState *Lc = &L;
             T->job = std::async(std::launch::async, [Lc, Bc = std::move(Bc)]() mutable {
+                phone::Working work(phone::Work::Launches);
                 buildParcels(*Lc, Bc);
                 return PhoneTrail::from(Bc.parcels);
             });
@@ -6857,6 +6859,7 @@ static void startBuildJob(SatelliteSim &sim, SatelliteSim::LaunchState &L, std::
         L.jobKeys.insert(it.key);
     SatelliteSim::LaunchState::BuildJob *jp = J.get();
     J->th = std::thread([&sim, &L, jp] {
+        phone::Working work(phone::Work::Launches);
         BuildBgScope scope;
         kessler::lowerThreadPriority();
         const size_t n = jp->items.size();
@@ -6914,6 +6917,7 @@ static bool builtByUpJob(SatelliteSim &sim, SatelliteSim::LaunchState &L, const 
             L.upKeys.insert(it.key);
         SatelliteSim::LaunchState::UpJob *jp = J.get();
         J->th = std::thread([&sim, &L, jp] {
+            phone::Working work(phone::Work::Launches);
             BuildBgScope scope; // (leaves two cores to the frame, as the walk's job)
             buildMissing(sim, L, jp->items, jp->out);
             jp->finished.store(true, std::memory_order_release);
@@ -9158,6 +9162,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                         LBatch Bc = B;
                         keep.swap(B.parcels);
                         L.parcelJobs.emplace(jobKey, std::async(std::launch::async, [Lc, Bc = std::move(Bc)]() mutable {
+                                                 phone::Working work(phone::Work::Launches);
                                                  LaunchImpl::buildParcels(*Lc, Bc);
                                                  return std::move(Bc.parcels);
                                              }));
@@ -11659,6 +11664,7 @@ bool SatelliteSim::launchWaterDeposits(double t0, double t1, std::unordered_map<
     LaunchState::DepJob *jp = J.get();
     LaunchState *Lp = &L;
     J->th = std::thread([this, Lp, jp] {
+        phone::Working work(phone::Work::Launches);
         LaunchImpl::BuildBgScope scope;   // (below normal priority, two cores left to the frame: as the walk's job)
         kessler::lowerThreadPriority();
         LaunchImpl::buildMissing(*this, *Lp, jp->items, jp->out);

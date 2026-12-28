@@ -22,6 +22,7 @@
 #include "SatPhotometry.h"
 #include "../UIRenderer.h"
 #include "clay.h"
+#include "../PhoneWork.h"
 #include "UIPalette.h"
 
 #include <nlohmann/json.hpp>
@@ -370,6 +371,7 @@ void SatelliteSim::weatherFeaturedUpdate()
         st.fh = wxFeat[kFeatHaboob];
         wxScanCancel = false;
         wxScanJob = std::async(std::launch::async, [this, st = std::move(st)]() mutable {
+            phone::Working work(phone::Work::Weather);
             // Until done, cancelled (a restart), or ~0.4 s (the cards show the progress as it goes).
             const double t0 = wallMs();
             while (!st.done && !wxScanCancel.load(std::memory_order_relaxed) && wallMs() - t0 < 400.0)
@@ -465,6 +467,7 @@ void SatelliteSim::weatherFeaturedUpdate()
         const float rate = wildfireRate;
         const wx::BiomeMap *bio = &biomeMap;
         wxFireJob = std::async(std::launch::async, [now, rate, bio]() {
+            phone::Working work(phone::Work::Weather);
             std::vector<wx::Fire> out;
             wx::firesWorld(now, *bio, rate, out);
             return out;

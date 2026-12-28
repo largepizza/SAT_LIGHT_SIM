@@ -517,6 +517,17 @@ set(PHONE_STORMS_SPV "${SHADER_OUT_DIR}/phone_cloud_march_storms.comp.spv")
 sat_add_shader(${PHONE_STORMS_SPV} "${SHADER_SRC_DIR}/phone_cloud_march.comp" "Compiling shader: phone_cloud_march.comp (PHONE_STORMS variant)"
                DEFINES -DPHONE_STORMS)
 list(APPEND SPV_FILES ${PHONE_STORMS_SPV})
+# -DOFX_TILE, -DLAY_SMALL: a phone's engine flames and launch trails, into small pictures (SatelliteSimPhoneFx.cpp).
+foreach(OFX_STAGE vert frag)
+    set(OFX_TILE_SPV "${SHADER_OUT_DIR}/orbital_fx_tile.${OFX_STAGE}.spv")
+    sat_add_shader(${OFX_TILE_SPV} "${SHADER_SRC_DIR}/orbital_fx.${OFX_STAGE}" "Compiling shader: orbital_fx.${OFX_STAGE} (OFX_TILE variant)"
+                   DEFINES -DOFX_TILE)
+    list(APPEND SPV_FILES ${OFX_TILE_SPV})
+endforeach()
+set(LAY_SMALL_SPV "${SHADER_OUT_DIR}/phone_plume_lay_small.frag.spv")
+sat_add_shader(${LAY_SMALL_SPV} "${SHADER_SRC_DIR}/phone_plume_lay.frag" "Compiling shader: phone_plume_lay.frag (LAY_SMALL variant)"
+               DEFINES -DLAY_SMALL)
+list(APPEND SPV_FILES ${LAY_SMALL_SPV})
 # -DSAT_SLOTS with it: the same without a counter that threads share (sat_slots.comp makes the lists).
 set(SAT_SLOTS_SPV "${SHADER_OUT_DIR}/sat_orbit_slots.comp.spv")
 sat_add_shader(${SAT_SLOTS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_SLOTS variant)"
@@ -701,6 +712,13 @@ set(WATER_VERT_PHONE_SPV "${SHADER_OUT_DIR}/water_points_phone.vert.spv")
 sat_add_shader(${WATER_VERT_PHONE_SPV} "${SHADER_SRC_DIR}/water_points.vert" "Compiling shader: water_points.vert (PHONE_PIECES variant)"
                DEFINES -DPHONE_PIECES)
 list(APPEND SPV_FILES ${WATER_VERT_PHONE_SPV})
+# -DPHONE_LIST: a phone's draws over a visible list that may be a frame old (SatelliteSim::phoneListView).
+foreach(LIST_SRC sat_point flare_source)
+    set(LIST_SPV "${SHADER_OUT_DIR}/${LIST_SRC}_phone.vert.spv")
+    sat_add_shader(${LIST_SPV} "${SHADER_SRC_DIR}/${LIST_SRC}.vert" "Compiling shader: ${LIST_SRC}.vert (PHONE_LIST variant)"
+                   DEFINES -DPHONE_LIST)
+    list(APPEND SPV_FILES ${LIST_SPV})
+endforeach()
 set(GLARE_PHONE_SPV "${SHADER_OUT_DIR}/glare_phone.vert.spv")   # (a phone's: the glares' grid read eight tiles at a time)
 sat_add_shader(${GLARE_PHONE_SPV} "${SHADER_SRC_DIR}/glare.vert" "Compiling shader: glare.vert (GLARE_GRID_EIGHT variant)"
                DEFINES -DGLARE_GRID_EIGHT)

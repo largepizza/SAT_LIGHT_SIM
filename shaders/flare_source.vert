@@ -89,7 +89,11 @@ void main() {
         rangeM    = sat.rangeM > 0.0 ? sat.rangeM : 5.0e29;
     }
 
+#ifdef PHONE_LIST   // (a phone: how far the eye went since the list was made, SatelliteSim::phoneListView)
+    vec3 cam = (pc.skyView * vec4(skyDir, 1.0 / rangeM)).xyz;
+#else
     vec3 cam = (pc.skyView * vec4(skyDir, 0.0)).xyz;
+#endif
 
     if (intensity <= 0.0 || cam.z >= -0.001) {
         gl_Position  = vec4(0.0, 0.0, 2.0, 1.0);

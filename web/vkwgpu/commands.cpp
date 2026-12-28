@@ -372,6 +372,21 @@ static bool encodeReference(WGPUCommandEncoder e, uint32_t groups = 256)
     wgpuComputePassEncoderRelease(c);
     return true;
 }
+// flight.h, kClock: an eighth of the reference (1.4 ms on an S22 at its full clock), or 12 MB copied (1.2 ms), in turn.
+static void encodeClock(WGPUCommandEncoder e)
+{
+    static int turn = 0;
+    static WGPUBuffer b[2];
+    if (const int memory = turn++ & 1; !memory) encodeReference(e, 32);
+    else
+    {
+        WGPUBufferDescriptor bd{};
+        bd.size = 4u << 20, bd.usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst;
+        for (WGPUBuffer &x : b) if (!x) x = wgpuDeviceCreateBuffer(dev(), &bd);
+        for (int k = 0; k < 3; ++k) wgpuCommandEncoderCopyBufferToBuffer(e, b[k & 1], 0, b[~k & 1], 0, bd.size);
+    }
+    flight::note(flight::kClock[~turn & 1], 1);
+}
 static double waitGpu()     // ms until everything handed over is done
 {
     const double t0 = emscripten_get_now();
@@ -587,6 +602,7 @@ struct Encoder
         static const uint32_t hold = getenv("VKWGPU_HOLD") ? std::clamp(atoi(getenv("VKWGPU_HOLD")), 1, 64) : 4;
         endCompute();
         if (!any) return;
+        if (!g_timing && flight::clockDue()) encodeClock(e());
         if (enc) play(), wgpuCommandEncoderRelease(enc), enc = nullptr;     // (the page keeps the encoder itself)
         const uint64_t id = flight::ended();
         put(S_Finish, id, (uint32_t)flight::on());

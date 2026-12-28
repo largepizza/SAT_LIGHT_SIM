@@ -1007,6 +1007,7 @@ struct GpuOrbitalFxBuf
     GpuOrbitalVent  vents[kMaxOrbitalVents];
     GpuOrbitalColl  colls[kMaxOrbitalColls];
     GpuOrbitalPlume plumes[kMaxOrbitalPlumes];
+    glm::vec4 tile[2];     // a phone's picture of the flames (-DOFX_TILE, SatelliteSimPhoneFx.cpp)
 };
 
 // ── Lightning channels (SatelliteSimLightning.cpp, lightning.vert/.frag, 2026-10-05) ──
@@ -5700,8 +5701,33 @@ private:
         bool  halves() const { return phone::active() && second != 0; }
         float eyeWent = 0.0f;        // m, since the last orbit pass
         bool  shows = false;         // something would be seen to go in steps (phoneRestShows)
-        std::vector<glm::vec3> fire; // the last frame's directions of the fireballs, meteors, rockets' lights
+        std::vector<glm::vec4> fire; // the last frame's directions and distances of the fireballs, meteors, rockets' lights
+        glm::dvec3 fireEye{0.0};     // ... seen from here (Earth-fixed, m)
+        bool  now = false;           // this frame's list is the last one's, seen from where the eye is now (phoneListView)
+        uint32_t why = 0;            // what kept this frame from it: bits, SatelliteSim::recordCompute
+        uint32_t frames = 0, stopped[12] = {}; // since `gpu short`: frames, and those each bit stopped
+        uint32_t lineFrames = 0, lineRested = 0; // since the last line of the log
     } phoneRes_;
+    double phoneSatRoom() const;
+    int phoneRestMost(double simDt, float pixel) const;
+    double phoneSatWay(double simDt) const;
+    double phoneRimWay(double age, const glm::dvec3 &went) const;
+    void phoneRestCheck(double t); // `gpu short check=1`
+    struct PhoneRestCheck
+    {
+        int    every = 0;            // looks at each n-th satellite (0: off)
+        double listT = 0.0;          // when the list was made (s, J2000), and the directions its places are in
+        glm::dmat3 enu{1.0}, view{1.0};
+        uint64_t out[3] = {};        // satellites in the picture that the list left out: outside its margin (pictureHas), behind the Earth's edge; those of them the air dims by less than 8 mag
+        double outExt = 99.0;        // ... the least it dims one of these behind the edge now, mag
+        uint32_t frames = 0;         // rested frames looked at, satellites in their pictures, those over half a pixel, one, three
+        uint64_t seen = 0, over[3] = {};
+        double most = 0.0, mostRange = 0.0, mostR = 0.0; // the worst (pixels of a picture 1,080 on its short side), its distance (m), its place in the picture (tan)
+        int    mostSat = -1;
+    } phoneCheck_;
+    glm::dvec3 phoneEye() const; // Earth-fixed (m)
+    glm::dmat3 phoneEnu() const;
+    glm::mat4 phoneListView(bool turned = true) const; // the camera's view for draws over the visible list, whose directions may be the last frame's
     void updatePhoneResolution();
     // The step a phone takes when its frames stay long (web/MOBILE.md "A phone that has become warm"): 0 as always, 1 the aurora is marched
     // every second frame in a moving view too, the satellites rest wherever that does not show, a still view by the sea rests as others do.
@@ -5723,7 +5749,8 @@ private:
     // SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams+weather). Potato leaves them as they are and draws none of them.
     // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
     bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false, phoneProtoWeather = false; // (the weather only with the clouds)
-    int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits; 4 every ray where it stands, 8 the march at any height
+    int phonePlumeCap = 3;     // (for measuring, in no window) 1 the engines' flames, 2 the launches' trails through a small picture; 0 straight onto the screen
+    int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits; 4 every ray where it stands, 8 the march at any height, 16 every ray for a hand's tremor
     float phoneCloudsFarKm = 80.0f; // from this height up a flat layer at every pixel in place of the march (web/MOBILE.md "The clouds from high up")
     bool phoneProtoAny() const { return phoneProtoPlumes || phoneProtoClouds || phoneProtoBeams || phoneProtoWeather; }
     bool phoneProtoAll() const { return phoneProtoPlumes && phoneProtoClouds && phoneProtoBeams && phoneProtoWeather; }
@@ -5747,7 +5774,8 @@ private:
     struct PhoneReport
     {
         double t0 = 0.0, last = 0.0;
-        std::vector<float> gpu;
+        std::vector<float> gpu, core;
+        double coreAt = 0.0;
         int comp[3] = {}; // frames by the composite that ran
         int flames = 0; // ... and how many had flames of their own on it, their rectangles' shares added up
         double flameShare = 0.0;
@@ -5815,14 +5843,14 @@ private:
     void createPhoneClouds(VulkanContext &ctx);
     void createPhoneCloudsDraw(VulkanContext &ctx);
     static VkPipeline phoneOverlay(VulkanContext &ctx, const char *spv, VkPipelineLayout layout, VkBlendFactor dst, const char *vs = "shaders/taa_fullscreen.vert.spv",
-                                   VkRenderPass own = VK_NULL_HANDLE, VkExtent2D size = {}); // a picture over the screen, in the main pass (own: over a picture of ours, its alpha what comes through)
+                                   VkRenderPass own = VK_NULL_HANDLE, VkExtent2D size = {}, bool strips = false); // a picture over the screen, in the main pass (own: over a picture of ours, its alpha what comes through; strips: its vertices are strips)
     void destroyPhoneClouds(VkDevice device);
     void phoneCloudTargets(VulkanContext &ctx);
     void phoneCloudImage(VulkanContext &ctx, int slot, uint32_t w, uint32_t h, uint32_t layers, VkFormat fmt);
     void phoneCloudDrop(VkDevice device, int slot);
     void phoneCloudNoiseBind(VulkanContext &ctx, bool on);
     void phoneCloudStamp(VkCommandBuffer cmd, const VulkanContext &ctx, int i);
-    void recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &cpc);
+    void recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &cpc, float dt);
     void drawPhoneClouds(VkCommandBuffer cmd, const VulkanContext &ctx);
     void drawPhoneCloudsFar(VkCommandBuffer cmd, const VulkanContext &ctx);
     nlohmann::json phoneCloudsJson();
@@ -5843,12 +5871,13 @@ private:
         VkDescriptorSet mapSet = VK_NULL_HANDLE, set[kPasses][2] = {};
         VkPipelineLayout pl[kPasses] = {};
         VkPipeline pipe[kPasses] = {};
-        VkSampler sampler = VK_NULL_HANDLE;
+        VkSampler sampler = VK_NULL_HANDLE, rough = VK_NULL_HANDLE; // rough: the noises while only their coarser levels are there
         VkBuffer ubo = VK_NULL_HANDLE;
         VmaAllocation uboMem = VK_NULL_HANDLE;
-        VkImageView bakeView[2] = {}, depthOf = VK_NULL_HANDLE;
-        bool made = false, noiseBound = false, ownNoise[2] = {}, levelsReady = false, drawn = false, noHistory = true;
-        int noiseAt = 0, weatherWait = 0, left = 0; // the noises' next piece; pipelines still being compiled
+        VkDescriptorSet noiseSet[4] = {}; // cells, lobes; the rough level of each
+        VkImageView bakeView[4] = {}, depthOf = VK_NULL_HANDLE;
+        bool made = false, noiseBound = false, noiseRough = false, noiseWhole = false, ownNoise[2] = {}, levelsReady = false, drawn = false, noHistory = true;
+        int noiseAt = 0, left = 0; // the noises' next piece; pipelines still being compiled
         uint64_t targetsGen = 0;
         uint32_t targets = 0; // counts when the sets are written
         VkExtent2D screen{}, half{};
@@ -5862,16 +5891,20 @@ private:
             uint32_t wx = 0; // the weather map's phoneWx_.rev it was made from
             int layer = 0;
             bool ok = false;
-        } level[5] = {{}, {.layer = 1}, {.layer = 2}, {.layer = 3}, {.layer = 4}}, next;
-        int job = -1, piece = 0, spare = 5, calm = 99; // calm: frames since the view last moved
+        } level[6] = {{}, {.layer = 1}, {.layer = 2}, {.layer = 3}, {.layer = 4}, {.layer = 5}}, next;
+        int job = -1, piece = 0, spare = 6, calm = 99; // calm: frames since the view last moved
         int still = 0;       // frames in which nothing moved at all, and what else that hangs on
         float expo = 1.0f, expoWas = 1.0f;
         bool stillWx = false;
         int stillWhy = 0;    // what last ended it (state: 1 exposure, 2 the view, 3 no clouds yet, 4 the clock, 5 the storms, 6 clouds_motion) and by how many texels
-        float stillBy = 0.0f;
+        float stillBy = 0.0f, sway = 0.0f; // sway: how far the view turned since the last frame, though it counts as standing (texels of the joined picture)
         glm::dmat3 stillView{0.0}; // the view's axis and its up on the Earth, and the eye there
         bool moving = false, behind = false, blank = false; // behind: a map is missing or long out of date; blank: after a jump, the picture without a cloud is made
         double prevT = 0.0, prevDt = 0.0; // the last frame's moment and what it was after the one before
+        double went = 0.0;                // how far the eye went in the last frame (m)
+        double sec = 0.03;                // the last frame's time
+        uint32_t has = 0;                 // the levels whose maps hold the place under it (state)
+        glm::dvec3 vel{0.0};              // of the point under it, in the clouds' frame (radii a second)
         bool shown = false;               // they have been in the picture since they were made
         float fade = -1.0f; // a finished map's share while it takes the old one's place (< 0: none)
         float share = 0.0f, shadow = 0.45f;
@@ -5921,12 +5954,78 @@ private:
         glm::ivec3 n{0};              // towers, anvils, flashes
         float share = 0.0f;           // they fade in
         double clock = 0.0, last = 0.0; // the lightning's (s)
+        float rainKm = 1e4f;            // the nearest of them that rains: how far, and its latitude, longitude and rain (state)
+        glm::vec3 rainAt{0.0f};
     } phoneStorms_;
+    // Two small pictures drawn into, cleared, then read: light and a depth.
+    struct PhonePair
+    {
+        VkImage img[2]{};
+        VmaAllocation mem[2]{};
+        VkImageView view[2]{};
+        VkFramebuffer fb = VK_NULL_HANDLE;
+        VkExtent2D size{};
+    };
+    // The engines' flames through a small picture, at a cost that knows no screen (SatelliteSimPhoneFx.cpp).
+    void phonePairMake(VulkanContext &ctx, PhonePair &T, VkRenderPass pass, VkExtent2D size, VkFormat more);
+    void phonePairFree(VkDevice device, PhonePair &T);
+    void createPhoneFx(VulkanContext &ctx);
+    bool phoneFxPlan(const VulkanContext &ctx);
+    void recordPhoneFx(VkCommandBuffer cmd, VulkanContext &ctx);
+    void drawPhoneFx(VkCommandBuffer cmd, VulkanContext &ctx);
+    void phoneLayOver(VkCommandBuffer cmd, VulkanContext &ctx, int which, const PhonePair &T, const VkRect2D &rect, const glm::vec4 &map, const glm::vec2 &last);
+    void destroyPhoneFx(VkDevice device);
+    nlohmann::json phoneFxJson() const;
+    struct PhoneFx
+    {
+        PhonePair flames;
+        VkRenderPass pass = VK_NULL_HANDLE;
+        VkDescriptorSetLayout setLayout[2]{};
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set[2]{};  // the flames', the trails'
+        VkImageView of[2]{}, distOf = VK_NULL_HANDLE;
+        VkSampler smooth = VK_NULL_HANDLE;
+        VkPipelineLayout layout[2]{};
+        VkPipeline over[2]{}, flame = VK_NULL_HANDLE;
+        float ref = 1.0f;          // the nearest nozzle, m: the others' distance is told by it
+        VkRect2D rect{};           // of the screen
+        float scale = 1.0f;        // texels a pixel
+        double work = 0.0;         // what they would cost at full size, in pixels of a cone
+        uint32_t idle = 0;
+        bool ready = false;        // this frame's are in the picture
+    } phoneFx_;
+    // Its rain at the eye, from both (SatelliteSimPhoneRain.cpp, web/MOBILE.md "The rain"): the drops, and what the sound and the wind take from it.
+    void phoneRainTick(VulkanContext &ctx);
+    void destroyPhoneRain(VkDevice device);
+    void recordPhoneRain(VkCommandBuffer cmd, VulkanContext &ctx, bool storms, double eyeH);
+    void drawPhoneRain(VkCommandBuffer cmd, const VulkanContext &ctx, const glm::dvec3 &vel, double agl);
+    void phoneThunder(uint32_t id, const glm::dvec3 &at, double groundR); // at: the Earth's frame (m)
+    nlohmann::json phoneRainJson() const;
+    struct PhoneRain
+    {
+        VkDescriptorSetLayout sl[2] = {}; // the probe's, the drops'
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set[2] = {};
+        VkPipelineLayout pl[2] = {};
+        VkPipeline pipe[2] = {};
+        VkBuffer buf = VK_NULL_HANDLE, empty = VK_NULL_HANDLE, storms = VK_NULL_HANDLE; // storms: the one bound
+        VmaAllocation mem = VK_NULL_HANDLE, emptyMem = VK_NULL_HANDLE;
+        VkExtent2D screen{};
+        uint32_t targets = ~0u;
+        bool made = false, known = false, shown = false; // known: the buffer holds an answer; shown: this frame has one
+        bool ran[VulkanContext::kMaxFramesInFlight] = {};
+        int age = 0;
+        float rate = 0.0f, fromStorm = 0.0f, fromMap = 0.0f; // a frame or two old
+    } phoneRain_;
+    int phoneRainRb_ = -1;                 // (for good: 48 bytes)
+    const float *phoneRainBack_ = nullptr;
     // The exhaust of the launches in view: tapered pieces of trail onto small pictures, those over the finished sky (SatelliteSimPhonePlumes.cpp).
     void phonePlumesBegin();                                        // before the launches are listed
     void phonePlumesPlan(const VulkanContext &ctx);                 // their pieces this frame, in the view
     void recordPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx); // onto the small pictures, in a submit of its own
+    void layPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx);   // the two joined, toned beside the finished sky, into a third
     void drawPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx);  // over the stars, in the main pass
+    void putPhonePlumes(VkCommandBuffer cmd, bool joined, VkExtent2D size, const VkRect2D &part);
     void createPhonePlumes(VulkanContext &ctx);
     void createPhonePlumesNoise(VulkanContext &ctx);
     void destroyPhonePlumes(VkDevice device);
@@ -6044,7 +6143,7 @@ private:
     bool phoneBeamSeen_ = false;
     // The satellites near the eye's sky (sat_near.comp), two lists: one in use, one being made over kNearSlices frames.
     static constexpr int kNearSlices = 8;
-    static constexpr uint32_t kNearCap = 600000;   // satellites in a list; beside a satellite at 525 km 394,000 (more: the whole roster, as without lists)
+    static constexpr uint32_t kNearCap = 800000;   // satellites in a list; beside a satellite at 525 km 394,000 (more: the whole roster, as without lists)
     struct PhoneNear
     {
         VkDescriptorSetLayout layout = VK_NULL_HANDLE;
@@ -6185,6 +6284,8 @@ private:
         uint32_t piece = 1024;              // groups of the orbit pass in a submit; sat_flare twice, sat_near four times as many, glare_cluster in proportion
         bool guess = true;                  // submits cut by the lengths that came back last where the length of this frame's list is not known
         bool lists = true;                  // a list of the near satellites also when it lasts one frame only
+        bool moving = true;                 // `gpu short moving=0`: the lists, the rests and the refraction's tables as they were before (web/MOBILE.md, "The view in motion")
+        double listsTo = 8.0e6;             // m up: lists of the near satellites below that, the whole roster above (`gpu short to=<km>`)
         bool fast = false;                  // the satellites' passes every second frame when a satellite moves over a degree a frame
         uint32_t guessed = 0;               // frames cut that way
         int draws = 1;                      // SATLIGHTSIM_DRAW_RANGES, `gpu short draws=`: the list's draws 0 indirect, 1 in ranges, 2 a submit each
@@ -6307,7 +6408,7 @@ private:
     void createPhoneListTail(VulkanContext &ctx);
     void phoneListTail(VkCommandBuffer cmd, VulkanContext &ctx);
     void phoneListDraw(VkCommandBuffer cmd, bool cuts);
-    bool phoneRestShows(double simDt, float pixel);
+    bool phoneRestShows(double simDt, float pixel, bool stands);
     void phoneListTrust(double t);
     void phoneListLook(VulkanContext &ctx);
     uint32_t phoneListPiece(VulkanContext &ctx, int which, uint32_t walk, uint32_t step, uint32_t most);
@@ -6555,7 +6656,8 @@ private:
     glm::dvec3 satOrbitLastEye_{0.0};
     float satOrbitLastObsH = -1e9f;
     uint32_t satOrbitCacheFrames = 0;
-    bool satOrbitSkippedLast = false;
+    bool satOrbitSkippedLast = false; // as often in a row as may be (one frame, on a phone high up more)
+    int satOrbitSkips_ = 0;
     bool sceneDepthHoldsNoSurface = true;             // sceneDepthImg/QImg hold kNoSurfaceT (created so; knockout 1024)
     uint64_t sceneDepthHoldHash = 0;                  // still-camera hash for true-surface raster depth hold
     bool sceneDepthHoldValid = false;
@@ -7751,7 +7853,8 @@ private:
         std::vector<VkDescriptorSet> sets;
         VkDescriptorPool pool = VK_NULL_HANDLE;
         uint32_t rev = 0; // counts when all six faces have been made anew (a jump, a setting, the storms of a paused moment)
-        static constexpr int kPieces = 24, kPiecesAFrame = 4; // a quarter of a face each: some 5 ms on an S22
+        static constexpr int kPieces = 24, kPiecesAFrame = 4; // a quarter of a face each: some 5 ms on an S22 (more a frame on a slow one while there is no cloud yet)
+        uint64_t sig = 0; int young = 0; // the storms it was baked with after a jump, and for how many frames more others are waited for
         int at = kPieces; // the next piece of that (kPieces: done)
     } phoneWx_;
     void createPhoneWeather(VulkanContext &ctx);
@@ -12743,6 +12846,8 @@ private:
     void writeOrbitalFxDescriptors(VulkanContext &ctx);
     void destroyOrbitalFx(VkDevice device);
     void recordOrbitalFx(VkCommandBuffer cmd, VulkanContext &ctx);
+    GpuOrbitalFxBuf *orbitalFxFill();   // this frame's lists into the buffer
+    OrbitalFxPC orbitalFxPush(const VulkanContext &ctx) const;
     VkDescriptorSetLayout orbitalFxDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool orbitalFxDescPool = VK_NULL_HANDLE;
     VkDescriptorSet orbitalFxDescSet = VK_NULL_HANDLE;

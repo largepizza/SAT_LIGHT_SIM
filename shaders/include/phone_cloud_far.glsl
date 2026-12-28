@@ -1,7 +1,7 @@
 // phone_cloud_far.glsl — what the flat clouds and the flat storms from high up share (phone_cloud_far.frag, phone_storm_far.frag). The march's own
 // numbers (phone_cloud_march.comp: keep in step). Needs potato_sky.glsl, phone_cloud_map.glsl, lutTex, potatoTex, sky_agx.glsl.
 vec3  lutMu(int row, float mu) { return textureLod(lutTex, vec2(potatoUOfMu(mu), (float(row) + 0.5) / 32.0), 0.0).rgb; }
-vec3  lutPh(float cosK, float od) { return textureLod(lutTex, vec2((potatoVOfCos(cosK) * 63.0 + 0.5) / 64.0, (8.5 + 23.0 * sqrt(clamp(od, 0.0, 40.0) / 40.0)) / 32.0), 0.0).rgb; }
+vec4  lutPh(float cosK, float od) { return textureLod(lutTex, vec2((potatoVOfCos(cosK) * 63.0 + 0.5) / 64.0, (8.5 + 23.0 * sqrt(clamp(od, 0.0, 40.0) / 40.0)) / 32.0), 0.0); }
 vec4  tab(int row0, int n, float u, float v) { return textureLod(potatoTex, vec2(u, (float(row0) + 0.5 + v * float(n - 1)) / float(kPotatoH)), 0.0); }
 vec3  inClouds(vec3 q) { return vec3(dot(pcl.shp[0].xyz, q), dot(pcl.shp[1].xyz, q), dot(pcl.shp[2].xyz, q)); }
 float airMean(float h0, float h1, float H)

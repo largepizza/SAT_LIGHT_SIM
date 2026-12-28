@@ -9,6 +9,7 @@
 // in mountains and a few over the sea.
 #include "Harness.h"
 #include "SatelliteSim.h"
+#include "../PhoneWork.h"
 #include "../Phone.h"
 #include "Log.h"
 
@@ -114,6 +115,7 @@ void SatelliteSim::tsDecodeLoop()
             in = tsIn.front();
             tsIn.pop_front();
         }
+        phone::Working work(phone::Work::Tiles);
         if (stIsStreets(in.id))
         {
             StTile t;
