@@ -201,7 +201,7 @@ void main()
         float lb = log2(max(fp * 51.0 * cv2.anchorStorm.w, 1.0)), nB = grain(uB, lb), nM = grain(uB * 3.1 + vec3(0.37, 0.61, 0.13), lb + 1.63);
         vec2  v = anvilTop(i, p, 2.2 * nB + 1.2 * nM + (1.0 + 1.5 * pst.sd[i].z) * n * soft);
         vec3  up = normalize(vec3(p.xy, kPclR + p.z)), kL = inClouds(key - up * dot(up, key));
-        float mu = max(-dot(dir, up), 0.1), muK = max(dot(up, key), 0.12), tau = v.x * v.x * pst.k.y * pst.sd[i].y * v.y * 0.75;   // (as thick as it is there: a quarter at its edge)
+        float mu = max(-dot(dir, up), 0.1), muK = max(dot(up, key), 0.12), tau = v.x * v.x * pst.k.y * pst.sd[i].y * v.y * 3.75;   // (as thick as it is there: a quarter at its edge. Five times the thin ice: the desktop's shield covers half of what is below)
         a = (1.0 - exp(-0.7 * tau / mu)) * smoothstep(0.0, 0.06, -dot(dir, up));     // (what goes through it goes on nearly straight. Not on its last row before the sky: phone_cloud_far.comp's dotted line)
         if (a < 0.004) discard;
         // The light on their slopes, and less of the sky between them.

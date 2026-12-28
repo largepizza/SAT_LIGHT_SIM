@@ -642,7 +642,8 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   CPU: the 16 largest of each from where the eye is (`recordPhoneStormsPlan`), those beside or over the picture down to a fifth of their size, over some 15 degrees: a cyclone's twenty towers behind the
   eye otherwise took every place. The last few hundredths of the scale fade, so that none comes or goes at once; a quarter of it hid whole lines of equal towers.
 - **An anvil is thin ice** over the whole of the storm's shield, as deep as the desktop's (`state` -> `storms.anvil_depth`): the low clouds show through
-  it. The desktop's plate of the storm's own cloud hardly shows from over it; as a second sheet it was a white slab. From high up its outline is torn by the billow noise at two scales, steeper upwind and thinned out downwind (`anvilTop`).
+  it. The desktop's plate of the storm's own cloud hardly shows from over it; as a second sheet it was a white slab. From high up its outline is torn by the billow noise at two scales, steeper upwind and thinned out downwind (`anvilTop`), and
+  it is taken five times as thick (over a storm at 200 km the desktop's shield covers about half of what is below, the thin ice alone hardly showed). Its rim is more ragged than the desktop's round disc.
 - **A pass of its own before the clouds' march** (`phone_cloud_storm.comp`, `include/phone_storms.glsl`): the same rays, only over the rectangle the storms can be in, at most
   7,000 rays a submit; none when none is in the picture. The march's second version (`PHONE_STORMS`, `phone_cloud_march_storms.comp.spv`) lays the result before or behind
   its own clouds by distance, ends behind an opaque storm, and takes the storms' shade onto clouds and ground. It is used only while a storm is in reach: the switch
