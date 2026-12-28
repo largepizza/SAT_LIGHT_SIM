@@ -5868,12 +5868,13 @@ private:
         VkDescriptorSet mapSet = VK_NULL_HANDLE, set[kPasses][2] = {};
         VkPipelineLayout pl[kPasses] = {};
         VkPipeline pipe[kPasses] = {};
-        VkSampler sampler = VK_NULL_HANDLE;
+        VkSampler sampler = VK_NULL_HANDLE, rough = VK_NULL_HANDLE; // rough: the noises while only their coarser levels are there
         VkBuffer ubo = VK_NULL_HANDLE;
         VmaAllocation uboMem = VK_NULL_HANDLE;
-        VkImageView bakeView[2] = {}, depthOf = VK_NULL_HANDLE;
-        bool made = false, noiseBound = false, ownNoise[2] = {}, levelsReady = false, drawn = false, noHistory = true;
-        int noiseAt = 0, weatherWait = 0, left = 0; // the noises' next piece; pipelines still being compiled
+        VkDescriptorSet noiseSet[4] = {}; // cells, lobes; the rough level of each
+        VkImageView bakeView[4] = {}, depthOf = VK_NULL_HANDLE;
+        bool made = false, noiseBound = false, noiseRough = false, noiseWhole = false, ownNoise[2] = {}, levelsReady = false, drawn = false, noHistory = true;
+        int noiseAt = 0, left = 0; // the noises' next piece; pipelines still being compiled
         uint64_t targetsGen = 0;
         uint32_t targets = 0; // counts when the sets are written
         VkExtent2D screen{}, half{};
@@ -5898,6 +5899,7 @@ private:
         bool moving = false, behind = false, blank = false; // behind: a map is missing or long out of date; blank: after a jump, the picture without a cloud is made
         double prevT = 0.0, prevDt = 0.0; // the last frame's moment and what it was after the one before
         double went = 0.0;                // how far the eye went in the last frame (m)
+        double sec = 0.03;                // the last frame's time
         uint32_t has = 0;                 // the levels whose maps hold the place under it (state)
         glm::dvec3 vel{0.0};              // of the point under it, in the clouds' frame (radii a second)
         bool shown = false;               // they have been in the picture since they were made
@@ -7847,7 +7849,8 @@ private:
         std::vector<VkDescriptorSet> sets;
         VkDescriptorPool pool = VK_NULL_HANDLE;
         uint32_t rev = 0; // counts when all six faces have been made anew (a jump, a setting, the storms of a paused moment)
-        static constexpr int kPieces = 24, kPiecesAFrame = 4; // a quarter of a face each: some 5 ms on an S22
+        static constexpr int kPieces = 24, kPiecesAFrame = 4; // a quarter of a face each: some 5 ms on an S22 (more a frame on a slow one while there is no cloud yet)
+        uint64_t sig = 0; int young = 0; // the storms it was baked with after a jump, and for how many frames more others are waited for
         int at = kPieces; // the next piece of that (kPieces: done)
     } phoneWx_;
     void createPhoneWeather(VulkanContext &ctx);

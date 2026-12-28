@@ -536,9 +536,12 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   desktop's level 1 in every number (`gWxLod`): the bake looks round each texel at a distance of texels, and at 512 an overcast sky of the desktop's was
   scattered cumulus. It (`recordWeatherEvolution`) is baked for a phone a quarter of a face a frame at most and no more often than a minute of sim time,
   whatever the clock's speed. After a jump all six faces, four pieces a frame (`PhoneWeather::kPiecesAFrame`, a submit each,
-  some 5 ms on an S22) over six frames, and the clouds' maps wait for them; at once they took it 90 ms a frame. A map made before that is made again (`phoneWx_.rev`).
+  some 5 ms on an S22) over six frames, more of them on a slow phone without a cloud yet (two fifths of its frame), and the clouds' maps wait for them; at once they took it 90 ms a frame. A map made before that is made again (`phoneWx_.rev`).
+  After a jump the bake waits for the storms of the new time (a worker's index, 115 ms on an S22) and is begun again if they come later still.
 - **A sixth level holds the whole globe** (`kWhole`, 50 km a texel, the window as wide as Lambert's disc): made first after a jump high up, else when nothing is due, made again
   only for its age. So there is a cloud wherever the eye gets to before the other maps do. 4 MB.
+- **From nothing** the work goes by time and not by frames: the weather map from the first frame on; one rough level of each of the two noises (32^3, `kRough`, and the levels over it) in one frame; with those the globe's map
+  alone, and the clouds are shown; then the noises in full (256 pieces, by the frame's time), and every map made with the rough ones again. At four frames a second the globe has its clouds after 2 s. Near the ground the full noises come first: no map is of use there before.
 - **In flight** (boost: 2.5 heights a second sideways, 2 up or down; 5 to 6 frames a second on an S22 with models in view) no map is thrown away: each stays in use for the places it
   holds until its successor has faded in, and where none of the finer ones is, the coarser one stands (`pclFind`; `maps()` in the flat layer mixes them by how far each is there). Maps are baked for where
   the eye will be when they are ready (`ahead`, from `vel`); a level the eye would have left by then is not begun (`outrun`), and one under way is dropped for that, or when a dive has made finer ones due.
