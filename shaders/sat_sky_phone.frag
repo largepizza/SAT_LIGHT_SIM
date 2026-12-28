@@ -227,14 +227,10 @@ vec3 unAgX(vec3 d)
     float want = dot(d, kLum);
     if (want < 1e-4) return d;
     want = min(want, 0.95);
-    // (in stops, along the slope of the last two looks: the curve's own goes from a half to three and more, and a fixed step swung to and fro over a dark sky)
-    float x0 = 0.0, y0 = log2(max(dot(skyAgX(d), kLum), 1e-5) / want), x = clamp(-0.4 * y0, -3.0, 3.0);
-    for (int i = 0; i < 3; ++i) {
-        float y = log2(max(dot(skyAgX(d * exp2(x)), kLum), 1e-5) / want), g = abs(x - x0) > 1e-3 ? clamp((y - y0) / (x - x0), 0.4, 6.0) : 2.0;
-        x0 = x; y0 = y;
-        x = clamp(x - y / g, -6.0, 6.0);
-    }
-    return d * exp2(x);
+    float s = 1.0;
+    for (int i = 0; i < 4; ++i)
+        s = clamp(s * pow(want / max(dot(skyAgX(d * s), kLum), 1e-4), 1.25), 0.02, 50.0);
+    return d * s;
 }
 
 // sat_sky.frag's envStars (the catalogue by the cell of its direction), at the screen's own pixel.
