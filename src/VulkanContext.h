@@ -414,6 +414,7 @@ private:
         VmaAllocation mem = VK_NULL_HANDLE;
         uint8_t *map = nullptr;
         VkDeviceSize cap = 0, used = 0;
+        uint32_t idle = 0; // the slot's frames since it was last used
     };
     std::vector<StageChunk> stage_[kMaxFramesInFlight];
     struct Readback

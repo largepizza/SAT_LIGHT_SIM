@@ -3,6 +3,7 @@
 #include "FrameProfile.h"
 #include "Log.h"
 #include "Paths.h"
+#include "Phone.h"
 
 #include <algorithm>
 #include <array>
@@ -1916,8 +1917,24 @@ bool VulkanContext::beginFrameSlot()
     for (Readback &r : readbacks_)
         if (r.live && r.user)
             *r.user = r.map[frameSlot];
-    for (StageChunk &c : stage_[frameSlot])
+    // (A phone gives back a chunk that 240 of the slot's frames did not need: it is program memory there.)
+    std::vector<StageChunk> &chunks = stage_[frameSlot];
+    for (size_t i = 0; i < chunks.size();)
+    {
+        StageChunk &c = chunks[i];
+        c.idle = c.used ? 0 : c.idle + 1;
         c.used = 0;
+        if (phone::active() && c.idle > 240)
+        {
+            vmaUnmapMem(device, c.mem);
+            vkDestroyBuffer(device, c.buf, nullptr);
+            vmaFreeMem(device, c.mem);
+            c = chunks.back();
+            chunks.pop_back();
+        }
+        else
+            ++i;
+    }
     pointSlotted();
     frameStatsLast = frameStats;
     frameStats = FrameStats{};
@@ -1955,7 +1972,8 @@ void VulkanContext::ensureRing(uint32_t slot, VkDeviceSize bytes)
     Ring &r = ring_[slot];
 #ifdef __EMSCRIPTEN__
     // The start's first frames fill a ring of ten times what a frame needs later: given back (it is program memory here).
-    r.big = r.cap > (8u << 20) && bytes * 4 < r.cap ? r.big + 1 : 0;
+    const VkDeviceSize least = phone::active() ? 2u << 20 : 8u << 20;
+    r.big = r.cap > least && bytes * 4 < r.cap ? r.big + 1 : 0;
     if (r.cap >= bytes && r.buf && r.big < 120)
         return;
     r.big = 0;
@@ -1972,7 +1990,7 @@ void VulkanContext::ensureRing(uint32_t slot, VkDeviceSize bytes)
         vmaFreeMem(device, r.mem);
     }
 #ifdef __EMSCRIPTEN__
-    r.cap = std::max<VkDeviceSize>(8u << 20, bytes > (16u << 20) ? bytes : bytes + bytes / 2);
+    r.cap = std::max<VkDeviceSize>(least, bytes > (16u << 20) ? bytes : bytes + bytes / 2);
 #else
     r.cap = std::max<VkDeviceSize>(8u << 20, bytes + bytes / 2);
 #endif
@@ -2166,7 +2184,7 @@ VulkanContext::StagingAlloc VulkanContext::stagingAlloc(VkDeviceSize bytes)
         }
     // A new chunk (earlier ones may already be referenced by this frame's commands, so none is replaced).
     StageChunk c;
-    c.cap = std::max<VkDeviceSize>(4u << 20, bytes);
+    c.cap = std::max<VkDeviceSize>(phone::active() ? 1u << 20 : 4u << 20, bytes);
     createBuffer(c.cap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, c.buf, c.mem);
     void *p = nullptr;
