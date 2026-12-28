@@ -4908,6 +4908,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         phoneShaftsTick(cmd, ctx, composite < 2);
         recordPhoneClouds(cmd, ctx, cpc);
     }
+#if SAT_TERRAIN_STREAM
+    recordRoadCars(cmd, ctx);
+#endif
     recordPhonePlumes(cmd, ctx);
     recordPhoneLights(cmd, ctx);
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 4);
@@ -10075,6 +10078,9 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaRestorePipeLayout, 0, 1, &skyTaaRestoreSet[1 - skyTaaHist], 0, nullptr);
         vkCmdPushConstants(cmd, skyTaaRestorePipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(mode), mode);
         vkCmdDraw(cmd, 3, 1, 0, 0);
+#if SAT_TERRAIN_STREAM
+        drawRoadCars(cmd, ctx); // (under a phone's clouds, which are laid over the picture here)
+#endif
         drawPhoneClouds(cmd, ctx);
     }
     else if (renderScaleNow >= 0.999f)
@@ -10204,6 +10210,10 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         recordPlanetDiscs(cmd, pc);                  // the resolved discs (SatelliteSimPlanets.cpp)
     }
 
+#if SAT_TERRAIN_STREAM
+    if (!skyTaaUsedThisFrame)
+        drawRoadCars(cmd, ctx);
+#endif
     drawPhonePlumes(cmd, ctx); // (a phone's launches: over the sky and the stars, under the glare)
 
     // ── Pass 3.7: orbit lines and the reference circles (SatelliteSimOrbitLines.cpp; nothing while none is on) ──

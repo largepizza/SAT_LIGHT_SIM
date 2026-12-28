@@ -126,6 +126,8 @@ template <class F> void paths(Pb g, float scale, F &&path)
 
 struct Draw
 {
+    bool runs = false;                      // the roads for the cars (SatelliteSim::roadCars)
+    bool left = false;                      // they drive on the left: a one-way road's lamps stand there
     bool rows = false;                      // the lamps in rows (SatelliteSim::cityRoadLamps)
     int z = 0, x = 0, y = 0;
     float mpp = 1.0f, lpp = 1.0f;           // metres a texel of what is drawn, and of the light
@@ -134,8 +136,8 @@ struct Draw
     std::vector<float> town, lit;           // the part of it that says "a town"; the share of the lamps that stand (kLit^2)
     std::vector<float> edge, lampD, pool;   // kNear^2
     std::vector<uint8_t> near;
-    // The near tile's roads. (rows)
-    struct Road { std::vector<Pt> p; int c, way; };
+    // The near tile's roads. (rows, runs)
+    struct Road { std::vector<Pt> p; int c, way, ramp; bool under; };     // (under: a tunnel, for the cars' runs only)
     std::vector<Road> roads;
     std::vector<uint8_t> amber;             // kBlk^2: a block with sodium lamps
 
@@ -229,7 +231,7 @@ struct Draw
                     if (few && (kk & 1)) continue;
                     const int n = few ? kk >> 1 : kk;
                     const float turn = (float)((ax0 ? y : x) & 255) * (float)kNear + (ax0 ? Y : X), wave = 0.3f * step * std::sin(turn * (6.2831853f / 128.0f));
-                    const float o = (way ? sg * (float)way : n & 1 ? 1.0f : -1.0f) * (c.halfM + 0.8f) / mpp, l = std::max(std::abs(du), 1e-3f);
+                    const float o = (way ? (left ? -sg : sg) * (float)way : n & 1 ? 1.0f : -1.0f) * (c.halfM + 0.8f) / mpp, l = std::max(std::abs(du), 1e-3f);
                     lamp(X + nx * o + dx * wave / l, Y + ny * o + dy * wave / l,
                          c.light * len / l * step * mpp / kLampStepM * (c.town ? 1.5f : few ? 1.6f : 1.0f) * (0.85f + 0.3f * (float)own / 255.0f));
                     continue;
@@ -302,7 +304,7 @@ struct Draw
         const float r = std::max(20.0f / (mpp * (float)(kNear / kBlk)), 0.75f);
         for (const Road &q : roads)
         {
-            if (kRoads[q.c].town) continue;
+            if (kRoads[q.c].town || q.under) continue;
             for (size_t i = 0; i + 1 < q.p.size(); ++i)
             {
                 const float ax = q.p[i].x * kBlk, ay = q.p[i].y * kBlk, dx = q.p[i + 1].x * kBlk - ax, dy = q.p[i + 1].y * kBlk - ay;
@@ -402,11 +404,12 @@ struct Draw
         const bool roads = name == "transportation";
         if (!roads && name != "landuse") return true;
         if (!extent) return false;
-        int kClass = -1, kBrunnel = -1, kWay = -1;
+        int kClass = -1, kBrunnel = -1, kWay = -1, kRamp = -1;
         for (size_t i = 0; i < keys.size(); ++i)
             if (keys[i].text() == "class") kClass = (int)i;
             else if (keys[i].text() == "brunnel") kBrunnel = (int)i;
             else if (keys[i].text() == "oneway") kWay = (int)i;
+            else if (keys[i].text() == "ramp") kRamp = (int)i;
         std::vector<int> num(vals.size(), 0);       // per value: the number it is, -1 / 0 / 1
         std::vector<int> cls(vals.size(), -1);      // per value: which class it names (-2: a tunnel)
         for (size_t i = 0; i < vals.size(); ++i)
@@ -433,20 +436,23 @@ struct Draw
                 else if (f == 3) type = v;
                 else if (f == 4) geom = sub;
             }
-            int c = -1, way = 0;
+            int c = -1, way = 0, ramp = 0;
+            bool under = false;
             while (tags.p < tags.e && !tags.bad)
             {
                 const uint64_t k = tags.num(), w = tags.num();
                 if (w >= cls.size()) continue;
                 if ((int)k == kWay) way = num[(size_t)w];
-                if ((int)k == kClass) c = c == -2 ? -2 : cls[(size_t)w];
-                else if ((int)k == kBrunnel && cls[(size_t)w] == -2) c = -2;
+                if ((int)k == kRamp) ramp = num[(size_t)w];
+                if ((int)k == kClass) c = cls[(size_t)w];
+                else if ((int)k == kBrunnel && cls[(size_t)w] == -2) under = true;
             }
-            if (c < 0 || type != (roads ? 2u : 3u)) continue;
+            if (c < 0 || type != (roads ? 2u : 3u) || (under && !(nearTile && runs))) continue;
             if (!roads) fill(geom, scale, kAreas[c].light);
             else
                 paths(geom, scale, [&](const std::vector<Pt> &p) {
-                    if (nearTile && rows) this->roads.push_back({p, c, way});
+                    if (nearTile && (rows || runs)) this->roads.push_back({p, c, way, ramp, under});
+                    if (under) return;
                     if (!nearTile) street(p, kRoads[c].light, light);
                     else if (!rows) asphalt(p, kRoads[c], way);
                     if (kRoads[c].town) street(p, kRoads[c].light, town);
@@ -493,13 +499,14 @@ void SatelliteSim::stDecode(const TsBytes &in, StTile &out)
     if (!in.data || in.len < 1) return;
     static Draw d;                          // (this thread's only)
     const bool near = (in.id & 1023) / 64 == kStLayers;
-    d.rows = stRows.load();
+    d.rows = stRows.load(), d.runs = stRuns.load();
     d.roads.clear();
     const int side = near ? kNear : kTile;
     d.z = in.z, d.x = in.x, d.y = in.y;
     const double lat = std::atan(std::sinh(kPi * (1.0 - 2.0 * (in.y + 0.5) / std::exp2((double)in.z))));
     d.mpp = (float)(kEarthRound * std::cos(lat) / std::exp2((double)in.z) / side);
     d.lpp = d.mpp * (float)side / kTile;
+    d.left = near && cars::leftHand(glm::degrees(lat), (in.x + 0.5) / std::exp2((double)in.z) * 360.0 - 180.0);
     const bool areas = !near && in.z <= 10;
     if (near)
     {
@@ -531,10 +538,21 @@ void SatelliteSim::stDecode(const TsBytes &in, StTile &out)
     });
     if (near)
     {
+        if (d.runs)
+        {
+            static thread_local std::vector<cars::Line> lines;
+            lines.clear();
+            static_assert(sizeof(Pt) == 2 * sizeof(float));
+            for (const Draw::Road &r : d.roads)
+                if (r.c < cars::kClasses) lines.push_back({&r.p[0].x, (int)r.p.size(), r.c, r.way, r.ramp, r.under});
+            cars::build(out.cars, lines, d.mpp * (float)side, in.x, in.y, [&](float u, float v) { return d.litAt(u, v); });
+            out.cars.left = d.left;
+        }
         if (d.rows)
         {
             d.solveAmber();
-            for (const Draw::Road &r : d.roads) d.asphalt(r.p, kRoads[r.c], r.way);
+            for (const Draw::Road &r : d.roads)
+                if (!r.under) d.asphalt(r.p, kRoads[r.c], r.way);
         }
         for (size_t i = 0; i < d.edge.size(); ++i)
         {
@@ -753,8 +771,15 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
     const double lat = std::asin(std::clamp(up.z, -1.0, 1.0));
     const bool on = streetsActive() && std::abs(lat) < 1.4835;
     u.stPar = glm::vec4(on ? 1.0f : 0.0f, cityRoadLamps ? 1.0f : 0.0f, 0.0f, 0.0f);
-    if (stRows.exchange(cityRoadLamps) != cityRoadLamps)
+    if (!roadCars && roadCars_.setLayout)
+    {
+        destroyRoadCars(ctx);
+        for (StSlot &s : stSlots[kStLayers]) s.cars = {};
+    }
+    if (const bool rows = stRows.exchange(cityRoadLamps) != cityRoadLamps, runs = stRuns.exchange(roadCars) != roadCars; rows || (runs && roadCars))
         for (StSlot &s : stSlots[kStLayers]) s.ready = false, s.want = -1;     // (the near tiles are drawn anew)
+    stTileM = (double)u.giPx[0].w * kTile;
+    stObsX = giWinX[0] + (double)u.giPx[0].x / kTile, stObsY = giWinY[0] + (double)u.giPx[0].y / kTile;
     const double agl = std::max((double)groundSpot_.height - (double)groundSpot_.terrain, 2.0);
     // Dusk or night somewhere in sight: the visible ground reaches acos(R / (R + h)) from here.
     const double sunAlt = std::asin(std::clamp((double)sunDirENU.w, -1.0, 1.0));
@@ -812,6 +837,8 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
         s.x = s.wantX, s.y = s.wantY;
         s.ready = true;
         s.mean = std::move(t.mean);
+        s.cars = std::move(t.cars);
+        s.born = (float)nowT;
         ++stLoaded, ++stChange[j];
         const bool near = j == kStLayers;
         const size_t bytes = near ? t.near.size() : t.light.size() * 2;
@@ -923,7 +950,7 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
 nlohmann::json SatelliteSim::streetsState() const
 {
     return {{"active", streetsActive()}, {"loaded", stLoaded}, {"loading", stLoading}, {"missing", stMissing}, {"failed", stFailed}, {"asked", stPatience.asked}, {"patience_s", stPatience.step}, {"waits_s", std::max(stPatience.until - glfwGetTime(), 0.0)},
-            {"mb", (double)stBytesGot / 1048576.0}, {"decode_ms", stDecodeMs}, {"solves", stSolves}};
+            {"mb", (double)stBytesGot / 1048576.0}, {"decode_ms", stDecodeMs}, {"solves", stSolves}, {"cars", roadCarsState()}};
 }
 
 #endif
