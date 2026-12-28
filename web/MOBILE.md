@@ -530,8 +530,12 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   weather: they stand still in the clouds. A piece is 32 rows of a level, 8 of the two coarsest (`mapRows`: whole eighths of those took an S22 38 ms). At most one piece (two while a map is missing or long out of date) or one light pass (`phone_cloud_shade.comp`: what comes through toward the
   Sun at four heights of each column) a frame, in a submit of its own. A level is baked into a spare layer when the eye has moved by
   7.5% of its window or the weather has aged, and **fades in over 0.2 s by dither** (`pcl.fade`): swapped at once it jumps at 60x. Neighbouring
-  levels mix over the outer 40% of a window; every level cuts the cover at one edge (`subPix` 0) or the border shows from orbit. The two coarsest (texels of 8 and 32 km) read four places a texel at a footprint of
-  1 km and keep the margin that gives their share of cover (`pclShare` backwards): one place, or a coarser footprint, lost broken decks past 500 km.
+  levels mix over the outer 40% of a window; the two finest cut the cover at one edge (`subPix` 0) and leave a pixel its share of it (`pclShare`). From 2 km a texel on, the levels the view from orbit reads, a texel keeps the share the desktop's far layer has there (`gCv2FarOwn`, its own
+  coverage bias, edge and width; written as the margin that gives it, `pclShare` backwards). With the fine levels' cut the hollows between the cells were open, and thick decks from 1,000 km were speckled all over. The two coarsest (texels of 8 and 32 km) take the mean of four places at a footprint of
+  1 km: one place, or a coarser footprint, lost broken decks past 500 km.
+- **What such a texel is too coarse for goes out of it and comes back at the pixel** (`phone_cloud_noise.glsl`: the column's own noises between the texel's footprint and the pixel's, weighted by how narrow the share's edge is
+  there, `ownPut`: a flat deck's three times a cumulus field's). The share is kept past 0 and 1 (-6..6): cut off at them, the noises that came back speckled clear sea and tore solid decks. Offline, over the real noises and a simplified column, the pixels' share goes
+  with the desktop's at r 0.97 - 0.99 (0.79 - 0.93 where next to nothing stands) with its mean and spread, against 0.7 - 0.95 cut off and with the noises left in the texel.
 - **The weather map** is a cube of its own, 1024 a face (`phoneWx_`, 32 MB), made and given back with the clouds; the small one stays for the haze. Its level 0 is the
   desktop's level 1 in every number (`gWxLod`): the bake looks round each texel at a distance of texels, and at 512 an overcast sky of the desktop's was
   scattered cumulus. The cloud picture it is made from is 2048 wide on a phone's page, not 8192 (web/tools/phone_maps.py), and `weatherEvoPC` counts the missing levels (`earthCloudsMips`): read as if it
@@ -613,7 +617,7 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   as sharp in a turn as at rest. From orbit the march's picture (two fifths of the
   screen, a cell of each texel a frame) never came to rest under a view that moves with a satellite.
 - **The same clouds**: the same maps (`pclFind`'s levels, mixed instead of dithered: there is no mean over frames). What a texel is too coarse for comes from the noises the maps were made
-  with, at the pixel's footprint less at the texel's (`noises()`: the cells, the imagery's morphology, that four times as fine; each only where the texel does not hold it), and the
+  with, at the pixel's footprint less at the texel's (`phone_cloud_noise.glsl`: the cells, the imagery's morphology, that four times as fine; each only where the texel does not hold it), and the
   lobes while a pixel is under 900 m. The finest level is picked for a texel of this picture, not of the march.
 - **Its light**: the march's on a slab with two samples, the margin a little way toward the Sun for the relief, the map's light for the shadow on the ground, the air by the same tables. The Sun on the high sheet and the anvils
   goes over some 150 km at dusk (`sunHigh`; the light table ends it within 50 km, a straight edge from orbit). An anvil is as thick and as bright as its place asks (a quarter as thick at its edge, and a thin veil scatters little of its light many times): with one thickness and one share it lay as an orange pattern over 400 km of sea.
@@ -626,7 +630,6 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **The storms** (`phone_storm_far.vert` / `.frag`): 68 rectangles in one draw, always, those without a storm outside the picture: the shadows of 16 towers and 16 anvils, the towers (a walk of at
   most 18 turns in the solid of `phone_storms.glsl` and five halvings at its face: without them the picture shows the steps), the anvils (a sheet), four flashes.
 - Every layer fades over its last rows before its edge against the sky: a row one texel deep is a dotted line there.
-- The far decks are smoother than the desktop's: from 500 km their pixels are finer than the third and fourth level's texels, and the noises put back only part of the breaks.
 - A 3070 Ti, native, 1947 x 1072, the whole frame, ms: off / made every frame / kept / the march with every ray / with a quarter. 100 km 0.21 / 0.31 / 0.24 / 0.38 / 0.33; 500 km 0.27 / 0.37 / 0.31 / 0.38 / 0.31;
   2,000 km 0.31 / 0.39 / 0.34 / 0.45 / 0.35. Over storms, made every frame / the march with every ray: 100 km 0.48 / 0.57, 300 km 0.49 / 0.53.
 - `phone.clouds_motion` 8 keeps the march at any height, to compare.
