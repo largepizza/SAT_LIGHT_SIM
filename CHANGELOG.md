@@ -34,7 +34,7 @@
   Settings > Display.
 - **Cars at night**: headlights and tail lights on the real streets round you, more on motorways than in side streets, more in the evening rush than at
   3 am, on the left where they drive on the left. They follow the simulated time; at 60x and faster they become an even stream of light. "Cars at night",
-  same place.
+  same place. They drive smoothly, round bends too, with no jerks in their lights.
 - **Steadier first moments on a phone**: what the ground and the first satellite need is made ready on the loading screen, and coming
   up to a satellite or jumping to a place no longer hands the graphics chip one long piece of work.
 - **Full graphics on a phone**: a third mode above Planetarium, on the start screen and in Settings > Display, with volumetric clouds, thunderstorms,

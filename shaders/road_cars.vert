@@ -38,8 +38,11 @@ vec3 gX, gY, gZ;
 // A point up metres over the ground at p (east, north), from the eye.
 vec3 onGround(vec2 p, float up)
 {
-    float s = max(length(p), 1e-3), g = s / R_EARTH, h = sin(0.5 * g);
-    vec3  U = vec3(sin(g) * p / s, cos(g)), q = vec3(R_EARTH * sin(g) * p / s, -2.0 * R_EARTH * h * h);
+    // (a series, no sin(): a graphics card's is off by some 1e-7 whatever the angle, and times the Earth's radius that is a metre: the
+    // cars moved in jerks toward the eye and away from it. p is a few km at most.)
+    float s = max(length(p), 1e-3), g2 = dot(p, p) / (R_EARTH * R_EARTH);
+    vec3  q = vec3(p * (1.0 - g2 * (1.0 / 6.0)), -0.5 * dot(p, p) / R_EARTH * (1.0 - g2 * (1.0 / 12.0)));
+    vec3  U = vec3(q.xy / R_EARTH, 1.0 - 0.5 * g2);
     float eye = terrainFrame.x + 2.0;
     float H = max(tsGround(earthElevTex, earthSpecTex, q, gX, gY, gZ, max(1.5, 0.012 * length(vec2(s, eye - terrainFrame.y)))), 0.0);
     return q + (H + up) * U - vec3(0.0, 0.0, eye);
@@ -102,7 +105,7 @@ void main()
         if (w1 < 1.0) return;
         kind = 0.0;
         if (even) { S1 = b; kind = 1.0; }
-        else if (length(b - S) > 2.0 * length(e)) { S1 = b; kind = 1.0; }
+        else if (L > 2.0) { S1 = b; kind = 1.0; }   // (by its metres, not by what shows of them: a car changed from one to the other on its way)
         else { S1 = S + e; S -= e; }
         len = length(S1 - S);
         sg0 = sg1 = max(0.09 * pxM, least);
