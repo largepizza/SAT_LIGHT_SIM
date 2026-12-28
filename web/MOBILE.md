@@ -567,7 +567,9 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   and never by its neighbours' mean, so nothing shows which were marched. The mean is some 160 frames long, and near clouds blow half a texel a frame:
   each frame the past is read where the wind had it (`blown`, the same wind as `slide()` and the noises' anchors) with a sharp filter (`past()`;
   a bilinear read each frame blurs). Any larger motion of the view, a hand holding the phone with the gyro on too, or a faster clock takes every ray, as before.
-- **The frames joined** (`phone_cloud_resolve.comp`): the past picture at the place its cloud had, by the cloud's distance, kept within the new samples' range.
+- **The frames joined** (`phone_cloud_resolve.comp`): the past picture at the place its cloud had, by the cloud's distance, kept within the new samples' range. A clear ray is taken where it ends (the ground), not as
+  infinitely far: far off, it keeps the picture's old clouds, a row of dashes behind each in a fast dive or climb. Past the Earth's edge and more than
+  25 km up (the highest storm drawn: 15 km) nothing of the past picture is kept.
   New sky at the edge of a turn starts from the mean of the rays round it.
 - **What they hide**: `phone_cloud_occl.comp` writes the two images every point of light already reads (`cloudMarchTargetA`'s alpha and `B`), so stars, satellites,
   Moon, Sun and glare fade without a change of theirs. `phoneCloudAbove(p)` answers for anything else (the beams).
