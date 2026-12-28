@@ -6788,8 +6788,8 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     meshLaunchSlots.clear();
     for (const Job &jb : jobs)
         if (jb.sat >= (int)activeSatCount && jb.sat < (int)activeSatCount + (int)kLaunchCap &&
-            satOrbits[jb.sat].launchSlot >= 0)
-            meshLaunchSlots.push_back((uint32_t)satOrbits[jb.sat].launchSlot);
+            satOrbits[jb.sat].launchSlot() >= 0)
+            meshLaunchSlots.push_back((uint32_t)satOrbits[jb.sat].launchSlot());
     const SatGroundSiteAim aim = groundSiteAim();
 
     // One instance, faded by its on-screen size computed HERE, this frame, in double: the same
@@ -9195,10 +9195,10 @@ void SatelliteSim::formatSelectedSatInfo()
 
 SatOrbitElems SatelliteSim::orbitElemsOf(const SatOrbit &orb) const
 {
-    if (orb.poolSlot >= 0 && (size_t)orb.poolSlot < kPool.size())
-        return kessler::poolOrbitElems(kPool[(size_t)orb.poolSlot], (uint32_t)orb.poolSlot);
-    if (orb.launchSlot >= 0)
-        return launchOrbitElems((uint32_t)orb.launchSlot);
+    if (orb.poolSlot() >= 0 && (size_t)orb.poolSlot() < kPool.size())
+        return kessler::poolOrbitElems(kPool[(size_t)orb.poolSlot()], (uint32_t)orb.poolSlot());
+    if (orb.launchSlot() >= 0)
+        return launchOrbitElems((uint32_t)orb.launchSlot());
     SatOrbitElems e = rosterElemsOf(orb);
     // Kessler: a roster satellite dead at the current sim time tumbles (sat_orbit.comp's deadTumble).
     const ptrdiff_t idx = &orb - satOrbits.data();
@@ -13135,10 +13135,13 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
                                  glm::two_pi<double>());
             dst.R_sat = src.R_sat;
             dst.meanMot = src.meanMot;
-            dst.cosI = src.cosI;
-            dst.sinI = src.sinI;
-            dst.cosRaan = src.cosRaan;
-            dst.sinRaan = src.sinRaan;
+            dst.cosI = cosf(src.incl);
+            dst.sinI = sinf(src.incl);
+            if (!src.alignTerminator) // (0 else: the shaders work out that plane themselves)
+            {
+                dst.cosRaan = cosf(src.raan);
+                dst.sinRaan = sinf(src.raan);
+            }
 
             dst.tumbleRate = src.tumbleRate;
             dst.tumblePhase = (float)fmod((double)src.tumblePhase +
@@ -21825,21 +21828,13 @@ void SatelliteSim::buildOrbits()
                 satOrbits.size(), MAX_SATELLITES);
         satOrbits.resize(MAX_SATELLITES);
     }
-    // Precompute frame-invariant constants into each SatOrbit so updatePositions()
-    // doesn't recompute them every frame (saves sqrt + 4 trig calls per satellite).
+    // Frame-invariant constants of each SatOrbit.
     for (SatOrbit &orb : satOrbits)
     {
         const double rCentre = (double)kEarthRadius + orb.altM; // a ring member's is its cluster centre's
         const double rPeriod = orb.periodAltM >= 0.0f ? (double)kEarthRadius + orb.periodAltM : rCentre;
         orb.R_sat = (float)rCentre;
         orb.meanMot = (float)sqrt(kGM / (rPeriod * rPeriod * rPeriod));
-        orb.cosI = cosf(orb.incl);
-        orb.sinI = sinf(orb.incl);
-        if (!orb.alignTerminator)
-        {
-            orb.cosRaan = cosf(orb.raan);
-            orb.sinRaan = sinf(orb.raan);
-        }
     }
 
     activeSatCount = (uint32_t)satOrbits.size();

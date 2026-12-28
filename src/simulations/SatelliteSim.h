@@ -127,8 +127,7 @@ enum class AttitudeMode
                        // on the orbital horizon.  Models space-mirror illumination proposals
                        // (e.g. Reflect Orbital 55m mirrors).
     TargetedReflector, // as FlatMirror45 but aimed at a specific ground point on the terminator
-                       // rather than straight down.  Target parametrized by SatOrbit::targetTerminatorAngle
-                       // (radians along the terminator great-circle).  Each satellite's mirror
+                       // rather than straight down (chosen per lock window, sat_orbit.comp).  Each satellite's mirror
                        // normal is: normalize(sunDir + toTarget), so that reflected sunlight
                        // hits the chosen surface spot.  Multiple satellites sharing the same
                        // angle converge their beams onto one ground location — focused illumination.
@@ -2598,7 +2597,6 @@ struct SatOrbit
     float tumblePhase;    // initial rotation angle (radians)
     glm::vec3 tumbleAxis; // fixed body tumble axis (unit vector in ECI)
     bool alignTerminator; // if true, incl/raan are recomputed from sunDirECI each frame
-    float targetTerminatorAngle = 0.0f;
     // Formation ring member (cluster_shape "ring"). raan/incl/u0/altM are the CLUSTER CENTRE's
     // circular orbit; the member flies the bounded Clohessy-Wiltshire (Hill) relative orbit about it,
     // in the centre's radial / along-track / cross-track frame, with theta = u + delta:
@@ -2611,24 +2609,23 @@ struct SatOrbit
     bool formation = false;
     float formP = 0.0f, formQ = 0.0f, formK = 0.0f;
     // ── Precomputed frame-invariant constants (set once in buildOrbits) ────────
+    // (The sines and cosines of incl and raan are worked out where they are read, uploadSatOrbits: 24 MB of a list of 1.5 million.)
     float R_sat = 0.0f;    // kEarthRadius + altM
     float meanMot = 0.0f;  // sqrt(kGM / R_sat^3)
-    float cosI = 0.0f;     // cos(incl)
-    float sinI = 0.0f;     // sin(incl)
-    float cosRaan = 0.0f;  // cos(raan) — valid when !alignTerminator
-    float sinRaan = 0.0f;  // sin(raan) — valid when !alignTerminator // TargetedReflector: angle (rad) along the terminator great-circle
     uint32_t constIdx = 0; // index into constellations[] — set by buildOrbits()
-                           // that selects the ground target this mirror aims at.
-                           // Terminator basis: t1=cross(sunDir,ref), t2=cross(sunDir,t1).
-                           // Target = kEarthRadius × (cos(angle)×t1 + sin(angle)×t2).
-    int32_t poolSlot = -1; // >= 0: a Kessler pool record (kPool[poolSlot]); its orbit lives there
-    int32_t launchSlot = -1; // >= 0: a launch record (a train raising, a retiree deorbiting; SatelliteSimLaunches.cpp)
+    // A record whose orbit lives elsewhere; no record is both. slot_: -1 neither, j the pool's, -2 - s a launch's.
+    int32_t slot_ = -1;
+    int32_t poolSlot() const { return slot_; }                             // >= 0: a Kessler pool record (kPool[poolSlot()])
+    int32_t launchSlot() const { return slot_ <= -2 ? -2 - slot_ : -1; }   // >= 0: a launch record (a train raising, a retiree deorbiting; SatelliteSimLaunches.cpp)
+    void setPoolSlot(int32_t j) { slot_ = j; }
+    void setLaunchSlot(int32_t s) { slot_ = -2 - s; }
     // The altitude whose period the satellite flies (>= 0; else altM's). A Shells cluster scattered in altitude
     // (cluster_alt_jitter_km) keeps its SHELL's period, as a station-kept slot does: with its own, a 250 m offset
     // drifts 2.4 km along the orbit per revolution, and phases counted from J2000 had turned the shipped even
     // spacing into random gaps by the sim's dates (one 565 km plane in 2036: 0.04 to 488 km, 26 under 5 km).
     float periodAltM = -1.0f;
 };
+static_assert(sizeof(SatOrbit) == 76, "SatOrbit: 1.5 million are kept, 1.5 MB a byte");
 
 // (2026-10-29, workstream A) satOrbits: the roster and the launch block in a vector; the Kessler pool's entries (one per
 // pool slot, after them) are MADE ON READ from the mirror's record (kPool[j], the rule kesslerSetPoolOrbit kept): a
@@ -2684,7 +2681,7 @@ class SatOrbitTable
         o.tumbleRate = r.tumbleRate;
         o.tumblePhase = r.tumble0;
         o.tumbleAxis = glm::vec3(kessler::poolTumbleAxis(j));
-        o.poolSlot = (int32_t)j;
+        o.setPoolSlot((int32_t)j);
         return o;
     }
 

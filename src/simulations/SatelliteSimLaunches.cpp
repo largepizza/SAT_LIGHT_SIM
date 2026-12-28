@@ -1119,7 +1119,7 @@ void SatelliteSim::launchInitBlock(bool keepPlanes)
             SatOrbit &o = satOrbits[activeSatCount + s];
             o = SatOrbit{};
             o.constIdx = UINT32_MAX;
-            o.launchSlot = (int32_t)s;
+            o.setLaunchSlot((int32_t)s);
         }
     }
     if (!launchState)
@@ -7566,7 +7566,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
         o.altM = (float)(elA - kR);
         o.R_sat = (float)elA;
         o.meanMot = (float)n;
-        o.launchSlot = (int32_t)slot;
+        o.setLaunchSlot((int32_t)slot);
         ++L.nWrites;
         if (budget > 0)
             --budget;
