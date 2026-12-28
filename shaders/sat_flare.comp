@@ -79,6 +79,10 @@ layout(set = 0, binding = 10) buffer SatListBuf {
     uint  meshCandCount;
     uint  meshCandPad0, meshCandPad1, meshCandPad2;
     uvec4 meshCand[MESH_CAND_MAX];
+#ifdef SAT_NEAR
+    uint between[904];
+    uint litCount, litBase, litRoom, litOn;   // those with light in them once more, for the draws (SatelliteSim::phoneLit)
+#endif
 };
 
 // ── Glow buffer — matches GpuGlowBuf ──────────────────────────────────────────
@@ -218,6 +222,12 @@ const float MAG_REF       = 12.0;
 void emit(uint idx, SatVisible v) {
     visible[idx] = v;
     if (visibleSatIdx[idx] == pc.selectedSatIdx) selected = v;
+#ifdef SAT_NEAR
+    if (max(v.flareIntensity, v.meshPx) > 0.0 && litRoom != 0u) {
+        uint b = atomicAdd(litCount, 1u);
+        if (b < litRoom) visible[litBase + b] = v;
+    }
+#endif
 }
 
 void main() {
@@ -226,6 +236,9 @@ void main() {
     idx += uint(pc.enuX.w);     // a phone's: where this piece of the dispatch begins (SatelliteSim::phonePieces)
 #endif
     if (idx >= listCount) return;
+#ifdef SAT_NEAR
+    if (idx >= litBase) return; // (the list's room ends there)
+#endif
 
     SatVisible sat = visible[idx];
 

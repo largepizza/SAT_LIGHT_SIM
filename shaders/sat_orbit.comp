@@ -206,6 +206,10 @@ layout(set = 0, binding = 7) buffer SatListBuf {
     uint  nearPad0, nearPad1;
     uint  nearSat[NEAR_EXACT_MAX];
     vec4  nearRel[NEAR_EXACT_MAX];
+#ifdef SAT_NEAR
+    uint  between[4];
+    uint  litCount, litBase;  // (the lit ones once more begin at litBase, where the list's room ends)
+#endif
 };
 
 #ifdef SAT_SLOTS
@@ -222,6 +226,9 @@ uint gBeamAt = SLOT_NONE, gJobAt = SLOT_NONE;   // the entry this thread writes
 #ifndef SAT_SLOTS
 shared uint sWgCount;
 shared uint sWgBase;
+#endif
+#ifdef SAT_NEAR
+uint gStandsFor = 0u;   // the members left out for this one (a merged formation's first)
 #endif
 
 #ifdef SAT_STATS
@@ -1218,6 +1225,17 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
     if (occViewF.w > 1.5 && i != occSelectedSatIdx && !(nearExactCount > 0u && nearSat[0] == i) &&
         !pictureHas(vec3(dot(relPos, pc.enuX.xyz), dot(relPos, pc.enuY.xyz), dotUp), range) && (orb.constIdx & 0x40000000u) == 0u)
         return false;
+#ifndef SAT_SLOTS
+    // Nor the other members of a formation that is one point here (mergeF below: at a pixel or less they have no light and the first
+    // has all of it). It counts for them. occExtinctCoeff, which a phone has no use for, < 0 says so (SatelliteSim::phoneViewHeader).
+    if (occExtinctCoeff < 0.0 && (orb.constIdx & (FORMATION_BIT | 0x40000000u)) == FORMATION_BIT && ((orb.constIdx >> 8) & 255u) > 1u) {
+        float a = length(vec2(orb.tumbleAxisX, orb.tumbleAxisY));
+        if (2.0 * a * max(2.0, sqrt(1.0 + orb.tumbleAxisZ * orb.tumbleAxisZ)) <= range * pixelAngle) {
+            if (((orb.constIdx >> 16) & 255u) == 0u) gStandsFor = ((orb.constIdx >> 8) & 255u) - 1u;
+            else if (i != occSelectedSatIdx && !(nearExactCount > 0u && nearSat[0] == i)) return false;
+        }
+    }
+#endif
 #endif
 
     // ── Attitude vectors ──────────────────────────────────────────────────────
@@ -1976,13 +1994,24 @@ void main()
     barrier();
 
     uint localSlot = 0u;
+#ifdef SAT_NEAR     // (the upper half: how many satellites those stand for that are not in the list)
+    if (vis) localSlot = atomicAdd(sWgCount, 1u + (gStandsFor << 16)) & 0xFFFFu;
+#else
     if (vis) localSlot = atomicAdd(sWgCount, 1u);
+#endif
     memoryBarrierShared();
     barrier();
 
     if (gl_LocalInvocationIndex == 0u && sWgCount > 0u) {
+#ifdef SAT_NEAR
+        uint more = sWgCount >> 16, some = sWgCount & 0xFFFFu;
+        if (more != 0u) atomicAdd(meshCandPad1, more);
+        uint base = atomicAdd(listCount, some);
+        uint end  = base + some;
+#else
         uint base = atomicAdd(listCount, sWgCount);
         uint end  = base + sWgCount;
+#endif
         atomicMax(drawVertexCount, end);
         atomicMax(dispatchX, (end + 63u) / 64u);
         sWgBase = base;
@@ -1992,6 +2021,9 @@ void main()
 
     if (vis) {
         uint slot = sWgBase + localSlot;
+#ifdef SAT_NEAR
+        if (slot >= litBase) return;    // (no room: the count goes on, and the app says so)
+#endif
         visible[slot]       = rec;
         visibleSatIdx[slot] = i;
         if (occJobIdx != 0xFFFFFFFFu)

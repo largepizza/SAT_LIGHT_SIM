@@ -505,6 +505,10 @@ set(SAT_FLARE_NEAR_SPV "${SHADER_OUT_DIR}/sat_flare_near.comp.spv")
 sat_add_shader(${SAT_FLARE_NEAR_SPV} "${SHADER_SRC_DIR}/sat_flare.comp" "Compiling shader: sat_flare.comp (SAT_NEAR variant)"
                DEFINES -DSAT_NEAR)
 list(APPEND SPV_FILES ${SAT_FLARE_NEAR_SPV})
+set(FIREBALLS_PHONE_SPV "${SHADER_OUT_DIR}/kessler_fireballs_phone.comp.spv")
+sat_add_shader(${FIREBALLS_PHONE_SPV} "${SHADER_SRC_DIR}/kessler_fireballs.comp" "Compiling shader: kessler_fireballs.comp (PHONE_LIST variant)"
+               DEFINES -DPHONE_LIST)
+list(APPEND SPV_FILES ${FIREBALLS_PHONE_SPV})
 # -DPHONE_PIECES: a phone's, some of the groups a dispatch (SatelliteSim::phoneRest).
 foreach(PIECES_SRC glare_cluster water_points sat_rebake cloud_v2_noise)
     set(PIECES_SPV "${SHADER_OUT_DIR}/${PIECES_SRC}_phone.comp.spv")

@@ -2272,8 +2272,8 @@ void SatelliteSim::kesslerEnsureCapacity(VulkanContext &ctx, size_t records, boo
         const VkDeviceSize slots = visibleCapacity();
         {
             FPROF_SCOPE("kessler.growAlloc");
-            ctx.createBuffer(sizeof(GpuSatVisible) * slots,
-                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            ctx.createBuffer(sizeof(GpuSatVisible) * (VkDeviceSize)visibleRecords(),
+                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satVisibleBuf, satVisibleMem);
             ctx.createBuffer(sizeof(uint32_t) * (slots + phoneNearWords()), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satVisibleIdxBuf, satVisibleIdxMem);
@@ -2306,7 +2306,7 @@ void SatelliteSim::kesslerEnsureCapacity(VulkanContext &ctx, size_t records, boo
     }
     kPoolCap = cap;
     const VkDeviceSize slots = visibleCapacity();
-    ctx.createBuffer(sizeof(GpuSatVisible) * slots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    ctx.createBuffer(sizeof(GpuSatVisible) * (VkDeviceSize)visibleRecords(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satVisibleBuf, satVisibleMem);
     ctx.createBuffer(sizeof(uint32_t) * (slots + phoneNearWords()), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satVisibleIdxBuf, satVisibleIdxMem);
@@ -2383,12 +2383,12 @@ void SatelliteSim::kesslerPreallocTick(VulkanContext &ctx, bool force)
     const uint32_t word0 = kPoolWord0;
     VulkanContext *c = &ctx;
     kPreCap = cap;
-    kPreFut = std::async(std::launch::async, [c, cap, slots, word0, nearW = phoneNearWords()]() {
+    kPreFut = std::async(std::launch::async, [c, cap, slots, word0, nearW = phoneNearWords(), more = visibleRecords() - visibleCapacity()]() {
         const auto t0 = std::chrono::steady_clock::now();
         KPrealloc p;
         p.cap = cap;
         p.poolWord0 = word0;
-        c->createBuffer(sizeof(GpuSatVisible) * slots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        c->createBuffer(sizeof(GpuSatVisible) * (slots + more), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.vis, p.visM);
         c->createBuffer(sizeof(uint32_t) * (slots + nearW), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.idx, p.idxM);
@@ -4993,7 +4993,7 @@ void SatelliteSim::kesslerCreateFireballPass(VulkanContext &ctx)
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pcr;
     vkCreatePipelineLayout(ctx.device, &pli, nullptr, &kFirePipeLayout);
-    VkShaderModule mod = ctx.loadShader("shaders/kessler_fireballs.comp.spv");
+    VkShaderModule mod = ctx.loadShader(phone::active() ? "shaders/kessler_fireballs_phone.comp.spv" : "shaders/kessler_fireballs.comp.spv");
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
     ci.layout = kFirePipeLayout;

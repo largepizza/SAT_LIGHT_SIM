@@ -4265,8 +4265,22 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     //       and no close-range meshes/follow/beams/Kessler/selection are active (50% live orbit+flare cost).
     bool satOrbitReuse = false;
     {
-        auto hashBytes = [](uint64_t h, const void *ptr, size_t n) -> uint64_t {
+        PhoneRestNote *note = phone::active() && std::abs(simDt) == 0.0f ? &phoneRestNote_ : nullptr;
+        if (note)
+            note->at = 0;
+        auto hashBytes = [note](uint64_t h, const void *ptr, size_t n, int line = __builtin_LINE()) -> uint64_t {
             const uint8_t *p = static_cast<const uint8_t *>(ptr);
+            if (note) // (this input alone: phoneRestSay)
+            {
+                uint64_t own = 14695981039346656037ull;
+                for (size_t i = 0; i < n; ++i)
+                    own = (own ^ p[i]) * 1099511628211ull;
+                if (note->at == note->in.size())
+                    note->in.emplace_back();
+                PhoneRestNote::Input &e = note->in[note->at++];
+                e.changed += e.h != own;
+                e.h = own, e.line = line, e.bytes = (uint32_t)n;
+            }
             for (size_t i = 0; i < n; ++i)
             {
                 h ^= p[i];
@@ -4295,6 +4309,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // (what decides how many are visible, without what a fast clock changes in every frame: phoneListTrust)
         phoneList_.set = hashBytes(hashBytes(hashBytes(hashBytes(14695981039346656037ull, satHdr.constEnabled, sizeof(satHdr.constEnabled)), satHdr.constHighlight, sizeof(satHdr.constHighlight)),
                                              &daySuppression, sizeof(daySuppression)), &visThresh, sizeof(visThresh));
+        phoneList_.set = hashBytes(phoneList_.set, &satHdr.occExtinctCoeff, sizeof(satHdr.occExtinctCoeff)); // (formations left to their first member: phoneViewHeader)
+        const bool mirrors = phoneView_.water.x > 0.0f; // (from 40 km down at night water mirrors: 5,137 more than were drawn in the first list with those below the picture)
+        phoneList_.set = hashBytes(phoneList_.set, &mirrors, sizeof(mirrors));
         slowH = hashBytes(slowH, &moonSuppression, sizeof(moonSuppression));
         slowH = hashBytes(slowH, &skyGateValid_, sizeof(skyGateValid_)); // the naked-eye gate (sat_flare.comp)
         // (The city glow behind the gate eases to its end over some 40 s before two frames are alike to the last bit: with it a phone's
@@ -4397,6 +4414,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                                      (uint32_t)(slowH != satOrbitLastSlowHash) << 4 | (uint32_t)!eyeStays << 5 | (uint32_t)(turned >= turnMost) << 6 | (uint32_t)r.shows << 7 |
                                                      (uint32_t)(satOrbitCacheFrames < 2) << 8 | (uint32_t)(skyHold_ && skyKeepMost_ == 1) << 9 | (uint32_t)!r.halves() << 10;
             ++r.frames, ++r.lineFrames, r.lineRested += satOrbitReuse;
+            phoneRestSay(note && eyeStays && turned < 1.0e-6f, canReuseBase);
             for (int i = 0; i < 12; ++i)
                 r.stopped[i] += r.why >> i & 1u;
         }
@@ -4476,6 +4494,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         reset.drawInstanceCount = 1;
         reset.selectedPad = parityFrameId; // this dispatch's tag (parityRing): which inputs its readback belongs to
         vkCmdUpdateBuffer(cmd, satListBuf, 0, offsetof(GpuSatListHeader, meshCand), &reset);
+        if (phone::active()) // (where the list's room ends, for the orbit pass; the rest of these words are phoneLit's)
+        {
+            const uint32_t room = visibleCapacity();
+            vkCmdUpdateBuffer(cmd, satListBuf, offsetof(GpuSatListHeader, litBase), 4, &room);
+        }
 
         // Close-range positions (GpuSatListHeader::nearCand ...; issue_20261121_160405): the satellites last frame's
         // dispatch found near the eye, and always the one the camera rides with, evaluated HERE in double at this
@@ -4578,6 +4601,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         vkCmdDispatch(cmd, (poolIdx0() + kPoolGpu + 63) / 64, 1, 1);
     if (phoneRest())
         phoneListLook(ctx);
+    if (phone::active())
+        phoneLit(cmd);
     fprof::mark("rc.seg6_orbit");
     recordReflectorCensus(cmd, ctx, orbitPc); // only while asked (the Missions window's Reflectors tab, the harness)
 

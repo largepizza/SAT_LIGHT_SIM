@@ -4,6 +4,8 @@
 // horizon and a third of them or fewer in view. Conservative, by the place alone: the four sides of the view (wider than
 // the picture: a glare outside it still reaches in) with room for the view to turn, the eye and the satellites to move.
 // A list is used only while neither has gone further than that room, else sat_orbit.comp takes sat_near.comp's.
+// From high up it asks the whole roster itself (src = ALL), and then leaves out what the Earth hides. And of a formation that is one
+// point in the picture (sat_orbit.comp's mergeF) only the first, which has the light of all; closer up or zoomed in it is made anew.
 layout(local_size_x = 64) in;
 
 struct SatOrbit {       // sat_orbit.comp's
@@ -23,8 +25,9 @@ layout(push_constant) uniform PC {
     vec3  eye;          // ECI (m)
     float deltaT;       // s since the orbits' epoch
     uint  first, end;   // this dispatch's places in the near list
-    uint  base, cap;    // this list's place and room in `list`; the words before it as sat_near.comp's
-    uint  src;          // the near list's place
+    uint  base;         // this list's place in `list`; the words before it as sat_near.comp's
+    float far;          // 1 / the narrowest angle (rad) a pixel will have while the list lasts; 0 = every member of a formation
+    uint  src;          // the near list's place; ALL: the whole roster
     uint  which, finish; // finish: 0, or the list's number (the program waits for it with its length)
     int   deadBefore;   // sat_near.comp's
     uint  keep0, keep1; // the selected and the followed satellite: wherever they are
@@ -37,6 +40,9 @@ layout(push_constant) uniform PC {
 const float TWO_PI = 6.28318530718;
 const float SSO_PREC_RATE = TWO_PI / (365.25 * 86400.0);
 const uint  FORMATION_BIT = 0x80000000u;
+const uint  CAP = 520000u;                  // = SatelliteSim::kViewCap, a list's room
+const uint  ALL = 0xFFFFFFFFu;
+const float LIMB_R = 6371000.0 * 0.99995;   // (sat_near.comp's limbR)
 const uint  EVERYWHERE_BIT = 0x40000000u;   // kGpuEverywhereBit: a mirror that lights the ground, seen or not
 
 void main()
@@ -44,7 +50,7 @@ void main()
     if (pc.finish != 0u) {
         if (gl_GlobalInvocationID.x >= 64u) return;
         uint n = pc.which == 0u ? atomicAdd(n0, 0u) : atomicAdd(n1, 0u);
-        bool fits = n <= pc.cap;
+        bool fits = n <= CAP;
         uint k = n + gl_LocalInvocationIndex;             // the last group's empty places
         if (fits && k < ((n + 63u) & ~63u)) list[pc.base + k] = 0xFFFFFFFFu;
         if (gl_LocalInvocationIndex != 0u) return;
@@ -55,7 +61,7 @@ void main()
     }
     uint at = pc.first + gl_GlobalInvocationID.x;
     if (at >= pc.end) return;
-    uint i = list[pc.src + at];
+    uint i = pc.src == ALL ? at : list[pc.src + at];
     if (i == 0xFFFFFFFFu) return;
     SatOrbit o = orbits[i];
     bool keep = i == pc.keep0 || i == pc.keep1 || (o.constIdx & EVERYWHERE_BIT) != 0u ||
@@ -81,8 +87,18 @@ void main()
             float lr = length(r), lu = length(u), th = pc.side[0].w, tw = th * length(fw) * lu / (lr * length(fh));
             keep = waterMayShow(p, normalize(pc.eye), pc.side[1].w, r / lr, u / lu, normalize(fw), tw, th, pc.slack, pc.metres);
         }
+        float d = length(p);
+        if (keep && pc.src == ALL) {
+            // Behind the Earth, by more than eye and satellite will go: the way to it comes that much deeper than the limb.
+            float t = -dot(pc.eye, p) / (d * d), r = LIMB_R - pc.metres;
+            if (t > 0.0 && t < 1.0 && r > 0.0) keep = length(pc.eye + p * t) >= r;
+        }
+        if (keep && pc.far > 0.0 && (o.constIdx & FORMATION_BIT) != 0u && ((o.constIdx >> 8) & 255u) > 1u && ((o.constIdx >> 16) & 255u) != 0u) {
+            float a = length(vec2(o.tumbleAxisX, o.tumbleAxisY));
+            keep = 2.0 * a * max(2.0, sqrt(1.0 + o.tumbleAxisZ * o.tumbleAxisZ)) * pc.far > d - pc.metres;
+        }
     }
     if (!keep) return;
     uint s = pc.which == 0u ? atomicAdd(n0, 1u) : atomicAdd(n1, 1u);
-    if (s < pc.cap) list[pc.base + s] = i;
+    if (s < CAP) list[pc.base + s] = i;
 }
