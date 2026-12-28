@@ -215,7 +215,7 @@ launches follow per-program cadences (no real manifest).
   float Kepler) and reports the jump at each: before (`launch legacy on` rebuilds the old records in the app) 7-290 m
   CPU / 80-300 m GPU mean, after 0.003-0.1 m CPU / ~1.3 m GPU (the float angle's floor, ~3 m at 7e6 m); in the app at
   10x a member's screen motion's second difference fell from 2.4 px max (0.37 mean) to 0.011 px.
-  `SatOrbit::launchSlot` -> `launchOrbitElems` for the CPU mirror. 8-slot chunks per batch and kind.
+  `SatOrbit::launchSlot()` -> `launchOrbitElems` for the CPU mirror. 8-slot chunks per batch and kind.
   **The CPU never draws from the written record (2026-10-26, issue 20261026_205544: "the 3D foreground sats jump at
   regular intervals" at 1 min/s):** a record is a Kepler orbit and the path is not one (the climb's ramp, the ease from
   free flight into the slot's path: up to ~0.05 m/s^2 of "thrust"), and under time warp the 1200-a-frame budget lets

@@ -4,6 +4,9 @@
 
 ### Added
 
+- **Satellites, stars and planets mirrored in water stand still**: their glints twinkle in place on the waves and stretch smoothly into a
+  broken column toward the horizon. They used to swing up and down the column.
+- **The line between day and night is smooth from high orbit** on a phone and in Potato: it had saw teeth as large as a country.
 - **A phone's own interface** (browser): the sky has the whole screen, with a slim time bar and a menu button that fade away.
   One sheet slides up for places, time, view, constellations and the selected satellite; Settings, Missions and the other
   windows open full screen with a back button. A stick and climb buttons for flying, shown when you want them. Portrait and
@@ -14,6 +17,8 @@
   phone up and it shows what is there. Back closes what is open.
 - **Go to with the gyroscope on** (a phone): the view flies to the satellite and rides beside it, and keeps looking where you hold the
   phone. The satellite is in the middle of the picture when you arrive; turn the phone and you look around from there.
+- **Less memory on a phone** in every mode, with the same picture. A mode chosen while the connection is away waits for it, with a note on
+  the screen; it stopped the app before.
 - **The browser version waits for its connection** instead of starting without a map, and when the browser takes the graphics away from a page in
   the background it starts again by itself, at the same place and time. So it does once when a phone's graphics stop.
 - **Faster beside a satellite and in orbit on a phone**: only the satellites that can come into the picture are worked out. None is left out.
@@ -24,17 +29,25 @@
 - **A phone that has become warm keeps its pace better**: it draws the aurora's changes less often and lets the satellites' places rest where that does
   not show, and does less from the start while the view stands still.
 - **Faster nights by the sea on a phone**: only the satellites in the picture, or in its water, are worked out.
+- **Music and ambience without stutter in the browser**, on a phone too: they no longer wait for the picture. They stop while the page is hidden and go
+  on where they were.
+- **Street lamps in rows**: close over a city the lights stand along its streets as lamps do, evenly and in turn on either side, white on the
+  main roads and amber in some of the blocks between them, fewer on side streets, in place of dots scattered over the road. "Street lamps in rows" under
+  Settings > Display.
+- **Cars at night**: headlights and tail lights on the real streets round you, more on motorways than in side streets, more in the evening rush than at
+  3 am, on the left where they drive on the left. They follow the simulated time; at 60x and faster they become an even stream of light. "Cars at night",
+  same place.
 - **Steadier first moments on a phone**: what the ground and the first satellite need is made ready on the loading screen, and coming
   up to a satellite or jumping to a place no longer hands the graphics chip one long piece of work.
-- **Prototype on a phone: light beams** (View > Prototypes, off by default; Planetarium): the Reflect Orbital beams light the air above their
-  sites, not only the ground.
+- **Full graphics on a phone**: a third mode above Planetarium, on the start screen and in Settings > Display, with volumetric clouds, thunderstorms,
+  launch plumes and light beams. Each also has its own switch under the preset. The clouds and storms are a computer's, at the same place and
+  time. If the graphics stop, the app comes back in Planetarium.
 - **On a phone there is no Kessler event and no photo mode**: both need more than a phone has. Every constellation stays, whole. Potato
   draws its plain ground and no longer loads satellite pictures and terrain it does not show.
 - **Watch keeps its zoom on an upright phone**: an eclipse, a comet or a meeting in the sky no longer opened out to a white picture.
-- **Volumetric clouds on a phone, as a trial** (View > Prototypes > Clouds, off at first): the same weather at the same place and time as on a computer,
-  from the ground, among the clouds and from orbit, by day, at dusk and over a city's lights. They hide what is behind them and shade the
-  ground. Storms, rain, fog and lightning are not in it yet.
-- **Twilight launches can be watched on a phone**, from beside the pad. Weather is not in a phone's menu until its clouds are.
+- **Rain falls on you on a phone** (in Full): streaks at the eye, snow in the cold, the sound of
+  rain and gusts as hard as it rains there, and thunder that comes later the farther the flash was. Dry and quiet away from it.
+- **Twilight launches can be watched on a phone**, from beside the pad. Weather is in a phone's menu while its thunderstorms are on.
 - **Photo mode makes videos**: a Video group in the photo mode window writes an MP4 straight from the sensor. Star and
   satellite trails that grow as they play (or fade behind like a comet's tail), time-lapses of long exposures, and real-time
   or slow-motion video, also of the app's own view as a monochrome tracking camera would film it. Exposure and brightness
@@ -66,6 +79,10 @@
 
 ### Changed
 
+- **Clouds have dark undersides**: the picture is exposed a little darker with more room for highlights, and clouds are denser. White tops stay white and
+  the sky is a deeper blue. (Defaults: density 1.0, auto exposure target 0.40, AgX range 1.4; your own saved settings are kept.)
+- **Sunsets and the day's edge from orbit no longer wash out**: the auto exposure steps down when more than about 1% of the picture would be
+  pure white. City lights, stars, flames and satellites do not count, and other views look as before.
 - **Planetarium has the real ground**: it is now the Low preset without the clouds, with streamed terrain and satellite imagery,
   cities on their streets, waves, the aurora, the Milky Way and reflector beams, where it used to be a flat map. Low adds the clouds,
   the weather and the rocket plumes. It costs up to 0.9 ms more a frame on an RTX 3070 Ti (2.3-3.7 ms -> 3.0-3.9).

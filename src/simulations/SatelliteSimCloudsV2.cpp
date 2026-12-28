@@ -5161,6 +5161,7 @@ void SatelliteSim::createCloudIceOptics(VulkanContext &ctx)
     uint32_t nt = 1, h = 1, ne = 1;
     std::vector<uint8_t> data(4, 0);
     cv2IceOpticsLoaded = false;
+    if (!phone::active()) // (11 MB; read by the volumetric clouds and the rain particles alone: a phone has neither)
     {
         const char *path = "assets/textures/ice_optics.rgba8";
         Log::line(std::string("init: texture: ") + path);

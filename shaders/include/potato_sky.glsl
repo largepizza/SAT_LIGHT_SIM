@@ -4,12 +4,14 @@
 //            the L rows: the Sun's (Moon's) zenith cosine at the point, finest at the terminator (potatoUOfMu)
 //   sky      (w what the Milky Way keeps there: sat_sky_phone.frag)
 //            kPotatoSkyN rows from the Earth's limb up to the zenith (from space: to well over the air), finest at both
-//            ends: the colour on the screen
+//            ends: the root of the colour on the screen
 //   A, G     kPotatoGndN rows each by the distance of the ground, from straight down to the horizon: the air's light in
-//            front of it (after the exposure; w the air's share of the moonlit veil) and what the air lets through
-//   S        the same for the sea's own light (after the exposure, before the air in front of it)
-//   L        5 single rows: flat land's light (w the cities'), the Sun on the sea (w the orbit's grade), one free,
-//            the Moon's and the night sky's light, the Sun's own part of the first (slopes: sat_sky_phone.frag)
+//            front of it (after the exposure, over L's third row at potatoAirMu; w the air's share of the moonlit
+//            veil) and what the air lets through
+//   S        the same for the sea's own light (after the exposure, before the air in front of it, over the same row)
+//   L        5 single rows: flat land's light (w the cities'), the Sun on the sea (w the orbit's grade), what A and S
+//            are divided by, the Moon's and the night sky's light, the Sun's own part of the first (slopes:
+//            sat_sky_phone.frag)
 //   D        kPotatoDeckN rows each: the flat cloud deck's light under the Sun and under the Moon, by the angle to it (potatoVOfCos)
 //   H        single texels: the Sun's and the Moon's colour at the eye
 const int kPotatoW    = 64;
@@ -54,6 +56,14 @@ vec2 potatoSunAz(vec3 sunDir) { return dot(sunDir.xy, sunDir.xy) > 1e-10 ? norma
 float potatoUOfMu(float mu)
 {
     return clamp(0.5 + 0.5 * sign(mu) * sqrt(abs(mu)), 0.5 / float(kPotatoW), 1.0 - 0.5 / float(kPotatoW));
+}
+// The Sun's zenith cosine for the air in front of the ground along dir (its light is the air's 18 km up, short of the ground on
+// a slanting ray; from below 36 km that of half the eye's height): what A and S are stored over. In the bake and the skies.
+float potatoAirMu(vec3 dir, float h, vec3 sunN)
+{
+    float hA = min(18000.0, 0.5 * h), b = (R_EARTH + h) * min(dir.z, 0.0), c = h * (2.0 * R_EARTH + h) - hA * (2.0 * R_EARTH + hA);
+    float t  = min(c / max(-b + sqrt(max(b * b - c, 0.0)), 1.0), sqrt(h * (2.0 * R_EARTH + h)));
+    return dot(normalize(vec3(dir.xy * t, R_EARTH + h + dir.z * t)), sunN);
 }
 float potatoMuOfU(float u) { float s = 2.0 * u - 1.0; return s * abs(s); }
 

@@ -34,9 +34,14 @@ float pstTower(int i, vec3 p, out float zeta, out float lat)
     o -= c.xyz * (d.z * s * d.x + 0.04 * clamp(hb, 0.0, H));
     float r = mix(a.w * mix(1.0, 0.93, smoothstep(0.03, 0.5, zeta)), d.y, smoothstep(0.6, 0.94, zeta) * d.x);
     float rnd = min(mix(3500.0, 1500.0, d.x), 0.5 * H), zh = clamp((hb - H + rnd) / rnd, 0.0, 1.0);
+#ifdef PST_FAR
+    lat = length(o) - r;                                        // (from over it: without the round of its top, a walk that took that for the way to its side ran past it)
+#endif
     r *= mix(sqrt(max(1.0 - zh * zh, 0.0)), 1.0, 0.45 * d.x);   // (one that reaches its anvil is flat on top)
-    lat = length(o) - r;
-    return min(-lat, min(hb, H - hb));
+#ifndef PST_FAR
+    lat = length(o) - r;                                        // (level past the round of its top the way to its side is that to the round: a walk that took the other for it stood still there)
+#endif
+    return min(r - length(o), min(hb, H - hb));
 }
 // Anvil i at p: x 0..1 how much of it (its frayed outline: fray is 1 on average), y the height over its underside (0..1), z how far beside it (m), w its underside (m).
 vec4 pstAnvil(int i, vec3 p, float fray, out float h)
@@ -51,6 +56,17 @@ vec4 pstAnvil(int i, vec3 p, float fray, out float h)
     u *= d.w > 0.0 ? smoothstep(0.6 * d.w, 1.2 * d.w, l) : 1.0;
     float t = d.x * mix(0.25, 1.0, u * u);
     return vec4(u, (h - (c.w - t)) / t, l - 1.5 * r, c.w - t);
+}
+// How far p stands under a tower's foot, 0..1: there the sky's light and the open country's are gone too, not the Sun's alone.
+float pstUnder(vec3 p)
+{
+    float u = 0.0;
+    for (int i = 0; i < pst.n.x; ++i) {
+        vec3  q = p - pst.ta[i].xyz;
+        float z = dot(q, pst.tb[i].xyz);
+        u = max(u, (1.0 - smoothstep(0.75, 1.4, length(q - pst.tb[i].xyz * z) / pst.ta[i].w)) * (1.0 - smoothstep(0.0, 1500.0, z - pst.tb[i].w)) * pst.te[i].y);
+    }
+    return u;
 }
 // How deep the storms stand in the light's way from p toward dir (optical depth), without their lobes.
 float pstShade(vec3 p, vec3 dir)

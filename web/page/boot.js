@@ -108,11 +108,12 @@ const oneCopy = async () => {
   // hard: it was running or could have; the next visit shows the notes, with Safe start. (Not where the browser cannot run it at
   // all, nor when the device went while nobody looked: a phone takes it from a page in the background.)
   const fail = (m, hard) => { Diag.step('stopped: ' + m); if (hard && !document.hidden) Diag.state('stopped'); say(m, hard); };
-  // A connection that breaks while the app starts: files.js and need() go on trying, and this says so.
-  const late = n => {
+  // A connection that breaks while the app starts: files.js and need() go on trying, and this says so. Later only for a file the picture stands
+  // still for (must: a shader, when the graphics mode is changed).
+  const late = (n, must) => {
+    if (window.Module?.vkwStarted) n = must;
     if (said || !n === !lateWas) return;
     if (!n) { [note.hidden, note.className, note.textContent] = lateWas; lateWas = null; return; }
-    if (window.Module?.vkwStarted) return;
     lateWas = [note.hidden, note.className, note.textContent];
     note.hidden = false, note.className = frames() ? 'over' : '', note.textContent = 'No connection to the server.\nLoading goes on as soon as it is back.';
     console.warn('no connection: waiting for it');
@@ -246,7 +247,10 @@ const oneCopy = async () => {
   const lights = !q.getAll('env').join(',').includes('SATLIGHTSIM_PHONE_LIGHTS=0');   // (SatelliteSim::phoneLightsWanted)
   const eightGlare = !q.getAll('env').join(',').includes('SATLIGHTSIM_PHONE_GLARE=0');   // (glare_phone.vert: glare.vert with its grid read eight tiles at a time)
   const bigRefl = q.getAll('env').join(',').includes('SATLIGHTSIM_PHONE_REFL=0');   // (SatelliteSim::phoneReflSmall)
-  const phoneShader = n => /(^|\/)(sat_point|flare_source)\.vert/.test(n) ? n.replace(/(sat_point|flare_source)\.vert/, '$1_phone.vert') : eightGlare && /(^|\/)glare\.(vert|frag)/.test(n) ? n.replace(/glare\.(vert|frag)/g, 'glare_phone.$1') : /(^|\/)glare_find\./.test(n) ? n.replace('glare_find.', 'glare_find_window.') : lights && n.includes('lightning.frag') ? (n.startsWith('shaders/') ? [n, 'shaders/phone_lights.comp.spv', 'shaders/phone_lights.frag.spv', 'shaders/phone_flame.frag.spv']
+  // (The engines' flames go into a small picture there: SatelliteSimPhoneFx.cpp.)
+  const flames = n => n.startsWith('shaders/') ? [n.replace('orbital_fx.', 'orbital_fx_tile.'), 'shaders/phone_flames_over.frag.spv']
+    : ['orbital_fx_tile.vert+orbital_fx_tile.frag 460 4,0,0,1,0,0,0,0,0,0,2,40,40,2,1,15,1,1,0,1,1,0,1,15,1,1,0,1,1,0', 'flare_composite.vert+phone_flames_over.frag 60 3,0,0,1,0,0,48,1,1,0,3,0,0,0,1,28,1,1,15,1,6,0,0,1,0'];
+  const phoneShader = n => n.includes('orbital_fx.') ? flames(n) : /(^|\/)(sat_point|flare_source)\.vert/.test(n) ? n.replace(/(sat_point|flare_source)\.vert/, '$1_phone.vert') : eightGlare && /(^|\/)glare\.(vert|frag)/.test(n) ? n.replace(/glare\.(vert|frag)/g, 'glare_phone.$1') : /(^|\/)glare_find\./.test(n) ? n.replace('glare_find.', 'glare_find_window.') : lights && n.includes('lightning.frag') ? (n.startsWith('shaders/') ? [n, 'shaders/phone_lights.comp.spv', 'shaders/phone_lights.frag.spv', 'shaders/phone_flame.frag.spv']
       : [n, 'phone_lights.comp 100', 'flare_composite.vert+phone_lights.frag 100 3,0,0,1,0,0,48,1,0,0,0,0,0,0,1,28,1,1,15,1,3,0,0,1,0', 'flare_composite.vert+phone_flame.frag 100 3,0,0,1,0,0,0,0,0,0,1,40,1,1,15,1,1,0,1,0,0'])
     : n.includes('cloud_march.') ? (oldAurora ? [n.replace('march.', 'march_nc_glow.')] : [n.replace('march.', 'march_nc_aurora.'), n.replace('cloud_march.', 'aurora_tab.'), n.replace('cloud_march.', 'aurora_fill.')]).concat(n.replace('march.', oldAurora ? 'march_nc.' : 'march_nc_tab.'))
     : n.includes('sat_orbit.') ? [n.replace('sat_orbit.', 'sat_orbit_near.'), n.replace('sat_orbit.', 'sat_near.'), n.replace('sat_orbit.', 'sat_view.')].concat(slots ? [n.replace('sat_orbit.', 'sat_orbit_slots.'), n.replace('sat_orbit.', 'sat_slots.')] : []) : n.includes('sat_flare.') ? [n.replace('sat_flare.', 'sat_flare_near.')] : /sat_sky_taa_(terrain|ocean|only)|sky_ap\./.test(n) ? [] : n.replace(/(mesh_deferred_light|(sat_mesh|mesh_refl)_gbuf)\./, '$1_window.').replace('sat_sky_taa', 'sat_sky_phone').replace(bigRefl ? '' : 'sat_sky_refl.', bigRefl ? '' : 'sat_sky_phone_refl.').replace('city_sprites_clip.', 'city_sprites_phone.').replace('kessler_fireballs.', 'kessler_fireballs_phone.').replace(/(glare_cluster|water_points|sat_rebake|sat_orbit_stats)\.comp/, '$1_phone.comp').replace(/(water_points\.vert|comet_composite\.frag)/, m => m.replace('.', '_phone.')).replace('44,1,0,0,0,1,0,0,0,2,255,0,3,0,0,0,2,255,0,3,', '44,1,0,0,0,0,');
@@ -320,14 +324,16 @@ const oneCopy = async () => {
     let rounds = JSON.parse(textures < 23 ? text.replace(/_clip(?=\.(comp|frag))/g, '') : text);
     // A phone compiles ahead what its two modes draw with: no clouds, no photo mode (they wait until they are asked for),
     // nor the shader an Adreno refuses (SatelliteSim.cpp, occHeavyPipeline).
-    // The satellites' surroundings (SatEnvProbes) come behind the running app: the fourth round. Nothing waits for it, but a
+    // The satellites' surroundings (SatEnvProbes) come behind the running app: the fourth round, asked for once the ground is there (webLateShaders). Nothing waits for it, but a
     // shader in no round counts as there: its first use holds the frame.
     if (Sat.phone) {
       const env = rounds.slice(1).flat().filter(l => /sat_sky_env|env_probe|sat_sky_refl|mesh_refl_gbuf/.test(l.split(' ')[0]));
       // What only a phone draws with. Left out, these five were compiled inside the first frame of the ground, 1.1-1.3 s on an S22, and a
       // submit of one 567 KB upload stood as long behind them (2026-12-26).
       rounds[0].push('phone_list_tail.comp 60', 'flare_blur_two.comp 60', 'flare_blur_two_down.comp 60', 'beam_lines.vert+beam_lines.frag 100 3,0,0,1,0,0,0,0,0,0,1,40,1,1,15,1,1,0,0,1,0');
-      rounds[1].push('sky_taa_fast.comp 170', 'taa_fullscreen.vert+taa_restore_colour.frag 60 3,0,0,1,0,0,48,1,1,1,7,0,0,0,1,28,1,0,15');
+      rounds[1].push('sky_taa_fast.comp 170', 'taa_fullscreen.vert+taa_restore_colour.frag 60 3,0,0,1,0,0,48,1,1,1,7,0,0,0,1,28,1,0,15',
+        // (the cars' lamps: compiled at their first use they stood 1.3-5 s beside the first frames of a street, an S22 2026-12-27)
+        'road_cars.vert+road_cars.frag 1500 3,0,0,1,0,0,48,1,0,0,7,0,0,0,1,28,1,1,7,1,3,0,0,1,0');
       rounds = [...rounds.slice(0, 2).map(r => r.filter(l => !/sensor|cloud_(noise|warp)|sat_occlusion|sat_sky_lite|sky_tile/.test(l.split(' ')[0]))), [], env]
         .map(r => r.flatMap(phoneShader));
     }
@@ -379,7 +385,7 @@ const oneCopy = async () => {
       if (Sat.safe) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=2';
       if (earth) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=1', M.ENV.SATLIGHTSIM_GROUND_CHECK = '0';
       for (const e of q.getAll('env').join(',').split(',').filter(Boolean)) { const [k, ...v] = e.split('='); M.ENV[k] = v.length ? v.join('=') : '1'; }
-      if (back?.mode !== undefined) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=' + Math.max(back.mode, phone ? 1 : 0);
+      if (back?.mode !== undefined) M.ENV.SATLIGHTSIM_BOOT_CHOOSER = 'pick=' + Math.max(back.mode, phone && (back.lost || Sat.badEnd) ? 1 : 0);     // (0 on a phone is Full: not again after a loss)
       if (back?.lost || Sat.badEnd || Sat.safe) M.ENV.SATLIGHTSIM_PHONE_PROTO_LOST = '1';     // (SatelliteSim::phoneProtoStart)
       if (back?.dir) M.ENV.SATLIGHTSIM_RETURN = JSON.stringify(back);
       M.webFiles.mount('/app', index, over);

@@ -5,7 +5,8 @@
 // still named but do not count (for a script that means to fail). A --live run's batches are judged by live.js.
 // Chrome's software adapter is the default: slow, but it leaves the graphics card alone. --gpu uses the real one.
 // (--gpu keeps its browser profile, and so the compiled shaders, from run to run; --cold starts with none.)
-// --live keeps the app open for batches from `node web/tools/live.js` (its address goes to <out>/live.json).
+// --live keeps the app open for batches from `node web/tools/live.js` (its address goes to <out>/live.json). While a file <out>/offline
+// is there, every file the page asks for fails as without a network (batches and logs still pass).
 // --timers (with --gpu) turns on the browser's developer features: GPU times per pass for `perf`, which no visitor's browser has.
 // --free runs the app as a visitor sees it (no harness), for `node web/tools/input.js`.
 // --phone [WxH@density] plays a phone (CSS pixels at 0 degrees; default 360x780@2.75): touch, its name, its sensors
@@ -16,6 +17,8 @@
 // processes hold and the page's own account (vkwMemJson, web/vkwgpu/resources.cpp), and prints the peak and the end of it.
 // --cpu <N> slows the page's own thread N times (DevTools; the workers and the graphics card keep their speed): a phone's core.
 // --shot takes page screenshots at those seconds, for when the app does not get far enough to capture itself.
+// --sound: a harness page plays sound (else its engine has no device; the browser itself is always muted). --probe: what reaches the
+// speakers is recorded (<out>/sound, tools/sound_gaps.py), and --q block=phone holds the page's thread as a phone's frames do (sound_probe.js).
 const fs = require('fs'), path = require('path'), http = require('http');
 const { launch, gpuMemory } = require('./chrome.js'), { memoryLog } = require('./memory.js'), { serve } = require('./serve.js'), phone = require('./phone.js');
 const opt = { out: '', size: '1280x720', timeout: 100, mem: 9000, build: path.join(__dirname, '..', 'build'), shot: '' };
@@ -28,8 +31,10 @@ for (let i = 2; i < process.argv.length; i++) {
   else if (a === '--live') opt.live = true;
   else if (a === '--free') opt.free = true;
   else if (a === '--may-fail') opt.mayFail = true;
+  else if (a === '--sound') opt.sound = true;
   else if (a === '--timers') opt.timers = true;
   else if (a === '--phone') opt.phone = phone.parse(/^\d+x\d+/.test(process.argv[i + 1] || '') ? process.argv[++i] : '');
+  else if (a === '--probe') opt.probe = true;
   else if (a === '--memlog') opt.memlog = true;
   else if (a === '--memdetail') opt.memlog = true, opt.memdetail = +process.argv[++i];
   else if (a.startsWith('--')) opt[a.slice(2)] = process.argv[++i];
@@ -97,6 +102,8 @@ async function slowCpu(port, rate) {
     log: s => logf.write(s.split('\n').map(l => `${since()} ${l}`).join('\n') + '\n'),
     file: (p, b) => { const f = path.join(opt.out, path.normalize(p).replace(/^(\.\.[\\/])+/, '')); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, b); files++; },
     exit: finish,
+    cut: opt.live && (() => fs.existsSync(path.join(opt.out, 'offline'))),
+    inject: opt.probe && fs.readFileSync(path.join(__dirname, 'sound_probe.js'), 'utf8'),
     sent: (url, n) => sent.push([n, since(), url]),
     send: (text, r) => { const id = String(++nBatch).padStart(4, '0'); waiting.set(id, r); queue.push({ id, text }); give(); },
     next: r => { idle.push(r); give(); setTimeout(() => { const i = idle.indexOf(r); if (i >= 0) { idle.splice(i, 1); r.statusCode = 204; r.end(); } }, 20000); },
@@ -106,7 +113,7 @@ async function slowCpu(port, rate) {
   if (opt.live) q.set('live', 1);
   if (opt.free) q.set('keep', 1);       // settings stay in the browser, as for a visitor
   if (cmds) q.set('cmds', cmds);
-  if (opt.args) q.set('args', opt.args);
+  if (opt.args || opt.sound) q.set('args', [opt.args, opt.sound && '--sound'].filter(Boolean).join(','));
   if (opt.env) q.set('env', opt.env);
   if (opt.prewarm) q.set('prewarm', opt.prewarm);
   if (opt.trace) q.set('trace', opt.trace);
@@ -117,7 +124,7 @@ async function slowCpu(port, rate) {
   const live = more => { if (opt.live || opt.free) fs.writeFileSync(path.join(opt.out, 'live.json'), JSON.stringify({ url: srv.url, pid: process.pid, port, ...more })); };
   if (!opt.phone) live();
   chrome = launch(opt.phone ? 'about:blank' : srv.url + '?' + q, { software: !opt.gpu, size: opt.size.replace('x', ','), port, keep: keep ? 'satweb_gpu' : '',
-    args: opt.timers ? ['--enable-unsafe-webgpu', '--enable-webgpu-developer-features'] : [] });
+    args: [...opt.timers ? ['--enable-unsafe-webgpu', '--enable-webgpu-developer-features'] : [], '--mute-audio'] });
   if (opt.phone) live({ phone: (await phone.start(port, opt.phone, srv.url + '?' + q)).control });
   for (const s of opt.shot.split(',').filter(Boolean).map(Number))
     setTimeout(async () => {

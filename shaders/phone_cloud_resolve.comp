@@ -124,8 +124,15 @@ void main()
     // Where this pixel was a frame ago.
     vec2  ndc = (vec2(px) + 0.5) / pcl.size.zw * 2.0 - 1.0;
     vec3  dir = normalize(ndc.x * pcl.camX.xyz - ndc.y * pcl.camY.xyz + pcl.camZ.xyz);
+    // Past the Earth's edge, over every cloud (the highest storm: 15 km): nothing, whatever stood there a frame ago (in a fast climb a strip of the old horizon hung before the stars).
+    if ((dir.z < 0.0 ? (kPclR + pcl.eye.x) * length(dir.xy) - kPclR : pcl.eye.x) > 25000.0) {
+        imageStore(outA, px, vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(outB, px, vec4(0.0, 0.0, 1.0, 0.0));
+        return;
+    }
     float dist = 1e7;
     if (tMin < 0.985 && bN.x > 0.0) dist = bN.x * 1000.0;
+    else if (bM.y > 0.0 && bM.y < 59000.0) dist = bM.y * 1000.0;   // (a clear ray: what it ends at. Taken as far off, it kept the picture's old clouds, dashes behind each of them in a dive)
     vec3  p = dir * dist;
     float pz = dot(pcl.prevZ.xyz, p) + pcl.prevZ.w;
     vec2  pn = vec2(dot(pcl.prevX.xyz, p) + pcl.prevX.w, dot(pcl.prevY.xyz, p) + pcl.prevY.w) / max(-pz, 1e-3);

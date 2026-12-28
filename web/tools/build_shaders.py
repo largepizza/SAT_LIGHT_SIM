@@ -716,7 +716,7 @@ def main():
     jobs = [(f, f, []) for f in sorted(os.listdir(SRC)) if os.path.splitext(f)[1] in STAGES] + variants()
     # Streamed elevation (shaders/include/terrain_stream.glsl): the terrain clipmap's bake and every reader of it.
     # The passes that stand things on the ground read it there too (the desktop's evaluate the detail or take the DEM).
-    clip = ("terrain_clip_bake.comp", "terrain_raster.vert", "water_land.comp")
+    clip = ("terrain_clip_bake.comp", "terrain_raster.vert", "water_land.comp", "road_cars.vert")
     jobs += [(s.replace(".comp", "_clip.comp"), s, ["-DTD_CLIPMAP"])
              for s in ("city_sprites.comp", "bolt_ground.comp", "wildfire_ground.comp", "terrain_probe.comp")]
     jobs.append(("city_sprites_phone.comp", "city_sprites.comp", ["-DCITY_PHONE", "-DTD_CLIPMAP"]))

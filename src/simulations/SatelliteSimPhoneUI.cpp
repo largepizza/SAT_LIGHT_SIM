@@ -383,7 +383,10 @@ void SatelliteSim::phoneBuild(const UIInput &inp, UIRenderer &ui, float dt)
         phoneCloudsSay_ = true;
     }
     else
+    {
+        if (phoneCloudsSay_ && !phoneCloudsWanted()) screenshotToastTimer = 0.0f; // (switched off on the way: the line goes with them)
         phoneCloudsSay_ = false;
+    }
     if (!P.sel) P.selKey = 0;
     if (P.selKey != P.selKeyPrev)
     {
@@ -1101,20 +1104,19 @@ void SatelliteSim::phonePageView(const UIInput &inp, UIRenderer &ui)
     uiToggleRow(inp, ui, "PhCorona", 0, tx(Txt::LblCoronagraph), inertialOcculter);
     uiToggleRow(inp, ui, "PhGlasses", 0, tx(Txt::LblEclipseGlasses), eclipseGlasses);
     uiToggleRow(inp, ui, "PhTermLine", 0, tx(Txt::BtnTerminator), orbitShowTerminator);
-    if (kPhoneProtoReady == 0u) return;
-    phoneHeading("PhViHd", 0, tx(Txt::PhSecProto));
-    // (a width of its own, as PhConstNoteT: left to grow, the line did not break and pushed the page's buttons off the sheet)
-    CLAY(CLAY_ID("PhProtoNote"), {.layout = {.sizing = {CLAY_SIZING_FIXED(phoneContentW()), CLAY_SIZING_FIT(0)}, .padding = {2, 2, 0, 0}}})
-    {
-        CLAY_TEXT(txc(Txt::PhNoteProto), CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = 13}));
-    }
-    if (kPhoneProtoReady & 1u) uiToggleRow(inp, ui, "PhProto", 0, tx(Txt::PhProtoPlumes), phoneProtoPlumes);
+}
+
+// Under the preset in Settings > Display: what Full adds to Planetarium, each by its name. Potato draws none of them and has no such rows.
+void SatelliteSim::phoneSwitchRows(const UIInput &inp, UIRenderer &ui)
+{
+    if (potatoSkyOn()) return;
     const bool sky = phoneProtoClouds, wx = phoneProtoWeather;
-    if (kPhoneProtoReady & 2u) uiToggleRow(inp, ui, "PhProto", 1, tx(Txt::PhProtoClouds), phoneProtoClouds);
-    if (kPhoneProtoReady & 8u) uiToggleRow(inp, ui, "PhProto", 3, tx(Txt::PhProtoWeather), phoneProtoWeather);
+    uiToggleRow(inp, ui, "PhSwitch", 0, tx(Txt::PhProtoClouds), phoneProtoClouds);
+    uiToggleRow(inp, ui, "PhSwitch", 1, tx(Txt::PhProtoWeather), phoneProtoWeather);
     if (phoneProtoWeather && !wx) phoneProtoClouds = true; // (the storms stand in the clouds: one switch takes the other with it)
     if (!phoneProtoClouds && sky) phoneProtoWeather = false;
-    if (kPhoneProtoReady & 4u) uiToggleRow(inp, ui, "PhProto", 2, tx(Txt::PhProtoBeams), phoneProtoBeams);
+    uiToggleRow(inp, ui, "PhSwitch", 2, tx(Txt::PhProtoPlumes), phoneProtoPlumes);
+    uiToggleRow(inp, ui, "PhSwitch", 3, tx(Txt::PhProtoBeams), phoneProtoBeams);
 }
 
 // The storms, a button each that takes you to it: what of the Weather window works on a phone (phoneStormsWanted).
@@ -1426,5 +1428,5 @@ nlohmann::json SatelliteSim::phoneState()
     const phone::Controls &c = phone::controls();
     return {{"page", P.page == kNone ? "" : kPageName[P.page]}, {"detent", P.page == kNone ? 0 : P.detent}, {"height", P.h}, {"target", P.target}, {"hidden", P.hidden},
             {"bar", 1.0f - P.barY}, {"fly", P.fly}, {"windows", P.stack.size()}, {"selection", P.selKeyPrev}, {"layout", {P.W, P.H}}, {"density", UIRenderer::layoutScale()},
-            {"keyboard", P.kb}, {"prototypes", phoneProtoOn()}, {"controls", {{"move", {c.move.x, c.move.y}}, {"climb", c.climb}, {"boost", c.boost}, {"gyro", c.gyro}}}};
+            {"keyboard", P.kb}, {"mode", phoneModeShown() < 0 ? "custom" : modeName(graphicsPreset)}, {"switches", phoneProtoOn()}, {"controls", {{"move", {c.move.x, c.move.y}}, {"climb", c.climb}, {"boost", c.boost}, {"gyro", c.gyro}}}};
 }

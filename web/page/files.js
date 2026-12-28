@@ -71,7 +71,7 @@ addToLibrary({
     async again(n, tries) {
       if (tries > 3 && Module.vkwStarted && !n.webMust) return false;
       const nap = ms => new Promise(r => setTimeout(r, ms));
-      if (tries > 1) webFiles.late.add(n), Module.webLate?.(webFiles.late.size);
+      if (tries > 1) webFiles.late.add(n), webFiles.tellLate();
       await nap(250 << Math.min(tries, 4));
       if (tries > 2) {
         while (document.hidden) await nap(200);
@@ -79,7 +79,8 @@ addToLibrary({
       }
       return true;
     },
-    onTime(n) { if (webFiles.late.delete(n)) Module.webLate?.(webFiles.late.size); },
+    onTime(n) { if (webFiles.late.delete(n)) webFiles.tellLate(); },
+    tellLate() { let must = 0; for (const n of webFiles.late) must += !!n.webMust; Module.webLate?.(webFiles.late.size, must); },
     // One stored part, piece by piece, however often its connection breaks: the next one starts over and leaves out what has come.
     part(n, u, cache) {
       let body = null, stop, got = 0, skip = 0, tries = 0, still = 0, waits = false, first;
@@ -191,7 +192,7 @@ addToLibrary({
       };
       const n = webFiles.pending(path);
       if (!n) return open();
-      if (!Module.vkwStarted) n.webMust = true;
+      if (!Module.vkwStarted || /\/shaders\//.test(path)) n.webMust = true;     // (without a shader it asked for the app can only stop)
       return webFiles.fetch(n).then(ok => ok ? open() : -{{{ cDefs.EIO }}});
     } catch (e) {
       if (e.name !== 'ErrnoError') throw e;

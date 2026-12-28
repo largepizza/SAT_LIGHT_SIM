@@ -26,6 +26,7 @@ namespace launchsim { void keepR8(const char *path, const unsigned char *px, int
 #include <cstring>
 #include <ctime>
 #include <algorithm>
+#include <functional>
 #include <array>
 #include <stdexcept>
 #include <fstream>
@@ -517,6 +518,8 @@ void SatelliteSim::init(VulkanContext &ctx)
     // Launch breadcrumbs: one fsynced `init: <step>` log line before each step (a launch that dies
     // names the step it died in), and a bootStatus() line for the loading screen (App), which
     // presents a frame per step.
+    if (phone::active())
+        rosterReserve();
     Log::line("init: buffers");
     bootStatus(tx(Txt::BootBuffers));
     createBuffers(ctx);
@@ -3411,7 +3414,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             const float sprOn = citySpriteGainAt();
             const float reach = sprOn > 0.0f ? 64.0f * float(1 << (kCitySpriteLevels - 1)) * 250.0f : 0.0f;
             cp.cityParams = glm::vec4(cityTwinkleRate, glm::mix(1.0f, citySpriteGround, std::min(sprOn, 1.0f)), reach,
-                                      citySpriteStartFootM);
+                                      citySpriteStartNow());
             cp.cityLod  = glm::vec4(cityPostsFootM, cityGridFootM, cityRoadsFootM, cityLayoutFootM);
             cp.cityLod2 = glm::vec4(cityStreetShareNear, cityStreetShareFar, std::clamp(oceanWaveRangeFade, 0.05f, 1.0f), std::clamp(oceanStormTrails, 0.0f, 1.0f));
         }
@@ -4319,7 +4322,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         slowH = hashBytes(slowH, &citySpriteGain, sizeof(citySpriteGain));
         slowH = hashBytes(slowH, &cityLightsStrength, sizeof(cityLightsStrength));
         slowH = hashBytes(slowH, &cityTwinkleRate, sizeof(cityTwinkleRate));
-        slowH = hashBytes(slowH, &citySpriteStartFootM, sizeof(citySpriteStartFootM));
+        { const float at = citySpriteStartNow(); slowH = hashBytes(slowH, &at, sizeof(at)); }
         slowH = hashBytes(slowH, &beamGain, sizeof(beamGain));
         slowH = hashBytes(slowH, &reflectorTargetCount, sizeof(reflectorTargetCount));
         slowH = hashBytes(slowH, &flareMitigationTiltDeg, sizeof(flareMitigationTiltDeg));
@@ -4967,9 +4970,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cloudMarchTargetsClear = false;
         }
         phoneShaftsTick(cmd, ctx, composite < 2);
-        recordPhoneClouds(cmd, ctx, cpc);
+        recordPhoneClouds(cmd, ctx, cpc, dt);
     }
+#if SAT_TERRAIN_STREAM
+    recordRoadCars(cmd, ctx);
+#endif
     recordPhonePlumes(cmd, ctx);
+    recordPhoneFx(cmd, ctx);
     recordPhoneLights(cmd, ctx);
     ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 4);
 
@@ -5155,7 +5162,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // All only append (atomic slots), near levels first, so a full list drops the farthest lights.
         cpc.twinkleRate = cityTwinkleRate;
         cpc.pixAng = cityPixAng(ctx);
-        cpc.startFootM = citySpriteStartFootM;
+        cpc.startFootM = citySpriteStartNow();
         {
             // The lamps' mix: the dome's (the observer's 0.25-degree cell, photo::lampMixAt), as the LED offset the
             // ground's density ramp takes (0.55 = its value at the regional mean) and the LEDs' cool-white share.
@@ -6856,8 +6863,8 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
     meshLaunchSlots.clear();
     for (const Job &jb : jobs)
         if (jb.sat >= (int)activeSatCount && jb.sat < (int)activeSatCount + (int)kLaunchCap &&
-            satOrbits[jb.sat].launchSlot >= 0)
-            meshLaunchSlots.push_back((uint32_t)satOrbits[jb.sat].launchSlot);
+            satOrbits[jb.sat].launchSlot() >= 0)
+            meshLaunchSlots.push_back((uint32_t)satOrbits[jb.sat].launchSlot());
     const SatGroundSiteAim aim = groundSiteAim();
 
     // One instance, faded by its on-screen size computed HERE, this frame, in double: the same
@@ -7354,12 +7361,23 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
         }
         meshSceneDirty = true;
         meshIdleS = 0.0f;
+        meshHeldSat_ = instSat[0];
+        if (followActive && std::find(instSat.begin(), instSat.end(), followSatIndex) != instSat.end())
+            meshHeldSat_ = followSatIndex;
     }
-    else if (phone::active() && meshRenderer.sceneWidth() > 1u && !meshSceneDirty && (meshIdleS += dt) > 10.0f)
+    else if (phone::active() && meshRenderer.sceneWidth() > 1u && !meshSceneDirty)
     {
-        // A phone's memory does not keep them (200 MB at its resolution) for a model that may come back: 1x1 again.
-        meshRenderer.ensureSceneTarget(ctx, 1, 1);
-        writeMeshSceneDescriptors(ctx);
+        // A phone's memory does not keep them (200 MB at its resolution) for a model that may come back: 1x1 again. Kept while the
+        // last one is still near, however long the camera looks away from it: turning back must not wait for them.
+        const double heldM = 1.5 * std::max(phoneModels_.startM, 1000.0f);
+        const bool near = meshHeldSat_ >= 0 && meshHeldSat_ < (int)satOrbits.size() &&
+                          glm::length(satOrbitStateAt(orbitElemsOf(satOrbits[meshHeldSat_]), tNow).posEci - obsEci) < heldM;
+        meshIdleS = near ? 0.0f : meshIdleS + dt;
+        if (meshIdleS > 10.0f)
+        {
+            meshRenderer.ensureSceneTarget(ctx, 1, 1);
+            writeMeshSceneDescriptors(ctx);
+        }
     }
     if (envActive() && !insts.empty())
     {
@@ -9263,10 +9281,10 @@ void SatelliteSim::formatSelectedSatInfo()
 
 SatOrbitElems SatelliteSim::orbitElemsOf(const SatOrbit &orb) const
 {
-    if (orb.poolSlot >= 0 && (size_t)orb.poolSlot < kPool.size())
-        return kessler::poolOrbitElems(kPool[(size_t)orb.poolSlot], (uint32_t)orb.poolSlot);
-    if (orb.launchSlot >= 0)
-        return launchOrbitElems((uint32_t)orb.launchSlot);
+    if (orb.poolSlot() >= 0 && (size_t)orb.poolSlot() < kPool.size())
+        return kessler::poolOrbitElems(kPool[(size_t)orb.poolSlot()], (uint32_t)orb.poolSlot());
+    if (orb.launchSlot() >= 0)
+        return launchOrbitElems((uint32_t)orb.launchSlot());
     SatOrbitElems e = rosterElemsOf(orb);
     // Kessler: a roster satellite dead at the current sim time tumbles (sat_orbit.comp's deadTumble).
     const ptrdiff_t idx = &orb - satOrbits.data();
@@ -10042,6 +10060,7 @@ PointDrawPC SatelliteSim::buildPointDrawPC(VulkanContext &ctx)
 void SatelliteSim::recordPrePass(VkCommandBuffer cmd, VulkanContext &ctx, float dt, uint32_t imgIdx)
 {
     recordBackground(cmd, ctx, dt, imgIdx);
+    layPhonePlumes(cmd, ctx);
     // The blurs and the sky end here and the screen's own pass (the satellites' points are drawn in it) begins a submit: between two
     // passes this moves no picture out of the GPU's tiles that would not go anyway.
     phoneCut(cmd);
@@ -10145,6 +10164,9 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaRestorePipeLayout, 0, 1, &skyTaaRestoreSet[1 - skyTaaHist], 0, nullptr);
         vkCmdPushConstants(cmd, skyTaaRestorePipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(mode), mode);
         vkCmdDraw(cmd, 3, 1, 0, 0);
+#if SAT_TERRAIN_STREAM
+        drawRoadCars(cmd, ctx); // (under a phone's clouds, which are laid over the picture here)
+#endif
         drawPhoneClouds(cmd, ctx);
     }
     else if (renderScaleNow >= 0.999f)
@@ -10276,6 +10298,10 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         recordPlanetDiscs(cmd, pc);                  // the resolved discs (SatelliteSimPlanets.cpp)
     }
 
+#if SAT_TERRAIN_STREAM
+    if (!skyTaaUsedThisFrame)
+        drawRoadCars(cmd, ctx);
+#endif
     drawPhonePlumes(cmd, ctx); // (a phone's launches: over the sky and the stars, under the glare)
 
     // ── Pass 3.7: orbit lines and the reference circles (SatelliteSimOrbitLines.cpp; nothing while none is on) ──
@@ -10579,6 +10605,7 @@ void SatelliteSim::cleanup(VkDevice device)
     destroyPhoneFlames(device);
     destroyPhoneClouds(device);
     destroyPhonePlumes(device);
+    destroyPhoneFx(device);
     vkDestroyPipelineLayout(device, cloudMarchPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, cloudMarchDescPool, nullptr);
     vkDestroyDescriptorSetLayout(device, cloudMarchDescLayout, nullptr);
@@ -11243,7 +11270,7 @@ void SatelliteSim::startIntroReplay()
     if (audio_) // the opening is cut to the first track
     {
         audio_->setMusicPaused(false);
-        audio_->playTrack(0);
+        audio_->playTrack(0, true);
     }
 }
 
@@ -11312,11 +11339,11 @@ void SatelliteSim::finishIntro(bool cutShort)
     // default. A replay is not a first run; `intro play first=1` / `bench=1` are (the harness).
     const bool firstOpening = (!introIsReplay || introBenchHarness_ || introFirstHarness_) && !firstRunDone;
     const bool lightPreset = graphicsPreset == GraphicsPreset::Planetarium || graphicsPreset == GraphicsPreset::Potato;
-    if (firstOpening && lightPreset && !lightPresetNoticed_ && !phone::active()) // (a phone has no preset with clouds or plumes to send anyone to)
+    if (firstOpening && lightPreset && !lightPresetNoticed_ && phoneModeShown() != kPhoneFull) // (a phone's Full is Planetarium with its switches on)
     {
         lightPresetNoticed_ = true;
         snprintf(graphicsAutoNoticeText, sizeof(graphicsAutoNoticeText),
-                 benchDecided ? tx(Txt::FmtGraphicsSetToALightPreset) : tx(Txt::FmtGraphicsAreOnTheFastestPreset),
+                 phone::active() ? tx(Txt::PhFmtLightMode) : benchDecided ? tx(Txt::FmtGraphicsSetToALightPreset) : tx(Txt::FmtGraphicsAreOnTheFastestPreset),
                  kGraphicsPresetNames[(int)graphicsPreset]);
         graphicsAutoNoticeTimer = kLightPresetNoticeS;
     }
@@ -11352,7 +11379,8 @@ float SatelliteSim::cpuTerrainHeightM(float latDeg, float lonDeg) const
 
 // ─── The exposure meter's copy ───────────────────────────────────────────────
 // The frame's central 60% (most HUD panels sit outside it), blitted down to 64x36 into a linear RGBA8 image (the blit
-// decodes sRGB) and copied to the host; readExposureMeter() reads it after the next fence. `image` is in
+// decodes sRGB) and copied to the host; readExposureMeter() reads it after the next fence. Under it (rows 36-71) the WHOLE
+// frame at the same size: the highlights' reading (meterHighlightErr), whose blown cloud may well sit at the frame's edge. `image` is in
 // TRANSFER_SRC_OPTIMAL with the frame's writes visible to transfers, and stays so.
 // Taken BEFORE the UI (recordPreUiCopy, every frame the meter runs; issue_20261105_181849): metered after it, an open
 // window in the middle of the screen (the Settings window: a dark panel over ~a third of the metered area) lowered the
@@ -11369,29 +11397,34 @@ void SatelliteSim::recordExposureMeter(VkCommandBuffer cmd, VulkanContext &ctx, 
         meterFloat16_ = (fp.optimalTilingFeatures & need) == need;
         const VkFormat fmt = meterFloat16_ ? VK_FORMAT_R16G16B16A16_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
         const VkDeviceSize stride = meterFloat16_ ? 8u : 4u;
-        ctx.createImage(kMeterW, kMeterH, fmt,
+        ctx.createImage(kMeterW, 2 * kMeterH, fmt,
                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, meterImg, meterImgMem);
-        ctx.slotted(&meterBuf, &meterBufMem, &meterMapped, (VkDeviceSize)kMeterW * kMeterH * stride,
+        ctx.slotted(&meterBuf, &meterBufMem, &meterMapped, (VkDeviceSize)kMeterW * 2 * kMeterH * stride,
                     VK_BUFFER_USAGE_TRANSFER_DST_BIT, VulkanContext::kHostReadProps, "exposureMeter");
     }
     ctx.imageBarrier(cmd, meterImg, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
                      VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     const int32_t W = (int32_t)ctx.swapExtent.width, Hh = (int32_t)ctx.swapExtent.height;
-    VkImageBlit blit{};
-    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    blit.srcOffsets[0] = {W / 5, Hh / 5, 0};
-    blit.srcOffsets[1] = {W - W / 5, Hh - Hh / 5, 1};
-    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    blit.dstOffsets[1] = {(int32_t)kMeterW, (int32_t)kMeterH, 1};
+    VkImageBlit blit[2]{};
+    blit[0].srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    blit[0].srcOffsets[0] = {W / 5, Hh / 5, 0};
+    blit[0].srcOffsets[1] = {W - W / 5, Hh - Hh / 5, 1};
+    blit[0].dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    blit[0].dstOffsets[1] = {(int32_t)kMeterW, (int32_t)kMeterH, 1};
+    blit[1] = blit[0];
+    blit[1].srcOffsets[0] = {0, 0, 0};
+    blit[1].srcOffsets[1] = {W, Hh, 1};
+    blit[1].dstOffsets[0] = {0, (int32_t)kMeterH, 0};
+    blit[1].dstOffsets[1] = {(int32_t)kMeterW, (int32_t)(2 * kMeterH), 1};
     vkCmdBlitImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, meterImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                   1, &blit, ctx.bestBlitFilter(ctx.swapFormat));
+                   2, blit, ctx.bestBlitFilter(ctx.swapFormat));
     ctx.imageBarrier(cmd, meterImg, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                      VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
     VkBufferImageCopy region{};
     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.imageExtent = {kMeterW, kMeterH, 1};
+    region.imageExtent = {kMeterW, 2 * kMeterH, 1};
     vkCmdCopyImageToBuffer(cmd, meterImg, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, meterBuf, 1, &region);
     meterPendingS[ctx.frameSlot] = true;
     meterTakenT_ = glfwGetTime();
@@ -11534,6 +11567,7 @@ void SatelliteSim::readExposureMeter()
     meterLastT = now;
     if (videoForcedActive())
         dt = videoForcedDt_; // an every-frame recording: the exposure eases on the video's clock, not the wall's
+    meterHiDt_ = std::min(meterHiDt_ + dt, 0.5f);
     meterDue_ = !phone::active() || phoneCullsOff() || harnessExposureMode == 2 || videoForcedActive() || now - meterTakenT_ >= 0.12;
     if (!ctx_ || !meterMapped || !meterPendingS[ctx_->frameSlot])
     {
@@ -11548,8 +11582,8 @@ void SatelliteSim::readExposureMeter()
     // One bulk copy out of the mapped memory first (2026-10-23): it is HOST_VISIBLE | HOST_COHERENT without
     // HOST_CACHED, i.e. uncached, and the loop's 9216 single-byte reads were one bus read each — 0.67 ms of every
     // frame's CPU time (FrameProfile `finalizeScreenshot`). The memcpy's wide loads take ~0.03 ms.
-    static thread_local uint8_t meterCopy[kMeterW * kMeterH * 8];
-    const size_t copyBytes = (size_t)kMeterW * kMeterH * (meterFloat16_ ? 8u : 4u);
+    static thread_local uint8_t meterCopy[kMeterW * 2 * kMeterH * 8];
+    const size_t copyBytes = (size_t)kMeterW * 2 * kMeterH * (meterFloat16_ ? 8u : 4u);
     std::memcpy(meterCopy, mapped, copyBytes);
     if (meterFloat16_ && phone::active())
         phoneGroundCheck(reinterpret_cast<const uint16_t *>(meterCopy));
@@ -11658,6 +11692,67 @@ void SatelliteSim::readExposureMeter()
         }
     }
     float want = (wantDown < 0.0f) ? wantDown : wantUp;
+    // ── The highlights (2026-12-27, the owner's look C: `clouds_v2.highlight_protect`) ──
+    // The mean says nothing about a bright part of the picture: 13% of the frame pure white at the terminator from orbit
+    // (the mean counts the black space, and the gate above is the Sun at the observer's nadir), 12% round a low Sun. So a
+    // second want, from the whites alone, and the darker of the two holds. It is on wherever sunlit things can be in the
+    // picture: the Sun over -1 deg (off by -6), or the eye over the air, whatever the hour below it. At night on the
+    // ground it is off (city lamps, flames, the Milky Way).
+    {
+        const float gate = cv2HighlightProtect * std::max(glm::smoothstep(-0.10f, -0.01f, sunDirENU.w),
+                                                          glm::smoothstep(20000.0f, 100000.0f, (float)altM));
+        meterHiWant_ = meterHiLevel_ = 0.0f;
+        if (gate > 0.0f)
+        {
+            // The whole frame's cells (the image's lower half): each one's darkest channel (a cell is white when all three are),
+            // and the mean of the lit ones.
+            float hiCells[kMeterW * kMeterH];
+            double sumLitF = 0.0;
+            int litF = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                float r, g, b;
+                if (meterFloat16_)
+                {
+                    const uint16_t *hp = reinterpret_cast<const uint16_t *>(meterCopy) + (size_t)(n + i) * 4;
+                    r = halfToFloat(hp[0]), g = halfToFloat(hp[1]), b = halfToFloat(hp[2]);
+                }
+                else
+                {
+                    const uint8_t *p8 = meterCopy + (size_t)(n + i) * 4;
+                    r = p8[0] / 255.0f, g = p8[1] / 255.0f, b = p8[2] / 255.0f;
+                }
+                const float l = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                if (l > 0.04f) { sumLitF += l; ++litF; }
+                hiCells[i] = std::min(r, std::min(g, b));
+            }
+            // Not under a third of the target on what is lit: past that the picture is worse than its whites.
+            const float keep = log2f(0.35f * kTarget / std::max((float)(sumLitF / std::max(litF, 1)), 1e-3f));
+            float e = std::max(meterHighlightErr(hiCells), keep);
+            const float loHi = glm::mix(-4.0f, -5.0f, glm::smoothstep(20000.0f, 100000.0f, (float)altM)) * aeStrength;
+            const float raw = std::max(autoExposureEV + e, loHi);
+            // No pumping: down in 0.8 s, up only for whites more than 0.2 EV under the level and in 8 s. Cloud racing past a
+            // low Sun at 60x opens and closes its gaps every second, and the picture breathed with them (+-0.3 EV); this
+            // way it follows the brightest of them. A view turned away from them lets go at the usual 1.6 s.
+            const glm::mat4 vm = camera.viewMatrix();
+            const glm::vec3 fwd = -glm::vec3(vm[0][2], vm[1][2], vm[2][2]);
+            if (raw <= meterHiEV_ + 0.2f)
+                meterHiDir_ = fwd;
+            const float turned = std::acos(std::clamp(glm::dot(fwd, meterHiDir_), -1.0f, 1.0f)) / glm::radians(std::max(camera.fovYDeg, 1.0f));
+            const auto share = [&](float tau) { return harnessExposureMode == 2 ? 0.25f : 1.0f - expf(-meterHiDt_ / tau); };
+            if (raw < meterHiEV_)
+                meterHiEV_ += (raw - meterHiEV_) * share(0.8f);
+            else if (raw > meterHiEV_ + 0.2f)
+                meterHiEV_ += (raw - 0.2f - meterHiEV_) * share(glm::mix(8.0f, 1.6f, glm::smoothstep(0.3f, 1.0f, turned)));
+            meterHiEV_ = std::min(meterHiEV_, 0.0f);
+            meterHiWant_ = meterHiEV_ * gate;
+            if (meterHiWant_ < 0.0f)
+                want = std::min(want, meterHiWant_);
+        }
+        else
+            meterHiEV_ = 0.0f;
+        meterHiDt_ = 0.0f;
+    }
     // The harness's `exposure hold` / `exposure fast` (harnessExposureMode).
     if (harnessExposureMode == 1)
         return;
@@ -11668,6 +11763,47 @@ void SatelliteSim::readExposureMeter()
     }
     meterWant_ = want, meterHasWant_ = true;
     easeExposure(want, dt);
+}
+
+// How far the exposure must move, in stops, to bring the frame's whites to 0.89 of white (negative: down). `m` = the
+// whole frame's 64x36 cells, each its darkest channel, displayed and linear. The level read is the one 1% of the cells
+// are above, after an erosion (a cell counts as its darkest neighbour in 3x3): a white thing narrower than ~3 cells
+// (75 px of 1600) is none, so lamps, glints, stars and an engine's flame do not darken the picture. The Sun's own 3
+// degrees and the models in view (satellites, rockets: their discs) are left out, however large the zoom shows them.
+// A displayed level says how many stops it is off through the tonemap's sigmoid, straight in log2(v / (1 - v)): 1.3-1.4 a
+// stop between 0.5 and 0.8 at the shipped tone. At 0.88-0.91 in this reading 0.5-2% of the picture is white (> 0.95).
+float SatelliteSim::meterHighlightErr(float *m)
+{
+    constexpr int W = (int)kMeterW, H = (int)kMeterH;
+    const auto leaveOut = [&](const glm::vec3 &dir, float radius) {
+        float cx, cy;
+        if (!projectSkyDirToScreen(dir, (float)W, (float)H, cx, cy)) return;
+        const int x0 = std::max(0, (int)std::floor(cx - radius)), x1 = std::min(W - 1, (int)std::ceil(cx + radius));
+        const int y0 = std::max(0, (int)std::floor(cy - radius)), y1 = std::min(H - 1, (int)std::ceil(cy + radius));
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x)
+                if ((x + 0.5f - cx) * (x + 0.5f - cx) + (y + 0.5f - cy) * (y + 0.5f - cy) <= radius * radius)
+                    m[y * W + x] = 0.0f;
+    };
+    const float cellsPerRad = 0.5f * (float)H / std::tan(glm::radians(camera.fovYDeg) * 0.5f);
+    leaveOut(glm::vec3(sunDirENU), std::tan(glm::radians(3.0f)) * cellsPerRad);
+    for (const MeshDrawn &d : meshDrawn)
+        leaveOut(d.enuDir, d.radiusPx * (float)H / (float)std::max(1u, ctx_->swapExtent.height));
+    float e[kMeterW * kMeterH];
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x)
+        {
+            float v = 1.0f;
+            for (int j = std::max(y - 1, 0); j <= std::min(y + 1, H - 1); ++j)
+                for (int i = std::max(x - 1, 0); i <= std::min(x + 1, W - 1); ++i)
+                    v = std::min(v, m[j * W + i]);
+            e[y * W + x] = v;
+        }
+    constexpr int kth = W * H / 100;
+    std::nth_element(e, e + kth, e + W * H, std::greater<float>());
+    meterHiLevel_ = e[kth];
+    const auto stops = [](float v) { v = std::clamp(v, 0.02f, 0.99f); return log2f(v / (1.0f - v)) / 1.35f; };
+    return std::clamp(stops(0.89f) - stops(meterHiLevel_), -1.0f, 3.0f);
 }
 
 void SatelliteSim::easeExposure(float want, float dt)
@@ -12994,6 +13130,8 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
             {
                 GpuSatLobe L = type.lobes[li];
                 L.sampleFirst += firstSample; // type-relative -> buffer offset
+                if (occ.samples.empty())
+                    L.sampleCount = 0; // (a phone: the points are not there, whatever a shader is asked for)
                 lobeDst[li] = L;
                 GpuSatLobeOccMeta m{};
                 if (li < occ.lobeMeta.size())
@@ -13047,9 +13185,6 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
         ctx.mirrorDirty(satLobeSampleMapped, 0, sizeof(GpuSatLobeSample) * firstSample);
         if (satOccMaskMapped)
             ctx.mirrorDirty(satOccMaskMapped, 0, sizeof(uint32_t) * nextMaskWord);
-        else // (a phone: no pass reads them)
-            for (SatelliteType &t : satTypes)
-                freeMemory(t.occlusionGpu.maskWords);
     }
 
     // A rebake re-writes what every dispatch index means, but TargetedReflector selection and
@@ -13097,10 +13232,13 @@ void SatelliteSim::uploadSatOrbits(VulkanContext &ctx)
                                  glm::two_pi<double>());
             dst.R_sat = src.R_sat;
             dst.meanMot = src.meanMot;
-            dst.cosI = src.cosI;
-            dst.sinI = src.sinI;
-            dst.cosRaan = src.cosRaan;
-            dst.sinRaan = src.sinRaan;
+            dst.cosI = cosf(src.incl);
+            dst.sinI = sinf(src.incl);
+            if (!src.alignTerminator) // (0 else: the shaders work out that plane themselves)
+            {
+                dst.cosRaan = cosf(src.raan);
+                dst.sinRaan = sinf(src.raan);
+            }
 
             dst.tumbleRate = src.tumbleRate;
             dst.tumblePhase = (float)fmod((double)src.tumblePhase +
@@ -14839,49 +14977,56 @@ void SatelliteSim::createCitySprites(VulkanContext &ctx)
 void SatelliteSim::createCityRoads(VulkanContext &ctx)
 {
     bootStatus(tx(Txt::BootRoads));
-    std::vector<uint32_t> words;
+    // From the file to the card 4 MB at a time: whole, the list and its staging copy were 86 MB of a phone's memory in
+    // one go, for nothing (wasm memory never shrinks).
+    const char *path = "assets/textures/city_roads.bin";
+    Log::line(std::string("init: data: ") + path);
+    FILE *f = std::fopen(path, "rb");
+    VkDeviceSize bytes = 0;
+    uint32_t head[4] = {0x44524C53u, 0u, 0u, 0u};
+    if (f)
     {
-        const char *path = "assets/textures/city_roads.bin";
-        Log::line(std::string("init: data: ") + path);
-        FILE *f = std::fopen(path, "rb");
-        if (f)
+        std::fseek(f, 0, SEEK_END);
+        const long len = std::ftell(f);
+        std::fseek(f, 0, SEEK_SET);
+        if (len >= 16 && len % 4 == 0 && std::fread(head, 4, 4, f) == 4 && head[0] == 0x44524C53u)
+            bytes = (VkDeviceSize)len;
+        std::fseek(f, 0, SEEK_SET);
+    }
+    const auto make = [&](VkDeviceSize n) {
+        ctx.createBuffer(n, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cityRoadsBuf, cityRoadsMem);
+    };
+    if (bytes)
+    {
+        make(bytes);
+        std::vector<uint8_t> piece((size_t)std::min<VkDeviceSize>(bytes, 4u << 20));
+        for (VkDeviceSize at = 0; at < bytes;)
         {
-            std::fseek(f, 0, SEEK_END);
-            const long len = std::ftell(f);
-            std::fseek(f, 0, SEEK_SET);
-            if (len >= 16 && len % 4 == 0)
+            const size_t n = (size_t)std::min<VkDeviceSize>(piece.size(), bytes - at);
+            if (std::fread(piece.data(), 1, n, f) != n)
             {
-                words.resize((size_t)len / 4);
-                if (std::fread(words.data(), 4, words.size(), f) != words.size() || words[0] != 0x44524C53u)
-                    words.clear();
+                vkDestroyBuffer(ctx.device, cityRoadsBuf, nullptr);
+                vmaFreeMem(ctx.device, cityRoadsMem, nullptr);
+                bytes = 0;
+                break;
             }
-            std::fclose(f);
-        }
-        if (words.empty())
-        {
-            Log::line("init: city roads missing (tools/make_city_roads.py): none");
-            words = {0x44524C53u, 0u, 0u, 0u};
+            ctx.uploadBuffer(cityRoadsBuf, at, piece.data(), n);
+            at += n;
         }
     }
-    const VkDeviceSize bytes = (VkDeviceSize)words.size() * 4;
-    VkBuffer stageBuf;
-    VmaAllocation stageMem;
-    ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stageBuf, stageMem);
-    void *mapped;
-    vmaMapMem(ctx.device, stageMem, 0, bytes, 0, &mapped);
-    std::memcpy(mapped, words.data(), (size_t)bytes);
-    vmaUnmapMem(ctx.device, stageMem);
-    ctx.createBuffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cityRoadsBuf, cityRoadsMem);
-    VkCommandBuffer cmd = ctx.beginOneTimeCommands();
-    VkBufferCopy cp{0, 0, bytes};
-    vkCmdCopyBuffer(cmd, stageBuf, cityRoadsBuf, 1, &cp);
-    ctx.endOneTimeCommands(cmd);
-    vkDestroyBuffer(ctx.device, stageBuf, nullptr);
-    vmaFreeMem(ctx.device, stageMem, nullptr);
-    Log::line("init: city roads " + std::to_string(words.size() > 3 ? words[3] : 0) + " segments, " +
-              std::to_string(bytes / 1000000) + " MB");
+    if (f)
+        std::fclose(f);
+    if (!bytes)
+    {
+        Log::line("init: city roads missing (tools/make_city_roads.py): none");
+        const uint32_t none[4] = {0x44524C53u, 0u, 0u, 0u};
+        bytes = sizeof(none);
+        make(bytes);
+        ctx.uploadBuffer(cityRoadsBuf, 0, none, bytes);
+        head[3] = 0;
+    }
+    Log::line("init: city roads " + std::to_string(head[3]) + " segments, " + std::to_string(bytes / 1000000) + " MB");
 }
 
 // ─── createMilkyWayBaked ─────────────────────────────────────────────────────
@@ -14939,18 +15084,21 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
         const float c = i / 255.0f;
         lut[i] = c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
     }
-    // Every level in float, box-filtered down, then packed to half.
-    std::vector<VkBufferImageCopy> regions(mips);
-    size_t totalTexels = 0;
-    for (uint32_t m = 0; m < mips; ++m)
-        totalTexels += (size_t)std::max(1u, w >> m) * std::max(1u, h >> m);
-    std::vector<uint16_t> data(totalTexels * 4);
-    std::vector<glm::vec3> cur((size_t)w * h), nxt;
-    for (size_t i = 0; i < (size_t)w * h; ++i)
-        cur[i] = glm::vec3(lut[px[4 * i]], lut[px[4 * i + 1]], lut[px[4 * i + 2]]);
-    stbi_image_free(px);
+    // Row by row: the photograph's row in float, its colour and level from Gaia (below), packed to half and sent 4 MB
+    // at a time, box-filtered down on the way. The whole of it in float, half and a staging copy was 70 MB of a
+    // phone's memory (1.1 GB on a desktop) in one go. `cur` holds a level after the first.
+    std::vector<glm::vec3> rowBuf[2] = {std::vector<glm::vec3>(w), std::vector<glm::vec3>(w)};
+    std::vector<glm::vec3> cur, nxt;
+    const auto photoRow = [&](uint32_t y, glm::vec3 *row) {
+        const stbi_uc *p = px + (size_t)y * w * 4;
+        for (uint32_t x = 0; x < w; ++x)
+            row[x] = glm::vec3(lut[p[4 * x]], lut[p[4 * x + 1]], lut[p[4 * x + 2]]);
+    };
     const auto bakeT0 = std::chrono::steady_clock::now();
     const glm::vec3 kLumW(0.2126f, 0.7152f, 0.0722f);
+    std::vector<int> colA(w), colB(w);
+    std::vector<float> colF(w);
+    std::array<glm::vec3, 48> ratio;
     {
         // THE BAND IN GAIA'S COLOUR (2026-12-16, issue_20261215_203134; sky-bodies.md "The Milky Way in Gaia's colour").
         // Photo mode draws the Milky Way from Gaia's star counts, in that starlight's colour through the colour lens;
@@ -14972,8 +15120,8 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
                                         1.01f, 0.90f, 0.80f, 0.74f, 1.00f, 0.91f, 0.77f, 0.73f, 0.94f, 0.94f, 0.82f, 0.74f,
                                         0.82f, 0.80f, 0.74f, 0.72f, 0.76f, 0.76f, 0.72f, 0.72f, 0.83f, 0.83f, 0.76f, 0.72f,
                                         0.95f, 0.91f, 0.82f, 0.74f, 1.19f, 1.00f, 0.86f, 0.77f, 1.30f, 1.08f, 0.90f, 0.78f};
-        std::vector<int> colCell(w), colA(w), colB(w), rowBand(h);
-        std::vector<float> colF(w), rowCos(h);
+        std::vector<int> colCell(w), rowBand(h);
+        std::vector<float> rowCos(h);
         for (uint32_t x = 0; x < w; ++x)
         {
             // u = 0.5 + lon / 360 and the panorama's longitude is -l
@@ -14994,14 +15142,14 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
         std::array<glm::dvec3, 48> pan{};
         for (uint32_t y = 0; y < h; ++y)
         {
-            const glm::vec3 *row = &cur[(size_t)y * w];
+            glm::vec3 *row = rowBuf[0].data();
+            photoRow(y, row);
             glm::dvec3 acc[12] = {};
             for (uint32_t x = 0; x < w; ++x)
                 acc[colCell[x]] += glm::dvec3(row[x]);
             for (int i = 0; i < 12; ++i)
                 pan[i * 4 + rowBand[y]] += acc[i] * (double)rowCos[y];
         }
-        std::array<glm::vec3, 48> ratio;
         for (int i = 0; i < 48; ++i)
         {
             double st[3];
@@ -15011,26 +15159,24 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
             ratio[i] = glm::vec3((float)(st[0] / std::max(pc.x, 1e-3)), (float)(st[1] / std::max(pc.y, 1e-3)),
                                  (float)(st[2] / std::max(pc.z, 1e-3)));
         }
-        for (uint32_t y = 0; y < h; ++y)
-        {
-            const double bAbs = std::abs(((y + 0.5) / h - 0.5) * 180.0);
-            const double bI = bAbs < 10.0 ? std::clamp((bAbs - 2.5) / 7.5, 0.0, 1.0)
-                              : bAbs < 22.5 ? 1.0 + (bAbs - 10.0) / 12.5 : 2.0 + std::min((bAbs - 22.5) / 37.5, 1.0);
-            const int b0 = std::min((int)bI, 2);
-            const float bf = (float)(bI - b0);
-            glm::vec3 rowTab[12];
-            for (int i = 0; i < 12; ++i)
-                rowTab[i] = glm::mix(ratio[i * 4 + b0], ratio[i * 4 + b0 + 1], bf);
-            glm::vec3 *row = &cur[(size_t)y * w];
-            for (uint32_t x = 0; x < w; ++x)
-            {
-                const glm::vec3 v = row[x] * glm::mix(rowTab[colA[x]], rowTab[colB[x]], colF[x]);
-                const float lv = glm::dot(v, kLumW);
-                if (lv > 0.0f)
-                    row[x] = v * (glm::dot(row[x], kLumW) / lv);
-            }
-        }
     }
+    const auto colourRow = [&](uint32_t y, glm::vec3 *row) {
+        const double bAbs = std::abs(((y + 0.5) / h - 0.5) * 180.0);
+        const double bI = bAbs < 10.0 ? std::clamp((bAbs - 2.5) / 7.5, 0.0, 1.0)
+                          : bAbs < 22.5 ? 1.0 + (bAbs - 10.0) / 12.5 : 2.0 + std::min((bAbs - 22.5) / 37.5, 1.0);
+        const int b0 = std::min((int)bI, 2);
+        const float bf = (float)(bI - b0);
+        glm::vec3 rowTab[12];
+        for (int i = 0; i < 12; ++i)
+            rowTab[i] = glm::mix(ratio[i * 4 + b0], ratio[i * 4 + b0 + 1], bf);
+        for (uint32_t x = 0; x < w; ++x)
+        {
+            const glm::vec3 v = row[x] * glm::mix(rowTab[colA[x]], rowTab[colB[x]], colF[x]);
+            const float lv = glm::dot(v, kLumW);
+            if (lv > 0.0f)
+                row[x] = v * (glm::dot(row[x], kLumW) / lv);
+        }
+    };
     // THE BAND'S LEVEL FROM GAIA (same day, same issue; sky-bodies.md "The Milky Way's level from Gaia").
     // The panorama is a stretched photograph: against Gaia's starlight its galactic centre stands 2 to 5 x too far
     // over the rest of the band (Cygnus, Carina, the anticentre), where photo mode's Milky Way (Gaia's counts) is
@@ -15083,44 +15229,89 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
         r1 = r0 + lvlW;
         return (float)(fy - y0);
     };
-    if (!lvl.empty())
-    {
-        lvlColumns(w);
-        for (uint32_t y = 0; y < h; ++y)
+    const auto levelRow = [&](uint32_t y, glm::vec3 *row) { // (the first level's columns)
+        const float *r0, *r1;
+        const float fy = lvlRow(y, h, r0, r1);
+        for (uint32_t x = 0; x < w; ++x)
         {
-            const float *r0, *r1;
-            const float fy = lvlRow(y, h, r0, r1);
-            glm::vec3 *row = &cur[(size_t)y * w];
-            for (uint32_t x = 0; x < w; ++x)
-            {
-                const float k = glm::mix(glm::mix(r0[lvX0[x]], r0[lvX1[x]], lvFx[x]), glm::mix(r1[lvX0[x]], r1[lvX1[x]], lvFx[x]), fy);
-                if (k == 1.0f)
-                    continue;
-                const float a = halfToFloat(glow[(size_t)y * w + x]);
-                const float l = glm::dot(row[x], kLumW);
-                const float wq = (1.0f - glm::smoothstep(0.003f, 0.012f, a)) * glm::smoothstep(1.0f, 1.5f, k);
-                row[x] = (l > 1e-8f ? row[x] * (glm::mix(l, a, wq) / l) : glm::vec3(a * wq)) * k;
-            }
+            const float k = glm::mix(glm::mix(r0[lvX0[x]], r0[lvX1[x]], lvFx[x]), glm::mix(r1[lvX0[x]], r1[lvX1[x]], lvFx[x]), fy);
+            if (k == 1.0f)
+                continue;
+            const float a = halfToFloat(glow[(size_t)y * w + x]);
+            const float l = glm::dot(row[x], kLumW);
+            const float wq = (1.0f - glm::smoothstep(0.003f, 0.012f, a)) * glm::smoothstep(1.0f, 1.5f, k);
+            row[x] = (l > 1e-8f ? row[x] * (glm::mix(l, a, wq) / l) : glm::vec3(a * wq)) * k;
         }
-    }
-    const double bakeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - bakeT0).count();
+    };
+
+    ctx.createImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    milkyWayImg, milkyWayMem, mips);
+    milkyWayMips = mips;
+    const auto barrier = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags src, VkAccessFlags dst,
+                             VkPipelineStageFlags sStage, VkPipelineStageFlags dStage) {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = milkyWayImg;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1};
+        b.oldLayout = from;
+        b.newLayout = to;
+        b.srcAccessMask = src;
+        b.dstAccessMask = dst;
+        auto cmd = ctx.beginOneTimeCommands();
+        vkCmdPipelineBarrier(cmd, sStage, dStage, 0, 0, nullptr, 0, nullptr, 1, &b);
+        ctx.endOneTimeCommands(cmd);
+    };
+    barrier(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+    const size_t kPiece = 4u << 20;
+    VkBuffer stageBuf;
+    VmaAllocation stageMem;
+    ctx.createBuffer(kPiece, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stageBuf, stageMem);
+    void *mapped;
+    vmaMapMem(ctx.device, stageMem, 0, kPiece, 0, &mapped);
+    size_t staged = 0;
+    std::vector<VkBufferImageCopy> regions;
+    const auto send = [&]() {
+        if (regions.empty())
+            return;
+        auto cmd = ctx.beginOneTimeCommands();
+        vkCmdCopyBufferToImage(cmd, stageBuf, milkyWayImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, (uint32_t)regions.size(),
+                               regions.data());
+        ctx.endOneTimeCommands(cmd);
+        regions.clear();
+        staged = 0;
+    };
+
     size_t off = 0;
     uint32_t cw = w, chh = h;
     for (uint32_t m = 0; m < mips; ++m)
     {
-        regions[m] = {};
-        regions[m].bufferOffset = off * 8;
-        regions[m].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
-        regions[m].imageExtent = {cw, chh, 1};
+        const bool down = m + 1 < mips;
+        const uint32_t nw = std::max(1u, cw >> 1), nh = std::max(1u, chh >> 1);
+        const size_t rowBytes = (size_t)cw * 8;
+        if (down)
+            nxt.assign((size_t)nw * nh, glm::vec3(0.0f));
         if (!lvl.empty())
-        {
-            // A's levels are the file's own 2 x 2 means: each x k at its texel's centre (k is smooth over degrees).
             lvlColumns(cw);
-            for (uint32_t y = 0; y < chh; ++y)
+        for (uint32_t y = 0; y < chh; ++y)
+        {
+            const auto rowAt = [&](uint32_t yy) { return m == 0 ? rowBuf[yy & 1].data() : &cur[(size_t)yy * cw]; };
+            glm::vec3 *row = rowAt(y);
+            if (m == 0)
             {
+                photoRow(y, row);
+                colourRow(y, row);
+                if (!lvl.empty())
+                    levelRow(y, row);
+            }
+            uint16_t *g = &glow[off + (size_t)y * cw];
+            if (!lvl.empty())
+            {
+                // A's levels are the file's own 2 x 2 means: each x k at its texel's centre (k is smooth over degrees).
                 const float *r0, *r1;
                 const float fy = lvlRow(y, chh, r0, r1);
-                uint16_t *g = &glow[off + (size_t)y * cw];
                 for (uint32_t x = 0; x < cw; ++x)
                 {
                     const float k = glm::mix(glm::mix(r0[lvX0[x]], r0[lvX1[x]], lvFx[x]), glm::mix(r1[lvX0[x]], r1[lvX1[x]], lvFx[x]), fy);
@@ -15128,71 +15319,52 @@ bool SatelliteSim::createMilkyWayBaked(VulkanContext &ctx)
                         g[x] = floatToHalf(halfToFloat(g[x]) * k);
                 }
             }
-        }
-        for (size_t i = 0; i < (size_t)cw * chh; ++i)
-        {
-            const glm::uvec2 rg = glm::uvec2(glm::packHalf2x16(glm::vec2(cur[i].r, cur[i].g)));
-            uint16_t *o = &data[(off + i) * 4];
-            o[0] = (uint16_t)(rg.x & 0xFFFFu);
-            o[1] = (uint16_t)(rg.x >> 16);
-            o[2] = (uint16_t)(glm::packHalf2x16(glm::vec2(cur[i].b, 0.0f)) & 0xFFFFu);
-            o[3] = glow[off + i];
-        }
-        off += (size_t)cw * chh;
-        if (m + 1 < mips)
-        {
-            const uint32_t nw = std::max(1u, cw >> 1), nh = std::max(1u, chh >> 1);
-            nxt.assign((size_t)nw * nh, glm::vec3(0.0f));
-            for (uint32_t y = 0; y < nh; ++y)
+            if (staged + rowBytes > kPiece)
+                send();
+            if (y == 0 || regions.empty())
+            {
+                VkBufferImageCopy r{};
+                r.bufferOffset = staged;
+                r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
+                r.imageOffset = {0, (int32_t)y, 0};
+                r.imageExtent = {cw, 0, 1};
+                regions.push_back(r);
+            }
+            uint16_t *o = reinterpret_cast<uint16_t *>(static_cast<uint8_t *>(mapped) + staged);
+            for (uint32_t x = 0; x < cw; ++x, o += 4)
+            {
+                const glm::uvec2 rg = glm::uvec2(glm::packHalf2x16(glm::vec2(row[x].r, row[x].g)));
+                o[0] = (uint16_t)(rg.x & 0xFFFFu);
+                o[1] = (uint16_t)(rg.x >> 16);
+                o[2] = (uint16_t)(glm::packHalf2x16(glm::vec2(row[x].b, 0.0f)) & 0xFFFFu);
+                o[3] = g[x];
+            }
+            staged += rowBytes;
+            ++regions.back().imageExtent.height;
+            if (down && ((y & 1) || chh == 1))
+            {
+                const glm::vec3 *a = rowAt(y & ~1u), *b = row;
+                glm::vec3 *n = &nxt[(size_t)(y >> 1) * nw];
                 for (uint32_t x = 0; x < nw; ++x)
                 {
                     const uint32_t x0 = std::min(2 * x, cw - 1), x1 = std::min(2 * x + 1, cw - 1);
-                    const uint32_t y0 = std::min(2 * y, chh - 1), y1 = std::min(2 * y + 1, chh - 1);
-                    nxt[(size_t)y * nw + x] = 0.25f * (cur[(size_t)y0 * cw + x0] + cur[(size_t)y0 * cw + x1] +
-                                                       cur[(size_t)y1 * cw + x0] + cur[(size_t)y1 * cw + x1]);
+                    n[x] = 0.25f * (a[x0] + a[x1] + b[x0] + b[x1]);
                 }
-            cur.swap(nxt);
-            cw = nw;
-            chh = nh;
+            }
         }
+        if (m == 0)
+            stbi_image_free(px);
+        off += (size_t)cw * chh;
+        cur.swap(nxt);
+        cw = nw;
+        chh = nh;
     }
+    send();
     freeMemory(glow);
-
-    const VkDeviceSize bytes = (VkDeviceSize)data.size() * 2;
-    VkBuffer stageBuf;
-    VmaAllocation stageMem;
-    ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stageBuf, stageMem);
-    {
-        void *mapped;
-        vmaMapMem(ctx.device, stageMem, 0, bytes, 0, &mapped);
-        std::memcpy(mapped, data.data(), (size_t)bytes);
-        vmaUnmapMem(ctx.device, stageMem);
-    }
-    freeMemory(data);
-    ctx.createImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                    milkyWayImg, milkyWayMem, mips);
-    milkyWayMips = mips;
-    {
-        auto cmd = ctx.beginOneTimeCommands();
-        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        b.image = milkyWayImg;
-        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, 1};
-        b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
-                             nullptr, 1, &b);
-        vkCmdCopyBufferToImage(cmd, stageBuf, milkyWayImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, mips, regions.data());
-        b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
-                             0, nullptr, 1, &b);
-        ctx.endOneTimeCommands(cmd);
-    }
+    barrier(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    const double bakeMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - bakeT0).count();
+    vmaUnmapMem(ctx.device, stageMem);
     vkDestroyBuffer(ctx.device, stageBuf, nullptr);
     vmaFreeMem(ctx.device, stageMem, nullptr);
     VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -20134,6 +20306,39 @@ void SatelliteSim::writeResolvedSatTypes() const
         f << out.dump(4) << '\n';
 }
 
+// The satellites' list is the program's largest block (150 MB). Taken before the maps are decoded, it lies below what
+// they need for a moment; taken after them it fits none of the holes they leave, and wasm memory never shrinks. The
+// count comes from the roster file as loadDefinitions reads it (planes x satellites, the shells' tables, a list's
+// members at most 4,096): too large by a little costs address space, too small and buildOrbits takes its own block.
+void SatelliteSim::rosterReserve()
+{
+    std::ifstream f(std::filesystem::path(exeDir_) / "constellations.json");
+    const nlohmann::json j = f.is_open() ? nlohmann::json::parse(f, nullptr, false) : nlohmann::json();
+    if (!j.is_object() || !j.contains("constellations") || !j["constellations"].is_array())
+        return;
+    size_t n = 0;
+    try
+    {
+        for (const auto &c : j["constellations"])
+        {
+            n += (size_t)std::max(c.value("num_planes", 0), 0) * (size_t)std::max(c.value("per_plane", 0), 0);
+            if (c.contains("groups"))
+                for (const auto &g : c["groups"])
+                    n += (size_t)std::max(1, g.value("shells", 1)) * (size_t)std::max(1, g.value("planes_per_shell", 1)) *
+                         (size_t)std::max(0, g.value("per_plane", 0));
+            if (c.contains("members") || c.contains("members_file"))
+                n += 4096;
+        }
+    }
+    catch (const nlohmann::json::exception &)
+    {
+        return; // (loadDefinitions says what is wrong with it)
+    }
+    n = std::min<size_t>(n, MAX_SATELLITES) + kLaunchCap;
+    satOrbits.reserve(n);
+    Log::line("init: room for " + std::to_string(n) + " orbits");
+}
+
 void SatelliteSim::initConstellation()
 {
     loadDefinitions();
@@ -21093,6 +21298,15 @@ void SatelliteSim::loadDefinitions()
                  cacheHits, order.size(), nThreadsUsed);
         Log::line(msg);
     }
+    // No shadows between a satellite's parts on a phone (satOcclusionMode): the sample points (32 MB, and 7 on the
+    // graphics side) and the masks have no reader there. The occluders stay: the models cast their own shadows with them.
+    if (phone::active())
+        for (SatelliteType &t : satTypes)
+        {
+            freeMemory(t.occlusion.lobes);
+            freeMemory(t.occlusionGpu.samples);
+            freeMemory(t.occlusionGpu.maskWords);
+        }
 
     hovConst.assign(constellations.size(), false);
     hovHighlightConst.assign(constellations.size(), false);
@@ -21711,21 +21925,13 @@ void SatelliteSim::buildOrbits()
                 satOrbits.size(), MAX_SATELLITES);
         satOrbits.resize(MAX_SATELLITES);
     }
-    // Precompute frame-invariant constants into each SatOrbit so updatePositions()
-    // doesn't recompute them every frame (saves sqrt + 4 trig calls per satellite).
+    // Frame-invariant constants of each SatOrbit.
     for (SatOrbit &orb : satOrbits)
     {
         const double rCentre = (double)kEarthRadius + orb.altM; // a ring member's is its cluster centre's
         const double rPeriod = orb.periodAltM >= 0.0f ? (double)kEarthRadius + orb.periodAltM : rCentre;
         orb.R_sat = (float)rCentre;
         orb.meanMot = (float)sqrt(kGM / (rPeriod * rPeriod * rPeriod));
-        orb.cosI = cosf(orb.incl);
-        orb.sinI = sinf(orb.incl);
-        if (!orb.alignTerminator)
-        {
-            orb.cosRaan = cosf(orb.raan);
-            orb.sinRaan = sinf(orb.raan);
-        }
     }
 
     activeSatCount = (uint32_t)satOrbits.size();

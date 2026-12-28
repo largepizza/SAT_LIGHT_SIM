@@ -25,7 +25,8 @@ layout(set = 0, binding = 9, rgba16f)  uniform writeonly image2D outA;
 layout(set = 0, binding = 10, rgba16f) uniform writeonly image2D outB;
 layout(set = 0, binding = 12) uniform sampler3D mesoTex;
 #define CV2_PARAMS_BINDING 11
-#define CV2_PARAMS_ONLY
+#define CV2_WEATHER_BINDING 16
+#define CV2_WEATHER_ONLY
 #include "clouds_v2.glsl"
 #include "sky_agx.glsl"
 #ifdef PHONE_STORMS   // (with the thunderstorms of phone_cloud_storm.comp in it; the C++ takes it while one is near)
@@ -34,6 +35,10 @@ layout(set = 0, binding = 12) uniform sampler3D mesoTex;
 #include "phone_storms.glsl"
 layout(set = 0, binding = 14) uniform sampler2D stormA;
 layout(set = 0, binding = 15) uniform sampler2D stormB;
+#endif
+#include "phone_rain.glsl"
+#ifndef kRainLight
+#define kRainLight 1.0
 #endif
 
 vec3  lutMu(int row, float mu) { return textureLod(lutTex, vec2(potatoUOfMu(mu), (float(row) + 0.5) / 32.0), 0.0).rgb; }
@@ -183,9 +188,17 @@ void main()
         // The walk: 0 outside (long strides), 1 near a cloud (a third of one), 2 closing in on its edge between lo and hi, 3 inside
         // (a stride of one optical depth). One density a turn, whatever the state.
         int   mode = 0, left = 0;
+        // From inside the layer a level ray has all of it before it, hundreds of kilometres: longer strides, and the short ones near a cloud
+        // only as long as the turns left are enough for the rest of the way (they ran out a few km on: every far cloud was gone).
+        bool  within = t0 < 1.0 && span > 40000.0;
         float went = 0.0, lo = t0, hi = t0, seen = 0.0, tv = 0.0, dt = 0.0, dK = 0.0;
         [[dont_unroll]] for (int i = 0; i < 96; ++i) {
             float big = min(clamp(span * (1.0 / 26.0), 35.0 + 0.022 * t, 35.0 + 0.075 * t), dtMax), fine = 0.34 * big;
+            if (within) {
+                float spare = float(96 - i) - 10.5 * log((t1 + 350.0) / (t + 350.0));
+                big  = min(35.0 + 0.1 * t, span * (1.0 / 14.0)) * clamp(1.0 - 0.03 * spare, 1.0, 1.6);
+                fine = big * mix(0.9, 0.34, smoothstep(0.0, 14.0, spare));
+            }
             if (i == 0) t += big * bn;
             if (t > t1) break;
             vec3  p  = vec3(dir.xy * t, dir.z * t + eyeH);
@@ -229,7 +242,7 @@ void main()
             }
             if (sig <= 1e-6) {
                 lo = t;
-                if (ok || t < seen) { mode = 1; t += fine; } else { mode = 0; went = big; t += big; }
+                if (ok || t < seen) { mode = 1; t += within ? mix(big, fine, smoothstep(-0.5, -0.1, min(c.x, 1.0) - pclProf(cM, max(z / H, 0.0)))) : fine; } else { mode = 0; went = big; t += big; }
                 continue;
             }
             if (mode == 1 && sig * fine > 1.0 && t - lo > 20.0) { hi = t; left = 3; mode = 2; t = 0.5 * (lo + hi); continue; }
@@ -287,13 +300,16 @@ void main()
 #ifdef PHONE_STORMS
     // The storms' shadow, on this ray's cloud and on the ground behind it (each only where it is seen): out here and not in the walk, a loop
     // over all storms inside its loop: with it a phone took several times as long for the whole march, a PC a tenth more.
-    vec2 sSt = vec2(1.0);
+    vec2 sSt = vec2(1.0), uSt = vec2(0.0);
     [[dont_unroll]] for (int k = 0; k < 2; ++k) {
         if (k == 0 ? wSum <= 1e-5 : (tEnd > 5e8 || pcl.jit.z <= 0.0 || pcl.sun.z <= -0.05 || T < 0.001 || stA.w < 0.001)) continue;
         float t = k == 0 ? tC : tEnd, s = pstShade(vec3(dir.xy * t, dir.z * t + eyeH), k == 0 ? key : pcl.sun.xyz);
         if (k == 0) sSt.x = exp(-0.3 * s); else sSt.y = exp(-0.35 * s);
     }
+    if (wSum > 1e-5) uSt.x = pstUnder(vec3(dir.xy * tC, dir.z * tC + eyeH));
+    if (tEnd < 5e8) uSt.y = pstUnder(vec3(dir.xy * tEnd, dir.z * tEnd + eyeH));
     L += Lk * sSt.x + mix(vec3(dot(Lu, vec3(0.2126, 0.7152, 0.0722))), Lu, 0.3 + 0.7 * sSt.x) * (0.35 + 0.65 * sSt.x);
+    L = mix(L, vec3(dot(L, vec3(0.2126, 0.7152, 0.0722))), 0.5 * uSt.x) * (1.0 - 0.8 * uSt.x);
 #endif
 
     // ── The air: what stands behind a far cloud's light is the sky's (the ground's haze below the horizon) ──
@@ -304,11 +320,14 @@ void main()
     if (dir.z > limbZ) {
         float zTop = potatoSkyTop(hA, limbZ, R_ATMOS);
         haze = tab(0, kPotatoSkyN, uA, potatoVOfAB(max(dir.z - limbZ, 0.0), zTop - dir.z)).rgb;
+        haze *= haze;                                                                      // (the sky's rows hold roots)
     } else {
         float tHor = sqrt(hA * (2.0 * kPclR + hA)), tG = clamp(hA * (2.0 * kPclR + hA) / max(-bz + sqrt(max(disc, 0.0)), 1.0), hA, tHor * 0.9999);
         float v = potatoVOfAB(tG - hA, tHor - tG);
         vec3  G = tab(kPotatoRowG, kPotatoGndN, uA, v).rgb;
-        haze = skyAgX(tab(kPotatoRowA, kPotatoGndN, uA, v).rgb / max(vec3(1.0) - G, vec3(0.02)));
+        float muG = potatoAirMu(dir, hA, normalize(pcl.sun.xyz));
+        vec3  shape = tab(kPotatoRowL + 2, 1, potatoUOfMu(muG), 0.0).rgb;                  // (the A block is stored over it)
+        haze = skyAgX(tab(kPotatoRowA, kPotatoGndN, uA, v).rgb * shape / max(vec3(1.0) - G, vec3(0.02)));
     }
     vec3  C = vec3(0.0);                                                       // display light x cover
     if (T < 0.999) {
@@ -325,6 +344,8 @@ void main()
 
 #ifdef PHONE_STORMS
     // ── The storm on this ray, before or behind them ──
+    // (by night from high up it gives way as they do: a black disc before the glow in the air)
+    if (pcl.key.w < 0.5) stA.w = mix(1.0, stA.w, mix(1.0, exp(-max(stB.x - 25000.0, 0.0) * (1.0 / 40000.0)), smoothstep(20000.0, 60000.0, eyeH)));
     if (stA.w < 0.999) {
         vec3  D = mix(haze, skyAgX(stA.rgb), airT(stB.x, stB.y)) * (1.0 - stA.w);
         // (by night the towns light the air before it, which neither term knows: else a blue-green storm under an amber sky)
@@ -337,6 +358,44 @@ void main()
         wSum += 1.0 - stA.w;
     }
 #endif
+
+    // ── The rain under the clouds themselves (the storms' own is phone_cloud_storm.comp's): five places along the ray below their feet ──
+    {
+        const float hR = 1500.0;
+        float cR = (eyeH - hR) * (2.0 * kPclR + eyeH + hR), dR = bz * bz - cR, a = 0.0, b = 0.0;
+        if (dR > 0.0) { float s = sqrt(dR); a = cR > 0.0 ? -bz - s : 0.0; b = -bz + s; }
+        b = min(min(b, tEnd), a + 40000.0);
+        if (a >= 0.0 && b > a + 100.0 && T > 0.02) {
+            float tauF = 0.0, tauB = 0.0, tR = 0.0;
+            [[dont_unroll]] for (int k = 0; k < 5; ++k) {
+                float x = (float(k) + bn) * 0.2, t = a + (b - a) * x * x, dt = (b - a) * 0.4 * x;     // (closer together near the eye)
+                vec3  p = vec3(dir.xy * t, dir.z * t + eyeH);
+                vec3  up = normalize(vec3(p.xy, kPclR + p.z)), uq = vec3(dot(pcl.shp[0].xyz, up), dot(pcl.shp[1].xyz, up), dot(pcl.shp[2].xyz, up));
+                vec4  at, wx = textureLod(cv2WeatherTex, uq, 0.0);
+                if (phoneRainWet(wx) < 0.02 || !pclFind(p, max(pixA * t, 0.2 * dt), bn, at)) continue;     // (dry over most of the sky: a read a place)
+                float r = phoneRainMap(wx, textureLod(pclCol, at.xyz, 0.0), pclHeight(p));
+                if (r <= 0.0) continue;
+                vec3  q = vec3(dot(pcl.shp[0].xyz, p), dot(pcl.shp[1].xyz, p), dot(pcl.shp[2].xyz, p)) * cv2.anchorStorm.w;
+                float n = textureLod(billowTex, (q - uq * (0.93 * dot(q, uq))) * 5.0, log2(max(max(pixA * t, 0.1 * dt) * 640.0 * cv2.anchorStorm.w, 1.0))).g;
+                float tau = 0.0012 * r * mix(0.4, 1.6, smoothstep(0.35, 0.65, n)) * dt;
+                if (wSum <= 1e-5 || t < tC) tauF += tau; else tauB += tau;
+                tR += t * tau;
+            }
+            if (tauF + tauB > 0.004) {
+                tR /= tauF + tauB;
+                float muS = dot(normalize(vec3(dir.xy * tR, kPclR + eyeH + dir.z * tR)), pcl.sun.xyz), F = exp(-tauF), B = exp(-tauB);
+                vec3  cU = lutMu(2, muS), S = mix(cU, vec3(dot(cU, vec3(0.2126, 0.7152, 0.0722))), 0.5) * (0.07 * kRainLight) + lutMu(3, muS) * (0.12 * kRainLight) + nightL * 0.2 + cityL * 0.05;
+#ifdef PHONE_STORMS
+                S *= 1.0 - 0.6 * max(uSt.x, uSt.y);
+#endif
+                S = mix(haze, skyAgX(S), airT(tR, 500.0));
+                C = S * (1.0 - F) + F * (C + S * (T * (1.0 - B)));
+                T *= F * B;
+                if (wSum <= 1e-5) tC = max(tR, 4000.0);   // (no nearer: engine lights take a cloud's distance for a lit wall, and this one's is a guess a ray, specks round a flame)
+                wSum += 1.0 - F * B;
+            }
+        }
+    }
 
     // ── The middle and the high layer ────────────────────────────────────────
     float Tup = 1.0;
@@ -387,6 +446,10 @@ void main()
             }
         }
     }
+#ifdef PHONE_STORMS
+    // (under a storm the sea has no sky to show, whatever way it is seen; by night from high up that goes with the storm itself: a black disc)
+    shade *= 1.0 - 0.72 * uSt.y * (pcl.key.w < 0.5 ? 1.0 - smoothstep(20000.0, 60000.0, eyeH) : 1.0);
+#endif
     float w = pcl.jit.w;
     T = T * Tup;
     float far = tEnd < 5e8 ? tEnd * 0.001 : 60000.0;

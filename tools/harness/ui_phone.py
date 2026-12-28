@@ -67,6 +67,11 @@ def views():
                     ("satstats", ["counts", "time", "dist"]), ("bookmarks", [""])):  # (the phone's menu leads to these; not to cinematics, photo mode, reports)
         for t in tabs:
             v.append((f"{w}{'_' + t if t else ''}", ["ui close all", "wait 2", f"ui open {w}" + (f" tab={t}" if t else ""), "wait 12"], None))
+    # The three modes: Full, one switch changed by hand, Potato (it has no switches), and back.
+    v += [("mode_full", ["ui close all", "preset Full", "wait 2", 'ui open settings tab="Display"', "wait 4"], None),
+          ("mode_custom", ["ui click PhSwitch:196608", "wait 4"], None),
+          ("mode_potato", ["ui click PresetBtn:0", "wait 6"], None),
+          ("mode_planetarium", ["ui click PresetBtn:1", "wait 6"], None, ["ui close all"])]
     # Weather is there with its clouds' switch on only.
     v += [("set_weather", ["ui close all", "set phone.proto_clouds true", "wait 2", 'ui open settings tab="Weather"', "wait 4"], "SettingsContent"),
           ("weather", ["ui close all", "wait 2", "ui open weather", "wait 12"], None, ["ui close all", "set phone.proto_clouds false"])]
@@ -79,7 +84,7 @@ def views():
           ("intro_sheet", ["intro play at=17", "wait 30", "ui phone places", "wait 30"], None, ["ui phone close"] + back),
           ("light_notice", [ISS, "intro play first=1 at=52.7", "wait 60"], None, ["intro notice off", "select none"] + back),
           ("settings_search", ["ui open settings", "wait 4", "ui click SettingsSearch", "wait 2", "ui type render", "wait 6"], "SettingsTabStrip",
-           ["ui key esc", "ui close all"])]
+           ["ui key backspace"] * 6 + ["wait 2", "ui key esc", "ui close all"])]  # (the text stays: it would filter the next size's tabs)
     return v
 
 

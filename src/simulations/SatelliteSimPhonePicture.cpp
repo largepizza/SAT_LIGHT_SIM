@@ -45,7 +45,7 @@ void SatelliteSim::phoneDefaults()
     camera.fovYDeg = 60.0f; // the shorter side's
 }
 
-// ─── Prototypes ──────────────────────────────────────────────────────────────
+// ─── What Full adds ──────────────────────────────────────────────────────────────
 std::string SatelliteSim::phoneProtoOn() const
 {
     std::string s;
@@ -76,15 +76,12 @@ void SatelliteSim::phoneProtoStart()
     const std::string was = phoneProtoOn();
     if (lost && *lost == '1' && !was.empty())
     {
-        const Txt name = was == "plumes" ? Txt::PhProtoPlumes : was == "clouds" ? Txt::PhProtoClouds : was == "clouds+weather" ? Txt::PhProtoWeather : was == "beams" ? Txt::PhProtoBeams : Txt::PhSecProto;
-        char buf[160];
-        snprintf(buf, sizeof(buf), tx(Txt::PhFmtProtoOff), tx(name));
-        phoneProtoSay_ = buf;
+        phoneProtoSay_ = tx(Txt::PhBackInPlanetarium);
         take("");
         saveSettings(); // (at once: the next start must not find them on)
     }
     if (!was.empty())
-        Log::line("phone prototypes: " + was + (phoneProtoSay_.empty() ? " on" : " switched off, the graphics stopped with them on"));
+        Log::line("phone switches: " + was + (phoneProtoSay_.empty() ? " on" : " switched off, the graphics stopped with them on"));
 }
 
 float SatelliteSim::phoneGpuMs() const

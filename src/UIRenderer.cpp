@@ -121,15 +121,7 @@ void UIRenderer::init(VulkanContext& ctx, GLFWwindow* window, VkRenderPass pass)
     loadFont(ctx);
 
     // ── GPU geometry buffers ─────────────────────────────────────────────────
-    VkDeviceSize vertSize = sizeof(UIVertex)  * MAX_VERTS;
-    VkDeviceSize idxSize  = sizeof(uint32_t)  * MAX_INDICES;
-
-    // One pair per frame slot (frames in flight): the frame records into the slot's while the GPU may still draw
-    // the previous frame from the other.
-    ctx.slotted(&vertBuf, &vertMem, &vertMapped, vertSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, "uiVertices");
-    ctx.slotted(&idxBuf, &idxMem, &idxMapped, idxSize, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, "uiIndices");
+    makeBuffers(ctx, phone::active() ? 12288 : MAX_VERTS);
 
     // ── Icon placeholder (1×1 white RGBA) — must exist before descriptor writes ──
     createIconPlaceholder(ctx);
@@ -2248,12 +2240,35 @@ void UIRenderer::updateImage(VkDevice device, uint32_t id, VkImageView view, VkS
     frameSafeUpdateDescriptorSets(device, 2, writes, 0, nullptr);
 }
 
+// Room for `verts` vertices and three indices each, one pair per frame slot (frames in flight): the frame records into
+// the slot's while the GPU may still draw the previous frame from the other. A phone starts small and doubles when a
+// frame asks for more (flushBatch): what is recorded already keeps the old pair until its frame is through.
+void UIRenderer::makeBuffers(VulkanContext& ctx, uint32_t verts) {
+    if (vertBuf != VK_NULL_HANDLE) {
+        ctx.slottedDestroy(&idxBuf);
+        ctx.slottedDestroy(&vertBuf);
+    }
+    vertCap_ = verts;
+    const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    ctx.slotted(&vertBuf, &vertMem, &vertMapped, sizeof(UIVertex) * (VkDeviceSize)verts, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                host, "uiVertices");
+    ctx.slotted(&idxBuf, &idxMem, &idxMapped, sizeof(uint32_t) * (VkDeviceSize)verts * 3, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                host, "uiIndices");
+}
+
 #ifdef __EMSCRIPTEN__
 extern "C" void vkwHostUsed(VkBuffer b, uint64_t bytes); // web/vkwgpu/resources.cpp
 #endif
 void UIRenderer::flushBatch(VkCommandBuffer cmd, VkDescriptorSet set) {
     if (vertices.empty()) return;
     if (set == VK_NULL_HANDLE) set = descSet;
+    const uint32_t needV = std::max(batchVertOffset + (uint32_t)vertices.size(),
+                                    (batchIdxOffset + (uint32_t)indices.size() + 2) / 3);
+    if (needV > vertCap_ && VulkanContext::sFrameCtx) {
+        uint32_t cap = vertCap_;
+        while (cap < needV) cap *= 2;
+        makeBuffers(*VulkanContext::sFrameCtx, std::min(cap, MAX_VERTS));
+    }
 
     // Write this batch into its reserved slice of the persistent buffers.
     memcpy((char*)vertMapped + batchVertOffset * sizeof(UIVertex),

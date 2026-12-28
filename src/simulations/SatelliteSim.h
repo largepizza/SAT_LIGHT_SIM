@@ -1,6 +1,7 @@
 #pragma once
 #define GLFW_INCLUDE_VULKAN
 #define GLFW_INCLUDE_NONE // see VulkanContext.h — must be repeated at every raw glfw3.h include site
+#include "SatelliteSimCars.h"
 #include "Cinematic.h"
 #include <array>
 #include <cstddef>   // offsetof (GpuCloudParams offset asserts)
@@ -127,8 +128,7 @@ enum class AttitudeMode
                        // on the orbital horizon.  Models space-mirror illumination proposals
                        // (e.g. Reflect Orbital 55m mirrors).
     TargetedReflector, // as FlatMirror45 but aimed at a specific ground point on the terminator
-                       // rather than straight down.  Target parametrized by SatOrbit::targetTerminatorAngle
-                       // (radians along the terminator great-circle).  Each satellite's mirror
+                       // rather than straight down (chosen per lock window, sat_orbit.comp).  Each satellite's mirror
                        // normal is: normalize(sunDir + toTarget), so that reflected sunlight
                        // hits the chosen surface spot.  Multiple satellites sharing the same
                        // angle converge their beams onto one ground location — focused illumination.
@@ -1010,6 +1010,7 @@ struct GpuOrbitalFxBuf
     GpuOrbitalVent  vents[kMaxOrbitalVents];
     GpuOrbitalColl  colls[kMaxOrbitalColls];
     GpuOrbitalPlume plumes[kMaxOrbitalPlumes];
+    glm::vec4 tile[2];     // a phone's picture of the flames (-DOFX_TILE, SatelliteSimPhoneFx.cpp)
 };
 
 // ── Lightning channels (SatelliteSimLightning.cpp, lightning.vert/.frag, 2026-10-05) ──
@@ -2600,7 +2601,6 @@ struct SatOrbit
     float tumblePhase;    // initial rotation angle (radians)
     glm::vec3 tumbleAxis; // fixed body tumble axis (unit vector in ECI)
     bool alignTerminator; // if true, incl/raan are recomputed from sunDirECI each frame
-    float targetTerminatorAngle = 0.0f;
     // Formation ring member (cluster_shape "ring"). raan/incl/u0/altM are the CLUSTER CENTRE's
     // circular orbit; the member flies the bounded Clohessy-Wiltshire (Hill) relative orbit about it,
     // in the centre's radial / along-track / cross-track frame, with theta = u + delta:
@@ -2613,24 +2613,23 @@ struct SatOrbit
     bool formation = false;
     float formP = 0.0f, formQ = 0.0f, formK = 0.0f;
     // ── Precomputed frame-invariant constants (set once in buildOrbits) ────────
+    // (The sines and cosines of incl and raan are worked out where they are read, uploadSatOrbits: 24 MB of a list of 1.5 million.)
     float R_sat = 0.0f;    // kEarthRadius + altM
     float meanMot = 0.0f;  // sqrt(kGM / R_sat^3)
-    float cosI = 0.0f;     // cos(incl)
-    float sinI = 0.0f;     // sin(incl)
-    float cosRaan = 0.0f;  // cos(raan) — valid when !alignTerminator
-    float sinRaan = 0.0f;  // sin(raan) — valid when !alignTerminator // TargetedReflector: angle (rad) along the terminator great-circle
     uint32_t constIdx = 0; // index into constellations[] — set by buildOrbits()
-                           // that selects the ground target this mirror aims at.
-                           // Terminator basis: t1=cross(sunDir,ref), t2=cross(sunDir,t1).
-                           // Target = kEarthRadius × (cos(angle)×t1 + sin(angle)×t2).
-    int32_t poolSlot = -1; // >= 0: a Kessler pool record (kPool[poolSlot]); its orbit lives there
-    int32_t launchSlot = -1; // >= 0: a launch record (a train raising, a retiree deorbiting; SatelliteSimLaunches.cpp)
+    // A record whose orbit lives elsewhere; no record is both. slot_: -1 neither, j the pool's, -2 - s a launch's.
+    int32_t slot_ = -1;
+    int32_t poolSlot() const { return slot_; }                             // >= 0: a Kessler pool record (kPool[poolSlot()])
+    int32_t launchSlot() const { return slot_ <= -2 ? -2 - slot_ : -1; }   // >= 0: a launch record (a train raising, a retiree deorbiting; SatelliteSimLaunches.cpp)
+    void setPoolSlot(int32_t j) { slot_ = j; }
+    void setLaunchSlot(int32_t s) { slot_ = -2 - s; }
     // The altitude whose period the satellite flies (>= 0; else altM's). A Shells cluster scattered in altitude
     // (cluster_alt_jitter_km) keeps its SHELL's period, as a station-kept slot does: with its own, a 250 m offset
     // drifts 2.4 km along the orbit per revolution, and phases counted from J2000 had turned the shipped even
     // spacing into random gaps by the sim's dates (one 565 km plane in 2036: 0.04 to 488 km, 26 under 5 km).
     float periodAltM = -1.0f;
 };
+static_assert(sizeof(SatOrbit) == 76, "SatOrbit: 1.5 million are kept, 1.5 MB a byte");
 
 // (2026-10-29, workstream A) satOrbits: the roster and the launch block in a vector; the Kessler pool's entries (one per
 // pool slot, after them) are MADE ON READ from the mirror's record (kPool[j], the rule kesslerSetPoolOrbit kept): a
@@ -2686,7 +2685,7 @@ class SatOrbitTable
         o.tumbleRate = r.tumbleRate;
         o.tumblePhase = r.tumble0;
         o.tumbleAxis = glm::vec3(kessler::poolTumbleAxis(j));
-        o.poolSlot = (int32_t)j;
+        o.setPoolSlot((int32_t)j);
         return o;
     }
 
@@ -3252,7 +3251,8 @@ private:
     };
     std::vector<MeshDrawn> meshDrawn;
     int meshSceneSatIdx = -1;     // the FOLLOWED satellite drawn this frame (-1 none) — its sprite fade
-    float meshIdleS = 0.0f;       // seconds without a model in view (a phone then gives the full-res targets back)
+    float meshIdleS = 0.0f;       // seconds without a model in view, and the last one far off (a phone then gives the full-res targets back)
+    int meshHeldSat_ = -1;        // the last one: the followed craft, else the largest
     bool meshSceneDirty = false;  // true while full-res mesh targets hold non-zero data (cleared on next empty frame)
                                   // goes through SatFlarePC; GPU candidates fade their own
     std::vector<GpuSatListHeader::MeshCandidate> meshCandidates; // last frame's (read with the header)
@@ -3855,6 +3855,11 @@ private:
     VkBuffer brickBuf = VK_NULL_HANDLE;
     VmaAllocation brickMem = VK_NULL_HANDLE;
     void *brickMapped = nullptr;
+    bool brickAtlasFull = false;   // else 1x1x1 stand-ins: a phone's until a plume has a brick, and 900 frames after the last
+    uint32_t brickIdleFrames = 0;
+    void makePlumeBrickAtlas(VulkanContext &ctx, bool full);
+    void swapPlumeBrickAtlas(VulkanContext &ctx, bool full);
+    void destroyPlumeBrickAtlas(VkDevice dev);
     VkImage brickVolImg = VK_NULL_HANDLE, brickLImg = VK_NULL_HANDLE, brickTImg = VK_NULL_HANDLE;
     VmaAllocation brickVolMem = VK_NULL_HANDLE, brickLMem = VK_NULL_HANDLE, brickTMem = VK_NULL_HANDLE;
     VkImageView brickVolView = VK_NULL_HANDLE, brickLView = VK_NULL_HANDLE, brickTView = VK_NULL_HANDLE;
@@ -5222,7 +5227,7 @@ private:
     struct WxMapCyc { float x, y; uint64_t id; };
     std::vector<WxMapCyc> wxMapCycs;
     int wxMapHover = -1;
-    static const VkDeviceSize kStageBytes; // 16 MB; 4 on a phone
+    static const VkDeviceSize kStageBytes; // 16 MB; 2 on a phone
     uint32_t kPoolCap = phone::active() ? 64 : 16384; // records the GPU buffers hold (a phone: none ever comes)
     // Satellite indices: [0, activeSatCount) the roster, then kLaunchCap launch records (trains raising, retirees
     // deorbiting: SatelliteSimLaunches.cpp), then the Kessler pool from poolIdx0(). kesslerBuf's words: the roster's
@@ -5756,12 +5761,20 @@ private:
     } phoneCool_;
     void updatePhoneCool();
     void phoneDefaults();            // before the settings load: what a phone starts with where the file says nothing
-    // Prototypes: the View page's switches, off by default (settings phone.proto_*, env SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams+weather).
+    // What Full adds to Planetarium: four switches under the preset in Settings > Display (settings phone.proto_*, env
+    // SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams+weather). Potato leaves them as they are and draws none of them.
     // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
     bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false, phoneProtoWeather = false; // (the weather only with the clouds)
-    int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits; 4 every ray where it stands
-    // The ones that do something: only they have a switch (1 plumes, 2 clouds, 4 beams, 8 weather), and with none there is no "Prototypes" on the View page.
-    static constexpr uint32_t kPhoneProtoReady = 15u;
+    int phonePlumeCap = 3;     // (for measuring, in no window) 1 the engines' flames, 2 the launches' trails through a small picture; 0 straight onto the screen
+    int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits; 4 every ray where it stands, 8 the march at any height
+    float phoneCloudsFarKm = 80.0f; // from this height up a flat layer at every pixel in place of the march (web/MOBILE.md "The clouds from high up")
+    bool phoneProtoAny() const { return phoneProtoPlumes || phoneProtoClouds || phoneProtoBeams || phoneProtoWeather; }
+    bool phoneProtoAll() const { return phoneProtoPlumes && phoneProtoClouds && phoneProtoBeams && phoneProtoWeather; }
+    // A phone's three modes (web/MOBILE.md "Three modes"): Full is the preset Planetarium with all four switches, not a preset of its own.
+    enum PhoneMode : int { kPhoneFull = 0, kPhonePlanetarium = 1, kPhonePotato = 2 };
+    int phoneModeShown() const;      // -1: changed by hand
+    void phoneSetMode(int mode);
+    const char *modeName(GraphicsPreset p) const; // the preset's name, on a phone the mode's
     void phoneProtoStart();          // after the settings load: the env, or all off where the last visit lost the graphics
     std::string phoneProtoOn() const; // the ones that are on: "plumes+beams"
     std::string phoneProtoSay_;      // that they were switched off: said once the start is over
@@ -5845,20 +5858,22 @@ private:
     void phoneCloudsTick(VulkanContext &ctx);
     void createPhoneClouds(VulkanContext &ctx);
     void createPhoneCloudsDraw(VulkanContext &ctx);
-    static VkPipeline phoneOverlay(VulkanContext &ctx, const char *spv, VkPipelineLayout layout, VkBlendFactor dst); // a picture over the screen, in the main pass
+    static VkPipeline phoneOverlay(VulkanContext &ctx, const char *spv, VkPipelineLayout layout, VkBlendFactor dst, const char *vs = "shaders/taa_fullscreen.vert.spv",
+                                   VkRenderPass own = VK_NULL_HANDLE, VkExtent2D size = {}, bool strips = false); // a picture over the screen, in the main pass (own: over a picture of ours, its alpha what comes through; strips: its vertices are strips)
     void destroyPhoneClouds(VkDevice device);
     void phoneCloudTargets(VulkanContext &ctx);
     void phoneCloudImage(VulkanContext &ctx, int slot, uint32_t w, uint32_t h, uint32_t layers, VkFormat fmt);
     void phoneCloudDrop(VkDevice device, int slot);
     void phoneCloudNoiseBind(VulkanContext &ctx, bool on);
     void phoneCloudStamp(VkCommandBuffer cmd, const VulkanContext &ctx, int i);
-    void recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &cpc);
+    void recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &cpc, float dt);
     void drawPhoneClouds(VkCommandBuffer cmd, const VulkanContext &ctx);
+    void drawPhoneCloudsFar(VkCommandBuffer cmd, const VulkanContext &ctx);
     nlohmann::json phoneCloudsJson();
     struct PhoneClouds
     {
-        enum Pass { Noise, Map, Shade, Lut, March, Resolve, Occl, Draw, kPasses };
-        enum { Col, Light, Up, LutImg, NewA, NewB, HistA0, HistA1, HistB0, HistB1, Glow, kImages };
+        enum Pass { Noise, Map, Shade, Lut, March, Resolve, Occl, Far, Draw, FarDraw, kPasses }; // (from Draw on: in the main pass)
+        enum { Col, Light, Up, LutImg, NewA, NewB, HistA0, HistA1, HistB0, HistB1, FarA, Glow, kImages };
         static constexpr int kStamps = 6;
         struct Image
         {
@@ -5891,8 +5906,8 @@ private:
             uint32_t wx = 0; // the weather map's phoneWx_.rev it was made from
             int layer = 0;
             bool ok = false;
-        } level[5] = {{}, {.layer = 1}, {.layer = 2}, {.layer = 3}, {.layer = 4}}, next;
-        int job = -1, piece = 0, spare = 5, calm = 99; // calm: frames since the view last moved
+        } level[6] = {{}, {.layer = 1}, {.layer = 2}, {.layer = 3}, {.layer = 4}, {.layer = 5}}, next;
+        int job = -1, piece = 0, spare = 6, calm = 99; // calm: frames since the view last moved
         int still = 0;       // frames in which nothing moved at all, and what else that hangs on
         float expo = 1.0f, expoWas = 1.0f;
         bool stillWx = false;
@@ -5901,9 +5916,22 @@ private:
         glm::dmat3 stillView{0.0}; // the view's axis and its up on the Earth, and the eye there
         bool moving = false, behind = false, blank = false; // behind: a map is missing or long out of date; blank: after a jump, the picture without a cloud is made
         double prevT = 0.0, prevDt = 0.0; // the last frame's moment and what it was after the one before
+        double went = 0.0;                // how far the eye went in the last frame (m)
+        uint32_t has = 0;                 // the levels whose maps hold the place under it (state)
+        glm::dvec3 vel{0.0};              // of the point under it, in the clouds' frame (radii a second)
         bool shown = false;               // they have been in the picture since they were made
         float fade = -1.0f; // a finished map's share while it takes the old one's place (< 0: none)
         float share = 0.0f, shadow = 0.45f;
+        bool farOn = false;  // high up: the flat layer in place of the march; and how much of it is in the picture (0..1), frames marched since it gives way
+        float far = 0.0f;
+        int marched = 0;
+        uint32_t fw = 0, fh = 0;     // the flat layer's picture, and what it was made for: a view that stands keeps it
+        glm::dmat4 farFor{0.0};
+        int farAge = 1000;
+        VkRenderPass farPass = VK_NULL_HANDLE; // the storms go onto it
+        VkFramebuffer farFb = VK_NULL_HANDLE;
+        bool night = false;
+        uint64_t blankOf = ~0ull; // cloudTargetsGen_ when the points' images were last wiped for it
         glm::dmat3 prevView{1.0};
         glm::dvec3 prevEye{0.0};
         glm::dvec2 prevTan{1.0};
@@ -5922,13 +5950,13 @@ private:
     nlohmann::json phoneStormsJson() const;
     struct PhoneStorms
     {
-        enum { Rays, March, Flash, kPasses }; // the storms' own rays, the clouds' march with them in it, the lightning's draw
+        enum { Rays, March, Flash, Far, FarFlash, kPasses }; // the storms' own rays, the clouds' march with them in it, the lightning's draw, from high up the storms and their lightning
         VkImage img[2] = {};
         VmaAllocation mem[2] = {};
         VkImageView view[2] = {};
         VkDescriptorSetLayout sl[kPasses] = {};
         VkDescriptorPool pool = VK_NULL_HANDLE;
-        VkDescriptorSet set[4] = {}; // (the last two: the draw's, for either of the joined pictures)
+        VkDescriptorSet set[5] = {}; // (2 and 3: the lightning's, for either of the joined pictures; 4 the far draw's)
         VkPipelineLayout pl[kPasses] = {};
         VkPipeline pipe[kPasses] = {};
         VkExtent2D screen{};
@@ -5940,12 +5968,78 @@ private:
         glm::ivec3 n{0};              // towers, anvils, flashes
         float share = 0.0f;           // they fade in
         double clock = 0.0, last = 0.0; // the lightning's (s)
+        float rainKm = 1e4f;            // the nearest of them that rains: how far, and its latitude, longitude and rain (state)
+        glm::vec3 rainAt{0.0f};
     } phoneStorms_;
+    // Two small pictures drawn into, cleared, then read: light and a depth.
+    struct PhonePair
+    {
+        VkImage img[2]{};
+        VmaAllocation mem[2]{};
+        VkImageView view[2]{};
+        VkFramebuffer fb = VK_NULL_HANDLE;
+        VkExtent2D size{};
+    };
+    // The engines' flames through a small picture, at a cost that knows no screen (SatelliteSimPhoneFx.cpp).
+    void phonePairMake(VulkanContext &ctx, PhonePair &T, VkRenderPass pass, VkExtent2D size, VkFormat more);
+    void phonePairFree(VkDevice device, PhonePair &T);
+    void createPhoneFx(VulkanContext &ctx);
+    bool phoneFxPlan(const VulkanContext &ctx);
+    void recordPhoneFx(VkCommandBuffer cmd, VulkanContext &ctx);
+    void drawPhoneFx(VkCommandBuffer cmd, VulkanContext &ctx);
+    void phoneLayOver(VkCommandBuffer cmd, VulkanContext &ctx, int which, const PhonePair &T, const VkRect2D &rect, const glm::vec4 &map, const glm::vec2 &last);
+    void destroyPhoneFx(VkDevice device);
+    nlohmann::json phoneFxJson() const;
+    struct PhoneFx
+    {
+        PhonePair flames;
+        VkRenderPass pass = VK_NULL_HANDLE;
+        VkDescriptorSetLayout setLayout[2]{};
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set[2]{};  // the flames', the trails'
+        VkImageView of[2]{}, distOf = VK_NULL_HANDLE;
+        VkSampler smooth = VK_NULL_HANDLE;
+        VkPipelineLayout layout[2]{};
+        VkPipeline over[2]{}, flame = VK_NULL_HANDLE;
+        float ref = 1.0f;          // the nearest nozzle, m: the others' distance is told by it
+        VkRect2D rect{};           // of the screen
+        float scale = 1.0f;        // texels a pixel
+        double work = 0.0;         // what they would cost at full size, in pixels of a cone
+        uint32_t idle = 0;
+        bool ready = false;        // this frame's are in the picture
+    } phoneFx_;
+    // Its rain at the eye, from both (SatelliteSimPhoneRain.cpp, web/MOBILE.md "The rain"): the drops, and what the sound and the wind take from it.
+    void phoneRainTick(VulkanContext &ctx);
+    void destroyPhoneRain(VkDevice device);
+    void recordPhoneRain(VkCommandBuffer cmd, VulkanContext &ctx, bool storms, double eyeH);
+    void drawPhoneRain(VkCommandBuffer cmd, const VulkanContext &ctx, const glm::dvec3 &vel, double agl);
+    void phoneThunder(uint32_t id, const glm::dvec3 &at, double groundR); // at: the Earth's frame (m)
+    nlohmann::json phoneRainJson() const;
+    struct PhoneRain
+    {
+        VkDescriptorSetLayout sl[2] = {}; // the probe's, the drops'
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set[2] = {};
+        VkPipelineLayout pl[2] = {};
+        VkPipeline pipe[2] = {};
+        VkBuffer buf = VK_NULL_HANDLE, empty = VK_NULL_HANDLE, storms = VK_NULL_HANDLE; // storms: the one bound
+        VmaAllocation mem = VK_NULL_HANDLE, emptyMem = VK_NULL_HANDLE;
+        VkExtent2D screen{};
+        uint32_t targets = ~0u;
+        bool made = false, known = false, shown = false; // known: the buffer holds an answer; shown: this frame has one
+        bool ran[VulkanContext::kMaxFramesInFlight] = {};
+        int age = 0;
+        float rate = 0.0f, fromStorm = 0.0f, fromMap = 0.0f; // a frame or two old
+    } phoneRain_;
+    int phoneRainRb_ = -1;                 // (for good: 48 bytes)
+    const float *phoneRainBack_ = nullptr;
     // The exhaust of the launches in view: tapered pieces of trail onto small pictures, those over the finished sky (SatelliteSimPhonePlumes.cpp).
     void phonePlumesBegin();                                        // before the launches are listed
     void phonePlumesPlan(const VulkanContext &ctx);                 // their pieces this frame, in the view
     void recordPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx); // onto the small pictures, in a submit of its own
+    void layPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx);   // the two joined, toned beside the finished sky, into a third
     void drawPhonePlumes(VkCommandBuffer cmd, VulkanContext &ctx);  // over the stars, in the main pass
+    void putPhonePlumes(VkCommandBuffer cmd, bool joined, VkExtent2D size, const VkRect2D &part);
     void createPhonePlumes(VulkanContext &ctx);
     void createPhonePlumesNoise(VulkanContext &ctx);
     void destroyPhonePlumes(VkDevice device);
@@ -6042,7 +6136,7 @@ private:
     void createPhoneBeams(VulkanContext &ctx);
     void destroyPhoneBeams(VkDevice device);
     void phoneBeamsReady(VulkanContext &ctx);
-    void phoneShaftsTick(VkCommandBuffer cmd, VulkanContext &ctx, bool draw); // the prototype "Light beams": made, drawn or given back
+    void phoneShaftsTick(VkCommandBuffer cmd, VulkanContext &ctx, bool draw); // "Light beams": made, drawn or given back
     VkPipeline makePhoneBeamPipe(VulkanContext &ctx, const char *vertSpv, const char *fragSpv);
     struct PhoneBeams
     {
@@ -7139,6 +7233,7 @@ private:
     VkBuffer cityRoadsBuf = VK_NULL_HANDLE;
     VmaAllocation cityRoadsMem = VK_NULL_HANDLE;
     void createCityRoads(VulkanContext &ctx);
+    void rosterReserve(); // phone: the satellites' list before the maps (wasm memory never shrinks)
     // City lights as satellite point sprites (city_sprites.comp, .plans/CITIES_PLAN.md): appended to
     // the compact visible list after sat_flare.comp; kCitySpriteMax extra slots are reserved there.
     static constexpr uint32_t kCitySpriteMax = 131072;
@@ -7207,7 +7302,7 @@ private:
     float cv2Coverage = 0.75f;          // x the weather map's brightness before the remap below (was 0.42, 2026-11-15 bake)
     float cv2CoverClear = 0.0f;       // map brightness that is clear sky ... (was 0.0026, 2026-11-10 bake)
     float cv2CoverFull = 0.54f;         // ... and that is overcast (thin cloud is grey in the imagery) (was 0.45, 2026-11-15 bake)
-    float cv2Density = 0.5f;           // x every type's extinction (was 1.6, 2026-11-15 bake)
+    float cv2Density = 1.0f;           // x every type's extinction (0.5 until 2026-12-27: smaller cumulus too thin for a dark base)
     float cv2Detail = 0.17f;            // erosion detail strength (was 0.18, 2026-12-22 bake)
     float cv2Wobble = 0.2f;           // 3D noise on a column's edge (fraction of the span): bulges, turrets (was 0.21, 2026-11-10 bake)
     float cv2Lean = 0.15f;             // horizontal shift of a tower per metre of height
@@ -7472,7 +7567,7 @@ private:
     float cv2Tonemap = 1.0f;              // 0 = 1 - e^-x (with "Highlight roll-off"), 1 = AgX
     float cv2ToneSat = 1.4f;             // AgX look: saturation about the luminance (1.15 before light3) (was 1.35, 2026-11-10 bake)
     float cv2ToneContrast = 1.5f;        // AgX look: power on the curve's output (contrast about mid grey) (was 1.15, 2026-11-10 bake)
-    float cv2ToneRange = 0.95f;            // AgX range (light3; 1 = before): x the scene's log contrast about mid grey before the curve (was 1.4, 2026-11-10 bake)
+    float cv2ToneRange = 1.4f;            // AgX range (light3; 1 = before): x the scene's log contrast about mid grey before the curve (0.95 until 2026-12-27)
     float cv2LobeOcclusion = 0.0f;        // sky light darker in the creases between lobes, brighter on their tips
     float cv2LightFootprint = 0.0f;       // the light march's samples read the field at this x its length (0 = point samples). 0.08 hid grain but a cumulus lost its self-shadow: flat, glowing (issue 20261013_181252)
     float cv2SampClampSd = 1.4f;         // the history clamp in motion (sd of the new samples around)
@@ -7596,7 +7691,8 @@ private:
     float cv2WbHoldDeg = 2.5f;        // the white balance is full down to this Sun elevation, off at ~1 deg (was 11.5) (was 6.0, 2026-11-10 bake)
     float cv2BeamShafts = 1.0f;        // beams as light in the volumetric march (0 = the old drawn line)
     float cv2AutoExposure = 1.0f;      // 0..1: how far the metered auto exposure may darken a bright day
-    float cv2AutoExposureTarget = 0.6f; // (0.32 before light3) the meter's goal: the displayed frame's linear mean (light3: was a constant) (was 0.4, 2026-12-22 bake)
+    float cv2AutoExposureTarget = 0.4f; // (0.32 before light3) the meter's goal: the displayed frame's linear mean (light3: was a constant) (0.6 until 2026-12-27: it flattened lit and shaded cloud together)
+    float cv2HighlightProtect = 1.0f;  // 0..1: the auto exposure steps further down when much of the frame is pure white (json only)
     // ── Global exposure (2026-09-28) ──
     // The scene is an HDR composite: the sky is tonemapped from radiance, and the post-tonemap terms
     // (satellites, stars, planets, the Milky Way, zodiacal light) carry their own photometry. ONE
@@ -7614,7 +7710,7 @@ private:
     int harnessExposureMode = 0;
     float globalExposureEV() const { return cv2ExposureEV + autoExposureEV; }
     float exposureGainMag() const { return 2.5f * 0.30103f * globalExposureEV(); }
-    // The meter: the frame's central 60%, blitted to 64x36 (linear RGBA16F when supported, else RGBA8), copied to the
+    // The meter: the frame's central 60%, and under it the whole frame, each blitted to 64x36 (linear RGBA16F when supported, else RGBA8), copied to the
     // host and read after the next fence (finalizeScreenshot).
     static constexpr uint32_t kMeterW = 64, kMeterH = 36;
     VkImage meterImg = VK_NULL_HANDLE;
@@ -7636,6 +7732,10 @@ private:
     bool meterTakenPreUi_ = false;   // this frame's meter was copied before the UI (recordPreUiCopy)
     void recordExposureMeter(VkCommandBuffer cmd, VulkanContext &ctx, VkImage image);   // image in TRANSFER_SRC
     void readExposureMeter();
+    float meterHighlightErr(float *cells);          // stops to bring the whole frame's whites under white
+    float meterHiLevel_ = 0.0f, meterHiWant_ = 0.0f; // last reading (harness `state`)
+    float meterHiEV_ = 0.0f, meterHiDt_ = 0.0f;      // the highlights' want, eased (fast down, slow up); time since the last reading
+    glm::vec3 meterHiDir_{0.0f, 1.0f, 0.0f};         // where the view looked when they last held the exposure
     float cv2BeamHaze = 1.0f;          // aerosol (haze, dust) in the beams' air scattering, x (was 1.6, 2026-11-25 bake)
     float cv2BeamLight = 280.0f;       // (was 29.0, 2026-11-25 bake; 32.0 before 2026-11-15) beam light on cloud, x the physical
                                        // irradiance (the night view's moon is ~2400x physical; 1 = beams dim beside it)
@@ -8440,7 +8540,7 @@ private:
     // Tier gating (2026-10-29): the Weather window and its Settings tab are greyed out without the volumetric
     // clouds (Planetarium, Potato): storms, rain, fog and the radar are all drawn by them.
     bool weatherUnavailable() const { return cloudsV2Off(); }
-    // A phone has a page of storms (phonePageWeather) while its prototype storms are on, and no other way into Weather: its Settings tab and window
+    // A phone has a page of storms (phonePageWeather) while its storms are on, and no other way into Weather: its Settings tab and window
     // (the key) never.
     bool weatherSettingsHidden() const { return phone::active(); }
     bool weatherHidden() const { return phone::active() && !phoneStormsWanted(); }
@@ -8461,7 +8561,7 @@ private:
     bool phonePlumesOn() const { return phoneProtoPlumes && phone::active() && cloudlessOn() && !lightSkyOn() && !phonePlumesDesktop() && launchPlumeGain > 0.0f; }
     static bool phonePlumesDesktop(); // SATLIGHTSIM_PHONE_PLUMES=desktop (a test): the desktop's plumes on a phone's Planetarium
     // How a twilight launch is watched: from further back, for its sunlit exhaust, where one is drawn; else beside the pad.
-    double twilightWatchS() const { return launchPlumesDrawn() || phoneProtoPlumes ? kWatchTwilightS : kWatchLiftoffS; }
+    double twilightWatchS() const { return launchPlumesDrawn() || phonePlumesOn() ? kWatchTwilightS : kWatchLiftoffS; }
     // Both cloud marches knocked out: a graphics mode without clouds (Planetarium, Potato), not the Performance tab's
     // single knockout (32768 alone, which leaves the flat stand-in and the plumes).
     bool cloudlessOn() const { return (debugDisableMask & (32768u | 16384u)) == (32768u | 16384u); }
@@ -8918,6 +9018,13 @@ private:
     // ── The real streets (SatelliteSimStreets.cpp, shaders/include/ground_streets.glsl) ──
     // OpenStreetMap's: the cities' lights at night and the asphalt by day. "clouds.ground_streets" 1.
     float groundStreets = 1.0f;
+    // The lamps in rows: near the eye a street's light is its lamps' alone, evenly spaced, one colour a block, side streets with
+    // fewer and weaker ones, and a few faint windows on the lots (stPar.y). "clouds.city_road_lamps".
+    bool cityRoadLamps = true;
+    // Cars on those streets by night (SatelliteSimCars.cpp, shaders/road_cars.vert): "clouds.city_cars", and how bright, "clouds.city_cars_gain".
+    bool roadCars = true;
+    float roadCarGain = 1.0f;
+    std::atomic<bool> stRows{false}, stRuns{false};     // (what the decoder is to draw, and to keep for the cars)
     bool streetsActive() const { return SAT_TERRAIN_STREAM && terrainClipActive() && groundStreets > 0.5f; }
 #if SAT_TERRAIN_STREAM
     static constexpr int kTsZooms = 7, kTsTiles = 6, kTsZoomMax = 13;
@@ -9035,10 +9142,11 @@ private:
     void updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, double speed, GpuTerrainClip &u);
     // The streets' tiles: kStLayers of light (zoom 14, 12, 10, 8, the imagery's windows of those zooms) and the near one's.
     static constexpr int kStLayers = 4, kStNearTiles = 4;
-    struct StSlot : GiSlot { std::vector<float> mean; };    // (16 x 16 means of its light, for stSolveGain)
-    struct StTile { int id = -1, wait = -1; bool ok = false; std::vector<uint16_t> light; std::vector<float> mean; std::vector<uint8_t> near; };
+    struct StSlot : GiSlot { std::vector<float> mean; cars::Tile cars; float born = 0.0f; };    // (16 x 16 means of its light, for stSolveGain; a near one's roads for the cars, and since when)
+    struct StTile { int id = -1, wait = -1; bool ok = false; std::vector<uint16_t> light; std::vector<float> mean; std::vector<uint8_t> near; cars::Tile cars; };
     StSlot stSlots[kStLayers + 1][kGiTiles * kGiTiles];
     int stNearX = 0, stNearY = 0;
+    double stObsX = 0.0, stObsY = 0.0, stTileM = 0.0; // the observer in tiles of zoom 14, and the side of one there (m)
     int stSerial = 0, stLoading = 0, stLoaded = 0, stFailed = 0, stMissing = 0, stSolves = 0;
     double stSolvedAt = -1.0; // (a phone solves four layers a second at most)
     size_t stBytesGot = 0;
@@ -9065,6 +9173,32 @@ private:
     void destroyStreets(VulkanContext &ctx);
     void updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, double speed, GpuTerrainClip &u);
     nlohmann::json streetsState() const;
+    // The cars: a list made anew each frame on the CPU, one instanced draw in the main pass.
+    struct RoadCars
+    {
+        static constexpr uint32_t kMost = 4096, kPhone = 1024;
+        struct Car { glm::vec4 at, how; };                     // == road_cars.vert
+        struct Push { glm::mat4 skyView; glm::vec4 proj, obs, tone, look; };
+        std::vector<Car> list;
+        uint32_t n = 0, drawn = 0, over = 0;
+        double ms = 0.0;
+        VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        VkPipeline pipe = VK_NULL_HANDLE;
+        VkExtent2D size{};
+        VkBuffer buf = VK_NULL_HANDLE;
+        VmaAllocation mem = VK_NULL_HANDLE;
+        void *mapped = nullptr;
+        VkImageView depthOf = VK_NULL_HANDLE, cloudOf = VK_NULL_HANDLE, elevOf = VK_NULL_HANDLE;
+    } roadCars_;
+    static_assert(sizeof(RoadCars::Push) == 128);
+    void recordRoadCars(VkCommandBuffer cmd, VulkanContext &ctx);
+    void createRoadCars(VulkanContext &ctx);
+    void drawRoadCars(VkCommandBuffer cmd, VulkanContext &ctx);
+    void destroyRoadCars(VulkanContext &ctx);
+    nlohmann::json roadCarsState() const;
 #endif
     uint32_t tcBakesDone_ = 0;           // counts the levels a phone has finished
     uint32_t tcBakes = 0;                // counts the frames that baked: what holds a frame's depth over checks it
@@ -10043,9 +10177,17 @@ private:
     {
         return glm::radians(camera.fovYDeg) / std::max(1.0f, (float)c.swapExtent.height);
     }
+    // Over real streets with their lamps in rows they begin farther out: a sprite stands anywhere on a street and is larger than a lamp there.
+    float citySpriteStartNow() const
+    {
+#if SAT_TERRAIN_STREAM
+        if (cityRoadLamps && streetsActive() && stLoaded > 0) return std::max(citySpriteStartFootM, 30.0f);
+#endif
+        return citySpriteStartFootM;
+    }
     float citySpriteMinRangeM(const VulkanContext &c) const
     {
-        return glm::clamp(citySpriteStartFootM / std::max(5.0f * cityPixAng(c), 1e-6f), 500.0f, 400000.0f);
+        return glm::clamp(citySpriteStartNow() / std::max(5.0f * cityPixAng(c), 1e-6f), 500.0f, 400000.0f);
     }
     // The sprites' gain after the eye-altitude fade (off by 150 km: from orbit the ground's glitter).
     float citySpriteGainAt() const
@@ -12233,6 +12375,8 @@ private:
     bool bootChoiceAsk = true;    // the chooser's "ask on every startup" box (applied after loadSettings)
     // A cheap look at settings.json + the crash sentinel BEFORE init (peekBootSettings): what the chooser
     // pre-selects, and which tier init() should build pipelines for.
+    bool bootPeekSwitches = false; // a phone: one of phone.proto_* as saved
+    bool bootChoiceFull = false;   // a phone's chooser: Full (bootChoiceMode says Planetarium, which it is made of)
     bool bootPeekDone = false, bootPeekHasFile = false, bootPeekCrash = false, bootPeekAsk = true;
     int bootPeekPreset = -1;      // display.graphics_preset as saved (-1 = none)
     uint32_t bootPeekMask = 0;    // display.debug_disable_mask as saved
@@ -12257,8 +12401,9 @@ private:
     // The browser compiles every shader itself, up to 40 s for one: behind the loading screen, or behind a lighter mode.
     void webWarmStart(VulkanContext &ctx);
     bool bootWait(std::string &line, float &done) override;
-    struct WebBoot { bool behind = false; double t0 = 0.0; float done = 0.0f; } webBoot;
+    struct WebBoot { bool behind = false; double t0 = 0.0, late = 0.0; float done = 0.0f; } webBoot;
     void webModeReady(int rounds);
+    void webLateShaders();
     void webHoldMode(VulkanContext &ctx);
     struct WebHold
     {
@@ -12775,6 +12920,8 @@ private:
     void writeOrbitalFxDescriptors(VulkanContext &ctx);
     void destroyOrbitalFx(VkDevice device);
     void recordOrbitalFx(VkCommandBuffer cmd, VulkanContext &ctx);
+    GpuOrbitalFxBuf *orbitalFxFill();   // this frame's lists into the buffer
+    OrbitalFxPC orbitalFxPush(const VulkanContext &ctx) const;
     VkDescriptorSetLayout orbitalFxDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool orbitalFxDescPool = VK_NULL_HANDLE;
     VkDescriptorSet orbitalFxDescSet = VK_NULL_HANDLE;
@@ -13009,6 +13156,7 @@ private:
     void phonePagePlaces(const UIInput &inp, UIRenderer &ui);
     void phonePageTime(const UIInput &inp, UIRenderer &ui);
     void phonePageView(const UIInput &inp, UIRenderer &ui);
+    void phoneSwitchRows(const UIInput &inp, UIRenderer &ui); // Settings > Display
     void phonePageWeather(const UIInput &inp, UIRenderer &ui);
     void phonePageConstellations(const UIInput &inp, UIRenderer &ui);
     void phonePageSelection(const UIInput &inp, UIRenderer &ui, bool top);

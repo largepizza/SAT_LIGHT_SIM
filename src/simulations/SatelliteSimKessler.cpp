@@ -1128,7 +1128,7 @@ void SatelliteSim::kesslerShutdown()
     kWorker.reset();
 }
 
-const VkDeviceSize SatelliteSim::kStageBytes = phone::active() ? 4ull << 20 : 16ull << 20;
+const VkDeviceSize SatelliteSim::kStageBytes = phone::active() ? 2ull << 20 : 16ull << 20;
 
 // The cache written now (harness `kessler savecache`; the prebake). Returns the ms it took, or < 0 (why in `where`).
 double SatelliteSim::kesslerSaveCacheNow(const std::string &copyTo, std::string &where)
@@ -2533,7 +2533,7 @@ void SatelliteSim::kesslerRecordUploads(VkCommandBuffer cmd)
         kDirtyRoster.erase(std::unique(kDirtyRoster.begin(), kDirtyRoster.end()), kDirtyRoster.end());
     }
     size_t takenRoster = 0;
-    const VkDeviceSize rosterBudget = kStageBytes / 4;
+    const VkDeviceSize rosterBudget = kStageBytes / (phone::active() ? 2 : 4); // (1 MB there: Kessler's pool is empty)
     for (size_t k = 0; k < kDirtyRoster.size();)
     {
         size_t e = k + 1;

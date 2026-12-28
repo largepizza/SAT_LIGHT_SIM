@@ -46,14 +46,16 @@ exports.serve = (build, port = 0, on = {}, address = '127.0.0.1') => new Promise
       return;
     }
     if (url === '/__next' && on.next) return on.next(r);      // the page asks for the next batch
+    if (on.cut && on.cut()) return q.socket.destroy();        // (the network is away: run.js --live)
     let f;
     if (packed) f = path.join(build, path.normalize('/' + (url === '/' ? 'index.html' : url)));
     else if (url === '/' || url === '/index.html') f = path.join(PAGE, 'index.html');
-    else if (['/again.html', '/boot.js', '/diag.js', '/exports.js', '/isolate.js', '/warm.json', '/first.json', '/earthtest.js', '/hazelab.js', '/earthtest.json'].includes(url)) f = path.join(PAGE, url.slice(1));
+    else if (['/again.html', '/boot.js', '/diag.js', '/exports.js', '/isolate.js', '/warm.json', '/first.json', '/earthtest.js', '/hazelab.js', '/sound.js', '/earthtest.json'].includes(url)) f = path.join(PAGE, url.slice(1));
     else if (url.startsWith('/files/')) f = sources[url.slice(7)];
     else if (/^\/(satlightsim[\w.]*\.(js|wasm|map)|files\.json)$/.test(url)) f = path.join(build, url.slice(1));
     if (!f || !fs.existsSync(f) || !fs.statSync(f).isFile()) { r.statusCode = 404; return r.end('not found'); }
     r.setHeader('Content-Type', TYPES[path.extname(f)] || 'application/octet-stream');
+    if (on.inject && /index\.html$/.test(f)) return r.end(fs.readFileSync(f, 'utf8').replace('<head>', () => '<head><script>' + on.inject + '</script>'));
     const st = fs.statSync(f), tag = `"${st.size}-${st.mtimeMs}"`;
     r.setHeader('ETag', tag);
     if (q.headers['if-none-match'] === tag) { r.statusCode = 304; return r.end(); }

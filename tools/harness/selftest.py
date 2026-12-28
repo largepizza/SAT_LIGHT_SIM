@@ -420,17 +420,17 @@ track on
 def launches_schedule_and_phasing():
     # Launches (2026-10-18): the schedule finds lift-offs, the phasing lands every train member on its slot and
     # starts every retiree on its own, and the schedule is a pure function of time (a day forward and back again).
-    # (Batches are built at most ~100 a frame (buildCap) and the deployment era's window holds ~5000: the waits let the
-    # whole window build. 30 frames left the first state at ~4000 of its 16,422 train satellites, 2026-10-21.)
+    # (The batches of a jump are built by a background job, a few thousand of them: `launch wait` holds until it is done. A fixed
+    # `wait 150` saw 2,048 of 4,884 applied on a busy machine, 2026-12-27.)
     out, res, summ = run("launches", """
-wait 150 maxs=0
+launch wait maxs=60
 launch list hours=24
 launch check
 launch state
 time add 86400
-wait 150 maxs=0
+launch wait maxs=60
 time add -86400
-wait 150 maxs=0
+launch wait maxs=60
 launch list hours=24
 launch state
 kessler prebake require=1

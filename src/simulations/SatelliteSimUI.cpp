@@ -4413,7 +4413,7 @@ void SatelliteSim::buildSettingsLaunchesTab(const UIInput &inp, UIRenderer &ui)
 {
     // The graphics first (the issue: "primarily the graphics related settings"; the exhaust sliders are what gets
     // tuned), then what happens.
-    if (!launchPlumesDrawn() && !phoneProtoPlumes && !searchActive())
+    if (!launchPlumesDrawn() && !phonePlumesOn() && !searchActive())
     {
         // Planetarium / Potato (2026-11-22): no exhaust plume is built or drawn there (the rows still edit settings).
         CLAY(CLAY_ID("LaunchPlumesOffNote"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
@@ -5502,12 +5502,20 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
         static const GraphicsPreset kPresetValues[6] = {
             GraphicsPreset::Potato, GraphicsPreset::Planetarium, GraphicsPreset::Low,
             GraphicsPreset::Medium, GraphicsPreset::High, GraphicsPreset::Ultra};
-        const int nPresets = phone::active() ? 2 : 6; // (a phone's two: phoneLightModeOnly)
+        if (phone::active()) // (its own three: phoneSetMode)
+        {
+            static const char *kModes[3] = {tx(Txt::OptPotato), tx(Txt::OptPlanetarium), tx(Txt::OptPhFull)};
+            const int m = phoneModeShown();
+            if (const int c = uiChoiceRow(inp, ui, "PresetBtn", 0, tx(m < 0 ? Txt::LblPresetCustom : Txt::LblPreset), kModes, 3, m < 0 ? -1 : 2 - m, tx(Txt::PhTipPreset)); c >= 0)
+                phoneSetMode(2 - c);
+            phoneSwitchRows(inp, ui);
+        }
+        const int nPresets = 6;
         int cur = -1;
         for (int i = 0; i < nPresets; ++i)
             if (graphicsPreset == kPresetValues[i])
                 cur = i;
-        if (int c = uiChoiceRow(inp, ui, "PresetBtn", 0, graphicsPreset == GraphicsPreset::Custom ? tx(Txt::LblPresetCustom) : tx(Txt::LblPreset),
+        if (int c = phone::active() ? -1 : uiChoiceRow(inp, ui, "PresetBtn", 0, graphicsPreset == GraphicsPreset::Custom ? tx(Txt::LblPresetCustom) : tx(Txt::LblPreset),
                                 kPresetLabels, nPresets, cur, tx(Txt::TipSetsEveryQualitySettingAtOnce));
             c >= 0)
             applyGraphicsPreset(kPresetValues[c]);
@@ -5571,6 +5579,10 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
         };
         buildCloudSliderRows(inp, ui, taa, 2, false);
     }
+#if SAT_TERRAIN_STREAM
+    uiToggleRow(inp, ui, "TerrRoadLamps", 0, tx(Txt::LblStreetLamps), cityRoadLamps, tx(Txt::TipStreetLamps));
+    uiToggleRow(inp, ui, "TerrRoadCars", 0, tx(Txt::LblRoadCars), roadCars, tx(Txt::TipRoadCars));
+#endif
     {
         // MAILBOX was the old unconditional default, which runs the GPU flat out on a laptop; V-Sync (FIFO) is.
         static const char *kFpsCapLabels[5] = {tx(Txt::LblOff), "30", "60", "120", tx(Txt::OptVSync)};
@@ -5866,7 +5878,7 @@ void SatelliteSim::buildSettingsPerformanceTab(const UIInput &inp, UIRenderer &u
     // ── Knockouts: each disables one shader block or dispatch (rendering is wrong while on) to read its cost from
     // the breakdowns above. kDebugToggles drives these rows and the sweep. 1024 (the scene depth pass) reverts the
     // whole shared-depth architecture to pre-unification occlusion.
-    if (phone::active()) // (two of them turn the clouds' march on, which no phone runs: web/MOBILE.md, "Two modes")
+    if (phone::active()) // (two of them turn the clouds' march on, which no phone runs: web/MOBILE.md, "Three modes")
         return;
     uiSection("PerfSec", 3, tx(Txt::SecKnockoutsSkipAPassToMeasure));
     for (int ti = 0; ti < kDebugToggleCount; ++ti)
@@ -8845,7 +8857,7 @@ void SatelliteSim::buildCrashRecoveryNotice(float dt, const UIInput &inp, UIRend
                                   .floating = {.offset = {0, 16 + phoneTopInset()}, .zIndex = 25, .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_TOP, .parent = CLAY_ATTACH_POINT_CENTER_TOP}, .attachTo = CLAY_ATTACH_TO_ROOT}})
     {
         std::snprintf(crashNoticeBuf, sizeof(crashNoticeBuf),
-                      tx(Txt::FmtRecoveredFromAnUnexpectedExitLast), kGraphicsPresetNames[(int)graphicsPreset]);
+                      tx(Txt::FmtRecoveredFromAnUnexpectedExitLast), modeName(graphicsPreset));
         CLAY_TEXT((Clay_String{false, (int32_t)std::strlen(crashNoticeBuf), crashNoticeBuf}),
                   CLAY_TEXT_CONFIG({.textColor = Pal::textBright, .fontSize = fs(13)}));
     }
@@ -10378,6 +10390,8 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         phoneProtoClouds = p.value("proto_clouds", phoneProtoClouds);
         phoneProtoWeather = p.value("proto_weather", phoneProtoWeather);
         phoneCloudsMotion = p.value("clouds_motion", phoneCloudsMotion);
+        phoneCloudsFarKm = p.value("clouds_far_km", phoneCloudsFarKm);
+        phonePlumeCap = p.value("plume_cap", phonePlumeCap);
         phoneProtoBeams = p.value("proto_beams", phoneProtoBeams);
     }
     if (j.contains("display"))
@@ -11197,6 +11211,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
             carry("snow_wind", 1.2f, "snow_drift", cv2SnowWind, 0.0f, 4.0f);
         }
         cv2ExposureEV = c.value("exposure_ev", cv2ExposureEV);
+        cv2HighlightProtect = settingClamp(c.value("highlight_protect", cv2HighlightProtect), 0.0f, 1.0f);
         cv2HighlightRolloff = c.value("highlight_rolloff", cv2HighlightRolloff);
         cv2Tonemap      = settingClamp(c.value("tonemap", cv2Tonemap), 0.0f, 1.0f);
         cv2ToneSat      = settingClamp(c.value("tonemap_saturation", cv2ToneSat), 0.0f, 2.0f);
@@ -11279,6 +11294,11 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         terrainStream = settingClamp(c.value("terrain_stream", terrainStream), 0.0f, 1.0f);
         groundImagery = settingClamp(c.value("ground_imagery", groundImagery), 0.0f, 1.0f);
         groundStreets = settingClamp(c.value("ground_streets", groundStreets), 0.0f, 1.0f);
+        // (numbers from before there was a switch: 0 = off, all else on)
+        const auto flag = [&](const char *k, bool v) { const auto it = c.find(k); return it == c.end() ? v : it->is_boolean() ? it->get<bool>() : it->is_number() ? it->get<double>() != 0.0 : v; };
+        cityRoadLamps = flag("city_road_lamps", cityRoadLamps);
+        roadCars = flag("city_cars", roadCars);
+        roadCarGain = settingClamp(c.value("city_cars_gain", roadCarGain), 0.0f, 10.0f);
         terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 5.0f);
         terrainRasterLift = settingClamp(c.value("terrain_raster_lift", terrainRasterLift), 0.0f, 1.0f);
         terrainRasterSamples = settingClamp(c.value("terrain_raster_samples", terrainRasterSamples), 1.0f, 5.0f);
@@ -11547,7 +11567,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"mesh_shadow_maps", meshShadowMaps}};
 
     if (phone::active())
-        j["phone"] = {{"proto_plumes", phoneProtoPlumes}, {"proto_clouds", phoneProtoClouds}, {"clouds_motion", phoneCloudsMotion}, {"proto_beams", phoneProtoBeams}, {"proto_weather", phoneProtoWeather}};
+        j["phone"] = {{"proto_plumes", phoneProtoPlumes}, {"proto_clouds", phoneProtoClouds}, {"clouds_motion", phoneCloudsMotion}, {"clouds_far_km", phoneCloudsFarKm}, {"plume_cap", phonePlumeCap}, {"proto_beams", phoneProtoBeams}, {"proto_weather", phoneProtoWeather}};
     j["display"] = {
         {"ui_scale", uiScaleUser},
         {"ui_auto_scale", uiScaleAuto},
@@ -11665,6 +11685,9 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"terrain_stream", terrainStream},
         {"ground_imagery", groundImagery},
         {"ground_streets", groundStreets},
+        {"city_road_lamps", cityRoadLamps},
+        {"city_cars", roadCars},
+        {"city_cars_gain", roadCarGain},
         {"terrain_raster", terrainRaster},
         {"terrain_raster_lift", terrainRasterLift},
         {"terrain_raster_samples", terrainRasterSamples},
@@ -12091,6 +12114,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"wind_turbulence", cv2RainGusts},
         {"snow_drift", cv2SnowWind},
         {"exposure_ev", cv2ExposureEV},
+        {"highlight_protect", cv2HighlightProtect},
         {"highlight_rolloff", cv2HighlightRolloff},
         {"tonemap", cv2Tonemap},
         {"tonemap_saturation", cv2ToneSat},

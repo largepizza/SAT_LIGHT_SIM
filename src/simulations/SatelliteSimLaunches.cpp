@@ -1120,7 +1120,7 @@ void SatelliteSim::launchInitBlock(bool keepPlanes)
             SatOrbit &o = satOrbits[activeSatCount + s];
             o = SatOrbit{};
             o.constIdx = UINT32_MAX;
-            o.launchSlot = (int32_t)s;
+            o.setLaunchSlot((int32_t)s);
         }
     }
     if (!launchState)
@@ -3420,6 +3420,8 @@ static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &
     // Members.
     const double T = B.tA - B.tD;
     B.mem.clear();
+    if (!pg.crew)
+        B.mem.reserve(m1 - m0); // (400 bytes each, thousands of launches: grown by doubling, a third of it was slack)
     for (size_t m = m0; m < m1 && !pg.crew; ++m) // a crew flight carries no train
     {
         LMember mb;
@@ -7568,7 +7570,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
         o.altM = (float)(elA - kR);
         o.R_sat = (float)elA;
         o.meanMot = (float)n;
-        o.launchSlot = (int32_t)slot;
+        o.setLaunchSlot((int32_t)slot);
         ++L.nWrites;
         if (budget > 0)
             --budget;
@@ -7816,35 +7818,35 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
             else
                 joined.push_back(c);
         std::sort(slots.begin(), slots.end());
-        const auto runs = [&](uint32_t gap) {
-            uint32_t at = nStage;
-            std::vector<VkBufferCopy> out;
-            for (size_t i = 0; i < slots.size();)
+        std::vector<glm::uvec2> runs; // first, count
+        for (const uint32_t s : slots)
+            if (!runs.empty() && s < runs.back().x + runs.back().y + 33u)
+                runs.back().y = std::max(runs.back().y, s - runs.back().x + 1u);
+            else
+                runs.push_back({s, 1u});
+        uint64_t at = nStage;
+        for (const glm::uvec2 &r : runs)
+            at += r.y;
+        // Behind the records in the stage; when a jump of years has filled it (16,380 copies one by one were 245 ms in one submit of an
+        // S22), with the commands themselves, 64 KB at a time.
+        const bool room = at <= LaunchState::kStageRecs;
+        at = nStage;
+        for (const glm::uvec2 &r : runs)
+            if (room)
             {
-                size_t j = i + 1;
-                while (j < slots.size() && slots[j] - slots[j - 1] <= gap)
-                    ++j;
-                const uint32_t n = slots[j - 1] - slots[i] + 1;
-                out.push_back({64ull * at, base + 64ull * slots[i], 64ull * n});
-                at += n;
-                i = j;
+                memcpy(stage + 64ull * at, &L.sent[r.x], 64ull * r.y);
+                joined.push_back({64ull * at, base + 64ull * r.x, 64ull * r.y});
+                at += r.y;
             }
-            return at <= LaunchState::kStageRecs ? out : std::vector<VkBufferCopy>{};
-        };
-        std::vector<VkBufferCopy> r = runs(33);
-        if (r.empty())
-            r = runs(1);
-        if (!r.empty() || slots.empty())
-        {
-            for (const VkBufferCopy &c : r)
-                memcpy(stage + c.srcOffset, &L.sent[(size_t)((c.dstOffset - base) / 64)], (size_t)c.size);
-            joined.insert(joined.end(), r.begin(), r.end());
-            copies.swap(joined);
-        }
+            else
+                for (uint32_t k = 0; k < r.y; k += 1024u)
+                    vkCmdUpdateBuffer(cmd, kesslerBuf, base + 64ull * (r.x + k), 64ull * std::min(r.y - k, 1024u), &L.sent[r.x + k]);
+        copies.swap(joined);
     }
     if (keepSent && followFlight != 0)
         groundFlightDone_[3] = std::max(groundFlightDone_[3], (uint32_t)copies.size());
-    vkCmdCopyBuffer(cmd, L.stage, kesslerBuf, (uint32_t)copies.size(), copies.data());
+    if (!copies.empty())
+        vkCmdCopyBuffer(cmd, L.stage, kesslerBuf, (uint32_t)copies.size(), copies.data());
     VkBufferMemoryBarrier bmb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     bmb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     bmb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
