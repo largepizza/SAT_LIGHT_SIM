@@ -4290,8 +4290,16 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                              &daySuppression, sizeof(daySuppression)), &visThresh, sizeof(visThresh));
         slowH = hashBytes(slowH, &moonSuppression, sizeof(moonSuppression));
         slowH = hashBytes(slowH, &skyGateValid_, sizeof(skyGateValid_)); // the naked-eye gate (sat_flare.comp)
-        easedH = hashBytes(easedH, &skyGateLimMag_, sizeof(skyGateLimMag_));
-        easedH = hashBytes(easedH, skyGateGrid_, sizeof(skyGateGrid_));
+        // (The city glow behind the gate eases to its end over some 40 s before two frames are alike to the last bit: with it a phone's
+        // satellites rested nowhere for as long after leaving a town. What moved by under 0.3% since the list was made, 0.003 mag, stays.)
+        const uint32_t gate = phone::active() ? phoneGateStep(orbitPc.gateClusterRad) : 0u;
+        if (phone::active())
+            easedH = hashBytes(easedH, &gate, sizeof(gate));
+        else
+        {
+            easedH = hashBytes(easedH, &skyGateLimMag_, sizeof(skyGateLimMag_));
+            easedH = hashBytes(easedH, skyGateGrid_, sizeof(skyGateGrid_));
+        }
         slowH = hashBytes(slowH, &extinctionCoeff, sizeof(extinctionCoeff));
         slowH = hashBytes(slowH, &sunFlareRefIntensity, sizeof(sunFlareRefIntensity));
         slowH = hashBytes(slowH, &citySpriteGain, sizeof(citySpriteGain));
@@ -4314,8 +4322,12 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         if (!phone::active())
             slowH = hashBytes(slowH, &easedH, sizeof(easedH));
         uint64_t fullH = slowH;
-        fullH = hashBytes(fullH, &easedH, sizeof(easedH));
-        fullH = hashBytes(fullH, &orbitPc, sizeof(orbitPc));
+        if (!phone::active())
+            fullH = hashBytes(fullH, &easedH, sizeof(easedH));
+        SatOrbitPC firm = orbitPc;
+        if (phone::active())
+            firm.gateClusterRad = 0.0f; // (follows the same light: phoneGateStep)
+        fullH = hashBytes(fullH, &firm, sizeof(firm));
         fullH = hashBytes(fullH, &satHdr.deltaTLo, sizeof(satHdr.deltaTLo));
         fullH = hashBytes(fullH, &satHdr.buildDays, sizeof(satHdr.buildDays));
         fullH = hashBytes(fullH, &satHdr.scenNowSec, sizeof(satHdr.scenNowSec));
@@ -4337,7 +4349,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         if (photoLiveNeedsSatSnap()) satOrbitCacheFrames = 0; // Live View needs fresh pre-flare satVisibleBuf even if paused
         // (A phone's draws go over the longest list there can be until lengths of this one are back: not while the clock stands.)
         const bool pausedExact = canReuseBase && satOrbitCacheFrames >= 2 && std::abs(simDt) == 0.0f && (!phoneRest() || (phoneList_.jump == 0 && !phoneList_.turning) || satOrbitCacheFrames >= 16) &&
-                                 fullH == satOrbitLastFullHash;
+                                 fullH == satOrbitLastFullHash && (!phone::active() || easedH == satOrbitLastEased_ || satOrbitSkips_ == 0); // (only the sky's light eases: every second frame)
         // (A phone lists the city lamps under the picture alone, with 0.1 rad to spare.)
         const glm::vec3 viewFwd = -glm::transpose(glm::mat3(camera.viewMatrix()))[2];
         // At its ease a phone lets the satellites rest where they go under a pixel of its own (a third of the page's) meanwhile; pressed, under
@@ -4389,6 +4401,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 satOrbitCacheFrames = std::min(satOrbitCacheFrames + 1u, 1000u);
             satOrbitLastFullHash = fullH;
             satOrbitLastSlowHash = slowH;
+            satOrbitLastEased_ = easedH;
             satOrbitLastObsDir = obsDir;
             satOrbitLastEye_ = eyeNow;
             if (phone::active())

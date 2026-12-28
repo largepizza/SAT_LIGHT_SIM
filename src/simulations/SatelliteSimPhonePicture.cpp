@@ -1250,6 +1250,22 @@ bool SatelliteSim::phoneRestShows(double simDt, float pixel, bool stands)
     return quick || !(phoneShort_.moving ? (stands && before) || phoneSatWay(simDt) <= pixel : before);
 }
 
+uint32_t SatelliteSim::phoneGateStep(float cluster)
+{
+    const size_t n = std::size(skyGateGrid_);
+    std::vector<float> &was = phoneGateWas_;
+    bool moved = was.size() != n + 2 || !(std::abs(was[n] - skyGateLimMag_) <= 0.003f) || !(std::abs(was[n + 1] - cluster) <= 0.003f * was[n + 1]);
+    for (size_t i = 0; i < n && !moved; ++i)
+        moved = was[i] != skyGateGrid_[i] && !(std::abs(was[i] - skyGateGrid_[i]) <= 0.003f * std::abs(was[i]));
+    if (moved)
+    {
+        was.assign(std::begin(skyGateGrid_), std::end(skyGateGrid_));
+        was.push_back(skyGateLimMag_), was.push_back(cluster);
+        ++phoneGateSteps_;
+    }
+    return phoneGateSteps_;
+}
+
 // For how many frames in a row the satellites may rest: from high above them no way they go in as many is a third of a pixel.
 int SatelliteSim::phoneRestMost(double simDt, float pixel) const
 {
