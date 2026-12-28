@@ -4190,6 +4190,7 @@ private:
     // their flames emissive and their plumes scattering Gaussians in the dust list.
     struct LaunchState;
     bool launchesSettled() const; // every launch batch around the clock is built (after a jump: seconds, in the background)
+    int launchRecordsDue() const;
     friend struct LaunchImpl; // SatelliteSimLaunches.cpp's helpers
     struct LaunchStateDelete
     {
