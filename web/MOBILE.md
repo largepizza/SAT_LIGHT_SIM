@@ -723,6 +723,10 @@ phone never compiled; undo with `knockout -<name>`.
   (0.2 rad wider); without it the pass keeps to the airglow, one march a pixel: marched at 25 corners of a 16 x 16 group in shared
   memory, with a second copy of the march for the groups at an edge, it was slower on the S22 (the pass 139-241 ms against 4-12). Down to
   a Sun of 8 degrees below the horizon there is no pass at all without an aurora.
+  Below 40 km on a night under Kp 5 it also has to be bright enough to show (`phoneAuroraShows`, 2026-12-28): along 32 x 12 directions the oval's weight times
+  the way through the shell, at six times the curtains' mean, before the city's sky and through the air, by the exposure the picture has. Under half a step of the display it is
+  not there: San Francisco and Los Angeles at Kp 4.3, 0.06 steps at most, where the oval's reach alone had it marched and the sky drawn anew every second
+  frame instead of every eighth. At the limit (San Francisco, Kp 4.8 and 4.9, five headings) it adds under 0.1 step, so nothing comes or goes in a turn. It is an upper bound: Nebraska at Kp 3 reads a thousand steps and mostly shows nothing. `state.satellites.composite.aurora` = [in reach, shown, the bound in steps].
 - **The aurora's march in orbit** (`SatelliteSimPhoneAurora.cpp`, `env=SATLIGHTSIM_PHONE_AURORA=`; 0 = the march as it was, 1 = the first step, 2 = both,
   the default): from 40 km up it was 110-170 of an S22's 180-240 ms a frame (2026-12-25).
   1. *The noises come from a picture* (`aurora_tab.comp`, 512 x 416, `cloud_march.comp -DAURORA_TAB`). Three noises of eight hashed gradients a
