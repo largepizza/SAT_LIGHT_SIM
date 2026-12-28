@@ -26,5 +26,6 @@ struct Tile
 constexpr int kClasses = 6;          // motorway, trunk, primary, secondary, tertiary, minor (kRoads' first)
 // tileM = the tile's side (m).
 void build(Tile &out, const std::vector<Line> &lines, float tileM, int tx, int ty, const std::function<float(float, float)> &town);
+void at(const Pt *pt, uint32_t n, float S, float &x, float &y, float &dx, float &dy, float &under);
 bool leftHand(double latDeg, double lonDeg);
 }

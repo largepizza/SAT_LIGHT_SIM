@@ -180,6 +180,37 @@ void cars::build(Tile &out, const std::vector<Line> &lines, float tileM, int tx,
     out.pt.shrink_to_fit(), out.path.shrink_to_fit();
 }
 
+// The place S metres along a run and the way it goes there (dx east, dy north), in units of the tile: the mean over kTurnM to both sides, so
+// a car goes round the map's corners. On the line itself it turned at once at each point, and its lane jumped sideways with it.
+void cars::at(const Pt *pt, uint32_t n, float S, float &x, float &y, float &dx, float &dy, float &under)
+{
+    constexpr float kTurnM = 12.0f;
+    const float R = std::clamp(std::min(S, pt[n - 1].s - S), 0.5f, kTurnM), s0 = S - R, s1 = S + R;
+    const Pt *b = std::upper_bound(pt + 1, pt + n - 1, s0, [](float v, const Pt &q) { return v < q.s; });
+    const auto on = [&](float s) {
+        const Pt &a = b[-1];
+        const float u = (s - a.s) / std::max(b->s - a.s, 1e-3f);
+        return Pt{a.x + (b->x - a.x) * u, a.y + (b->y - a.y) * u, s, a.under + (b->under - a.under) * u};
+    };
+    Pt a = on(s0);
+    const Pt first = a;
+    x = y = under = 0.0f;
+    for (;;)
+    {
+        const bool last = b->s >= s1 || b == pt + n - 1;
+        const Pt e = last ? on(s1) : *b;
+        const float w = (e.s - a.s) / (4.0f * R);
+        x += (a.x + e.x) * w, y += (a.y + e.y) * w;
+        if (S >= a.s && S <= e.s) under = a.under + (e.under - a.under) * (S - a.s) / std::max(e.s - a.s, 1e-3f);
+        a = e;
+        if (last) break;
+        ++b;
+    }
+    dx = a.x - first.x, dy = first.y - a.y;
+    const float l = std::max(std::sqrt(dx * dx + dy * dy), 1e-9f);
+    dx /= l, dy /= l;
+}
+
 #if SAT_TERRAIN_STREAM
 
 // The cars in the picture. After the streets have their tiles.
@@ -231,7 +262,7 @@ void SatelliteSim::recordRoadCars(VkCommandBuffer cmd, VulkanContext &ctx)
             if (ox + p.x0 > rT || oy + p.y0 > rT || ox + p.x1 < -rT || oy + p.y1 < -rT) continue;
             const Flow &f = kFlow[p.cls];
             const bool side = p.cls >= cars::kClasses - 2;
-            const float v0 = p.ramp ? 14.0f : f.v, dens = f.dens * (p.ramp ? 0.3f : 1.0f) * (0.4f + 0.6f * p.town) * (side && (hour > 22.0 || hour < 5.5) ? 0.5f : 1.0f);
+            const float v0 = p.ramp ? 14.0f : f.v, dens = f.dens * (p.ramp ? 0.3f : 1.0f) * (0.4f + 0.6f * p.town), late = side ? 1.0f - 0.5f * (hour > 12.0 ? ss(21.5f, 22.5f, (float)hour) : 1.0f - ss(5.0f, 6.0f, (float)hour)) : 1.0f;
             const cars::Pt *pt = s.cars.pt.data() + p.first;
             const auto end = [&](float at) {
                 return ((p.open & 1) ? 1.0f : ss(0.0f, kEndM, at)) * ((p.open & 2) ? 1.0f : ss(0.0f, kEndM, p.len - at));
@@ -250,7 +281,7 @@ void SatelliteSim::recordRoadCars(VkCommandBuffer cmd, VulkanContext &ctx)
                     for (int64_t g = g0; g <= g1; ++g)
                     {
                         const uint32_t hg = mix32(seed ^ mix32((uint32_t)g));
-                        const float pres = hourly(hour) * (0.3f + 1.4f * unit(hg));
+                        const float pres = hourly(hour) * late * (0.3f + 1.4f * unit(hg));
                         for (int i = 0; i < kGroup; ++i)
                         {
                             const uint32_t h = mix32(hg + (uint32_t)i * 0x9E3779B9u), h1 = mix32(h ^ 0xA5A5u), h2 = mix32(h ^ 0x5A5A5u);
@@ -261,14 +292,12 @@ void SatelliteSim::recordRoadCars(VkCommandBuffer cmd, VulkanContext &ctx)
                             const double at = (t - (((double)g + in) * kGroup - phase) * Ts) * v;
                             if (at < 0.0 || at > p.len) continue;
                             const float S = dir ? p.len - (float)at : (float)at;
-                            const cars::Pt *b = std::upper_bound(pt + 1, pt + p.n - 1, S, [](float x, const cars::Pt &q) { return x < q.s; }), *a = b - 1;
-                            const float u = (S - a->s) / std::max(b->s - a->s, 1e-3f), X = a->x + (b->x - a->x) * u, Y = a->y + (b->y - a->y) * u;
-                            float dx = b->x - a->x, dy = a->y - b->y;                                  // (east, north)
-                            const float l = std::max(std::sqrt(dx * dx + dy * dy), 1e-9f) * (dir ? -1.0f : 1.0f);
-                            dx /= l, dy /= l;
+                            float X, Y, dx, dy, under;
+                            cars::at(pt, p.n, S, X, Y, dx, dy, under);
+                            if (dir) dx = -dx, dy = -dy;
                             const float o = laneOff((int)(unit(mix32(h ^ 0x77u)) * (float)lanes));
                             const float e = (ox + X) * M + dy * o, n = -(oy + Y) * M - dx * o, r = std::sqrt(e * e + n * n);
-                            const float w = with * end(S) * (1.0f - (a->under + (b->under - a->under) * u)) * rim(X) * rim(Y) * (1.0f - ss(0.7f * reach, reach, r)) * born * low * (1.0f - glow);
+                            const float w = with * end(S) * (1.0f - under) * rim(X) * rim(Y) * (1.0f - ss(0.7f * reach, reach, r)) * born * low * (1.0f - glow);
                             if (w > 0.004f && shows(e, n, 40.0f)) add(e, n, dx, dy, v * rate / 45.0f, w, 0.0f);
                         }
                     }

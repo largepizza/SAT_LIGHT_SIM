@@ -505,6 +505,11 @@ Tucson's on the Catalinas), and our own street plan, which matched no real road.
     (groups and gaps), and a car is there while its hash is under the hour's traffic (`hourly`, the hour of the Sun's day, UTC + longitude / 15). So a pause stops them, time
     runs either way, and one time gives one picture. `kFlow` has the densities at the evening's busiest: a motorway's carriageway 14 a km, a side street 0.15 (one
     car in ten minutes or so); between towns 40% of it, on ramps 30%.
+  - *Moving evenly* (2026-12-28; follow single cars over 60 frames 1/30 s apart, a still shows none of it): `road_cars.vert` has no sin or cos in `onGround`. A GPU's
+    sine is off by about 1e-7, and times the Earth's radius that is up to a metre: each light on its own went toward the eye in jerks. A series is good to under a
+    millimetre at this range. `cars::at` places a car at the mean of its road's line over 12 m to both sides, so it goes round the map's corners; on the line itself
+    its heading turned up to 45 degrees in one frame and its lane jumped up to 0.4 m sideways. No clock of their own evens out
+    the frames' times: in Chrome those are off by 0.2-0.5 ms rms, a centimetre of road, and a frame that is really longer has to have the longer step.
   - *At a rate* of 10x a car is a stroke as long as it moves in a frame. From there to 60x the cars give way to the same roads' mean light in stretches of 60 m,
     which stands still.
   - *Ends*: they fade over 35 m at a run's end. A motorway's run ends at the tile's edge: the tiles overlap by 30 m and one's cars fade out where the other's
