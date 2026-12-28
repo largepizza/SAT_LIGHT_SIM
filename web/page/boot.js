@@ -108,11 +108,12 @@ const oneCopy = async () => {
   // hard: it was running or could have; the next visit shows the notes, with Safe start. (Not where the browser cannot run it at
   // all, nor when the device went while nobody looked: a phone takes it from a page in the background.)
   const fail = (m, hard) => { Diag.step('stopped: ' + m); if (hard && !document.hidden) Diag.state('stopped'); say(m, hard); };
-  // A connection that breaks while the app starts: files.js and need() go on trying, and this says so.
-  const late = n => {
+  // A connection that breaks while the app starts: files.js and need() go on trying, and this says so. Later only for a file the picture stands
+  // still for (must: a shader, when the graphics mode is changed).
+  const late = (n, must) => {
+    if (window.Module?.vkwStarted) n = must;
     if (said || !n === !lateWas) return;
     if (!n) { [note.hidden, note.className, note.textContent] = lateWas; lateWas = null; return; }
-    if (window.Module?.vkwStarted) return;
     lateWas = [note.hidden, note.className, note.textContent];
     note.hidden = false, note.className = frames() ? 'over' : '', note.textContent = 'No connection to the server.\nLoading goes on as soon as it is back.';
     console.warn('no connection: waiting for it');

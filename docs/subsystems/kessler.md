@@ -235,7 +235,7 @@ other agents). After the change the fingerprint above is also what Potato shows 
   `tools/harness/scripts/kessler_collision_closeup.satcmd`. Open: in that view the target ring's own sprites bloom into
   large white ellipses around the impact whether the stand-in is drawn or not (present in the report's shot 1), hiding it.
 - **Pool records** (`kessler::PoolRec`, 64-B `GpuKepOrbit` in kesslerBuf from `poolWord0`, satellite indices
-  from `activeSatCount` on; appended to the CPU's `satOrbits` with `poolSlot`, so every index-based path works).
+  from `activeSatCount` on; appended to the CPU's `satOrbits` with `poolSlot()`, so every index-based path works).
   Keplerian with **relative J2**: a child keeps its parent's rates plus the J2 DIFFERENCE between them
   (`recordFromState`), so a cloud spreads around its parent's plane without the roster needing J2 of its own.
   Drag (`decayTime`, Vallado's exponential atmosphere x the storm's heating, `stormDensityGain` 7) sets only the

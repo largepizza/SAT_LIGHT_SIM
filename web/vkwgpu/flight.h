@@ -37,7 +37,7 @@ static constexpr uint32_t kRows = 1024;
 static double g_rows[kRows][4];    // submit, ms, when main() last slept and woke
 static uint32_t g_rowN = 0, g_rowRead = 0;
 // Where the app was in the last frames (vkwWhere, while it records one), and the uploads of each.
-struct Where { int frame = -1; float heightM = 0, speed = 0; uint32_t bakes = 0, uploads = 0; double wall = 0, busy = 0; char at[240] = {}; };   // at: the place, for a test's log only
+struct Where { int frame = -1; float heightM = 0, speed = 0; uint32_t bakes = 0, uploads = 0; double wall = 0, busy = 0; int count[cCounts] = {}; char at[240] = {}; };   // at: the place, for a test's log only
 static Where g_where[16];
 static Where &where(int frame) { Where &w = g_where[frame & 15]; if (w.frame != frame) w = {}, w.frame = frame; return w; }
 static bool on()
@@ -253,6 +253,9 @@ static void tellFrame(int frame)
     char b[1900];
     int k = snprintf(b, sizeof b, "flight: slow frame: %d took %.0f ms, the program's own work %.0f, neither that nor its submits %.0f; ", frame, w.wall, w.busy, std::max(w.wall - w.busy - sum, 0.0));
     k += place(b + k, (int)sizeof b - k, frame);
+    const int *c = w.count;
+    if (c[cModules] | c[cTexts] | c[cGone] | c[cBegun] | c[cDone])
+        k += snprintf(b + k, sizeof b - k, "; shaders: %d made (%d KB), %d read, %d let go; pipelines: %d begun, %d done", c[cModules], c[cModuleKb], c[cTexts], c[cGone], c[cBegun], c[cDone]);
     k += snprintf(b + k, sizeof b - k, "; its %d submits and the last frame's %.0f ms, the longest:", n, sum);
     for (const Flight *t : top)
         if (t && k < (int)sizeof b - 300)
@@ -276,6 +279,8 @@ static void frameEnds()
         tellSlow();
         Where &w = where(g_frame);
         w.wall = was > 0 ? now - was : 0, w.busy = std::max(w.wall - (asleep - slept), 0.0);
+        static int seen[cCounts];
+        for (int i = 0; i < cCounts; ++i) w.count[i] = tally[i] - seen[i], seen[i] = tally[i];
         tellFrame(g_frame - 1);        // (its last submits are back by now)
     }
     was = now, slept = asleep;

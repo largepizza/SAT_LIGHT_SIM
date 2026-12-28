@@ -46,6 +46,7 @@ exports.serve = (build, port = 0, on = {}, address = '127.0.0.1') => new Promise
       return;
     }
     if (url === '/__next' && on.next) return on.next(r);      // the page asks for the next batch
+    if (on.cut && on.cut()) return q.socket.destroy();        // (the network is away: run.js --live)
     let f;
     if (packed) f = path.join(build, path.normalize('/' + (url === '/' ? 'index.html' : url)));
     else if (url === '/' || url === '/index.html') f = path.join(PAGE, 'index.html');

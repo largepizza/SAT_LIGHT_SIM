@@ -225,6 +225,24 @@ settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed ter
 - **A table the shaders read is not kept on the CPU** (occlusion masks: file, map, types, shadow copy were four of them).
 - **Uploads go in pieces**: 4 MB in the app (`VulkanContext::uploadBuffer`), 8 MB in `vkwgpu` (`putBuffer`, `putTexture`), and a
   wait for the card every 16 MB, or the graphics process holds a second copy of everything at once.
+- **The largest block first** (`rosterReserve`): the satellites' list, 150 MB, is taken before the maps are decoded. Taken after them it fitted none
+  of the holes they had left, and the program grew by all of it.
+- **No whole copies while loading**: the roads (43 MB) go from the file to the card 4 MB at a time, the Milky Way is worked out row by row and sent the same way
+  (it was three copies in one go; its bytes are the same, by a hash over all levels).
+- The sample points of the shadows between a satellite's parts (32 MB, 7 more in graphics) and the masks go once the models are loaded: `satOcclusionMode` is 0 on a phone whatever
+  the setting says, `satLobeVisibility` answers "nothing hidden" without them, and the shaders' lobes say they have none.
+- Buffers for what goes to the card: the frame's ring starts at 2 MB (8 on a desktop), its pieces at 1 (4) and go back after 240 frames without use, Kessler's at 2 (16); the interface's
+  start at 12,288 vertices and double when a frame asks for more, up to 65,536 (`UIRenderer::makeBuffers`).
+- The plumes' brick atlas (16 MB) is made with the first plume that has a brick and goes 900 frames after the last; the ice crystals' table (11 MB) is not
+  loaded: only the desktop's clouds and rain read it, and they have an answer without it.
+- **Shader modules are let go** once every pipeline made from them is there (`dropModules`, `vkwgpu/resources.cpp`). While the page holds one, the browser's graphics process
+  keeps its parsed program, in 80 KB blocks: 232 MB of its own memory with them, 47 without (PC Chrome, `--memdetail`; 99 and 45 when the browser had the pipelines on disk). Nothing needs one afterwards: a new pipeline
+  opens its shader's file itself, as before, and one the app still holds open (`Module::open`) or that makes pipelines while drawing (a bias set there) stays.
+  Four go in a frame, not before 10 s without a compile. A slow frame's line in the log says how many were made, read and let go in it (`VKWGPU_KEEP_MODULES=1` keeps them all, to compare).
+- **A satellite's record is 76 bytes, not 104** (`SatOrbit`; 43 MB of the list): the four sines and cosines are worked out at the upload, their one reader,
+  with the same function from the same angles; the two numbers of a record that lives elsewhere (Kessler, launches) share a place.
+- **Launch records go in runs**: a leap of years changes a slot here and there, 16,380 copies of 64 bytes in one submit (245 ms on an S22). Slots up to 33 apart are
+  joined, and what has no room in the stage goes with the commands, 64 KB at a time (`vkCmdUpdateBuffer` from the list last sent).
 - Files: three at a time, 32 MB in flight, dropped from memory a second after they are closed. Dropped means `transfer(0)`
   (`webFiles.free`), for the pieces a download arrives in too: left to the garbage collector, 84 MB of them stayed for minutes.
 - **`v = {}` keeps a vector's memory** (it assigns an empty list): `freeMemory(v)`. The maps' pixels and the 37 MB of masks stayed that way.
@@ -233,7 +251,8 @@ settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed ter
 - The roster and Kessler's world are made once, not twice (`applyConstMitigation` before `buildOrbits`).
 - Models at their full-resolution targets (4x MSAA, 200 MB at 1080x2126, of which 130 are the G-buffer's samples: those only where
   the models are, "The models' G-buffer" below): made when the first model is in view, given back
-  after 10 s without one (`meshIdleS`). A reflector 1.5 pixels wide in the sky counts as one.
+  10 s after the last one drawn is out of view **and** more than 4.5 km away (1.5 x the distance models start at; `meshIdleS`, `meshHeldSat_`): looking away
+  from the ISS and back finds them there. A reflector 1.5 pixels wide in the sky counts as one.
 - `sat_occlusion_heavy.comp` is not built on a phone: the S22's driver fails on it. Its types take the ordinary shader.
 - The launches' first 4,888 batches are built behind the running app, the most urgent first, not during loading.
 - The noise volumes are 96^3, the clouds' weather cube 512: a cloud mode chosen on a phone is coarser. Not tested on one.
@@ -258,11 +277,14 @@ is first heard, 12 to 21 MB, and kept: some 230 MB after six rounds. **A player'
 Between "in use" and "taken" lie 130 to 330 MB: mimalloc takes blocks of 16 MB, twice as large after every eighth. Another 96 MB at most, which nothing has touched, are the browser glue's
 growing ahead (`MEMORY_GROWTH_GEOMETRIC_CAP`). One first block of 512 MB and steps of 32 MB left 855 taken instead of 868: not done.
 
+The same tour on the build of 2026-12-27 before these cuts and after them (PC Chrome as the phone, MB; before -> after): the page's resident memory 1,121 -> 955 in Planetarium and
+1,081 -> 935 in Full, the program in use 756 -> 644 (taken 766 -> 725), graphics 1,080 -> 1,039 and 1,309 -> 1,268, the graphics process's own allocations 99 -> 45. The median frame is the same 33 ms.
+`MIMALLOC_ARENA_RESERVE=0` changes nothing (644 of 725 with and without): not set.
+
 What is left, largest first (graphics, MB): models' targets 201 while one is in view, terrain clipmap 132, screen-sized images ~130,
 satellites' orbits 85, streamed heights 63, pictures 48, visible list 51, model buffers 48, streets 43, roads 41, masks 37.
-In the program: orbits 151, the types' own copies of the models 47, launches' batches 46, the UI's buffers 28. Not done, and what each would take:
-the visible list for as many satellites as can be seen instead of all 1.39 million (60 MB; at most 238,000 were counted from
-orbit, but it must grow without a frame lost), one model definition for types that share a model (47), the clouds' buffers
+In the program: orbits 116, the types' own copies of the models 47, launches' batches 46. Not done, and what each would take:
+the visible list for as many satellites as can be drawn instead of all 1.39 million (it must grow before it is full: no satellite is left out), one model definition for types that share a model (47), the clouds' buffers
 not made in Planetarium (about 55). The next lever is the canvas: at 2/3 of the phone's pixels the
 screen-sized images are 45% (~180 MB less with a model in view), at the price of sharpness.
 
@@ -280,7 +302,8 @@ after 0.5, 1 and 2 s and then every 4 s; what had come of a part is kept, and le
 From the fourth try on it waits until the page is looked at, and up to 10 s for a connection. **While the app starts it never gives up**, nor
 on a file asked for then: the loading screen says "No connection to the server" and goes on when it is back. (An S22's start of 2026-12-25 lost its connection
 for a minute, went on without two maps and showed a black Earth.) Later on, the fourth failure ends it, as an answer of 404 always does: the
-open fails (EIO), the log has `[files] <name> is missing: ...`, and an open 10 s later asks again. Bytes that do not inflate, or too few of
+open fails (EIO), the log has `[files] <name> is missing: ...`, and an open 10 s later asks again. **Except the shaders**: a mode chosen in play opens them then, and the app cannot go on
+without (an EIO ended it with "Cannot open shader"), so they are waited for as at the start, with the same words over the picture (`webMust`, `webLate`). Bytes that do not inflate, or too few of
 them, are fetched anew past the browser's cache, three times. The page's own files (`need`, boot.js) are waited for in the same way.
 
 **Switches in the address** (each works on a desktop): `phone=0|1`, `nobc=1`, `hide=feature,feature`, `limits=name:number,...`,

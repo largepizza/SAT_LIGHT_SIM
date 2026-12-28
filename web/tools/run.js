@@ -5,7 +5,8 @@
 // still named but do not count (for a script that means to fail). A --live run's batches are judged by live.js.
 // Chrome's software adapter is the default: slow, but it leaves the graphics card alone. --gpu uses the real one.
 // (--gpu keeps its browser profile, and so the compiled shaders, from run to run; --cold starts with none.)
-// --live keeps the app open for batches from `node web/tools/live.js` (its address goes to <out>/live.json).
+// --live keeps the app open for batches from `node web/tools/live.js` (its address goes to <out>/live.json). While a file <out>/offline
+// is there, every file the page asks for fails as without a network (batches and logs still pass).
 // --timers (with --gpu) turns on the browser's developer features: GPU times per pass for `perf`, which no visitor's browser has.
 // --free runs the app as a visitor sees it (no harness), for `node web/tools/input.js`.
 // --phone [WxH@density] plays a phone (CSS pixels at 0 degrees; default 360x780@2.75): touch, its name, its sensors
@@ -101,6 +102,7 @@ async function slowCpu(port, rate) {
     log: s => logf.write(s.split('\n').map(l => `${since()} ${l}`).join('\n') + '\n'),
     file: (p, b) => { const f = path.join(opt.out, path.normalize(p).replace(/^(\.\.[\\/])+/, '')); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, b); files++; },
     exit: finish,
+    cut: opt.live && (() => fs.existsSync(path.join(opt.out, 'offline'))),
     inject: opt.probe && fs.readFileSync(path.join(__dirname, 'sound_probe.js'), 'utf8'),
     sent: (url, n) => sent.push([n, since(), url]),
     send: (text, r) => { const id = String(++nBatch).padStart(4, '0'); waiting.set(id, r); queue.push({ id, text }); give(); },

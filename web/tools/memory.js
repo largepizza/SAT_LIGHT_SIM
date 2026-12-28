@@ -4,7 +4,8 @@
 // holds the textures too, and what its shader compiler takes besides.
 const fs = require('fs'), { spawn } = require('child_process');
 const PAGE = `(() => { const M = window.Module || {}; let o = {};
-  if (M.satProgram) { o = JSON.parse(M.webFiles.text(M._vkwMemJson(60))); }
+  if (M.satProgram) { o = JSON.parse(M.webFiles.text(M._vkwMemJson(200))); }
+  if (M._vkwHeapWho && !((window.heapWho = (window.heapWho || 0) + 1) % 8)) o.who = JSON.parse(M.webFiles.text(M._vkwHeapWho()));   // (a measuring build: tools/heap_who.cpp)
   const f = M.webFiles || {};
   o.files = Math.round((f.held ? f.held() : 0) / 1048576); o.js = Math.round((performance.memory?.usedJSHeapSize || 0) / 1048576);
   o.held = [...(f.here || [])].filter(n => n.contents?.length > 2e6).map(n => n.name + ' ' + (n.contents.length / 1048576).toFixed(0) + (n.webOpen ? ' open' : '')).join(', ');

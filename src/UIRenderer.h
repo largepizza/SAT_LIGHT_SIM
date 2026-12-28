@@ -416,8 +416,10 @@ private:
     // ── GPU geometry buffers (persistently mapped host-visible) ───────────
     bool holdDragScroll_  = false;
     bool holdWheelScroll_ = false;
-    static const uint32_t MAX_VERTS;   // 131072; half on a phone (four copies in program memory: web/MOBILE.md, "Memory")
+    static const uint32_t MAX_VERTS;   // 131072; half on a phone, where the buffers grow up to it
     static const uint32_t MAX_INDICES; // MAX_VERTS * 3
+    uint32_t vertCap_ = 0;             // what the buffers below hold now (a phone's grow)
+    void makeBuffers(VulkanContext& ctx, uint32_t verts);
 
     VkBuffer       vertBuf = VK_NULL_HANDLE;
     VmaAllocation vertMem = VK_NULL_HANDLE;
