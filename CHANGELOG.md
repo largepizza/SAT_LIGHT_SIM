@@ -15,6 +15,8 @@
   phone up and it shows what is there. Back closes what is open.
 - **Go to with the gyroscope on** (a phone): the view flies to the satellite and rides beside it, and keeps looking where you hold the
   phone. The satellite is in the middle of the picture when you arrive; turn the phone and you look around from there.
+- **Less memory on a phone** in every mode, with the same picture. A mode chosen while the connection is away waits for it, with a note on
+  the screen; it stopped the app before.
 - **The browser version waits for its connection** instead of starting without a map, and when the browser takes the graphics away from a page in
   the background it starts again by itself, at the same place and time. So it does once when a phone's graphics stop.
 - **Faster beside a satellite and in orbit on a phone**: only the satellites that can come into the picture are worked out. None is left out.
