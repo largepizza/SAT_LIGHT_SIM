@@ -47,6 +47,10 @@ constexpr double kOuterPerZ = 0.4, kOuterMinM = 1.0, kOuterMaxM = 50.0;
 constexpr double kCellsPerS = 0.8;       // the frozen flow's drift (cells / s at speed 1)
 constexpr double kFadeLoPx = 1.5, kFadeHiPx = 3.0;   // the finest octave fades in over these cell sizes ...
 constexpr double kTopLoPx = 48.0, kTopHiPx = 96.0;   // ... and the coarsest out over these
+// On a phone the field is evaluated at the corners of a grid (turb_warp_grid.vert), so its cells start at the grid's scale: 12 of
+// its pixels are 5 of a monitor's to the eye.
+constexpr uint32_t kGridPx = 8;          // == turb_warp_grid.vert kCell
+constexpr double kGridFadeLoPx = 12.0, kGridFadeHiPx = 20.0, kGridTopLoPx = 192.0, kGridTopHiPx = 384.0;
 constexpr float kFieldRms = 0.40f;       // the quintic value noise of uniform [-1, 1] corners: rms per component
 // The pass runs only when the largest displacement on screen (3 sigma) reaches this: below ~0.1 px rms the motion is
 // invisible and the resampling would only cost (~0.27 ms at 1920x1009) and soften the stars a little.
@@ -65,7 +69,8 @@ void SatelliteSim::createTurbWarp(VulkanContext &ctx)
     turbMapped = createMirrored(ctx, sizeof(GpuTurbWarpUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, turbBuf, turbMem, true,
                                 "turbulence warp");
     VkDescriptorSetLayoutBinding bnd[5] = {};
-    bnd[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    turbGrid_ = phone::active();
+    bnd[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT | (turbGrid_ ? VK_SHADER_STAGE_VERTEX_BIT : 0u), nullptr};
     for (int i = 1; i < 5; ++i)
         bnd[i] = {(uint32_t)i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -99,14 +104,14 @@ void SatelliteSim::createTurbWarp(VulkanContext &ctx)
     pli.pSetLayouts = &turbLayout;
     vkCreatePipelineLayout(ctx.device, &pli, nullptr, &turbPipeLayout);
 
-    VkShaderModule vert = ctx.loadShader("shaders/taa_fullscreen.vert.spv");
-    VkShaderModule frag = ctx.loadShader("shaders/turb_warp.frag.spv");
+    VkShaderModule vert = ctx.loadShader(turbGrid_ ? "shaders/turb_warp_grid.vert.spv" : "shaders/taa_fullscreen.vert.spv");
+    VkShaderModule frag = ctx.loadShader(turbGrid_ ? "shaders/turb_warp_grid.frag.spv" : "shaders/turb_warp.frag.spv");
     VkPipelineShaderStageCreateInfo stages[2] = {};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main", nullptr};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main", nullptr};
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    ia.topology = turbGrid_ ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo vps{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     vps.viewportCount = 1;
     vps.scissorCount = 1;
@@ -310,7 +315,9 @@ void SatelliteSim::updateTurbWarp(VulkanContext &ctx)
     // The octaves: the finest whose cell is >= kFadeLoPx at the centre, and five coarser. Each octave's level k is
     // absolute (its cell and seed never change with the zoom: the set slides, fading in at the fine end and out at the
     // coarse end).
-    const double xl = std::log2(kFadeLoPx * pixAng / kThetaBase);
+    const double fadeLo = turbGrid_ ? kGridFadeLoPx : kFadeLoPx, fadeHi = turbGrid_ ? kGridFadeHiPx : kFadeHiPx;
+    const double topLo = turbGrid_ ? kGridTopLoPx : kTopLoPx, topHi = turbGrid_ ? kGridTopHiPx : kTopHiPx;
+    const double xl = std::log2(fadeLo * pixAng / kThetaBase);
     const int kLo = (int)std::ceil(xl);
     turbOctLoPx_ = (float)(kThetaBase * std::exp2((double)kLo) / pixAng);
     static const double kLayerM[3] = {100.0, 300.0, 900.0};
@@ -323,12 +330,12 @@ void SatelliteSim::updateTurbWarp(VulkanContext &ctx)
         double fade = 1.0;
         if (o == 0)
         {
-            const double t = std::clamp((cPx - kFadeLoPx) / (kFadeHiPx - kFadeLoPx), 0.0, 1.0);
+            const double t = std::clamp((cPx - fadeLo) / (fadeHi - fadeLo), 0.0, 1.0);
             fade = t * t * (3.0 - 2.0 * t);
         }
         if (o == kOct - 1)
         {
-            const double t = std::clamp((cPx - kTopLoPx) / (kTopHiPx - kTopLoPx), 0.0, 1.0);
+            const double t = std::clamp((cPx - topLo) / (topHi - topLo), 0.0, 1.0);
             fade = 1.0 - t * t * (3.0 - 2.0 * t);
         }
         const uint32_t kk = (uint32_t)(k + 64);
@@ -357,8 +364,8 @@ void SatelliteSim::updateTurbWarp(VulkanContext &ctx)
     // "cell size", and the angle where the displayed octaves take over from the blur (the middle of the finest's fade).
     const double sz = std::clamp((double)turbCellSize, 0.25, 4.0);
     u->band = glm::vec4((float)std::log2(kApertureM * sz), (float)std::log2(sz),
-                        (float)std::log2(0.5 * (kFadeLoPx + kFadeHiPx) * pixAng), (float)std::max(h0, 0.0));
-    u->outer = glm::vec4((float)kOuterPerZ, (float)kOuterMinM, (float)kOuterMaxM, 0.0f);
+                        (float)std::log2(0.5 * (fadeLo + fadeHi) * pixAng), (float)std::max(h0, 0.0));
+    u->outer = glm::vec4((float)kOuterPerZ, (float)kOuterMinM, (float)kOuterMaxM, 0.3f * pxScale()); // (w: turb_warp_grid.frag's least blur)
     // Near the horizon the jitter is mostly vertical (the old disc jitter's 0.9 / 1.2), isotropic from ~10 deg up
     // (the camera's elevation: uniform over the frame).
     const double hz = std::clamp((eCam - 0.03) / 0.15, 0.0, 1.0);
@@ -409,7 +416,10 @@ void SatelliteSim::recordTurbWarp(VkCommandBuffer cmd, VulkanContext &ctx, VkIma
     vkCmdSetScissor(cmd, 0, 1, &sc);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, turbPipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, turbPipeLayout, 0, 1, &turbSet, 0, nullptr);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
+    if (turbGrid_) // (a strip a row of cells)
+        vkCmdDraw(cmd, 2 * ((ctx.swapExtent.width + kGridPx - 1) / kGridPx + 1), (ctx.swapExtent.height + kGridPx - 1) / kGridPx, 0, 0);
+    else
+        vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
     ++turbFrames_;
 }

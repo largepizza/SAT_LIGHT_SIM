@@ -2434,7 +2434,7 @@ static_assert(offsetof(GpuCloudParams, skyLodScreenH) == 68 && offsetof(GpuCloud
                   offsetof(GpuCloudParams, dbgDisableMask) == 488 && offsetof(GpuCloudParams, skyScreenW) == 524 &&
                   offsetof(GpuCloudParams, terrainShadowStrength) == 640 && offsetof(GpuCloudParams, cityLightsStrength) == 696 &&
                   offsetof(GpuCloudParams, exposureScale) == 708 && offsetof(GpuCloudParams, moonMisc) == 800 && offsetof(GpuCloudParams, cityLod2) == 832 &&
-                  offsetof(GpuCloudParams, mwLook) == 12256 && offsetof(GpuCloudParams, mwLook2) == 12272,
+                  offsetof(GpuCloudParams, moonPole) == 12224 && offsetof(GpuCloudParams, moonPrime) == 12240 && offsetof(GpuCloudParams, mwLook) == 12256 && offsetof(GpuCloudParams, mwLook2) == 12272,
               "sat_sky_phone.frag CloudParamsPhone offsets");
 static_assert(offsetof(GpuCloudParams, surgeInfo) == 11168, "sat_sky_minimal.frag CloudParamsSun.surgeInfo offset");
 
@@ -6602,6 +6602,7 @@ private:
     VkDescriptorSet turbSet = VK_NULL_HANDLE;
     VkPipelineLayout turbPipeLayout = VK_NULL_HANDLE;
     VkPipeline turbPipeline = VK_NULL_HANDLE;
+    bool turbGrid_ = false;         // a phone's: the field at a grid's corners (turb_warp_grid.vert)
     bool turbWarpActive_ = false;   // this frame runs the pass (set in recordDraw, read by wantsPreUiCopy)
     float turbMaxPx_ = 0.0f;        // the largest rms displacement in view this frame (px; harness state)
     float turbAltFade_ = 1.0f;      // 1 under the air, 0 from orbit

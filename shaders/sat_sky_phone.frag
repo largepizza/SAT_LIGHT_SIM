@@ -37,12 +37,14 @@ layout(set = 0, binding = 9, std140) uniform CloudParamsPhone {
     layout(offset = 640)   float terrainShadowStrength;
     layout(offset = 696)   float cityLightsStrength;
     layout(offset = 708)   float exposureScale;
-    layout(offset = 768)   vec4  taaJitter;     // xy = the jitter (pixels), z = the orbit's grade
-    layout(offset = 784)   vec4  moonCenter;    // w = the Moon's drawn angular radius
-    layout(offset = 800)   vec4  moonMisc;      // w = its distance (km)
+    layout(offset = 768)   vec4  taaJitter;     // xy = the jitter (pixels), z = the orbit's grade, w = the Sun's true angular radius
+    layout(offset = 784)   vec4  moonCenter;    // xyz = the Moon from the Earth's centre (ENU, km), w = its drawn angular radius
+    layout(offset = 800)   vec4  moonMisc;      // z > 0.5 = a lunar eclipse is possible, w = its distance (km)
     layout(offset = 816)   vec4  cityLod;       // w = the ground footprint (m a pixel) the night map's texels need
     layout(offset = 832)   vec4  cityLod2;      // x = the streets' share of the light close up
     layout(offset = 11168) vec4  surgeInfo;     // z = the sea's glitter in the Sun, w = the Sun's drawn angular radius (rad)
+    layout(offset = 12224) vec4  moonPole;      // its north pole (ENU), w = the relief's strength
+    layout(offset = 12240) vec4  moonPrime;     // its longitude 0 on the equator
     layout(offset = 12256) vec4  mwLook;        // the band's gain on the ground / above the air, its contrast there
     layout(offset = 12272) vec4  mwLook2;       // y = night vision's share
 } cloud;
@@ -248,9 +250,8 @@ vec3 cityOf(GiMap m, vec4 st, vec2 w, float foot, float upS, vec3 mean)
 }
 #endif
 
-#ifdef PHONE_REFL
 // The light that the display curve turns into d (a colour of the table's sky): d scaled until the curve gives its luminance. The mirror is lit as
-// light and goes through the curve with the rest of the model.
+// light and goes through the curve with the rest of the model; the Moon's light joins the sky's before the curve.
 vec3 unAgX(vec3 d)
 {
     float want = dot(d, kLum);
@@ -262,6 +263,85 @@ vec3 unAgX(vec3 d)
     return d * s;
 }
 
+// ── The Moon ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// sat_sky.frag's body (the same map, IAU frame, Lommel-Seeliger light at Allen's phase law, relief, lunar eclipse) without its cast
+// shadows and the bent rays' colours. It was Potato's face-on photo's code reading this map: all 360 degrees of it pressed into the disc,
+// turned by the celestial pole, and an edge 17% of the radius wide.
+const float kMoonRkm = 1737.4;
+vec2 moonMapUV(vec3 b) { return vec2(atan(b.y, b.x) * (0.5 / PI) + 0.5, 0.5 - asin(clamp(b.z, -1.0, 1.0)) * (1.0 / PI)); }
+
+// The part of a disc of radius a that one of radius b covers, their centres d apart (sat_sky.frag's).
+float moonOverlap(float a, float b, float d)
+{
+    if (d >= a + b) return 0.0;
+    if (d <= abs(b - a)) return min((b * b) / (a * a), 1.0);
+    float c1 = clamp((d * d + a * a - b * b) / (2.0 * d * a), -1.0, 1.0), c2 = clamp((d * d + b * b - a * a) / (2.0 * d * b), -1.0, 1.0);
+    float k  = max((a + b - d) * (d + a - b) * (d - a + b) * (d + a + b), 0.0);
+    return (a * a * acos(c1) + b * b * acos(c2) - 0.5 * sqrt(k)) / (PI * a * a);
+}
+
+// The light (rgb, before the exposure) of the Moon along dir and how much of the pixel (pix rad wide) it covers (a).
+vec4 phoneMoon(vec3 dir, vec3 moonN, vec3 sunN, vec3 light, float h, float pix)
+{
+    float R = max(cloud.moonCenter.w, 1e-5);
+    if (dot(dir, moonN) < cos(R + pix + 0.012)) return vec4(0.0);
+    // The air lifts it and flattens it near the horizon: the ray outside the air points lower by Bennett's angle.
+    float el = degrees(asin(clamp(dir.z, -1.0, 1.0)));
+    if (el > -1.0 && el < 89.0) {
+        float r = radians(1.0 / 60.0) / tan(radians(el + 7.31 / (el + 4.4))) * exp(-h / 8000.0);
+        dir = normalize(dir + (dir * dir.z - vec3(0.0, 0.0, 1.0)) * (max(r, 0.0) / max(length(dir.xy), 1e-3)));
+    }
+    // The place on the disc from the offset beside its axis: 1 - cos^2 would have lost it in a float's rounding.
+    vec3  u   = (dir - moonN * dot(dir, moonN)) / R;
+    float ul  = length(u), cov = clamp((1.0 - ul) * R / pix + 0.5, 0.0, 1.0);
+    if (cov <= 0.0) return vec4(0.0);
+    u *= min(0.999 / max(ul, 1e-6), 1.0);
+    vec3  n   = u - moonN * sqrt(max(1.0 - dot(u, u), 0.0));
+    vec3  mP  = cloud.moonPole.xyz, mX = cloud.moonPrime.xyz, mY = cross(mP, mX);
+    vec3  b   = vec3(dot(n, mX), dot(n, mY), dot(n, mP));
+    vec2  uv  = moonMapUV(b);
+    float mu  = max(dot(n, -moonN), 0.0), H = float(textureSize(moonTex, 0).y);
+    float lod = max(log2(pix / R / max(mu, 0.08) * H / PI), 0.0);
+    vec3  alb = textureLod(moonTex, uv, lod).rgb, nS = n;
+    float relief = cloud.moonPole.w * smoothstep(8.0, 30.0, R / pix);
+    if (relief > 0.0) {
+        float tl = exp2(lod), cLat = sqrt(max(1.0 - b.z * b.z, 0.0)), lon = atan(b.y, b.x);
+        vec2  d  = vec2(0.5, 1.0) * (tl / H);
+        float hE = textureLod(moonTex, uv + vec2(d.x, 0.0), lod).a, hW = textureLod(moonTex, uv - vec2(d.x, 0.0), lod).a;
+        float hN = textureLod(moonTex, uv - vec2(0.0, d.y), lod).a, hS = textureLod(moonTex, uv + vec2(0.0, d.y), lod).a;
+        float k  = relief * H / (2.0 * kMoonRkm * PI * tl);
+        vec3  tE = cos(lon) * mY - sin(lon) * mX, tN = cLat * mP - b.z * (cos(lon) * mX + sin(lon) * mY);
+        n  = normalize(n - tE * ((hE - hW) * k / max(cLat, 0.05)) - tN * ((hN - hS) * k));
+        mu = max(dot(n, -moonN), 0.0);
+    }
+    float mu0  = max(dot(n, sunN), 0.0), ph = min(acos(clamp(-dot(sunN, moonN), -1.0, 1.0)), 3.0), phD = degrees(ph);
+    float phi  = max(1.0 - sin(0.5 * ph) * tan(0.5 * ph) * log(1.0 / tan(max(0.25 * ph, 1e-4))), 0.02);
+    float law  = exp2(-1.3288 * (0.026 * phD + 4.0e-9 * phD * phD * phD * phD));
+    float lit  = 2.0 * mu0 / max(mu0 + mu, 1e-4) * clamp(law / phi, 0.0, 1.5);
+    float full = clamp(law / phi, 0.0, 1.5);                         // (the lit face's level at this phase: what the cap below looks at)
+    vec3  L    = vec3(lit);
+    if (cloud.moonMisc.z > 0.5) {
+        // The Earth in front of the Sun, seen from this place, and the red light its air bends into the umbra.
+        vec3  pM = cloud.moonCenter.xyz + nS * kMoonRkm;
+        float dE = length(pM), sR = cloud.taaJitter.w, aE = asin(min(6446.0 / dE, 1.0));
+        float th = acos(clamp(dot(-pM / dE, normalize(sunN * 1.496e8 - pM)), -1.0, 1.0));
+        float see = 1.0 - moonOverlap(sR, aE, th);
+        vec3  p0 = cloud.moonCenter.xyz;
+        full *= 1.0 - moonOverlap(sR, aE, acos(clamp(dot(-p0 / length(p0), normalize(sunN * 1.496e8 - p0)), -1.0, 1.0)));
+        L = vec3(lit * see) + vec3(1.0, 0.33, 0.12) * (0.025 * (1.0 - see) * mix(1.0, 0.45, smoothstep(aE - sR, 0.3 * aE, th)) * max(dot(n, sunN) + 0.3, 0.0));
+    }
+    L += 0.0004 * mu * (1.0 + dot(sunN, moonN));                     // the Earth's light, most at the new Moon
+    light *= 0.605 * 0.54;
+#ifndef PHONE_REFL
+    // The night's exposure burns a high full Moon to an even white disc. One factor for the whole disc brings its middle grey (0.62 on the
+    // map) down to 1.1 before the display's curve: the seas stay readable. No change at the quarter, by day, or in the umbra.
+    float lvl = full * 0.62 * dot(light, kLum) / 1.1;
+    light *= pow(1.0 + lvl * lvl * lvl * lvl, -0.25);
+#endif
+    return vec4(alb * L * light, cov);
+}
+
+#ifdef PHONE_REFL
 // sat_sky.frag's envStars (the catalogue by the cell of its direction), at the screen's own pixel.
 vec3 starsAt(vec3 e)
 {
@@ -571,9 +651,24 @@ void main()
 #else
         color = sky.rgb + potatoSun(dir, sunN);
 #endif
-        float moonCov;
-        color += potatoMoon(dir, normalize(moonDirENU.xyz), sunN, cloud.moonCenter.w, vec3(enuX.z, enuY.z, enuZ.z), moonCov);
-        if (moonCov > 0.0) alpha = 0.975;
+        // The Moon: its glow, and the disc: its light joins the sky's own in front of it before the display's curve (by day it stands
+        // out by contrast, a thin crescent washes into the blue).
+        vec3  moonN = normalize(moonDirENU.xyz);
+        vec4  moonH = tabHdr(kPotatoHdrMoon);
+        float moonAng = length(dir - moonN);
+        color += vec3(0.92, 0.94, 1.00) * (moonH.w * exp(-moonAng * moonAng / (2.0 * 0.012 * 0.012)));
+        vec4  moonL = phoneMoon(dir, moonN, sunN, moonH.rgb * tabHdr(kPotatoHdrExpo).x, h, pixA * upS);
+        float moonCov = moonL.a;
+        if (moonCov > 0.0) {
+#ifdef PHONE_REFL
+            color += moonL.rgb * moonCov;
+#else
+            // (as what it adds: the sky's own colour stays to the bit where the disc is dark. A round trip through unAgX left a black hole.)
+            vec3 behind = unAgX(color);
+            color += max(skyAgX(behind + moonL.rgb) - skyAgX(behind), vec3(0.0)) * moonCov;
+            alpha = 0.975;
+#endif
+        }
         if (moonCov > 0.5) outDepthCopy = sceneDepthFromDistance(cloud.moonMisc.w * 1000.0);
         // The Milky Way (sat_sky.frag's look; how much of it the sky leaves is the table's).
         if (sky.a > 0.002 && moonCov < 0.5) {
