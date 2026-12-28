@@ -4305,6 +4305,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         phoneList_.set = hashBytes(hashBytes(hashBytes(hashBytes(14695981039346656037ull, satHdr.constEnabled, sizeof(satHdr.constEnabled)), satHdr.constHighlight, sizeof(satHdr.constHighlight)),
                                              &daySuppression, sizeof(daySuppression)), &visThresh, sizeof(visThresh));
         phoneList_.set = hashBytes(phoneList_.set, &satHdr.occExtinctCoeff, sizeof(satHdr.occExtinctCoeff)); // (formations left to their first member: phoneViewHeader)
+        const bool mirrors = phoneView_.water.x > 0.0f; // (from 40 km down at night water mirrors: 5,137 more than were drawn in the first list with those below the picture)
+        phoneList_.set = hashBytes(phoneList_.set, &mirrors, sizeof(mirrors));
         slowH = hashBytes(slowH, &moonSuppression, sizeof(moonSuppression));
         slowH = hashBytes(slowH, &skyGateValid_, sizeof(skyGateValid_)); // the naked-eye gate (sat_flare.comp)
         // (The city glow behind the gate eases to its end over some 40 s before two frames are alike to the last bit: with it a phone's
