@@ -811,6 +811,9 @@ void SatelliteSim::createPhonePlumesNoise(VulkanContext &ctx)
     for (int o = 0; o < 3; ++o)
     {
         const int cells = 6 << o;
+        std::vector<glm::dvec2> at((size_t)cells * cells); // (each cell's point once, not nine times a texel: the frame Full's plumes start in)
+        for (size_t id = 0; id < at.size(); ++id)
+            at[id] = {0.15 + 0.7 * launch::hash01(77 + o, id, 1), 0.15 + 0.7 * launch::hash01(77 + o, id, 2)};
         for (int y = 0; y < N; ++y)
             for (int x = 0; x < N; ++x)
             {
@@ -820,8 +823,8 @@ void SatelliteSim::createPhonePlumesNoise(VulkanContext &ctx)
                     for (int i = -1; i <= 1; ++i)
                     {
                         const int cx = (int)std::floor(u) + i, cy = (int)std::floor(v) + j;
-                        const uint64_t id = (uint64_t)(((cy + cells) % cells) * cells + (cx + cells) % cells);
-                        const double dx = cx + 0.15 + 0.7 * launch::hash01(77 + o, id, 1) - u, dy = cy + 0.15 + 0.7 * launch::hash01(77 + o, id, 2) - v;
+                        const glm::dvec2 &a = at[(size_t)(((cy + cells) % cells) * cells + (cx + cells) % cells)];
+                        const double dx = cx + a.x - u, dy = cy + a.y - v;
                         best = std::min(best, dx * dx + dy * dy);
                     }
                 f[(size_t)y * N + x] += (float)((1.0 - std::min(best * 1.3, 1.0)) * (o == 0 ? 0.55 : o == 1 ? 0.3 : 0.15));

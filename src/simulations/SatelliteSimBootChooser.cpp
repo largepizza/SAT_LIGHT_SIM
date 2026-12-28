@@ -65,11 +65,13 @@ static bool webAsPlayed() { return !harness::active() || std::getenv("SATLIGHTSI
 // web/vkwgpu/resources.cpp; web/page/warm.json has the rounds.
 extern "C" void vkwWarm(int rounds, int most);
 extern "C" int vkwPipelinesLeft(int rounds, double *seconds);
+extern "C" void vkwWarmSoon(int rounds);
 #include <emscripten.h>
 EM_JS(void, web_started, (), { Module.vkwStarted = true; Diag.step('the sky is up'); Diag.state('running'); });
 // The rounds each mode waits for: Potato's (every mode's), Planetarium's, the clouds' and the weather's. Nothing waits for
 // the last round: something else stands in for its shaders until they are there.
 constexpr int kWarmPotato = 1, kWarmPlanetarium = 3, kWarmFull = 7, kWarmBehind = 8, kWarmAll = 15;
+constexpr int kWarmPhone = 16; // the clouds' of a phone; the next three bits the other switches' (PhoneKind)
 static int warmOf(int bootMode) { return bootMode == 0 ? kWarmFull : bootMode == 1 ? kWarmPlanetarium : kWarmPotato; }
 EM_JS(void, web_was_potato, (int is), { try { is ? localStorage.setItem('potato', '1') : localStorage.removeItem('potato'); } catch { /* no storage */ } });
 #endif
@@ -345,6 +347,7 @@ int SatelliteSim::webModeNow() const
 // Every shader of these rounds is there: what nothing waits for is compiled behind the running app.
 void SatelliteSim::webModeReady(int rounds)
 {
+    const bool start = webHold.have == 0;
     webHold.have |= rounds;
     if (rounds != kWarmPotato)
     {
@@ -353,16 +356,18 @@ void SatelliteSim::webModeReady(int rounds)
         vkwWarm(rounds | (hold ? 0 : kWarmBehind), rounds == kWarmFull ? 4 : 2);
         if (hold && webBoot.late == 0.0)
             webBoot.late = steadyNowS();
+        if (hold && start && phoneProtoAny())
+            phoneFull_.from = steadyNowS() + 15.0;
     }
     web_was_potato(rounds == kWarmPotato);
 }
 
 // A phone's models' surroundings are six to ten seconds of compiling (an S22), beside the first frames while the ground
 // arrives. So they begin when it is there, 15 s after the picture at the earliest and 60 s at the latest, and at once
-// when a model is drawn (lit by the plain sky until they are made).
+// when a model is drawn (lit by the plain sky until they are made). What Full adds goes before them (phoneFullTick).
 void SatelliteSim::webLateShaders()
 {
-    if (webBoot.late <= 0.0)
+    if (webBoot.late <= 0.0 || phoneFull_.left > 0)
         return;
     const double t = steadyNowS() - webBoot.late;
     const bool ground = giMissing + giLoading + tsMissing + tsLoading + stMissing + stLoading > 0;
@@ -370,6 +375,53 @@ void SatelliteSim::webLateShaders()
         return;
     webBoot.late = -1.0;
     vkwWarm(kWarmBehind, 2);
+}
+
+// What Full adds, once the mode below it runs: its pipelines are made beside the picture there is, then the effects go on one by one,
+// the clouds first. (All at once they were one frame of 3 s on an S22: nine compiles of 0.5 to 1.7 s, and every shader read in it.)
+// A page that starts with Full saved asks for them 15 s after its picture: no compiling in the first seconds. Chosen later, at once.
+void SatelliteSim::phoneFullTick()
+{
+    PhoneFull &f = phoneFull_;
+    if (!phone::active() || webHold.active)
+        return;
+    const bool on[kPhKinds] = {phoneProtoClouds, phoneProtoPlumes, phoneProtoBeams, phoneProtoWeather};
+    f.wait = std::max(f.wait - 1, 0);
+    if (!phoneProtoAny())
+        f.from = 0.0;
+    const bool ask = steadyNowS() >= f.from;
+    f.left = 0;
+    for (int k = 0; k < kPhKinds; ++k)
+    {
+        const int bit = 1 << k;
+        if (!on[k] || potatoSkyOn())
+        {
+            f.open &= ~bit;
+            continue;
+        }
+        if (!(f.asked & bit) && ask)
+        {
+            f.asked |= bit;
+            vkwWarmSoon(kWarmPhone << k);
+            if (k == kPhPlumes && !phoneProtoClouds) // (the clouds have their own line, phonePages)
+                phoneToast(tx(Txt::PhPlumesLoading), false);
+        }
+        if (f.open & bit)
+            continue;
+        ++f.left;
+        if (f.wait == 0 && (f.asked & bit) && vkwPipelinesLeft(kWarmPhone << k, nullptr) == 0)
+            f.open |= bit, f.wait = 10;
+    }
+}
+
+float SatelliteSim::phoneFullShare(PhoneKind k) const
+{
+    if (!(phoneFull_.asked >> k & 1))
+        return 0.0f;
+    static int most[kPhKinds] = {};
+    const int n = vkwPipelinesLeft(kWarmPhone << k, nullptr);
+    most[k] = std::max(most[k], n);
+    return most[k] ? 1.0f - (float)n / (float)most[k] : 1.0f;
 }
 
 // A mode picked while a lighter one runs (Settings > Display): the lighter one goes on until the last shader is there.

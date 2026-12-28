@@ -5751,6 +5751,18 @@ private:
     // SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams+weather). Potato leaves them as they are and draws none of them.
     // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
     bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false, phoneProtoWeather = false; // (the weather only with the clouds)
+    // A browser makes their pipelines ahead when they are asked for, a few at a time, in this order (web/page/boot.js, the rounds from the fifth
+    // on); until then the old picture runs. phoneOpen: this one may make and draw what it is (one opens every ten frames).
+    enum PhoneKind : int { kPhClouds = 0, kPhPlumes, kPhBeams, kPhWeather, kPhKinds };
+#ifdef __EMSCRIPTEN__
+    struct PhoneFull { int asked = 0, open = 0, wait = 0, left = 0; double from = 0.0; } phoneFull_; // a bit each; frames until the next may open; how many are not open yet; none asked for before (s)
+    bool phoneOpen(PhoneKind k) const { return phoneFull_.open >> k & 1; }
+    void phoneFullTick();
+    float phoneFullShare(PhoneKind k) const; // how much of its compiling is done
+#else
+    static constexpr bool phoneOpen(PhoneKind) { return true; }
+    static constexpr float phoneFullShare(PhoneKind) { return 1.0f; }
+#endif
     int phonePlumeCap = 3;     // (for measuring, in no window) 1 the engines' flames, 2 the launches' trails through a small picture; 0 straight onto the screen
     int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits; 4 every ray where it stands, 8 the march at any height, 16 every ray for a hand's tremor
     float phoneCloudsFarKm = 80.0f; // from this height up a flat layer at every pixel in place of the march (web/MOBILE.md "The clouds from high up")
@@ -5843,6 +5855,7 @@ private:
     float phoneCloudsProgress() const;
     bool phoneCloudsSay_ = false;           // ... and the screen says so
     void phoneCloudsTick(VulkanContext &ctx);
+    void phoneCloudsSets(VulkanContext &ctx);
     void createPhoneClouds(VulkanContext &ctx);
     void createPhoneCloudsDraw(VulkanContext &ctx);
     static VkPipeline phoneOverlay(VulkanContext &ctx, const char *spv, VkPipelineLayout layout, VkBlendFactor dst, const char *vs = "shaders/taa_fullscreen.vert.spv",
@@ -8540,10 +8553,11 @@ private:
     // its engine light are drawn there: none of them reads the plume.
     bool launchPlumesDrawn() const { return (!lightSkyOn() && !cloudlessOn()) || phonePlumesDesktop(); }
     // A phone's own exhaust (SatelliteSimPhonePlumes.cpp), behind its switch: neither the parcels' Gaussians nor the bricks.
-    bool phonePlumesOn() const { return phoneProtoPlumes && phone::active() && cloudlessOn() && !lightSkyOn() && !phonePlumesDesktop() && launchPlumeGain > 0.0f; }
+    bool phonePlumesWanted() const { return phoneProtoPlumes && phone::active() && cloudlessOn() && !lightSkyOn() && !phonePlumesDesktop() && launchPlumeGain > 0.0f; }
+    bool phonePlumesOn() const { return phonePlumesWanted() && phoneOpen(kPhPlumes); }
     static bool phonePlumesDesktop(); // SATLIGHTSIM_PHONE_PLUMES=desktop (a test): the desktop's plumes on a phone's Planetarium
     // How a twilight launch is watched: from further back, for its sunlit exhaust, where one is drawn; else beside the pad.
-    double twilightWatchS() const { return launchPlumesDrawn() || phonePlumesOn() ? kWatchTwilightS : kWatchLiftoffS; }
+    double twilightWatchS() const { return launchPlumesDrawn() || phonePlumesWanted() ? kWatchTwilightS : kWatchLiftoffS; }
     // Both cloud marches knocked out: a graphics mode without clouds (Planetarium, Potato), not the Performance tab's
     // single knockout (32768 alone, which leaves the flat stand-in and the plumes).
     bool cloudlessOn() const { return (debugDisableMask & (32768u | 16384u)) == (32768u | 16384u); }

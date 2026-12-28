@@ -37,6 +37,8 @@ void SatelliteSim::phoneRainTick(VulkanContext &ctx)
     if (!phoneClouds_.made)
         return;
     VkDevice dev = ctx.device;
+    if (!r.made && phoneProtoWeather && !phoneOpen(kPhWeather)) // (its pipelines come with the storms')
+        return;
     if (!r.made)
     {
         VkDescriptorSetLayoutBinding b[7];

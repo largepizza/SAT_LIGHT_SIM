@@ -371,9 +371,9 @@ void SatelliteSim::phoneShaftsTick(VkCommandBuffer cmd, VulkanContext &ctx, bool
         return;
     if (!p.shaftPipe)
     {
-        if (p.shaftWait++ == 0)
+        if (p.shaftWait++ == 0 && !phoneOpen(kPhBeams) && !phoneCloudsSay_)
             phoneToast(tx(Txt::PhProtoBeamsLoad), false);
-        if (p.shaftWait < 4)
+        if (!phoneOpen(kPhBeams))
             return;
         phoneBeamsReady(ctx);
         p.shaftPipe = makePhoneBeamPipe(ctx, "shaders/phone_shafts.vert.spv", "shaders/phone_shafts.frag.spv");

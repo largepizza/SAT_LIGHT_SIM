@@ -329,6 +329,7 @@ const oneCopy = async () => {
     // The satellites' surroundings (SatEnvProbes) come behind the running app: the fourth round, asked for once the ground is there (webLateShaders). Nothing waits for it, but a
     // shader in no round counts as there: its first use holds the frame.
     if (Sat.phone) {
+      const over = '3,0,0,1,0,0,48,1,0,0,7,0,0,0,1,28,';    // (the state of a picture over the screen, up to its blending)
       const env = rounds.slice(1).flat().filter(l => /sat_sky_env|env_probe|sat_sky_refl|mesh_refl_gbuf/.test(l.split(' ')[0]));
       // What only a phone draws with. Left out, these five were compiled inside the first frame of the ground, 1.1-1.3 s on an S22, and a
       // submit of one 567 KB upload stood as long behind them (2026-12-26).
@@ -338,6 +339,18 @@ const oneCopy = async () => {
         'road_cars.vert+road_cars.frag 1500 3,0,0,1,0,0,48,1,0,0,7,0,0,0,1,28,1,1,7,1,3,0,0,1,0');
       rounds = [...rounds.slice(0, 2).map(r => r.filter(l => !/sensor|cloud_(noise|warp)|sat_occlusion|sat_sky_lite|sky_tile/.test(l.split(' ')[0]))), [], env]
         .map(r => r.flatMap(phoneShader));
+      // What Full adds, a round each (SatelliteSim::phoneFullTick): clouds, launch plumes, light beams, weather. Only made when their switch is on.
+      rounds.push(
+        ['cloud_v2_noise_phone.comp 930', 'phone_cloud_map.comp 560', 'phone_cloud_march.comp 440', 'phone_cloud_far.comp 320', 'phone_cloud_resolve.comp 170', 'phone_cloud_lut.comp 120',
+          'phone_cloud_shade.comp 80', 'phone_cloud_occl.comp 80', `taa_fullscreen.vert+phone_cloud_draw.frag 100 ${over}1,1,7,1,6,0,0,1,0`, `taa_fullscreen.vert+phone_cloud_far.frag 120 ${over}1,1,7,1,6,0,0,1,0`],
+        ['phone_plume.vert+phone_plume.frag 130 3,0,0,1,0,0,0,0,0,0,2,40,21,2,1,15,1,1,0,1,1,0,1,15,1,1,0,1,1,0', 'flare_composite.vert+phone_plume_lay.frag 120 3,0,0,1,0,0,48,1,1,0,3,0,0,0,1,28,1,1,15,1,6,0,0,1,0',
+          'flare_composite.vert+phone_plume_lay_small.frag 60 3,0,0,1,0,0,0,0,0,0,2,40,21,2,0,15,0,15', 'flare_composite.vert+phone_over.frag 20 3,0,0,1,0,0,48,1,1,0,3,0,0,0,1,28,1,1,15,1,6,0,0,1,0',
+          'flare_composite.vert+phone_flames_over.frag 20 3,0,0,1,0,0,48,1,1,0,3,0,0,0,1,28,1,1,15,1,6,0,0,1,0',
+          'orbital_fx_tile.vert+orbital_fx_tile.frag 100 4,0,0,1,0,0,0,0,0,0,2,40,40,2,1,15,1,1,0,1,1,0,1,15,1,1,0,1,1,0'],
+        ['phone_shafts.vert+phone_shafts.frag 110 3,0,0,1,0,0,0,0,0,0,1,40,1,1,15,1,1,0,0,1,0'],
+        ['phone_cloud_storm.comp 190', 'phone_cloud_march_storms.comp 400', 'phone_rain_probe.comp 100',
+          `phone_rain.vert+phone_rain.frag 160 ${over.replace('3', '4')}1,1,7,1,7,0,0,1,0`, `taa_fullscreen.vert+phone_storm_flash.frag 50 ${over}1,1,7,1,3,0,0,1,0`,
+          'phone_storm_far.vert+phone_storm_far.frag 50 3,0,0,1,0,0,0,1,0,0,7,0,0,0,1,40,1,1,15,1,6,0,0,6,0', `phone_storm_far.vert+phone_storm_far.frag 50 ${over}1,1,7,1,6,0,0,1,0`]);
     }
     const rank = new Map();
     rounds.forEach((r, i) => r.forEach((l, k) => { const [n, , s] = l.split(' '); rank.set(`${n}|${s || ''}`, 1000 * i + k); }));

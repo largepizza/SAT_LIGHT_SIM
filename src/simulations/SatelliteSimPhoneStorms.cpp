@@ -149,6 +149,8 @@ void SatelliteSim::phoneStormsTick(VulkanContext &ctx)
     }
     if (!s.made)
     {
+        if (!phoneOpen(kPhWeather))
+            return;
         ctx.drainFrames();
         createPhoneStorms(ctx);
     }

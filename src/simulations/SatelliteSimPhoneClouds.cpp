@@ -468,7 +468,20 @@ void SatelliteSim::phoneCloudsTick(VulkanContext &ctx)
         return;
     }
     if (!c.made)
+    {
+        if (!phoneOpen(kPhClouds))
+            return;
         createPhoneClouds(ctx), createPhoneWeather(ctx);
+    }
+}
+
+// After the images that follow the picture's scale (recreateComputeScaledTargets): the sets below name them, and written before, the frame
+// in which a mode or a slider moved the scale drew with the old ones, destroyed.
+void SatelliteSim::phoneCloudsSets(VulkanContext &ctx)
+{
+    PhoneClouds &c = phoneClouds_;
+    if (!c.made || !phoneCloudsWanted())
+        return;
     phoneCloudTargets(ctx);
     phoneStormsTick(ctx);
     phoneRainTick(ctx);
@@ -1042,7 +1055,7 @@ float SatelliteSim::phoneCloudsProgress() const
     if (!phoneCloudsWanted() || phoneCloudsOn())
         return 1.0f;
     if (!c.made || c.left)
-        return 0.05f;
+        return 0.01f + 0.09f * phoneFullShare(kPhClouds);
     const float wx = (float)phoneWx_.at / (float)PhoneWeather::kPieces, piece = c.job >= 0 ? (float)c.piece / (float)mapPieces(c.job) : 0.0f;
     if (c.farOn)
         return 0.1f + 0.3f * wx * (float)c.noiseBound + 0.6f * piece;

@@ -71,6 +71,12 @@ A phone has **Full**, **Planetarium** and **Potato**, on the start screen (`prep
 - **After a loss, Planetarium** (`phoneProtoStart`): a page that starts anew after graphics lost in view, after a visit that died, or as Safe start sets `SATLIGHTSIM_PHONE_PROTO_LOST=1`; what
   was on (the settings, and `proto` in `SATLIGHTSIM_RETURN`) goes off, is saved so, and one line says so, but for whoever then picks Full again or is in Potato. Graphics taken from a hidden page leave all as it was.
 - **Off costs nothing**: no pass, no memory, no shader in the start's warm-up (Full waits for Planetarium's shaders; the rest is made after the start, a word on the screen).
+- **Full's own shaders are made beside the running picture** (`phoneFullTick`, `SatelliteSimBootChooser.cpp`): when it is chosen, or once the mode below it runs where a start has it saved. Each switch
+  has a round of lines in `boot.js` (`warmList`: clouds, plumes, beams, weather; `vkwWarmSoon`): the files are fetched first, then one line a frame is read and handed to the compiler, no more at once than the
+  page compiles anyway. A switch makes and draws nothing until its round is there (`phoneOpen`); one opens every ten frames, clouds first. The clouds' line on the screen counts the round.
+  A page that starts with Full saved asks for them 15 s after its picture, so its first seconds compile nothing; the line on the screen stands from the start. The satellites' surroundings
+  come after them (`webLateShaders`). A pipeline that is in no round is made at its first use, which may hold a frame: a new shader of the four needs its line there (the
+  log's `first use:` with no `pipeline ...` line before it).
 - **The first opening's notice** says on Planetarium and Potato what Full adds (`PhFmtLightMode`).
 - **No desktop mode**: Low to Ultra march the clouds by indirect dispatches. Settings saved with one of them, or a Custom with a clouds' march in it, start in Planetarium (`phoneLightModeOnly`); Settings >
   Performance has no knockouts there. The harness still sets any (`preset Low`; `preset Full` is the phone's), and `SATLIGHTSIM_PHONE` on a PC does too.
@@ -452,7 +458,7 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
 - **"Light beams"** (`phoneProtoBeams`; Planetarium): the beams as shafts of lit air into the half-size composite, over the lines. `phone_shafts.vert/.frag`:
   one quad a shaft, the light the air scatters in closed form (`cloud_v2_beamvol.comp`'s for sites without a box), no loop. At most 24: the 12 brightest for the eye, and
   what is left of the nearest two sites' beams gathered by direction (8 + 4); the same ones light the ground singly, up to 36 pools then (`fillPhonePools`). Beams drawn together have no edge of their own (a hard one showed as a line across the hills in front). A pass and a submit
-  of its own, no target of its own; its one pipeline is made when the switch goes on (a word on the screen first) and goes with it. `phoneBeamCloud()`
+  of its own, no target of its own; its one pipeline is made ahead when the switch goes on ("Three modes") and goes with it. `phoneBeamCloud()`
   (`include/phone_beam_cloud.glsl`) is the one place where clouds are to dim a beam: 1 today. Potato would need the composite and the pools read in `sat_sky_minimal.frag`.
 - **No shadows between a satellite's parts** (`satOcclusionMode` is 0 on a phone, whatever the setting says; its row is hidden): no queue, no pass, no
   shader, no baked masks (75 MB) and no job list (36 MB) in the graphics memory. Over the start view at dusk 11,000 satellites asked for them on the
@@ -1390,7 +1396,7 @@ those march each of up to 256 Gaussians through every pixel, in one long indirec
 - **The pad's cloud by day has its own light** (`plume_brick.comp`'s): grey droplets, not the ice's colours (olive), nothing given back (blue holes), the sunlit ground's light, the sky's, and a Sun's shadow that
   ends at an optical depth of 2, for one sees its skin. The factors are fitted to the PC's pictures at 14, 40 and 100 s, each over its own exposure. The jets leave six at a time, each its own way: every second one is one side of the cloud, so another half is taken each time.
 - **A submit for each of the three pictures** (`phoneSkyCut` before, between and after), one direct draw in each. Any number not finite in the list: no draw that frame.
-- **Off**: no pass, no memory, not in the warm-up lists. On: the shaders start then, "Loading the launch plumes" until they are there. Switched off, all is freed (`recordPhonePlumes`).
+- **Off**: no pass, no memory, not in the warm-up lists. On: the shaders are made ahead ("Three modes"), "Loading the launch plumes" until they are there. Switched off, all is freed (`recordPhonePlumes`).
 - `state.satellites.plumes`: pieces, screens covered, each launch's share, `plan_ms`. `SATLIGHTSIM_PHONE_PLUMES=desktop` draws the desktop's plumes on a phone's Planetarium instead (a test; they need the
   volumetric clouds for the trail in the lower air).
 - **Cost** (native phone build, 2340x1080, 3070 Ti; whole frame, on less off, two pairs each): 0.12 / 0.14 ms a twilight launch from orbit, 0.20 / 0.12 the bell from 100 km, 0.17 / 0.16 a day launch at 5 km, at the pad by day 0.02 - 0.05 at 14 s, 0.10 / 0.11 at 40 s, 0.13 / 0.14 at 100 s, 0.09 / 0.10 by day
