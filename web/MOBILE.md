@@ -573,6 +573,12 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   infinitely far: far off, it keeps the picture's old clouds, a row of dashes behind each in a fast dive or climb. Past the Earth's edge and more than
   25 km up (the highest storm drawn: 15 km) nothing of the past picture is kept.
   New sky at the edge of a turn starts from the mean of the rays round it.
+- **Its light** goes by the desktop's own terms, not by a darkening of the phone's. What the cloud behind a point throws back goes by the depth behind it, so a foot gets little. The sky's light falls with the
+  cloud that stands over a point up to its head, not with the thin density at an edge: the hollows between heads are darker than the heads. A lobe in the light says little about a way out far longer than its step. A sheet under a low Sun lies in
+  its own shadow past the map's reach, and what is under a sheet gets its shadow and its scattered light. The Sun's colour is the one at the cloud's height, and it sets by a cloud's own horizon: rows 6 and 7 of the light's table
+  (`phone_cloud_lut.comp`, `sunAt`) hold it at 300 m and 1.5 km, so a deck still has it at -1 degree.
+- **The shadow on the ground is joined by the ground's distance**, the cloud beside it by its own (two places in the past picture, only beside a cloud): with one place for both the shadow went along with the cloud, grey bars at the end of a fast dive.
+- **A sheet fades over 900 m of height beside it**: a level view just next to one looks through hundreds of km of it, a pale veil with a bright line at the horizon for one frame of a climb.
 - **What they hide**: `phone_cloud_occl.comp` writes the two images every point of light already reads (`cloudMarchTargetA`'s alpha and `B`), so stars, satellites,
   Moon, Sun and glare fade without a change of theirs. `phoneCloudAbove(p)` answers for anything else (the beams).
 - **One map a ray from far** (footprint over 800 m): a map drawn anew at each step would take cloud from either of the two maps that mix there. Near by
