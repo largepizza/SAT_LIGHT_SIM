@@ -3853,6 +3853,11 @@ private:
     VkBuffer brickBuf = VK_NULL_HANDLE;
     VmaAllocation brickMem = VK_NULL_HANDLE;
     void *brickMapped = nullptr;
+    bool brickAtlasFull = false;   // else 1x1x1 stand-ins: a phone's until a plume has a brick, and 900 frames after the last
+    uint32_t brickIdleFrames = 0;
+    void makePlumeBrickAtlas(VulkanContext &ctx, bool full);
+    void swapPlumeBrickAtlas(VulkanContext &ctx, bool full);
+    void destroyPlumeBrickAtlas(VkDevice dev);
     VkImage brickVolImg = VK_NULL_HANDLE, brickLImg = VK_NULL_HANDLE, brickTImg = VK_NULL_HANDLE;
     VmaAllocation brickVolMem = VK_NULL_HANDLE, brickLMem = VK_NULL_HANDLE, brickTMem = VK_NULL_HANDLE;
     VkImageView brickVolView = VK_NULL_HANDLE, brickLView = VK_NULL_HANDLE, brickTView = VK_NULL_HANDLE;
@@ -5220,7 +5225,7 @@ private:
     struct WxMapCyc { float x, y; uint64_t id; };
     std::vector<WxMapCyc> wxMapCycs;
     int wxMapHover = -1;
-    static const VkDeviceSize kStageBytes; // 16 MB; 4 on a phone
+    static const VkDeviceSize kStageBytes; // 16 MB; 2 on a phone
     uint32_t kPoolCap = phone::active() ? 64 : 16384; // records the GPU buffers hold (a phone: none ever comes)
     // Satellite indices: [0, activeSatCount) the roster, then kLaunchCap launch records (trains raising, retirees
     // deorbiting: SatelliteSimLaunches.cpp), then the Kessler pool from poolIdx0(). kesslerBuf's words: the roster's
