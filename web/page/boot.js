@@ -324,14 +324,16 @@ const oneCopy = async () => {
     let rounds = JSON.parse(textures < 23 ? text.replace(/_clip(?=\.(comp|frag))/g, '') : text);
     // A phone compiles ahead what its two modes draw with: no clouds, no photo mode (they wait until they are asked for),
     // nor the shader an Adreno refuses (SatelliteSim.cpp, occHeavyPipeline).
-    // The satellites' surroundings (SatEnvProbes) come behind the running app: the fourth round. Nothing waits for it, but a
+    // The satellites' surroundings (SatEnvProbes) come behind the running app: the fourth round, asked for once the ground is there (webLateShaders). Nothing waits for it, but a
     // shader in no round counts as there: its first use holds the frame.
     if (Sat.phone) {
       const env = rounds.slice(1).flat().filter(l => /sat_sky_env|env_probe|sat_sky_refl|mesh_refl_gbuf/.test(l.split(' ')[0]));
       // What only a phone draws with. Left out, these five were compiled inside the first frame of the ground, 1.1-1.3 s on an S22, and a
       // submit of one 567 KB upload stood as long behind them (2026-12-26).
       rounds[0].push('phone_list_tail.comp 60', 'flare_blur_two.comp 60', 'flare_blur_two_down.comp 60', 'beam_lines.vert+beam_lines.frag 100 3,0,0,1,0,0,0,0,0,0,1,40,1,1,15,1,1,0,0,1,0');
-      rounds[1].push('sky_taa_fast.comp 170', 'taa_fullscreen.vert+taa_restore_colour.frag 60 3,0,0,1,0,0,48,1,1,1,7,0,0,0,1,28,1,0,15');
+      rounds[1].push('sky_taa_fast.comp 170', 'taa_fullscreen.vert+taa_restore_colour.frag 60 3,0,0,1,0,0,48,1,1,1,7,0,0,0,1,28,1,0,15',
+        // (the cars' lamps: compiled at their first use they stood 1.3-5 s beside the first frames of a street, an S22 2026-12-27)
+        'road_cars.vert+road_cars.frag 1500 3,0,0,1,0,0,48,1,0,0,7,0,0,0,1,28,1,1,7,1,3,0,0,1,0');
       rounds = [...rounds.slice(0, 2).map(r => r.filter(l => !/sensor|cloud_(noise|warp)|sat_occlusion|sat_sky_lite|sky_tile/.test(l.split(' ')[0]))), [], env]
         .map(r => r.flatMap(phoneShader));
     }

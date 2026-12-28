@@ -12372,8 +12372,9 @@ private:
     // The browser compiles every shader itself, up to 40 s for one: behind the loading screen, or behind a lighter mode.
     void webWarmStart(VulkanContext &ctx);
     bool bootWait(std::string &line, float &done) override;
-    struct WebBoot { bool behind = false; double t0 = 0.0; float done = 0.0f; } webBoot;
+    struct WebBoot { bool behind = false; double t0 = 0.0, late = 0.0; float done = 0.0f; } webBoot;
     void webModeReady(int rounds);
+    void webLateShaders();
     void webHoldMode(VulkanContext &ctx);
     struct WebHold
     {

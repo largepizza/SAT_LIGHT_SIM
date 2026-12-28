@@ -346,14 +346,34 @@ void SatelliteSim::webModeReady(int rounds)
 {
     webHold.have |= rounds;
     if (rounds != kWarmPotato)
-        vkwWarm(rounds | kWarmBehind, rounds == kWarmFull ? 4 : 2);
+    {
+        vkwWarm(rounds | (phone::active() ? 0 : kWarmBehind), rounds == kWarmFull ? 4 : 2);
+        if (phone::active() && webBoot.late == 0.0)
+            webBoot.late = steadyNowS();
+    }
     web_was_potato(rounds == kWarmPotato);
+}
+
+// A phone's models' surroundings are six to ten seconds of compiling (an S22), beside the first frames while the ground
+// arrives. So they begin when it is there, 15 s after the picture at the earliest and 60 s at the latest, and at once
+// when a model is drawn (lit by the plain sky until they are made).
+void SatelliteSim::webLateShaders()
+{
+    if (webBoot.late <= 0.0)
+        return;
+    const double t = steadyNowS() - webBoot.late;
+    const bool ground = giMissing + giLoading + tsMissing + tsLoading + stMissing + stLoading > 0;
+    if (meshDrawn.empty() && t < 60.0 && (t < 15.0 || ground))
+        return;
+    webBoot.late = -1.0;
+    vkwWarm(kWarmBehind, 2);
 }
 
 // A mode picked while a lighter one runs (Settings > Display): the lighter one goes on until the last shader is there.
 // Where the device is good for the heavier one they have been compiling, a few at a time, since the lighter one started.
 void SatelliteSim::webHoldMode(VulkanContext &ctx)
 {
+    webLateShaders();
     if ((webHold.have & kWarmFull) == kWarmFull || !webAsPlayed())
         return;
     float *const fields[] = {&renderScale, &cloudCoverage, &cv2MaxIters, &cv2LightSteps, &cv2StepGrowth, &viewSamplesMin,
