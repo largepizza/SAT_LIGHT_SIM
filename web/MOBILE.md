@@ -71,6 +71,12 @@ A phone has **Full**, **Planetarium** and **Potato**, on the start screen (`prep
 - **After a loss, Planetarium** (`phoneProtoStart`): a page that starts anew after graphics lost in view, after a visit that died, or as Safe start sets `SATLIGHTSIM_PHONE_PROTO_LOST=1`; what
   was on (the settings, and `proto` in `SATLIGHTSIM_RETURN`) goes off, is saved so, and one line says so, but for whoever then picks Full again or is in Potato. Graphics taken from a hidden page leave all as it was.
 - **Off costs nothing**: no pass, no memory, no shader in the start's warm-up (Full waits for Planetarium's shaders; the rest is made after the start, a word on the screen).
+- **Full's own shaders are made beside the running picture** (`phoneFullTick`, `SatelliteSimBootChooser.cpp`): when it is chosen, or once the mode below it runs where a start has it saved. Each switch
+  has a round of lines in `boot.js` (`warmList`: clouds, plumes, beams, weather; `vkwWarmSoon`): the files are fetched first, then one line a frame is read and handed to the compiler, no more at once than the
+  page compiles anyway. A switch makes and draws nothing until its round is there (`phoneOpen`); one opens every ten frames, clouds first. The clouds' line on the screen counts the round.
+  A page that starts with Full saved asks for them 15 s after its picture, so its first seconds compile nothing; the line on the screen stands from the start. The satellites' surroundings
+  come after them (`webLateShaders`). A pipeline that is in no round is made at its first use, which may hold a frame: a new shader of the four needs its line there (the
+  log's `first use:` with no `pipeline ...` line before it).
 - **The first opening's notice** says on Planetarium and Potato what Full adds (`PhFmtLightMode`).
 - **No desktop mode**: Low to Ultra march the clouds by indirect dispatches. Settings saved with one of them, or a Custom with a clouds' march in it, start in Planetarium (`phoneLightModeOnly`); Settings >
   Performance has no knockouts there. The harness still sets any (`preset Low`; `preset Full` is the phone's), and `SATLIGHTSIM_PHONE` on a PC does too.
@@ -220,6 +226,13 @@ settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed ter
   a device with neither the small `.jpg` ones. The ASTC set needs `pip install astc-encoder-py archspec`; without it `pack.py` stops (`--test`
   packs all the same). Streamed pictures of the ground are packed while running, BC7
   where there is BC, else ASTC (`SatelliteSimGroundImagery.cpp`: `giBc7`, `astcBlock`).
+- **Who counts in a map's full size there** (a shader with a fixed level or a texel's size written as a number reads a phone's map one level, twice as wide, too coarse). Only the weather's cloud picture is measured,
+  the rest is read from the code, not measured, and left as it is:
+  - the weather bake: the cloud picture lacks two levels, and `weatherEvoPC` counts them (one number for the shader's three maps: water and elevation, which lack one, are read one too fine);
+  - the city light under the clouds (`phone_cloud_map.comp`): by `textureSize`;
+  - too coarse: the Earth in rough mirrors (`earth_env.glsl`, 4,900 m a texel), planet discs close up (`planet_disc.frag`, 1024 x 512), the height of the relief (`tdDemAt`, level 3 of the elevation: over 43 km, not 21), the
+    big sky's fixed levels (`sat_sky.frag`, which a phone's Planetarium does not draw). These are the desktop's shaders: to be put right from the C++ side or in a phone's variant;
+  - right: the phone's sky (day, night, Milky Way), the terrain's slopes, the water map's scale, the CPU's reads (sizes from the files), the Moon.
 - **Reserving is using** in wasm: no memory is only address space. A `reserve()` for the worst case is a leak here (Kessler's
   5 million pieces were 560 MB). `satOrbits`, the pool and the staging buffers grow by what is asked for.
 - **A table the shaders read is not kept on the CPU** (occlusion masks: file, map, types, shadow copy were four of them).
@@ -447,7 +460,7 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
 - **"Light beams"** (`phoneProtoBeams`; Planetarium): the beams as shafts of lit air into the half-size composite, over the lines. `phone_shafts.vert/.frag`:
   one quad a shaft, the light the air scatters in closed form (`cloud_v2_beamvol.comp`'s for sites without a box), no loop. At most 24: the 12 brightest for the eye, and
   what is left of the nearest two sites' beams gathered by direction (8 + 4); the same ones light the ground singly, up to 36 pools then (`fillPhonePools`). Beams drawn together have no edge of their own (a hard one showed as a line across the hills in front). A pass and a submit
-  of its own, no target of its own; its one pipeline is made when the switch goes on (a word on the screen first) and goes with it. `phoneBeamCloud()`
+  of its own, no target of its own; its one pipeline is made ahead when the switch goes on ("Three modes") and goes with it. `phoneBeamCloud()`
   (`include/phone_beam_cloud.glsl`) is the one place where clouds are to dim a beam: 1 today. Potato would need the composite and the pools read in `sat_sky_minimal.frag`.
 - **No shadows between a satellite's parts** (`satOcclusionMode` is 0 on a phone, whatever the setting says; its row is hidden): no queue, no pass, no
   shader, no baked masks (75 MB) and no job list (36 MB) in the graphics memory. Over the start view at dusk 11,000 satellites asked for them on the
@@ -576,15 +589,23 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   weather: they stand still in the clouds. A piece is 32 rows of a level, 8 of the two coarsest (`mapRows`: whole eighths of those took an S22 38 ms). At most one piece (two while a map is missing or long out of date) or one light pass (`phone_cloud_shade.comp`: what comes through toward the
   Sun at four heights of each column) a frame, in a submit of its own. A level is baked into a spare layer when the eye has moved by
   7.5% of its window or the weather has aged, and **fades in over 0.2 s by dither** (`pcl.fade`): swapped at once it jumps at 60x. Neighbouring
-  levels mix over the outer 40% of a window; every level cuts the cover at one edge (`subPix` 0) or the border shows from orbit. The two coarsest (texels of 8 and 32 km) read four places a texel at a footprint of
-  1 km and keep the margin that gives their share of cover (`pclShare` backwards): one place, or a coarser footprint, lost broken decks past 500 km.
+  levels mix over the outer 40% of a window; the two finest cut the cover at one edge (`subPix` 0) and leave a pixel its share of it (`pclShare`). From 2 km a texel on, the levels the view from orbit reads, a texel keeps the share the desktop's far layer has there (`gCv2FarOwn`, its own
+  coverage bias, edge and width; written as the margin that gives it, `pclShare` backwards). With the fine levels' cut the hollows between the cells were open, and thick decks from 1,000 km were speckled all over. The two coarsest (texels of 8 and 32 km) take the mean of four places at a footprint of
+  1 km: one place, or a coarser footprint, lost broken decks past 500 km.
+- **What such a texel is too coarse for goes out of it and comes back at the pixel** (`phone_cloud_noise.glsl`: the column's own noises between the texel's footprint and the pixel's, weighted by how narrow the share's edge is
+  there, `ownPut`: a flat deck's three times a cumulus field's). The share is kept past 0 and 1 (-6..6): cut off at them, the noises that came back speckled clear sea and tore solid decks. Offline, over the real noises and a simplified column, the pixels' share goes
+  with the desktop's at r 0.97 - 0.99 (0.79 - 0.93 where next to nothing stands) with its mean and spread, against 0.7 - 0.95 cut off and with the noises left in the texel.
 - **The weather map** is a cube of its own, 1024 a face (`phoneWx_`, 32 MB), made and given back with the clouds; the small one stays for the haze. Its level 0 is the
   desktop's level 1 in every number (`gWxLod`): the bake looks round each texel at a distance of texels, and at 512 an overcast sky of the desktop's was
-  scattered cumulus. It (`recordWeatherEvolution`) is baked for a phone a quarter of a face a frame at most and no more often than a minute of sim time,
+  scattered cumulus. The cloud picture it is made from is 2048 wide on a phone's page, not 8192 (web/tools/phone_maps.py), and `weatherEvoPC` counts the missing levels (`earthCloudsMips`): read as if it
+  were the full one, broken cloud had no variance left, became closed decks, and open sea lay under a smooth veil. With them counted, 2048 gives the full map's pictures (correlation 0.99 and up). It (`recordWeatherEvolution`) is baked for a phone a quarter of a face a frame at most and no more often than a minute of sim time,
   whatever the clock's speed. After a jump all six faces, four pieces a frame (`PhoneWeather::kPiecesAFrame`, a submit each,
-  some 5 ms on an S22) over six frames, and the clouds' maps wait for them; at once they took it 90 ms a frame. A map made before that is made again (`phoneWx_.rev`).
+  some 5 ms on an S22) over six frames, more of them on a slow phone without a cloud yet (two fifths of its frame), and the clouds' maps wait for them; at once they took it 90 ms a frame. A map made before that is made again (`phoneWx_.rev`).
+  After a jump the bake waits for the storms of the new time (a worker's index, 115 ms on an S22) and is begun again if they come later still.
 - **A sixth level holds the whole globe** (`kWhole`, 50 km a texel, the window as wide as Lambert's disc): made first after a jump high up, else when nothing is due, made again
   only for its age. So there is a cloud wherever the eye gets to before the other maps do. 4 MB.
+- **From nothing** the work goes by time and not by frames: the weather map from the first frame on; one rough level of each of the two noises (32^3, `kRough`, and the levels over it) in one frame; with those the globe's map
+  alone, and the clouds are shown; then the noises in full (256 pieces, by the frame's time), and every map made with the rough ones again. At four frames a second the globe has its clouds after 2 s. Near the ground the full noises come first: no map is of use there before.
 - **In flight** (boost: 2.5 heights a second sideways, 2 up or down; 5 to 6 frames a second on an S22 with models in view) no map is thrown away: each stays in use for the places it
   holds until its successor has faded in, and where none of the finer ones is, the coarser one stands (`pclFind`; `maps()` in the flat layer mixes them by how far each is there). Maps are baked for where
   the eye will be when they are ready (`ahead`, from `vel`); a level the eye would have left by then is not begun (`outrun`), and one under way is dropped for that, or when a dive has made finer ones due.
@@ -612,11 +633,19 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   march takes the same quarter, but the resolve has a path of its own (`stands()`): a texel changes by its own rays only, one in 16 frames, a running mean of at last eleven,
   and never by its neighbours' mean, so nothing shows which were marched. The mean is some 160 frames long, and near clouds blow half a texel a frame:
   each frame the past is read where the wind had it (`blown`, the same wind as `slide()` and the noises' anchors) with a sharp filter (`past()`;
-  a bilinear read each frame blurs). Any larger motion of the view, a hand holding the phone with the gyro on too, or a faster clock takes every ray, as before.
+  a bilinear read each frame blurs). Any larger motion of the view or a faster clock takes every ray, as before.
+- **A hand's tremor counts as standing**: a view that turns by at most 0.9 march texels between two frames with the eye in its place (`c.sway`) keeps the quarter and the resolve's path of its own;
+  each texel's past is read where the view had it (`pcl.fade.w`: the sway in texels of the joined picture, 0 at rest) with the same sharp filter. `phone.clouds_motion` 16 takes every ray there, to compare.
 - **The frames joined** (`phone_cloud_resolve.comp`): the past picture at the place its cloud had, by the cloud's distance, kept within the new samples' range. A clear ray is taken where it ends (the ground), not as
   infinitely far: far off, it keeps the picture's old clouds, a row of dashes behind each in a fast dive or climb. Past the Earth's edge and more than
   25 km up (the highest storm drawn: 15 km) nothing of the past picture is kept.
   New sky at the edge of a turn starts from the mean of the rays round it.
+- **Its light** goes by the desktop's own terms, not by a darkening of the phone's. What the cloud behind a point throws back goes by the depth behind it, so a foot gets little. The sky's light falls with the
+  cloud that stands over a point up to its head, not with the thin density at an edge: the hollows between heads are darker than the heads. A lobe in the light says little about a way out far longer than its step. A sheet under a low Sun lies in
+  its own shadow past the map's reach, and what is under a sheet gets its shadow and its scattered light. The Sun's colour is the one at the cloud's height, and it sets by a cloud's own horizon: rows 6 and 7 of the light's table
+  (`phone_cloud_lut.comp`, `sunAt`) hold it at 300 m and 1.5 km, so a deck still has it at -1 degree.
+- **The shadow on the ground is joined by the ground's distance**, the cloud beside it by its own (two places in the past picture, only beside a cloud): with one place for both the shadow went along with the cloud, grey bars at the end of a fast dive.
+- **A sheet fades over 900 m of height beside it**: a level view just next to one looks through hundreds of km of it, a pale veil with a bright line at the horizon for one frame of a climb.
 - **What they hide**: `phone_cloud_occl.comp` writes the two images every point of light already reads (`cloudMarchTargetA`'s alpha and `B`), so stars, satellites,
   Moon, Sun and glare fade without a change of theirs. `phoneCloudAbove(p)` answers for anything else (the beams).
 - **One map a ray from far** (footprint over 800 m): a map drawn anew at each step would take cloud from either of the two maps that mix there. Near by
@@ -647,7 +676,7 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   as sharp in a turn as at rest. From orbit the march's picture (two fifths of the
   screen, a cell of each texel a frame) never came to rest under a view that moves with a satellite.
 - **The same clouds**: the same maps (`pclFind`'s levels, mixed instead of dithered: there is no mean over frames). What a texel is too coarse for comes from the noises the maps were made
-  with, at the pixel's footprint less at the texel's (`noises()`: the cells, the imagery's morphology, that four times as fine; each only where the texel does not hold it), and the
+  with, at the pixel's footprint less at the texel's (`phone_cloud_noise.glsl`: the cells, the imagery's morphology, that four times as fine; each only where the texel does not hold it), and the
   lobes while a pixel is under 900 m. The finest level is picked for a texel of this picture, not of the march.
 - **Its light**: the march's on a slab with two samples, the margin a little way toward the Sun for the relief, the map's light for the shadow on the ground, the air by the same tables. The Sun on the high sheet and the anvils
   goes over some 150 km at dusk (`sunHigh`; the light table ends it within 50 km, a straight edge from orbit). An anvil is as thick and as bright as its place asks (a quarter as thick at its edge, and a thin veil scatters little of its light many times): with one thickness and one share it lay as an orange pattern over 400 km of sea.
@@ -659,10 +688,20 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **Then no march, no joining and no storm rays run**; what hides the points of light (`cloudMarchTargetA` / `B`) is wiped once: a rocket under a cloud is seen through it from up here.
 - **The storms** (`phone_storm_far.vert` / `.frag`): 68 rectangles in one draw, always, those without a storm outside the picture: the shadows of 16 towers and 16 anvils, the towers (a walk of at
   most 18 turns in the solid of `phone_storms.glsl` and five halvings at its face: without them the picture shows the steps), the anvils (a sheet), four flashes.
+- **Open: storms from high up are white capsules, a cluster a stack of discs.** Rounded, bulged heads, towers melted into one body and a shield five times as thick were made (27d8ad9d, a3bc8012) and taken out: storms had slits with the
+  sea in them from 82 - 150 km, large in a phone's narrow picture. Over a rounded head the margin is that to a side far below, and the walk creeps until its turns ran out. By a model of the walk over one tower 33 - 43% of the rays that
+  should hit at 20 - 30 degrees were lost, and at most 4% over the flat head it has now. A step by the height over the round of the head (24 turns, 1% or less in the model) closed them in six of seven views in Chrome; looking south
+  from 90 km (17.6 N, 112.65 W, 22:30 UTC) a slit stayed behind the front tower, its cause not found. The melting has not been tried on that walk.
 - Every layer fades over its last rows before its edge against the sky: a row one texel deep is a dotted line there.
-- The far decks are smoother than the desktop's: from 500 km their pixels are finer than the third and fourth level's texels, and the noises put back only part of the breaks.
 - A 3070 Ti, native, 1947 x 1072, the whole frame, ms: off / made every frame / kept / the march with every ray / with a quarter. 100 km 0.21 / 0.31 / 0.24 / 0.38 / 0.33; 500 km 0.27 / 0.37 / 0.31 / 0.38 / 0.31;
   2,000 km 0.31 / 0.39 / 0.34 / 0.45 / 0.35. Over storms, made every frame / the march with every ray: 100 km 0.48 / 0.57, 300 km 0.49 / 0.53.
+- **Open against the desktop, from high up** (covered share of the picture, phone / desktop, 3070 Ti, at noon): 200 km 0.81 / 0.90, 400 km 0.51 / 0.38 and 0.49 / 0.44, 600 km 0.41 / 0.49, 980 km 0.36 / 0.33, 1,500 km 0.25 / 0.27.
+  The 2 km level is made at a footprint of 819 m. At 400 m the low clouds are the desktop's in both views from 400 km (0.38 in the first), but the 200 km view falls to 0.67 and 600 km to 0.37: one footprint
+  does not fit them all. The desktop itself covers 0.90 of that sea from 200 km and 0.38 from 400 km.
+- **Missing: a young storm's closed white field.** The second view from 400 km (13.2 N, 112.65 W, 22:30 UTC) has one on the desktop, over the same small low clouds the phone shows. It is not the low deck; most likely it is the
+  shield's plate (`cv2ShieldPlateA`), which recedes with the shield's age (gone at 0.6) and which a phone does not draw at any age. Not tried.
+- **Open on a storm seen from beside it** (`phone_cloud_storm.comp`): its sunlit side is grey with white outlines where the desktop's is white. Counting the bulk toward the light from the place itself, not from the solid's edge, and
+  weaker lobes in its way made the white areas as large as the desktop's (a quarter of the tower), but left the outlines.
 - `phone.clouds_motion` 8 keeps the march at any height, to compare.
 
 ## The storms (`phoneProtoWeather`, only with the clouds)
@@ -1389,7 +1428,7 @@ those march each of up to 256 Gaussians through every pixel, in one long indirec
 - **The pad's cloud by day has its own light** (`plume_brick.comp`'s): grey droplets, not the ice's colours (olive), nothing given back (blue holes), the sunlit ground's light, the sky's, and a Sun's shadow that
   ends at an optical depth of 2, for one sees its skin. The factors are fitted to the PC's pictures at 14, 40 and 100 s, each over its own exposure. The jets leave six at a time, each its own way: every second one is one side of the cloud, so another half is taken each time.
 - **A submit for each of the three pictures** (`phoneSkyCut` before, between and after), one direct draw in each. Any number not finite in the list: no draw that frame.
-- **Off**: no pass, no memory, not in the warm-up lists. On: the shaders start then, "Loading the launch plumes" until they are there. Switched off, all is freed (`recordPhonePlumes`).
+- **Off**: no pass, no memory, not in the warm-up lists. On: the shaders are made ahead ("Three modes"), "Loading the launch plumes" until they are there. Switched off, all is freed (`recordPhonePlumes`).
 - `state.satellites.plumes`: pieces, screens covered, each launch's share, `plan_ms`. `SATLIGHTSIM_PHONE_PLUMES=desktop` draws the desktop's plumes on a phone's Planetarium instead (a test; they need the
   volumetric clouds for the trail in the lower air).
 - **Cost** (native phone build, 2340x1080, 3070 Ti; whole frame, on less off, two pairs each): 0.12 / 0.14 ms a twilight launch from orbit, 0.20 / 0.12 the bell from 100 km, 0.17 / 0.16 a day launch at 5 km, at the pad by day 0.02 - 0.05 at 14 s, 0.10 / 0.11 at 40 s, 0.13 / 0.14 at 100 s, 0.09 / 0.10 by day

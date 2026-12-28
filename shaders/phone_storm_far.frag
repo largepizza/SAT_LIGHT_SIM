@@ -140,7 +140,7 @@ void main()
         float fp = pc.pix * t / clamp(-dot(dir, normalize(vec3(p.xy, kPclR + p.z))), 0.08, 1.0);
         vec3  q = inClouds(p - pst.sa[i].xyz), w = inClouds(normalize(pst.sb[i].xyz + vec3(1.0, 0.0, 0.0))), u = (q - w * (0.65 * dot(q, w))) * (1.5 * cv2.anchorStorm.w);
         vec4  s = textureLod(billowTex, u, log2(max(fp * 192.0 * cv2.anchorStorm.w, 1.0)));
-        float n = s.g * 0.6 + s.b * 0.25 + s.a * 0.15 - 0.47, r1, soft = 1.0 - 0.75 * smoothstep(300.0, 1500.0, fp);   // (from far off a veil, not its fibres)
+        float n = s.g * 0.6 + s.b * 0.25 + s.a * 0.15 - 0.47, r1, lowK = 1.0 - smoothstep(0.02, 0.25, dot(normalize(vec3(p.xy, kPclR + p.z)), key)), soft = (1.0 - 0.75 * smoothstep(300.0, 1500.0, fp)) * (1.0 - 0.9 * lowK);   // (from far off, and before the dark ground of dusk, a veil and not its fibres: patches of their own hue)
         vec4  v = pstAnvil(i, p, 1.0 + (2.2 + 2.0 * pst.sd[i].z) * n * soft, h);
         vec3  up = normalize(vec3(p.xy, kPclR + p.z));
         float mu = max(-dot(dir, up), 0.1), muK = max(dot(up, key), 0.12), tau = v.x * v.x * pst.k.y * pst.sd[i].y * (pst.sc[i].w - v.w) * 0.75;   // (as thick as it is there: a quarter at its edge)
@@ -156,7 +156,7 @@ void main()
     }
     vec3  up = normalize(vec3(p.xy, kPclR + p.z)), nightL = texelFetch(lutTex, ivec2(0, 5), 0).rgb;
     float muS = dot(up, pcl.sun.xyz);
-    vec3  cKey = pcl.key.w > 0.5 ? sunHigh(muS) : lutMu(4, dot(up, pcl.moon.xyz)) * (1.0 - smoothstep(-0.12, 0.0, muS)), cUp = lutMu(2, muS), ph = lutPh(dot(dir, key), od);
+    vec3  cKey = pcl.key.w > 0.5 ? sunHigh(muS) : lutMu(4, dot(up, pcl.moon.xyz)) * (1.0 - smoothstep(-0.12, 0.0, muS)), cUp = lutMu(2, muS), ph = lutPh(dot(dir, key), od).rgb;
     L = cKey * (ph.x + ph.y * hV + fill) + mix(cUp, vec3(dot(cUp, vec3(0.2126, 0.7152, 0.0722))), grey) * aU + lutMu(3, muS) * aL + nightL * (aU + 0.35 * aL);
     a *= pc.k * byNight(muS);
     outColour = vec4(mix(hazeAt(dir), skyAgX(L), airT(t, hAt)) * a, 1.0 - a);

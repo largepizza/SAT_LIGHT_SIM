@@ -5766,8 +5766,20 @@ private:
     // SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams+weather). Potato leaves them as they are and draws none of them.
     // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
     bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false, phoneProtoWeather = false; // (the weather only with the clouds)
+    // A browser makes their pipelines ahead when they are asked for, a few at a time, in this order (web/page/boot.js, the rounds from the fifth
+    // on); until then the old picture runs. phoneOpen: this one may make and draw what it is (one opens every ten frames).
+    enum PhoneKind : int { kPhClouds = 0, kPhPlumes, kPhBeams, kPhWeather, kPhKinds };
+#ifdef __EMSCRIPTEN__
+    struct PhoneFull { int asked = 0, open = 0, wait = 0, left = 0; double from = 0.0; } phoneFull_; // a bit each; frames until the next may open; how many are not open yet; none asked for before (s)
+    bool phoneOpen(PhoneKind k) const { return phoneFull_.open >> k & 1; }
+    void phoneFullTick();
+    float phoneFullShare(PhoneKind k) const; // how much of its compiling is done
+#else
+    static constexpr bool phoneOpen(PhoneKind) { return true; }
+    static constexpr float phoneFullShare(PhoneKind) { return 1.0f; }
+#endif
     int phonePlumeCap = 3;     // (for measuring, in no window) 1 the engines' flames, 2 the launches' trails through a small picture; 0 straight onto the screen
-    int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits; 4 every ray where it stands, 8 the march at any height
+    int phoneCloudsMotion = 3; // the phone clouds while the view moves (for measuring, in no window): 1 a quarter of the rays a frame, 2 fewer submits; 4 every ray where it stands, 8 the march at any height, 16 every ray for a hand's tremor
     float phoneCloudsFarKm = 80.0f; // from this height up a flat layer at every pixel in place of the march (web/MOBILE.md "The clouds from high up")
     bool phoneSeaWaves = true; // phone.sea_waves: the waves of a phone's sea; for the harness's A/B, on again whenever a mode is chosen (every start)
     bool phoneProtoAny() const { return phoneProtoPlumes || phoneProtoClouds || phoneProtoBeams || phoneProtoWeather; }
@@ -5864,6 +5876,7 @@ private:
     float phoneCloudsProgress() const;
     bool phoneCloudsSay_ = false;           // ... and the screen says so
     void phoneCloudsTick(VulkanContext &ctx);
+    void phoneCloudsSets(VulkanContext &ctx);
     void createPhoneClouds(VulkanContext &ctx);
     void createPhoneCloudsDraw(VulkanContext &ctx);
     static VkPipeline phoneOverlay(VulkanContext &ctx, const char *spv, VkPipelineLayout layout, VkBlendFactor dst, const char *vs = "shaders/taa_fullscreen.vert.spv",
@@ -5895,12 +5908,13 @@ private:
         VkDescriptorSet mapSet = VK_NULL_HANDLE, set[kPasses][2] = {};
         VkPipelineLayout pl[kPasses] = {};
         VkPipeline pipe[kPasses] = {};
-        VkSampler sampler = VK_NULL_HANDLE;
+        VkSampler sampler = VK_NULL_HANDLE, rough = VK_NULL_HANDLE; // rough: the noises while only their coarser levels are there
         VkBuffer ubo = VK_NULL_HANDLE;
         VmaAllocation uboMem = VK_NULL_HANDLE;
-        VkImageView bakeView[2] = {}, depthOf = VK_NULL_HANDLE;
-        bool made = false, noiseBound = false, ownNoise[2] = {}, levelsReady = false, drawn = false, noHistory = true;
-        int noiseAt = 0, weatherWait = 0, left = 0; // the noises' next piece; pipelines still being compiled
+        VkDescriptorSet noiseSet[4] = {}; // cells, lobes; the rough level of each
+        VkImageView bakeView[4] = {}, depthOf = VK_NULL_HANDLE;
+        bool made = false, noiseBound = false, noiseRough = false, noiseWhole = false, ownNoise[2] = {}, levelsReady = false, drawn = false, noHistory = true;
+        int noiseAt = 0, left = 0; // the noises' next piece; pipelines still being compiled
         uint64_t targetsGen = 0;
         uint32_t targets = 0; // counts when the sets are written
         VkExtent2D screen{}, half{};
@@ -5920,11 +5934,12 @@ private:
         float expo = 1.0f, expoWas = 1.0f;
         bool stillWx = false;
         int stillWhy = 0;    // what last ended it (state: 1 exposure, 2 the view, 3 no clouds yet, 4 the clock, 5 the storms, 6 clouds_motion) and by how many texels
-        float stillBy = 0.0f;
+        float stillBy = 0.0f, sway = 0.0f; // sway: how far the view turned since the last frame, though it counts as standing (texels of the joined picture)
         glm::dmat3 stillView{0.0}; // the view's axis and its up on the Earth, and the eye there
         bool moving = false, behind = false, blank = false; // behind: a map is missing or long out of date; blank: after a jump, the picture without a cloud is made
         double prevT = 0.0, prevDt = 0.0; // the last frame's moment and what it was after the one before
         double went = 0.0;                // how far the eye went in the last frame (m)
+        double sec = 0.03;                // the last frame's time
         uint32_t has = 0;                 // the levels whose maps hold the place under it (state)
         glm::dvec3 vel{0.0};              // of the point under it, in the clouds' frame (radii a second)
         bool shown = false;               // they have been in the picture since they were made
@@ -7901,7 +7916,8 @@ private:
         std::vector<VkDescriptorSet> sets;
         VkDescriptorPool pool = VK_NULL_HANDLE;
         uint32_t rev = 0; // counts when all six faces have been made anew (a jump, a setting, the storms of a paused moment)
-        static constexpr int kPieces = 24, kPiecesAFrame = 4; // a quarter of a face each: some 5 ms on an S22
+        static constexpr int kPieces = 24, kPiecesAFrame = 4; // a quarter of a face each: some 5 ms on an S22 (more a frame on a slow one while there is no cloud yet)
+        uint64_t sig = 0; int young = 0; // the storms it was baked with after a jump, and for how many frames more others are waited for
         int at = kPieces; // the next piece of that (kPieces: done)
     } phoneWx_;
     void createPhoneWeather(VulkanContext &ctx);
@@ -8574,10 +8590,11 @@ private:
     // its engine light are drawn there: none of them reads the plume.
     bool launchPlumesDrawn() const { return (!lightSkyOn() && !cloudlessOn()) || phonePlumesDesktop(); }
     // A phone's own exhaust (SatelliteSimPhonePlumes.cpp), behind its switch: neither the parcels' Gaussians nor the bricks.
-    bool phonePlumesOn() const { return phoneProtoPlumes && phone::active() && cloudlessOn() && !lightSkyOn() && !phonePlumesDesktop() && launchPlumeGain > 0.0f; }
+    bool phonePlumesWanted() const { return phoneProtoPlumes && phone::active() && cloudlessOn() && !lightSkyOn() && !phonePlumesDesktop() && launchPlumeGain > 0.0f; }
+    bool phonePlumesOn() const { return phonePlumesWanted() && phoneOpen(kPhPlumes); }
     static bool phonePlumesDesktop(); // SATLIGHTSIM_PHONE_PLUMES=desktop (a test): the desktop's plumes on a phone's Planetarium
     // How a twilight launch is watched: from further back, for its sunlit exhaust, where one is drawn; else beside the pad.
-    double twilightWatchS() const { return launchPlumesDrawn() || phonePlumesOn() ? kWatchTwilightS : kWatchLiftoffS; }
+    double twilightWatchS() const { return launchPlumesDrawn() || phonePlumesWanted() ? kWatchTwilightS : kWatchLiftoffS; }
     // Both cloud marches knocked out: a graphics mode without clouds (Planetarium, Potato), not the Performance tab's
     // single knockout (32768 alone, which leaves the flat stand-in and the plumes).
     bool cloudlessOn() const { return (debugDisableMask & (32768u | 16384u)) == (32768u | 16384u); }

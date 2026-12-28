@@ -1620,6 +1620,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     pickListRecord(cmd, ctx); // (first: the list is the last frame's until this one's dispatches)
 #ifdef __EMSCRIPTEN__
     webHoldMode(ctx); // (after buildUI: a mode picked in it must not draw this frame)
+    phoneFullTick();
 #endif
     applyPendingRosterSet(ctx); // (a roster rebuild: before anything records a roster buffer)
     applyConstMitigation(ctx); // a roster rebuild when the setting changed: before anything records a roster buffer
@@ -1721,6 +1722,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             createSkyLowResResources(ctx);
         }
     }
+    phoneCloudsSets(ctx);
     // The staged march's rays: after what makes the clouds and their grid (above), so that their first frame, and the first
     // after a resize, has it (without it the frame builds and runs the one-shader march: 20 s of compiling in a browser).
     // Nothing that binds the march's sets is recorded yet.

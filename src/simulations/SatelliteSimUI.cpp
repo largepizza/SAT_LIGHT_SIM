@@ -4413,7 +4413,7 @@ void SatelliteSim::buildSettingsLaunchesTab(const UIInput &inp, UIRenderer &ui)
 {
     // The graphics first (the issue: "primarily the graphics related settings"; the exhaust sliders are what gets
     // tuned), then what happens.
-    if (!launchPlumesDrawn() && !phonePlumesOn() && !searchActive())
+    if (!launchPlumesDrawn() && !phonePlumesWanted() && !searchActive())
     {
         // Planetarium / Potato (2026-11-22): no exhaust plume is built or drawn there (the rows still edit settings).
         CLAY(CLAY_ID("LaunchPlumesOffNote"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
