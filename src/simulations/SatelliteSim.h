@@ -5847,7 +5847,7 @@ private:
     void phoneCloudDrop(VkDevice device, int slot);
     void phoneCloudNoiseBind(VulkanContext &ctx, bool on);
     void phoneCloudStamp(VkCommandBuffer cmd, const VulkanContext &ctx, int i);
-    void recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &cpc);
+    void recordPhoneClouds(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &cpc, float dt);
     void drawPhoneClouds(VkCommandBuffer cmd, const VulkanContext &ctx);
     void drawPhoneCloudsFar(VkCommandBuffer cmd, const VulkanContext &ctx);
     nlohmann::json phoneCloudsJson();
@@ -5887,8 +5887,8 @@ private:
             uint32_t wx = 0; // the weather map's phoneWx_.rev it was made from
             int layer = 0;
             bool ok = false;
-        } level[5] = {{}, {.layer = 1}, {.layer = 2}, {.layer = 3}, {.layer = 4}}, next;
-        int job = -1, piece = 0, spare = 5, calm = 99; // calm: frames since the view last moved
+        } level[6] = {{}, {.layer = 1}, {.layer = 2}, {.layer = 3}, {.layer = 4}, {.layer = 5}}, next;
+        int job = -1, piece = 0, spare = 6, calm = 99; // calm: frames since the view last moved
         int still = 0;       // frames in which nothing moved at all, and what else that hangs on
         float expo = 1.0f, expoWas = 1.0f;
         bool stillWx = false;
@@ -5897,6 +5897,9 @@ private:
         glm::dmat3 stillView{0.0}; // the view's axis and its up on the Earth, and the eye there
         bool moving = false, behind = false, blank = false; // behind: a map is missing or long out of date; blank: after a jump, the picture without a cloud is made
         double prevT = 0.0, prevDt = 0.0; // the last frame's moment and what it was after the one before
+        double went = 0.0;                // how far the eye went in the last frame (m)
+        uint32_t has = 0;                 // the levels whose maps hold the place under it (state)
+        glm::dvec3 vel{0.0};              // of the point under it, in the clouds' frame (radii a second)
         bool shown = false;               // they have been in the picture since they were made
         float fade = -1.0f; // a finished map's share while it takes the old one's place (< 0: none)
         float share = 0.0f, shadow = 0.45f;

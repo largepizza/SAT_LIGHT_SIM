@@ -4932,7 +4932,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cloudMarchTargetsClear = false;
         }
         phoneShaftsTick(cmd, ctx, composite < 2);
-        recordPhoneClouds(cmd, ctx, cpc);
+        recordPhoneClouds(cmd, ctx, cpc, dt);
     }
     recordPhonePlumes(cmd, ctx);
     recordPhoneFx(cmd, ctx);
