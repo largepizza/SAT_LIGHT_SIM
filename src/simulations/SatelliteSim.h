@@ -5990,6 +5990,7 @@ private:
         glm::ivec4 rect{0};           // where they can be, in the march's texels
         glm::ivec3 n{0};              // towers, anvils, flashes
         float share = 0.0f;           // they fade in
+        float deepest = 0.0f;         // optical depth of the thickest anvil
         double clock = 0.0, last = 0.0; // the lightning's (s)
         float rainKm = 1e4f;            // the nearest of them that rains: how far, and its latitude, longitude and rain (state)
         glm::vec3 rainAt{0.0f};

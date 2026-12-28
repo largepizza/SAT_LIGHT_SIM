@@ -10,6 +10,7 @@
 #define PST_B0 0
 #include "phone_storms.glsl"
 layout(location = 0) flat out int vWhich;
+layout(location = 2) flat out vec3 vWind;                    // an anvil's: downwind, by the nearest tower
 layout(location = 1) out vec3 vP;                            // ENU from the eye's foot at sea level (m)
 
 void main()
@@ -51,6 +52,17 @@ void main()
         a *= R + 0.5 * l;
     }
     vP = c + a * q.x + b * q.y;
+    vWind = vec3(0.0);
+    if (kind == 1 || kind == 3) {
+        vec3  mid = pst.sa[i].xyz + 0.5 * pst.sb[i].xyz;
+        float least = 1e30;
+        for (int k = 0; k < min(pst.n.x, kPstMax); ++k) {
+            float d = length(pst.ta[k].xyz - mid);
+            if (d < least) { least = d; vWind = pst.tc[k].xyz; }
+        }
+        if (least > 400000.0) vWind = pst.sb[i].xyz;
+        vWind = dot(vWind, vWind) > 1e-6 ? normalize(vWind) : vec3(0.0);
+    }
     vec3  p = vP - eye;
     float w = dot(p, pcl.camZ.xyz);
     gl_Position = vec4(dot(p, pcl.camX.xyz) / max(dot(pcl.camX.xyz, pcl.camX.xyz), 1e-9), -dot(p, pcl.camY.xyz) / max(dot(pcl.camY.xyz, pcl.camY.xyz), 1e-9), 0.5 * w, w);

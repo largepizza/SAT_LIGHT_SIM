@@ -687,11 +687,18 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **The change** takes 20 frames, one draw with both pictures in it (`pc.k`; two draws would show the ground through). Going down the march first has ten frames to itself. A jump changes at once.
 - **Then no march, no joining and no storm rays run**; what hides the points of light (`cloudMarchTargetA` / `B`) is wiped once: a rocket under a cloud is seen through it from up here.
 - **The storms** (`phone_storm_far.vert` / `.frag`): 68 rectangles in one draw, always, those without a storm outside the picture: the shadows of 16 towers and 16 anvils, the towers (a walk of at
-  most 18 turns in the solid of `phone_storms.glsl` and five halvings at its face: without them the picture shows the steps), the anvils (a sheet), four flashes.
-- **Open: storms from high up are white capsules, a cluster a stack of discs.** Rounded, bulged heads, towers melted into one body and a shield five times as thick were made (27d8ad9d, a3bc8012) and taken out: storms had slits with the
-  sea in them from 82 - 150 km, large in a phone's narrow picture. Over a rounded head the margin is that to a side far below, and the walk creeps until its turns ran out. By a model of the walk over one tower 33 - 43% of the rays that
-  should hit at 20 - 30 degrees were lost, and at most 4% over the flat head it has now. A step by the height over the round of the head (24 turns, 1% or less in the model) closed them in six of seven views in Chrome; looking south
-  from 90 km (17.6 N, 112.65 W, 22:30 UTC) a slit stayed behind the front tower, its cause not found. The melting has not been tried on that walk.
+  most 24 turns in the solid of `phone_storms.glsl` and five halvings at its face: without them the picture shows the steps), the anvils (a sheet), four flashes.
+- **The walk goes by the height over the round of the head** (`gPstOver`) while it is over one, as fast as that fell since the last place, and by at least a fifth of the margin (800 - 2,500 m) while the lobes are out of reach. By the margin
+  alone (over a head that is to a side far below) and 450 m at least, it crept until its turns ran out: slits and holes with the sea in them, worst in a phone's narrow picture from 60 - 150 km; the last of them the neck under a
+  head that leans toward the eye by up to 17 km. By the height alone it went through the lip of such a head. A model of the walk with that storm's numbers, 36 places from 60 - 400 km: 0.4% of a storm's rays were holes, 0.01% now. In Chrome
+  (that storm from eight directions, three other views): no slit; single pixels of sea at the outline in two of the eleven.
+  In motion (a turn and descent 150 - 60 km past it, 15 frames a second): in 159 of 178 frames no sea inside the storm, 1 pixel in the mean (97 with the capsules before). **Open:** at its top edge, seen flat from some 75 km,
+  notches of 1 - 4 pixels (one of 15 x 2) and single grey dots on the heads come and go from frame to frame.
+- **What the storms cost** (the clouds' pass made every frame, 3070 Ti, 1947 x 1072, three rounds in turn, ms; the capsules of 35fadc9b / these / joined): 82 km 0.228 / 0.166 / 0.227, 400 km 0.195 / 0.155 / 0.175; at 27 degrees,
+  a phone's pixel size with the storm filling the picture, 82 km 0.284 / 0.235 / 0.391, 400 km 0.238 / 0.205 / 0.241. Not timed on a phone.
+- **Towers that touch are discs over one another**, each with its own wall, where the desktop melts them into one body. Made and not taken (`PST_JOIN`, branch mobile/storm-joined): a tower and up to three it touches in every
+  step, the least of their ways, 32 turns. As clean as these, the look a little better, but 0.107 ms over the capsules where a storm fills the picture (0.05 was the limit). Cheaper would be to draw a cluster once: now each of
+  its towers draws the whole of it. The furthest is drawn first (the order they are written in).
 - Every layer fades over its last rows before its edge against the sky: a row one texel deep is a dotted line there.
 - A 3070 Ti, native, 1947 x 1072, the whole frame, ms: off / made every frame / kept / the march with every ray / with a quarter. 100 km 0.21 / 0.31 / 0.24 / 0.38 / 0.33; 500 km 0.27 / 0.37 / 0.31 / 0.38 / 0.31;
   2,000 km 0.31 / 0.39 / 0.34 / 0.45 / 0.35. Over storms, made every frame / the march with every ray: 100 km 0.48 / 0.57, 300 km 0.49 / 0.53.
@@ -707,8 +714,11 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 ## The storms (`phoneProtoWeather`, only with the clouds)
 
 - **The simulation's own** (`updateStorms`, which runs on a phone too): the towers and anvils a desktop draws, at their place, size, height and strength, picked on the
-  CPU: the 16 largest of each from where the eye is, whatever way it looks, the last ones faded so that none comes or goes at once (`recordPhoneStormsPlan`). From orbit that is
-  the 16 largest storms in sight, not all.
+  CPU: the 16 largest of each from where the eye is (`recordPhoneStormsPlan`), those beside or over the picture down to a fifth of their size, over some 15 degrees: a cyclone's twenty towers behind the
+  eye otherwise took every place. The last few hundredths of the scale fade, so that none comes or goes at once; a quarter of it hid whole lines of equal towers.
+- **An anvil is thin ice** over the whole of the storm's shield, as deep as the desktop's (`state` -> `storms.anvil_depth`): the low clouds show through
+  it. The desktop's plate of the storm's own cloud hardly shows from over it; as a second sheet it was a white slab. From high up its outline is torn by the billow noise at two scales, steeper upwind and thinned out downwind (`anvilTop`), and
+  it is taken five times as thick (over a storm at 200 km the desktop's shield covers about half of what is below, the thin ice alone hardly showed). Its rim is more ragged than the desktop's round disc.
 - **A pass of its own before the clouds' march** (`phone_cloud_storm.comp`, `include/phone_storms.glsl`): the same rays, only over the rectangle the storms can be in, at most
   7,000 rays a submit; none when none is in the picture. The march's second version (`PHONE_STORMS`, `phone_cloud_march_storms.comp.spv`) lays the result before or behind
   its own clouds by distance, ends behind an opaque storm, and takes the storms' shade onto clouds and ground. It is used only while a storm is in reach: the switch
@@ -716,7 +726,7 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   the march with it was several times as dear as without on an S22, and a tenth on a PC. (That the place of the loop is the reason is a guess until the phone has timed this.)
 - **On the S22** (n23, a still view with every ray, clouds alone to clouds with storms, ms a frame): 9 km up 49 to 67 - 80, turning 50 to 59, close under one 40 to 84, where the storms' pass took 32 and
   the march 44 (143 times this PC's, not 55).
-- **What each is**: a tower a solid by a margin function (`pstTower`: the desktop's waist, head and rounding) with two reads of the billow noise as its lobes, stepped by its own
+- **What each is**: a tower a solid by a margin function (`pstTower`: the desktop's waist, head and rounding, and two and three bulges round its axis with a top that falls toward its edge, by its own seed: without them they are white capsules from over them) with two reads of the billow noise as its lobes, stepped by its own
   distance, at most 48 turns and four towers a ray; an anvil a flat capsule, thick over its storm and frayed at the edge, at most three a ray; the rain under it is the
   curtain of "The rain"; lightning up to four glows inside the towers, on the side the eye is on, on a real-time clock at the desktop's rate for each kind
   of storm (`kCv2KindRate`), none while the time stands: a draw of its own over the clouds' (`phone_storm_flash.frag`, by the joined clouds' distance, only while something flashes),
