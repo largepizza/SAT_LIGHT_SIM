@@ -639,9 +639,14 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
 - **The walk goes by the height over the round of the head** (`gPstOver`) while it is over one, as fast as that fell since the last place, and by at least a fifth of the margin (800 - 2,500 m) while the lobes are out of reach. By the margin
   alone (over a head that is to a side far below) and 450 m at least, it crept until its turns ran out: slits and holes with the sea in them, worst in a phone's narrow picture from 60 - 150 km; the last of them the neck under a
   head that leans toward the eye by up to 17 km. By the height alone it went through the lip of such a head. A model of the walk with that storm's numbers, 36 places from 60 - 400 km: 0.4% of a storm's rays were holes, 0.01% now. In Chrome
-  (that storm from eight directions, three other views): no slit; single pixels of sea at the outline in two of the eleven. Not looked at in motion, not timed.
-- **Open: towers that touch are discs over one another**, each with its own wall, where the desktop melts them into one body. Tried on the old walk (a tower and three neighbours in every step; and each alone, less what lies
-  inside a neighbour): both had holes. Not tried on this one. The furthest is drawn first (the order they are written in).
+  (that storm from eight directions, three other views): no slit; single pixels of sea at the outline in two of the eleven.
+  In motion (a turn and descent 150 - 60 km past it, 15 frames a second): in 159 of 178 frames no sea inside the storm, 1 pixel in the mean (97 with the capsules before). **Open:** at its top edge, seen flat from some 75 km,
+  notches of 1 - 4 pixels (one of 15 x 2) and single grey dots on the heads come and go from frame to frame.
+- **What the storms cost** (the clouds' pass made every frame, 3070 Ti, 1947 x 1072, three rounds in turn, ms; the capsules of 35fadc9b / these / joined): 82 km 0.228 / 0.166 / 0.227, 400 km 0.195 / 0.155 / 0.175; at 27 degrees,
+  a phone's pixel size with the storm filling the picture, 82 km 0.284 / 0.235 / 0.391, 400 km 0.238 / 0.205 / 0.241. Not timed on a phone.
+- **Towers that touch are discs over one another**, each with its own wall, where the desktop melts them into one body. Made and not taken (`PST_JOIN`, branch mobile/storm-joined): a tower and up to three it touches in every
+  step, the least of their ways, 32 turns. As clean as these, the look a little better, but 0.107 ms over the capsules where a storm fills the picture (0.05 was the limit). Cheaper would be to draw a cluster once: now each of
+  its towers draws the whole of it. The furthest is drawn first (the order they are written in).
 - Every layer fades over its last rows before its edge against the sky: a row one texel deep is a dotted line there.
 - A 3070 Ti, native, 1947 x 1072, the whole frame, ms: off / made every frame / kept / the march with every ray / with a quarter. 100 km 0.21 / 0.31 / 0.24 / 0.38 / 0.33; 500 km 0.27 / 0.37 / 0.31 / 0.38 / 0.31;
   2,000 km 0.31 / 0.39 / 0.34 / 0.45 / 0.35. Over storms, made every frame / the march with every ray: 100 km 0.48 / 0.57, 300 km 0.49 / 0.53.
