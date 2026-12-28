@@ -299,7 +299,7 @@ void main()
             // (the cloud behind the point, away from the light, throws the light back: near its foot there is little: the desktop's odBk. Not by the density here: at the edge, where it is seen, that is a tenth of what lies behind)
             float bk = ext * max(d, mix(0.6, 1.0, farK)) * min(z / max(dot(up, key), 0.1), cv2.ms.w), dif = mix(phK.w, phK.y, min(bk * (1.0 / 6.0), 1.2)) * hV;
             vec3  S;
-            float tU = mix(0.6 * d * ext * max(H - z, 0.0), od * 0.5, farK), aD = 1.0 / (1.0 + 0.11 * tU), hue = mix(aD, 1.0, cv2.shade.x * aD);   // (deep under a cloud the light is grey: most of it was the Sun's)
+            float tU = mix(0.6 * max(d, 0.6) * ext * rise, od * 0.5, farK), aD = 1.0 / (1.0 + 0.11 * tU), hue = mix(aD, 1.0, cv2.shade.x * aD);   // (deep under a cloud the light is grey: most of it was the Sun's)
             float aU = mix(0.7, 1.0, hf) * aD * mix(1.0, exp(-150.0 * d * ext), 0.3 * (1.0 - farK)), aL = (1.0 - hf) * (0.3 + 0.7 * aD);
             if (pcl.key.w > 0.5) S = cSun * (phK.x + dif);
             else S = cMoon * (phK.x + dif);
