@@ -49,6 +49,7 @@ struct Module    // shared by the VkShaderModule and the pipelines made from it
     std::atomic<bool> open{false};                      // the app still has the VkShaderModule: more pipelines may come from it
     WGPUShaderModule mod = nullptr, flat = nullptr;
     WGPUShaderModule get(bool noDepth = false);         // noDepth: for a pass without a depth aspect (see its body)
+    void readAgain();                                   // the text, from its file
     ~Module();
 };
 

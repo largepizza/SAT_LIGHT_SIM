@@ -261,10 +261,9 @@ WGPUShaderModule Module::get(bool noDepth)
         if (code.empty() && !keep)                      // dropped (dropModules): only `web reload` of its pipeline's other shader asks again
         {
             logf(1, "[webgpu] %s: its text is read again", name.c_str());
-            std::ifstream f("shaders/" + name + ".spv", std::ios::binary);
-            const std::string text((std::istreambuf_iterator<char>(f)), {});
-            if (!text.empty()) code = std::move(parseModule(text.data(), text.size())->code);
+            readAgain();
         }
+        ++tally[cModules], tally[cModuleKb] += (int)(code.size() >> 10);
         WGPUShaderSourceWGSL src{};
         src.chain.sType = WGPUSType_ShaderSourceWGSL;
         src.code = sv(code);
@@ -275,6 +274,13 @@ WGPUShaderModule Module::get(bool noDepth)
         if (code.find(kDepth) == std::string::npos) code.clear(), code.shrink_to_fit();
     }
     return mod;
+}
+void Module::readAgain()
+{
+    ++tally[cTexts];
+    std::ifstream f("shaders/" + name + ".spv", std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(f)), {});
+    if (!text.empty()) code = std::move(parseModule(text.data(), text.size())->code);
 }
 static std::vector<std::string> split(const std::string &s)
 {
@@ -643,6 +649,7 @@ std::string pipelineName(VkPipeline p)
 }
 bool pipelinesAsync = false;
 int pipelinesPending = 0;
+int tally[cCounts];
 struct Ticket { std::shared_ptr<VkPipeline_T *> p; size_t variant; std::string name; double t0; };
 // The page's notes (page/diag.js): what is being done, before it is done, for the next visit to show if this one dies.
 EM_JS(void, vkw_note_step, (const char *what, int gpuMB, int usedMB), { Module.satGraphics = gpuMB, Module.satProgram = usedMB; window.Diag?.step(UTF8ToString(what)); });
@@ -653,7 +660,7 @@ extern "C" int vkw_gpu_mb() { return gpuMB(); }
 extern "C" void vkwStep(const char *what) { if (emscripten_is_main_browser_thread()) vkw_note_step(what, gpuMB(), (int)((uintptr_t)sbrk(0) >> 20)); }
 static void *ticket(VkPipeline p, size_t variant, const std::string &name)
 {
-    ++pipelinesPending;
+    ++pipelinesPending, ++tally[cBegun];
     if (vkw_trace()) logf(0, "compile: %s", p->key.c_str());
     vkw_note_pipe(name.c_str(), 1, gpuMB());
     return new Ticket{p->self, variant, name, emscripten_get_now()};
@@ -661,7 +668,7 @@ static void *ticket(VkPipeline p, size_t variant, const std::string &name)
 static void warmBack(VkPipeline p, double ms);
 static void settled(Ticket *t, bool ok, WGPUStringView msg)
 {
-    --pipelinesPending;
+    --pipelinesPending, ++tally[cDone];
     vkw_wake(0);
     vkw_note_pipe(t->name.c_str(), 0, gpuMB());
     if (*t->p) warmBack(*t->p, emscripten_get_now() - t->t0);
@@ -2052,7 +2059,12 @@ static bool makeSpare(VkPipeline p)
 static std::map<std::string, std::weak_ptr<Module>> g_moduleFiles;
 static std::shared_ptr<Module> moduleFile(const std::string &n)
 {
-    if (auto m = g_moduleFiles[n].lock()) return m;
+    if (auto m = g_moduleFiles[n].lock())
+    {
+        if (!m->mod && m->code.empty()) m->readAgain();     // (let go: its file is here now, vkw_warm_fetch, not when the compile begins)
+        return m;
+    }
+    ++tally[cTexts];
     std::ifstream f("shaders/" + n + ".spv", std::ios::binary);
     const std::string text((std::istreambuf_iterator<char>(f)), {});
     if (text.empty()) return nullptr;
@@ -2140,12 +2152,16 @@ VkPipeline vkw::standIn(VkPipeline p)
 // While the page holds a shader module, the browser's graphics process keeps the parsed program (half a megabyte and more
 // each, some 280 of them: 180 MB, counted in the 80 KB blocks of its parser). On a phone a module is let go once every
 // pipeline made from it is there and the app has closed it, so nobody can ask for it again (a new pipeline opens the file itself);
-// not one whose depth bias is set while drawing: that makes pipelines as it goes.
+// not one whose depth bias is set while drawing: that makes pipelines as it goes. Not before 10 s without a compile (the rounds
+// of warm.json share shaders), and four in a frame: the graphics process frees each one's program when it is told.
 void vkw::dropModules()
 {
+    static const bool off = !light() || getenv("VKWGPU_KEEP_MODULES");      // (to compare)
     static double next = 0;
     const double now = emscripten_get_now();
-    if (!light() || pipelinesPending || now < next) return;
+    if (off) return;
+    if (pipelinesPending) { next = now + 10000; return; }
+    if (now < next) return;
     next = now + 5000;
     std::set<Module *> done, wanted;
     const auto look = [&](VkPipeline p) {
@@ -2163,7 +2179,8 @@ void vkw::dropModules()
         if (m->mod) wgpuShaderModuleRelease(m->mod);
         if (m->flat) wgpuShaderModuleRelease(m->flat);
         m->mod = m->flat = nullptr;
-        ++n;
+        ++tally[cGone];
+        if (++n == 4) { next = now; break; }
     }
     if (n && vkw_trace()) logf(0, "%d shader modules let go", n);
 }

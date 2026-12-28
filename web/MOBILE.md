@@ -238,6 +238,7 @@ settled and 1.6 at the peak; it is not reached: 2.0 to 2.6 with the streamed ter
 - **Shader modules are let go** once every pipeline made from them is there (`dropModules`, `vkwgpu/resources.cpp`). While the page holds one, the browser's graphics process
   keeps its parsed program, in 80 KB blocks: 232 MB of its own memory with them, 47 without (PC Chrome, `--memdetail`; 99 and 45 when the browser had the pipelines on disk). Nothing needs one afterwards: a new pipeline
   opens its shader's file itself, as before, and one the app still holds open (`Module::open`) or that makes pipelines while drawing (a bias set there) stays.
+  Four go in a frame, not before 10 s without a compile. A slow frame's line in the log says how many were made, read and let go in it (`VKWGPU_KEEP_MODULES=1` keeps them all, to compare).
 - **A satellite's record is 76 bytes, not 104** (`SatOrbit`; 43 MB of the list): the four sines and cosines are worked out at the upload, their one reader,
   with the same function from the same angles; the two numbers of a record that lives elsewhere (Kessler, launches) share a place.
 - **Launch records go in runs**: a leap of years changes a slot here and there, 16,380 copies of 64 bytes in one submit (245 ms on an S22). Slots up to 33 apart are

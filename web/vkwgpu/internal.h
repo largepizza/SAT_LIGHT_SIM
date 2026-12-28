@@ -55,6 +55,10 @@ VkDescriptorSet_T::Group &bindGroup(VkDescriptorSet set, GroupLayout *gl);
 // parallel. `pipelinesPending` counts what it still owes.
 extern bool pipelinesAsync;
 extern int pipelinesPending;
+// Since the start, for the flight recorder's line on a slow frame: shader modules made, their KB, texts read ahead or again,
+// modules let go, pipelines begun, pipelines done.
+enum Count { cModules, cModuleKb, cTexts, cGone, cBegun, cDone, cCounts };
+extern int tally[cCounts];
 // Started ahead of use: every pipeline the app creates queues here, and a few at a time go to the browser while the
 // loading screen draws. What a submit needs jumps the queue (warmUp). Off on a software adapter: it has no idle cores.
 void startQueued();
