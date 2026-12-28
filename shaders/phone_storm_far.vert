@@ -10,8 +10,6 @@
 #define PST_B0 0
 #include "phone_storms.glsl"
 layout(location = 0) flat out int vWhich;
-layout(location = 2) flat out vec3 vWind;                    // an anvil's: downwind, by the nearest tower
-layout(location = 3) flat out ivec3 vNext;                   // a tower's: the three it may have grown into (-1: none)
 layout(location = 1) out vec3 vP;                            // ENU from the eye's foot at sea level (m)
 
 void main()
@@ -22,17 +20,6 @@ void main()
     bool  on = false;
     float R = 0.0;
     vWhich = gl_InstanceIndex;
-    vNext = ivec3(-1);
-    if (kind == 2 && i < pst.n.x) {
-        vec3  least = vec3(1e9);
-        for (int k = 0; k < min(pst.n.x, kPstMax); ++k) {
-            float d = length(pst.ta[k].xyz - pst.ta[i].xyz) - 1.3 * (max(pst.ta[i].w, pst.td[i].y) + max(pst.ta[k].w, pst.td[k].y));
-            if (k == i || d > 2500.0 || pst.te[k].y < 0.02) continue;
-            if (d < least.x)      { least = vec3(d, least.xy); vNext = ivec3(k, vNext.xy); }
-            else if (d < least.y) { least = vec3(least.x, d, least.y); vNext = ivec3(vNext.x, k, vNext.y); }
-            else if (d < least.z) { least.z = d; vNext.z = k; }
-        }
-    }
     if (kind == 2) { on = i < pst.n.x; c = pst.ta[i].xyz + pst.tb[i].xyz * pst.te[i].z + pst.tc[i].xyz * (0.5 * pst.td[i].z); R = pst.td[i].w; }
     if (kind == 4) { on = i < pst.n.z && i < kPstFlash; c = pst.fl[min(i, kPstFlash - 1)].xyz; R = 30000.0; }
     if (kind == 2 || kind == 4) {
@@ -64,17 +51,6 @@ void main()
         a *= R + 0.5 * l;
     }
     vP = c + a * q.x + b * q.y;
-    vWind = vec3(0.0);
-    if (kind == 1 || kind == 3) {
-        vec3  mid = pst.sa[i].xyz + 0.5 * pst.sb[i].xyz;
-        float least = 1e30;
-        for (int k = 0; k < min(pst.n.x, kPstMax); ++k) {
-            float d = length(pst.ta[k].xyz - mid);
-            if (d < least) { least = d; vWind = pst.tc[k].xyz; }
-        }
-        if (least > 400000.0) vWind = pst.sb[i].xyz;
-        vWind = dot(vWind, vWind) > 1e-6 ? normalize(vWind) : vec3(0.0);
-    }
     vec3  p = vP - eye;
     float w = dot(p, pcl.camZ.xyz);
     gl_Position = vec4(dot(p, pcl.camX.xyz) / max(dot(pcl.camX.xyz, pcl.camX.xyz), 1e-9), -dot(p, pcl.camY.xyz) / max(dot(pcl.camY.xyz, pcl.camY.xyz), 1e-9), 0.5 * w, w);
