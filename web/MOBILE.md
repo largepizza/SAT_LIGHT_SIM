@@ -1055,6 +1055,10 @@ Precautions, none shown to matter:
 
 After a loss a visitor gets **Start again**, which goes over `page/again.html`: next to nothing for 6 s (and while offline), so that the old page's
 gigabyte is gone first. An S22's tab died 18 s into a start right on top of a lost page.
+**`again.html` is served without COOP and COEP**, unlike every other page: a page without them may not share a process with one that has them, so the browser starts
+another and ends the old one. With the headers it stayed in the same process, whose program memory outlives its page by minutes (Chrome, a PC): 960 MB settled, 1,592
+after a reload, 2,251 after a loss and its restart, 2,863 after one more. Destroying the device and ending the workers in `pagehide` changed nothing, nor did asking for
+1.6 GB of buffers. So a reload goes that way too (`ran` in sessionStorage, boot.js), and a tab that leaves its memory to another. Not in a frame (itch.io's page): there the process stays.
 
 ### How long a stop lasts
 

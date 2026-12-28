@@ -36,7 +36,7 @@ const oneCopy = async () => {
   let left = 0;
   tabs.onmessage = e => {
     if (e.data === 'leaving') left++;
-    else { tabs.postMessage('leaving'); console.log('another tab started: this one leaves'); setTimeout(() => location.replace(at(true)), 50); }
+    else { tabs.postMessage('leaving'); console.log('another tab started: this one leaves'); setTimeout(() => location.replace(at(true).replace(/[^/]*\?/, 'again.html?wait=0&')), 50); }
   };
   tabs.postMessage(me);
   await new Promise(r => setTimeout(r, 150));
@@ -45,6 +45,11 @@ const oneCopy = async () => {
 };
 (async () => {
   if (await oneCopy()) return;
+  // A reload stays in the same process, and there the last page's program is kept for a minute and more, 620 MB of it: a tab that has run the
+  // program once goes by way of again.html, which ends that process. (In a frame of another page it would not.)
+  try {
+    if (sessionStorage.getItem('ran') && self.crossOriginIsolated && top === self) { sessionStorage.removeItem('ran'); return location.replace('again.html?wait=1' + location.search.replace('?', '&')); }
+  } catch { /* no storage */ }
   // (page/diag.js: what became of the last visit, if it did not end well. One that goes on by itself asks nothing: startOver)
   const goesOn = (() => { try { return JSON.parse(sessionStorage.getItem('return')); } catch { return null; } })();
   if (goesOn) Diag.follows(goesOn.why); else await Diag.ask();
@@ -425,5 +430,6 @@ const oneCopy = async () => {
     src: 'satlightsim.js', onload: () => Diag.step('compiling the program'),
     onerror: async () => { more && await need('satlightsim.js') ? load(more - 1) : fail('satlightsim.js did not load.', true); },
   }));
+  try { sessionStorage.setItem('ran', '1'); } catch { /* no storage */ }
   load(3);
 })();

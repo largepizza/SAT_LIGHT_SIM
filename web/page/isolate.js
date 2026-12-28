@@ -5,6 +5,7 @@ addEventListener('install', () => skipWaiting());
 addEventListener('activate', e => e.waitUntil(clients.claim()));
 addEventListener('fetch', e => {
   if (e.request.mode !== 'navigate' && !/worker$/.test(e.request.destination)) return;
+  if (/\/again\.html$/.test(new URL(e.request.url).pathname)) return;      // (without them on purpose: web/MOBILE.md)
   e.respondWith(fetch(e.request).then(a => {
     const h = new Headers(a.headers);
     h.set('Cross-Origin-Opener-Policy', 'same-origin');

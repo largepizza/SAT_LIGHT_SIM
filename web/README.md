@@ -44,7 +44,7 @@ deflated without gzip's header because itch.io announces whatever begins like gz
 the page once more.
 
 The host must send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`: `_headers` in
-the folder says so to Cloudflare Pages and Netlify. Where neither works (GitHub Pages) the page installs a service worker
+the folder says so to Cloudflare Pages and Netlify. All but `again.html`, which must go without them (web/MOBILE.md: it ends the old page's process). Where neither works (GitHub Pages) the page installs a service worker
 that adds them and loads itself once more (`page/isolate.js`; `BARE=1` with `serve.js` tries it). https is needed either way.
 A visitor downloads only the files the app opens.
 

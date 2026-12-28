@@ -108,6 +108,7 @@ def main():
     # what Cloudflare Pages and Netlify read; on a host without headers the page adds them itself (page/isolate.js)
     with open(os.path.join(out, "_headers"), "w", newline="\n") as f:
         f.write("/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n"
+                "/again.html\n  Cross-Origin-Opener-Policy: unsafe-none\n  Cross-Origin-Embedder-Policy: unsafe-none\n"      # (web/MOBILE.md; joined to the above by a comma it is no policy, which is the same)
                 "/files/*\n  Cache-Control: public, max-age=31536000, immutable\n")
     # the program goes as it is: hosts compress .wasm themselves, and only a plain one keeps its compiled code in the
     # browser's cache between visits

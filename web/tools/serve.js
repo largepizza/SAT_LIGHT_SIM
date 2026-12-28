@@ -25,7 +25,7 @@ exports.serve = (build, port = 0, on = {}, address = '127.0.0.1') => new Promise
         `<iframe src="${src}" allow="autoplay; fullscreen *; gamepad; cross-origin-isolated"></iframe>`);
     }
     if (framed) r.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-    if (!process.env.BARE) {
+    if (!process.env.BARE && !/^[^?]*\/again\.html/.test(q.url)) {      // (again.html without them: another process, web/MOBILE.md)
       r.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
       r.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
     }
