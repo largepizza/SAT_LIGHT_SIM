@@ -136,7 +136,9 @@ void main()
             for (int k = 0; k < nT; ++k) {
                 int   j = idT[k];
                 float m = pstTower(j, p, zk, lat), H = pst.tc[j].w - pst.tb[j].w;
-                if (m > mT) { mT = m; zeta = zk; id = j; deep = smoothstep(-0.1, 0.25, -lat / pst.ta[j].w); }
+                if (m > mT) { mT = m; zeta = zk; id = j; }
+                // (of every tower over p: where two meet, the lower foot is the nearer one to p, whichever it is deep in)
+                deep = max(deep, smoothstep(-0.1, 0.25, -lat / pst.ta[j].w) * (1.0 - smoothstep(0.0, 0.2, zk)));
                 // (how far to it at the soonest: beside it the way across, over and under it the way to its top or base)
                 float side = lat - kReach, gap = zk < 0.0 ? -zk * H / max(rate, 0.02) : (zk > 1.0 ? (zk - 1.0) * H / max(-rate, 0.02) : 0.0);
                 if (pst.te[j].x > 0.0 && zk < 0.05) {

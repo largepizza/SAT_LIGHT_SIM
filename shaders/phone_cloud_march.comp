@@ -447,7 +447,8 @@ void main()
         }
     }
 #ifdef PHONE_STORMS
-    shade *= 1.0 - 0.72 * uSt.y;                                   // (under a storm the sea has no sky to show, whatever way it is seen)
+    // (under a storm the sea has no sky to show, whatever way it is seen; by night from high up that goes with the storm itself: a black disc)
+    shade *= 1.0 - 0.72 * uSt.y * (pcl.key.w < 0.5 ? 1.0 - smoothstep(20000.0, 60000.0, eyeH) : 1.0);
 #endif
     float w = pcl.jit.w;
     T = T * Tup;

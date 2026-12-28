@@ -636,7 +636,8 @@ of that is here. Off: no pass, no image, no shader. On: the shaders and images a
   weather map is dry, which is most of the sky, a place is one read). Its depth is the desktop's (0.002 a metre at the full rate: a few km are opaque), in streaks along the fall. No Sun reaches it,
   a twentieth of the sky's light and a tenth of the open country's.
 - **Under a storm all is dark** (`pstUnder`: how far a point stands under a tower's foot): the foot itself, the low clouds there, their rain, and the ground and the sea, which have no sky to show. The storms' shade
-  (`pstShade`) takes the Sun alone; with only that the sea shone and the clouds overhead were white over the rain.
+  (`pstShade`) takes the Sun alone; with only that the sea shone and the clouds overhead were white over the rain. Where towers meet, a place counts as deep
+  in the deepest of them: taken from the one with the lowest foot, the sky had bright slabs with straight edges that jumped as the eye moved. By night from over 20 - 60 km the ground's part goes, as the storm itself does there.
 - A step of the storms' walk ends where the ray does: a whole step of rain on a ray that meets the sea after a few metres gave each ray a shade of its own, squares of 15 px.
 - By night the march's storms give way with the distance from high up, as its clouds do.
 - **The probe** (`phone_rain_probe.comp`, `recordPhoneRain`): one work group of one, in the clouds' part of the frame: the rate at the eye and the light a drop there has (sky, Sun
