@@ -613,6 +613,9 @@ void main()
                     }
                     if (tauH > 1e-3) {
                         float Th;
+                        float sH = dot(up, sunDir);
+                        if (cloud.airLook.y > 0.0 && sH < 0.3 && sH > -0.12)
+                            gCfIceSun = cv2HighSelfSun(p.dirE, enuToEcef * sunDir, sH, hT, hB + hT, cloud.airLook.y);
                         vec3  Lh = cfSlabLit(up, dir, hB + hT, hT, tauH, mu, 1.0, 1.0, 1.0, sunDir, moonDir, pc.moonDirENU.w, p.dirE, Th);
                         Lf = Lh + Th * Lf;
                         Tf *= Th;

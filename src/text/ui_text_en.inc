@@ -930,6 +930,8 @@ UI_TEXT(TipTheReflectOrbitalMirrorsBeamsAs, "Draw Reflect Orbital mirror beams a
 UI_TEXT(SldRayleighGain, "Rayleigh gain")
 UI_TEXT(SldMieHazeGain, "Mie (haze) gain")
 UI_TEXT(SldSunsetColour, "Sunset colour (0 old, 1 measured)")
+UI_TEXT(SldHazeByPlace, "Haze by place (0 same everywhere)")
+UI_TEXT(SldCirrusSelfShadow, "Cirrus self-shadow")
 UI_TEXT(SldTerminatorCut, "Terminator cut")
 UI_TEXT(SldTerminatorWidth, "Terminator width")
 UI_TEXT(SldViewSamplesMin, "View samples (min)")
