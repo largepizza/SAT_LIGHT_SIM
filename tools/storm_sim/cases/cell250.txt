@@ -1,0 +1,10 @@
+# Isolated air-mass cell, coarse: the first complete life, from first cumulus to the dying anvil.
+out C:/Code/Shader_Fun/qa/waves/20261228/storms/sim/cell250
+n 160 160 72
+dx 250
+tropopause 12500
+heat 20000 20000 4000 4000 500 900 0 2700 600     # x y rx ry(m) sensible latent(W/m2) from until ramp(s)
+noise 0.2
+edge 6000
+t_end 6600
+out_dt 60

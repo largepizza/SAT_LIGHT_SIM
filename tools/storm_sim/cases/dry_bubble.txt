@@ -1,0 +1,17 @@
+# A warm bubble in still, neutral, dry air: rise and widening against thermal theory.
+out out/dry_bubble
+n 200 200 160
+dx 50
+neutral 1
+moist 0
+boussinesq 1
+theta0 300
+noise 0.02
+noise_depth 100000
+drag 0
+sponge 1e9
+bubble 5000 5000 800 500 500 2.0
+t_end 720
+out_dt 60
+pictures 0
+fields w,th

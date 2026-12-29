@@ -1,0 +1,10 @@
+# Coarse, quick air-mass storm for development (about a minute).
+out out/small
+n 160 160 72
+dx 250
+tropopause 12500
+heat 20000 20000 5000 5000 500 900 0 3000 600
+noise 0.2
+edge 6000
+t_end 5400
+out_dt 600

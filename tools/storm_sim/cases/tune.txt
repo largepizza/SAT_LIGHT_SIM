@@ -1,0 +1,18 @@
+# 250 m: soundings and triggers are chosen here before anything long is run
+out out/tune
+n 160 160 72
+dx 250
+tropopause 12500
+theta_trop 345
+qv0 13.3
+rh_top 0.3
+rh_exp 0.8
+cap 1.0
+cap_z 2200
+heat 20000 20000 4500 4500 400 700 0 3600 900
+heat_noise 1.0
+noise 0.05
+edge 6000
+t_end 6000
+out_dt 120
+fields none
