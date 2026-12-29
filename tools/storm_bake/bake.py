@@ -10,8 +10,9 @@
 What a KEY FRAME holds, on a grid of NX x NX x NZ voxels over a box of its own (it grows with the storm, so a young tower gets
 fine voxels), at three levels (full, half, quarter):
   margin  1 byte: the signed distance to the cloud's surface in metres (> 0 inside), clamped, finest near 0 (enc_margin)
-  motion  RGBA8 at a quarter of the margin's grid: how the cloud moves until the NEXT key (m/s: fitted so that frame k moved forward and
-          frame k + 1 moved back agree half way), and its THINNESS (0 dense, crisp cloud .. 1 thin, fibrous ice)
+  motion  RGBA8 at a quarter of the margin's grid, twice (m/s): how the SHAPE moves until the NEXT key (fitted so that frame k moved
+          forward and frame k + 1 moved back agree half way: a turret's cap climbs at half its air's speed), and how the AIR moves
+          (the simulation's; it carries the billows' noise) with the cloud's SOFTNESS (0 crisp billows .. 1 thin, fibrous old ice)
   map     four more slices (the same) of the motion texture per level: the column's top and base at this key and at the next
 Frame times, boxes, tops, rain core and vigour are in the JSON header. Coordinates: x downwind, z up from the ground, the storm's own
 (moving) low-level axis at x = y = 0. The app reads all of it as a pure function of the storm's age (SatelliteSimStormVol.cpp).
@@ -24,7 +25,7 @@ from scipy import ndimage as nd
 
 NX, NZ = 192, 96                    # level 0 of the margin; the motion is a quarter of it, levels 1 and 2 are / 2 and / 4
 NQ, MQ = NX // 4, NZ // 4           # the motion's grid (a quarter: 27 m of mismatch where half has 18, a fifth of the bytes)
-MZ = MQ + 4                         # the motion texture's slices: MQ of motion + the map's (every level divides evenly)
+MZ = 2 * MQ + 4                     # the motion texture's slices: MQ of the shape's motion, MQ of the air's, the map's 4 (every level divides evenly)
 K_M, M_LO, M_HI = 600.0, -1000.0, 1000.0
 V_MAX = 32.0                        # m/s at the ends of a motion byte
 H_MAX = 20400.0                     # m at 255 in the map (80 m a step)
@@ -83,9 +84,11 @@ def walls(S, z=None):
     return np.minimum(f(S.ny)[:, None], f(S.nx)[None, :])
 
 
-def kept(on, S):
+def kept(on, S, w=None):
     """The cells of the storm itself, without what is not: bits standing alone low down, and the skin of cloud a cold pool draws along the
-    condensation level round the trunk (the app's own cumulus field stands there)."""
+    condensation level round the trunk (the app's own cumulus field stands there).
+    w (m/s up): with it the low cloud near an updraft always stays, a piece of its own or not. Without that rule a young storm lost its
+    small turrets and stood as a bare pole (0.46 of the source's cloud at 10 minutes)."""
     on = on.copy()
     if not on.any():
         return on
@@ -94,7 +97,14 @@ def kept(on, S):
     top = np.nonzero(on.any((1, 2)))[0][-1]
     if z[top] > 3000.0:
         keep = nd.binary_dilation(on[lo:hi].any(0), iterations=2)
+        fed = np.zeros_like(keep)
+        if w is not None:
+            up = ((w > 2.0) & on)[: np.searchsorted(z, 5000.0)].sum(0) >= 2
+            r = lambda m: nd.distance_transform_edt(~up) * S.dx < m if up.any() else np.zeros_like(up)
+            keep, fed = (keep & r(6000.0)) | r(700.0), r(2500.0)
         on[:lo] &= keep
+    else:
+        fed = np.ones(on.shape[1:], bool)
     lab, n = nd.label(on)
     if n > 1:
         size = np.bincount(lab.ravel(), minlength=n + 1); size[0] = 0
@@ -105,6 +115,8 @@ def kept(on, S):
             tops[np.unique(lab[k])] = k
         big = size.max()
         ok = (size >= 0.25 * big) | ((z[tops] > 5000.0) & (size >= 0.01 * big))
+        ok[np.unique(lab[:, fed])] = True
+        ok &= size >= 6
         ok &= ~wall | (size == big)
         ok[0] = False
         on = ok[lab]
@@ -139,12 +151,13 @@ def scan(a):
     d, i, tmp = a
     S = Storm(d)
     sig, _, raw, _ = fields(S, i)
-    on = kept(raw, S)
+    up = S.read("w", i) if S.has("w") else None
+    on = kept(raw, S, up)
     np.save(os.path.join(tmp, f"s{i:04d}.npy"), np.stack([np.packbits(raw), np.packbits(on)]))
     sig = soft(sig, on)
     if S.has("ex"):
         sig = np.where(on, np.maximum(sig, 2.0 * THR), 0.0)
-    r = dict(i=i, t=S.t0 + i * S.dt, any=bool(on.any()))
+    r = dict(i=i, t=S.t0 + i * S.dt, any=bool(on.any()), up=0.0 if up is None or not on.any() else float(np.quantile(up[on], 0.995)))
     if not r["any"]:
         return r
     zz = np.nonzero(on.any((1, 2)))[0]; yy = np.nonzero(on.any((0, 2)))[0]; xx = np.nonzero(on.any((0, 1)))[0]
@@ -212,6 +225,20 @@ def signed_distance(phi, d):
     return (m * w + near * (1.0 - w)).astype(np.float32)
 
 
+def close_low(m, z, base, dx, r0=1000.0, depth=3500.0):
+    """The gaps between towers of one storm, closed low down (r0 at the base, nothing `depth` m above it): a coarse simulation stands on
+    separate legs with sky between them where a real trunk is solid. Level by level: grown by r, then shrunk by r."""
+    out = m.copy()
+    for k in range(len(z)):
+        r = r0 * float(np.clip(1.0 - (z[k] - base) / depth, 0.0, 1.0))
+        if r < 0.5 * dx or not (m[k] > 0.0).any():
+            continue
+        d = nd.distance_transform_edt(m[k] > -r) * dx - 0.5 * dx
+        out[k] = np.maximum(m[k], np.minimum(d - r, 400.0))
+    w = np.clip((base + depth + 500.0 - z) / 500.0, 0.0, 1.0)[:, None, None]
+    return (m * (1.0 - w) + np.maximum(m, nd.gaussian_filter(out, (1.0, 1.0, 1.0))) * w).astype(np.float32)
+
+
 def key_frame(a):
     """Pass 2, one key: the margin on its own box, the thinness, the maps (saved beside the work file)."""
     d, tmp, k, i, box, org = a
@@ -237,13 +264,19 @@ def key_frame(a):
     m = signed_distance(phi, dv)
     # (a piece on its way in or out grows from its middle or shrinks to it)
     m -= 1000.0 * (1.0 - np.clip((sample(share, z, y + org[1], x + org[0], h) - 0.05) / 0.85, 0.0, 1.0))
+    m = close_low(m, z, box[3] + 400.0, dv[1])
     dw = np.minimum(np.minimum(x + org[0], S.nx * S.dx - x - org[0])[None, :], np.minimum(y + org[1], S.ny * S.dx - y - org[1])[:, None])
     m = np.minimum(m, 0.7 * (dw - 1500.0)[None])                    # (the domain's wall cuts nothing square)
     z2, y2, x2 = axes(box, NX // 2, NZ // 2)
     t2 = sample(nd.gaussian_filter(tot, 1.0), z2, y2 + org[1], x2 + org[0], h)
     i2 = sample(nd.gaussian_filter(qi, 1.0), z2, y2 + org[1], x2 + org[0], h)
     ice = i2 / np.maximum(t2, 1e-9)
-    thin = ice * (1.0 - np.clip((np.log(np.maximum(t2, 1e-6)) - np.log(2.5e-3)) / (np.log(2.0e-2) - np.log(2.5e-3)), 0.0, 1.0))
+    thin = 1.0 - np.clip((np.log(np.maximum(t2, 1e-6)) - np.log(2.5e-3)) / (np.log(2.0e-2) - np.log(2.5e-3)), 0.0, 1.0)
+    # Soft: ice that no longer rises. A turret's head stays crisp while its air climbs; the old anvil is fibrous, dense or not.
+    if S.has("w"):
+        up = nd.gaussian_filter(nd.maximum_filter(S.read("w", i), size=5), 1.0)
+        thin = (0.55 + 0.45 * thin) * (1.0 - np.clip((sample(up, z2, y2 + org[1], x2 + org[0], h) - 2.0) / 4.0, 0.0, 1.0))
+    thin = ice * thin
     # (outside the cloud: the nearest cloud's, so the value does not run to 0 across the surface)
     ins = t2 > THR
     if ins.any():
@@ -280,9 +313,9 @@ def at(vol, box, z, y, x):
 
 
 def motion(a):
-    """Pass 3, the interval k -> k + 1: how the air moves, in the storm's own frame, on A's box at half the margin's grid: the
-    source's own wind where it has one, else the field u for which A(x - u dt / 2) and B(x + u dt / 2) agree (coarse to fine, an
-    optical flow on distances). It carries the billows' noise, not the shape."""
+    """Pass 3, the interval k -> k + 1, on A's box at half the margin's grid, in the storm's own frame: the shape's motion, the field u
+    for which A(x - u dt / 2) and B(x + u dt / 2) agree (from half the source's wind, then coarse to fine, an optical flow on
+    distances), and the air's (the source's wind; the shape's where it has none)."""
     d, tmp, k, boxA, boxB, dt, i, org, vel = a
     S = Storm(d)
     A = np.load(os.path.join(tmp, f"k{k:04d}.npz")); B = np.load(os.path.join(tmp, f"k{k + 1:04d}.npz"))
@@ -299,10 +332,12 @@ def motion(a):
             q = nd.gaussian_filter(S.read(f, i), 1.0)
             U[c] = sample(q, z, y + org[1], x + org[0], h) - (0.0, vel[1] + mv[1], vel[0] + mv[0])[c]
         np.clip(U, -V_MAX, V_MAX, out=U)
+        V = U.copy()
+        U *= 0.5
     mA, mB = A["m"].astype(np.float32), B["m"].astype(np.float32)
     lim = 25.0
     e0 = e1 = 0.0
-    for lev, (sg, it) in enumerate(() if air else ((6.0, 6), (3.0, 8), (1.5, 8))):
+    for lev, (sg, it) in enumerate(((6.0, 6), (3.0, 8), (1.5, 8))):
         a_ = nd.gaussian_filter(mA, sg * 0.7) if sg > 2 else mA
         b_ = nd.gaussian_filter(mB, sg * 0.7) if sg > 2 else mB
         for n in range(it):
@@ -329,17 +364,20 @@ def motion(a):
     w = np.exp(-(0.5 * (rA + rB) / 500.0) ** 2) + 1e-3
     q4 = lambda a: a.reshape(MQ, 2, NQ, 2, NQ, 2).mean((1, 3, 5))
     U = np.stack([q4(U[c] * w) / q4(w) for c in range(3)])
+    V = np.stack([q4(V[c] * w) / q4(w) for c in range(3)]) if air else U.copy()
     away = np.abs(0.5 * (rA + rB)).reshape(MQ, 2, NQ, 2, NQ, 2).min((1, 3, 5))
     # Only near the surface does it move anything one can see: faded to 0 away from it (and it packs to nothing there).
     keep = np.clip((1000.0 - away) / 300.0, 0.0, 1.0)
-    U *= keep
+    U *= keep; V *= keep
     thin = q4(0.5 * (A["thin"].astype(np.float32) + at(B["thin"].astype(np.float32), boxB, Z, Y, X)))
     mot = np.zeros((MZ, NQ, NQ, 4), np.uint8)
     q = lambda v: np.clip(np.rint((v / V_MAX * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
     nz2 = MQ
     mot[:nz2, ..., 0], mot[:nz2, ..., 1], mot[:nz2, ..., 2] = q(U[2]), q(U[1]), q(U[0])
     thin = np.where(keep > 0.0, thin, 0.0)
-    mot[:nz2, ..., 3] = np.clip(np.rint(thin * 255.0), 0, 255).astype(np.uint8)
+    mot[nz2: 2 * nz2, ..., 0], mot[nz2: 2 * nz2, ..., 1], mot[nz2: 2 * nz2, ..., 2] = q(V[2]), q(V[1]), q(V[0])
+    mot[nz2: 2 * nz2, ..., 3] = np.clip(np.rint(thin * 255.0), 0, 255).astype(np.uint8)
+    nz2 *= 2
     # The next key's maps on this key's box.
     hq = lambda v: np.clip(np.rint(v / H_MAX * 255.0), 0, 255).astype(np.uint8)
     Y2, X2 = np.meshgrid(y, x, indexing="ij")
@@ -378,10 +416,10 @@ def pack_key(a):
     m = enc_margin(np.load(os.path.join(tmp, f"k{k:04d}.npz"))["m"].astype(np.float32))
     v = np.load(os.path.join(tmp, f"v{(k - 1 if last else k):04d}.npy"))
     if last:   # nothing after the last key: no motion, its own maps twice
-        v[:MQ, ..., :3] = 128
-        v[MQ:, ..., 0:2] = v[MQ:, ..., 2:4]
+        v[:2 * MQ, ..., :3] = 128
+        v[2 * MQ:, ..., 0:2] = v[2 * MQ:, ..., 2:4]
     out = []
-    nz = MQ
+    nz = 2 * MQ
     for l in range(3):
         out += [squeeze(m), squeeze(v)]
         if l < 2:
@@ -422,7 +460,8 @@ def cmd_bake(o):
             sys.exit("bake: no cloud in this storm")
         top_max = max(r["top"] for r in rows)
         grown = next(r["t"] for r in rows if r["top"] >= 0.93 * top_max)
-        split = o.t_split if o.t_split is not None else grown + 900.0
+        fed = [r["t"] for r in rows if r["up"] > 5.0]                # (close keys as long as anything rises, wide ones for the anvil alone)
+        split = o.t_split if o.t_split is not None else max(grown + 900.0, fed[-1] + 300.0 if fed else 0.0)
         lows = [r for r in rows if r.get("cx") is not None and r["t"] <= grown + 1200.0]
         (ax, vx), (ay, vy) = (smooth_track([r["t"] for r in lows], [r[c] for r in lows], [r["low"] for r in lows]) for c in ("cx", "cy"))
         vx, vy = (0.0, 0.0) if o.still else (vx, vy)
@@ -448,6 +487,7 @@ def cmd_bake(o):
         for k, rl, ra in ex.map(key_frame, [(o.storm, tmp, k, q["i"], q["box"], q["org"]) for k, q in enumerate(keys)]):
             keys[k].update(rlow=round(rl), rmax=round(ra))
         print(f"  axis at the first frame: --org {ax + vx * rows[0]['t']:.0f} {ay + vy * rows[0]['t']:.0f}")
+        sys.stdout.flush()
         print(f"  margins {time.time() - t0:.0f} s")
         e = []
         for k, e0, e1 in ex.map(motion, [(o.storm, tmp, k, keys[k]["box"], keys[k + 1]["box"], keys[k + 1]["t"] - keys[k]["t"], keys[k]["i"],
@@ -583,7 +623,8 @@ def cmd_check(o):
     fr = P[0].h["frames"]
     j0 = json.load(open(o.stm + ".json")) if os.path.exists(o.stm + ".json") else None
     res = []
-    rows = [scan((o.storm, i)) for i in range(0, S.nt)]
+    tmp = o.stm + ".chk"; os.makedirs(tmp, exist_ok=True)
+    rows = [scan((o.storm, i, tmp)) for i in range(0, S.nt)]
     first = next(r["t"] for r in rows if r["any"])
     for k in range(2, len(fr) - 1, max(1, len(fr) // o.n)):
         # (the source frame nearest the middle, if there is one between the two keys)
@@ -592,7 +633,6 @@ def cmd_check(o):
         if not fr[k]["t"] + 1.0 < tm - first < fr[k + 1]["t"] - 1.0 or i >= S.nt:
             continue
         # (the source's own margin on key k's box, through the same path)
-        tmp = o.stm + ".chk"; os.makedirs(tmp, exist_ok=True)
         box = fr[k]["box"]
         org = o.org
         key_frame((o.storm, tmp, 0, i, box, org))

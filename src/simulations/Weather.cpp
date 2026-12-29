@@ -1193,13 +1193,26 @@ void Catalog::cellsAt(double t, const std::vector<const Storm *> &storms, const 
             }
             continue;
         }
-        // One recording of the whole cluster, where there is one (half the multicells).
+        // One recording of the whole cluster, where there is one. A storm that lives longer than it (hours at a long "Storm
+        // life") starts it again upwind as the last trunk dies, under what is left of its anvil.
         bool own = false;
         const TowerSpec &t0 = S->towers[0];
-        if (S->kind == StormKind::Multicell && (S->id & 16u) != 0u) {
-            pickRecording(r, RecClass::Multicell, t0.seed, &own);
+        if (S->kind == StormKind::Multicell) {
+            const int k = pickRecording(r, RecClass::Multicell, t0.seed, &own);
             if (own) {
-                put(0, t0.seed, t0.offE, t0.offN, tau, RecClass::Multicell, t0.peak, (double)r.pace, t0, 1.0);
+                double end = 0.0;
+                for (int i = 0; i < S->towerCount; ++i) end = std::max(end, (double)S->towers[i].t0 + (double)S->towers[i].life);
+                const double per = 0.55 * (double)r.recs[k].life * (double)r.pace;
+                for (int64_t q = (int64_t)std::floor(tau / per); q >= 0 && (double)q * per > tau - lifeMax; --q) {
+                    const double start = (double)q * per;
+                    if (q > 0 && start + 0.7 * per > end) continue;
+                    const uint64_t h = mix64((uint64_t)t0.seed * 0x9E3779B97F4A7C15ull + (uint64_t)q);
+                    const double side = q > 0 ? (2.0 * u53(h) - 1.0) * 1.5 * (double)r.cellR : 0.0, back = 2.5 * (tau - start);
+                    const glm::dvec3 sh(S->shear);
+                    const double sE = glm::dot(sh, e), sN = glm::dot(sh, n);
+                    put((int)(q & 255), q > 0 ? (uint32_t)(h >> 32) : t0.seed, t0.offE + back * sE - side * sN, t0.offN + back * sN + side * sE, tau - start,
+                        RecClass::Multicell, t0.peak, (double)r.pace, t0, 1.0);
+                }
                 continue;
             }
         }

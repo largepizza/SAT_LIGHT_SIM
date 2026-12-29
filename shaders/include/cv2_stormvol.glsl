@@ -4,10 +4,9 @@
 // frames round "now" of the storms in sight in two atlases (SatelliteSimStormVol.cpp); each tower of the storm index is one
 // CELL (CV2Cell) that says which recording, which moment, turned, mirrored and stretched how.
 //
-// Between two keys (60 s) the two margins are blended in place: a distance blends into the surface between, and a turret's
-// cap climbs at half its air's speed, so carrying the shape by the air (CV2_VOL_MOVE, for comparing) overshoots
-// (storm bench: overlap with the simulation 0.903 blended, 0.886 carried). The billows' and the grain's noise do ride the
-// air's motion: two copies half a period apart (240 s), each faded out where it starts again, so nothing winds up
+// Between two keys (60 s) the surface is carried from both sides by the SHAPE's motion, fitted to the two margins: a
+// turret's cap climbs at half its air's speed, so the air's own motion overshoots (storm bench, KEYFRAMES.md). CV2_VOL_STILL
+// blends the two in place instead, a texture read a cell cheaper. The billows' and the grain's noise ride the AIR's motion: two copies half a period apart (240 s), each faded out where it starts again, so nothing winds up
 // and the picture stays a pure function of the time.
 //
 // Needs CV2_STORMVOL_BINDING (the margin atlas; the motion atlas is the next binding) and CV2_STORM_BINDING.
@@ -15,14 +14,14 @@
 #define CV2_STORMVOL_GLSL
 
 layout(set = 0, binding = CV2_STORMVOL_BINDING)     uniform sampler3D cv2VolM;   // R8: 5 x 5 x 2 cells of 192 x 192 x 96
-layout(set = 0, binding = CV2_STORMVOL_BINDING + 1) uniform sampler3D cv2VolV;   // RGBA8: 5 x 5 x 2 cells of 48 x 48 x 28
+layout(set = 0, binding = CV2_STORMVOL_BINDING + 1) uniform sampler3D cv2VolV;   // RGBA8: 5 x 5 x 2 cells of 48 x 48 x 52
 
 // (= SatelliteSimStormVol.cpp kVol*, tools/storm_bake/bake.py)
 const vec3  kCv2VolSlots = vec3(20.0, 20.0, 8.0);        // the atlas in its smallest slots (a quarter of a cell a side)
 const float kCv2VolKM    = 600.0;                        // the margin byte's curve
 const float kCv2VolVMax  = 32.0;                         // m/s at a motion byte's ends
 const float kCv2VolHMax  = 20400.0;                      // m at a map byte of 1
-const float kCv2VolZM    = 24.0 / 28.0;                  // the motion's share of its slot's slices (the rest are the maps)
+const float kCv2VolZM    = 24.0 / 52.0;                  // a motion's share of its slot's slices: the shape's, the air's, then the maps
 const float kCv2VolT     = 240.0;                        // s: the life of one copy of the noise (= kNoiseLife, SatelliteSimStormVol.cpp)
 const float kCv2VolLobe  = 1.0 / 4000.0;                 // the billows under the recording's own (1 / the shape tile, m): 1000, 500, 250 m
 const float kCv2VolLobeA = 500.0;                        // ... and their reach (m of margin per unit of noise x 2)
@@ -42,14 +41,14 @@ float cv2VolMargin(uint c, vec3 u)
     float t  = clamp(textureLod(cv2VolM, (o + clamp(u, ht, 1.0 - ht) * sz) / kCv2VolSlots, 0.0).r * 2.0 - 1.0, -0.9, 0.9);
     return kCv2VolKM * t / (1.0 - abs(t));
 }
-// uz: 0..1 through the motion's slices; past 1 (kCv2VolMap) the maps'.
+// w: 0 the shape's motion, 1 the air's (a: softness); u.z < 0 (kCv2VolMap): the maps.
 const float kCv2VolMap = -1.0;
-vec4 cv2VolMotion(uint c, vec3 u)
+vec4 cv2VolMotion(uint c, vec3 u, float w)
 {
     float sz;
     vec3  o  = cv2VolSlot(c, sz);
     vec3  ht = vec3(0.5 / 12.0, 0.5 / 12.0, 0.5 / 6.0) / sz;
-    float z  = (u.z < 0.0) ? 26.0 / 28.0 : clamp(u.z, ht.z, 1.0 - ht.z) * kCv2VolZM;
+    float z  = (u.z < 0.0) ? 50.0 / 52.0 : (clamp(u.z, ht.z, 1.0 - ht.z) + w) * kCv2VolZM;
     return textureLod(cv2VolV, (o + vec3(clamp(u.xy, ht.xy, 1.0 - ht.xy), z) * sz) / kCv2VolSlots, 0.0);
 }
 
@@ -104,8 +103,8 @@ void cv2VolWalk(uvec2 bin, vec3 wd, float h, vec2 bs, out float best, out uint i
         if (u.z < 0.55 && r > rL + 1000.0) continue;                   // beside the trunk, under the anvil: clear
         uint  sl = floatBitsToUint(c.n.x);
         float s  = c.b.w;
-#ifdef CV2_VOL_MOVE
-        vec3  v  = (cv2VolMotion(sl & 0xFFFFu, u).xyz * 2.0 - 1.0) * (kCv2VolVMax * c.a.w);
+#ifndef CV2_VOL_STILL
+        vec3  v  = (cv2VolMotion(sl & 0xFFFFu, u, 0.0).xyz * 2.0 - 1.0) * (kCv2VolVMax * c.a.w);
         vec3  uA = cv2VolU(p - v * s, c.a, c.az.xy), uB = cv2VolU(p + v * (1.0 - s), c.b, c.az.zw);
 #else
         vec3  uA = u, uB = cv2VolU(p, c.b, c.az.zw);
@@ -134,8 +133,8 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, float h, vec2 bs, float m, float gap,
     uint  sl   = floatBitsToUint(c.n.x);
     float s    = c.b.w;
     vec3  u    = cv2VolU(p, c.a, c.az.xy);
-    vec4  mo   = mix(cv2VolMotion(sl & 0xFFFFu, u), cv2VolMotion(sl >> 16u, cv2VolU(p, c.b, c.az.zw)), s);   // (steady across a key)
-    vec4  mp   = cv2VolMotion(sl & 0xFFFFu, vec3(u.xy, kCv2VolMap));
+    vec4  mo   = mix(cv2VolMotion(sl & 0xFFFFu, u, 1.0), cv2VolMotion(sl >> 16u, cv2VolU(p, c.b, c.az.zw), 1.0), s);   // (steady across a key)
+    vec4  mp   = cv2VolMotion(sl & 0xFFFFu, vec3(u.xy, kCv2VolMap), 0.0);
     vec2  tb   = mix(mp.xy, mp.zw, s) * kCv2VolHMax;
     k.top  = bs.x + (tb.x - c.z.x) / c.z.y * bs.y;
     k.hf   = clamp((p.z - tb.y) / max(tb.x - tb.y, 300.0), 0.0, 1.0);

@@ -33,7 +33,7 @@ namespace
 constexpr double kRe = 6371000.0;   // (= common.glsl's R_EARTH as the storm code uses it)
 // The atlas: 5 x 5 x 2 cells; a cell holds one full frame, 8 half ones or 64 quarter ones.
 constexpr uint32_t kCellsX = 5, kCellsY = 5, kCellsZ = 2, kCells = kCellsX * kCellsY * kCellsZ;
-constexpr uint32_t kNX = 192, kNZ = 96, kVX = 48, kVZ = 28;   // = bake.py NX, NZ, NQ, MZ
+constexpr uint32_t kNX = 192, kNZ = 96, kVX = 48, kVZ = 52;   // = bake.py NX, NZ, NQ, MZ
 constexpr uint32_t kL1Cells = 16;                             // 128 half frames
 constexpr double kNoiseLife = 240.0;                          // s, = kCv2VolT (cv2_stormvol.glsl)
 constexpr VkDeviceSize kStageBytes = 12ull << 20;             // copied a frame at most (three full frames)
