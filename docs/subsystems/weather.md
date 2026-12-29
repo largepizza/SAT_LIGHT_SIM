@@ -1283,10 +1283,17 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   before, 31 m after). `close_low` closes the gaps between a coarse simulation's separate legs near the base (`--close`, 2.5 km, none
   6.5 km up, and not at all until the storm is 5 km deep: young turrets on one base are separate clouds). It grows and shrinks on a level
   widened past the box: without that the shrinking has nothing to start from there, and a slab stands to the box's side (a straight cut).
+  What the growing does not reach keeps its own distance: read off the shrinking it is `-r`, and `r` runs out with height, so clear air all
+  over the box read as "300 m from the cloud". The billows cut +-300 m, and a young storm stood in a flat-topped box of glass (ordinary
+  storm, minute 20: 27 % of the box; 1 to 7 % until minute 60). `clear_air` holds every margin outside to the true distance, one voxel
+  of grace; `pack` applies it to files baked before.
 - **Endings and walls**: `--end TRUNK VEIL` ends a recording that stops early (minutes: the trunk dissolves from below, the anvil thins);
   `--rim M` thins an anvil that ran into the simulation's walls; `--fine DIR` takes the surface from a finer run of the same storm.
   `bake.py sides` finds straight sides: cloud in the outermost cells of a key's box, or a flat wall square to it (1 km high, 3 km and 8
-  voxels wide, within 40 m of a plane). `bake` ends with it and `pack` starts with it; both exit 1.
+  voxels wide, within 40 m of a plane), and lifted air (more than 900 m from the surface, less than 500 m by its margin). `bake` ends with
+  it, `pack` starts and ends with it; exit 1. `bake.py check <storm folder> <file> [--name] [--until MIN]` asks the simulation itself, every
+  key: air 1200 m and more from any cloud of the source that is inside the cloud here, or within 300 m of it (over 0.2 % of the box: exit
+  1). It finds the storm's place in the source by its outline, so it needs nothing from the bake.
 - **Key spacing**: 60 s until 5 min after the last updraft over 5 m/s, then 180 s; `--dt-grow 90` for the big groups and the second ordinary storm, for the file's size (cell250_dense, rms at the surface between keys: 30 s
   17 m, 60 s 48 m, 90 s 66 m, 120 s 104 m). The shape is moved by a motion FITTED to the two margins, never by the air's: a turret's cap
   climbs at half its air's speed. `CV2_VOL_STILL` (a define) blends the two margins in place, one read a cell cheaper.
