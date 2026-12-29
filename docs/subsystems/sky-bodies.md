@@ -612,6 +612,27 @@ load, after the colour and before the mip chain.
   The default path (Gaia's counts) reads none of it: `sensor_scene_gate.py` passes every row.
 - **Cost**: the load step takes 75 ms with both (54 with the colour alone); nothing per frame.
 
+## The colour of a low Sun (2026-12-29, issue_20261228_181758)
+
+- **Ozone's band** (`shaders/include/ozone.glsl` `atmOzoneBand` / `atmOzoneBeta`, "Sunset colour" `clouds.sunset_colour`, slot 640,
+  `cloud.airLook.x`): vertical depths (0.039, 0.027, 0) at 1, (0.019, 0.027, 0.0016) at 0 (the look before). The three bands stand for a
+  display's primaries: red near 610 nm, on the Chappuis peak (0.041 at 300 DU), not 680 nm (0.019), where the Rayleigh coefficient is
+  taken. Ozone is what keeps a low Sun from going red and the twilight sky blue; with the 680-nm value the Sun on a cloud at 9 km was
+  1.21 / 1.36 / 1.45x too red (R/G) at +5 / +1 / -1 deg and the zenith at -3 deg was purple (R/G 1.28; reference 0.86). Reference: a
+  380-780 nm integral (Bruneton 2017's solar spectrum, ozone cross sections and CIE functions; single + multiple scattering). At 1: the
+  Sun within 2-9 %, the sky within 5 %, brightness within 5 %; R/G of the clear sky at Sun +35 falls 3.3 %. The refit with less green
+  makes G/B of the low sky 2-11 % worse. Kept: our low sunlight is 5-10 % too yellow (G/B), 23 % at 9 km, +1 deg.
+- Every consumer takes the one function: the Sun table (cloud_v2_sunlut.comp), sat_sky.frag, sky_ap.comp, water_land.comp,
+  potato_sky.comp, phone_cloud_lut.comp, eclipse.glsl, nlc_shell.comp, smoke_layer.comp, mesh_deferred_light.comp and the CPU's
+  `skyWhiteBalanceDiv`. NOT the photometry (`atmExtinctionMag`, earth_env.glsl): magnitudes do not move (accuracy gate).
+- **Haze by place** (`SatelliteSimAir.cpp`, "Haze by place" `clouds.haze_by_place`, slot 642): `airMieGain()` = "Mie gain" x the haze
+  usual at the eye's place: optical depth by land cover (`BiomeMap`), named hot spots, season, cloud and a spell of days, the mean of a
+  300-km disc, eased over 1 s. The sky, clouds, land, sea and white balance read `airMieGain()`; photometry and the meshes' air
+  (`dp.air`) keep `atmosMieGain`. Half of the measured depth goes in (`kForwardShare`, delta scaling): our extinction loses for good what
+  haze scatters forward, and at the full depth a twilight at 0.8 was black. **Low Sun only**: full from +8 to -6 deg, none above +25 or
+  below -14 (`clouds.haze_by_place_day` 0 = its share there): the daytime sky is the user's choice. Gone by 600 km up.
+  `clouds.haze_fixed_aod` >= 0 sets one depth everywhere (checks); `state` reports `air`.
+
 ## Subsystem: Atmospheric Extinction
 
 Session 26 follow-up: the light-pollution dome's `elevFalloff` was, until this was added, the

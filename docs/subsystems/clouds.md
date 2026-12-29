@@ -220,6 +220,14 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
 - **High layer from orbit**: its regime follows the map's coverage over ~150 km (weather mip 4) — cirrus
   lives with the weather systems — and its streaks come in bundles (the volume read 4x coarser; the CPU keeps
   the along-wind period count a multiple of 4). On noise alone it covered the globe in even splotches.
+- **Cirrus shadows itself (2026-12-29, issue_20261228_181758; "Cirrus self-shadow" `clouds.cirrus_self_shadow`, slot 641):**
+  `cv2HighSelfSun` (clouds_v2_layers.glsl) x the Sun on thin ice, below Sun elevation sin 0.3, in the march's key light, and in the far
+  layer and the water's reflection (`gCfIceSun`). Without it a streak's far end was as orange as its Sun end. It is the path through
+  the layer on the round Earth (half-thickness d: 80 km at 0 deg, 25 at +1; below the horizon the path sinks out, passes R(1 - cos e)
+  lower and crosses the layer again 2R sin|e| on), times the layer's MEAN extinction from `cv2HighRegime` at the near and the far
+  crossing (3 texture reads each), never the sample's own density along it: that was speckle (the setting of 2026-10-14, removed with the
+  old shadow maps on 2026-10-22). Depth x 0.4 (g ~ 0.77), less the 0.2 the Sun transmittance volume holds. The low cloud under the
+  sinking half of the path shuts it by its cover where its tops reach the path's lowest point; the rising half is in the volume.
 - **Fibrous cirrus (2026-11-05, the user: "about there, but ... gooey"; ref qa/waves/20261105/refs/cirrus_uncinus.png):**
   `cv2IceFibres(p, lodR)` is self-contained (an anvil's fray or a cyclone's outflow can call it): p = the shape volume's
   coordinates, x along the fibres (stretched by the caller), y across, z up; every factor it applies to x is an integer
