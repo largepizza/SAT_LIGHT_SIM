@@ -132,6 +132,7 @@ float cv2SheetField(float shC, float rim)     // closed cells: the field a littl
 // "Cumulus clustering" (pucks.z). cv2ClumpZ: where convection gathers, the cluster Perlin at 1x, 4x and 16x (64-256 / 8, 2-16,
 // 0.5-4 km octaves; spread 0.057 each), about N(0, 0.9). cv2Clump, added to a convective field fc: its cells' share shrinks towards
 // their mean and that fractal noise takes its place: groups, large clouds of several domes (the cells keep them: cellsC, capS).
+const float kCv2SkA = 0.22, kCv2SkB = 2.5, kCv2SkG = 0.6;   // cumulus skin detail: the cut's mean, its contrast, the density raised to make up for it
 const float kCv2ClCell = 0.45, kCv2ClAmp = 0.22, kCv2ClLane = 0.35, kCv2ClLaneZ = 0.2;
 float cv2ClumpZ(float a1, float a4, float a16)
 {
@@ -1206,10 +1207,17 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         d = clamp((d - erode) / max(1.0 - erode, 1e-3), 0.0, 1.0);
 #ifndef SKY_LITE
         // CUMULUS SKIN DETAIL ("Cumulus skin detail", hurrlook.z; 2026-12-29, c13): near the eye the density's ramp is
-        // 50-150 m of smooth fog, an out-of-focus surface. Zero-mean: the detail moves the ramp in and out, at full strength from
-        // d ~ 0.12 down (what is SEEN is the ramp's foot: at d (1 - d) it hardly moved; nothing at d = 0 and 1: no cloud where there was none, no holes inside), so the cloud keeps its place and size. Below a 100 m footprint.
-        d = clamp(d + cv2.hurrlook.z * (8.0 * nL - 5.0 * (bite - mix(0.45, 0.55, billow))) * 0.3 * min(8.0 * d, 1.0) * (1.0 - d) * (1.0 - smoothstep(0.9, 1.0, deep))
-                    * (1.0 - smoothstep(15.0, 100.0, fpM)), 0.0, 1.0);
+        // 50-150 m of smooth fog, an out-of-focus surface. The lumps cut into the ramp's foot (what is SEEN), so the surface
+        // moves by tens of metres; the density is raised first, so the cloud keeps its size. (A zero-mean term added to d
+        // moved it by ~7 m: not visible.) No cloud where there was none, no holes inside, bases kept mostly flat; below a
+        // 100 m footprint, not where the shreds already cut.
+        float sk = cv2.hurrlook.z * (1.0 - rag) * (1.0 - smoothstep(0.9, 1.0, deep)) * (1.0 - smoothstep(15.0, 100.0, fpM));
+        if (sk > 0.0)
+        {
+            float cut = clamp(kCv2SkA - kCv2SkB * (0.3 * (s.b - 0.47) + 0.7 * dL), 0.0, 0.8) * min(sk, 1.5) * (1.0 - smoothstep(0.4, 0.9, d))
+                      * mix(0.35, 1.0, smoothstep(0.0, 400.0, hbE));
+            d = clamp((min(d * (1.0 + kCv2SkG * sk), 1.0) - min(cut, 0.85)) / (1.0 - min(cut, 0.85)), 0.0, 1.0);
+        }
 #endif
         if (d <= 0.0) return f;
     }
