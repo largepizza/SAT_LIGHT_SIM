@@ -1793,6 +1793,13 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     340 m / sin(elevation) along a ray, ~19 km at 1 degree, T linear across it: light bleeds that far into a tower's
     shadow), read where the light march ends and multiplied by the forward lobe toward the Sun. Not the time rate (the
     note "The Sun volume stays on in time-lapse"). A fix needs knots along the ray, or a second read, at a low Sun.
+    *Measured 2026-12-29 (c14, `harness_runs/c14/r5` in worktree cloud-edge-light, nothing kept):* the read half a knot up skips
+    170 m / sin(Sun elevation) of the ray, 10-45 km under 1 degree. Cloud there casts no shadow: orange patches on decks and flanks
+    that the brute-force march has dark. Filling that stretch in the shading pass, error to brute force in cloud pixels (levels;
+    issue_20261228_181758 shot 1 / shot 4's place facing the sunset / above it / shot 3): today 6.1 / 5.2 / 7.9 / 33.0; five or six reads
+    of the clipmap's light mean, 80 m up, 6.2 / 5.7 / 7.2 / 10.3, +0.05..+0.3 ms, but a sunlit top greys (a 320 m cell holds the
+    cloud's own top); six reads of the coarse field 5.9 / 3.9 / 4.8 / 14.5 and right in every view, +1.5..+2.8 ms. So the field reads
+    belong in a bake with knots along the ray.
   - **The volume at night holds the night key (2026-11-23, nightvol; `clouds_v2.night_volume`, default 1).** With the Sun
     below -5.7 deg at the eye the volume was off. It is now baked along the NIGHT key: the brighter of the Moon and the
     2037 supernova, each by its light x its horizon gate as `nightKeyLightENU` picks its own direction (the same rule since 2026-12-11), never a merged direction
