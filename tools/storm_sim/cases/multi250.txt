@@ -1,0 +1,33 @@
+# Multicell: five patches of heated ground come on 15 min apart; cells of different age merge under one anvil.
+out out/multi
+n 256 192 72
+dx 250
+tropopause 12500
+theta_trop 345
+qv0 13.5
+mixed_layer 600
+rh_top 0.4
+rh_exp 0.9
+rh_max 0.85
+cap 0.5
+cap_z 2200
+wind 0 0 0
+wind 1000 2.5 0
+wind 6000 9 2
+wind 12000 17 4
+wind 20000 17 4
+move 5.5 0.8
+smag 0.18
+smag_heat 1.5
+heat 24000 24000 4000 4000 420 750 0 2700 600     # x y rx ry(m) sensible latent(W/m2) from until ramp(s)
+heat 18000 20000 4000 4000 420 750 900 3900 600
+heat 16000 29000 3500 3500 420 750 1800 4800 600
+heat 20000 15000 3500 3500 420 750 2700 5700 600
+heat 12000 23000 4000 4000 420 750 3300 6600 600
+heat_noise 1.2
+noise 0.1
+edge 5000
+t_end 10200
+out_dt 240
+out_from 1500
+fields none
