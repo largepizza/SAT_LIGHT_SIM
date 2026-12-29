@@ -25,4 +25,13 @@ speed by patch correlation of successive depth maps (needs frames <= 240 s apart
 cloud, and jumps of top and mass between frames.
 
 **Generators**: `today` = the app's 2026-12 model in the user's settings (the shape functions of cv2StormGeom and the lifecycle of Weather.cpp; the cumulus round it is approximated);
-`thermals` = the formula candidate; `hybrid` = a coarse simulation with procedural detail carried by its motion.
+`thermals` = the formula candidate; `hybrid` = a coarse simulation with procedural detail carried by its motion (`--noise mix --lobe 1000 --amp 0.7
+--period 240 --calm 0.2 --patch 0.8` is the recommended recipe; `--crop`, `--ztop`, `--up`, `--from --to --step` keep it small); `keyed` = a storm rebuilt from every K-th frame
+(`--every K --mode margin|motion|fade|motionfade`).
+
+**Comparing two storms**: `storm_bench diff A B [--every K]` prints mask overlap, outline and side-view error (cloud under 2e-3 per metre is ignored, so rain and haze swamp the last two
+in old storms). `python unpack_slib.py storms.slib <out> --source <storm>` plays a baked library back into this format and compares it with its simulation; copy the library
+first if someone may be baking, it is re-read for every key.
+
+**More**: `film` also writes `slit_<v>.png` (one picture column over time: rising lobes are slanted lines, sliding noise is level bands) and `strip_<v>.png`; `numbers` ends with the
+tests of NUMBERS.md section 12. `STORM_BENCH_EXE` picks the exe. `render --extent cx,cy,half,top` (metres from the volume's corner) fixes the camera, needed whenever two storms are compared.

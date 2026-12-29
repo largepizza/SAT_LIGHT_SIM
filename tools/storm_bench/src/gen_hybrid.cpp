@@ -62,7 +62,7 @@ int hybrid(const Args &a)
     const int st = std::max(1, int(a.f("step", 1))), f0 = int(a.f("from", 0)), f1 = std::min(M.nt - 1, int(a.f("to", 1e6f)));
     O.nt = (f1 - f0) / st + 1; O.dt = M.dt * st; O.t0 = M.t0 + f0 * M.dt; writeMeta(O);
     const std::string nk = a.s("noise", "billow"); const int kind = nk == "perlin" ? 1 : nk == "mix" ? 2 : 0, oct = int(a.f("oct", 3 + (F > 2)));
-    const float P = a.f("period", 200), lam = a.f("lobe", 5 * M.dx), amp = a.f("amp", 0.30f), carry = a.f("carry", 1), icy = a.f("icy", 0.35f), blur = a.f("blur", 0), fill = a.f("fill", 7e-4f);      // s; largest added lobe (m); height / width of a lobe; share of the air motion that carries it; loss of relief in ice; smoothing of that motion (m)
+    const float P = a.f("period", 200), lam = a.f("lobe", 5 * M.dx), amp = a.f("amp", 0.30f), carry = a.f("carry", 1), icy = a.f("icy", 0.35f), blur = a.f("blur", 0), fill = a.f("fill", 7e-4f), calm = a.f("calm", 1), patch = a.f("patch", 0);      // calm: share of the relief left in ice that no longer rises; patch: how much the strength varies from place to place      // s; largest added lobe (m); height / width of a lobe; share of the air motion that carries it; loss of relief in ice; smoothing of that motion (m)
     auto A = std::make_unique<Key>();
     for (int n = 0; n < O.nt; ++n) {
         int f = f0 + n * st; loadKey(M, f, *A); if (blur > 0) for (Grid *g : {&A->u, &A->v, &A->w}) smooth(*g, std::max(1, int(blur / M.dx + 0.5f)));
@@ -77,11 +77,12 @@ int hybrid(const Args &a)
                     float ph = T / P + 0.5f * k, i = std::floor(ph); ph -= i; float w = 1 - std::fabs(2 * ph - 1); if (w < 0.01f) continue;
                     V3 q = trace(M, *A, c, -(ph - 0.5f) * P * carry); sum += w * detail(kind, {q.x * M.dx / lam, q.y * M.dx / lam, q.z * M.dz / lam}, oct, uint32_t(int(i)) * 7u + k * 3u); w2 += w * w;
                 }
-                m += amp * lam * (1 - icy * ice) * sum / std::sqrt(w2) * clamp01(1 + m / (0.45f * lam));      // nothing is added away from the body: no loose crumbs
+                float w = A->w.tri(c.x, c.y, c.z), k = mix(1.f, calm + (1 - calm) * clamp01((w - 0.5f) / 3), ice); if (patch > 0) { V3 g{c.x * M.dx / (3.2f * lam), c.y * M.dx / (3.2f * lam), (c.z * M.dz - 4 * T) / (3.2f * lam)}; k *= std::clamp(1 + patch * 2 * perlin(g, 77), 0.15f, 1.8f); }
+                m += k * amp * lam * (1 - icy * ice) * sum / std::sqrt(w2) * clamp01(1 + m / (0.45f * lam));      // nothing is added away from the body: no loose crumbs
             }
             if (m <= 0) continue;
-            float q = std::max(ql + qs, fill * (1 + ice) * clamp01(1.3f + m / 1000)), g = clamp01(m / (1.3f * O.dx));      // body density right up to the skin: a relief of thin haze cannot be seen
-             size_t I = qc.idx(x, y, z); qc.v[I] = q * g * (1 - ice); qi.v[I] = q * g * ice;
+            float live = mix(1.f, clamp01((A->w.tri(c.x, c.y, c.z) - 0.5f) / 3), ice);      // 1 = water or rising ice: body density right up to the skin (a relief of thin haze cannot be seen); 0 = old ice: the stored soft edge
+            float q = std::max(ql + qs, fill * (1 + ice) * clamp01(1.3f + m / 1000) * (0.06f + 0.94f * live)), g = clamp01(m / (O.dx * mix(3.f, 1.3f, live))); size_t I = qc.idx(x, y, z); qc.v[I] = q * g * (1 - ice); qi.v[I] = q * g * ice;
         } });
         writeField(O, "qc", n, qc); writeField(O, "qi", n, qi); printf("hybrid %d / %d\n", n + 1, O.nt); fflush(stdout);
     }
