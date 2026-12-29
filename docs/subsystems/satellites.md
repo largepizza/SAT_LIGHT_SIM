@@ -1446,6 +1446,27 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   with the new RADIAL stow (`"stow": {"mode": "radial", "axis": [0, 0, 1], "scale": 0.08}`, launches.md "Unfolding
   after release"), both over the whole window, so the quadrant corners ride the boom tips out; 10 min after release,
   over 15 min (estimates).
+  **What a viewer beside the beam sees** (2026-12-28, issue_20261220_234506: mag 0.59 at 495 km, 26.5 deg off the
+  beam): the film's wide 0.8 % scatter gives 54 % of that light and the aluminium BOOMS 44 %. The booms stand 0.12 m
+  behind the film but in the open slits between the quadrants (0.15 m clear each side, up to 0.40 m where the edges
+  bow), as in the published figure, so they are really seen from the front: with the film's exact outline as an
+  occluder 99 % of their light passes at 0-50 deg from the normal, 82 % at 70, 24 % at 80, and the report's view goes
+  from 0.585 to 0.622 only. The film as an occluder is not in the app. Full occlusion between the parts, film
+  included, dims mirrors brighter than mag 6 by a median 0.14 (p90 0.46, 220 site-aimed views), but the baked
+  octahedral masks cannot hold a slit edge 0.12 m away: selftest p95 0.41 mag at 64 x 64 (gate 0.12), 0.21-0.28 with
+  128 x 128 tables split at the film's plane. Black booms (the figure draws them black; the render, metallic) would
+  read 1.15 in that view and leave that occlusion a median 0.01. **The film's back is matte black** (`film_back`:
+  `black_paint`, albedo 0.04), an estimate: a black back radiates the film's heat and keeps the unlit side dark. A
+  site-aimed mirror never turns its back to the Sun (an idle one stands edge-on to it), so the back shows by Earth
+  light: seen from behind the satellite is a median 0.41 mag fainter than with the aluminium back, at most 0.86; the
+  front, the beam and `crossSectionM2` do not change. Keep its preset `black_paint`: `array_backsheet_dark` counts as
+  solar array (`debrisArrayShare`), which is in the Kessler world hash.
+  **Wrinkles make a haze, not the wide scatter.** NASA's sail films (NTRS 20150021404 Table 2, 20170001488 slide 6;
+  cone angles taken as half-angles) fit a Gaussian of 4.8 deg per axis in the reflected ray holding 0.47 of the light
+  for flat film (haze roughness 0.059), and 5.3 deg holding all of it for a wrinkled, creased sample (0.065). As a
+  `haze` on `mirror_film` that is mag -8 to -4 within 10 deg of the beam at 1000 km, where the model today gives 1.3,
+  and nothing past ~22 deg. A haze also takes its share out of the beam (-0.7 mag at the centre for flat film), but
+  the ground spot would not follow: `crossSectionM2` sums the core and haze lobes. The default has no haze.
 - **Occlusion between parts (Phase 3b / benchmarking M7).**
   `buildSatOcclusion()` makes one occluder per component (plane, box, capped cylinder — a cone uses
   its larger radius, conservative — sphere; `kMaxOccluders` 64, a 64-bit mask per lobe) and
@@ -1582,6 +1603,11 @@ engineering workbench:
   or Reflect Orbital's `Min Elev` cutoff cone and bisecting `55 m` mirror sail. Right card embeds `SatMeshRenderer`'s
   3D render via an exact aspect-matched UV crop (`mitLabViewerImg`, zero stretch) locked to selectable fixed engineering
   angles (`3/4`, `Side`, `Nadir` — no auto-spin, still drag-to-orbit), with `Lobe Map` and `Go To` / `Watch Lit Site`.
+- **Layout (2026-12-28):** the drawing and captions of both views are floating elements, which ignore the list's scroll clip
+  unless they carry `.clipTo = CLAY_CLIP_TO_ATTACHED_PARENT`; without it they are drawn over the tabs and the sky. Hit tests made
+  from element boxes (`labSlider`'s track, `MitLabViewer`'s drag) also ask `overMsList()`, as a box goes on past the list's edge.
+  What does not fit on one row wraps (`rowW`: presets and readouts to 2 x 2, the actions under the angle buttons, the window's
+  clock under the tabs), decided from fixed labels and samples, never from a live number: a changing count must not move a row.
 - **Live GPU visibility (`satStatsLiveConst`):** `SatelliteSimSatStats.cpp` exposes per-constellation sky counts
   (`>= 20°` elevation: `< 6` naked-eye, `< 7` IAU limit, `< 0` glints, sunlit, peak V, median V) directly from
   `satStats_->liveSlot` without running a separate GPU pass.
@@ -1599,5 +1625,18 @@ engineering workbench:
   (`Baseline (Default)`, `High-Yield Grazing`, `Low-Impact Cutoff`, `Slow Sail Slew`) and live sliders control
   `reflectorMinElevDeg`, `reflectorLockWindowS`, and `mirrorMaxRateDegPerSec` (never modifying the shader calibration
   scalar `beamGain`, whose default is `0.009f`).
+- **Matte black booms (`photometry.reflect_matte_booms`, 2026-12-28, default off):** one switch for every Reflect mirror
+  (`MitRefBooms:2` here, `ConstMatteBooms:<g>` in Settings > Constellations, which the settings search finds). Off =
+  aluminium, the design as drawn. `applyReflectBoomFinish()` compares it every frame and patches in place, as the bus pitch
+  does: the type's model gets its `boom` material from the `black_paint` preset (`satModelMatteBooms`), the lobes are baked
+  again at the same budget, and only their reflectance is written (type, `satLobeBuf`, the mesh renderer's materials by
+  `setTypeMaterials`). Geometry, lobe count and order, occlusion samples, `crossSectionM2` / `mirrorFrac` (the beam and its
+  spot) and the Kessler world's inputs stay, so no roster rebuild and no prebake miss. The filed model and lobes are kept in
+  `modelAsFiled` / `lobesAsFiled` and put back when it is switched off. It is not a `type_mitigated` variant because
+  `constMitigation` is ONE switch for every entry that has one: a Reflect variant would have followed Starmind's, and that
+  swap rebuilds the whole roster (selection and follow lost). Traces and bulk exports made with it say `matte_booms: 1`, and
+  `SatModelTool` replays them with it. No preset of the lab sets it.
+  Measured (issue_20261220_234506's view, 26.5 deg off the beam): 0.586 off, 1.147 on, GPU = CPU within 3e-5 mag; in the
+  beam -16.467 both ways. A click costs about 1 ms in its frame (Starmind's switch, a roster rebuild: 0.7-0.8 s).
 
 ---

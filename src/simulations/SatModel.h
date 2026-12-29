@@ -307,6 +307,10 @@ enum SatSurfacePattern : int
 int satMaterialPattern(const SatMaterial &m);
 // Built-in presets — INITIAL ESTIMATES, calibrated against reference satellites in Phase 3c.
 const std::vector<SatMaterial> &satMaterialPresets();
+struct SatModel;
+// The model with its "boom" material painted matte black (the black_paint preset; geometry, order and every other
+// material as they are): photometry.reflect_matte_booms. False, `out` untouched: the model has no such material.
+bool satModelMatteBooms(const SatModel &m, SatModel &out);
 
 enum class PrimitiveKind : uint32_t
 {

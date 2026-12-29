@@ -2642,7 +2642,7 @@ void SatelliteSim::updateViewerView(const UIInput &inp, UIRenderer &ui)
     };
     const bool overImg = (infoChrome.open && overBox(Clay_GetElementData(CLAY_ID("ViewerImageMini")))) ||
                          (viewerChrome.open && overBox(Clay_GetElementData(CLAY_ID("ViewerImagePop")))) ||
-                         (msChrome.open && msTab == 4 && overBox(Clay_GetElementData(CLAY_ID("MitLabViewer"))));
+                         (msChrome.open && msTab == 4 && overMsList(inp) && overBox(Clay_GetElementData(CLAY_ID("MitLabViewer"))));
     if (phone::active()) // (the info window's render never scrolls: any finger on it turns it; the lab's sits in a list)
     {
         if (infoChrome.open) ui.touchZone(UIRenderer::TouchZone::Press, Clay_GetElementData(CLAY_ID("ViewerImageMini")));
@@ -4866,6 +4866,15 @@ void SatelliteSim::buildSettingsConstellationsTab(const UIInput &inp, UIRenderer
             if (anyVariant && uiToggleRow(inp, ui, "ConstMitig", (int)g, tx(Txt::LblBrightnessMitigation), mit,
                                           tx(Txt::TipBrightnessMitigation)))
                 constMitigation = mit;
+            // The group with the Reflect mirrors: their boom finish (the Mitigation Lab's switch, a setting of its own).
+            bool anyReflect = false;
+            for (int ci : groups[g])
+                anyReflect = anyReflect || (constellations[ci].typeIdx < satTypes.size() &&
+                                            satTypes[constellations[ci].typeIdx].modelId.rfind("reflect_orbital", 0) == 0);
+            bool matte = reflectMatteBooms;
+            if (anyReflect && uiToggleRow(inp, ui, "ConstMatteBooms", (int)g, tx(Txt::LblReflectMatteBooms), matte,
+                                          tx(Txt::TipReflectMatteBooms)))
+                reflectMatteBooms = matte;
         }
 
         // ── Entries ────────────────────────────────────────────────
@@ -10376,6 +10385,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         starmindArrayTiltSsoDeg = p.value("starmind_array_tilt_sso_deg", starmindArrayTiltSsoDeg);
         starmindArrayTilt30Deg = p.value("starmind_array_tilt_30_deg", starmindArrayTilt30Deg);
         constMitigation = p.value("brightness_mitigation", constMitigation); // applied by recordCompute
+        reflectMatteBooms = p.value("reflect_matte_booms", reflectMatteBooms); // applied by recordCompute
         if (p.contains("sat_part_occlusion"))
         {
             const auto &v = p["sat_part_occlusion"];
@@ -11588,6 +11598,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"starmind_array_tilt_sso_deg", starmindArrayTiltSsoDeg},
         {"starmind_array_tilt_30_deg", starmindArrayTilt30Deg},
         {"brightness_mitigation", constMitigation},
+        {"reflect_matte_booms", reflectMatteBooms},
         {"sat_part_occlusion", satPartOcclusion},
         {"full_renderer_reflections", envReflections},
         {"sharp_mirror_reflections", sharpReflections},

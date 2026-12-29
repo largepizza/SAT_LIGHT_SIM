@@ -543,6 +543,10 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                                                 .layoutDirection = CLAY_TOP_TO_BOTTOM}})
             {
                 // Tabs + the clock.
+                char clockUtc[48];
+                fmtUtcShort(now, clockUtc, sizeof(clockUtc));
+                const char *clock = msStr(tx(Txt::FmtNow), clockUtc);
+                bool clockBelow = false; // the window is too narrow for the tabs and the clock in one row
                 CLAY(CLAY_ID("MsTabs"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
                                                     .childGap = 4,
                                                     .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
@@ -566,11 +570,22 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                     else for (int i = 0; i < 5; ++i)
                         if (!(i == 2 && phone::active()) && uiButton(inp, ui, "MsTab", i, kTabs[i], kTips[i], msTab == i))
                             msTab = i;
-                    CLAY(CLAY_ID("MsTabsGap"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(0)}}}) {}
-                    char u[48];
-                    fmtUtcShort(now, u, sizeof(u));
-                    text(msStr(tx(Txt::FmtNow), u), Pal::textDim, 11);
+                    if (!phone::active())
+                    {
+                        auto adv = [&](const char *s) { return ui.textAdvance(s, (int)std::strlen(s), (float)fs(11)); };
+                        float need = adv(clock) + 12.0f; // (12: the least gap before it)
+                        for (const char *t : kTabs)
+                            need += adv(t) + 16.0f + 4.0f; // uiButton's padding, this row's childGap
+                        clockBelow = need > msChrome.w - 24.0f; // MsBody's padding
+                    }
+                    if (!clockBelow)
+                    {
+                        CLAY(CLAY_ID("MsTabsGap"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(0)}}}) {}
+                        text(clock, Pal::textDim, 11);
+                    }
                 }
+                if (clockBelow)
+                    text(clock, Pal::textDim, 11);
                 // An action's result line goes after 12 s (2026-10-21 QA: "... lift-off in 45 s" still stood two
                 // weeks of sim time and several jumps later).
                 if (msStatus != msStatusShown)

@@ -304,6 +304,9 @@ struct SatelliteType
     GpuSatOcclusionPack occlusionGpu = {};
     // The loaded model itself (components, materials) — the mesh renderer draws it (Phase 4).
     std::shared_ptr<const SatModel> model = {};
+    // While a Reflect type flies with matte booms (applyReflectBoomFinish): the model and lobes as loaded. Else null.
+    std::shared_ptr<const SatModel> modelAsFiled = {};
+    std::vector<GpuSatLobe> lobesAsFiled = {};
     float meshRadiusM = 0.0f; // bounding radius of its triangles about their AABB centre (Phase 4d)
     float meshFill = 0.0f;    // mean projected area (surface / 4) over the bounding disc's (2026-10-07)
     float massKg = 0.0f;      // "mass_kg" (Kessler: collisions, drag); 0 = a default by model (kesslerTypeMass)
@@ -4606,6 +4609,7 @@ private:
     std::vector<UITextQuad> mitLabViewQuads;
     std::vector<std::string> mitLabLabelStrs;
     void buildMitigationLabTab(const UIInput &inp, UIRenderer &ui);
+    bool overMsList(const UIInput &inp) const; // the pointer is on the Missions list, not on a part scrolled out of it
     nlohmann::json mitigationLabJson() const;
     int msBuildOutOpen = -1;             // Ongoing's BUILD-OUT list: -1 = auto (collapsed once every cohort is complete)
     double msNextWall = -1e300, msNextSim = -1e300; // when the next-launches rows were made (wall clock, sim time)
@@ -10005,6 +10009,10 @@ private:
     float starmindBusPitch30Deg = 12.0f;     // 30 deg shells bus pitch (0..40 deg)
     float starmindArrayTiltSsoDeg = 15.0f;   // SSO X-ring array tilt (0..40 deg; model default 15 deg)
     float starmindArrayTilt30Deg = 15.0f;    // 30 deg shells array tilt (0..15 deg; capped at 15 deg)
+    // photometry.reflect_matte_booms (2026-12-28, Missions > Mitigation Lab, Settings > Constellations): every Reflect
+    // mirror's booms matte black instead of aluminium. Live, in place (applyReflectBoomFinish); no part of
+    // brightness_mitigation, which is Starmind's. Off = the design as drawn.
+    bool reflectMatteBooms = false;
     // ── Dark-sky exposure gate (Milky Way / zodiacal / aurora) ────────────────
     // The city half of the sky background is the skyglow model since 2026-10-28 (skyglowGain, updateLightPollutionDome,
     // shaders/include/darksky.glsl): mwPollutionThresholdLo/Hi and darkSkyCityMag (a log ramp of the night map from
@@ -12628,6 +12636,7 @@ private:
     std::vector<std::pair<VkDescriptorPool, uint64_t>> rosterSetPoolsOld;   // (pool, retire frame)
     void rebuildRoster(VulkanContext &ctx);             // after `constellations` changed (drops index-keyed state)
     void applyStarmindBusPitch(VulkanContext &ctx);                    // starmindBusPitchDeg -> the mitigated Starmind types' groups (CPU + GPU)
+    void applyReflectBoomFinish(VkCommandBuffer cmd, VulkanContext &ctx); // reflectMatteBooms -> the Reflect types' lobes and materials
     void applyConstMitigation(VulkanContext &ctx);      // constMitigation -> the entries' types (a rebuild on change)
     bool rosterRemove(VulkanContext &ctx, const std::string &name);
     bool rosterAdd(VulkanContext &ctx, const std::string &name, std::string *why = nullptr);

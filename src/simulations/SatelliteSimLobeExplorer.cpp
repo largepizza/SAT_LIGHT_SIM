@@ -162,7 +162,8 @@ bool sceneMoved(const SatLobeMapScene &a, const SatLobeMapScene &b)
     if (glm::dot(a.sunBody, b.sunBody) < cosTol)
         return true;
     for (int i = 0; i < a.nLobes; ++i)
-        if (glm::dot(a.nBody[i], b.nBody[i]) < cosTol || std::fabs(a.weight[i] - b.weight[i]) > 1e-3 * std::max(1e-9, b.weight[i]))
+        if (a.lobes[i].albedoD != b.lobes[i].albedoD || a.lobes[i].f0 != b.lobes[i].f0 || // (another boom finish)
+            glm::dot(a.nBody[i], b.nBody[i]) < cosTol || std::fabs(a.weight[i] - b.weight[i]) > 1e-3 * std::max(1e-9, b.weight[i]))
             return true;
     if (std::fabs(a.litFactor - b.litFactor) > 1e-3)
         return true;

@@ -13,9 +13,8 @@
     },
     {
       "name": "film_back",
-      "preset": "aluminum",
-      "diffuse_albedo": 0.1,
-      "roughness": 0.3
+      "preset": "black_paint",
+      "diffuse_albedo": 0.04
     },
     {
       "name": "boom",
@@ -1152,8 +1151,8 @@
     {
       "subject": "film_back",
       "status": "estimate",
-      "value": "dull aluminium (albedo 0.1, roughness 0.3)",
-      "source": "Back of the membrane unpublished."
+      "value": "matte black (albedo 0.04, F0 0.04)",
+      "source": "Unpublished: an engineering choice. A black back radiates the film's absorbed heat (bare aluminium hardly does) and keeps the unlit side dark in the sky (suppression)."
     },
     {
       "subject": "boom",

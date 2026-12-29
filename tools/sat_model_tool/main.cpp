@@ -1331,6 +1331,8 @@ bool replayTrace(const std::string &path, const std::string &modelsDir)
         std::printf("  FAILED: %s\n", err.c_str());
         return false;
     }
+    if (setup.matteBooms)
+        satModelMatteBooms(SatModel(m), m);
     const std::string hash = satTraceFileHash(modelPath);
     std::printf("  model %s (%s), lobe budget %d, occlusion %s; app %s @ %s; %zu rows\n", setup.modelId.c_str(),
                 setup.typeName.c_str(), setup.lobeBudget, setup.occlusion ? "on" : "off", setup.appVersion.c_str(),
@@ -1370,6 +1372,8 @@ bool sweepTrace(const std::string &path, const std::string &modelsDir, double st
         std::printf("  FAILED: %s\n", err.c_str());
         return false;
     }
+    if (setup.matteBooms)
+        satModelMatteBooms(SatModel(m), m);
     std::vector<SatTri> tris = tessellateSatModel(m);
     SatLobeBakeStats bs;
     std::vector<std::vector<int>> lobeTris;

@@ -24,6 +24,7 @@ struct SatTraceSetup
     std::string typeName;         // informational
     int satelliteIndex = -1;      // informational (the app's roster index)
     int lobeBudget = 48;          // the budget the app baked this type with (roster-size dependent)
+    bool matteBooms = false;      // the model's booms painted matte black (satModelMatteBooms)
     bool occlusion = false;       // Phase 3b occlusion between parts applied (exactly, no flux floor)
     SatOrbitElems orbit;
     glm::dvec3 obsDirEcef{0.0, 0.0, 1.0}; // observer's Earth-fixed unit direction
