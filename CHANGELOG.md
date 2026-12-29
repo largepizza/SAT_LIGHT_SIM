@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Thunderstorms drawn from simulated storms**: they grow, billow, merge, spread into anvils and die, in one body and one light with the clouds round
+  them. Hurricanes have their shield, a clear eye and outflow streaks from orbit too. Near a storm a frame takes about 2 ms longer (RTX 3070 Ti).
+- **Exploding a satellite damages the satellites around it**: its debris hits them with a chance that falls with the square of the distance, tears
+  pieces off, disables them and can make one burst in turn. A message says when a hit lands, and the Kessler tab counts them.
+- **Finer city lights from orbit**, which hold together over a zoom, and a **City lamp colour** setting from amber to the LED mix of 2040.
+- **Matte black booms**: a switch for the Reflect mirrors in Missions > Mitigation Lab, off by default. A mirror seen from beside its beam is about
+  half a magnitude fainter.
+- **Folds in a storm's shaded side**: a clouds setting, off by default.
 - **Lite, a new graphics preset between Planetarium and Low**: clouds, thunderstorms, rain, rocket plumes and mirror beams drawn the light way
   the phone version draws them, in a quarter to half of Low's time. Weak graphics cards that ask for full graphics start with it.
 - **Planetarium is faster**: its sky no longer carries the clouds' code (3 to 15 % of the frame).
@@ -95,6 +103,14 @@
 
 ### Changed
 
+- **Cumulus clouds gather in groups** of unlike sizes with clear sky between them, small ones are ragged instead of round, and altostratus is a smooth
+  veil. Settings > Clouds: "Cumulus clustering", "Cumulus shreds", "Altostratus veil"; 0 brings the old shapes back.
+- **Sky light through clouds**: a thin cloud passes on the colour of the sky behind it, and city light on cloud bases follows the streets below. "Sky light
+  through thin cloud" at 0 gives the old look.
+- **The shaded side of a thunderstorm** is lit by the sky beside it and the sunlit ground, and is no longer as dark and blue as the sea behind it.
+- **Every Reflect mirror has its own halo and sundogs** in thin ice cloud, and they move with it. The back of the mirrors is matte black.
+- **Track (T) during Go to** aims at the other satellite, Moon or Moon base you have selected and keeps it centred; press again to look back at the one
+  you follow.
 - **Clouds have dark undersides**: the picture is exposed a little darker with more room for highlights, and clouds are denser. White tops stay white and
   the sky is a deeper blue. (Defaults: density 1.0, auto exposure target 0.40, AgX range 1.4; your own saved settings are kept.)
 - **Sunsets and the day's edge from orbit no longer wash out**: the auto exposure steps down when more than about 1% of the picture would be
@@ -122,6 +138,12 @@
 
 ### Fixed
 
+- **No circle round the Sun on clouds**: at sunrise and sunset the clouds within 5 degrees of the Sun were drawn too bright, with a sharp round edge.
+- **No dark squares when falling fast through clouds**, and **no dark strips in HQ photos** of cloudy skies.
+- **City lights, fires and cars no longer shine through** rockets, satellites and ships in front of them, nor do lights mirrored in water.
+- **Photo mode's Live View** no longer draws Reflect beams as solid red or white columns; they are soft bluish shafts, as in the photo.
+- **Explode while time runs in reverse** turns the clock forward, so the satellite no longer comes back at once.
+- **Mitigation Lab**: the diagram stays inside its window when scrolled, and nothing overlaps or is cut in a small window.
 - **The Moon on a phone shows its real face**, the right way up for your place and time, with a sharp edge, craters along the shadow line and lunar
   eclipses. The whole map, far side included, was pressed into the disc, and the edge was blurred. Zoomed in on it, the shimmer of the air costs a phone far less.
 - **City streets arrive at once** (Windows and the browser): after a start, and near coasts, deserts and ice, a city could stay without its
