@@ -3,6 +3,7 @@
 
     python tools/storm_bake/bake.py bake  <storm folder> --class ordinary --out <work>/cell_a.stm   # one storm (minutes)
     python tools/storm_bake/bake.py pack  <a.stm> <b.stm> ... --out assets/storms/storms.slib       # the library
+    python tools/storm_bake/bake.py sides <a.stm> ...                                               # straight sides? (bake and pack ask too)
     python tools/storm_bake/bake.py info  <file.stm | storms.slib>                                  # sizes, life table
     python tools/storm_bake/bake.py check <storm folder> <a.stm>                                    # playback against the source
     python tools/storm_bake/bake.py synth <storm folder>                                            # a small test storm (no simulator)
@@ -110,12 +111,14 @@ def kept(on, S, w=None):
         size = np.bincount(lab.ravel(), minlength=n + 1); size[0] = 0
         wall = np.zeros(n + 1, bool)
         wall[np.unique(lab[:, walls(S) < 2.0 * S.dx])] = True
-        tops = np.zeros(n + 1, int)
+        tops, feet = np.zeros(n + 1, int), np.zeros(n + 1, int)
         for k in range(S.nz):
             tops[np.unique(lab[k])] = k
+            feet[np.unique(lab[S.nz - 1 - k])] = S.nz - 1 - k
         big = size.max()
-        ok = (size >= 0.25 * big) | ((z[tops] > 5000.0) & (size >= 0.01 * big))
-        ok[np.unique(lab[:, fed])] = True
+        ok = (size >= 0.25 * big) | ((z[tops] > 5000.0) & (size >= np.where(z[feet] > 5000.0, 0.01, 0.1) * big))
+        f = np.unique(lab[:, fed])                                   # (a thin stalk off to the side is not the storm, however it rises)
+        ok[f[size[f] >= np.where(z[feet[f]] < 2100.0, 0.04, 0.1) * big]] = True
         ok &= size >= 6
         ok &= ~wall | (size == big)
         ok[0] = False
@@ -227,13 +230,17 @@ def signed_distance(phi, d):
 
 def close_low(m, z, base, dx, r0=2500.0, depth=6500.0):
     """The gaps between towers of one storm, closed low down (r0 at the base, nothing `depth` m above it): a coarse simulation stands on
-    separate legs with sky between them where a real trunk is solid. Level by level: grown by r, then shrunk by r."""
+    separate legs with sky between them where a real trunk is solid. Level by level: grown by r, then shrunk by r (on a level widened
+    past the box, or the shrinking has nothing to work from there and a slab stands to the box's side)."""
     out = m.copy()
     for k in range(len(z)):
         r = r0 * float(np.clip(1.0 - (z[k] - base) / depth, 0.0, 1.0))
         if r < 0.5 * dx or not (m[k] > 0.0).any():
             continue
-        d = nd.distance_transform_edt(m[k] > -r) * dx - 0.5 * dx
+        p = int(np.ceil(r / dx)) + 2
+        a = np.pad(m[k], p, mode="edge") - dx * np.sqrt(sum(np.square(np.maximum(np.maximum(p - i, i - (n + p - 1)), 0))
+                                                             for n, i in zip(m[k].shape, np.ogrid[: m.shape[1] + 2 * p, : m.shape[2] + 2 * p])))
+        d = (nd.distance_transform_edt(a > -r) * dx - 0.5 * dx)[p:-p, p:-p]
         out[k] = np.maximum(m[k], np.minimum(d - r, 400.0))
     w = np.clip((base + depth + 500.0 - z) / 500.0, 0.0, 1.0)[:, None, None]
     return (m * (1.0 - w) + np.maximum(m, nd.gaussian_filter(out, (1.0, 1.0, 1.0))) * w).astype(np.float32)
@@ -241,7 +248,7 @@ def close_low(m, z, base, dx, r0=2500.0, depth=6500.0):
 
 def key_frame(a):
     """Pass 2, one key: the margin on its own box, the thinness, the maps (saved beside the work file)."""
-    d, tmp, k, i, box, org, rim, fine = a
+    d, tmp, k, i, box, org, top, rim, fine, close = a
     S = Storm(d)
     F = Storm(fine) if fine else S                                  # (the cloud itself from a finer run's frames of the same storm)
     tot, qi, raw, edge = fields(F, i)
@@ -268,7 +275,8 @@ def key_frame(a):
     m = signed_distance(phi, dv)
     # (a piece on its way in or out grows from its middle or shrinks to it)
     m -= 1000.0 * (1.0 - np.clip((sample(share, z, y + org[1], x + org[0], h) - 0.05) / 0.85, 0.0, 1.0))
-    m = close_low(m, z, box[3] + 400.0, dv[1])
+    # (Not while it is young: turrets on one base are separate, closed they are one slab.)
+    m = close_low(m, z, box[3] + 400.0, dv[1], close * float(np.clip((top - 5000.0) / 4000.0, 0.0, 1.0)))
     dw = np.minimum(np.minimum(x + org[0], S.nx * S.dx - x - org[0])[None, :], np.minimum(y + org[1], S.ny * S.dx - y - org[1])[:, None])
     if rim > 0.0:                                                   # (an anvil that ran into the wall thins out before it, in an uneven line)
         nx = np.random.default_rng(7).standard_normal((S.ny // 8 + 2, S.nx // 8 + 2))
@@ -538,7 +546,7 @@ def cmd_bake(o):
         n = len(keys)
         print(f"{S.j['name']}: {S.nt} frames of {S.nx} x {S.ny} x {S.nz}; {n} keys, {keys[0]['t']:.0f} .. {keys[-1]['t']:.0f} s "
               f"(every {o.dt_grow:.0f} s to {split:.0f} s, then {o.dt_late:.0f} s); base {base:.0f} m, top {top_max:.0f} m, track {vx:.1f}, {vy:.1f} m/s")
-        for k, rl, ra in ex.map(key_frame, [(o.storm, tmp, k, q["i"], q["box"], q["org"], o.rim, o.fine) for k, q in enumerate(keys)]):
+        for k, rl, ra in ex.map(key_frame, [(o.storm, tmp, k, q["i"], q["box"], q["org"], q["top"], o.rim, o.fine, o.close) for k, q in enumerate(keys)]):
             keys[k].update(rlow=round(rl), rmax=round(ra))
         print(f"  axis at the first frame: --org {ax + vx * rows[0]['t']:.0f} {ay + vy * rows[0]['t']:.0f}")
         sys.stdout.flush()
@@ -578,6 +586,7 @@ def cmd_bake(o):
         os.rmdir(tmp)
     info(o.out)
     print(f"  {time.time() - t0:.0f} s")
+    cmd_sides(argparse.Namespace(files=[o.out]))
 
 
 MAGIC = b"SLIB"
@@ -609,6 +618,55 @@ def read(path):
         return json.loads(f.read(n)), 12 + n
 
 
+def straight(m, box):
+    """What no cloud has, from one key's margins (m): the cloud in the outermost cells of its box (count), and the widest flat wall seen
+    from the four sides, m: a patch at least 1 km high (and 2 km, 6 voxels wide) whose surface stays within 40 m of a plane square to the
+    box, or, seen from above, 15 km of outline that keeps to one line within a voxel (an anvil that ran into the simulation's wall)."""
+    nz, ny, nx = m.shape
+    on = m > 0.0
+    edge = int(on[:, :2].sum() + on[:, -2:].sum() + on[:, :, :2].sum() + on[:, :, -2:].sum() + on[-1:].sum())
+    dx, dz = 2 * box[2] / nx, (box[4] - box[3]) / nz
+    wide = 0.0
+    for v in (m, m[:, :, ::-1], m.transpose(0, 2, 1), m.transpose(0, 2, 1)[:, :, ::-1]):
+        o = v > 0.0
+        k = np.argmax(o, 2)                                          # the first cell inside, coming from this side
+        ok = o.any(2) & (k > 0)
+        a = np.take_along_axis(v, k[..., None], 2)[..., 0]
+        b = np.take_along_axis(v, np.maximum(k - 1, 0)[..., None], 2)[..., 0]
+        p = np.where(ok, (k - a / np.maximum(a - b, 1e-3)) * dx, np.nan)
+        hz = max(2, int(np.ceil(1000.0 / dz)))
+        lo, hi = np.where(ok, p, -1e9), np.where(ok, p, 1e9)
+        for w in range(max(6, int(round(2000.0 / dx))), ny + 1):
+            if not ((nd.maximum_filter(hi, (hz, w), mode="constant", cval=1e9) - nd.minimum_filter(lo, (hz, w), mode="constant", cval=-1e9)) < 40.0).any():
+                break
+            wide = max(wide, w * dx)
+        c = o.any(0)
+        s, r = np.where(c.any(1), np.argmax(c, 1) * dx, np.nan), int(round(15000.0 / dx))
+        for i in range(ny - r + 1 if r > 8 else 0):
+            if np.ptp(s[i: i + r]) <= max(1.01 * dx, 500.0):         # (nan: no)
+                wide = max(wide, r * dx)
+    return edge, wide
+
+
+def cmd_sides(o):
+    """Straight sides in baked storms: exits 1 if any key has one."""
+    bad = 0
+    for path in o.files:
+        j, at0 = read(path)
+        for h in j["storms"]:
+            with open(path, "rb") as f:
+                for q in h["frames"]:
+                    f.seek(at0 + h["data"][0] + q["blob"][0][0])
+                    m = dec_margin(unsqueeze(f.read(q["blob"][0][1]), (NZ, NX, NX)))
+                    e, w = straight(m, q["box"])
+                    if e or w:
+                        bad += 1
+                        print(f"  {h['name']} {q['t'] / 60:.1f} min: {e} cloud cells at the box's side, a flat wall {w / 1000:.1f} km wide (box {2 * q['box'][2] / 1000:.0f} km)")
+        print(f"{path}: {'STRAIGHT SIDES in ' + str(bad) + ' keys' if bad else 'no straight side'}")
+    if bad:
+        sys.exit(1)
+
+
 def trunks(path, h, at0):
     """The trunk low down (the cloud up to 2 km over the base), read from the packed margins: its middle, its radius (a disc of its
     area) and the vigour that follows from it. What lies under an anvil is not a trunk: `rlow` (60% of the top) holds the low anvil too."""
@@ -633,6 +691,7 @@ def trunks(path, h, at0):
 
 
 def cmd_pack(o):
+    cmd_sides(o)                                                    # (a storm with a straight side does not go in)
     hs, ds = [], []
     for p in o.files:
         j, at0 = read(p)
@@ -769,8 +828,10 @@ def main():
     p.add_argument("--rim", type=float, default=0.0, help="thin the cloud over this far (m) toward the domain's side walls: an anvil that ran into them")
     p.add_argument("--end", type=float, nargs=2, metavar=("TRUNK", "VEIL"), help="minutes: end the storm after its last frame, the trunk dissolving from below, the anvil thinning")
     p.add_argument("--fine", help="a folder with the same storm's qc, qi, ex on a finer grid (same frames, same ground): the margin is drawn from it")
+    p.add_argument("--close", type=float, default=2500.0, help="gaps in the trunk narrower than twice this (m) are closed at its base, none 6.5 km up")
     p.add_argument("--still", action="store_true", help="the storm does not drift through its box (a formula's)")
     p.add_argument("--jobs", type=int, default=5); p.add_argument("--keep", action="store_true"); p.set_defaults(f=cmd_bake)
+    p = sp.add_parser("sides"); p.add_argument("files", nargs="+"); p.set_defaults(f=cmd_sides)
     p = sp.add_parser("pack"); p.add_argument("files", nargs="+"); p.add_argument("--out", required=True); p.set_defaults(f=cmd_pack)
     p = sp.add_parser("info"); p.add_argument("file"); p.set_defaults(f=lambda o: info(o.file))
     p = sp.add_parser("check"); p.add_argument("storm"); p.add_argument("stm"); p.add_argument("--n", type=int, default=8)

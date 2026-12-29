@@ -3114,6 +3114,14 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                         cv2CdcClockHold = true;
                     cv2CdcClockFrames = 0;
                 }
+                // Storms that came in as the eye travelled or as their volumes loaded (stormVolCells): off until they have stood
+                // still for 24 frames, then one new epoch.
+                if (stormVolMoved_)
+                {
+                    stormVolMoved_ = false;
+                    cv2CdcClockHold = true;
+                    cv2CdcClockFrames = std::min(cv2CdcClockFrames, 40);
+                }
                 if (cv2CdcClockHold)
                 {
                     if (cv2CdcClockFrames >= 64)

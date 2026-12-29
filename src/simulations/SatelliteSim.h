@@ -8502,6 +8502,9 @@ private:
     std::shared_ptr<StormVol> stormVol_;   // (shared: its type is that file's)
     float stormModel = 1.0f;                     // clouds_v2.storm_model: 1 recorded storms, 0 the towers' and shields' own shapes
     double stormVolLastT_ = 0.0, stormVolStep_ = 0.0;
+    glm::dvec3 stormCellEye_{0.0};        // the eye (map frame) and the reach the cells' list was made for
+    double stormCellFar_ = 0.0;
+    bool   stormVolMoved_ = false;        // a storm in sight came into the picture or changed its voxel size otherwise than by time (the clipmap)
     void createStormVol(VulkanContext &ctx);
     void destroyStormVol(VkDevice dev);
     bool stormVolReady() const;

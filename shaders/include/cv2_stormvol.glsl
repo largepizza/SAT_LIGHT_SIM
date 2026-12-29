@@ -27,6 +27,22 @@ const float kCv2VolLobe  = 1.0 / 4000.0;                 // the billows under th
 const float kCv2VolLobeA = 900.0;                        // ... and their reach (m of margin per unit of noise x 2: a relief of 150-300 m)
 const float kCv2VolUnion = 900.0;                        // neighbouring cells join over this (m)
 
+// The light pass alone may take cheaper reads: its samples stand for hundreds of metres of shadow.
+#if defined(CV2_STAGE)
+#if CV2_STAGE == 2
+#define CV2_VOL_LIGHTPASS 1
+#endif
+#endif
+#ifndef CV2_VOL_LIGHTPASS
+#define CV2_VOL_LIGHTPASS 0
+#endif
+#ifndef CV2_VOL_CRUDE
+#define CV2_VOL_CRUDE CV2_VOL_LIGHTPASS
+#endif
+#ifndef CV2_VOL_STILL_LIGHT
+#define CV2_VOL_STILL_LIGHT 0
+#endif
+
 // A slot code: x | y << 5 | z << 10 | level << 14, in the atlas' smallest slots.
 vec3 cv2VolSlot(uint c, out float sz)
 {
@@ -111,15 +127,20 @@ void cv2VolWalk(uvec2 bin, vec3 wd, vec3 dirE, float h, out float best, out uint
         if (u.z < 0.55 && r > rL + 1000.0) continue;                   // beside the trunk, under the anvil: clear
         uint  sl = floatBitsToUint(c.n.x);
         float s  = c.b.w;
-#ifndef CV2_VOL_STILL
+#if !(defined(CV2_VOL_STILL) || CV2_VOL_STILL_LIGHT && CV2_VOL_LIGHTPASS)
         vec3  v  = (cv2VolMotion(sl & 0xFFFFu, u, 0.0).xyz * 2.0 - 1.0) * (kCv2VolVMax * c.a.w);
         vec3  uA = cv2VolU(p - v * s, c.a, c.az.xy), uB = cv2VolU(p + v * (1.0 - s), c.b, c.az.zw);
 #else
         vec3  uA = u, uB = cv2VolU(p, c.b, c.az.zw);
 #endif
-        float m  = mix(cv2VolMargin(sl & 0xFFFFu, uA), cv2VolMargin(sl >> 16u, uB), s) * c.z.w - c.r2.x;
+        // The nearer key first; where it is at an end of the margin's scale (a kilometre off the surface, either side) the other
+        // changes nothing that shows.
+        bool  bB = s > 0.5;
+        float m  = cv2VolMargin(bB ? sl >> 16u : sl & 0xFFFFu, bB ? uB : uA);
+        if (abs(m) < 950.0) m = mix(m, cv2VolMargin(bB ? sl & 0xFFFFu : sl >> 16u, bB ? uA : uB), bB ? 1.0 - s : s);
+        m = m * c.z.w - c.r2.x;
         give = max(give, smoothstep(-900.0, -200.0, m));
-        if (m > best) { gap = m - best; best = cv2VolSMax(m, best, kCv2VolUnion); idx = i; }
+        if (m > best) { gCv2VolSpan = bs; gap = m - best; best = cv2VolSMax(m, best, kCv2VolUnion); idx = i; }
         else          { gap = min(gap, best - m); best = cv2VolSMax(best, m, kCv2VolUnion); }
     }
 }
@@ -137,12 +158,19 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float ga
 {
     CV2VolSkin k;
     CV2Cell c  = cv2Cells[idx];
-    vec2  bs   = cv2VolSpan(c, wd, dirE);
+    vec2  bs   = gCv2VolSpan;                                         // (cv2VolSpan of this cell here: cv2VolWalk's)
     vec3  p    = cv2VolPoint(c, wd, (h - bs.x) / bs.y);
     uint  sl   = floatBitsToUint(c.n.x);
     float s    = c.b.w;
     vec3  u    = cv2VolU(p, c.a, c.az.xy);
-    vec4  mo   = mix(cv2VolMotion(sl & 0xFFFFu, u, 1.0), cv2VolMotion(sl >> 16u, cv2VolU(p, c.b, c.az.zw), 1.0), s);   // (steady across a key)
+#if CV2_VOL_CRUDE
+    // The light march's steps past its second (they ask for no detail): hundreds of metres each, the billows' relief averages out.
+    bool  crude = detailAmt == 0.0;
+#else
+    const bool crude = false;
+#endif
+    vec4  mo   = cv2VolMotion(sl & 0xFFFFu, u, 1.0);
+    if (!crude) mo = mix(mo, cv2VolMotion(sl >> 16u, cv2VolU(p, c.b, c.az.zw), 1.0), s);   // (steady across a key)
     vec4  mp   = cv2VolMotion(sl & 0xFFFFu, vec3(u.xy, kCv2VolMap), 0.0);
     vec2  tb   = mix(mp.xy, mp.zw, s) * kCv2VolHMax;
     gCv2BaseLow = bs.x;   // (the low field's base from here on is the storm's own)
@@ -153,7 +181,7 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float ga
     k.lobe = 0.0;
     k.det  = 0.45;
     // (Past the lobes' reach, or deep inside, nothing of the noise shows.)
-    if (m < -kCv2VolLobeA || m > 1500.0) return k;
+    if (crude || m < -kCv2VolLobeA || m > 1500.0) return k;
     vec3  v  = (mo.xyz * 2.0 - 1.0) * (kCv2VolVMax * kCv2VolT);
     float fA = c.n2.w, fB = fract(fA + 0.5);                                    // the two copies' ages, 0..1 of their life
     vec3  pA = p - v * (fA - 0.5), pB = p - v * (fB - 0.5);
@@ -181,10 +209,11 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float ga
     if (fib > 0.0) {
         vec2  qF = p.xy - c.l.xy + vec2(9000.0, 0.0);
         vec3  cF = vec3(length(qF) * (1.0 / 24000.0), atan(qF.y, qF.x) * (16000.0 / 3600.0), p.z * (1.0 / 5200.0));
-        cF.y += 0.10 * sin(cF.x * 17.0 + 2.0 * cF.y);
+        // (Skewed and bent, so the tile's repeat along a streak does not come back on the same bearing.)
+        cF.y += 0.85 * cF.x + 0.12 * sin(cF.x * 17.0 + 2.0 * cF.y); cF.z += 1.7 * cF.x;
         vec4  sF = textureLod(cv2ShapeTex, cF + vec3(0.31, 0.77, 0.13), cv2Lod(fpM, 1.0 / 3600.0));
         float nF = fib * clamp(2.2 * (sF.a - 0.5) + 1.2 * (sF.g - 0.45), -0.7, 0.7);
-        k.lobe += 0.55 * nF;
+        k.lobe += 0.55 * max(nF, -0.12);                                         // (a relief that stands out: a thin sheet is never cut through)
         k.thin  = clamp(k.thin - 0.35 * nF, 0.0, 1.0);
     }
 #ifdef CV2_DETAIL_BINDING

@@ -25,6 +25,7 @@
 #include <nlohmann/json.hpp>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
 
 extern "C" int stbi_zlib_decode_buffer(char *obuffer, int olen, const char *ibuffer, int ilen);   // (stb_image, UIRenderer.cpp)
 
@@ -92,6 +93,7 @@ struct SatelliteSim::StormVol
     struct Want { uint32_t frame; int level; float pri; };
     std::vector<Want> want;               // this frame's, most wanted first
     uint32_t missing = 0;                 // of `want`, not there yet
+    std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> drawn, drawnNow;   // each cell in sight: its key frame, its voxel sizes
     uint64_t uploads = 0;                 // total frames copied (harness state)
 
     // The worker.
@@ -564,6 +566,7 @@ void SatelliteSim::stormVolCells()
     FPROF_SCOPE("stormVolCells");
     StormVol &V = *stormVol_;
     V.want.clear();
+    V.drawnNow.clear();
     // The eye in the map frame (m), and what a pixel covers at 1 m.
     const double ph = cloudDriftPhase();
     const glm::dvec3 ed = glm::normalize(glm::dvec3(obsDir));
@@ -620,6 +623,17 @@ void SatelliteSim::stormVolCells()
                 if (l < 2) V.slots[l][V.at[l][f2[q]]].used = V.tick;
                 code[q] = V.code(l, (uint32_t)V.at[l][f2[q]]);
             }
+            // The clipmap's cells hold the storms as they were when baked. A storm that comes into sight already grown (the eye has
+            // travelled), or whose volume of the same moment is now there in finer voxels, is not in them: with the time standing
+            // still they never expire, and the storm stood cut into their blocks.
+            if (have && px > 0.12)
+            {
+                const uint64_t id = T.stormId * 1099511628211ull ^ T.seed ^ ((uint64_t)T.towerIndex << 56);
+                const uint32_t lv2 = (code[0] >> 14) * 4u + (code[1] >> 14);
+                V.drawnNow[id] = {fa, lv2};
+                const auto was = V.drawn.find(id);
+                if (was == V.drawn.end() ? T.recT > 300.0f : was->second.first == fa && was->second.second != lv2) stormVolMoved_ = true;
+            }
             if (have)
             {
                 const glm::dvec3 sh(T.shear);
@@ -672,6 +686,7 @@ void SatelliteSim::stormVolCells()
         }
         dst[i] = g;
     }
+    std::swap(V.drawn, V.drawnNow);
     ctx_->mirrorDirty(stormMapped, kStormCellsOffset, sizeof(GpuStormCell) * (VkDeviceSize)nT);
     std::sort(V.want.begin(), V.want.end(), [](const StormVol::Want &a, const StormVol::Want &b) {
         return a.pri != b.pri ? a.pri > b.pri : (a.level != b.level ? a.level > b.level : a.frame < b.frame);

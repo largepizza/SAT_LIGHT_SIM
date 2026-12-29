@@ -277,6 +277,7 @@ vec2 cv2CirrusFlow(vec3 dirE, out vec2 oth, out float wO)
 // A storm mass's ICE SHEET (2026-11-08, weather salvage; weather-v2's anvil-as-high-layer): its share here, read by the high layer
 // and removed from f.thin (cv2Field) so the sheet is lit as cloud, not as thin ice.
 float gCv2AnvK = 0.0;
+float gCv2VolLift = 0.0;   // how near a recorded storm's trunk stands under the point, 0..1: a hurricane's sheet swells over it (cv2HighSigma)
 // The CDO's sheet share at a map direction (the flowed frame the low cloud and the bake's cyclone stamp use): from each
 // tropical cyclone's own disc, not the weather map's type (its coarse mips drew a blocky slab with no eye). warp: the
 // outline's noise, in units of the disc's radius (+- ~0.25). Out to ~1.1 CDO radii, open at the eye, x the intensity.
@@ -354,7 +355,7 @@ float cv2HighSigma(CV2Pos q, float fpM, out float hfH, out float topH)
     vec3  wd     = cv2Drift(q.dirE);
     float tropTop = cv2.types[4].alt.x + (cv2.types[4].alt.y - cv2.types[4].alt.x) * cv2Tropo(wd);
     float base0  = 0.74 * tropTop;
-    if (q.h < base0 - 700.0 || q.h > max(base0 + 2400.0, tropTop + 1000.0)) return 0.0;
+    if (q.h < base0 - 700.0 || q.h > max(base0 + 2400.0, tropTop + 1000.0 + 900.0 * gCv2VolLift)) return 0.0;
     vec3  flowL  = cv2FlowDisp(wd, vec3(0.0));
     vec3  wF     = cv2FlowWeatherDir(wd, flowL);              // the low cloud's (flowed) map
     // The high layer's own frame: the low flow x "Cirrus flow" (the jet bends the upper cloud more;
@@ -414,7 +415,8 @@ float cv2HighSigma(CV2Pos q, float fpM, out float hfH, out float topH)
     float thick  = mix(500.0, 1600.0, regime);
     {   // the sheet: its top just under the tropopause (+-200 m), 400 m + "Anvil thickness" (<= 2.2 km) where its share is full
         float thA = 400.0 + min(cv2.anvil2.x, 2200.0) * pow(aS, 1.2) * (0.8 + 0.4 * cl.g);
-        float tA  = tropTop - 100.0 + 500.0 * aS * aS + (cl.r - 0.5) * 400.0 + (140.0 * gCv2CdoRip + 400.0 * lmp) * aS;   // (the swirl ripple, the lumps)
+        float tA  = tropTop - 100.0 + 500.0 * aS * aS + (cl.r - 0.5) * 400.0 + (140.0 * gCv2CdoRip + 400.0 * lmp) * aS
+                 + 900.0 * gCv2VolLift * gCv2VolLift * aS;   // (the swirl ripple, the lumps; a broad swell over each tower under it, its cap standing out of that)
         zb    = mix(zb, tA - thA, aS);
         thick = mix(thick, thA, aS);
     }
@@ -1409,6 +1411,9 @@ CV2Field cv2Field(CV2Pos q, float detailAmt, float fpM)
     if (sm > 0.0) cv2Add(f, sm, hfX, topX, deckX);
     float hfH = 0.0, topHh = 0.0;
     float sh = 0.0;
+#ifdef CV2_STORMVOL
+    gCv2VolLift = CV2_STORM_V ? col.prox : 0.0;
+#endif
     if ((lm & kCv2LayHigh) != 0u) sh = cv2HighSigma(q, fpM, hfH, topHh);
 #ifdef CV2_LAYER_HITS
     float shPre = sh;
@@ -1440,7 +1445,14 @@ CV2Field cv2Field(CV2Pos q, float detailAmt, float fpM)
     // cut straight through the anvils' sides (user snap 3, pass 15).
     sh *= 1.0 - presA;
 #ifdef CV2_STORMVOL
-    if (CV2_STORM_V) sh *= 1.0 - col.storm;   // (a cirrus sheet ends at a recorded storm's own ice)
+    // (A cirrus sheet ends at a recorded storm's own ice; a hurricane's shield does not: its towers stand in it, one surface with their
+    // caps. Cut away there, each tower stood in a dark hole of its own.)
+    if (CV2_STORM_V) sh *= 1.0 - col.storm * (1.0 - gCv2AnvK);
+#ifdef CV2_FAR_KEEP
+    // (From orbit the far layer draws the whole shield. Kept here round each tower as well it showed as a patch with the
+    // clipmap's straight sides, lit otherwise than the rest.)
+    if (CV2_STORM_V) sh *= 1.0 - gCv2AnvK * ((gCv2FarKeep >= 0.0) ? gCv2FarKeep : cloud.auroraLight.w);
+#endif
 #endif
     hfX = hfH; topX = topHh;
     if (sh > 0.0) cv2Add(f, sh, hfX, topX, 0.0);
