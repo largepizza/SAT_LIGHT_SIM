@@ -12316,7 +12316,7 @@ void SatelliteSim::followTransientUpdate()
                 return;
             }
         if (t > followWantUntil || t < followWantUntil - 3600.0)
-            stopFollowHere("Go to ended: the object is gone. You stay here.");
+            stopFollowHere("Go to ended: target no longer exists.");
         return;
     }
     // Along the mission: staging, the ship's entry (computed from the model, not looked up).
@@ -12407,7 +12407,7 @@ void SatelliteSim::followCheckTarget()
         if (selIsTransient())
             followTakeTransient(selTransientCur, glm::dvec3(0.0), t);
         else
-            stopFollowHere("Go to ended: the object is gone. You stay here.");
+            stopFollowHere("Go to ended: target no longer exists.");
         return;
     }
     // A record that ended in a fireball: ride a coasting copy of it until the list has the fireball (kind, a).
@@ -12437,7 +12437,7 @@ void SatelliteSim::followCheckTarget()
             if (idx < kRosterDecay.size() && kRosterWords[2ull * idx + 1] == kRosterDecay[idx])
                 awaitFireball(5, idx);
             else
-                stopFollowHere("Go to ended: the satellite was destroyed. You stay here.");
+                stopFollowHere("Go to ended: satellite destroyed.");
         }
         return;
     }
@@ -12469,14 +12469,14 @@ void SatelliteSim::followCheckTarget()
             else if (followLaunchOwner % 2 == 1 && sat < activeSatCount)
                 awaitFireball(3, sat);
             else
-                stopFollowHere("Go to ended: the object is gone. You stay here.");
+                stopFollowHere("Go to ended: target no longer exists.");
         }
         return;
     }
     const uint32_t j = idx - poolIdx0();
     if (j >= kPool.size() || j >= kPoolGen.size() || kPoolGen[j] != followPoolGen || nowSec < kPool[j].bornSec)
     {
-        stopFollowHere("Go to ended: that debris piece does not exist at this time. You stay here.");
+        stopFollowHere("Go to ended: debris fragment does not exist at this time.");
         return;
     }
     if (nowSec >= kPool[j].deathSec)
@@ -12484,7 +12484,7 @@ void SatelliteSim::followCheckTarget()
         if (kPool[j].deathSec == kPool[j].decaySec)
             awaitFireball(5, idx);
         else
-            stopFollowHere("Go to ended: the piece was destroyed. You stay here.");
+            stopFollowHere("Go to ended: debris fragment destroyed.");
     }
 }
 
@@ -13541,7 +13541,7 @@ bool SatelliteSim::launchWatchKey(uint64_t key, double afterS, std::string &msg)
     char b[320];
     const std::string what = pr.crew ? (std::string("to ") + constellations[L.planes[B.plane].constIdx].name) : pr.name;
     snprintf(b, sizeof(b), tx(Txt::FmtOnThePadAtLiftOff), vh.name.c_str(), what.c_str(), st.name.c_str(),
-             leadS, twilight ? " (twilight: its exhaust will catch the Sun high up)" : "");
+             leadS, twilight ? " (twilight: high-altitude plume sunlit)" : "");
     msg = b;
     return true;
 }
@@ -13558,7 +13558,7 @@ bool SatelliteSim::launchWatchCatch(std::string &msg)
     launchWantSelKey = (launchFocusKey << 3) ^ 2ull; // the ship: the upper stage's key
     launchWantTrack = true;
     launchWantSelUntil = (double)simDayJ2000 * 86400.0 + simSecInDay + 60.0;
-    msg = "A Starship ship coming home to its tower: the flip and landing burn, then the catch";
+    msg = "Starship returning to launch tower for landing burn and catch";
     return true;
 }
 
@@ -15496,7 +15496,7 @@ void SatelliteSim::missionBatchMilestones(const LBatch &B, std::vector<MissionMi
                 addA(C.tAxis, "On the R-bar under " + stn + ", 1 km out");
                 addA(C.hold[0], "Hold at 250 m");
                 addA(C.hold[1], "Hold at 30 m: go for capture");
-                addA(C.armA0, "The arm leaves its park for the capture point");
+                addA(C.armA0, "Robotic arm moves to capture point");
                 addA(C.tCapArr, "At the capture point (" + std::to_string((int)std::lround(C.capM)) + " m): free drift");
                 addA(C.tGrapple, "Captured by the station's arm");
                 addA(C.tBerth0, "On the arm: moved to the berthing port (" + C.portName + ")");
@@ -15509,26 +15509,26 @@ void SatelliteSim::missionBatchMilestones(const LBatch &B, std::vector<MissionMi
             addA(C.hold[2], "Hold at 20 m");
             }
             if (C.abort == 2)
-                add(C.tDeath, P, stn + " is lost: the approach is called off, turning away");
+                add(C.tDeath, P, stn + " lost: approach aborted");
             else
             {
                 if (C.berth)
                 {
-                    add(C.tDock, P, "Berthed to " + stn + " (" + C.portName + "): the bolts drive");
+                    add(C.tDock, P, "Berthed to " + stn + " (" + C.portName + "): bolts driving");
                     if (C.armA2 > C.tDock && C.abort != 4)
-                        add(C.armA2, P, "The arm lets go and returns to its park");
+                        add(C.armA2, P, "Robotic arm releases and stows");
                 }
                 else
                 add(C.tDock, P, std::string(C.fast ? "Fast-track docking" : "Soft capture") + ": docked to " + stn + " (" +
                                     C.portName + ")");
                 if (C.abort == 4)
-                    add(C.tDeath, P, stn + " breaks up: " + pg.spacecraft + " is destroyed with it");
+                    add(C.tDeath, P, stn + " breaks up: " + pg.spacecraft + " destroyed");
                 else if (C.abort == 3)
-                    add(C.tUndock, P, stn + " is lost: emergency undocking");
+                    add(C.tUndock, P, stn + " lost: emergency undocking");
                 else if (C.berth)
                 {
-                    add(C.armD0, P, "The arm takes hold of " + pg.spacecraft);
-                    add(C.tUndock, P, "Unberthing: the arm lifts it off the port");
+                    add(C.armD0, P, "Robotic arm grapples " + pg.spacecraft);
+                    add(C.tUndock, P, "Unberthing: robotic arm detaches spacecraft");
                     add(C.tRelease, P, "Released by the station's arm");
                 }
                 else
@@ -15542,11 +15542,11 @@ void SatelliteSim::missionBatchMilestones(const LBatch &B, std::vector<MissionMi
             add(C.tDeorb, P, "Deorbit burn");
             if (C.burns)
             {
-                add(C.tEI, P, "Entry interface (100 km): breaks up and burns");
+                add(C.tEI, P, "Entry interface (100 km): destructive re-entry");
             }
             else if (C.runway)
             {
-                add(C.tCm, P, "Cargo module jettisoned (it burns up)");
+                add(C.tCm, P, "Cargo module jettisoned");
                 add(C.tEI, P, "Entry interface (100 km)");
                 add(C.tGlide, P, "Entry ends: gliding to the runway");
                 add(C.tTD - 90.0, P, "Final approach");
@@ -15581,8 +15581,8 @@ void SatelliteSim::missionBatchMilestones(const LBatch &B, std::vector<MissionMi
             r0 = std::min(r0, m.sRaise);
         if (r0 < B.tA)
             add(r0, Tr, "Train starts raising");
-        add(B.tA, Tr | Re, B.first ? "Arrival in the slots (first deployment: they were empty)"
-                                   : "Arrival in the slots; the old satellites retire");
+        add(B.tA, Tr | Re, B.first ? "Arrival at operational slots (initial deployment)"
+                                   : "Arrival at operational slots; outgoing satellites deorbit");
         if (!B.ends.empty())
         {
             add(B.ends.front(), Re, "First retiree re-enters");
@@ -16162,7 +16162,7 @@ bool SatelliteSim::missionJumpNow(int dir, std::string &msg)
     if (!missionSubjectNow(s))
     {
         msg = followActive || selectedSatIndex >= 0 ? "This object has no mission timeline"
-                                                    : "Select a rocket, a train or a satellite first";
+                                                    : "Select a rocket, launch train, or satellite first";
         return false;
     }
     return missionJump(s, dir, -1, msg);

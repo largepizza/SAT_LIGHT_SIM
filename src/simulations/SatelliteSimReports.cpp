@@ -534,7 +534,7 @@ void SatelliteSim::buildReportBar(const UIInput &inp, UIRenderer &ui)
         snprintf(k2, sizeof(k2), "%s", keyDisplayName(keybindings[KB_REPORT_NEW].key));
         const bool typing = textEdit_.id == noteId.id || textEdit_.id == titleId.id || reportBarFocusPending_;
         snprintf(hintBuf, sizeof(hintBuf), tx(Txt::FmtAnotherShotOfThisIssueA),
-                 typing ? "Enter saves, Shift+Enter adds a line, Esc closes, right-click to keep moving." : "Enter or click to type a note.", k1, k2);
+                 typing ? "Enter to save, Shift+Enter for newline, Esc to close, right-click to move camera." : "Press Enter or click to add a note.", k1, k2);
     }
     CLAY(CLAY_ID("ReportBar"), {.layout = {.sizing = {CLAY_SIZING_FIXED(w), CLAY_SIZING_FIT(0)},
                                            .padding = {12, 12, 8, 8},
@@ -551,7 +551,7 @@ void SatelliteSim::buildReportBar(const UIInput &inp, UIRenderer &ui)
                                                    .layoutDirection = CLAY_LEFT_TO_RIGHT}})
         {
             CLAY(CLAY_ID("ReportBarL1"), {.layout = {.sizing = {CLAY_SIZING_FIXED(labelW), CLAY_SIZING_FIT(0)}}}) { text(tx(Txt::NoteIssue), Pal::textDim, 11); }
-            if (textField(inp, ui, titleId, reportBarTitle_, fieldW - (float)fs(11) * 5.0f, 12, "The issue's title (shared by its shots)", kReportTitleMax))
+            if (textField(inp, ui, titleId, reportBarTitle_, fieldW - (float)fs(11) * 5.0f, 12, "Issue title (shared across shots)", kReportTitleMax))
                 reportSetField(reportActiveId_, 0, "title", reportBarTitle_);
             text(shotBuf, Pal::volValue, 11);
         }
@@ -561,7 +561,7 @@ void SatelliteSim::buildReportBar(const UIInput &inp, UIRenderer &ui)
         {
             CLAY(CLAY_ID("ReportBarL2"), {.layout = {.sizing = {CLAY_SIZING_FIXED(labelW), CLAY_SIZING_FIT(0)}, .padding = {0, 0, 5, 0}}}) { text(tx(Txt::NoteNote), Pal::textDim, 11); }
             // Two lines that grow to six, then scroll; Enter saves (Shift+Enter: a new line).
-            if (textArea(inp, ui, noteId, reportBarNote_, fieldW, 2, 12, "What this shot shows", kReportNoteMax, 6, true, nullptr, 44))
+            if (textArea(inp, ui, noteId, reportBarNote_, fieldW, 2, 12, "Shot description", kReportNoteMax, 6, true, nullptr, 44))
                 reportSetField(reportActiveId_, reportBarShot_, "note", reportBarNote_);
         }
         text(hintBuf, Pal::textHint, 11);

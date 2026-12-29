@@ -328,7 +328,7 @@ void VulkanContext::createInstance()
     }
 
     if (vkCreateInstance(&ci, nullptr, &instance) != VK_SUCCESS)
-        throw std::runtime_error("vkCreateInstance failed. No Vulkan-capable driver found — "
+        throw std::runtime_error("vkCreateInstance failed. No Vulkan-capable driver found; "
                                   "install/update your GPU driver from your GPU vendor's website.");
     Log::line("Vulkan instance created.");
 }
@@ -481,7 +481,7 @@ void VulkanContext::pickPhysicalDevice()
     }
     if (!physicalDevice)
         throw std::runtime_error("Failed to find a suitable GPU. Your graphics driver may be missing "
-                                  "Vulkan support — install/update it from your GPU vendor's website.");
+                                  "Vulkan support. Install or update it from your GPU vendor's website.");
 
     VkPhysicalDeviceProperties chosen;
     vkGetPhysicalDeviceProperties(physicalDevice, &chosen);
