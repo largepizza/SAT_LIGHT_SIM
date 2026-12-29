@@ -1230,7 +1230,8 @@ float gCityFootX  = 1e9;
 // kCityRefPix view would have there: by the distance alone. gCityRefK = that over the pixel's (1 = the old rule).
 const float kCityRefPix = 1.131e-3;   // rad: 70 degrees (the start view) over 1080 lines
 float gCityRefK   = 1.0;
-float cityLitShare(float foot) { return mix(0.12, 1.0, smoothstep(0.1 * cloud.cityLod.w, 0.875 * cloud.cityLod.w, foot * gCityRefK)); }
+float gCityRefMax = 1e9;              // from orbit, at most what it is 1.5 heights away: or the towns at a wide view's rim outshine those below 5 times
+float cityLitShare(float foot) { return mix(0.12, 1.0, smoothstep(0.1 * cloud.cityLod.w, 0.875 * cloud.cityLod.w, min(foot * gCityRefK, gCityRefMax))); }
 vec3  gDirTaa0    = vec3(0.0, 0.0, 1.0);   // the unjittered view ray (ENU), SKY_TAA: the city pattern's point
 // Rooftop PV (2026-10-03): where a solar park's outline overlaps a city, its panels go on the city's
 // roofs instead of in ground rows. The caller sets gCityPvK (the park's rooftop density at the pixel,
@@ -7380,6 +7381,7 @@ void main() {
         bool  cityLOk    = false;
         bool  cityFar    = false;
         float cFoot      = 1e9;
+        float cPixK      = 1.0;   // the pixel's angle over the view's mean (cityRun)
         float cFootA     = 0.0;   // the footprint along the view, its slope not clamped (cityFootN)
         vec3  cQ         = vec3(0.0);
         // Low-preset procedural nighttime city lights run in the main view, Planetarium (SKY_LITE),
@@ -7416,6 +7418,13 @@ void main() {
                 float cPixAng = pixAngle;
 #endif
                 float cT = tHit > 0.0 ? tHit : tSeaLvl;
+#if !defined(SKY_ENV) && !defined(SKY_LITE)
+                // Fine city lights: a wide view's pixels are smaller toward its rim (pixAngle is their mean; enuDir is 1 long on the axis), and
+                // points of one mean pixel were 2-3 of the rim's.
+                cPixK = mix(1.0, min(1.0, 2.0 * tan(0.5 * pc.fovYRad) / pc.fovYRad * pow(dot(enuDir, enuDir), -0.75)),
+                            cloud.cityLightDetail * smoothstep(5.0, 10.0, cPixAng * cT));
+                cPixAng *= cPixK;
+#endif
                 cQ    = tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir;
                 cQ   -= taaDn * (1.0 - cloud.cityLightDetail * smoothstep(5.0, 10.0, cPixAng * cT));   // the pattern (layout, lamp lines, glitter) at the unjittered pixel (uvTaa0); the fine points, a footprint wide, at the sample itself
                 // The slope that stretches the footprint: the shading normal close up, the sphere's from ~100-400 m
@@ -7939,7 +7948,7 @@ void main() {
 #ifdef SKY_REFL
                 float cPixAng = starHdr1.x;
 #else
-                float cPixAng = pixAngle;
+                float cPixAng = pixAngle * cPixK;
 #endif
                 gCityViewE = enuX * dir.x + enuY * dir.y + enuZ * dir.z;
                 gCityFootX = cPixAng * (tHit > 0.0 ? tHit : tSeaLvl)
@@ -7971,8 +7980,9 @@ void main() {
 #ifdef SKY_REFL
             if (cloud.cityLightDetail > 0.0) gCityRefK = kCityRefPix / max(starHdr1.x, 1e-9);
 #else
-            if (cloud.cityLightDetail > 0.0) gCityRefK = kCityRefPix / max(pixAngle, 1e-9);
+            if (cloud.cityLightDetail > 0.0) gCityRefK = kCityRefPix / max(pixAngle * cPixK, 1e-9);
 #endif
+            if (cloud.cityLightDetail > 0.0) gCityRefMax = kCityRefPix * 1.5 * obsEffH / max(smoothstep(1.0e5, 3.0e5, obsEffH), 1e-4);
 #endif
             gCityFlat = 1.0 - smoothstep(0.02, 0.35, dot(cloudB.rgb, vec3(1.0 / 3.0)));
             if (stOld <= 0.001) {

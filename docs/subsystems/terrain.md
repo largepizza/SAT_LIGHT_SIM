@@ -1021,7 +1021,11 @@ terrain_detail.glsl first; invariants and the reasons behind them:
     footprint wide, so the resolve finds each in every phase. Still view at 17 degrees over Toronto: pixels varying more than 8
     levels 0.14 % (old 0.84 %, the fine points unjittered 1.30 %).
   - **How much of a city is lit goes by distance** (`cityLitShare`, `gCityRefK`, `kCityRefPix` = 70 degrees over 1080 lines): by the
-    pixel's footprint, a zoom from 7 to 120 degrees at 400 km made a city 2.7 times brighter (measured).
+    pixel's footprint, a zoom from 7 to 120 degrees at 400 km made a city 2.7 times brighter (measured). Now Toronto's light stays
+    within +-12 % from 120 to 1.8 degrees (old +-46 %); the streets' map alone +-4 %, the points lose light in the last zooms (open).
+    From orbit the share stops at what it is 1.5 heights away (`gCityRefMax`), or a wide view's rim is 5 times as lit as its middle.
+  - **A wide view's rim** has smaller pixels than `pixAngle` (the mean): `cPixK` takes the true one from `enuDir`, never a larger one.
+  - Climbing, finer points change more pixels: 1.17 to 1.4 times the old pattern's flicker (3 to 30 km, 60 frames).
   - **Main roads are lines, the rest points**: of the light along a street `kStPointsFine` 0.75 is in the points where the street is
     as bright as its neighbourhood, `kStPointsMain` 0.25 at three times that (`stLight` x over y). All flat, a dense town whose
     streets the pixel cannot part is a flat field; all points, no road can be followed.
