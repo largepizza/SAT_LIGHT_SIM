@@ -4607,6 +4607,7 @@ private:
     std::vector<UITextQuad> mitLabViewQuads;
     std::vector<std::string> mitLabLabelStrs;
     void buildMitigationLabTab(const UIInput &inp, UIRenderer &ui);
+    bool overMsList(const UIInput &inp) const; // the pointer is on the Missions list, not on a part scrolled out of it
     nlohmann::json mitigationLabJson() const;
     int msBuildOutOpen = -1;             // Ongoing's BUILD-OUT list: -1 = auto (collapsed once every cohort is complete)
     double msNextWall = -1e300, msNextSim = -1e300; // when the next-launches rows were made (wall clock, sim time)

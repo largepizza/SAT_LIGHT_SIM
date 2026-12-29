@@ -2642,7 +2642,7 @@ void SatelliteSim::updateViewerView(const UIInput &inp, UIRenderer &ui)
     };
     const bool overImg = (infoChrome.open && overBox(Clay_GetElementData(CLAY_ID("ViewerImageMini")))) ||
                          (viewerChrome.open && overBox(Clay_GetElementData(CLAY_ID("ViewerImagePop")))) ||
-                         (msChrome.open && msTab == 4 && overBox(Clay_GetElementData(CLAY_ID("MitLabViewer"))));
+                         (msChrome.open && msTab == 4 && overMsList(inp) && overBox(Clay_GetElementData(CLAY_ID("MitLabViewer"))));
     if (phone::active()) // (the info window's render never scrolls: any finger on it turns it; the lab's sits in a list)
     {
         if (infoChrome.open) ui.touchZone(UIRenderer::TouchZone::Press, Clay_GetElementData(CLAY_ID("ViewerImageMini")));

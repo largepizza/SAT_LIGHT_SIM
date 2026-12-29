@@ -1591,6 +1591,11 @@ engineering workbench:
   or Reflect Orbital's `Min Elev` cutoff cone and bisecting `55 m` mirror sail. Right card embeds `SatMeshRenderer`'s
   3D render via an exact aspect-matched UV crop (`mitLabViewerImg`, zero stretch) locked to selectable fixed engineering
   angles (`3/4`, `Side`, `Nadir` — no auto-spin, still drag-to-orbit), with `Lobe Map` and `Go To` / `Watch Lit Site`.
+- **Layout (2026-12-28):** the drawing and captions of both views are floating elements, which ignore the list's scroll clip
+  unless they carry `.clipTo = CLAY_CLIP_TO_ATTACHED_PARENT`; without it they are drawn over the tabs and the sky. Hit tests made
+  from element boxes (`labSlider`'s track, `MitLabViewer`'s drag) also ask `overMsList()`, as a box goes on past the list's edge.
+  What does not fit on one row wraps (`rowW`: presets and readouts to 2 x 2, the actions under the angle buttons, the window's
+  clock under the tabs), decided from fixed labels and samples, never from a live number: a changing count must not move a row.
 - **Live GPU visibility (`satStatsLiveConst`):** `SatelliteSimSatStats.cpp` exposes per-constellation sky counts
   (`>= 20°` elevation: `< 6` naked-eye, `< 7` IAU limit, `< 0` glints, sunlit, peak V, median V) directly from
   `satStats_->liveSlot` without running a separate GPU pass.
