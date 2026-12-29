@@ -3570,8 +3570,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                 const glm::vec4 alt = glm::mix(cv2Types[i0].alt, cv2Types[i0 + 1].alt, fr);
                 const float lookZ = glm::mix(cv2Types[i0].look.z, cv2Types[i0 + 1].look.z, fr);
                 // (+ "Natural cloud bases": what cv2NatLevel lifts a cloud by, at most.)
-                const float nat = std::clamp(cv2NatBases, 0.0f, 1.0f)
-                                * (68.0f * lookZ + 450.0f * std::clamp(4.0f * lookZ * (1.0f - lookZ), 0.0f, 1.0f) * (1.0f - sstep(0.55f, 0.8f, g)));
+                const float nat = std::clamp(cv2NatBases, 0.0f, 1.0f) * 68.0f * lookZ;
                 const float T = alt.x + (alt.y - alt.x) * tr + std::max(1.0f - lookZ, 0.0f) * 3500.0f + nat;
                 const float wMap = sstep(0.8f, 0.95f, g);
                 m = std::max(m, T * (1.0f - wMap) + wMap * std::max(cuT, 0.0f));
