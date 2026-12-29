@@ -27,8 +27,8 @@ heat 27000 30000 7500 7500 480 900 0 6000 600     # x y rx ry(m) sensible latent
 heat_noise 1.4
 noise 0.1
 edge 6000
-t_end 9900
+t_end 10500
 out_dt 60
 out_from 1080
-# The end: from minute 98 the storm runs into cool, dry low-level air (a supercell would otherwise live for hours).
-heat 45000 32000 45000 40000 -550 -900 5900 12000 600
+# The end: from minute 128 the storm runs into drier low-level air (a supercell would otherwise live for hours).
+feed_end 7680 500 2500 0.55     # from(s) time scale(s) below(m) fraction of the sounding's vapour

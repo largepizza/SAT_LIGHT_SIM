@@ -690,6 +690,17 @@ struct Sim {
                 for (int k = 0; k < nz; ++k) for (int i = 0; i < nx; ++i) { size_t o = g.at(i, j, k); float ta = tauOf(o, k); if (ta > 1e-5f) { s[TH].p()[o] += h * 0.5f * radCool * (expf(-dn[i]) - expf(-dn[i] - ta)) / (b.rho[k] * kCp * b.pi[k] * g.dz); dn[i] += ta; } }
             }
         }
+        // `feed_end t0 tau z f`: from t0 the storm runs into drier air: below z the vapour sinks to the fraction f of the sounding's (a supercell ends no other way).
+        for (auto& r : c.rows("feed_end")) if (r.size() >= 4 && t > r[0]) {
+            const float e = std::min(0.5f, h / r[1]); double lost = 0;
+#pragma omp parallel for reduction(+ : lost)
+            for (int k = 0; k < nz; ++k) {
+                const float m = e * std::clamp((r[2] - b.z[k]) / (0.4f * r[2]), 0.f, 1.f), q1 = r[3] * b.qv[k]; if (m <= 0) continue;
+                float* q = s[QV].p();
+                for (int j = 0; j < ny; ++j) { const size_t o = g.at(0, j, k); for (int i = 0; i < nx; ++i) { float d = m * std::min(0.f, q1 - q[o + i]); q[o + i] += d; lost += double(d) * b.rho[k]; } }
+            }
+            evapIn += lost * double(g.dx) * g.dx * g.dz;
+        }
         const float top = nz * g.dz;
 #pragma omp parallel for
         for (int k = 0; k < nz; ++k) {
