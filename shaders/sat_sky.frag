@@ -2659,6 +2659,28 @@ const float EXPOSURE_NIGHT = 20.0;   // below horizon -- +1.0 EV over pre-AgX ba
 // Defaults (124/12) preserve prior behavior exactly.
 
 // (phaseR / phaseM are defined in common.glsl.)
+#if defined(SKY_SENSOR) && !defined(SKY_NO_CLOUDS)
+// A Reflect beam's light scattered by the air along the stretch [t0, t0 + len] of a view ray, per unit irradiance
+// (== cloud_v2_beamvol.comp bvColumnLight, keep in step): aD as the eye's volume holds it, aP with the real upper air's
+// Rayleigh scattering (atmRayScatK), as the sensor's physical render has it. b = the cosine to the beam, sEl = the sine of
+// its elevation at the landing point.
+void liveBeamAir(vec3 eye, vec3 dir, float t0, float len, float b, float sEl, vec3 bR, float bM, inout vec3 aD, inout vec3 aP)
+{
+    float h0 = max(length(eye + dir * t0) - R_EARTH, 0.0), h1 = max(length(eye + dir * (t0 + len)) - R_EARTH, 0.0);
+    float tq = t0 + 0.5 * len, hM = 0.5 * (h0 + h1);
+    float dR = (h1 - h0) / H_R, dM = (h1 - h0) / H_M;
+    float a0 = exp(-h0 / H_R), a1 = exp(-h1 / H_R), m0 = exp(-h0 / H_M), m1 = exp(-h1 / H_M);
+    float cR = len * (abs(dR) < 1e-3 ? 0.5 * (a0 + a1) : (a0 - a1) / dR);
+    float cM = len * (abs(dM) < 1e-3 ? 0.5 * (m0 + m1) : (m0 - m1) / dM);
+    float fC = clamp(1.0 - hM * (1.0 / 612000.0), 0.7, 1.0);
+    vec3  tr = bvAirTint(sEl, hM, cloud.atmosRayleighGain)
+             * (bvAirTransmit(sEl, hM, cloud.atmosRayleighGain, cloud.atmosMieGain) / (fC * fC))
+             * exp(-(bR * (H_R * atmColumn(eye, dir, tq, H_R)) + vec3(bM * 1.1 * H_M * atmColumn(eye, dir, tq, H_M))));
+    vec3  sR = bR * (cR * phaseR(b)), sM = vec3(bM * cv2.beam.y * cM * phaseM(b));
+    aD += (sR + sM) * tr;
+    aP += (sR * atmRayScatK(hM) + sM) * tr;
+}
+#endif
 // (phaseCloud lived here — dead since the cloud march moved to cloud_march.comp, removed in the
 // pipeline-unification pass. The live copy is cloud_march.comp's.)
 // (raySphere, with its full planetary-scale precision rationale, is in common.glsl.)
@@ -4460,6 +4482,67 @@ vec3 liveCloudShares(vec3 p, vec3 sunDir)
     float allE   = max(dayE + moonE + skyE, 1e-20);
     return vec3(dayE / allE, skyE / allE, (moonE + nG * 0.2 * 0.003) / max(moonE + skyE, 1e-20));
 }
+// The red airglow the eye's cloud targets hold for this ray (cloud_march.comp airglowRedMarchCS: keep the two in step),
+// for Live View to take out again: the exposure draws no airglow (photoSceneApplyGains, airglowGain 0: the natural sky's
+// background holds it), and Live View adds the same background, so the band counted twice (red +0.9 EV over the exposure
+// in every clear cell, more where a beam's conversion took it: issue_20261220_233000). From under the shell its patterns
+// (1600 km waves) are read at five of the sixteen samples. near = in front of the air, far = behind it (x the clouds').
+vec3 liveAirglowPatterns(vec3 rDirECEF) {
+    vec3 w = airglowWindDir(rDirECEF);
+    return vec3(0.6 + 0.4 * warpPerlin3(w * kAirglowNoiseFreq + airglowTimeOfs(pc.waveTime) + vec3(0.0, 17.0, -5.0)),
+                airglowCoverageMask(w, pc.waveTime, vec3(41.0, -7.0, 12.0)),
+                cloud.airglowPolarGain > 0.0 ? airglowCoverageMask(w, pc.waveTime, vec3(-19.0, 53.0, 8.0)) : 0.0);
+}
+void liveRedAirglow(vec3 eye, vec3 dir, vec3 enuX, vec3 enuY, vec3 enuZ, vec3 sunECEF, float obsH, float tScene,
+                    out vec3 agNear, out vec3 agFar) {
+    agNear = agFar = vec3(0.0);
+    if (cloud.airglowGain <= 0.0 || cloud.airglowRedGain <= 0.0 || (cloud.dbgDisableMask & 16u) != 0u) return;
+    vec2  tA = raySphere(eye, dir, R_ATMOS), tF = raySphere(eye, dir, R_EARTH + 500000.0);
+    float n0 = 0.0, n1 = 0.0, f0 = 0.0, f1 = 0.0;
+    if (obsH < 100000.0) { f0 = tA.y; f1 = tF.y; }
+    else {
+        bool air = tA.x > 0.0;
+        n0 = (obsH <= 500000.0) ? 0.0 : max(tF.x, 0.0);
+        n1 = air ? tA.x : tF.y;
+        if (air) { f0 = tA.y; f1 = tF.y; }
+    }
+    float lN = max(min(n1, tScene) - n0, 0.0), lF = max(min(f1, tScene) - f0, 0.0);
+    if (lN + lF <= 0.0) return;
+    float seg = (lN + lF) / 16.0, aN = 0.0, aF = 0.0;
+    vec3  pA = vec3(0.0), pB = vec3(0.0);
+    for (int i = 0; i < 16; ++i) {
+        float s  = (float(i) + 0.5) * seg;
+        bool  fr = s >= lN;
+        vec3  p  = eye + dir * (fr ? f0 + (s - lN) : n0 + s);
+        vec3  d  = normalize(p.x * enuX + p.y * enuY + p.z * enuZ);
+        vec3  pat;
+        if (lN <= 0.0) {
+            if ((i & 3) == 0) {
+                vec3 q = eye + dir * (f0 + (float(min(i + 4, 15)) + 0.5) * seg);
+                pA = (i == 0) ? liveAirglowPatterns(d) : pB;
+                pB = liveAirglowPatterns(normalize(q.x * enuX + q.y * enuY + q.z * enuZ));
+            }
+            pat = mix(pA, pB, float(i & 3) / (i >= 12 ? 3.0 : 4.0));
+        } else pat = liveAirglowPatterns(d);
+        float night = 1.0 - clamp((dot(d, sunECEF) + 0.15) / 0.3, 0.0, 1.0);
+        float mz    = abs(dot(d, kGeomagPoleECEF));
+        float polar = 1.0 + cloud.airglowPolarGain * pat.z * smoothstep(45.0, 12.0, degrees(acos(clamp(mz, 0.0, 1.0))));
+        // (cloud_march.comp airglowRedNightK: the hours since sunset, the equatorial arcs)
+        float H   = atan(sunECEF.x * d.y - sunECEF.y * d.x, dot(sunECEF, d) - d.z * sunECEF.z);
+        float cH0 = -d.z * sunECEF.z / max(sqrt(max((1.0 - d.z * d.z) * (1.0 - sunECEF.z * sunECEF.z), 0.0)), 1e-4);
+        float tSS = mod(H - acos(clamp(cH0, -1.0, 1.0)), 6.28318531) * (12.0 / 3.14159265);
+        float eia = exp(-((mz - 0.26) * (mz - 0.26)) * 100.0) * (1.0 - smoothstep(3.0, 7.0, tSS));
+        float dz  = (length(p) - R_EARTH - 275000.0) / 75000.0;
+        float a   = exp(-dz * dz) * seg * night * pat.x * mix(1.0, pat.y, clamp(cloud.airglowCoverageGain, 0.0, 1.0)) * polar
+                  * (0.66 + 2.06 * exp(-0.5 * tSS)) * (1.0 + 1.5 * eia);
+        if (fr) aF += a; else aN += a;
+    }
+    float gate = mix(cloud.skyGlareVisibility, 1.0, 1.0 - clamp((obsH - 40000.0) / 60000.0, 0.0, 1.0));
+    vec3  col  = kAirglowRedColor * (cloud.airglowRedGain * kAirglowScale * cloud.airglowGain * gate);
+    col    = mix(col, cloud.zenithSkyTint.rgb * dot(col, vec3(0.2126, 0.7152, 0.0722)), cloud.zenithSkyTint.w);
+    agNear = col * aN;
+    agFar  = col * aF;
+}
 #endif
 
 // A phone's sky watches itself (web/MOBILE.md "The ground"): after each part of the light, a colour that is no number (some
@@ -5312,6 +5395,11 @@ void main() {
         // the targets' opacity and kBehind, 0.5, the band's radiance over a cloud's under the same night sky (measured
         // 0.2-0.4 at Sun -12 deg). Clear sky keeps the night conversion whole: with the share alone the band was a
         // pink veil over the sky in a 30-s twilight exposure (+8.7 of 255 in red at Sun -12 deg, now +1.8).
+        if (liveInEye) {   // (outside the eye's view the targets hold nothing)
+            vec3 agN, agF;
+            liveRedAirglow(obsPos, dir, enuX, enuY, enuZ, sunDirECEF, obsEffH, (tSurface > 0.0) ? tSurface : 1e30, agN, agF);
+            cloudA.rgb = max(cloudA.rgb - agN - agF * cloudB.rgb, vec3(0.0));
+        }
         vec3  liveSh     = liveCloudShares(pCl, sunDir);
         float liveDayK   = liveSh.x;
         {
@@ -5324,7 +5412,7 @@ void main() {
         float moonUpCl   = dot(upCl, normalize(moonDirENU.xyz));
         float moonLitCl  = smoothstep(-0.05, 0.1, moonUpCl) * moonDirENU.w;
         float eyeNightK  = liveSh.z;
-        float liveCloudScale = mix((kSensorMoonFlux / max(cloud.moonGain, 0.005)) * eyeNightK, 0.25, liveDayK);
+        vec3  liveCloudScale = vec3(mix((kSensorMoonFlux / max(cloud.moonGain, 0.005)) * eyeNightK, 0.25, liveDayK));
         // The Reflect-Orbital beams' light in the cloud targets (2026-12-16, issue_20261215_194909): the shafts and the
         // beam-lit cloud are the eye's display light, physical x the site's display scale K x "Beam light on cloud"
         // (cv2.beam.z) where the physical render's are x G / 4, so their conversion to u is 0.25 / (K cv2.beam.z), not
@@ -5334,16 +5422,35 @@ void main() {
         // its own irradiance eTop and its site's K), their display irradiance Ed against the eye's night light on a
         // cloud (the Moon and the night sky: cloud.moonGain) weighed by how much cloud the ray holds (the targets'
         // attenuation): clear air in a beam is all shaft. Night only (the march fades the beams out by day).
-        // Limits: the list holds the 256 strongest beams in range; an aurora or the red airglow seen THROUGH a shaft
-        // takes the shaft's conversion; "Beam shafts" (cv2.beam.x) other than 1 scales the shafts here too.
+        // In clear air the share is also held to the light the shafts put there (issue_20261220_233000): cloudA holds the red
+        // airglow and the aurora BEHIND the beams too, at the eye's night gains, and the shaft's conversion is 16-40 x the
+        // night's: with the irradiances alone the whole ray took it, and a beam's cylinder up to 60 km, where the air
+        // scatters next to nothing, was a solid wall of the 630-nm band's colour (kAirglowRedColor), salmon-red columns.
+        // shD = the crossed beams' air light as the volume draws it (cloud_v2_beamvol.comp bvColumnLight, per channel),
+        // shP = the same at the physical irradiance and the real upper air (atmRayScatK): what is over shD in a channel is
+        // no shaft and keeps the night conversion. Beam-lit cloud adds up to its irradiance x the cloud's opacity.
+        // Limits: the list holds the 256 strongest beams in range; no cloud shadow in shD (a shaded shaft: all beam light).
         if (liveDayK < 1.0 && (cloud.dbgDisableMask & 128u) == 0u && cv2.beam.z > 0.0) {
             // The ray's stretch in the lit air: to the ground, or out of the 60-km shell the shafts end at.
             vec2  tAirL = raySphere(obsPos, dir, R_EARTH + 60000.0);
             float tEndL = (tSurface > 0.0) ? tSurface : max(tAirL.y, 0.0);
             float tBegL = max(tAirL.x, 0.0);
             float eP = 0.0, eD = 0.0;
+            vec3  shD = vec3(0.0), shP = vec3(0.0);
+            // The ray's cloud (its texel's own distance: opaque, or the mean of what the ray crossed): a beam lights it where
+            // the ray is inside the beam THERE. A beam that only passes in front of a cloud deck, or behind it, lights the
+            // air: the deck under a beam's whole height took the beam's conversion, hard white columns over a dim deck.
+            float eC = 0.0, ePC = 0.0;
+            float cloudK = clamp(1.0 - dot(cloudBCenter.rgb, vec3(1.0 / 3.0)), 0.0, 1.0);
+            // (each of the four texels around the ray by its own distance, blended by the bilinear weights: one texel's drew the
+            // eye's texels as steps along every edge of a far cloud in a narrow field)
+            vec2  cPx    = cloudUV * vec2(textureSize(cloudTargetA, 0)) - 0.5, cFr = fract(cPx);
+            vec4  tCld   = abs(textureGather(cloudTargetA, (floor(cPx) + 1.0) / vec2(textureSize(cloudTargetA, 0)), 3)) * 1000.0;
+            vec4  wCld   = vec4((1.0 - cFr.x) * cFr.y, cFr.x * cFr.y, cFr.x * (1.0 - cFr.y), (1.0 - cFr.x) * (1.0 - cFr.y));
             int   nBeamL = int(min(groundBeamCount, GROUND_BEAM_MAX));
-            for (int bi = 0; bi < nBeamL && tEndL > tBegL; ++bi) {
+            // (from pad1 on: the light volume's sites. A site beyond the boxes puts no shaft of its own in the targets, only
+            // the merged clusters from 15.5 km up: its beams' cylinders were hard columns over whatever stood behind.)
+            for (int bi = int(groundBeamPad1); bi < nBeamL && tEndL > tBegL; ++bi) {
                 float eT = groundBeams[bi].eTop;
                 if (eT <= 0.0) continue;
                 vec2  gxy = groundBeams[bi].groundHitXY;
@@ -5363,13 +5470,37 @@ void main() {
                 float dk  = (1.0 - 0.30 * min(uB * uB, 1.0)) * (1.0 - smoothstep(0.68, 1.12, uB)) * 1.3996;   // == bvDisk
                 eP += eT * dk;
                 eD += eT * dk * groundBeams[bi].dispK;
+                // The ray's chord through the beam's cylinder above its landing point, in three pieces.
+                float tM  = (bq * eq - dq) / max(den, 1e-6);
+                vec3  pM  = w0 + dir * tM;
+                pM -= sB * dot(pM, sB);
+                float hw2 = (1.0 / groundBeams[bi].invFootprintSq - dot(pM, pM)) / max(den, 1e-6);
+                if (hw2 <= 0.0) continue;
+                float c0 = max(tM - sqrt(hw2), tBegL), c1 = min(tM + sqrt(hw2), tEndL);
+                if (bq > 1e-6) c0 = max(c0, -eq / bq); else if (bq < -1e-6) c1 = min(c1, -eq / bq);
+                if (c1 <= c0) continue;
+                vec4  gapC = max(max(c0 - tCld, tCld - c1), vec4(0.0)) / (2000.0 + 0.03 * tCld);
+                float inC  = dot(wCld, exp(-gapC * gapC));
+                eC  += eT * dk * groundBeams[bi].dispK * inC;
+                ePC += eT * dk * inC;
+                float airT = 1.0 - cloudK * dot(wCld, vec4(lessThan(tCld, vec4(0.5 * (c0 + c1)))));   // (behind the cloud)
+                vec3  aD = vec3(0.0), aP = vec3(0.0);
+                float cL = (c1 - c0) * (1.0 / 3.0), sEl = dot(sB, gP) / R_EARTH;
+                for (int j = 0; j < 3; ++j) liveBeamAir(obsPos, dir, c0 + float(j) * cL, cL, bq, sEl, BETA_R, BETA_M, aD, aP);
+                shD += eT * groundBeams[bi].dispK * airT * aD;
+                shP += eT * airT * aP;
             }
             if (eD > 0.0) {
                 float edZ   = eD * cv2.beam.z;                                               // display Suns
-                float cloudK = clamp(1.0 - dot(cloudBCenter.rgb, vec3(1.0 / 3.0)), 0.0, 1.0);
                 float emL   = cloud.moonGain * (moonLitCl + cloud.terrainErosion.z) * cloudK;
                 float fB    = edZ / (edZ + emL + 2e-5);
-                liveCloudScale = mix(liveCloudScale, 0.25 * eP / edZ, fB * (1.0 - liveDayK));
+                vec3  shZ   = shD * vec3(1.0, 0.97, 0.92) * (cv2.beam.z * cv2.beam.x);        // as beamShafts puts it in cloudA
+                float clZ   = cloudK * eC * cv2.beam.z;                                      // the beam-lit cloud's, at most
+                vec3  fB3   = min(vec3(fB), (1.15 * shZ + vec3(clZ)) / max(cloudA.rgb, vec3(1e-12)));
+                vec3  kCl   = vec3(0.25 * ((eC > 1e-6 * eD) ? ePC / (eC * cv2.beam.z) : eP / edZ));
+                vec3  kSh   = 0.25 * shP / max(shD * (cv2.beam.z * max(cv2.beam.x, 1e-3)), vec3(1e-20));
+                vec3  kB3   = mix(kSh, kCl, vec3(clZ) / max(vec3(clZ) + shZ, vec3(1e-20)));
+                liveCloudScale = mix(liveCloudScale, kB3, fB3 * (1.0 - liveDayK));
             }
         }
         cloudA.rgb *= liveCloudScale;
