@@ -225,7 +225,7 @@ def signed_distance(phi, d):
     return (m * w + near * (1.0 - w)).astype(np.float32)
 
 
-def close_low(m, z, base, dx, r0=1000.0, depth=3500.0):
+def close_low(m, z, base, dx, r0=2500.0, depth=6500.0):
     """The gaps between towers of one storm, closed low down (r0 at the base, nothing `depth` m above it): a coarse simulation stands on
     separate legs with sky between them where a real trunk is solid. Level by level: grown by r, then shrunk by r."""
     out = m.copy()
@@ -241,7 +241,7 @@ def close_low(m, z, base, dx, r0=1000.0, depth=3500.0):
 
 def key_frame(a):
     """Pass 2, one key: the margin on its own box, the thinness, the maps (saved beside the work file)."""
-    d, tmp, k, i, box, org = a
+    d, tmp, k, i, box, org, rim = a
     S = Storm(d)
     tot, qi, raw, edge = fields(S, i)
     z, y, x = axes(box, NX, NZ)
@@ -266,6 +266,12 @@ def key_frame(a):
     m -= 1000.0 * (1.0 - np.clip((sample(share, z, y + org[1], x + org[0], h) - 0.05) / 0.85, 0.0, 1.0))
     m = close_low(m, z, box[3] + 400.0, dv[1])
     dw = np.minimum(np.minimum(x + org[0], S.nx * S.dx - x - org[0])[None, :], np.minimum(y + org[1], S.ny * S.dx - y - org[1])[:, None])
+    if rim > 0.0:                                                   # (an anvil that ran into the wall thins out before it, in an uneven line)
+        nx = np.random.default_rng(7).standard_normal((S.ny // 8 + 2, S.nx // 8 + 2))
+        nx = nd.gaussian_filter(nx, 1.2); nx *= 0.25 * rim / nx.std()
+        ny, wx = (y + org[1]) / (8 * S.dx), (x + org[0]) / (8 * S.dx)
+        dw = dw + nd.map_coordinates(nx, np.stack(np.meshgrid(ny, wx, indexing="ij")), order=1, mode="nearest") * np.clip(1.5 - dw / rim, 0.0, 1.0)
+        m = np.minimum(m, (1000.0 / rim) * (dw - 0.2 * rim)[None])
     m = np.minimum(m, 0.7 * (dw - 1500.0)[None])                    # (the domain's wall cuts nothing square)
     z2, y2, x2 = axes(box, NX // 2, NZ // 2)
     t2 = sample(nd.gaussian_filter(tot, 1.0), z2, y2 + org[1], x2 + org[0], h)
@@ -484,7 +490,7 @@ def cmd_bake(o):
         n = len(keys)
         print(f"{S.j['name']}: {S.nt} frames of {S.nx} x {S.ny} x {S.nz}; {n} keys, {keys[0]['t']:.0f} .. {keys[-1]['t']:.0f} s "
               f"(every {o.dt_grow:.0f} s to {split:.0f} s, then {o.dt_late:.0f} s); base {base:.0f} m, top {top_max:.0f} m, track {vx:.1f}, {vy:.1f} m/s")
-        for k, rl, ra in ex.map(key_frame, [(o.storm, tmp, k, q["i"], q["box"], q["org"]) for k, q in enumerate(keys)]):
+        for k, rl, ra in ex.map(key_frame, [(o.storm, tmp, k, q["i"], q["box"], q["org"], o.rim) for k, q in enumerate(keys)]):
             keys[k].update(rlow=round(rl), rmax=round(ra))
         print(f"  axis at the first frame: --org {ax + vx * rows[0]['t']:.0f} {ay + vy * rows[0]['t']:.0f}")
         sys.stdout.flush()
@@ -552,12 +558,36 @@ def read(path):
         return json.loads(f.read(n)), 12 + n
 
 
+def trunks(path, h, at0):
+    """The trunk low down (the cloud up to 2 km over the base), read from the packed margins: its middle, its radius (a disc of its
+    area) and the vigour that follows from it. What lies under an anvil is not a trunk: `rlow` (60% of the top) holds the low anvil too."""
+    lo = []
+    with open(path, "rb") as f:
+        for q in h["frames"]:
+            f.seek(at0 + h["data"][0] + q["blob"][2][0])
+            m = unsqueeze(f.read(q["blob"][2][1]), (NZ // 2, NX // 2, NX // 2)) > 128
+            z, y, x = axes(q["box"], NX // 2, NZ // 2)
+            a = m[(z > h["base"]) & (z < h["base"] + 2000.0)].mean(0) if ((z > h["base"]) & (z < h["base"] + 2000.0)).any() else m[0] * 0.0
+            s = float(a.sum())
+            dx = 2 * q["box"][2] / (NX // 2)
+            lo.append((float((a.sum(0) * x).sum() / s), float((a.sum(1) * y).sum() / s), s * dx * dx) if s > 0 else None)
+    big = max([v[2] for v in lo if v] or [1.0])
+    top = max(q["top"] for q in h["frames"])
+    last = next((v for v in lo if v), (0.0, 0.0, 0.0))
+    for q, v in zip(h["frames"], lo):
+        last = v if v else (last[0], last[1], 0.0)
+        z01 = np.clip((q["top"] - h["base"]) / max(top - h["base"], 1.0), 0.0, 1.0)
+        q["low"] = [round(last[0]), round(last[1]), round(1.15 * float(np.sqrt(last[2] / np.pi)))]
+        q["vig"] = round(float(z01 * np.clip(last[2] / (0.3 * big), 0.0, 1.0)), 3)
+
+
 def cmd_pack(o):
     hs, ds = [], []
     for p in o.files:
         j, at0 = read(p)
         with open(p, "rb") as f:
             for h in j["storms"]:
+                trunks(p, h, at0)
                 f.seek(at0 + h["data"][0]); ds.append(f.read(h["data"][1])); hs.append(h)
     write(o.out, hs, ds)
     info(o.out)
@@ -574,7 +604,7 @@ def info(path):
               f"motion {s[1]:.1f} + {s[3]:.1f} + {s[5]:.1f} (raw level 0: {len(fr) * (raw0 + rawv) / 1e6:.0f} MB, x{len(fr) * (raw0 + rawv) / 1e6 / max(s[0] + s[1], 1e-9):.1f})")
         for f in fr[:: max(1, len(fr) // 10)]:
             b = f["box"]
-            print(f"    {f['t'] / 60:5.1f} min  top {f['top'] / 1000:5.1f} km  box {2 * b[2] / 1000:5.1f} km ({2 * b[2] / j['NX']:3.0f} m)  trunk {f['rlow'] / 1000:4.1f}  "
+            print(f"    {f['t'] / 60:5.1f} min  top {f['top'] / 1000:5.1f} km  box {2 * b[2] / 1000:5.1f} km ({2 * b[2] / j['NX']:3.0f} m)  trunk {f.get('low', [0, 0, 0])[2] / 1000:4.1f}  "
                   f"reach {f['rmax'] / 1000:4.1f}  vigour {f['vig']:.2f}  {(f['blob'][0][1] + f['blob'][1][1]) / 1e3:.0f} KB")
 
 
@@ -685,6 +715,7 @@ def main():
     p.add_argument("--dt-grow", type=float, default=60.0); p.add_argument("--dt-late", type=float, default=180.0)
     p.add_argument("--t-split", type=float); p.add_argument("--t-from", type=float); p.add_argument("--t-to", type=float)
     p.add_argument("--tropo", type=float, help="the level (m) the app stretches to its own tropopause; default the storm's tropopause_m, else its top")
+    p.add_argument("--rim", type=float, default=0.0, help="thin the cloud over this far (m) toward the domain's side walls: an anvil that ran into them")
     p.add_argument("--still", action="store_true", help="the storm does not drift through its box (a formula's)")
     p.add_argument("--jobs", type=int, default=5); p.add_argument("--keep", action="store_true"); p.set_defaults(f=cmd_bake)
     p = sp.add_parser("pack"); p.add_argument("files", nargs="+"); p.add_argument("--out", required=True); p.set_defaults(f=cmd_pack)

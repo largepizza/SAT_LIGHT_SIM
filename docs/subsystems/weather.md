@@ -1271,16 +1271,19 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
 - **Library**: `assets/storms/storms.slib` (gitignored, generated; `SATLIGHTSIM_STORM_LIBRARY` overrides the path).
   `bake.py bake <storm dir> --out x.stm` (exchange format in the folder's storm.json + qc / qi / qr / u / v / w `.f16`), then
   `bake.py pack a.stm b.stm --out assets/storms/storms.slib`; `info` prints sizes, `check` the error between keys, `synth` a test storm.
-  A frame: margin 192 x 192 x 96 R8 (curve m / (|m| + 600), -1000..+1000 m), motion 48 x 48 x 24 RGBA8 (+-32 m/s, a = how thin and
-  icy), top and base maps in the motion's last 4 slices, each at three levels; delta + zlib, about 14 : 1. Each frame has its own
-  box, so a young tower has 40-m voxels and an old anvil 130 m. One ordinary cell of 102 minutes: 65 keys, 21.6 MB, 3-5 min to bake.
-- **What the baker leaves out**: detached low bits and the skin of cloud a cold pool draws along the condensation level (`kept`); the
-  app's cumulus field stands there. That choice is made piece by piece and flips when two pieces touch, so `kept_share` carries it over
-  minutes and the piece shrinks or grows (error between keys 30 s either side in the lowest 1.5 km: 284 m before, 31 m after).
-- **Key spacing** (cell250_dense, rms at the surface against the simulation's own frame between keys): 30 s 17 m, 60 s 48 m, 90 s 66 m,
-  120 s 104 m; measured before `kept_share`. 60 s while it grows is near one voxel. The motion is worth little over a cross-fade
-  in that number (60 s: 48 against 51 m); it is there so turrets rise instead of fading, and to carry the noise.
-- **Atlas**: 960 x 960 x 192 R8 + 240 x 240 x 56 RGBA8, 190 MB, 50 cells: every frame's quarter level always resident (64 a cell), 16
+  A frame: margin 192 x 192 x 96 R8 (curve m / (|m| + 600), -1000..+1000 m), motion 48 x 48 x 52 RGBA8 (+-32 m/s: 24 slices of the
+  SHAPE's motion with a = how thin and icy, 24 of the AIR's, 4 of top and base maps), each at three levels; delta + zlib. Each frame has
+  its own box, so a young tower has 40-m voxels and an old anvil 130-170 m. shear250 (one ordinary cell, 119 min): 97 keys, 43 MB,
+  7 min to bake; multi250 (153 min): 128 keys, 67 MB, 12 min. `pack` also writes each frame's trunk (`low`: middle and radius of the cloud
+  up to 2 km over the base) and the vigour that follows from it; the file's `rlow` holds the low anvil too (up to 65 km) and is only a bound.
+- **What the baker leaves out**: detached low bits and the skin of cloud a cold pool draws along the condensation level (`kept`: what an
+  updraft feeds stays, as a young storm's small towers do); the app's cumulus field stands there. That choice is made piece by piece and
+  flips when two pieces touch, so `kept_share` carries it over minutes (error between keys 30 s either side in the lowest 1.5 km: 284 m
+  before, 31 m after). `close_low` closes the gaps between a coarse simulation's separate legs near the base (2.5 km, none 6.5 km up).
+- **Key spacing**: 60 s until 5 min after the last updraft over 5 m/s, then 180 s (cell250_dense, rms at the surface between keys: 30 s
+  17 m, 60 s 48 m, 90 s 66 m, 120 s 104 m). The shape is moved by a motion FITTED to the two margins, never by the air's: a turret's cap
+  climbs at half its air's speed. `CV2_VOL_STILL` (a define) blends the two margins in place, one read a cell cheaper.
+- **Atlas**: 960 x 960 x 192 R8 + 240 x 240 x 104 RGBA8, about 200 MB, 50 cells: every frame's quarter level always resident (64 a cell), 16
   cells for half levels, the rest full. A worker thread reads and unpacks; at most 12 MB and 1.5 ms are copied a frame. A cell's level
   follows the pixels a voxel covers. The SHAPE is a function of the sim time alone; the LEVEL depends on what has arrived. While an export
   accumulates (`cv2HqHistWeight` > 0) `stormVolWait` blocks until all wanted volumes are there, and the frame's own copy is
@@ -1289,11 +1292,22 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   (recording, mirror, stretch, age, turned to the shear); the lines and complexes are chains of cells. They fill the tower
   list, so the lightning, the weather bake and the orbit skip follow. `Storm::cellTail` lengthens a storm for its last cells; the
   calibration of the storm count does not see it.
+  A cell replays: when one is over, the next grows upwind of it, until the catalog storm's own life is nearly over (at "storm life" 5 a
+  storm lasts hours; one recording is two). A multicell storm plays the multicell recording whole. Lines use the ordinary recording.
 - **Shader**: `cv2StormGeom` -> `cv2VolWalk` gives the strongest cell's margin, two-sided (`p - v s` in key A, `p + v (1 - s)` in key
   B), cells joined by a 900-m smooth union. `cv2FieldLow` joins it with the cumulus margin before lobes, erosion and light, so there is
-  one surface and one light. The lobes' and grain's noise are read at both keys' material points with an offset per key and
-  their weights normalised to a constant spread, so the grain rides up and never winds up. The march gets model 2 by specialization constant 4.
-- **Sliders**: tower radius, cumulus reach and cumulus top are capped to 6, 12 and 4.5 km here; anvil sliders only shape the plates of
+  one surface and one light. The march gets model 2 by specialization constant 4.
+- **Billows** (`cv2VolSkinAt`): the recording holds what is over ~500 m; under it, lobes of 1000 / 500 / 250 m move the margin (so along the
+  surface's normal) by 150-300 m, more on rising air and the upwind flank, few on thin ice. The noise rides the AIR's motion in two
+  copies of 120 s each, half a life apart and faded out where they restart: over 240 s the shear of a rising flank drew it into strands.
+- **The base** (`cv2VolSpan`): a storm stands on the condensation level of the country it is in, `cv2BaseShift`'s for a convective cloud,
+  once for the whole storm (sea and day on the CPU, `CV2Cell.l.w`; how dry the country is from the map at the storm's axis, `z.z`):
+  sample by sample it would step at a coast, and on the cumulonimbus type's fixed base the cumulus field's own cut it flat 1.7 km up.
+  The cumulus round it (`stormProx`, one and a half trunk widths, square) take that base, more cover and up to half the storm's depth.
+- **Rain** (`cv2LowA`): the core is the recording's own (place, radius, strength; it trails behind on its way down), handed over as a
+  broad profile that the streaks cut; it thins toward the ground and has no outline of its own. A shaft that is uniform inside and
+  soft over a fraction of its radius is optically thick, so it drew as a white box. Its diffuse light is half a cloud's (`msBright` 0.3).
+- **Sliders**: tower radius, cumulus reach and cumulus top are capped to 6, 12 and 4.5 km here (the cumulus' reach also to three trunk radii); anvil sliders only shape the plates of
   lines and cyclones. Harness: `state` -> storms.`volumes` (model, frames, wanted, missing, slots in use).
 
 ## Lightning, thunder and weather evolution (from "Subsystem: Clouds v2")

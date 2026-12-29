@@ -35,7 +35,7 @@ constexpr double kRe = 6371000.0;   // (= common.glsl's R_EARTH as the storm cod
 constexpr uint32_t kCellsX = 5, kCellsY = 5, kCellsZ = 2, kCells = kCellsX * kCellsY * kCellsZ;
 constexpr uint32_t kNX = 192, kNZ = 96, kVX = 48, kVZ = 52;   // = bake.py NX, NZ, NQ, MZ
 constexpr uint32_t kL1Cells = 16;                             // 128 half frames
-constexpr double kNoiseLife = 240.0;                          // s, = kCv2VolT (cv2_stormvol.glsl)
+constexpr double kNoiseLife = 120.0;                          // s, = kCv2VolT (cv2_stormvol.glsl)
 constexpr VkDeviceSize kStageBytes = 12ull << 20;             // copied a frame at most (three full frames)
 
 uint32_t mBytes(int l) { return (kNX >> l) * (kNX >> l) * (kNZ >> l); }
@@ -54,6 +54,7 @@ struct SatelliteSim::StormVol
     struct Frame
     {
         float t = 0, cx = 0, cy = 0, half = 1, z0 = 0, z1 = 1, top = 0, rlow = 0, rmax = 0, vig = 0;
+        float low[3] = {};     // the trunk low down: its middle, its radius
         bool hasRain = false;
         float rain[4] = {};
         uint64_t off[6] = {};
@@ -267,6 +268,7 @@ void SatelliteSim::createStormVol(VulkanContext &ctx)
                         const auto &b = q.at("box");
                         F.cx = b.at(0); F.cy = b.at(1); F.half = b.at(2); F.z0 = b.at(3); F.z1 = b.at(4);
                         F.top = q.at("top"); F.rlow = q.at("rlow"); F.rmax = q.at("rmax"); F.vig = q.at("vig");
+                        for (int k = 0; k < 3; ++k) F.low[k] = q.at("low").at(k).get<float>();
                         if (q.contains("rain") && q["rain"].is_array())
                         {
                             F.hasRain = true;
@@ -530,7 +532,7 @@ bool SatelliteSim::stormCellState(const wx::Tower &T, float &vig, float &reachM,
     const float s = std::clamp((T.recT - A.t) / std::max(B.t - A.t, 1.0f), 0.0f, 1.0f);
     vig = A.vig + (B.vig - A.vig) * s;
     reachM = std::max(A.rmax, B.rmax) * T.across + 1500.0f;
-    trunkM = (A.rlow + (B.rlow - A.rlow) * s) * T.across;
+    trunkM = (A.low[2] + (B.low[2] - A.low[2]) * s) * T.across;
     return true;
 }
 
@@ -557,6 +559,10 @@ void SatelliteSim::stormVolCells()
     if (tNow != stormVolLastT_) stormVolStep_ = std::clamp(tNow - stormVolLastT_, -86400.0, 86400.0);
     stormVolLastT_ = tNow;
     const double rate = stormVolStep_;
+    // The Sun, Earth-fixed (as the cloud parameters' sunE).
+    const double gE = earthRotationAngle(tNow);
+    const glm::dvec3 si(sunDirECI);
+    const glm::dvec3 sunE = glm::normalize(glm::dvec3(si.x * std::cos(gE) + si.y * std::sin(gE), -si.x * std::sin(gE) + si.y * std::cos(gE), si.z));
     for (uint32_t i = 0; i < nT; ++i)
     {
         GpuStormCell g{};
@@ -604,7 +610,7 @@ void SatelliteSim::stormVolCells()
                 const glm::dvec3 ex = glm::normalize(sh - d * glm::dot(sh, d));
                 const float inv = 1.0f / std::max(T.across, 0.05f);
                 const float rlow = A.rlow + (B.rlow - A.rlow) * s, vig = A.vig + (B.vig - A.vig) * s;
-                g.o = glm::vec4(glm::vec3(d), std::max(std::max(A.rmax, B.rmax) + 1200.0f, rlow + (reachCu + 500.0f) * inv));
+                g.o = glm::vec4(glm::vec3(d), std::max(std::max(A.rmax, B.rmax) + 1200.0f, 0.0f));
                 g.e = glm::vec4(glm::vec3(ex), T.mirror ? -inv : inv);
                 g.z = glm::vec4(R.base, (R.tropo - R.base) / std::max(T.up, 0.1f), 0.0f, T.across);
                 g.a = glm::vec4(A.cx, A.cy, 0.5f / A.half, dt);
@@ -614,6 +620,19 @@ void SatelliteSim::stormVolCells()
                 std::memcpy(&bf, &bits, 4);
                 g.b = glm::vec4(B.cx, B.cy, 0.5f / B.half, s);
                 g.n = glm::vec4(bf, rlow, std::clamp(4.0f * vig, 0.0f, 1.0f) * T.share, vig);
+                for (int q = 0; q < 3; ++q) g.l[q] = A.low[q] + (B.low[q] - A.low[q]) * s;
+                g.l.z = std::max(g.l.z, 1200.0f);
+                g.o.w = std::max(g.o.w, std::hypot(g.l.x, g.l.y) + g.l.z + std::min(reachCu, 3.0f * g.l.z) + 500.0f);
+                // Its base: the condensation level of the country it stands in (cv2BaseShift for a convective cloud at half cover,
+                // once for the whole storm: sample by sample it would step at a coast). The dry part x the map's cover, in the shader.
+                {
+                    const glm::dvec3 de(d.x * std::cos(ph) + d.y * std::sin(ph), -d.x * std::sin(ph) + d.y * std::cos(ph), d.z);
+                    const float sea = oceanFraction(std::asin(std::clamp(de.z, -1.0, 1.0)), std::atan2(de.y, de.x), 12000.0, 2);
+                    const float day = glm::smoothstep(0.0f, 0.5f, (float)glm::dot(de, sunE)) * (1.0f - sea);
+                    const float lcl = std::clamp(cv2BaseLcl, 0.0f, 2.0f);
+                    g.l.w = lcl * (300.0f * day - 350.0f * sea);
+                    g.z.z = lcl * 1400.0f * day;
+                }
                 // The rain falls under the trunk's own core.
                 if (A.hasRain || B.hasRain)
                 {
@@ -624,7 +643,7 @@ void SatelliteSim::stormVolCells()
                     g.r = glm::vec4(r[0], r[1], std::max(r[2], 800.0f), std::clamp(in / 1.5e-3f, 0.0f, 1.0f) * T.share);
                 }
                 else
-                    g.r = glm::vec4(0.0f, 0.0f, std::max(0.8f * rlow, 800.0f), glm::smoothstep(0.35f, 0.8f, vig) * T.share);
+                    g.r = glm::vec4(g.l.x, g.l.y, std::max(0.8f * g.l.z, 800.0f), glm::smoothstep(0.35f, 0.8f, vig) * T.share);
                 // At the end of its recording what is left sinks into the clear; a cell that comes in by nearness grows out of it.
                 const float over = glm::smoothstep(0.85f, 1.0f, T.recT / std::max(R.life, 1.0f));
                 g.r2.x = 1000.0f * std::max(over, 1.0f - T.share) * T.across;

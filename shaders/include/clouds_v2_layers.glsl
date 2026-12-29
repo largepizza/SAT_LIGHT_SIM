@@ -1119,7 +1119,7 @@ CV2Storm cv2StormGeom(CV2Pos q, float fpM)
     // THE RECORDED STORMS (storm_model 1): the strongest cell's margin; its cloud is read after the low field's own
     // (cv2FieldLow). A mid or high sheet gives way where the storm itself is (give), not over a circle round it.
     if (CV2_STORM_V) {
-        if (bin.y > 0u) cv2VolWalk(bin, wd, q.h, cv2VolSpan(wd, q.dirE), g.mV, g.idx, g.gap, prox, storm);
+        if (bin.y > 0u) cv2VolWalk(bin, wd, q.dirE, q.h, g.mV, g.idx, g.gap, prox, storm);
     } else
 #endif
     if (bin.y > 0u) {

@@ -6,7 +6,7 @@
 //
 // Between two keys (60 s) the surface is carried from both sides by the SHAPE's motion, fitted to the two margins: a
 // turret's cap climbs at half its air's speed, so the air's own motion overshoots (storm bench, KEYFRAMES.md). CV2_VOL_STILL
-// blends the two in place instead, a texture read a cell cheaper. The billows' and the grain's noise ride the AIR's motion: two copies half a period apart (240 s), each faded out where it starts again, so nothing winds up
+// blends the two in place instead, a texture read a cell cheaper. The billows' and the grain's noise ride the AIR's motion: two copies half a period apart (120 s: over 240 a rising flank's shear drew them out into combed strands), each faded out where it starts again, so nothing winds up
 // and the picture stays a pure function of the time.
 //
 // Needs CV2_STORMVOL_BINDING (the margin atlas; the motion atlas is the next binding) and CV2_STORM_BINDING.
@@ -22,9 +22,9 @@ const float kCv2VolKM    = 600.0;                        // the margin byte's cu
 const float kCv2VolVMax  = 32.0;                         // m/s at a motion byte's ends
 const float kCv2VolHMax  = 20400.0;                      // m at a map byte of 1
 const float kCv2VolZM    = 24.0 / 52.0;                  // a motion's share of its slot's slices: the shape's, the air's, then the maps
-const float kCv2VolT     = 240.0;                        // s: the life of one copy of the noise (= kNoiseLife, SatelliteSimStormVol.cpp)
+const float kCv2VolT     = 120.0;                        // s: the life of one copy of the noise (= kNoiseLife, SatelliteSimStormVol.cpp)
 const float kCv2VolLobe  = 1.0 / 4000.0;                 // the billows under the recording's own (1 / the shape tile, m): 1000, 500, 250 m
-const float kCv2VolLobeA = 500.0;                        // ... and their reach (m of margin per unit of noise x 2)
+const float kCv2VolLobeA = 900.0;                        // ... and their reach (m of margin per unit of noise x 2: a relief of 150-300 m)
 const float kCv2VolUnion = 900.0;                        // neighbouring cells join over this (m)
 
 // A slot code: x | y << 5 | z << 10 | level << 14, in the atlas' smallest slots.
@@ -52,11 +52,15 @@ vec4 cv2VolMotion(uint c, vec3 u, float w)
     return textureLod(cv2VolV, (o + vec3(clamp(u.xy, ht.xy, 1.0 - ht.xy), z) * sz) / kCv2VolSlots, 0.0);
 }
 
-// The storms' own height scale at a place: their cloud base (m above the sea) and how far over it the anvil's lid stands
-// (the tropopause there). A recording's base and anvil level are laid on these two.
-vec2 cv2VolSpan(vec3 wd, vec3 dirE)
+// A storm's own height scale at a place: its cloud base (m above the sea) and how far over it the anvil's lid stands
+// (the tropopause there). A recording's base and anvil level are laid on these two. The base is the condensation level the
+// cumulus round it stand on (cv2BaseShift's, for the storm as a whole: c.l.w, and c.z.z x how dry the country is).
+vec2 cv2VolSpan(CV2Cell c, vec3 wd, vec3 dirE)
 {
-    float b = cv2.types[4].alt.x + cv2Ground(dirE) * 0.9;
+    float b = cv2.types[4].alt.x + cv2Ground(dirE) * 0.9 + c.l.w;
+    if (c.z.z > 0.0)
+        b += c.z.z * (1.0 - smoothstep(0.02, 0.35, (textureLod(cv2WeatherTex, c.o.xyz, CV2_WX_LOD(2.0)).r * cv2.look.x - cv2.cover.x)
+                                                   / max(cv2.cover.y - cv2.cover.x, 1e-3)));
     float t = cv2.types[4].alt.x + (cv2.types[4].alt.y - cv2.types[4].alt.x) * cv2Tropo(wd) - 250.0;
     return vec2(b, max(t - b, 3000.0));
 }
@@ -77,12 +81,11 @@ float cv2VolSMax(float a, float b, float k)
 }
 
 // The strongest cell at a point: its margin (m, as drawn), its index, how far the next one stands behind it.
-// bs: cv2VolSpan. Also the rain core, the reach of the cumulus round a storm (prox)
-// and where a mid or high sheet gives way to it (give).
-void cv2VolWalk(uvec2 bin, vec3 wd, float h, vec2 bs, out float best, out uint idx, out float gap, out float prox, out float give)
+// Also the rain core, the lead-in of the cumulus round a storm (prox: 1 at the trunk, 0 one and a half trunk widths from it;
+// gCv2VolBase the base they share) and where a mid or high sheet gives way to it (give).
+void cv2VolWalk(uvec2 bin, vec3 wd, vec3 dirE, float h, out float best, out uint idx, out float gap, out float prox, out float give)
 {
     best = -1e9; idx = 0xFFFFFFFFu; gap = 1e9; prox = 0.0; give = 0.0;
-    float hb = h - bs.x;
     for (uint k = 0u; k < bin.y; ++k) {
         uint  i = cv2StormList[bin.x + k];
         // (A sample outside costs this one test: two of the cell's ten vectors, no texture.)
@@ -91,13 +94,18 @@ void cv2VolWalk(uvec2 bin, vec3 wd, float h, vec2 bs, out float best, out uint i
         vec3  dh = (wd - co.xyz) * R_EARTH;
         if (dot(dh, dh) >= co.w * co.w * cz * cz) continue;
         CV2Cell c = cv2Cells[i];
+        vec2  bs = cv2VolSpan(c, wd, dirE);
+        float hb = h - bs.x;
         vec3  p  = cv2VolPoint(c, wd, hb / bs.y);
         float r  = length(p.xy);
         if (r > c.o.w) continue;
         float rL = c.n.y;
-        prox = max(prox, c.n.z * (1.0 - smoothstep(rL, rL + cv2.column3.x, r)));
+        // (The cumulus leads up to the TRUNK, where its rain falls: rL holds the low anvil too and drifts off with it.)
+        float pr = c.n.z * (1.0 - smoothstep(0.8 * c.l.z, c.l.z + min(cv2.column3.x, 3.0 * c.l.z), length(p.xy - c.l.xy)));
+        if (pr > prox) { prox = pr; gCv2VolBase = bs.x; }
+        // (A broad profile, not a disc: cv2LowA cuts it by the streaks. It trails behind the storm on its way down.)
         if (cv2.rain.x > 0.0 && hb < kCv2RainCoreUpM && c.r.w > 0.0)
-            gCv2RainCore = max(gCv2RainCore, c.r.w * (1.0 - smoothstep(0.35 * c.r.z, c.r.z, length(p.xy - c.r.xy))));
+            gCv2RainCore = max(gCv2RainCore, c.r.w * (1.0 - smoothstep(0.1 * c.r.z, 1.5 * c.r.z, length(p.xy - c.r.xy + vec2(0.35 * max(-hb, 0.0), 0.0)))));
         vec3  u  = cv2VolU(p, c.a, c.az.xy);
         if (any(lessThan(u, vec3(0.0))) || any(greaterThan(u, vec3(1.0)))) continue;
         if (u.z < 0.55 && r > rL + 1000.0) continue;                   // beside the trunk, under the anvil: clear
@@ -125,10 +133,11 @@ struct CV2VolSkin {
     float lobe;
     float det;
 };
-CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, float h, vec2 bs, float m, float gap, float detailAmt, float fpM)
+CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float gap, float detailAmt, float fpM)
 {
     CV2VolSkin k;
     CV2Cell c  = cv2Cells[idx];
+    vec2  bs   = cv2VolSpan(c, wd, dirE);
     vec3  p    = cv2VolPoint(c, wd, (h - bs.x) / bs.y);
     uint  sl   = floatBitsToUint(c.n.x);
     float s    = c.b.w;
@@ -136,6 +145,7 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, float h, vec2 bs, float m, float gap,
     vec4  mo   = mix(cv2VolMotion(sl & 0xFFFFu, u, 1.0), cv2VolMotion(sl >> 16u, cv2VolU(p, c.b, c.az.zw), 1.0), s);   // (steady across a key)
     vec4  mp   = cv2VolMotion(sl & 0xFFFFu, vec3(u.xy, kCv2VolMap), 0.0);
     vec2  tb   = mix(mp.xy, mp.zw, s) * kCv2VolHMax;
+    gCv2BaseLow = bs.x;   // (the low field's base from here on is the storm's own)
     k.top  = bs.x + (tb.x - c.z.x) / c.z.y * bs.y;
     k.hf   = clamp((p.z - tb.y) / max(tb.x - tb.y, 300.0), 0.0, 1.0);
     k.over = smoothstep(2500.0, 5500.0, tb.y - c.z.x);
@@ -162,6 +172,8 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, float h, vec2 bs, float m, float gap,
         vec4 b = textureLod(cv2ShapeTex, pB * kCv2VolLobe + oB, lod);
         k.lobe = dot(w, vec2(dot(a.gba, vec3(0.6, 0.25, 0.15)), dot(b.gba, vec3(0.6, 0.25, 0.15))) - 0.47) * fpK
                * smoothstep(0.0, 350.0, gap);                                    // (two cells' noises meet in a smooth fillet)
+        // Cauliflower where it grows: rising air and the upwind flank stand out half as far again.
+        k.lobe *= 0.75 + 0.5 * max(smoothstep(0.53, 0.65, mo.z), smoothstep(0.8, -0.8, (p.x - c.l.x) / c.l.z));
     }
 #ifdef CV2_DETAIL_BINDING
     if (detailAmt > 0.0) {

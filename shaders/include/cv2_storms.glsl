@@ -86,7 +86,7 @@ struct CV2Cyclone {
 struct CV2Cell {
     vec4 o;    // xyz the storm's axis (map frame), w how far anything of it reaches (m)
     vec4 e;    // xyz the recording's x axis (downwind, a map-frame tangent), w its metres per metre here (< 0: mirrored)
-    vec4 z;    // x the recording's cloud base (m), y its height from there to its anvil (m; cv2VolSpan lays it on the sky's), z unused, w metres of margin here per
+    vec4 z;    // x the recording's cloud base (m), y its height from there to its anvil (m; cv2VolSpan lays it on the sky's), z how far dry country lifts its base (m), w metres of margin here per
                //   metre of the recording's (0 = nothing to draw)
     vec4 a;    // the last key's box: xy its centre, z 1 / its width, w the seconds to the next key
     vec4 az;   // xy its foot and 1 / its height, zw the next key's
@@ -95,7 +95,8 @@ struct CV2Cell {
                //   z the cumulus' share round it (0..1), w its strength
     vec4 r;    // the rain core: xy its place, z its radius, w its strength (0 none)
     vec4 n2;   // xyz the first noise copy's offset, w its age (0..1 of its life)
-    vec4 r2;   // x metres taken off the margin (a storm at the end of its recording sinks away), yzw the next key's noise offset
+    vec4 r2;   // x metres taken off the margin (a storm at the end of its recording sinks away), yzw the second noise copy's offset
+    vec4 l;    // the trunk low down: xy its middle, z its radius (m); w its base over the cumulonimbus type's (m, sea and day)
 };
 
 #ifdef CV2_STORM_BINDING

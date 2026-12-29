@@ -8036,8 +8036,8 @@ private:
     static constexpr VkDeviceSize kDustFrameOffset = kDustHeadOffset + 16;
     static constexpr VkDeviceSize kDustGridOffset = kDustFrameOffset + 64;
     // The towers' RECORDINGS (clouds_v2.storm_model 1, = cv2_storms.glsl CV2Cell; SatelliteSimStormVol.cpp), by tower index.
-    struct GpuStormCell { glm::vec4 o, e, z, a, az, b, n, r, n2, r2; };
-    static_assert(sizeof(GpuStormCell) == 160, "GpuStormCell == cv2_storms.glsl's CV2Cell");
+    struct GpuStormCell { glm::vec4 o, e, z, a, az, b, n, r, n2, r2, l; };
+    static_assert(sizeof(GpuStormCell) == 176, "GpuStormCell == cv2_storms.glsl's CV2Cell");
     static constexpr VkDeviceSize kStormCellsOffset = kDustGridOffset + 4ull * kDustGridN * kDustGridN;
     static constexpr VkDeviceSize kStormEnvTableOffset = kStormCellsOffset + sizeof(GpuStormCell) * kStormMaxTowers;
     static constexpr VkDeviceSize kStormEnvListOffset = kStormEnvTableOffset + 8ull * kStormEnvTableSize;
