@@ -117,14 +117,14 @@ void cv2HurrAt(vec3 wdF, float ceA, float clA, out float hR, out float hW, out f
 // (cv2FieldLow) so a storm cloud stands on the field's base (2026-11-08, issue_20261108_135011).
 float gCv2BaseLow = -1.0;
 // The three terms of the field the far layer's column (cv2FarColumn) shares with cv2LowA (2026-12-29, c13).
-const float kCv2ClCell = 0.3, kCv2ClAmp = 0.16, kCv2ClThin = 0.69;
+const float kCv2ClCell = 0.3, kCv2ClAmp = 0.16, kCv2ClThin = 0.69, kCv2ClLane = 1.0;
 float cv2SheetShare(float conv, float covT)   // stratocumulus: 1 half way between the stratiform and the convective types
 {
     return 4.0 * conv * (1.0 - conv) * smoothstep(0.4, 0.7, covT);
 }
-float cv2SheetField(float shC, float rim)     // closed cells: the field lifted inside a cell, not at its rim (rim: the meso volume's B)
-{
-    return shC * (0.35 * rim - 0.05);
+float cv2SheetField(float shC, float rim)     // closed cells: the field a little up inside a cell, down at its rim (rim: the meso volume's B)
+{                                             // (about zero-mean: at 0.8 coverage the 2D field covers ~0.9 already)
+    return shC * 0.35 * (rim - 0.8);
 }
 // "Cumulus clustering" (pucks.z), added to a convective field fc: its cells' share shrinks towards their mean, and the cluster
 // Perlin at 1x, 4x and 16x (8-64, 2-16, 0.5-4 km; spread 0.057 each) takes its place. A level set of fractal noise has a
@@ -795,6 +795,13 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // (cloudflip: the cloud's margin itself also falls at zero coverage, past the lobes', bubbles' and turrets' reach: they
     // stand on the margin, and with only the threshold lifted they kept a field of lobes standing where e is 0.)
     m0 -= cv2.cloudflip.z * cv2ZeroCoverLift(covT);
+#ifndef SKY_LITE
+    // CLEAR LANES ("Cumulus clustering", 2026-12-29, c13): e is clamped at 0, so the margin of a clear column was ~0 however far the
+    // field lies under the threshold, and the bubbles' and lobes' crests stood over it everywhere: the same ~400 m round puffs at
+    // the same even spacing at 0.25 and at 0.45 coverage, inside every lane. With the shortfall in the margin they stand only
+    // round the clouds.
+    m0 -= cv2.pucks.z * kCv2ClLane * max(-xe, 0.0) * (1.0 / 0.55) * (1.0 - flatK);
+#endif
     c.m0 = m0; c.hb = hb; c.baseAmp = baseAmp; c.lobeRef = lobeRef; c.bigL = bigL; c.deep = deep; c.lobeKL = lobeKL;
     c.aBase = aBase; c.aRamp = aRamp; c.AshK = AshK; c.phK = phK; c.phP = phP; c.subPix = subPix; c.PhSub = PhSub;
     c.sigK = sigK; c.billow = billow; c.erK = erK; c.erBase = erBase; c.wispE = wispE; c.rV = rV; c.fpFade = fpFade;
@@ -810,7 +817,9 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // The bubbles' gate: the turrets' own gate without their strength (cu3.x), so "Cumulus turrets" 0 keeps the bubbles
     // (shape2, 2026-11-05; until then the bubbles rode on tur and went with it). The old min(tur / (0.5 cu3.x), 1), but from
     // ~60 m of thickness, not ~250 m: a small cloud is where the fine bubbles matter most (they were one smooth oval).
-    c.bub = min(2.0 * ty.look.z * (1.0 - deep) * (1.0 - deep) * fpFade
+    // (Not on a stratocumulus sheet, shC: at a convective share of a half the gate is full, and the bubbles cut the closed deck
+    // into pads.)
+    c.bub = (1.0 - 0.85 * shC) * min(2.0 * ty.look.z * (1.0 - deep) * (1.0 - deep) * fpFade
                 * mix(0.5 * (1.0 + liftK) * smoothstep(60.0, 400.0, thickM), 1.0, flatK), 1.0);
     c.thk = thickM;
     // (The fine lobes' weight on deep convection is "Storm billow lobes", storms2.x: cv2FieldLow.)
