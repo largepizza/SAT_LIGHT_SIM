@@ -4622,8 +4622,9 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     everywhere: ~400 m round puffs at the same places at 0.10 and at 0.45 coverage. The lanes follow the 0.5-64 km cluster noise
     only. With the field's whole shortfall the imagery term (~320 km) emptied entire regions of their fair-weather cumulus.
     `cv2ClumpK`: gone from 0.65 to 0.95 coverage, so a deck stays closed (lanes through one cost ~1 ms, issue_20261109_184851 shot 5).
-    Drawn cover straight down from 25 km, 4 ocean sites, at map cover 0.10 / 0.25 / 0.45 / 0.70: before 0.12 / 0.09 / 0.09 / 0.17,
-    with it 0.11 / 0.11 / 0.16 / 0.26; area in clouds under 0.8 km: 55 / 63 / 57 / 27 %, then 32 / 26 / 13 / 6 %.
+    Drawn cover straight down from 25 km, mean of 4 ocean sites, at map cover 0.10 / 0.25 / 0.45 / 0.70: without it 0.11 / 0.11 / 0.13 /
+    0.20, with it 0.10 / 0.11 / 0.15 / 0.22 (single sites 0.04-0.26 at 0.45, without it 0.11-0.14). Area in clouds under 0.8 km
+    (an earlier build, same weights): 55 / 63 / 57 / 27 %, then 32 / 26 / 13 / 6 %.
   - No setting of its own for stratocumulus: one that halved the span, lifted the field inside the closed cells and took the bubbles
     away could not be told from the clustering alone at 0.8 coverage, and cost 0.1-0.5 ms. From orbit the type at 0.8 is still
     scattered cloud, not a deck of closed cells.
