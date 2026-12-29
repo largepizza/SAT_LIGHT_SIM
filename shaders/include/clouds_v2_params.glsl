@@ -277,7 +277,7 @@ layout(std140, set = 0, binding = CV2_PARAMS_BINDING) uniform CloudV2Params {
     vec4  hurricane;
     // (2026-11-10, optics) The ice crystals' traced halo table (cv2_optics.glsl cv2IceOptics): x 1 = the table (0 = the analytic
     // lobes), y the Parry share of a region's well-aligned crystals (Parry arcs), z the singly-oriented-column share of its
-    // halo crystals (tangent arcs), w unused
+    // halo crystals (tangent arcs), w "sky_light_depth": the sky's light through a cloud by its own depth (cloud_v2_march.comp kSkyDepthN)
     vec4  optics;
     // (2026-11-10, grain) x "cdc_base_band": the occupancy clipmap bake's extra reads over the low field's base
     // (cloud_v2_cdc.comp "THE BASE BAND"; 0 = off), y the city light from below's scale (2026-11-23, cloud_v2_march.comp

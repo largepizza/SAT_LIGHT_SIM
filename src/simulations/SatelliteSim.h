@@ -7648,7 +7648,7 @@ private:
     float cv2SkyLightHue = 0.7f;          // 0..1: 1 = the sky's light keeps its hue through cloud (0 = greyed with depth, as before) (was 1.0, 2026-11-10 bake)
     float cv2StormFlankFolds = 0.0f;      // 0 / 1: a storm's shaded side keeps its folds: more light, less of it between the lobes (up to +0.5 ms with a storm near)
     float cv2SkyLightThrough = 1.0f;      // 0..1: thin cloud passes on the sky behind it (cv2SkyThru); 0 = the ambient alone at every edge, as before 2026-12-29
-    float cv2SkyLightSides = 1.0f;        // 0..1: that light by the cloud's real depth and the side it is open to (cv2SkyDepth); 0 = through a guessed depth, straight
+    float cv2SkyLightDepth = 1.0f;        // 0..1: that light through the cloud's own depth, read ahead of the ray; 0 = through a guessed depth (kSkyDepthN)
     float cv2MsSideEscape = 0.33f;        // the diffuse field's side escape, e^(-k t) (0.11: fitted to lobed clouds lit from the side; 0.05 = the 2026-10-26 fit, the A/B) (was 0.31, 2026-11-15 bake)
     float cv2SkyMs = 1.0f;                // the SKY PASS's multiple scattering (sat_sky.frag, sky_ap.comp; 0 = single + the shadowed-air term)
     float cv2GroundOvercast = 1.0f;       // the ground's light under cloud (cloud_v2_lightning.comp's cv2Vt map; needs cv2SkyMs)

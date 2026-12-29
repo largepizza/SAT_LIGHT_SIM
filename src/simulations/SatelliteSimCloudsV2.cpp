@@ -3643,7 +3643,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                             std::clamp(cv2HurrFill, 0.0f, 1.0f), std::clamp(cv2HurrSmooth, 0.0f, 1.0f));
     // The ice crystals' traced halo table (2026-11-10, optics; cv2_optics.glsl cv2IceOptics): off without the asset.
     p.optics = glm::vec4((cv2IceOpticsLoaded && cv2IceOpticsTable > 0.5f) ? 1.0f : 0.0f, std::clamp(cv2IceOpticsParry, 0.0f, 1.0f),
-                         std::clamp(cv2IceOpticsColumns, 0.0f, 1.0f), std::clamp(cv2SkyLightSides, 0.0f, 1.0f));   // w: the sky's light by the cloud's sides (cv2SkyDepth)
+                         std::clamp(cv2IceOpticsColumns, 0.0f, 1.0f), std::clamp(cv2SkyLightDepth, 0.0f, 1.0f));   // w: the sky's light by the cloud's depth
     // x: cdcBaseBand, y: city light scale, z: Phase 6 Low-tier fast-cadence flag for cloud_v2_lightning (STV/cv2Vt), w: spare
     p.grain = glm::vec4(cv2CdcBaseBand > 0.5f ? 1.0f : 0.0f, cityK, (graphicsPreset == GraphicsPreset::Low) ? 1.0f : 0.0f, std::clamp(cv2SkyLightThrough, 0.0f, 1.0f));
     // THE CYCLONE FLOW MAP (2026-11-10, flowmaps; clouds_v2.glsl cv2CycFlowAt, cloud_v2_resolve.comp): its parameters, and

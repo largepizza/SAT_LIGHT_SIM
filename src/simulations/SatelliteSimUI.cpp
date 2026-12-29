@@ -7929,7 +7929,7 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldGroundAlbedoSkyLight), &cv2SkyGroundAlbedo, 0.0f, 1.0f, 0.01f, "%.2f", 348},
         {tx(Txt::SldSkyLightKeepsHue), &cv2SkyLightHue, 0.0f, 1.0f, 0.05f, "%.2f", 473},
         {tx(Txt::SldSkyLightThroughCloud), &cv2SkyLightThrough, 0.0f, 1.0f, 0.05f, "%.2f", 635},
-        {tx(Txt::SldSkyLightSides), &cv2SkyLightSides, 0.0f, 1.0f, 0.05f, "%.2f", 637},
+        {tx(Txt::SldSkyLightDepth), &cv2SkyLightDepth, 0.0f, 1.0f, 0.05f, "%.2f", 637},
         {tx(Txt::SldStormFlankFolds), &cv2StormFlankFolds, 0.0f, 1.0f, 1.0f, "%.0f", 636},
         {tx(Txt::SldMultiScatterSideEscape), &cv2MsSideEscape, 0.0f, 0.4f, 0.01f, "%.2f", 474},
         {tx(Txt::SldSkyModel0Single1Multi), &cv2SkyMs, 0.0f, 1.0f, 1.0f, "%.0f", 352},
@@ -11148,7 +11148,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2SkyLightHue     = settingClamp(c.value("sky_light_hue", cv2SkyLightHue), 0.0f, 1.0f);
         cv2StormFlankFolds = settingClamp(c.value("storm_flank_folds", cv2StormFlankFolds), 0.0f, 1.0f);
         cv2SkyLightThrough = settingClamp(c.value("sky_light_through", cv2SkyLightThrough), 0.0f, 1.0f);
-        cv2SkyLightSides = settingClamp(c.value("sky_light_sides", cv2SkyLightSides), 0.0f, 1.0f);
+        cv2SkyLightDepth = settingClamp(c.value("sky_light_depth", cv2SkyLightDepth), 0.0f, 1.0f);
         cv2MsSideEscape    = settingClamp(c.value("ms_side_escape", cv2MsSideEscape), 0.0f, 0.4f);
         cv2SkyMs           = settingClamp(c.value("sky_multiple_scattering", cv2SkyMs), 0.0f, 1.0f);
         cv2GroundOvercast  = settingClamp(c.value("ground_overcast", cv2GroundOvercast), 0.0f, 1.0f);
@@ -12093,7 +12093,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"sky_ground_albedo", cv2SkyGroundAlbedo},
         {"sky_light_hue", cv2SkyLightHue},
         {"sky_light_through", cv2SkyLightThrough},
-        {"sky_light_sides", cv2SkyLightSides},
+        {"sky_light_depth", cv2SkyLightDepth},
         {"storm_flank_folds", cv2StormFlankFolds},
         {"ms_side_escape", cv2MsSideEscape},
         {"sky_multiple_scattering", cv2SkyMs},
