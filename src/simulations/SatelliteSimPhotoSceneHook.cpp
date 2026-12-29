@@ -205,11 +205,13 @@ void SatelliteSim::photoSceneSkyTint(glm::vec4 out[4]) const
 glm::vec3 SatelliteSim::cityGlowTint() const
 {
     const glm::vec2 cell(std::round(obsLatDeg * 4.0f) / 4.0f, std::round(obsLonDeg * 4.0f) / 4.0f);
-    if (cell != cityGlowCell_)
+    if (cell != cityGlowCell_ || cityLampColour != cityGlowReal_)
     {
         cityGlowCell_ = cell;
+        cityGlowReal_ = cityLampColour;
         double rgb[3], lrgb[3];
-        const photo::LampMix mix = photo::lampMixAt((double)cell.x, (double)cell.y);
+        photo::LampMix mix = photo::lampMixAt((double)cell.x, (double)cell.y);
+        mix.real = (double)cityLampColour;
         photo::cityGlowRgb(mix, rgb);
         photo::cityLampMixRgb(mix, lrgb);
         cityGlowTint_ = glm::vec3((float)rgb[0], (float)rgb[1], (float)rgb[2]);

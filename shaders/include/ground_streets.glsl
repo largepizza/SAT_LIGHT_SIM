@@ -60,7 +60,7 @@ float stPool(vec2 p) {
 // the last bit of w, still sodium. A main road is white all along it.
 vec3 stLampAt(vec2 p) {
     int w = int(texelFetch(stNearTex, ivec2(floor(p)) & 2047, 0).w * 255.0 + 0.5);
-    return (w & 1) != 0 ? kLampAmber : 0.5 * (kLampLedW + kLampLedC);
+    return (w & 1) != 0 ? cityAmberLamp() : 0.5 * (kLampLedW + kLampLedC);
 }
 // (round pN, over a few texels: a pool's)
 vec3 stLampNear(vec2 pN) {
@@ -76,7 +76,7 @@ vec3 stWindows(vec2 pN, vec2 c, vec3 r, float mT, vec2 nA, float lA, float lX, f
     if (wl <= 0.0) return vec3(0.0);
     vec2  h2 = l2 * vec2(lA * lA, lX * lX) + 0.25;
     float a = dot(d, nA), b = dot(d, vec2(-nA.y, nA.x));
-    return mix(kLampAmber, kLampLedW, 0.65 + 0.3 * fract(r.x * 61.0))
+    return mix(cityAmberLamp(), kLampLedW, 0.65 + 0.3 * fract(r.x * 61.0))
          * (0.006 * wl * (0.3 + fract(r.y * 61.0)) / sqrt(h2.x * h2.y) * exp(-0.5 * (a * a / h2.x + b * b / h2.y)));
 }
 

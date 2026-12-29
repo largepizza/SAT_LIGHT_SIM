@@ -107,12 +107,12 @@ layout(push_constant) uniform PC {
 // luminance once main() takes a band above 1 into the light.
 vec3 lampColor(float h, float ledP, float cool) {
     if (h < 0.86) {
-        // ledP is the style's LED share; the light's is kCityLedShare x it (city_lamps.glsl), at the mean luminance
+        // ledP is the style's LED share; the light's is cityLedShare of it (city_lamps.glsl), at the mean luminance
         // the style's share gave these lamps (each over its old largest band, as drawn).
         float t  = h / 0.86;
         float wS = 0.85 * (1.0 - cool);
         float k  = cityLedHold(ledP, wS, kLampLum / vec4(1.28, 1.04, 1.14, 1.02));
-        float l  = ledP * kCityLedShare;
+        float l  = cityLedShare(ledP);
 #ifdef CITY_PHONE
         if (t < 1.0 - l) return kLampAmber * (k / 1.28);
 #endif
