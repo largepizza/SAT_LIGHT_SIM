@@ -7,10 +7,9 @@
 // around the point under the eye (300 km from the ground, wider from orbit), eased over about a second: no seam to see.
 // Photometry (star and satellite magnitudes) keeps the plain setting: its extinction is a fitted one of its own.
 //
-// Aerosol optical depths at ~550 nm: sun photometers and satellites.
-//   open Pacific 0.07, Atlantic 0.14 (Smirnov et al. 2002); southern Arizona 0.03 winter .. 0.11 summer; coastal Spain 0.18;
-//   Delhi 0.82 +- 0.39 (AERONET Greater Noida 2010-12); the hot spots below: MODIS' multi-year means.
-// The value is the column's over the sea; high ground stands above part of it (scale height 1.2 km), as real plateaus do.
+// Amounts: AERONET, version 3 level 2.0, medians of the daily means by month, 550 nm (22 sites, 2005-2018, taken 2026-12-29;
+// docs/subsystems/sky-bodies.md "The colour of a low Sun" has the table, ours beside theirs). They are the column over the SITE;
+// taken as the renderer's sea-level column they leave a plateau's air a little too clean, never too thick.
 #include "SatelliteSim.h"
 #include "../FrameProfile.h"
 #include <algorithm>
@@ -23,7 +22,7 @@ constexpr double kAodBase = 2.1e-5 * 1.1 * 1200.0;   // the renderer's own colum
 // half of what haze scatters goes on nearly straight, and for a sky, a glow or a horizon it never left the beam. At the full
 // depth a twilight under Delhi's air was black: the renderer's extinction loses that light for good.
 constexpr double kForwardShare = 0.5;
-constexpr double kMaxDepth = 0.2;
+constexpr double kMaxDepth = 0.15;
 constexpr double kDeg = 3.14159265358979323846 / 180.0;
 
 // Smooth value noise in [-1, 1] over the unit sphere x time.
@@ -43,42 +42,51 @@ double airNoise(double x, double y, double z)
     return s;
 }
 
-// The regions whose haze their land cover alone does not tell: centre (deg), reach (km), mean optical depth added.
-struct AirHotSpot { double lat, lon, reachKm, aod; };
+// The regions whose haze their land cover alone does not tell: centre (deg), reach (km), the depth added, its yearly swing
+// (share) and the day of the year it peaks.
+struct AirHotSpot { double lat, lon, reachKm, aod, swing, peak; };
 constexpr AirHotSpot kAirHotSpots[] = {
-    {27.0, 80.0, 650.0, 0.50},    // the Ganges plain
-    {24.0, 89.0, 450.0, 0.35},    // Bengal
-    {33.0, 115.0, 750.0, 0.40},   // eastern China
-    {30.0, 105.0, 350.0, 0.35},   // Sichuan
-    {16.0, 0.0, 1300.0, 0.28},    // Sahel, western Sahara: dust
-    {17.0, 17.0, 800.0, 0.32},    // the Bodele
-    {15.0, -25.0, 900.0, 0.18},   // the dust's way over the Atlantic
-    {22.0, 48.0, 900.0, 0.27},    // Arabia, the Gulf
-    {39.0, 82.0, 450.0, 0.30},    // Taklamakan
-    {5.0, 8.0, 600.0, 0.25},      // the Gulf of Guinea
-    {-6.0, 18.0, 800.0, 0.18},    // Congo basin: smoke
+    {27.0, 80.0, 700.0, 0.50, 0.15, 340.0},   // the Ganges plain (Kanpur, Delhi 0.45-0.8 all year)
+    {24.0, 89.0, 450.0, 0.35, 0.3, 30.0},     // Bengal
+    {34.0, 115.0, 750.0, 0.40, 0.3, 170.0},   // eastern China
+    {30.0, 105.0, 350.0, 0.40, 0.2, 60.0},    // Sichuan
+    {16.0, 0.0, 1300.0, 0.30, 0.4, 130.0},    // Sahel, western Sahara: dust
+    {17.0, 17.0, 800.0, 0.30, 0.4, 90.0},     // the Bodele
+    {15.0, -25.0, 900.0, 0.18, 0.5, 190.0},   // the dust's way over the Atlantic
+    {22.0, 48.0, 900.0, 0.29, 0.5, 145.0},    // Arabia, the Gulf (Solar Village 0.18-0.53)
+    {39.0, 82.0, 450.0, 0.30, 0.6, 110.0},    // Taklamakan
+    {5.0, 8.0, 600.0, 0.25, 0.7, 20.0},       // the Gulf of Guinea
+    {50.0, 10.0, 1100.0, 0.045, 0.8, 160.0},  // Europe (Lille, Munich, Helgoland 0.06 winter, 0.15 summer)
+    {37.0, -80.0, 900.0, 0.055, 1.0, 200.0},  // the eastern USA (Goddard 0.06-0.22)
 };
+double yearCos(double doy, double peak) { return std::cos(6.283185307 * (doy - peak) / 365.25); }
 } // namespace
 
 double SatelliteSim::aerosolOpticalDepthAt(double latDeg, double lonDeg, double doy) const
 {
-    const double dry = wx::BiomeMap::seasonalDryness(latDeg, doy);
-    double a = 0.08;
+    // Out of the tropics the air is cleanest in winter and holds two to three times as much in summer; the tropics' forest and
+    // savanna burn at the end of their dry season (Alta Floresta 0.07 in June, 0.44 in September), a third of a year long.
+    const double summer = 0.5 + 0.5 * yearCos(doy, latDeg >= 0.0 ? 185.0 : 10.0);
+    const double south = glm::smoothstep(-5.0, 5.0, -latDeg);
+    const double trop = 1.0 - glm::smoothstep(18.0, 27.0, std::fabs(latDeg));
+    const double burn = trop * glm::mix(std::pow(0.5 + 0.5 * yearCos(doy, 45.0), 6.0), std::pow(0.5 + 0.5 * yearCos(doy, 268.0), 6.0), south);
+    auto year = [&](double winterV, double summerV) { return glm::mix(winterV, summerV, summer); };
+    double a = 0.06;
     switch (biomeMap.at(latDeg, lonDeg))
     {
-    case wx::Biome::Water:           a = 0.07; break;
-    case wx::Biome::Ice:             a = 0.035; break;
-    case wx::Biome::Tundra:          a = 0.06; break;
-    case wx::Biome::Boreal:          a = 0.07 + 0.05 * dry; break;
-    case wx::Biome::TemperateForest: a = 0.13; break;
-    case wx::Biome::TropicalForest:  a = 0.11 + 0.30 * dry; break;   // (its dry season burns)
-    case wx::Biome::Grassland:       a = 0.10; break;
-    case wx::Biome::Savanna:         a = 0.12 + 0.18 * dry; break;
-    case wx::Biome::Shrubland:       a = 0.07; break;
-    case wx::Biome::Desert:          a = 0.07; break;
+    case wx::Biome::Water:           a = 0.07 + 0.02 * glm::smoothstep(20.0, 35.0, latDeg); break;
+    case wx::Biome::Ice:             a = 0.03; break;
+    case wx::Biome::Tundra:          a = year(0.04, 0.06); break;
+    case wx::Biome::Boreal:          a = year(0.037, 0.075); break;
+    case wx::Biome::TemperateForest: a = year(0.037, 0.09); break;
+    case wx::Biome::TropicalForest:  a = 0.075 + 0.37 * burn; break;
+    case wx::Biome::Grassland:       a = year(0.04, 0.10); break;
+    case wx::Biome::Savanna:         a = 0.08 + 0.35 * burn; break;
+    case wx::Biome::Shrubland:       a = year(0.03, 0.085); break;
+    case wx::Biome::Desert:          a = year(0.03, 0.085); break;
     default: break;
     }
-    return a + 0.20 * biomeMap.urbanAt(latDeg, lonDeg);
+    return a + 0.03 * biomeMap.urbanAt(latDeg, lonDeg);
 }
 
 float SatelliteSim::airMieGain() const { return atmosMieGain * airMieMul_; }
@@ -114,20 +122,22 @@ void SatelliteSim::updateAirByPlace(double dtReal)
             const double ch = std::sin(la * kDeg) * std::sin(h.lat * kDeg)
                               + std::cos(la * kDeg) * std::cos(h.lat * kDeg) * std::cos((lo - h.lon) * kDeg);
             const double x = std::acos(std::clamp(ch, -1.0, 1.0)) * 6371.0 / h.reachKm;
-            if (x < 3.0) a += h.aod * std::exp(-x * x);
+            if (x < 3.0) a += h.aod * (1.0 + h.swing * yearCos(doy, h.peak)) * std::exp(-x * x);
         }
         // Humid air swells the haze, a cleared, dry one has less: by the cloud map.
-        a *= 0.8 + 0.6 * cloudCoverAtEcef(q);
+        a *= 0.85 + 0.3 * cloudCoverAtEcef(q);
         sA += w * a; sW += w;
     }
-    // The day's weather: a spell of a few days over ~1500 km, x / 1.7 at its ends (AERONET's daily spread is about half the mean).
+    // The day's weather: a spell of a few days over ~1500 km, x / 1.7 at its ends (the sites' days: 84th percentile 1.65 x the median).
     const glm::dvec3 g = up * 4.2;
     const double day = 0.65 * airNoise(g.x + 11.0, g.y + 0.37 * tD / 3.0, g.z + tD / 3.0) + 0.35 * airNoise(g.x * 2.3, g.y * 2.3 + tD / 1.3, g.z * 2.3 + 57.0);
+    airAodPlace_ = (float)(sA / sW);
     double lg = std::log(sA / sW) + 0.55 * std::clamp(1.8 * day, -1.0, 1.0);
     if (hazeFixedAod >= 0.0f) lg = std::log(std::max((double)hazeFixedAod, 1e-3));
-    // Levels off towards kMaxDepth: at 0.4 (Delhi in full) the clouds, lit by the sky with its multiple scattering, stood brighter
+    // Levels off towards kMaxDepth: at 0.3-0.4 (Delhi in full) the clouds, lit by the sky with its multiple scattering, stood brighter
     // than the clear sky behind them, whose own march has less of it.
     lg = std::log(kMaxDepth * (1.0 - std::exp(-kForwardShare * std::exp(lg) / kMaxDepth)));
+    airAodToday_ = hazeFixedAod >= 0.0f ? hazeFixedAod : (float)(airAodPlace_ * std::exp(0.55 * std::clamp(1.8 * day, -1.0, 1.0)));
     airAodLog_ = jump ? lg : airAodLog_ + (lg - airAodLog_) * (1.0 - std::exp(-std::max(dtReal, 0.0) / 1.0));
     airAt_ = up; airDay_ = tD;
     // The low Sun's hours only: the daytime sky (and the night's) is the look chosen by eye, and stays. Full from Sun +8 deg to -6,
@@ -137,7 +147,7 @@ void SatelliteSim::updateAirByPlace(double dtReal)
     const double sunEl = std::asin(std::clamp((double)sunDirENU.w, -1.0, 1.0)) / kDeg;
     const double low = (1.0 - ss(8.0, 25.0, sunEl)) * ss(-14.0, -6.0, sunEl);
     const double share = (double)hazeByPlace * glm::mix((double)hazeByPlaceDay, 1.0, low) * (1.0 - ss(60e3, 600e3, eyeH));
-    const float mul = (float)std::exp(share * (airAodLog_ - std::log(kAodBase)));
+    const float mul = (float)std::exp(share * std::max(airAodLog_ - std::log(kAodBase), -0.35));   // (never much cleaner than the look by day)
     // In steps of 0.7 %: the Sun's colour table is baked for the value, and a still view must not bake.
     if (jump || std::fabs(mul / airMieMul_ - 1.0f) > 0.007f) airMieMul_ = std::max(mul, 0.05f);
 }

@@ -10417,7 +10417,7 @@ private:
     float airMieGain() const;
     double aerosolOpticalDepthAt(double latDeg, double lonDeg, double doy) const;
     void updateAirByPlace(double dtReal);
-    float airMieMul_ = 1.0f;
+    float airMieMul_ = 1.0f, airAodPlace_ = 0.0f, airAodToday_ = 0.0f;
     double airAodLog_ = 1e9, airDay_ = 0.0;
     glm::dvec3 airAt_{0.0, 0.0, 1.0};
     // C11 ground fog layer — real per-sample volumetric march in cloud_march.comp's fogMarchCS.
