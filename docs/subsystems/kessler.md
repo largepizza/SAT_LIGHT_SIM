@@ -583,8 +583,8 @@ other agents). After the change the fingerprint above is also what Potato shows 
       hit in 15 %), 0.6 for the nearest (927 m), 0.05 for the furthest; first hit after 33 s on average; hits against
       distance over 0.5-32 km within 1.5 sigma of 1 / r^2. In the app (1.39M satellites) the blast takes 5-13 ms of a
       breakup in place, which takes 68-89 ms in all (85-102 with the old rule); `blastNear` tests a formation's centre once
-      for its members. The FIRST breakup before the storm still holds its frame 0.6-0.9 s with either rule
-      (`kesslerRestart` on the main thread: `launch.planTower` + `launch.buildBatch`), not this code: its blast runs on
+      for its members. The FIRST breakup before the storm still holds its frame 0.6-0.9 s with either rule, seconds on a loaded machine
+      (`kesslerRestart` on the main thread: `launch.planTower` + `launch.buildBatch`, and `kr.stopWorker` waiting for a chunk), not this code: its blast runs on
       the restart's thread.
     - What says so: `kesslerBlastTell` puts "Debris hit <satellite> (and disabled it / and broke it up)" in the toast and
       the log when a hit lands while time runs forward over it (steps up to 120 s; a jump says nothing), from `kBlastSeen`,
