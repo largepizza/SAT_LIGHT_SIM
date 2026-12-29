@@ -1327,10 +1327,14 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   rest, and outflow a few minutes old is that already: the arms of a 38-minute storm lost their billows and had nothing in their place.
   `bake.py age <storm folder> --out <dir>` carries "minutes since this air last rose faster than 4 m/s" along the simulation's wind (an hour a
   storm, no need to repeat it); `bake.py ice <storm folder> <a.stm> --age <dir> --out <b.stm>` multiplies the mark by smoothstep(5, 20 min) of
-  that age, + 1 min per km from the nearest updraught (seconds; then `pack`). Same bytes, no fetch more. In the shader (`CV2_STORM_ICE`: bit 16 of
+  that age, + 1 min per km from the nearest updraught (seconds; then `pack`). Same bytes. In the shader (`CV2_STORM_ICE`: bit 16 of
   specialization constant 4, `stormU.x` 3 in the other shaders) the mark thins the column from below by up to 45 % of its depth (`cut`), its
   density toward the underside and where the column is thin (`fade`), and tears the rim by its fibres (`rim`): the recordings' anvils are wedges
-  several km thick, real ones 0.5-1.5 km far out. The towers' lumps are one leading size with small ones on its crown, uneven over a few km.
+  several km thick, real ones 0.5-1.5 km far out. The billows stand taller and lower over ~5 km and their creases are shallow: the light steps
+  read no billows, so a deep hollow filled with shadow, a grey dent. The fine fibres are as fine up and down (~1.1 km a tile) as sideways: drawn
+  tall, they hung as pleats on a deep anvil's lee side. The sheet stands on the column's base, so with the setting on the skin reads the next
+  key's OWN map and its age, crude light steps too: the file's guess of the next key's base on this key's box is off by 20-30 m at the median and
+  up to 800 m, and the underside jumped at every key (0.14 % of the pixels over 12 levels in one frame; 0.05 % now, 0.06 % with the setting off).
   The look of before needs both the setting at 0 and a library packed without `ice`: at 0 alone the arms keep the file's younger mark.
 - **Fewer reads**: the walk reads the nearer key first and the other one only within 950 m of the surface; the light pass's steps past its
   second read no billows (`CV2_VOL_CRUDE`).

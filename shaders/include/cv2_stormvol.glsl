@@ -238,14 +238,15 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float ga
     float fib = (CV2_STORM_ICE ? old : smoothstep(0.2, 0.55, k.thin)) * (1.0 - smoothstep(300.0, 1200.0, fpM));
     if (fib > 0.0) {
         vec2  qF = p.xy - c.l.xy + vec2(9000.0, 0.0);
-        vec3  cF = vec3(length(qF) * (1.0 / 24000.0), atan(qF.y, qF.x) * (16000.0 / 3600.0), p.z * (1.0 / 5200.0));
+        vec3  cF = vec3(length(qF) * (1.0 / 24000.0), atan(qF.y, qF.x) * (16000.0 / 3600.0), p.z * (CV2_STORM_ICE ? 1.0 / 4500.0 : 1.0 / 5200.0));
         // (Skewed and bent, so the tile's repeat along a streak does not come back on the same bearing.)
-        cF.y += 0.85 * cF.x + 0.12 * sin(cF.x * 17.0 + 2.0 * cF.y); cF.z += 1.7 * cF.x;
+        cF.y += 0.85 * cF.x + 0.12 * sin(cF.x * 17.0 + 2.0 * cF.y); cF.z += (CV2_STORM_ICE ? 1.0 : 1.7) * cF.x;
         vec4  sF = textureLod(cv2ShapeTex, cF + vec3(0.31, 0.77, 0.13), cv2Lod(fpM, 1.0 / 3600.0));
         if (CV2_STORM_ICE) {
-            // Finer ones between; they show as thickness, and tear the rim.
-            vec4  sG = textureLod(cv2ShapeTex, cF * vec3(2.0, 5.0, 2.0) + vec3(0.11, 0.37, 0.63), cv2Lod(fpM, 1.0 / 900.0));
-            float nF = clamp(2.2 * (sF.a - 0.5) + 1.0 * (sF.g - 0.45) + 2.8 * (sG.a - 0.5) + 1.3 * (sG.g - 0.45), -0.8, 0.5)
+            // Finer ones between; they show as thickness, and tear the rim. As fine up and down as sideways, threads along the outflow:
+            // drawn tall they hung as pleats on a deep anvil's steep lee side.
+            vec4  sG = textureLod(cv2ShapeTex, cF * vec3(2.0, 5.0, 4.0) + vec3(0.11, 0.37, 0.63), cv2Lod(fpM, 1.0 / 900.0));
+            float nF = clamp(2.2 * (sF.a - 0.5) + 1.0 * (sF.g - 0.45) + 1.7 * (sG.a - 0.5) + 0.8 * (sG.g - 0.45), -0.8, 0.5)
                      * smoothstep(5000.0, 18000.0, length(qF));                  // (at the fan's origin the streaks crowd together: a comb)
             k.lobe += 0.35 * fib * nF;
             k.fade *= 1.0 + 1.1 * sheet * nF * fib;
