@@ -24,6 +24,8 @@ float gCv2RainCore = 0.0;
 float gCv2BaseLow = -1.0;
 float gCv2HurrMass = 0.0;              // the hurricane's deep mass at the low field's point, 0..1 (cv2LowA; cv2Field's hand-over to the far layer)
 bool  gCv2VolCap   = false;            // ... that cell stands under a hurricane's shield (CV2Cell.a.w < 0)
+// A storm object's share of the low cloud at the last field read, its anvil plate apart (cv2FieldLow; the march keeps it per sample, cv2FaceOpen).
+float gCv2StormShare = 0.0;
 vec2  gCv2VolSpan  = vec2(0.0, 1.0);   // ... the strongest cell's cv2VolSpan at the sample (cv2VolWalk)
 float gCv2VolBase  = 0.0;   // a recorded storm's own cloud base where stormProx > 0 (cv2VolWalk): the cumulus round it stand on it
 // HOW HIGH THE CORE IS SET (2026-11-22, issue_20261122_154502 "Rain gap below supercells"): up to this far over the
@@ -58,7 +60,7 @@ struct CV2Carve {
     float billow;   // 0..1 billow erosion (bite the cracks)
     float erK;      // erosion strength
     float erBase;   // the erosion kept at the base
-    float wispE;    // the wispy edge
+    float wispE;    // the weak cloud's share, 0..1 (the wispy edge, x cu2.y; the shreds, x hurrlook.y)
     float rV;       // the regional lobe / erosion variation (-1..1)
     float fpFade;   // sub-pixel lobes average away
     float lobeB;    // the lobes' largest possible addition (the bound before the fetch)
@@ -96,9 +98,9 @@ CV2Storm cv2StormNone()
 // shaders read the uniform. 0 the old separate density functions, 1 the margin built from towers and shields (cv2StormGeom),
 // 2 the recorded storms' margin in the towers' place (cv2_stormvol.glsl), the shields as in 1.
 #ifdef CV2_DUST_SPEC
-layout(constant_id = 4) const int kCv2StormSpec = 1;
-#define CV2_STORM_U (kCv2StormSpec != 0)
-#define CV2_STORM_V (kCv2StormSpec == 2)
+layout(constant_id = 4) const int kCv2StormSpec = 1;   // + 8: the folds of a storm's shaded flank (cloud_v2_march.comp kFaceFolds)
+#define CV2_STORM_U ((kCv2StormSpec & 7) != 0)
+#define CV2_STORM_V ((kCv2StormSpec & 7) == 2)
 #else
 #define CV2_STORM_U (cv2.stormU.x > 0.5)
 #define CV2_STORM_V (cv2.stormU.x > 1.5)
@@ -140,9 +142,28 @@ void cv2HurrAt(vec3 wdF, float ceA, float clA, out float hR, out float hW, out f
     }
 }
 #endif
+// The terms of the field the far layer's column (cv2FarColumn) shares with cv2LowA (2026-12-29, c13).
+// "Cumulus clustering" (pucks.z). cv2ClumpZ: where convection gathers, the cluster Perlin at 1x, 4x and 16x (64-256 / 8, 2-16,
+// 0.5-4 km octaves; spread 0.057 each), about N(0, 0.9). cv2Clump, added to a convective field fc: its cells' share shrinks towards
+// their mean and that fractal noise takes its place: groups, large clouds of several domes (the cells keep them: cellsC, capS).
+const float kCv2ClCell = 0.45, kCv2ClAmp = 0.22, kCv2ClLane = 0.35, kCv2ClLaneZ = 0.2;
+float cv2ClumpZ(float a1, float a4, float a16)
+{
+    return clamp((0.4 * (a1 - 0.5) + 0.65 * (a4 - 0.5) + 0.65 * (a16 - 0.5)) * (1.0 / 0.057), -2.5, 2.5);
+}
+// Its share: all of it up to 0.65 coverage, none from 0.95 (a deck the map closes stays closed: lanes cut through it cost ~1 ms).
+float cv2ClumpK(float covT)
+{
+#ifdef SKY_LITE
+    return 0.0;
+#else
+    return cv2.pucks.z * clamp(3.167 - covT * 3.333, 0.0, 1.0);
+#endif
+}
+float cv2Clump(float fc, float clK, float clZ) { return clK * (kCv2ClCell * (0.55 - fc) + kCv2ClAmp * clZ); }
 bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormIn, inout CV2Field f, out CV2Carve c)
 {
-    gCv2BaseLow = -1.0;
+    gCv2BaseLow = -1.0; gCv2StormShare = 0.0;
     c.m0 = -1e9; c.hb = 0.0; c.baseAmp = 0.0; c.lobeRef = 0.0; c.bigL = 0.0; c.deep = 0.0; c.lobeKL = 0.0; c.aBase = 1.0;
     c.aRamp = 1.0; c.AshK = 0.0; c.phK = 1.0; c.phP = 0.0; c.subPix = 0.0; c.PhSub = 0.0; c.sigK = 0.0; c.billow = 0.0;
     c.erK = 0.0; c.erBase = 1.0; c.wispE = 0.0; c.rV = 0.0; c.fpFade = 1.0; c.lobeB = 0.0; c.tur = 0.0; c.bub = 0.0; c.thk = 0.0;
@@ -367,7 +388,7 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // follows (cv2BaseTopShift).
     vec2  bSh     = cv2BaseShift(ty, cl.a, w, cov, covF, gF, q.dirE);
     topMax       += cv2BaseTopShift(bSh);
-    float base    = ty.alt.x + lift + bSh.x + bSh.y + cv2.vert.y * (0.55 - ce.g) * ty.look.z - strat * 150.0 * deckVar;
+    float base    = ty.alt.x + lift + bSh.x + bSh.y + cv2.vert.y * (0.55 - ce.g) * ty.look.z * (1.0 - 0.7 * min(cv2.pucks.z, 1.0)) - strat * 150.0 * deckVar;
     if (CV2_STORM_V && stormProx > 0.0) base = mix(base, gCv2VolBase + 0.5 * cv2.vert.y * (0.55 - ce.g), smoothstep(0.0, 0.5, stormProx));
     base          = clamp(base, lift + 150.0, max(topMax - 400.0, lift + 150.0));
     gCv2BaseLow   = base;
@@ -431,6 +452,14 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // at every footprint, so the cells' masses and puffs up close and the imagery's structure from orbit are
     // one placement. (Review 17's near clustering was 0.075.)
     field += 0.3 * cv2.morph.y * clamp(zMs, -2.5, 2.5);
+    // CUMULUS CLUSTERING ("Cumulus clustering", pucks.z; 2026-12-29, c13): convection gathers. The cells alone stand at an even
+    // spacing, all of about one size; cv2Clump gives the field to the fractal noise already read: many scraps, few large
+    // clouds of several domes on one base, clear lanes. (In fieldB too: the large ones are the tall ones.)
+    float clK        = cv2ClumpK(covT), clZ = cv2ClumpZ(cl.a, cl4.a, cl16.a);
+    field += cv2Clump(fieldConv, clK, clZ) * ty.look.z;
+#ifndef SKY_LITE
+    float lane       = clK * kCv2ClLane * max(kCv2ClLaneZ - clZ, 0.0) * ty.look.z * (1.0 - deep);
+#endif
     float thr        = 1.0 - covT + cv2ZeroCoverLift(covT);
     // How far into the cloud this column is: 0 at the edge, 1 well inside. Not normalised by the
     // coverage, so sparse fair-weather cells stay small and low; only a dense field builds towers.
@@ -449,6 +478,7 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
                      : cellsC;
     float fieldB     = 0.15 + 0.85 * sqrt(min(cellsB * 1.8, 1.0)) * mix(0.6, 1.0, cl.r)
                      + 0.08 * clamp(fz, -2.5, 2.5);
+    fieldB += cv2Clump(fieldB, clK, clZ) * ty.look.z;
     // Its HEIGHT keys on the 5-km map's own coverage (a cloudy texel builds tall cells, a clear one only
     // low puffs), not on the placement's fraction: that flattened the big cumulus masses (review 19).
     float eB         = clamp((fieldB - thr) / 0.55, 0.0, 1.0);
@@ -782,7 +812,13 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // Small, weak clouds are wispy all round; a formed cloud on the parts the shape volume's Perlin
     // channel picks (hundreds of metres to a km: one flank, a trailing shelf). There the erosion is 1.7x and the
     // edge sharpening is let go, so the detail noise tears the surface into shreds instead of dimpling it.
-    float wispE  = cv2.cu2.y * (1.0 - smoothstep(0.05, 0.3, e)) * (1.0 - deep);
+    // (Carried as the share itself, 0..1; "Cumulus wisps" multiplies it where it is used: "Cumulus shreds" needs it too.)
+#ifndef SKY_LITE
+    // (Past 1, "Cumulus shreds" reaches into stronger clouds, up to e = 0.8 at 2.)
+    float wispE  = (1.0 - smoothstep(0.05, cv2.hurrlook.z, e)) * (1.0 - deep);
+#else
+    float wispE  = (1.0 - smoothstep(0.05, 0.3, e)) * (1.0 - deep);
+#endif
     // The surface's softness scales with the cloud: a small cell (low strength) reaches full density over its own
     // smaller margin. With one ramp for all (form.w), a small cumulus never left the ramp's foot: a translucent,
     // fuzzy blob whatever the edge sharpness, where a real one is as white and hard-edged as a large one.
@@ -799,6 +835,14 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // (cloudflip: the cloud's margin itself also falls at zero coverage, past the lobes', bubbles' and turrets' reach: they
     // stand on the margin, and with only the threshold lifted they kept a field of lobes standing where e is 0.)
     m0 -= cv2.cloudflip.z * cv2ZeroCoverLift(covT);
+#ifndef SKY_LITE
+    // CLEAR LANES ("Cumulus clustering", 2026-12-29, c13): e is clamped at 0, so the margin of a clear column is ~0 however far the
+    // field lies under the threshold, and the bubbles' and lobes' crests stand over it everywhere: the same ~400 m round puffs at
+    // the same even spacing at 0.10 and at 0.45 coverage. Between the groups (cv2ClumpZ under kCv2ClLaneZ) the margin falls away:
+    // the puffs shrink toward a lane and are gone inside it. By the 0.5-64 km noise only: with the field's whole shortfall the
+    // imagery's ~320 km term emptied whole regions of their fair-weather cumulus.
+    m0 -= lane;
+#endif
     c.m0 = m0; c.hb = hb; c.baseAmp = baseAmp; c.lobeRef = lobeRef; c.bigL = bigL; c.deep = deep; c.lobeKL = lobeKL;
     c.aBase = aBase; c.aRamp = aRamp; c.AshK = AshK; c.phK = phK; c.phP = phP; c.subPix = subPix; c.PhSub = PhSub;
     c.sigK = sigK; c.billow = billow; c.erK = erK; c.erBase = erBase; c.wispE = wispE; c.rV = rV; c.fpFade = fpFade;
@@ -989,6 +1033,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         f.msBright = mix(cu ? f.msBright : 1.0, cv2.types[3].look.x, wS);
         f.ambient  = mix(cu ? f.ambient : 1.0, cv2.types[3].look.y, wS);
         f.deck     = mix(f.deck, sg.deck, wS);
+        gCv2StormShare = wS * (1.0 - clamp(sg.deck, 0.0, 1.0));
     } else if (!cu) return f;
     float m0 = c.m0, hb = c.hb, baseAmp = c.baseAmp, lobeRef = c.lobeRef, bigL = c.bigL, deep = c.deep, lobeKL = c.lobeKL;
     float aBase = c.aBase, aRamp = c.aRamp, AshK = c.AshK, phK = c.phK, phP = c.phP, subPix = c.subPix, PhSub = c.PhSub;
@@ -1185,6 +1230,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
 
     if (detailAmt >= 0.0) {
         float df = 0.45;   // the detail's mean (inverted-Worley fBm), when it is not fetched
+        float dL = 0.0;    // its coarse octaves (138-17 m) about the mean: the lumps (shreds, below)
 #ifdef CV2_DETAIL_BINDING
         if (detailAmt > 0.0 && wV < 0.999) {
             vec3  dist = (vec3(s.a, s.g, s.b) - vec3(0.5, 0.45, 0.45)) * 0.35;
@@ -1205,10 +1251,11 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
             // that distance, seen from above as a ring (~220 km out, 143 km up).
             float fS = clamp(0.25 - 0.35 * cv2.tune.y * rV + 0.35 * (1.0 - smoothstep(8.0, 80.0, fpM)), 0.0, 0.7);   // the fine octave's share, by region; more of it up close
             df = mix(0.45, dn.r * (1.0 - fS) + dn.g * fS, detailAmt);
+            dL = (dn.r - 0.45) * detailAmt;
         }
 #endif
         df = mix(df, detV, wV);
-        float wz     = max(wispE, cv2.cu2.y * smoothstep(0.45, 0.62, s.a) * (1.0 - 0.6 * billow));
+        float wz     = cv2.cu2.y * max(wispE, smoothstep(0.45, 0.62, s.a) * (1.0 - 0.6 * billow));
         float erode  = min(mix(df, 1.0 - df, billow) * erK * (1.0 + 0.7 * wz), 0.92);
         // Erosion shapes the SURFACE. Deep inside (d high) only form.z of it applies: at full
         // strength it punched holes through the interior, and from inside a cloud the sky showed.
@@ -1217,6 +1264,18 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         // every underside, and a field seen from below read as mammatus (user snap 1, pass 13; the
         // pass-11 shape too). "Base flatness" keeps 1 - 0.7 x it of the erosion in the lowest ~400 m.
         erode *= mix(erBase, 1.0, smoothstep(0.0, 400.0, hbE));
+#ifndef SKY_LITE
+        // CUMULUS SHREDS ("Cumulus shreds", hurrlook.y; 2026-12-29, c13): a small or dissolving cloud is torn. The bubbles
+        // stand outside their cell's dome as single spheres, and with "Erosion detail" at 0.16 nothing bit them: every puff
+        // was a smooth egg. Where the cell is weak (wispE) the erosion is the lumps of 340-17 m (the shape volume's B and the
+        // detail's coarse octaves, half each) at full contrast, inside included: fragments with holes and tails. The density is
+        // raised first, so the cover stays about as it was. (The detail's bite with its fine octave, at the same contrast, drew
+        // confetti: a cloud became specks of 20-40 m.) Gone by a 600 m footprint.
+        float rag  = min(cv2.hurrlook.y, 1.0) * max(wispE, 0.0) * (1.0 - smoothstep(100.0, 600.0, fpM));
+        float nL   = 0.5 * (s.b - 0.47) + 0.5 * dL;
+        d     = min(d * (1.0 + 0.8 * rag), 1.0);
+        erode = mix(erode, clamp(0.28 - 3.2 * nL, 0.0, 0.85), rag);
+#endif
         d = clamp((d - erode) / max(1.0 - erode, 1e-3), 0.0, 1.0);
         if (d <= 0.0) return f;
     }
@@ -1230,7 +1289,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
     // its density ramps in over ~100 m whatever the sharpness — sub-pixel from afar, but a cloud a kilometre or two
     // from the eye was an out-of-focus blob (issue 20261012_235712: "muddy", "no fine detail").
     d = min(d * mix(cv2.extra.x * (1.0 + 2.0 * (1.0 - smoothstep(8.0, 80.0, fpM))), 1.0,
-                    max(smoothstep(150.0, 1500.0, fpM), 0.8 * wispE)), 1.0);
+                    max(smoothstep(150.0, 1500.0, fpM), max(0.8 * cv2.cu2.y, 0.45 * min(cv2.hurrlook.y, 1.0)) * wispE)), 1.0);   // (shreds: thin, translucent tails)
 
     // (+ the rain floor above, if any: its share of the extinction is rain.)
     float sigR = f.sigma;
@@ -1296,6 +1355,7 @@ CV2Far cv2FarColumn(CV2Pos q, float fpM)
     float rimAmt  = 0.25 * (1.0 - smoothstep(0.5, 2.5, lodCell));
     float field = mix(0.5 + rimAmt * (cl.b - 0.5) + 0.125 + 0.3 * (ce.a - 0.5) + 0.2 * ce.g,
                       0.15 + 0.85 * sqrt(ce.g) * mix(0.6, 1.0, cl.r), ty.look.z);
+    float fcF   = 0.15 + 0.85 * sqrt(ce.g) * mix(0.6, 1.0, cl.r);
     float fpF   = fpM * 2.0 * cv2.morph.w;   // the march's placement filter (2^-"Far-field sharpness" x 2)
     vec4  cl4   = textureLod(cv2MesoTex, (cv2.anchorCluster.xyz + mpF * cv2.anchorCluster.w) * 4.0
                              + vec3(0.37, 0.61, 0.13), cv2Lod(fpF, cv2.anchorCluster.w * 4.0));
@@ -1304,7 +1364,9 @@ CV2Far cv2FarColumn(CV2Pos q, float fpM)
     float fz    = ((cl.a - 0.5) * 0.5 + (cl4.a - 0.5) * 0.3 + (cl16.a - 0.5) * 0.2) / 0.035;
     float seaM  = 1.0 - smoothstep(5.0, 120.0, w.a * 8000.0);
     float zMs   = mix(fz, cv2MorphZ(wd, mpF, fpF, strat, seaM, cl.r), cv2.morph.x);
-    field += 0.3 * cv2.morph.y * clamp(zMs, -2.5, 2.5);
+    // (Clustering as cv2LowA, 2026-12-29.)
+    float clK   = cv2ClumpK(covT), clZ = cv2ClumpZ(cl.a, cl4.a, cl16.a);
+    field += 0.3 * cv2.morph.y * clamp(zMs, -2.5, 2.5) + cv2Clump(fcF, clK, clZ) * ty.look.z;
     float thr   = 1.0 - covT - cv2.farTune.y + cv2ZeroCoverLift(covT);   // review 24: "Far cloud layer coverage bias"
     float sigU = mix(0.03, 0.03 + 0.2 * smoothstep(0.0, 3.0, lodCell), ty.look.z) * max(cv2.farTune.w, 0.05);
     // WHERE THE MARCH DRAWS CLOUD (issue 20261021_173412). The march does not draw cloud wherever the field passes the
@@ -1329,6 +1391,7 @@ CV2Far cv2FarColumn(CV2Pos q, float fpM)
                      ? mix(cellsC, cv2MesoSmoothG(cellUV, max(lodCell, 4.0)), deepE)
                      : cellsC;
         float fieldB = 0.15 + 0.85 * sqrt(min(cellsB * 1.8, 1.0)) * mix(0.6, 1.0, cl.r) + 0.08 * clamp(fz, -2.5, 2.5);
+        fieldB += cv2Clump(fieldB, clK, clZ) * ty.look.z;
         float eB     = clamp((fieldB - thr0) / 0.55, 0.0, 1.0);
         float reqMin = 0.2 * smoothstep(0.1, 0.6, eB);
         float capS   = 0.3 + 0.7 * mix(ce.g, min(cellsC * 1.8, 1.0), deepE);

@@ -736,6 +736,29 @@ float cv2SkyBoost(float tau) { float x = tau / kSkyThruFr; return 1.0 + (cv2SkyT
 // deep in a cloud, which 1 / (1 + 0.11 tau) undercounts; at a cloud's face it gave more light than arrives. A smooth
 // minimum (4th power): from ~10 optical depths down it takes the face to the sky's own level, deeper it changes < 5 %.
 const float kSkyCapUp = 1.1, kSkyCapDn = 1.5;
+// THE FACE THE EYE LOOKS AT (2026-12-29, c05 part B: a thunderstorm's shaded trunk as dark and blue as the sea behind it). The
+// ambient lets the sky reach a sample down through the cloud over it alone (ambVis: up to 10 km of it in a storm); the wall of a
+// tower sees half the sky sideways, and the ground. Path traced (tools/cloud_tower_reference.py), a 10 km tower's shaded flank
+// has ~40% of its lit side's light, nearly all of it sky and ground (the Sun through the tower: 1-10%); the ambient gave ~1/6
+// of that. Light through that face: CV2_FACE_SKY (2.2 = the traced level; less, or the flank is as bright as the lit side's folds) x its diffuse transmission over the depth from the eye, x the half sphere's share
+// above / below the horizon. For a storm object's cloud (its share: a recorded column's own top is a turret's, so its depth says
+// nothing at the trunk's edges), and any cloud by its depth, base to top: full from kFaceDeep.y, none under kFaceDeep.x (the same
+// lack is there in smaller cloud, 1/2 to 1/3 of the traced light, but its shaded sides are tuned as they are).
+// clouds_v2.storm_flank_folds (a bit of the specialization constant: its code is out of the pipeline at 0): twice the light, less of it
+// where the lobes around the point stand close: x mix(1, light past them, kFaceOcc), kFaceOccFar its mean beyond the clipmap.
+const bool  kFaceFolds = (kCv2StormSpec & 8) != 0;
+#define CV2_FACE_SKY (kFaceFolds ? 1.5 : 0.75)
+const float kFaceOcc   = 0.6, kFaceOccFar = 0.76;
+const vec2  kFaceDeep  = vec2(3500.0, 7000.0);
+// The sky an anvil hides from it: x (dz / sqrt(dz^2 + reach^2))^0.3, dz the anvil's height over the sample (its underside
+// ~kAnvilThick under the cloud's top), reach how far it stands out over the face (faceOut below). Fitted to four anvils' traces, rms 0.06.
+const float kAnvilThick = 2000.0;
+float cv2FaceOpen(CV2Field f, float h, float T, float storm)
+{
+    float tE = -log(max(T, 1e-30));   // (T starts ~e^-20 with the eye inside the cloud: no face there)
+    return (1.0 - smoothstep(10.0, 14.0, tE)) / (1.0 + 0.11 * tE)
+         * max(smoothstep(kFaceDeep.x, kFaceDeep.y, (f.topH - h) / max(1.0 - f.hf, 0.05)), storm);
+}
 float cv2SkyCap(float v, float cap)
 {
     float x = v / cap; x *= x;
@@ -1713,7 +1736,7 @@ void main()
                     uint si4 = cur * 4u + (poolOut ? (iceS ? 2u : 3u) : nS & 3u);
                     uint lit = litS ? cv2LitAlloc(si4, eRay, deepS || (rainS && cv2.stvH.z > 0.5)) : kCv2None;
                     lFull = lFull || (lit != kCv2None && !faintS && !rainS && !deepS);
-                    cv2SmpWrite(rOSmp + si4 * kCv2SmpW, f, t, T / tE, w, covB, hV, tS, lit, deepS);
+                    cv2SmpWrite(rOSmp + si4 * kCv2SmpW, f, t, T / tE, w, covB, hV, tS, lit, deepS, gCv2StormShare);
                     if (!poolOut) ++nS;
                 }
                 if (tIce < 0.0 && f.thin > 0.0) tIce = t;
@@ -1834,10 +1857,22 @@ void main()
             // from below that edge sends back little of their light: ~0.11 tau / (1 + 0.11 tau) of it, not 1 - e^-tau.)
             lmpK = thruK * 0.85 * exp(-tauE * (1.0 / 3.0));
         }
+        // How far cloud stands out over the face this ray meets (m; cv2FaceOpen): the map's cloud above the face's height, 3 and
+        // 11 km out from it toward the eye.
+        float faceOut = 0.0, mOcc = kFaceOccFar, tOcc = -1e9;
+        if (cv2.gnd.x > 0.5 && nS > 0u) {
+            float tV = dAcc / max(wAcc, 1e-4), hV0 = length(eye + dir * tV) - R_EARTH;
+            vec3  oV = normalize(vec3(dir.xy, 1e-6));
+            [[dont_unroll]] for (int k = 0; k < 2; ++k) {
+                vec3 qV = dir * tV - oV * (k == 0 ? 3000.0 : 11000.0);
+                faceOut += (k == 0 ? 6000.0 : 12000.0)
+                         * min(1.15 * (1.0 - cv2VtUpH(cv2VtUpCell(enuToEcef * vec3(qV.xy, qV.z + R_EARTH + eyeH)), hV0)), 1.0);
+            }
+        }
         [[dont_unroll]] for (uint sk = 0u; sk < nS; ++sk) {
             if (sk > 0u && (sk & 3u) == 0u) cur = rData[rONext + cur];
             CV2Smp s = cv2SmpRead(rOSmp + (cur * 4u + (sk & 3u)) * kCv2SmpW);
-            float t = s.t, T = s.Tr, covB = s.cov, wS = s.w, hVs = s.hV;   // (as below)
+            float t = s.t, T = s.Tr, covB = s.cov, wS = s.w, hVs = s.hV, stS = s.storm;   // (as below)
             CV2Field f = s.f;
             float thruS = cv2.grain.w * (1.0 - smoothstep(kSkyThruPix.x, kSkyThruPix.y, t * pixAng * cv2.motion.w));
             // (A new cloud, the transmittance within it starts again: it is seen through the ones passed, scattered and straight.)
@@ -1858,6 +1893,8 @@ void main()
             CV2Field f = bF[bj];
             float covB = bCov[bj], wS = bW[bj], hVs = bH[bj], bNs = wS, wA = wS;
             const float thruS = 0.0;   // (the sky's light through a cloud needs the whole ray first: the staged march's)
+            const float faceOut = 0.0, stS = 0.0;
+            float mOcc = kFaceOccFar, tOcc = -1e9;
 #endif
             vec3  rel = dir * t;
             CV2Pos p  = cv2Pos(rel, eyeH, enuToEcef);
@@ -2243,6 +2280,23 @@ void main()
                     ambVis = mix(ambVis, cv2SkyCap(ambVis * gA, kSkyCapUp) / gA, thruS);
                     ambLow = mix(ambLow, cv2SkyCap(ambLow * gA / 0.35, kSkyCapDn) * 0.35 / gA, thruS);
                 }
+                if (!thin) {
+                    float gF = max(cv2.amb.y * f.ambient, 1e-3), dF = dot(up, dir);
+                    float dz = max(f.topH - kAnvilThick - p.h, 300.0);
+                    float oF = CV2_FACE_SKY * 0.5 / gF * cv2FaceOpen(f, p.h, T, stS)
+                             * mix(1.0, exp(-f.sigma * 150.0), 0.3);   // (denser is darker, as in ambVis)
+                    // The lobes around it: the clipmap's cloud 0.5 km out from here, toward the eye and up. One read per
+                    // 150 m of the ray and only where it still shows; past the clipmap's reach, its average share.
+                    if (kFaceFolds && oF > 1e-3 && T > 0.1 && abs(t - tOcc) > 150.0) {
+                        float mO;
+                        tOcc = t;
+                        mOcc = cv2CdcMeanAt(rel + 350.0 * (up - dir), R_EARTH + eyeH, 300.0, jitter, mO) ? exp(-300.0 * mO) : kFaceOccFar;
+                    }
+                    if (kFaceFolds) oF *= mix(1.0, mOcc, kFaceOcc);
+                    // (a lobe's underside sees less sky than its top: cloud 250 m up; a lumpy tower, traced: x 0.8)
+                    ambVis = max(ambVis, oF * mix(0.75, 1.0, exp(-50.0 * sigUp)) * (1.0 - dF) * pow(dz / sqrt(dz * dz + faceOut * faceOut), 0.3));
+                    ambLow = max(ambLow, 0.35 * oF * (1.0 - dF * dF));
+                }
                 ambS = (mix(vec3(lU), hU, ambHue) * ambVis + mix(vec3(lD), hD, ambHue) * (ambLow / 0.35)
                         + skyNgt * (ambVis + ambLow)) * f.ambient;
             }
@@ -2351,6 +2405,13 @@ void main()
                 if (wantB) nightS += beamFinish(pW, p.h, dir, f, dayness, og, beamIce, bE, bEf, bDir, bPh, odB, hVs, skipL || deepL);
             }
 
+            // The Sun-lit ground through the face the eye looks at (cv2FaceOpen): the open country's, not the storm's own shadow;
+            // an anvil overhead takes nothing off it (path traced).
+            if (!thin && !moonIsKey && cloud.moonMisc.y < 0.5) {
+                float dF = dot(up, dir);
+                bounceS = max(bounceS, sunCol * (sunVis * cv2.look2.y * cv2.look2.x * max(dot(up, sunDir), 0.0) * (CV2_FACE_SKY / 2.2) * kBounceOpen * kBounceAlbHigh
+                                                 * (1.0 - dF * dF) * cv2FaceOpen(f, p.h, T, stS)));
+            }
             ambS += bounceS;
             // The air between the eye and THIS sample (2026-11-08, issue_20261108_172203): see cv2AirOD.
             vec3  odA = cv2AirOD(eye, dir, eyeH, t, BETA_R, BETA_M);

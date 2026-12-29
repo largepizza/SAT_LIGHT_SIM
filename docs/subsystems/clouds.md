@@ -2163,6 +2163,36 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   ~58 % direct light) is unchanged.
   Still a colour x a brightness: the moonlit night sky (`skyNgt`), the ground bounce, the beams' ambient, fog and dust, the far
   layer (cv2_far_lit.glsl), the sea's and the mirrors' clouds (cloud_v2_searefl.comp, cloud_refl.comp).
+- **The light on a storm's shaded flank (2026-12-29, c05 part B; cloud_v2_march.comp `cv2FaceOpen`, `faceOut`, `CV2_FACE_SKY`;
+  setting `clouds_v2.storm_flank_folds` 0 / 1, default 0, slot 636).** The ambient lets the sky reach a sample down through the
+  cloud over it alone (`ambVis`), up to 10 km of it in a storm, and the bounce dies with height squared: a trunk was as dark and
+  blue as the sea or haze behind it. A wall sees half the sky sideways, and the ground. Path traced
+  (tools/cloud_tower_reference.py: a 10 km cylinder, with and without an anvil), a shaded flank has ~40 % of its lit side's light,
+  nearly all sky and ground: the Sun through the tower gives 1-10 %, so letting more of it through is wrong. The march's terms give
+  0.17 of the traced light there (knockouts in the app: sky above 43 %, light from below 54 %, bounce 2 %, Sun ~0).
+  So sky, lower hemisphere and Sun-lit ground also enter through the face the eye looks at: `CV2_FACE_SKY` x the diffuse
+  transmission 1 / (1 + 0.11 tau) of the depth from the eye x the half sphere's share above / below the horizon, taken where it
+  is more than the old term; nothing with the eye inside the cloud. The sky's part is cut where an anvil stands out over the
+  face (its reach from the map's cloud above the face's height, `cv2VtUpH` 3 and 11 km toward the eye, once per ray); the
+  ground's is not (path traced: an anvil overhead takes none of it). A lobe's underside (cloud 250 m up, `sigUp`) takes x 0.75 of
+  the sky (a lumpy tower, traced: 0.8 - 0.9).
+  WHERE: a storm object's cloud (its share of the low field, `gCv2StormShare`, 7 bits of the walk's sample), and any cloud deeper than
+  3.5-7 km (`kFaceDeep`). By depth alone the trunk had hard dark patches: a recorded column's top is its own turret's.
+  HOW STRONG: 0.75, a third of the traced smooth tower's level (2.2). Shaded trunk / lit side in linear cloud radiance, three storm
+  views: 0.11-0.13 before, 0.17-0.20 now; 2.2 made the flank as bright as the lit folds, and from 1.1 up it reads as one flat
+  sheet, because the light enters without regard to the lobes. `storm_flank_folds` 1 = 1.5 x (1 - 0.6 x the cloud 0.5 km out toward the
+  eye and up, from the clipmap, one read per 150 m of the ray while it still shows; its mean 0.76 beyond the clipmap): 0.20-0.29,
+  folds visible in the shade; nothing gained beyond the clipmap (a storm ~55 km away stays smooth).
+  COST, 4 interleaved pairs, no compiler running: the default -0.02 ms in a view without a storm (issue_20261104_230832 shot 1), -0.13 ms at a
+  storm's place with storm_model 0, both ~0 (pairs spread over 0.2 and 0.7 ms), so it has no skip for rays without storm cloud: one was tried, same
+  image, no gain. Near a storm the light alone was +0.03 ms (5 pairs, at 2.2). With the folds +0.37 ms in the view WITHOUT a storm (3 pairs),
+  where they change nothing: their clipmap read takes the shading pass from 128 to 237 registers (every variant with it, runs 3 and 4). Near a storm unresolved, -0.09 ms over 3 pairs (+0.53 with a read per
+  sample). Hence the switch is bit 3 (8) of specialization constant 4 (`cloudSpecWanted`; the low 3 bits are the storm model): at 0
+  the folds' code is not in the pipeline, and walk / light / shade are at 128 registers. OPEN: the folds within 128 (the read in the walk, kept with the sample). Ordinary cloud: 0.00-0.04 levels against the old shaders in the same settled view.
+  RELIEF: std / mean inside the shade is lower than before (N40 0.108 -> 0.064, folds 0.090), as the mean rose; against the lit side the
+  lumps keep about their size, with the folds they are larger. Traced for a lumpy tower: 0.075.
+  OPEN: smaller cloud lacks the same light (a 4.5 km congestus has 0.28 of the traced, 1.6 km 0.45); `kFaceDeep` 1500-4000 gives the
+  congestus 0.91 in the trace, but changed <= 1 % of the pixels in the app's views. The mirrors' and the sea's clouds keep the old terms.
 - **The droplet phase (2026-11-04, branch qa/20261104/cloud-phase; `cv2Micro*` + `cv2DiffuseField`, cloud_v2_march.comp;
   `cv2.micro`; the user: "water droplets have a very peaky phase ... it changes with droplet size ... the phase isotropizes
   the deeper light travels ... clouds are really bright in their cores").** Water and ice cloud with a light march (not the
@@ -4577,6 +4607,35 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     interleaved reps, other agents on the GPU): cloud_march 10.19 -> 10.87 ms (Amazon from the ground), 7.87 -> 8.34
     (Amazon across at 4 km), 11.19 -> 11.33 (Darwin across, 3 km), 8.22 -> 8.41 (trade across, 3 km), 12.29 -> 12.01
     (congestus across, 7 km); rep half-ranges <= 0.16 ms. The cost is the taller towers' extra volume, not the code.
+- **Layer cloud shapes: shreds, clustering, altostratus veil** (2026-12-29, wave 20261228 c13; `cv2LowA` /
+  `cv2FieldLow` / `cv2FarColumn` / `cv2MidSigma`). Three settings, each 0 = the shape before it; none acts in SKY_LITE.
+  - `cumulus_shreds` (`hurrlook.y`, 0..2, slot 522): where a cell is weak (`wispE`, strength e < 0.3; at 2, e < 0.8) the erosion is
+    the lumps of 340-17 m (shape B + detail R), after a density boost that keeps the cover. The bubbles stand outside their
+    cell's dome and the erosion was ~12 %, so a small cloud was a smooth egg. Thresholding the fine detail alone drew 20-40 m
+    specks (confetti). A storm's own cloud (`wispE` <= 0) is left alone.
+  - Near clouds stay soft: the ramp (50-150 m) is what is seen. Two forms of a "skin detail" were taken out
+    again (below a 100 m footprint): a zero-mean term added to d moves the surface by ~7 m and cannot be seen; lumps that cut into
+    the ramp's foot after a density boost change only the outline's texture, at any of three strengths. It needs a steeper margin.
+  - `cumulus_clustering` (`pucks.z`, 0..1, slot 524; `cv2ClumpZ`, `cv2Clump`): 45 % of the cells' contrast gives way to the cluster
+    Perlin at 1x, 4x and 16x, and between the groups the margin falls away (`lane`). THE LANES ARE THE POINT: e is clamped at 0,
+    so the margin of clear sky is ~0 however far the field lies under the threshold, and the bubbles' crests lift it over 0
+    everywhere: ~400 m round puffs at the same places at 0.10 and at 0.45 coverage. The lanes follow the 0.5-64 km cluster noise
+    only. With the field's whole shortfall the imagery term (~320 km) emptied entire regions of their fair-weather cumulus.
+    `cv2ClumpK`: gone from 0.65 to 0.95 coverage, so a deck stays closed (lanes through one cost ~1 ms, issue_20261109_184851 shot 5).
+    Drawn cover straight down from 25 km, mean of 4 ocean sites, at map cover 0.10 / 0.25 / 0.45 / 0.70: without it 0.11 / 0.11 / 0.13 /
+    0.20, with it 0.10 / 0.11 / 0.15 / 0.22 (single sites 0.04-0.26 at 0.45, without it 0.11-0.14). Area in clouds under 0.8 km
+    (an earlier build, same weights): 55 / 63 / 57 / 27 %, then 32 / 26 / 13 / 6 %.
+  - No setting of its own for stratocumulus: one that halved the span, lifted the field inside the closed cells and took the bubbles
+    away could not be told from the clustering alone at 0.8 coverage, and cost 0.1-0.5 ms. From orbit the type at 0.8 is still
+    scattered cloud, not a deck of closed cells.
+  - `altostratus_veil` (`hurrlook.w`, 0..1, slot 531): on the altostratus share the mid layer's shaping noise falls to a fifth. With the
+    altocumulus' cloudlet noise it was a field of broken cloudlets from the ground. NO SECOND FETCH here: a read of the shape volume
+    stretched along the wind, behind `if (veil > 0)`, cost up to ~0.8 ms with the setting at 0 too.
+  - Cost against the shaders without them, all three on (GPU frame, 3-4 interleaved repeats): issue_20261109_184851 shot 5 +0.1 ms,
+    shot 4 0.0, natural cumulus from 9.5 km +0.2, near congestus +0.1. Code in `cv2LowA` costs with its setting at 0 as well.
+  - Judge cover at several sites 100 km and more apart: one site can lie in a clear patch of the imagery term. A laboratory view is a
+    `weather` shader variant that stores one type and one coverage over the globe; it does not place altocumulus (`cv2MidSigma`
+    has its own regional noise).
 - **The blue-noise tile drawn over half-shadowed cloud, and shadows only near the eye (2026-10-12, user issues
   20261012_202341 / _195811; Sun 0.1-0.9 deg, light footprint 0, accumulation 0, history weight 0.02):**
     - **Clear sky returns to exactly clear (2026-12-19, issue_20261219_194209 "Odd temporal artifact on the sun grazing

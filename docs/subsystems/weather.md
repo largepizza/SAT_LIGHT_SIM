@@ -1310,7 +1310,9 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   calibration of the storm count does not see it.
   In lines every third main cell plays the multicell recording.
   A cell replays: when one is over, the next grows upwind of it, until the catalog storm's own life is nearly over (at "storm life" 5 a
-  storm lasts hours; one recording is two). A multicell storm plays the multicell recording whole. Lines use the ordinary recording.
+  storm lasts hours; one recording is two). A multicell storm plays the multicell recording whole. So does a
+  supercell: the library holds no recording of class `supercell` (the two there were, super250 and superwide250, start as smooth arms leaning
+  45 degrees in the shear and end as one bare body; 250 m cells and shear from the ground up). One packed again is played at once. Lines use the ordinary recording.
 - **Shader**: `cv2StormGeom` -> `cv2VolWalk` gives the strongest cell's margin, two-sided (`p - v s` in key A, `p + v (1 - s)` in key
   B), cells joined by a 900-m smooth union. `cv2FieldLow` joins it with the cumulus margin before lobes, erosion and light, so there is
   one surface and one light. The march gets model 2 by specialization constant 4.

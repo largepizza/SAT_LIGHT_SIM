@@ -1196,10 +1196,13 @@ void Catalog::cellsAt(double t, const std::vector<const Storm *> &storms, const 
             continue;
         }
         // One recording of the whole cluster, where there is one. A storm that lives longer than it (hours at a long "Storm
-        // life") starts it again upwind as the last trunk dies, under what is left of its anvil.
+        // life") starts it again upwind as the last trunk dies, under what is left of its anvil. A supercell plays the same while the
+        // library holds none of its own kind: the cluster has the wide shield.
         bool own = false;
         const TowerSpec &t0 = S->towers[0];
-        if (S->kind == StormKind::Multicell) {
+        bool cluster = S->kind == StormKind::Multicell;
+        if (S->kind == StormKind::Supercell) { pickRecording(r, RecClass::Supercell, t0.seed, &own); cluster = !own; }
+        if (cluster) {
             const int k = pickRecording(r, RecClass::Multicell, t0.seed, &own);
             if (own) {
                 double end = 0.0;

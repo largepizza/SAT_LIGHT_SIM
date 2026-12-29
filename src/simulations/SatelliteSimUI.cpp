@@ -747,8 +747,8 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     // ... and the scene renders an exposure waits for (SatelliteSimPhotoSceneHook.cpp). After the window's tick: an
     // exposure's start turns the viewfinder on, the window may turn it off again, and the render's hold reads it.
     if (ctx_) photoScenePoll(*ctx_);
-    // clouds_v2.storm_unified / storm_model are a specialization constant of the cloud pipelines: rebuild them when it changes.
-    if (ctx_ && cv2ResolvePipeline && stormSpecWanted() != cv2StormSpecBuilt)
+    // clouds_v2.storm_unified / storm_model / storm_flank_folds are a specialization constant of the cloud pipelines: rebuild them when it changes.
+    if (ctx_ && cv2ResolvePipeline && cloudSpecWanted() != cv2StormSpecBuilt)
     {
         std::string st;
         const std::string err = reloadCloudsV2Shaders(*ctx_, cv2LastSpv[0], st, 0, 0, cv2LastSpv[1], cv2LastSpv[2], cv2LastSpv[3], cv2LastSpv[4], cv2LastSpv[5]);
@@ -7828,6 +7828,7 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         // 2026-10-11: the altostratus sheets' own density, the layer's thickness, how large its sheets are, how much
         // of the sky they take, and how hard a shadow it casts on the clouds that rise through it.
         {tx(Txt::SldAltostratusDensityX), &cv2AsDensity, 0.0f, 12.0f, 0.1f, "%.1f", 273},
+        {tx(Txt::SldAltostratusVeil), &cv2AsVeil, 0.0f, 1.0f, 0.05f, "%.2f", 531},
         {tx(Txt::SldMidLayerThicknessX), &cv2MidThick, 0.25f, 3.0f, 0.05f, "%.2f", 274},
         {tx(Txt::SldMidLayerFieldSizeKm0), &cv2MidFieldKm, 0.0f, 3000.0f, 50.0f, "%.0f", 276},
         {tx(Txt::SldMidLayerCoverBias), &cv2MidCover, -2.0f, 4.0f, 0.1f, "%.1f", 277},
@@ -7864,6 +7865,8 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldStormCumulusFineLobes), &cv2CuFineLobes, 0.0f, 2.0f, 0.05f, "%.2f", 292},
         {tx(Txt::SldCbTowerFineLobes), &cv2CbFineLobes, 0.0f, 2.0f, 0.05f, "%.2f", 293},
         {tx(Txt::SldCumulusWisps), &cv2CuWisps, 0.0f, 1.0f, 0.05f, "%.2f", 294},
+        {tx(Txt::SldCumulusShreds), &cv2CuShreds, 0.0f, 2.0f, 0.05f, "%.2f", 522},
+        {tx(Txt::SldCumulusClustering), &cv2CuCluster, 0.0f, 1.0f, 0.05f, "%.2f", 524},
         // Cumulus turrets (2026-11-04, issue 20261104_181014): slots 476-479.
         {tx(Txt::SldCumulusTurrets), &cv2CuTurrets, 0.0f, 2.0f, 0.05f, "%.2f", 476},
         {tx(Txt::SldTurretStretch), &cv2CuTurretStretch, 0.0f, 0.8f, 0.05f, "%.2f", 477},
@@ -7926,6 +7929,7 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldGroundAlbedoSkyLight), &cv2SkyGroundAlbedo, 0.0f, 1.0f, 0.01f, "%.2f", 348},
         {tx(Txt::SldSkyLightKeepsHue), &cv2SkyLightHue, 0.0f, 1.0f, 0.05f, "%.2f", 473},
         {tx(Txt::SldSkyLightThroughCloud), &cv2SkyLightThrough, 0.0f, 1.0f, 0.05f, "%.2f", 635},
+        {tx(Txt::SldStormFlankFolds), &cv2StormFlankFolds, 0.0f, 1.0f, 1.0f, "%.0f", 636},
         {tx(Txt::SldMultiScatterSideEscape), &cv2MsSideEscape, 0.0f, 0.4f, 0.01f, "%.2f", 474},
         {tx(Txt::SldSkyModel0Single1Multi), &cv2SkyMs, 0.0f, 1.0f, 1.0f, "%.0f", 352},
         {tx(Txt::SldGroundLightUnderCloud01), &cv2GroundOvercast, 0.0f, 1.0f, 1.0f, "%.0f", 353},
@@ -11086,6 +11090,9 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2CuFineLobes = c.value("storm_cumulus_fine_lobes", cv2CuFineLobes);
         cv2CbFineLobes = c.value("cb_fine_lobes", cv2CbFineLobes);
         cv2CuWisps = c.value("cumulus_wisps", cv2CuWisps);
+        cv2CuShreds = c.value("cumulus_shreds", cv2CuShreds);
+        cv2CuCluster = c.value("cumulus_clustering", cv2CuCluster);
+        cv2AsVeil = c.value("altostratus_veil", cv2AsVeil);
         cv2CuTurrets = c.value("cumulus_turrets", cv2CuTurrets);
         cv2CuTurretStretch = c.value("cumulus_turret_stretch", cv2CuTurretStretch);
         cv2CuTurretLean = c.value("cumulus_turret_lean", cv2CuTurretLean);
@@ -11137,6 +11144,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2SkyLightGain    = settingClamp(c.value("sky_light_gain", cv2SkyLightGain), 0.0f, 4.0f);
         cv2SkyGroundAlbedo = settingClamp(c.value("sky_ground_albedo", cv2SkyGroundAlbedo), 0.0f, 1.0f);
         cv2SkyLightHue     = settingClamp(c.value("sky_light_hue", cv2SkyLightHue), 0.0f, 1.0f);
+        cv2StormFlankFolds = settingClamp(c.value("storm_flank_folds", cv2StormFlankFolds), 0.0f, 1.0f);
         cv2SkyLightThrough = settingClamp(c.value("sky_light_through", cv2SkyLightThrough), 0.0f, 1.0f);
         cv2MsSideEscape    = settingClamp(c.value("ms_side_escape", cv2MsSideEscape), 0.0f, 0.4f);
         cv2SkyMs           = settingClamp(c.value("sky_multiple_scattering", cv2SkyMs), 0.0f, 1.0f);
@@ -12026,6 +12034,9 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"storm_cumulus_fine_lobes", cv2CuFineLobes},
         {"cb_fine_lobes", cv2CbFineLobes},
         {"cumulus_wisps", cv2CuWisps},
+        {"cumulus_shreds", cv2CuShreds},
+        {"cumulus_clustering", cv2CuCluster},
+        {"altostratus_veil", cv2AsVeil},
         {"cumulus_turrets", cv2CuTurrets},
         {"cumulus_turret_stretch", cv2CuTurretStretch},
         {"cumulus_turret_lean", cv2CuTurretLean},
@@ -12077,6 +12088,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"sky_ground_albedo", cv2SkyGroundAlbedo},
         {"sky_light_hue", cv2SkyLightHue},
         {"sky_light_through", cv2SkyLightThrough},
+        {"storm_flank_folds", cv2StormFlankFolds},
         {"ms_side_escape", cv2MsSideEscape},
         {"sky_multiple_scattering", cv2SkyMs},
         {"ground_overcast", cv2GroundOvercast},
