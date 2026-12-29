@@ -2142,7 +2142,7 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   share is capped at 1.1 / 1.5 of what arrives (`cv2SkyCap`), the user's sky gain x 2.66 being meant for a cloud's depth.
   By night the light from behind is the moonlit sky and the city's dome. The lamps under a cloud keep their own slab
   transport (the block on the city light from below); only a thin edge seen from below loses 0.85 e^-(tau/3) of it, which it
-  cannot send back. A cloud base takes 60 % of its city light from the night map at ~4x its height (it was the 39-km mip alone: every base of a city alike).
+  cannot send back. A cloud base takes 35 % of its city light from the night map at ~4x its height (it was the 39-km mip alone: every base of a city alike).
   Still a colour x a brightness: the moonlit night sky (`skyNgt`), the ground bounce, the beams' ambient, fog and dust, the far
   layer (cv2_far_lit.glsl), the sea's and the mirrors' clouds (cloud_v2_searefl.comp, cloud_refl.comp).
 - **The droplet phase (2026-11-04, branch qa/20261104/cloud-phase; `cv2Micro*` + `cv2DiffuseField`, cloud_v2_march.comp;
