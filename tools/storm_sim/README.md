@@ -19,7 +19,10 @@ No part of it ships with the app.
 - Unresolved mixing: Smagorinsky-Lilly (`smag`); cloudy air mixes as if neutral. The upwind schemes add their own.
 - Sounding after Weisman and Klemp (1982), changed by `qv0`, `theta_trop`, `tropopause`, `mixed_layer`, `rh_*`, `cap`; wind by `wind z u v`
   points, seen from a frame that moves with `move`. The first log line gives CAPE, cloud base and neutral level.
-- Trigger: patches of ground heat and vapour flux (`heat x y rx ry H LE from until ramp`), gusty in 1 km blotches.
+  `stable z dtheta depth` adds a stable layer (the storm pauses under it), `rh z fraction` points replace the humidity curve.
+- Trigger: patches of ground heat and vapour flux (`heat x y rx ry H LE from until ramp`), gusty in blotches of `heat_blotch` metres that change
+  over `heat_period` seconds (`heat_noise` strength), with a cell-by-cell grain (`heat_grain`) that trips the turbulence.
+- End: an ordinary storm dies when its patches stop. A supercell does not: `feed_end from tau below fraction` dries the low-level air.
 - Sponges: the top 3 km, and a rim (`edge`) towards the undisturbed air, because the domain is periodic.
 
 ## Output
@@ -27,6 +30,9 @@ No part of it ships with the app.
 in the moving frame, `move` says how fast it goes). `coarsen 2` averages 2x2x2 cells; `fine 1` also writes qc and qi at full resolution to `<out>_fine`.
 qr is rain AND falling ice: draw it as rain under the base, never as cloud (it makes a smooth funnel where the trunk was).
 `side_*.ppm`, `top_*.ppm`: a quick look; `sheet.sh` makes contact sheets of them.
+
+`ex` is water beyond saturation, negative in clear air: its zero crossing is the cloud's edge inside a cell. Make distance fields from it, not from
+qc (which jumps from cell to cell and gives stairs).
 
 ## Long runs
 - `restart_every` (seconds of wall time, 900) writes `<out>/restart.bin`; go on with `restart=last`. `save_at t` writes `branch.bin`; another
@@ -37,3 +43,17 @@ qr is rain AND falling ice: draw it as rain under the base, never as cloud (it m
 
 ## Adding a storm
 Tune at 250 m first (3-5 min): look at `sheet_side.png` beside photographs. Then 125 m with `coarsen 2`, `fine 1`.
+
+
+## What makes a storm look right (found by trying)
+- A warm bubble or a strong steady patch gives one column that climbs in one go at 9 m/s and an anvil on a stalk. Real storms climb in steps
+  of 2 to 4 turrets: weak pulses of heat every 10 minutes that wander over 8 km, moderate CAPE (1200-1400), a stable layer to pause under.
+- Towers on separate thin legs: too little shared cloud under them. Humid air to 3 km (`rh`), a weak lid at 3 km and one broad patch under
+  all pulses give a field of low cumulus first, and one base later.
+- `smag` 0.18 (the textbook value) leaves smooth pillars at 250 m; 0.07 at 250 m and 0.04 at 125 m let turrets break up without ripples.
+- Keep the storm 10 km from the rim: the sponge cuts an anvil that reaches it into a straight edge.
+
+## Checks
+- `cases/closed_box.txt`: water in a box without sponges. `cases/dry_bubble.txt` + `check_bubble.py`: a dry thermal against impulse theory.
+- The log's `div` column (divergence left after the pressure solve, relative) and `water err` (rim and top sponges exchange water, so it is not zero in a storm).
+- `tools/storm_bench/bench.py all <storm> --out DIR`: shape and evolution against numbers from the literature.
