@@ -638,12 +638,13 @@ void SatelliteSim::PhotoState::skyColourRefresh(const SatelliteSim &sim) const
     // The lamp mix changes over degrees (the styles' soft borders): keyed on a 0.25-degree cell.
     const double lat = std::round((double)sim.obsLatDeg * 4.0) / 4.0, lon = std::round((double)sim.obsLonDeg * 4.0) / 4.0;
     char buf[64];
-    std::snprintf(buf, sizeof buf, "|%d|%.2f|%.2f", bayer ? 1 : 0, lat, lon);
+    std::snprintf(buf, sizeof buf, "|%d|%.2f|%.2f|%.3f", bayer ? 1 : 0, lat, lon, (double)sim.cityLampColour);
     std::string key = buf;
     for (const photo::InstrumentBand &b : I.bands) key += "|" + b.name;
     if (key == skyFacKey) return;
     skyFacKey = key;
-    const photo::LampMix mix = photo::lampMixAt(lat, lon);
+    photo::LampMix mix = photo::lampMixAt(lat, lon);
+    mix.real = (double)sim.cityLampColour;
     skyLampLed = mix.led, skyLampCool = mix.cool;
     for (int b = 0; b < 3; ++b)
     {
