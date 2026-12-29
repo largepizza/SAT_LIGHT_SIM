@@ -48,7 +48,7 @@ layout(std430, set = 0, binding = 0) readonly buffer SmokeLayerBuf {
     vec4  geo;   // x the map's half-size (m, tangent-plane), y the layer's top (m above sea level), z the largest column, w unused
     vec4  opt;   // x single-scattering albedo at 550 nm, y Angstrom scale (smokeSpecK), z the phase's asymmetry g, w the
                  // clear sky's light on it as a share of the Sun's
-    vec4  opt2;  // x brightness gain ("Smoke brightness"), yzw unused
+    vec4  opt2;  // x brightness gain ("Smoke brightness"), y "Sunset colour" (ozone.glsl atmOzoneBand), zw unused
     uvec2 tex[]; // W x H, row-major from (-x, -y): x packHalf2x16(column, mid height m above sea level), y packHalf2x16(
                  // vertical sigma m, 0)
 };
@@ -206,7 +206,7 @@ void marchSeg(float tg, float dt, float ta, float tb, float wK, out vec3 Lo, out
         vec3  J = vec3(0.0);
         if (lit > 0.0) {
             vec3 tauA = BETA_R_BASE * (atmColumnInf(r, mu, H_R) * H_R) + BETA_M_BASE * 1.1 * (atmColumnInf(r, mu, H_M) * H_M)
-                      + atmOzoneTau(Pm, gSun);
+                      + atmOzoneBand(opt2.y) * atmOzonePath(Pm, gSun);
             vec3  sunA = SUN_INTENSITY * lit * exp(-tauA);   // the Sun over the smoke
             vec3  tS = sunPathTau(Pm, gRTop) * gSpec;
             // single scattering + two octaves of multiple scattering (each half the energy, a quarter of the depth, half the

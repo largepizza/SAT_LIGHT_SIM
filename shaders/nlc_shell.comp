@@ -28,7 +28,7 @@ layout(push_constant) uniform PC {
 layout(std430, set = 0, binding = 0) readonly buffer NlcBuf {
     uvec4 hdr;   // x W, y H, z 1 = on, w 1 = some ice is possible somewhere (the map's mean T within 3 sigma of frost)
     vec4  gw0;   // w the gravity waves' broad wave (K rms); xyz unused
-    vec4  gw1;   // unused
+    vec4  gw1;   // x "Sunset colour" (ozone.glsl atmOzoneBand); yzw unused
     vec4  misc;  // z the layer's half-width (m), w 1 = the Mie table is loaded; xy unused
     vec4  fib;   // the fine structure: xy its drift along / across the bands (m, wrapped by 102400 km: every period below
                  // divides it), z its strength (0 = the smooth layer)
@@ -208,7 +208,7 @@ vec4 nlcCrossing(vec3 P, float col, vec3 dir, vec3 sunDir, mat3 enuToEcef, float
     float tau  = kExt * iceRho * col;
     float r = length(P), cz = ps / r;
     vec3 tauS = BETA_R_BASE * (atmColumnInf(r, cz, H_R) * H_R) + BETA_M_BASE * 1.1 * (atmColumnInf(r, cz, H_M) * H_M)
-              + atmOzoneTau(P, sunDir);
+              + atmOzoneBand(gw1.x) * atmOzonePath(P, sunDir);
     // (optically thin as a rule; a grazing ray's path through a loaded layer reaches tau ~0.1: 1 - e^-tau keeps it bounded)
     return vec4(SUN_INTENSITY * lit * exp(-tauS) * phC * (1.0 - exp(-tau)), tau);
 }

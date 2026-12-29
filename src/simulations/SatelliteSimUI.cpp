@@ -8504,6 +8504,7 @@ void SatelliteSim::buildSettingsAuroraTab(const UIInput &inp, UIRenderer &ui)
     CloudSlider secScatter[] = {
         {tx(Txt::SldRayleighGain), &atmosRayleighGain, 0.0f, 3.0f, 0.05f, "%.2f", 63},
         {tx(Txt::SldMieHazeGain), &atmosMieGain, 0.0f, 3.0f, 0.05f, "%.2f", 64},
+        {tx(Txt::SldSunsetColour), &sunsetColour, 0.0f, 1.0f, 0.05f, "%.2f", 640},
         // Orbital terminator gate — artistic suppression of scattered sunlight past the
         // terminator, inert below 40 km observer altitude. See cloud_params.glsl.
         {tx(Txt::SldTerminatorCut), &atmosTermStrength, 0.0f, 1.0f, 0.05f, "%.2f", 81},
@@ -11471,6 +11472,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
             c.value("cloud_flat_twilight_ambient_gain", flatTwilightAmbientGain);
         atmosRayleighGain = c.value("atmos_rayleigh_gain", atmosRayleighGain);
         atmosMieGain = c.value("atmos_mie_gain", atmosMieGain);
+        sunsetColour = settingClamp(c.value("sunset_colour", sunsetColour), 0.0f, 1.0f);
         atmosTermStrength = c.value("atmos_term_strength", atmosTermStrength);
         atmosTermWidth = c.value("atmos_term_width", atmosTermWidth);
     }
@@ -11854,6 +11856,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"cloud_flat_twilight_ambient_gain", flatTwilightAmbientGain},
         {"atmos_rayleigh_gain", atmosRayleighGain},
         {"atmos_mie_gain", atmosMieGain},
+        {"sunset_colour", sunsetColour},
         {"atmos_term_strength", atmosTermStrength},
         {"atmos_term_width", atmosTermWidth}}; }();
     j["clouds_v2"] = SAT_OWN_JSON { return {

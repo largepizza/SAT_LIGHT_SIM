@@ -6,6 +6,7 @@
 // Shared by sat_sky.frag (ground, air, sky light), cloud_v2_march.comp and cloud_v2_far.comp (clouds), so the shadow
 // falls on everything from the same geometry.
 
+#include "ozone.glsl"   // atmOzoneBeta
 // The share of the Sun's disc seen from pKm past the Moon. pKm: Earth-centred, the observer's ENU axes, km; sunD:
 // unit, same axes. blurKm > 0 averages it over roughly that radius around the point — the SKY light there, which
 // comes from the sunlit air within reach; 0 = the direct sunlight at the point itself.
@@ -49,14 +50,14 @@ vec3 eclipseSkyLight(vec3 pKm, vec3 sunD, float hM)
     float h = max(hM, 0.0);
 #ifdef SKY_SENSOR
     vec3  tintS = exp(-(BETA_R_BASE * exp(-h / H_R) + vec3(1.1 * BETA_M_BASE * exp(-h / H_M))) * (kEclipseSideKm * 1000.0)
-                      - vec3(0.019, 0.027, 0.0016) * 20.0);
+                      - atmOzoneBeta() * 20.0);
     return mix(kEclipseSensorFar * s * tintS, vec3(1.0), eclipseSunVis(pKm, sunD, kEclipseSensorBlurKm));
 #endif
     // + the ozone shell crossed at a grazing angle (cloud_v2_march.comp's sunTransmit: vertical optical depth
     // (0.019, 0.027, 0.0016), secant ~20): the Chappuis band takes the green and yellow out, so the shadow's sky is
     // deep blue overhead and orange-red at the horizon (without it, teal over yellow-green).
     vec3  tint = exp(-(BETA_R_BASE * exp(-h / H_R) + vec3(1.1 * BETA_M_BASE * exp(-h / H_M))) * (kEclipseSideKm * 1000.0)
-                     - vec3(0.019, 0.027, 0.0016) * 20.0);
+                     - atmOzoneBeta() * 20.0);
     return s * mix(tint, vec3(1.0), s);
 }
 
@@ -67,7 +68,7 @@ vec3 eclipseSkyLightEye(vec3 pKm, vec3 sunD, float hM)
     float s = eclipseSunVis(pKm, sunD, kEclipseSkyBlurKm);
     float h = max(hM, 0.0);
     vec3  tint = exp(-(BETA_R_BASE * exp(-h / H_R) + vec3(1.1 * BETA_M_BASE * exp(-h / H_M))) * (kEclipseSideKm * 1000.0)
-                     - vec3(0.019, 0.027, 0.0016) * 20.0);
+                     - atmOzoneBeta() * 20.0);
     return s * mix(tint, vec3(1.0), s);
 }
 #endif
@@ -93,6 +94,6 @@ vec3 eclipseLightK(vec3 pKm, vec3 sunD, float hM, float msK)
     float sB = 1.0 - (1.0 - vMin) * (2.0 / 3.14159265) * (acos(uB) - uB * sqrt(max(1.0 - uB * uB, 0.0)));
     float h  = max(hM, 0.0);
     vec3  tint = exp(-(BETA_R_BASE * exp(-h / H_R) + vec3(1.1 * BETA_M_BASE * exp(-h / H_M))) * (kEclipseSideKm * 1000.0)
-                     - vec3(0.019, 0.027, 0.0016) * 20.0);
+                     - atmOzoneBeta() * 20.0);
     return vD + (1.0 - vD) * msK * (sB * mix(tint, vec3(1.0), sB));
 }
