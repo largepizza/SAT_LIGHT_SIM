@@ -73,6 +73,7 @@ struct Storm {
     // drifts downwind at `upperWind` m/s (storm-relative) and thins into cirrus. Line systems: their shared
     // shield, along the line (lineHalfM either side of the centre, across `lineAz`) and trailing rearward.
     float     linger = 0;       // s
+    float     cellTail = 0;     // s of `life` kept for the recorded cells only (Settings::cellLifeS)
     float     upperWind = 10;   // m/s, along shear
     float     lineHalfM = 0;    // line systems: half the line's length (m)
     float     lineAz = 0;       // line systems: the line's axis, rad from local east toward north at pos0
@@ -197,6 +198,27 @@ struct Tower {
     // Its strength rose over growS through smoothstep(0.02, 0.6, strength) (cv2ColumnSigma's height), so the top went
     // from the storm cumulus to the anvil in ~3 sim min. 1 = as tall as its strength (cyclones, line cells, T 0).
     float      heightCap = 1.0f;
+    // A CELL drawn from a recorded storm (clouds_v2.storm_model 1, Catalog::cellsAt): which recording, its age in it (s), how
+    // it is stretched (across, up: a share of the way to the anvil's level) and mirrored, and 0..1 how much of it stands there
+    // (a line's in-between cells come in with nearness; the rest are whole). rec < 0: none.
+    int        rec = -1;
+    float      recT = 0, recRate = 1, across = 1, up = 1, share = 1;
+    bool       mirror = false;
+};
+
+// The recorded storms a catalog may place (tools/storm_bake; SatelliteSimStormVol.cpp fills it from the library).
+enum class RecClass : uint8_t { Congestus = 0, Ordinary = 1, Multicell = 2, Supercell = 3, Cap = 4 };
+struct Recording {
+    RecClass cls = RecClass::Ordinary;
+    float life = 0;             // s, first cumulus to the last of the anvil
+    float grown = 0;            // s, when its top stands at the anvil
+};
+struct CellRules {
+    std::vector<Recording> recs;
+    float cellR = 6000.0f;      // a cell's trunk (m): how far apart the cells of a line and of a multicell stand
+    float pace = 1.0f;          // x every recording's length (0.6 .. 1.6)
+    glm::dvec3 eye{0, 0, 1};    // the eye's place (map frame, unit): a line's cells between its slots only come near it
+    double nearM = 700e3, farM = 4000e3;   // whole within near (thinned out over 1.3 x), none of them (rec < 0) past far
 };
 constexpr float kFlareOn = 0.42f;
 constexpr double kFullAt = 0.4151964523;   // 1 - 0.2^(1/3): where Tower::heightCap's climb passes 0.8 ('full' starts)   // = cv2ColumnSigma's full = smoothstep(0.8, 1.0, smoothstep(0.02, 0.6, str)) > 0
@@ -250,6 +272,9 @@ struct Settings {
 
     // Tropical cyclones: x each basin's climatological count per season (~85 a year worldwide at 1).
     float cycloneFrequency = 1.0f;
+
+    // Recorded storms (cellsAt): a cell may live this long after its tower's birth; a storm stays in the list until then.
+    float cellLifeS = 0.0f;
 };
 
 class Catalog {
@@ -269,6 +294,11 @@ public:
     // The same from a list stormsAt(t) already returned (one scan of the bins a frame).
     void towersAt(double t, const std::vector<const Storm *> &storms, std::vector<Tower> &out);
     void shieldsAt(double t, const std::vector<const Storm *> &storms, const ShieldParams &p, std::vector<Shield> &out);
+    // The same storms as CELLS OF RECORDED STORMS: single cells, a multicell's and a line's as cells of different ages that
+    // merge, a supercell as one long recording or as strong cells following one another on the same place. Tower::strength is
+    // the cell's peak 0..1 (the caller multiplies the recording's vigour in). Then the cyclones' towers, already in out.
+    void cellsAt(double t, const std::vector<const Storm *> &storms, const CellRules &r, std::vector<Tower> &out);
+    static void cycloneCellsAt(double t, const CellRules &r, std::vector<Tower> &towers);
     // Tropical cyclones alive at t (their seasons built and cached by year), strongest first; and their towers (the
     // eyewall and inner rainbands) and their central dense overcast (a shield with an eye) APPENDED to the lists.
     void cyclonesAt(double t, std::vector<CycloneState> &out);

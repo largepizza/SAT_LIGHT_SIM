@@ -1,0 +1,166 @@
+// SIMULATED STORMS (clouds_v2.storm_model 1; docs/subsystems/weather.md "Storm volumes"). A storm's shape and its life are
+// a recorded volume (tools/storm_bake, assets/storms/storms.slib): at each KEY FRAME the signed distance to the cloud's
+// surface in metres (margin), how the cloud moves until the next key (motion) and how thin and icy it is. The app keeps the
+// frames round "now" of the storms in sight in two atlases (SatelliteSimStormVol.cpp); each tower of the storm index is one
+// CELL (CV2Cell) that says which recording, which moment, turned, mirrored and stretched how.
+//
+// Between two keys the surface is carried by the motion from both sides, never cross-faded in place: a turret rises and
+// widens. The billows' and the grain's noise are read at the point the air was at the last key and will be at the next, so
+// they ride up with the cloud; each key has a noise of its own, faded in and out with the key's weight, so nothing winds up
+// and the picture stays a pure function of the time.
+//
+// Needs CV2_STORMVOL_BINDING (the margin atlas; the motion atlas is the next binding) and CV2_STORM_BINDING.
+#ifndef CV2_STORMVOL_GLSL
+#define CV2_STORMVOL_GLSL
+
+layout(set = 0, binding = CV2_STORMVOL_BINDING)     uniform sampler3D cv2VolM;   // R8: 5 x 5 x 2 cells of 192 x 192 x 96
+layout(set = 0, binding = CV2_STORMVOL_BINDING + 1) uniform sampler3D cv2VolV;   // RGBA8: 5 x 5 x 2 cells of 48 x 48 x 28
+
+// (= SatelliteSimStormVol.cpp kVol*, tools/storm_bake/bake.py)
+const vec3  kCv2VolSlots = vec3(20.0, 20.0, 8.0);        // the atlas in its smallest slots (a quarter of a cell a side)
+const float kCv2VolKM    = 600.0;                        // the margin byte's curve
+const float kCv2VolVMax  = 32.0;                         // m/s at a motion byte's ends
+const float kCv2VolHMax  = 20400.0;                      // m at a map byte of 1
+const float kCv2VolZM    = 24.0 / 28.0;                  // the motion's share of its slot's slices (the rest are the maps)
+const float kCv2VolLobe  = 1.0 / 2600.0;                 // the billows under the recording's own (1 / the shape tile, m): 650, 325, 160 m
+const float kCv2VolLobeA = 330.0;                        // ... and their reach (m of margin per unit of noise x 2)
+const float kCv2VolUnion = 900.0;                        // neighbouring cells join over this (m)
+
+// A slot code: x | y << 5 | z << 10 | level << 14, in the atlas' smallest slots.
+vec3 cv2VolSlot(uint c, out float sz)
+{
+    sz = float(4u >> ((c >> 14u) & 3u));
+    return vec3(float(c & 31u), float((c >> 5u) & 31u), float((c >> 10u) & 15u));
+}
+float cv2VolMargin(uint c, vec3 u)
+{
+    float sz;
+    vec3  o  = cv2VolSlot(c, sz);
+    vec3  ht = vec3(0.5 / 48.0, 0.5 / 48.0, 0.5 / 24.0) / sz;
+    float t  = clamp(textureLod(cv2VolM, (o + clamp(u, ht, 1.0 - ht) * sz) / kCv2VolSlots, 0.0).r * 2.0 - 1.0, -0.9, 0.9);
+    return kCv2VolKM * t / (1.0 - abs(t));
+}
+// uz: 0..1 through the motion's slices; past 1 (kCv2VolMap) the maps'.
+const float kCv2VolMap = -1.0;
+vec4 cv2VolMotion(uint c, vec3 u)
+{
+    float sz;
+    vec3  o  = cv2VolSlot(c, sz);
+    vec3  ht = vec3(0.5 / 12.0, 0.5 / 12.0, 0.5 / 6.0) / sz;
+    float z  = (u.z < 0.0) ? 26.0 / 28.0 : clamp(u.z, ht.z, 1.0 - ht.z) * kCv2VolZM;
+    return textureLod(cv2VolV, (o + vec3(clamp(u.xy, ht.xy, 1.0 - ht.xy), z) * sz) / kCv2VolSlots, 0.0);
+}
+
+// The storms' own height scale at a place: their cloud base (m above the sea) and how far over it the anvil's lid stands
+// (the tropopause there). A recording's base and anvil level are laid on these two.
+vec2 cv2VolSpan(vec3 wd, vec3 dirE)
+{
+    float b = cv2.types[4].alt.x + cv2Ground(dirE) * 0.9;
+    float t = cv2.types[4].alt.x + (cv2.types[4].alt.y - cv2.types[4].alt.x) * cv2Tropo(wd) - 250.0;
+    return vec2(b, max(t - b, 3000.0));
+}
+// A point in a cell's recording: metres from the storm's axis (x downwind), height over the recording's ground.
+// hn: the height over the base as a share of the span (cv2VolSpan).
+vec3 cv2VolPoint(CV2Cell c, vec3 wd, float hn)
+{
+    vec3 dh = (wd - c.o.xyz) * R_EARTH;
+    vec3 eY = cross(c.o.xyz, c.e.xyz);
+    return vec3(dot(dh, c.e.xyz) * abs(c.e.w), dot(dh, eY) * c.e.w, c.z.x + hn * c.z.y);
+}
+vec3 cv2VolU(vec3 p, vec4 a, vec2 az) { return vec3((p.xy - a.xy) * a.z + 0.5, (p.z - az.x) * az.y); }
+
+float cv2VolSMax(float a, float b, float k)
+{
+    float h = max(k - abs(a - b), 0.0) / k;
+    return max(a, b) + h * h * k * 0.25;
+}
+
+// The strongest cell at a point: its margin (m, as drawn), its index, how far the next one stands behind it.
+// bs: cv2VolSpan. Also the rain core, the reach of the cumulus round a storm (prox)
+// and where a mid or high sheet gives way to it (give).
+void cv2VolWalk(uvec2 bin, vec3 wd, float h, vec2 bs, out float best, out uint idx, out float gap, out float prox, out float give)
+{
+    best = -1e9; idx = 0xFFFFFFFFu; gap = 1e9; prox = 0.0; give = 0.0;
+    float hb = h - bs.x;
+    for (uint k = 0u; k < bin.y; ++k) {
+        uint  i = cv2StormList[bin.x + k];
+        CV2Cell c = cv2Cells[i];
+        if (c.z.w <= 0.0) continue;                                    // (nothing resident yet, or a tower without a recording)
+        vec3  p  = cv2VolPoint(c, wd, hb / bs.y);
+        float r  = length(p.xy);
+        if (r > c.o.w) continue;
+        float rL = c.n.y;
+        prox = max(prox, c.n.z * (1.0 - smoothstep(rL, rL + cv2.column3.x, r)));
+        if (cv2.rain.x > 0.0 && hb < kCv2RainCoreUpM && c.r.w > 0.0)
+            gCv2RainCore = max(gCv2RainCore, c.r.w * (1.0 - smoothstep(0.35 * c.r.z, c.r.z, length(p.xy - c.r.xy))));
+        vec3  u  = cv2VolU(p, c.a, c.az.xy);
+        if (any(lessThan(u, vec3(0.0))) || any(greaterThan(u, vec3(1.0)))) continue;
+        if (u.z < 0.55 && r > rL + 1000.0) continue;                   // beside the trunk, under the anvil: clear
+        uint  sl = floatBitsToUint(c.n.x);
+        float s  = c.b.w;
+        vec3  v  = (cv2VolMotion(sl & 0xFFFFu, u).xyz * 2.0 - 1.0) * (kCv2VolVMax * c.a.w);
+        float m  = mix(cv2VolMargin(sl & 0xFFFFu, cv2VolU(p - v * s, c.a, c.az.xy)),
+                       cv2VolMargin(sl >> 16u, cv2VolU(p + v * (1.0 - s), c.b, c.az.zw)), s) * c.z.w - c.r2.x;
+        give = max(give, smoothstep(-900.0, -200.0, m));
+        if (m > best) { gap = m - best; best = cv2VolSMax(m, best, kCv2VolUnion); idx = i; }
+        else          { gap = min(gap, best - m); best = cv2VolSMax(best, m, kCv2VolUnion); }
+    }
+}
+
+// What the strongest cell's cloud is like at the point: from its maps (top, base), its thinness, and the noise carried by its motion (lobe about 0, det about the detail's mean).
+struct CV2VolSkin {
+    float top;     // m above the sea
+    float hf;      // 0 the column's base .. 1 its top
+    float over;    // 0 a tower .. 1 an anvil out over clear air
+    float thin;    // 0 dense, crisp .. 1 thin, fibrous ice
+    float lobe;
+    float det;
+};
+CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, float h, vec2 bs, float m, float gap, float detailAmt, float fpM)
+{
+    CV2VolSkin k;
+    CV2Cell c  = cv2Cells[idx];
+    vec3  p    = cv2VolPoint(c, wd, (h - bs.x) / bs.y);
+    uint  sl   = floatBitsToUint(c.n.x);
+    float s    = c.b.w;
+    vec3  u    = cv2VolU(p, c.a, c.az.xy);
+    vec4  mo   = cv2VolMotion(sl & 0xFFFFu, u);
+    vec4  mp   = cv2VolMotion(sl & 0xFFFFu, vec3(u.xy, kCv2VolMap));
+    vec2  tb   = mix(mp.xy, mp.zw, s) * kCv2VolHMax;
+    k.top  = bs.x + (tb.x - c.z.x) / c.z.y * bs.y;
+    k.hf   = clamp((p.z - tb.y) / max(tb.x - tb.y, 300.0), 0.0, 1.0);
+    k.over = smoothstep(2500.0, 5500.0, tb.y - c.z.x);
+    k.thin = mo.w;
+    k.lobe = 0.0;
+    k.det  = 0.45;
+    // (Past the lobes' reach, or deep inside, nothing of the noise shows.)
+    if (m < -kCv2VolLobeA || m > 1500.0) return k;
+    vec3  v  = (mo.xyz * 2.0 - 1.0) * (kCv2VolVMax * c.a.w);
+    vec3  pA = p - v * s, pB = p + v * (1.0 - s);
+    vec2  w  = vec2(1.0 - s, s) * inversesqrt((1.0 - s) * (1.0 - s) + s * s);   // (independent noises: their spread stays 1)
+    vec3  oA = c.n2.xyz, oB = c.r2.yzw;
+    // Turned off the tile's axes.
+    const mat3 kT = mat3(0.8138, 0.4698, 0.3420, -0.5438, 0.8232, 0.1632, -0.2049, -0.3188, 0.9254);
+    pA = kT * pA; pB = kT * pB;
+    float lod = cv2Lod(fpM, kCv2VolLobe);
+    float fpK = 1.0 - smoothstep(120.0, 500.0, fpM);
+    if (fpK > 0.0) {
+        vec4 a = textureLod(cv2ShapeTex, pA * kCv2VolLobe + oA, lod);
+        vec4 b = textureLod(cv2ShapeTex, pB * kCv2VolLobe + oB, lod);
+        k.lobe = dot(w, vec2(dot(a.gba, vec3(0.6, 0.25, 0.15)), dot(b.gba, vec3(0.6, 0.25, 0.15))) - 0.47) * fpK
+               * smoothstep(0.0, 350.0, gap);                                    // (two cells' noises meet in a smooth fillet)
+    }
+#ifdef CV2_DETAIL_BINDING
+    if (detailAmt > 0.0) {
+        float fD = cv2.anchorDetail.w, lD = cv2Lod(fpM, fD);
+        vec2  a  = textureLod(cv2DetailTex, pA * fD + oA.yzx, lD).rg;
+        vec2  b  = textureLod(cv2DetailTex, pB * fD + oB.yzx, lD).rg;
+        float fS = 0.25 + 0.35 * (1.0 - smoothstep(8.0, 80.0, fpM));
+        vec2  n  = vec2(mix(a.x, a.y, fS), mix(b.x, b.y, fS)) - 0.45;
+        k.det = 0.45 + dot(w, n) * detailAmt;
+    }
+#endif
+    return k;
+}
+
+#endif

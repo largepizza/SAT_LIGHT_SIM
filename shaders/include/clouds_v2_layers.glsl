@@ -1104,7 +1104,7 @@ CV2Storm cv2StormGeom(CV2Pos q, float fpM)
     // here is a cloud surface with lobes of +-600 m (40% of them), which buried a 140-m swell (the supercell from orbit,
     // 2026-11-04); through the old translucent haze a dense top showed whatever its height.
     const float kCv2DomeU = 600.0;
-    if (q.h > top + 50.0 + cv2.anvil2.w + kCv2DomeU) return g;
+    if (q.h > top + 50.0 + cv2.anvil2.w + kCv2DomeU + (CV2_STORM_V ? 2000.0 : 0.0)) return g;
     float lift  = cv2Ground(q.dirE) * 0.9;
     float base  = cv2.types[4].alt.x + lift;
     float hb    = q.h - base;
@@ -1115,6 +1115,13 @@ CV2Storm cv2StormGeom(CV2Pos q, float fpM)
     float best = -1e9, bestTop = 0.0, bestZeta = 0.0, bestFull = 0.0;
     float near = 0.0, prox = 0.0, storm = 0.0, inner = 0.0;
     uvec2 bin   = cv2StormBin(wd);
+#ifdef CV2_STORMVOL
+    // THE RECORDED STORMS (storm_model 1): the strongest cell's margin; its cloud is read after the low field's own
+    // (cv2FieldLow). A mid or high sheet gives way where the storm itself is (give), not over a circle round it.
+    if (CV2_STORM_V) {
+        if (bin.y > 0u) cv2VolWalk(bin, wd, q.h, cv2VolSpan(wd, q.dirE), g.mV, g.idx, g.gap, prox, storm);
+    } else
+#endif
     if (bin.y > 0u) {
         float Rb      = cv2.column.z;
         vec3  eastW0  = vec3(-wd.y, wd.x, 0.0) * inversesqrt(max(dot(wd.xy, wd.xy), 1e-6));
@@ -1306,15 +1313,6 @@ layout(constant_id = 3) const int kCv2DustOn = 1;
 #else
 const int kCv2DustOn = 1;
 #endif
-// Storms through the cumulus field (clouds_v2.storm_unified): the march's is specialization constant 4, so its pipeline
-// holds only the path in use (both behind the uniform: +0.6 ms of code size in views with no storm); the other shaders
-// read the uniform.
-#ifdef CV2_DUST_SPEC
-layout(constant_id = 4) const int kCv2StormSpec = 1;
-#define CV2_STORM_U (kCv2StormSpec != 0)
-#else
-#define CV2_STORM_U (cv2.stormU.x > 0.5)
-#endif
 // The LAYER MASK (2026-11-04, the occupancy clipmap's cells, cv2_cdc.glsl): which layer functions cv2Field calls. The march
 // sets it per field read from the clipmap cell the point lies in (every bit where the cell is unknown); every other caller
 // keeps all of them. A bit is clear only where the bake found that layer's function zero, and without effect on the
@@ -1441,6 +1439,9 @@ CV2Field cv2Field(CV2Pos q, float detailAmt, float fpM)
     // anvil ~0.7-0.98) gives way to it, and continues outward from its edge. Both drawn, cirrus sheets
     // cut straight through the anvils' sides (user snap 3, pass 15).
     sh *= 1.0 - presA;
+#ifdef CV2_STORMVOL
+    if (CV2_STORM_V) sh *= 1.0 - col.storm;   // (a cirrus sheet ends at a recorded storm's own ice)
+#endif
     hfX = hfH; topX = topHh;
     if (sh > 0.0) cv2Add(f, sh, hfX, topX, 0.0);
     if (sh + saThin > 0.0) f.thin = (sh * (1.0 - gCv2AnvK) + saThin) / f.sigma;   // (a storm mass's sheet is lit as cloud)
@@ -1460,7 +1461,7 @@ CV2Field cv2Field(CV2Pos q, float detailAmt, float fpM)
             colAnv = cv2AnvilSigmaP(q, fpM, 0.0, shPre > 0.0 && cv2ShieldsOn(), hA, tA, pA) > 0.0 || pA > 0.0;
         }
     }
-    gCv2LayHit = ((col.sigma > 0.0 || colLow || colAnv || (col.storm > 0.0 && smRaw > 0.0)) ? kCv2LayCol : 0u)
+    gCv2LayHit = ((col.sigma > 0.0 || colLow || colAnv || (col.storm > 0.0 && (smRaw > 0.0 || (CV2_STORM_V && shPre > 0.0)))) ? kCv2LayCol : 0u)
                | (dbgLow > 0.0 ? kCv2LayLow : 0u) | (sm > 0.0 ? kCv2LayMid : 0u)
                | (sh > 0.0 ? kCv2LayHigh : 0u)
                | ((sa > 0.0 || presA > 0.0) ? kCv2LayAnv : 0u);
@@ -1475,7 +1476,7 @@ CV2Field cv2Field(CV2Pos q, float detailAmt, float fpM)
     {
         float fk = (gCv2FarKeep >= 0.0) ? gCv2FarKeep : cloud.auroraLight.w;
         if (fk > 0.0) {
-            float keep = stU ? smoothstep(-3000.0, -1000.0, sg.m) : 0.0;
+            float keep = stU ? smoothstep(-3000.0, -1000.0, CV2_STORM_V ? max(sg.m, sg.mV) : sg.m) : 0.0;
             f.sigma *= 1.0 - fk * (1.0 - keep);
 #ifdef CV2_LAYER_HITS
             if (fk >= 0.999 && keep <= 0.0) gCv2LayHit = 0u;

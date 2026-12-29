@@ -81,6 +81,23 @@ struct CV2Cyclone {
               //   through the noise frame x the lock share (east, north at the centre, m/s: the storm-lock translation's rate)
 };
 
+// A tower drawn from a RECORDED STORM (clouds_v2.storm_model 1; cv2_stormvol.glsl, SatelliteSimStormVol.cpp stormVolCells), at
+// its tower's index. Lengths in the recording's own metres but for z.x..y.
+struct CV2Cell {
+    vec4 o;    // xyz the storm's axis (map frame), w how far anything of it reaches (m)
+    vec4 e;    // xyz the recording's x axis (downwind, a map-frame tangent), w its metres per metre here (< 0: mirrored)
+    vec4 z;    // x the recording's cloud base (m), y its height from there to its anvil (m; cv2VolSpan lays it on the sky's), z unused, w metres of margin here per
+               //   metre of the recording's (0 = nothing to draw)
+    vec4 a;    // the last key's box: xy its centre, z 1 / its width, w the seconds to the next key
+    vec4 az;   // xy its foot and 1 / its height, zw the next key's
+    vec4 b;    // the next key's box as a.xyz, w where between the two now is (0..1)
+    vec4 n;    // x the two keys' slots in the atlas (uint bits, cv2VolSlot: the last | the next << 16), y the trunk's radius (m),
+               //   z the cumulus' share round it (0..1), w its strength
+    vec4 r;    // the rain core: xy its place, z its radius, w its strength (0 none)
+    vec4 n2;   // xyz the last key's noise offset
+    vec4 r2;   // x metres taken off the margin (a storm at the end of its recording sinks away), yzw the next key's noise offset
+};
+
 #ifdef CV2_STORM_BINDING
 layout(std430, set = 0, binding = CV2_STORM_BINDING) readonly buffer CV2StormBuf {
     uvec4    cv2StormHead;                          // x towers, y table entries used, z list entries used, w frame
@@ -104,6 +121,7 @@ layout(std430, set = 0, binding = CV2_STORM_BINDING) readonly buffer CV2StormBuf
                                                     // [2] xyz the lobe noise's anchor (frac, moving with the wall), w 1 / period
                                                     // [3] xy the observer's sea-level point in grid cells (- 0.5)
     uint     cv2DustGrid[kCv2DustGridN * kCv2DustGridN];   // e x 65535 | (top / 2 m) << 16 (12 bits) | rain-free x 15 << 28
+    CV2Cell  cv2Cells[kCv2StormMaxTowers];                 // the towers' recordings (storm_model 1), by tower index
 #ifdef CV2_STORM_ENV
     uvec2    cv2StormEnvTable[kCv2StormEnvTableSize];
     uint     cv2StormEnvList[kCv2StormEnvListSize];

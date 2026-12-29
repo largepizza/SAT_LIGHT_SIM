@@ -8035,7 +8035,11 @@ private:
     static constexpr VkDeviceSize kDustHeadOffset = kCyclonesOffset + sizeof(GpuStormCyclone) * kCycloneMax;
     static constexpr VkDeviceSize kDustFrameOffset = kDustHeadOffset + 16;
     static constexpr VkDeviceSize kDustGridOffset = kDustFrameOffset + 64;
-    static constexpr VkDeviceSize kStormEnvTableOffset = kDustGridOffset + 4ull * kDustGridN * kDustGridN;
+    // The towers' RECORDINGS (clouds_v2.storm_model 1, = cv2_storms.glsl CV2Cell; SatelliteSimStormVol.cpp), by tower index.
+    struct GpuStormCell { glm::vec4 o, e, z, a, az, b, n, r, n2, r2; };
+    static_assert(sizeof(GpuStormCell) == 160, "GpuStormCell == cv2_storms.glsl's CV2Cell");
+    static constexpr VkDeviceSize kStormCellsOffset = kDustGridOffset + 4ull * kDustGridN * kDustGridN;
+    static constexpr VkDeviceSize kStormEnvTableOffset = kStormCellsOffset + sizeof(GpuStormCell) * kStormMaxTowers;
     static constexpr VkDeviceSize kStormEnvListOffset = kStormEnvTableOffset + 8ull * kStormEnvTableSize;
     // The envelope index's own copy of the towers, a.xyz where the low cloud's weather lookup sees each (the flowed map,
     // cv2FlowDisp): the bake stamps there (buildStormEnvIndex).
@@ -8479,6 +8483,23 @@ private:
     void createStormBuffer(VulkanContext &ctx);
     void destroyStormBuffer(VkDevice device);
     void updateStorms();                         // per frame, before the clouds are recorded
+    // The recorded storms (SatelliteSimStormVol.cpp): the library, its atlases and the cells drawn from them.
+    struct StormVol;
+    std::shared_ptr<StormVol> stormVol_;   // (shared: its type is that file's)
+    float stormModel = 1.0f;                     // clouds_v2.storm_model: 1 recorded storms, 0 the towers' and shields' own shapes
+    double stormVolLastT_ = 0.0, stormVolStep_ = 0.0;
+    void createStormVol(VulkanContext &ctx);
+    void destroyStormVol(VkDevice dev);
+    bool stormVolReady() const;
+    uint32_t stormModelNow() const, stormSpecWanted() const;
+    float stormTowerRadiusKm() const, stormCumulusReachKm() const, stormCumulusTopKm() const;
+    VkDescriptorImageInfo stormVolInfo(int which) const;
+    void stormVolStream(VulkanContext &ctx, VkCommandBuffer cmd, bool block);
+    void stormVolCells();
+    void stormVolWait(VulkanContext &ctx);
+    void stormCellRules(wx::CellRules &r) const;
+    bool stormCellState(const wx::Tower &T, float &vig, float &reachM, float &trunkM) const;
+    nlohmann::json stormVolJson() const;
     void buildStormEnvIndex();                   // on a frame the weather bake runs (its storm cloud field)
     // (2026-10-27, weather perf pass 2) The envelope index is built on a worker (stormEnvJob), its own threads, not the
     // storm pool (the main thread uses that later in the frame), and joined before the frame's uploads

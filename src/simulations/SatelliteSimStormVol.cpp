@@ -1,0 +1,696 @@
+// RECORDED STORMS (clouds_v2.storm_model 1; docs/subsystems/weather.md "Storm volumes"): the storm library
+// (tools/storm_bake -> assets/storms/storms.slib) and the two atlases the cloud shaders read it from (cv2_stormvol.glsl).
+//
+// A recording is a row of key frames; a frame is a margin volume and a small motion volume at three levels. The coarsest
+// level of EVERY frame stays in the atlas, so a storm has its shape at once after any jump in time; the finer two are
+// streamed for the frames round "now" of the storms large in the view: a worker reads and unpacks them, a few megabytes a
+// frame are copied by the frame's own command buffer. What is drawn is a function of the sim time; which level it is drawn
+// from depends on what has arrived. While a picture is being exported the frame waits for its volumes instead.
+#include "SatelliteSim.h"
+
+#include "../FrameProfile.h"
+#include "../Log.h"
+#include "../VulkanContext.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <fstream>
+#include <mutex>
+#include <nlohmann/json.hpp>
+#include <thread>
+#include <tuple>
+
+extern "C" int stbi_zlib_decode_buffer(char *obuffer, int olen, const char *ibuffer, int ilen);   // (stb_image, UIRenderer.cpp)
+
+namespace
+{
+constexpr double kRe = 6371000.0;   // (= common.glsl's R_EARTH as the storm code uses it)
+// The atlas: 5 x 5 x 2 cells; a cell holds one full frame, 8 half ones or 64 quarter ones.
+constexpr uint32_t kCellsX = 5, kCellsY = 5, kCellsZ = 2, kCells = kCellsX * kCellsY * kCellsZ;
+constexpr uint32_t kNX = 192, kNZ = 96, kVX = 48, kVZ = 28;   // = bake.py NX, NZ, NQ, MZ
+constexpr uint32_t kL1Cells = 16;                             // 128 half frames
+constexpr VkDeviceSize kStageBytes = 12ull << 20;             // copied a frame at most (three full frames)
+
+uint32_t mBytes(int l) { return (kNX >> l) * (kNX >> l) * (kNZ >> l); }
+uint32_t vBytes(int l) { return (kVX >> l) * (kVX >> l) * (kVZ >> l) * 4; }
+
+uint32_t hash32(uint32_t x)
+{
+    x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15; x *= 0x846CA68Bu; x ^= x >> 16;
+    return x;
+}
+float u01(uint32_t h) { return (float)(h >> 8) * (1.0f / 16777216.0f); }
+} // namespace
+
+struct SatelliteSim::StormVol
+{
+    struct Frame
+    {
+        float t = 0, cx = 0, cy = 0, half = 1, z0 = 0, z1 = 1, top = 0, rlow = 0, rmax = 0, vig = 0;
+        bool hasRain = false;
+        float rain[4] = {};
+        uint64_t off[6] = {};
+        uint32_t len[6] = {};
+    };
+    struct Rec
+    {
+        std::string name;
+        float base = 1000, tropo = 12000, life = 0;
+        uint32_t first = 0;   // its first frame among all
+        std::vector<Frame> fr;
+    };
+    std::vector<Rec> recs;
+    std::vector<wx::Recording> kinds;
+    std::vector<const Frame *> frames;   // all of them
+    std::string path;
+
+    VkImage imgM = VK_NULL_HANDLE, imgV = VK_NULL_HANDLE;
+    VmaAllocation memM = VK_NULL_HANDLE, memV = VK_NULL_HANDLE;
+    VkImageView viewM = VK_NULL_HANDLE, viewV = VK_NULL_HANDLE;
+    VkSampler samp = VK_NULL_HANDLE;
+    VkBuffer stage[VulkanContext::kMaxFramesInFlight] = {};
+    VmaAllocation stageMem[VulkanContext::kMaxFramesInFlight] = {};
+    uint8_t *stageMap[VulkanContext::kMaxFramesInFlight] = {};
+    bool live = false;                    // the atlases stand and the library is read
+
+    // Slots of the finer levels (0 full, 1 half): which frame each holds, when it was last drawn.
+    struct Slot { int32_t frame = -1; uint64_t used = 0; };
+    std::vector<Slot> slots[2];
+    std::vector<int32_t> at[3];           // frame -> its slot at a level, -1 not there (level 2: itself, once it has come)
+    uint32_t restCells = 0;               // the cells the quarter frames take, at the front
+    uint64_t tick = 1;
+    uint32_t quarters = 0;                // of them there now
+
+    struct Want { uint32_t frame; int level; float pri; };
+    std::vector<Want> want;               // this frame's, most wanted first
+    uint32_t missing = 0;                 // of `want`, not there yet
+    uint64_t uploads = 0;                 // total frames copied (harness state)
+
+    // The worker.
+    struct Done { uint32_t frame; int level; std::vector<uint8_t> m, v; };
+    std::thread th;
+    std::mutex mx;
+    std::condition_variable cv, cvDone;
+    bool quit = false;
+    std::deque<std::pair<uint32_t, int>> todo;
+    std::vector<uint8_t> asked[3];        // in the queue, being read, or waiting to be copied
+    std::deque<Done> done;
+    int busy = 0;                         // being read now
+    std::string err;
+
+    static constexpr size_t kMaxDone = 8;
+
+    void work()
+    {
+        std::ifstream f(path, std::ios::binary);
+        std::vector<char> raw;
+        std::vector<uint8_t> pl;
+        for (;;)
+        {
+            std::pair<uint32_t, int> j;
+            {
+                std::unique_lock<std::mutex> lk(mx);
+                cv.wait(lk, [&] { return quit || (!todo.empty() && done.size() < kMaxDone); });
+                if (quit) return;
+                j = todo.front();
+                todo.pop_front();
+                ++busy;
+            }
+            Done d{j.first, j.second, {}, {}};
+            const Frame &q = *frames[j.first];
+            const int l = j.second;
+            bool ok = f.good();
+            for (int b = 0; b < 2 && ok; ++b)
+            {
+                raw.resize(q.len[2 * l + b]);
+                f.seekg((std::streamoff)q.off[2 * l + b]);
+                f.read(raw.data(), (std::streamsize)raw.size());
+                std::vector<uint8_t> &out = b == 0 ? d.m : d.v;
+                const uint32_t n = b == 0 ? mBytes(l) : vBytes(l);
+                out.resize(n);
+                std::vector<uint8_t> &to = b == 0 ? out : pl;
+                to.resize(n);
+                ok = f.good() && stbi_zlib_decode_buffer((char *)to.data(), (int)n, raw.data(), (int)raw.size()) == (int)n;
+                if (!ok) break;
+                // Two running sums undo bake.py's deltas (along y, then x).
+                const uint32_t w = (b == 0 ? kNX : kVX) >> l, planes = n / (w * w);
+                uint8_t *p = to.data();
+                for (uint32_t z = 0; z < planes; ++z, p += w * w)
+                {
+                    for (uint32_t i = w; i < w * w; ++i) p[i] = (uint8_t)(p[i] + p[i - w]);
+                    for (uint32_t y = 0; y < w; ++y)
+                        for (uint32_t x = 1; x < w; ++x) p[y * w + x] = (uint8_t)(p[y * w + x] + p[y * w + x - 1]);
+                }
+                if (b == 1)   // the channels lie apart in the file
+                {
+                    const uint32_t c = n / 4;
+                    for (uint32_t i = 0; i < c; ++i)
+                        for (uint32_t k = 0; k < 4; ++k) out[4 * i + k] = pl[k * c + i];
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lk(mx);
+                --busy;
+                if (ok) done.push_back(std::move(d));
+                else
+                {
+                    f.clear();
+                    if (err.empty()) err = "storm library: frame " + std::to_string(j.first) + " level " + std::to_string(l) + " does not unpack";
+                    // (left `asked`: it is not tried again)
+                }
+            }
+            cvDone.notify_all();
+        }
+    }
+    // The place of slot n at a level, in the atlas' smallest slots (x, y, z).
+    void place(int level, uint32_t n, uint32_t o[3]) const
+    {
+        const uint32_t per = level == 2 ? 4u : level == 1 ? 2u : 1u, sz = 4u >> level;
+        const uint32_t c = level == 2 ? n / 64u : level == 1 ? restCells + n / 8u : restCells + kL1Cells + n;
+        const uint32_t i = level == 0 ? 0u : n % (per * per * per);
+        o[0] = 4u * (c % kCellsX) + sz * (i % per);
+        o[1] = 4u * ((c / kCellsX) % kCellsY) + sz * ((i / per) % per);
+        o[2] = 4u * (c / (kCellsX * kCellsY)) + sz * (i / (per * per));
+    }
+    uint32_t code(int level, uint32_t n) const
+    {
+        uint32_t o[3];
+        place(level, n, o);
+        return o[0] | (o[1] << 5) | (o[2] << 10) | ((uint32_t)level << 14);
+    }
+};
+
+bool SatelliteSim::stormVolReady() const { return stormVol_ && stormVol_->live; }
+
+// What the cloud shaders draw storms with (specialization constant 4, cv2.stormU.x): 0 the old density functions, 1 the
+// margin of towers and shields, 2 the recorded storms.
+// (Lite and a phone draw their storms from the towers themselves, phone_storms.glsl; the pipelines keep the desktop's choice.)
+uint32_t SatelliteSim::stormModelNow() const { return std::min(stormSpecWanted(), phoneSet() ? 1u : 2u); }
+uint32_t SatelliteSim::stormSpecWanted() const
+{
+    if (cv2StormUnified <= 0.5f) return 0u;
+    return stormModel > 0.5f && stormObjects && stormVolReady() ? 2u : 1u;
+}
+// The storms' own cumulus and trunk (km): the sliders were set for the old towers ("Tower radius" 20 km, a 12-km cumulus shelf
+// 31 km wide); a recorded storm brings its trunk, and only a field of growing towers leads up to it.
+float SatelliteSim::stormTowerRadiusKm() const
+{
+    return stormModelNow() == 2u ? 6.0f : std::clamp(cv2CbRadiusKm, 1.0f, 20.0f);
+}
+float SatelliteSim::stormCumulusReachKm() const
+{
+    const float r = std::clamp(cv2CbCumulusReachKm, 0.0f, 60.0f);
+    return stormModelNow() == 2u ? std::min(r, 12.0f) : r;
+}
+float SatelliteSim::stormCumulusTopKm() const
+{
+    const float h = std::clamp(cv2CbCumulusTopKm, 2.0f, 12.0f);
+    return stormModelNow() == 2u ? std::min(h, 4.5f) : h;
+}
+
+void SatelliteSim::createStormVol(VulkanContext &ctx)
+{
+    stormVol_ = std::make_shared<StormVol>();
+    StormVol &V = *stormVol_;
+    const VkDevice dev = ctx.device;
+    // The library. Without it (or on a phone, in the browser) the atlases are one texel and the old model draws.
+    std::string why;
+#ifdef __EMSCRIPTEN__
+    why = "browser";
+#else
+    V.path = "assets/storms/storms.slib";
+    if (const char *e = std::getenv("SATLIGHTSIM_STORM_LIBRARY")) V.path = e;
+    if (phone::active()) why = "phone";
+    VkPhysicalDeviceProperties pr{};
+    vkGetPhysicalDeviceProperties(ctx.physicalDevice, &pr);
+    if (why.empty() && pr.limits.maxImageDimension3D < kNX * kCellsX) why = "3D textures too small on this device";
+    if (why.empty())
+    {
+        std::ifstream f(V.path, std::ios::binary);
+        char mg[4] = {};
+        uint32_t ver = 0, n = 0;
+        f.read(mg, 4); f.read((char *)&ver, 4); f.read((char *)&n, 4);
+        if (!f.good() || std::memcmp(mg, "SLIB", 4) != 0 || ver != 1 || n > (64u << 20))
+            why = "no library at " + V.path;
+        else
+        {
+            std::string js(n, '\0');
+            f.read(js.data(), n);
+            try
+            {
+                const nlohmann::json j = nlohmann::json::parse(js);
+                if (j.at("NX").get<uint32_t>() != kNX || j.at("NZ").get<uint32_t>() != kNZ || j.at("MZ").get<uint32_t>() != kVZ)
+                    throw std::runtime_error("another grid");
+                const uint64_t at0 = 12ull + n;
+                uint32_t first = 0;
+                for (const auto &s : j.at("storms"))
+                {
+                    StormVol::Rec R;
+                    R.name = s.at("name").get<std::string>();
+                    R.base = s.at("base").get<float>();
+                    R.tropo = std::max(s.at("tropo").get<float>(), R.base + 3000.0f);
+                    R.life = s.at("life").get<float>();
+                    R.first = first;
+                    const uint64_t d0 = at0 + s.at("data").at(0).get<uint64_t>();
+                    float topMax = 0.0f;
+                    for (const auto &q : s.at("frames"))
+                    {
+                        StormVol::Frame F;
+                        F.t = q.at("t").get<float>();
+                        const auto &b = q.at("box");
+                        F.cx = b.at(0); F.cy = b.at(1); F.half = b.at(2); F.z0 = b.at(3); F.z1 = b.at(4);
+                        F.top = q.at("top"); F.rlow = q.at("rlow"); F.rmax = q.at("rmax"); F.vig = q.at("vig");
+                        if (q.contains("rain") && q["rain"].is_array())
+                        {
+                            F.hasRain = true;
+                            for (int k = 0; k < 4; ++k) F.rain[k] = q["rain"].at(k).get<float>();
+                        }
+                        for (int k = 0; k < 6; ++k)
+                        {
+                            F.off[k] = d0 + q.at("blob").at(k).at(0).get<uint64_t>();
+                            F.len[k] = q.at("blob").at(k).at(1).get<uint32_t>();
+                        }
+                        topMax = std::max(topMax, F.top);
+                        R.fr.push_back(F);
+                    }
+                    if (R.fr.size() < 2) continue;
+                    wx::Recording K;
+                    const std::string c = s.at("cls").get<std::string>();
+                    K.cls = c == "congestus" ? wx::RecClass::Congestus : c == "multicell" ? wx::RecClass::Multicell
+                          : c == "supercell" ? wx::RecClass::Supercell : c == "cap" ? wx::RecClass::Cap : wx::RecClass::Ordinary;
+                    K.life = R.life;
+                    for (const auto &F : R.fr)
+                        if (F.top >= 0.93f * topMax) { K.grown = F.t; break; }
+                    first += (uint32_t)R.fr.size();
+                    V.kinds.push_back(K);
+                    V.recs.push_back(std::move(R));
+                }
+            }
+            catch (const std::exception &e) { why = V.path + ": " + e.what(); V.recs.clear(); V.kinds.clear(); }
+            for (const auto &R : V.recs)
+                for (const auto &F : R.fr) V.frames.push_back(&F);
+            V.restCells = ((uint32_t)V.frames.size() + 63u) / 64u;
+            if (why.empty() && (V.frames.empty() || V.restCells + kL1Cells + 6u > kCells)) why = V.path + ": no storms, or too many frames";
+        }
+    }
+#endif
+    const bool on = why.empty();
+    auto make = [&](uint32_t w, uint32_t h, uint32_t d, VkFormat fmt, VkImage &img, VmaAllocation &mem, VkImageView &view) {
+        VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ci.imageType = VK_IMAGE_TYPE_3D;
+        ci.format = fmt;
+        ci.extent = {w, h, d};
+        ci.mipLevels = 1;
+        ci.arrayLayers = 1;
+        ci.samples = VK_SAMPLE_COUNT_1_BIT;
+        ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ctx.createImageEx(ci, img, mem);
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = img;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_3D;
+        vi.format = fmt;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(dev, &vi, nullptr, &view) != VK_SUCCESS) throw std::runtime_error("storm volumes: image view");
+    };
+    make(on ? kNX * kCellsX : 1, on ? kNX * kCellsY : 1, on ? kNZ * kCellsZ : 1, VK_FORMAT_R8_UNORM, V.imgM, V.memM, V.viewM);
+    make(on ? kVX * kCellsX : 1, on ? kVX * kCellsY : 1, on ? kVZ * kCellsZ : 1, VK_FORMAT_R8G8B8A8_UNORM, V.imgV, V.memV, V.viewV);
+    {
+        VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+        si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        vkCreateSampler(dev, &si, nullptr, &V.samp);
+        VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+        for (VkImage im : {V.imgM, V.imgV})
+        {
+            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = im;
+            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+            VkClearColorValue zero{};
+            vkCmdClearColorImage(cmd, im, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &b.subresourceRange);
+            b.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+            b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+        }
+        ctx.endOneTimeCommands(cmd);
+    }
+    if (!on)
+    {
+        Log::line("storm volumes: off (" + why + "): the towers' own shapes");
+        return;
+    }
+    for (uint32_t i = 0; i < std::min(ctx.framesInFlight, (uint32_t)VulkanContext::kMaxFramesInFlight); ++i)
+    {
+        ctx.createBuffer(kStageBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, V.stage[i], V.stageMem[i]);
+        void *p = nullptr;
+        vmaMapMem(dev, V.stageMem[i], 0, kStageBytes, 0, &p);
+        V.stageMap[i] = (uint8_t *)p;
+    }
+    V.slots[0].resize(kCells - kL1Cells - V.restCells);
+    V.slots[1].resize(kL1Cells * 8);
+    for (int l = 0; l < 3; ++l) { V.at[l].assign(V.frames.size(), -1); V.asked[l].assign(V.frames.size(), 0); }
+    for (uint32_t i = 0; i < V.frames.size(); ++i) { V.todo.push_back({i, 2}); V.asked[2][i] = 1; }
+    V.live = true;
+    V.th = std::thread([&V] { V.work(); });
+    uint64_t bytes = 0;
+    for (const auto *F : V.frames) for (uint32_t n : F->len) bytes += n;
+    char line[256];
+    std::snprintf(line, sizeof line, "storm volumes: %zu recordings, %zu frames, %.1f MB on disk; atlas %.0f MB (%zu full, %zu half slots)", V.recs.size(),
+                  V.frames.size(), bytes / 1e6, (mBytes(0) + vBytes(0)) * (double)kCells / 1e6, V.slots[0].size(), V.slots[1].size());
+    Log::line(line);
+}
+
+void SatelliteSim::destroyStormVol(VkDevice dev)
+{
+    if (!stormVol_) return;
+    StormVol &V = *stormVol_;
+    if (V.th.joinable())
+    {
+        { std::lock_guard<std::mutex> lk(V.mx); V.quit = true; }
+        V.cv.notify_all();
+        V.th.join();
+    }
+    for (uint32_t i = 0; i < VulkanContext::kMaxFramesInFlight; ++i)
+        if (V.stage[i])
+        {
+            vmaUnmapMem(dev, V.stageMem[i]);
+            vkDestroyBuffer(dev, V.stage[i], nullptr);
+            vmaFreeMem(dev, V.stageMem[i], nullptr);
+        }
+    if (V.samp) vkDestroySampler(dev, V.samp, nullptr);
+    for (auto [img, mem, view] : {std::tuple{V.imgM, V.memM, V.viewM}, std::tuple{V.imgV, V.memV, V.viewV}})
+    {
+        if (view) vkDestroyImageView(dev, view, nullptr);
+        if (img) vkDestroyImage(dev, img, nullptr);
+        if (mem) vmaFreeMem(dev, mem, nullptr);
+    }
+    stormVol_.reset();
+}
+
+VkDescriptorImageInfo SatelliteSim::stormVolInfo(int which) const
+{
+    const StormVol &V = *stormVol_;
+    return {V.samp, which == 0 ? V.viewM : V.viewV, VK_IMAGE_LAYOUT_GENERAL};
+}
+
+// Copies what the worker has unpacked into its slots (a frame's staging buffer at most) and hands it this frame's list.
+// Before anything of the frame reads the atlas. block: wait for everything asked for (a picture being exported).
+void SatelliteSim::stormVolStream(VulkanContext &ctx, VkCommandBuffer cmd, bool block)
+{
+    if (!stormVolReady()) return;
+    FPROF_SCOPE("stormVolStream");
+    StormVol &V = *stormVol_;
+    ++V.tick;
+    // The list of last frame's cells (stormVolCells): first the quarter frames still to come, then what is wanted.
+    {
+        std::lock_guard<std::mutex> lk(V.mx);
+        if (V.quarters >= V.frames.size() || block)
+        {
+            for (const auto &j : V.todo) V.asked[j.second][j.first] = 0;
+            V.todo.clear();
+            for (const StormVol::Want &w : V.want)
+                if (V.at[w.level][w.frame] < 0 && !V.asked[w.level][w.frame])
+                {
+                    V.asked[w.level][w.frame] = 1;
+                    V.todo.push_back({w.frame, w.level});
+                }
+            for (uint32_t i = 0; i < V.frames.size(); ++i)
+                if (V.at[2][i] < 0 && !V.asked[2][i]) { V.asked[2][i] = 1; V.todo.push_back({i, 2}); }
+        }
+        if (!V.err.empty()) { Log::line(V.err); V.err.clear(); }
+    }
+    V.cv.notify_all();
+    const uint32_t fs = ctx.frameSlot < ctx.framesInFlight ? ctx.frameSlot : 0u;
+    VkDeviceSize used = 0;
+    std::vector<VkBufferImageCopy> cm, cv;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (;;)
+    {
+        StormVol::Done d;
+        {
+            std::unique_lock<std::mutex> lk(V.mx);
+            if (V.done.empty() && block)
+                V.cvDone.wait_for(lk, std::chrono::milliseconds(200), [&] { return !V.done.empty() || (V.todo.empty() && V.busy == 0); });
+            if (V.done.empty()) break;
+            const StormVol::Done &q = V.done.front();
+            if (used + q.m.size() + q.v.size() + 32 > kStageBytes) break;
+            d = std::move(V.done.front());
+            V.done.pop_front();
+            V.asked[d.level][d.frame] = 0;
+        }
+        V.cv.notify_all();
+        uint32_t n = d.frame;
+        if (d.level < 2)
+        {
+            if (V.at[d.level][d.frame] >= 0) continue;
+            // The slot not drawn for longest; never one of this or the last frame's.
+            auto &sl = V.slots[d.level];
+            int best = -1;
+            for (int i = 0; i < (int)sl.size(); ++i)
+                if ((sl[i].frame < 0 || sl[i].used + 2 < V.tick) && (best < 0 || sl[i].used < sl[best].used)) best = i;
+            if (best < 0) continue;   // (all in use: asked for again next frame if still wanted)
+            if (sl[best].frame >= 0) V.at[d.level][sl[best].frame] = -1;
+            sl[best] = {(int32_t)d.frame, V.tick};
+            n = (uint32_t)best;
+        }
+        else ++V.quarters;
+        V.at[d.level][d.frame] = (int32_t)n;
+        uint32_t o[3];
+        V.place(d.level, n, o);
+        for (int b = 0; b < 2; ++b)
+        {
+            const std::vector<uint8_t> &src = b == 0 ? d.m : d.v;
+            std::memcpy(V.stageMap[fs] + used, src.data(), src.size());
+            const uint32_t w = (b == 0 ? kNX : kVX), h = (b == 0 ? kNZ : kVZ);
+            VkBufferImageCopy c{};
+            c.bufferOffset = used;
+            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            c.imageOffset = {(int32_t)(o[0] * w / 4), (int32_t)(o[1] * w / 4), (int32_t)(o[2] * h / 4)};
+            c.imageExtent = {w >> d.level, w >> d.level, h >> d.level};
+            (b == 0 ? cm : cv).push_back(c);
+            used += (src.size() + 15) & ~(VkDeviceSize)15;
+        }
+        ++V.uploads;
+        // (Boot: the quarter frames come a few milliseconds' worth at a time.)
+        if (!block && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > 1.5) break;
+    }
+    if (cm.empty()) return;
+    VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    b.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+    vkCmdCopyBufferToImage(cmd, V.stage[fs], V.imgM, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)cm.size(), cm.data());
+    vkCmdCopyBufferToImage(cmd, V.stage[fs], V.imgV, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)cv.size(), cv.data());
+    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+}
+
+// The storm rules of this moment: the recordings, and where the eye is (the catalog's map frame).
+void SatelliteSim::stormCellRules(wx::CellRules &r) const
+{
+    r.recs = stormVol_->kinds;
+    r.cellR = stormTowerRadiusKm() * 1000.0f;
+    r.pace = std::clamp(std::pow(std::max(stormLifeScale, 0.05f), 0.3f), 0.7f, 1.6f);
+    const double ph = cloudDriftPhase();
+    const glm::dvec3 e = glm::normalize(glm::dvec3(obsDir));
+    r.eye = glm::dvec3(e.x * std::cos(ph) - e.y * std::sin(ph), e.x * std::sin(ph) + e.y * std::cos(ph), e.z);
+    // The horizon of a 20-km anvil top from the eye, and a little.
+    const double h = std::max((double)std::max(obsTerrainH, obsHeightOffset), 0.0);
+    const double hz = kRe * (std::acos(kRe / (kRe + h)) + std::acos(kRe / (kRe + 20000.0)));
+    r.farM = hz + 150e3;
+}
+
+// A tower's recording at its moment: vigour, reach, the size of its trunk (drawn metres). For the index and everything that
+// reads a tower's strength.
+bool SatelliteSim::stormCellState(const wx::Tower &T, float &vig, float &reachM, float &trunkM) const
+{
+    if (T.rec < 0 || !stormVolReady() || T.rec >= (int)stormVol_->recs.size()) return false;
+    const StormVol::Rec &R = stormVol_->recs[T.rec];
+    size_t k = 0;
+    while (k + 2 < R.fr.size() && R.fr[k + 1].t <= T.recT) ++k;
+    const StormVol::Frame &A = R.fr[k], &B = R.fr[k + 1];
+    const float s = std::clamp((T.recT - A.t) / std::max(B.t - A.t, 1.0f), 0.0f, 1.0f);
+    vig = A.vig + (B.vig - A.vig) * s;
+    reachM = std::max(A.rmax, B.rmax) * T.across + 1500.0f;
+    trunkM = (A.rlow + (B.rlow - A.rlow) * s) * T.across;
+    return true;
+}
+
+// The cells' records beside the towers' (GpuStormCell, = cv2_storms.glsl CV2Cell), and what the next frames should have in
+// the atlas. Every frame, after updateStorms' towers: the atlas fills while the time stands still.
+void SatelliteSim::stormVolCells()
+{
+    if (!stormMapped) return;
+    auto *dst = reinterpret_cast<GpuStormCell *>(static_cast<char *>(stormMapped) + kStormCellsOffset);
+    const uint32_t nT = (uint32_t)std::min<size_t>(stormGpuTowers.size(), kStormMaxTowers);
+    if (stormModelNow() != 2u) return;
+    FPROF_SCOPE("stormVolCells");
+    StormVol &V = *stormVol_;
+    V.want.clear();
+    // The eye in the map frame (m), and what a pixel covers at 1 m.
+    const double ph = cloudDriftPhase();
+    const glm::dvec3 ed = glm::normalize(glm::dvec3(obsDir));
+    const double rEye = kRe + std::max((double)std::max(obsTerrainH, obsHeightOffset), 0.0);
+    const glm::dvec3 eye = glm::dvec3(ed.x * std::cos(ph) - ed.y * std::sin(ph), ed.x * std::sin(ph) + ed.y * std::cos(ph), ed.z) * rEye;
+    const double pix = 2.0 * std::tan(0.5 * glm::radians((double)camera.fovYDeg)) / std::max(1.0, (double)ctx_->swapExtent.height);
+    const float reachCu = stormCumulusReachKm() * 1000.0f;
+    // (Sim seconds a frame: which way the next keys lie, and how soon they are needed.)
+    const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    if (tNow != stormVolLastT_) stormVolStep_ = std::clamp(tNow - stormVolLastT_, -86400.0, 86400.0);
+    stormVolLastT_ = tNow;
+    const double rate = stormVolStep_;
+    for (uint32_t i = 0; i < nT; ++i)
+    {
+        GpuStormCell g{};
+        const wx::Tower &T = stormTowers[i];
+        if (T.rec >= 0 && T.rec < (int)V.recs.size())
+        {
+            const StormVol::Rec &R = V.recs[T.rec];
+            size_t k = 0;
+            while (k + 2 < R.fr.size() && R.fr[k + 1].t <= T.recT) ++k;
+            const StormVol::Frame &A = R.fr[k], &B = R.fr[k + 1];
+            const float dt = std::max(B.t - A.t, 1.0f), s = std::clamp((T.recT - A.t) / dt, 0.0f, 1.0f);
+            const uint32_t fa = R.first + (uint32_t)k, fb = fa + 1;
+            // What it should be drawn from: a voxel of about a pixel.
+            const glm::dvec3 d = glm::normalize(T.dir);
+            const double dist = std::max(glm::length(d * (kRe + 6000.0) - eye) - (double)A.half * T.across, 2000.0);
+            const double vox = 2.0 * A.half * T.across / kNX;
+            const double px = vox / (dist * pix);   // pixels a full-level voxel covers
+            const int lv = px > 0.6 ? 0 : px > 0.3 ? 1 : 2;
+            if (px > 0.12)
+                for (int l = 1; l >= lv; --l)
+                {
+                    const float pri = (float)(px * (l == 1 ? 2.5 : 1.0));
+                    V.want.push_back({fa, l, pri});
+                    V.want.push_back({fb, l, pri});
+                    // The key after next, once this one is half gone (or soon will be).
+                    const size_t kn = rate >= 0.0 ? k + 2 : k - 1;
+                    const float togo = (rate >= 0.0 ? 1.0f - s : s) * dt / T.recRate;
+                    if (kn < R.fr.size() && (togo < 0.5f * dt || togo < 60.0 * std::fabs(rate)))
+                        V.want.push_back({R.first + (uint32_t)kn, l, pri * 0.4f});
+                }
+            uint32_t code[2] = {0, 0};
+            bool have = true;
+            const uint32_t f2[2] = {fa, fb};
+            for (int q = 0; q < 2; ++q)
+            {
+                int l = 0;
+                while (l < 3 && V.at[l][f2[q]] < 0) ++l;
+                if (l == 3) { have = false; break; }
+                if (l < 2) V.slots[l][V.at[l][f2[q]]].used = V.tick;
+                code[q] = V.code(l, (uint32_t)V.at[l][f2[q]]);
+            }
+            if (have)
+            {
+                const glm::dvec3 sh(T.shear);
+                const glm::dvec3 ex = glm::normalize(sh - d * glm::dot(sh, d));
+                const float inv = 1.0f / std::max(T.across, 0.05f);
+                const float rlow = A.rlow + (B.rlow - A.rlow) * s, vig = A.vig + (B.vig - A.vig) * s;
+                g.o = glm::vec4(glm::vec3(d), std::max(std::max(A.rmax, B.rmax) + 1200.0f, rlow + (reachCu + 500.0f) * inv));
+                g.e = glm::vec4(glm::vec3(ex), T.mirror ? -inv : inv);
+                g.z = glm::vec4(R.base, (R.tropo - R.base) / std::max(T.up, 0.1f), 0.0f, T.across);
+                g.a = glm::vec4(A.cx, A.cy, 0.5f / A.half, dt);
+                g.az = glm::vec4(A.z0, 1.0f / (A.z1 - A.z0), B.z0, 1.0f / (B.z1 - B.z0));
+                uint32_t bits = code[0] | (code[1] << 16);
+                float bf;
+                std::memcpy(&bf, &bits, 4);
+                g.b = glm::vec4(B.cx, B.cy, 0.5f / B.half, s);
+                g.n = glm::vec4(bf, rlow, std::clamp(4.0f * vig, 0.0f, 1.0f) * T.share, vig);
+                // The rain falls under the trunk's own core.
+                if (A.hasRain || B.hasRain)
+                {
+                    const StormVol::Frame &Q = !A.hasRain ? B : A, &W = !B.hasRain ? A : B;
+                    float r[4];
+                    for (int q = 0; q < 4; ++q) r[q] = Q.rain[q] + (W.rain[q] - Q.rain[q]) * s;
+                    const float in = r[3] * (!A.hasRain ? s : !B.hasRain ? 1.0f - s : 1.0f);
+                    g.r = glm::vec4(r[0], r[1], std::max(r[2], 800.0f), std::clamp(in / 1.5e-3f, 0.0f, 1.0f) * T.share);
+                }
+                else
+                    g.r = glm::vec4(0.0f, 0.0f, std::max(0.8f * rlow, 800.0f), glm::smoothstep(0.35f, 0.8f, vig) * T.share);
+                // At the end of its recording what is left sinks into the clear; a cell that comes in by nearness grows out of it.
+                const float over = glm::smoothstep(0.85f, 1.0f, T.recT / std::max(R.life, 1.0f));
+                g.r2.x = 1000.0f * std::max(over, 1.0f - T.share) * T.across;
+                const uint32_t hA = hash32(T.seed ^ (0x9E37u * (uint32_t)k)), hB = hash32(T.seed ^ (0x9E37u * (uint32_t)(k + 1)));
+                g.n2 = glm::vec4(u01(hA), u01(hash32(hA + 1u)), u01(hash32(hA + 2u)), 0.0f);
+                g.r2.y = u01(hB); g.r2.z = u01(hash32(hB + 1u)); g.r2.w = u01(hash32(hB + 2u));
+            }
+        }
+        dst[i] = g;
+    }
+    ctx_->mirrorDirty(stormMapped, kStormCellsOffset, sizeof(GpuStormCell) * (VkDeviceSize)nT);
+    std::sort(V.want.begin(), V.want.end(), [](const StormVol::Want &a, const StormVol::Want &b) {
+        return a.pri != b.pri ? a.pri > b.pri : (a.level != b.level ? a.level > b.level : a.frame < b.frame);
+    });
+    // Each frame once, and no more than there is room for.
+    size_t room[2] = {V.slots[0].size(), V.slots[1].size()}, n = 0;
+    std::vector<uint8_t> seen(2 * V.frames.size(), 0);
+    V.missing = 0;
+    for (const StormVol::Want &w : V.want)
+    {
+        uint8_t &sn = seen[2 * w.frame + w.level];
+        if (sn || room[w.level] == 0) continue;
+        sn = 1;
+        --room[w.level];
+        if (V.at[w.level][w.frame] >= 0) V.slots[w.level][V.at[w.level][w.frame]].used = V.tick;
+        else ++V.missing;
+        V.want[n++] = w;
+    }
+    V.want.resize(n);
+}
+
+// Holds the frame until every volume it wants is there (an export's frame, HQ photos): cells, copy, cells again.
+void SatelliteSim::stormVolWait(VulkanContext &ctx)
+{
+    if (stormModelNow() != 2u) return;
+    StormVol &V = *stormVol_;
+    for (int i = 0; i < 40 && (V.missing > 0 || V.quarters < V.frames.size()); ++i)
+    {
+        const uint32_t before = V.missing;
+        const uint64_t up = V.uploads;
+        VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+        stormVolStream(ctx, cmd, true);
+        ctx.endOneTimeCommands(cmd);
+        stormVolCells();
+        if (V.missing == before && V.uploads == up) break;   // (a frame that does not unpack)
+    }
+}
+
+nlohmann::json SatelliteSim::stormVolJson() const
+{
+    nlohmann::json j;
+    j["model"] = stormModelNow();
+    j["ready"] = stormVolReady();
+    if (!stormVolReady()) return j;
+    const StormVol &V = *stormVol_;
+    j["recordings"] = V.recs.size();
+    j["frames"] = V.frames.size();
+    j["quarter_frames"] = V.quarters;
+    j["wanted"] = V.want.size();
+    j["missing"] = V.missing + (uint32_t)(V.frames.size() - V.quarters);
+    j["uploads"] = V.uploads;
+    int used[2] = {0, 0};
+    for (int l = 0; l < 2; ++l) for (const auto &s : V.slots[l]) used[l] += s.used + 2 > V.tick;
+    j["full_in_use"] = used[0];
+    j["half_in_use"] = used[1];
+    int cells = 0;
+    for (const wx::Tower &T : stormTowers) cells += T.rec >= 0;
+    j["cells"] = cells;
+    return j;
+}
