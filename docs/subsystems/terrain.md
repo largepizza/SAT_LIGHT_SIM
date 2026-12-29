@@ -524,6 +524,7 @@ Tucson's on the Catalinas), and our own street plan, which matched no real road.
     fades there, and one on a bridge drives on the ground below it.
 - **Shares**: of the light in sight `kStShareFar` 0.25 lies along the streets from afar and `cityStreetShareNear` close up; the rest stands
   in the glitter's points and in the sprites, which take their light and their chance from the same map (`stLight`).
+  With "Fine city lights" (below) a town has `kStShareFine` 0.6 along its streets, most of it in points too.
 - **What still uses the old way**: where the streets have not arrived (`stOld`), the probes and mirrors, offline.
 - The sky shader's set has 23 textures with these: below 23 samplers a stage the app has no terrain clipmap at all
   (`tcSupported`; `boot.js` picks the shaders by the same number). WebGPU has 16 samplers: the streets share the pictures' and
@@ -1009,6 +1010,29 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   layout to" `city_layout_footprint_m` 400 (past it `cityLightFar`; the macro and mean ramps scale with it, so the
   pattern's mean still reaches the map's there) — each fading in from ~0.4x its value, and the streets' share of
   the light near / as they fade (`city_street_share_near` 0.7, `_far` 0.15). Defaults reproduce review 12.
+- **Fine city lights (2026-12-29, issue_20261228_210457; `clouds.city_light_detail`, on; `cloud.cityLightDetail`).** From orbit
+  the glitter was dots 3-4 px wide, half white and half yellow, and each octave of a zoom changed them all for others.
+  - **A tree, not lattices** (`cityGlitterFine`): a cell of 8 m x 2^K hands all its light to its four quarters in uneven shares
+    (`cityShares`), they to theirs, and so on up `nA` levels. A point is the sum of the finer level's points and stands where the
+    brightest of them stands (slid over the octave), so a zoom splits it and exchanges nothing. Thin places are more uneven and
+    reach further up: clusters with dark between. Points are 0.42 input footprints sigma, 1.1-2.2 footprints apart, near the mean
+    lamp colour from afar; what the window cuts off is given back (`gN`), which the old levels lose (15-25 %, with the octave).
+  - **Evaluated at the jittered sample**, unlike the old pattern (`taaDn` fades out over 5-10 m a pixel): the points are a
+    footprint wide, so the resolve finds each in every phase. Still view at 17 degrees over Toronto: pixels varying more than 8
+    levels 0.14 % (old 0.84 %, the fine points unjittered 1.30 %).
+  - **How much of a city is lit goes by distance** (`cityLitShare`, `gCityRefK`, `kCityRefPix` = 70 degrees over 1080 lines): by the
+    pixel's footprint, a zoom from 7 to 120 degrees at 400 km made a city 2.7 times brighter (measured).
+  - **Main roads are lines, the rest points**: of the light along a street `kStPointsFine` 0.75 is in the points where the street is
+    as bright as its neighbourhood, `kStPointsMain` 0.25 at three times that (`stLight` x over y). All flat, a dense town whose
+    streets the pixel cannot part is a flat field; all points, no road can be followed.
+  - Close up (under 5 m a pixel) nothing changes. The dark between the streets skips the points and the window follows the point's
+    size: the sky pass is 0.4 ms cheaper than the old pattern at 17 and at 1.5 degrees (RTX 3070 Ti, 1920 x 1009 at 80 %).
+- **City lamp colour (2026-12-29, same issue; `clouds.city_lamp_colour`, 0..1, default 0; `cloud.cityLampTint.w`).** 0 = the amber
+  look of `kCityLedShare`; 1 = the lamps 2040 will have: of a style's sodium lamps one in five is left (`kCityOldLamps`), the rest
+  are LEDs. One blend for every city light, `cityLedShare` (city_lamps.glsl) = `photo::cityLampShares` with `LampMix::real`
+  (SkySpectrum.cpp): ground, dots, close lamps, sprites, the dome and lit clouds (`cityGlowTint`), photo mode's skyglow and
+  points. It moves colour, not brightness (`cityLedHold`). sensor_gate.py checks both ends. Potato (`sat_sky_minimal.frag`) stays
+  at 0: its SPIR-V budget is full.
 - **City light through cloud (review 14):** the cloud blur (`cityLightBlurLod`, by the cloud's opacity in front)
   applies to the FINISHED light (`nightBlurK`, before `tNight`), not to the map the pattern reads: the blurred map
   spread a city's light over the desert beside it and the pattern drew street grids there whenever a cloud was in
@@ -1018,7 +1042,7 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   **The blur under cloud was REMOVED (2026-10-06):** at mip 8.1 (~1000 km of map per texel) by the cloud's opacity,
   from orbit every city under thin or broken cloud became a grey wash with the cloud's outline (the release
   cinematic's pull-out: "blobby" cities). The lights are attenuated by the cloud composite only; the slider and
-  `clouds.city_light_blur_lod` are gone (slot 62 free; `GpuCloudParams::cityLightBlurLod` unread, written 0). The
+  `clouds.city_light_blur_lod` are gone (slot 62 is "City lamp colour" now, the UBO float `cityLightDetail`). The
   **air's city glow** (sat_sky.frag atmosphere loop, `accumCity`) reads the night map at mip 4 below 800 km of eye
   altitude and blends to a mip following the sample's height (log2(3 h / 4.9 km)) by 3000 km (below that a quarter
   of the light comes from a wider blur: sky-bodies.md "The rendered city glow spreads past the city"): mip 4 drew every

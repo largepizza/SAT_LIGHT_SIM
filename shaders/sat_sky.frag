@@ -699,6 +699,8 @@ layout(set = 0, binding = 29, rgba16f) uniform readonly image2D cloudFarImg;
 
 const float kStShareFar    = 0.25;     // of a far city's light, what lies along its real streets (the rest stands in points)
 const float kStShareFine   = 0.6;      // ... with "Fine city lights", in a town
+const float kStPointsFine  = 0.75;     // of that, what stands in points along the streets,
+const float kStPointsMain  = 0.25;     // and along a street three times brighter than the place's mean (main roads read as lines)
 const float kCityDistrictM = 2048.0;   // the anchor cell (world-fixed, exact); districts are two of them
 // Street lighting is lamp posts, not glowing streets (the user, 2026-09-29): each post lights a pool on
 // the road (kCityPoolM) with a small bright head (kCityHeadM, kCityHeadShare of its light); posts every
@@ -1390,9 +1392,12 @@ vec3 cityGlitterFine(vec2 p2, ivec2 dAnc, int f, float foot, float footA, float 
     float qA   = vA.x * vA.x * ia2 + vA.y * vA.y;
     float qB   = vA.x * vA.y * (ia2 - 1.0);
     float qC   = vA.y * vA.y * ia2 + vA.x * vA.x;
-    float ex   = sqrt(0.3025 * qC / ia2);
+    // The window: 0.55 of a parent's cell, less where the point is small in it (3.3 sigma hold all but 0.4 % of it).
+    float wR2  = min(0.3025, 10.9 * sgA0 * max(sgA0, sgX)), wK = 0.3025 / wR2;
+    float ex   = sqrt(wR2 * qC / ia2);
+    float rjR  = (sqrt(wR2) + 0.27) * (sqrt(wR2) + 0.27);
     // What the window leaves of a point (a fit to its integral, within 0.002), given back.
-    float gN   = 0.15915494 / (sgA * sgX * (1.0 - exp(-pow(0.32238 / sqrt(sgA0 * sgX), 1.96))));
+    float gN   = 0.15915494 / (sgA * sgX * (1.0 - exp(-pow(0.32238 / sqrt(sgA0 * sgX * wK), 1.96))));
     float thin = 1.0 - sqrt(sd);
     float p    = mix(1.8, 5.0, thin), nA = 1.0 + 3.0 * thin + fr;       // (how uneven; how many levels up)
     float colP = 1.0 - smoothstep(4.0, 16.0, footOut);
@@ -1403,7 +1408,7 @@ vec3 cityGlitterFine(vec2 p2, ivec2 dAnc, int f, float foot, float footA, float 
     for (int oi = i0; oi <= i1; ++oi) {
         float dx0 = x.x - (xi.x + float(oi) + 0.95), dx1 = dx0 + 0.9;
         float dxc = clamp(0.0, dx0, dx1);
-        float hw  = sqrt(max(0.0, (0.3025 - ia2 / qC * dxc * dxc) / qC));
+        float hw  = sqrt(max(0.0, (wR2 - ia2 / qC * dxc * dxc) / qC));
         float cA  = -qB / qC * dx0, cB = -qB / qC * dx1;
         int   j0  = int(ceil(x.y - max(cA, cB) - hw - 0.95)) - int(xi.y);
         int   j1  = int(floor(x.y - min(cA, cB) + hw - 0.05)) - int(xi.y);
@@ -1422,12 +1427,12 @@ vec3 cityGlitterFine(vec2 p2, ivec2 dAnc, int f, float foot, float footA, float 
                 vec2  p1  = 0.25 + 0.5 * vec2(g1) + cityCellJitter(h);
                 vec2  d   = x - cell - 0.5 * (vec2(c) + p1);
                 vec2  dv  = vec2(dot(d, vA), dot(d, vec2(-vA.y, vA.x)));
-                if (dv.x * dv.x * ia2 + dv.y * dv.y > 0.66) continue;   // (the slide moves it by 0.26 at most)
+                if (dv.x * dv.x * ia2 + dv.y * dv.y > rjR) continue;    // (the slide moves it by 0.27 at most)
                 vec3  h2  = cityCellRand(2 * (2 * id + c) + g1, k0 - 1, f);
                 vec2  p3  = 0.5 * (vec2(g1) + 0.25 + 0.5 * vec2(cityTopQuarter(cityShares(h2, p))) + cityCellJitter(h2));
                 d   = x - cell - 0.5 * (vec2(c) + mix(p1, p3, s2));
                 dv  = vec2(dot(d, vA), dot(d, vec2(-vA.y, vA.x)));
-                float r2d = dv.x * dv.x * ia2 + dv.y * dv.y;
+                float r2d = (dv.x * dv.x * ia2 + dv.y * dv.y) * wK;
                 if (r2d >= 0.3025) continue;
                 if (W < 0.0) {
                     W = 1.0;
@@ -1642,10 +1647,12 @@ vec3 cityLightStreets(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, GiMap m, vec4 L, 
     // Fine: 2, and most of the light of a town lies along its streets, as an astronaut's photograph has it; a thin place stays points.
     float fine = cloud.cityLightDetail * smoothstep(5.0, 10.0, foot);
     float Lp  = stLight(m, mix(4.0, 2.0, fine)).x;
-    vec3  eG  = Lp * cityGlitter(p2, dAnc, f, foot, ledP, Lp / 0.25);
+    vec3  gl  = max(Lp, L.x) > 5e-4 * L.y || fine <= 0.0 ? cityGlitter(p2, dAnc, f, foot, ledP, Lp / 0.25) : vec3(0.0);   // (the dark between the streets)
+    vec3  eG  = Lp * gl;
     float art = mix(cloud.cityLod2.x, kStShareFar, smoothstep(8.0, 120.0, foot));
     art = mix(art, mix(kStShareFar, kStShareFine, smoothstep(0.0, 0.125, L.y)), fine);
-    vec3  eS  = L.x * meanC;
+    // (fine: the streets' light stands in points along them too, or a dense town whose streets the pixel cannot part is a flat field)
+    vec3  eS  = L.x * mix(meanC, gl, fine * mix(kStPointsFine, kStPointsMain, smoothstep(1.2, 3.0, L.x / max(L.y, 1e-4))));
     poolC = vec3(0.0);
     float wN;
     vec2  pN = stNearAt(m, wN);
@@ -7268,7 +7275,7 @@ void main() {
         vec4  stL = vec4(0.0);
         if (stPar.x > 0.0 && twilightFrac < 1.0 && (tHit > 0.0 || tSeaLvl > 0.0)) {
             float sT = tHit > 0.0 ? tHit : tSeaLvl;
-            vec3  sQ = (tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir) - taaDn;
+            vec3  sQ = (tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir) - taaDn * (1.0 - cloud.cityLightDetail * smoothstep(5.0, 10.0, pixAngle * sT));
             vec3  sN = dot(terrainNormDem, terrainNormDem) > 0.5 && tHit > 0.0 ? terrainNormDem : normalize(hitPt);
             stM = giMapAt(sQ, dir, sT, sN, pixAngle, enuX, enuY, enuZ);
             stL = stLight(stM, 1.0);
@@ -7410,7 +7417,7 @@ void main() {
 #endif
                 float cT = tHit > 0.0 ? tHit : tSeaLvl;
                 cQ    = tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir;
-                cQ   -= taaDn;   // the pattern (layout, lamp lines, glitter) at the unjittered pixel (uvTaa0)
+                cQ   -= taaDn * (1.0 - cloud.cityLightDetail * smoothstep(5.0, 10.0, cPixAng * cT));   // the pattern (layout, lamp lines, glitter) at the unjittered pixel (uvTaa0); the fine points, a footprint wide, at the sample itself
                 // The slope that stretches the footprint: the shading normal close up, the sphere's from ~100-400 m
                 // a pixel. Far out the shading normal is read at the jittered sample within a DEM texel, and the
                 // footprint (which sizes the ~1-px glitter points) moved by tens of percent per frame: the lights'
