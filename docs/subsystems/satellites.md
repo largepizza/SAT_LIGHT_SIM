@@ -1619,5 +1619,7 @@ engineering workbench:
   `constMitigation` is ONE switch for every entry that has one: a Reflect variant would have followed Starmind's, and that
   swap rebuilds the whole roster (selection and follow lost). Traces and bulk exports made with it say `matte_booms: 1`, and
   `SatModelTool` replays them with it. No preset of the lab sets it.
+  Measured (issue_20261220_234506's view, 26.5 deg off the beam): 0.586 off, 1.147 on, GPU = CPU within 3e-5 mag; in the
+  beam -16.467 both ways. A click costs about 1 ms in its frame (Starmind's switch, a roster rebuild: 0.7-0.8 s).
 
 ---
