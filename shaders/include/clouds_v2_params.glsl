@@ -300,7 +300,7 @@ layout(std140, set = 0, binding = CV2_PARAMS_BINDING) uniform CloudV2Params {
     // (2026-11-11, hurrperf) x "cloud_deep_light_t" (cloud_v2_march.comp: a lit sample deeper than this transmittance borrows
     // the previous lit sample's light path; 0 = off), y "cloud_opacity_stop_t" (the ray's opacity stop; 0 = the 1% cut)
     vec4  hurrperf;
-    // (2026-11-11, hurrlook) x "Hurricane eye cloud" (cv2LowA: the low cloud on the eye's floor; 1 = as before, 0 = clear), yzw unused
+    // (2026-11-11, hurrlook) x "Hurricane eye cloud" (cv2LowA: the low cloud on the eye's floor; 1 = as before, 0 = clear); y "Cumulus shreds", z "Cumulus skin detail" (2026-12-29, cv2FieldLow), w unused
     vec4  hurrlook;
     // (2026-11-12, storms) x "Storm billow lobes" (cv2FieldLow: the cumulus-scale lobes' weight on deep convection), yzw unused
     vec4  storms2;
