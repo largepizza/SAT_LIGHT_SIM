@@ -79,7 +79,7 @@ static int cmdRender(const Args &a)
     std::vector<int> fr; if (a.on("frames")) { std::string s = a.s("frames", ""); for (size_t p = 0; p < s.size();) { fr.push_back(atoi(s.c_str() + p)); p = s.find(',', p); if (p == s.npos) break; ++p; } }
     else { n = std::min(n, f1 - f0 + 1); for (int i = 0; i < n; ++i) fr.push_back(f0 + int((f1 - f0) * (i + 0.5f * (n == 1)) / std::max(1, n - 1) + 0.5f)); }
     std::string views = a.s("views", "gao");
-    Extent e; if (a.on("extent")) sscanf(a.s("extent", "").c_str(), "%f,%f,%f,%f", &e.cx, &e.cy, &e.half, &e.top);
+    Extent e; if (a.on("extent")) { sscanf(a.s("extent", "").c_str(), "%f,%f,%f,%f", &e.cx, &e.cy, &e.half, &e.top); e.tx = e.cx; e.ty = e.cy; }
     else { std::vector<int> probe; for (size_t i = 0; i < fr.size(); i += std::max<size_t>(1, fr.size() / 5)) probe.push_back(fr[i]); probe.push_back(fr.back()); e = extentOf(m, probe); }
     FILE *ix = fopen((out + "/frames.txt").c_str(), "wb"); fprintf(ix, "extent %g %g %g %g\n", e.cx, e.cy, e.half, e.top);
     for (int t : fr) {

@@ -32,19 +32,57 @@ int keyed(const Args &a)
     return 0;
 }
 
+// one copy of the detail, about -0.9 .. 0.6: billow = round crowns with sharp creases, perlin = soft both ways, mix = billows whose cells are bent by a slow warp
+float detail(int kind, V3 g, int oct, uint32_t seed)
+{
+    if (kind == 2) { V3 b = g * 0.7f; g = g + V3{perlin(b, seed + 5), perlin(b + V3{9.1f, 3.7f, 1.3f}, seed + 6), perlin(b + V3{2.9f, 7.3f, 5.1f}, seed + 7)} * 0.55f; }
+    float o = 0, A = 1, f = 1;
+    for (int j = 0; j < oct; ++j) {
+        uint32_t sd = seed + j * 101u; V3 q = g * f + V3{float(sd % 31), float(sd % 37), float(sd % 41)};
+        if (kind == 1) o += A * 1.1f * perlin(q, sd); else { float W = worley(q, sd); o += A * (0.36f - 1.5f * W * W); }
+        f *= 2.17f; A *= 0.46f;
+    }
+    return o;
+}
+
+void smooth(Grid &g, int r)      // three box passes along each axis, about a Gaussian
+{
+    const int N[3] = {g.nx, g.ny, g.nz}, S[3] = {1, g.nx, g.nx * g.ny};
+    for (int ax = 0; ax < 3; ++ax) { const int p = (ax + 1) % 3, q = (ax + 2) % 3; parallelFor(N[q], 4, [&](int j) { std::vector<float> b(N[ax]); for (int i = 0; i < N[p]; ++i) for (int pass = 0; pass < 2; ++pass) {
+        float *v = &g.v[size_t(j) * S[q] + size_t(i) * S[p]]; const int n = N[ax], st = S[ax]; float s = 0; for (int k = -r; k <= r; ++k) s += v[size_t(std::clamp(k, 0, n - 1)) * st];
+        for (int k = 0; k < n; ++k) { b[k] = s / (2 * r + 1); s += v[size_t(std::min(k + r + 1, n - 1)) * st] - v[size_t(std::max(k - r, 0)) * st]; } for (int k = 0; k < n; ++k) v[size_t(k) * st] = b[k]; } }); }
+}
+
 int hybrid(const Args &a)
 {
-    StormMeta M, O; if (!readMeta(a.s("in", ""), M)) return 1; int F = std::max(1, int(a.f("up", 2))); O = M; O.dir = a.s("out", "hybrid"); O.name = M.name + "_hybrid"; O.source = "coarse simulation + billows carried by its motion"; O.dx = M.dx / F; O.dz = M.dz / F; O.nx = M.nx * F; O.ny = M.ny * F; O.nz = M.nz * F; O.fields = {"qc", "qi"}; int st = std::max(1, int(a.f("step", 1))), f0 = int(a.f("from", 0)), f1 = std::min(M.nt - 1, int(a.f("to", 1e6f))); O.nt = (f1 - f0) / st + 1; O.dt = M.dt * st; O.t0 = M.t0 + f0 * M.dt; writeMeta(O);
-    const float P = a.f("period", 200), lam = a.f("lobe", 5 * M.dx), amp = a.f("amp", 0.30f);          // s; the largest added lobe (m); height / width of a lobe
+    StormMeta M, O; if (!readMeta(a.s("in", ""), M)) return 1;
+    const int F = std::max(1, int(a.f("up", 2))), cut = int(a.f("crop", 0)), top = std::min(M.nz, int(a.f("ztop", 1e6f)));      // crop: input cells taken off at each side
+    O = M; O.dir = a.s("out", "hybrid"); O.name = M.name + "_hybrid"; O.source = "coarse simulation + billows carried by its motion";
+    O.dx = M.dx / F; O.dz = M.dz / F; O.nx = (M.nx - 2 * cut) * F; O.ny = (M.ny - 2 * cut) * F; O.nz = top * F; O.fields = {"qc", "qi"};
+    const int st = std::max(1, int(a.f("step", 1))), f0 = int(a.f("from", 0)), f1 = std::min(M.nt - 1, int(a.f("to", 1e6f)));
+    O.nt = (f1 - f0) / st + 1; O.dt = M.dt * st; O.t0 = M.t0 + f0 * M.dt; writeMeta(O);
+    const std::string nk = a.s("noise", "billow"); const int kind = nk == "perlin" ? 1 : nk == "mix" ? 2 : 0, oct = int(a.f("oct", 3 + (F > 2)));
+    const float P = a.f("period", 200), lam = a.f("lobe", 5 * M.dx), amp = a.f("amp", 0.30f), carry = a.f("carry", 1), icy = a.f("icy", 0.35f), blur = a.f("blur", 0), fill = a.f("fill", 7e-4f);      // s; largest added lobe (m); height / width of a lobe; share of the air motion that carries it; loss of relief in ice; smoothing of that motion (m)
     auto A = std::make_unique<Key>();
     for (int n = 0; n < O.nt; ++n) {
-        int f = f0 + n * st; loadKey(M, f, *A); float T = M.t0 + f * M.dt; Grid qc, qi; qc.init(O.nx, O.ny, O.nz); qi.init(O.nx, O.ny, O.nz);
+        int f = f0 + n * st; loadKey(M, f, *A); if (blur > 0) for (Grid *g : {&A->u, &A->v, &A->w}) smooth(*g, std::max(1, int(blur / M.dx + 0.5f)));
+        float T = M.t0 + f * M.dt; Grid qc, qi; qc.init(O.nx, O.ny, O.nz); qi.init(O.nx, O.ny, O.nz);
         parallelFor(O.nz, 1, [&](int z) { for (int y = 0; y < O.ny; ++y) for (int x = 0; x < O.nx; ++x) {
-            V3 c{(x + .5f) / F - .5f, (y + .5f) / F - .5f, (z + .5f) / F - .5f}; float m = A->m.tri(c.x, c.y, c.z); if (m < -lam) continue; if (m < 1.5f * lam) m = A->m.cub(c.x, c.y, c.z); float ql = A->qc.tri(c.x, c.y, c.z), qs = A->qi.tri(c.x, c.y, c.z), ice = qs / std::max(ql + qs, 1e-9f);
-            if (m < 1.2f * lam) {   // two copies half a period apart, each carried from its own last reset; the crowns grow, the creases stay sharp
-                float sum = 0, w2 = 0; for (int k = 0; k < 2; ++k) { float ph = T / P + 0.5f * k, i = std::floor(ph); ph -= i; float w = 1 - std::fabs(2 * ph - 1); if (w < 0.01f) continue; V3 q = trace(M, *A, c, -(ph - 0.5f) * P); V3 g{q.x * M.dx / lam, q.y * M.dx / lam, q.z * M.dz / lam}; float o = 0, A1 = 1, fr = 1; for (int j = 0; j < 3 + (F > 2); ++j) { uint32_t sd = uint32_t(int(i)) * 7u + k * 3u + j * 101u; float W = worley(g * fr + V3{float(sd % 31), float(sd % 37), float(sd % 41)}, sd); o += A1 * (0.62f - 1.5f * W * W); fr *= 2.17f; A1 *= 0.46f; } sum += w * o; w2 += w * w; }
-                m += amp * lam * (1 - 0.65f * ice) * sum / std::sqrt(w2); }
-            if (m <= 0) continue; float q = ql + qs; if (q < 1e-6f) { V3 in = c; q = 3e-4f; (void)in; } q = std::max(q, 1.5e-4f); float gg = clamp01(m / (1.7f * O.dx)); size_t I = qc.idx(x, y, z); qc.v[I] = q * gg * (1 - ice); qi.v[I] = q * gg * ice; } });
+            V3 c{(x + .5f) / F - .5f + cut, (y + .5f) / F - .5f + cut, (z + .5f) / F - .5f}; float m = A->m.tri(c.x, c.y, c.z); if (m < -lam) continue;
+            if (m < 1.5f * lam) m = A->m.cub(c.x, c.y, c.z);
+            float ql = A->qc.tri(c.x, c.y, c.z), qs = A->qi.tri(c.x, c.y, c.z), ice = qs / std::max(ql + qs, 1e-9f);
+            if (amp > 0 && m < 1.2f * lam) {      // two copies half a period apart, each carried from its own last reset; divided by the root of the weights squared, so the relief does not breathe
+                float sum = 0, w2 = 0;
+                for (int k = 0; k < 2; ++k) {
+                    float ph = T / P + 0.5f * k, i = std::floor(ph); ph -= i; float w = 1 - std::fabs(2 * ph - 1); if (w < 0.01f) continue;
+                    V3 q = trace(M, *A, c, -(ph - 0.5f) * P * carry); sum += w * detail(kind, {q.x * M.dx / lam, q.y * M.dx / lam, q.z * M.dz / lam}, oct, uint32_t(int(i)) * 7u + k * 3u); w2 += w * w;
+                }
+                m += amp * lam * (1 - icy * ice) * sum / std::sqrt(w2) * clamp01(1 + m / (0.45f * lam));      // nothing is added away from the body: no loose crumbs
+            }
+            if (m <= 0) continue;
+            float q = std::max(ql + qs, fill * (1 + ice) * clamp01(1.3f + m / 1000)), g = clamp01(m / (1.3f * O.dx));      // body density right up to the skin: a relief of thin haze cannot be seen
+             size_t I = qc.idx(x, y, z); qc.v[I] = q * g * (1 - ice); qi.v[I] = q * g * ice;
+        } });
         writeField(O, "qc", n, qc); writeField(O, "qi", n, qi); printf("hybrid %d / %d\n", n + 1, O.nt); fflush(stdout);
     }
     return 0;
