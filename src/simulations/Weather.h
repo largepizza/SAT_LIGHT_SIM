@@ -177,6 +177,7 @@ struct ShieldParams {
 
 // A tower's state at one moment: what the GPU draws.
 struct Tower {
+    float      flash = 1;       // a recorded cell: x its kind's flash rate (updateStorms: its storm flashes as often as its towers would)
     glm::dvec3 dir{0, 0, 1};    // map-frame unit vector of the tower's axis
     float      strength = 0;    // 0..1 (lifecycle x peak)
     float      role = 1, size = 0.5f, overshoot = 0.5f;

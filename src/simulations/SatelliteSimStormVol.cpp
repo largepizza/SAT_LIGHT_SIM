@@ -557,6 +557,41 @@ bool SatelliteSim::stormCellState(const wx::Tower &T, float &vig, float &reachM,
     return true;
 }
 
+bool SatelliteSim::stormCellArea(const wx::Tower &T, StormCellArea &a) const
+{
+    if (T.rec < 0 || !stormVolReady() || T.rec >= (int)stormVol_->recs.size()) return false;
+    const StormVol::Rec &R = stormVol_->recs[T.rec];
+    size_t k = 0;
+    while (k + 2 < R.fr.size() && R.fr[k + 1].t <= T.recT) ++k;
+    const StormVol::Frame &A = R.fr[k];
+    a.d = glm::normalize(T.dir);
+    const glm::dvec3 sh(T.shear), ex = glm::normalize(sh - a.d * glm::dot(sh, a.d));
+    a.scale = std::max((double)T.across, 0.05);
+    a.x = ex / a.scale;
+    a.y = glm::cross(a.d, ex) * ((T.mirror ? -1.0 : 1.0) / a.scale);
+    a.cx = A.cx; a.cy = A.cy; a.half = A.half + 300.0;   // (cv2VolWalk reads both keys inside the last one's box)
+    a.discs = 0;
+    for (size_t i = k; i < k + 2; ++i)
+    {
+        const StormVol::Frame &F = R.fr[i];
+        const double lz = std::max((double)F.low[2], 1200.0);
+        a.disc[a.discs++] = {F.low[0], F.low[1], lz + std::min((double)stormCumulusReachKm() * 1000.0, 2.5 * lz) + 300.0};
+        if (F.hasRain) a.disc[a.discs++] = {F.rain[0], F.rain[1], 1.5 * std::max((double)F.rain[2], 800.0) + 2000.0};
+    }
+    // (Round the box, grown for what stands outside it.)
+    glm::dvec3 q(a.cx, a.cy, a.half * 1.41422);
+    for (int i = 0; i < a.discs; ++i)
+    {
+        const double dx = a.disc[i].x - q.x, dy = a.disc[i].y - q.y, l = std::hypot(dx, dy), n = std::max(0.5 * (l + q.z + a.disc[i].z), a.disc[i].z);
+        if (l + a.disc[i].z <= q.z) continue;
+        const double m = l > 0.0 ? std::clamp((n - q.z) / l, 0.0, 1.0) : 0.0;
+        q = {q.x + dx * m, q.y + dy * m, n};
+    }
+    a.at = glm::normalize(a.d * kRe + (a.x * q.x + a.y * q.y) * (a.scale * a.scale));
+    a.r = 1.02 * q.z * a.scale + 200.0;
+    return true;
+}
+
 // The cells' records beside the towers' (GpuStormCell, = cv2_storms.glsl CV2Cell), and what the next frames should have in
 // the atlas. Every frame, after updateStorms' towers: the atlas fills while the time stands still.
 void SatelliteSim::stormVolCells()
@@ -654,7 +689,7 @@ void SatelliteSim::stormVolCells()
                 float bf;
                 std::memcpy(&bf, &bits, 4);
                 g.b = glm::vec4(B.cx, B.cy, 0.5f / B.half, s);
-                g.n = glm::vec4(bf, rlow, std::clamp(4.0f * vig, 0.0f, 1.0f) * T.share, vig);
+                g.n = glm::vec4(bf, rlow, std::clamp(4.0f * vig, 0.0f, 1.0f) * T.share, T.flash);
                 for (int q = 0; q < 3; ++q) g.l[q] = A.low[q] + (B.low[q] - A.low[q]) * s;
                 g.l.z = std::max(g.l.z, 1200.0f);
                 // Its base: the condensation level of the country it stands in (cv2BaseShift for a convective cloud at half cover,

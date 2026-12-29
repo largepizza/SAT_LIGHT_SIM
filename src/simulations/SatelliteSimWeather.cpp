@@ -139,6 +139,23 @@ struct KeepDisc
         return glm::dot(e, e) <= (chordR + rad) * (chordR + rad);
     }
 };
+struct KeepCell   // a recorded storm: its cloud's box, its trunk's and its rain's discs (SatelliteSim::stormCellArea)
+{
+    glm::dvec3 d, x, y; double cx, cy, half; const glm::dvec3 *disc; int discs; double k;   // k: a bin's radius in the recording's metres
+    bool operator()(const glm::dvec3 &c, double rad) const
+    {
+        const glm::dvec3 e = (c - d) * kReW;
+        const double px = glm::dot(e, x), py = glm::dot(e, y), r = rad * k + 60.0;
+        const double bx = std::max(std::abs(px - cx) - half, 0.0), by = std::max(std::abs(py - cy) - half, 0.0);
+        if (bx * bx + by * by <= r * r) return true;
+        for (int i = 0; i < discs; ++i)
+        {
+            const double qx = px - disc[i].x, qy = py - disc[i].y, q = disc[i].z + r;
+            if (qx * qx + qy * qy <= q * q) return true;
+        }
+        return false;
+    }
+};
 struct KeepCapsule   // = cv2ShieldAt's metric: the chord to the clamped spine point, radius mix(ra, rb, t) x k
 {
     glm::dvec3 a, ab; double ra, rb, k, pad, invAb2, invDl;
@@ -688,6 +705,26 @@ void SatelliteSim::updateStorms()
             if (T.kind != wx::StormKind::Tropical) T.strength *= vig * T.share;
             T.heightCap = 1.0f;
         }
+        // How often a storm flashes is set per tower of the catalog (cloud_v2_lightning.comp kCv2KindRate, the Weather window's
+        // estimate): its cells share what its towers would make now. A line's cells made three times that, a cluster's a half.
+        const auto act = [](float s) { return glm::smoothstep(0.35f, 0.75f, s); };
+        std::unordered_map<uint64_t, glm::vec2> fl;   // x its towers', y its cells'
+        for (const wx::Tower &T : stormTowers)
+            if (T.role >= 1.0f && T.kind != wx::StormKind::Tropical) fl[T.stormId].y += act(T.strength);
+        for (const wx::Storm *S : stormsNow)
+        {
+            const auto it = fl.find(S->id);
+            if (it == fl.end() || it->second.y <= 0.0f) continue;
+            for (int k = 0; k < (int)S->towerCount; ++k)
+            {
+                float s = 0.0f, age = 0.0f, life = 0.0f, shift = 0.0f;
+                uint32_t sd = 0;
+                if (S->towers[k].role >= 1.0f && wx::Catalog::towerCycleAt(S->towers[k], t - S->t0, s, age, life, sd, shift)) it->second.x += act(s);
+            }
+        }
+        for (wx::Tower &T : stormTowers)
+            if (const auto it = fl.find(T.stormId); it != fl.end() && T.role >= 1.0f && T.kind != wx::StormKind::Tropical)
+                T.flash = std::clamp(it->second.x / std::max(it->second.y, 0.05f), 0.0f, 4.0f);
     }
     const auto tCat = std::chrono::steady_clock::now();
     split("storms.catalog");
@@ -838,7 +875,13 @@ void SatelliteSim::updateStorms()
         }
         dst[i] = g;
         if (cellsOn ? tw.rec < 0 : hideK >= 0.98f) return;   // (recorded storms: a tower past the horizon is not drawn)
-        if (tight)
+        // A recorded cell's anvil stands downwind of its axis: a disc round the axis held up to four times the area its cloud covers,
+        // and every sample in a bin walks all of the bin's cells. Kept to where its cloud, trunk and rain stand: 544 bins and 1709
+        // entries for 778 and 2557 over lines of storms from orbit (the march 0.1-0.2 ms less, the same picture).
+        if (StormCellArea ar; tight && cellsOn && stormCellArea(tw, ar))
+            listStormBins(ar.at, ar.r + 300.0, i, towerBinsN, ents,
+                          KeepCell{d, ar.x, ar.y, ar.cx, ar.cy, ar.half, ar.disc, ar.discs, kReW / ar.scale});
+        else if (tight)
             listStormBins(d, reach, i, towerBinsN, ents, KeepDisc{d, reach / kReW + 60.0 / kReW});
         else
             listStormBins(d, reach, i, towerBinsN, ents);

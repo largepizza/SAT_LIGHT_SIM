@@ -1325,6 +1325,20 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   (`cv2AnvilFibre`'s `open`); over the plate, from below, they were dark slits.
 - **Fewer reads**: the walk reads the nearer key first and the other one only within 950 m of the surface; the light pass's steps past its
   second read no billows (`CV2_VOL_CRUDE`).
+- **Bins** (`updateStorms`, `stormCellArea`, `KeepCell`): a cell is listed only in the bins that its cloud's box, its trunk with the cumulus
+  round it, or its rain touches. Its anvil stands downwind of its axis, so the disc round the axis held up to four times that area.
+  From orbit over lines of storms 1709 entries for 2557; march -0.1 to -0.2 ms, the same picture (`storm_index_tight` 0 / 1 in one app).
+- **Flash rate** (`wx::Tower::flash`, `CV2Cell.n.w`): "Lightning rate: Cb towers" and the kinds' factors are per catalog TOWER. A line has three
+  times as many recorded cells as towers and a cluster one, so a storm's cells share what its towers would make at that moment
+  (Sum smoothstep(0.35, 0.75, strength) over the towers / over the cells, at most 4). Without it a line or MCS flashed 5 to 10 times as often as with
+  `storm_model` 0 (320 a minute for 28), all storms in reach 994 a minute for 327; now 416-422 for 336. Flashes are not free: with one lit
+  the glow pass (inside `satellite_star_draw`) takes 0.3-0.8 ms, and at the many flashes of the old rate the walk took 0.8 ms more.
+- **What the cells cost from orbit** (report 20261109_184851 shot 5, limiter off, so that both models keep the GPU busy): cloud march +1.0 ms, wall
+  frame 14.9 -> 16.7. It goes with the number of cells over a place (with at most three a bin: -1.5 ms, but other shapes), not with
+  texture reads: half-size levels, no motion between keys, one key instead of two, no billows, and earlier rejection each gave
+  under 0.1 ms there. A compact table for the first test (one vector a cell) was SLOWER by 0.4-0.8 ms. The same holds for the light pass at a near flank (2.5 ms for 0.6).
+- **Measure it with the limiter off** (`display.fps_cap_mode` 0): under V-Sync the old storms finish inside a refresh and the new ones do not, so
+  frames overlap and `orbit_compute`, `scene_depth` and the total read 0.1-0.4 ms (the total about 0.3) too high for work that is the same.
 - **Paused time**: which storms are drawn from recordings depends on where the eye is (`CellRules::farM`), so `updateStorms` makes the list
   again when the eye has moved 50 km with the time standing still. The clipmap holds the storms as they were when it was baked: a
   storm that comes into sight grown, or whose volume arrives in finer voxels at the same moment, sets `stormVolMoved_`, and the clipmap is
