@@ -451,6 +451,15 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   350 ms frames over Anchorage (the user's profile; 3-4 ms after). Harness framing: `beams` / `beams go`
   (the site where beams converge NOW — a guessed time and site framed none three times), coverage forced to
   0 / up for clear / cloudy nights (harness_runs/cloud_v2_p10b.satcmd).
+  **Each mirror has its own halo and sundogs** (2026-12-29, issue_20261221_195754, `beamIceOptics`): at a ray's first
+  beam-lit ice sample the ice optics table is read for every beam whose disk covers the point, weighted by its irradiance
+  there x the site's display scale, and the sum serves the ray (as `phIceSun` does for the Sun). The direction is toward the
+  SATELLITE (range = (R - 30 m) / 0.0046505, the footprint's radius run backwards), not along the beam's axis, so the ring
+  is concentric with the mirror the eye sees (the axis is up to ~1 deg off at cirrus height). The table at the site's mean
+  direction (`dirS`) made ONE halo about a point between the mirrors, which moved with none of them. The snow's halo, the
+  rain's bow and the droplet phase's narrow part still stand at the mean direction.
+  With one mirror the picture is the axis's one with the sundog moved ~0.3 deg onto the mirror. Cost at the report's view
+  (RTX 3070 Ti, 1920x1009, 10 interleaved pairs of 60 frames): +0.20 +- 0.10 ms GPU total (median +0.09).
   **Multiple scattering is the Moon's** (2026-11-13, issue_20261113_183043): `beamFinish` takes the diffuse field
   (`cv2DiffuseField`, cv2.ms.x 1) at the beam's phase angle, the far side the column's path to its base along the beam
   (the Moon's `odBkA`, no field reads), `hV` = the march's `bH`. With the octaves (still the fallback, cv2.ms.x 0) a
@@ -994,7 +1003,7 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   reach test for the hurricane fill (`gCv2HurrNear`, the march beside the flow map's `cycNear`: `cv2HurrAt` looped over every
   cyclone on the planet, 1-2 at an ordinary view, at every low-field sample; on a ray none can reach within 1.3 CDO radii
   + the flow warp's margin every iteration would `continue`); `cycNear` folded into `tCycD` (+1e30 = no vortex near); the
-  beams' ice and snow halos from one `cv2IceOptics2` call. Gate (base vs d4 interleaved, 3 x 60 frames, cloud_march):
+  beams' ice and snow halos from one `cv2IceOptics2` call (gone 2026-12-29: the ice's is per mirror, once a ray). Gate (base vs d4 interleaved, 3 x 60 frames, cloud_march):
   orbit 17.80 / 17.68, cumulus 8.45 / 8.42, field 7.95 / 7.92, fill view 19.03 / 19.09, eye 40.87 / 40.97 -- every pair
   inside the A-vs-A spread, no view slower, none measurably faster. Parity: the halo view (issue_20261110_180734 shot 2)
   0.05% of pixels past 8 levels against a 0.04% floor; the fill and eye views cannot resolve it -- two reloads of the SAME
@@ -2123,6 +2132,37 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   `sky_ground_albedo` 0.25 (slots 346-348, UBO `cv2.amb`). At physical gain the daytime look matches the user's
   zenith x 2 within a few %; twilight clouds a little darker (the old boost over-lit them); anvil undersides lighter
   (the lower sky). 128 registers, +2 texture reads per lit sample.
+- **The sky's light THROUGH a cloud (2026-12-29, issue_20261228_181758 "Light grey edges around clouds";
+  cloud_v2_march.comp `cv2SkyThru` / `cv2SkyBehind`, setting `clouds_v2.sky_light_through` 1, slot 635, UBO
+  `cv2.grain.w`; 0 = the look before).** The ambient above is a colour x a brightness: a hemisphere's mean, whatever way the
+  eye looks, at full strength at a cloud's thinnest edge. It was 70-77 % of the light of a twilight cumulus' grey (shot 4)
+  edges; taking the upper sky away removes them, no other light term does (each knocked out alone). Cloud scatters
+  forward, so a thin edge shows the sky BEHIND it, spread a little. For a view ray of optical depth tau: e^-tau goes through
+  (the composite), g(tau) - e^-tau arrives scattered forward (the sky about the ray, blurred: HG 0.85 for a thin edge, 0.4 for
+  a thick one), 1 - g(tau) is the ambient as it was; g = e^-tau + (e^-0.04tau - e^-tau) / 0.96 x e^-(tau/18)^2. Fitted to
+  path-traced clouds under this sky (tools/cloud_sky_reference.py: relative rms error 0.60 -> 0.28).
+  The blurred sky is 24 layers of the Sun / sky table (cv2_sunlut.glsl `kCv2Sky*`: 12 raw, 8 narrow, 4 wide, by azimuth from
+  the Sun and direction; baked with the hemispheres, only when a gain or the albedo changes).
+  Rules, each from an artefact seen: g is taken over the WHOLE ray and each sample's ambient counts by the drop of g across it
+  (a product per cloud made a layered deck at a low angle transparent, with hard edges); what is lit behind a thin
+  cloud is boosted by g / e^-tau, let go past tau 3 (without it: dark outlines in front of a deck); past the 1% cut the
+  depth still ahead is read from the clipmap; under a deck (the map's cover above the last sample's top, or below) the old
+  ambient stands, the table being a clear sky, and so it does along a thick deck near the level (a pale glow stood over the
+  horizon) and looking down by night (the lamps' way through is their own term's); all of it fades out where a pixel is
+  120-350 m wide on the cloud, so orbit keeps its look; a hemisphere's share is capped at 1.1 / 1.5 of what arrives
+  (`cv2SkyCap`), the user's sky gain x 2.66 being meant for a cloud's depth. Depth, gates and end values are settled BEFORE the
+  samples (the shading pass has the whole ray): sums of its own to mix afterwards took the pass from 128 to 208 registers. The
+  one-shader march (stage 0, debug) keeps the old ambient.
+  By night the light from behind is the moonlit sky and the city's dome. The lamps under a cloud keep their own slab
+  transport (the block on the city light from below); only a thin edge seen from below loses 0.85 e^-(tau/3) of it, which it
+  cannot send back. A cloud base takes 35 % of its city light from the night map at ~4x its height (it was the 39-km mip
+  alone: every base of a city alike).
+  Measured (issue shots, RTX 3070 Ti, 1920x1009): rim-to-sky colour distance (u'v' x 1000) shot 1 23.8 -> 7.0; the
+  cloud's core against its lit side +1 / -6 / +3 % (shots 1, 3, 4); setting 0 = the old shader's image (0.00-0.18 levels);
+  GPU at shot 4 16.40 -> 16.38 ms (5 interleaved reps), an earlier build of the same pass +0.25. An edge lit by the Sun itself (shot 3:
+  ~58 % direct light) is unchanged.
+  Still a colour x a brightness: the moonlit night sky (`skyNgt`), the ground bounce, the beams' ambient, fog and dust, the far
+  layer (cv2_far_lit.glsl), the sea's and the mirrors' clouds (cloud_v2_searefl.comp, cloud_refl.comp).
 - **The droplet phase (2026-11-04, branch qa/20261104/cloud-phase; `cv2Micro*` + `cv2DiffuseField`, cloud_v2_march.comp;
   `cv2.micro`; the user: "water droplets have a very peaky phase ... it changes with droplet size ... the phase isotropizes
   the deeper light travels ... clouds are really bright in their cores").** Water and ice cloud with a light march (not the

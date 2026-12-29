@@ -665,13 +665,13 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         ci.format = VK_FORMAT_R16G16B16A16_SFLOAT;
         ci.extent = {kCv2SunLutW, kCv2SunLutH, 1};
         ci.mipLevels = 1;
-        ci.arrayLayers = 5;
+        ci.arrayLayers = kCv2SunLutLayers;   // (5..: the sky by direction, cv2_sunlut.glsl)
         ci.samples = VK_SAMPLE_COUNT_1_BIT;
         ci.tiling = VK_IMAGE_TILING_OPTIMAL;
         ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         ctx.createImageEx(ci, cv2SunLutImg, cv2SunLutMem);
-        cv2SunLutView = makeView(dev, cv2SunLutImg, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R16G16B16A16_SFLOAT, 0, 1, 5);
+        cv2SunLutView = makeView(dev, cv2SunLutImg, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R16G16B16A16_SFLOAT, 0, 1, kCv2SunLutLayers);
         // GENERAL for good (written by the bake, sampled by the march); cleared, and baked on the first frame
         // the clouds are recorded (cv2SunLutKey).
         VkCommandBuffer cmd = ctx.beginOneTimeCommands();
@@ -680,7 +680,7 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
         b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b.image = cv2SunLutImg;
-        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 5};
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, kCv2SunLutLayers};
         b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
                              0, nullptr, 1, &b);
@@ -1166,7 +1166,12 @@ void SatelliteSim::cv2EnsureRayBuffer(VulkanContext &ctx)
         cv2RayShortFrames += full ? 1u : 0u;
         for (int i = 0; i < 3; ++i) { cv2RayPer[0][i] = (float)sum[i] / (float)std::max(run.rays, 1u); cv2RayUsed[i] = sum[i]; }
         if (run.rounds > 1 && sum[0] > 0)
-            cv2RayUneven = std::clamp((float)top[0] * (float)run.rounds / (float)sum[0], 1.0f, 4.0f);
+        {   // (each kind by its own fullest round: a photo's rows of lit cloud base take many more light entries than chunks)
+            float un = 1.0f;
+            for (int i = 0; i < 3; ++i)
+                if (sum[i] > run.rays / 50) un = std::max(un, (float)top[i] * (float)run.rounds / (float)sum[i]);
+            cv2RayUneven = std::min(un, 4.0f);
+        }
         if (run.raysB > 0)
         {
             const GpuCv2RayHeader &b = h[kCv2RayMaxRounds];
@@ -2264,8 +2269,9 @@ bool SatelliteSim::cv2SunLutStale() const
 // The Sun / sky colour table's bake (the march's set 0 and push constants are bound).
 void SatelliteSim::recordSunLut(VkCommandBuffer cmd)
 {
-    // Three passes (the dispatch's z count is the pass, cloud_v2_sunlut.comp): the multiple-scattering function, then
-    // the Sun, the zenith and the upper hemisphere (which read it), then the lower hemisphere (which reads the upper).
+    // Five passes (the dispatch's z count is the pass, cloud_v2_sunlut.comp): the multiple-scattering function, then
+    // the Sun, the zenith and the upper hemisphere (which read it), then the lower hemisphere (which reads the upper), then
+    // the sky by direction (reads both) and its blur by a cloud's phase (reads that).
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2SunLutPipeline);
     vkCmdDispatch(cmd, 32, 32, 1);   // pass 1: a workgroup a Psi texel (its 32 threads the azimuths, 2026-12-12)
     memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
@@ -2273,9 +2279,12 @@ void SatelliteSim::recordSunLut(VkCommandBuffer cmd)
     vkCmdDispatch(cmd, (kCv2SunLutW + 7) / 8, (kCv2SunLutH + 3) / 4, 2);
     memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-    vkCmdDispatch(cmd, (kCv2SunLutW + 7) / 8, (kCv2SunLutH + 3) / 4, 3);
-    memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    for (uint32_t pass = 3; pass <= 5; ++pass)
+    {
+        vkCmdDispatch(cmd, (kCv2SunLutW + 7) / 8, (kCv2SunLutH + 3) / 4, pass);
+        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    }
     cv2SunLutKey[3] = cv2SkyGroundAlbedo;
     cv2SunLutKey[0] = cv2CloudSunRayleigh;
     cv2SunLutKey[1] = atmosRayleighGain;
@@ -2339,7 +2348,7 @@ void SatelliteSim::recordPotatoTable(VkCommandBuffer cmd, CloudMarchPC cpc)
     add(c.airglowGain * c.airglowGreenGain, 1e-4f); add(c.airglowGain * c.airglowSodiumGain, 2e-4f); add(c.airglowGain * c.airglowRedGain, 1e-5f); add(c.airglowCoverageGain, 0.01f);
     add(c.atmosTermStrength, 0.005f); add(c.atmosTermWidth, 0.002f); add(c.terrainErosion.z, 0.0005f); add(c.terrainErosion.w, 0.005f);
     add(c.moonGain, 0.0005f); add(c.terrainMaterialStrength, 0.01f); add(c.oceanState.z, 0.01f); add(c.extinctionCoeff, 0.01f);
-    add4(v.tone, 0.002f); add(v.mid3.w, 0.01f); add4(v.amb, 0.005f); add(v.look2.y, 0.005f); add(v.shade.x, 0.01f); add(v.micro.w, 0.01f);
+    add4(v.tone, 0.002f); add(v.mid3.w, 0.01f); add4(v.amb, 0.005f); add(v.look2.y, 0.005f); add(v.shade.x, 0.01f); add(v.grain.w, 0.01f); add(v.micro.w, 0.01f);
 
     float moved[2] = {1e9f, 1e9f};
     for (int h = 0; h < 2; ++h)
@@ -3615,7 +3624,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
     p.optics = glm::vec4((cv2IceOpticsLoaded && cv2IceOpticsTable > 0.5f) ? 1.0f : 0.0f, std::clamp(cv2IceOpticsParry, 0.0f, 1.0f),
                          std::clamp(cv2IceOpticsColumns, 0.0f, 1.0f), 0.0f);
     // x: cdcBaseBand, y: city light scale, z: Phase 6 Low-tier fast-cadence flag for cloud_v2_lightning (STV/cv2Vt), w: spare
-    p.grain = glm::vec4(cv2CdcBaseBand > 0.5f ? 1.0f : 0.0f, cityK, (graphicsPreset == GraphicsPreset::Low) ? 1.0f : 0.0f, 0.0f);
+    p.grain = glm::vec4(cv2CdcBaseBand > 0.5f ? 1.0f : 0.0f, cityK, (graphicsPreset == GraphicsPreset::Low) ? 1.0f : 0.0f, std::clamp(cv2SkyLightThrough, 0.0f, 1.0f));
     // THE CYCLONE FLOW MAP (2026-11-10, flowmaps; clouds_v2.glsl cv2CycFlowAt, cloud_v2_resolve.comp): its parameters, and
     // for the resolve's reprojection the cyclone the eye is deepest in (its axis, Earth-fixed; the read turn per frame at
     // the RMW, the shader scales it by the profile; the storm lock's shift per frame in Earth axes, as windShift above).

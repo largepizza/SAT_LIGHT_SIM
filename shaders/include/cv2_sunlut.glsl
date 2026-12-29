@@ -13,7 +13,21 @@
 const float kCv2SunLutW     = 256.0;
 const float kCv2SunLutH     = 76.0;
 const float kCv2SunLutStepM = 800.0;
-const int   kCv2SunLutLayers = 5;
+// Layers 5 .. (2026-12-29, issue_20261228_181758 "Light grey edges around clouds"): THE SKY BEHIND A CLOUD, by direction.
+// The radiance arriving at kCv2SkyDirH from each direction (x: the Sun as above; y: the direction's elevation,
+// cv2SkyDirY; one layer an azimuth from the Sun, 0 .. 180 deg: the sky is mirror-symmetric about the Sun's vertical), as
+// it is (kCv2SkyRaw) and blurred by a cloud's phase after about one scattering (kCv2SkyNar, HG kCv2SkyGNar) and
+// after several (kCv2SkyWid, HG kCv2SkyGWid): what thin cloud passes on to the eye from the sky behind it.
+const int   kCv2SkyRaw = 5,  kCv2SkyRawN = 12;
+const int   kCv2SkyNar = 17, kCv2SkyNarN = 8;
+const int   kCv2SkyWid = 25, kCv2SkyWidN = 4;
+const float kCv2SkyDirH = 2000.0, kCv2SkyGNar = 0.85, kCv2SkyGWid = 0.4;
+const int   kCv2SunLutLayers = 29;
+
+float cv2SkyDirY(float z)                      // the row of a direction's sine of elevation (fine at the horizon)
+{
+    return (0.5 + 0.5 * sign(z) * sqrt(abs(z))) * (1.0 - 1.0 / kCv2SunLutH) + 0.5 / kCv2SunLutH;
+}
 
 float cv2SunLutMu(float x)                     // a column's cosine (x: 0..1 across the table)
 {

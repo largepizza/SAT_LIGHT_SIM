@@ -127,7 +127,8 @@ other agents). After the change the fingerprint above is also what Potato shows 
   catastrophic above 40 J/g, N(>Lc) = 0.1 M^0.75 Lc^-1.71 (explosion 6 Lc^-1.6), Lc >= 10 cm, bimodal A/m,
   lognormal dv. A hit that changes nothing visible (no large piece, a surviving projectile, no kill) is not
   recorded. A catastrophic breakup of a formation member damages each cluster neighbour (p 0.6, `damageCluster`:
-  the cloud sweeps the ring within minutes, slowly, so they die and tumble). A cratering hit kills a satellite
+  the cloud sweeps the ring within minutes, slowly, so they die and tumble) - the engine's own breakups only; a
+  player's is flown (`blastChain`, "A player breakup's debris hits its neighbours"). A cratering hit kills a satellite
   with p 1/2.
 - **Collisions keep momentum, as two streams, exactly (2026-10-30, issue 20261029_213225; 2026-11-03,
   issue_20261030_180204, kCacheVersion 20; the shipped prebake is still version 18 until it is rebuilt, so the cascade is
@@ -554,6 +555,45 @@ other agents). After the change the fingerprint above is also what Potato shows 
     that succeeds in reverse sets `timeDir` to +1 at the same speed (paused stays paused) and the toast says so; both
     UI routes (the button, the warning's Yes, after it gives the clock back) end there. The player reversing or
     setting the time back before the breakup afterwards still undoes it. Harness `kessler breakup` leaves the clock.
+  - **A player breakup's debris hits its neighbours** (`World::blastChain`, 2026-12-29, issue_20261221_194700). The
+    engine samples encounters once per 6 h, so the minutes in which a fresh cloud crosses the satellites around it were
+    never tested: a formation got `damageCluster`'s flat 0.6 whatever the distance (dead and tumbling, no debris),
+    and nothing outside it was touched. A player's explosion / ASAT strike / catastrophic collision now flies its
+    debris against every satellite within `blastReachM` (100 km) for `blastDurS` (30 min), inside its own `apply()`.
+    - Small fragments (`blastLcMin` 1 cm .. 1 m; ~12,900 for a 3-t Starmind) as 192 expanding shells, one size and
+      speed each from the breakup model's own draws. A satellite meets shell k where |d + w t| = u_k t and takes
+      n_k A / (4 pi rho^2) x |v_rel| / |v_rel . r| hits; the count is Poisson. A satellite flying along (relative speed
+      < 3 n d) counts as at rest: on a straight line the slow shells never caught it (-39 % at 32 km), at rest the share
+      is the Clohessy-Wiltshire flux's within 5 %. Large pieces (records) singly, by closest approach.
+    - A hit is an event of its own (`Event::pad` = `kEvBlast`, origin USER) at the first whole second after it lands, so
+      the dead word, the event and its pieces agree. The struck part, by surface: an array (the satellite dies with
+      p 1/2), a radiator or the body (it dies); one to three metre-size pieces of it and its shards come off
+      (`addTornPieces`). A hit on the body bursts a tank with p `blastBurstP` (0.25): an explosion whose own debris is
+      flown at the same neighbours, in time order (a heap), at most `blastMaxEvents` (128) in all.
+    - `Event::sampleDt` of a small-fragment hit = how many events back its breakup is (its direction, `kesslerCollPair`).
+      The tracker's list of significant breakups leaves the hits out unless the satellite broke up.
+    - A pure function of the breakup's seed and the world, every change journaled. Only origin USER events come here:
+      the shipped history, its hash and `kCacheVersion` are untouched, and the new settings are NOT in `worldHash`.
+    - **The lethality is a rule, not energy.** The 1-cm limit is the hypervelocity convention; an explosion's
+      fragments leave at ~40 m/s (median), so a 1-cm one carries ~1 J. With an energy limit almost no
+      explosion would touch a neighbour 1 km away. It follows the engine's own rule that a cratering hit kills with p 1/2.
+    - Not covered: satellites that cross the cloud at km/s from further than 100 km away (~6 pass within 10 km in
+      10 min, at ~0.01 hits each).
+    - Measured without the app (200 seeds): a ring of 10 at 1.5 km takes 1.9 hits a breakup (1.2 satellites disabled; none
+      hit in 15 %), 0.6 for the nearest (927 m), 0.05 for the furthest; first hit after 33 s on average; hits against
+      distance over 0.5-32 km within 1.5 sigma of 1 / r^2. In the app (1.39M satellites) the blast takes 5-13 ms of a
+      breakup in place, which takes 68-89 ms in all (85-102 with the old rule); `blastNear` tests a formation's centre once
+      for its members. The FIRST breakup before the storm still holds its frame 0.6-0.9 s with either rule, seconds on a loaded machine
+      (`kesslerRestart` on the main thread: `launch.planTower` + `launch.buildBatch`, and `kr.stopWorker` waiting for a chunk), not this code: its blast runs on
+      the restart's thread.
+    - What says so: `kesslerBlastTell` puts "Debris hit <satellite> (and disabled it / and broke it up)" in the toast and
+      the log when a hit lands while time runs forward over it (steps up to 120 s; a jump says nothing), from `kBlastSeen`,
+      which `kesslerBlastCollect` reads out of the world after each breakup, before the worker's thread starts. The
+      Kessler tab's "Latest breakups" row of the breakup counts the satellites hit so far; before the storm that list
+      shows only once the player has made a breakup.
+    - A struck satellite is still DRAWN WHOLE (its pieces fly off, the model keeps the part); only a disabled one tumbles.
+    - Harness: `kessler state` -> `blast_hits` (all, landed or to come); the log says how many. Environment
+      `SATLIGHTSIM_KESSLER_BLAST=0` is the old flat share.
   - **Time keeps running**: sim time may lead the frontier by ~2 s of the current warp (at most one step) before it
     holds (SatelliteSim.cpp; the banner only while actually held): events published a moment late appear then.
 - **Cache and the shipped prebake** (2026-10-28): the engine's events + frontier in `<user data>/kessler/suns_fury_<hash>.pak`

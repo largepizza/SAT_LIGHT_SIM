@@ -968,7 +968,7 @@ struct SatelliteSim::PhotoState
                           float boxW, float boxH, float &outClipE) const;
     void livePark(VkDevice device, VulkanContext *ctx);
     void liveDestroy(VkDevice device, VulkanContext *ctx);
-    nlohmann::json liveJson() const;
+    nlohmann::json liveJson(bool grid = false) const;
     // ── The Sun in a frame (SatelliteSimPhotoSunFlare.cpp; photo-mode.md "The Sun in a frame") ──
     // The Sun's disc is the scene render's (sat_sky.frag SKY_SENSOR, in u). What the instrument's optics make of its
     // light outside the disc (an iris's sunstar, a spider's bands, scatter, a lens's ghosts) is one model,
