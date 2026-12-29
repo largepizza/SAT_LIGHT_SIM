@@ -952,11 +952,11 @@ void SatelliteSim::buildKesslerTrackerTab(const UIInput &inp, UIRenderer &ui, fl
         ui.tooltip(inp, true, msStr("%d. %s", trMarkers[(size_t)trHoverMarker].rank, kesslerEventTitle(e).c_str()), fs(11));
     }
 
-    if (days < 0.0)
-        return;
+    if (days < 0.0 && c.nRecent == 0)
+        return; // (before the storm the only breakups are the player's own: with one, the list below shows)
 
     // ── Collisions per day (generalized interactive plot) ───────────────────────────────────────
-    if (trRawDay_.size() >= 2)
+    if (days >= 0.0 && trRawDay_.size() >= 2)
     {
         trPlotState_.series.clear();
         trPlotState_.bands.clear();
@@ -1013,7 +1013,7 @@ void SatelliteSim::buildKesslerTrackerTab(const UIInput &inp, UIRenderer &ui, fl
         kcfg.onButtonInteract = [this](bool h, bool pressed) { sndClick(h, pressed); };
         buildPlotWidget(inp, ui, trPlotState_, kcfg);
     }
-    else
+    else if (days >= 0.0)
         text(c.col ? tx(Txt::NoteTheFirstDayAFewCollisions) : tx(Txt::NoteNoCollisionsYetTheDeadHave),
              Pal::textHint, 10, true);
 
