@@ -1286,7 +1286,9 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   What the growing does not reach keeps its own distance: read off the shrinking it is `-r`, and `r` runs out with height, so clear air all
   over the box read as "300 m from the cloud". The billows cut +-300 m, and a young storm stood in a flat-topped box of glass (ordinary
   storm, minute 20: 27 % of the box; 1 to 7 % until minute 60). `clear_air` holds every margin outside to the true distance, one voxel
-  of grace; `pack` applies it to files baked before.
+  of grace; `pack` applies it to files baked before. The flow between two keys had been fitted to the same margins, which jumped 700 m
+  where the closing began, so it tore the small towers for 2 to 6 keys (two keys 400-690 m apart half way, 17-29 m fitted again):
+  `bake.py refit <a.stm> --out <b.stm>` fits those intervals again from the repaired margins, in 3 minutes where a bake takes 20.
 - **Endings and walls**: `--end TRUNK VEIL` ends a recording that stops early (minutes: the trunk dissolves from below, the anvil thins);
   `--rim M` thins an anvil that ran into the simulation's walls; `--fine DIR` takes the surface from a finer run of the same storm.
   `bake.py sides` finds straight sides: cloud in the outermost cells of a key's box, or a flat wall square to it (1 km high, 3 km and 8

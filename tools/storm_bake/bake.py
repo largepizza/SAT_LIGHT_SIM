@@ -4,6 +4,7 @@
     python tools/storm_bake/bake.py bake  <storm folder> --class ordinary --out <work>/cell_a.stm   # one storm (minutes)
     python tools/storm_bake/bake.py pack  <a.stm> <b.stm> ... --out assets/storms/storms.slib       # the library
     python tools/storm_bake/bake.py sides <a.stm> ...                                               # straight sides? (bake and pack ask too)
+    python tools/storm_bake/bake.py refit <a.stm> --out <b.stm>                                     # the motion again where clear air was lifted
     python tools/storm_bake/bake.py info  <file.stm | storms.slib>                                  # sizes, life table
     python tools/storm_bake/bake.py check <storm folder> <a.stm | storms.slib --name n>             # every key: clear air that reads as cloud?
     python tools/storm_bake/bake.py synth <storm folder>                                            # a small test storm (no simulator)
@@ -256,6 +257,11 @@ def clear_air(m, d):
     return np.where(on, m, np.minimum(m, max(d) - far)).astype(np.float32)
 
 
+def clear_codes(c, box):
+    """clear_air on a baked key's bytes."""
+    return np.minimum(c, enc_margin(clear_air(dec_margin(c), ((box[4] - box[3]) / NZ, 2 * box[2] / NX, 2 * box[2] / NX))))
+
+
 def key_frame(a):
     """Pass 2, one key: the margin on its own box, the thinness, the maps (saved beside the work file)."""
     d, tmp, k, i, box, org, top, rim, fine, close = a
@@ -340,29 +346,17 @@ def at(vol, box, z, y, x):
     return nd.map_coordinates(vol, np.stack([fz, fy, fx]), order=1, mode="nearest", prefilter=False)
 
 
-def motion(a):
-    """Pass 3, the interval k -> k + 1, on A's box at half the margin's grid, in the storm's own frame: the shape's motion, the field u
-    for which A(x - u dt / 2) and B(x + u dt / 2) agree (from half the source's wind, then coarse to fine, an optical flow on
-    distances), and the air's (the source's wind; the shape's where it has none)."""
-    d, tmp, k, boxA, boxB, dt, i, org, vel = a
-    S = Storm(d)
-    A = np.load(os.path.join(tmp, f"k{k:04d}.npz")); B = np.load(os.path.join(tmp, f"k{k + 1:04d}.npz"))
+def q4(a):
+    """The half grid -> the quarter grid the app reads the motion from."""
+    return a.reshape(MQ, 2, NQ, 2, NQ, 2).mean((1, 3, 5))
+
+
+def fit(mA, mB, boxA, boxB, dt, U):
+    """The shape's motion between two margins (motion), from a first guess U (w, v, u at half the margin's grid): it on the quarter grid,
+    the weights of the surface, the distance to it, and the rms mismatch half way before and after, m."""
     z, y, x = axes(boxA, NX // 2, NZ // 2)
-    Z, Y, X = np.meshgrid(z, y, x, indexing="ij")
-    Z, Y, X = Z.astype(np.float32), Y.astype(np.float32), X.astype(np.float32)
+    Z, Y, X = (v.astype(np.float32) for v in np.meshgrid(z, y, x, indexing="ij"))
     dv = [(boxA[4] - boxA[3]) / (NZ // 2), 2 * boxA[2] / (NX // 2), 2 * boxA[2] / (NX // 2)]
-    U = np.zeros((3,) + Z.shape, np.float32)                       # w, v, u (axis order)
-    air = S.has("u") and S.has("v") and S.has("w")
-    mv = S.j.get("move", [0.0, 0.0])                               # (the source's box moves with the storm, its winds are over the ground)
-    if air:
-        h = ((0.0, S.dz), (0.0, S.dx), (0.0, S.dx))
-        for c, f in enumerate(("w", "v", "u")):
-            q = nd.gaussian_filter(S.read(f, i), 1.0)
-            U[c] = sample(q, z, y + org[1], x + org[0], h) - (0.0, vel[1] + mv[1], vel[0] + mv[0])[c]
-        np.clip(U, -V_MAX, V_MAX, out=U)
-        V = U.copy()
-        U *= 0.5
-    mA, mB = A["m"].astype(np.float32), B["m"].astype(np.float32)
     lim = 25.0
     e0 = e1 = 0.0
     for lev, (sg, it) in enumerate(((6.0, 6), (3.0, 8), (1.5, 8))):
@@ -390,10 +384,84 @@ def motion(a):
     e1 = float(np.sqrt((((rB - rA) ** 2) * s).sum() / max(s.sum(), 1)))
     # Down to the quarter grid the app reads, the surface's own motion weighing most.
     w = np.exp(-(0.5 * (rA + rB) / 500.0) ** 2) + 1e-3
-    q4 = lambda a: a.reshape(MQ, 2, NQ, 2, NQ, 2).mean((1, 3, 5))
     U = np.stack([q4(U[c] * w) / q4(w) for c in range(3)])
-    V = np.stack([q4(V[c] * w) / q4(w) for c in range(3)]) if air else U.copy()
     away = np.abs(0.5 * (rA + rB)).reshape(MQ, 2, NQ, 2, NQ, 2).min((1, 3, 5))
+    return U, w, away, e0, e1
+
+
+def refit_key(a):
+    """One interval of a baked file again, from its (repaired) margins: only the shape's motion changes."""
+    bA, bB, bV, boxA, boxB, dt = a
+    clear = lambda b, box: dec_margin(clear_codes(unsqueeze(b, (NZ, NX, NX)), box)).astype(np.float32)
+    v = unsqueeze(bV, (MZ, NQ, NQ, 4)).copy()
+    if np.array_equal(v[:MQ, ..., :3], v[MQ: 2 * MQ, ..., :3]):       # (`ending` wrote it: the spreading alone, in both)
+        return None
+    far = lifted(dec_margin(unsqueeze(bA, (NZ, NX, NX))), boxA), lifted(dec_margin(unsqueeze(bB, (NZ, NX, NX))), boxB)
+    if max(far) < 0.002:
+        return None
+    up = lambda q: (np.repeat(np.repeat(np.repeat(q, 2, 0), 2, 1), 2, 2).astype(np.float32) / 255.0 * 2.0 - 1.0) * V_MAX
+    U = np.stack([0.5 * up(v[MQ: 2 * MQ, ..., c]) for c in (2, 1, 0)])                          # (as motion starts: half the air's)
+    U, _, away, e0, e1 = fit(clear(bA, boxA), clear(bB, boxB), boxA, boxB, dt, U)
+    U *= np.clip((1000.0 - away) / 300.0, 0.0, 1.0)
+    for c in range(3):
+        v[:MQ, ..., c] = np.clip(np.rint((U[2 - c] / V_MAX * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+    out, nz = [], 2 * MQ
+    for l in range(3):
+        out.append(squeeze(v))
+        if l < 2:
+            v, nz = half_motion(v, nz), nz // 2
+    return out, e1
+
+
+def cmd_refit(o):
+    """The motion of a file baked while close_low lifted the clear air (close_low): the flow was fitted to margins that jumped by 700 m from
+    one key to the next, and tore the small towers it moved."""
+    j, at0 = read(o.src)
+    h, = j["storms"]
+    fr = h["frames"]
+    with open(o.src, "rb") as f:
+        f.seek(at0 + h["data"][0]); d = f.read(h["data"][1])
+    g = lambda k, q: d[fr[k]["blob"][q][0]: sum(fr[k]["blob"][q])]
+    blobs = [[g(k, q) for q in range(6)] for k in range(len(fr))]
+    n = 0
+    with ProcessPoolExecutor(o.jobs) as ex:
+        for k, e in enumerate(ex.map(refit_key, [(g(k, 0), g(k + 1, 0), g(k, 1), fr[k]["box"], fr[k + 1]["box"], fr[k + 1]["t"] - fr[k]["t"]) for k in range(len(fr) - 1)])):
+            if e:
+                n += 1
+                for l in range(3):
+                    blobs[k][2 * l + 1] = e[0][l]
+                print(f"  {fr[k]['t'] / 60:6.1f} min: {e[1]:.0f} m between the two keys half way"); sys.stdout.flush()
+    out = bytearray()
+    for q, bl in zip(fr, blobs):
+        for i, b in enumerate(bl):
+            q["blob"][i] = [len(out), len(b)]; out += b
+    write(o.out, [h], [bytes(out)])
+    print(f"{h['name']}: {n} of {len(fr) - 1} intervals fitted again")
+
+
+def motion(a):
+    """Pass 3, the interval k -> k + 1, on A's box at half the margin's grid, in the storm's own frame: the shape's motion, the field u
+    for which A(x - u dt / 2) and B(x + u dt / 2) agree (from half the source's wind, then coarse to fine, an optical flow on
+    distances), and the air's (the source's wind; the shape's where it has none)."""
+    d, tmp, k, boxA, boxB, dt, i, org, vel = a
+    S = Storm(d)
+    A = np.load(os.path.join(tmp, f"k{k:04d}.npz")); B = np.load(os.path.join(tmp, f"k{k + 1:04d}.npz"))
+    z, y, x = axes(boxA, NX // 2, NZ // 2)
+    Z, Y, X = np.meshgrid(z, y, x, indexing="ij")
+    Z, Y, X = Z.astype(np.float32), Y.astype(np.float32), X.astype(np.float32)
+    U = np.zeros((3,) + Z.shape, np.float32)                       # w, v, u (axis order)
+    air = S.has("u") and S.has("v") and S.has("w")
+    mv = S.j.get("move", [0.0, 0.0])                               # (the source's box moves with the storm, its winds are over the ground)
+    if air:
+        h = ((0.0, S.dz), (0.0, S.dx), (0.0, S.dx))
+        for c, f in enumerate(("w", "v", "u")):
+            q = nd.gaussian_filter(S.read(f, i), 1.0)
+            U[c] = sample(q, z, y + org[1], x + org[0], h) - (0.0, vel[1] + mv[1], vel[0] + mv[0])[c]
+        np.clip(U, -V_MAX, V_MAX, out=U)
+        V = U.copy()
+        U *= 0.5
+    U, w, away, e0, e1 = fit(A["m"].astype(np.float32), B["m"].astype(np.float32), boxA, boxB, dt, U)
+    V = np.stack([q4(V[c] * w) / q4(w) for c in range(3)]) if air else U.copy()
     # Only near the surface does it move anything one can see: faded to 0 away from it (and it packs to nothing there).
     keep = np.clip((1000.0 - away) / 300.0, 0.0, 1.0)
     U *= keep; V *= keep
@@ -502,8 +570,7 @@ def far_steps(c, k=48, st=4):
 def repack(b, box, far):
     """One key of a baked file, its six blobs pressed again: clear air at its true distance (files baked before close_low kept it), and
     coarser codes far from the surface."""
-    c = unsqueeze(b[0], (NZ, NX, NX))
-    c = np.minimum(c, enc_margin(clear_air(dec_margin(c), ((box[4] - box[3]) / NZ, 2 * box[2] / NX, 2 * box[2] / NX))))
+    c = clear_codes(unsqueeze(b[0], (NZ, NX, NX)), box)
     out = []
     for l in range(3):
         out += [squeeze(far_steps(c, 48, far) if far else c), deflate(zlib.decompress(b[2 * l + 1]))]
@@ -855,11 +922,29 @@ def air_key(a):
     return float(ins.mean()), float(ins[hi].sum() / ins.size), float(near.mean()), float(e[ins | near].max()) if (ins | near).any() else 0.0
 
 
+def half_way(a):
+    """Two neighbouring keys brought together half way by their motion, as the app does: how far apart they are at the surface, m rms.
+    A flow that failed tears what it moves (50 m is usual, 700 m was seen where clear air had been lifted in one key and not the next)."""
+    path, s, k = a
+    P = Player(path, s, 0)
+    A, B = (P.h["frames"][q] for q in (k, k + 1))
+    (a, v, nz), (b, _, _) = P.key(k), P.key(k + 1)
+    Z, Y, X = np.meshgrid(*axes(A["box"], NX // 2, NZ // 2), indexing="ij")
+    h2 = 0.5 * (B["t"] - A["t"])
+    U = [(at(v[:nz, ..., c], A["box"], Z, Y, X) / 255.0 - 0.5) * 2 * V_MAX * h2 for c in (0, 1, 2)]
+    mA = dec_margin(at(a, A["box"], Z - U[2], Y - U[1], X - U[0])); mB = dec_margin(at(b, B["box"], Z + U[2], Y + U[1], X + U[0]))
+    on = np.minimum(np.abs(mA), np.abs(mB)) < 300.0
+    return float(np.sqrt(((mA - mB)[on] ** 2).mean())) if on.any() else 0.0
+
+
 def cmd_air(o):
     """Every key of a storm, baked or in the library, against the simulation: clear air there that reads as cloud, or as near it, here."""
     S = Storm(o.storm)
     j, at0 = read(o.stm)
-    h = next((h for h in j["storms"] if o.name in (None, h["name"])), None) or sys.exit("check: no storm of that name in the file")
+    at_ = next((n for n, h in enumerate(j["storms"]) if o.name in (None, h["name"])), None)
+    if at_ is None:
+        sys.exit("check: no storm of that name in the file")
+    h = j["storms"][at_]
     first = next(i for i in range(S.nt) if kept(fields(S, i)[2], S, S.read("w", i) if S.has("w") else None).any())
     with open(o.stm, "rb") as f:
         cs = []
@@ -893,8 +978,11 @@ def cmd_air(o):
             if ng or o.all:
                 print(f"  {q['t'] / 60:6.1f} min: of the box, clear in the source but inside here {100 * a[0]:5.2f} % (above the closed gaps {100 * a[1]:5.2f} %), "
                       f"near the cloud here {100 * a[2]:5.2f} %, up to {a[3]:5.0f} m off")
-    print(f"  {len(fr)} keys, {bad} with clear air that reads as cloud")
-    if bad:
+        e = list(ex.map(half_way, [(o.stm, at_, k) for k in range(len(fr) - 1)]))
+    torn = [(fr[k]["t"] / 60, v) for k, v in enumerate(e) if v > 300.0 and k < last and fr[k]["top"] > h["base"] + 2000.0]   # (before that new turrets still appear out of nothing)
+    print(f"  {len(fr)} keys, {bad} with clear air that reads as cloud; neighbours half way apart {np.median(e):.0f} m (median), worst "
+          + ", ".join(f"{e[k]:.0f} at {fr[k]['t'] / 60:.0f} min" for k in np.argsort(e)[:-4:-1]) + (f"; {len(torn)} TORN (over 300 m)" if torn else ""))
+    if bad or torn:
         sys.exit(1)
 
 
@@ -987,6 +1075,7 @@ def main():
     p.add_argument("--name", help="which storm of a library"); p.add_argument("--until", type=float, help="minutes: the last key that is the source's own (bake --t-to with --end)"); p.add_argument("--all", action="store_true", help="print the good keys too")
     p.add_argument("--jobs", type=int, default=5)
     p.add_argument("--org", type=float, nargs=2, help="instead: the error of playback between keys; the storm's axis in the source (m), as bake --still printed it"); p.set_defaults(f=cmd_check)
+    p = sp.add_parser("refit"); p.add_argument("src"); p.add_argument("--out", required=True); p.add_argument("--jobs", type=int, default=5); p.set_defaults(f=cmd_refit)
     p = sp.add_parser("synth"); p.add_argument("storm"); p.set_defaults(f=cmd_synth)
     o = ap.parse_args()
     o.f(o)
