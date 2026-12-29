@@ -196,8 +196,13 @@ bool SatelliteSim::stormVolReady() const { return stormVol_ && stormVol_->live; 
 // margin of towers and shields, 2 the recorded storms.
 // (Lite and a phone draw their storms from the towers themselves, phone_storms.glsl; the pipelines keep the desktop's choice.)
 uint32_t SatelliteSim::stormModelNow() const { return std::min(stormSpecWanted(), phoneSet() ? 1u : 2u); }
-// The cloud pipelines' specialization constant 4: the storm model, + 8 with the folds of a storm's shaded flank.
-uint32_t SatelliteSim::cloudSpecWanted() const { return stormSpecWanted() | (cv2StormFlankFolds > 0.5f ? 8u : 0u); }
+// The cloud pipelines' specialization constant 4: the storm model, + 8 with the folds of a storm's shaded flank, + 16 with the
+// recorded storms' old ice as a sheet (the other shaders: cv2.stormU.x 3 instead of 2).
+bool SatelliteSim::stormIceNow() const { return cv2StormIce > 0.5f && stormModelNow() == 2u; }
+uint32_t SatelliteSim::cloudSpecWanted() const
+{
+    return stormSpecWanted() | (cv2StormFlankFolds > 0.5f ? 8u : 0u) | (cv2StormIce > 0.5f && stormSpecWanted() == 2u ? 16u : 0u);
+}
 uint32_t SatelliteSim::stormSpecWanted() const
 {
     if (cv2StormUnified <= 0.5f) return 0u;

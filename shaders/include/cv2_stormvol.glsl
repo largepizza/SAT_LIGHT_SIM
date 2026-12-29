@@ -25,7 +25,16 @@ const float kCv2VolZM    = 24.0 / 52.0;                  // a motion's share of 
 const float kCv2VolT     = 120.0;                        // s: the life of one copy of the noise (= kNoiseLife, SatelliteSimStormVol.cpp)
 const float kCv2VolLobe  = 1.0 / 4000.0;                 // the billows under the recording's own (1 / the shape tile, m): 1000, 500, 250 m
 const float kCv2VolLobeA = 900.0;                        // ... and their reach (m of margin per unit of noise x 2: a relief of 150-300 m)
+const float kCv2VolLump  = 1.0 / 5200.0;                 // the same with CV2_STORM_ICE: lumps of 300-800 m, their size and height uneven
 const float kCv2VolUnion = 900.0;                        // neighbouring cells join over this (m)
+
+// OLD ICE AS A SHEET (clouds_v2.storm_ice; 2026-12-29): the anvil thins toward its rim and its underside and is drawn out in fibres, the
+// growing towers' billows vary in size. By the library's softness (ice that has stopped rising 5 to 20 minutes ago). Off: the shader of before.
+#ifdef CV2_DUST_SPEC
+#define CV2_STORM_ICE ((kCv2StormSpec & 16) != 0)
+#else
+#define CV2_STORM_ICE (cv2.stormU.x > 2.5)
+#endif
 
 // The light pass alone may take cheaper reads: its samples stand for hundreds of metres of shadow.
 #if defined(CV2_STAGE)
@@ -154,6 +163,9 @@ struct CV2VolSkin {
     float thin;    // 0 dense, crisp .. 1 thin, fibrous ice
     float lobe;
     float det;
+    float fade;    // CV2_STORM_ICE: x the density (the sheet thins toward its underside and its rim, and in fibres)
+    float cut;     // ... the depth (m) over the sheet's own underside: the margin is never more
+    float rim;     // ... added to the margin (m): the fibres at the rim
 };
 CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float gap, float detailAmt, float fpM)
 {
@@ -181,6 +193,16 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float ga
     k.thin = mo.w;
     k.lobe = 0.0;
     k.det  = 0.45;
+    k.fade = 1.0; k.cut = 1e9; k.rim = 0.0;
+    float old = 0.0, sheet = 0.0, colM = max(tb.x - tb.y, 300.0);
+    if (CV2_STORM_ICE) {
+        // The recording's anvil is a wedge kilometres thick; a real one is 2-4 km deep at the tower and 0.5-1.5 km far out.
+        old   = smoothstep(0.05, 0.6, k.thin);
+        sheet = old * k.over;
+        float c0 = 0.45 * sheet;
+        if (sheet > 0.0) k.cut = (k.hf - c0) * colM + 300.0;
+        k.fade = mix(1.0, smoothstep(c0 - 0.12, c0 + 0.45, k.hf) * mix(0.3, 1.0, smoothstep(400.0, 3000.0, colM)), sheet);
+    }
     // (Past the lobes' reach, or deep inside, nothing of the noise shows.)
     if (crude || m < -kCv2VolLobeA || m > 1500.0) return k;
     vec3  v  = (mo.xyz * 2.0 - 1.0) * (kCv2VolVMax * kCv2VolT);
@@ -193,31 +215,48 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float ga
     const mat3 kT = mat3(0.8138, 0.4698, 0.3420, -0.5438, 0.8232, 0.1632, -0.2049, -0.3188, 0.9254);
     pA = kT * pA; pB = kT * pB;
     // (Bent by a slow warp, half a billow: no rows of like cells.)
-    pA += 380.0 * sin(pA.yzx * (6.2832 / 3300.0) + 6.2832 * oA); pB += 380.0 * sin(pB.yzx * (6.2832 / 3300.0) + 6.2832 * oB);
-    float lod = cv2Lod(fpM, kCv2VolLobe);
+    vec3  sA = sin(pA.yzx * (6.2832 / 3300.0) + 6.2832 * oA), sB = sin(pB.yzx * (6.2832 / 3300.0) + 6.2832 * oB);
+    pA += 380.0 * sA; pB += 380.0 * sB;
+    float lobF = CV2_STORM_ICE ? kCv2VolLump : kCv2VolLobe;
+    float lod = cv2Lod(fpM, lobF);
     float fpK = 1.0 - smoothstep(120.0, 500.0, fpM);
     if (fpK > 0.0) {
-        vec4 a = textureLod(cv2ShapeTex, pA * kCv2VolLobe + oA, lod);
-        vec4 b = textureLod(cv2ShapeTex, pB * kCv2VolLobe + oB, lod);
-        k.lobe = dot(w, vec2(dot(a.gba, vec3(0.6, 0.25, 0.15)), dot(b.gba, vec3(0.6, 0.25, 0.15))) - 0.47) * fpK
-               * smoothstep(0.0, 350.0, gap);                                    // (two cells' noises meet in a smooth fillet)
+        vec4 a = textureLod(cv2ShapeTex, pA * lobF + oA, lod);
+        vec4 b = textureLod(cv2ShapeTex, pB * lobF + oB, lod);
+        vec2 n = vec2(dot(a.gba, vec3(0.6, 0.25, 0.15)), dot(b.gba, vec3(0.6, 0.25, 0.15))) - 0.47;
+        if (CV2_STORM_ICE) {
+            // One size of lump leads, the small ones sit on its crown, and both change over a few kilometres (the warp's own waves).
+            vec2 g = vec2(a.g, b.g), z = smoothstep(-1.6, 1.6, vec2(sA.x + sA.y + sA.z, sB.x + sB.y + sB.z));
+            n = (0.85 * (g - 0.48) + (vec2(a.b, b.b) - 0.48) * (0.7 - 0.4 * z) * smoothstep(0.35, 0.6, g)) * (0.5 + 0.9 * z);
+        }
+        k.lobe = dot(w, n) * fpK * smoothstep(0.0, 350.0, gap);                  // (two cells' noises meet in a smooth fillet)
         // Cauliflower where it grows: rising air and the upwind flank stand out half as far again.
         k.lobe *= 0.75 + 0.5 * max(smoothstep(0.53, 0.65, mo.z), smoothstep(0.8, -0.8, (p.x - c.l.x) / c.l.z));
         // Few on old ice from above (a spreading lid is flat); its rim and its underside keep soft pouches (mamma).
-        k.lobe *= max(1.0 - 0.85 * k.thin, mix(0.65, 0.15, smoothstep(0.6, 0.92, k.hf)));
+        k.lobe *= CV2_STORM_ICE ? 1.0 - 0.92 * old : max(1.0 - 0.85 * k.thin, mix(0.65, 0.15, smoothstep(0.6, 0.92, k.hf)));
     }
     // THE ANVIL'S FIBRES: old ice drawn out along its outflow, a fan from upwind of the trunk (streaks ~10 km long, ~1.5 km apart, and
     // finer ones between): a faint relief and its thickness, no lobes. Fixed in the storm's frame.
-    float fib = smoothstep(0.2, 0.55, k.thin) * (1.0 - smoothstep(300.0, 1200.0, fpM));
+    float fib = (CV2_STORM_ICE ? old : smoothstep(0.2, 0.55, k.thin)) * (1.0 - smoothstep(300.0, 1200.0, fpM));
     if (fib > 0.0) {
         vec2  qF = p.xy - c.l.xy + vec2(9000.0, 0.0);
         vec3  cF = vec3(length(qF) * (1.0 / 24000.0), atan(qF.y, qF.x) * (16000.0 / 3600.0), p.z * (1.0 / 5200.0));
         // (Skewed and bent, so the tile's repeat along a streak does not come back on the same bearing.)
         cF.y += 0.85 * cF.x + 0.12 * sin(cF.x * 17.0 + 2.0 * cF.y); cF.z += 1.7 * cF.x;
         vec4  sF = textureLod(cv2ShapeTex, cF + vec3(0.31, 0.77, 0.13), cv2Lod(fpM, 1.0 / 3600.0));
-        float nF = fib * clamp(2.2 * (sF.a - 0.5) + 1.2 * (sF.g - 0.45), -0.7, 0.7);
-        k.lobe += 0.55 * (1.0 - 0.85 * k.thin) * max(nF, -0.12);                                         // (a relief that stands out: a thin sheet is never cut through)
-        k.thin  = clamp(k.thin - 0.35 * nF, 0.0, 1.0);
+        if (CV2_STORM_ICE) {
+            // Finer ones between; they show as thickness, and tear the rim.
+            vec4  sG = textureLod(cv2ShapeTex, cF * vec3(2.0, 3.0, 2.0) + vec3(0.11, 0.37, 0.63), cv2Lod(fpM, 1.0 / 1200.0));
+            float nF = clamp(2.0 * (sF.a - 0.5) + (sF.g - 0.45) + 1.28 * (sG.a - 0.5) + 0.64 * (sG.g - 0.45), -0.8, 0.8);
+            k.lobe += 0.36 * fib * nF;
+            k.fade *= 1.0 + 1.6 * sheet * nF * fib;
+            k.rim   = 500.0 * sheet * (nF * fib - 0.25) * (1.0 - smoothstep(300.0, 2500.0, colM));
+            k.thin  = clamp(k.thin - 0.3 * nF * fib, 0.0, 1.0);
+        } else {
+            float nF = fib * clamp(2.2 * (sF.a - 0.5) + 1.2 * (sF.g - 0.45), -0.7, 0.7);
+            k.lobe += 0.55 * (1.0 - 0.85 * k.thin) * max(nF, -0.12);                                         // (a relief that stands out: a thin sheet is never cut through)
+            k.thin  = clamp(k.thin - 0.35 * nF, 0.0, 1.0);
+        }
     }
 #ifdef CV2_DETAIL_BINDING
     if (detailAmt > 0.0) {
