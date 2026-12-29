@@ -1225,7 +1225,7 @@ void SatelliteSim::buildLeftHudPanel(const UIInput &inp, UIRenderer &ui)
             // Click to type a time (2026-10-03): "2036-11-22 02:06", or "02:06:30" for today (setSimTimeFromText).
             std::string typed;
             if (inlineTextField(inp, ui, CLAY_ID("TimeField"), timeBuf, timeBuf + 4, typed, 0.0f, 12,
-                                Pal::textDim, "Click to type a UTC time: 2040-12-08 02:06, or 02:06:30 for today") &&
+                                Pal::textDim, "Click to enter UTC time (e.g. 2040-12-08 02:06 or 02:06:30)") &&
                 !setSimTimeFromText(typed))
             {
                 snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::ToastNotATimeTry204012), typed.c_str());
@@ -2974,10 +2974,10 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
         const bool dead = lab.size() > 7 && lab.compare(lab.size() - 7, 7, " (dead)") == 0;
         if ((uint32_t)viewerSatIndex < activeSatCount)
             statusRow("Status", "%s", infoFate >= 2 ? (infoFate == 3 ? "Re-entered" : "Destroyed")
-                                      : dead          ? "Dead: tumbling, no station keeping"
+                                      : dead          ? "Disabled (tumbling, no station-keeping)"
                                                       : "Operational");
         else if ((uint32_t)viewerSatIndex < poolIdx0())
-            statusRow("Status", "%s", "Launch: raising to its slot, or retiring");
+            statusRow("Status", "%s", "In transit (orbit raising or deorbiting)");
         else
             statusRow("Status", "%s", "Collision debris");
     }
@@ -3375,11 +3375,11 @@ void SatelliteSim::buildMissionTimeline(const UIInput &inp, UIRenderer &ui, cons
         char kp[24], kn[24];
         snprintf(kp, sizeof(kp), "%s", keyDisplayName(keybindings[KB_MILESTONE_PREV].key));
         snprintf(kn, sizeof(kn), "%s", keyDisplayName(keybindings[KB_MILESTONE_NEXT].key));
-        if (uiButton(inp, ui, "InfoMsNav", 0, tx(Txt::BtnPrevious), str("Back to just before the previous milestone (%s)", kp), false,
+        if (uiButton(inp, ui, "InfoMsNav", 0, tx(Txt::BtnPrevious), str("Jump to before the previous milestone (%s)", kp), false,
                      anyPrev, true))
             jumpDir = -1;
         if (uiButton(inp, ui, "InfoMsNav", 1, nx ? str("Next: %.26s%s >", nx->label.c_str(), nx->label.size() > 26 ? "..." : "") : tx(Txt::BtnNext),
-                     str("Skip to %.0f s before \"%s\", at 1x (%s)", nx ? nx->lead : 10.0, nx ? nx->label.c_str() : "", kn), false,
+                     str("Jump to %.0f s before \"%s\" at 1x (%s)", nx ? nx->lead : 10.0, nx ? nx->label.c_str() : "", kn), false,
                      nx != nullptr, true))
             jumpDir = 1;
     }
@@ -3418,7 +3418,7 @@ void SatelliteSim::buildMissionTimeline(const UIInput &inp, UIRenderer &ui, cons
         msOpts.tip = str("%s  (%s)", utc, rel);
         uiTableRow(inp, ui, "InfoMsRow", (int)i, msCols, msCells, 2, &msOpts, [&]() {
             if (uiButton(inp, ui, "InfoMsGo", (int)i, past ? tx(Txt::BtnBack) : tx(Txt::LblSkip),
-                         str("%.0f s before \"%s\", at 1x", m.lead, m.label.c_str())))
+                         str("Jump to %.0f s before \"%s\" at 1x", m.lead, m.label.c_str())))
                 jumpIdx = (int)i;
         });
     }
@@ -4127,7 +4127,7 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
             CLAY_TEXT(txc(Txt::NoteSearch), CLAY_TEXT_CONFIG({.textColor = Pal::textHint, .fontSize = fs(10), .wrapMode = CLAY_TEXT_WRAP_NONE}));
         }
         textField(inp, ui, searchId, search_.query, 124.0f, 11,
-                  "Type part of a setting's name: every tab's matching settings are listed (Esc or Clear to go back)", 48);
+                  "Search settings across all tabs (Esc or Clear to exit)", 48);
         {
             // Live: the box's text while it is focused, the committed query otherwise.
             const std::string &live = textEdit_.id == searchId.id ? textEdit_.buf : search_.query;
@@ -6161,15 +6161,15 @@ void SatelliteSim::buildBulkExportRows(const UIInput &inp, UIRenderer &ui)
     };
 
     uiSection("PhotoSec", 11, tx(Txt::SecBulkExportSamplesCsv));
-    if (row(0, "Source", bulkSourceBuf, hovBulkSource, "Click to cycle: the selected satellite, or a whole constellation") &&
+    if (row(0, "Source", bulkSourceBuf, hovBulkSource, "Click to cycle between selected satellite and constellation") &&
         !running)
         bulkSource = bulkSource + 1 >= (int)constellations.size() ? -1 : bulkSource + 1;
-    if (row(1, "Window", bulkWindowBuf, hovBulkWindow, "From the current sim time") && !running)
+    if (row(1, "Window", bulkWindowBuf, hovBulkWindow, "From current simulation time") && !running)
         bulkWindowIdx = (bulkWindowIdx + 1) % 2;
-    if (row(2, "Cadence", bulkCadenceBuf, hovBulkCadence, "Time between samples within a pass") && !running)
+    if (row(2, "Cadence", bulkCadenceBuf, hovBulkCadence, "Sampling interval during each pass") && !running)
         bulkCadenceIdx = (bulkCadenceIdx + 1) % 3;
     if (row(3, "Export", running ? bulkProgressBuf : "Export CSV", hovBulkGo,
-            running ? "Stop the export" : "Sample every visible pass for the current observer"))
+            running ? "Cancel export" : "Sample all visible passes for the current observer"))
         startBulkExport();
     if (!searchActive())
     CLAY(CLAY_ID("BulkNotes"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
@@ -8954,15 +8954,15 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                     text(tx(Txt::NoteName), Pal::textDim, 11);
                     std::string nm = cine_.name;
                     if (textField(inp, ui, CLAY_ID("CineNameField"), nm, (float)fs(210), 12,
-                                  "The cinematic's name: Save writes it as <name>.json (a new name saves a copy)"))
+                                  "Cinematic filename (saved as <name>.json; renaming saves a copy)"))
                         cine_.name = nm.empty() ? "untitled" : nm;
-                    if (btn(14, "Save", "Save to user data/cinematics/<name>.json"))
+                    if (btn(14, "Save", "Save to user_data/cinematics/<name>.json"))
                     {
                         std::string err;
                         if (!cineSave("", err))
                             cineStatus_ = err;
                     }
-                    if (btn(13, "New", "Start a new, empty cinematic (save this one first)"))
+                    if (btn(13, "New", "Create a new empty cinematic (save current changes first)"))
                     {
                         cineStop("New");
                         cine_ = Cinematic{};
@@ -9005,7 +9005,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                             cineScrub_ = 0.0f;
                         }
                     }
-                    if (btn(2, "+", "Add a shot after this one, starting at the current view"))
+                    if (btn(2, "+", "Insert a new shot after this one at the current view"))
                     {
                         CineShot ns;
                         ns.name = tx(Txt::ValShot) + std::to_string(cine_.shots.size() + 1);
@@ -9023,10 +9023,10 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                     {
                     text(tx(Txt::NoteShotName), Pal::textDim, 11);
                     std::string sn = cine_.shots[cineShot_].name;
-                    if (textField(inp, ui, CLAY_ID("CineShotNameField"), sn, (float)fs(150), 12, "This shot's name"))
+                    if (textField(inp, ui, CLAY_ID("CineShotNameField"), sn, (float)fs(150), 12, "Shot name"))
                         cine_.shots[cineShot_].name = sn;
                     spacer(0);
-                    if (btn(17, "Duplicate", "Copy this shot (keys, look, follow) after it"))
+                    if (btn(17, "Duplicate", "Duplicate this shot (keyframes, look, follow settings)"))
                     {
                         CineShot cp = cine_.shots[cineShot_];
                         cp.name += " copy";
@@ -9048,8 +9048,8 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                 row(6, [&]()
                     {
                     if (btn(4, S.settings.is_null() ? "Store look" : "Look stored",
-                            S.settings.is_null() ? "Store the current clouds, lighting, constellations and render settings with this shot (applied at its cut)"
-                                                 : "This shot applies its stored look at its cut. Click to forget it",
+                            S.settings.is_null() ? "Save current clouds, lighting, constellations, and render settings to this shot"
+                                                 : "Shot applies saved look settings on cut. Click to clear",
                             !S.settings.is_null()))
                     {
                         S.settings = S.settings.is_null() ? cineLookSettings() : nlohmann::json();
@@ -9061,8 +9061,8 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                     // selected one; the keys are then the camera's offset and view in the satellite's frame.
                     const int cand = followActive ? followSatIndex : selectedSatIndex;
                     if (btn(16, S.followSat >= 0 ? "Following" : "Follow satellite",
-                            S.followSat >= 0 ? "This shot rides with its satellite. Click to make it a ground / free camera shot"
-                                             : "Ride with the satellite being followed (Go to), or the selected one: keys become the camera's offset and view in its frame",
+                            S.followSat >= 0 ? "Shot follows its satellite. Click to switch to a free camera"
+                                             : "Follow the active or selected satellite; keyframes store camera offset and view in its reference frame",
                             S.followSat >= 0, S.followSat >= 0 || cand >= 0))
                     {
                         if (S.followSat >= 0)
@@ -9081,7 +9081,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                                 cineStatus_ = tx(Txt::ValFollowOnTheKeysTakenBefore);
                         }
                     }
-                    if (btn(6, "Sim time from now", "The shot's sim time starts at the current sim time"))
+                    if (btn(6, "Sim time from now", "Set shot start time to current simulation time"))
                     {
                         S.simStartValid = true;
                         S.simStart = (double)simDayJ2000 * 86400.0 + simSecInDay;
@@ -9091,7 +9091,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                     static char followBuf[160];
                     const bool on = followActive && followSatIndex == S.followSat;
                     snprintf(followBuf, sizeof(followBuf), tx(Txt::FmtFollows), satTypes[satOrbits[S.followSat].typeIdx].name.c_str(),
-                             S.followSat, on ? "" : "  -  not following it now: Go to it before taking keys");
+                             S.followSat, on ? "" : "  -  not currently following; activate Go to before adding keyframes");
                     text(followBuf, on ? Pal::textDim : Pal::textWarn, 11);
                 }
                 else if (followActive)
@@ -9244,7 +9244,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                                 CLAY_TEXT(cs, CLAY_TEXT_CONFIG({.textColor = (S.followSat >= 0 && !k.hasOffset) ? Pal::textWarn : Pal::textPrimary,
                                                                 .fontSize = fs(11), .wrapMode = CLAY_TEXT_WRAP_NONE}));
                             }
-                            if (btnH(CLAY_IDI("CineKeyGo", i), "Go", hovCineKey[i][0], "Jump to this key's view", false, !cineActive()))
+                            if (btnH(CLAY_IDI("CineKeyGo", i), "Go", hovCineKey[i][0], "Jump to this keyframe's view", false, !cineActive()))
                             {
                                 const bool one = cinePlayOneShot_;
                                 cinePlayOneShot_ = true;
@@ -9253,7 +9253,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                                 cinePlayOneShot_ = one;
                             }
                             if (btnH(CLAY_IDI("CineKeySet", i), "Set", hovCineKey[i][1],
-                                     mismatch ? why.c_str() : "Replace this key's view with the current one (its time stays)", false, !mismatch && !cineActive()))
+                                     mismatch ? why.c_str() : "Update this keyframe with the current view (keeps timestamp)", false, !mismatch && !cineActive()))
                             {
                                 CineKey n = cineCurrentPose();
                                 n.t = k.t;
@@ -9262,7 +9262,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                                     n.simT = k.simT;
                                 K[i] = n;
                             }
-                            if (btnH(CLAY_IDI("CineKeyDel", i), "x", hovCineKey[i][4], "Delete this key", false, !cineActive()))
+                            if (btnH(CLAY_IDI("CineKeyDel", i), "x", hovCineKey[i][4], "Delete keyframe", false, !cineActive()))
                                 del = i;
                         }
                     }
@@ -9274,7 +9274,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                 row(1, [&]()
                     {
                     const bool mismatch = cineKeyFollowMismatch(why);
-                    if (btn(5, "+ Key at view", mismatch ? why.c_str() : "Add the current view as a key, the gap on the right after the last key",
+                    if (btn(5, "+ Key at view", mismatch ? why.c_str() : "Append current view as a new keyframe after the specified gap",
                             false, !mismatch && !cineActive()))
                     {
                         CineKey n = cineCurrentPose();
@@ -9292,10 +9292,10 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
 
                 cineSimRateUi_ = (float)S.simRate;
                 if (slider(0, "Sim time rate (x)", cineSimRateUi_, 0.0f, 600.0f, 1.0f, "%.0f",
-                           "How fast sim time runs during the shot (keys with their own sim time override it)"))
+                           "Simulation time rate during this shot (overridden by keyframe timestamps)"))
                     S.simRate = cineSimRateUi_;
                 cineEaseUi_ = (float)S.ease;
-                if (slider(5, "Ease in / out", cineEaseUi_, 0.0f, 1.0f, 0.05f, "%.2f", "0 = constant speed, 1 = the shot starts and stops gently"))
+                if (slider(5, "Ease in / out", cineEaseUi_, 0.0f, 1.0f, 0.05f, "%.2f", "Easing factor (0 = constant speed, 1 = smooth ease in/out)"))
                     S.ease = cineEaseUi_;
 
                 // ── Playback ───────────────────────────────────────────────────────────────────────
@@ -9304,9 +9304,9 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                     {
                     if (btn(8, "Play shot", "Play this shot", cineRun_ == CineRun::Play && cinePlayOneShot_))
                         cineStart(CineRun::Play, true);
-                    if (btn(7, "Play all", "Play every shot in order", cineRun_ == CineRun::Play && !cinePlayOneShot_))
+                    if (btn(7, "Play all", "Play all shots in sequence", cineRun_ == CineRun::Play && !cinePlayOneShot_))
                         cineStart(CineRun::Play, false);
-                    if (btn(9, "Stop", "Stop playback or the export", false, cineActive()))
+                    if (btn(9, "Stop", "Stop playback or export", false, cineActive()))
                         cineStop("Stopped");
                     if (btn(10, cineLoop_ ? "Loop on" : "Loop off", "Loop playback", cineLoop_))
                         cineLoop_ = !cineLoop_; });
@@ -9315,9 +9315,9 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                 section(3, "EXPORT  (frames to screenshots/cinematics/)");
                 slider(2, "Frames per second", cineExportFps_, 12.0f, 60.0f, 6.0f, "%.0f");
                 slider(3, "HQ resolution (x window)", photoScaleSetting, 1.0f, 4.0f, 1.0f, "%.0f",
-                       "Each HQ frame is rendered at this multiple of the window size (2 = 4x the pixels)");
+                       "HQ resolution multiplier relative to window size (2 = 4x pixels)");
                 slider(4, "HQ settle frames", photoSettleFrames, 4.0f, 240.0f, 4.0f, "%.0f",
-                       "Frames rendered at each pose before it is saved, so clouds and anti-aliasing converge");
+                       "Accumulation frames rendered per pose for cloud and TAA convergence");
                 slider(6, "Motion blur (subframes)", cineBlurSubs_, 1.0f, 16.0f, 1.0f, "%.0f");
                 {
                     static char estBuf[200];
@@ -9331,19 +9331,19 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                 }
                 row(3, [&]()
                     {
-                    if (btn(11, "Export preview", "Every frame as rendered in motion, at the fps above (fast)",
+                    if (btn(11, "Export preview", "Export real-time preview frames at the selected FPS (fast)",
                             cineRun_ == CineRun::ExportPreview && !cineVideoExport_, !cineActive()))
                     {
                         cineVideoExport_ = false;
                         cineStart(CineRun::ExportPreview, false);
                     }
-                    if (btn(13, "Export video", "The preview as one .mp4 (H.264, no motion blur), at the fps above",
+                    if (btn(13, "Export video", "Export preview as an H.264 .mp4 video (no motion blur)",
                             cineRun_ == CineRun::ExportPreview && cineVideoExport_, !cineActive() && !video_.busy()))
                     {
                         cineVideoExport_ = true;
                         cineStart(CineRun::ExportPreview, false);
                     }
-                    if (btn(12, "Export HQ", "Every frame a settled HQ photo (slow: see the estimate above). The window shows its progress; Esc stops",
+                    if (btn(12, "Export HQ", "Export each frame as a settled HQ render (slow; see estimate above). Press Esc to cancel",
                             cineRun_ == CineRun::ExportHQ, !cineActive()))
                         cineStart(CineRun::ExportHQ, false); });
 
@@ -9368,7 +9368,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                         {
                             text(fileLab[f], current ? Pal::textPrimary : Pal::textDim, 11);
                         }
-                        if (btnH(CLAY_IDI("CineFileLoad", f), "Load", hovCineFile[f][0], "Load this cinematic (unsaved changes to the open one are lost)",
+                        if (btnH(CLAY_IDI("CineFileLoad", f), "Load", hovCineFile[f][0], "Load cinematic (discards unsaved changes)",
                                  false, !cineActive()))
                         {
                             std::string err;
@@ -9377,7 +9377,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                         }
                         const bool armed = cineDeleteArmed_ == cineFiles_[f];
                         if (btnH(CLAY_IDI("CineFileDel", f), armed ? "Confirm" : "Delete", hovCineFile[f][1],
-                                 armed ? "Click again to delete the file" : "Delete this file (asks once more)", armed, !cineActive()))
+                                 armed ? "Click again to delete file" : "Delete file (requires confirmation)", armed, !cineActive()))
                         {
                             if (!armed)
                                 cineDeleteArmed_ = cineFiles_[f];
@@ -9409,7 +9409,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                 }
                 row(4, [&]()
                     {
-                    if (btn(15, "Refresh list", "List the saved cinematics again"))
+                    if (btn(15, "Refresh list", "Refresh saved cinematics list"))
                         cineRefreshFiles(); });
             }
             ui.scrollbar(CLAY_ID("CineBody"));
