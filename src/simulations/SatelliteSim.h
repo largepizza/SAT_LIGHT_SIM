@@ -7568,7 +7568,6 @@ private:
     float cv2CuWisps = 0.21f;              // "Cumulus wisps": erosion concentrated at the cloud's edge (frayed edges, solid cores) (was 0.5, 2026-11-10 bake)
     float cv2CuShreds = 1.0f;             // "Cumulus shreds" (slot 522, 2026-12-29): small and dissolving cumulus torn by the detail noise; 0 = smooth puffs as before
     float cv2CuCluster = 1.0f;            // "Cumulus clustering" (slot 524, 2026-12-29): cumulus gathered in groups of unlike sizes; 0 = the even field as before
-    float cv2ScSheet = 1.0f;              // "Stratocumulus sheet" (slot 547): a thinner sheet of closed cells; 0 = pads and hills as before
     float cv2AsVeil = 1.0f;               // "Altostratus veil" (slot 531): altostratus as one smooth, faintly fibrous sheet; 0 = cut by the altocumulus' cloudlets as before
     // Cumulus turrets (2026-11-04, issue 20261104_181014 "General Cloud Shapes"): a 3D field of towers at 0.36-2.9 km (the storm
     // shape volume read 2x, as thick cumulus' big lobes) on every convective cloud thicker than ~250 m, stretched upward and

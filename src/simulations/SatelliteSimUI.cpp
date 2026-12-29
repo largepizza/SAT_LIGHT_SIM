@@ -7867,7 +7867,6 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldCumulusWisps), &cv2CuWisps, 0.0f, 1.0f, 0.05f, "%.2f", 294},
         {tx(Txt::SldCumulusShreds), &cv2CuShreds, 0.0f, 2.0f, 0.05f, "%.2f", 522},
         {tx(Txt::SldCumulusClustering), &cv2CuCluster, 0.0f, 1.0f, 0.05f, "%.2f", 524},
-        {tx(Txt::SldStratocumulusSheet), &cv2ScSheet, 0.0f, 1.0f, 0.05f, "%.2f", 547},
         // Cumulus turrets (2026-11-04, issue 20261104_181014): slots 476-479.
         {tx(Txt::SldCumulusTurrets), &cv2CuTurrets, 0.0f, 2.0f, 0.05f, "%.2f", 476},
         {tx(Txt::SldTurretStretch), &cv2CuTurretStretch, 0.0f, 0.8f, 0.05f, "%.2f", 477},
@@ -11092,7 +11091,6 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2CuWisps = c.value("cumulus_wisps", cv2CuWisps);
         cv2CuShreds = c.value("cumulus_shreds", cv2CuShreds);
         cv2CuCluster = c.value("cumulus_clustering", cv2CuCluster);
-        cv2ScSheet = c.value("stratocumulus_sheet", cv2ScSheet);
         cv2AsVeil = c.value("altostratus_veil", cv2AsVeil);
         cv2CuTurrets = c.value("cumulus_turrets", cv2CuTurrets);
         cv2CuTurretStretch = c.value("cumulus_turret_stretch", cv2CuTurretStretch);
@@ -12036,7 +12034,6 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"cumulus_wisps", cv2CuWisps},
         {"cumulus_shreds", cv2CuShreds},
         {"cumulus_clustering", cv2CuCluster},
-        {"stratocumulus_sheet", cv2ScSheet},
         {"altostratus_veil", cv2AsVeil},
         {"cumulus_turrets", cv2CuTurrets},
         {"cumulus_turret_stretch", cv2CuTurretStretch},

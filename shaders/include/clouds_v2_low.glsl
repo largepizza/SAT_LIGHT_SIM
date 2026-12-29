@@ -138,19 +138,7 @@ void cv2HurrAt(vec3 wdF, float ceA, float clA, out float hR, out float hW, out f
     }
 }
 #endif
-// The three terms of the field the far layer's column (cv2FarColumn) shares with cv2LowA (2026-12-29, c13).
-float cv2SheetShare(float conv, float covT)   // stratocumulus: 1 half way between the stratiform and the convective types
-{
-#ifdef SKY_LITE
-    return 0.0;
-#else
-    return 4.0 * conv * (1.0 - conv) * clamp(covT * 3.333 - 1.333, 0.0, 1.0);
-#endif
-}
-float cv2SheetField(float shC, float rim)     // closed cells: the field a little up inside a cell, down at its rim (rim: the meso volume's B)
-{                                             // (about zero-mean: at 0.8 coverage the 2D field covers ~0.9 already)
-    return shC * 0.35 * (rim - 0.8);
-}
+// The terms of the field the far layer's column (cv2FarColumn) shares with cv2LowA (2026-12-29, c13).
 // "Cumulus clustering" (pucks.z). cv2ClumpZ: where convection gathers, the cluster Perlin at 1x, 4x and 16x (64-256 / 8, 2-16,
 // 0.5-4 km octaves; spread 0.057 each), about N(0, 0.9). cv2Clump, added to a convective field fc: its cells' share shrinks towards
 // their mean and that fractal noise takes its place: groups, large clouds of several domes (the cells keep them: cellsC, capS).
@@ -284,17 +272,6 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     float   covT   = max(cov, 0.5 * covF);
     float   tropo  = cv2Tropo(wd);
     float   topMax = ty.alt.x + (ty.alt.y - ty.alt.x) * tropo;
-#ifndef SKY_LITE
-    // STRATOCUMULUS SHEET ("Stratocumulus sheet", pucks.w; 2026-12-29, c13). A stratocumulus is a sheet 200-600 m thick of closed
-    // cells a few km across, bright in the middle and thin or open at the rims. The type (span 1.3 km, half cells) at 80%
-    // coverage drew a third of the sky as separate flat pads and one tiered hill per strong cell. Its share: the type half way
-    // between stratus and cumulus, where the map is mostly covered. The span is halved; the field, the deck's thickness (deckVar)
-    // and the turrets (turW) follow below.
-    float   shC    = cv2.pucks.w * cv2SheetShare(ty.look.z, covT);
-    topMax        -= 0.5 * shC * (ty.alt.y - ty.alt.x) * tropo;
-#else
-    const float shC = 0.0;
-#endif
     // Nimbostratus: a stratiform deck where the map says it rains thickens by up to 3.5 km (its
     // base is already darkened by the precipitation loading below).
     topMax += w.b * strat * 3500.0;
@@ -398,7 +375,7 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // a thicker part hangs lower (an overcast seen from below was one flat, featureless plane).
     // Closed-cell rims (cl.b) fade out with the footprint: from orbit they read as cracked ice.
     float rimAmt  = 0.25 * (1.0 - smoothstep(0.5, 2.5, cv2Lod(fpM, cv2.anchorCell.w)));
-    float deckVar = clamp((ce.a - 0.5) * 3.0 + (cl.b - 0.5) * rimAmt * 4.0 + shC * (1.6 * ce.b - 1.2), -1.0, 1.0);
+    float deckVar = clamp((ce.a - 0.5) * 3.0 + (cl.b - 0.5) * rimAmt * 4.0, -1.0, 1.0);
     // The base (2026-11-05, vertical): the type's, + the regional spread and the condensation-level proxy (cv2BaseShift),
     // + each cumulus cell's own offset (ce.g, the cell's strength: a weak, dying cell sits a little higher), - the deck's
     // thickness variation. Kept >= 150 m over the ground and >= 400 m under the top (a thin cloud never inverts); the top
@@ -473,7 +450,7 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // spacing, all of about one size; cv2Clump gives the field to the fractal noise already read: many scraps, few large
     // clouds of several domes on one base, clear lanes. (In fieldB too: the large ones are the tall ones.)
     float clK        = cv2ClumpK(covT), clZ = cv2ClumpZ(cl.a, cl4.a, cl16.a);
-    field += cv2Clump(fieldConv, clK, clZ) * ty.look.z + cv2SheetField(shC, ce.b);
+    field += cv2Clump(fieldConv, clK, clZ) * ty.look.z;
 #ifndef SKY_LITE
     float lane       = clK * kCv2ClLane * max(kCv2ClLaneZ - clZ, 0.0) * ty.look.z * (1.0 - deep);
 #endif
@@ -744,7 +721,7 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // A deck's top, in its span: thin parts glow from below, thick parts go dark (from below an
     // overcast is seen by the light it transmits, so its thickness IS its texture).
     float zTop   = clamp(0.75 + 0.3 * deckVar, 0.4, 1.0);
-    float turW   = cv2.cu3.x * ty.look.z * (1.0 - deep) * (1.0 - 0.8 * shC);   // (recomputed here: carried from the top test it cost registers)
+    float turW   = cv2.cu3.x * ty.look.z * (1.0 - deep);   // (recomputed here: carried from the top test it cost registers)
     float gStrat = 1.2 * smoothstep(0.3, 1.0, z / zTop);
     // A deck's top is lifted by the lobes too (up to ~100 m: stratocumulus tops are lumpy, not a lens's skin).
     {
@@ -875,9 +852,7 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // The bubbles' gate: the turrets' own gate without their strength (cu3.x), so "Cumulus turrets" 0 keeps the bubbles
     // (shape2, 2026-11-05; until then the bubbles rode on tur and went with it). The old min(tur / (0.5 cu3.x), 1), but from
     // ~60 m of thickness, not ~250 m: a small cloud is where the fine bubbles matter most (they were one smooth oval).
-    // (Not on a stratocumulus sheet, shC: at a convective share of a half the gate is full, and the bubbles cut the closed deck
-    // into pads.)
-    c.bub = (1.0 - 0.85 * shC) * min(2.0 * ty.look.z * (1.0 - deep) * (1.0 - deep) * fpFade
+    c.bub = min(2.0 * ty.look.z * (1.0 - deep) * (1.0 - deep) * fpFade
                 * mix(0.5 * (1.0 + liftK) * smoothstep(60.0, 400.0, thickM), 1.0, flatK), 1.0);
     c.thk = thickM;
     // (The fine lobes' weight on deep convection is "Storm billow lobes", storms2.x: cv2FieldLow.)
@@ -1379,10 +1354,9 @@ CV2Far cv2FarColumn(CV2Pos q, float fpM)
     float fz    = ((cl.a - 0.5) * 0.5 + (cl4.a - 0.5) * 0.3 + (cl16.a - 0.5) * 0.2) / 0.035;
     float seaM  = 1.0 - smoothstep(5.0, 120.0, w.a * 8000.0);
     float zMs   = mix(fz, cv2MorphZ(wd, mpF, fpF, strat, seaM, cl.r), cv2.morph.x);
-    // (Clustering and the stratocumulus sheet as cv2LowA, 2026-12-29.)
-    float shC   = cv2.pucks.w * cv2SheetShare(ty.look.z, covT);
+    // (Clustering as cv2LowA, 2026-12-29.)
     float clK   = cv2ClumpK(covT), clZ = cv2ClumpZ(cl.a, cl4.a, cl16.a);
-    field += 0.3 * cv2.morph.y * clamp(zMs, -2.5, 2.5) + cv2Clump(fcF, clK, clZ) * ty.look.z + cv2SheetField(shC, ce.b);
+    field += 0.3 * cv2.morph.y * clamp(zMs, -2.5, 2.5) + cv2Clump(fcF, clK, clZ) * ty.look.z;
     float thr   = 1.0 - covT - cv2.farTune.y + cv2ZeroCoverLift(covT);   // review 24: "Far cloud layer coverage bias"
     float sigU = mix(0.03, 0.03 + 0.2 * smoothstep(0.0, 3.0, lodCell), ty.look.z) * max(cv2.farTune.w, 0.05);
     // WHERE THE MARCH DRAWS CLOUD (issue 20261021_173412). The march does not draw cloud wherever the field passes the
@@ -1472,7 +1446,7 @@ CV2Far cv2FarColumn(CV2Pos q, float fpM)
     r.covE  = covT;
     float tropo  = cv2Tropo(wd);
     float lift   = cv2Ground(q.dirE) * mix(0.6, 0.9, ty.look.z);
-    float topMax = ty.alt.x + (ty.alt.y - ty.alt.x) * tropo * (1.0 - 0.5 * shC) + w.b * strat * 3500.0;
+    float topMax = ty.alt.x + (ty.alt.y - ty.alt.x) * tropo + w.b * strat * 3500.0;
     vec2  bSh    = cv2BaseShift(ty, cl.a, w, cov, covF, cv2Ground(q.dirE), q.dirE);   // as cv2LowA (vertical, 2026-11-05)
     r.top   = topMax + lift + cv2BaseTopShift(bSh);
     r.base  = clamp(ty.alt.x + lift + bSh.x + bSh.y, lift + 150.0, max(r.top - 400.0, lift + 150.0));
