@@ -3047,9 +3047,9 @@ private:
     // The one place the selection panel's and the out-of-view chip's action buttons are drawn: the icon
     // alone, tooltip = the button's name. `id` must be unique among the buttons drawn this frame (the
     // panel and the chip each pass their own); `name` must outlive the frame (Clay stores the pointer
-    // for the tooltip) — all callers pass a literal.
+    // for the tooltip) — all callers pass a literal. `tipText` replaces the name in the tooltip.
     bool buildSelActionButton(const UIInput &inp, UIRenderer &ui, int id, const char *name, int iconIdx,
-                              bool on, bool &hov);
+                              bool on, bool &hov, const char *tipText = nullptr);
 
     // ── Phase 4: satellite mesh renderer + model viewer (.plans/SAT_RENDERER_PHASE4.md) ──────────
     // "VIEW" on a constellation row (or "Info" on a selected satellite — it was "View model" until the
@@ -3498,14 +3498,16 @@ private:
     // frame, so it stays centred as it crosses the sky, while the observer stays where it is (WASD
     // still walks) and the wheel's FOV zoom still works — follow mode is the opposite bargain, it
     // moves the observer to the satellite. buildUI swallows look input while the lock is on, since
-    // nothing may fight the aim; the `camera` command, a deselect, a planet selection, follow mode and
-    // the info window's Go to all release it. Tracking a satellite that has gone below the horizon
+    // nothing may fight the aim; the `camera` command, a deselect, a planet selection, starting or leaving
+    // Go to all release it. Tracking a satellite that has gone below the horizon
     // keeps working on purpose (the aim just goes behind the Earth) instead of silently dropping.
+    // During Go to it holds a selection OTHER than the ridden object (rideSelectionIsOther): followAimLock is off then.
     bool trackActive = false;
     bool hovSelTrackBtn = false;
     void startTrack();
     void stopTrack();
     void updateTrack();
+    bool rideSelectionIsOther() const; // riding, and something else Track can aim at is selected
     // Point the camera at an az/el in the observer's local ENU (camAimAzEl); the harness's `camera az=` / `look` /
     // `track` commands go through it as well. An aim levels the horizon; keepRoll (the per-frame re-aims: Track,
     // inertial) turns the camera onto the new direction the shortest way instead, keeping its roll.
@@ -13333,7 +13335,8 @@ private:
     // 3 (2026-11-14): Z / C roll; Reset Elevation Z -> X, Toggle Cursor off C. 4 (2026-11-16): Tab toggles the FPS
     // mode (Toggle Cursor), Toggle UI moves to U (a saved default Tab on Toggle UI migrates; see loadSettings).
     static constexpr int kKeyLayoutVersion = 4;
-    void trackToggle();          // Track (key T, the panel's button); during Go to it is the aim lock
+    void trackToggle();          // Track (key T, every Track / aim button); during Go to: the selection <-> the ridden object
+    const char *rideAimTip() const; // the tooltip of those buttons during Go to (nullptr otherwise)
     bool trackShownOn() const;   // the Track button lit
     bool selectionKeyAction(int bindIdx); // KB_INFO / KB_TRACK / KB_FOLLOW_STAY on the selection; false = nothing to do
     int padFocus = 0;               // 0 Info, 1 Go to, 2 Trace pass, 3 Track

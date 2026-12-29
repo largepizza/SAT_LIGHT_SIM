@@ -549,6 +549,11 @@ other agents). After the change the fingerprint above is also what Potato shows 
     event. It used to join the running build on the main thread (171 ms for the second of two clicks, now 0). Same
     world: `kessler state` counts identical to the joining build (two breakups before the CME, counts at day 9).
     `restart_queued` in `kessler state`.
+  - **The clock turns forward** (`infoExplodeNow`, 2026-12-28, issue_20261221_194700): a breakup is at the current
+    time, so with the clock in reverse the next frame lay before it and the satellite was whole again. An Explode
+    that succeeds in reverse sets `timeDir` to +1 at the same speed (paused stays paused) and the toast says so; both
+    UI routes (the button, the warning's Yes, after it gives the clock back) end there. The player reversing or
+    setting the time back before the breakup afterwards still undoes it. Harness `kessler breakup` leaves the clock.
   - **Time keeps running**: sim time may lead the frontier by ~2 s of the current warp (at most one step) before it
     holds (SatelliteSim.cpp; the banner only while actually held): events published a moment late appear then.
 - **Cache and the shipped prebake** (2026-10-28): the engine's events + frontier in `<user data>/kessler/suns_fury_<hash>.pak`

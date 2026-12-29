@@ -237,6 +237,7 @@ void SatelliteSim::cineApplyAt(double t, bool force)
             }
             followOffset = off;
             followDefaultSideOffset = false;
+            stopTrack(); // (the key's own framing, as harnessApplyCam)
             followAimLock = !k.hasView;
             camera.fovYDeg = glm::clamp(viewFov((float)k.fov), SkyCamera::kMinFovDeg, SkyCamera::kMaxFovDeg);
             updatePositions((double)simDayJ2000 * 86400.0 + simSecInDay, 0.0f);

@@ -2909,8 +2909,15 @@ void SatelliteSim::infoExplodeNow(int sat, uint8_t kind)
     kUiMsg[0] = '\0';
     kesslerBreakupFromUi(sat, kind); // writes kUiMsg: "<what>: <satellite>" or "Not now: <why>"
     const bool failed = !kUiMsg[0] || strncmp(kUiMsg, "Not now", 7) == 0 || strncmp(kUiMsg, "No ", 3) == 0;
-    snprintf(screenshotToastText, sizeof(screenshotToastText), "%s", kUiMsg[0] ? kUiMsg : "Breakup refused");
-    screenshotToastTimer = failed ? 5.0f : 3.0f;
+    // The world is a pure function of the time: with the clock in reverse the next frame lies before the breakup and
+    // the satellite was whole again (2026-12-28, issue_20261221_194700). So the clock turns forward, at the same speed.
+    // Reversed or set back by hand afterwards, time still undoes the breakup.
+    const bool turned = !failed && timeDir < 0.0f;
+    if (turned)
+        timeDir = 1.0f;
+    snprintf(screenshotToastText, sizeof(screenshotToastText), turned ? tx(Txt::FmtTimeSetForward) : "%s",
+             kUiMsg[0] ? kUiMsg : "Breakup refused");
+    screenshotToastTimer = failed || turned ? 5.0f : 3.0f;
     screenshotToastWarn = failed;
     Log::line(std::string("info window breakup: ") + screenshotToastText);
 }
@@ -3144,16 +3151,21 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                                           startFollow(viewerSatIndex, true);
                                       }
                                   }
-                                  const bool tracking = trackActive && isSelected;
-                                  if (uiButton(inp, ui, "InfoActBtn", 2, tx(Txt::BtnTrack), tx(Txt::TipKeepTheCameraOnItAs),
-                                               tracking, actOk, true))
+                                  // (as T does, during Go to too: trackToggle)
+                                  const bool tracking = isSelected && trackShownOn();
+                                  const char *trackTip = !followActive                 ? tx(Txt::TipKeepTheCameraOnItAs)
+                                                         : isFollowing(viewerSatIndex) ? tx(Txt::TipAim)
+                                                         : tracking                    ? tx(Txt::TipAimRidden)
+                                                                                       : tx(Txt::TipAimSelection);
+                                  if (uiButton(inp, ui, "InfoActBtn", 2, tx(Txt::BtnTrack), trackTip, tracking, actOk, true))
                                   {
                                       if (tracking)
-                                          stopTrack();
+                                          trackToggle();
                                       else
                                       {
                                           selectSatellite(viewerSatIndex);
-                                          startTrack();
+                                          if (!trackShownOn())
+                                              trackToggle();
                                       }
                                   }
                                   // The lobe explorer (2026-12-01, SatelliteSimLobeExplorer.cpp): this satellite's
@@ -3588,7 +3600,7 @@ bool SatelliteSim::viewTitleIconsHovered(int winId) const
 // icon buttons included; a button that needs a sentence to explain itself is mislabeled.
 // Returns true when clicked this frame.
 bool SatelliteSim::buildSelActionButton(const UIInput &inp, UIRenderer &ui, int id, const char *name, int iconIdx,
-                                        bool on, bool &hov)
+                                        bool on, bool &hov, const char *tipText)
 {
     bool clicked = false;
     // FPS mode: the screen centre is the pointer of the popup by the satellite (ids 4-7), and of nothing else: its
@@ -3633,7 +3645,8 @@ bool SatelliteSim::buildSelActionButton(const UIInput &inp, UIRenderer &ui, int 
         }
         // The tooltip is the button's name and its key (2026-10-28): I Info, G Go to, T Track.
         const int kb = (id % 4) == 0 ? (int)KB_INFO : (id % 4) == 1 ? (int)KB_FOLLOW_STAY : (id % 4) == 3 ? (int)KB_TRACK : -1;
-        const char *tip = (kb >= 0 && keybindings[kb].key >= 0) ? uiKitStr("%s (%s)", name, keyDisplayName(keybindings[kb].key)) : name;
+        const char *what = tipText ? tipText : name;
+        const char *tip = (kb >= 0 && keybindings[kb].key >= 0) ? uiKitStr("%s (%s)", what, keyDisplayName(keybindings[kb].key)) : what;
         ui.tooltip(fpsInp, n, tip, fs(11));
         CLAY(CLAY_SIDI(CLAY_STRING("SelActIcon"), id),
              {.layout = {.sizing = {CLAY_SIZING_FIXED(isz), CLAY_SIZING_FIXED(isz)}},
@@ -3837,9 +3850,9 @@ void SatelliteSim::buildFollowHud(const UIInput &inp, UIRenderer &ui)
         CLAY_TEXT(ls, CLAY_TEXT_CONFIG({.textColor = Pal::textPrimary, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_NONE}));
         Clay_String ds{false, (int32_t)strlen(distBuf), distBuf};
         CLAY_TEXT(ds, CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(11), .wrapMode = CLAY_TEXT_WRAP_NONE}));
-        if (chipButton("FollowAimBtn", followAimLock ? tx(Txt::BtnAimLocked) : tx(Txt::BtnAimFree), hovFollowAim,
-                       uiKitStr("%s (%s)", tx(Txt::TipAim), keyDisplayName(keybindings[KB_TRACK].key))))
-            followAimLock = !followAimLock;
+        if (chipButton("FollowAimBtn", trackActive ? tx(Txt::BtnAimSelection) : followAimLock ? tx(Txt::BtnAimLocked) : tx(Txt::BtnAimFree),
+                       hovFollowAim, uiKitStr("%s (%s)", rideAimTip(), keyDisplayName(keybindings[KB_TRACK].key))))
+            trackToggle();
         static char stayTip[96];
         snprintf(stayTip, sizeof(stayTip), tx(Txt::FmtTipStayHere),
                  keyDisplayName(keybindings[KB_FOLLOW_STAY].key));
@@ -3918,13 +3931,15 @@ void SatelliteSim::buildTraceButton(const UIInput &inp, UIRenderer &ui, int idx)
 // Go to, which moves it) and the wheel still zooms. A toggle: the button stays lit while the lock is
 // on, and clicking it again looks away. Any satellite works (no geometry model needed) — what is
 // tracked is the satellite itself, and the reticle + the out-of-view chip say where it is. The lock is
-// released by the `camera` command, by deselecting, by selecting a planet and by follow mode.
+// released by the `camera` command, by deselecting, by selecting a planet and by starting or leaving Go to. During a
+// ride with another object it aims from there (trackToggle); the tooltip says so.
 void SatelliteSim::buildTrackButton(const UIInput &inp, UIRenderer &ui, int idx)
 {
     const bool baseSel = selectedSatIndex < 0 && (selectedMoonBase >= 0 || selectedMoon); // a Moon-base glint (2026-10-28), the Moon (2026-12-15)
     if (!baseSel && (selectedSatIndex < 0 || selectedSatIndex >= (int)satOrbits.size()))
         return;
-    if (buildSelActionButton(inp, ui, idx * 4 + 3, tx(Txt::BtnTrack), kIconTrack, trackShownOn(), hovSelTrackBtn))
+    if (buildSelActionButton(inp, ui, idx * 4 + 3, tx(Txt::BtnTrack), kIconTrack, trackShownOn(), hovSelTrackBtn,
+                             rideSelectionIsOther() ? rideAimTip() : nullptr))
         trackToggle();
 }
 
