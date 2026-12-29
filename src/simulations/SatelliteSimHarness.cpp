@@ -1209,6 +1209,7 @@ SAT_SELDOM json SatelliteSim::harnessStateJson()
         w["env_entries"] = stormStats.envEntries;
         w["env_truncated"] = stormStats.envTruncated;
         w["env_lost"] = stormStats.envLost;
+        w["volumes"] = stormVolJson();   // (SatelliteSimStormVol.cpp: model, cells, what the atlas still waits for)
         w["shields"] = stormStats.shields;
         w["shield_bins"] = stormStats.shieldBins;
         w["shield_entries"] = stormStats.shieldEntries;

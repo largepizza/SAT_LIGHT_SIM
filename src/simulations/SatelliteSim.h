@@ -2181,7 +2181,7 @@ struct GpuCloudParams
                              // coefficient directly, since per-sample density `d` is clamped to
                              // [0,1] before extinction is derived, so the `density` slider alone
                              // has a hard ceiling on achievable opacity. Default 1.0.
-    float cityLightBlurLod;  // repurposed from pad15 — see cloud_params.glsl. Mip LOD blend
+    float cityLightDetail;   // "Fine city lights" 0 / 1 (2026-12-29; the slot was cityLightBlurLod's). cloud_params.glsl.
                              // target for earthNightTex/cityNightDetailTex under cloud, at full
                              // local cloud opacity. Default 3.0; 0 disables the blur.
     // Atmospheric scattering strength gains — see cloud_params.glsl for the full rationale.
@@ -2453,6 +2453,7 @@ static_assert(offsetof(GpuCloudParams, skyLodScreenH) == 68 && offsetof(GpuCloud
                   offsetof(GpuCloudParams, moonPole) == 12224 && offsetof(GpuCloudParams, moonPrime) == 12240 && offsetof(GpuCloudParams, mwLook) == 12256 && offsetof(GpuCloudParams, mwLook2) == 12272,
               "sat_sky_phone.frag CloudParamsPhone offsets");
 static_assert(offsetof(GpuCloudParams, surgeInfo) == 11168, "sat_sky_minimal.frag CloudParamsSun.surgeInfo offset");
+static_assert(offsetof(GpuCloudParams, cityLampTint) == 12528, "sat_sky_phone.frag CloudParamsPhone.cityLampTint offset");
 
 // ── Push constants for sat_orbit.comp ────────────────────────────────────────
 // Offsets verified against the push_constant block in sat_orbit.comp.
@@ -8054,7 +8055,11 @@ private:
     static constexpr VkDeviceSize kDustHeadOffset = kCyclonesOffset + sizeof(GpuStormCyclone) * kCycloneMax;
     static constexpr VkDeviceSize kDustFrameOffset = kDustHeadOffset + 16;
     static constexpr VkDeviceSize kDustGridOffset = kDustFrameOffset + 64;
-    static constexpr VkDeviceSize kStormEnvTableOffset = kDustGridOffset + 4ull * kDustGridN * kDustGridN;
+    // The towers' RECORDINGS (clouds_v2.storm_model 1, = cv2_storms.glsl CV2Cell; SatelliteSimStormVol.cpp), by tower index.
+    struct GpuStormCell { glm::vec4 o, e, z, a, az, b, n, r, n2, r2, l; };
+    static_assert(sizeof(GpuStormCell) == 176, "GpuStormCell == cv2_storms.glsl's CV2Cell");
+    static constexpr VkDeviceSize kStormCellsOffset = kDustGridOffset + 4ull * kDustGridN * kDustGridN;
+    static constexpr VkDeviceSize kStormEnvTableOffset = kStormCellsOffset + sizeof(GpuStormCell) * kStormMaxTowers;
     static constexpr VkDeviceSize kStormEnvListOffset = kStormEnvTableOffset + 8ull * kStormEnvTableSize;
     // The envelope index's own copy of the towers, a.xyz where the low cloud's weather lookup sees each (the flowed map,
     // cv2FlowDisp): the bake stamps there (buildStormEnvIndex).
@@ -8498,6 +8503,27 @@ private:
     void createStormBuffer(VulkanContext &ctx);
     void destroyStormBuffer(VkDevice device);
     void updateStorms();                         // per frame, before the clouds are recorded
+    // The recorded storms (SatelliteSimStormVol.cpp): the library, its atlases and the cells drawn from them.
+    struct StormVol;
+    std::shared_ptr<StormVol> stormVol_;   // (shared: its type is that file's)
+    float stormModel = 1.0f;                     // clouds_v2.storm_model: 1 recorded storms, 0 the towers' and shields' own shapes
+    double stormVolLastT_ = 0.0, stormVolStep_ = 0.0;
+    glm::dvec3 stormCellEye_{0.0};        // the eye (map frame) and the reach the cells' list was made for
+    double stormCellFar_ = 0.0;
+    bool   stormVolMoved_ = false;        // a storm in sight came into the picture or changed its voxel size otherwise than by time (the clipmap)
+    void createStormVol(VulkanContext &ctx);
+    void destroyStormVol(VkDevice dev);
+    bool stormVolReady() const;
+    uint32_t stormModelNow() const, stormSpecWanted() const;
+    float stormTowerRadiusKm() const, stormCumulusReachKm() const, stormCumulusTopKm() const;
+    VkDescriptorImageInfo stormVolInfo(int which) const;
+    void stormVolStream(VulkanContext &ctx, VkCommandBuffer cmd, bool block);
+    void stormVolCells();
+    void stormVolWait(VulkanContext &ctx);
+    void stormCellRules(wx::CellRules &r) const;
+    bool stormCellState(const wx::Tower &T, float &vig, float &reachM, float &trunkM) const;
+    float stormCellReach(int rec, size_t k, float across) const;
+    nlohmann::json stormVolJson() const;
     void buildStormEnvIndex();                   // on a frame the weather bake runs (its storm cloud field)
     // (2026-10-27, weather perf pass 2) The envelope index is built on a worker (stormEnvJob), its own threads, not the
     // storm pool (the main thread uses that later in the frame), and joined before the frame's uploads
@@ -10259,6 +10285,12 @@ private:
     float citySpriteGround = 1.0f;      // the ground glitter's share kept where the sprites carry the light (was 0.98, 2026-12-22 bake)
     float cityTwinkleRate = 4.0f;        // glitter + sprite scintillation rate (1 = 0.5-1.2 rad/s)
     float citySpriteStartFootM = 8.3f;  // sprites begin where a pixel spans this much ground (m): far only (was 10, 2026-12-22 bake)
+    // "City lamp colour" (2026-12-29, issue_20261228_210457; clouds.city_lamp_colour): 0 = the amber look, 1 = the lamps 2040 will
+    // have, nearly all white LEDs (city_lamps.glsl cityLedShare). Ground, far lights, dome, clouds and photo mode together.
+    float cityLampColour = 0.0f;
+    // "Fine city lights" (the same issue; clouds.city_light_detail): from afar finer points that split as the view zooms in, most
+    // of a town's light along its real streets, and a brightness that does not change with the zoom (sat_sky.frag cityGlitterFine).
+    bool cityLightDetail = true;
     // City light LOD (review 13, Night lights tab): the ground footprint (m per pixel) where each layer ends.
     float cityPostsFootM = 27.0f;        // lamp posts and their pools
     float cityGridFootM = 310.0f;        // the street grid (past it: the glitter alone) (was 400, 2026-12-22 bake)
@@ -10307,7 +10339,7 @@ private:
     // knob is still live if it's ever needed.
     float cloudOpacityScale = 0.46f;
     // (cityLightBlurLod, the city lights' blur under cloud, was removed 2026-10-06: from orbit it drew every
-    // city under thin cloud as a ~1000-km grey blob. GpuCloudParams::cityLightBlurLod is unread, written 0.)
+    // city under thin cloud as a ~1000-km grey blob. Its GpuCloudParams slot is cityLightDetail since 2026-12-29.)
     // Atmospheric scattering strength gains (see GpuCloudParams::atmosRayleighGain/atmosMieGain
     // and common.glsl's BETA_R_BASE/BETA_M_BASE) — 1.0 reproduces the original hardcoded physical
     // constants exactly. Rayleigh gain controls how much red/orange the sky and horizon clouds
@@ -11727,6 +11759,7 @@ private:
     // sprites draw their lamps from it (CitySpritePC::lampMix), so their mean is the dome's mix (city_lamps.glsl).
     glm::vec2 cityLampMix() const;
     mutable glm::vec2 cityGlowCell_ = glm::vec2(1e9f);
+    mutable float cityGlowReal_ = -1.0f; // the cityLampColour the cached colours were made with
     mutable glm::vec3 cityGlowTint_ = glm::vec3(1.0f);
     mutable glm::vec3 cityLampTint_ = glm::vec3(1.0f);
     mutable glm::vec2 cityLampMix_ = glm::vec2(0.7f, 0.3f);

@@ -698,6 +698,9 @@ layout(set = 0, binding = 29, rgba16f) uniform readonly image2D cloudFarImg;
 #endif
 
 const float kStShareFar    = 0.25;     // of a far city's light, what lies along its real streets (the rest stands in points)
+const float kStShareFine   = 0.6;      // ... with "Fine city lights", in a town
+const float kStPointsFine  = 0.75;     // of that, what stands in points along the streets,
+const float kStPointsMain  = 0.25;     // and along a street three times brighter than the place's mean (main roads read as lines)
 const float kCityDistrictM = 2048.0;   // the anchor cell (world-fixed, exact); districts are two of them
 // Street lighting is lamp posts, not glowing streets (the user, 2026-09-29): each post lights a pool on
 // the road (kCityPoolM) with a small bright head (kCityHeadM, kCityHeadShare of its light); posts every
@@ -804,11 +807,11 @@ float cityRoadLight(vec2 uv, vec3 pC, float foot) {
 // style (set by cityLightPattern / cityLightFar before any lamp is drawn; 2026-09-30 regional styles).
 float gCityCool = 0.3;
 float gCitySign = 1.0;
-// ledP is the style's LED share; the light's is kCityLedShare x it (city_lamps.glsl), at the style's mean luminance.
+// ledP is the style's LED share; the light's is cityLedShare of it (city_lamps.glsl), at the style's mean luminance.
 vec3 cityLampColor(float h, float ledP) {
     float wS = 0.85 * (1.0 - gCityCool);
     float k  = cityLedHold(ledP, wS, kLampLum);
-    float l  = ledP * kCityLedShare;
+    float l  = cityLedShare(ledP);
     if (h < 1.0 - l) return kLampSodium * k;
     float t = (h - (1.0 - l)) / max(l, 1e-3);
     return (t < wS ? kLampLedW : (t < 0.85 ? kLampLedC : kLampHalide)) * k;
@@ -822,7 +825,7 @@ vec3 cityLampMean(float ledP) {
 // The lamps of a neighbourhood: h in [0, 1] as in cityLampColor, sodium and LED parted by a street's width, not a line.
 vec3 cityLampZone(float h, float ledP) {
     float wS = 0.85 * (1.0 - gCityCool);
-    float l  = ledP * kCityLedShare;
+    float l  = cityLedShare(ledP);
     return mix(kLampSodium, mix(kLampLedC, kLampLedW, wS / 0.85), smoothstep(-0.03, 0.03, h - (1.0 - l))) * cityLedHold(ledP, wS, kLampLum);
 }
 
@@ -1222,6 +1225,13 @@ const float kGlitAMax = 4.0;   // the most a glitter point is stretched along th
 // screen at grazing angles — the "gigantic yellow blobs" of distant towns (user review 2, snapshot 3).
 vec3  gCityViewE  = vec3(0.0, 0.0, 1.0);
 float gCityFootX  = 1e9;
+// The share of a city's light that is drawn (it is mostly dark between its lamps close up) went by the PIXEL's footprint, so zooming out from
+// 7 to 120 degrees at 400 km made every city 3.7 times brighter. With "Fine city lights" it goes by the footprint a pixel of a
+// kCityRefPix view would have there: by the distance alone. gCityRefK = that over the pixel's (1 = the old rule).
+const float kCityRefPix = 1.131e-3;   // rad: 70 degrees (the start view) over 1080 lines
+float gCityRefK   = 1.0;
+float gCityRefMax = 1e9;              // from orbit, at most what it is 1.5 heights away: or the towns at a wide view's rim outshine those below 5 times
+float cityLitShare(float foot) { return mix(0.12, 1.0, smoothstep(0.1 * cloud.cityLod.w, 0.875 * cloud.cityLod.w, min(foot * gCityRefK, gCityRefMax))); }
 vec3  gDirTaa0    = vec3(0.0, 0.0, 1.0);   // the unjittered view ray (ENU), SKY_TAA: the city pattern's point
 // Rooftop PV (2026-10-03): where a solar park's outline overlaps a city, its panels go on the city's
 // roofs instead of in ground rows. The caller sets gCityPvK (the park's rooftop density at the pixel,
@@ -1337,6 +1347,111 @@ vec3 cityGlitterLevel(vec2 p2, ivec2 dAnc, int f, int k, float foot, float footA
     return e / kGlitP;
 }
 
+#ifndef SKY_LITE
+// ── Fine city lights (2026-12-29, issue_20261228_210457; cloud.cityLightDetail) ──────────────────────────────────────────
+// From afar cityGlitterLevel's points were 3-4 pixels wide, one to 4 x 4 footprints, half of them white and half yellow, and every
+// octave of a zoom changed them all for others. Here the light is shared out down a tree: a cell of 8 m x 2^K hands ALL its light to its
+// four quarters in uneven shares (cityShares), each of them to its own four, and so on. A level's point is therefore exactly the sum of
+// the finer level's, and it stands where its brightest quarter's stands (two steps down, slid over the octave: s2), so a zoom splits a
+// point into itself and three fainter ones, and nothing is exchanged. The points are finer (~2 footprints apart, 0.42 footprint sigma)
+// and no light is lost: the window's cut is given back (cityGlitterLevel lost 15-25 % by it, with the zoom's octave).
+// In a thin place the shares are more uneven and reach further up the tree: clusters with dark between them, as towns are.
+vec4 cityShares(vec3 r, float p) {   // the quarters (i + 2 j); their sum is 1
+    vec3 e = 1.0 / (1.0 + exp(-p * r));
+    return vec4((1.0 - e.x) * (1.0 - e.y), e.x * (1.0 - e.z), (1.0 - e.x) * e.y, e.x * e.z);
+}
+ivec2 cityTopQuarter(vec4 q) {
+    bool r = max(q.y, q.w) > max(q.x, q.z);
+    return ivec2(r ? 1 : 0, (r ? q.w > q.y : q.z > q.x) ? 1 : 0);
+}
+vec3 cityCellRand(ivec2 id, int K, int f) { return tdRand3(ivec3(id, 6131 + 17 * K + f)); }
+vec2 cityCellJitter(vec3 r) { return 0.32 * (fract((r.xy * 0.5 + 0.5) * vec2(61.7, 47.3)) - 0.5); }
+
+// foot = the input pixel's footprint, footA along the view, footOut = the output pixel's. Mean 1, as cityGlitter's.
+vec3 cityGlitterFine(vec2 p2, ivec2 dAnc, int f, float foot, float footA, float footOut, float ledP, float sd) {
+    float footL = foot * max(1.0, footA / (foot * 2.5));               // (the stretch before the level coarsens)
+    float lvl  = clamp(log2(max(footL * mix(4.0, 2.2, smoothstep(5.0, 30.0, footL)), 8.0) / 8.0), 0.0, 11.99);
+    int   k0   = int(lvl), K = k0 + 1;                                  // the quarters' level and their parent's
+    float fr   = lvl - float(k0);
+    float t    = 1.0 - smoothstep(0.0, 1.0, fr), s2 = 1.0 - fr;
+    // x = the place in the parent's cells, base + floor(x) its number (world-fixed: past 4096 m, whole district anchors).
+    float C  = 8.0 * float(1 << K);
+    int   sh = max(K - 9, 0);
+    ivec2 dB = dAnc >> sh, base = K <= 9 ? dAnc * (512 >> K) : dB;
+    vec2  x  = p2 / C + vec2(dAnc - (dB << sh)) / float(1 << sh);
+    vec2  xi = floor(x);
+    ivec2 fax = tdFaceAxes(f);
+    vec2  v2  = vec2(gCityViewE[fax.x], gCityViewE[fax.y]);
+    float lv2 = length(v2);
+    vec2  vA  = lv2 > 1e-3 ? v2 / lv2 : vec2(1.0, 0.0);
+    float fA2  = max(foot, footA * clamp(lv2, 0.5, 1.0));               // (cityGlitterLevel's ellipse)
+    float sgA  = sqrt(kGlitSrc2 + 0.1764 * fA2 * fA2) / C;
+    float sgA0 = sqrt(kGlitSrc2 + 0.1764 * footL * footL) / C;
+    float fX   = min(gCityFootX, foot);
+    float sgX  = sqrt(kGlitSrc2 + 0.1764 * fX * fX) / C;
+    float ia2  = (sgA0 * sgA0) / (sgA * sgA);
+    float qA   = vA.x * vA.x * ia2 + vA.y * vA.y;
+    float qB   = vA.x * vA.y * (ia2 - 1.0);
+    float qC   = vA.y * vA.y * ia2 + vA.x * vA.x;
+    // The window: 0.55 of a parent's cell, less where the point is small in it (3.3 sigma hold all but 0.4 % of it).
+    float wR2  = min(0.3025, 10.9 * sgA0 * max(sgA0, sgX)), wK = 0.3025 / wR2;
+    float ex   = sqrt(wR2 * qC / ia2);
+    float rjR  = (sqrt(wR2) + 0.27) * (sqrt(wR2) + 0.27);
+    // What the window leaves of a point (a fit to its integral, within 0.002), given back.
+    float gN   = 0.15915494 / (sgA * sgX * (1.0 - exp(-pow(0.32238 / sqrt(sgA0 * sgX * wK), 1.96))));
+    float thin = 1.0 - sqrt(sd);
+    float p    = mix(1.8, 5.0, thin), nA = 1.0 + 3.0 * thin + fr;       // (how uneven; how many levels up)
+    float colP = 1.0 - smoothstep(4.0, 16.0, footOut);
+    float kc   = mix(1.0, 0.35, smoothstep(4.0, 40.0, footOut));        // a far point is many lamps: near their mean colour
+    float tw   = 0.2 * smoothstep(15.0, 80.0, footOut);
+    vec3  meanC = cityLampMean(ledP), e = vec3(0.0);
+    int   i0   = int(ceil(x.x - ex - 0.95)) - int(xi.x), i1 = int(floor(x.x + ex - 0.05)) - int(xi.x), nC = 0;
+    for (int oi = i0; oi <= i1; ++oi) {
+        float dx0 = x.x - (xi.x + float(oi) + 0.95), dx1 = dx0 + 0.9;
+        float dxc = clamp(0.0, dx0, dx1);
+        float hw  = sqrt(max(0.0, (wR2 - ia2 / qC * dxc * dxc) / qC));
+        float cA  = -qB / qC * dx0, cB = -qB / qC * dx1;
+        int   j0  = int(ceil(x.y - max(cA, cB) - hw - 0.95)) - int(xi.y);
+        int   j1  = int(floor(x.y - min(cA, cB) + hw - 0.05)) - int(xi.y);
+        for (int oj = j0; oj <= j1 && nC < 16; ++oj, ++nC) {
+            vec2  cell = xi + vec2(oi, oj);
+            ivec2 id   = base + ivec2(cell);
+            vec4  q    = cityShares(cityCellRand(id, K, f), p);
+            ivec2 top  = cityTopQuarter(q);
+            float W    = -1.0;                                          // (its own light, from the levels above: only once a quarter is near)
+            for (int n = 0; n < 4; ++n) {
+                ivec2 c   = ivec2(n & 1, n >> 1);
+                float A   = t * q[n] + (c == top ? 1.0 - t : 0.0);
+                if (A < 1e-4) continue;
+                vec3  h   = cityCellRand(2 * id + c, k0, f);
+                ivec2 g1  = cityTopQuarter(cityShares(h, p));
+                vec2  p1  = 0.25 + 0.5 * vec2(g1) + cityCellJitter(h);
+                vec2  d   = x - cell - 0.5 * (vec2(c) + p1);
+                vec2  dv  = vec2(dot(d, vA), dot(d, vec2(-vA.y, vA.x)));
+                if (dv.x * dv.x * ia2 + dv.y * dv.y > rjR) continue;    // (the slide moves it by 0.27 at most)
+                vec3  h2  = cityCellRand(2 * (2 * id + c) + g1, k0 - 1, f);
+                vec2  p3  = 0.5 * (vec2(g1) + 0.25 + 0.5 * vec2(cityTopQuarter(cityShares(h2, p))) + cityCellJitter(h2));
+                d   = x - cell - 0.5 * (vec2(c) + mix(p1, p3, s2));
+                dv  = vec2(dot(d, vA), dot(d, vec2(-vA.y, vA.x)));
+                float r2d = (dv.x * dv.x * ia2 + dv.y * dv.y) * wK;
+                if (r2d >= 0.3025) continue;
+                if (W < 0.0) {
+                    W = 1.0;
+                    [[dont_unroll]] for (int a = 0; a < 5 && nA > float(a); ++a) {
+                        ivec2 up = (id >> a) & 1;
+                        W *= 4.0 * cityShares(cityCellRand(id >> (a + 1), K + 1 + a, f), p * min(nA - float(a), 1.0))[up.x + 2 * up.y];
+                    }
+                }
+                float w = W * A * (1.0 + tw * sin(pc.waveTime * cloud.cityParams.x * (0.75 + 0.25 * h.y) + 3.1416 * h.z));
+                float g = exp(-0.5 * (dv.x * dv.x / (sgA * sgA) + dv.y * dv.y / (sgX * sgX))) * (1.0 - smoothstep(0.1225, 0.3025, r2d));
+                e += (w * g) * mix(meanC, cityGlitterColor(fract((h.z * 0.5 + 0.5) * 33.1), ledP, colP), kc);
+            }
+        }
+    }
+    return e * gN;
+}
+#endif
+
 // dens01 = the map's light as a fraction of a full core: it sets how many cells hold a point (a sparse
 // suburb is fewer points at the same brightness, not dimmer ones — the edges of a city stay crisp instead
 // of the map's 5-km blobs). The result is normalised to mean 1 for the caller's map multiply.
@@ -1351,6 +1466,15 @@ vec3 cityGlitter(vec2 p2, ivec2 dAnc, int f, float foot, float ledP, float dens0
     // Along the view, the footprint ellipse's long axis (cityFootN): a point is stretched to it, and the level is
     // coarsened only past kGlitAMax of stretch, which bounds the cells read along the view (~2a + 2).
     float footA = max(foot, gCityFootA * upS);
+#ifndef SKY_LITE
+    // Close up (a pixel under 5 m) the points are single lights, as they were.
+    float fine = cloud.cityLightDetail * smoothstep(5.0, 10.0, foot / upS);
+    vec3  eF   = fine > 0.0 ? cityGlitterFine(p2, dAnc, f, foot, footA, foot / upS, ledP, clamp(dens01, 0.04, 1.0)) : vec3(0.0);
+    if (fine >= 1.0) return eF;
+#else
+    const float fine = 0.0;
+    const vec3  eF   = vec3(0.0);
+#endif
     float footL = foot * max(1.0, footA / (foot * kGlitAMax));
     float lvl  = clamp(log2(max(footL * 4.0, 8.0) / 8.0), 0.0, 8.99);  // cell ~4 footprints, up to 4 km
     int   k0   = int(floor(lvl));
@@ -1361,7 +1485,7 @@ vec3 cityGlitter(vec2 p2, ivec2 dAnc, int f, float foot, float ledP, float dens0
     vec3  a    = cityGlitterLevel(p2, dAnc, f, k0, foot, footA, footL, ledP, tw, pres);
     if (fr > 0.02)
         a = mix(a, cityGlitterLevel(p2, dAnc, f, k0 + 1, foot, footA, footL, ledP, tw, pres), smoothstep(0.0, 1.0, fr));
-    return a / sd;
+    return mix(a / sd, eF, fine);
 }
 
 // The street posts of one grid (close up: all streets that exist; far: arterials only), normalised to
@@ -1467,7 +1591,7 @@ vec3 cityLightPattern(CityLayout L, vec2 uv, float foot, float nUp, out vec3 poo
     // Close up a city is mostly dark between its lights (the old detail texture averaged ~0.1 of the map
     // in cores); the mean ramps to 1 by the footprint the caller stops at (400 m: complete below a LEO
     // pixel, ~470 m, or orbit views changed).
-    e *= mix(0.12, 1.0, smoothstep(0.1 * cloud.cityLod.w, 0.875 * cloud.cityLod.w, foot));
+    e *= cityLitShare(foot);
     // No fade to the map any more: the glitter continues at every distance (cityLightFar past 400 m).
     poolM *= e * (1.0 - gCityFlat);
     return e * mix(eC, meanC, gCityFlat);
@@ -1495,6 +1619,7 @@ vec3 cityLightFar(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, float foot, float lum
     // out the terrain contour limit (cityTerrainLimit) keeps the lights off the mountains.
     float steepK = mix(0.04, 1.0, smoothstep(0.86, 0.96, nUp));
     steepK = mix(steepK, 1.0, smoothstep(400.0, 1200.0, foot));
+    if (cloud.cityLightDetail > 0.0) steepK *= cityLitShare(foot);       // (the old rule's share is 1 out here)
     return mix(cityGlitter(p2, dAnc, f, foot, ledP, lum / 0.25), cityLampMean(ledP), gCityFlat) * steepK;
 }
 
@@ -1520,10 +1645,15 @@ vec3 cityLightStreets(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, GiMap m, vec4 L, 
     float ledP = clamp(mix(0.25, 0.85, dens) + lampS.x + 0.35 * cityValue2(p2, dAnc, 4096.0, 4129 + f), 0.05, 0.95);
     vec3  meanC = cityLampMean(ledP);
     // The points: the light of the streets round each (a cell is ~4 footprints).
-    float Lp  = stLight(m, 4.0).x;
-    vec3  eG  = Lp * cityGlitter(p2, dAnc, f, foot, ledP, Lp / 0.25);
+    // Fine: 2, and most of the light of a town lies along its streets, as an astronaut's photograph has it; a thin place stays points.
+    float fine = cloud.cityLightDetail * smoothstep(5.0, 10.0, foot);
+    float Lp  = stLight(m, mix(4.0, 2.0, fine)).x;
+    vec3  gl  = max(Lp, L.x) > 5e-4 * L.y || fine <= 0.0 ? cityGlitter(p2, dAnc, f, foot, ledP, Lp / 0.25) : vec3(0.0);   // (the dark between the streets)
+    vec3  eG  = Lp * gl;
     float art = mix(cloud.cityLod2.x, kStShareFar, smoothstep(8.0, 120.0, foot));
-    vec3  eS  = L.x * meanC;
+    art = mix(art, mix(kStShareFar, kStShareFine, smoothstep(0.0, 0.125, L.y)), fine);
+    // (fine: the streets' light stands in points along them too, or a dense town whose streets the pixel cannot part is a flat field)
+    vec3  eS  = L.x * mix(meanC, gl, fine * mix(kStPointsFine, kStPointsMain, smoothstep(1.2, 3.0, L.x / max(L.y, 1e-4))));
     poolC = vec3(0.0);
     float wN;
     vec2  pN = stNearAt(m, wN);
@@ -1579,7 +1709,7 @@ vec3 cityLightStreets(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, GiMap m, vec4 L, 
         }
     }
     // Close up a city is mostly dark between its lights (cityLightPattern's ramp).
-    float e = mix(0.12, 1.0, smoothstep(0.1 * cloud.cityLod.w, 0.875 * cloud.cityLod.w, foot));
+    float e = cityLitShare(foot);
     poolC *= e * (1.0 - gCityFlat);
     return e * mix(art * eS + (1.0 - art) * eG, L.x * meanC, gCityFlat);
 }
@@ -7115,12 +7245,12 @@ void main() {
         }
 #endif
         // No blur of the city lights under cloud any more (2026-10-06). It mixed the lights toward the night
-        // map at mip ~8 (cloud.cityLightBlurLod 8.1: ~1000 km of map per texel) by the cloud's opacity in
+        // map at mip ~8 (the old cityLightBlurLod 8.1: ~1000 km of map per texel) by the cloud's opacity in
         // front, so from orbit every city under thin or broken cloud became a grey wash with the cloud's
         // outline — the "blobby" night side of the release cinematic's pull-out (user). The light that
         // really diffuses through a deck spreads over about its thickness (a few km, under one map texel),
         // and the clouds carry the cities' glow themselves (the march's city upwelling). The lights are
-        // attenuated by the cloud composite like everything behind it. cloud.cityLightBlurLod is unread.
+        // attenuated by the cloud composite like everything behind it. (Its UBO slot is cityLightDetail now.)
         // SKY_LITE (Planetarium): the night map alone at night (2026-11-22, issue_20261121_160405: "Planetarium already
         // has city light sprites, we do not need the detail texture as having both on looks bad" — the tiled NIGHT
         // detail texture is not compiled in there; city_sprites.comp carries the lights and the map under them is
@@ -7277,7 +7407,7 @@ void main() {
         vec4  stL = vec4(0.0);
         if (stPar.x > 0.0 && twilightFrac < 1.0 && (tHit > 0.0 || tSeaLvl > 0.0)) {
             float sT = tHit > 0.0 ? tHit : tSeaLvl;
-            vec3  sQ = (tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir) - taaDn;
+            vec3  sQ = (tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir) - taaDn * (1.0 - cloud.cityLightDetail * smoothstep(5.0, 10.0, pixAngle * sT));
             vec3  sN = dot(terrainNormDem, terrainNormDem) > 0.5 && tHit > 0.0 ? terrainNormDem : normalize(hitPt);
             stM = giMapAt(sQ, dir, sT, sN, pixAngle, enuX, enuY, enuZ);
             stL = stLight(stM, 1.0);
@@ -7382,6 +7512,8 @@ void main() {
         bool  cityLOk    = false;
         bool  cityFar    = false;
         float cFoot      = 1e9;
+        float cPixK      = 1.0;   // the pixel's angle along the view's ground direction, and across it, over the view's mean (cityRun)
+        float cPixX      = 1.0;
         float cFootA     = 0.0;   // the footprint along the view, its slope not clamped (cityFootN)
         vec3  cQ         = vec3(0.0);
         // Low-preset procedural nighttime city lights run in the main view, Planetarium (SKY_LITE),
@@ -7418,8 +7550,25 @@ void main() {
                 float cPixAng = pixAngle;
 #endif
                 float cT = tHit > 0.0 ? tHit : tSeaLvl;
+#if !defined(SKY_ENV) && !defined(SKY_LITE)
+                // Fine city lights: a wide view's pixels are smaller toward its rim (pixAngle is their mean), and points of one mean pixel
+                // were 2-3 of the rim's. The flat picture's pixel at an angle t off the axis is cos(t)^2 wide outward and cos(t) sideways:
+                // with one mean for both, the rim's points were dashes.
+                {
+                    vec3  ax = -vec3(pc.skyView[0][2], pc.skyView[1][2], pc.skyView[2][2]);
+                    vec3  hn = normalize(hitPt);
+                    vec3  uA = hn - dir * dot(hn, dir);
+                    uA /= max(length(uA), 1e-4);
+                    float ca = dot(dir, ax), pk = 2.0 * tan(0.5 * pc.fovYRad) / pc.fovYRad * ca * ca;
+                    float ua = dot(uA, ax), xa = dot(cross(dir, uA), ax);
+                    float fw = cloud.cityLightDetail * smoothstep(5.0, 10.0, cPixAng * cT);
+                    cPixK = mix(1.0, min(1.0, pk / sqrt(ca * ca + ua * ua)), fw);
+                    cPixX = mix(1.0, min(1.0, pk / sqrt(ca * ca + xa * xa)), fw);
+                }
+                cPixAng *= cPixK;
+#endif
                 cQ    = tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir;
-                cQ   -= taaDn;   // the pattern (layout, lamp lines, glitter) at the unjittered pixel (uvTaa0)
+                cQ   -= taaDn * (1.0 - cloud.cityLightDetail * smoothstep(5.0, 10.0, cPixAng * cT));   // the pattern (layout, lamp lines, glitter) at the unjittered pixel (uvTaa0); the fine points, a footprint wide, at the sample itself
                 // The slope that stretches the footprint: the shading normal close up, the sphere's from ~100-400 m
                 // a pixel. Far out the shading normal is read at the jittered sample within a DEM texel, and the
                 // footprint (which sizes the ~1-px glitter points) moved by tens of percent per frame: the lights'
@@ -7941,7 +8090,7 @@ void main() {
 #ifdef SKY_REFL
                 float cPixAng = starHdr1.x;
 #else
-                float cPixAng = pixAngle;
+                float cPixAng = pixAngle * cPixX;
 #endif
                 gCityViewE = enuX * dir.x + enuY * dir.y + enuZ * dir.z;
                 gCityFootX = cPixAng * (tHit > 0.0 ? tHit : tSeaLvl)
@@ -7969,6 +8118,14 @@ void main() {
             // passes is scattered: the points give way to the pattern's own local mean as the cloud (and fog) in
             // front thickens — all mean at T <= 0.02, all points from T 0.35. Not a blur of the MAP (the 2026-10-06
             // grey wash from orbit), and the same total light.
+#ifndef SKY_LITE
+#ifdef SKY_REFL
+            if (cloud.cityLightDetail > 0.0) gCityRefK = kCityRefPix / max(starHdr1.x, 1e-9);
+#else
+            if (cloud.cityLightDetail > 0.0) gCityRefK = kCityRefPix / max(pixAngle * cPixK, 1e-9);
+#endif
+            if (cloud.cityLightDetail > 0.0) gCityRefMax = kCityRefPix * 1.5 * obsEffH / max(smoothstep(1.0e5, 3.0e5, obsEffH), 1e-4);
+#endif
             gCityFlat = 1.0 - smoothstep(0.02, 0.35, dot(cloudB.rgb, vec3(1.0 / 3.0)));
             if (stOld <= 0.001) {
                 cityLights = vec3(0.0);

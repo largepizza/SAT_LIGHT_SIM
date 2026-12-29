@@ -65,6 +65,7 @@ layout(push_constant) uniform PC {        // == CloudMarchPC (cloud_march.comp)
 #define CV2_ELEV_BINDING    25   // the elevation map: orographic clouds (clouds_v2.glsl cv2OroField)
 #define CV2_ORO_EXTERNAL         // ... added at the main sample only (below), not in every inlined cv2Field (registers)
 #define CV2_STORM_BINDING   26   // the storm objects' towers (cv2_storms.glsl)
+#define CV2_STORMVOL_BINDING 35  // and 36: the recorded storms (cv2_stormvol.glsl)
 #define CV2_FLOW_DITHER          // the cyclone flow map's phases dithered per ray (clouds_v2.glsl cv2CycFlowAt): the march only
 #define CV2_CYC_EXTERNAL         // ... its displacement computed at the main sample only (below), kept across the light march
 // THE REGISTER GUARD (2026-11-11, hurrperf; issue_20261111_164105 "Hurricane performance"; docs/subsystems/perf.md "The march's

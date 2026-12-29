@@ -19,6 +19,11 @@ bool gCv2NoFar = false;
 // cv2FieldLow's rain shafts (cv2Field calls them in that order): a core under the tower's base, drawn out downwind
 // under the anvil. The map's precipitation alone put the heaviest rain anywhere its regions said, in stripes.
 float gCv2RainCore = 0.0;
+// The low field's own base at the last cv2LowA (m; -1 where it returned before computing it): a storm's margin takes it
+// (cv2FieldLow) so a storm cloud stands on the field's base (2026-11-08, issue_20261108_135011). A recorded storm sets its own.
+float gCv2BaseLow = -1.0;
+vec2  gCv2VolSpan  = vec2(0.0, 1.0);   // ... the strongest cell's cv2VolSpan at the sample (cv2VolWalk)
+float gCv2VolBase  = 0.0;   // a recorded storm's own cloud base where stormProx > 0 (cv2VolWalk): the cumulus round it stand on it
 // HOW HIGH THE CORE IS SET (2026-11-22, issue_20261122_154502 "Rain gap below supercells"): up to this far over the
 // cumulonimbus TYPE's base (types[4].alt.x + 0.9 x the ground), which is all the tower search knows. The base a tower is
 // DRAWN on is the low field's own at that column (gCv2BaseLow, since 2026-11-08): the type's + the regional spread, the
@@ -72,14 +77,34 @@ struct CV2Storm {
     float inner;    // 0..1 inside the storm object's own cumulus (2026-11-10): its towers' radius + half "Storm cumulus reach"
     float cap;      // the lobes' damping share (x 0.75 of them): two thirds at the plate's outline (its edge thins
                     // instead of standing as a wall). (An overshooting dome's quarter until 2026-11-06: a smooth cap.)
+    float mV;       // recorded storms (storm_model 1): the cells' margin at the point (m), the plate's alone in m
+    float gap;      // ... how far the second cell stands behind the first (m)
+    uint  idx;      // ... the first (cv2VolSkinAt reads its cloud once the low field's own is known: carried, not its skin)
 };
 CV2Storm cv2StormNone()
 {
     CV2Storm g;
     g.m = -1e9; g.top = 0.0; g.hf = 0.0; g.deck = 0.0; g.sig = 0.0;
     g.near = 0.0; g.storm = 0.0; g.prox = 0.0; g.cap = 0.0; g.inner = 0.0;
+    g.mV = -1e9; g.gap = 1e9; g.idx = 0xFFFFFFFFu;
     return g;
 }
+// Which storms the shader draws (clouds_v2.storm_model, clouds_v2.storm_unified): the march's is specialization constant 4, so
+// its pipeline holds only the path in use (all behind the uniform: +0.6 ms of code size in views with no storm); the other
+// shaders read the uniform. 0 the old separate density functions, 1 the margin built from towers and shields (cv2StormGeom),
+// 2 the recorded storms' margin in the towers' place (cv2_stormvol.glsl), the shields as in 1.
+#ifdef CV2_DUST_SPEC
+layout(constant_id = 4) const int kCv2StormSpec = 1;
+#define CV2_STORM_U (kCv2StormSpec != 0)
+#define CV2_STORM_V (kCv2StormSpec == 2)
+#else
+#define CV2_STORM_U (cv2.stormU.x > 0.5)
+#define CV2_STORM_V (cv2.stormU.x > 1.5)
+#endif
+#if defined(CV2_STORMVOL_BINDING) && defined(CV2_STORM_BINDING) && !defined(SKY_LITE)
+#define CV2_STORMVOL
+#include "cv2_stormvol.glsl"
+#endif
 #if !defined(SKY_LITE) && defined(CV2_STORM_BINDING)
 // The hurricane's ramp (hR), reach (hW), eye wall (hE), eyewall lift (eyw) and the eye's floor (eyeM) at the low field's map
 // point, before their gains (cv2LowA applies "Hurricane eyewall / fill / smoothing" and sK). The loop over every cyclone, run
@@ -113,9 +138,6 @@ void cv2HurrAt(vec3 wdF, float ceA, float clA, out float hR, out float hW, out f
     }
 }
 #endif
-// The low field's own base at the last cv2LowA (m; -1 where it returned before computing it): a storm's margin takes it
-// (cv2FieldLow) so a storm cloud stands on the field's base (2026-11-08, issue_20261108_135011).
-float gCv2BaseLow = -1.0;
 // The three terms of the field the far layer's column (cv2FarColumn) shares with cv2LowA (2026-12-29, c13).
 float cv2SheetShare(float conv, float covT)   // stratocumulus: 1 half way between the stratiform and the convective types
 {
@@ -209,7 +231,8 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // cloud displaced past an 80 km texel was cut off along that texel's straight edge — the
     // "discontinuities cutting the clouds up" at any flow setting.)
     float wCoarse = textureLod(cv2WeatherTex, wdF, CV2_WX_LOD(2.0)).r * cv2.look.x;   // also the far field's fraction (review 17)
-    if (wCoarse < cv2.cover.x * 0.25) return false;
+    bool  volN = CV2_STORM_V && (stormProx > 0.0 || gCv2RainCore > 0.0);   // (a recorded storm brings its own cumulus and rain into a clear map)
+    if (wCoarse < cv2.cover.x * 0.25 && !volN) return false;
 
     // Towers lean downwind with height: the mesoscale fields are read that far upwind (east is the
     // stand-in wind until the weather evolves, phase 5).
@@ -251,7 +274,7 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // share ("Imagery share", morph.y) everywhere; a wider footprint only filters it, and the cells it can no
     // longer resolve become partial cover (presSub below), not a different placement.
     float covF  = clamp((wCoarse - cv2.cover.x) / covSpan, 0.0, 1.0);
-    if (cov <= 0.0 && covF <= 0.0) return false;
+    if (cov <= 0.0 && covF <= 0.0 && !volN) return false;
 
     CV2Type ty     = cv2TypeAt(w.g);
     float   strat  = 1.0 - ty.look.z;                  // 1 = the stratiform field, 0 = the cells
@@ -316,7 +339,13 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
         // regional variation: the same 12 km x (1 + 0.6) that suits the cumulus round an anvil drew 19-km drums among the
         // towers (topCap is the Cb top here, + lift below as every target).
         cwT = mix(cwT, cv2.stormsB.x * topCap, stormIn);
-        topMax = mix(topMax, cwT + lift, stormProx * min(ty.look.z * 2.0, 1.0));
+        // A RECORDED STORM (storm_model 1) stands among congestus that lead up to its trunk: cover and depth rise with the
+        // square of the nearness. Not closed over and not deep: at a cover of 0.7 and half the storm's height every cell reached
+        // the envelope, and it was one smooth hill round the trunk.
+        float leadV = CV2_STORM_V ? stormProx * stormProx * min(ty.look.z * 2.0, 1.0) : 0.0;
+        topMax = mix(topMax, max(topMax, gCv2VolBase + 0.3 * topCap), leadV);
+        covT   = max(covT, mix(covT, 0.45, leadV));
+        if (!CV2_STORM_V) topMax = mix(topMax, cwT + lift, stormProx * min(ty.look.z * 2.0, 1.0));
         // "Storm fullness" (stormsB.y): inside a storm object the field's threshold falls, so the gaps between its cells close
         // and the storm is one mass of towers rather than separate columns with canyons between them.
         covT = min(covT + cv2.stormsB.y * stormIn * stormProx, 1.0);
@@ -376,6 +405,7 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     vec2  bSh     = cv2BaseShift(ty, cl.a, w, cov, covF, gF, q.dirE);
     topMax       += cv2BaseTopShift(bSh);
     float base    = ty.alt.x + lift + bSh.x + bSh.y + cv2.vert.y * (0.55 - ce.g) * ty.look.z * (1.0 - 0.7 * min(cv2.pucks.z, 1.0)) - strat * 150.0 * deckVar;
+    if (CV2_STORM_V && stormProx > 0.0) base = mix(base, gCv2VolBase + 0.5 * cv2.vert.y * (0.55 - ce.g), smoothstep(0.0, 0.5, stormProx));
     base          = clamp(base, lift + 150.0, max(topMax - 400.0, lift + 150.0));
     gCv2BaseLow   = base;
     // The base is bumped in 3D by the lobes below, by up to ~2.2 x baseAmp: a deck's underside is
@@ -499,7 +529,8 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
         float req0R  = 0.2 * smoothstep(0.1, 0.6, eB) + cv2.flow.z * mix(0.15, 0.3, deep) * smoothstep(0.05, 0.4, eB)
                      * smoothstep(0.4, 0.8, TR / max(cv2.flow.w, 0.3));
         float mBase  = mix(min(e, capR) - hSR * hSR * 0.05 - req0R, e, flatR);
-        float under  = mix(smoothstep(0.0, 0.08, mBase), 1.0, smoothstep(300.0, 2000.0, fpM));
+        // (Softly from the cloud's edge in: over 0.08 the curtain's side was the base's outline cut straight down.)
+        float under  = mix(smoothstep(0.0, 0.25, mBase), 1.0, smoothstep(300.0, 2000.0, fpM));
         // "Showers from cores" (cu4.w): on a convective type the map's rain falls from the strong cells only (the cell-scale
         // strength eB: the big, tall clouds), as shafts under them; at 0 every cloud base of a showery region trailed a
         // translucent curtain that wrapped the whole field in grainy haze (issue 20261104_181014: the "soft blobs").
@@ -514,13 +545,25 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
         vec4  sr = textureLod(cv2ShapeTex, cv2.anchorShape.xyz + rr * cv2.anchorShape.w,
                               cv2Lod(fpM, cv2.anchorShape.w) + 1.5);
         float shaft = clamp((sr.g * 0.6 + sr.a * 0.4 - 0.42) * 2.2 + 0.42, 0.0, 1.0);
-        shaft = mix(shaft, max(shaft, 0.75), core);
-        shaft = mix(shaft, 0.45, smoothstep(300.0, 2000.0, fpM));   // sub-pixel curtains: their mean
+        float low = clamp((q.h - lift) / max(base - lift, 500.0), 0.0, 1.0);   // 0 the ground .. 1 the base
+        float subR = smoothstep(300.0, 2000.0, fpM);
+        float dens = 1.0 + core;
+        if (CV2_STORM_V) {
+            // A recorded storm's rain: its core is a broad profile the streaks cut, more of them toward the ground, where it
+            // evaporates and thins; no outline of its own.
+            float cut = clamp(1.6 * core + 1.1 * (mix(shaft, 0.45, subR) - 0.5) - 0.2 * (1.0 - low) - 0.1, 0.0, 1.0);
+            shaft = mix(mix(shaft, 0.45, subR), cut, smoothstep(0.0, 0.2, core)) * mix(0.45, 1.0, low);
+            dens  = 1.0;
+        } else {
+            shaft = mix(shaft, max(shaft, 0.75), core);
+            shaft = mix(shaft, 0.45, subR);   // sub-pixel curtains: their mean
+        }
         // Above the old top: denser toward the base (the shaft gathering under it), gone kCv2RainIntoM into the cloud.
         float into = (1.0 + 1.5 * smoothstep(rainLo, base, q.h)) * (1.0 - smoothstep(base, base + kCv2RainIntoM, q.h));
-        f.sigma    = rate * shaft * 0.0012 * (1.0 + core) * (below ? 1.0 : into);
-        f.msBright = 0.6;
-        f.ambient  = 0.8;
+        f.sigma    = rate * shaft * 0.0012 * dens * (below ? 1.0 : into);
+        // (Drops throw their light forward: a shaft seen from its sunlit side is a grey veil, darker than the cloud it falls from.)
+        f.msBright = CV2_STORM_V ? 0.3 : 0.6;
+        f.ambient  = CV2_STORM_V ? 0.6 : 0.8;
         f.rain     = 1.0;
         f.topH     = base;
         if (below) return false;
@@ -865,6 +908,9 @@ vec4 cv2AnvilFibreTex(vec3 wd, float h, float fpM, float acrossK, out float lod)
     vec3  c   = vec3(lon * cv2.storm3a.y, lat * (R_EARTH * aK), h * (2.0 * aK));
     // The fibres meander (two waves along the wind, +-~3 spacings): straight, they read as ruled lines.
     c.y += 1.8 * sin(c.x * 0.79 + 1.3) + 1.1 * sin(c.x * 2.3 + c.y * 0.11);
+    // (Across the wind the read also climbs through the tile, so no two of its repeats meet the same slice: a storm line's plate seen
+    // from below had one gap at the same place in every repeat, a comb of dark gashes.)
+    c.z += 0.618 * c.y;
     lod = cv2Lod(fpM, aK);
     return textureLod(cv2ShapeTex, c + vec3(0.37, 0.61, 0.19), lod);
 }
@@ -889,6 +935,25 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
     // A storm object's towers and shield (cv2StormGeom): their margin, in this field's units, joins the cumulus' as a
     // smooth max, and the carve's scalars blend toward the storm's where it dominates: the SAME lobes and erosion shape
     // both, from one set of fetches (2026-11-04, storm-rework.md). Past the lobes' reach the storm is not there at all.
+    float wV = 0.0, lobeV = 0.0, detV = 0.45, thinV = 0.0;   // the recorded storm's share here, its noise and thinness
+#ifdef CV2_STORMVOL
+    float vol = 0.0;                                         // ... its share of the storm (the rest: a shield's plate)
+    if (CV2_STORM_V && sg.mV > -1150.0) {
+        vec3  wdV  = cv2Drift(q.dirE);
+        CV2VolSkin k = cv2VolSkinAt(sg.idx, wdV, q.dirE, q.h, sg.mV, sg.gap, detailAmt, fpM);
+        vol   = clamp(0.5 + (sg.mV - sg.m) / 800.0, 0.0, 1.0);
+        float hU = max(400.0 - abs(sg.mV - sg.m), 0.0) / 400.0;
+        sg.m    = max(sg.mV, sg.m) + hU * hU * 100.0;
+        sg.top  = mix(sg.top, k.top, vol);
+        sg.hf   = mix(sg.hf, k.hf, vol);
+        sg.deck = mix(sg.deck, k.over, vol);
+        sg.sig  = mix(sg.sig, exp(-2.4 * k.thin * k.thin), vol);
+        sg.cap *= 1.0 - vol;
+        lobeV = k.lobe; detV = k.det; thinV = k.thin * vol;
+    }
+#else
+    const float vol = 0.0;
+#endif
     float mS = sg.m / cv2.stormU.y;
     if (mS > -2.0) {
         float lobeS = cv2.stormU.w * cv2.column2.w * cv2.column.z * 0.35 / cv2.stormU.y
@@ -912,7 +977,8 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         // (2026-11-08: the whole plate's share, sg.deck -- x "Anvil fibres" (plK) it left 1 - 0.47 of the lobes at the user's
         // 0.47 cutting down into a ~700 m plate: a mature anvil from 30 km a holed, grey sheet.)
         c.lobeRef = mix(c.lobeRef, -sg.deck, wS);
-        c.bigL    = max(c.bigL, wS);
+        wV        = wS * vol;
+        c.bigL    = max(c.bigL, wS) * (1.0 - wV);
         // THE CUMULUS' MATERIAL (2026-11-06, the user: anvils read as another material next to the billows, meet the cumulus
         // at a seam, miss the bubbles and only scattered like cloud at density ~0.1): a storm is a thick cumulus of this
         // layer, not deep convection with its own surface. The storm gives the SHAPE (its margin: towers, lid, plate, the
@@ -929,13 +995,19 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         // (2026-11-08: "Anvil lid / underside lobes" over the whole plate, not x "Anvil fibres" as plK: at the user's 0.47
         // half the lid kept the polished 0.4 of the storm lobes, bulges whose shadows mottled a mature anvil grey.)
         float lkP = mix(cv2.storm3b.z, cv2.storm3b.y * (1.0 - 0.8 * nr), smoothstep(0.55, 0.95, sg.hf));
+        lobeS     = mix(lobeS, 0.0, vol);
         c.lobeKL  = mix(c.lobeKL, lobeS * mix(1.0, lkP, sg.deck) * (1.0 - 0.75 * sg.cap), wS);
+#ifdef CV2_STORMVOL
+        // (The recording holds the storm's own turrets: only the billows under its resolution are added, few on thin ice.)
+        float lobeA = kCv2VolLobeA * min(cv2.stormU.w, 2.0) * (1.0 - 0.85 * thinV) / cv2.stormU.y;
+        if (CV2_STORM_V) c.lobeKL += lobeA * wV;
+#endif
         c.aBase   = mix(c.aBase, 0.3, wS);
         c.aRamp   = mix(c.aRamp, 600.0, wS);
         c.AshK    = mix(c.AshK, 0.0, wS);
         // The surface ramps in over stormU.z metres whatever the storm's size (a tower is km wide, its skin is not).
         // (Never sharper than ~1.5 footprints: a cut-out edge a pixel cannot resolve stipples from afar.)
-        c.phK     = mix(c.phK, cv2.stormU.y / max(cv2.stormU.z, 1.5 * fpM), wS);
+        c.phK     = mix(c.phK, cv2.stormU.y / max(mix(cv2.stormU.z, 80.0 + 400.0 * thinV, vol), 1.5 * fpM), wS);
         c.phP     = mix(c.phP, 0.0, wS);
         c.subPix  = mix(c.subPix, 0.0, wS);
         // (sg.sig: 1, or a hurricane CDO's top density factor.)
@@ -953,9 +1025,12 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         // fetching: coarse view reads x1.8 looking down on an anvil plate.)
         float bubS = 0.0;
 #ifndef SKY_LITE
-        bubS = fpS * (1.0 - sg.deck) * (1.0 - sg.deck);
+        bubS = fpS * (1.0 - sg.deck) * (1.0 - sg.deck) * (1.0 - vol);
 #endif
         c.lobeB   = mix(c.lobeB, lobeS * (1.4 + 0.3 * cv2.storms2.x) * (1.0 + cv2.cu5.x * bubS) + cv2.cu5.x * bubS * 2.0 * cv2.cu5.y * (0.6 + 0.45 * cv2.cu5.z), wS);
+#ifdef CV2_STORMVOL
+        if (CV2_STORM_V) c.lobeB += max(2.0 * lobeA * lobeV, 0.0) * wV;   // (its noise is known already)
+#endif
         c.tur    *= 1.0 - wS;
         c.bub     = mix(c.bub, bubS, wS);
         c.thk     = mix(c.thk, 4000.0, wS);
@@ -1007,8 +1082,15 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
     vec3  vS  = rS + wd * max(lobeRef - hb, 0.0);
     vec3  rSA = useB ? mat3(cv2.shapeB[0].xyz, cv2.shapeB[1].xyz, cv2.shapeB[2].xyz) * vS
                      : mat3(cv2.shapeRotA[0].xyz, cv2.shapeRotA[1].xyz, cv2.shapeRotA[2].xyz) * vS;
+#ifdef CV2_STORMVOL
+    vec4  s   = vec4(0.75, 0.45, 0.45, 0.5);   // (a recorded storm alone: its own noise is in lobeV)
+    if (wV < 0.999)
+          s   = textureLod(cv2ShapeTex, (useB ? cv2.shapeB[3].xyz : cv2.anchorShapeA.xyz) + rSA * cv2.anchorShape.w,
+                           cv2Lod(fpM, cv2.anchorShape.w));
+#else
     vec4  s   = textureLod(cv2ShapeTex, (useB ? cv2.shapeB[3].xyz : cv2.anchorShapeA.xyz) + rSA * cv2.anchorShape.w,
                            cv2Lod(fpM, cv2.anchorShape.w));
+#endif
     float lobes = (s.g * 0.6 + s.b * 0.25 + s.a * 0.15) - 0.47;
     // Deep convection's lobes are storm.x times larger: at the cumulus scale a 12 km storm was a
     // pile of small bubbles, a "mountain" rather than towers.
@@ -1111,6 +1193,9 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
 #endif
         s = mix(s, s2, deep);
     }
+#ifdef CV2_STORMVOL
+    lobes = mix(lobes, lobeV, wV);
+#endif
     // Inverted Worley at 4/8/16 cells (G: 1.75 km, 875 m, 440 m lobes for the 7 km period) and
     // 8/16/32 (B), with a little Perlin (A) so the lobes are not all spheres. ~zero mean.
     float hbE   = hb + baseAmp * lobes * 4.0;          // height above the bumped base
@@ -1160,7 +1245,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         float df = 0.45;   // the detail's mean (inverted-Worley fBm), when it is not fetched
         float dL = 0.0;    // its coarse octaves (138-17 m) about the mean: the lumps (shreds and skin, below)
 #ifdef CV2_DETAIL_BINDING
-        if (detailAmt > 0.0) {
+        if (detailAmt > 0.0 && wV < 0.999) {
             vec3  dist = (vec3(s.a, s.g, s.b) - vec3(0.5, 0.45, 0.45)) * 0.35;
             // (Not at deep ~ 1, a storm's own surface: only the storm-scale detail is used there.)
             vec4  dn   = (deep < 0.99) ? textureLod(cv2DetailTex, cv2.anchorDetail.xyz + rS * cv2.anchorDetail.w + dist,
@@ -1182,6 +1267,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
             dL = (dn.r - 0.45) * detailAmt;
         }
 #endif
+        df = mix(df, detV, wV);
         float wz     = cv2.cu2.y * max(wispE, smoothstep(0.45, 0.62, s.a) * (1.0 - 0.6 * billow));
         float bite   = mix(df, 1.0 - df, billow);
         float erode  = min(bite * erK * (1.0 + 0.7 * wz), 0.92);
@@ -1211,7 +1297,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         // moves by tens of metres; the density is raised first, so the cloud keeps its size. (A zero-mean term added to d
         // moved it by ~7 m: not visible.) No cloud where there was none, no holes inside, bases kept mostly flat; below a
         // 100 m footprint, not where the shreds already cut.
-        float sk = cv2.hurrlook.z * (1.0 - rag) * (1.0 - smoothstep(0.9, 1.0, deep)) * (1.0 - smoothstep(15.0, 100.0, fpM));
+        float sk = cv2.hurrlook.z * (1.0 - rag) * (1.0 - wV) * (1.0 - smoothstep(0.9, 1.0, deep)) * (1.0 - smoothstep(15.0, 100.0, fpM));
         if (sk > 0.0)
         {
             float cut = clamp(kCv2SkA - kCv2SkB * (0.3 * (s.b - 0.47) + 0.7 * dL), 0.0, 0.8) * min(sk, 1.5) * (1.0 - smoothstep(0.4, 0.9, d))

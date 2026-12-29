@@ -747,8 +747,8 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     // ... and the scene renders an exposure waits for (SatelliteSimPhotoSceneHook.cpp). After the window's tick: an
     // exposure's start turns the viewfinder on, the window may turn it off again, and the render's hold reads it.
     if (ctx_) photoScenePoll(*ctx_);
-    // clouds_v2.storm_unified is a specialization constant of the cloud pipelines: rebuild them when it changes.
-    if (ctx_ && cv2ResolvePipeline && (cv2StormUnified > 0.5f ? 1u : 0u) != cv2StormSpecBuilt)
+    // clouds_v2.storm_unified / storm_model are a specialization constant of the cloud pipelines: rebuild them when it changes.
+    if (ctx_ && cv2ResolvePipeline && stormSpecWanted() != cv2StormSpecBuilt)
     {
         std::string st;
         const std::string err = reloadCloudsV2Shaders(*ctx_, cv2LastSpv[0], st, 0, 0, cv2LastSpv[1], cv2LastSpv[2], cv2LastSpv[3], cv2LastSpv[4], cv2LastSpv[5]);
@@ -8406,11 +8406,12 @@ void SatelliteSim::buildSettingsNightLightsTab(const UIInput &inp, UIRenderer &u
         {tx(Txt::SldStreetLightShareNear), &cityStreetShareNear, 0.0f, 1.0f, 0.01f, "%.2f", 225},
         {tx(Txt::SldStreetLightShareFar), &cityStreetShareFar, 0.0f, 1.0f, 0.01f, "%.2f", 226},
         {tx(Txt::SldCityLightOnClouds), &cloudAmbientGain, 0.0f, 20.0f, 0.05f, "%.2f", 6},
-        // "City light blur LOD" (slot 62, clouds.city_light_blur_lod) was removed 2026-10-06: the blur under
-        // cloud drew every city under thin cloud as a grey blob from orbit (sat_sky.frag). Slot 62 is free.
+        // 0 = amber, 1 = the lamps 2040 will have. (Slot 62 was "City light blur LOD", removed 2026-10-06.)
+        {tx(Txt::SldCityLampColour), &cityLampColour, 0.0f, 1.0f, 0.05f, "%.2f", 62},
         {tx(Txt::SldNightSkyLight), &terrainNightSkyLight, 0.0f, 0.5f, 0.005f, "%.3f", 56},
     };
     buildCloudSliderRows(inp, ui, sliders, (int)(sizeof(sliders) / sizeof(sliders[0])));
+    uiToggleRow(inp, ui, "TerrCityDetail", 0, tx(Txt::LblFineCityLights), cityLightDetail, tx(Txt::TipFineCityLights));
 }
 
 // ─── buildSettingsBeamsTab ───────────────────────────────────────────────────
@@ -11036,6 +11037,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2CdcMotionLowEpoch = c.value("cdc_motion_low_epoch", cv2CdcMotionLowEpoch);
         cv2CdcMotionLowMaxM = c.value("cdc_motion_low_max_m", cv2CdcMotionLowMaxM);
         cv2StormUnified = c.value("storm_unified", cv2StormUnified);
+        stormModel = c.value("storm_model", stormModel) > 0.5f ? 1.0f : 0.0f;
         cv2StormUnifiedScaleM = settingClamp(c.value("storm_unified_scale_m", cv2StormUnifiedScaleM), 200.0f, 50000.0f);
         cv2StormUnifiedRampM = settingClamp(c.value("storm_unified_ramp_m", cv2StormUnifiedRampM), 20.0f, 5000.0f);
         cv2StormUnifiedLobes = settingClamp(c.value("storm_unified_lobes", cv2StormUnifiedLobes), 0.0f, 4.0f);
@@ -11345,6 +11347,8 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         // (numbers from before there was a switch: 0 = off, all else on)
         const auto flag = [&](const char *k, bool v) { const auto it = c.find(k); return it == c.end() ? v : it->is_boolean() ? it->get<bool>() : it->is_number() ? it->get<double>() != 0.0 : v; };
         cityRoadLamps = flag("city_road_lamps", cityRoadLamps);
+        cityLightDetail = flag("city_light_detail", cityLightDetail);
+        cityLampColour = settingClamp(c.value("city_lamp_colour", cityLampColour), 0.0f, 1.0f);
         roadCars = flag("city_cars", roadCars);
         roadCarGain = settingClamp(c.value("city_cars_gain", roadCarGain), 0.0f, 10.0f);
         terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 5.0f);
@@ -11741,6 +11745,8 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"ground_imagery", groundImagery},
         {"ground_streets", groundStreets},
         {"city_road_lamps", cityRoadLamps},
+        {"city_light_detail", cityLightDetail},
+        {"city_lamp_colour", cityLampColour},
         {"city_cars", roadCars},
         {"city_cars_gain", roadCarGain},
         {"terrain_raster", terrainRaster},
@@ -11976,6 +11982,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"cdc_motion_low_epoch", cv2CdcMotionLowEpoch},
         {"cdc_motion_low_max_m", cv2CdcMotionLowMaxM},
         {"storm_unified", cv2StormUnified},
+        {"storm_model", stormModel},
         {"storm_unified_scale_m", cv2StormUnifiedScaleM},
         {"storm_unified_ramp_m", cv2StormUnifiedRampM},
         {"storm_unified_lobes", cv2StormUnifiedLobes},

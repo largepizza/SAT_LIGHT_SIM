@@ -23,7 +23,6 @@
 #include "terrain_geom.glsl"
 #include "depth.glsl"
 #include "potato_sky.glsl"
-#include "city_lamps.glsl"
 
 // The fields of the frame's CloudParams this shader reads, at their offsets (static_assert'ed in SatelliteSim.h), as in
 // sat_sky_minimal.frag: the whole header would be a tenth of this shader.
@@ -49,7 +48,9 @@ layout(set = 0, binding = 9, std140) uniform CloudParamsPhone {
     layout(offset = 12240) vec4  moonPrime;     // its longitude 0 on the equator
     layout(offset = 12256) vec4  mwLook;        // the band's gain on the ground / above the air, its contrast there
     layout(offset = 12272) vec4  mwLook2;       // y = night vision's share
+    layout(offset = 12528) vec4  cityLampTint;  // w = "City lamp colour" (city_lamps.glsl)
 } cloud;
+#include "city_lamps.glsl"
 layout(set = 0, binding = 31, std140) uniform CloudsV2Tone { layout(offset = 1776) vec4 tone; } cv2;
 #include "sky_agx.glsl"
 
@@ -168,7 +169,7 @@ float cityBoxCover(float x, float w, float F)
 #include "phone_beam_cloud.glsl"
 
 // A lamp's colour by its number: four in five are LEDs.
-vec3 lampOf(float r) { return mix(kLampAmber, mix(kLampLedW, kLampLedC, 0.5), smoothstep(0.17, 0.23, r)); }
+vec3 lampOf(float r) { float s = cityOldShare(0.2); return mix(kLampAmber, mix(kLampLedW, kLampLedC, 0.5), smoothstep(s - 0.03, s + 0.03, r)); }
 
 #ifdef TD_CLIPMAP
 // A city's light in points at w (m on the ground), one in each cell of 4 to 8 footprints and few of them bright: x its colour,
@@ -679,7 +680,7 @@ void main()
                 surf += day * tabRow(3, dot(nrm, normalize(moonDirENU.xyz))).rgb;
                 float f1 = foot / grz;
                 // (the lamps' mean colour: a fifth sodium, the rest LEDs of 4000 and 5000 K; the map's own colours are its sensor's)
-                vec3  lamp = mix(0.5 * (kLampLedW + kLampLedC), kLampAmber, 0.2);
+                vec3  lamp = mix(0.5 * (kLampLedW + kLampLedC), kLampAmber, cityOldShare(0.2));
                 float map  = max(dot(textureLod(earthNightTex, uv, mapL).rgb, kLum) - 0.0065, 0.0);
                 float city = map * mix(mix(0.02, 0.06, smoothstep(0.0, 2.0, f1)), 0.4, smoothstep(0.1 * cloud.cityLod.w, 0.6 * cloud.cityLod.w, f1));
                 vec3  cityC = lamp * city;

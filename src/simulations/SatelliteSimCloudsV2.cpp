@@ -428,6 +428,7 @@ void SatelliteSim::ensureCv2ActiveNoiseVolumes(VulkanContext &ctx)
 
 void SatelliteSim::createCloudsV2(VulkanContext &ctx)
 {
+    createStormVol(ctx);      // the recorded storms (SatelliteSimStormVol.cpp): march set bindings 35, 36
     createStormBuffer(ctx);   // the storm objects' towers (SatelliteSimWeather.cpp): march set binding 26
     VkDevice dev = ctx.device;
 
@@ -746,7 +747,7 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
     cv2MarchDescLayout = makeSetLayout(dev, {UBO, UBO, TEX, TEX, TEX, TEX, TEX, TEX, SSBO, SSBO, IMG, IMG, SSBO, IMG, TEX, SSBO,
                                              TEX, IMG, IMG, SSBO, TEX, IMG, SSBO, SSBO, TEX, TEX, SSBO, TEX, TEX,
                                              IMG, TEX, SSBO, IMG, TEX,     // 29-33: the beam light volume (2026-11-24)
-                                             SSBO});                       // 34: the staged march's rays (2026-12-22)
+                                             SSBO, TEX, TEX});                       // 34: the staged march's rays (2026-12-22); 35, 36: the recorded storms (cv2_stormvol.glsl)
     // cloud_v2_resolve.comp: 0 CloudV2Params, 1 new color, 2 new depth, 3 history, 4 out color, 5 out depth,
     // 6/7 the full-rate tiles' color/depth, 8 the tile list
     // 9 / 10 the sample ages (out, history)
@@ -754,7 +755,7 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
     cv2ResolveDescLayout = makeSetLayout(dev, {UBO, TEX, TEX, TEX, IMG, IMG, TEX, TEX, SSBO, IMG, TEX, TEX});
     {
         // Two sets each for march and resolve (parity 0 / 1 ping-pong: zero per-frame history copies).
-        VkDescriptorPoolSize ps[4] = {{UBO, 6}, {TEX, 46}, {SSBO, 22}, {IMG, 24}};
+        VkDescriptorPoolSize ps[4] = {{UBO, 6}, {TEX, 50}, {SSBO, 22}, {IMG, 24}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.maxSets = 4;
         pi.poolSizeCount = 4;
@@ -793,7 +794,7 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         vkCreatePipelineLayout(dev, &pli, nullptr, &skyApPipeLayout);
     }
     initCloudReflLayout(ctx);
-    gCv2StormSpec = cv2StormUnified > 0.5f ? 1u : 0u;
+    gCv2StormSpec = stormSpecWanted();
     cv2StormSpecBuilt = gCv2StormSpec;
     // Always build Sun LUT pipeline (small; Planetarium's sky needs it without the clouds).
     cv2SunLutPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_sunlut.comp.spv", cv2MarchPipeLayout);
@@ -844,7 +845,8 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         VkDescriptorImageInfo bvSR{cv2ClampSampler, cv2BvDummyView, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorBufferInfo rays{cv2RayBuf ? cv2RayBuf : cv2BvDummyBuf, 0, VK_WHOLE_SIZE};
         std::vector<VkWriteDescriptorSet> w;
-        w.reserve(58);
+        w.reserve(62);
+        VkDescriptorImageInfo volM = stormVolInfo(0), volV = stormVolInfo(1);
         for (VkDescriptorSet ms : {cv2MarchDescSet, cv2MarchDescSetAlt})
         {
             w.push_back(imageWrite(ms, 32, IMG, &bvSW));
@@ -858,6 +860,8 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
             w.push_back(bufferWrite(ms, 19, SSBO, &tiles));
             w.push_back(bufferWrite(ms, 23, SSBO, &cdc));
             w.push_back(bufferWrite(ms, 26, SSBO, &storms));
+            w.push_back(imageWrite(ms, 35, TEX, &volM));
+            w.push_back(imageWrite(ms, 36, TEX, &volV));
             w.push_back(imageWrite(ms, 24, TEX, &mieI));
             w.push_back(imageWrite(ms, 28, TEX, &iceI));
             w.push_back(imageWrite(ms, 13, IMG, &lvOut));
@@ -1536,7 +1540,7 @@ std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::s
     // experiments can share one live app without overwriting the shipped SPVs; an empty one loads the shipped file.
     auto pick = [](const std::string &o, const char *def) { return o.empty() ? def : o.c_str(); };
     if (wgX && wgY) { cv2MarchWg[0] = wgX; cv2MarchWg[1] = wgY; }
-    gCv2StormSpec = cv2StormUnified > 0.5f ? 1u : 0u;
+    gCv2StormSpec = stormSpecWanted();
     cv2StormSpecBuilt = gCv2StormSpec;
     cv2LastSpv[0] = marchSpv; cv2LastSpv[1] = resolveSpv; cv2LastSpv[2] = lightningSpv; cv2LastSpv[3] = compositeSpv; cv2LastSpv[4] = cdcSpv;
     cv2LastSpv[5] = farSpv;
@@ -1834,6 +1838,7 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     if (cv2BlueNoiseBuf) vkDestroyBuffer(device, cv2BlueNoiseBuf, nullptr);
     if (cv2BlueNoiseMem) vmaFreeMem(device, cv2BlueNoiseMem, nullptr);
     cv2BlueNoiseBuf = VK_NULL_HANDLE; cv2BlueNoiseMem = VK_NULL_HANDLE;
+    destroyStormVol(device);
     destroyStormBuffer(device);
     if (cv2MarchPipeLayout) vkDestroyPipelineLayout(device, cv2MarchPipeLayout, nullptr);
     if (cv2ResolvePipeLayout) vkDestroyPipelineLayout(device, cv2ResolvePipeLayout, nullptr);
@@ -1967,6 +1972,9 @@ void SatelliteSim::writeCloudsV2ConsumerDescriptors(VulkanContext &ctx)
     w.push_back(imageWrite(beamSelfMarchDescSet, 8, TEX, &meso));
     w.push_back(imageWrite(beamSelfMarchDescSet, 9, TEX, &morph));
     w.push_back(bufferWrite(beamSelfMarchDescSet, 10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &storms));
+    VkDescriptorImageInfo volM = stormVolInfo(0), volV = stormVolInfo(1);
+    w.push_back(imageWrite(beamSelfMarchDescSet, 11, TEX, &volM));
+    w.push_back(imageWrite(beamSelfMarchDescSet, 12, TEX, &volV));
     frameSafeUpdateDescriptorSets(ctx.device, (uint32_t)w.size(), w.data(), 0, nullptr);
     writeCloudReflDescriptors(ctx);
 }
@@ -1981,7 +1989,7 @@ void SatelliteSim::initCloudReflLayout(VulkanContext &ctx)
     const std::pair<uint32_t, VkDescriptorType> spec[] = {
         {0, UBO}, {1, UBO}, {2, TEX}, {3, TEX}, {4, TEX}, {5, TEX}, {7, TEX}, {8, SSBO},
         {9, SSBO}, {10, IMG}, {11, IMG}, {12, SSBO}, {14, TEX}, {20, TEX}, {22, SSBO},
-        {23, SSBO}, {24, TEX}, {25, TEX}, {26, SSBO}, {29, TEX}, {30, TEX}};   // (24: the droplets' Mie table, cv2_far_lit.glsl)
+        {23, SSBO}, {24, TEX}, {25, TEX}, {26, SSBO}, {29, TEX}, {30, TEX}, {35, TEX}, {36, TEX}};   // (24: the droplets' Mie table, cv2_far_lit.glsl)
     std::vector<VkDescriptorSetLayoutBinding> b;
     b.reserve(std::size(spec));
     for (auto [idx, ty] : spec)
@@ -1991,7 +1999,7 @@ void SatelliteSim::initCloudReflLayout(VulkanContext &ctx)
     li.pBindings = b.data();
     vkCreateDescriptorSetLayout(dev, &li, nullptr, &cloudReflDescLayout);
 
-    VkDescriptorPoolSize ps[4] = {{UBO, 2}, {TEX, 11}, {SSBO, 6}, {IMG, 2}};
+    VkDescriptorPoolSize ps[4] = {{UBO, 2}, {TEX, 13}, {SSBO, 6}, {IMG, 2}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = 1;
     pi.poolSizeCount = 4;
@@ -2050,7 +2058,7 @@ void SatelliteSim::writeCloudReflDescriptors(VulkanContext &ctx)
     VkImageView bvV = (cv2BvAllocated && cv2BvLightView) ? cv2BvLightView : cv2BvDummyView;
     VkDescriptorImageInfo bvLight{cv2ClampSampler, bvV, VK_IMAGE_LAYOUT_GENERAL};
     std::vector<VkWriteDescriptorSet> w;
-    w.reserve(20);
+    w.reserve(24);
     w.push_back(bufferWrite(cloudReflDescSet, 0, UBO, &cpInfo));
     w.push_back(bufferWrite(cloudReflDescSet, 1, UBO, &v2Info));
     w.push_back(imageWrite(cloudReflDescSet, 2, TEX, &weather));
@@ -2069,6 +2077,9 @@ void SatelliteSim::writeCloudReflDescriptors(VulkanContext &ctx)
     w.push_back(imageWrite(cloudReflDescSet, 24, TEX, &dropMie));
     w.push_back(imageWrite(cloudReflDescSet, 25, TEX, &elev));
     w.push_back(bufferWrite(cloudReflDescSet, 26, SSBO, &storms));
+    VkDescriptorImageInfo volM = stormVolInfo(0), volV = stormVolInfo(1);
+    w.push_back(imageWrite(cloudReflDescSet, 35, TEX, &volM));
+    w.push_back(imageWrite(cloudReflDescSet, 36, TEX, &volV));
     w.push_back(imageWrite(cloudReflDescSet, 29, TEX, &pMie));
     w.push_back(imageWrite(cloudReflDescSet, 30, TEX, &bvLight));
     VkDescriptorImageInfo reflGInfo{}, reflCloudInfo{};
@@ -2744,8 +2755,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         // held had no reader left.)
         (void)cellM;
         p.column = glm::vec4(std::max(cv2CbColumns, 0.0f), std::clamp(cv2StormMass, 0.0f, 1.0f),
-                             std::clamp(cv2CbRadiusKm, 1.0f, 20.0f) * 1000.0f,
-                             std::clamp(cv2CbCumulusTopKm, 2.0f, 12.0f) * 1000.0f);
+                             stormTowerRadiusKm() * 1000.0f, stormCumulusTopKm() * 1000.0f);
         p.column2 = glm::vec4(std::clamp(cv2CbWaist, 0.2f, 1.5f), std::clamp(cv2CbFlare, 0.5f, 3.0f),
                               std::clamp(cv2CbHeadDriftKm, 0.0f, 30.0f) * 1000.0f, std::clamp(cv2CbLobes, 0.0f, 1.5f));
         p.anvil2 = glm::vec4(std::clamp(cv2AnvilThickKm, 0.3f, 6.0f) * 1000.0f,
@@ -2753,7 +2763,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                              std::clamp(cv2CbSparsity, 0.0f, 1.0f), std::clamp(cv2CbOvershootKm, 0.0f, 3.0f) * 1000.0f);
         // The storm cumulus rises within this distance of a tower's edge (review 5: it was a weather mip,
         // the map's storm REGION, which drew a continent-wide 5-7 km cumulus floor).
-        p.column3 = glm::vec4(std::clamp(cv2CbCumulusReachKm, 0.0f, 60.0f) * 1000.0f,
+        p.column3 = glm::vec4(stormCumulusReachKm() * 1000.0f,
                               0.0f, std::clamp(cv2CbCumulusVar, 0.0f, 0.8f), std::clamp(cv2CbFill, 0.02f, 1.0f));
     }
     // Light LOD (cloud_v2_march.comp), only for a light march up to 3 km: its second step is one sample over the
@@ -2812,7 +2822,8 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
     // every dome flat. Entered from above inside dense cloud, the cut domes drew BLACK BLOTS from overhead (Yun-yeung's
     // eyewall from 160 km, storm B at midday from 30 km). +200 m of margin.
     hi = std::max(hi, cv2Types[4].alt.x + (cv2Types[4].alt.y - cv2Types[4].alt.x) * 1.35f - 250.0f
-                          + std::clamp(cv2CbOvershootKm, 0.0f, 3.0f) * 1000.0f + 600.0f + 200.0f);
+                          + std::clamp(cv2CbOvershootKm, 0.0f, 3.0f) * 1000.0f + 600.0f + 200.0f
+                          + (stormModelNow() == 2u ? 1400.0f : 0.0f));   // (a recorded storm's own overshoot, cv2StormGeom)
     // Rain falls to the ground: with it on, the shell reaches sea level.
     // Fog and dust (cv2FogDust); knockout bit 2048 (the old "fog layer" bit, which the Low / Planetarium /
     // Potato presets set) switches them off.
@@ -3045,7 +3056,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             // Storms through the cumulus field (clouds_v2.storm_unified and its shape) change the field the cells hold.
             {
                 static float stormUKeyUsed = -1.0f;
-                const float stormUKey = (cv2StormUnified > 0.5f ? 1.0f : 0.0f) + cv2StormUnifiedScaleM * 3.1f
+                const float stormUKey = (float)stormModelNow() * 1.37f + cv2StormUnifiedScaleM * 3.1f
                                       + cv2StormUnifiedRampM * 17.3f + cv2StormUnifiedLobes * 1013.0f
                                       + stormMoat * 7.7f + stormMoatWidthKm * 51.1f + stormMoatFeather * 97.3f + stormMoatFrequency * 211.9f
                                       + stormTowerHeight * 401.7f + stormFullness * 811.3f + stormOverhang * 1601.9f + stormPuffiness * 3203.3f;
@@ -3102,6 +3113,14 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                     else
                         cv2CdcClockHold = true;
                     cv2CdcClockFrames = 0;
+                }
+                // Storms that came in as the eye travelled or as their volumes loaded (stormVolCells): off until they have stood
+                // still for 24 frames, then one new epoch.
+                if (stormVolMoved_)
+                {
+                    stormVolMoved_ = false;
+                    cv2CdcClockHold = true;
+                    cv2CdcClockFrames = std::min(cv2CdcClockFrames, 40);
                 }
                 if (cv2CdcClockHold)
                 {
@@ -3732,7 +3751,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         p.oro1 = glm::vec4(std::clamp(cv2OroMoist, 0.0f, 1.0f), dryK, (float)std::fmod(days * 2.1, 6.2832), (float)std::fmod(days * 1.7, 6.2832));
     }
     // Storms through the cumulus field (cv2StormGeom / cv2FieldLow, clouds_v2.glsl).
-    p.stormU = glm::vec4(cv2StormUnified > 0.5f ? 1.0f : 0.0f, std::max(cv2StormUnifiedScaleM, 200.0f),
+    p.stormU = glm::vec4((float)stormModelNow(), std::max(cv2StormUnifiedScaleM, 200.0f),
                          std::max(cv2StormUnifiedRampM, 20.0f), std::max(cv2StormUnifiedLobes, 0.0f));
     p.cu3 = glm::vec4(std::clamp(cv2CuTurrets, 0.0f, 2.0f), std::clamp(cv2CuTurretStretch, 0.0f, 0.8f),
                       std::clamp(cv2CuTurretLean, 0.0f, 6.0f), std::clamp(cv2CuTurretSkew, 0.0f, 3.0f));
@@ -3838,8 +3857,8 @@ SatelliteSim::GpuWeatherPC SatelliteSim::weatherEvoPC(int face, uint32_t mip) co
     // high parts: y + 65536 x the width in 250-m units, w + 4 x the feathering in thousandths, storm2.y + 4 x the
     // frequency in thousandths. Exact in a float: y < 2^24, w and storm2.y < 4004.)
     const float moatW = std::round(std::clamp(stormMoatWidthKm, 0.0f, 60.0f) * 4.0f);
-    pc.storm = glm::vec4(std::clamp(cv2CbRadiusKm, 1.0f, 20.0f) * 1000.0f,
-                         std::clamp(cv2CbCumulusReachKm, 0.0f, 60.0f) * 1000.0f + 65536.0f * moatW,
+    pc.storm = glm::vec4(stormTowerRadiusKm() * 1000.0f,
+                         stormCumulusReachKm() * 1000.0f + 65536.0f * moatW,
                          std::clamp(cv2CbHeadDriftKm, 0.0f, 30.0f) * 1000.0f,
                          std::clamp(cv2CbFlare, 0.5f, 3.0f) + 4.0f * std::round(std::clamp(stormMoatFeather, 0.0f, 1.0f) * 1000.0f));
     pc.storm2 = glm::vec4(stormObjects && cv2CbColumns > 0.0f ? std::max(stormCloudField, 0.0f) : 0.0f,
@@ -4693,8 +4712,14 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
             cv2WxQuery = VK_NULL_HANDLE;
     }
     fillCloudsV2Params(ctx, cpc);   // cloud_march.comp reads the v2 UBO (beams, debug views) either way
+    // (A picture being taken waits for the storms' volumes; a frame on the screen takes what has come.)
+    const bool volWait = cv2HqHistWeight > 0.0f;
     if (!stormsUpdatedEarly)        // (in time warp: already, at the top of recordCompute)
+    {
+        if (!volWait) stormVolStream(ctx, cmd, false);
         updateStorms();             // the storm objects' towers at this sim time (march, lightning, beams, clipmap)
+    }
+    if (volWait) stormVolWait(ctx);
     stormsUpdatedEarly = false;
     stormsMainPathLast = true;
     weatherFillDustGrid();          // the haboobs' dust walls round the observer (the march draws them as cloud)
