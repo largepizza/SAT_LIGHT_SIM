@@ -142,6 +142,7 @@ struct Sim {
         const float ztr = c.num("tropopause", 12500), th0 = c.num("theta0", 301), qv0 = c.num("qv0", 14.5f) * 1e-3f;
         const float thtr = c.num("theta_trop", 345), rhTop = c.num("rh_top", 0.35f), rhExp = c.num("rh_exp", 1.25f), zmix = c.num("mixed_layer", 0), pw = c.num("theta_exp", 1.25f);
         const float rhStrat = c.num("rh_strat", 0.1f), rhMax = c.num("rh_max", 0.95f), cap = c.num("cap", 0), zcap = c.num("cap_z", 1800);
+        auto bumps = c.rows("stable");  // stable layers: height, warming above it (K), depth
         auto rh = c.rows("rh");  // optional points: height, relative humidity
         const bool neutral = c.num("neutral", 0) != 0;
         const int nz = g.nz;
@@ -158,6 +159,7 @@ struct Sim {
             else if (z <= ztr) { th = th0 + (thtr - th0) * powf(zz, pw); r = 1 - (1 - rhTop) * powf(z / ztr, rhExp); }
             else { if (Ttr == 0) { piTr = pi; Ttr = float(thtr * piTr); } th = thtr * expf(kG / (kCp * Ttr) * (z - ztr)); r = rhStrat + (rhTop - rhStrat) * expf(-(z - ztr) / 700); }
             if (cap > 0) { float d = (z - zcap) / 400; th += cap * expf(-d * d); }
+            for (auto& q : bumps) th += q[1] * 0.5f * (1 + tanhf((z - q[0]) / q[2])) * std::clamp((ztr - z) / 4000, 0.f, 1.f);  // fades out below the tropopause
             r = std::min(r, rhMax);
             if (!rh.empty()) r = interp(rh, z, 1);
             b.th[k] = th;
