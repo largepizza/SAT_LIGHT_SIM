@@ -301,6 +301,9 @@ float cv2CdoShare(vec3 wF, float warp, bool fine)
 {
     float a = 0.0;
     gCv2CdoRip = 0.0;
+#ifdef CV2_FAR_SHEET
+    if (!gCv2FlowNear) return a;
+#endif
 #ifdef CV2_STORM_BINDING
     vec3 eW = vec3(-wF.y, wF.x, 0.0) * inversesqrt(max(dot(wF.xy, wF.xy), 1e-6));
     vec3 nW = cross(wF, eW);

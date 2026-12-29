@@ -1310,18 +1310,27 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   copies of 120 s each, half a life apart and faded out where they restart: over 240 s the shear of a rising flank drew it into strands. Old ice
   has fibres instead, a fan from upwind of the trunk: a faint relief that only stands out, so it never cuts through a thin sheet.
   Thin ice keeps two thirds of its lobes on the rim and underside of the anvil and 15 % on its top: with 15 % everywhere the rim was porcelain.
-  The FORMULA shield (lines, cyclones) has fibres that cut: where it is solid (`sg.cap` over 0.3 .. 0.6) they no longer open it
-  (`cv2AnvilFibre`'s `open`), or from below they are dark slits.
+  The FORMULA shield (lines, cyclones) has fibres that cut: only at its outline (`sg.cap` 0.5 .. 0.95) do they nearly open it
+  (`cv2AnvilFibre`'s `open`); over the plate, from below, they were dark slits.
 - **Fewer reads**: the walk reads the nearer key first and the other one only within 950 m of the surface; the light pass's steps past its
   second read no billows (`CV2_VOL_CRUDE`).
 - **Paused time**: which storms are drawn from recordings depends on where the eye is (`CellRules::farM`), so `updateStorms` makes the list
   again when the eye has moved 50 km with the time standing still. The clipmap holds the storms as they were when it was baked: a
   storm that comes into sight grown, or whose volume arrives in finer voxels at the same moment, sets `stormVolMoved_`, and the clipmap is
   off until 24 frames after the last such change, then starts a new epoch (`fillCloudsV2Params`).
-- **Hurricanes** (`cv2HighSigma`): the shield swells by up to 900 m over each tower under it (`gCv2VolLift`), and is not cut away round a
+- **Hurricanes** (`cv2HighSigma`): the shield swells by up to 500 m over each tower under it (`gCv2VolLift`), and is not cut away round a
   tower as a cirrus sheet is. A cyclone's cells carry a negative `CV2Cell.a.w` (the shader reads its size, the sign says "tropical",
-  `gCv2VolCap`): their recording's top stands 4 to 13 % over the shield (`cycloneCellsAt`), so the caps break through it. From orbit the
-  far layer alone draws the shield and leaves these caps out of its keep-clear mask: with it each cap was a pale square patch.
+  `gCv2VolCap`); their height is measured from the recording's highest top, not its tropopause (a recording that never overshot ended
+  under the shield), and stands 8 to 16 % over the local tropopause (`cycloneCellsAt`), 0.3-1.5 km out of the shield.
+- **Hurricanes from orbit** (`cloud_v2_far.comp`, `CV2_FAR_SHEET`): the far layer samples the cirrus band (12-13 km) and did not read the
+  cyclones, so with either storm model a hurricane from 400 km up was its low cells alone: white grain, a hard edge, a ragged eye. It now
+  asks `cv2HighSigma` where the sheet stands and samples there, clears the low cells in the eye, lights the sheet as deep cloud (as thin
+  ice it was a grey-blue lid) with the convection under it as one body, and draws the OUTFLOW past the rim: streaks that trail openly, to
+  2 CDO radii (`cv2CdoShare`, the far layer alone). `gCv2FlowNear` skips all of it where no cyclone reaches. +1.2 ms with a hurricane in
+  view, +0.5 ms elsewhere in orbit.
+- **The hand-over at 200-400 km** (`CV2_FAR_KEEP`): the march thins ordinary cloud by the far layer's share. A hurricane (its sheet, the
+  mass under it, `gCv2HurrMass`, and its towers) it draws whole or not at all, ray by ray: 20 optical depths thinned by 0.95 are still
+  opaque, and stood in the sheet's shadow as a dark hole round the eye at 300-390 km.
 - **The base** (`cv2VolSpan`): a storm stands on the condensation level of the country it is in, `cv2BaseShift`'s for a convective cloud,
   once for the whole storm (sea and day on the CPU, `CV2Cell.l.w`; how dry the country is from the map at the storm's axis, `z.z`):
   sample by sample it would step at a coast, and on the cumulonimbus type's fixed base the cumulus field's own cut it flat 1.7 km up.

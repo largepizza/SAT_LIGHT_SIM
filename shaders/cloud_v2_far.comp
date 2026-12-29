@@ -115,6 +115,13 @@ void main()
         // smoothly into the atmospheric limb haze instead of clipping at a hard 1-px circle.
         float limbW = smoothstep(0.0, 0.075, muRaw);
         CV2Pos p  = cv2Pos(rel, eyeH, enuToEcef);
+        // A cyclone's bands or outflow over this pixel? Elsewhere neither its flow nor its shield is asked for again.
+        gCv2FlowNear = false;
+        {
+            vec3 wdN = cv2Drift(p.dirE);
+            [[dont_unroll]] for (uint i = 0u; i < min(cv2CycHead.x, kCv2CycloneMax); ++i)
+                if (length(wdN - cv2Cyclones[i].b.xyz) * R_EARTH < 2.4 * max(cv2Cyclones[i].c.y, 1000.0) + cv2Cyclones[i].c.z + 60000.0) { gCv2FlowNear = true; break; }
+        }
 
         // The upper layers (altocumulus / altostratus, cirrus): thin, sampled inside their own lenses along the
         // ray (each lens placed from its own cluster field, as cv2MidSigma / cv2HighSigma place it), integrated,
@@ -139,7 +146,7 @@ void main()
             hB = 0.74 * tropTop + (clh.r - 0.5) * 1200.0;
             // A hurricane's shield stands 2-4 km over the cirrus band this layer samples: until 2026-12-29 the layer had none, and
             // from orbit a hurricane was its low cells alone, a white grain with a hard edge.
-            {
+            if (gCv2FlowNear) {
                 float o1, o2;
                 cv2HighSigma(cv2Pos(dir * raySphere(eye, dir, R_EARTH + hB).x, eyeH, enuToEcef), fp, o1, o2);
                 if (gCv2ShA > 0.02) { hB = gCv2ShB; hT = gCv2ShT; hRel = 1.0 + 0.6 * clamp(gCv2ShRel, -0.8, 0.8); }
