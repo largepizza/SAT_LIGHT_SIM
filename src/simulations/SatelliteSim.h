@@ -7648,6 +7648,7 @@ private:
     float cv2SkyLightHue = 0.7f;          // 0..1: 1 = the sky's light keeps its hue through cloud (0 = greyed with depth, as before) (was 1.0, 2026-11-10 bake)
     float cv2StormFlankFolds = 0.0f;      // 0 / 1: a storm's shaded side keeps its folds: more light, less of it between the lobes (up to +0.5 ms with a storm near)
     float cv2SkyLightThrough = 1.0f;      // 0..1: thin cloud passes on the sky behind it (cv2SkyThru); 0 = the ambient alone at every edge, as before 2026-12-29
+    float cv2SunFarShadow = 1.0f;         // 0..1 (> 0.5 on): clouds 2-60 km toward a low Sun cast their shadow on clouds (cv2_lowsun.glsl); 0 = none on that stretch
     float cv2SkyLightDepth = 1.0f;        // 0..1: that light through the cloud's own depth, read ahead of the ray; 0 = through a guessed depth (kSkyDepthN)
     float cv2MsSideEscape = 0.33f;        // the diffuse field's side escape, e^(-k t) (0.11: fitted to lobed clouds lit from the side; 0.05 = the 2026-10-26 fit, the A/B) (was 0.31, 2026-11-15 bake)
     float cv2SkyMs = 1.0f;                // the SKY PASS's multiple scattering (sat_sky.frag, sky_ap.comp; 0 = single + the shadowed-air term)
@@ -8981,7 +8982,17 @@ private:
     // The list header + list, then cells, S2's sums and sums of squares (cv2_cdc.glsl's cv2CdcData). Only the head is
     // allocated until the clipmap is first switched on (cv2EnsureCdcBuffer): ~100 MB of VRAM for an experiment that is off.
     static constexpr VkDeviceSize kCv2CdcHeadBytes = 16 + (VkDeviceSize)kCv2CdcListCap * 4;
-    static constexpr VkDeviceSize kCv2CdcBufBytes = kCv2CdcHeadBytes + (VkDeviceSize)kCv2CdcCells * 12;
+    static constexpr uint32_t kCv2LowSunCells = 3u * 64u * 64u * 128u;   // the low Sun's cloud shadow (cv2_lowsun.glsl), after the clipmap's sums: 6 MB
+    static constexpr VkDeviceSize kCv2CdcBufBytes = kCv2CdcHeadBytes + (VkDeviceSize)kCv2CdcCells * 12 + (VkDeviceSize)kCv2LowSunCells * 4;
+    VkPipeline cv2LowSunPipeline = VK_NULL_HANDLE;
+    bool     cv2LowSunOn = false;                 // this frame: the pass runs and the shading reads it
+    uint32_t cv2LowSunMode = 0;                   // 0 a slice of 32, 1 four (filling), 2 all (HQ photo / export)
+    uint32_t cv2LowSunEpoch = 0, cv2LowSunSlice = 0, cv2LowSunFrames = 0;   // frames since the last epoch
+    bool     cv2LowSunWas = false, cv2LowSunHqPose = false;
+    float    cv2LowSunFloor = 0.03f;              // the least weight of a cell's new bake
+    int      cv2LowSunShapeFrame = 0;
+    double   cv2LowSunHqT = -1e30;
+    glm::dvec3 cv2LowSunHqEye{0.0};
     bool cv2CdcBufFull = false;
     void cv2EnsureCdcBuffer(VulkanContext &ctx);
     VkPipeline cv2CdcBakePipeline = VK_NULL_HANDLE;   // pass 1 (cv2CdcPipeline is pass 0, the check)
