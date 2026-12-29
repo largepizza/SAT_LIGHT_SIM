@@ -240,6 +240,7 @@ BreakupResult breakupCollision(double mT, double mP, double vRel, const BreakupS
     return res;
 }
 
+static double explosionScale(double m);
 BreakupResult breakupExplosion(double m, const BreakupSizes &sz, uint64_t seed)
 {
     BreakupResult res;
@@ -248,11 +249,12 @@ BreakupResult breakupExplosion(double m, const BreakupSizes &sz, uint64_t seed)
     // The NASA SBM's explosion law is for an upper stage of a few tonnes (scale factor S = 1). A much heavier parent
     // (a 420-t station) breaks into far more pieces: S = (m / 2 t)^0.75, the collision law's mass exponent, never
     // below 1 (2026-10-20: the ISS exploded into 239 pieces over 10 cm, 7 of them over 1 m; now ~13,000 and ~330).
-    const double S = std::max(1.0, std::pow(m / 2000.0, 0.75));
+    const double S = explosionScale(m);
     const double nReal = 6.0 * S * std::pow(sz.LcMin, -1.6);
     fillFragments(res, nReal, sz, false, 0.0, seed);
     return res;
 }
+static double explosionScale(double m) { return std::max(1.0, std::pow(m / 2000.0, 0.75)); }
 
 // ── Drag ──────────────────────────────────────────────────────────────────────────────────────────
 // Exponential atmosphere, moderate solar activity (Vallado, Fundamentals of Astrodynamics, table 8-4).
@@ -1393,12 +1395,14 @@ void World::planFragments(const BreakupResult &br, uint32_t refA, uint32_t refB,
     }
 }
 
-void World::commitFragments(ApplyPrep &p, uint32_t eventIdx)
+void World::commitFragments(ApplyPrep &p, uint32_t eventIdx, std::vector<uint32_t> *slots)
 {
     for (PoolRec &r : p.recs)
     {
         r.event = eventIdx;
-        addRecord(r);
+        const uint32_t slot = addRecord(r);
+        if (slots && slot != kNoRef)
+            slots->push_back(slot);
     }
 }
 
@@ -1863,6 +1867,8 @@ void World::prepOutputs(const Event &ev, ApplyPrep &p) const
             if (!p.fromGrid)
                 addStructuralPieces(p.br, p.prj, 1, ev.seed ^ 0x77u);
         }
+        if (ev.pad == kEvBlast && !p.br.catastrophic)
+            addTornPieces(p.br, p.tgt, ev.seed);
         planFragments(p.br, p.tgt, p.fromGrid ? kSmallRef : p.prj, p.st, p.sp, ev.t, ev.seed, p);
     }
     else
@@ -1878,6 +1884,19 @@ void World::prepOutputs(const Event &ev, ApplyPrep &p) const
 }
 
 bool World::apply(Event ev)
+{
+    const bool chain = s.blast && ev.origin == ORIGIN_USER && ev.pad != kEvBlast &&
+                       (ev.kind == EV_COLLISION || ev.kind == EV_EXPLOSION || ev.kind == EV_ASAT);
+    if (!chain)
+        return applyOne(ev);
+    std::vector<uint32_t> slots;
+    if (!applyOne(ev, &slots))
+        return false;
+    blastChain(events.size() - 1, slots);
+    return true;
+}
+
+bool World::applyOne(Event ev, std::vector<uint32_t> *slots)
 {
     const double qa = profClock();
     struct ProfAdd
@@ -1933,6 +1952,8 @@ bool World::apply(Event ev)
             ++prepMisses;
         }
     }
+    // What a player's breakup does to the satellites around it is flown (blastChain), not damageCluster's flat share.
+    const bool ownBlast = s.blast && ev.origin == ORIGIN_USER;
     switch (ev.kind)
     {
     case EV_KILL:
@@ -1956,7 +1977,9 @@ bool World::apply(Event ev)
         // A hit that changes nothing visible is not an event: a cratering hit that leaves no large piece, by a
         // projectile that survives it (a small fragment, a representative record), on a target it does not kill
         // (millions of these once the debris abounds; recording them would only grow the log).
-        const bool kills = !br.catastrophic && !(tgt & kPoolBit) && !dead(tgt, ev.t) && hash01(ev.seed, 7, 41) < 0.5;
+        // (a player breakup's debris: a hit radiator has lost its coolant, a hit body its electronics; an array half the time)
+        const double killP = ev.pad == kEvBlast && !(tgt & kPoolBit) && struckPart(tgt, ev.seed) != 0 ? 1.0 : 0.5;
+        const bool kills = !br.catastrophic && !(tgt & kPoolBit) && !dead(tgt, ev.t) && hash01(ev.seed, 7, 41) < killP;
         if (!br.catastrophic && br.fragments.empty() && !kills)
         {
             const bool prjSurvives = fromGrid || ((prj & kPoolBit) && pool[prj & ~kPoolBit].weight > 1.5f);
@@ -1966,7 +1989,7 @@ bool World::apply(Event ev)
         ev.vRel = (float)p.v;
         ev.nReal = (float)br.nReal;
         ev.catastrophic = br.catastrophic ? 1 : 0;
-        ev.dustKg = (float)(s.dustShare * br.massKg * (br.catastrophic ? 1.0 : 0.3));
+        ev.dustKg = (float)(s.dustShare * br.massKg * (br.catastrophic || ev.pad == kEvBlast ? 1.0 : 0.3));
         // (2026-11-03) The breakup's place, and the velocity its dust cloud (and the tracker's Watch, the bands) carries:
         // the pair's centre of mass for a catastrophic pair collision (the debris' mean, planFragments / planSmall); it
         // was the target's, so the cloud stayed with the target's formation after a head-on hit.
@@ -1976,7 +1999,7 @@ bool World::apply(Event ev)
             setWhere(p.st);
         {
             const double q1 = profClock();
-            commitFragments(p, idx);
+            commitFragments(p, idx, slots);
             commitSmall(p, ev.seed, ev);
             profSmall += profClock() - q1;
         }
@@ -1985,8 +2008,9 @@ bool World::apply(Event ev)
         if (br.catastrophic)
         {
             endObject(*this, tgt, ev.t, true);
-            damageCluster(tgt, ev.t, idx, ev.seed);
-            if (!fromGrid)
+            if (!ownBlast)
+                damageCluster(tgt, ev.t, idx, ev.seed);
+            if (!fromGrid && !ownBlast)
                 damageCluster(prj, ev.t, idx, ev.seed ^ 0x5A5Au);
         }
         else if (kills)
@@ -2005,12 +2029,13 @@ bool World::apply(Event ev)
         setWhere(p.st);
         {
             const double q1 = profClock();
-            commitFragments(p, idx);
+            commitFragments(p, idx, slots);
             commitSmall(p, ev.seed, ev);
             profSmall += profClock() - q1;
         }
         endObject(*this, ev.a, ev.t, false);
-        damageCluster(ev.a, ev.t, idx, ev.seed);
+        if (!ownBlast)
+            damageCluster(ev.a, ev.t, idx, ev.seed);
         break;
     }
     default:
@@ -2019,6 +2044,313 @@ bool World::apply(Event ev)
     ev.nRec = (uint32_t)(recAdded - added0);
     events.push_back(ev);
     return true;
+}
+
+// ── A player breakup's debris against its neighbours (2026-12-29, issue_20261221_194700) ───────────────────────────
+// The engine samples encounters once per 6 h, so the minutes in which a fresh cloud crosses the satellites around it were
+// never tested; a formation got a flat damageCluster share whatever the distance, and nothing outside it was touched.
+// For a breakup the PLAYER causes the fresh debris is flown against every satellite within blastReachM:
+//  - the small fragments (blastLcMin .. LcRecord) as a density: kBlastShells shells of one size and speed each (the
+//    breakup model's own draws), expanding evenly from the breakup. A satellite meets shell k where
+//    |d + w t| = u_k t (d, w: its place and velocity relative to the debris' centre), at a distance rho, and takes
+//    n_k A / (4 pi rho^2) x |v_rel| / |v_rel . r| hits of it: 1 / r^2 for a satellite flying along, whatever the speeds.
+//    The number is drawn from the Poisson law of the sum, each hit's shell (so its second, size and speed) by its share;
+//  - the large pieces (records) singly: the closest approach of each one's own path.
+// Each hit is an event of its own at the whole second it lands (the dead words are whole seconds): the struck part (by
+// surface) is torn off as pieces, the satellite is disabled or not, a hit on the body can burst it - and a satellite
+// that breaks up throws its own debris at the same neighbours, in time order. All a pure function of the breakup's seed
+// and the world, applied inside its apply(): a replay or a rollback makes the same events, and only origin USER events
+// come here, so the shipped history (and its hash) is untouched.
+static constexpr int kBlastShells = 192;
+
+// The part of a satellite a blast hit strikes, by its surface (0 array, 1 radiator, 2 the rest).
+int World::struckPart(uint32_t ref, uint32_t seed) const { return kindOf(ref, hash01(seed, 1, 81)); }
+
+// The struck section comes off: one to three metre-size pieces of it, slow (it tears, it is not blasted), and its shards.
+void World::addTornPieces(BreakupResult &br, uint32_t ref, uint32_t seed) const
+{
+    if (ref == kNoRef || ref == kSmallRef || (ref & kPoolBit))
+        return;
+    const TypeInfo &ty = types[roster[ref].type];
+    const int kind = struckPart(ref, seed);
+    auto piece = [&](double Lc, double dvm, double weight, uint64_t k) {
+        Fragment f;
+        f.Lc = Lc;
+        f.areaM2 = 0.556945 * std::pow(Lc, 2.0047077);
+        f.massKg = f.areaM2 / 0.15; // (addStructuralPieces')
+        const double z = 2.0 * hash01(seed, k, 82) - 1.0, ph = kTwoPi * hash01(seed, k, 83);
+        const double rxy = std::sqrt(std::max(0.0, 1.0 - z * z));
+        f.dv = dvm * glm::dvec3(rxy * std::cos(ph), rxy * std::sin(ph), z);
+        f.kind = kind;
+        f.weight = weight;
+        br.massKg += f.massKg * weight;
+        return f;
+    };
+    const double big = std::min(0.08 * ty.sizeM, 5.0);
+    if (big > s.LcRecord)
+    {
+        const int n = 1 + (int)(3.0 * hash01(seed, 2, 81));
+        for (int k = 0; k < n; ++k)
+            br.fragments.push_back(piece(s.LcRecord + (big - s.LcRecord) * hash01(seed, 10 + k, 84),
+                                         2.0 + 13.0 * hash01(seed, 10 + k, 85), 1.0, 10 + k));
+    }
+    const double nShards = 20.0 + 40.0 * hash01(seed, 3, 81);
+    for (int k = 0; k < 4; ++k)
+        br.small.push_back(piece(0.1 + 0.2 * hash01(seed, 20 + k, 84), 10.0 + 50.0 * hash01(seed, 20 + k, 85), nShards / 4.0, 20 + k));
+    br.nReal += nShards + (double)br.fragments.size();
+}
+
+// The satellites within blastReachM of a place at t, by index.
+std::vector<uint32_t> World::blastNear(const State &c, double t, uint32_t except) const
+{
+    const int32_t sec = secOf(t);
+    const double R0 = glm::length(c.r), reach = s.blastReachM;
+    std::vector<uint32_t> out;
+    std::mutex mx;
+    parallelChunks(roster.size(), [&](size_t a, size_t b) {
+        std::vector<uint32_t> mine;
+        for (size_t i = a; i < b; ++i)
+        {
+            const RosterObj &o = roster[i];
+            // (its shell first, then its plane: most of the roster goes without a position)
+            const double slack = reach + (o.formation ? 10000.0 : 0.0);
+            if (std::abs((double)o.R - R0) > slack || sec >= rosterEnd[i] || (uint32_t)i == except ||
+                !rosterPresent((uint32_t)i, sec))
+                continue;
+            if (!o.sso)
+            {
+                const double si = std::sin((double)o.incl);
+                const glm::dvec3 h(si * std::sin((double)o.raan), -si * std::cos((double)o.raan), std::cos((double)o.incl));
+                if (std::abs(glm::dot(h, c.r)) > slack)
+                    continue;
+            }
+            if (glm::length(stateOf((uint32_t)i, t).r - c.r) <= reach)
+                mine.push_back((uint32_t)i);
+        }
+        if (!mine.empty())
+        {
+            std::lock_guard<std::mutex> lk(mx);
+            out.insert(out.end(), mine.begin(), mine.end());
+        }
+    });
+    std::sort(out.begin(), out.end()); // (whatever the threads' order)
+    return out;
+}
+
+// Breakup evIdx's debris (its large pieces in `slots`) against nearRefs until tEnd: the hits appended to `out`. Returns
+// the mean number of small-fragment hits.
+double World::blastHits(size_t evIdx, const std::vector<uint32_t> &slots, const std::vector<uint32_t> &nearRefs,
+                        double tEnd, std::vector<BlastHit> &out) const
+{
+    const Event ev = events[evIdx];
+    const bool collision = ev.kind != EV_EXPLOSION;
+    if (collision && !ev.catastrophic)
+        return 0.0;
+    // The debris' centres: the breakup, or a collision's two bodies, each side's fragments on its own way (a share of
+    // 1 - 0.68 drawn to the centre of mass: planFragments) with its share of the mass.
+    struct Centre
+    {
+        State c;
+        double n;
+    };
+    const State ce{{ev.pos[0], ev.pos[1], ev.pos[2]}, {ev.vel[0], ev.vel[1], ev.vel[2]}};
+    const double b = collision ? 1.71 : 1.6;
+    const double massT = massOf(*this, ev.a);
+    const bool pair = ev.kind == EV_COLLISION && ev.b != kSmallRef && ev.b != kNoRef;
+    const double M = massT + (pair ? massOf(*this, ev.b) : ev.kind == EV_ASAT ? 20.0 : (double)ev.mProj);
+    const double lo = s.blastLcMin, hi = std::max(s.LcRecord, lo * 1.01);
+    double nTot = (collision ? 0.1 * std::pow(M, 0.75) : 6.0 * explosionScale(massT)) * (std::pow(lo, -b) - std::pow(hi, -b));
+    struct Shell
+    {
+        double u, m;
+    };
+    std::vector<Shell> sh((size_t)kBlastShells);
+    const double pa = std::pow(lo, -b), pc = std::pow(hi, -b);
+    double mMean = 0.0;
+    for (int k = 0; k < kBlastShells; ++k)
+    {
+        const double q = ((double)k + hash01(ev.seed, (uint64_t)k, 91)) / (double)kBlastShells;
+        const Fragment f = makeFragment(std::pow(pa - q * (pa - pc), -1.0 / b), collision, 0.0, ev.seed, 5000ull + (uint64_t)k);
+        sh[(size_t)k] = {std::max(glm::length(f.dv), 1e-3), f.massKg};
+        mMean += f.massKg / (double)kBlastShells;
+    }
+    nTot = std::min(nTot, M / std::max(mMean, 1e-9)); // (a piece of a few kg has no thousands of fragments to give)
+    std::vector<Centre> centres;
+    if (pair)
+        for (uint32_t ref : {ev.a, ev.b})
+        {
+            State st = stateOf(ref, ev.t);
+            st.v = ce.v + 0.68 * (st.v - ce.v);
+            st.r = ce.r;
+            centres.push_back({st, nTot * massOf(*this, ref) / M});
+        }
+    else
+        centres.push_back({ce, nTot});
+    std::vector<State> piece(slots.size());
+    std::vector<double> pieceR(slots.size());
+    for (size_t j = 0; j < slots.size(); ++j)
+    {
+        piece[j] = stateOf(slots[j] | kPoolBit, ev.t);
+        pieceR[j] = pool[slots[j]].radiusM;
+    }
+    // A hit is at a whole second from the epoch, after the breakup's own.
+    auto wholeSec = [&](double t) { return s.epoch + (double)std::max(secOf(t), secOf(ev.t)) + 1.0 + 1e-3; };
+    struct Meet
+    {
+        double lam, t, v, m;
+    };
+    std::vector<Meet> meet;
+    double expected = 0.0;
+    for (uint32_t ref : nearRefs)
+    {
+        if (ref == ev.a || ref == ev.b || !alive(ref, ev.t))
+            continue;
+        const State st = stateOf(ref, ev.t);
+        const TypeInfo &ty = types[roster[ref].type];
+        const double A = kPi * ty.radiusM * ty.radiusM;
+        meet.clear();
+        double lam = 0.0;
+        for (const Centre &ct : centres)
+        {
+            const glm::dvec3 d = st.r - ct.c.r;
+            glm::dvec3 w = st.v - ct.c.v;
+            const double dd = glm::dot(d, d);
+            // A satellite flying along (a formation mate, its shell's next ones: relative speed ~ n x distance) is turned
+            // by the orbit as the debris is: at rest, for these minutes. On a straight line of its own the slow shells
+            // never caught it (-11 / -25 / -39 % at 8 / 16 / 32 km); at rest the share is the Clohessy-Wiltshire flux's
+            // (0.99 / 0.95 / 0.81 of 1 / r^2 there against 0.99 / 0.92 / 0.76, the rest being later than blastDurS).
+            if (glm::dot(w, w) < 9.0 * kGM / (glm::length(st.r) * glm::dot(st.r, st.r)) * dd)
+                w = glm::dvec3(0.0);
+            const double dw = glm::dot(d, w), ww = glm::dot(w, w);
+            for (const Shell &k : sh)
+            {
+                // |d + w t|^2 = u^2 t^2: once for a satellite slower than the shell, twice or never for a faster one.
+                const double qa = k.u * k.u - ww, disc = dw * dw + qa * dd;
+                if (disc < 0.0)
+                    continue;
+                const double sq = std::sqrt(disc);
+                const double roots[2] = {std::abs(qa) > 1e-9 ? (dw + sq) / qa : -1.0, std::abs(qa) > 1e-9 ? (dw - sq) / qa : -1.0};
+                for (double t : roots)
+                {
+                    if (!(t > 0.0) || ev.t + t > tEnd)
+                        continue;
+                    const glm::dvec3 at = d + w * t;
+                    const double rho2 = std::max(glm::dot(at, at), A / kPi);
+                    const glm::dvec3 rh = at / std::sqrt(rho2);
+                    const glm::dvec3 vr = k.u * rh - w;
+                    const double v = glm::length(vr);
+                    const double slant = std::min(v / std::max(std::abs(glm::dot(vr, rh)), 1e-6), 20.0);
+                    const double l = ct.n / (double)kBlastShells * std::min(A / (4.0 * kPi * rho2), 1.0) * slant;
+                    lam += l;
+                    meet.push_back({l, t, v, k.m});
+                }
+            }
+        }
+        expected += lam;
+        // Poisson(lam): the arrivals of a unit-rate process before lam, each one's place in the sum its shell.
+        const uint64_t hs = mix64(((uint64_t)ev.seed << 32) ^ (uint64_t)ref ^ 0xB1A57ull);
+        double acc = 0.0, run = 0.0;
+        size_t q = 0;
+        for (uint32_t k = 0; k < 64 && !meet.empty(); ++k)
+        {
+            acc += -std::log(std::max(1.0 - hash01(hs, k, 92), 1e-300));
+            if (acc >= lam)
+                break;
+            while (q + 1 < meet.size() && run + meet[q].lam < acc)
+                run += meet[q++].lam;
+            BlastHit h;
+            h.t = wholeSec(ev.t + meet[q].t);
+            h.ref = ref;
+            h.src = (uint32_t)evIdx;
+            h.seed = (uint32_t)mix64(hs + k + 1);
+            h.v = (float)meet[q].v;
+            h.m = (float)meet[q].m;
+            out.push_back(h);
+        }
+        for (size_t j = 0; j < piece.size(); ++j)
+        {
+            const glm::dvec3 d = piece[j].r - st.r, w = piece[j].v - st.v;
+            const double ww = glm::dot(w, w);
+            const double t = ww > 1e-9 ? -glm::dot(d, w) / ww : -1.0;
+            if (!(t > 0.0) || ev.t + t > tEnd || glm::length(d + w * t) > ty.radiusM + pieceR[j])
+                continue;
+            BlastHit h;
+            h.t = wholeSec(ev.t + t);
+            h.ref = ref;
+            h.prj = slots[j] | kPoolBit;
+            h.src = (uint32_t)evIdx;
+            h.seed = (uint32_t)mix64(hs + 100 + j);
+            h.v = (float)std::sqrt(ww);
+            h.m = pool[slots[j]].massKg;
+            out.push_back(h);
+        }
+    }
+    return expected;
+}
+
+void World::blastChain(size_t evIdx, const std::vector<uint32_t> &slots0)
+{
+    const double q0 = profClock();
+    blastStats = {};
+    const Event root = events[evIdx];
+    const double tEnd = root.t + s.blastDurS;
+    const std::vector<uint32_t> nearRefs =
+        blastNear({{root.pos[0], root.pos[1], root.pos[2]}, {root.vel[0], root.vel[1], root.vel[2]}}, root.t, root.a);
+    blastStats.inReach = (uint32_t)nearRefs.size();
+    std::vector<BlastHit> heap; // a min-heap by time: a burst satellite's own hits come after it
+    auto spawn = [&](size_t i, const std::vector<uint32_t> &sl) {
+        std::vector<BlastHit> h;
+        const double ex = blastHits(i, sl, nearRefs, tEnd, h);
+        for (const BlastHit &x : h)
+        {
+            heap.push_back(x);
+            std::push_heap(heap.begin(), heap.end(), std::greater<>());
+        }
+        return ex;
+    };
+    blastStats.expected = spawn(evIdx, slots0);
+    std::vector<uint32_t> slots;
+    while (!heap.empty() && (int)blastStats.hits < s.blastMaxEvents)
+    {
+        std::pop_heap(heap.begin(), heap.end(), std::greater<>());
+        const BlastHit h = heap.back();
+        heap.pop_back();
+        if (!alive(h.ref, h.t))
+            continue; // broken up before this one got there
+        Event ev;
+        ev.t = h.t;
+        ev.origin = ORIGIN_USER;
+        ev.pad = kEvBlast;
+        ev.seed = h.seed;
+        ev.a = h.ref;
+        const bool wasDead = dead(h.ref, h.t);
+        const double mT = massOf(*this, h.ref);
+        const bool shatters = 0.5 * (double)h.m * (double)h.v * (double)h.v / std::max(mT, 1e-3) >= 40000.0;
+        if (!shatters && struckPart(h.ref, h.seed) == 2 && hash01(h.seed, 4, 81) < s.blastBurstP)
+            ev.kind = EV_EXPLOSION;
+        else
+        {
+            ev.kind = EV_COLLISION;
+            ev.b = h.prj;
+            if (h.prj == kSmallRef)
+            {
+                ev.vRel = h.v;
+                ev.mProj = h.m;
+                ev.sampleDt = (float)(events.size() - (size_t)h.src);
+            }
+        }
+        slots.clear();
+        if (!applyOne(ev, &slots))
+            continue;
+        ++blastStats.hits;
+        const size_t i = events.size() - 1;
+        const bool broke = !alive(h.ref, h.t);
+        blastStats.burst += broke ? 1u : 0u;
+        blastStats.killed += !broke && !wasDead && dead(h.ref, h.t) ? 1u : 0u;
+        if (broke)
+            spawn(i, slots);
+    }
+    blastStats.ms = (profClock() - q0) * 1000.0;
 }
 
 // A step's events applied in order, their breakups prepared ahead in parallel (2026-10-28): each event takes its

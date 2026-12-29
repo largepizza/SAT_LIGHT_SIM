@@ -1340,6 +1340,8 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
             wk->w.parallelApply = std::atoi(e) != 0;
         if (const char *e = std::getenv("SATLIGHTSIM_KESSLER_PREP"))
             wk->w.prepAhead = std::atoi(e) != 0;
+        if (const char *e = std::getenv("SATLIGHTSIM_KESSLER_BLAST")) // 0: damageCluster's flat share (before / after)
+            wk->w.s.blast = std::atoi(e) != 0;
         if (const char *e = std::getenv("SATLIGHTSIM_KESSLER_DEFER"))
             wk->w.deferInBatch = std::atoi(e) != 0;
         wk->w.s.startT = startT;
@@ -2862,6 +2864,13 @@ bool SatelliteSim::kesslerBreakupInPlace(const kessler::Event &ev)
         W.simulateChunk(stepEnd, true);
     W.publish();
     kFrontier = w.frontier;
+    {
+        const kessler::World::BlastStats &b = w.blastStats;
+        char m[220];
+        snprintf(m, sizeof(m), "kessler: its debris: %u satellites within %.0f km, %.2f hits expected, %u made (%u disabled, %u broken up), %.1f ms",
+                 b.inReach, w.s.blastReachM / 1000.0, b.expected, b.hits, b.killed, b.burst, b.ms);
+        Log::line(m);
+    }
     W.startThread();
     if (ctx_)
         kesslerSync(*ctx_); // the mirror takes the step's records now (the debris is drawn this frame)
@@ -5548,6 +5557,32 @@ SAT_SELDOM nlohmann::json SatelliteSim::kesslerStateJsonImpl(bool full) const
             j["collision_sound_preview"] = pv;
         }
     }
+    {
+        // (2026-12-29) What the last player breakup's debris hit (World::blastChain): every hit, landed or still to come.
+        nlohmann::json bl = nlohmann::json::array();
+        if (full && !kUserEvents.empty())
+        {
+            const double tu = kUserEvents.back().t;
+            glm::dvec3 at0(0.0);
+            for (size_t k = kEvents.lowerBound(tu - 6.0 * 3600.0, [](const kessler::Event &e, double x) { return e.t < x; });
+                 k < kEvents.size() && bl.size() < 128; ++k)
+            {
+                const kessler::Event e = kEvents[k];
+                if (e.t > tu + 6.0 * 3600.0)
+                    break;
+                if (e.origin == kessler::ORIGIN_USER && e.t == tu)
+                    at0 = glm::dvec3(e.pos[0], e.pos[1], e.pos[2]);
+                if (e.pad != kessler::kEvBlast || e.t < tu)
+                    continue;
+                const glm::dvec3 a0 = e.a < activeSatCount ? satOrbitStateAt(orbitElemsOf(satOrbits[e.a]), tu).posEci : at0;
+                bl.push_back({{"ev", k}, {"sat", e.a}, {"in_s", e.t - t}, {"after_s", e.t - tu}, {"dist_m", glm::length(a0 - at0)},
+                              {"vrel_mps", e.vRel}, {"m_proj_kg", e.mProj}, {"pieces", e.nRec}, {"dust_kg", e.dustKg},
+                              {"broke_up", e.kind == kessler::EV_EXPLOSION || e.catastrophic},
+                              {"disabled", e.a < activeSatCount && 2ull * e.a < kRosterWords.size() && kRosterWords[2ull * e.a] != kessler::kNever}});
+            }
+        }
+        j["blast_hits"] = bl;
+    }
     j["world_start_days"] = (kWorldStart - kFuryArriveT) / 86400.0;
     j["last_breakup_ms"] = kLastBreakupMs;
     j["last_breakup_in_place"] = kLastBreakupFast;
@@ -5872,7 +5907,9 @@ bool SatelliteSim::kesslerCountsWalk(KCountsWalk &w, size_t budget) const
         // is two tracked objects meeting)
         const bool sig = (e.kind == kessler::EV_COLLISION && e.catastrophic && e.b != kessler::kSmallRef) ||
                          e.kind == kessler::EV_EXPLOSION ||
-                         e.kind == kessler::EV_ASAT || (e.origin == kessler::ORIGIN_USER && e.kind != kessler::EV_KILL);
+                         e.kind == kessler::EV_ASAT ||
+                         (e.origin == kessler::ORIGIN_USER && e.kind != kessler::EV_KILL && e.pad != kessler::kEvBlast);
+        // (a neighbour a player breakup's debris hit is not a breakup of its own, unless it broke up)
         if (sig && (e.pos[0] != 0.0f || e.pos[1] != 0.0f || e.pos[2] != 0.0f))
         {
             int k = a.nRecent;
@@ -6161,7 +6198,20 @@ bool SatelliteSim::kesslerCollPair(size_t evIdx, const kessler::Event &e, KCollV
             const glm::dvec3 R = glm::normalize(at.posEci);
             glm::dvec3 Nn = glm::cross(at.posEci, at.velEci);
             Nn = glm::length(Nn) > 1e-9 ? glm::normalize(Nn) : glm::dvec3(0, 0, 1);
-            c.vrelEci = R * c.vrelL.x + glm::cross(Nn, R) * c.vrelL.y + Nn * c.vrelL.z;
+            const glm::dvec3 Al = glm::cross(Nn, R);
+            // (2026-12-29) A player breakup's fragment came from that breakup (kEvBlast: sampleDt events back): along the
+            // line from where the breakup's centre is by now.
+            const size_t back = e.pad == kessler::kEvBlast ? (size_t)std::max(e.sampleDt, 0.0f) : 0;
+            if (back > 0 && back <= evIdx)
+            {
+                const kessler::Event e0 = kEvents[evIdx - back];
+                kessler::Elems el = kessler::elemsFromState({{e0.pos[0], e0.pos[1], e0.pos[2]}, {e0.vel[0], e0.vel[1], e0.vel[2]}});
+                el.M += std::sqrt(kessler::kGM / (el.a * el.a * el.a)) * (e.t - e0.t);
+                const glm::dvec3 d = ep - kessler::stateFromElems(el).r;
+                if (glm::length(d) > 1.0)
+                    c.vrelL = glm::dvec3(glm::dot(d, R), glm::dot(d, Al), glm::dot(d, Nn)) * (c.vrel / glm::length(d));
+            }
+            c.vrelEci = R * c.vrelL.x + Al * c.vrelL.y + Nn * c.vrelL.z;
         }
         c.mT = massOfSat(sa);
         c.mP = std::max((double)e.mProj, 1e-3);
@@ -6428,6 +6478,9 @@ void SatelliteSim::kesslerFillCollisions(GpuDustCloud *out, uint32_t &n, double 
                 break;
             if (e.t < kCollCacheT0 || e.t > kCollCacheT1 || e.kind != kessler::EV_COLLISION ||
                 e.b == kessler::kNoRef || e.a == kessler::kNoRef)
+                continue;
+            // (a player breakup's slow debris on a neighbour: no flash, and a large piece is drawn as its own record there)
+            if (e.pad == kessler::kEvBlast && e.vRel < 1000.0f)
                 continue;
             kCollCacheIdx.push_back(k);
         }

@@ -4089,7 +4089,7 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
             kessler::Event evCopy;
             size_t evAt = 0;
             for (size_t e = kEvents.size(); e-- > 0;)
-                if (((kEvents.core(e).kc >> 3) & 3u) == kessler::ORIGIN_USER)
+                if (((kEvents.core(e).kc >> 3) & 3u) == kessler::ORIGIN_USER && kEvents[e].pad != kessler::kEvBlast)
                 {
                     evCopy = kEvents[e];
                     ev = &evCopy;
