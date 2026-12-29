@@ -786,6 +786,12 @@ SAT_SELDOM json SatelliteSim::harnessStateJson()
                    {"ui_scale_auto", uiScaleAuto},
                    {"ui_dpi_scale", uiDpiScale}};
 
+    // The Info window's subject; fate = a roster satellite's now (rosterFateAt: 0 working, 1 dead, 2 destroyed,
+    // 3 re-entered, 4+ not launched / retired), -1 = none.
+    j["info_window"] = {{"open", infoChrome.open}, {"sat", viewerSatIndex},
+                        {"fate", viewerSatIndex >= 0 && viewerSatIndex < (int)activeSatCount
+                                     ? rosterFateAt((uint32_t)viewerSatIndex, (double)simDayJ2000 * 86400.0 + simSecInDay)
+                                     : -1}};
     json sel = json::object();
     if (selectedSatIndex >= 0 && selectedSatIndex < (int)satOrbits.size())
     {

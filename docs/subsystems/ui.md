@@ -366,7 +366,16 @@ ground), boost x10, fine x0.1 — it was 100 m/s + 0.5 x the height above SEA LE
 
 With a satellite selected: **I** = Info window (open / close, `KB_INFO`), **G** = Go to, and G again leaves Go to
 where the camera is (`KB_FOLLOW_STAY`, action "Go To / Leave Here"; was only "Leave Go To Here"), **T** = Track on /
-off (`KB_TRACK`); `selectionKeyAction`. **During Go to, Track is Go to's aim lock** (`trackToggle`: T and the panel's Track button toggle `followAimLock`, the "Aim: locked / free" chip; the button is lit by it): Track's own lock would fight the ride, and until 2026-10-29 T did nothing there. T was "Select Satellite" (the centre pick), which now has no key (pad A
+off (`KB_TRACK`); `selectionKeyAction`. **During Go to** every Track / aim button (the
+panel's, the Info window's, the ride chip's) and T go through `trackToggle` (2026-12-28, issue_20261221_194303):
+with ANOTHER satellite, the Moon or a Moon-base glint selected (`rideSelectionIsOther`) it aims at the selection and
+the ride goes on (chip "Aim on selection"), and again: back on the ridden object, aim locked. With nothing else
+selected it toggles Go to's own aim lock (`followAimLock`, the chip's "Aim locked / free"). The aim at the selection is
+`trackActive` with `followAimLock` held off: `updateFollow` moves the eye and `updateTrack` after it has the last word
+on the view. Selecting the ridden object turns it into the aim lock; a deselect or the selection's end leaves the
+view where it points, aim free (a phone's: on the ridden object); Exit and Return release it, Stay here keeps it (Track from there). The panel's
+button is lit when the camera is held on the selection, not on the ridden object. The aimed satellite is entry 0 of
+the exact near table (exact at any range), while the ridden one is within `nearRadiusM`. T was "Select Satellite" (the centre pick), which now has no key (pad A
 still; a click selects). Saved bindings migrate by `controls.key_layout` (`kKeyLayoutVersion` 2): a saved T on
 "Select Satellite" is dropped once, the old action name carries its key over, and I / T keep their defaults only
 where no saved binding uses them. An unbound key is -1 (`onKey` ignores GLFW_KEY_UNKNOWN; `keyDisplayName` shows

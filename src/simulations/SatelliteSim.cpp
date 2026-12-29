@@ -4542,25 +4542,33 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             };
             std::vector<Near> near;
             near.reserve(nearCandLast.size() + 1);
-            auto add = [&](uint32_t sat, bool first) {
+            auto add = [&](uint32_t sat, double rank) { // (rank < 0: before the list, the lowest first)
                 if (sat >= (uint32_t)satOrbits.size())
                     return;
                 const glm::dvec3 rel = satOrbitStateAt(orbitElemsOf(satOrbits[sat]), tN).posEci - eyeEci;
                 const double d2 = glm::dot(rel, rel);
                 if (std::isfinite(d2))
-                    near.push_back({first ? -1.0 : d2, sat, rel});
+                    near.push_back({rank < 0.0 ? rank : d2, sat, rel});
             };
             // (not a rocket / ship / capsule: those are drawn by the CPU alone and have no record in the dispatch)
             if (followActive && followSatIndex >= 0 && !followIsTransient())
-                add((uint32_t)followSatIndex, true); // never waits for the list (nor depends on it)
+                add((uint32_t)followSatIndex, -1.0); // never waits for the list (nor depends on it)
             // The tracked one too, at any range (sat_orbit.comp takes entry 0 past the radius): the 1-9 m of rounding is
             // up to a few pixels at the narrowest field from 500 km.
             const int pinned = followActive ? followSatIndex : trackActive ? selectedSatIndex : -1;
             if (!followActive && pinned >= 0 && pinned < (int)activeSatCount)
-                add((uint32_t)pinned, true);
+                add((uint32_t)pinned, -1.0);
+            // Riding with one and aimed at another (rideSelectionIsOther): the aimed one is entry 0. The ridden one is
+            // exact as any entry inside the radius; farther from it than that it keeps the place.
+            const int rideAim = followActive && trackActive && rideSelectionIsOther() && selectedSatIndex >= 0 &&
+                                        selectedSatIndex < (int)activeSatCount && glm::length(followOffset) < (double)nearRadiusM
+                                    ? selectedSatIndex
+                                    : -1;
+            if (rideAim >= 0)
+                add((uint32_t)rideAim, -2.0);
             for (uint32_t sat : nearCandLast)
-                if ((int)sat != pinned)
-                    add(sat, false);
+                if ((int)sat != pinned && (int)sat != rideAim)
+                    add(sat, 0.0);
             std::sort(near.begin(), near.end(), [](const Near &a, const Near &b) {
                 return a.d2 != b.d2 ? a.d2 < b.d2 : a.sat < b.sat;
             });
@@ -8007,6 +8015,7 @@ void SatelliteSim::stopFollow(bool fly)
 {
     if (!followActive)
         return;
+    stopTrack(); // the ride's aim at the selection ends with it: the view goes home, to the saved one
     if (fly && followFlight != 2)
     {
         // Fly home: updateFollow ends follow mode (this function, fly = false) on arrival.
@@ -8148,6 +8157,7 @@ bool SatelliteSim::followReturn(std::string *msg)
                 *msg = std::string("Returning to ") + followLastLabel;
             return followActive;
         }
+        stopTrack(); // (the default view looks at the ridden object)
         const SatMeshRenderer::TypeMesh *tm = meshRenderer.typeMesh((int)satOrbits[followSatIndex].typeIdx);
         const double r = std::max(1.0, tm ? (double)tm->boundsRadius : 1.0);
         const glm::dvec3 camNow = followObsEcef - followLastP + followTargetEcef(followSatIndex, t);
@@ -8649,7 +8659,9 @@ void SatelliteSim::updateFollow(float dt)
                         followSavedFacing = glm::vec3(glm::normalize(hS));
                     followSavedEl = (float)glm::degrees(std::asin(std::clamp(glm::dot(dS, upH), -1.0, 1.0)));
                 }
+                const bool aimed = trackActive;
                 stopFollow(false);   // restores the saved observer, facing, elevation and FOV exactly
+                trackActive = aimed; // (Track pressed on the way home holds the selection from the ground too)
                 return;
             }
         }
@@ -8820,8 +8832,23 @@ void SatelliteSim::startTrack()
     updateTrack(); // aim on the click's own frame, not the next one
 }
 
+// Riding with an object (Go to) while something else Track can aim at is selected: another satellite, the Moon, a
+// Moon-base glint. T and the buttons then aim at the selection; else they work Go to's own aim (trackToggle).
+bool SatelliteSim::rideSelectionIsOther() const
+{
+    if (!followActive)
+        return false;
+    if (selectedSatIndex >= 0)
+        return selectedSatIndex < (int)satOrbits.size() && !isFollowing(selectedSatIndex);
+    return (selectedMoonBase >= 0 || selectedMoon) && selectedPlanetIndex < 0 && selectedCometIndex < 0 && selectedStarIndex < 0;
+}
+
 void SatelliteSim::stopTrack()
 {
+    // Let go of during a ride, the view stays where it points and the aim is free (a phone's holds the ridden object:
+    // its drags go round it).
+    if (trackActive && followActive)
+        followAimLock = phone::active();
     trackActive = false;
 }
 
@@ -8832,8 +8859,22 @@ void SatelliteSim::updateTrack()
 {
     if (!trackActive)
         return;
+    // Riding (2026-12-28, issue_20261221_194303): updateFollow moves the eye, this aims it, so Go to's own aim is off.
+    // Nothing else selected any more: the selection became the ridden object (Go to's aim takes over), or it is gone
+    // (deselected, destroyed: the view stays where it points).
+    if (followActive)
+    {
+        if (!rideSelectionIsOther())
+        {
+            stopTrack();
+            if (isFollowing(selectedSatIndex))
+                followAimLock = true;
+            return;
+        }
+        followAimLock = false;
+    }
     // A Moon-base glint (2026-10-28, issue 20261028_192740): its place on the drawn Moon.
-    if (!followActive && selectedSatIndex < 0 && selectedMoonBase >= 0 && selectedPlanetIndex < 0 && selectedCometIndex < 0 &&
+    if (selectedSatIndex < 0 && selectedMoonBase >= 0 && selectedPlanetIndex < 0 && selectedCometIndex < 0 &&
         selectedStarIndex < 0)
     {
         glm::vec3 d;
@@ -8842,7 +8883,7 @@ void SatelliteSim::updateTrack()
         return;
     }
     // The Moon (2026-12-15, issue_20261215_203855): its drawn disc's centre (held while the Earth's limb hides it).
-    if (!followActive && selectedSatIndex < 0 && selectedMoon && selectedMoonBase < 0 && selectedPlanetIndex < 0 &&
+    if (selectedSatIndex < 0 && selectedMoon && selectedMoonBase < 0 && selectedPlanetIndex < 0 &&
         selectedCometIndex < 0 && selectedStarIndex < 0)
     {
         glm::vec3 d;
@@ -8850,10 +8891,9 @@ void SatelliteSim::updateTrack()
             aimCameraAzEl(glm::degrees(atan2f(d.x, d.y)), glm::degrees(asinf(glm::clamp(d.z, -1.0f, 1.0f))), true);
         return;
     }
-    if (followActive || selectedSatIndex < 0 || selectedSatIndex >= (int)satOrbits.size())
+    if (selectedSatIndex < 0 || selectedSatIndex >= (int)satOrbits.size())
     {
-        // Nothing to track: follow mode drives the camera itself, and a planet selection (or none) has
-        // no orbit to point at.
+        // Nothing to track: a planet selection (or none) has no orbit to point at.
         stopTrack();
         return;
     }
@@ -12192,16 +12232,34 @@ bool SatelliteSim::selectionKeyAction(int bindIdx)
     return false;
 }
 
-// Track (the T key and the selection panel's button). During Go to the camera rides with the object and
-// Track's lock would fight it (updateTrack dropped it at once: T did nothing): there Track is Go to's own aim
-// lock, the "Aim: locked / free" chip, so the object is kept centred while you move.
+// Track (the T key, the selection panel's and the Info window's button, the ride chip's aim button). During Go to
+// (2026-12-28) it switches the aim between the selection, when that is something else (the ride goes on), and the ridden
+// object; with nothing else selected it is Go to's own aim lock, the "Aim locked / free" chip.
 void SatelliteSim::trackToggle()
 {
     if (followActive)
     {
-        followAimLock = !followAimLock;
-        snprintf(screenshotToastText, sizeof(screenshotToastText), "%s",
-                 followAimLock ? tx(Txt::ToastAimLocked) : tx(Txt::ToastAimFree));
+        std::string at;
+        if (trackActive)
+        {
+            stopTrack();
+            followAimLock = true;
+            at = satLabel(followSatIndex);
+        }
+        else if (rideSelectionIsOther())
+        {
+            startTrack();
+            at = selectedSatIndex >= 0 ? satLabel(selectedSatIndex)
+                 : selectedMoonBase >= 0 && selectedMoonBase < (int)lunarBases_.size() ? lunarBases_[(size_t)selectedMoonBase].name
+                                                                                       : std::string(tx(Txt::SecTheMoon));
+        }
+        else
+            followAimLock = !followAimLock;
+        if (at.empty())
+            snprintf(screenshotToastText, sizeof(screenshotToastText), "%s",
+                     followAimLock ? tx(Txt::ToastAimLocked) : tx(Txt::ToastAimFree));
+        else
+            snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::FmtToastAim), at.c_str());
         screenshotToastTimer = 2.0f;
         screenshotToastWarn = false;
         return;
@@ -12212,7 +12270,16 @@ void SatelliteSim::trackToggle()
         startTrack();
 }
 
-bool SatelliteSim::trackShownOn() const { return followActive ? followAimLock : trackActive; }
+// Lit = the camera is held on what the button belongs to, the selection.
+bool SatelliteSim::trackShownOn() const { return followActive && !rideSelectionIsOther() ? followAimLock : trackActive; }
+
+// What T and its buttons will do during a ride (tooltips); nullptr = Track as it is anywhere else.
+const char *SatelliteSim::rideAimTip() const
+{
+    if (!followActive)
+        return nullptr;
+    return trackActive ? tx(Txt::TipAimRidden) : rideSelectionIsOther() ? tx(Txt::TipAimSelection) : tx(Txt::TipAim);
+}
 
 // ─── onKey ────────────────────────────────────────────────────────────────────
 // Shared event-action dispatch — see declaration in SatelliteSim.h for why this is split

@@ -1358,7 +1358,11 @@ void SatelliteSim::phonePageSelection(const UIInput &inp, UIRenderer &ui, bool t
     if (followActive)
     {
         phoneHeading("PhSelHd", 0, tx(Txt::PhSecFollow));
-        uiToggleRow(inp, ui, "PhAim", 0, tx(Txt::PhLblAim), followAimLock);
+        if (uiToggleRow(inp, ui, "PhAim", 0, tx(Txt::PhLblAim), followAimLock) && trackActive)
+        {
+            stopTrack(); // aimed at the selection until now: back onto the ridden object
+            followAimLock = true;
+        }
         const char *lb[4] = {tx(Txt::BtnStayHere), tx(Txt::BtnReturn), tx(Txt::PhBtnPrevStep), tx(Txt::PhBtnNextStep)};
         missionPanelRefresh(followMission_, followSatIndex);
         followMission_.s.followed = true;

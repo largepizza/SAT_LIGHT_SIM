@@ -1196,7 +1196,8 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     to the altitude above sea level), and `updatePositions()` uses `followRadiusM`. WASD/Q-E move
     the offset (speed ∝ distance); RMB look unlocks the aim lock. Settings persist the ground
     observer, not the orbit. The panel's **Track** is the aim-only sibling: it leaves `followObsEcef`
-    alone (the observer keeps walking), and follow mode releases the lock instead of fighting it.
+    alone (the observer keeps walking); starting or leaving Go to releases it, and during a ride it aims at a
+    selection other than the ridden object (ui.md "The selection's keys").
     The frame's along-track axis is the inertial VELOCITY (`velEci`), not `SatOrbitState::velocity`, which for a
     rocket is its body axis and flips through the vertical at a flip or a turn to retrograde.
   - **Stay here** (2026-10-19, `stopFollowHere`; the follow HUD's "Stay here", key G = `KB_FOLLOW_STAY` "Leave Go To
