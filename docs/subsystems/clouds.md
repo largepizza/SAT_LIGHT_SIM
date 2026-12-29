@@ -4583,7 +4583,7 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     the lumps of 340-17 m (shape B + detail R), after a density boost that keeps the cover. The bubbles stand outside their
     cell's dome and the erosion was ~12 %, so a small cloud was a smooth egg. Thresholding the fine detail alone drew 20-40 m
     specks (confetti). A storm's own cloud (`wispE` <= 0) is left alone.
-  - Near clouds stay soft: the ramp (50-150 m) is what is seen, and `hurrlook.z` is free. Two forms of a "skin detail" were taken out
+  - Near clouds stay soft: the ramp (50-150 m) is what is seen. Two forms of a "skin detail" were taken out
     again (below a 100 m footprint): a zero-mean term added to d moves the surface by ~7 m and cannot be seen; lumps that cut into
     the ramp's foot after a density boost change only the outline's texture, at any of three strengths. It needs a steeper margin.
   - `cumulus_clustering` (`pucks.z`, 0..1, slot 524; `cv2ClumpZ`, `cv2Clump`): 45 % of the cells' contrast gives way to the cluster
@@ -4591,13 +4591,15 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     so the margin of clear sky is ~0 however far the field lies under the threshold, and the bubbles' crests lift it over 0
     everywhere: ~400 m round puffs at the same places at 0.10 and at 0.45 coverage. The lanes follow the 0.5-64 km cluster noise
     only. With the field's whole shortfall the imagery term (~320 km) emptied entire regions of their fair-weather cumulus.
+    `cv2ClumpK`: gone from 0.65 to 0.95 coverage, so a deck stays closed (lanes through one cost ~1 ms, issue_20261109_184851 shot 5).
     Drawn cover straight down from 25 km, 4 ocean sites, at map cover 0.10 / 0.25 / 0.45 / 0.70: before 0.12 / 0.09 / 0.09 / 0.17,
     with it 0.11 / 0.11 / 0.16 / 0.26; area in clouds under 0.8 km: 55 / 63 / 57 / 27 %, then 32 / 26 / 13 / 6 %.
   - `stratocumulus_sheet` (`pucks.w`, 0..1, slot 547; `cv2SheetShare`, `cv2SheetField`): the types half way between stratus and cumulus, at
     0.4-0.7 coverage and more: half the span, the field up inside the closed cells and down at their rims, 80 % fewer turrets,
     15 % of the bubbles (their gate is full at a convective share of a half, and they cut the deck into pads).
-  - `altostratus_veil` (`hurrlook.w`, 0..1, slot 531): on the altostratus share the mid layer's shaping noise is read stretched along the
-    wind at a third of its amplitude. With the altocumulus' cloudlet noise it was a field of broken cloudlets from the ground.
+  - `altostratus_veil` (`hurrlook.w`, 0..1, slot 531): on the altostratus share the mid layer's shaping noise falls to a fifth. With the
+    altocumulus' cloudlet noise it was a field of broken cloudlets from the ground. NO SECOND FETCH here: a read of the shape volume
+    stretched along the wind, behind `if (veil > 0)`, cost up to ~0.8 ms with the setting at 0 too.
   - Judge cover at several sites 100 km and more apart: one site can lie in a clear patch of the imagery term. A laboratory view is a
     `weather` shader variant that stores one type and one coverage over the globe; it does not place altocumulus (`cv2MidSigma`
     has its own regional noise).

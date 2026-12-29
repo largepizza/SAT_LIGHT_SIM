@@ -3713,8 +3713,8 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
     p.hurrperf = glm::vec4(std::clamp(cv2DeepLightT, 0.0f, 0.5f), std::clamp(cv2OpacityStopT, 0.0f, 0.2f), 0.0f, 0.0f);
     // (2026-11-11, hurrlook) "Hurricane eye cloud" (clouds_v2.glsl cv2LowA "THE EYE AS A BOWL").
     p.hurrlook = glm::vec4(std::clamp(cv2HurrEyeCloud, 0.0f, 1.0f), std::clamp(cv2CuShreds, 0.0f, 2.0f),
-                           0.0f,
-                           std::clamp(cv2AsVeil, 0.0f, 1.0f));   // y: cumulus shreds (cv2FieldLow), z free; w: altostratus veil (cv2MidSigma)
+                           0.3f + 0.5f * std::clamp(cv2CuShreds - 1.0f, 0.0f, 1.0f),
+                           std::clamp(cv2AsVeil, 0.0f, 1.0f));   // y: cumulus shreds (cv2FieldLow), z: the strength e under which a cell is weak (wispE); w: altostratus veil (cv2MidSigma)
     // (2026-11-12, storms) "Storm billow lobes" (clouds_v2.glsl cv2FieldLow).
     // y (2026-11-23, wave c31) "Lightning rate: heavy rain" (cloud_v2_lightning.comp lattice 2; only that pass reads it).
     p.storms2 = glm::vec4(std::clamp(stormBillowLobes, 0.0f, 4.0f), std::max(cv2LightningRainRate, 0.0f), 0.0f, 0.0f);
