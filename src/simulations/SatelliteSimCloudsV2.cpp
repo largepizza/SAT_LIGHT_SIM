@@ -2437,7 +2437,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                     cv2CuTurrets, cv2CuTurretStretch, cv2CuTurretLean, cv2CuTurretSkew,
                     cv2CuBody, cv2CuEdge, cv2CuShowerCells, cv2CuShowerCores, cv2CuBubbles, cv2CuBubbleGain, cv2CuBubbleFine, cv2CuBubbleSize, cv2CuBubbleBase, cv2CuEnvTowers, cv2CuCore, cv2CuBubbleWarp, cv2CuHeadWidth, cv2CuHeaps, cv2CuHeapDepth, cv2HurrSheetSwirl, cv2HurrEyewall, cv2StormMass, stormMoat, stormMoatWidthKm, stormMoatFeather, stormMoatFrequency, stormTowerHeight, stormFullness, stormOverhang, stormPuffiness, cv2ZeroCoverFade,
                     cv2HurrRotation, cv2HurrFlowTurns, cv2HurrFlowBlend,
-                    cv2HurrFill, cv2HurrSmooth, cv2HurrEyeCloud, cv2CuShreds, cv2CuSkin, cv2CuCluster, cv2ScSheet,
+                    cv2HurrFill, cv2HurrSmooth, cv2HurrEyeCloud, cv2CuShreds, cv2CuSkin, cv2CuCluster, cv2ScSheet, cv2AsVeil,
                     cv2CirrusFibres, cv2CirrusHooks,
                     cv2AnvilFibres, cv2AnvilFibreAlongKm, cv2AnvilFibreAcrossM, cv2StormBubbles, cv2AnvilErosion,
                     cv2AnvilLidLobes, cv2AnvilUnderLobes,
@@ -3694,7 +3694,8 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
     p.hurrperf = glm::vec4(std::clamp(cv2DeepLightT, 0.0f, 0.5f), std::clamp(cv2OpacityStopT, 0.0f, 0.2f), 0.0f, 0.0f);
     // (2026-11-11, hurrlook) "Hurricane eye cloud" (clouds_v2.glsl cv2LowA "THE EYE AS A BOWL").
     p.hurrlook = glm::vec4(std::clamp(cv2HurrEyeCloud, 0.0f, 1.0f), std::clamp(cv2CuShreds, 0.0f, 2.0f),
-                           std::clamp(cv2CuSkin, 0.0f, 2.0f), 0.0f);   // yz: cumulus shreds / skin detail (cv2FieldLow)
+                           std::clamp(cv2CuSkin, 0.0f, 2.0f),
+                           std::clamp(cv2AsVeil, 0.0f, 1.0f));   // yz: cumulus shreds / skin detail (cv2FieldLow); w: altostratus veil (cv2MidSigma)
     // (2026-11-12, storms) "Storm billow lobes" (clouds_v2.glsl cv2FieldLow).
     // y (2026-11-23, wave c31) "Lightning rate: heavy rain" (cloud_v2_lightning.comp lattice 2; only that pass reads it).
     p.storms2 = glm::vec4(std::clamp(stormBillowLobes, 0.0f, 4.0f), std::max(cv2LightningRainRate, 0.0f), 0.0f, 0.0f);

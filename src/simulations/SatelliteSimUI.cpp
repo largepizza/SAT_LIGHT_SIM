@@ -7828,6 +7828,7 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         // 2026-10-11: the altostratus sheets' own density, the layer's thickness, how large its sheets are, how much
         // of the sky they take, and how hard a shadow it casts on the clouds that rise through it.
         {tx(Txt::SldAltostratusDensityX), &cv2AsDensity, 0.0f, 12.0f, 0.1f, "%.1f", 273},
+        {tx(Txt::SldAltostratusVeil), &cv2AsVeil, 0.0f, 1.0f, 0.05f, "%.2f", 531},
         {tx(Txt::SldMidLayerThicknessX), &cv2MidThick, 0.25f, 3.0f, 0.05f, "%.2f", 274},
         {tx(Txt::SldMidLayerFieldSizeKm0), &cv2MidFieldKm, 0.0f, 3000.0f, 50.0f, "%.0f", 276},
         {tx(Txt::SldMidLayerCoverBias), &cv2MidCover, -2.0f, 4.0f, 0.1f, "%.1f", 277},
@@ -11092,6 +11093,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2CuSkin = c.value("cumulus_skin_detail", cv2CuSkin);
         cv2CuCluster = c.value("cumulus_clustering", cv2CuCluster);
         cv2ScSheet = c.value("stratocumulus_sheet", cv2ScSheet);
+        cv2AsVeil = c.value("altostratus_veil", cv2AsVeil);
         cv2CuTurrets = c.value("cumulus_turrets", cv2CuTurrets);
         cv2CuTurretStretch = c.value("cumulus_turret_stretch", cv2CuTurretStretch);
         cv2CuTurretLean = c.value("cumulus_turret_lean", cv2CuTurretLean);
@@ -12031,6 +12033,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"cumulus_skin_detail", cv2CuSkin},
         {"cumulus_clustering", cv2CuCluster},
         {"stratocumulus_sheet", cv2ScSheet},
+        {"altostratus_veil", cv2AsVeil},
         {"cumulus_turrets", cv2CuTurrets},
         {"cumulus_turret_stretch", cv2CuTurretStretch},
         {"cumulus_turret_lean", cv2CuTurretLean},
