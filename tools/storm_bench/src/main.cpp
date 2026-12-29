@@ -58,14 +58,15 @@ bool loadFrame(const StormMeta &m, int f, Frame &fr)
 // The storm's extents over the given frames (columns of optical depth > 0.5), for one fixed camera.
 static Extent extentOf(const StormMeta &m, const std::vector<int> &fr)
 {
-    float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, top = 3000; Frame f;
+    float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, top = 3000; Frame f; double mw = 0, mx = 0, my = 0;
     for (int t : fr) { if (!loadFrame(m, t, f)) continue;
         std::vector<float> col(size_t(m.nx) * m.ny); std::vector<float> tz(m.nz);
         parallelFor(m.ny, 4, [&](int y) { for (int z = 0; z < m.nz; ++z) for (int x = 0; x < m.nx; ++x) col[size_t(y) * m.nx + x] += f.sig.at(x, y, z) * m.dz; });
         for (int y = 0; y < m.ny; ++y) for (int x = 0; x < m.nx; ++x) if (col[size_t(y) * m.nx + x] > 0.5f) { x0 = std::min(x0, x * m.dx); x1 = std::max(x1, x * m.dx); y0 = std::min(y0, y * m.dx); y1 = std::max(y1, y * m.dx); }
+        for (int z = 0; z < m.nz && z * m.dz < 6000; ++z) for (int y = 0; y < m.ny; y += 2) for (int x = 0; x < m.nx; x += 2) { float q = std::min(f.sig.at(x, y, z), 0.05f); mw += q; mx += q * x * m.dx; my += q * y * m.dx; }
         for (int z = m.nz - 1; z >= 0; --z) { bool any = false; size_t a = f.sig.idx(0, 0, z); for (size_t i = 0; i < size_t(m.nx) * m.ny && !any; ++i) any = f.sig.v[a + i] > 1e-3f; if (any) { top = std::max(top, (z + 1) * m.dz); break; } } }
     Extent e; if (x1 < x0) { e.cx = m.nx * m.dx / 2; e.cy = m.ny * m.dx / 2; e.half = e.cx; e.top = top; return e; }
-    e.cx = (x0 + x1) / 2; e.cy = (y0 + y1) / 2; e.half = std::max({(x1 - x0) / 2, (y1 - y0) / 2, 4000.f}); e.top = top; return e;
+    e.tx = mw > 0 ? float(mx / mw) : e.cx; e.ty = mw > 0 ? float(my / mw) : e.cy; e.cx = (x0 + x1) / 2; e.cy = (y0 + y1) / 2; e.half = std::max({(x1 - x0) / 2, (y1 - y0) / 2, 4000.f}); e.top = top; return e;
 }
 
 static int cmdRender(const Args &a)
@@ -84,7 +85,7 @@ static int cmdRender(const Args &a)
     for (int t : fr) {
         auto c0 = std::chrono::steady_clock::now(); Frame f; if (!loadFrame(m, t, f)) { fprintf(stderr, "frame %d missing\n", t); continue; }
         Lit l; lightVolumes(m, f, o, l); auto c1 = std::chrono::steady_clock::now(); Image im;
-        for (char v : views) { int k = v == 'g' ? 0 : v == 'a' ? 1 : 2; renderView(l, o, e, k, im); char b[64]; snprintf(b, sizeof b, "/%c_%04d.ppm", v, t); writePPM(out + b, im); }
+        for (char v : views) { int k = v == 'g' ? 0 : v == 'a' ? 1 : v == 'c' ? 3 : 2; renderView(l, o, e, k, im); char b[64]; snprintf(b, sizeof b, "/%c_%04d.ppm", v, t); writePPM(out + b, im); }
         auto c2 = std::chrono::steady_clock::now(); fprintf(ix, "%d %g\n", t, m.t0 + t * m.dt);
         printf("frame %d t=%.0f s  load+light %.2f s  views %.2f s\n", t, m.t0 + t * m.dt, std::chrono::duration<double>(c1 - c0).count(), std::chrono::duration<double>(c2 - c1).count()); fflush(stdout);
     }
@@ -102,9 +103,11 @@ int main(int argc, char **argv)
     std::string c = a.pos.empty() ? "" : a.pos[0];
     if (c == "render" && a.pos.size() > 1) return cmdRender(a);
     if (c == "metrics" && a.pos.size() > 1) return cmdMetrics(a);
-    if (c == "gen" && a.pos.size() > 1) { if (a.pos[1] == "thermals") return genThermals(a); if (a.pos[1] == "hybrid") return genHybrid(a); return genBasic(a); }
+    if (c == "diff" && a.pos.size() > 2) return cmdDiff(a);
+    if (c == "gen" && a.pos.size() > 1) { if (a.pos[1] == "thermals") return genThermals(a); if (a.pos[1] == "hybrid" || a.pos[1] == "keyed") return genHybrid(a); return genBasic(a); }
     fprintf(stderr, "storm_bench render <storm> --out d [--times 10|--frames 1,2] [--views gao] [--w 480 --h 300] [--sun-az --sun-el]\n"
                     "storm_bench metrics <storm> --out numbers.json [--every 1]\n"
-                    "storm_bench gen blob|today|thermals|hybrid --out <storm> [...]\n");
+                    "storm_bench gen blob|today|thermals|hybrid|keyed --out <storm> [--in <storm>] [...]\n"
+                    "storm_bench diff <true> <rebuilt> [--every K]\n");
     return 2;
 }

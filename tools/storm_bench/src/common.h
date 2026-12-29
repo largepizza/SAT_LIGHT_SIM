@@ -64,6 +64,12 @@ struct Grid {
         float c1 = mix(mix(p[sz], p[sz + 1], a), mix(p[sz + sy], p[sz + sy + 1], a), b);
         return mix(c0, c1, c);
     }
+    // cubic B-spline (smooth: no terraces of the grid on a steep cloud edge), as eight trilinear reads
+    float cub(float x, float y, float z) const
+    {
+        float g[3][2], o[3][2], q[3] = {x, y, z}; for (int a = 0; a < 3; ++a) { float i = std::floor(q[a]), f = q[a] - i, f2 = f * f, f3 = f2 * f; float w0 = (1 - 3 * f + 3 * f2 - f3) / 6, w1 = (4 - 6 * f2 + 3 * f3) / 6, w3 = f3 / 6, w2 = 1 - w0 - w1 - w3; g[a][0] = w0 + w1; g[a][1] = w2 + w3; o[a][0] = i - 1 + w1 / g[a][0]; o[a][1] = i + 1 + w3 / g[a][1]; }
+        float s = 0; for (int k = 0; k < 2; ++k) for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i) s += g[0][i] * g[1][j] * g[2][k] * tri(o[0][i], o[1][j], o[2][k]); return s;
+    }
 };
 
 struct StormMeta {
@@ -91,8 +97,8 @@ void writePPM(const std::string &path, const Image &im);      // linear in, tone
 struct RenderOpts { int w = 480, h = 300, ho = 0; float sunAz = 215, sunEl = 38; float dist = 0; };
 struct Lit { const StormMeta *m; const Frame *f; Grid sun, sky, gnd, occ; V3 sunDir; };
 void lightVolumes(const StormMeta &m, const Frame &f, const RenderOpts &o, Lit &l);
-// view: 0 ground, 1 from 10 km, 2 nadir. ext: the storm's extents over its life (cx, cy, half width, top) for a fixed frame
-struct Extent { float cx = 0, cy = 0, half = 10000, top = 12000; };
+// view: 0 ground, 1 from 10 km, 2 nadir, 3 the tower from the ground, near. ext: the storm's extents over its life (cx, cy, half width, top) for a fixed frame
+struct Extent { float cx = 0, cy = 0, half = 10000, top = 12000, tx = 0, ty = 0; };      // tx, ty: the tower's place
 void renderView(const Lit &l, const RenderOpts &o, const Extent &e, int view, Image &im);
 
 struct Args { std::vector<std::string> pos; std::vector<std::pair<std::string, std::string>> kv;
@@ -100,6 +106,7 @@ struct Args { std::vector<std::string> pos; std::vector<std::pair<std::string, s
     float f(const char *k, float d) const { for (auto &p : kv) if (p.first == k) return float(atof(p.second.c_str())); return d; }
     bool on(const char *k) const { for (auto &p : kv) if (p.first == k) return true; return false; } };
 int cmdMetrics(const Args &a);
+int cmdDiff(const Args &a);
 int genBasic(const Args &a);      // blob | today
 int genThermals(const Args &a);
 int genHybrid(const Args &a);

@@ -17,7 +17,7 @@ static void sweep(float dx, float dz, const Grid &s, V3 d, Grid &out)
     size_t st[3] = {1, size_t(s.nx), size_t(s.nx) * s.ny};
     for (int k = 1; k < N; ++k) {
         int cur = dir > 0 ? N - 1 - k : k, prev = cur + dir;
-        parallelFor(n[a1], 8, [&](int j) {
+        for (int j = 0; j < n[a1]; ++j) {
             for (int i = 0; i < n[a2]; ++i) {
                 size_t me = cur * st[ax] + j * st[a1] + i * st[a2];
                 float fj = j + o1, fi = i + o2; if (fj < 0 || fi < 0 || fj > n[a1] - 1.001f || fi > n[a2] - 1.001f) { out.v[me] = 0.5f * step * s.v[me]; continue; }
@@ -26,7 +26,7 @@ static void sweep(float dx, float dz, const Grid &s, V3 d, Grid &out)
                 auto bl = [&](const std::vector<float> &v) { return mix(mix(v[p], v[p + st[a2]], a), mix(v[p + st[a1]], v[p + st[a1] + st[a2]], a), b); };
                 out.v[me] = bl(out.v) + 0.5f * step * (s.v[me] + bl(s.v));
             }
-        });
+        }
     }
 }
 
@@ -35,23 +35,21 @@ void lightVolumes(const StormMeta &m, const Frame &f, const RenderOpts &o, Lit &
     l.m = &m; l.f = &f;
     float az = o.sunAz * 3.14159265f / 180, el = o.sunEl * 3.14159265f / 180;
     l.sunDir = {std::cos(el) * std::cos(az), std::cos(el) * std::sin(az), std::sin(el)};
-    sweep(m.dx, m.dz, f.sig, l.sunDir, l.sun);
     // the sky's and the ground's light vary slowly: at half the resolution (an eighth of the work, nine directions)
     Grid hs; hs.init((f.sig.nx + 1) / 2, (f.sig.ny + 1) / 2, (f.sig.nz + 1) / 2);
     parallelFor(hs.nz, 1, [&](int k) { for (int j = 0; j < hs.ny; ++j) for (int i = 0; i < hs.nx; ++i) { float a = 0; for (int q = 0; q < 8; ++q) a += f.sig.atc(2 * i + (q & 1), 2 * j + (q >> 1 & 1), 2 * k + (q >> 2)); hs.v[hs.idx(i, j, k)] = a / 8; } });
-    // skylight: mean transmission over five directions; ground light: straight down + two slants
-    auto acc = [&](std::vector<V3> dirs, Grid &out) {
-        out.init(hs.nx, hs.ny, hs.nz); Grid t;
-        for (V3 d : dirs) { sweep(2 * m.dx, 2 * m.dz, hs, norm(d), t); float w = 1.f / dirs.size();
-            parallelFor(out.nz, 1, [&](int k) { size_t a = out.idx(0, 0, k), b = a + size_t(out.nx) * out.ny; for (size_t i = a; i < b; ++i) out.v[i] += w / (1 + 0.12f * t.v[i]); }); }
-    };
-    acc({{0, 0, 1}, {1, 0.3f, 0.6f}, {-1, -0.3f, 0.6f}, {-0.3f, 1, 0.6f}, {0.3f, -1, 0.6f}}, l.sky);
-    acc({{0.2f, 0.1f, -1}, {1, 0.2f, -0.5f}, {-0.5f, 1, -0.5f}, {-0.5f, -1, -0.5f}}, l.gnd);
+    // Every direction is one job on one thread: no waiting for each other at every slice (that starves on a busy machine).
+    // skylight: mean transmission over five directions; ground light: straight down + slants
+    static const V3 D[9] = {{0, 0, 1}, {1, 0.3f, 0.6f}, {-1, -0.3f, 0.6f}, {-0.3f, 1, 0.6f}, {0.3f, -1, 0.6f}, {0.2f, 0.1f, -1}, {1, 0.2f, -0.5f}, {-0.5f, 1, -0.5f}, {-0.5f, -1, -0.5f}};
+    std::vector<Grid> t(9);
+    parallelFor(10, 1, [&](int i) { if (i == 0) sweep(m.dx, m.dz, f.sig, l.sunDir, l.sun); else sweep(2 * m.dx, 2 * m.dz, hs, norm(D[i - 1]), t[i - 1]); });
+    l.sky.init(hs.nx, hs.ny, hs.nz); l.gnd.init(hs.nx, hs.ny, hs.nz);
+    parallelFor(hs.nz, 4, [&](int k) { size_t a = hs.idx(0, 0, k), b = a + size_t(hs.nx) * hs.ny; for (size_t i = a; i < b; ++i) { float u = 0, d = 0; for (int q = 0; q < 5; ++q) u += 0.2f / (1 + 0.12f * t[q].v[i]); for (int q = 5; q < 9; ++q) d += 0.25f / (1 + 0.12f * t[q].v[i]); l.sky.v[i] = u; l.gnd.v[i] = d; } });
     // occupancy in 8^3 blocks (max extinction, one cell of margin for the trilinear read)
     int B = 8; l.occ.init((f.sig.nx + B - 1) / B, (f.sig.ny + B - 1) / B, (f.sig.nz + B - 1) / B);
     parallelFor(l.occ.nz, 1, [&](int K) { for (int J = 0; J < l.occ.ny; ++J) for (int I = 0; I < l.occ.nx; ++I) {
         float mx = 0;
-        for (int k = K * B - 1; k <= K * B + B; ++k) for (int j = J * B - 1; j <= J * B + B; ++j) for (int i = I * B - 1; i <= I * B + B; ++i) {
+        for (int k = K * B - 2; k <= K * B + B + 1; ++k) for (int j = J * B - 2; j <= J * B + B + 1; ++j) for (int i = I * B - 2; i <= I * B + B + 1; ++i) {
             if (i < 0 || j < 0 || k < 0 || i >= f.sig.nx || j >= f.sig.ny || k >= f.sig.nz) continue;
             size_t q = f.sig.idx(i, j, k); mx = std::max(mx, f.sig.v[q] + (f.rain.v.empty() ? 0 : f.rain.v[q])); }
         l.occ.v[l.occ.idx(I, J, K)] = mx; } });
@@ -65,7 +63,7 @@ void renderView(const Lit &l, const RenderOpts &o, const Extent &e, int view, Im
     const int H = view == 2 && o.ho > 0 ? o.ho : o.h; im.init(o.w, H);
     // the volume's box in world metres (origin: the domain's corner at the ground)
     V3 lo{0, 0, 0}, hi{m.nx * m.dx, m.ny * m.dx, m.nz * m.dz};
-    float halfW = e.half * 1.12f, top = e.top;
+    float halfW = e.half * 1.12f, top = e.top; float ecx = e.cx, ecy = e.cy; const bool close = view == 3; if (close) { view = 0; halfW = 1; ecx = e.tx; ecy = e.ty; }
     V3 eye, fwd, right, up; float tanH; bool ortho = view == 2; float aspect = float(H) / o.w;
     if (view == 2) {   // north (+y) up, downwind right
         eye = {e.cx, e.cy, 400000}; fwd = {0, 0, -1}; right = {1, 0, 0}; up = {0, 1, 0}; tanH = halfW * std::max(1.f, 1.f);
@@ -74,9 +72,9 @@ void renderView(const Lit &l, const RenderOpts &o, const Extent &e, int view, Im
         float need = std::max(halfW, (top * 1.12f) / (2 * aspect) );       // the frame's half width at the storm
         float d = o.dist > 0 ? o.dist : std::max(need * (view == 0 ? 1.55f : 1.75f), 14000.f);
         float az = view == 0 ? -90.f : -62.f; az *= 3.14159265f / 180;
-        eye = {e.cx + d * std::cos(az), e.cy + d * std::sin(az), view == 0 ? 2.f : 10000.f};
+        eye = {ecx + d * std::cos(az), ecy + d * std::sin(az), view == 0 ? 2.f : 10000.f};
         // the frame's bottom sits just under the horizon from the ground; from 10 km the storm's middle is centred
-        V3 at{e.cx, e.cy, view == 0 ? need * aspect * 0.93f : top * 0.42f};
+        V3 at{ecx, ecy, view == 0 ? need * aspect * 0.93f : top * 0.42f};
         fwd = norm(at - eye); right = norm(cross(fwd, {0, 0, 1})); up = cross(right, fwd); tanH = need / d;
         if (view == 0) { fwd = norm(V3{at.x - eye.x, at.y - eye.y, 0}); up = {0, 0, 1}; }      // shifted lens: verticals stay vertical
     }
@@ -114,7 +112,7 @@ void renderView(const Lit &l, const RenderOpts &o, const Extent &e, int view, Im
                     float tz = rd.z > 0 ? ((K + 1) * 8 * m.dz - p.z) / rd.z : rd.z < 0 ? (K * 8 * m.dz - p.z) / rd.z : 1e9f;
                     t += std::max(std::min(tx, std::min(ty, tz)), 0.f) + 0.05f * cell; continue;
                 }
-                float s = S.tri(gx, gy, gz), r = R.v.empty() ? 0.f : R.tri(gx, gy, gz); float se = s + r;
+                float s = S.cub(gx, gy, gz), r = R.v.empty() ? 0.f : R.tri(gx, gy, gz); float se = s + r;
                 float ds = std::clamp(0.35f / std::max(se, 1e-6f), 0.08f * cell, 0.6f * cell);
                 if (se > 1e-6f) {
                     float ts = l.sun.tri(gx, gy, gz), sk = l.sky.tri(0.5f * gx - 0.25f, 0.5f * gy - 0.25f, 0.5f * gz - 0.25f), gd = l.gnd.tri(0.5f * gx - 0.25f, 0.5f * gy - 0.25f, 0.5f * gz - 0.25f);
@@ -128,7 +126,7 @@ void renderView(const Lit &l, const RenderOpts &o, const Extent &e, int view, Im
             }
             float A = 1 - T;
             if (depthW > 0 && view < 2) { float hz = std::exp(-(depthS / depthW) / (view == 0 ? 110000.f : 200000.f)); L = L * hz + V3{0.52f, 0.66f, 0.86f} * (0.85f * (1 - hz) * A); }
-            im.p[size_t(y) * o.w + x] = L + bg * T;
+            im.p[size_t(y) * o.w + x] = (L + bg * T) * (view == 2 ? 0.72f : 1.f);
         }
     });
 }
