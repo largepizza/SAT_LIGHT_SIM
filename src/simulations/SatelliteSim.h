@@ -2440,7 +2440,7 @@ struct GpuCloudParams
     glm::vec4 eyeCamX;
     glm::vec4 eyeCamY;
     glm::vec4 eyeCamZ;
-    // -- airLook (12592 -> 12608, 2026-12-29): x "Sunset colour" (sunsetColour; ozone.glsl atmOzoneBand), yzw unused.
+    // -- airLook (12592 -> 12608, 2026-12-29): x "Sunset colour" (sunsetColour; ozone.glsl atmOzoneBand), y "Cirrus self-shadow", zw unused.
     glm::vec4 airLook;
 };
 static_assert(sizeof(GpuCloudParams) == 12608, "GpuCloudParams layout mismatch");
@@ -10406,6 +10406,20 @@ private:
     // "Sunset colour" (2026-12-29; clouds.sunset_colour): ozone's red coefficient where a display's red is (0 = the old one,
     // near 680 nm: sunlight 1.3-1.45x too red at a low Sun). Sky, clouds, land and sea alike (ozone.glsl atmOzoneBand).
     float sunsetColour = 1.0f;
+    // "Cirrus self-shadow" (2026-12-29; clouds.cirrus_self_shadow; 0 = off): the high ice in its own shadow over a low Sun's long
+    // path through the layer (clouds_v2_layers.glsl cv2HighSelfSun).
+    float cirrusSelfShadow = 1.0f;
+    // "Haze by place" (2026-12-29; clouds.haze_by_place; 0 = the same air everywhere): the air's haze by land cover, region, season,
+    // cloud and the day's weather (SatelliteSimAir.cpp). airMieGain(): the Mie gain everything but photometry reads.
+    float hazeByPlace = 1.0f;
+    float hazeByPlaceDay = 0.0f;  // clouds.haze_by_place_day: its share by day and by night (no slider)
+    float hazeFixedAod = -1.0f;   // clouds.haze_fixed_aod: >= 0 = this optical depth over the ground everywhere (checks; no slider)
+    float airMieGain() const;
+    double aerosolOpticalDepthAt(double latDeg, double lonDeg, double doy) const;
+    void updateAirByPlace(double dtReal);
+    float airMieMul_ = 1.0f;
+    double airAodLog_ = 1e9, airDay_ = 0.0;
+    glm::dvec3 airAt_{0.0, 0.0, 1.0};
     // C11 ground fog layer — real per-sample volumetric march in cloud_march.comp's fogMarchCS.
     // (Originally also reused beamCloudLighting() for beam godrays through fog; that reuse was
     // removed with the function itself 2026-08-09 — fog no longer carries a beam term.) Retuned

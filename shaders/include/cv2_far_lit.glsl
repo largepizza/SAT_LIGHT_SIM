@@ -92,6 +92,8 @@ float cfMsOctaves(float od)
 // view's cosine to the local vertical), dir the view direction. ice: 1 = thin ice (the march's "thin" high layer: octaves,
 // its HG(0.3) lobe, no diffuse field), 0 = water / mixed cloud. relief scales the key light's incidence (the top's slope).
 // Returns the radiance; T = the slab's transmittance along the view.
+// The thin ice in its own shadow at a low Sun: the caller's cv2HighSelfSun (clouds_v2_layers.glsl), 1 = none.
+float gCfIceSun = 1.0;
 vec3 cfSlabLit(vec3 up, vec3 dir, float hTop, float span, float tau, float mu, float relief, float msB, float ice,
                vec3 sunDir, vec3 moonDir, float moonW, vec3 dirE, out float T)
 {
@@ -119,6 +121,7 @@ vec3 cfSlabLit(vec3 up, vec3 dir, float hTop, float span, float tau, float mu, f
     bool  moonIsKey = false;
     if (sunVis > 0.0 && dot(sunCol, sunCol) > 0.0) {
         keyCol = sunCol * sunVis * cv2.look2.y;
+        if (ice > 0.5) keyCol *= gCfIceSun;
         if (cloud.moonMisc.y > 0.5) keyCol *= eclipseSunVis(pT * 1e-3, sunDir, 0.0);
     } else if (nightK > 0.0) {
         keyCol = moonKey * nightK * smoothstep(-0.05, 0.1, dot(up, moonDir));

@@ -2274,7 +2274,7 @@ void SatelliteSim::updatePotatoDescriptor(VulkanContext &ctx, bool potato)
 bool SatelliteSim::cv2SunLutStale() const
 {
     return cv2SunLutPipeline &&
-        (cv2SunLutKey[0] != cv2CloudSunRayleigh || cv2SunLutKey[1] != atmosRayleighGain || cv2SunLutKey[2] != atmosMieGain
+        (cv2SunLutKey[0] != cv2CloudSunRayleigh || cv2SunLutKey[1] != atmosRayleighGain || cv2SunLutKey[2] != airMieGain()
          || cv2SunLutKey[3] != cv2SkyGroundAlbedo || cv2SunLutKey[4] != photoSceneLutGain() || cv2SunLutKey[5] != sunsetColour);
 }
 // The Sun / sky colour table's bake (the march's set 0 and push constants are bound).
@@ -2300,7 +2300,7 @@ void SatelliteSim::recordSunLut(VkCommandBuffer cmd)
     cv2SunLutKey[0] = cv2CloudSunRayleigh;
     cv2SunLutKey[1] = atmosRayleighGain;
     cv2SunLutKey[5] = sunsetColour;
-    cv2SunLutKey[2] = atmosMieGain;
+    cv2SunLutKey[2] = airMieGain();
     cv2SunLutKey[4] = photoSceneLutGain();   // photo mode's pre-gain on the Sun's light (cloud.cityGlowTint.w)
 }
 

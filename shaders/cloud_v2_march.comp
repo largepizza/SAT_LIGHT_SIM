@@ -1953,6 +1953,9 @@ void main()
                 // cloud in a ridge's shadow at a low Sun was lit as if the mountains were not there. Below 20 deg of Sun only (a
                 // higher Sun clears the ridges for cloud; ungated the lookup cost +0.6 ms at noon over the Alps).
                 if (sunUp < 0.34) keyCol *= cv2TerrSunT(rel);
+                // Cirrus in its own shadow at a low Sun (cv2HighSelfSun; cloud.airLook.y, "Cirrus self-shadow").
+                if (cloud.airLook.y > 0.0 && f.thin > 0.5 && sunUp < 0.3)
+                    keyCol *= cv2HighSelfSun(p.dirE, enuToEcef * sunDir, sunUp, (f.topH - p.h) / max(1.0 - f.hf, 0.1), f.topH, cloud.airLook.y);
 #ifdef CV2_SUN_REF
                 // REFERENCE (S3 validation, compiled by hand with -DCV2_SUN_REF): the Sun's transmittance beyond where the
                 // light march ends, marched through the field to the shell's top in fine growing steps (100 m + 1% of

@@ -8505,6 +8505,8 @@ void SatelliteSim::buildSettingsAuroraTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldRayleighGain), &atmosRayleighGain, 0.0f, 3.0f, 0.05f, "%.2f", 63},
         {tx(Txt::SldMieHazeGain), &atmosMieGain, 0.0f, 3.0f, 0.05f, "%.2f", 64},
         {tx(Txt::SldSunsetColour), &sunsetColour, 0.0f, 1.0f, 0.05f, "%.2f", 640},
+        {tx(Txt::SldHazeByPlace), &hazeByPlace, 0.0f, 1.0f, 0.05f, "%.2f", 642},
+        {tx(Txt::SldCirrusSelfShadow), &cirrusSelfShadow, 0.0f, 1.0f, 0.05f, "%.2f", 641},
         // Orbital terminator gate — artistic suppression of scattered sunlight past the
         // terminator, inert below 40 km observer altitude. See cloud_params.glsl.
         {tx(Txt::SldTerminatorCut), &atmosTermStrength, 0.0f, 1.0f, 0.05f, "%.2f", 81},
@@ -11473,6 +11475,10 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         atmosRayleighGain = c.value("atmos_rayleigh_gain", atmosRayleighGain);
         atmosMieGain = c.value("atmos_mie_gain", atmosMieGain);
         sunsetColour = settingClamp(c.value("sunset_colour", sunsetColour), 0.0f, 1.0f);
+        cirrusSelfShadow = settingClamp(c.value("cirrus_self_shadow", cirrusSelfShadow), 0.0f, 1.0f);
+        hazeByPlace = settingClamp(c.value("haze_by_place", hazeByPlace), 0.0f, 1.0f);
+        hazeByPlaceDay = settingClamp(c.value("haze_by_place_day", hazeByPlaceDay), 0.0f, 1.0f);
+        hazeFixedAod = settingClamp(c.value("haze_fixed_aod", hazeFixedAod), -1.0f, 5.0f);
         atmosTermStrength = c.value("atmos_term_strength", atmosTermStrength);
         atmosTermWidth = c.value("atmos_term_width", atmosTermWidth);
     }
@@ -11857,6 +11863,10 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"atmos_rayleigh_gain", atmosRayleighGain},
         {"atmos_mie_gain", atmosMieGain},
         {"sunset_colour", sunsetColour},
+        {"cirrus_self_shadow", cirrusSelfShadow},
+        {"haze_by_place", hazeByPlace},
+        {"haze_fixed_aod", hazeFixedAod},
+        {"haze_by_place_day", hazeByPlaceDay},
         {"atmos_term_strength", atmosTermStrength},
         {"atmos_term_width", atmosTermWidth}}; }();
     j["clouds_v2"] = SAT_OWN_JSON { return {
