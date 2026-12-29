@@ -685,12 +685,21 @@ vec3 beamFinish(vec3 pW, float h, vec3 dir, CV2Field f, float dayness, float og,
 // The three constants are fitted to path-traced clouds under this very sky (Sun -1.5 / 8 / 35 deg, soft, lobed and flat
 // clouds, five views, tau 0.05 .. 60: rms error 0.60 -> 0.30, thin edges within ~5 %).
 // Past kSkyThruOd the ambient takes over: at the user's sky gain it is already the path-traced level of thick cloud.
-const float kSkyThruK = 0.04, kSkyThruTurn = 0.4, kSkyThruOd = 9.0;
+// g is taken over the WHOLE ray's depth and a sample's ambient counts by the drop of g across it: by cloud (g1 x g2 ..)
+// a layered deck at a low angle, met as many clouds, passed the horizon's glow through hundreds of optical depths.
+const float kSkyThruK = 0.04, kSkyThruTurn = 0.4, kSkyThruOd = 18.0;
+// Where a pixel is this wide on the cloud (m) its depth is a guess of the coarse field: the ambient as it was (the far
+// layer's too), so nothing changes from orbit.
+const vec2  kSkyThruPix = vec2(60.0, 200.0);
 float cv2SkyThru(float tau)
 {
     float e = exp(-tau), x = tau / kSkyThruOd;
     return e + (exp(-kSkyThruK * tau) - e) / (1.0 - kSkyThruK) * exp(-x * x);
 }
+// What is lit behind a thin cloud reaches the eye scattered as well as straight: g / e^-tau, let go past kSkyThruFr (few of
+// the samples behind thicker cloud are kept, and each would stand for too much).
+const float kSkyThruFr = 3.0;
+float cv2SkyBoost(float tau) { float x = tau / kSkyThruFr; return 1.0 + (cv2SkyThru(tau) * exp(tau) - 1.0) * exp(-x * x); }
 // The most of a hemisphere's light an ambient sample gives (upper, lower): the user's sky gain (x ~2.7) stands for the light
 // deep in a cloud, which 1 / (1 + 0.11 tau) undercounts; at a cloud's face it gave more light than arrives. A smooth
 // minimum (4th power): from ~10 optical depths down it takes the face to the sky's own level, deeper it changes < 5 %.
@@ -1314,11 +1323,10 @@ void main()
     int   nBl = 0;
 #endif
 #if CV2_STAGE != 1
-    // THE SKY'S LIGHT THROUGH A CLOUD (cv2SkyThru): the ambient light and the optical depth of the cloud the ray is in, the
-    // boost of what lies behind the clouds passed (what they scatter forward on top of what they let through), and
-    // the share of the background that arrives, straight or scattered.
-    vec3  aSeg = vec3(0.0);
-    float tauSeg = 0.0, bThru = 1.0, gAll = 1.0, topS = 0.0;
+    // THE SKY'S LIGHT THROUGH A CLOUD (cv2SkyThru): the ambient light by the samples' own weights (as it was) and by the drop
+    // of g across them, the opacity so far, the boost of what lies behind the thin clouds passed.
+    vec3  aOld = vec3(0.0), aNew = vec3(0.0);
+    float wSum = 0.0, bThru = 1.0, topS = 0.0;
     vec3  nAcc = vec3(0.0);                               // the night's light from behind (the samples' weighted sum)
 #endif
     float lOdL = -1.0, lH = 0.0;   // DEEP LIGHT (below): the last lit sample's light optical depth and height
@@ -1763,19 +1771,13 @@ void main()
             CV2Smp s = cv2SmpRead(rOSmp + (cur * 4u + (sk & 3u)) * kCv2SmpW);
             float t = s.t, T = s.Tr, covB = s.cov, wS = s.w, hVs = s.hV;   // (as below)
             CV2Field f = s.f;
-            // (A new cloud: the transmittance within it starts again. The one passed gives up the share of its ambient
-            // that is light from behind, and what follows is seen through it scattered as well as straight.)
-            if (sk > 0u && T > trEnd * 1.05) {
-                float eS = exp(-min(tauSeg, 12.0)), gS = mix(eS, cv2SkyThru(tauSeg), cv2.grain.w);
-                L     -= aSeg * ((gS - eS) / max(1.0 - eS, 1e-4));
-                bThru *= gS / eS;
-                gAll  *= gS;
-                aSeg = vec3(0.0); tauSeg = 0.0;
-            }
-            tauSeg += s.tS;
-            trEnd   = T * exp(-s.tS);
+            // (A new cloud, the transmittance within it starts again: it is seen through the ones passed, scattered and straight.)
+            if (sk > 0u && T > trEnd * 1.05)
+                bThru = 1.0 + (cv2SkyBoost(-log(max(1.0 - wSum, 1e-4))) - 1.0) * cv2.grain.w
+                            * (1.0 - smoothstep(kSkyThruPix.x, kSkyThruPix.y, t * pixAng * cv2.motion.w));
+            trEnd = T * exp(-s.tS);
             float bNs = wS;
-            wS     *= bThru;
+            wS *= bThru;
 #else
         // The batch's light: the front (the light marches) first, then the back in ray order.
         [[dont_unroll]] for (int bk = 0; bk < nB; ++bk) {
@@ -2281,11 +2283,15 @@ void main()
             vec3  odA = cv2AirOD(eye, dir, eyeH, t, BETA_R, BETA_M);
             vec3  dLs = wS * S * exp(-odA);
             L    += dLs;
-            aSeg += ambS * (wS * exp(-odA));
+            // (ambS by the drop of g over this sample; the weights telescope to 1 - g of the ray's depth)
+            vec3 aS = ambS * exp(-odA);
+            aOld += aS * wS;
+            aNew += aS * (cv2SkyThru(-log(max(1.0 - wSum, 1e-4))) - cv2SkyThru(-log(max(1.0 - wSum - bNs, 1e-4))));
+            wSum += bNs;
             nAcc += behN * bNs;
             topS  = max(f.topH, p.h);
             ldA  += dot(dLs, vec3(1.0 / 3.0)) * t;
-            aAcc += wS * exp(-dot(odA, vec3(1.0 / 3.0)));
+            aAcc += bNs * exp(-dot(odA, vec3(1.0 / 3.0)));   // (the opacity's weight, as wAcc's)
         }
 #if CV2_STAGE == 0
         } while (nB >= kBatch);
@@ -2293,36 +2299,6 @@ void main()
 #endif
     }
 
-#if CV2_STAGE != 1
-    if (cv2.grain.w > 0.0 && wAcc > 1e-4) {
-#if CV2_STAGE == 0
-        tauSeg = -log(max(T, 1e-5));                      // (one shader: its samples are not in ray order, one cloud a ray)
-#endif
-        float eS = exp(-tauSeg);
-        // A ray that ended inside a cloud (the 1% cut): how much more of it lies ahead, from the clipmap's mean extinction.
-        if (T < 0.0101) {
-            float mA = 0.0, mB = 0.0;
-            bool  kA = cv2CdcMeanAt(dir * (tLst + 125.0), R_EARTH + eyeH, 250.0, 0.5, mA);
-            bool  kB = cv2CdcMeanAt(dir * (tLst + 750.0), R_EARTH + eyeH, 1000.0, 0.5, mB);
-            tauSeg += (kA && kB) ? min(mA * 250.0 + mB * 1000.0, 60.0) : 12.0;
-        }
-        float tN = dAcc / wAcc;
-        vec3  pN = eye + dir * tN, upN = normalize(pN);
-        // The table is a clear sky and a lit ground. Under a deck neither is behind this cloud: as far as the map has cloud
-        // over it (looking up) or over the ground (looking down, by day) the ambient stays as it was.
-        vec3  pE = enuToEcef * vec3(dir.xy * tN, dir.z * tN + R_EARTH + eyeH);
-        float zN = dot(dir, upN), sN = dot(upN, sunDir), vN = 1.0;
-        if (cv2.gnd.x > 0.5) {
-            float vU = cv2VtUpH(cv2VtUpCell(pE), topS), vD = mix(1.0, cv2VtAt4(pE).x, smoothstep(-0.12, -0.02, sN));
-            vN = smoothstep(0.2, 0.8, mix(vD, vU, smoothstep(-0.1, 0.1, zN)));
-        }
-        float gS = mix(eS, cv2SkyThru(tauSeg), cv2.grain.w * vN);
-        L    -= aSeg * ((gS - eS) / max(1.0 - eS, 1e-4));
-        // The background scattered forward (gAll: past the clouds before this one).
-        L += (max(gAll * (gS - eS), 0.0) + max(gAll * eS - T, 0.0) * vN) * exp(-cv2AirOD(eye, dir, eyeH, tN, BETA_R, BETA_M))
-             * (cv2SkyBehind(dir, upN, sunDir, length(pN) - R_EARTH, tauSeg) + nAcc / wAcc);
-    }
-#endif
 
     // What the budget left unmarched (long horizon rays through a broken field) is filled with the
     // path's mean extinction and the cloud's mean colour so far, instead of being left transparent:
@@ -2340,9 +2316,42 @@ void main()
         L    += w * (L / wAcc);
         dAcc += w * (dAcc / wAcc + remLen * 0.5);
         aAcc += w * (aAcc / wAcc);
+#if CV2_STAGE != 1
+        aOld += w * (aOld / wAcc);
+#endif
         wAcc += w;
         T    *= Trem;
     }
+#if CV2_STAGE != 1
+    // THE SKY'S LIGHT THROUGH A CLOUD (cv2SkyThru): the ambient gives way to the light from behind.
+    float thruK = cv2.grain.w * (1.0 - smoothstep(kSkyThruPix.x, kSkyThruPix.y, dAcc / max(wAcc, 1e-4) * pixAng * cv2.motion.w));
+    if (thruK > 0.0 && wSum > 1e-4) {
+        float tau = -log(max(T, 1e-4));
+        // A ray that ended inside a cloud (the 1% cut): how much more of it lies ahead, from the clipmap's mean extinction.
+        if (T < 0.0101) {
+            float mA = 0.0, mB = 0.0;
+            bool  kA = cv2CdcMeanAt(dir * (tLst + 125.0), R_EARTH + eyeH, 250.0, 0.5, mA);
+            bool  kB = cv2CdcMeanAt(dir * (tLst + 750.0), R_EARTH + eyeH, 1000.0, 0.5, mB);
+            tau += min((kA ? mA * 250.0 : 6.0) + (kB ? mB * 1000.0 : 6.0), 40.0);
+        }
+        float tN = dAcc / wAcc;
+        vec3  pN = eye + dir * tN, upN = normalize(pN);
+        // The table is a clear sky and a lit ground. Under a deck neither is behind this cloud: as far as the map has cloud
+        // over it (looking up) or over the ground (looking down, by day) the ambient stays as it was.
+        vec3  pE = enuToEcef * vec3(dir.xy * tN, dir.z * tN + R_EARTH + eyeH);
+        float zN = dot(dir, upN), sN = dot(upN, sunDir);
+        if (cv2.gnd.x > 0.5) {
+            float vU = cv2VtUpH(cv2VtUpCell(pE), topS), vD = mix(1.0, cv2VtAt4(pE).x, smoothstep(-0.12, -0.02, sN));
+            thruK *= smoothstep(0.2, 0.8, mix(vD, vU, smoothstep(-0.1, 0.1, zN)));
+        }
+        float g = cv2SkyThru(tau);
+        // (Depth past the last sample: the ray's mean ambient. The background: what e^-tau lets through is the composite's.)
+        vec3  aT = aNew + aOld * (max(cv2SkyThru(-log(max(1.0 - wSum, 1e-4))) - g, 0.0) / wAcc)
+                 + max(g - T, 0.0) * exp(-cv2AirOD(eye, dir, eyeH, tN, BETA_R, BETA_M))
+                   * (cv2SkyBehind(dir, upN, sunDir, length(pN) - R_EARTH, tau) + nAcc / wSum);
+        L += (aT - aOld) * thruK;
+    }
+#endif
 
     {   // The opacity profile (cv2Profile): the cloud's own, before the fog / dust (not in it yet).
         ivec2 pb = pix >> 1;

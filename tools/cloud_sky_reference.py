@@ -6,7 +6,7 @@ of the app's own constants, by backward path tracing; no direct Sun. Against it,
   old  the ambient alone: (upper hemisphere x ambVis + lower x ambLow) at every sample, whatever way the eye looks
   new  1 - g(tau) of that + (g(tau) - e^-tau) x the sky about the ray, blurred by the phase (narrow -> wide with tau)
 
-and prints the rms error of each, and per cloud the mean radiance (reference / old / new) in bins of the view's optical depth
+(the march weights each sample's ambient by the drop of g across it; here 1 - g of the ray's mean, 0.01 apart in rms) and prints the rms error of each, and per cloud the mean radiance (reference / old / new) in bins of the view's optical depth
 (0.05, 0.5, 2, 5, 12, 30, 99). `--fit` searches the constants. numpy only (the harness venv); ~8 min.
 
     tools/harness/.venv/Scripts/python tools/cloud_sky_reference.py [--fit] [--spp 40]
@@ -105,7 +105,7 @@ def scenes(N, spp):
                 yield dict(name=f'{el} {kind} {vn}', r=ref(bl, v, L, N, spp), o=o, oc=oc, T=T, tau=tau, B=B)
 
 
-def model(c, k=.04, turn=.4, g2=.4, od=9.):
+def model(c, k=.04, turn=.4, g2=.4, od=18.):
     T, t = c['T'], c['tau']
     F, m = (np.exp(-k * t) - T) / (1 - k) * np.exp(-(t / od) ** 2), np.exp(-turn * t)[..., None]
     s = np.where(T < 1 - 1e-6, (1 - T - F) / np.maximum(1 - T, 1e-6), 0)
