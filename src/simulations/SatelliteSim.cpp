@@ -6602,6 +6602,12 @@ void SatelliteSim::writeMeshSceneDescriptors(VulkanContext &ctx)
                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &instInfo, nullptr};
         frameSafeUpdateDescriptorSets(ctx.device, 2, gw, 0, nullptr);
     }
+    {   // the ground lights and the images in water behind a model (include/mesh_hide.glsl)
+        const VkDescriptorImageInfo hide{sceneDepthSampler, meshRenderer.sceneDistView(), VK_IMAGE_LAYOUT_GENERAL};
+        const VkWriteDescriptorSet hw{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, descSet, 13, 0, 1,
+                                      VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &hide, nullptr, nullptr};
+        frameSafeUpdateDescriptorSets(ctx.device, 1, &hw, 0, nullptr);
+    }
     writeLightningMeshDescriptor(ctx); // the engine lights' pass reads the mesh distance too (lightning.frag)
     writeCloudReflDescriptors(ctx);
 }
@@ -10281,6 +10287,11 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 6);
     }
 
+#if SAT_TERRAIN_STREAM
+    if (!skyTaaUsedThisFrame)
+        drawRoadCars(cmd, ctx); // before the models, which hide those behind them (this draw takes no depth test)
+#endif
+
     // ── Pass 1.2: the satellite meshes (lit and resolved at this resolution by mesh_deferred_light.comp), over the
     // background whatever scale it rendered at, depth-tested against solid terrain/ocean; then their own depth, and
     // finally opaque-cloud depth (LESS) so stars/points behind opaque clouds stay occluded.
@@ -10353,10 +10364,6 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         recordPlanetDiscs(cmd, pc);                  // the resolved discs (SatelliteSimPlanets.cpp)
     }
 
-#if SAT_TERRAIN_STREAM
-    if (!skyTaaUsedThisFrame)
-        drawRoadCars(cmd, ctx);
-#endif
     drawPhonePlumes(cmd, ctx); // (a phone's launches: over the sky and the stars, under the glare)
 
     // ── Pass 3.7: orbit lines and the reference circles (SatelliteSimOrbitLines.cpp; nothing while none is on) ──
@@ -12788,7 +12795,7 @@ void SatelliteSim::createDescriptors(VulkanContext &ctx)
 {
     // Binding 0 (satInputBuf) was removed with GpuSatInput in the lighting overhaul's Phase 1 —
     // binding numbers are left as-is (not compacted) so no consuming shader had to change.
-    VkDescriptorSetLayoutBinding bindings[12] = {};
+    VkDescriptorSetLayoutBinding bindings[13] = {};
     bindings[0] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
                    VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT, nullptr};
     bindings[1] = {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
@@ -12829,15 +12836,18 @@ void SatelliteSim::createDescriptors(VulkanContext &ctx)
                     VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}; // pointStyleBuf
     // Phase 4d: the CPU's this-frame mesh list with sprite weights (GpuMeshKeepList).
     bindings[11] = {12, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    // The 3D models' distance (include/mesh_hide.glsl): written by writeMeshSceneDescriptors() once the mesh renderer
+    // exists, and again whenever its targets are made.
+    bindings[12] = {13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, occStages, nullptr};
 
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 12;
+    li.bindingCount = 13;
     li.pBindings = bindings;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &descLayout);
 
     VkDescriptorPoolSize ps[3] = {
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 3;
@@ -13592,9 +13602,9 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
     if (ctx.framesInFlight <= 1)
         return false; // (one frame in flight: the update in place drains nothing anyway)
     struct Pair { VkDescriptorSet *set; VkDescriptorSetLayout layout; uint32_t first, count; };
-    // The sets writeSatRosterDescriptors writes, with every binding of their layouts (descSet: 1..12). Every count below
+    // The sets writeSatRosterDescriptors writes, with every binding of their layouts (descSet: 1..13). Every count below
     // comes from this table: a written one, left at 10 over 8 rows, crashed at the pool's first growth in the Fury (16,384 records).
-    const Pair pairs[] = {{&descSet, descLayout, 1, 12},
+    const Pair pairs[] = {{&descSet, descLayout, 1, 13},
                           {&orbitDescSet, orbitDescLayout, 0, 12},
                           {&occDescSet, occDescLayout, 0, 8},
                           {&satRebakeDescSet, satRebakeDescLayout, 0, 4},

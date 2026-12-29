@@ -40,7 +40,7 @@ layout(set = 1, binding = 0) readonly buffer StarBuf   { SatVisible stars[]; };
 layout(set = 1, binding = 1) readonly buffer PlanetBuf { SatVisible planets[]; };
 layout(set = 1, binding = 2) uniform sampler2D earthSpecTex;   // the water map
 layout(set = 1, binding = 3) uniform sampler2D earthElevTex;
-struct WaterPoint { vec4 posPsf; vec4 color; };   // ndc xy, PSF sigma (px), peak | colour
+struct WaterPoint { vec4 posPsf; vec4 color; };   // ndc xy, PSF sigma (px), peak | colour, the water's distance (m)
 layout(std430, set = 1, binding = 4) buffer WaterPoints {
     uint vertexCount, instanceCount, firstVertex, firstInstance;   // VkDrawIndirectCommand
     uint pointCount, pad0, pad1, pad2;
@@ -406,7 +406,7 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
         if (slot >= uint(wp.pts.length())) return;
         vec3 c = mix(vec3(1.0), col, isSat ? 1.0 : clamp(psf.x * 1.5, 0.0, 1.0));
         wp.pts[slot].posPsf = vec4(ndc, psf.y / pointStyle.px.x, psf.x); // (its target is in monitor pixels)
-        wp.pts[slot].color  = vec4(c, 1.0);
+        wp.pts[slot].color  = vec4(c, tS);
         atomicMax(wp.vertexCount, slot + 1u);
     }
 }

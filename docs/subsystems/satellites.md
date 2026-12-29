@@ -1091,6 +1091,17 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     is not in that list; it was reverted.
   - **Targets:** see "Deferred 4x MSAA pipeline" above (display RGBA16F, HDR RGBA32F, R32F true distance,
     swap extent, GENERAL layout, cleared inside the meshes' rectangle).
+  - **Lights behind a model (issue_20261221_000356, `include/mesh_hide.glsl` `behindMesh`).** The shared scene depth has no
+    meshes, so a draw that tests its points against it alone shows them through every hull. Satellites and stars go by the
+    main pass's depth attachment, which has the meshes' depth (`recordComposite`). What does not reads the R32F distance
+    itself, binding 13 of the point list's set (`descSet`, written by `writeMeshSceneDescriptors`): the ground lights
+    (record field -1: city lights, fires, a pad's or ship's lamps, at 0.95 of their distance, or a tower would hide the lamps
+    mounted on it) in `sat_point.frag`, `flare_source.frag`, `glare.vert` and `glare_cluster.comp`,
+    and every image in water (`water_points.frag`, at the water's distance). Only a positive distance hides, half the pixel or
+    more: the pixels that write a mesh's depth, so the edge is the satellites' and nothing beside the hull goes dark. No flag
+    says whether there is a model: the image is 1x1 zero until the first one, and `recordLighting` clears the last one's
+    place. A satellite's own bloom and glare are not tested (its model stands before its centre), so another model does not hide them.
+    `drawRoadCars` has no depth test and is drawn before `recordComposite` on every path.
   - **The Sun's shadow maps (2026-12-08, `photometry.mesh_shadow_maps`, Settings -> Photometry "Model shadow maps",
     default on; `SatMeshRenderer::recordShadowMaps`, `mesh_shadow.vert/.frag`, `shadowMapSun` in
     mesh_deferred_light.comp).** Up to `kMaxShadowHeroes` (4) hero instances a frame take the Sun's direct light
