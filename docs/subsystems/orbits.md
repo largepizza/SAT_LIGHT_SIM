@@ -324,6 +324,9 @@ anything that is constant per type goes in `GpuSatType`.
 [48] tumbleAxisZ, alignTerminator, typeIdx (uint), constIdx (uint)
 ```
 `static_assert(sizeof(GpuSatOrbit) == 64)` — do not change field order without updating both structs.
+
+The CPU's record (`SatOrbit`, 76 bytes, asserted: 1.5 million are kept) does not store `cosI .. sinRaan`: `uploadSatOrbits()` works
+them out with the same `cosf` / `sinf` from the same `incl` / `raan` (0 for an `alignTerminator` plane), and is the only place that needs them.
 **Formation ring members** (2026-10-06): `constIdx` carries `kGpuFormationBit` (0x80000000; the shader masks
 the index with 31 for the enabled/highlight masks), the tumble slots hold the Clohessy-Wiltshire coefficients
 (tumbleAxisX/Y/Z = formP, formQ, formK; tumbleRate/Phase 0), and the Tumble attitude law reads +Z for them —
@@ -374,6 +377,21 @@ at least `highlightFlare`; until 2026-09-24 it skipped the lighting and drew eve
 (`rangeM` = 0, at infinity; `packVisibleColor()` on the CPU). **Phase 4 (2026-09-23):** the tint
 was a `vec3`; packing it freed the slot for `rangeM`, which the point draws write as their depth
 (see "Unified scene depth").
+
+### The near list on a PC (2026-12-28; `phoneOrbitDispatch`, `sat_near.comp`; how it works: `web/MOBILE.md`)
+- `sat_orbit.comp -DSAT_NEAR` works through a list of the satellites that can stand above the eye's horizon in the next 15 s, made in eight
+  frames, up to an eye height of **100 km** (`kDesktopTop`); above it, the whole roster. The launch records and the Kessler pool go through
+  whole beside it, the pool only while one of its records flies (`kPoolSpan_`). A PC takes one indirect dispatch; the short pieces are a phone's.
+- `display.sat_near_list` false: the whole roster, everything, as before.
+- **A dead formation member drifts from its place**, so the list holds every one that is dead. When the roster's death words change
+  (`kesslerRecordUploads`: a kill, a rollback), `phoneNear_.stale` has a new list made; no frame is reused meanwhile.
+- Measured (RTX 3070 Ti, 1600x900, 1x, interleaved, two runs each; `orbit_compute`, ms, whole roster / list): San Francisco at night from 2 m
+  3.04, 3.06 / 2.56, 2.36; 90 km 3.42, 3.39 / 3.28, 3.18; 550 km 3.67, 3.66 / 3.79, 3.86; 5000 km and 300 km after the Fury: no difference. On
+  the ground 162,000 are listed and 144,000 are visible: what is left is their light. Pictures with the clock stopped differ as two of the whole roster do.
+- **Low's rest** (`display.sat_rest`): up to 1x the orbit pass, the flares and the city sprites run every second frame while the observer stands
+  still under 100 km and a satellite 550 km up goes less than half a pixel a frame. The sky's own brightness (`easedH`: the naked-eye gate, the
+  occlusion's flux floor) does not hold it off, nor do mirror beams. Measured at San Francisco at night: `orbit_compute` 2.60, 3.19 -> 1.72, 1.76 ms, the
+  frame 8.26, 8.77 -> 7.79, 7.91. Harness: `state` -> `sat_frames` [worked out, rested]. **`set` makes the preset Custom**, so an A/B needs `preset Low` after it.
 
 ### GpuSatListHeader layout (80 bytes + the mesh candidates and the close-range lists) — `satListBuf`
 ```

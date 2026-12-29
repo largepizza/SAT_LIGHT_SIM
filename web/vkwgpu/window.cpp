@@ -53,6 +53,7 @@ static GLFWcursorposfun g_cursor = nullptr;
 static double pixels(GLFWwindow *w) { float x = 1.f; glfwGetWindowContentScale(w, &x, nullptr); return x > 0.f ? x : 1.0; }
 
 extern "C" {
+int webPhoneActive();                  // touch.cpp
 GLFWwindow *__real_glfwCreateWindow(int, int, const char *, GLFWmonitor *, GLFWwindow *);
 void __real_glfwGetCursorPos(GLFWwindow *, double *, double *);
 void __real_glfwSetCursorPos(GLFWwindow *, double, double);
@@ -64,9 +65,11 @@ static GLFWwindow *g_window = nullptr;
 GLFWwindow *__wrap_glfwCreateWindow(int w, int h, const char *title, GLFWmonitor *m, GLFWwindow *share)
 {
     if (!g_window) vkw_lock_init();      // (first: its listeners go before GLFW's)
+    // (the harness's window has a fixed size: every capture of a script is then as large as the script says. Not on a phone,
+    // whose screen is the page's size and turns.)
+    if (webPhoneActive()) glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
     GLFWwindow *win = __real_glfwCreateWindow(w, h, title, m, share);
     g_window = win;
-    // (the harness's window has a fixed size: every capture of a script is then as large as the script says)
     if (win && glfwGetWindowAttrib(win, GLFW_RESIZABLE)) emscripten_glfw_make_canvas_resizable(win, "window", nullptr);
     // Every key goes to the app and no further, except what a visitor expects of any page: reload and the developer tools
     // (F5 is the app's "Record Every Frame", which the browser has not got).

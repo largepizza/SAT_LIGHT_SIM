@@ -351,6 +351,20 @@ void SatelliteSim::placesEnsure()
 
 bool SatelliteSim::lookupPlace(const std::string &query, std::string *went)
 {
+    std::vector<PlaceHit> hits;
+    placeSearch(query, 1, hits);
+    if (hits.empty())
+        return false;
+    placeGo(hits[0]);
+    if (went)
+        *went = hits[0].name;
+    return true;
+}
+
+// The best `most` places for a name, best first (the phone's list as one types; Look up takes the first).
+void SatelliteSim::placeSearch(const std::string &query, int most, std::vector<PlaceHit> &out)
+{
+    out.clear();
     placesEnsure();
     PlaceIndex &P = *places_;
     // "City, Region, Country": the first part is the name, the rest narrow it (cities only).
@@ -364,7 +378,7 @@ bool SatelliteSim::lookupPlace(const std::string &query, std::string *went)
     }
     const std::string whole = placeFold(query); // the commas as spaces: "Starbase, Texas" names a site
     if (parts.empty() || parts[0].empty())
-        return false;
+        return;
     const std::string &q = parts[0];
     auto qualifies = [&](const Place &p)
     {
@@ -392,8 +406,8 @@ bool SatelliteSim::lookupPlace(const std::string &query, std::string *went)
         return true;
     };
 
-    int best = -1, bestTier = 0, bestAlias = -1;
-    uint32_t bestPop = 0;
+    struct Hit { int i, tier, alias; uint32_t pop; };
+    std::vector<Hit> hits;
     for (int i = 0; i < (int)P.places.size(); ++i)
     {
         const Place &p = P.places[i];
@@ -418,43 +432,133 @@ bool SatelliteSim::lookupPlace(const std::string &query, std::string *went)
         // Higher tier first; then the bigger place. A site counts as a city of 1M: "kennedy" is the Kennedy pads,
         // not Kennedy Town (Hong Kong), but a prefix shared with a megacity is still the megacity's.
         const uint32_t pop = p.kind == PlaceKind::City ? p.pop : kSitePop;
-        if (t > bestTier || (t == bestTier && t > 0 && pop > bestPop))
-        {
-            best = i;
-            bestTier = t;
-            bestPop = pop;
-            bestAlias = alias;
-        }
+        if (t <= 0)
+            continue;
+        const auto at = std::find_if(hits.begin(), hits.end(), [&](const Hit &h) { return t > h.tier || (t == h.tier && pop > h.pop); });
+        if (at == hits.end() && (int)hits.size() >= most)
+            continue;
+        hits.insert(at, {i, t, alias, pop});
+        if ((int)hits.size() > most)
+            hits.pop_back();
     }
-    if (best < 0)
-        return false;
+    for (const Hit &h : hits)
+    {
+        const Place &p = P.places[h.i];
+        // "Keck Observatory (Mauna Kea Observatories)"; an alias the name starts with ("Mount Lemmon") adds nothing.
+        const bool aliasNews = h.alias >= 0 && p.norm[0].compare(0, p.aliasNorm[h.alias].size(), p.aliasNorm[h.alias]) != 0;
+        PlaceHit r;
+        r.idx = h.i;
+        r.name = aliasNews ? p.alias[h.alias] + " (" + p.label + ")" : p.label;
+        if (p.kind == PlaceKind::City)
+        {
+            if (p.admin1 >= 0 && !P.admin1s[p.admin1].name.empty() && P.admin1s[p.admin1].norm != p.norm[0])
+                r.name += ", " + P.admin1s[p.admin1].name;
+            if (p.country >= 0)
+                r.name += ", " + P.countries[p.country].name;
+        }
+        out.push_back(std::move(r));
+    }
+}
 
-    const Place &p = P.places[best];
-    setObserverLatLon(p.lat, p.lon);
+void SatelliteSim::placeGo(const PlaceHit &hit)
+{
+    placesEnsure();
+    if (hit.idx < 0 || hit.idx >= (int)places_->places.size())
+        return;
+    const Place &p = places_->places[hit.idx];
+    const bool obs = p.kind == PlaceKind::Observatory;
+    placeGoTo(p.lat, p.lon, obs ? p.elevM : 0.0f, obs ? kObservatoryAglM : kLookupAglM);
+}
+
+void SatelliteSim::placeGoTo(double lat, double lon, float floorM, float aglM)
+{
+    placesEnsure();
+    PlaceIndex &P = *places_;
+    setObserverLatLon(lat, lon);
     // The CPU DEM (nearest texel, ~18 km/px) for now; placesTick re-bases on the GPU's ground a few frames later.
-    P.lookupFloorM = p.kind == PlaceKind::Observatory ? p.elevM : 0.0f;
-    P.lookupAglM = p.kind == PlaceKind::Observatory ? kObservatoryAglM : kLookupAglM;
+    P.lookupFloorM = floorM;
+    P.lookupAglM = aglM;
     obsHeightOffset = std::max(P.lookupFloorM, cpuTerrainHeightM(obsLatDeg, obsLonDeg)) + P.lookupAglM;
     lookupLat_ = obsLatDeg;
     lookupLon_ = obsLonDeg;
+    lookupEye_ = obsHeightOffset;
     lookupGroundFrames_ = 4;
     skyTaaHistValid = false; // a cut: nothing temporal may carry the old view into this one
     cv2HistoryValid = false;
     nearestPlaceAge_ = 1e9f; // the label follows at once
     lookupNotFoundT_ = 0.0f;
-    if (went)
+}
+
+// The place nearest to a point of the ground, by the score below: its index, -1 none; km: how far.
+template <class Index>
+static int placeNearest(const Index &P, const glm::dvec3 &at, double maxKm, double &bestKm)
+{
+    // A city's distance is shortened by a rough radius from its population (10 m x sqrt(pop): Lille's 239k ~ 4.9 km,
+    // Paris's 2.1M ~ 14.6 km, a 20k suburb ~ 1.4 km), a site's by 2 km: the place you stand in beats the next suburb.
+    const double kR = 6371.0;
+    // The float pre-test's reach shrinks to (best score + the biggest radius) once something is found (the cities come
+    // biggest first, so the bound tightens early); never under 5 km, where a float cosine stops resolving distance.
+    auto cosReach = [&](double km)
+    { return (float)std::cos(std::clamp(km + 2.0, 5.0, maxKm + 50.0) / kR); };
+    float cosCap = cosReach(1e30);
+    const glm::vec3 atF(at);
+    int best = -1;
+    double bestScore = 1e30;
+    bestKm = 0.0;
+    for (int i = 0; i < (int)P.dirs.size(); ++i)
     {
-        // "Keck Observatory (Mauna Kea Observatories)"; an alias the name starts with ("Mount Lemmon") adds nothing.
-        const bool aliasNews = bestAlias >= 0 && p.norm[0].compare(0, p.aliasNorm[bestAlias].size(), p.aliasNorm[bestAlias]) != 0;
-        *went = aliasNews ? p.alias[bestAlias] + " (" + p.label + ")" : p.label;
-        if (p.kind == PlaceKind::City)
+        if (glm::dot(atF, P.dirs[i]) < cosCap) // (packed floats: ~25k in a few tens of microseconds)
+            continue;
+        const Place &p = P.places[i];
+        const double d = glm::dot(at, p.dir);
+        const double km = kR * std::acos(std::min(1.0, d));
+        const double score = km - (p.kind == PlaceKind::City ? 0.01 * std::sqrt((double)p.pop) : 2.0);
+        if (score < bestScore)
         {
-            if (p.admin1 >= 0 && !P.admin1s[p.admin1].name.empty() && P.admin1s[p.admin1].norm != p.norm[0])
-                *went += ", " + P.admin1s[p.admin1].name;
-            if (p.country >= 0)
-                *went += ", " + P.countries[p.country].name;
+            bestScore = score;
+            bestKm = km;
+            best = i;
+            cosCap = cosReach(bestScore + P.maxRadiusKm);
         }
     }
+    return best >= 0 && bestKm <= maxKm ? best : -1;
+}
+
+std::string SatelliteSim::placeNameAt(const glm::dvec3 &dirEcef)
+{
+    placesEnsure();
+    const PlaceIndex &P = *places_;
+    double km = 0.0;
+    const int i = placeNearest(P, dirEcef, kNearestPlaceMaxKm, km);
+    if (i < 0)
+        return "";
+    const Place &p = P.places[i];
+    std::string s = p.label;
+    if (p.kind == PlaceKind::City)
+    {
+        if (p.admin1 >= 0 && !P.admin1s[p.admin1].name.empty() && P.admin1s[p.admin1].norm != p.norm[0])
+            s += ", " + P.admin1s[p.admin1].name;
+        if (p.country >= 0)
+            s += ", " + P.countries[p.country].name;
+    }
+    const bool imperial = unitSystem == UnitSystem::Imperial;
+    const double shown = imperial ? km / 1.609344 : km;
+    if (shown >= 1.0)
+    {
+        char d[32];
+        snprintf(d, sizeof(d), " (%.0f %s)", shown, imperial ? "mi" : "km");
+        s += d;
+    }
+    return s;
+}
+
+// A tile brought the real ground (now) under an eye that still stands where a look-up put it: the height is the look-up's own over
+// that ground. (Moved by the difference instead, an observatory's, which comes from its known elevation, would go wrong by it.)
+bool SatelliteSim::lookupOnGround(float now)
+{
+    if (!places_ || obsHeightOffset != lookupEye_ || std::fabs(obsLatDeg - lookupLat_) >= 1e-4 || std::fabs(obsLonDeg - lookupLon_) >= 1e-4)
+        return false;
+    obsHeightOffset = lookupEye_ = std::max(places_->lookupFloorM, now) + places_->lookupAglM;
     return true;
 }
 
@@ -468,7 +572,7 @@ void SatelliteSim::placesTick(float dt)
     // the altitude. Skipped if the observer moved off in the meantime.
     if (lookupGroundFrames_ > 0 && --lookupGroundFrames_ == 0 && harnessGpuGroundValid() && places_ &&
         std::fabs(obsLatDeg - lookupLat_) < 1e-4 && std::fabs(obsLonDeg - lookupLon_) < 1e-4)
-        obsHeightOffset = std::max(places_->lookupFloorM, terrainFrameMapped[1]) + places_->lookupAglM;
+        obsHeightOffset = lookupEye_ = std::max(places_->lookupFloorM, terrainFrameMapped[1]) + places_->lookupAglM;
 
     // The nearest-place label: at most 4 times a second, and only once the observer moved ~20 m (or jumped).
     nearestPlaceAge_ += dt;
@@ -488,35 +592,10 @@ void SatelliteSim::placesTick(float dt)
     const PlaceIndex &P = *places_;
     const auto scanT0 = std::chrono::steady_clock::now();
 
-    // A city's distance is shortened by a rough radius from its population (10 m x sqrt(pop): Lille's 239k ~ 4.9 km,
-    // Paris's 2.1M ~ 14.6 km, a 20k suburb ~ 1.4 km), a site's by 2 km: the place you stand in beats the next suburb.
-    const double kR = 6371.0;
-    // The float pre-test's reach shrinks to (best score + the biggest radius) once something is found (the cities come
-    // biggest first, so the bound tightens early); never under 5 km, where a float cosine stops resolving distance.
-    auto cosReach = [&](double km)
-    { return (float)std::cos(std::clamp(km + 2.0, 5.0, kNearestPlaceMaxKm + 50.0) / kR); };
-    float cosCap = cosReach(1e30);
-    const glm::vec3 atF(at);
-    int best = -1;
-    double bestScore = 1e30, bestKm = 0.0;
-    for (int i = 0; i < (int)P.dirs.size(); ++i)
-    {
-        if (glm::dot(atF, P.dirs[i]) < cosCap) // (packed floats: ~25k in a few tens of microseconds)
-            continue;
-        const Place &p = P.places[i];
-        const double d = glm::dot(at, p.dir);
-        const double km = kR * std::acos(std::min(1.0, d));
-        const double score = km - (p.kind == PlaceKind::City ? 0.01 * std::sqrt((double)p.pop) : 2.0);
-        if (score < bestScore)
-        {
-            bestScore = score;
-            bestKm = km;
-            best = i;
-            cosCap = cosReach(bestScore + P.maxRadiusKm);
-        }
-    }
+    double bestKm = 0.0;
+    const int best = placeNearest(P, at, kNearestPlaceMaxKm, bestKm);
     nearestPlaceScanUs_ = (float)std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - scanT0).count();
-    if (best < 0 || bestKm > kNearestPlaceMaxKm)
+    if (best < 0)
     {
         nearestPlaceName_[0] = nearestPlaceDist_[0] = nearestPlaceTip_[0] = 0;
         return;

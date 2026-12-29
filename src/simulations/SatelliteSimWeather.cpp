@@ -6,6 +6,8 @@
 // rewritten on the CPU whenever sim time or the storm settings moved: positions and strengths change continuously.
 // Single frame in flight: the previous frame's GPU work has finished when buildUI/recordCompute run.
 #include "../FrameProfile.h"
+#include "../PhoneWork.h"
+#include "../Phone.h"
 #include "SatelliteSim.h"
 #include "SatPhotometry.h"
 #include "StormClimatology.h"
@@ -383,6 +385,7 @@ void ownThreadEntries(uint32_t n, std::vector<E> &out, F &&body)
     const uint32_t per = (nc + nt - 1) / nt;   // chunks per thread, contiguous: their lists join in i order
     for (uint32_t k = 1; k < nt; ++k)
         fs.push_back(std::async(std::launch::async, [&, k] {
+            phone::Working work(phone::Work::Weather);
             const uint32_t i0 = std::min(n, k * per * kChunk), i1 = std::min(n, (k + 1) * per * kChunk);
             for (uint32_t i = i0; i < i1; ++i) body(i, parts[k]);
         }));
@@ -609,6 +612,11 @@ void SatelliteSim::updateStorms()
     }
     if (t == stormUploadedT)
         return;   // paused: nothing moved
+    // A phone without the volumetric clouds: only the weather map reads the storms, whose texels are kilometres wide.
+    if (phone::active() && cloudsV2Off() && (std::fabs(t - stormUploadedT) < 2.0 ||
+                                             (std::fabs(t - stormUploadedT) < 900.0 && std::chrono::duration<double>(t0 - stormUploadedWall_).count() < 0.25)))
+        return;
+    stormUploadedWall_ = t0;
     // The weather cube carries each storm's own cloud (cloud_v2_weather.comp stormStamp) and re-bakes a face at a time
     // as time runs; after a jump (or the first upload: the load-time bake had no towers) every face is stale at once.
     if (std::fabs(t - stormPrevUploadT) > 900.0)
@@ -1034,7 +1042,7 @@ void SatelliteSim::startStormEnvJob()
     if (stormEnvHoldFrame)
         return;
     stormEnvJobT = (double)simDayJ2000 * 86400.0 + simSecInDay;
-    stormEnvJob = std::async(std::launch::async, [this] { return buildStormEnvIndexWork(true); });
+    stormEnvJob = std::async(std::launch::async, [this] { phone::Working work(phone::Work::Weather); return buildStormEnvIndexWork(true); });
 }
 
 void SatelliteSim::finishStormEnvIndex()
@@ -1687,13 +1695,13 @@ double SatelliteSim::surgeAtDir(const glm::dvec3 &earthDir, double *peakOut) con
 
 // The two tropical cyclones nearest the observer, for the sea state (sat_sky.frag oceanSeaState: the waves, whitecaps and
 // surf follow the storm's wind field, as the rain and the ambience do through surfaceWindAt) and the storm surge.
-void SatelliteSim::weatherFillSeaParams(GpuCloudParams &cp)
+void SatelliteSim::weatherFillSeaParams(GpuCloudParams &cp, const glm::vec3 &at)
 {
     for (int k = 0; k < 2; ++k) { cp.seaCycA[k] = glm::vec4(0.0f); cp.seaCycB[k] = glm::vec4(0.0f); }
     for (int k = 0; k < 2; ++k) { cp.surgeA[k] = glm::vec4(0.0f); cp.surgeB[k] = glm::vec4(0.0f, 0.0f, 0.0f, 2.0f); }
     cp.surgeInfo = glm::vec4(0.0f);
     if (!stormObjects) return;
-    const glm::dvec3 up = glm::normalize(glm::dvec3(obsDir));
+    const glm::dvec3 up = glm::normalize(glm::dvec3(at));
     std::vector<std::pair<double, size_t>> near;
     for (size_t i = 0; i < stormCyclonesNow.size(); ++i)
     {

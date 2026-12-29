@@ -17,6 +17,7 @@
 struct VulkanContext;   // forward declare
 struct Clay_Color;      // forward declare (SatelliteSim.h text fields)
 struct Clay_BoundingBox; // forward declare (declaredThisFrame)
+struct Clay_ElementData; // forward declare (touchZone)
 struct Clay_ElementId;  // forward declare (full definition in clay.h, included by UIRenderer.cpp
                         // and by any .cpp that calls scrollbar())
 
@@ -57,6 +58,10 @@ struct UIInput {
     bool  ctrlDown    = false;
     bool  lmbDoubleClicked = false;
     float dt = 0;
+    // Phone mode (UIRenderer "Touch"): this frame's press is a tap (a finger that came up where it went down). longPress: a
+    // finger has rested on one spot (a button's tip shows then, and lifting it presses nothing).
+    bool  tap         = false;
+    bool  longPress   = false;
 };
 
 // Bitmask of which edge(s) of a window are being hovered/dragged for resize.
@@ -179,6 +184,40 @@ public:
     // The width pushText gives `len` characters at `fontSize`, and the height of a line (for callers that lay
     // text out themselves: UITextBlock). Pass tabular = true for fixed-width digits (fontId 1).
     float textAdvance(const char* text, int len, float fontSize, bool tabular = false) const;
+    // ── Phone mode (web/MOBILE.md "The interface"): layout units and touch ────
+    // The layout is in CSS pixels there (phone::density() framebuffer pixels each), so every fixed size in the app's windows
+    // keeps its physical size: UIInput, Clay boxes and the harness's `ui` commands are all in layout units. 1 elsewhere.
+    static float layoutScale();
+    // What a finger does to the UI, decided in beginFrame from phone::touches() (the first one marked `ui`), or from the mouse
+    // where there are none. A press reaches the widgets when the finger comes UP where it went down (a tap); before that the
+    // finger is free to scroll the list under it. Widgets that a finger drags say so, each frame they are drawn:
+    enum class TouchZone : uint8_t
+    {
+        Press,  // pressed the moment it is touched (a view that turns, a map)
+        Slide,  // pressed when the finger moves sideways (a slider in a scrolling list)
+    };
+    void touchZone(TouchZone z, float x, float y, float w, float h) { touchZones_.push_back({z, x, y, w, h}); }
+    void touchZone(TouchZone z, const Clay_ElementData& d);
+    // A drag the caller takes for itself (a sheet pulled up or down): asked while the finger has not decided yet.
+    bool  touchUndecided() const { return touch_.mode == TouchMode::Pending; }
+    void  touchClaim(bool up, bool down) { touch_.claimUp = up; touch_.claimDown = down; }
+    bool  touchClaimed() const { return touch_.mode == TouchMode::Claimed; }
+    bool  touchClaimReleased() const { return touch_.released; } // the frame a claimed drag ends
+    float touchStartX() const { return touch_.sx; }
+    float touchStartY() const { return touch_.sy; }
+    float touchDy() const { return touch_.y - touch_.sy; }
+    float touchVelY() const { return touch_.vy; }                 // layout units a second, smoothed
+    // Touches the caller reads itself (the flight stick): they never become the UI's pointer.
+    void  touchOwn(int id) { touchOwned_.push_back(id); }
+    // The raw pointer in layout units, for a stand-in without phone::touches() (the mouse as one finger).
+    bool  touchRaw(float &x, float &y) const { x = touch_.x; y = touch_.y; return touch_.down; }
+    // What can be pressed this frame (phone mode), for the layout dump: its box less what a scroll view hides of it.
+    void  noteTarget(uint32_t clayId) { targets_.push_back(clayId); }
+    struct DumpTarget { std::string id; uint32_t index = 0; float x = 0, y = 0, w = 0, h = 0, fullW = 0, fullH = 0; };
+    const std::vector<DumpTarget> &dumpTargets() const { return dumpTargets_; }
+    // Is there UI at this point (FRAMEBUFFER pixels, as phone::Touch)? Last frame's capture rects.
+    bool  uiAt(float fbX, float fbY) const;
+
     // Call every frame a widget owns a mouse drag (a text selection, a rubber band, a plot pan): the scroll view under
     // the pointer is not dragged along with it on the next frame.
     void holdDragScroll() { holdDragScroll_ = true; }
@@ -377,8 +416,10 @@ private:
     // ── GPU geometry buffers (persistently mapped host-visible) ───────────
     bool holdDragScroll_  = false;
     bool holdWheelScroll_ = false;
-    static constexpr uint32_t MAX_VERTS   = 131072;
-    static constexpr uint32_t MAX_INDICES = MAX_VERTS * 3;
+    static const uint32_t MAX_VERTS;   // 131072; half on a phone, where the buffers grow up to it
+    static const uint32_t MAX_INDICES; // MAX_VERTS * 3
+    uint32_t vertCap_ = 0;             // what the buffers below hold now (a phone's grow)
+    void makeBuffers(VulkanContext& ctx, uint32_t verts);
 
     VkBuffer       vertBuf = VK_NULL_HANDLE;
     VmaAllocation vertMem = VK_NULL_HANDLE;
@@ -420,6 +461,24 @@ private:
     bool    mouseIsOverUI = false;
     bool    prevMouseOverUI = false;
     int     tooltipSeq = 0; // unique CLAY id suffix per tooltip() call this frame; reset in beginFrame
+
+    // ── Touch (phone mode) ────────────────────────────────────────────────
+    enum class TouchMode : uint8_t { Idle, Pending, Scroll, Press, Claimed, TapUp, Long };
+    struct ZoneRect { TouchZone z; float x, y, w, h; };
+    struct { TouchMode mode = TouchMode::Idle; bool down = false, wasDown = false, claimUp = false, claimDown = false, released = false;
+             bool follow = false; // it is fingers_.front() (else the mouse)
+             int id = -1; float x = -1e5f, y = -1e5f, sx = 0, sy = 0, px = 0, py = 0, vy = 0, t = 0; } touch_; // px, py: what the widgets saw last
+    // The fingers that came down on the UI, oldest first, each until the UI has seen all it did (touchFrame).
+    struct UiFinger { int id; float sx, sy, x, y; bool down = true, cancelled = false; std::vector<std::pair<double, float>> trail; };
+    std::vector<UiFinger> fingers_;
+    std::vector<ZoneRect> touchZones_;
+    std::vector<int>      touchOwned_;
+    struct CapRect { float x, y, w, h; };
+    std::vector<CapRect>  capRects_, capRectsPrev_;
+    std::vector<uint32_t>   targets_;
+    std::vector<DumpTarget> dumpTargets_;
+    // Turns the finger into this frame's pointer. scrollDown: the finger drives Clay's scrolling and nothing else.
+    void touchFrame(float &mx, float &my, bool &lmb, bool &scrollDown, float dt);
 
     // ── Private helpers ───────────────────────────────────────────────────
     void loadFont(VulkanContext& ctx);

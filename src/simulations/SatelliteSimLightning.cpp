@@ -14,6 +14,7 @@
 // composite, smeared by the sky TAA).
 #include "../FrameProfile.h"
 #include "SatelliteSim.h"
+#include "../Phone.h"
 #include "../AmbientSynth.h"
 #include "../AudioSystem.h"
 #include "../VulkanContext.h"
@@ -215,7 +216,12 @@ void SatelliteSim::createLightningPipeline(VulkanContext &ctx)
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
     cb.pAttachments = &cba;
+    const VkDynamicState dyn[1] = {VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dy.dynamicStateCount = 1;
+    dy.pDynamicStates = dyn;
     VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    ci.pDynamicState = phone::active() ? &dy : nullptr; // (recordLightning: only where the engine lights reach)
     ci.stageCount = 2;
     ci.pStages = stages;
     ci.pVertexInputState = &vi;
@@ -280,6 +286,8 @@ void SatelliteSim::writeLightningDescriptors(VulkanContext &ctx)
         VkWriteDescriptorSet wc{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, boltDescSet, 12, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &cb, nullptr};
         frameSafeUpdateDescriptorSets(ctx.device, 1, &wc, 0, nullptr);
     }
+    if (phoneLightsWanted())
+        createPhoneLights(ctx);
     if (meshRendererInit)
         writeLightningMeshDescriptor(ctx);
 }
@@ -288,6 +296,7 @@ void SatelliteSim::writeLightningDescriptors(VulkanContext &ctx)
 // sat_mesh.frag's local lights. Rewritten whenever the mesh scene targets are (writeMeshSceneDescriptors).
 void SatelliteSim::writeLightningMeshDescriptor(VulkanContext &ctx)
 {
+    phoneFx_.distOf = VK_NULL_HANDLE; // (another picture may come back under the same handle)
     if (!boltDescSet || !meshRenderer.sceneDistView())
         return;
     VkDescriptorImageInfo md{VK_NULL_HANDLE, meshRenderer.sceneDistView(), VK_IMAGE_LAYOUT_GENERAL};
@@ -298,6 +307,7 @@ void SatelliteSim::writeLightningMeshDescriptor(VulkanContext &ctx)
     w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     w.pImageInfo = &md;
     frameSafeUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
+    writePhoneLightsMeshes(ctx, md);
 }
 
 void SatelliteSim::destroyLightningResources(VkDevice device)
@@ -1563,6 +1573,9 @@ void SatelliteSim::recordLightning(VkCommandBuffer cmd, VulkanContext &ctx)
 {
     if (!boltPipeline || (boltFlashCount == 0 && engineLightCount == 0))
         return;
+    const bool lightsDrawn = drawPhoneLights(cmd);
+    if (lightsDrawn && boltFlashCount == 0)
+        return;
     ctx.mirrorDirty(boltFlashMapped, 0, sizeof(GpuBoltFlash) * boltFlashCount);
     if (boltLightMapped)
     {
@@ -1644,7 +1657,11 @@ void SatelliteSim::recordLightning(VkCommandBuffer cmd, VulkanContext &ctx)
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, boltPipeLayout, 0, 1, &boltDescSet, 0, nullptr);
     // The burning engines' and the pads' light on the clouds, fog, haze and ground (2026-10-20, mode 2: one
     // full-screen triangle looping over the engine lights; lightning.frag).
-    if (engineLightCount > 0)
+    VkRect2D lit{{0, 0}, ctx.swapExtent};
+    const bool lightsSeen = engineLightCount > 0 && !lightsDrawn && (!phone::active() || phoneCullsOff() || engineVolDebug.x != 0.0f || phoneLightRect(ctx, lit));
+    if (phone::active())
+        vkCmdSetScissor(cmd, 0, 1, &lit);
+    if (lightsSeen)
     {
         pc.params.w = 2.0f;
         vkCmdPushConstants(cmd, boltPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
@@ -1652,6 +1669,11 @@ void SatelliteSim::recordLightning(VkCommandBuffer cmd, VulkanContext &ctx)
     }
     if (boltFlashCount == 0)
         return;
+    if (phone::active())
+    {
+        const VkRect2D whole{{0, 0}, ctx.swapExtent};
+        vkCmdSetScissor(cmd, 0, 1, &whole);
+    }
     // The glow first (one full-screen triangle looping over the flashes' emitters), then the channels.
     pc.params.w = 1.0f;
     vkCmdPushConstants(cmd, boltPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);

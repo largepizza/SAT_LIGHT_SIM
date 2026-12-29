@@ -5,6 +5,7 @@
 Waits in the harness's launch queue (tools/harness/launchgate.py) like any desktop run, and keeps its place at the head
 until the browser has closed: a desktop app never starts beside it, and the browser never starts beside a desktop app.
 Everything after the script's name goes to run.js (--tool <name.js> first: to that one), with --gpu added. Keep a run short: others may be waiting.
+Exits with that tool's code: run.js names each command that failed and exits 1, unless given --may-fail.
 """
 import os
 import subprocess
@@ -42,7 +43,10 @@ def main():
         args, tool = sys.argv[1:], "run.js"
         if args[:1] == ["--tool"]:
             tool, args = args[1], args[2:]
-        return subprocess.call(["node", os.path.join(HERE, tool), "--gpu", *args])
+        rc = subprocess.call(["node", os.path.join(HERE, tool), "--gpu", *args])
+        if rc not in (0, 1):  # (0xC0000005, 0xC0000409: node crashed; 0xFFFFFFFF: stopped from PowerShell. Git Bash says 127 for all of them)
+            print(f"ended: code {rc & 0xFFFFFFFF:#x}", time.strftime("%H:%M:%S"), flush=True)
+        return rc
     finally:
         if ran:
             gate.mark_exit()

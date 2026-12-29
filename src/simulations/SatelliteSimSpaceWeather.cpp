@@ -385,7 +385,7 @@ bool SatelliteSim::spaceWeatherWatch(double t, std::string &msg)
     const glm::dvec3 up = site, east = glm::normalize(glm::cross(glm::dvec3(0, 0, 1), up)), north = glm::cross(up, east);
     const double az = glm::degrees(std::atan2(glm::dot(P, east), glm::dot(P, north)));
     aimCameraAzEl((float)az, 28.0f);
-    camera.fovYDeg = 90.0f;
+    camera.fovYDeg = viewFov(90.0f);
     char b[260];
     std::snprintf(b, sizeof(b), tx(Txt::FmtSwWatch), sw.kp, std::abs(obsLatDeg), obsLatDeg >= 0 ? "N" : "S", std::abs(obsLonDeg),
                   obsLonDeg >= 0 ? "E" : "W", 90.0 - auroraOvalBounds(sw.kp).eqMid,

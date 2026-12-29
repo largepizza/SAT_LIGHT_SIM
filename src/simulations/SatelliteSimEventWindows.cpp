@@ -612,6 +612,15 @@ void SatelliteSim::eventWinChoose(int choice)
     }
 }
 
+// The phone's Back with a card open: the answer that changes nothing (the warning's No; an event's only button).
+bool SatelliteSim::eventWinBack()
+{
+    if (!evw_.open)
+        return false;
+    eventWinChoose(evw_.cur.def == kEvWarn ? 2 : 1);
+    return true;
+}
+
 // ── The explode warning ────────────────────────────────────────────────────────────────────────────────────────────
 // The Sun's Fury ships prebaked (docs/subsystems/kessler.md "Cache and the shipped prebake"): its history is the world
 // that starts at the CME. A player breakup before the CME moves the world's start to that breakup's step, so no cache

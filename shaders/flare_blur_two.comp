@@ -1,0 +1,71 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+
+// flare_blur.comp's glow in two steps, for phones (2026-12-24). WebGPU cannot read and write one half-float image, so
+// each of its four steps there copied the whole image first and ended the compute pass: 2 ms a step on an Adreno for
+// 100 x 180 texels. Here a step reads one image and writes the other, and both blurs go side by side: the scratch image
+// is twice as high, the narrow blur in its upper half, the wide one in its lower.
+//   across (this file)     flareA -> flareB
+//   down   (-DFLARE_DOWN)  flareB -> flareA: narrow + wide * gain
+// The wide blur starts from the source, not from the narrow glow, so its sigma holds the narrow one's too:
+// sqrt(10^2 + 3.43). A tap is the mean of two texels (the linear filter), so no point source falls between them.
+
+layout(push_constant) uniform PC {
+    uint  direction;
+    uint  mode;
+    float streakGain;
+    float pad0;
+} pc;
+
+#ifdef FLARE_DOWN
+layout(set = 0, binding = 3) uniform sampler2D src;
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D dst;
+#else
+layout(set = 0, binding = 2) uniform sampler2D src;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D dst;
+#endif
+
+const float kNarrow[5] = float[5](0.206, 0.180, 0.123, 0.066, 0.028);
+const float kWide2     = 2.0 * 103.43;
+const float kWideGain  = 1.5;
+
+void main() {
+#ifdef FLARE_DOWN
+    const ivec2 size = imageSize(dst), axis = ivec2(0, 1);
+#else
+    const ivec2 size = textureSize(src, 0), axis = ivec2(1, 0);
+#endif
+    const ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+    if (c.x >= size.x || c.y >= size.y) return;
+    const ivec2 last = size - 1;
+    const vec2  texel = 1.0 / vec2(textureSize(src, 0));
+
+    vec4 narrow = texelFetch(src, c, 0) * kNarrow[0];
+    for (int i = 1; i <= 4; ++i)
+        narrow += (texelFetch(src, clamp(c - axis * i, ivec2(0), last), 0) + texelFetch(src, clamp(c + axis * i, ivec2(0), last), 0)) * kNarrow[i];
+
+#ifdef FLARE_DOWN
+    const ivec2 half2 = ivec2(0, size.y);
+#else
+    const ivec2 half2 = ivec2(0);
+#endif
+    // Off the picture: black, as in flare_blur.comp.
+    vec4  wide = texelFetch(src, c + half2, 0);
+    float sum  = 1.0;
+    const int at = c.x * axis.x + c.y * axis.y, end = size.x * axis.x + size.y * axis.y;
+    const vec2 mid = vec2(c + half2) + 0.5;
+    for (int k = 0; k < 18; ++k) {
+        const float t = 1.5 + 2.0 * float(k), w = 2.0 * exp(-t * t / kWide2);
+        sum += 2.0 * w;
+        if (at - 2 * k - 2 >= 0)  wide += textureLod(src, (mid - vec2(axis) * t) * texel, 0.0) * w;
+        if (at + 2 * k + 2 < end) wide += textureLod(src, (mid + vec2(axis) * t) * texel, 0.0) * w;
+    }
+    wide /= sum;
+
+#ifdef FLARE_DOWN
+    imageStore(dst, c, narrow + wide * (kWideGain * pc.streakGain));
+#else
+    imageStore(dst, c, narrow);
+    imageStore(dst, c + ivec2(0, size.y), wide);
+#endif
+}

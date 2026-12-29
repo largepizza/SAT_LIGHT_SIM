@@ -404,15 +404,20 @@ file(GLOB SHADER_HEADERS CONFIGURE_DEPENDS "${SHADER_INC_DIR}/*.glsl")
 
 function(sat_add_shader SPV_OUT SRC_FILE COMMENT_STR)
     set(oneValueArgs MAX_BYTES TIER)
+    set(options STRIP)   # drop the debug names (they are not code, but count in MAX_BYTES)
     set(multiValueArgs DEFINES)
-    cmake_parse_arguments(ARG "" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+    cmake_parse_arguments(ARG "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
     # The streamed ground: every reader of the terrain clipmap, its bake and the raster mesh.
-    if(SAT_TERRAIN_STREAM AND ("-DTD_CLIPMAP" IN_LIST ARG_DEFINES OR SRC_FILE MATCHES "terrain_clip_bake.comp|terrain_raster.vert|water_land.comp"))
+    if(SAT_TERRAIN_STREAM AND ("-DTD_CLIPMAP" IN_LIST ARG_DEFINES OR SRC_FILE MATCHES "terrain_clip_bake.comp|terrain_raster.vert|water_land.comp|road_cars.vert"))
         list(APPEND ARG_DEFINES -DTD_STREAM)
     endif()
     set(_opt_cmd "")
     if(SPIRV_OPT)
-        set(_opt_cmd COMMAND ${SPIRV_OPT} ${SAT_SPIRV_OPT_FLAGS} ${SPV_OUT} -o ${SPV_OUT})
+        set(_strip "")
+        if(ARG_STRIP)
+            set(_strip --strip-debug)
+        endif()
+        set(_opt_cmd COMMAND ${SPIRV_OPT} ${SAT_SPIRV_OPT_FLAGS} ${_strip} ${SPV_OUT} -o ${SPV_OUT})
     endif()
     set(_chk_cmd "")
     set(_extra_deps "")
@@ -434,7 +439,8 @@ endfunction()
 
 # The weak-hardware sky tiers' SPIR-V budgets (cmake/CheckSpvSize.cmake; CLAUDE.md "Weak-Hardware Sky Tiers"):
 # ~10% above the trimmed sizes of 2026-10-06 (lite 199 KB, minimal 41 KB with glslc from SDK 1.4.341 — other
-# glslc versions differ by a few percent). The build fails past them.
+# glslc versions differ by a few percent). The build fails past them. Minimal is counted without its debug names (STRIP;
+# they were ~5 KB) since its cloud cover follows the full field's (2026-12-25).
 set(SKY_LITE_MAX_BYTES 230400)     # 225 KB
 set(SKY_MINIMAL_MAX_BYTES 47104)   # 46 KB
 set(SPV_FILES "")
@@ -442,7 +448,7 @@ foreach(SHADER ${SHADERS})
     get_filename_component(SHADER_NAME ${SHADER} NAME)
     set(SPV "${SHADER_OUT_DIR}/${SHADER_NAME}.spv")
     if(SHADER_NAME STREQUAL "sat_sky_minimal.frag")
-        sat_add_shader(${SPV} ${SHADER} "Compiling shader: ${SHADER_NAME}" MAX_BYTES ${SKY_MINIMAL_MAX_BYTES} TIER Potato)
+        sat_add_shader(${SPV} ${SHADER} "Compiling shader: ${SHADER_NAME}" STRIP MAX_BYTES ${SKY_MINIMAL_MAX_BYTES} TIER Potato)
     else()
         sat_add_shader(${SPV} ${SHADER} "Compiling shader: ${SHADER_NAME}")
     endif()
@@ -490,11 +496,57 @@ sat_add_shader(${SAT_CENSUS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling s
                DEFINES -DSAT_CENSUS)
 list(APPEND SPV_FILES ${SAT_CENSUS_SPV})
 
+# -DSAT_NEAR: a phone's, which takes the satellites from sat_near.comp's list.
+set(SAT_NEAR_SPV "${SHADER_OUT_DIR}/sat_orbit_near.comp.spv")
+sat_add_shader(${SAT_NEAR_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_NEAR variant)"
+               DEFINES -DSAT_NEAR)
+list(APPEND SPV_FILES ${SAT_NEAR_SPV})
+set(SAT_FLARE_NEAR_SPV "${SHADER_OUT_DIR}/sat_flare_near.comp.spv")
+sat_add_shader(${SAT_FLARE_NEAR_SPV} "${SHADER_SRC_DIR}/sat_flare.comp" "Compiling shader: sat_flare.comp (SAT_NEAR variant)"
+               DEFINES -DSAT_NEAR)
+list(APPEND SPV_FILES ${SAT_FLARE_NEAR_SPV})
+set(FIREBALLS_PHONE_SPV "${SHADER_OUT_DIR}/kessler_fireballs_phone.comp.spv")
+sat_add_shader(${FIREBALLS_PHONE_SPV} "${SHADER_SRC_DIR}/kessler_fireballs.comp" "Compiling shader: kessler_fireballs.comp (PHONE_LIST variant)"
+               DEFINES -DPHONE_LIST)
+list(APPEND SPV_FILES ${FIREBALLS_PHONE_SPV})
+# -DPHONE_PIECES: a phone's, some of the groups a dispatch (SatelliteSim::phoneRest).
+foreach(PIECES_SRC glare_cluster water_points sat_rebake cloud_v2_noise)
+    set(PIECES_SPV "${SHADER_OUT_DIR}/${PIECES_SRC}_phone.comp.spv")
+    sat_add_shader(${PIECES_SPV} "${SHADER_SRC_DIR}/${PIECES_SRC}.comp" "Compiling shader: ${PIECES_SRC}.comp (PHONE_PIECES variant)"
+                   DEFINES -DPHONE_PIECES)
+    list(APPEND SPV_FILES ${PIECES_SPV})
+endforeach()
+# -DPHONE_STORMS: a phone's clouds with the thunderstorms in them (SatelliteSimPhoneStorms.cpp).
+set(PHONE_STORMS_SPV "${SHADER_OUT_DIR}/phone_cloud_march_storms.comp.spv")
+sat_add_shader(${PHONE_STORMS_SPV} "${SHADER_SRC_DIR}/phone_cloud_march.comp" "Compiling shader: phone_cloud_march.comp (PHONE_STORMS variant)"
+               DEFINES -DPHONE_STORMS)
+list(APPEND SPV_FILES ${PHONE_STORMS_SPV})
+# -DOFX_TILE, -DLAY_SMALL: a phone's engine flames and launch trails, into small pictures (SatelliteSimPhoneFx.cpp).
+foreach(OFX_STAGE vert frag)
+    set(OFX_TILE_SPV "${SHADER_OUT_DIR}/orbital_fx_tile.${OFX_STAGE}.spv")
+    sat_add_shader(${OFX_TILE_SPV} "${SHADER_SRC_DIR}/orbital_fx.${OFX_STAGE}" "Compiling shader: orbital_fx.${OFX_STAGE} (OFX_TILE variant)"
+                   DEFINES -DOFX_TILE)
+    list(APPEND SPV_FILES ${OFX_TILE_SPV})
+endforeach()
+set(LAY_SMALL_SPV "${SHADER_OUT_DIR}/phone_plume_lay_small.frag.spv")
+sat_add_shader(${LAY_SMALL_SPV} "${SHADER_SRC_DIR}/phone_plume_lay.frag" "Compiling shader: phone_plume_lay.frag (LAY_SMALL variant)"
+               DEFINES -DLAY_SMALL)
+list(APPEND SPV_FILES ${LAY_SMALL_SPV})
+# -DSAT_SLOTS with it: the same without a counter that threads share (sat_slots.comp makes the lists).
+set(SAT_SLOTS_SPV "${SHADER_OUT_DIR}/sat_orbit_slots.comp.spv")
+sat_add_shader(${SAT_SLOTS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_SLOTS variant)"
+               DEFINES -DSAT_NEAR -DSAT_SLOTS)
+list(APPEND SPV_FILES ${SAT_SLOTS_SPV})
+
 # Third compile of sat_orbit.comp with -DSAT_STATS: satellite light statistics & time-window sweeps.
 set(SAT_STATS_SPV "${SHADER_OUT_DIR}/sat_orbit_stats.comp.spv")
 sat_add_shader(${SAT_STATS_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_STATS variant)"
                DEFINES -DSAT_STATS)
 list(APPEND SPV_FILES ${SAT_STATS_SPV})
+set(SAT_STATS_PHONE_SPV "${SHADER_OUT_DIR}/sat_orbit_stats_phone.comp.spv")
+sat_add_shader(${SAT_STATS_PHONE_SPV} "${SHADER_SRC_DIR}/sat_orbit.comp" "Compiling shader: sat_orbit.comp (SAT_STATS PHONE_PIECES variant)"
+               DEFINES -DSAT_STATS -DPHONE_PIECES)
+list(APPEND SPV_FILES ${SAT_STATS_PHONE_SPV})
 
 # Fourth compile, -DSAT_STATS -DSAT_SENSOR: photo mode's satellites (sensor position + physical flux per sub-step
 # boundary; SatelliteSimPhoto.cpp).
@@ -535,6 +587,11 @@ set(DEPTH_CLIP_SPV "${SHADER_OUT_DIR}/scene_depth_clip.comp.spv")
 sat_add_shader(${DEPTH_CLIP_SPV} "${SHADER_SRC_DIR}/scene_depth.comp" "Compiling shader: scene_depth.comp (TD_CLIPMAP variant)"
                DEFINES -DTD_CLIPMAP)
 list(APPEND SPV_FILES ${DEPTH_CLIP_SPV})
+# A phone's: it marks what the streamed ground says of a texel, water or land, for the points mirrored in the water.
+set(DEPTH_PHONE_SPV "${SHADER_OUT_DIR}/scene_depth_phone.comp.spv")
+sat_add_shader(${DEPTH_PHONE_SPV} "${SHADER_SRC_DIR}/scene_depth.comp" "Compiling shader: scene_depth.comp (TD_CLIPMAP + PHONE_PIECES variant)"
+               DEFINES -DTD_CLIPMAP -DPHONE_PIECES)
+list(APPEND SPV_FILES ${DEPTH_PHONE_SPV})
 # What is stood on the ground reads the streamed ground too.
 if(SAT_TERRAIN_STREAM)
     foreach(GROUND_USER city_sprites bolt_ground wildfire_ground terrain_probe)
@@ -547,6 +604,11 @@ if(SAT_TERRAIN_STREAM)
     sat_add_shader(${CITY_SENSOR_CLIP_SPV} "${SHADER_SRC_DIR}/city_sprites.comp" "Compiling shader: city_sprites.comp (CITY_SENSOR + TD_CLIPMAP variant)"
                    DEFINES -DCITY_SENSOR -DTD_CLIPMAP -DTD_CLIP_SET=2)
     list(APPEND SPV_FILES ${CITY_SENSOR_CLIP_SPV})
+    # A phone's: only the block of cells under the picture (SatelliteSim::phoneCityBlocks).
+    set(CITY_PHONE_SPV "${SHADER_OUT_DIR}/city_sprites_phone.comp.spv")
+    sat_add_shader(${CITY_PHONE_SPV} "${SHADER_SRC_DIR}/city_sprites.comp" "Compiling shader: city_sprites.comp (CITY_PHONE + TD_CLIPMAP variant)"
+                   DEFINES -DCITY_PHONE -DTD_CLIPMAP)
+    list(APPEND SPV_FILES ${CITY_PHONE_SPV})
 endif()
 
 # Phase 2 + Phase 4: stencil-masked fullscreen sat_sky.frag variants for Sky TAA (classified per 32x32 tile
@@ -565,6 +627,60 @@ set(SKY_TAA_MIXED_CLIP_SPV "${SHADER_OUT_DIR}/sat_sky_taa_mixed_clip.frag.spv")
 sat_add_shader(${SKY_TAA_MIXED_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_AP_ONLY variant)"
                DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX -DSKY_AP_ONLY)
 list(APPEND SPV_FILES ${SKY_TAA_ONLY_SPV} ${SKY_TAA_OCEAN_SPV} ${SKY_TAA_TERRAIN_CLIP_SPV} ${SKY_TAA_MIXED_CLIP_SPV})
+# The same sky without what the clouds bring (-DSKY_NO_CLOUDS), for a phone while no clouds are drawn (SatelliteSim::skyNoClouds):
+# the same picture, less to run.
+set(SKY_TAA_CLIP_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc_clip.frag.spv")
+sat_add_shader(${SKY_TAA_CLIP_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_AP_TEX + SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX -DSKY_NO_CLOUDS)
+set(SKY_TAA_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc.frag.spv")   # (a browser without the textures for the terrain clipmap)
+sat_add_shader(${SKY_TAA_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_TAA -DSKY_NO_CLOUDS)
+set(SKY_TAA_ONLY_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc_only.frag.spv")
+sat_add_shader(${SKY_TAA_ONLY_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + SKY_ONLY + SKY_AP_ONLY + SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_TAA -DSKY_ONLY -DSKY_AP_TEX -DSKY_AP_ONLY -DSKY_NO_CLOUDS)
+set(SKY_TAA_OCEAN_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc_ocean.frag.spv")
+sat_add_shader(${SKY_TAA_OCEAN_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + SKY_OCEAN_ONLY + SKY_AP_ONLY + SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_TAA -DSKY_OCEAN_ONLY -DSKY_AP_TEX -DSKY_AP_ONLY -DSKY_NO_CLOUDS)
+set(SKY_TAA_TERRAIN_CLIP_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc_terrain_clip.frag.spv")
+sat_add_shader(${SKY_TAA_TERRAIN_CLIP_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_TERRAIN_ONLY + SKY_AP_ONLY + SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_TERRAIN_ONLY -DSKY_AP_TEX -DSKY_AP_ONLY -DSKY_NO_CLOUDS)
+set(SKY_TAA_MIXED_CLIP_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc_mixed_clip.frag.spv")
+sat_add_shader(${SKY_TAA_MIXED_CLIP_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_AP_ONLY + SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX -DSKY_AP_ONLY -DSKY_NO_CLOUDS)
+# ... and drawn there by a small shader of its own (SatelliteSim::phoneSkyOn), with the terrain's textures and without.
+set(SKY_PHONE_CLIP_SPV "${SHADER_OUT_DIR}/sat_sky_phone_clip.frag.spv")
+sat_add_shader(${SKY_PHONE_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky_phone.frag" "Compiling shader: sat_sky_phone.frag (TD_CLIPMAP variant)"
+               DEFINES -DTD_CLIPMAP)
+set(SKY_PHONE_REFL_SPV "${SHADER_OUT_DIR}/sat_sky_phone_refl.frag.spv")   # (what a mirror shows there: recordDeferredReflections)
+sat_add_shader(${SKY_PHONE_REFL_SPV} "${SHADER_SRC_DIR}/sat_sky_phone.frag" "Compiling shader: sat_sky_phone.frag (PHONE_REFL variant)"
+               DEFINES -DPHONE_REFL)
+list(APPEND SPV_FILES ${SKY_PHONE_CLIP_SPV} ${SKY_PHONE_REFL_SPV})
+list(APPEND SPV_FILES ${SKY_TAA_CLIP_NC_SPV} ${SKY_TAA_NC_SPV} ${SKY_TAA_ONLY_NC_SPV} ${SKY_TAA_OCEAN_NC_SPV} ${SKY_TAA_TERRAIN_CLIP_NC_SPV} ${SKY_TAA_MIXED_CLIP_NC_SPV})
+set(SKY_AP_NC_SPV "${SHADER_OUT_DIR}/sky_ap_nc.comp.spv")
+sat_add_shader(${SKY_AP_NC_SPV} "${SHADER_SRC_DIR}/sky_ap.comp" "Compiling shader: sky_ap.comp (SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_NO_CLOUDS)
+list(APPEND SPV_FILES ${SKY_AP_NC_SPV})
+set(CLOUD_MARCH_NC_SPV "${SHADER_OUT_DIR}/cloud_march_nc.comp.spv")
+sat_add_shader(${CLOUD_MARCH_NC_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS variant)"
+               DEFINES -DSKY_NO_CLOUDS)
+set(CLOUD_MARCH_GLOW_SPV "${SHADER_OUT_DIR}/cloud_march_nc_glow.comp.spv")   # (nothing but the aurora and the airglow: phoneComposite)
+sat_add_shader(${CLOUD_MARCH_GLOW_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS + GLOW_ONLY variant)"
+               DEFINES -DSKY_NO_CLOUDS -DGLOW_ONLY)
+set(CLOUD_MARCH_AURORA_SPV "${SHADER_OUT_DIR}/cloud_march_nc_aurora.comp.spv")   # (... its noises from a picture: SatelliteSimPhoneAurora.cpp)
+sat_add_shader(${CLOUD_MARCH_AURORA_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS + GLOW_ONLY + AURORA_TAB variant)"
+               DEFINES -DSKY_NO_CLOUDS -DGLOW_ONLY -DAURORA_TAB)
+set(CLOUD_MARCH_TAB_SPV "${SHADER_OUT_DIR}/cloud_march_nc_tab.comp.spv")   # (... and the whole composite with it: a plume or a breakup's dust in view)
+sat_add_shader(${CLOUD_MARCH_TAB_SPV} "${SHADER_SRC_DIR}/cloud_march.comp" "Compiling shader: cloud_march.comp (SKY_NO_CLOUDS + AURORA_TAB variant)"
+               DEFINES -DSKY_NO_CLOUDS -DAURORA_TAB)
+list(APPEND SPV_FILES ${CLOUD_MARCH_NC_SPV} ${CLOUD_MARCH_GLOW_SPV} ${CLOUD_MARCH_AURORA_SPV} ${CLOUD_MARCH_TAB_SPV})
+set(FLARE_DOWN_SPV "${SHADER_OUT_DIR}/flare_blur_two_down.comp.spv")   # (a phone's bloom, its second step)
+sat_add_shader(${FLARE_DOWN_SPV} "${SHADER_SRC_DIR}/flare_blur_two.comp" "Compiling shader: flare_blur_two.comp (FLARE_DOWN variant)"
+               DEFINES -DFLARE_DOWN)
+list(APPEND SPV_FILES ${FLARE_DOWN_SPV})
+set(SKY_TAA_FAST_SPV "${SHADER_OUT_DIR}/sky_taa_fast.comp.spv")   # (a phone's)
+sat_add_shader(${SKY_TAA_FAST_SPV} "${SHADER_SRC_DIR}/sky_taa.comp" "Compiling shader: sky_taa.comp (TAA_FAST variant)"
+               DEFINES -DTAA_FAST)
+list(APPEND SPV_FILES ${SKY_TAA_FAST_SPV})
 
 # The scene meshes' G-buffer pass: sat_mesh.frag -DMESH_GBUF_PASS (SatMeshRenderer, the deferred mesh pipeline).
 foreach(MESH_VARIANT gbuf)
@@ -580,6 +696,46 @@ set(MESH_REFL_GBUF_SPV "${SHADER_OUT_DIR}/mesh_refl_gbuf.comp.spv")
 sat_add_shader(${MESH_REFL_GBUF_SPV} "${SHADER_SRC_DIR}/mesh_deferred_light.comp" "Compiling shader: mesh_deferred_light.comp (MESH_REFL_GBUF variant)"
                DEFINES -DMESH_REFL_GBUF)
 list(APPEND SPV_FILES ${MESH_REFL_GBUF_SPV})
+
+# A phone's G-buffer covers only the models' part of the screen (SatMeshRenderer::fitGbuf): the three with -DMESH_WINDOW.
+set(MESH_GBUF_WINDOW_SPV "${SHADER_OUT_DIR}/sat_mesh_gbuf_window.frag.spv")
+sat_add_shader(${MESH_GBUF_WINDOW_SPV} "${SHADER_SRC_DIR}/sat_mesh.frag" "Compiling shader: sat_mesh.frag (gbuf pass, windowed)"
+               DEFINES -DMESH_GBUF_PASS -DMESH_WINDOW)
+set(MESH_LIGHT_WINDOW_SPV "${SHADER_OUT_DIR}/mesh_deferred_light_window.comp.spv")
+sat_add_shader(${MESH_LIGHT_WINDOW_SPV} "${SHADER_SRC_DIR}/mesh_deferred_light.comp" "Compiling shader: mesh_deferred_light.comp (windowed)"
+               DEFINES -DMESH_WINDOW)
+set(MESH_REFL_GBUF_WINDOW_SPV "${SHADER_OUT_DIR}/mesh_refl_gbuf_window.comp.spv")
+sat_add_shader(${MESH_REFL_GBUF_WINDOW_SPV} "${SHADER_SRC_DIR}/mesh_deferred_light.comp" "Compiling shader: mesh_deferred_light.comp (MESH_REFL_GBUF, windowed)"
+               DEFINES -DMESH_REFL_GBUF -DMESH_WINDOW)
+list(APPEND SPV_FILES ${MESH_GBUF_WINDOW_SPV} ${MESH_LIGHT_WINDOW_SPV} ${MESH_REFL_GBUF_WINDOW_SPV})
+# The search for the models' glints, over the same part (SatelliteSimPhoneGlints.cpp).
+set(GLARE_FIND_WINDOW_SPV "${SHADER_OUT_DIR}/glare_find_window.comp.spv")
+sat_add_shader(${GLARE_FIND_WINDOW_SPV} "${SHADER_SRC_DIR}/glare_find.comp" "Compiling shader: glare_find.comp (windowed)"
+               DEFINES -DGLARE_WINDOW)
+list(APPEND SPV_FILES ${GLARE_FIND_WINDOW_SPV})
+set(COMET_PHONE_SPV "${SHADER_OUT_DIR}/comet_composite_phone.frag.spv")
+sat_add_shader(${COMET_PHONE_SPV} "${SHADER_SRC_DIR}/comet_composite.frag" "Compiling shader: comet_composite.frag (PHONE_PIECES variant)"
+               DEFINES -DPHONE_PIECES)
+list(APPEND SPV_FILES ${COMET_PHONE_SPV})
+set(WATER_VERT_PHONE_SPV "${SHADER_OUT_DIR}/water_points_phone.vert.spv")
+sat_add_shader(${WATER_VERT_PHONE_SPV} "${SHADER_SRC_DIR}/water_points.vert" "Compiling shader: water_points.vert (PHONE_PIECES variant)"
+               DEFINES -DPHONE_PIECES)
+list(APPEND SPV_FILES ${WATER_VERT_PHONE_SPV})
+# -DPHONE_LIST: a phone's draws over a visible list that may be a frame old (SatelliteSim::phoneListView).
+foreach(LIST_SRC sat_point flare_source)
+    set(LIST_SPV "${SHADER_OUT_DIR}/${LIST_SRC}_phone.vert.spv")
+    sat_add_shader(${LIST_SPV} "${SHADER_SRC_DIR}/${LIST_SRC}.vert" "Compiling shader: ${LIST_SRC}.vert (PHONE_LIST variant)"
+                   DEFINES -DPHONE_LIST)
+    list(APPEND SPV_FILES ${LIST_SPV})
+endforeach()
+set(GLARE_PHONE_SPV "${SHADER_OUT_DIR}/glare_phone.vert.spv")   # (a phone's: the glares' grid read eight tiles at a time)
+sat_add_shader(${GLARE_PHONE_SPV} "${SHADER_SRC_DIR}/glare.vert" "Compiling shader: glare.vert (GLARE_GRID_EIGHT variant)"
+               DEFINES -DGLARE_GRID_EIGHT)
+list(APPEND SPV_FILES ${GLARE_PHONE_SPV})
+set(GLARE_FRAG_PHONE_SPV "${SHADER_OUT_DIR}/glare_phone.frag.spv")
+sat_add_shader(${GLARE_FRAG_PHONE_SPV} "${SHADER_SRC_DIR}/glare.frag" "Compiling shader: glare.frag (GLARE_GRID_EIGHT variant)"
+               DEFINES -DGLARE_GRID_EIGHT)
+list(APPEND SPV_FILES ${GLARE_FRAG_PHONE_SPV})
 
 add_custom_target(CompileShaders ALL DEPENDS ${SPV_FILES})
 add_dependencies(SatLightSim CompileShaders)

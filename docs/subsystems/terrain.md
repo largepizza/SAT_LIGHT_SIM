@@ -415,8 +415,8 @@ Satellite pictures round the observer over the 5-km day map: EOxCloudless 2016 (
 tiles of 256 px, zoom 14-6, fetched like the elevation (same `SAT_TERRAIN_STREAM`). `clouds.ground_imagery` 1 = on.
 
 - **The licence decides the year**: 2016 (world) and 2017 (Europe only) are CC BY 4.0; 2018 on are CC BY-NC-SA. The credit is
-  in Settings > Attributions. The service is free and slows down heavy users: 12 requests in flight, a pause that doubles
-  after a failure (2 s to 60 s). A busy public site needs its own copy of the tiles.
+  in Settings > Attributions. The service is free and slows down heavy users: 12 requests in flight, and patience
+  after a failure ("When a tile fails" below). A busy public site needs its own copy of the tiles.
 - **Read by the sky shader itself** (`giGround`, set 1 binding 5), not baked into the clipmap: the sampler's own trilinear
   and 8x anisotropic filtering on the original pixels is crisper at grazing angles than a resampled level, for one or two
   fetches. The pixel's footprint on the map is worked out from the ray and the DEM's normal, not from `dFdx`: no seams at
@@ -437,6 +437,25 @@ tiles of 256 px, zoom 14-6, fetched like the elevation (same `SAT_TERRAIN_STREAM
   not in the environment probes or the mirrors.
 - Known limits: the pictures have their own sunlight and shadows (mid-morning) baked in; south-west China and parts of the
   tropics are hazy or cloudy in the 2016 mosaic.
+
+### When a tile fails (2026-12-25) — `TilePatience` (`SatelliteSim.h`), the pictures' and the streets' tiles
+
+- **An empty street tile is not a failure.** OpenFreeMap answers for a tile with nothing in it (sea, ice, desert) with 200 and no
+  bytes (`x-ofm-debug: empty tile`); 204 and 404 mean that there is no such tile. All three become the one byte that `stDecode` reads as
+  "nothing here" (`platform.cpp`, `TileFetch.cpp`; not when a Content-Length says there should have been bytes). Counted
+  as failures, the 8 empty ones among the first 32 at the start place doubled the pause eight times: every start in the browser, on
+  the S22 too, was without streets for half a minute, and a shore or a desert did the same, asking for its empty tiles again
+  every 20 s.
+- **Nor is a colour tile without a picture**: EOX sends a PNG of 116 bytes, one deep blue, for open sea (141 of the 1,152 round Tokyo). The
+  browser always took it; the desktop wanted a JPEG and asked for it again and again.
+- **What fails together counts once** (`old`: asked for before the last failure that counted, by the serial in the id). Then one request
+  asks whether the server is back, after 3 s, 6, 12, 24, 48, 60; the first answer opens the way for all. No fewer seconds than
+  Retry-After says, up to an hour (the browser lets the page read it only where the server allows it: neither of the two says so).
+- **A tile that arrives and cannot be read** makes only itself wait. A tile that fails again waits 20 s, and longer each time (40, ... 320)
+  if others were answered since: one bad tile is not the one request that asks for all, and a server that refused all owes no tile a wait.
+- `state.observer.terrain_clip.stream.streets` / `.imagery`: `asked`, `failed`, `patience_s` (0 = all is well), `waits_s`.
+- The desktop's log names the first 16 failures: tile, status, WinHTTP's error, Retry-After.
+- The elevation's tiles have no common pause: each asks again after 20 s, as before.
 
 ### Real streets (2026-12-22) — `shaders/include/ground_streets.glsl`, `SatelliteSimStreets.cpp`
 
@@ -465,6 +484,44 @@ Tucson's on the Catalinas), and our own street plan, which matched no real road.
 - **Lamps** stand every 35 m on a world grid along the road's steeper axis, on alternating sides, so the same lamp comes out of
   every tile that sees its street. Their pools are drawn into the texture as a sum: the nearest lamp alone cut the pools at
   the line between two lamps. Which lamps (sodium or LED) goes by neighbourhoods of 256 m.
+- **The lamps in rows** (2026-12-27, `clouds.city_road_lamps`, on everywhere, Settings > Display "Street lamps in rows"; `stPar.y`): close up a street's light is its lamps' and nothing
+  stands at random on it. The dots that did were the ground's own points (`cityPoints` in `sat_sky_phone.frag`, `cityGlitter` here), one in each 4-m cell of a lit
+  street, not `city_sprites.comp`'s, which begin farther out. The decoder (`Draw::rows`) spaces the lamps evenly, sides in turn; a one-way carriageway (the tiles'
+  `oneway`) has its at the outer edge; a side street every second one at 1.5 times its light, a motorway's carriageway every second at 1.6. A slow wave across parallel streets keeps them
+  out of step. Changing the setting draws the near tiles anew. On a phone the street also keeps an even glow: with pools alone an interchange fell apart into blobs from
+  800 m up. Their colour: main roads are white
+  LEDs all along; sodium is left in some of the blocks main roads enclose (`Draw::solveAmber`: a flood fill on a 16-m grid, two blocks in five; one that touches the tile's edge
+  has none, since two tiles would judge it), the last bit of the near texture's w (`stLampAt`), so no road changes colour on its way. `kLampAmber` is redder than sodium's
+  own chromaticity because look C's curve turns orange toward lemon as it brightens. The colour goes over into the city's mean as the pixels grow; a faint window on one lot in four.
+  From ~6 m a pixel on the ground's points come back as they were; `city_sprites.comp`'s, which stand anywhere on a street and are larger than a lamp close by, begin at 30 m
+  a pixel then (`citySpriteStartNow`), not at `citySpriteStartFootM`.
+- **Cars** (2026-12-27, `SatelliteSimCars.cpp`, `road_cars.vert` / `.frag`; `clouds.city_cars`, on everywhere, "Cars at night"): headlights and tail lights on those
+  streets from dusk to dawn, near the ground only: to 1.5 km and 1,200 m up on a phone, 3 km and 2,500 m on the desktop (never past the near window's tiles), faded
+  out over the last 30-40%. By day nothing is listed and nothing drawn.
+  - *Where they drive*: the decoder keeps a near tile's roads as runs (`cars::build`): the map cuts a road at every crossing and bridge, so lines of one class that meet
+    within 35 degrees are joined. No tunnels, service roads or paths, no side street under 150 m. One-way roads run one way; else each keeps to its side by country
+    (`cars::leftHand`, boxes: coarse at some land borders). A one-way road's lamps stand on that side too.
+  - *When*: nothing is kept from frame to frame. A run has an endless timetable a direction: slot k enters at its own jittered time, five slots share one density
+    (groups and gaps), and a car is there while its hash is under the hour's traffic (`hourly`, the hour of the Sun's day, UTC + longitude / 15). So a pause stops them, time
+    runs either way, and one time gives one picture. `kFlow` has the densities at the evening's busiest: a motorway's carriageway 14 a km, a side street 0.15 (one
+    car in ten minutes or so); between towns 40% of it, on ramps 30%.
+  - *Moving evenly* (2026-12-28; follow single cars over 60 frames 1/30 s apart, a still shows none of it): `road_cars.vert` has no sin or cos in `onGround`. A GPU's
+    sine is off by about 1e-7, and times the Earth's radius that is up to a metre: each light on its own went toward the eye in jerks. A series is good to under a
+    millimetre at this range. `cars::at` places a car at the mean of its road's line over 12 m to both sides, so it goes round the map's corners; on the line itself
+    its heading turned up to 45 degrees in one frame and its lane jumped up to 0.4 m sideways. No clock of their own evens out
+    the frames' times: in Chrome those are off by 0.2-0.5 ms rms, a centimetre of road, and a frame that is really longer has to have the longer step.
+  - *At a rate* of 10x a car is a stroke as long as it moves in a frame. From there to 60x the cars give way to the same roads' mean light in stretches of 60 m,
+    which stands still.
+  - *Ends*: they fade over 35 m at a run's end. A motorway's run ends at the tile's edge: the tiles overlap by 30 m and one's cars fade out where the other's
+    fade in, so the stream has no gap, but no single car crosses it.
+  - *Drawing*: one instanced draw in the main pass, 18 vertices a car: two headlights, two tail lights, the light on the road. Each is a stroke at least a pixel wide with
+    the light it would have, put on the ground of the terrain's clipmap (`tsGround`), dimmed behind hills (the farthest of 3x3 scene depths) and, on the desktop,
+    clouds; on a phone it comes before the clouds are laid over the picture. Not in photo mode's sensor image, mirrors or probes, and not under Potato (no streets there).
+  - *Cost* (RTX 3070 Ti, 1600x900, High, 2 x 60 frames, GPU ms of the frame with both / with the lamps alone / with neither): the quiet street at 35.171 N 106.516 W
+    15.62 / 15.63 / 15.73, over I-25 / I-40 18.50 / 18.71 / 18.69 and 16.52 / 16.56 / 16.62 from 140 m up, so below what the runs differ by; the list takes the CPU 0.3-0.6 ms (58-257 cars), 0.1-0.25 ms in Chrome
+    as a phone (22-65 cars), where the cars cost 0.15-0.2 ms of 4.6-6.0. The roads of the 16 near tiles take 0.2-0.3 MB, the list 32 KB on a phone.
+  - *Left out*: turning at crossings, traffic lights, stops and collisions. A car at a crossing drives through the others, one on a street that ends in a T
+    fades there, and one on a bridge drives on the ground below it.
 - **Shares**: of the light in sight `kStShareFar` 0.25 lies along the streets from afar and `cityStreetShareNear` close up; the rest stands
   in the glitter's points and in the sprites, which take their light and their chance from the same map (`stLight`).
 - **What still uses the old way**: where the streets have not arrived (`stOld`), the probes and mirrors, offline.
@@ -1407,6 +1464,45 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   Measured at Big Sur, 20 m, Sun 4 deg: the period-4-px energy was 4.4x its neighbours' (5.0x with the TAA), now
   1.0x. **Anything that reads the cloud shadow must read `cloudShadowT`, never `cloudB.a` / `cloudBCenter.a`.**
 
+### The sea on a phone (2026-12-27) — `phone_sea.glsl`, `sat_sky_phone.frag`, `SatelliteSimPhoneSea.cpp`
+
+- **The desktop's waves read from one picture.** Every octave of `seaHeight` is the same shape (`seaOctave`) at two turns, its own scale
+  and speed. The shape before its last power, its slope and a smooth noise stand in one 512 x 512 RGBA8 picture of 30 cells that repeats
+  (made once on the CPU, 1.4 MB with mips; binding 14 of the sky's set, 8 of `water_points`), so an octave is two texels instead of some
+  forty hashes. The chop is a power taken after the read. Field coordinates, periods (28571 x 21429 m), the integer octave matrix, the slow
+  bend of the ridges (its noise from the picture too) and the clock (`pc.pad`) are the desktop's: same height and slope statistics (sd 1.04 /
+  1.03 m, 0.227 / 0.234), not the same waves. 30 cells is the picture's repeat, 536 m for the longest waves; the bend and the five
+  octaves' different turns and scales hide it.
+- **Displaced near the eye**: `phoneSeaTrace` walks from the crests down to the troughs in steps of 7 m (4 to 20 of them, two octaves), looks
+  once more where the ray came nearest between two steps, and closes in to half a pixel. (Six steps whatever the way, and three
+  times closing in, until 2026-12-28: crests in splinters with hard edges near the horizon, and grain along them, where each pixel's
+  loosely found root lay on another part of the crest.) A crest the ray clears by less than a pixel has its share of the pixel; the eye stands over 0.8 of the highest crest, as the desktop's does. The displacement fades from 300 m to 1 km up, the waves' slopes where a
+  pixel holds a whole long wave (`foot` 9 .. 26 m) or 3 .. 7 km away; from there on it is the noise normal the phone had before.
+- **`foot`, the pixel on the water, is taken between its width and its length** (by the length alone, the desktop's rule, the waves would
+  end 110 m from an eye 2 m up at a phone's 25% size; the width alone left a grain on the crests), and never under 0.2 m. A
+  face seen at a low angle takes the pixel on the face itself, up to 3 m (30 m up: specks 2.6 -> 1.6% of the pixels while the waves run).
+- What stays at 2 m is the picture's own size: where a wave passes, the upscaler has no history and shows the bare input pixels, dotted along a
+  crest. Taking the sea between its samples there (a tent in `sky_taa.comp` TAA_FAST) was tried: edges no smoother, more flicker; not kept.
+- **Its colour**: the desktop's Fresnel (min((1 - c)^3, 0.5)), its water `kSeaBase` and its light in the crests; the mirrored sky is the
+  table's sea row at the distance where a level sea would send the eye to the reflected height, and the sky's mean from 20 degrees up. A face
+  that mirrors the next wave shows that one's water. (The table's own sea row was used for every face until then: pale and grey at noon.) Beyond the drawn waves the same colour
+  stands on faces that lean 0.13 to the eye, or the far sea was a lighter strip under the horizon, plain at dusk; from 3 .. 12 km away and 1 .. 3 km up
+  it is the table's level sea again.
+- **Calm water** (`phoneSeaAmp`: lakes, sheltered sea, the last 150 m before the shore) has lower waves and a narrower Sun path.
+- Potato keeps its sea. The mirrored scene of the satellites' models (PHONE_REFL) has the noise normal alone. No whitecaps.
+- **Where a phone's glints may stand is the drawn coast, not the water map's** (2026-12-27): `scene_depth_phone.comp` (scene_depth.comp -DPHONE_PIECES) marks what the
+  streamed ground says of a texel in its `.g`, inside the class every other reader takes as 2.0 (2.125 water, 1.95 land), and
+  `water_points_phone.comp` reads the mark; the map only where there is none (Potato, past the drawn ground). A browser's water map is half the
+  size, a mean: it said land in the middle of San Francisco Bay (37.78, -122.36: 125.9 of 255, the full map 133) and water on the quay at the
+  Ferry Building (37.7955, -122.3937: 128.3, the full map 127.0), so satellites were mirrored in the paving and not in the bay. In Chrome now: 0 points
+  on the quay, 92 on the bay. (Lifting a texel to 129 where two of its four are water had given the bay back and made the quay worse.)
+  The desktop reads its full map as before.
+- `seaShelter` reads the map at a fixed width (`SHELTER_LOD`: 2.5 on the full map).
+- Cost on a 3070 Ti at a phone's 156k pixels, the sky pass: +0.03 ms at 2 m, +0.04 at 30 m, +0.02 at 1 km (S22 about x 55). The desktop's own waves ported as they
+  are: +0.48 / +0.51 / +0.10.
+- **The glints of `water_points` within 60 .. 200 m read the same waves**: a place shines when the drawn wave leans its way. The eye's place in the
+  field goes over in `aspect` and in `nStars`' upper 20 bits, the clock is the drawn sea's (time run faster than x4: the glints' own).
+
 ### Night water (2026-12-21) — `sat_sky.frag` seaNightSky / gSeaBreeze, `water_points.comp`, `SatelliteSimWaterPoints.cpp`
 
 - **The night sky the sea mirrors is display light, added after the tonemap** (`seaNightSky` -> `gSeaNight`): the Milky
@@ -1434,9 +1530,19 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
 - **Points mirrored in water** (`clouds.ocean_point_reflections`, on): `water_points.comp` runs once a frame over the compact
   satellite list, the catalogue's stars to V 4.5 and the planets, before the glare pass. A source is mirrored about the LOCAL
   vertical at the point that reflects it (iterated on the sphere of that water's own level, from the water map: a lake's
-  level, the Earth's curvature) and drawn as N images of itself, the glints of N wave facets: slopes from the water's own
-  slope variance (`shipSeaState`'s sea at the eye, a lake's by the rule above), swinging sinusoidally with a Rayleigh
-  amplitude (Gaussian over time), N = one per ~4 m of the column on the water, at most 2.5 / sin(depression) and 16. The images
+  level, the Earth's curvature) and drawn as N images of itself, the glints of N places on the water. Each stands where a facet of
+  one slope of the water's distribution (`shipSeaState`'s sea at the eye, a lake's by the rule above) mirrors the source, stays there, and
+  lights up while the waves there lean that way (`facetFlash`: two swings an axis, 60% of the variance; the ripples' 40% make it shine a
+  while; its mean over the waves is 1, so the column's light is the old one's within a tenth). The number is a real one: one per ~4 m of the
+  column on the water, at most 2.5 / sin(depression) and 16, never more than the column's pixels hold; the last image is partly lit
+  and the places spread by 1 - 1/N, so a source going down stretches from one image into a column without a step. The first place is the
+  flat mirror's own, and a near image leans with the long waves under it (`waveTilt`, 5% of the slope sd), the same for neighbours: an array
+  keeps its spacing. Until 2026-12-27 the slopes themselves swung: an image crossed the whole column at 0.9-3.1 rad/s, up to 80 px a frame
+  at slope sd 0.12 and 160 at 0.25 (60 fps, 45 px a degree; now 1.4 and 2.7), and N jumped from 1, a still mirror image, to 2.
+  In the app, 30 m over a rough sea, desktop, frames 0.12 s apart: 0.3% of the old images stood within 1.5 px of one in the next frame, 92% now;
+  30 m over the bay on a phone's picture, 0.4 s apart: 2% and 45% (in that time the satellites themselves move).
+  A city's lamps keep the swing: their images jump as well, but standing ones lose the streaks' length and softness, which are the sum of the
+  swinging ones (held side by side); photo mode's images never moved (an exposure draws the column). The images
   share the source's light x Fresnel (n = 1.333) x Smith masking x the facet's projected area, so calm water shows a near
   image and rough water a long, dim, broken column. Each image is a `pointPsf` point: a source whose images fall below the
   limiting magnitude costs its first test only. An image is drawn only where the frame's own surface along its ray is water

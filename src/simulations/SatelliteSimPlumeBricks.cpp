@@ -5,6 +5,7 @@
 // Recorded by recordCompute right before the composite. docs/subsystems/launches.md "Plume bricks".
 
 #include "SatelliteSim.h"
+#include "../Log.h"
 #include "../VulkanContext.h"
 #include <algorithm>
 #include <cstring>
@@ -37,30 +38,68 @@ void computeBarrier(VkCommandBuffer cmd, VkAccessFlags src, VkAccessFlags dst,
 }
 } // namespace
 
+// The atlas (full: 16 MB) or 1x1x1 stand-ins that nothing reads.
+void SatelliteSim::makePlumeBrickAtlas(VulkanContext &ctx, bool full)
+{
+    const VkDevice dev = ctx.device;
+    destroyPlumeBrickAtlas(dev);
+    brickAtlasFull = full;
+    const uint32_t r = full ? kBrickRes : 1u, d = full ? kBrickRes * kMaxPlumeBricks : 1u;
+    const VkImageUsageFlags use = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    // The atlas: kBrickRes^2 x (kBrickRes x kMaxPlumeBricks), RGBA16F (rgb extinction x light colour, a extinction:
+    // each region keeps its own sunlight colour), kept in GENERAL (written by the splat, sampled by the march).
+    ctx.createImage(r, r, VK_FORMAT_R16G16B16A16_SFLOAT, use, brickVolImg, brickVolMem, 1, d);
+    brickVolView = brickView(dev, brickVolImg, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT);
+    // The shadow atlas (same layout): per voxel the Sun's optical depth through the brick, lobes and all (mode 2), so the
+    // march reads its light in one fetch a sample instead of a light march a sample.
+    // (2026-12-16) g: the engine light's optical depth per voxel (a lift-off's ground cloud)
+    ctx.createImage(r, r, VK_FORMAT_R16G16_SFLOAT, use, brickShadowImg, brickShadowMem, 1, d);
+    brickShadowView = brickView(dev, brickShadowImg, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16_SFLOAT);
+    VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+    for (VkImage img : {brickVolImg, brickShadowImg})
+        ctx.imageBarrier(cmd, img, 0, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                         VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    ctx.endOneTimeCommands(cmd);
+}
+
+void SatelliteSim::destroyPlumeBrickAtlas(VkDevice dev)
+{
+    for (VkImageView *v : {&brickVolView, &brickShadowView})
+        if (*v)
+            vkDestroyImageView(dev, *v, nullptr), *v = VK_NULL_HANDLE;
+    for (VkImage *i : {&brickVolImg, &brickShadowImg})
+        if (*i)
+            vkDestroyImage(dev, *i, nullptr), *i = VK_NULL_HANDLE;
+    for (VmaAllocation *m : {&brickVolMem, &brickShadowMem})
+        if (*m)
+            vmaFreeMem(dev, *m, nullptr), *m = VK_NULL_HANDLE;
+}
+
+// A phone's atlas changes size (no frame may be using it): the bricks' own set, whose other bindings stay.
+void SatelliteSim::swapPlumeBrickAtlas(VulkanContext &ctx, bool full)
+{
+    ctx.drainFrames();
+    makePlumeBrickAtlas(ctx, full);
+    const VkDescriptorImageInfo ii[4] = {{VK_NULL_HANDLE, brickVolView, VK_IMAGE_LAYOUT_GENERAL},
+                                         {cloudMarchSampler, brickVolView, VK_IMAGE_LAYOUT_GENERAL},
+                                         {VK_NULL_HANDLE, brickShadowView, VK_IMAGE_LAYOUT_GENERAL},
+                                         {cloudMarchSampler, brickShadowView, VK_IMAGE_LAYOUT_GENERAL}};
+    const uint32_t at[4] = {1, 2, 7, 8};
+    VkWriteDescriptorSet w[4];
+    for (int i = 0; i < 4; ++i)
+        w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, brickDescSet, at[i], 0, 1,
+                i & 1 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &ii[i], nullptr, nullptr};
+    frameSafeUpdateDescriptorSets(ctx.device, 4, w, 0, nullptr);
+    Log::line(full ? "plume bricks: 16 MB atlas made" : "plume bricks: atlas given back");
+}
+
 void SatelliteSim::createPlumeBricks(VulkanContext &ctx)
 {
     const VkDevice dev = ctx.device;
     // The brick list: header (count), the bricks, their Gaussians (GpuDustCloud, eye-relative ENU like the dust list).
     brickMapped = createMirrored(ctx, 16 + sizeof(GpuPlumeBrick) * kMaxPlumeBricks + sizeof(GpuDustCloud) * kMaxBrickGaussians,
                                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, brickBuf, brickMem, true, "plumeBricks");
-    // The atlas: kBrickRes^2 x (kBrickRes x kMaxPlumeBricks), RGBA16F (rgb extinction x light colour, a extinction:
-    // each region keeps its own sunlight colour), kept in GENERAL (written by the splat, sampled by the march).
-    ctx.createImage(kBrickRes, kBrickRes, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                    brickVolImg, brickVolMem, 1, kBrickRes * kMaxPlumeBricks);
-    brickVolView = brickView(dev, brickVolImg, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16B16A16_SFLOAT);
-    // The shadow atlas (same layout): per voxel the Sun's optical depth through the brick, lobes and all (mode 2), so the
-    // march reads its light in one fetch a sample instead of a light march a sample.
-    // (2026-12-16) g: the engine light's optical depth per voxel (a lift-off's ground cloud)
-    ctx.createImage(kBrickRes, kBrickRes, VK_FORMAT_R16G16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                    brickShadowImg, brickShadowMem, 1, kBrickRes * kMaxPlumeBricks);
-    brickShadowView = brickView(dev, brickShadowImg, VK_IMAGE_VIEW_TYPE_3D, VK_FORMAT_R16G16_SFLOAT);
-    {
-        VkCommandBuffer cmd = ctx.beginOneTimeCommands();
-        for (VkImage img : {brickVolImg, brickShadowImg})
-            ctx.imageBarrier(cmd, img, 0, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                             VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        ctx.endOneTimeCommands(cmd);
-    }
+    makePlumeBrickAtlas(ctx, !phone::active()); // (a phone's: with the first plume that has a brick, recordPlumeBricks)
 
     const VkDescriptorType kTypes[10] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                                          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -223,9 +262,13 @@ void SatelliteSim::writePlumeBrickDescriptors(VulkanContext &ctx)
 
 void SatelliteSim::recordPlumeBricks(VkCommandBuffer cmd, VulkanContext &ctx, const CloudMarchPC &cpc)
 {
+    if (phone::active() && bricks_.empty() && brickAtlasFull && ++brickIdleFrames > 900u)
+        swapPlumeBrickAtlas(ctx, false);
     if (bricks_.empty() || !brickMarchPipe || !brickLView)
         return;
-    (void)ctx;
+    brickIdleFrames = 0;
+    if (!brickAtlasFull)
+        swapPlumeBrickAtlas(ctx, true);
     // the previous frame's reads of the atlas / outputs (orbital_fx.frag reads them too) before this frame's writes
     const VkPipelineStageFlags readers = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     computeBarrier(cmd, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, readers);
@@ -246,24 +289,7 @@ void SatelliteSim::recordPlumeBricks(VkCommandBuffer cmd, VulkanContext &ctx, co
 void SatelliteSim::destroyPlumeBricks(VkDevice dev)
 {
     destroyPlumeBrickTargets(dev);
-    if (brickVolView)
-        vkDestroyImageView(dev, brickVolView, nullptr);
-    if (brickVolImg)
-        vkDestroyImage(dev, brickVolImg, nullptr);
-    if (brickVolMem)
-        vmaFreeMem(dev, brickVolMem, nullptr);
-    brickVolView = VK_NULL_HANDLE;
-    brickVolImg = VK_NULL_HANDLE;
-    brickVolMem = VK_NULL_HANDLE;
-    if (brickShadowView)
-        vkDestroyImageView(dev, brickShadowView, nullptr);
-    if (brickShadowImg)
-        vkDestroyImage(dev, brickShadowImg, nullptr);
-    if (brickShadowMem)
-        vmaFreeMem(dev, brickShadowMem, nullptr);
-    brickShadowView = VK_NULL_HANDLE;
-    brickShadowImg = VK_NULL_HANDLE;
-    brickShadowMem = VK_NULL_HANDLE;
+    destroyPlumeBrickAtlas(dev);
     if (brickShadowPipe)
         vkDestroyPipeline(dev, brickShadowPipe, nullptr);
     brickShadowPipe = VK_NULL_HANDLE;

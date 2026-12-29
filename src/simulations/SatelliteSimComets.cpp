@@ -275,6 +275,8 @@ void SatelliteSim::cometsBuildTails(double t, const glm::dvec3 &oh)
     // perihelion the grid step is 8-500 s and a build on every frame cost ~20 ms each (hitches, 2026-10-28).
     const double frameDt = std::abs(t - cometTailPrevT);
     const bool jumped = !(frameDt <= 4.0 * std::max(cometTailPrevDt, 1.0));
+    const double jumpS = 16.0 * std::max(cometTailPrevDt, 1.0); // (a phone's: a slow frame is not a jump)
+    constexpr double kStale = -1e300;                           // jobT of a build started before a phone's jump: not drawn
     cometTailPrevDt = frameDt;
     cometTailPrevT = t;
     for (CometNow &cn : cometNow_)
@@ -324,13 +326,26 @@ void SatelliteSim::cometsBuildTails(double t, const glm::dvec3 &oh)
         auto take = [&](std::shared_ptr<const comet::ParticleBuild> b) {
             if (b && (!slot->cur || b->tBuild != slot->cur->tBuild)) { slot->cur = std::move(b); cometTailBuilds++; }
         };
-        if (slot->job.valid() && slot->job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) take(slot->job.get());
+        if (slot->job.valid() && slot->job.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        {
+            auto b = slot->job.get();
+            if (slot->jobT != kStale) take(std::move(b));
+        }
         const bool need = !slot->cur || slot->cur->tBuild != tg;
         if (need)
         {
             const double lag = slot->cur ? std::abs(t - slot->cur->tBuild) : 1e300;
-            const bool far = !slot->cur || cometParticlesSync ||
-                             (lag > 3.0 * step && (jumped || lag > 8.0 * std::max(frameDt, 1.0)));
+            bool far = !slot->cur || cometParticlesSync ||
+                       (lag > 3.0 * step && (jumped || lag > 8.0 * std::max(frameDt, 1.0)));
+            // A phone builds on the worker, but for a Watch, which frames the tail (138 ms in a frame on an S22 otherwise). After a jump the comet is without its tail until
+            // the build is there, some frames; behind in a steady time-lapse the last one stays, or none would ever be new enough to draw.
+            if (phone::active() && !cometParticlesSync && !cometTailNow)
+            {
+                far = false;
+                const double gone = std::max(3.0 * step, jumpS);
+                if (jumped && slot->job.valid() && std::abs(t - slot->jobT) > gone) slot->jobT = kStale;
+                if (jumped && slot->cur && lag > gone) slot->cur.reset(), slot->uploadedSlot = -1;
+            }
             if (far)
             {
                 if (slot->job.valid())
@@ -378,6 +393,10 @@ void SatelliteSim::cometsBuildTails(double t, const glm::dvec3 &oh)
                 ctx_->mirrorDirty(cometMapped, kHeaderBytes + sizeof(comet::GpuGrain) * kRegionOff[cn.tailSlot],
                                   sizeof(comet::GpuGrain) * n);
             cometUploadBytes += sizeof(comet::GpuGrain) * n;
+            {
+                FPROF_SCOPE("comets.cells");
+                phoneCometCells(cn.tailSlot, *cn.build, oh);
+            }
             cometGrainN[cn.tailSlot] = n;
             slot->uploadedSlot = cn.tailSlot;
             slot->uploadedT = cn.build->tBuild;
@@ -506,15 +525,19 @@ VkPipeline makeCometPipeline(VulkanContext &ctx, VkPipelineLayout layout, VkRend
 
 void SatelliteSim::cometsCreateSplatTarget(VulkanContext &ctx)
 {
-    const float sc = std::clamp(cometSplatScale, 0.25f, 1.0f);
+    // A phone's: half as fine on its fine screen, still finer to the eye than a monitor's (SATLIGHTSIM_PHONE_COMET=0: the same share). The field stays as it is.
+    const char *e = std::getenv("SATLIGHTSIM_PHONE_COMET");
+    const bool half = cometSplatHalf_ = phone::active() && !(e && *e == '0');
+    const float sc = half ? 0.5f * std::clamp(cometSplatScale, 0.5f, 1.0f) : std::clamp(cometSplatScale, 0.25f, 1.0f);
+    const uint32_t field = half ? 2u : 4u;
     cometSplatExtent.width = std::max(2u, (uint32_t)std::lround(ctx.swapExtent.width * sc));
     cometSplatExtent.height = std::max(2u, (uint32_t)std::lround(ctx.swapExtent.height * sc));
     cometSplatAtlas.width = cometSplatExtent.width + (cometSplatExtent.width + 1) / 2;
     cometSplatAtlas.height = cometSplatExtent.height;
     ctx.createImage(cometSplatAtlas.width, cometSplatAtlas.height, VK_FORMAT_R16G16B16A16_SFLOAT,
                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, cometSplatImg, cometSplatMem);
-    cometFieldExtent.width = std::max(2u, cometSplatExtent.width / 4);
-    cometFieldExtent.height = std::max(2u, cometSplatExtent.height / 4);
+    cometFieldExtent.width = std::max(2u, cometSplatExtent.width / field);
+    cometFieldExtent.height = std::max(2u, cometSplatExtent.height / field);
     cometFieldAtlas.width = cometFieldExtent.width + (cometFieldExtent.width + 1) / 2;
     cometFieldAtlas.height = cometFieldExtent.height;
     ctx.createImage(cometFieldAtlas.width, cometFieldAtlas.height, kFieldFormat,
@@ -698,7 +721,7 @@ void SatelliteSim::cometsInit(VulkanContext &ctx)
     cometFieldPipeline = makeCometPipeline(ctx, cometPipeLayout, cometFieldRenderPass, "shaders/comet_splat.vert.spv",
                                            "shaders/comet_field.frag.spv", false, true, 2);
     cometPipeline = makeCometPipeline(ctx, cometPipeLayout, ctx.renderPass, "shaders/comet_composite.vert.spv",
-                                      "shaders/comet_composite.frag.spv", true);
+                                      phone::active() ? "shaders/comet_composite_phone.frag.spv" : "shaders/comet_composite.frag.spv", true);
 }
 
 void SatelliteSim::cometsWriteDescriptors(VulkanContext &ctx)
@@ -725,6 +748,8 @@ void SatelliteSim::cometsWriteDescriptors(VulkanContext &ctx)
 }
 
 // The frame's header and the splat pass (recordCompute's end, outside any render pass).
+bool SatelliteSim::cometCullOn() const { return phone::active() || cometTailCull; }
+
 void SatelliteSim::cometsRecordSplat(VkCommandBuffer cmd, VulkanContext &ctx)
 {
     FPROF_SCOPE("cometsRecordSplat");
@@ -739,6 +764,9 @@ void SatelliteSim::cometsRecordSplat(VkCommandBuffer cmd, VulkanContext &ctx)
     const double t = (double)simDayJ2000 * kDay + simSecInDay;
     const double eps = obliquity(t);
     const glm::dvec3 oh = cometObserverHelio(t);
+    if (cometCullOn() && !phoneCometRect(ctx, t, oh)) // (no tail in the picture: none of the three passes)
+        return;
+    const auto drawn = [&](int s) { return cometGrainN[s] > 0 && (!cometCullOn() || phoneComets_.seen[s]); };
     GpuCometFrame &F = *static_cast<GpuCometFrame *>(cometMapped);
     F = GpuCometFrame{};
     F.skyView = camera.viewMatrix();
@@ -760,12 +788,16 @@ void SatelliteSim::cometsRecordSplat(VkCommandBuffer cmd, VulkanContext &ctx)
         F.eclZ = glm::vec4((float)col[0].z, (float)col[1].z, (float)col[2].z, 0.0f);
     }
     const float pixAng = 2.0f * tanH / (float)cometSplatExtent.height;
-    F.misc = glm::vec4(1.0e-6f, kSplatCapPx, pixAng, (float)kMaxTails);
+    // (a phone's quads half as wide before the next coarser level takes them: a quarter of the pixels, the Gaussian still over 2 texels)
+    F.misc = glm::vec4(1.0e-6f, cometSplatHalf_ ? 0.5f * kSplatCapPx : kSplatCapPx, pixAng, (float)kMaxTails);
     // The splat atlas (comet_frame.glsl F.pad[1]): level 0 the half-res screen at (0, 0), level k >= 1 W >> k by H >> k
     // at (W, sum of the levels above it). A particle wider than the quad cap draws into the coarsest level holding it
     // within the cap (its fill bounded), the composite adds the levels back, bilinear: zoomed in, every particle of the
     // tail in view still draws (until 2026-10-28 those past 4x the cap were culled: the tail vanished at a 20 deg field).
-    F.pad[0] = glm::vec4(std::clamp(cometTailDetail, 0.0f, 4.0f), std::clamp(cometFieldFloorPx, 0.0f, 2.0f), 0.0f,
+    // (A phone's wide view shows next to nothing of the detail's bands: only one of 40 degrees or less across its shorter side draws the pass for them.)
+    const bool wide = std::min(tanH, tanH * phoneAspect_) > 0.364f;
+    const float detail = phone::active() && !phoneCullsOff() && wide ? 0.0f : std::clamp(cometTailDetail, 0.0f, 4.0f);
+    F.pad[0] = glm::vec4(detail, std::clamp(cometFieldFloorPx, 0.0f, 2.0f), 0.0f,
                          (float)cometTailDebug);
     F.pad[1] = glm::vec4((float)cometSplatExtent.width, (float)cometSplatExtent.height, (float)cometSplatAtlas.width,
                          (float)cometSplatAtlas.height);
@@ -820,15 +852,19 @@ void SatelliteSim::cometsRecordSplat(VkCommandBuffer cmd, VulkanContext &ctx)
         CometPC pc{};
         vkCmdPushConstants(cmd, cometPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
         for (int s = 0; s < kMaxTails; ++s)
-            if (cometGrainN[s] > 0) vkCmdDraw(cmd, 6, cometGrainN[s], 0, kRegionOff[s]);
+            if (drawn(s)) vkCmdDraw(cmd, 6, cometGrainN[s], 0, kRegionOff[s]);
     }
     vkCmdEndRenderPass(cmd);
+    phoneCut(cmd);
+    cometSplatDrawn = true;
+    if (phone::active() && detail <= 0.0f)
+        return; // (comet_composite_phone.frag does not read the field then)
     // the dust's detail field (cleared even with the detail off: the composite reads it)
     rbi.renderPass = cometFieldRenderPass;
     rbi.framebuffer = cometFieldFramebuffer;
     rbi.renderArea = {{0, 0}, cometFieldAtlas};
     vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
-    if (total > 0 && cometTailDetail > 0.0f)
+    if (total > 0 && detail > 0.0f)
     {
         VkViewport vp{0, 0, (float)cometFieldAtlas.width, (float)cometFieldAtlas.height, 0, 1};
         VkRect2D sc{{0, 0}, cometFieldAtlas};
@@ -843,10 +879,10 @@ void SatelliteSim::cometsRecordSplat(VkCommandBuffer cmd, VulkanContext &ctx)
         pc.screen = glm::vec4((float)ctx.swapExtent.width, (float)ctx.swapExtent.height, 0.0f, 1.0f);
         vkCmdPushConstants(cmd, cometPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
         for (int s = 0; s < kMaxTails; ++s)
-            if (cometGrainN[s] > 0) vkCmdDraw(cmd, 6, cometGrainN[s], 0, kRegionOff[s]);
+            if (drawn(s)) vkCmdDraw(cmd, 6, cometGrainN[s], 0, kRegionOff[s]);
     }
     vkCmdEndRenderPass(cmd);
-    cometSplatDrawn = true;
+    phoneCut(cmd);
 }
 
 void SatelliteSim::cometsRecordDraw(VkCommandBuffer cmd, VulkanContext &ctx, const PointDrawPC &ppc)
@@ -867,6 +903,8 @@ void SatelliteSim::cometsRecordDraw(VkCommandBuffer cmd, VulkanContext &ctx, con
     pc.screen = glm::vec4((float)ctx.swapExtent.width, (float)ctx.swapExtent.height, cometEclipseSun, 0.0f);
     VkViewport vp{0, 0, (float)ctx.swapExtent.width, (float)ctx.swapExtent.height, 0, 1};
     VkRect2D sc{{0, 0}, ctx.swapExtent};
+    if (cometCullOn())
+        sc = phoneComets_.rect; // (past it there is no light: a phone's, whose tile stores the whole screen anyway)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cometPipeline);
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &sc);
@@ -1020,7 +1058,9 @@ bool SatelliteSim::cometWatchAt(int idx, double t, double sunMaxDeg, bool fromOr
     obsHeightOffset = fromOrbit ? 420000.0f : std::max(0.0f, cpuTerrainHeightM(obsLatDeg, obsLonDeg)) + 2.0f;
     updatePositions(t, 0.0f);
     cometsRefreshCatalog(t, true);
+    cometTailNow = true; // (the framing below needs the tail)
     cometsUpdate();
+    cometTailNow = false;
     idx = cometIndexByName(el.name);
     if (idx < 0) return false;
     selectedSatIndex = -1;
@@ -1034,7 +1074,7 @@ bool SatelliteSim::cometWatchAt(int idx, double t, double sunMaxDeg, bool fromOr
     for (const CometNow &cn : cometNow_)
         if (cn.idx == idx && cn.tailSpanDeg > 1.0f) sepDeg = 0.6f * cn.tailSpanDeg;
     aimCameraAzEl(glm::degrees(std::atan2(mid.x, mid.y)), glm::degrees(std::asin(std::clamp(mid.z, -1.0f, 1.0f))));
-    camera.fovYDeg = std::clamp(sepDeg * 1.9f + 6.0f, 10.0f, 110.0f);
+    camera.fovYDeg = viewFov(std::clamp(sepDeg * 1.9f + 6.0f, 10.0f, 110.0f));
     skAimA = sky::kBodyComet0 + idx;
     skAimB = sky::kBodyCometTail0 + idx;
     skAimUntil = t + 6.0 * 3600.0;
@@ -1144,6 +1184,10 @@ harness::Status SatelliteSim::harnessComets(harness::Active &a)
         r["splat_extent"] = {cometSplatExtent.width, cometSplatExtent.height};
         r["splat_atlas"] = {cometSplatAtlas.width, cometSplatAtlas.height};
         r["draws_last"] = cometDrawsLast;
+        if (phone::active()) // (which tails are in the picture, the rectangle its composite is drawn in, the cones its tails are kept as)
+            r["phone"] = {{"seen", {phoneComets_.seen[0], phoneComets_.seen[1], phoneComets_.seen[2]}},
+                          {"rect", {phoneComets_.rect.offset.x, phoneComets_.rect.offset.y, phoneComets_.rect.extent.width, phoneComets_.rect.extent.height}},
+                          {"cones", {phoneComets_.cells[0].size(), phoneComets_.cells[1].size(), phoneComets_.cells[2].size()}}};
         r["tail_builds"] = cometTailBuilds;
         r["cpu_ms"] = cometCpuMs;
         r["enabled"] = cometsEnabled;

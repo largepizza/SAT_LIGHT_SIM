@@ -1,0 +1,115 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// ── A phone's cloud map: one level of it, a piece at a time (include/phone_cloud_map.glsl; SatelliteSimPhoneClouds.cpp) ──
+// Where the low clouds stand, how high and how thick, by the desktop's own column (cv2FarColumn: the far cloud layer's, fitted to
+// its march), and what its middle and high layers let through. All the reads that place a cloud are here, once a texel, so the
+// march (phone_cloud_march.comp) finds a cloud with one.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform PC {
+    vec4 ax, ay, az;   // the level's frame in the weather map's: rows; w: the window's middle x, y (m), a texel (m)
+    vec4 up;           // the eye's up in the Earth's frame; w the image layer
+    vec4 at;           // xy the first texel of the piece
+} pc;
+
+#define CLOUD_PARAMS_BINDING 0
+#include "cloud_params.glsl"
+#include "common.glsl"
+#define CV2_PARAMS_BINDING  1
+#define CV2_MORPH_BINDING   20
+#define CV2_WEATHER_BINDING 2
+#define CV2_SHAPE_BINDING   3
+#define CV2_MESO_BINDING    5
+#define CV2_NO_STORM_FIELD
+#define CV2_FAR_MARGIN
+#define CV2_WX_LOD(l) max((l) + log2(float(textureSize(cv2WeatherTex, 0).x)) - 10.0, 0.0)   // (a phone's weather map is smaller than the desktop's 2048 a face: the same scale)
+#include "clouds_v2.glsl"
+#define PCN_MESO cv2MesoTex
+#define PCN_MORPH cv2MorphTex
+#include "phone_cloud_noise.glsl"
+layout(set = 0, binding = 7) uniform sampler2D earthNightTex;
+layout(set = 1, binding = 0, rgba16f) uniform writeonly image2DArray outCol;
+layout(set = 1, binding = 1, rgba8)   uniform writeonly image2DArray outUp;
+
+void main()
+{
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy) + ivec2(pc.at.xy);
+    int   l  = int(pc.up.w);
+    float tx = pc.az.w;
+    vec2  xy = (vec2(px) + 0.5 - 256.0) * tx + vec2(pc.ax.w, pc.ay.w);
+    vec2  q  = xy * (1.0 / R_EARTH);
+    float r2 = min(dot(q, q), 3.9);
+    vec3  a  = vec3(q * sqrt(1.0 - 0.25 * r2), 1.0 - 0.5 * r2);
+    vec3  wd = normalize(a.x * pc.ax.xyz + a.y * pc.ay.xyz + a.z * pc.az.xyz);        // (in the drifted frame)
+    vec3  dE = vec3(wd.x * cv2.cover.z + wd.y * cv2.cover.w, -wd.x * cv2.cover.w + wd.y * cv2.cover.z, wd.z);
+
+    CV2Pos p;
+    p.dirE     = dE;
+    p.seaProjE = (dE - pc.up.xyz) * R_EARTH;
+    p.h        = 1500.0;
+    p.rSeaE    = p.seaProjE + dE * p.h;
+
+    // The low clouds. The levels with texels of 2 km and more (the view from orbit) keep the cover the desktop's far layer has there: the margin whose share (pclShare) is that
+    // layer's own (open: not clamped to a share: what stands deep in a deck, or far from one, must stay so under the noises that go over it). A texel of 8 km and more holds many cells: the mean of four places in it at a footprint of 1 km. One place, or a coarser footprint, loses the broken decks there.
+    const float kPclSharp = 0.4;   // = include/phone_cloud_map.glsl
+    int   nS = tx > 4000.0 ? 4 : 1;
+    gCv2FarOwn = tx > 1000.0;
+    float fp = tx > 200.0 ? tx * kPclSharp : tx;   // (sharper than its texels, or the cover evens out from level to level; they stand still)
+    vec4  o  = vec4(-4.0, 0.001 * (1000.0 + cv2Ground(dE)), 0.6, 0.0), sum = vec4(0.0);
+    float share = 0.0, wS = 0.0, nC = 0.0;
+    [[dont_unroll]] for (int k = 0; k < nS; ++k) {
+        CV2Pos q = p;
+        if (nS > 1) {
+            vec2 qk = (xy + (vec2(k & 1, k >> 1) - 0.5) * 0.5 * tx) * (1.0 / R_EARTH);
+            float rk = min(dot(qk, qk), 3.9);
+            vec3 ak = vec3(qk * sqrt(1.0 - 0.25 * rk), 1.0 - 0.5 * rk);
+            vec3 wk = normalize(ak.x * pc.ax.xyz + ak.y * pc.ay.xyz + ak.z * pc.az.xyz);
+            q.dirE     = vec3(wk.x * cv2.cover.z + wk.y * cv2.cover.w, -wk.x * cv2.cover.w + wk.y * cv2.cover.z, wk.z);
+            q.seaProjE = (q.dirE - pc.up.xyz) * R_EARTH;
+            q.rSeaE    = q.seaProjE + q.dirE * q.h;
+        }
+        CV2Far c = cv2FarColumn(q, nS > 1 ? 1000.0 : fp);
+        if (c.top <= 0.0) continue;
+        // (a thunderstorm's tower stays a tall cumulus here: storms are phase 2)
+        float H = min(c.thick * max(c.top - c.base, 1.0), 5000.0);
+        H = min(H * (1.0 + cv2.pucks.y * c.heap * (1.0 - smoothstep(350.0, 900.0, H))), max(c.top - c.base, 1.0));
+        if (gCv2FarOwn) {
+            // (only what the texel holds: what is finer comes back at the pixel, phone_cloud_far.comp)
+            vec3  nq = cv2Drift(q.seaProjE), nl = noiseLods(nS > 1 ? 1000.0 : fp), nt = floor(noiseLods(tx) + 0.5), nw = clamp(nt - nl, 0.0, 1.0);
+            vec2  nu = imagery(nq, cv2Drift(q.dirE));
+            c.open += (noises(nq, nu, c.conv, nw, nt) - noises(nq, nu, c.conv, nw, nl)) * ownPut(c.conv) * (0.55 / 0.437);
+        }
+        float in01 = gCv2FarOwn ? c.open : clamp((c.margin * 0.55 - 0.06) * (1.0 / (1.9 * 0.178)) + 0.4, 0.0, 1.0), wk = clamp(in01, 0.0, 1.0) + 0.01;
+        share += in01; nC += 1.0;
+        sum   += vec4(clamp(c.margin, -2.0, 2.0), 0.001 * c.base, 0.001 * max(H, 100.0), c.conv) * wk;
+        wS    += wk;
+    }
+    if (wS > 0.0) {
+        o = sum / wS;
+        share = (share - 2.0 * (float(nS) - nC)) / float(nS);
+        if (gCv2FarOwn) o.x = ((share - 0.4) * 1.9 * 0.23 + 0.06) / 0.55;   // (pclShare's inverse for a wide footprint)
+    }
+
+    // The middle and the high layer: optical depths straight up, three samples through each (cloud_v2_far.comp).
+    float tauM = 0.0, tauH = 0.0, tauW = 0.0;
+    {
+        float gl  = cv2Ground(dE) * 0.8;
+        vec3  sP  = cv2Drift(p.seaProjE);
+        float cr  = clamp(0.5 + (textureLod(cv2MesoTex, cv2.anchorCluster.xyz + sP * cv2.anchorCluster.w, cv2Lod(fp, cv2.anchorCluster.w)).r - 0.5) * 4.4, 0.0, 1.0);
+        float mB  = 3000.0 + gl + 2600.0 * cr, mT = mix(1200.0, 450.0, cr);
+        float trop = cv2.types[4].alt.x + (cv2.types[4].alt.y - cv2.types[4].alt.x) * cv2Tropo(wd);
+        float hB  = 0.74 * trop + (textureLod(cv2MesoTex, cv2.anchorCluster.xyz + sP * cv2.anchorCluster.w + vec3(0.41, 0.17, 0.69),
+                                              cv2Lod(fp, cv2.anchorCluster.w)).r - 0.5) * 1200.0;
+        [[dont_unroll]] for (int k = 0; k < 8; ++k) {
+            float fk = (float(k % 3) + 0.5) / 3.0, o1, o2, o3;
+            if (k < 3) { p.h = mB + mT * fk; p.rSeaE = p.seaProjE + dE * p.h; tauM += cv2MidSigma(p, fp, o1, o2, o3) * (mT / 3.0); }
+            else if (k > 5) { p.h = 1500.0 + gl + 1000.0 * cr + (260.0 + 200.0 * (1.0 - cr)) * (0.1 + 0.6 * fk); p.rSeaE = p.seaProjE + dE * p.h; tauW += cv2MidSigma(p, fp, o1, o2, o3) * (0.5 * (260.0 + 200.0 * (1.0 - cr))); }
+            else       { p.h = hB + 1100.0 * fk; p.rSeaE = p.seaProjE + dE * p.h; tauH += cv2HighSigma(p, fp, o1, o2) * (1100.0 / 3.0); }
+        }
+    }
+    // The city's light under it, over ~20 km (as the desktop's far layer reads it).
+    vec2  uvN = vec2((atan(dE.y, dE.x) + PI) / (2.0 * PI), (0.5 * PI - asin(clamp(dE.z, -1.0, 1.0))) / PI);
+    float lum = max(dot(textureLod(earthNightTex, uvN, log2(float(textureSize(earthNightTex, 0).x) * (1.0 / 2048.0))).rgb, vec3(0.2126, 0.7152, 0.0722)) - 0.002, 0.0);
+    imageStore(outCol, ivec3(px, l), o);
+    imageStore(outUp, ivec3(px, l), vec4(exp(-tauM), exp(-tauH), lum / (lum + 0.08), exp(-tauW)));
+}

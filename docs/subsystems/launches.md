@@ -215,7 +215,7 @@ launches follow per-program cadences (no real manifest).
   float Kepler) and reports the jump at each: before (`launch legacy on` rebuilds the old records in the app) 7-290 m
   CPU / 80-300 m GPU mean, after 0.003-0.1 m CPU / ~1.3 m GPU (the float angle's floor, ~3 m at 7e6 m); in the app at
   10x a member's screen motion's second difference fell from 2.4 px max (0.37 mean) to 0.011 px.
-  `SatOrbit::launchSlot` -> `launchOrbitElems` for the CPU mirror. 8-slot chunks per batch and kind.
+  `SatOrbit::launchSlot()` -> `launchOrbitElems` for the CPU mirror. 8-slot chunks per batch and kind.
   **The CPU never draws from the written record (2026-10-26, issue 20261026_205544: "the 3D foreground sats jump at
   regular intervals" at 1 min/s):** a record is a Kepler orbit and the path is not one (the climb's ramp, the ease from
   free flight into the slot's path: up to ~0.05 m/s^2 of "thrust"), and under time warp the 1200-a-frame budget lets
@@ -1821,6 +1821,10 @@ launches follow per-program cadences (no real manifest).
   arrival put it in its slot and k + 1 that replaces it; `LaunchState::satPlane/satPos`, rebuilt with the planes;
   crew stations and Kessler-dead satellites have none). Facts rows (`missionFacts`): coming up, the record's status,
   the climb's progress and arrival, re-entry, a roster satellite's time in its slot, design life used, replacement.
+  - **The panels never plan a launch on the main thread** (2026-12-25): `missionPanelRefresh` (Info window, follow HUD, the phone's
+    Follow section) asks `missionLaunchesReady` first, which hands a satellite's two batches to the Missions window's worker
+    (`LaunchImpl::builtByUpJob`) and keeps the last subject, marked pending, until they are built. Planning them in the frame
+    took 0.5 - 1.2 s on a PC and 1.5 - 2.4 s on a phone: a ship's tower needs nine days of the other ships' towers.
   - **Skipping** (`missionJump`): to `t - lead` (10 s, or 0.45 of the gap to the previous milestone) of the next /
     previous / an indexed milestone, at 1x (pause kept), histories reset like any time jump. `missionAttachAt` keeps
     the selection and Go to on the subject's object at the new time — the rocket (`launchRocketTransient`, the camera

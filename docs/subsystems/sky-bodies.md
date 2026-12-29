@@ -866,6 +866,7 @@ Issues 20261028_191408 (twinkle far too fast), 20261028_193115 (turbulence shoul
   frame GPU 16.17 / 16.18 ms on vs 16.01 off, 3 interleaved reps); the 2026-10-28 field was 0.36-0.43 ms. Harness
   `state` -> `turbulence` {active, max_rms_px, max_px_3sigma, finest_cell_px, strength, cell_size, speed, clock_s,
   twinkle_clock_s, frames_run}; `refraction.samples[].aoa_mean_dist_km`.
+- A phone evaluates the field at a grid's corners (`turb_warp_grid.vert`, `turbGrid_`; its octaves start at 12 px): `web/MOBILE.md` "The picture".
 - Open: the Milky Way's sub-pixel star-cloud points do not twinkle; no chromatic scintillation; the warp's
   discontinuity at a near silhouette is not smoothed; the near sea (a few hundred metres) in the report view changes
   frame to frame while paused with or without the warp (not the turbulence; seen 2026-11-03, unexplained).
@@ -900,10 +901,15 @@ EXPOSURE AND MOON section since 2026-10-06, key
   (Sun < ~17 deg over the smooth sphere, disc > 20 px) `moonTerrainSunVis`: a 14-step march toward the Sun over the
   heightfield, the share of the Sun's disc over the terrain (crater floors, mountain shadows, lit peaks past the
   terminator). SKY_LITE: the map with its implicit level, no relief (its size budget); SKY_ENV: the map, no relief.
+  A phone's sky shader has its own copy of this body (`phoneMoon`, `web/MOBILE.md` "The picture").
   **Potato's sat_sky_minimal.frag still reads the old face-on photo at binding 2**: `updateMoonDescriptor` (top of
   recordCompute) rebinds binding 2 when the minimal sky is in use. Cost within noise (RTX 3070 Ti, 1600x900, a quarter
   Moon filling the frame: GPU 7.7-8.1 ms old vs 7.6-7.8 new). Harness `state` -> `moon.libration_lon_deg / _lat_deg /
   pole_pa_deg / sublunar_lat_deg / _lon_deg` (an observer beyond the Moon: `observer alt=6e8` off its axis; `harness_runs/moon/`).
+- **A full Moon shows its seas (2026-12-28, the user's decision; the phone had it first):** the night's exposure burnt a high full Moon to an even
+  white disc. One factor for the whole disc brings its middle grey (0.62 on the map) down to 1.1 before the display's curve
+  (`moonColor *= (1 + lvl^4)^-0.25`, `sat_sky.frag`'s Moon block; `lvl` = phase x eclipse x limb x air x the tonemap's exposure). Nothing at a
+  crescent, by day or in the umbra. Only the disc: moonlight and the glare are as before. Not in photo mode's sensor nor in the reflection probe.
 - **Its light follows the PHASE LAW (review 16):** `moonDirENU.w` is the Moon's light relative to full (Allen:
   V = V0 + 0.026 a + 4e-9 a^4, a = the phase angle; quarter 0.09, a 32% crescent 0.04), read by every moonlit term
   (clouds, ground, sky, halo, star/satellite dimming). It was the lit FRACTION, linear: a crescent lit the clouds and

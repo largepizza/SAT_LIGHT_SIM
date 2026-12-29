@@ -1,0 +1,104 @@
+#version 450
+// Of sat_near.comp's list the satellites that can come into the picture within the next second or so (a phone's,
+// SatelliteSim::phoneView): sat_orbit.comp then works through these. From orbit half a million satellites stand over the
+// horizon and a third of them or fewer in view. Conservative, by the place alone: the four sides of the view (wider than
+// the picture: a glare outside it still reaches in) with room for the view to turn, the eye and the satellites to move.
+// A list is used only while neither has gone further than that room, else sat_orbit.comp takes sat_near.comp's.
+// From high up it asks the whole roster itself (src = ALL), and then leaves out what the Earth hides. And of a formation that is one
+// point in the picture (sat_orbit.comp's mergeF) only the first, which has the light of all; closer up or zoomed in it is made anew.
+layout(local_size_x = 64) in;
+
+struct SatOrbit {       // sat_orbit.comp's
+    float raan, u0, R_sat, meanMot;
+    float cosI, sinI, cosRaan, sinRaan;
+    float tumbleRate, tumblePhase, tumbleAxisX, tumbleAxisY;
+    float tumbleAxisZ, alignTerminator;
+    uint  typeIdx, constIdx;
+};
+layout(set = 0, binding = 0) readonly buffer SatOrbitBuf { SatOrbit orbits[]; };
+layout(set = 0, binding = 1) readonly buffer KesslerBuf { uint kw[]; };         // words 2 i: the satellite's dead second
+layout(set = 0, binding = 2) buffer ListBuf { uint list[]; };                   // satVisibleIdxBuf: these lists behind sat_near's
+layout(set = 0, binding = 3) buffer NearArgs { uint near[16]; uint n0, n1, made0, made1; };
+
+layout(push_constant) uniform PC {
+    vec4  side[4];      // the view's sides: normals that point in (ECI). [0].w: tangent up to which water shows mirrored satellites (0: no water), [1].w: the eye's height over it
+    vec3  eye;          // ECI (m)
+    float deltaT;       // s since the orbits' epoch
+    uint  first, end;   // this dispatch's places in the near list
+    uint  base;         // this list's place in `list`; the words before it as sat_near.comp's
+    float far;          // 1 / the narrowest angle (rad) a pixel will have while the list lasts; 0 = every member of a formation
+    uint  src;          // the near list's place; ALL: the whole roster
+    uint  which, finish; // finish: 0, or the list's number (the program waits for it with its length)
+    int   deadBefore;   // sat_near.comp's
+    uint  keep0, keep1; // the selected and the followed satellite: wherever they are
+    float slack;        // rad: how far the view may turn
+    float metres;       // how far a satellite may move against the eye
+} pc;
+
+#include "sat_mirror_view.glsl"
+
+const float TWO_PI = 6.28318530718;
+const float SSO_PREC_RATE = TWO_PI / (365.25 * 86400.0);
+const uint  FORMATION_BIT = 0x80000000u;
+const uint  CAP = 520000u;                  // = SatelliteSim::kViewCap, a list's room
+const uint  ALL = 0xFFFFFFFFu;
+const float LIMB_R = 6371000.0 * 0.99995;   // (sat_near.comp's limbR)
+const uint  EVERYWHERE_BIT = 0x40000000u;   // kGpuEverywhereBit: a mirror that lights the ground, seen or not
+
+void main()
+{
+    if (pc.finish != 0u) {
+        if (gl_GlobalInvocationID.x >= 64u) return;
+        uint n = pc.which == 0u ? atomicAdd(n0, 0u) : atomicAdd(n1, 0u);
+        bool fits = n <= CAP;
+        uint k = n + gl_LocalInvocationIndex;             // the last group's empty places
+        if (fits && k < ((n + 63u) & ~63u)) list[pc.base + k] = 0xFFFFFFFFu;
+        if (gl_LocalInvocationIndex != 0u) return;
+        list[pc.base - 1u] = fits ? 0u : 1u;
+        list[pc.base - 2u] = n;
+        if (pc.which == 0u) made0 = pc.finish; else made1 = pc.finish;
+        return;
+    }
+    uint at = pc.first + gl_GlobalInvocationID.x;
+    if (at >= pc.end) return;
+    uint i = pc.src == ALL ? at : list[pc.src + at];
+    if (i == 0xFFFFFFFFu) return;
+    SatOrbit o = orbits[i];
+    bool keep = i == pc.keep0 || i == pc.keep1 || (o.constIdx & EVERYWHERE_BIT) != 0u ||
+                ((o.constIdx & FORMATION_BIT) != 0u && int(kw[2u * i]) <= pc.deadBefore);   // (it drifts from its place)
+    if (!keep) {
+        float u = o.u0 + o.meanMot * pc.deltaT;
+        u -= TWO_PI * floor(u / TWO_PI);
+        float cR = o.cosRaan, sR = o.sinRaan;
+        if (o.alignTerminator > 0.5) {
+            float r = o.raan + SSO_PREC_RATE * pc.deltaT;
+            r -= TWO_PI * floor(r / TWO_PI);
+            cR = cos(r);
+            sR = sin(r);
+        }
+        float cU = cos(u), sU = sin(u);
+        vec3  p = vec3(cR * cU - sR * sU * o.cosI, sR * cU + cR * sU * o.cosI, sU * o.sinI) * o.R_sat - pc.eye;
+        float room = -(length(p) * pc.slack + pc.metres);
+        keep = dot(p, pc.side[0].xyz) >= room && dot(p, pc.side[1].xyz) >= room &&
+               dot(p, pc.side[2].xyz) >= room && dot(p, pc.side[3].xyz) >= room;
+        if (!keep && pc.side[0].w > 0.0) {
+            vec3  r = pc.side[1].xyz - pc.side[0].xyz, u = pc.side[3].xyz - pc.side[2].xyz;
+            vec3  fw = pc.side[0].xyz + pc.side[1].xyz, fh = pc.side[2].xyz + pc.side[3].xyz;
+            float lr = length(r), lu = length(u), th = pc.side[0].w, tw = th * length(fw) * lu / (lr * length(fh));
+            keep = waterMayShow(p, normalize(pc.eye), pc.side[1].w, r / lr, u / lu, normalize(fw), tw, th, pc.slack, pc.metres);
+        }
+        float d = length(p);
+        if (keep && pc.src == ALL) {
+            // Behind the Earth, by more than eye and satellite will go: the way to it comes that much deeper than the limb.
+            float t = -dot(pc.eye, p) / (d * d), r = LIMB_R - pc.metres;
+            if (t > 0.0 && t < 1.0 && r > 0.0) keep = length(pc.eye + p * t) >= r;
+        }
+        if (keep && pc.far > 0.0 && (o.constIdx & FORMATION_BIT) != 0u && ((o.constIdx >> 8) & 255u) > 1u && ((o.constIdx >> 16) & 255u) != 0u) {
+            float a = length(vec2(o.tumbleAxisX, o.tumbleAxisY));
+            keep = 2.0 * a * max(2.0, sqrt(1.0 + o.tumbleAxisZ * o.tumbleAxisZ)) * pc.far > d - pc.metres;
+        }
+    }
+    if (!keep) return;
+    uint s = pc.which == 0u ? atomicAdd(n0, 1u) : atomicAdd(n1, 1u);
+    if (s < CAP) list[pc.base + s] = i;
+}

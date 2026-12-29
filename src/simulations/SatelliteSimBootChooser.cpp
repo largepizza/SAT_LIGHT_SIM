@@ -13,6 +13,7 @@
 //   updateBootSafetyNet — the first seconds after loading at > 250 ms a frame step one tier down
 #include "../FrameProfile.h"
 #include "SatelliteSim.h"
+#include "../Phone.h"
 #include "../Harness.h"
 #include "../Log.h"
 #include "../Paths.h"
@@ -36,13 +37,13 @@ namespace
         kBootPlanetarium = 1,
         kBootPotato = 2
     };
-    int bootModeOf(int preset, uint32_t mask)
+    int bootModeOf(int preset, uint32_t mask, bool lite = false)
     {
         if (preset == (int)GraphicsPreset::Potato)
             return kBootPotato;
         if (preset == (int)GraphicsPreset::Planetarium)
             return kBootPlanetarium;
-        if (preset == (int)GraphicsPreset::Custom || preset < 0)
+        if ((preset == (int)GraphicsPreset::Custom || preset < 0) && !lite) // (Lite: "Full graphics", though its mask has no clouds' march)
         { // a hand-tuned Custom: whichever sky its knockout mask draws
             if (mask & kBitMinimalSkyB)
                 return kBootPotato;
@@ -57,18 +58,21 @@ namespace
     }
 } // namespace
 
+// (A harness run compiles everything at the start, never waits and keeps the preset it is given; SATLIGHTSIM_WEB_HOLD: as a visitor has it.)
+static bool webAsPlayed() { return !harness::active() || std::getenv("SATLIGHTSIM_WEB_HOLD"); }
+
 #ifdef __EMSCRIPTEN__
 // web/vkwgpu/resources.cpp; web/page/warm.json has the rounds.
 extern "C" void vkwWarm(int rounds, int most);
 extern "C" int vkwPipelinesLeft(int rounds, double *seconds);
+extern "C" void vkwWarmSoon(int rounds);
 #include <emscripten.h>
-EM_JS(void, web_started, (), { Module.vkwStarted = true; });
+EM_JS(void, web_started, (), { Module.vkwStarted = true; Diag.step('the sky is up'); Diag.state('running'); });
 // The rounds each mode waits for: Potato's (every mode's), Planetarium's, the clouds' and the weather's. Nothing waits for
 // the last round: something else stands in for its shaders until they are there.
 constexpr int kWarmPotato = 1, kWarmPlanetarium = 3, kWarmFull = 7, kWarmBehind = 8, kWarmAll = 15;
+constexpr int kWarmPhone = 16; // the clouds' of a phone; the next three bits the other switches' (PhoneKind)
 static int warmOf(int bootMode) { return bootMode == 0 ? kWarmFull : bootMode == 1 ? kWarmPlanetarium : kWarmPotato; }
-// (A harness run compiles everything at the start and never waits; SATLIGHTSIM_WEB_HOLD: as a visitor has it.)
-static bool webAsPlayed() { return !harness::active() || std::getenv("SATLIGHTSIM_WEB_HOLD"); }
 EM_JS(void, web_was_potato, (int is), { try { is ? localStorage.setItem('potato', '1') : localStorage.removeItem('potato'); } catch { /* no storage */ } });
 #endif
 
@@ -93,11 +97,15 @@ void SatelliteSim::peekBootSettings()
         nlohmann::json j;
         f >> j;
         bootPeekHasFile = true;
+        if (phone::active() && j.contains("phone") && j["phone"].is_object())
+            for (const char *k : {"proto_plumes", "proto_clouds", "proto_beams", "proto_weather"})
+                bootPeekSwitches |= j["phone"].value(k, false);
         if (j.contains("display") && j["display"].is_object())
         {
             const auto &d = j["display"];
             bootPeekAsk = d.value("ask_graphics_mode", true);
             bootPeekPreset = d.value("graphics_preset", -1);
+            bootPeekLite = bootPeekPreset == (int)GraphicsPreset::Lite || (bootPeekPreset == (int)GraphicsPreset::Custom && d.value("lite", false));
             bootPeekMask = (uint32_t)d.value("debug_disable_mask", (int64_t)0);
             // The UI theme too, so the chooser and the loading screen already use it (Night red: no
             // bright screen before the sim is up).
@@ -124,13 +132,19 @@ int SatelliteSim::deviceRecommendedBootMode(VulkanContext &ctx) const
 }
 
 // "Full graphics" when the saved preset is a light one (or there is none): the device seed if it is a full
-// tier, else Low (Medium's effects at a 50% render scale) — an integrated GPU's user who asked for clouds.
+// tier, else Lite (a phone's clouds and plumes, a quarter of Low's time) — an integrated GPU's user who asked for clouds.
 GraphicsPreset SatelliteSim::recommendedFullPreset(VulkanContext &ctx) const
 {
     const GraphicsPreset seed = seedGraphicsPresetFromDevice(ctx);
     if (seed == GraphicsPreset::Planetarium || seed == GraphicsPreset::Potato)
-        return GraphicsPreset::Low;
+        return GraphicsPreset::Lite;
     return seed;
+}
+
+// "Full graphics" on the start screen ends on Lite (applyBootChoice): no full tier is saved, and the machine is a weak one.
+bool SatelliteSim::bootChoiceMakesLite(VulkanContext &ctx) const
+{
+    return (!bootPeekHasFile || bootPeekPreset < 0 || bootModeOf(bootPeekPreset, bootPeekMask, bootPeekLite) != kBootFull) && recommendedFullPreset(ctx) == GraphicsPreset::Lite;
 }
 
 bool SatelliteSim::prepareBootChooser(VulkanContext &ctx, BootChooserSpec &spec)
@@ -139,15 +153,19 @@ bool SatelliteSim::prepareBootChooser(VulkanContext &ctx, BootChooserSpec &spec)
     spec.title = tx(Txt::ValChooseAGraphicsMode);
     spec.subtitle = "";
     spec.options = {
-        {tx(Txt::LblFullGraphics), tx(Txt::ValBootFullDesc), false},
+        {tx(phone::active() ? Txt::OptPhFull : Txt::LblFullGraphics), tx(phone::active() ? Txt::PhBootFullDesc : Txt::ValBootFullDesc), false},
         {tx(Txt::OptPlanetarium), tx(Txt::ValBootPlanetariumDesc), false},
-        {tx(Txt::LblPotatoVeryOldHardware), tx(Txt::ValBootPotatoDesc), true},
+        {tx(phone::active() ? Txt::OptPotato : Txt::LblPotatoVeryOldHardware), tx(phone::active() ? Txt::PhBootPotatoDesc : Txt::ValBootPotatoDesc), true},
     };
-    const int rec = deviceRecommendedBootMode(ctx);
+    const int least = phone::active() ? kBootPlanetarium : kBootFull; // (a phone is never sent to Full: its visitor chooses it)
+    const int rec = std::max(deviceRecommendedBootMode(ctx), least);
     spec.recommendedIdx = rec;
     int def = rec;
     if (bootPeekHasFile && bootPeekPreset >= 0) // a returning player: what they ran last time
-        def = bootModeOf(bootPeekPreset, bootPeekMask);
+        def = std::max(bootModeOf(bootPeekPreset, bootPeekMask, bootPeekLite), least);
+    const char *lost = std::getenv("SATLIGHTSIM_PHONE_PROTO_LOST");
+    if (phone::active() && bootPeekSwitches && def == kBootPlanetarium)
+        def = bootPeekCrash || !lost || *lost != '1' ? kBootFull : kBootPlanetarium; // (a crash takes its step just below)
     if (bootPeekCrash)
     { // offer the step down: the last session never reached its clean exit
         def = std::min(def + 1, (int)kBootPotato);
@@ -157,7 +175,7 @@ bool SatelliteSim::prepareBootChooser(VulkanContext &ctx, BootChooserSpec &spec)
 #ifdef __EMSCRIPTEN__
     // The question's time counts: the shaders of the likely answer compile while it is on screen.
     if (webAsPlayed())
-        vkwWarm(warmOf(def), 0);
+        vkwWarm(warmOf(std::max(def, least)), 0);
 #endif
     spec.askAgain = bootPeekAsk;
     return bootPeekAsk || bootPeekCrash;
@@ -166,6 +184,9 @@ bool SatelliteSim::prepareBootChooser(VulkanContext &ctx, BootChooserSpec &spec)
 void SatelliteSim::setBootChoice(int option, bool askAgain)
 {
     bootChoiceMode = std::clamp(option, (int)kBootFull, (int)kBootPotato);
+    bootChoiceFull = phone::active() && bootChoiceMode == kBootFull;
+    if (bootChoiceFull)
+        bootChoiceMode = kBootPlanetarium;
     bootChoiceAsk = askAgain;
 }
 
@@ -177,7 +198,28 @@ void SatelliteSim::applyBootChoice(VulkanContext &ctx, bool crashDetected)
     askGraphicsModeOnStartup = bootChoiceAsk;
     if (crashDetected)
         crashRecoveryMode = true; // still no intro benchmark this launch
-    const int now = bootModeOf((int)graphicsPreset, debugDisableMask);
+    const int now = bootModeOf((int)graphicsPreset, debugDisableMask, liteMode);
+    if (phone::active())
+    {
+        // As a desktop's "Full graphics" keeps a full tier or a Custom: with any switch on already, Full changes nothing.
+        // (A desktop's preset under them, or one dropped with an older file's: Planetarium below the same switches.)
+        if (bootChoiceFull && now != kBootPotato && phoneProtoAny())
+        {
+            if (now == kBootFull)
+                applyGraphicsPreset(GraphicsPreset::Planetarium);
+        }
+        else
+        {
+            const bool given = std::getenv("SATLIGHTSIM_PHONE_PROTO") != nullptr, p = phoneProtoPlumes, c = phoneProtoClouds, b = phoneProtoBeams, w = phoneProtoWeather;
+            phoneSetMode(bootChoiceFull ? kPhoneFull : bootChoiceMode);
+            if (given) // (a test's address: it says which)
+                phoneProtoPlumes = p, phoneProtoClouds = c, phoneProtoBeams = b, phoneProtoWeather = w;
+        }
+        if (bootChoiceFull || bootChoiceMode == kBootPotato)
+            phoneProtoSay_.clear(); // ("back in Planetarium" is not so)
+        Log::line("boot chooser: running " + std::string(phoneProtoAny() && bootChoiceMode != kBootPotato ? "Full (" + phoneProtoOn() + ")" : kGraphicsPresetNames[(int)graphicsPreset]));
+        return;
+    }
     if (bootChoiceMode == kBootPlanetarium && graphicsPreset != GraphicsPreset::Planetarium)
         applyGraphicsPreset(GraphicsPreset::Planetarium);
     else if (bootChoiceMode == kBootPotato && graphicsPreset != GraphicsPreset::Potato)
@@ -185,6 +227,41 @@ void SatelliteSim::applyBootChoice(VulkanContext &ctx, bool crashDetected)
     else if (bootChoiceMode == kBootFull && now != kBootFull)
         applyGraphicsPreset(recommendedFullPreset(ctx)); // a full tier already loaded (or Custom) is kept
     Log::line(std::string("boot chooser: running ") + kGraphicsPresetNames[(int)graphicsPreset]);
+}
+
+int SatelliteSim::phoneModeShown() const
+{
+    if (graphicsPreset == GraphicsPreset::Potato)
+        return kPhonePotato;
+    if (graphicsPreset != GraphicsPreset::Planetarium)
+        return -1;
+    return phoneProtoAll() ? kPhoneFull : phoneProtoAny() ? -1 : kPhonePlanetarium;
+}
+
+void SatelliteSim::phoneSetMode(int mode)
+{
+    const GraphicsPreset p = mode == kPhonePotato ? GraphicsPreset::Potato : GraphicsPreset::Planetarium;
+    if (graphicsPreset != p)
+        applyGraphicsPreset(p);
+    else if (mode == kPhoneFull)
+        phoneRes_.atFloor = false; // (from the lowest picture scale again, as Planetarium starts)
+    phoneProtoPlumes = phoneProtoClouds = phoneProtoBeams = phoneProtoWeather = mode == kPhoneFull;
+    phoneSeaWaves = true;
+}
+
+const char *SatelliteSim::modeName(GraphicsPreset p) const
+{
+    return phone::active() && p == GraphicsPreset::Planetarium && phoneProtoAll() ? tx(Txt::OptPhFull) : kGraphicsPresetNames[(int)p];
+}
+
+// A phone's modes are Full, Planetarium and Potato (web/MOBILE.md, "Three modes"): settings saved with a desktop's start in Planetarium. A Custom is
+// what its mask draws, as everywhere (bootModeOf): with a clouds' march in it, it does not start here either.
+void SatelliteSim::phoneLightModeOnly()
+{
+    if (!phone::active() || !webAsPlayed() || (debugDisableMask & kBitNoCloudsB) == kBitNoCloudsB)
+        return;
+    Log::line(std::string("phone: ") + kGraphicsPresetNames[(int)graphicsPreset] + " was saved, Planetarium instead");
+    applyGraphicsPreset(GraphicsPreset::Planetarium);
 }
 
 // The FULL sat_sky.frag is drawn by: the inline sky (no light-tier bit), the low-res prepass (any tier
@@ -232,7 +309,7 @@ void SatelliteSim::webWarmStart(VulkanContext &ctx)
     webBoot.t0 = steadyNowS();
     vkwWarm(!webAsPlayed() ? kWarmAll
                            : warmOf(bootChoiceMode >= 0   ? bootChoiceMode
-                                    : bootPeekPreset >= 0 ? bootModeOf(bootPeekPreset, bootPeekMask)
+                                    : bootPeekPreset >= 0 ? bootModeOf(bootPeekPreset, bootPeekMask, bootPeekLite)
                                                           : deviceRecommendedBootMode(ctx)), 0);
 }
 
@@ -242,10 +319,11 @@ bool SatelliteSim::bootWait(std::string &line, float &done)
 {
     if (!webAsPlayed())
     {
+        webReturn();
         web_started();
         return false;
     }
-    const int want = warmOf(bootModeOf((int)graphicsPreset, debugDisableMask));
+    const int want = warmOf(bootModeOf((int)graphicsPreset, debugDisableMask, liteMode));
     vkwWarm(want, 0); // (the settings may say otherwise than webWarmStart thought)
     double left = 0.0;
     const int n = vkwPipelinesLeft(want, &left);
@@ -260,23 +338,104 @@ bool SatelliteSim::bootWait(std::string &line, float &done)
     }
     Log::line("web: shaders ready " + std::to_string((int)(t * 1000.0)) + " ms after the start of init");
     webModeReady(want);
+    webReturn();
     web_started();
     return false;
+}
+
+int SatelliteSim::webModeNow() const
+{
+    const int m = webHold.active ? bootModeOf((int)webHold.preset, webHold.mask) : bootModeOf((int)graphicsPreset, debugDisableMask, liteMode);
+    if (phone::active())
+        return m == kBootPlanetarium && phoneProtoAny() ? kBootFull : std::max(m, (int)kBootPlanetarium);
+    return m;
 }
 
 // Every shader of these rounds is there: what nothing waits for is compiled behind the running app.
 void SatelliteSim::webModeReady(int rounds)
 {
+    const bool start = webHold.have == 0;
     webHold.have |= rounds;
     if (rounds != kWarmPotato)
-        vkwWarm(rounds | kWarmBehind, rounds == kWarmFull ? 4 : 2);
+    {
+        static const char *l = std::getenv("SATLIGHTSIM_LATE"); // (0: at once, to compare: ?env=SATLIGHTSIM_LATE%3D0)
+        const bool hold = phone::active() && !(l && *l == '0');
+        vkwWarm(rounds | (hold ? 0 : kWarmBehind), rounds == kWarmFull ? 4 : 2);
+        if (hold && webBoot.late == 0.0)
+            webBoot.late = steadyNowS();
+        if (hold && start && phoneProtoAny())
+            phoneFull_.from = steadyNowS() + 15.0;
+    }
     web_was_potato(rounds == kWarmPotato);
+}
+
+// A phone's models' surroundings are six to ten seconds of compiling (an S22), beside the first frames while the ground
+// arrives. So they begin when it is there, 15 s after the picture at the earliest and 60 s at the latest, and at once
+// when a model is drawn (lit by the plain sky until they are made). What Full adds goes before them (phoneFullTick).
+void SatelliteSim::webLateShaders()
+{
+    if (webBoot.late <= 0.0 || phoneFull_.left > 0)
+        return;
+    const double t = steadyNowS() - webBoot.late;
+    const bool ground = giMissing + giLoading + tsMissing + tsLoading + stMissing + stLoading > 0;
+    if (meshDrawn.empty() && t < 60.0 && (t < 15.0 || ground))
+        return;
+    webBoot.late = -1.0;
+    vkwWarm(kWarmBehind, 2);
+}
+
+// What Full adds, once the mode below it runs: its pipelines are made beside the picture there is, then the effects go on one by one,
+// the clouds first. (All at once they were one frame of 3 s on an S22: nine compiles of 0.5 to 1.7 s, and every shader read in it.)
+// A page that starts with Full saved asks for them 15 s after its picture: no compiling in the first seconds. Chosen later, at once.
+void SatelliteSim::phoneFullTick()
+{
+    PhoneFull &f = phoneFull_;
+    if (!phone::active() || webHold.active)
+        return;
+    const bool on[kPhKinds] = {phoneProtoClouds, phoneProtoPlumes, phoneProtoBeams, phoneProtoWeather};
+    f.wait = std::max(f.wait - 1, 0);
+    if (!phoneProtoAny())
+        f.from = 0.0;
+    const bool ask = steadyNowS() >= f.from;
+    f.left = 0;
+    for (int k = 0; k < kPhKinds; ++k)
+    {
+        const int bit = 1 << k;
+        if (!on[k] || potatoSkyOn())
+        {
+            f.open &= ~bit;
+            continue;
+        }
+        if (!(f.asked & bit) && ask)
+        {
+            f.asked |= bit;
+            vkwWarmSoon(kWarmPhone << k);
+            if (k == kPhPlumes && !phoneProtoClouds) // (the clouds have their own line, phonePages)
+                phoneToast(tx(Txt::PhPlumesLoading), false);
+        }
+        if (f.open & bit)
+            continue;
+        ++f.left;
+        if (f.wait == 0 && (f.asked & bit) && vkwPipelinesLeft(kWarmPhone << k, nullptr) == 0)
+            f.open |= bit, f.wait = 10;
+    }
+}
+
+float SatelliteSim::phoneFullShare(PhoneKind k) const
+{
+    if (!(phoneFull_.asked >> k & 1))
+        return 0.0f;
+    static int most[kPhKinds] = {};
+    const int n = vkwPipelinesLeft(kWarmPhone << k, nullptr);
+    most[k] = std::max(most[k], n);
+    return most[k] ? 1.0f - (float)n / (float)most[k] : 1.0f;
 }
 
 // A mode picked while a lighter one runs (Settings > Display): the lighter one goes on until the last shader is there.
 // Where the device is good for the heavier one they have been compiling, a few at a time, since the lighter one started.
 void SatelliteSim::webHoldMode(VulkanContext &ctx)
 {
+    webLateShaders();
     if ((webHold.have & kWarmFull) == kWarmFull || !webAsPlayed())
         return;
     float *const fields[] = {&renderScale, &cloudCoverage, &cv2MaxIters, &cv2LightSteps, &cv2StepGrowth, &viewSamplesMin,
@@ -285,7 +444,7 @@ void SatelliteSim::webHoldMode(VulkanContext &ctx)
                              &cv2AdaptiveRate, &cv2SparseWhenStill, &cv2FullRes, &cv2CdcMaxRate, &cv2SunVolumeMaxStepS,
                              &cv2DeepLightT, &cv2OpacityStopT, &cv2GodrayReads, &cv2GodrayFroxels, &cv2CdcSkip, &terrainRaster,
                              &terrainDetailStrength, &terrainShadowStrength, &terrainMaterialStrength, &terrainTextureStrength};
-    const int want = webHold.active ? webHold.want : warmOf(bootModeOf((int)graphicsPreset, debugDisableMask));
+    const int want = webHold.active ? webHold.want : warmOf(bootModeOf((int)graphicsPreset, debugDisableMask, liteMode));
     if (!webHold.active)
     {
         if ((want & ~webHold.have) == 0)
@@ -297,7 +456,7 @@ void SatelliteSim::webHoldMode(VulkanContext &ctx)
         }
         vkwWarm(want, 0);
         ensureFullSkyPipelines(ctx);
-        if (skyTaaTilePipes[0] == VK_NULL_HANDLE)
+        if (skyTaaTilePipes[3] == VK_NULL_HANDLE && !phoneSkyOn())
             createSkyTaaTilePipelines(ctx); // (first: the longest compile is one of these)
         if (want == kWarmFull)
         {
@@ -328,7 +487,7 @@ void SatelliteSim::webHoldMode(VulkanContext &ctx)
     if (vkwPipelinesLeft(want, &left) > 0)
     {
         snprintf(graphicsAutoNoticeText, sizeof(graphicsAutoNoticeText), tx(Txt::FmtWebHoldMode),
-                 kGraphicsPresetNames[(int)webHold.preset], secondsShown(left), kGraphicsPresetNames[(int)graphicsPreset]);
+                 modeName(webHold.preset), secondsShown(left), kGraphicsPresetNames[(int)graphicsPreset]);
         graphicsAutoNoticeTimer = std::max(graphicsAutoNoticeTimer, 2.0f);
         return;
     }
@@ -370,7 +529,9 @@ void SatelliteSim::updateBootSafetyNet()
         bootSafetyDone = true;
         return;
     }
-    if (thresholdMs <= 0.0f)
+    // Not on a phone: the tier below Planetarium has no terrain, and both of the first Galaxy S22 visits "in Planetarium"
+    // were this switch to Potato ten frames in. A slow phone keeps what was asked for, at a lower scale (updatePhoneResolution).
+    if (thresholdMs <= 0.0f || (phone::active() && !std::getenv("SATLIGHTSIM_BOOT_SAFETY_MS")))
     {
         bootSafetyDone = true;
         return;
@@ -403,7 +564,7 @@ void SatelliteSim::updateBootSafetyNet()
     Log::line(msg);
     if (median <= thresholdMs || graphicsPreset == GraphicsPreset::Potato)
         return;
-    const GraphicsPreset to = bootModeOf((int)graphicsPreset, debugDisableMask) == kBootFull ? GraphicsPreset::Planetarium
+    const GraphicsPreset to = bootModeOf((int)graphicsPreset, debugDisableMask, liteMode) == kBootFull ? GraphicsPreset::Planetarium
                                                                                              : GraphicsPreset::Potato;
     applyGraphicsPreset(to);
     snprintf(graphicsAutoNoticeText, sizeof(graphicsAutoNoticeText),

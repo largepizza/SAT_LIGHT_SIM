@@ -9,6 +9,7 @@
 #include "SatelliteSim.h"
 #include "../Log.h"
 #include "../Paths.h"
+#include "../Phone.h"
 #include "../VulkanContext.h"
 #include "../UIRenderer.h"
 #include "UIPalette.h"
@@ -1096,7 +1097,8 @@ void SatelliteSim::kesslerInit(VulkanContext &ctx)
                                      kFireBuf, kFireMem, false, "fireballs");
     }
     spaceWeatherSetScriptedStorm(kesslerEnabled, kFuryArriveT, kFuryPeakKp);
-    kesslerRestart(ctx, kUserEvents, -1.0);
+    // (a phone: the world's build, ~1 s of its core, on a thread behind the rest of the start, as after a player's breakup)
+    kesslerRestart(ctx, kUserEvents, -1.0, -1.0, phone::active());
     kInitDone = true;
 }
 
@@ -1125,6 +1127,8 @@ void SatelliteSim::kesslerShutdown()
     kEvents.src = nullptr; // (the view reads the world's log)
     kWorker.reset();
 }
+
+const VkDeviceSize SatelliteSim::kStageBytes = phone::active() ? 2ull << 20 : 16ull << 20;
 
 // The cache written now (harness `kessler savecache`; the prebake). Returns the ms it took, or < 0 (why in `where`).
 double SatelliteSim::kesslerSaveCacheNow(const std::string &copyTo, std::string &where)
@@ -1241,7 +1245,8 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
     // (2026-10-20) Room for the whole pool now, during the load: as a cascade fills it, growing satOrbits (with the 1.4M
     // roster in front of the pool) and kPool meant copying hundreds of MB, 50+ ms frames. Address space only: the
     // pages are touched as the pool fills.
-    if (kesslerEnabled && activeSatCount > 0)
+    // (A phone's program pays for it: memory.grow is real there, 600 MB of it, and killed the tab. It grows in steps.)
+    if (kesslerEnabled && activeSatCount > 0 && !phone::active())
     {
         const size_t cap = kessler::WorldSettings{}.poolCapacity;
         satOrbits.reserve(poolIdx0() + cap);
@@ -1255,6 +1260,7 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
         launchInitBlock(async);
     }
     kPoolGpu = 0;
+    kPoolSpan_ = {INT32_MAX, INT32_MIN};
     kDirtyPool.clear();
     kDirtyPoolHead = 0;
     kDirtyRoster.clear();
@@ -1551,10 +1557,29 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
         kesslerRestartInstall(out);
         return;
     }
+    // On a phone the world (90 MB for the roster's 1.4 million satellites, and a thread) waits until it can matter:
+    // until the storm nothing happens in it, and a player's breakup starts another. While kRestartLater is set there is
+    // no worker, which every reader knows from the time a restart takes; sim time does not hold for it.
+    if (phone::active() && userEvents.empty() && !kesslerWorldNeeded())
+        kRestartLater = std::move(job);
+    else
+        kesslerRestartLaunch(std::move(job));
+}
+
+bool SatelliteSim::kesslerWorldNeeded() const
+{
+    // The worker keeps the world a minute of the warp ahead (kesslerSync), at least two days: four times that and a week.
+    const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    const double ahead = 7.0 * 86400.0 + 240.0 * std::abs((double)kTimeScales[timeScaleIdx]);
+    return std::max(t + ahead, kWantFloor) > kWorldStart;
+}
+
+void SatelliteSim::kesslerRestartLaunch(std::function<RestartOut()> job)
+{
     kRestartReady = false;
     kRestartBusy = true;
     kRestartT0 = std::chrono::steady_clock::now();
-    kRestartThread = std::thread([this, job = std::move(job)]() mutable {
+    kRestartThread = std::thread([this, job = std::move(job)] {
         kRestartOut = job();
         kRestartReady = true;
     });
@@ -1613,6 +1638,7 @@ void SatelliteSim::kesslerRestartInstall(RestartOut &out)
         kHistPrunedUntil = w.secOf(w.frontier);
         kHistPrunedAt = kShownSec = INT32_MIN;
         kPoolGpu = 0;
+        kPoolSpan_ = {INT32_MAX, INT32_MIN};
         kDirtyPool.clear();
         kDirtyPoolHead = 0;
         if (ctx_)
@@ -1633,6 +1659,16 @@ void SatelliteSim::kesslerRestartInstall(RestartOut &out)
 // when it is done. True while one is still running.
 bool SatelliteSim::kesslerRestartPoll(bool wait)
 {
+    if (kRestartLater)
+    {
+        if (wait) // (nobody needed it, and another comes or the app ends)
+            kRestartLater = nullptr;
+        else if (kesslerWorldNeeded())
+        {
+            kLifeHashKey = rosterLifeKey; // (the job reads the table of now)
+            kesslerRestartLaunch(std::exchange(kRestartLater, nullptr));
+        }
+    }
     if (!kRestartBusy)
         return false;
     if (!wait && !kRestartReady.load())
@@ -1974,7 +2010,9 @@ void SatelliteSim::kesslerSyncProcess(int32_t nowSec, double tNow, double budget
                         if (satOrbits.capacity() < poolIdx0() + j + 1)
                         {
                             const size_t cap = std::max<size_t>(
-                                j + 1, j + 1 <= 131072 ? 131072 : (size_t)kessler::WorldSettings{}.poolCapacity);
+                                j + 1, j + 1 <= 131072   ? 131072
+                                       : phone::active() ? std::min<size_t>(2 * (j + 1), kessler::WorldSettings{}.poolCapacity)
+                                                         : (size_t)kessler::WorldSettings{}.poolCapacity);
                             satOrbits.reserve(poolIdx0() + cap);
                             kPool.reserve(cap);
                             kPoolGen.reserve(cap);
@@ -2234,10 +2272,10 @@ void SatelliteSim::kesslerEnsureCapacity(VulkanContext &ctx, size_t records, boo
         const VkDeviceSize slots = visibleCapacity();
         {
             FPROF_SCOPE("kessler.growAlloc");
-            ctx.createBuffer(sizeof(GpuSatVisible) * slots,
-                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            ctx.createBuffer(sizeof(GpuSatVisible) * (VkDeviceSize)visibleRecords(),
+                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satVisibleBuf, satVisibleMem);
-            ctx.createBuffer(sizeof(uint32_t) * slots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            ctx.createBuffer(sizeof(uint32_t) * (slots + phoneNearWords()), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satVisibleIdxBuf, satVisibleIdxMem);
             ctx.createBuffer(4ull * ((VkDeviceSize)kPoolWord0 + 16ull * kPoolCap),
                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
@@ -2268,9 +2306,9 @@ void SatelliteSim::kesslerEnsureCapacity(VulkanContext &ctx, size_t records, boo
     }
     kPoolCap = cap;
     const VkDeviceSize slots = visibleCapacity();
-    ctx.createBuffer(sizeof(GpuSatVisible) * slots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    ctx.createBuffer(sizeof(GpuSatVisible) * (VkDeviceSize)visibleRecords(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satVisibleBuf, satVisibleMem);
-    ctx.createBuffer(sizeof(uint32_t) * slots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    ctx.createBuffer(sizeof(uint32_t) * (slots + phoneNearWords()), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satVisibleIdxBuf, satVisibleIdxMem);
     // Roster words: dead / end seconds (2 per satellite), then the deployment era's born / gone seconds (2 more,
     // rosterLife), then the launch block.
@@ -2296,6 +2334,7 @@ void SatelliteSim::kesslerEnsureCapacity(VulkanContext &ctx, size_t records, boo
 void SatelliteSim::kesslerUploadAllSync(VulkanContext &ctx)
 {
     kPoolGpu = 0;
+    kPoolSpan_ = {INT32_MAX, INT32_MIN};
     kDirtyPool.clear();
     kDirtyPoolHead = 0;
     kDirtyRoster.clear();
@@ -2344,14 +2383,14 @@ void SatelliteSim::kesslerPreallocTick(VulkanContext &ctx, bool force)
     const uint32_t word0 = kPoolWord0;
     VulkanContext *c = &ctx;
     kPreCap = cap;
-    kPreFut = std::async(std::launch::async, [c, cap, slots, word0]() {
+    kPreFut = std::async(std::launch::async, [c, cap, slots, word0, nearW = phoneNearWords(), more = visibleRecords() - visibleCapacity()]() {
         const auto t0 = std::chrono::steady_clock::now();
         KPrealloc p;
         p.cap = cap;
         p.poolWord0 = word0;
-        c->createBuffer(sizeof(GpuSatVisible) * slots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        c->createBuffer(sizeof(GpuSatVisible) * (slots + more), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.vis, p.visM);
-        c->createBuffer(sizeof(uint32_t) * slots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        c->createBuffer(sizeof(uint32_t) * (slots + nearW), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.idx, p.idxM);
         c->createBuffer(4ull * ((VkDeviceSize)word0 + 16ull * cap),
                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -2494,7 +2533,7 @@ void SatelliteSim::kesslerRecordUploads(VkCommandBuffer cmd)
         kDirtyRoster.erase(std::unique(kDirtyRoster.begin(), kDirtyRoster.end()), kDirtyRoster.end());
     }
     size_t takenRoster = 0;
-    const VkDeviceSize rosterBudget = kStageBytes / 4;
+    const VkDeviceSize rosterBudget = kStageBytes / (phone::active() ? 2 : 4); // (1 MB there: Kessler's pool is empty)
     for (size_t k = 0; k < kDirtyRoster.size();)
     {
         size_t e = k + 1;
@@ -2514,6 +2553,7 @@ void SatelliteSim::kesslerRecordUploads(VkCommandBuffer cmd)
             break; // the budget ran out inside this run
     }
     kDirtyRoster.erase(kDirtyRoster.begin(), kDirtyRoster.begin() + (ptrdiff_t)takenRoster);
+    phoneNear_.stale |= takenRoster > 0 && !phone::active();
     kDirtyRosterSorted = kDirtyRoster.size();
     // A record as the GPU reads it, its phases at the CURRENT orbit epoch (as sat_rebake.comp would make them).
     const double T = (double)orbitEpochDay * 86400.0 + orbitEpochSec;
@@ -2560,6 +2600,7 @@ void SatelliteSim::kesslerRecordUploads(VkCommandBuffer cmd)
             if (j >= kPoolGpu)
                 continue;
             const GpuKepOrbit g = gpuRec(j);
+            kPoolSpan_ = {std::min(kPoolSpan_[0], g.bornSec), std::max(kPoolSpan_[1], g.deathSec)};
             memcpy(stage + off, &g, 64);
             toK.push_back({off, 4ull * kPoolWord0 + 64ull * j, 64});
             off += 64;
@@ -2590,6 +2631,7 @@ void SatelliteSim::kesslerRecordUploads(VkCommandBuffer cmd)
         for (size_t k = 0; k < n; ++k)
         {
             const GpuKepOrbit g = gpuRec(kPoolGpu + (uint32_t)k);
+            kPoolSpan_ = {std::min(kPoolSpan_[0], g.bornSec), std::max(kPoolSpan_[1], g.deathSec)};
             memcpy(stage + off + 64 * k, &g, 64);
         }
         off += 64 * n;
@@ -2625,6 +2667,8 @@ bool SatelliteSim::kesslerUserEvent(uint8_t kind, uint32_t satA, uint32_t satB, 
             *why = m;
         return false;
     };
+    if (phone::active())
+        return no("satellites cannot be broken up on a phone");
     if (!ctx_ || activeSatCount == 0)
         return no("the simulation is not ready");
     auto isLaunchObj = [&](uint32_t s) { return s >= activeSatCount && s < poolIdx0(); };
@@ -4950,7 +4994,7 @@ void SatelliteSim::kesslerCreateFireballPass(VulkanContext &ctx)
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pcr;
     vkCreatePipelineLayout(ctx.device, &pli, nullptr, &kFirePipeLayout);
-    VkShaderModule mod = ctx.loadShader("shaders/kessler_fireballs.comp.spv");
+    VkShaderModule mod = ctx.loadShader(phone::active() ? "shaders/kessler_fireballs_phone.comp.spv" : "shaders/kessler_fireballs.comp.spv");
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
     ci.layout = kFirePipeLayout;
@@ -5062,7 +5106,7 @@ bool SatelliteSim::kesslerGoToNextReentry(std::string &msg, bool watch)
     const glm::dvec3 rn = glm::normalize(rel);
     aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                   (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, up), -1.0, 1.0))));
-    camera.fovYDeg = watch ? 35.0f : 80.0f;
+    camera.fovYDeg = viewFov(watch ? 35.0f : 80.0f);
     updatePositions(t0);
     char b[200];
     if (watch)
@@ -5318,7 +5362,7 @@ nlohmann::json SatelliteSim::kesslerMemJson()
 }
 
 
-nlohmann::json SatelliteSim::kesslerStateJsonImpl(bool full) const
+SAT_SELDOM nlohmann::json SatelliteSim::kesslerStateJsonImpl(bool full) const
 {
     nlohmann::json j;
     j["enabled"] = kesslerEnabled;
@@ -5901,12 +5945,13 @@ void SatelliteSim::buildKesslerBanner(UIRenderer &ui)
         return;
     snprintf(kBannerBuf, sizeof(kBannerBuf), "%s", s.c_str());
     Clay_String str{false, (int32_t)strlen(kBannerBuf), kBannerBuf};
-    CLAY(CLAY_ID("KesslerBanner"), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
+    const float maxW = phone::active() ? (float)ctx_->swapExtent.width / UIRenderer::layoutScale() - 24.0f : 0.0f; // (0: any)
+    CLAY(CLAY_ID("KesslerBanner"), {.layout = {.sizing = {CLAY_SIZING_FIT(0, maxW), CLAY_SIZING_FIT(0)},
                                                .padding = {14, 14, 8, 8},
                                                .childAlignment = {.x = CLAY_ALIGN_X_CENTER}},
                                     .backgroundColor = Pal::toastInfo,
                                     .cornerRadius = CLAY_CORNER_RADIUS(6),
-                                    .floating = {.offset = {0, 60},
+                                    .floating = {.offset = {0, 60 + phoneTopInset()},
                                                  .zIndex = 24,
                                                  .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_TOP,
                                                                   .parent = CLAY_ATTACH_POINT_CENTER_TOP},

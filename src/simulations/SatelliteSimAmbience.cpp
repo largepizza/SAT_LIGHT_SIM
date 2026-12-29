@@ -724,6 +724,8 @@ void SatelliteSim::computeAmbienceContext(float dt)
                     sum += map[j * 32 + i];
             raw = std::isfinite(sum) ? std::clamp(sum / 36.0f, 0.0f, 1.0f) * liquid : 0.0f;
         }
+        if (phoneClouds_.made) // (a phone: from its own clouds and storms, SatelliteSimPhoneRain.cpp)
+            raw = phoneRain_.rate * liquid;
         ambRainEased += (raw - ambRainEased) * (dt > 0.0f ? 1.0f - expf(-dt / 2.0f) : 1.0f);
         a.set(ambD_.rain, ambRainEased);
 

@@ -62,7 +62,7 @@ public:
     void clearTracks();
     void startMusic();       // begin from track 0
     void stopMusic();
-    void playTrack(int idx); // jump to a track now (no gap)
+    void playTrack(int idx, bool cued = false); // jump to a track now (no gap). cued: something is timed to it (the intro): a browser waits for the file
     void nextTrack();
     void endTrack();         // end the current track now, as if it had played out: the gap starts
     void prevTrack();        // restarts the current track if more than 3 s in, else the previous one
@@ -86,6 +86,7 @@ public:
 
     // ── UI sound effects (fire-and-forget, very short) ───────────────────────
     void playSfx(const std::string& path);
+    void keepSfx(const std::string& path); // at load: playSfx then has it in memory
 
     // ── Volume controls (0.0 – 1.0) ──────────────────────────────────────────
     // master  : overall output gain applied to both music and sfx
@@ -195,6 +196,7 @@ private:
     ma_engine*      engine_     = nullptr;
     ma_sound_group* musicGroup_ = nullptr;  // music sub-mix node
     ma_sound_group* sfxGroup_   = nullptr;  // SFX  sub-mix node
+    std::vector<ma_sound*> keptSfx_;        // keepSfx: never played, they hold the decoded files
     ma_sound_group* ambienceGroup_ = nullptr;
     ma_sound*       music_      = nullptr;  // currently streaming track
     ma_sound*       upwell_     = nullptr;  // its upwell stem, sample-locked to it (or null)
@@ -215,6 +217,15 @@ private:
     float gapLeft_     = 0.0f;
     bool initialized_= false;
     bool offline_    = false;
+#ifdef __EMSCRIPTEN__
+    bool webOut_ = false;       // the page's sound goes out through WebSound.h, not a miniaudio device
+    struct Loaded { ma_sound* music = nullptr; ma_sound* upwell = nullptr; };
+    std::shared_ptr<std::future<Loaded>> trackLoading_;                // the track asked for last, being fetched and opened
+    std::vector<std::shared_ptr<std::future<Loaded>>> trackDropped_;   // ones skipped before they were there
+    void dropLoading();
+    bool adoptTrack(bool wait = false); // false: a track is still on its way
+#endif
+    bool loopsDecoded() const;  // the ambience's loops whole in memory, not streamed
     bool musicDecoded_ = false; // offline: music loaded fully decoded (see loadTrack)
 
     float masterVol_ = 0.4f;

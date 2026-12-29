@@ -166,6 +166,7 @@ void sampleOctQuad(uint wordOff, uint res, uint fmt, bool fullSph, vec3 normalT,
     w = vec4((1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy);
 }
 
+
 // Inverted-loop hoisted ray test: poses each candidate occluder ONCE for the lobe, then tests
 // all still-live samples (clearing blocked bits in liveO / liveS). Supports Tier 2 progressive
 // 2-stage 4-sample LOD when lodMode > 0 (1 = 2-stage early-out, 2 = 4-sample cap).

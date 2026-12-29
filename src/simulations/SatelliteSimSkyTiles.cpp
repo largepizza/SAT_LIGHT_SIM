@@ -9,6 +9,7 @@
 //      Morton scanline texture-cache locality across all 3 buckets.
 
 #include "SatelliteSim.h"
+#include "../Phone.h"
 #include "FrameProfile.h"
 #include "Log.h"
 
@@ -19,6 +20,23 @@
 #include <stdexcept>
 #include <thread>
 #include <vector>
+
+#ifdef __EMSCRIPTEN__
+extern "C" int vkwReady(VkPipeline p); // web/vkwgpu/resources.cpp: made? starts it when nobody has
+#endif
+
+// The buckets this device draws: a phone's coast, sea and land are one, the mixed one (SATLIGHTSIM_SKY_TILES_ALL=1: all
+// four there too, each 5 to 20 s more to compile; to measure on a phone, against the default and SATLIGHTSIM_NO_SKY_TILES=1).
+static bool skyBucketUsed(uint32_t i)
+{
+#ifdef __EMSCRIPTEN__
+    static const bool all = std::getenv("SATLIGHTSIM_SKY_TILES_ALL") != nullptr;
+    return !phone::active() || i == 0u || i == 3u || all;
+#else
+    (void)i;
+    return true;
+#endif
+}
 
 static std::string skyTilePipeStats(VulkanContext &ctx, VkPipeline p)
 {
@@ -62,10 +80,27 @@ static std::string skyTilePipeStats(VulkanContext &ctx, VkPipeline p)
 
 bool SatelliteSim::skyTilesEnabled() const
 {
+    if (phoneSkyOn())
+        return false; // (one small shader for every pixel)
     static const bool envDisabled = []() {
         const char *e = std::getenv("SATLIGHTSIM_NO_SKY_TILES");
         return e && e[0] != '\0' && e[0] != '0';
     }();
+#ifdef __EMSCRIPTEN__
+    // A phone has two of them: the open sky's shader, a third of the big one, joins once the browser has made it (its
+    // compiler takes 25 s for the big one). A desktop's card gains nothing from it at that scale (RTX 3070 Ti); a phone's
+    // may: the registers a shader needs decide how many pixels run at once.
+    if (phone::active())
+    {
+        if (envDisabled || !skyNc_)
+            return false;
+        for (uint32_t i = kSkyTileBuckets; i-- > 0;) // (one after the other, the big one first)
+            if (skyBucketUsed(i) && !vkwReady(skyTaaTilePipes[i]))
+                return false;
+        if (!vkwReady(skyTaaStampPipe) || !vkwReady(skyTileClassifyPipeline))
+            return false;
+    }
+#endif
     if (envDisabled || fullSkyDeferred || skyTileClassifyPipeline == VK_NULL_HANDLE ||
         skyTaaStencilView == VK_NULL_HANDLE)
         return false;
@@ -219,15 +254,15 @@ void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
         return;
 
     const std::array<const char *, kSkyTileBuckets> fragPaths = {
-        "shaders/sat_sky_taa_only.frag.spv",
-        "shaders/sat_sky_taa_ocean.frag.spv",
-        "shaders/sat_sky_taa_terrain_clip.frag.spv",
+        skyNc_ ? "shaders/sat_sky_taa_nc_only.frag.spv" : "shaders/sat_sky_taa_only.frag.spv",
+        skyNc_ ? "shaders/sat_sky_taa_nc_ocean.frag.spv" : "shaders/sat_sky_taa_ocean.frag.spv",
+        skyNc_ ? "shaders/sat_sky_taa_nc_terrain_clip.frag.spv" : "shaders/sat_sky_taa_terrain_clip.frag.spv",
 #ifdef __EMSCRIPTEN__
         // The browser compiles each of the two for 40 s: the one that can also do without the aerial-perspective volume
         // draws the mixed tiles, and whole frames where there is none (recordSkyTaa).
-        "shaders/sat_sky_taa_clip.frag.spv",
+        skyNc_ ? "shaders/sat_sky_taa_nc_clip.frag.spv" : "shaders/sat_sky_taa_clip.frag.spv",
 #else
-        "shaders/sat_sky_taa_mixed_clip.frag.spv",
+        skyNc_ ? "shaders/sat_sky_taa_nc_mixed_clip.frag.spv" : "shaders/sat_sky_taa_mixed_clip.frag.spv",
 #endif
     };
 
@@ -235,7 +270,8 @@ void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
     VkShaderModule fsVert = ctx.loadShader("shaders/sat_sky.vert.spv");
     std::array<VkShaderModule, kSkyTileBuckets> frags{};
     for (uint32_t i = 0; i < kSkyTileBuckets; ++i)
-        frags[i] = ctx.loadShader(fragPaths[i]);
+        if (skyBucketUsed(i))
+            frags[i] = ctx.loadShader(fragPaths[i]);
 
     const bool wantStats = ctx.pipelineStatsSupported &&
                            (ctx.capturePipelineStats ||
@@ -310,6 +346,8 @@ void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
     std::array<std::thread, kSkyTileBuckets> workers;
     for (uint32_t i = 0; i < kSkyTileBuckets; ++i)
     {
+        if (!skyBucketUsed(i))
+            continue;
         workers[i] = std::thread([&, i]() {
             VkPipelineShaderStageCreateInfo stages[2] = {};
             stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
@@ -380,13 +418,15 @@ void SatelliteSim::createSkyTaaTilePipelines(VulkanContext &ctx)
             results[i] = vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &skyTaaTilePipes[i]);
         });
     }
-    for (auto &th : workers)
-        th.join();
+    for (auto &w : workers)
+        if (w.joinable())
+            w.join();
 
     vkDestroyShaderModule(ctx.device, stampVert, nullptr);
     vkDestroyShaderModule(ctx.device, fsVert, nullptr);
-    for (uint32_t i = 0; i < kSkyTileBuckets; ++i)
-        vkDestroyShaderModule(ctx.device, frags[i], nullptr);
+    for (VkShaderModule f : frags)
+        if (f)
+            vkDestroyShaderModule(ctx.device, f, nullptr);
 
     if (stampRes != VK_SUCCESS)
     {
@@ -469,8 +509,8 @@ void SatelliteSim::recordSkyTileClassify(VkCommandBuffer cmd, VulkanContext & /*
                          0, 0, nullptr, 1, &b0, 0, nullptr);
 
     struct ClassifyPC {
-        uint32_t targetW, targetH, tilesX, tilesY, tileStride, pad0, pad1, pad2;
-    } cpc = {targetExt.width, targetExt.height, tilesX, tilesY, kSkyTileStride, 0u, 0u, 0u};
+        uint32_t targetW, targetH, tilesX, tilesY, tileStride, skyOrMixed, pad1, pad2;
+    } cpc = {targetExt.width, targetExt.height, tilesX, tilesY, kSkyTileStride, skyBucketUsed(1u) ? 0u : 1u, 0u, 0u};
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyTileClassifyPipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyTileClassifyPipeLayout,
@@ -513,6 +553,8 @@ void SatelliteSim::recordSkyTaaTiledDraw(VkCommandBuffer cmd, const SatDrawPC &p
                        0, sizeof(pc), &pc);
     for (uint32_t b = 0; b < kSkyTileBuckets; ++b)
     {
+        if (!skyBucketUsed(b))
+            continue;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyTaaTilePipes[b]);
         vkCmdDrawIndirect(cmd, skyTileBuf, (VkDeviceSize)(48u + b * 16u), 1u, 16u);
     }

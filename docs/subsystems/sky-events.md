@@ -319,7 +319,9 @@ SatelliteSimSkyEvents.cpp). Settings `meteors.enabled` (on), `meteors.rate` (1, 
   shows as before (issue 20261028_191529). Measured (RTX 3070 Ti, 1600x900, the report's place -10 148 2037-07-29 and the
   Perseid Watch, on / off interleaved, Kessler off so time runs): meteors' CPU 0.05 ms (1x), 0.2 (1 min/s), 0.55 (5 min/s),
   2.7-3.9 ms at 1 h/s (~300k draws, 6-10k candidates; generation 2.2-2.8, ranking 0.4-0.6 on the pool), frame time and GPU
-  within noise. `generate()` builds its cell list once per call and `meteorsFill` asks runs of up to 16 consecutive bins
+  within noise. The cell list is made once per band and kept while the bin cache's eye holds (`cellsInReach`, `meteorCells_`; a caller without one gets
+  it made in the call), a cell's draw is tested against the bin's largest possible rate before its radiant's height is worked out (the same meteors
+  bit for bit, 4.2 to 0.8 ms in a browser at 60 km and 1 h/s, 2026-12-26), and `meteorsFill` asks runs of up to 16 consecutive bins
   per call (`Meteor::bin` splits them back); a sporadic meteor's source longitude is its bin's (`meteors count` at the
   report's place unchanged: 906 / h). Videos: `screenshots/meteorwarp/` (rep_1h, rep_5m, rep_1m, per_1h, per_5m, stacks). **Train duration** `meteors.train_duration` (0.3,
   x the decay time, no UI; 1 = the old): drawn to 4 decay times (was 5 at x1: a -12 Taurid's train ~270 s; now ~65 s).

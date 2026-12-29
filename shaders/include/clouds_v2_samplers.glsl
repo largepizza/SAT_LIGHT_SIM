@@ -3,7 +3,9 @@
 layout(set = 0, binding = CV2_WEATHER_BINDING) uniform samplerCube cv2WeatherTex;
 // The cube's finest level is 2048 (~5 km, 2026-10-25); every other read names the LOGICAL mip of the 1024 cube it was
 // written against (1 = ~20 km ... ), which is one level up. Only cv2WeatherSmooth's own fine read uses the 2048 level.
+#ifndef CV2_WX_LOD
 #define CV2_WX_LOD(l) ((l) + 1.0)
+#endif
 layout(set = 0, binding = CV2_SHAPE_BINDING)   uniform sampler3D   cv2ShapeTex;
 layout(set = 0, binding = CV2_MESO_BINDING)    uniform sampler3D   cv2MesoTex;
 #ifdef CV2_DETAIL_BINDING

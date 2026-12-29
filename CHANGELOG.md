@@ -4,6 +4,66 @@
 
 ### Added
 
+- **Lite, a new graphics preset between Planetarium and Low**: clouds, thunderstorms, rain, rocket plumes and mirror beams drawn the light way
+  the phone version draws them, in a quarter to half of Low's time. Weak graphics cards that ask for full graphics start with it.
+- **Planetarium is faster**: its sky no longer carries the clouds' code (3 to 15 % of the frame).
+- **Planetarium's mirror beams reach the ground**: they faded out on the way down.
+- **A full Moon shows its seas**: at night it was an even white disc. Its light on the land, the clouds and the sea is the same.
+- **No rings in dark skies**: the screen's 256 steps no longer show as bands around the horizon's glow (below 100% render scale, and in Potato).
+- **Faster near the ground**: only the satellites that can stand above your horizon are worked out, and on Low every second frame while you stand still.
+- **Faster under many glints**: a glare is drawn only as far as it adds light, and a comet's tail costs nothing while it is out of the picture.
+- **Go to lands gently on any computer**: the last hundred kilometres to a satellite ease out instead of passing in a few frames, and one below
+  the horizon is reached without a swing round it at the end.
+- **Phones: real waves on the sea** (Planetarium and Full): the desktop's waves, displaced near the eye, in the colour of the desktop's
+  sea, with the Sun's glitter on their faces. Lakes and sheltered water are calmer.
+- **Phones: satellites are mirrored in water only**: they stood on the paving of some quays, and were missing from the middle of
+  narrow bays (San Francisco).
+- **Satellites, stars and planets mirrored in water stand still**: their glints twinkle in place on the waves and stretch smoothly into a
+  broken column toward the horizon. They used to swing up and down the column.
+- **The line between day and night is smooth from high orbit** on a phone and in Potato: it had saw teeth as large as a country.
+- **A phone's own interface** (browser): the sky has the whole screen, with a slim time bar and a menu button that fade away.
+  One sheet slides up for places, time, view, constellations and the selected satellite; Settings, Missions and the other
+  windows open full screen with a back button. A stick and climb buttons for flying, shown when you want them. Portrait and
+  landscape.
+- **Touch and tilt controls** (browser on a phone): drag to look, pinch to zoom, two fingers to fly, tap a satellite to select
+  it (tap again for the one behind it), hold for details or the name of a place, tap twice for the usual zoom. Beside a satellite
+  a drag goes round it and a pinch changes the distance. The gyroscope button turns the screen into a window on the sky: hold the
+  phone up and it shows what is there. Back closes what is open.
+- **Go to with the gyroscope on** (a phone): the view flies to the satellite and rides beside it, and keeps looking where you hold the
+  phone. The satellite is in the middle of the picture when you arrive; turn the phone and you look around from there.
+- **Less memory on a phone** in every mode, with the same picture. A mode chosen while the connection is away waits for it, with a note on
+  the screen; it stopped the app before.
+- **Browser: no short memory peak after the start**: the browser needed about 110 MB more for a moment some 16 s after the first picture.
+- **Choosing Full on a phone no longer stops the picture**: what it adds is prepared while the old picture runs, then the clouds come on, and the plumes and beams after them.
+- **The browser version waits for its connection** instead of starting without a map, and when the browser takes the graphics away from a page in
+  the background it starts again by itself, at the same place and time. So it does once when a phone's graphics stop.
+- **Faster beside a satellite and in orbit on a phone**: only the satellites that can come into the picture are worked out. None is left out.
+- **Satellite models take a third of the time to light on a phone**, with the same shapes, edges and shadows.
+- **Solar parks and the mirrors' light on the ground on a phone** (Planetarium): the Reflect Orbital sites have their panels, up close and
+  from afar, and the ground under the beams is lit. The beams end on the ground and also show from the air and from orbit.
+- **What a mirror satellite reflects costs a phone far less in most views**, and goes to its graphics chip in short pieces.
+- **A phone that has become warm keeps its pace better**: it draws the aurora's changes less often and lets the satellites' places rest where that does
+  not show, and does less from the start while the view stands still.
+- **Faster nights by the sea on a phone**: only the satellites in the picture, or in its water, are worked out.
+- **Music and ambience without stutter in the browser**, on a phone too: they no longer wait for the picture. They stop while the page is hidden and go
+  on where they were.
+- **Street lamps in rows**: close over a city the lights stand along its streets as lamps do, evenly and in turn on either side, white on the
+  main roads and amber in some of the blocks between them, fewer on side streets, in place of dots scattered over the road. "Street lamps in rows" under
+  Settings > Display.
+- **Cars at night**: headlights and tail lights on the real streets round you, more on motorways than in side streets, more in the evening rush than at
+  3 am, on the left where they drive on the left. They follow the simulated time; at 60x and faster they become an even stream of light. "Cars at night",
+  same place. They drive smoothly, round bends too, with no jerks in their lights.
+- **Steadier first moments on a phone**: what the ground and the first satellite need is made ready on the loading screen, and coming
+  up to a satellite or jumping to a place no longer hands the graphics chip one long piece of work.
+- **Full graphics on a phone**: a third mode above Planetarium, on the start screen and in Settings > Display, with volumetric clouds, thunderstorms,
+  launch plumes and light beams. Each also has its own switch under the preset. The clouds and storms are a computer's, at the same place and
+  time. If the graphics stop, the app comes back in Planetarium.
+- **On a phone there is no Kessler event and no photo mode**: both need more than a phone has. Every constellation stays, whole. Potato
+  draws its plain ground and no longer loads satellite pictures and terrain it does not show.
+- **Watch keeps its zoom on an upright phone**: an eclipse, a comet or a meeting in the sky no longer opened out to a white picture.
+- **Rain falls on you on a phone** (in Full): streaks at the eye, snow in the cold, the sound of
+  rain and gusts as hard as it rains there, and thunder that comes later the farther the flash was. Dry and quiet away from it.
+- **Twilight launches can be watched on a phone**, from beside the pad. Weather is in a phone's menu while its thunderstorms are on.
 - **Photo mode makes videos**: a Video group in the photo mode window writes an MP4 straight from the sensor. Star and
   satellite trails that grow as they play (or fade behind like a comet's tail), time-lapses of long exposures, and real-time
   or slow-motion video, also of the app's own view as a monochrome tracking camera would film it. Exposure and brightness
@@ -26,11 +86,25 @@
   orbit, and no longer spill onto the mountains beside a city; by day the roads run where they really do. "Real streets, streamed"
   in Settings > Terrain. Map data (c) OpenStreetMap contributors, from OpenFreeMap.
 
+- **Drawn for a phone's screen** (the browser): stars, satellites, glare and orbit lines are as large to the eye as on a monitor, the ground's
+  resolution follows what the phone can hold at 30 frames a second, turning the phone keeps the size of everything, and a view nobody
+  moves is drawn less often to stay cool. "Point scale (0 = by screen)" in Settings > Photometry sets the first by hand.
+- **Planetarium on a phone shows the land** (the browser): the streamed terrain, satellite pictures, streets, city lights and sea
+  under the right sky, from a small shader made for phones, in a tenth of the time the desktop's took there.
+- **A quicker, steadier phone** (the browser): less work between two pictures, a shorter start, and every step of it named on the screen.
+
 ### Changed
 
+- **Clouds have dark undersides**: the picture is exposed a little darker with more room for highlights, and clouds are denser. White tops stay white and
+  the sky is a deeper blue. (Defaults: density 1.0, auto exposure target 0.40, AgX range 1.4; your own saved settings are kept.)
+- **Sunsets and the day's edge from orbit no longer wash out**: the auto exposure steps down when more than about 1% of the picture would be
+  pure white. City lights, stars, flames and satellites do not count, and other views look as before.
 - **Planetarium has the real ground**: it is now the Low preset without the clouds, with streamed terrain and satellite imagery,
   cities on their streets, waves, the aurora, the Milky Way and reflector beams, where it used to be a flat map. Low adds the clouds,
-  the weather and the rocket plumes. It costs up to 0.9 ms more a frame on an RTX 3070 Ti (2.3-3.7 ms -> 3.0-3.9). Potato is unchanged.
+  the weather and the rocket plumes. It costs up to 0.9 ms more a frame on an RTX 3070 Ti (2.3-3.7 ms -> 3.0-3.9).
+- **Potato has the colours of the other modes**: its sky, haze, sea and daylight now follow the full atmosphere for every time and
+  place, twilight and orbit included, at the lowest cost of all modes. Its clouds glow towards a low Sun and in moonlight as theirs do,
+  and stand where their low clouds are: a clear night is clear in Potato too.
 - **New default look**: a fainter, finer Milky Way, slower and finer star shimmer, softer rocket plumes, clouds and exposure
   as tuned over the last weeks. Settings you changed yourself stay.
 - **Starship flies safe corridors on a steady schedule**: each day's launches are planned together, so rockets leave one
@@ -48,6 +122,12 @@
 
 ### Fixed
 
+- **The Moon on a phone shows its real face**, the right way up for your place and time, with a sharp edge, craters along the shadow line and lunar
+  eclipses. The whole map, far side included, was pressed into the disc, and the edge was blurred. Zoomed in on it, the shimmer of the air costs a phone far less.
+- **City streets arrive at once** (Windows and the browser): after a start, and near coasts, deserts and ice, a city could stay without its
+  streets for up to a minute, because empty map tiles were taken for a server that refuses. On Windows
+  the satellite pictures of the ground stopped loading there for the same reason. After a real failure the app asks again
+  after a few seconds.
 - **The sea reflects the clouds over it again**: under a grey sky the water is grey, not deep blue. This and Low's cheaper
   cloud rate had been off since v1.2.6.
 - **Track holds a satellite still when you zoom in**: the aim was one frame behind the satellite, so at a narrow field of

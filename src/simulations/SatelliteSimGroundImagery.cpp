@@ -33,11 +33,15 @@ constexpr int kTile = 256, kMips = 5;
 constexpr int kInFlight = 12;
 constexpr int kUploadsPerFrame = 6;
 constexpr float kGiGamma[3] = {0.73f, 0.78f, 1.0f};
-constexpr int kGiIdBase = 1 << 30;
+constexpr int kGiIdBase = 1 << 30, kGiSerials = 1 << 19;
 int wrap(int a, int n) { return ((a % n) + n) % n; }
 
-// BC7 mode 6 (one line through the block's colours, 16 steps, 7 + 1 bit ends), opaque.
-void bc7Block(const uint8_t *px, uint8_t *out)   // 16 x RGB
+// The line through a block's 16 colours: mean + ax * t, t from lo to hi.
+struct BlockLine
+{
+    float mean[3], ax[3], lo, hi;
+};
+BlockLine blockLine(const uint8_t *px)   // 16 x RGB
 {
     float mean[3] = {}, cov[6] = {};
     for (int i = 0; i < 16; ++i)
@@ -65,11 +69,18 @@ void bc7Block(const uint8_t *px, uint8_t *out)   // 16 x RGB
         pr[i] = ((px[3 * i] - mean[0]) * ax[0] + (px[3 * i + 1] - mean[1]) * ax[1] + (px[3 * i + 2] - mean[2]) * ax[2]) * il;
         lo = std::min(lo, pr[i]), hi = std::max(hi, pr[i]);
     }
+    return {{mean[0], mean[1], mean[2]}, {ax[0] * il, ax[1] * il, ax[2] * il}, lo, hi};
+}
+
+// BC7 mode 6 (one line through the block's colours, 16 steps, 7 + 1 bit ends), opaque.
+void bc7Block(const uint8_t *px, uint8_t *out)   // 16 x RGB
+{
+    const BlockLine l = blockLine(px);
     int e0[3], e1[3];   // 7 bits; the shared low bit of both ends is 1 (alpha 255 needs it)
     for (int c = 0; c < 3; ++c)
     {
-        e0[c] = std::clamp((int)std::lround((mean[c] + ax[c] * il * lo - 1.0f) * 0.5f), 0, 127);
-        e1[c] = std::clamp((int)std::lround((mean[c] + ax[c] * il * hi - 1.0f) * 0.5f), 0, 127);
+        e0[c] = std::clamp((int)std::lround((l.mean[c] + l.ax[c] * l.lo - 1.0f) * 0.5f), 0, 127);
+        e1[c] = std::clamp((int)std::lround((l.mean[c] + l.ax[c] * l.hi - 1.0f) * 0.5f), 0, 127);
     }
     int idx[16];
     float d[3], dd = 0.0f;
@@ -105,6 +116,43 @@ void bc7Block(const uint8_t *px, uint8_t *out)   // 16 x RGB
         put((uint32_t)idx[i], 4);
     std::memcpy(out, w, 16);
 }
+
+// ASTC 4x4: one line, 8 steps, 8 bit ends (block mode 0x53, the RGB direct ends), opaque: a phone without BC.
+void astcBlock(const uint8_t *px, uint8_t *out)   // 16 x RGB
+{
+    const BlockLine l = blockLine(px);
+    int e0[3], e1[3];
+    for (int c = 0; c < 3; ++c)
+    {
+        e0[c] = std::clamp((int)std::lround(l.mean[c] + l.ax[c] * l.lo), 0, 255);
+        e1[c] = std::clamp((int)std::lround(l.mean[c] + l.ax[c] * l.hi), 0, 255);
+    }
+    if (e1[0] + e1[1] + e1[2] < e0[0] + e0[1] + e0[2])   // (the other order means another kind of ends)
+        std::swap(e0, e1);
+    float d[3], dd = 0.0f;
+    for (int c = 0; c < 3; ++c)
+        d[c] = (float)(e1[c] - e0[c]), dd += d[c] * d[c];
+    uint64_t w[2] = {0x53ull | (8ull << 13), 0};   // mode, one partition, ends of kind 8
+    for (int c = 0, at = 17; c < 3; ++c)
+        for (int v : {e0[c], e1[c]})
+        {
+            w[at >> 6] |= (uint64_t)v << (at & 63);
+            if ((at & 63) > 56)
+                w[1] |= (uint64_t)v >> (64 - (at & 63));
+            at += 8;
+        }
+    for (int i = 0; i < 16; ++i)   // the steps, 3 bits each, from the block's last bit down
+    {
+        float t = 0.0f;
+        for (int c = 0; c < 3; ++c)
+            t += ((float)px[3 * i + c] - (float)e0[c]) * d[c];
+        const int s = dd > 0.0f ? std::clamp((int)(t / dd * 7.0f + 0.5f), 0, 7) : 0;
+        for (int b = 0; b < 3; ++b)
+            if (s >> b & 1)
+                w[1] |= 1ull << (63 - (3 * i + b));
+    }
+    std::memcpy(out, w, 16);
+}
 }
 
 double SatelliteSim::giPixelsPerRad(int k) const { return (double)kTile * std::exp2((double)(kGiZoomMax - k)) / kTwoPi; }
@@ -113,9 +161,10 @@ void SatelliteSim::createGroundImagery(VulkanContext &ctx)
 {
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.imageType = VK_IMAGE_TYPE_2D;
-    ci.format = ctx.bcCompressionSupported ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_R8G8B8A8_SRGB;
-    ci.extent = {(uint32_t)(kGiTiles * kTile), (uint32_t)(kGiTiles * kTile), 1};
-    ci.mipLevels = kMips;
+    ci.format = ctx.bcCompressionSupported ? VK_FORMAT_BC7_SRGB_BLOCK : ctx.astcCompressionSupported ? VK_FORMAT_ASTC_4x4_SRGB_BLOCK : VK_FORMAT_R8G8B8A8_SRGB;
+    const uint32_t side = tcGroundHeld_ ? kGiTiles * kTile : 4;   // (a block)
+    ci.extent = {side, side, 1};
+    ci.mipLevels = tcGroundHeld_ ? kMips : 1;
     ci.arrayLayers = kGiZooms;
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -123,12 +172,13 @@ void SatelliteSim::createGroundImagery(VulkanContext &ctx)
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     ctx.createImageEx(ci, giImg, giMem);
-    giBc7 = ctx.bcCompressionSupported;
+    giAstc = !ctx.bcCompressionSupported && ctx.astcCompressionSupported;
+    giBlocks = ctx.bcCompressionSupported || giAstc;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = giImg;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     vi.format = ci.format;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, kMips, 0, (uint32_t)kGiZooms};
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, ci.mipLevels, 0, (uint32_t)kGiZooms};
     vkCreateImageView(ctx.device, &vi, nullptr, &giView);
     VkPhysicalDeviceProperties pp{};
     vkGetPhysicalDeviceProperties(ctx.physicalDevice, &pp);
@@ -172,7 +222,7 @@ void SatelliteSim::giBarrier(VkCommandBuffer cmd, VkImageLayout from, VkImageLay
     b.newLayout = to;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = giImg;
-    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, kMips, 0, (uint32_t)kGiZooms};
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, (uint32_t)kGiZooms};
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &b);
 }
@@ -275,7 +325,7 @@ void SatelliteSim::giDecode(const TsBytes &in, GiTile &out)
         for (size_t i = 0; i < (size_t)N * N * 3; ++i)
             enc[i] = to[(int)(std::sqrt(lin[i]) * 4096.0f + 0.5f)];
         const size_t o = out.px.size();
-        if (giBc7)
+        if (giBlocks)
         {
             out.px.resize(o + (size_t)(N / 4) * (N / 4) * 16);
             uint8_t blk[48];
@@ -284,7 +334,7 @@ void SatelliteSim::giDecode(const TsBytes &in, GiTile &out)
                 {
                     for (int r = 0; r < 4; ++r)
                         std::memcpy(blk + 12 * r, &enc[((size_t)(y + r) * N + x) * 3], 12);
-                    bc7Block(blk, &out.px[o + ((size_t)(y / 4) * (N / 4) + x / 4) * 16]);
+                    (giAstc ? astcBlock : bc7Block)(blk, &out.px[o + ((size_t)(y / 4) * (N / 4) + x / 4) * 16]);
                 }
         }
         else
@@ -324,15 +374,23 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
                               (float)(R * cosLat / K));
     }
     const double nowT = glfwGetTime();
-    const int more = giLastT > 0.0 && nowT - giLastT > 0.2 ? 4 : 1;
+    const int more = giLastT > 0.0 && nowT - giLastT > 0.2 && !phoneGround() ? 4 : 1;
     giLastT = nowT;
+    const auto late = [&](const GiTile &t) {     // (as updateTerrainStream's)
+        const int k = (t.id & 1023) / 64;
+        const GiSlot &s = giSlots[k][(t.id & 1023) % 64];
+        return groundFlight_ == GroundFlight::Ahead && (s.want != t.id || t.px.empty() || s.wantX < giWinX[k] || s.wantX >= giWinX[k] + kGiTiles || s.wantY < giWinY[k] || s.wantY >= giWinY[k] + kGiTiles);
+    };
+    const bool ups = groundTiles(1, true) > 0;
+    int most = groundTiles(kUploadsPerFrame * more, true);
     std::vector<GiTile> got;
     {
         std::lock_guard<std::mutex> lk(tsMutex);
-        while (!giOut.empty() && got.size() < (size_t)kUploadsPerFrame * more)
+        while (!giOut.empty() && most > 0)
         {
             got.push_back(std::move(giOut.front()));
             giOut.pop_front();
+            most -= late(got.back()) ? 0 : 1;
         }
     }
     bool open = false;
@@ -343,21 +401,24 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
         GiSlot &s = giSlots[k][si];
         if (t.px.empty())
         {
-            // (The server asks for patience by failing: ask for nothing for a while, longer each time.)
             ++giFailed;
-            giPause = std::min(giPause > 0.0 ? giPause * 2.0 : 2.0, 60.0);
-            giPauseUntil = nowT + giPause;
+            if (t.wait >= 0)
+                giPatience.failed(t.id, kGiSerials, giSerial, nowT, t.wait);
         }
-        else
-            giPause = 0.0;
+        if (t.wait < 0)
+            giPatience.came(t.id, kGiSerials);
         if (s.want != t.id)
             continue;   // the window moved on, and this slot asked for another tile since
+        const bool gone = late(t);
         s.want = -1;
         if (t.px.empty())
         {
-            s.retryAt = nowT + 20.0;
+            s.failed(nowT, t.wait >= 0 ? giPatience.until : nowT + 20.0, giPatience.answers);
             continue;
         }
+        if (gone)
+            continue;
+        s.fails = 0;
         s.x = s.wantX;
         s.y = s.wantY;
         s.ready = true;
@@ -375,9 +436,11 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
             c[m].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)m, (uint32_t)k, 1};
             c[m].imageOffset = {(si % kGiTiles) * N, (si / kGiTiles) * N, 0};
             c[m].imageExtent = {(uint32_t)N, (uint32_t)N, 1};
-            off += (VkDeviceSize)N * N * (giBc7 ? 1 : 4);
+            off += (VkDeviceSize)N * N * (giBlocks ? 1 : 4);
         }
         vkCmdCopyBufferToImage(cmd, a.buf, giImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kMips, c);
+        if (++phoneShort_.groundUploads % 6 == 0)
+            phoneGroundCut(cmd);
     }
     if (open)
         giBarrier(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
@@ -385,7 +448,7 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
     // What to ask for: the zooms a pixel can resolve from here (the nearest ground is under the eye or beside it), near before
     // far, what is ahead before what is behind, coarse a little before fine, nothing whose window is crossed faster than
     // it could load.
-    const double agl = std::max((double)obsHeightOffset - (double)obsTerrainH, 2.0);
+    const double agl = std::max((double)groundSpot_.height - (double)groundSpot_.terrain, 2.0);
     const double pixA = glm::radians((double)camera.fovYDeg) / std::max(1u, ctx.swapExtent.height);
     const int kMin = std::clamp((int)std::floor(std::log2(std::max(0.7 * agl * pixA / (double)u.giPx[0].w, 1.0))), 0, kGiZooms - 1);
     const double az = glm::radians((double)camera.azDeg), el = glm::radians((double)camera.elDeg);
@@ -397,7 +460,7 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
     {
         uint64_t mask = 0;
         const int n = 1 << (kGiZoomMax - k);
-        const bool ask = on && k >= kMin && speed < 1.5 * kTile * (double)u.giPx[k].w;
+        const bool ask = on && ups && k >= kMin && speed < 1.5 * kTile * (double)u.giPx[k].w;
         for (int j = 0; j < kGiTiles; ++j)
             for (int i = 0; i < kGiTiles; ++i)
             {
@@ -413,15 +476,15 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
                 if (!ask)
                     continue;
                 ++giMissing;
-                if ((s.want >= 0 && s.wantX == x && s.wantY == y) || nowT < s.retryAt)
+                if ((s.want >= 0 && s.wantX == x && s.wantY == y) || s.waits(x, y, nowT))
                     continue;
                 const double dx = (double)x + 0.5 - px[k] / kTile, dy = (double)y + 0.5 - py[k] / kTile, d = std::sqrt(dx * dx + dy * dy);
                 want.push_back({d - 1.2 * (dx * fx + dy * fy) / std::max(d, 1.0) + 0.8 * (kGiZooms - 1 - k), k, x, y});
             }
         u.giWin[k] = glm::ivec4(wrap(giWinX[k], kGiTiles), wrap(giWinY[k], kGiTiles), (int)(uint32_t)mask, (int)(uint32_t)(mask >> 32));
     }
-    const int room = kInFlight * more - giLoading;
-    if (room > 0 && !want.empty() && nowT >= giPauseUntil)
+    const int room = giPatience.room(nowT, kInFlight * more - giLoading);
+    if (room > 0 && !want.empty())
     {
         const size_t take = std::min(want.size(), (size_t)room);
         std::partial_sort(want.begin(), want.begin() + (long)take, want.end(), [](const Cand &a, const Cand &b) { return a.key < b.key; });
@@ -430,11 +493,12 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
             const Cand &c = want[i];
             const int si = wrap(c.y, kGiTiles) * kGiTiles + wrap(c.x, kGiTiles), z = kGiZoomMax - c.k;
             GiSlot &s = giSlots[c.k][si];
-            giSerial = (giSerial + 1) & 0x7ffff;
+            giSerial = (giSerial + 1) & (kGiSerials - 1);
             s.want = kGiIdBase | giSerial << 10 | (c.k * 64 + si);
             s.wantX = c.x;
             s.wantY = c.y;
             web_tile_request(1, s.want, z, wrap(c.x, 1 << z), c.y);
+            giPatience.ask(nowT);
             ++giLoading;
         }
     }
@@ -442,7 +506,7 @@ void SatelliteSim::updateGroundImagery(VkCommandBuffer cmd, VulkanContext &ctx, 
 
 nlohmann::json SatelliteSim::groundImageryState() const
 {
-    return {{"active", groundImageryActive()}, {"loaded", giLoaded}, {"loading", giLoading}, {"missing", giMissing}, {"failed", giFailed},
+    return {{"active", groundImageryActive()}, {"loaded", giLoaded}, {"loading", giLoading}, {"missing", giMissing}, {"failed", giFailed}, {"asked", giPatience.asked}, {"patience_s", giPatience.step}, {"waits_s", std::max(giPatience.until - glfwGetTime(), 0.0)},
             {"mb", (double)giBytesGot / 1048576.0}, {"decode_ms", giDecodeMs}};
 }
 

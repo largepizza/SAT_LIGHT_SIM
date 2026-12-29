@@ -58,6 +58,14 @@ vec3 sampleHistory(vec2 uv, vec2 size) {
     vec2 w3 = f * f * (-0.5 + 0.5 * f);
     vec2 w12 = w1 + w2;
     vec2 tp0 = (tp1 - 1.0) / size, tp3 = (tp1 + 2.0) / size, tp12 = (tp1 + w2 / w12) / size;
+#ifdef TAA_FAST   // (a phone: without the four corners, 0.6% of the weight at most each, the rest scaled up for them)
+    vec4 k = vec4(w12.x * w0.y, w0.x * w12.y, w3.x * w12.y, w12.x * w3.y);
+    float kc = w12.x * w12.y;
+    vec3 s = textureLod(histColor, tp12, 0.0).rgb * kc
+           + textureLod(histColor, vec2(tp12.x, tp0.y), 0.0).rgb * k.x + textureLod(histColor, vec2(tp0.x, tp12.y), 0.0).rgb * k.y
+           + textureLod(histColor, vec2(tp3.x, tp12.y), 0.0).rgb * k.z + textureLod(histColor, vec2(tp12.x, tp3.y), 0.0).rgb * k.w;
+    return max(s / (kc + k.x + k.y + k.z + k.w), vec3(0.0));
+#endif
     vec3 r = vec3(0.0);
     r += textureLod(histColor, vec2(tp0.x,  tp0.y),  0.0).rgb * w0.x  * w0.y;
     r += textureLod(histColor, vec2(tp12.x, tp0.y),  0.0).rgb * w12.x * w0.y;
@@ -162,18 +170,30 @@ void main() {
             vec2  dO = (vec2(q) + 0.5 + jit - ip) * k2o;      // sample -> pixel, OUTPUT px
             float d2 = dot(dO, dO);
             float w  = exp(-d2 * (1.0 / (2.0 * 0.6 * 0.6)));
-            acc += cq * w; ws += w; wMax = max(wMax, w);
+            acc += cq * w; ws += w;
+#ifndef TAA_FAST
+            wMax = max(wMax, w);
             wMaxW = max(wMaxW, exp(-d2 / sW2));
+#endif
             vec3  y = toYCoCg(cq);
             m1 += y; m2 += y * y; y2nd = max(y2nd, min(yMax, y.x)); yMax = max(yMax, y.x);
+#ifdef TAA_FAST
+            if (k == 4) seaA = cq4.a;
+#endif
             float dq = texelFetch(curDepth, q, 0).r;
             dLo3 = min(dLo3, dq); dHi3 = max(dHi3, dq);
             if (d2 < d2Best) { d2Best = d2; dBest = dq; }
         }
+#ifdef TAA_FAST   // (the same numbers with 11 exponentials for 18)
+        wMax = exp(-d2Best * (1.0 / (2.0 * 0.6 * 0.6)));
+        wMaxW = exp(-d2Best / sW2);
+#endif
         cur  = acc / max(ws, 1e-6);
         conf = wMax;
         confWide = wMaxW;
+#ifndef TAA_FAST
         seaA = texelFetch(curColor, c, 0).a;
+#endif
         dynC = seaA > 0.85 && seaA < 0.95;
         d    = dBest;
     }

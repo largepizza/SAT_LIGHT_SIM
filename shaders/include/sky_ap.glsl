@@ -12,6 +12,15 @@
 
 const int   kSkyApX = 160, kSkyApY = 90, kSkyApZ = 32;    // == SatelliteSim.h kSkyApX/Y/Z
 const int   kSkyApLimbA = 160, kSkyApLimbE = 64;          // == SatelliteSim.h kSkyApLimbA/E
+// The columns in use, from the left: the tiles', and the limb grid's unless it goes all the way round (then every column,
+// for the texture's own wrap). The sky without the clouds asks how many: a phone has 80 across its narrow screen, a desktop all. == SatelliteSim::skyApCols
+#ifndef SKY_AP_COLS
+#ifdef SKY_NO_CLOUDS
+#define SKY_AP_COLS int(cv2.ciHu2.x)
+#else
+#define SKY_AP_COLS kSkyApX
+#endif
+#endif
 const int   kSkyApH = kSkyApY + kSkyApLimbE;              // 154
 const int   kSkyApD = 3 * kSkyApZ;                        // 96
 const float kSkyApScale   = 1e-4;
@@ -208,11 +217,11 @@ bool skyApLimbCoord(vec3 dir, vec4 fr, float limbZ, bool ground, out vec3 fc, ou
     }
     float da = atan(dir.x, dir.y) - fr.x;
     da -= 2.0 * PI * floor(da / (2.0 * PI) + 0.5);
-    float fa = wrap ? (da / (2.0 * PI) + 0.5) * float(kSkyApLimbA) : (da / fr.y * 0.5 + 0.5) * float(kSkyApLimbA - 1);
+    float fa = wrap ? (da / (2.0 * PI) + 0.5) * float(kSkyApLimbA) : (da / fr.y * 0.5 + 0.5) * float(SKY_AP_COLS - 1);
 #ifdef SKY_AP_ONLY
-    if (!wrap) fa = clamp(fa, 0.0, float(kSkyApLimbA - 1));
+    if (!wrap) fa = clamp(fa, 0.0, float(SKY_AP_COLS - 1));
 #else
-    if (!wrap && (fa < 0.0 || fa > float(kSkyApLimbA - 1))) return false;
+    if (!wrap && (fa < 0.0 || fa > float(SKY_AP_COLS - 1))) return false;
 #endif
     fc = vec3(fa, e0, ef);
     return true;
@@ -221,13 +230,13 @@ bool skyApLimbCoord(vec3 dir, vec4 fr, float limbZ, bool ground, out vec3 fc, ou
 #if !defined(SKY_AP_WRITE) && defined(SKY_AP_TEX)
 vec2 skyApMainUV(vec2 uv)
 {
-    vec2 f = clamp(uv * vec2(kSkyApX, kSkyApY) - cv2FroxJitter().xy,
-                   vec2(0.0), vec2(kSkyApX - 1, kSkyApY - 1));
+    vec2 f = clamp(uv * vec2(SKY_AP_COLS, kSkyApY) - cv2FroxJitter().xy,
+                   vec2(0.0), vec2(SKY_AP_COLS - 1, kSkyApY - 1));
     return vec2((f.x + 0.5) / float(kSkyApX), (f.y + 0.5) / float(kSkyApH));
 }
 vec2 skyApLimbUV(vec3 fc, bool wrap)
 {
-    float fx = wrap ? fc.x : clamp(fc.x, 0.0, float(kSkyApLimbA - 1));
+    float fx = wrap ? fc.x : clamp(fc.x, 0.0, float(SKY_AP_COLS - 1));
     float fy = clamp(fc.y + fc.z, 0.0, float(kSkyApLimbE - 1));
     return vec2((fx + 0.5) / float(kSkyApLimbA), (float(kSkyApY) + fy + 0.5) / float(kSkyApH));
 }

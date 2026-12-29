@@ -87,7 +87,14 @@ vec2 glareProfile(vec2 d, float radius, float spikeW, float srcRadiusPx)
     float spikeWidth = mix(0.75, 0.75 + 0.055 * min(srcRadiusPx, 120.0), ext);
     float inv2W2 = 0.5 / (spikeWidth * spikeWidth);
     float spikes = 0.0;
+#ifdef GLARE_GRID_EIGHT   // (glare_phone.vert: 0 = none that shows)
+    int far = 1;             // from where the next spikes' lines pass 4 px away (they lie within 0.175 of a cell of its middle), only the cell's own
+    if (r * sin(min(0.325 * TWO_PI / n, 1.5)) > 4.0) far = 0;
+    if (spikeW > 0.0)
+    for (int j = -far; j <= far; ++j) {
+#else
     for (int j = -1; j <= 1; ++j) {
+#endif
         float k = k0 + float(j);
         float kk = mod(k, n);                                     // wraps across the -pi seam
         float centre = k + 0.5 + 0.35 * (glareHash(kk * 7.13 + 1.0) - 0.5);
@@ -142,16 +149,33 @@ float glareSpikeWeight(vec2 px, uint q, float radius)
     ivec2 b  = clamp(ivec2(floor((px + R) / T)), ivec2(0), g - 1);
     ivec2 own = ivec2(floor(px / T));
     float sum = 0.0, kOwn = 1.0;
+#ifdef GLARE_GRID_EIGHT   // (a phone's: the same sum, but eight tiles asked for at a time. One by one, up to 625 reads each waited for the last)
+    uint end = uint(g.x * g.y) * 3u - 3u;
+    for (int y = a.y; y <= b.y; ++y)
+      for (int x0 = a.x; x0 <= b.x; x0 += 8) {
+        uint  i0 = uint(y * g.x + x0) * 3u;
+        uvec4 qa = uvec4(glareGrid[i0], glareGrid[min(i0 + 3u, end)], glareGrid[min(i0 + 6u, end)], glareGrid[min(i0 + 9u, end)]);
+        uvec4 qb = uvec4(glareGrid[min(i0 + 12u, end)], glareGrid[min(i0 + 15u, end)], glareGrid[min(i0 + 18u, end)], glareGrid[min(i0 + 21u, end)]);
+        if ((qa.x | qa.y | qa.z | qa.w | qb.x | qb.y | qb.z | qb.w) == 0u) continue;
+        for (int x = x0; x <= min(x0 + 7, b.x); ++x) {
+            uint i  = uint(y * g.x + x) * 3u;
+            uint qs = x - x0 < 4 ? qa[x - x0] : qb[x - x0 - 4];
+            if (qs == 0u) continue;
+#else
     for (int y = a.y; y <= b.y; ++y)
         for (int x = a.x; x <= b.x; ++x) {
             uint i  = uint(y * g.x + x) * 3u;
             uint qs = glareGrid[i];
             if (qs == 0u) continue;
+#endif
             vec2 c  = (vec2(x, y) + vec2(float(glareGrid[i + 1u]), float(glareGrid[i + 2u])) / (64.0 * float(qs))) * T;
             float k = 1.0 - smoothstep(0.5 * R, R, length(c - px));
             sum += float(qs) * k;
             if (x == own.x && y == own.y) kOwn = k;
         }
+#ifdef GLARE_GRID_EIGHT
+      }
+#endif
     float qf = float(q);
     float others = max(sum - qf * kOwn, 0.0);
     float w = qf / (qf + others);

@@ -959,3 +959,21 @@ Tried and dropped: the fill / mass loops out of the light march's cv2Field copy 
   test what they use (`cv2ResolvePipeline`). When a pipeline becomes deferred, grep for tests of its handle.
 
 ---
+
+## From the phone version to the desktop (2026-12-28, branch desktop/from-mobile)
+RTX 3070 Ti, 1600x900, interleaved in one app, two runs each unless said; pictures as close as two of the same variant.
+- **Taken.** Tighter glare sprites (`glare_phone.*` on every machine; `photometry.glare_tight` false: `glare.*`): `flare_compute` 0.99 -> 0.47 ms at
+  35.4 N 120.1 W, 2 m, looking up at night. No comet passes while no tail reaches into the picture (`cometCullOn`, `comets.tail_cull`): 14.48 -> 14.10 ms
+  a frame in the same place looking away from the Great Comet. The near list and Low's rest: `orbits.md`, "The near list on a PC".
+- **Left on the phone.** Waves from a picture (`phone_sea.glsl`): with an octave of `seaOctave` nearly free the frame was the same from 2 m and 0.4 ms
+  shorter from 300 m, the most it could save; the picture repeats every 536 m and has 8 bits. The models' kept shadow map (`gpu models keep=1`): the ISS from
+  75 m at 1x drew it in 38 of 186 frames and `mesh_scene` went from 1.11 to 1.04 ms.
+
+## Phone items not taken over (2026-12-28)
+
+Measured on an RTX 3070 Ti, Low, 1600x900; each stays behind `phone::active()`.
+- Waves from a picture: 0 ms at 2 m, at most 0.4 ms at 300 m, and the pattern repeats every 536 m.
+- The satellites' shadow map kept while nothing moves: 0.07 ms.
+- Comet tail on the worker, the longer launch walk, the launch record budget, slower refraction tables: at 1x, 1 h/s and 1 d/s in 2037 and 2040,
+  with a low Sun and after jumps of 1 to 100 days no frame passed 33 ms, but one: 365 ms in `launch.planTower` (2037-11-11, after a jump of a
+  day), not seen again in five more jumps.

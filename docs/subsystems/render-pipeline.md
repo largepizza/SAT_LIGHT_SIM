@@ -387,6 +387,10 @@ see the last bullets), `recordPrePass` → `recordSkyTaa`:
 
 ## Subsystem: Resolution Scaling
 
+On a phone (`src/simulations/SatelliteSimPhonePicture.cpp`, `web/MOBILE.md` "The picture") the temporal resolve writes 65% of the screen
+(`skyTaaOutScale_`), the scale goes down to 0.25 and a controller of its own moves it; the sky and the composite are the
+`-DSKY_NO_CLOUDS` variants while no clouds are drawn (`skyNc_`).
+
 Settings → Display → "Render scale" (50%-100%, default 100%, top of the tab — a user-facing perf
 option, not a debug tool). Only the sky/terrain/ocean/cloud-composite background scales;
 satellites, stars, and UI always render at native resolution, no exceptions — the explicit design
@@ -469,18 +473,125 @@ Two stand-in fragment shaders, both bound through **`skyBgPipeLayout` / `skyDesc
 
 | Tier | Bit | Pipeline | Shader | Notes |
 |---|---|---|---|---|
-| **Potato** | `262144` | `skyBgMinimalPipeline` | `shaders/sat_sky_minimal.frag` (own file, ~370 lines; the Sept-2026 shader + only what today's bindings and depth require: the weather cube at binding 7, the unified depth, and its own DEM-only eye height, `minimalEyeHeight`) | closed-form analytic atmosphere (Kasten-Young airmass, one 32-tap arithmetic loop — no raymarch), day/night textures (the cities are the night map alone since 2026-11-21: no city-detail textures, terrain.md), one flat drifting cloud shell w/ terminator lighting, cheap ocean (1 noise-tap slope + Fresnel + Blinn glint), textured moon, verbatim `lensFlare()`. **~60 FPS.** No Milky Way / volumetric clouds / aurora / airglow / real ocean waves — those don't fit the GCN1 occupancy ceiling (~31–32 KB SPV; the Milky Way's `atan2`/`asin` + panorama fetch is the specific thing that broke it). |
+| **Potato** | `262144` | `skyBgMinimalPipeline` | `shaders/sat_sky_minimal.frag` (own file) | since 2026-12-24 a read of a table in the full sky's own colours ("Potato's table", below): the sky, the air in front of the ground, the light on land, sea and a flat cloud deck; day/night textures (the cities are the night map alone: no city-detail textures, terrain.md), waves (one noise read), the Sun, a textured Moon, the full sky's lens flare. No Milky Way / volumetric clouds / aurora. The GCN1 occupancy ceiling is ~31-32 KB of SPIR-V (the Milky Way's `atan2`/`asin` + panorama fetch once broke it). |
 | **SKY_LITE** | `524288` | `skyBgLitePipeline` | `sat_sky.frag` **recompiled with `-DSKY_LITE`** → `sat_sky_lite.frag.spv` (2nd `add_custom_command` in CMakeLists) | `#ifdef SKY_LITE` cuts inside the real shader: (2026-10-06) every v1.2 ground feature — the terrain march (`dbgSkipTerrain()` is constant true), close-up materials and terrain debug views, the sea's sky-reflection march (`dbgSkipOceanRefl()` constant true) and shore, the beam ground spots, the whole procedural city (layout, glitter, roads, farms, beaches, roof PV, solar parks: the city light sprites carry the cities at night over a dim glow of the night map (`LITE_CITY_GLOW`), and the tiled DAY detail texture by day; the tiled NIGHT detail texture is not compiled in since 2026-11-22); the satellite meshes ARE composited since 2026-11-21 (issue_20261121_160405; satellites.md "Meshes on Planetarium": no env probes, sharp reflections or pad structures there, `kNoEnvBits`); and since 2026-09: Milky Way block, 64-bin satellite sky-glow loop, the flat cloud layers (`evalCloudLayer` and its loop: `1→0` until 2026-11-22, none since: the preset's coverage is 0), the 3×3 `cloudTargetA/B` rgb blur → single tap, aurora surface glow (`auroraGlowAt` on terrain+ocean), zenith-ambient `N_ZT` 4→2, and the per-atmosphere-step **green/sodium airglow** (two `warpPerlin3` masks/step — the dominant cost) — city-glow upwelling KEPT but only on the first 3 march steps (since 2026-10-21 the bands come back in CLOSED FORM, after the loop, since 2026-11-21 at the full sky's mean level, green + sodium: terrain.md "Airglow in Planetarium"; the column along the ray from the tangent height / zenith angle at the shell, no noise — the night limb's horizon line from orbit, +3 KB of SPIR-V; a ray down onto the Earth keeps its crossing only near the limb, cos Z at the shell 0.18-0.32: the whole night disc read faintly green from orbit). **2 FPS → ~55 FPS** on the target. |
+
+### Potato's table, and the phone's Planetarium drawn from it (2026-12-24)
+
+**The table** (`potato_sky.comp`, `include/potato_sky.glsl` = its layout, `SatelliteSim::recordPotatoTable`): a 64 x 198
+RGBA16F picture baked with the full sky's own air (single and multiple scattering, ozone, the city glow, the airglow), its
+exposure, white balance and AgX, so a cheap shader only looks colours up. Its `airMarch` is kept in step with `sky_ap.comp`, its
+`finish()` with `sat_sky.frag`'s tonemap block. It sits at binding 15 of the sky's set (the city detail map for every other sky). Columns: the azimuth from the Sun. Row blocks: the
+sky (display colours, alpha = how much Milky Way it leaves), the air in front of the ground (light and transmittance, linear), the flat sea,
+the light on the ground by the LOCAL Sun's height (row 0 all of it, 1 the Sun on the sea's glint, 2 what the other blocks are divided by (below), 3 the Moon and the night,
+4 the Sun's own part of row 0, so that a shader with slopes can swap it for its own), the flat cloud deck's light (16 rows under the Sun,
+16 under the Moon, by the local height and the angle to it), and header texels (Sun disc, glare, Moon, night light, exposure).
+Rows crowd towards the horizon on both sides of it (`potatoVOfAB`). `include/potato_draw.glsl` holds what both readers draw:
+the lookups, the sea with its glint, the Sun, the Moon, the flare.
+- **The terminator is not the grid's** (2026-12-27; user on a phone: "from high orbit, the atmosphere shader shows blockiness on the terminator line"). The
+  air's light in front of the ground (block A) falls by a factor of thousands within the 8 deg of `atmosTermWidth`, and from high up that line crosses a grid of
+  azimuth x distance whose texels are 4-5 deg of the Earth: read bilinearly it was a row of saw teeth, one a column, as large as France. What showed it: a grid of
+  the texels drawn over the picture (the teeth sit on the columns), the air alone (all of the teeth), the surface alone (none), a cubic read (still there: the
+  texels miss the edge), a table 8x finer each way (gone). So A and S are stored over a **shape** in the local Sun's height, and the readers multiply it
+  back with their own pixel's (row 2: `airShape` = six heights of a column of air). Only a slowly changing quotient is
+  interpolated. The height is that of the air which gives the light, not of the ground: `potatoAirMu` (18 km up on the ray). With ONE height in `airShape` the quotient's blue ran away below the horizon and red and yellow patches stood along the line.
+  **Every reader of the blocks needs the factor** (`phone_cloud_march.comp`'s haze too), and a bake and its readers must compute the same height.
+  The sky's rows, which are screen colours, hold **roots** (`tabSky`): between the last bright column of the limb and the first dark one a thin blue arc ran on into
+  the night, now half as bright. A shape over them as well drew stripes above the horizon from 12 km (linear reads of the shape's own row against its exact value in the bake).
+- **It bakes when something moved**, not every frame: `recordPotatoTable` keys every input by the step of it that shows (~0.2% of
+  light; the Sun 0.01-0.03 deg). `state` -> `potato_table.bakes` / `.cause` (the key's index that moved most) say how often and why. A new input
+  of the bake needs its line in the key, or the table goes stale. A log quantity goes in as its log: the exposure divided by a step
+  proportional to itself is a constant, and never triggered a bake (2026-12-25).
+- **The airglow** is the full shader's: the green and sodium bands integrated through the air (16 nodes a side, up to `R_ATMOS` and no
+  further: the closed form for a whole shell was 1.5-2.9x too bright at 98-101 km and glowed on to 110), the red one from 12 samples, all with
+  the real patterns (`airglowPat`, one read a crossing or two samples) in place of one mean level, which was 27% too red in the view to the west. Against
+  Planetarium with the Milky Way and the zodiacal light off, 8 directions from 600 km, linear: red 0.98-1.04 at every height. Green 1.00-1.04 up to 86 km, then 0.81
+  at 86-90 and 1.17 / 2.3 at 94-98 / 98-101: the bands' sharp top falls between two rows of the table (~10 km apart there) and is blurred by
+  ~5 km, a pixel or two at 720p. **Compare with the Milky Way off**: Potato has none, and behind the thin bands it reads as 15-40% missing airglow.
+- **The deck** (`deckLight`, Potato only) has `cfSlabLit`'s terms (`cv2_far_lit.glsl`): the droplets' phase with its forward peak, the low orders,
+  the diffuse field, the sky from above and below. Plain Lambert light left a brown slab darker than the dusk sky behind it. Its light is that of optical depth 8, a usual
+  low cloud's: with 3 (what its opacity hides) the tops were too dark, from orbit under a low Sun and by moonlight most of all.
+- **Where the deck is** (`deckCover`): `cv2FarColumn` in short, kept in step **by hand**: the weather cube in its drifted frame, moved by the flow, against
+  the meso volume's cells and cluster field, with the far layer's bias and softness; what it hides follows the cloud's own depth, thin at its edges, and
+  `cfDensityScale` (thinner under a low Sun and by night). Until 2026-12-25 the deck read the cube at another drift angle, without flow or cells: closed grey
+  banks where High was clear, black by night and so not noticed until the deck had moonlight on it. Potato has the low cloud only: no altocumulus, no cirrus.
+- **The cells' volume** (binding 8 of `skyDescSet`, `potatoMesoBound`) is made by `updatePotatoDescriptor` when an app that started on a light tier has none
+  (`cv2FullDeferred`): **test Potato from a start in Potato** (`run.py --boot-chooser 2`), not only after High. 9.6 MB; its shader is in the first round of
+  `web/page/warm.json`.
+- **The coast close by**: `sat_sky_minimal.frag` blends the water map's four texels itself near the shore: the sampler's blend has 256 steps between two
+  texels of 4.9 km, 19-m teeth along the coast.
+- **Land along a coast** (`potatoLand`): the day map's 5-km texels (a phone's 10) hold land and the map's sea blue mixed, so San Francisco
+  at 900 m, one or two texels, was as blue as the bay. The sea's part is taken out of the texel by its blue excess, near a shore of the water map only.
+- **Cost** (RTX 3070 Ti, 1920x1080, before the table -> with it, two launches each in turn; the sky pass, ms): SF by day 0.61 -> 0.30, dusk 0.54 -> 0.28,
+  SF by night 0.54 -> 0.15, orbit 0.44 -> 0.16. The bake is in the frame's total, which fell by 0.1-0.6 ms too.
+- **A bake** takes 1.0-1.2 ms from orbit at night, 0.65-0.8 from the ground (RTX 3070 Ti), the same with the airglow's patterns and the deck as
+  before them; the noise is read only where it shows (`airglowRed`: every second sample, every fourth on a short path).
+- **On a phone** half of the table a frame (sky rows, then the rest; a jump bakes both), and exposure steps of 0.8%.
+- **Match with the full sky** (512 views: the Sun from 60 to -18 deg, towards it, across and away, at 0 / 900 / 12,000 m / 500 km, over land, sea, city, desert; clouds
+  off; CIE76 dE): the sky's mean 22.2 -> 0.7, the ground's 27.1 -> 6.6. Where it still differs: close to the ground (0 m: 11.7), where Potato
+  has the day map's 5-km texels and the full sky has materials, streets and relief; the night glow seen from orbit (one view at 13).
+
+**`sat_sky_phone.frag`** (Planetarium in phone mode only, `SatelliteSim::phoneSkyOn()`): the sky pass of the sky TAA there. No terrain
+march: the ground is the terrain raster's distance (`tdRasterT`, only while `tcAxE.w` says it is drawn: from orbit it holds an old
+frame), else the smooth Earth's point lifted to the clipmap's height; slopes and coast from the clipmap (`include/terrain_ground.glsl`), colour from
+the streamed pictures with the streets' asphalt over them, the light and the air from the table. The table's air is that of
+ground at sea level: for high ground its transmittance is raised to the share of the air passed (`airShare`). Cities: the
+streets' light, the lamps beside them close up (one read of the near texture), and points on the streets farther out (`cityOf`). The sea's
+waves are noise stretched along the crests, two sizes crossfaded, between the drawn pixel's size and the resolved one's (at the drawn size
+they were soft blobs); the slopes they show and the glint's own width (0.04, Cox and Munk's ripples) are kept apart: with steep waves over a
+narrow glint every cell was in the Sun's image or out of it, white worms on flat blue. Near the eye the glint is x 0.6: the full shader's
+stands mostly in sparkles that clip at white. Full shader / before / now, 25%, looking steeply down at it: 0.145 / 0.169 / 0.145, mean dE 6.3 ->
+5.3; low Sun from 60 m 13.9 -> 12.2. Not reached: the full shader's sharp crests. The Moon's path is `sat_sky.frag`'s own lobe, no read, on slopes as
+steep along the crests as across: with the day's halved ones it leaned 32 px in 100 rows (now 8; the full shader's stands upright).
+- WGSL 60 KB against 570 KB for the big one; on a Galaxy S22 at 25% scale 4-10 ms against 80-96 ms.
+- **The pixel its levels are for is the RESOLVED picture's** (`skyLodScreenH`, as in `sat_sky.frag`), not the drawn one: at 25% scale the
+  resolve gathers a picture 2.6x finer over the jitter's 16 phases, and it can only gather what the texture reads let through. Filtered
+  for the drawn pixel a settled view at 25% lost the minor roads; for the output pixel it measures as at 60% (mean gradient, SF by day
+  1.34 -> 1.64 against 1.76, by night 18.2 -> 23.6 against 25.9). What would fall between two drawn pixels stays a drawn pixel wide: lamps, points,
+  waves (`upS`). Its price while turning (25%, a moving frame against the same pose settled, mean |diff| of 255): SF by day 0.19 -> 0.34, by night
+  1.36 -> 2.30, the coasts from orbit 0.07 -> 0.08; the big shader has 0.63 / 3.62 / 0.62 there.
+- **Low land is land** (2026-12-25): the sea is the ground BELOW zero, never at it. Past the clipmap's last level `tsGround` is -1 for the
+  sea and exactly 0 for all land under the DEM's first 35-m step or under the sea's level (the Central Valley, the Netherlands, Death
+  Valley, the Caspian shore); with `<= 0` those were a blue lake by day and black by night from orbit. The water map's water under flat ground counts only
+  off the sea's own level (its byte 15): the map has no small islands, and with it alone the Wadden chain was sea.
+- **Lamps do not twinkle more than the big shader's** (16 consecutive frames at 2 deg/s, the turn undone, a pixel against the mean of its two
+  neighbours in time, levels; this shader / the big one at 25%): SF night 3.5 / 3.6, its worst 1% 24 / 20; the night from orbit 0.9 / 1.4.
+- `knockout +phone_city_lamps` (67108864) gives the streets one even light in place of single lamps (`cityOf`): a timing switch, nothing sets it.
+- **The grain of the 8-bit screen** (`include/dither.glsl`, 2026-12-25; every machine since 2026-12-28): the draw that puts the resolved picture on the screen
+  (`taa_restore_colour.frag`) adds up to half a step of grain. 16-bit colours rounded to 8 with nothing over the steps showed rings in dark
+  skies, one step apart (the big shader's sky as much as this one's: no sky shader has a dither; the table's half floats are ~80 times
+  finer than the screen's steps there). It must be that draw: before the resolve the history averages the grain away. It depends on the
+  pixel alone, so a kept frame and a fresh one have the same. Potato writes 8 bits itself and has it in
+  `sat_sky_minimal.frag` (bit 134217728 of the UBO's mask). On a desktop `display.sky_grain` (settings.json only, on) turns both off: the
+  resolved picture is then blitted (`skyColourInPass()`). At 100% without the upscaler the full sky writes 8 bits with no grain.
+  Measured on PNGs at 25% (never on a video: the encoder smooths it away): stretched 14 times the sky shows a fine 4x4
+  texture, which is the grain: 0.23-0.28 of a step rms with it, at most 0.02 without, settled, turning, at a fast clock, after a clock
+  jump and while the auto exposure eases. The upscaler's jitter does not show through; taking a flat sky's samples alike there gave
+  nothing. At dusk (Sun below about -2 deg) the auto exposure stands still, so a test of the easing needs the Sun up.
+  Kept frames (skyHold_) repeat the picture exactly, grain included; what moves in a still view is the fresh frame about every eighth,
+  along silhouettes.
+- **City lights from orbit are points** (`cityGlint`, 2026-12-25): past ~100-400 m a pixel three quarters of the night map's light stands in points
+  on rows of latitude fixed to the Earth; the map's texels alone were flat tan patches.
+- **The lens flare of a Sun outside the frame** (`potatoFlare`, Potato too) needs sky at the frame's edge nearest to it, as `sunDiscSeen`
+  does it: from orbit at night a Sun behind the limb left red and green ghosts over the ground.
+- Rules the S22 needs in it: every texture read with an explicit level (an automatic one after a branch read 0), plain `if` on
+  vectors (`flag ? a : b` broke `sky_ap.comp` there), few values alive at once.
+- Reference: `SATLIGHTSIM_PHONE_SKY=0` starts with the big shader; `shaders reload sky_taa=shaders/sat_sky_taa_nc_clip.frag.spv`
+  switches in a running app, and a file whose name holds `sat_sky_phone` is a variant of the small one. **Compare at a fixed exposure**
+  (`set clouds_v2.auto_exposure 0`, `exposure hold`, `set clouds_v2.exposure_ev -2` for a bright day): the automatic one eases for
+  seconds after a jump and made equal shaders differ by dE 5-18.
 
 **Keep these tiers protected (2026-10-06).** `sat_sky_lite.frag.spv` had grown 142 KB (v1.1.0) → 567 KB and
 the minimal shader had taken on terrain v2's water code, unnoticed, because each new feature was gated by a
 RUNTIME knockout or `if (false)` — glslc (no `-O`) still compiles every call, and the driver must allocate
 registers for the largest path. The rule: a new feature in `sat_sky.frag` is `#if`'d out of SKY_LITE (not just
-gated on a uniform), nothing new goes into `sat_sky_minimal.frag`, and its CPU work is skipped for those presets.
+gated on a uniform), nothing new goes into `sat_sky_minimal.frag` (what it shows is baked in `potato_sky.comp`), and its CPU work is skipped for those presets.
 The build enforces it: `cmake/CheckSpvSize.cmake` runs after both compiles and fails past `SKY_LITE_MAX_BYTES`
 (225 KB) / `SKY_MINIMAL_MAX_BYTES` (46 KB) in CMakeLists.txt — ~10% over the trimmed 199 / 41 KB (glslc versions
 differ by a few percent). As of 2026-10-21 they are ~212 / ~41 KB (SKY_LITE grew with the UBO's pad/coast blocks and
 the closed-form airglow limb): ~13 KB of SKY_LITE headroom left. Raise a budget only with a measurement on the target hardware.
+**2026-12-25: the minimal shader is counted without its debug names** (`STRIP`: 44 KB; with them 51). Its code grew 39.3 -> 45.6 KB (stripped) with the deck's
+cover (`deckCover`): in effect a raise of 6 KB, measured on an RTX 3070 Ti only (no difference in the sky pass), not on GCN1 or a phone.
 **2026-11-21: SKY_LITE is 229,584 B of 230,400** (it stood at 230,364, 36 B under, before the mesh composite went in). The
 composite costs +768 B (one `imageLoad` of the mesh distance a pixel, the colour's on a hit, the tests on `meshHit`); it is
 paid for by `MARCH_OUT` (sat_sky.frag, at `tHit`'s declaration): the twelve variables only the terrain march writes are
@@ -733,6 +844,40 @@ generator in the workstream-C report). GPU ms at 1600x900 / 1920x1009:
 
 The main-thread CPU (summed buckets) is 0.5-2 ms everywhere but 1 h/s (~4 ms Potato, ~6-7 ms the rest: Kessler,
 launches, storms). Potato's frame is mostly fixed cost; Planetarium is 2-5 ms; Low is ~0.6-0.75x Medium.
+
+### The sky without cloud code, and Lite: a phone's Full on the desktop (2026-12-28)
+
+**Planetarium's sky is its own pipeline** (`skyNoClouds()` = `cloudlessOn()` and, off phones, `display.sky_cloudless`,
+default on): `sat_sky.frag`, the haze volume and the march built with `SKY_NO_CLOUDS`, what the phone has always used
+(web/MOBILE.md "The picture"). The knockout bits skip the clouds' work, but the code stayed in the shader and cost its
+registers. `ensurePhoneSky` builds both sets on demand and `skyNc_` says which one the frame has.
+- Same picture as the old way within the noise of two equal runs (six views); GPU time of the frame -3 to -15 %.
+- The haze volume's columns are a RUNTIME number under `SKY_NO_CLOUDS` (`cv2.ciHu2.x` = `skyApCols()`: 80 on phones, 160 on
+  the desktop), so one SPIR-V serves both. Writer and reader take it from the same block.
+- The march has no beam loop under `SKY_NO_CLOUDS`: the Reflect Orbital beams are drawn as quads (`recordPhoneBeams`) whenever
+  `skyNc_`. The quads count the air only up to the beam; the loop dimmed it by the air to the END of the view ray, so
+  a beam faded before it reached the ground. They reach the ground now. Seen from INSIDE a beam the loop leaves a dark band along
+  the horizon (35.38 N 120.05 W, 2040-12-08T02:30Z); Low and up still draw the loop and have it. With the beams off the two skies agree
+  within the noise there.
+
+**`liteMode` (`display.lite`)** turns the rest of a phone's set on without phone mode. Ask the right question:
+- `phone::active()`: is this a phone (its interface, memory limits, watchdogs, short dispatches)?
+- `phoneSet()` = `phone::active() || liteMode`: does the picture come from the phone's set (small sky, stand-in clouds,
+  storms, plumes, beams)? Off phones `setLite(on)` sets the four switches `phoneProtoClouds / Plumes / Beams / Weather`.
+- `skySmallNow_`: this frame draws the sky in the small target the phone's composite reads (`phoneSkyOn()`).
+
+**The preset Lite** (`GraphicsPreset::Lite`, appended as 7: the saved numbers of the others stay) sits between Planetarium
+and Low: Planetarium's row of values plus `setLite(true)`. It is what the first-run benchmark and `recommendedFullPreset` give a
+weak machine that asks for full graphics. `bootModeOf` counts it as Full, though its mask holds the cloud knockouts, and
+its launch builds no volumetric cloud pipelines (`cloudsDeferred`).
+- GPU ms, Lite / Low, RTX 3070 Ti, 1600x900: ground 1.11 / 5.34, 9 km 1.20 / 4.85, among clouds at 11 km 1.61 / 5.63, 400 km
+  3.10 / 5.94 (over clouds 3.47 / 7.29), a launch at twilight 2.61 / 8.71. Not measured on a weak card.
+- Known differences from Low: smoother ground close up, the stand-in clouds' softer edges, a storm's shadow on the ground much weaker
+  (5 S 67 W under a multicell: Low's ground is dark, Lite's sunlit). No fog, no radar, no storm bookmarks (`tierNeedReason`).
+- **The way back is the part that breaks.** The stand-in borrows bindings of the desktop's clouds (the noise volume) and the
+  weather cube. Leaving it must bind `cv2ShapeActiveView()` again and forget the cube's stamp (`cv2WxHash = 0`), or Low
+  and High have an empty sky afterwards. Check with the same view before and after a visit:
+  `preset Low; capture a; preset Lite; wait 600; preset Low; capture b`.
 
 ### All-platform changes that came out of this pass (land on `main`, not tier-gated)
 

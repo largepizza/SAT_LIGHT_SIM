@@ -13,6 +13,7 @@
 // UIImage's sub-rect.
 #include "../FrameProfile.h"
 #include "SatelliteSim.h"
+#include "../Phone.h"
 #include "../UIRenderer.h"
 #include "../VulkanContext.h"
 #include "../Log.h"
@@ -20,6 +21,9 @@
 #include "UIPalette.h"
 #include "stb_image.h"
 #include "stb_image_write.h" // the implementation lives in UIRenderer.cpp
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -80,6 +84,13 @@ namespace
         return true;
     }
 
+    // The Sun's Fury's place without the storm (kesslerEnabled: a phone has none) is only a desert.
+    template <typename BM>
+    void withoutStorm(std::vector<BM> &v)
+    {
+        if (phone::active()) std::erase_if(v, [](const BM &b) { return b.id == "default_suns_fury"; });
+    }
+
     // Copy a default bookmark's thumbnail into the user's folder (never over one the user already has).
     void copyDefaultThumb(const std::string &id, const char *defaultsDir, const std::string &userDir)
     {
@@ -115,6 +126,7 @@ void SatelliteSim::bookmarksLoad()
         bookmarks_.clear();
         return;
     }
+    withoutStorm(bookmarks_);
     for (Bookmark &b : bookmarks_)
         bookmarkFormatMeta(b);
 }
@@ -127,6 +139,7 @@ int SatelliteSim::bookmarkRestoreDefaults()
         Log::line(std::string("bookmarks: no default bookmarks (") + kBmDefaultsDir + "/bookmarks.json)");
         return 0;
     }
+    withoutStorm(defs);
     int added = 0;
     for (Bookmark &d : defs)
     {
@@ -254,6 +267,15 @@ void SatelliteSim::bookmarkUpdate(int i)
     if (i < 0 || i >= (int)bookmarks_.size())
         return;
     Bookmark &b = bookmarks_[i];
+    bookmarkFill(b);
+    bookmarkFormatMeta(b);
+    bookmarksSave();
+    bookmarkRequestThumb(b.id);
+}
+
+// The view as it is now, into a bookmark.
+void SatelliteSim::bookmarkFill(Bookmark &b) const
+{
     b.simT = (double)simDayJ2000 * 86400.0 + simSecInDay;
     // In follow mode obsDir / obsHeightOffset are the camera beside the satellite (updateFollow), so the
     // bookmark keeps the camera's place; going back to it is a free camera there (the satellite has moved on).
@@ -261,13 +283,10 @@ void SatelliteSim::bookmarkUpdate(int i)
     b.heightM = obsHeightOffset;
     b.az = camera.azDeg;
     b.el = camera.elDeg;
-    b.fov = camera.fovYDeg;
+    b.fov = shortFov(camera.fovYDeg);
     b.hasDrift = true;
     b.driftPhase = cloudDriftPhase();
     b.driftRate = cloudDriftRate;
-    bookmarkFormatMeta(b);
-    bookmarksSave();
-    bookmarkRequestThumb(b.id);
 }
 
 // The shipped bookmarks that land on nothing in a light graphics mode (2026-10-29): by id, so a user's own copy of a
@@ -291,6 +310,14 @@ void SatelliteSim::bookmarkGo(int i)
     if (i < 0 || i >= (int)bookmarks_.size())
         return;
     const Bookmark &b = bookmarks_[i];
+    bookmarkApply(b);
+    // A bookmark whose thumbnail is missing (deleted, never captured) gets one once the view has settled.
+    if (b.slot < 0 && b.thumbTried)
+        bookmarkRequestThumb(b.id, 45);
+}
+
+void SatelliteSim::bookmarkApply(const Bookmark &b)
+{
     if (followActive)
         stopFollow();
     stopTrack(); // an explicit aim, like any camera key
@@ -300,7 +327,7 @@ void SatelliteSim::bookmarkGo(int i)
     simSecInDay = b.simT - days * 86400.0;
     camSetEyeDir(glm::dvec3(b.obsDir));
     obsHeightOffset = b.heightM;
-    camera.fovYDeg = glm::clamp(b.fov, SkyCamera::kMinFovDeg, SkyCamera::kMaxFovDeg);
+    camera.fovYDeg = glm::clamp(viewFov(b.fov), SkyCamera::kMinFovDeg, SkyCamera::kMaxFovDeg);
     aimCameraAzEl(b.az, b.el);
     if (b.hasDrift)
     {
@@ -320,10 +347,75 @@ void SatelliteSim::bookmarkGo(int i)
     updatePositions(b.simT, 0.0f);
     skyTaaHistValid = false; // a cut: nothing temporal may carry the last view into this one
     cv2HistoryValid = false;
-    // A bookmark whose thumbnail is missing (deleted, never captured) gets one once the view has settled.
-    if (b.slot < 0 && b.thumbTried)
-        bookmarkRequestThumb(b.id, 45);
 }
+
+#ifdef __EMSCRIPTEN__
+// ─── Back to where a visit was (the browser) ─────────────────────────────────
+// A browser takes the graphics device from a page nobody looks at. The page then asks where the app was (satWhere, while the
+// app stands still for good), starts anew and hands it back as SATLIGHTSIM_RETURN (web/page/boot.js).
+static SatelliteSim *webSim = nullptr;
+extern "C" EMSCRIPTEN_KEEPALIVE const char *satWhere() // "" before the sky is up
+{
+    static std::string s;
+    s = webSim ? webSim->webWhere() : std::string();
+    return s.c_str();
+}
+
+std::string SatelliteSim::webWhere() const
+{
+    Bookmark b;
+    bookmarkFill(b);
+    return nlohmann::json{{"t", b.simT}, {"dir", {b.obsDir.x, b.obsDir.y, b.obsDir.z}}, {"h", b.heightM}, {"ground", obsTerrainH}, {"az", b.az}, {"el", b.el}, {"fov", b.fov},
+                          {"drift", b.driftPhase}, {"rate", b.driftRate}, {"scale", timeScaleIdx}, {"paused", timePaused}, {"back", timeDir < 0.0f},
+                          {"mode", webModeNow()}, {"proto", phoneProtoOn()}}
+        .dump();
+}
+
+// Behind the loading screen, when everything is there.
+void SatelliteSim::webReturn()
+{
+    webSim = this;
+    const char *e = std::getenv("SATLIGHTSIM_RETURN");
+    const nlohmann::json j = nlohmann::json::parse(e ? e : "", nullptr, false);
+    if (!j.is_object() || !j.contains("dir") || !j["dir"].is_array() || j["dir"].size() != 3)
+        return;
+    Bookmark b;
+    bool back = false;
+    float ground = 0.0f;
+    try
+    {
+        b.simT = j.value("t", 0.0);
+        b.obsDir = glm::normalize(glm::dvec3(j["dir"][0].get<double>(), j["dir"][1].get<double>(), j["dir"][2].get<double>()));
+        b.heightM = j.value("h", 0.0f);
+        b.az = j.value("az", 0.0f);
+        b.el = j.value("el", 10.0f);
+        b.fov = j.value("fov", 60.0f);
+        b.hasDrift = true;
+        b.driftPhase = j.value("drift", 0.0);
+        b.driftRate = j.value("rate", cloudDriftRate);
+        b.lookTimeScaleIdx = j.value("scale", -1);
+        b.lookPaused = j.value("paused", false) ? 1 : 0;
+        back = j.value("back", false);
+        ground = j.value("ground", 0.0f);
+    }
+    catch (const std::exception &x)
+    {
+        Log::line(std::string("the last page's place cannot be read: ") + x.what());
+        return;
+    }
+    showIntro = false; // (it had its turn)
+    bookmarkApply(b);
+    // The height was held over a streamed tile's ground, and that tile is not here yet: the same height over the global map's
+    // until then. As it comes, keepEyeOverGround gives an eye that has not moved the old height itself (it came 29 m lower).
+    const float agl = b.heightM - ground;
+    if (b.heightM > 0.0f && agl < 5000.0f)
+        obsHeightOffset = std::max(0.0f, b.heightM + (obsTerrainH - ground) * (1.0f - glm::smoothstep(1000.0f, 5000.0f, agl)));
+    webBackDir_ = obsDir, webBackH_ = b.heightM, webBackSet_ = obsHeightOffset;
+    if (back)
+        timeDir = -1.0f;
+    Log::line("back to where the last page was");
+}
+#endif
 
 void SatelliteSim::bookmarkDelete(int i)
 {
@@ -605,6 +697,7 @@ void SatelliteSim::buildBookmarksWindow(const UIInput &inp, UIRenderer &ui)
         CLAY_TEXT((Clay_String{false, (int32_t)strlen(s), s}), CLAY_TEXT_CONFIG({.textColor = c, .fontSize = fs((int)size), .wrapMode = CLAY_TEXT_WRAP_NONE}));
     };
     int goIdx = -1, updIdx = -1, delIdx = -1, renamed = -1;
+    bool updAsked = false; // this press armed an Update (phone)
     bool add = false, restore = false;
     static char titleBuf[48];
     snprintf(titleBuf, sizeof(titleBuf), tx(Txt::FmtBookmarks), (int)bookmarks_.size());
@@ -623,20 +716,24 @@ void SatelliteSim::buildBookmarksWindow(const UIInput &inp, UIRenderer &ui)
                 CLAY(CLAY_ID("BmAddRow"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
                                                       .childGap = 6,
                                                       .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                                      .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                                                      .layoutDirection = phoneNarrow(560.0f) ? CLAY_TOP_TO_BOTTOM : CLAY_LEFT_TO_RIGHT}})
                 {
-                    text(tx(Txt::NoteName), Pal::textDim, 11);
+                    if (!phoneNarrow(560.0f)) text(tx(Txt::NoteName), Pal::textDim, 11);
                     const std::string placeholder = tx(Txt::ValBookmark) + std::to_string(bookmarks_.size() + 1);
                     std::string nm = bmNewName_.empty() ? placeholder : bmNewName_;
-                    if (textField(inp, ui, CLAY_ID("BmNewName"), nm, (float)fs(11) * 14.0f, 12, tx(Txt::TxtTheNewBookmarksName)))
+                    if (textField(inp, ui, CLAY_ID("BmNewName"), nm, phoneNarrow(560.0f) ? phoneContentW() : (float)fs(11) * 14.0f, 12, tx(Txt::TxtTheNewBookmarksName)))
                         bmNewName_ = nm == placeholder ? std::string() : nm;
-                    if (uiButton(inp, ui, "BmAdd", 0, tx(Txt::BtnAddCurrentView), tx(Txt::TipSaveThisPlaceCameraAndMoment),
-                                 false, (int)bookmarks_.size() < kBmMax))
-                        add = true;
-                    if (uiButton(inp, ui, "BmRestore", 0, tx(Txt::BtnRestoreDefaults),
-                                 tx(Txt::TipAddBackAnyOfTheBookmarks), false,
-                                 (int)bookmarks_.size() < kBmMax))
-                        restore = true;
+                    const bool wide = phoneNarrow(560.0f);
+                    CLAY(CLAY_ID("BmAddBtns"), {.layout = {.sizing = {wide ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)}, .childGap = 6}})
+                    {
+                        if (uiButton(inp, ui, "BmAdd", 0, tx(Txt::BtnAddCurrentView), tx(Txt::TipSaveThisPlaceCameraAndMoment),
+                                     false, (int)bookmarks_.size() < kBmMax, wide))
+                            add = true;
+                        if (uiButton(inp, ui, "BmRestore", 0, tx(Txt::BtnRestoreDefaults),
+                                     tx(Txt::TipAddBackAnyOfTheBookmarks), false,
+                                     (int)bookmarks_.size() < kBmMax, wide))
+                            restore = true;
+                    }
                 }
                 if (!bmStatus_.empty())
                     text(bmStatus_.c_str(), {230, 190, 120, 255}, 11);
@@ -709,9 +806,16 @@ void SatelliteSim::buildBookmarksWindow(const UIInput &inp, UIRenderer &ui)
                                         if (uiButton(inp, ui, "BmGo", i, tx(Txt::BtnGo), goWhy ? goWhy : tx(Txt::TipGoToThisPlaceAndMoment), false,
                                                      goWhy == nullptr, true))
                                             goIdx = i;
-                                        if (uiButton(inp, ui, "BmUpdate", i, tx(Txt::BtnUpdate), tx(Txt::TipReplaceItWithTheCurrentView),
-                                                     false, true, true))
-                                            updIdx = i;
+                                        // (a thumb that slips from Go would lose the bookmark: there it asks once more)
+                                        const bool upd = !phone::active() || bmUpdateArmed_ == b.id;
+                                        if (uiButton(inp, ui, "BmUpdate", i, phone::active() && upd ? tx(Txt::BtnConfirm) : tx(Txt::BtnUpdate),
+                                                     tx(Txt::TipReplaceItWithTheCurrentView), phone::active() && upd, true, true))
+                                        {
+                                            if (upd)
+                                                updIdx = i;
+                                            else
+                                                bmUpdateArmed_ = b.id, updAsked = true;
+                                        }
                                         const bool armed = bmDeleteArmed_ == b.id;
                                         if (uiButton(inp, ui, "BmDelete", i, armed ? tx(Txt::BtnConfirm) : tx(Txt::BtnDelete),
                                                      armed ? tx(Txt::TipClickAgainToDeleteIt) : tx(Txt::TipDeleteAsksOnceMore), armed, true, true))
@@ -744,6 +848,8 @@ void SatelliteSim::buildBookmarksWindow(const UIInput &inp, UIRenderer &ui)
         if (!onArmed)
             bmDeleteArmed_.clear();
     }
+    if (inp.lmbPressed && !updAsked)
+        bmUpdateArmed_.clear();
     if (renamed >= 0)
         bookmarksSave();
     if (delIdx >= 0)

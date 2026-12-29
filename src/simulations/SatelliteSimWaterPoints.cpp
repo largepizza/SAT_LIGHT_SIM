@@ -35,7 +35,7 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
     ctx.createBuffer(16 + (VkDeviceSize)kMaxCityMirror * 32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cityMirrorBuf, cityMirrorMem);
 
-    VkDescriptorSetLayoutBinding b[8] = {};
+    VkDescriptorSetLayoutBinding b[9] = {};
     b[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     b[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     b[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
@@ -45,10 +45,11 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     b[6] = {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     b[7] = {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-    li.bindingCount = 8;
+    b[8] = {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}; // (a phone's waves: phone_sea.glsl)
+    li.bindingCount = phone::active() ? 9 : 8;
     li.pBindings = b;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &waterPointsLayout);
-    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
+    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 3;
     pi.pPoolSizes = ps;
@@ -77,6 +78,12 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
         return; // no water map: no pass
     frameSafeUpdateDescriptorSets(ctx.device, 7, w, 0, nullptr);
     writeWaterPointsLandImage(ctx.device);
+    if (phone::active())
+    {
+        const VkDescriptorImageInfo sea = phoneSeaImage(ctx);
+        const VkWriteDescriptorSet ws{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, waterPointsSet, 8, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &sea, nullptr, nullptr};
+        frameSafeUpdateDescriptorSets(ctx.device, 1, &ws, 0, nullptr);
+    }
 
     // Set 0 = descSet (the satellite list, the clouds, the scene depth, the point style), which follows resizes by itself.
     const VkDescriptorSetLayout sl[2] = {descLayout, waterPointsLayout};
@@ -109,8 +116,8 @@ std::string SatelliteSim::buildWaterPointsPipelines(VulkanContext &ctx)
 {
     if (waterPointsPipeLayout == VK_NULL_HANDLE)
         return "";
-    VkShaderModule comp = ctx.loadShader("shaders/water_points.comp.spv");
-    VkShaderModule vert = ctx.loadShader("shaders/water_points.vert.spv");
+    VkShaderModule comp = ctx.loadShader(phone::active() ? "shaders/water_points_phone.comp.spv" : "shaders/water_points.comp.spv");
+    VkShaderModule vert = ctx.loadShader(phone::active() ? "shaders/water_points_phone.vert.spv" : "shaders/water_points.vert.spv");
     VkShaderModule frag = ctx.loadShader("shaders/water_points.frag.spv");
     VkPipeline nc = VK_NULL_HANDLE, nd = VK_NULL_HANDLE;
     VkComputePipelineCreateInfo cc{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
@@ -209,10 +216,18 @@ bool SatelliteSim::cityMirrorWanted() const
     // the height over the water itself is water_points.comp's, kLampFade: neither of these two heights is that)
 }
 
+float SatelliteSim::waterSlopeVar(float breeze) const
+{
+    const double sea = shipSeaState(glm::normalize(glm::dvec3(obsDir)));
+    const float amp = (float)sea * glm::mix(0.005f, 1.0f, breeze);
+    return (0.003f + 0.00512f * 7.0f * std::clamp((float)sea, 0.2f, 2.5f)) * glm::mix(0.00015f, 1.0f, breeze * breeze) + 0.12f * amp * amp;
+}
+
 // Before the glare pass (recordCompute): the list. true = recordWaterPointsDraw has something to draw.
 bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
 {
     waterPointsS2 = 0.0f;
+    phoneShort_.waterPieces = 0;
     if (!waterPointsOn || waterPointsComp == VK_NULL_HANDLE)
         return false;
     const float eyeH = std::max(obsTerrainH, obsHeightOffset) + 2.0f; // observerPos(obsEffH)'s eye
@@ -223,14 +238,10 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
     // The waves: the drawn sea's state at the eye, and a lake's (sat_sky.frag gSeaBreeze); the shader picks by the water map.
     const double sea = shipSeaState(glm::normalize(glm::dvec3(obsDir)));
     const float breeze = std::max(0.15f * glm::smoothstep(-0.1f, 0.2f, sunDirENU.w), glm::smoothstep(1.3f, 2.2f, (float)sea));
-    auto slopeVar = [&](float br) {
-        const float amp = (float)sea * glm::mix(0.005f, 1.0f, br);
-        return (0.003f + 0.00512f * 7.0f * std::clamp((float)sea, 0.2f, 2.5f)) * glm::mix(0.00015f, 1.0f, br * br) + 0.12f * amp * amp;
-    };
-    waterPointsS2 = slopeVar(1.0f);
+    waterPointsS2 = waterSlopeVar(1.0f);
 
     WaterPointsPC pc{};
-    pc.skyView = camera.viewMatrix();
+    pc.skyView = phoneListView(false); // (it mirrors about where up is now)
     pc.fovYRad = glm::radians(camera.fovYDeg);
     pc.aspect = (float)ctx.swapExtent.width / (float)ctx.swapExtent.height;
     // The waves' clock: the simulation's, but no faster than real time x 4 (warped, the facets would be noise).
@@ -238,21 +249,28 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
         const double now = (double)simDayJ2000 * 86400.0 + simSecInDay;
         const double dSim = std::abs(now - waterPointsLast_);
         waterPointsLast_ = now;
-        waterPointsClock_ = std::fmod(waterPointsClock_ + std::min(dSim, 4.0 * std::clamp((double)skyTaaFrameDt, 0.0, 0.1)), 4096.0);
+        const double most = 4.0 * std::clamp((double)skyTaaFrameDt, 0.0, 0.1);
+        waterPointsClock_ = std::fmod(waterPointsClock_ + std::min(dSim, most), 4096.0);
+        pc.waveTime = phone::active() && dSim <= most ? (float)simSecInDay : (float)waterPointsClock_; // (a phone's: the clock of the waves it draws, SatelliteSim.cpp pc.pad)
     }
-    pc.waveTime = (float)waterPointsClock_;
     pc.landK = waterLandNow_;
     pc.obsECEFDir = glm::vec4(obsDir, sunDirENU.w);
     pc.s2 = waterPointsS2;
     pc.gain = night * high;
     pc.extK = extinctionCoeff;
-    pc.s2Lake = slopeVar(breeze);
+    pc.s2Lake = waterSlopeVar(breeze);
     pc.screenPx = glm::vec2((float)ctx.swapExtent.width, (float)ctx.swapExtent.height);
     // The bright prefix of the star catalogue (sorted by V): a fainter star's facets are under the limiting magnitude.
     uint32_t n = 0;
     while (n < starDrawCount && n < 2048u && starInfo_[n].vmag < 4.5f)
         ++n;
     pc.nStars = n;
+    if (phone::active()) // (where the eye is in the waves' field: water_points.comp kAspect, kNStars; sat_sky.frag's periods)
+    {
+        constexpr double kY = 1200.0 / 0.056, kX = kY / 0.75;
+        pc.aspect = (float)(cityOffsetEastM - kX * std::floor(cityOffsetEastM / kX));
+        pc.nStars |= std::min((uint32_t)((cityOffsetNorthM / kY - std::floor(cityOffsetNorthM / kY)) * 1048576.0), 1048575u) << 12;
+    }
     pc.nPlanets = showPlanets ? (uint32_t)kPlanetCount : 0u;
 
     const uint32_t head[8] = {0, 1, 0, 0, 0, 0, 0, 0};
@@ -265,24 +283,46 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
     const VkDescriptorSet sets[2] = {descSet, waterPointsSet};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, waterPointsComp);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, waterPointsPipeLayout, 0, 2, sets, 0, nullptr);
-    vkCmdPushConstants(cmd, waterPointsPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
-    vkCmdDispatch(cmd, 256, 1, 1); // strides over the lists (the satellites' length is GPU-side)
+    // (a phone's in short pieces by the list's length: the first group is nPlanets' upper half)
+    const uint32_t piece = phoneRest() ? phoneListPiece(ctx, 1, kWaterWalk, 8, 128) : 256u;
+    for (uint32_t g = 0; g < 256u; g += piece, ++phoneShort_.waterPieces)
+    {
+        if (g > 0)
+            phoneCut(cmd);
+        pc.nPlanets = (pc.nPlanets & 0xFFFFu) | g << 16;
+        vkCmdPushConstants(cmd, waterPointsPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        vkCmdDispatch(cmd, std::min(piece, 256u - g), 1, 1); // strides over the lists (the satellites' length is GPU-side)
+    }
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    if (phone::active())
+        phoneWaterLook(ctx);
     return true;
 }
 
 // Inside the glare sum's render pass.
 void SatelliteSim::recordWaterPointsDraw(VkCommandBuffer cmd, VulkanContext &ctx)
 {
-    const VkViewport vp{0, 0, (float)ctx.swapExtent.width, (float)ctx.swapExtent.height, 0, 1};
-    const VkRect2D sc{{0, 0}, ctx.swapExtent};
+    const VkViewport vp{0, 0, (float)glareExtent.width, (float)glareExtent.height, 0, 1}; // (glareAccumImg)
+    const VkRect2D sc{{0, 0}, glareExtent};
     const VkDescriptorSet sets[2] = {descSet, waterPointsSet};
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, waterPointsDraw);
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &sc);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, waterPointsPipeLayout, 0, 2, sets, 0, nullptr);
-    vkCmdDrawIndirect(cmd, waterPointsBuf, 0, 1, 16);
+    PhoneWater &w = phoneWater_;
+    if (!phone::active() || w.drawn == 0)
+    {
+        vkCmdDrawIndirect(cmd, waterPointsBuf, 0, 1, 16);
+        return;
+    }
+    w.ranges = 0;
+    for (uint32_t at = 0; at < w.drawn; at += kWaterDraw, ++w.ranges)
+    {
+        if (at != 0)
+            phoneCut(cmd);
+        vkCmdDraw(cmd, std::min(kWaterDraw, w.drawn - at), 1, at, 0);
+    }
 }

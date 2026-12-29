@@ -6,6 +6,8 @@
 #include "simulations/Particles.h"
 #include "simulations/Scene3DDemo.h"
 #include "simulations/SatelliteSim.h"
+#include "simulations/SatPhotometry.h"
+#include <thread>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -84,6 +86,8 @@ int main(int argc, char **argv)
 #ifdef __EMSCRIPTEN__
         // Never destroyed: the page ends with its tab, and tearing down with threads still running ends it in an abort,
         // message and all. The page is told the exit code and the runtime stays.
+        // The Earthshine tables: 1.5 s of arithmetic on a phone's core, wanted by the satellites' buffers later on.
+        std::thread([] { earthshineLut(); }).detach();
         App &app = *new App(std::make_unique<SatelliteSim>());
         int code = EXIT_FAILURE;
         try

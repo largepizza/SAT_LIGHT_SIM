@@ -20,6 +20,7 @@
 #include "SatelliteSim.h"
 
 #include "Log.h"
+#include "../Phone.h"
 
 #include <atomic>
 #include <bitset>
@@ -39,7 +40,10 @@ constexpr uint32_t kCv2NoiseMips = 8;     // 128 .. 1: the field reads them at t
 // 2048 (2026-10-25): the finest level matches the 8K source map (~5 km); every other level keeps the scale it had at
 // 1024 one index up (the shaders read them through CV2_WX_LOD, logical mip + 1). From orbit the 10-km texels showed as
 // square cells and stair-stepped cloud edges round a hurricane.
-constexpr uint32_t kCv2WeatherFace = 2048;
+// (A phone, whose tiers have no clouds, keeps 512: 8 MB for 128, and vkwgpu holds each twice. Its own clouds read a cube of 1024, made with them: phoneWx_.)
+const uint32_t kCv2WeatherFace = phone::active() ? 512u : 2048u;
+uint32_t gWxFace = kCv2WeatherFace;       // the cube the bakes write: phoneWxSwap
+int gWxLod = 0;                           // which of the desktop's levels its level 0 is
 constexpr uint32_t kCv2WeatherMips = 9;   // 2048 .. 8
 
 VkImageView makeView(VkDevice dev, VkImage img, VkImageViewType type, VkFormat fmt,
@@ -330,6 +334,8 @@ static std::vector<uint8_t> makeBlueNoise64()
         out[i] = (uint8_t)((rank[i] * 256) / NN);
     return out;
 }
+
+void cv2NoiseMips(VkCommandBuffer cmd, VkImage img) { genMips3D(cmd, img, kCv2NoiseRes, kCv2NoiseMips); } // (SatelliteSimPhoneClouds.cpp)
 
 void SatelliteSim::bakeCv2NoiseMode(VulkanContext &ctx, int mode)
 {
@@ -1561,6 +1567,10 @@ std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::s
     swap(cv2FroxPipeline, "shaders/cloud_v2_froxel.comp.spv", cv2MarchPipeLayout, nullptr);
     if (skyApPipeLayout)
         swap(skyApPipeline, "shaders/sky_ap.comp.spv", skyApPipeLayout, nullptr);
+    if (potatoSkyPipeline)
+        swap(potatoSkyPipeline, "shaders/potato_sky.comp.spv", skyApPipeLayout, nullptr);
+    potatoSkyKey[0].clear();
+    potatoSkyKey[1].clear();
     swap(cv2TshPipeline, "shaders/cloud_v2_terrsun.comp.spv", cv2MarchPipeLayout, nullptr);
     if (cv2BvAllocated)
     {
@@ -1611,7 +1621,7 @@ std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::s
         }
     }
     ++cv2CdcEpoch;      // and the clipmap
-    swap(cloudMarchPipeline, pick(compositeSpv, "shaders/cloud_march.comp.spv"), cloudMarchPipeLayout, nullptr);   // the composite
+    swap(cloudMarchPipeline, pick(compositeSpv, cloudMarchShader()), cloudMarchPipeLayout, nullptr);   // the composite
     cv2HistoryValid = false;
     stats = "march: " + pipelineStatsLine(ctx, dustGpuOn ? cv2MarchPipeline : cv2MarchNoDustPipeline);
     // The composite's too (2026-10-21: its plume / dust pass is timed with composite= variants).
@@ -1699,7 +1709,18 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     cv2SunLutPipeline = VK_NULL_HANDLE;
     if (cv2FroxPipeline) vkDestroyPipeline(device, cv2FroxPipeline, nullptr);
     cv2FroxPipeline = VK_NULL_HANDLE;
+    if (potatoSkyPipeline) vkDestroyPipeline(device, potatoSkyPipeline, nullptr);
+    if (potatoSkyPool) vkDestroyDescriptorPool(device, potatoSkyPool, nullptr);
+    if (potatoSkySampler) vkDestroySampler(device, potatoSkySampler, nullptr);
+    if (potatoSkyView) vkDestroyImageView(device, potatoSkyView, nullptr);
+    if (potatoSkyImg) vkDestroyImage(device, potatoSkyImg, nullptr);
+    if (potatoSkyMem) vmaFreeMem(device, potatoSkyMem, nullptr);
+    potatoSkyPipeline = VK_NULL_HANDLE; potatoSkyPool = VK_NULL_HANDLE; potatoSkySet = VK_NULL_HANDLE;
+    potatoSkySampler = VK_NULL_HANDLE; potatoSkyView = VK_NULL_HANDLE; potatoSkyImg = VK_NULL_HANDLE; potatoSkyMem = VK_NULL_HANDLE;
+    potatoSkyBound = potatoMesoBound = false;
     if (skyApPipeline) vkDestroyPipeline(device, skyApPipeline, nullptr);
+    if (skyApNcPipeline) vkDestroyPipeline(device, skyApNcPipeline, nullptr);
+    skyApNcPipeline = VK_NULL_HANDLE;
     if (skyApPipeLayout) vkDestroyPipelineLayout(device, skyApPipeLayout, nullptr);
     if (skyApPool) vkDestroyDescriptorPool(device, skyApPool, nullptr);
     if (skyApSetLayout) vkDestroyDescriptorSetLayout(device, skyApSetLayout, nullptr);
@@ -2044,6 +2065,10 @@ void SatelliteSim::writeCloudReflDescriptors(VulkanContext &ctx)
 // and tcSet binding 4 (hardware trilinear sampler3D).
 bool SatelliteSim::ensureSkyAp(VulkanContext &ctx)
 {
+    // A start in Potato leaves the pipeline to the clouds' resources, which Planetarium never makes: without it every pixel
+    // of the sky marched its own air there (the S22: 1.7 s a frame after Potato -> Planetarium).
+    if (!skyApPipeline && skyApPipeLayout)
+        skyApPipeline = makeComputePipeline(ctx, "shaders/sky_ap.comp.spv", skyApPipeLayout);
     if (skyApSet)
         return true;
     if (!skyApSetLayout || !tcSupported || !tcSet)
@@ -2119,6 +2144,218 @@ bool SatelliteSim::ensureSkyAp(VulkanContext &ctx)
               std::to_string(kSkyApH) + "x" + std::to_string(kSkyApD) + " RGBA16F, " +
               std::to_string(kSkyApBytes >> 20) + " MB)");
     return true;
+}
+
+// ─── Potato's sky tables (potato_sky.comp, 2026-12-24) ───────────────────────
+// 64 x 166 RGBA16F (84 KB): the full sky's colours for every direction, the air in front of every distance of ground, the
+// light on land, sea and the flat cloud deck. sat_sky_minimal.frag reads it at binding 15 of the sky's set.
+bool SatelliteSim::ensurePotatoSky(VulkanContext &ctx)
+{
+    if (potatoSkySet && potatoSkyPipeline)
+        return true;
+    if (!skyApSetLayout || !skyApPipeLayout)
+        return false;
+    VkDevice dev = ctx.device;
+    if (!potatoSkySet)
+    {
+        VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        ici.extent = {kPotatoSkyW, kPotatoSkyH, 1};
+        ici.mipLevels = 1;
+        ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ctx.createImageEx(ici, potatoSkyImg, potatoSkyMem);
+        if (!potatoSkyImg)
+            return false;
+        VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vci.image = potatoSkyImg;
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(dev, &vci, nullptr, &potatoSkyView) != VK_SUCCESS)
+            return false;
+        VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+        si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        si.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;   // the azimuth
+        si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        vkCreateSampler(dev, &si, nullptr, &potatoSkySampler);
+        VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+        ctx.imageBarrier(cmd, potatoSkyImg, 0, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        ctx.endOneTimeCommands(cmd);
+        VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1};
+        VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        pi.maxSets = 1;
+        pi.poolSizeCount = 1;
+        pi.pPoolSizes = &ps;
+        vkCreateDescriptorPool(dev, &pi, nullptr, &potatoSkyPool);
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = potatoSkyPool;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &skyApSetLayout;
+        vkAllocateDescriptorSets(dev, &ai, &potatoSkySet);
+        VkDescriptorImageInfo stor{VK_NULL_HANDLE, potatoSkyView, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet w = imageWrite(potatoSkySet, 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &stor);
+        vkUpdateDescriptorSets(dev, 1, &w, 0, nullptr);
+    }
+    if (!potatoSkyPipeline)
+        potatoSkyPipeline = makeComputePipeline(ctx, "shaders/potato_sky.comp.spv", skyApPipeLayout);
+    return potatoSkyPipeline != VK_NULL_HANDLE;
+}
+
+// Binding 15 of the sky's set: the table while Potato's own sky is drawn, the city detail map for every other sky.
+void SatelliteSim::updatePotatoDescriptor(VulkanContext &ctx, bool potato)
+{
+    if (potato && !ensurePotatoSky(ctx))
+        return;
+    // Binding 8: the clouds' cells, for the deck of Potato's own shader (a phone's Planetarium has the table but no deck).
+    // An app that started on a light tier has no cloud volume yet: this one is made here, the other two are not needed.
+    // No other sky shader reads the binding but a debug view, so it stays.
+    if (!potatoMesoBound && skyDescSet && (debugDisableMask & 262144u) != 0u && renderScaleNow >= 0.999f)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool made = !cv2MesoView;
+        bakeCv2NoiseMode(ctx, 2);
+        if (made)
+            Log::line("Potato: the clouds' cells made in " + std::to_string((int)std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()) + " ms");
+        const VkDescriptorImageInfo mi{cv2RepeatSampler, cv2MesoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkWriteDescriptorSet mw = imageWrite(skyDescSet, 8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &mi);
+        frameSafeUpdateDescriptorSets(ctx.device, 1, &mw, 0, nullptr);
+        potatoMesoBound = true;
+    }
+    if (potato == potatoSkyBound || !skyDescSet)
+        return;
+    potatoSkyBound = potato;
+    VkDescriptorImageInfo ii{potato ? potatoSkySampler : cityNightDetailSampler, potato ? potatoSkyView : cityNightDetailView,
+                             potato ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkWriteDescriptorSet w = imageWrite(skyDescSet, 15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii);
+    frameSafeUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
+}
+
+bool SatelliteSim::cv2SunLutStale() const
+{
+    return cv2SunLutPipeline &&
+        (cv2SunLutKey[0] != cv2CloudSunRayleigh || cv2SunLutKey[1] != atmosRayleighGain || cv2SunLutKey[2] != atmosMieGain
+         || cv2SunLutKey[3] != cv2SkyGroundAlbedo || cv2SunLutKey[4] != photoSceneLutGain());
+}
+// The Sun / sky colour table's bake (the march's set 0 and push constants are bound).
+void SatelliteSim::recordSunLut(VkCommandBuffer cmd)
+{
+    // Three passes (the dispatch's z count is the pass, cloud_v2_sunlut.comp): the multiple-scattering function, then
+    // the Sun, the zenith and the upper hemisphere (which read it), then the lower hemisphere (which reads the upper).
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2SunLutPipeline);
+    vkCmdDispatch(cmd, 32, 32, 1);   // pass 1: a workgroup a Psi texel (its 32 threads the azimuths, 2026-12-12)
+    memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    vkCmdDispatch(cmd, (kCv2SunLutW + 7) / 8, (kCv2SunLutH + 3) / 4, 2);
+    memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    vkCmdDispatch(cmd, (kCv2SunLutW + 7) / 8, (kCv2SunLutH + 3) / 4, 3);
+    memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    cv2SunLutKey[3] = cv2SkyGroundAlbedo;
+    cv2SunLutKey[0] = cv2CloudSunRayleigh;
+    cv2SunLutKey[1] = atmosRayleighGain;
+    cv2SunLutKey[2] = atmosMieGain;
+    cv2SunLutKey[4] = photoSceneLutGain();   // photo mode's pre-gain on the Sun's light (cloud.cityGlowTint.w)
+}
+
+// Bakes the table when what it shows changed by a visible amount: a still view costs nothing here. The sky's rows and the
+// ground's are two halves, each with its own key; a phone bakes one of them a frame at most, but for a jump.
+void SatelliteSim::recordPotatoSky(VkCommandBuffer cmd, VulkanContext &ctx, CloudMarchPC cpc)
+{
+    if (!cloudParamsMapped || !cv2ParamsMapped || !cv2MarchDescSet)
+        return;
+    fillCloudsV2Params(ctx, cpc);   // (the tonemap, the haze; the full sky shader draws Potato below 100% and reads it too)
+    // The multiple scattering's table: a function of the scattering gains alone.
+    if (cv2SunLutStale())
+    {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2MarchPipeLayout, 0, 1, &cv2MarchDescSet, 0, nullptr);
+        vkCmdPushConstants(cmd, cv2MarchPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
+        recordSunLut(cmd);
+        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        potatoSkyKey[0].clear();
+        potatoSkyKey[1].clear();
+    }
+    recordPotatoTable(cmd, cpc);
+}
+
+void SatelliteSim::recordPotatoTable(VkCommandBuffer cmd, CloudMarchPC cpc)
+{
+    if (!potatoSkyBound || !cloudParamsMapped || !cv2ParamsMapped || !cv2MarchDescSet)
+        return;
+    const GpuCloudParams &c = *static_cast<const GpuCloudParams *>(cloudParamsMapped);
+    const GpuCloudV2Params &v = *static_cast<const GpuCloudV2Params *>(cv2ParamsMapped);
+    const glm::vec3 sun = glm::normalize(glm::vec3(cpc.sunDirENU));
+    const glm::vec4 key = c.nightKeyENU.w > 0.0f ? c.nightKeyENU : cpc.moonDirENU;
+    const bool night = sun.z < 0.1f;
+    const glm::vec3 place = glm::normalize(glm::vec3(cpc.obsECEFDir));
+    // Each value over the step of it that shows (~0.2% of light): the bake runs when one moved by more than 1.
+    std::vector<float> k;
+    const auto add = [&](float x, float step) { k.push_back(x / step); };
+    const auto add4 = [&](const glm::vec4 &q, float step) { for (int i = 0; i < 4; ++i) add(q[i], step); };
+    // (the Sun: 0.01 deg near the horizon, where twilight falls 2x a degree; 0.03 deg by day)
+    const float sunStep = std::abs(sun.z) < 0.35f ? 1.7e-4f : 5e-4f;
+    // (a phone: the automatic exposure is never quite still, and at 0.2% every frame of it paid for a bake, 4 ms on a Galaxy S22)
+    const float expoStep = phone::active() ? 0.008f : 0.002f;
+    for (int i = 0; i < 3; ++i) add(sun[i], sunStep);
+    add(std::log(cpc.obsEffH + 20.0f), 0.004f);
+    for (int i = 0; i < 3; ++i) add(place[i], night ? 3e-4f : 3e-3f);      // the cities' glow, the haze: 2 km, 20 km
+    if (sun.z < 0.05f)
+    {
+        for (int i = 0; i < 3; ++i) { add(key[i], 1e-3f); add(cpc.moonDirENU[i], 1e-3f); }
+        add(key.w, 0.005f); add(cpc.moonDirENU.w, 0.005f);
+        add(skyglowZEased * skyglowGain, 0.02f);
+        add4(c.nightSkyTint, 0.01f); add4(c.cityGlowTint, 0.01f); add4(c.moonTint, 0.01f); add4(c.zenithSkyTint, 0.01f);
+        add(c.mwLook.x, 0.01f); add(c.mwLook2.y, 0.01f); add(c.mwStar2.y, 0.02f);
+        add(c.skyGlareVisibility, 0.01f);
+    }
+    add(c.atmosRayleighGain, 0.002f); add(c.atmosMieGain, 0.002f); add(std::log(std::max(c.exposureScale, 1e-6f)), expoStep);
+    add(c.whiteBalance, 0.005f); add4(c.wbRef, 0.002f); add4(c.moonMisc, 0.002f); add(c.taaJitter.z, 0.005f);
+    add(c.airglowGain * c.airglowGreenGain, 1e-4f); add(c.airglowGain * c.airglowSodiumGain, 2e-4f); add(c.airglowGain * c.airglowRedGain, 1e-5f); add(c.airglowCoverageGain, 0.01f);
+    add(c.atmosTermStrength, 0.005f); add(c.atmosTermWidth, 0.002f); add(c.terrainErosion.z, 0.0005f); add(c.terrainErosion.w, 0.005f);
+    add(c.moonGain, 0.0005f); add(c.terrainMaterialStrength, 0.01f); add(c.oceanState.z, 0.01f); add(c.extinctionCoeff, 0.01f);
+    add4(v.tone, 0.002f); add(v.mid3.w, 0.01f); add4(v.amb, 0.005f); add(v.look2.y, 0.005f); add(v.shade.x, 0.01f); add(v.micro.w, 0.01f);
+
+    float moved[2] = {1e9f, 1e9f};
+    for (int h = 0; h < 2; ++h)
+        if (potatoSkyKey[h].size() == k.size())
+        {
+            moved[h] = 0.0f;
+            for (size_t i = 0; i < k.size(); ++i)
+                if (const float d = std::abs(k[i] - potatoSkyKey[h][i]); d > moved[h])
+                    moved[h] = d, potatoSkyCause = (uint32_t)i;
+        }
+    bool bake[2] = {moved[0] > 1.0f, moved[1] > 1.0f};
+    if (phone::active() && bake[0] && bake[1] && std::max(moved[0], moved[1]) < 40.0f)
+        bake[moved[0] >= moved[1] ? 1 : 0] = false;   // (the staler half first)
+    if (!bake[0] && !bake[1])
+        return;
+    cpc.skyView = glm::mat4(0.0f);
+    cpc.skyView[0].x = skyglowZEased * skyglowGain;
+    cpc.skyView[1].x = bake[0] ? 0.0f : (float)kPotatoSkyRowA;
+    cpc.skyView[1].y = bake[1] ? (float)kPotatoSkyH : (float)kPotatoSkyRowA;
+    const uint32_t rows = (uint32_t)(cpc.skyView[1].y - cpc.skyView[1].x);
+    for (int h = 0; h < 2; ++h)
+        if (bake[h]) potatoSkyKey[h] = k;
+    ++potatoSkyBakes;
+    memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, potatoSkyPipeline);
+    const VkDescriptorSet sets[2] = {cv2MarchDescSet, potatoSkySet};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeLayout, 0, 2, sets, 0, nullptr);
+    vkCmdPushConstants(cmd, skyApPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
+    vkCmdDispatch(cmd, (kPotatoSkyW + 7) / 8, (rows + 7) / 8, 1);
+    phoneSkyCut(cmd);
+    memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 }
 
 // ─── Per frame ────────────────────────────────────────────────────────────────────────────────────
@@ -3350,7 +3587,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         waterLandNow_ = 0.0f;
     p.ciHu  = glm::vec4(std::clamp(cv2CirrusFibres, 0.0f, 2.0f), std::clamp(cv2CirrusHooks, 0.0f, 2.0f), waterLandNow_,
                         waterLandNow_ > 0.0f ? waterLandTopM() : 0.0f);
-    p.ciHu2 = glm::vec4(0.0f, std::clamp(cv2CuCore, 0.0f, 1.0f), std::clamp(cv2CuBubbleWarp, 0.0f, 400.0f), std::clamp(cv2CuHeadWidth, 0.0f, 1.0f));
+    p.ciHu2 = glm::vec4((float)skyApCols(), std::clamp(cv2CuCore, 0.0f, 1.0f), std::clamp(cv2CuBubbleWarp, 0.0f, 400.0f), std::clamp(cv2CuHeadWidth, 0.0f, 1.0f));
     // Shallow cumulus heaps (2026-11-08, pucks; clouds_v2.glsl cv2LowA).
     p.pucks = glm::vec4(std::clamp(cv2CuHeaps, 0.0f, 1.0f), std::clamp(cv2CuHeapDepth, 0.0f, 2.0f), 0.0f, 0.0f);
     // A hurricane's CDO sheet and eyewall (2026-11-08, hurricane; clouds_v2.glsl cv2CdoShare, cv2LowA "THE EYEWALL").
@@ -3538,10 +3775,12 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
 SatelliteSim::GpuWeatherPC SatelliteSim::weatherEvoPC(int face, uint32_t mip) const
 {
     GpuWeatherPC pc{};
-    pc.faceSize = (int32_t)(kCv2WeatherFace >> mip);
-    pc.srcLod = (float)mip;   // the 8192-wide source's texel is ~a 2048 face texel
+    pc.faceSize = (int32_t)(gWxFace >> mip);
+    // The 8192-wide source's texel is ~a 2048 face texel. A phone's page has the source without its largest levels (web/tools/phone_maps.py): its level 0 is a
+    // later one of the full map. Read as if it were the full one, broken cloud had no variance left and became closed decks. Below 0 the sampler takes level 0.
+    pc.srcLod = (float)((int)mip + gWxLod - std::max(14 - (int)earthCloudsMips, 0));
     pc.face = face;
-    pc.pad = mip == 0 ? 2.0f : 1.0f;   // the convective-variance ring's radius in texels x this: the 1024 scale it was tuned at
+    pc.pad = mip == 0 && gWxLod == 0 ? 2.0f : 1.0f;   // the convective-variance ring's radius in texels x this: the 1024 scale it was tuned at
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
     const double P = std::max((double)cv2EvoWindowH, 0.1) * 3600.0;
     const double ph0 = t / P - std::floor(t / P), ph1 = ph0 + 0.5 - std::floor(ph0 + 0.5);
@@ -3618,7 +3857,7 @@ bool SatelliteSim::weatherViewRect(int f, const glm::dvec3 &m, double capR, glm:
         b0 = std::min(b0, b); b1 = std::max(b1, b);
     }
     // (the boundary's samples miss the region's extremes by at most (1 - cos(pi / nS)) of the extent: padded)
-    const double N = (double)kCv2WeatherFace;
+    const double N = (double)gWxFace;
     const double pad = 16.0 + N / 64.0;
     auto tx = [N](double a) { return (a + 1.0) * 0.5 * N; };
     const int x0 = (int)std::clamp(std::floor(tx(a0) - pad), 0.0, N), x1 = (int)std::clamp(std::ceil(tx(a1) + pad), 0.0, N);
@@ -3653,11 +3892,11 @@ void SatelliteSim::recordWeatherBakeDispatches(VkCommandBuffer cmd, int face, ui
                                  nullptr, 0, nullptr);
         }
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2WxPipeLayout, 0, 1, &cv2WxSets[m], 0, nullptr);
-        if ((int)m < cv2WxRectLevels && (kCv2WeatherFace >> m) >= 128u && face < 0 && rectMask != 0u)
+        if ((int)m < cv2WxRectLevels && (gWxFace >> m) >= 128u && face < 0 && rectMask != 0u)
         {
             // The fine levels of the faces baked as a rectangle (the coarser ones two texels wider: level 0 reads level 1
             // filtered, and every level is read filtered); levels under 128 texels a side bake whole.
-            const uint32_t size = kCv2WeatherFace >> m;
+            const uint32_t size = gWxFace >> m;
             const uint32_t all = faceMask == 0u ? 63u : faceMask;
             const uint32_t fullM = all & ~rectMask;
             if (fullM != 0u)
@@ -3690,7 +3929,7 @@ void SatelliteSim::recordWeatherBakeDispatches(VkCommandBuffer cmd, int face, ui
         }
         GpuWeatherPC pcv = weatherEvoPC(face, m);
         pcv.evo1.w = (float)(face < 0 ? faceMask : 0u);
-        const uint32_t size = kCv2WeatherFace >> m;
+        const uint32_t size = gWxFace >> m;
         uint32_t g = std::max(1u, (size + 7) / 8), gy = g;
         if (slice >= 0)
         {
@@ -3709,6 +3948,85 @@ void SatelliteSim::recordWeatherBakeDispatches(VkCommandBuffer cmd, int face, ui
         vkCmdPushConstants(cmd, cv2WxPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pcv), &pcv);
         vkCmdDispatch(cmd, g, gy, nFaces);
     }
+}
+
+// ── A phone's clouds' weather map: 1024 a face, level by level the desktop's one index up (10 km). At 512 a deck of the desktop's was
+// scattered cumulus and the kinds of cloud were others: the bake looks round every texel at a distance of texels. ──
+void SatelliteSim::createPhoneWeather(VulkanContext &ctx)
+{
+    PhoneWeather &k = phoneWx_;
+    if (k.img || !cv2WxPipeline)
+        return;
+    VkDevice dev = ctx.device;
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ci.extent = {PhoneWeather::kFace, PhoneWeather::kFace, 1};
+    ci.mipLevels = kCv2WeatherMips;
+    ci.arrayLayers = 6;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ctx.createImageEx(ci, k.img, k.mem);
+    k.view = makeView(dev, k.img, VK_IMAGE_VIEW_TYPE_CUBE, VK_FORMAT_R8G8B8A8_UNORM, 0, kCv2WeatherMips, 6);
+    const VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * kCv2WeatherMips},
+                                        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kCv2WeatherMips},
+                                        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kCv2WeatherMips}};
+    VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    pi.maxSets = kCv2WeatherMips, pi.poolSizeCount = 3, pi.pPoolSizes = ps;
+    vkCreateDescriptorPool(dev, &pi, nullptr, &k.pool);
+    const auto tex = [&](VkSampler s, VkImageView v) {
+        return VkDescriptorImageInfo{v ? s : noiseSampler, v ? v : noiseTexView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    };
+    const VkDescriptorImageInfo cloudsInfo = tex(earthCloudsSampler, earthCloudsView), specInfo = tex(earthSpecSampler, earthSpecView),
+                                elevInfo = tex(earthElevSampler, earthElevView),
+                                l1Info{cv2ClampSampler, cv2WxL1View, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}; // (bound, never read: no level here is the desktop's finest)
+    const VkDescriptorBufferInfo stormInfo{stormBuf, 0, VK_WHOLE_SIZE};
+    for (uint32_t m = 0; m < kCv2WeatherMips; ++m)
+    {
+        k.mips.push_back(makeView(dev, k.img, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R8G8B8A8_UNORM, m, 1, 6));
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        ai.descriptorPool = k.pool, ai.descriptorSetCount = 1, ai.pSetLayouts = &cv2WxSetLayout;
+        vkAllocateDescriptorSets(dev, &ai, &set);
+        const VkDescriptorImageInfo outInfo{VK_NULL_HANDLE, k.mips[m], VK_IMAGE_LAYOUT_GENERAL};
+        const VkWriteDescriptorSet w[6] = {imageWrite(set, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cloudsInfo),
+                                           imageWrite(set, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &specInfo),
+                                           imageWrite(set, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &outInfo),
+                                           imageWrite(set, 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &elevInfo),
+                                           bufferWrite(set, 4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &stormInfo),
+                                           imageWrite(set, 5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &l1Info)};
+        vkUpdateDescriptorSets(dev, 6, w, 0, nullptr);
+        k.sets.push_back(set);
+    }
+    VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+    transitionAll(cmd, k.img, kCv2WeatherMips, 6, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT,
+                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    ctx.endOneTimeCommands(cmd);
+}
+
+void SatelliteSim::destroyPhoneWeather(VkDevice device)
+{
+    PhoneWeather &k = phoneWx_;
+    if (!k.img)
+        return;
+    vkDestroyDescriptorPool(device, k.pool, nullptr);
+    for (VkImageView v : k.mips)
+        vkDestroyImageView(device, v, nullptr);
+    vkDestroyImageView(device, k.view, nullptr);
+    vkDestroyImage(device, k.img, nullptr);
+    vmaFreeMem(device, k.mem, nullptr);
+    k = {};
+}
+
+void SatelliteSim::phoneWxSwap()
+{
+    std::swap(cv2WeatherImg, phoneWx_.img);
+    std::swap(cv2WxSets, phoneWx_.sets);
+    const bool own = gWxFace == kCv2WeatherFace;
+    gWxFace = own ? PhoneWeather::kFace : kCv2WeatherFace;
+    gWxLod = own ? 1 : 0;
 }
 
 std::string SatelliteSim::reloadWeatherBake(VulkanContext &ctx, const std::string &spv)
@@ -3741,6 +4059,38 @@ uint64_t SatelliteSim::weatherBakeHash() const
     return h;
 }
 
+// A phone without clouds: the air is still hazier where the weather is moist, and sky_ap.comp takes that from level 3 of
+// the cube (alone). That level, all six faces in one small dispatch: after a jump or a change, else every 2 min of sim time.
+void SatelliteSim::recordHazeWeather(VkCommandBuffer cmd)
+{
+    constexpr uint32_t kLevel = 3; // (sky_ap.comp's textureLod)
+    const double t = (double)simDayJ2000 * 86400.0 + simSecInDay, dt = std::abs(t - phoneWxPrevT_);
+    phoneWxPrevT_ = t;
+    const uint64_t h = weatherBakeHash();
+    // (paused: the storms of a jump's moment arrive some frames after it)
+    const uint64_t sig = ((uint64_t)stormStats.towers << 40) ^ ((uint64_t)stormStats.shields << 20) ^ (uint64_t)stormStats.cyclones;
+    if (h == phoneWxHash_ && std::abs(t - phoneWxT_) < std::max(120.0, 8.0 * dt) && !(dt == 0.0 && sig != phoneWxSig_))
+        return;
+    phoneWxHash_ = h, phoneWxT_ = t, phoneWxSig_ = sig;
+    if (stormObjects && cv2CbColumns > 0.0f && stormCloudField > 0.0f)
+        buildStormEnvIndex();
+    const auto barrier = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da) {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, sa, da, from, to, VK_QUEUE_FAMILY_IGNORED,
+                               VK_QUEUE_FAMILY_IGNORED, cv2WeatherImg, {VK_IMAGE_ASPECT_COLOR_BIT, 0, kCv2WeatherMips, 0, 6}};
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0,
+                             nullptr, 1, &b);
+    };
+    barrier(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+    GpuWeatherPC pc = weatherEvoPC(-1, kLevel);
+    pc.evo1.w = 0.0f; // (all six)
+    const uint32_t g = ((gWxFace >> kLevel) + 7) / 8;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2WxPipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2WxPipeLayout, 0, 1, &cv2WxSets[kLevel], 0, nullptr);
+    vkCmdPushConstants(cmd, cv2WxPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+    vkCmdDispatch(cmd, g, g, 6);
+    barrier(VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+}
+
 // One face of the weather cube per frame, all its mips, re-baked when sim time has moved on enough to
 // show (the evolution at 1x is metres per frame; in time warp every frame) or the settings changed.
 // The face is taken out of SHADER_READ_ONLY for the writes and returned before the passes read it.
@@ -3749,6 +4099,22 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     FPROF_SCOPE("recordWeatherEvolution");
     if (!cv2WxPipeline || cv2WxSets.size() != kCv2WeatherMips)
         return;
+    if (phoneSet() && cloudsNotDrawn() && !phoneCullsOff() && !(phoneClouds_.made && phoneCloudsWanted()))
+    {
+        cv2WxHash = 0; // (every face and level is baked again when the clouds return)
+        recordHazeWeather(cmd);
+        return;
+    }
+    struct Swap // (a phone's clouds: their own cube is the one baked here; the haze keeps its level of the small one)
+    {
+        SatelliteSim &s;
+        bool on;
+        Swap(SatelliteSim &s_, bool on_) : s(s_), on(on_) { if (on) s.phoneWxSwap(); }
+        ~Swap() { if (on) s.phoneWxSwap(); }
+    };
+    if (phoneWx_.img)
+        recordHazeWeather(cmd);
+    const Swap swap(*this, phoneWx_.img != VK_NULL_HANDLE);
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
     const uint64_t h = weatherBakeHash();
     const bool evolving = cv2EvoWindMps > 0.0f || cv2EvoGrowth > 0.0f || cv2EvoDiurnal > 0.0f;
@@ -3773,6 +4139,11 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     double due = evolving ? std::clamp(300.0 / std::max((double)cv2EvoWindMps, 1.0), 5.0, 120.0) : 1e30;
     if (stormsStamped)
         due = std::min(due, (double)std::clamp(cv2WxTickS, 0.5f, 120.0f));
+    // A phone's clouds stand in maps of their own that look here every half minute at the soonest: a quarter of a face a frame and no more,
+    // whatever the clock's speed (phoneClouds_). After a jump all six, four pieces a frame, and the clouds wait for them.
+    const bool rare = phone::active() || phoneWx_.img;
+    if (rare)
+        due = std::max(due, 60.0);
     // The faces the eye can see (2026-10-25): a face's directions lie within 54.7 deg of its axis; the eye sees a cap of
     // acos(R / (R + h)) about it, + 6 deg for the flow's and the evolution's displacements. Faces out of view are due at
     // a quarter of the rate (a 2048 face is ~1 ms to bake), and are caught up the frame they come into view.
@@ -3795,9 +4166,52 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     // Every face after a settings change or a jump the cube must follow everywhere: cv2WxBakedT < -1e29.
     const double frameDt = std::fabs(t - cv2WxPrevT);
     cv2WxPrevT = t;
+    // (the storms of another moment arrive some frames after it, also while the clock runs: the clouds of the old ones stood for a minute)
+    phoneWx_.young = std::max(phoneWx_.young - 1, 0);
+    const bool late = rare && phoneWx_.young > 0 && sig != phoneWx_.sig && std::abs((double)(sig >> 40) - (double)(phoneWx_.sig >> 40)) > 0.1 * (double)(sig >> 40);
+    if (rare && (late || phoneCloudsJump(frameDt)))
+    {
+        phoneWx_.young = late ? 0 : 200;
+        for (double &b : cv2WxBakedT)
+            b = -1e30;
+    }
     bool anyInvalid = false;
     for (double b : cv2WxBakedT)
         anyInvalid = anyInvalid || b < -1e29;
+    if (rare && anyInvalid && stormsStamped && stormEnvAsync && stormEnvHoldFrame)
+        return; // (the last index only gets to the GPU now: the next frame starts this moment's)
+    if (rare && anyInvalid)
+    {
+        phoneWx_.at = 0, cv2WxSliceFace = -1;
+        for (double &b : cv2WxBakedT)
+            b = t;
+        cv2WxRebakes += 6, ++cv2WxAllSixBakes;
+        phoneWx_.sig = sig;
+        if (stormsStamped)
+        {
+            buildStormEnvIndex();
+            return; // (a worker's: this frame's pieces go to the GPU before it is there)
+        }
+    }
+    if (rare && phoneWx_.at < PhoneWeather::kPieces)
+    {
+        const int many = phoneClouds_.share > 0.0f ? PhoneWeather::kPiecesAFrame : std::clamp((int)(80.0 * phoneClouds_.sec), PhoneWeather::kPiecesAFrame, 12); // (no clouds yet: two fifths of a slow frame)
+        const auto all = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da) {
+            const VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, sa, da, from, to, VK_QUEUE_FAMILY_IGNORED,
+                                         VK_QUEUE_FAMILY_IGNORED, cv2WeatherImg, {VK_IMAGE_ASPECT_COLOR_BIT, 0, kCv2WeatherMips, 0, 6}};
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+        };
+        all(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+        phoneSkyCut(cmd);
+        for (int k = 0; k < many && phoneWx_.at < PhoneWeather::kPieces; ++k, ++phoneWx_.at)
+        {
+            recordWeatherBakeDispatches(cmd, phoneWx_.at / kCv2WxSlices, 0u, phoneWx_.at % kCv2WxSlices, 0u);
+            phoneSkyCut(cmd);
+        }
+        all(VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        phoneWx_.rev += phoneWx_.at == PhoneWeather::kPieces;
+        return;
+    }
 
     // Continuous visible-rect weather evolution (2026-12-07, issue_20261207_124735 "Cloud steps"):
     // When the eye sees only a small cap of the cube (ground / flight / low altitude, weatherViewRect true),
@@ -3810,8 +4224,8 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     bool rok[6]{}, rempty[6]{};
     double fullLag[6]{}, visLag[6]{};
     double totalRectShare = 0.0;
-    const double faceArea = (double)kCv2WeatherFace * (double)kCv2WeatherFace;
-    const bool rectAllowed = !anyInvalid && cv2WxRectBake && !cv2WxOneFace && (evolving || stormsStamped);
+    const double faceArea = (double)gWxFace * (double)gWxFace;
+    const bool rectAllowed = !anyInvalid && !rare && cv2WxRectBake && !cv2WxOneFace && (evolving || stormsStamped);
     if (rectAllowed)
     {
         const double capR = std::acos(std::clamp(satphot::kEarthRadiusM / (satphot::kEarthRadiusM + eyeH), -1.0, 1.0)) +
@@ -3879,8 +4293,8 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     // at its own moment (from orbit: storm clouds stepping, a face at a time). Past a 15-min jump updateStorms makes every
     // face stale each frame, and the worst-first pick then took face 0 every frame: the other five froze until the warp
     // stopped. Then ALL SIX faces are baked together, every frame they are due, at one sim time (z = the faces).
-    const bool warpMode = 6.0 * frameDt > due && !cv2WxOneFace;
-    const bool allSix = (anyInvalid || ((face >= 0 || anyRectDue) && (nDue == 6 || warpMode))) && !cv2WxOneFace;
+    const bool warpMode = 6.0 * frameDt > due && !cv2WxOneFace && !rare;
+    const bool allSix = (anyInvalid || ((face >= 0 || anyRectDue) && ((nDue == 6 && !rare) || warpMode))) && !cv2WxOneFace;
     uint32_t faceMask = 0u;
     uint32_t rectMask = 0u;
     if (allSix && !anyInvalid)
@@ -4003,7 +4417,7 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     // every 1-2 frames (fast time warp, or continuous rect updates at 10x+), avoiding main-thread CPU stalls.
     cv2WxLastAllSix = (doAllSix && warpMode) || (doContRect && frameDt >= 0.5 * rectDue);
 
-    const glm::ivec4 fullRect(0, 0, (int)kCv2WeatherFace, (int)kCv2WeatherFace);
+    const glm::ivec4 fullRect(0, 0, (int)gWxFace, (int)gWxFace);
     if (doAllSix)
     {
         for (int f = 0; f < 6; ++f)
@@ -4126,12 +4540,23 @@ void SatelliteSim::recordSkyAp(VkCommandBuffer cmd, const CloudMarchPC &cpc, boo
     // shader (not SKY_LITE / Potato; the HQ photo keeps it, issue_20261104_020521). It reads the froxels when they ran. Not from
     // above 1000 km: the loop starts at the top of the atmosphere there and is cheap, and the volume's pass (~0.4 ms) cost
     // more than it saved (5000 km: +0.3 ms a frame; 420-500 km about even; 2026-10-25, harness_runs/ap/pt1).
-    if (skyApPipeline && skyApSet && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)) && cpc.obsEffH < 1.0e6f)
+    if (skyApPipeline && skyApSet && tcSupported && cv2SkyAp > 0.5f && !(debugDisableMask & (262144u | 524288u)) && cpc.obsEffH < 1.0e6f
+        && !phoneSkyOn()) // (sat_sky_phone.frag has its own table; the meshes' light their closed form)
     {
+        if (phoneSkyApKeeps(cpc)) // (the volume of a frame ago is this one's)
+        {
+            ((GpuCloudV2Params *)cv2ParamsMapped)->skyAp.x = cv2SkyApLimb > 0.5f ? 2.0f : 1.0f;
+            skyApRanThisFrame = true;
+            skyApLimbRanThisFrame = cv2SkyApLimb > 0.5f;
+            return;
+        }
         if (!beside)
             memoryBarrier(cmd, 0, VK_ACCESS_SHADER_WRITE_BIT,
                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeline);
+        const bool narrow = skyApCols() != kSkyApX;
+        if (narrow && !skyApNcPipeline)
+            skyApNcPipeline = makeComputePipeline(*ctx_, "shaders/sky_ap_nc.comp.spv", skyApPipeLayout);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, narrow ? skyApNcPipeline : skyApPipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, skyApPipeLayout, 1, 1, &skyApSet, 0, nullptr);
         // (The second layer of workgroups marches the limb volume's rays: 160 x 64 of them fit the tiles' 20 x 12 groups.)
         static_assert(kSkyApLimbA <= kSkyApX && kSkyApLimbE <= kSkyApY, "the limb grid rides in the tiles' dispatch");
@@ -4251,29 +4676,8 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     // first frame). The march samples it; the sky pass reads its multiple-scattering function and ground sky light
     // out of the flash buffer (cv2SkyPsi, cv2GroundSky), the SKY_LITE variant too (2026-11-21: Planetarium's twilight).
     // Evaluated BEFORE the cv2FullDeferred return so Planetarium booted directly on a light tier still bakes its LUT.
-    const bool sunLutStale = cv2SunLutPipeline &&
-        (cv2SunLutKey[0] != cv2CloudSunRayleigh || cv2SunLutKey[1] != atmosRayleighGain || cv2SunLutKey[2] != atmosMieGain
-         || cv2SunLutKey[3] != cv2SkyGroundAlbedo || cv2SunLutKey[4] != photoSceneLutGain());
-    auto bakeSunLut = [&]()
-    {
-        // Three passes (the dispatch's z count is the pass, cloud_v2_sunlut.comp): the multiple-scattering function, then
-        // the Sun, the zenith and the upper hemisphere (which read it), then the lower hemisphere (which reads the upper).
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2SunLutPipeline);
-        vkCmdDispatch(cmd, 32, 32, 1);   // pass 1: a workgroup a Psi texel (its 32 threads the azimuths, 2026-12-12)
-        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        vkCmdDispatch(cmd, (kCv2SunLutW + 7) / 8, (kCv2SunLutH + 3) / 4, 2);
-        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        vkCmdDispatch(cmd, (kCv2SunLutW + 7) / 8, (kCv2SunLutH + 3) / 4, 3);
-        memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        cv2SunLutKey[3] = cv2SkyGroundAlbedo;
-        cv2SunLutKey[0] = cv2CloudSunRayleigh;
-        cv2SunLutKey[1] = atmosRayleighGain;
-        cv2SunLutKey[2] = atmosMieGain;
-        cv2SunLutKey[4] = photoSceneLutGain();   // photo mode's pre-gain on the Sun's light (cloud.cityGlowTint.w)
-    };
+    const bool sunLutStale = cv2SunLutStale();
+    auto bakeSunLut = [&]() { recordSunLut(cmd); };
     // Knockout 32768 (Planetarium, Potato): nothing else of clouds v2 is recorded but the sky's aerial-perspective volume
     // (not on Potato) — no march, resolve, far layer,
     // lightning (so no bolts, rain particles, thunder or rain sound: they key on cv2LightningRanThisFrame /
@@ -4283,8 +4687,8 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     {
         // ... but for the Sun table's bake, on the frames a scattering gain changed (the first one): Planetarium's sky
         // reads its multiple scattering and ground sky light (SKY_LITE; an app started on that tier never ran the bake,
-        // and the tables would be zeros: no twilight). Not on Potato, whose sky reads neither.
-        if (sunLutStale && !potatoSkyOn())
+        // and the tables would be zeros: no twilight). (Potato's own bake: recordPotatoSky.)
+        if (sunLutStale)
         {
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2MarchPipeLayout, 0, 1, &cv2MarchDescSet, 0, nullptr);
             vkCmdPushConstants(cmd, cv2MarchPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
@@ -4772,6 +5176,7 @@ void SatelliteSim::createCloudIceOptics(VulkanContext &ctx)
     uint32_t nt = 1, h = 1, ne = 1;
     std::vector<uint8_t> data(4, 0);
     cv2IceOpticsLoaded = false;
+    if (!phone::active()) // (11 MB; read by the volumetric clouds and the rain particles alone: a phone has neither)
     {
         const char *path = "assets/textures/ice_optics.rgba8";
         Log::line(std::string("init: texture: ") + path);
@@ -4987,7 +5392,10 @@ void SatelliteSim::createCloudCombineTargets(VulkanContext &ctx)
     VkCommandBuffer cmd = ctx.beginOneTimeCommands();
     for (int i = 0; i < 4; ++i)
     {
-        ctx.createImage(he.width, he.height, VK_FORMAT_R16G16B16A16_SFLOAT,
+        VkExtent2D e = he;
+        if (i == 2 && phone::active() && !on) // (a phone's aurora in four layers: SatelliteSimPhoneAurora.cpp)
+            e = computeHalfExtent(ctx), e.width = (e.width + 1) / 2 * 2, e.height = (e.height + 1) / 2 * 2, ++cloudTargetsGen_;
+        ctx.createImage(e.width, e.height, VK_FORMAT_R16G16B16A16_SFLOAT,
                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, cmHalfImg[i], cmHalfMem[i]);
         cmHalfView[i] = makeView(dev, cmHalfImg[i], VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, 0, 1, 1);
         ctx.imageBarrier(cmd, cmHalfImg[i], 0, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,

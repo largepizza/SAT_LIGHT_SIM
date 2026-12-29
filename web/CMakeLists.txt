@@ -61,17 +61,25 @@ set_target_properties(satlightsim PROPERTIES LINK_DEPENDS "${CMAKE_CURRENT_SOURC
 target_link_options(satlightsim PRIVATE ${COMMON} -O1 -Wno-pthreads-mem-growth
     "SHELL:--js-library \"${CMAKE_CURRENT_SOURCE_DIR}/page/files.js\""
     "SHELL:--js-library \"${CMAKE_CURRENT_SOURCE_DIR}/page/video.js\""
-    -Wl,--wrap=emscripten_futex_wait,--wrap=__syscall_openat
+    -Wl,--wrap=emscripten_futex_wait,--wrap=__syscall_openat,--wrap=clock_gettime
     -Wl,--wrap=pthread_create,--wrap=pthread_join,--wrap=pthread_detach
     -Wl,--wrap=glfwCreateWindow,--wrap=glfwGetWindowSize,--wrap=glfwGetCursorPos,--wrap=glfwSetCursorPos
     -Wl,--wrap=glfwSetCursorPosCallback,--wrap=glfwGetWindowMonitor,--wrap=glfwSetWindowMonitor
     -Wl,--wrap=glfwSetInputMode,--wrap=glfwPollEvents
     -sJSPI                          # a wait suspends main() instead of blocking the page
     -sMALLOC=mimalloc              # dlmalloc has one lock for all threads
-    -sPTHREAD_POOL_SIZE=36 -sDEFAULT_PTHREAD_STACK_SIZE=2MB -sSTACK_SIZE=4MB
-    -sINITIAL_MEMORY=768MB -sALLOW_MEMORY_GROWTH -sMAXIMUM_MEMORY=4GB
+    "SHELL:-sPTHREAD_POOL_SIZE=Module.satWorkers" -sDEFAULT_PTHREAD_STACK_SIZE=2MB -sSTACK_SIZE=4MB   # (page/boot.js)
+    -sINITIAL_MEMORY=128MB -sALLOW_MEMORY_GROWTH -sMAXIMUM_MEMORY=4GB       # the least; the page makes the memory (boot.js)
     -sABORTING_MALLOC=1             # past 4 GB: stop and say so (page/boot.js), not write through a null pointer
     -sEXIT_RUNTIME=1 -sINVOKE_RUN=1 -sASSERTIONS=1 -sFORCE_FILESYSTEM -lidbfs.js
-    -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,callMain -sINCOMING_MODULE_JS_API=canvas,preRun,print,printErr,arguments,onExit,onAbort,locateFile,noExitRuntime
+    -sEXPORTED_RUNTIME_METHODS=FS,IDBFS,ENV,callMain -sINCOMING_MODULE_JS_API=canvas,wasmMemory,preRun,print,printErr,arguments,onExit,onAbort,locateFile,noExitRuntime
     -sENVIRONMENT=web,worker --profiling-funcs)
 set_target_properties(satlightsim PROPERTIES SUFFIX ".js")
+option(SAT_HEAP_WHO "A measuring build: who holds the program's memory (tools/heap_who.cpp)" OFF)
+if(SAT_HEAP_WHO)
+    target_sources(satlightsim PRIVATE tools/heap_who.cpp)
+    foreach(f malloc calloc realloc free memalign aligned_alloc posix_memalign _Znwm _Znam _ZnwmRKSt9nothrow_t _ZnamRKSt9nothrow_t _ZnwmSt11align_val_t
+            _ZnamSt11align_val_t _ZdlPv _ZdaPv _ZdlPvm _ZdaPvm _ZdlPvSt11align_val_t _ZdaPvSt11align_val_t _ZdlPvmSt11align_val_t _ZdaPvmSt11align_val_t)
+        target_link_options(satlightsim PRIVATE -Wl,--wrap=${f})
+    endforeach()
+endif()

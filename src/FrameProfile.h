@@ -21,9 +21,25 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 namespace fprof
 {
+    // The clock, ms. In a browser each reading is a call out of the program (a steady_clock's goes through three layers), and
+    // a frame made about 500 of them: a fifth of its own work on a phone, where the sections are off unless somebody reads them.
+    inline bool quiet = false;
+    inline double nowMs()
+    {
+        if (quiet)
+            return 0.0;
+#ifdef __EMSCRIPTEN__
+        return emscripten_get_now();
+#else
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
+    }
     struct Entry
     {
         const char *name;
@@ -53,6 +69,14 @@ namespace fprof
         std::deque<float> walls;   // the last 4096 frames' wall times
         uint64_t logged = 0;
         uint64_t warmupFrames = 1; // the very first frame is not reported (its interval includes init)
+        // Every frame since the last look at it, summed (off until somebody looks: a phone's report, every 10 s).
+        struct Window
+        {
+            bool on = false;
+            std::vector<float> walls;
+            std::vector<Entry> sum;
+            Frame worst;
+        } win;
     };
     inline State &st()
     {
@@ -66,7 +90,7 @@ namespace fprof
     }
     inline void add(const char *name, float ms)
     {
-        if (!onMain())
+        if (quiet || !onMain())
             return;
         State &s = st();
         for (Entry &e : s.cur)
@@ -84,28 +108,24 @@ namespace fprof
         st().curScale = timeScale;
     }
     // Splits: fprof::mark("x") adds the time since the previous mark (or markReset) to section x (2026-10-21).
-    inline std::chrono::steady_clock::time_point &markT()
-    {
-        static std::chrono::steady_clock::time_point t;
-        return t;
-    }
-    inline void markReset() { markT() = std::chrono::steady_clock::now(); }
+    inline double markT = 0.0;
+    inline void markReset() { markT = nowMs(); }
     inline void mark(const char *name)
     {
-        const auto now = std::chrono::steady_clock::now();
-        add(name, std::chrono::duration<float, std::milli>(now - markT()).count());
-        markT() = now;
+        const double now = nowMs();
+        add(name, (float)(now - markT));
+        markT = now;
     }
     struct Scope
     {
         const char *name;
-        std::chrono::steady_clock::time_point t0;
-        explicit Scope(const char *n) : name(n), t0(std::chrono::steady_clock::now()) {}
+        double t0;
+        explicit Scope(const char *n) : name(n), t0(nowMs()) {}
         // Ends the section early (a function's stretch without a block of its own); the destructor then adds nothing.
         void end()
         {
-            if (name)
-                add(name, std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            if (name && t0 > 0.0) // (0: begun while quiet)
+                add(name, (float)(nowMs() - t0));
             name = nullptr;
         }
         ~Scope() { end(); }
@@ -157,6 +177,20 @@ namespace fprof
                 if (std::strcmp(e.name, "harnessTick") == 0)
                     f.netMs = std::max(0.0, f.wallMs - e.ms);
             s.walls.push_back((float)f.netMs);
+            if (s.win.on)
+            {
+                s.win.walls.push_back((float)f.netMs);
+                for (const Entry &e : s.cur)
+                {
+                    auto it = std::find_if(s.win.sum.begin(), s.win.sum.end(), [&](const Entry &w) { return w.name == e.name; });
+                    if (it == s.win.sum.end())
+                        s.win.sum.push_back(e);
+                    else
+                        it->ms += e.ms, it->calls += e.calls;
+                }
+                if (f.netMs > s.win.worst.netMs)
+                    s.win.worst = f, s.win.worst.e = sorted(s.cur);
+            }
             if (s.walls.size() > 4096)
                 s.walls.pop_front();
             if (s.thresholdMs > 0.0f && f.netMs > s.thresholdMs && s.frame >= s.warmupFrames)

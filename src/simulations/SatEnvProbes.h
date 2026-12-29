@@ -25,6 +25,7 @@
 #include <glm/glm.hpp>
 
 #include <cstdint>
+#include <functional>
 
 struct VulkanContext;
 #ifdef __EMSCRIPTEN__
@@ -42,7 +43,7 @@ public:
     // Texels per face edge. The viewer's probe is what a mirror filling the window reflects, so it is
     // finer (0.18 deg per texel, finer than the 8K Earth texture seen from orbit); it is re-rendered a
     // face per frame. 128 (0.7 deg) read as pixelated in mirrors.
-    static constexpr uint32_t kViewerFaceSize = 512;
+    static const uint32_t kViewerFaceSize; // 512; 256 on a phone
     // The scene probe lights rough and metallic surfaces from its mip chain and its SH (mirror-smooth faces of the
     // largest craft take per-pixel reflections, SKY_REFL): 128 (0.7 deg), one face re-rendered a frame.
     static constexpr uint32_t kSceneFaceSize = 128;
@@ -73,7 +74,7 @@ public:
     // SH projection. Faces left out keep their last render. Outside any render pass. The probe is
     // SHADER_READ_ONLY afterwards (fragment + compute).
     void recordProbe(VkCommandBuffer cmd, int slot, VkDescriptorSet skyDescSet, const void *pcs, uint32_t pcSize,
-                     uint32_t faceMask = 0x3Fu);
+                     uint32_t faceMask = 0x3Fu, const std::function<void()> &between = {}); // between its passes: a phone's submits
 
     // Cube face f (Vulkan order +X −X +Y −Y +Z −Z): the rotation from the sky shader's camera space
     // (x right, y up, looking down −z) to the probe's world axes (ECEF). faceSelfCheck() verifies the
