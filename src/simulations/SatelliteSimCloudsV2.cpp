@@ -2275,7 +2275,7 @@ bool SatelliteSim::cv2SunLutStale() const
 {
     return cv2SunLutPipeline &&
         (cv2SunLutKey[0] != cv2CloudSunRayleigh || cv2SunLutKey[1] != atmosRayleighGain || cv2SunLutKey[2] != atmosMieGain
-         || cv2SunLutKey[3] != cv2SkyGroundAlbedo || cv2SunLutKey[4] != photoSceneLutGain());
+         || cv2SunLutKey[3] != cv2SkyGroundAlbedo || cv2SunLutKey[4] != photoSceneLutGain() || cv2SunLutKey[5] != sunsetColour);
 }
 // The Sun / sky colour table's bake (the march's set 0 and push constants are bound).
 void SatelliteSim::recordSunLut(VkCommandBuffer cmd)
@@ -2299,6 +2299,7 @@ void SatelliteSim::recordSunLut(VkCommandBuffer cmd)
     cv2SunLutKey[3] = cv2SkyGroundAlbedo;
     cv2SunLutKey[0] = cv2CloudSunRayleigh;
     cv2SunLutKey[1] = atmosRayleighGain;
+    cv2SunLutKey[5] = sunsetColour;
     cv2SunLutKey[2] = atmosMieGain;
     cv2SunLutKey[4] = photoSceneLutGain();   // photo mode's pre-gain on the Sun's light (cloud.cityGlowTint.w)
 }
@@ -2354,12 +2355,13 @@ void SatelliteSim::recordPotatoTable(VkCommandBuffer cmd, CloudMarchPC cpc)
         add(c.mwLook.x, 0.01f); add(c.mwLook2.y, 0.01f); add(c.mwStar2.y, 0.02f);
         add(c.skyGlareVisibility, 0.01f);
     }
+    add4(c.airLook, 0.002f);
     add(c.atmosRayleighGain, 0.002f); add(c.atmosMieGain, 0.002f); add(std::log(std::max(c.exposureScale, 1e-6f)), expoStep);
     add(c.whiteBalance, 0.005f); add4(c.wbRef, 0.002f); add4(c.moonMisc, 0.002f); add(c.taaJitter.z, 0.005f);
     add(c.airglowGain * c.airglowGreenGain, 1e-4f); add(c.airglowGain * c.airglowSodiumGain, 2e-4f); add(c.airglowGain * c.airglowRedGain, 1e-5f); add(c.airglowCoverageGain, 0.01f);
     add(c.atmosTermStrength, 0.005f); add(c.atmosTermWidth, 0.002f); add(c.terrainErosion.z, 0.0005f); add(c.terrainErosion.w, 0.005f);
     add(c.moonGain, 0.0005f); add(c.terrainMaterialStrength, 0.01f); add(c.oceanState.z, 0.01f); add(c.extinctionCoeff, 0.01f);
-    add4(v.tone, 0.002f); add(v.mid3.w, 0.01f); add4(v.amb, 0.005f); add(v.look2.y, 0.005f); add(v.shade.x, 0.01f); add(v.grain.w, 0.01f); add(v.micro.w, 0.01f);
+    add4(v.tone, 0.002f); add(v.mid3.w, 0.01f); add4(v.amb, 0.005f); add(v.look2.y, 0.005f); add(v.shade.x, 0.01f); add(v.grain.w, 0.01f); add(v.optics.w, 0.01f); add(v.micro.w, 0.01f);
 
     float moved[2] = {1e9f, 1e9f};
     for (int h = 0; h < 2; ++h)
@@ -3641,7 +3643,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                             std::clamp(cv2HurrFill, 0.0f, 1.0f), std::clamp(cv2HurrSmooth, 0.0f, 1.0f));
     // The ice crystals' traced halo table (2026-11-10, optics; cv2_optics.glsl cv2IceOptics): off without the asset.
     p.optics = glm::vec4((cv2IceOpticsLoaded && cv2IceOpticsTable > 0.5f) ? 1.0f : 0.0f, std::clamp(cv2IceOpticsParry, 0.0f, 1.0f),
-                         std::clamp(cv2IceOpticsColumns, 0.0f, 1.0f), 0.0f);
+                         std::clamp(cv2IceOpticsColumns, 0.0f, 1.0f), std::clamp(cv2SkyLightDepth, 0.0f, 1.0f));   // w: the sky's light by the cloud's depth
     // x: cdcBaseBand, y: city light scale, z: Phase 6 Low-tier fast-cadence flag for cloud_v2_lightning (STV/cv2Vt), w: spare
     p.grain = glm::vec4(cv2CdcBaseBand > 0.5f ? 1.0f : 0.0f, cityK, (graphicsPreset == GraphicsPreset::Low) ? 1.0f : 0.0f, std::clamp(cv2SkyLightThrough, 0.0f, 1.0f));
     // THE CYCLONE FLOW MAP (2026-11-10, flowmaps; clouds_v2.glsl cv2CycFlowAt, cloud_v2_resolve.comp): its parameters, and

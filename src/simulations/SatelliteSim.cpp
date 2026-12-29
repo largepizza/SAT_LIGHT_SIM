@@ -3598,6 +3598,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         cp.atmosTermWidth = atmosTermWidth;
         cp.atmosRayleighGain = atmosRayleighGain;
         cp.atmosMieGain = atmosMieGain;
+        cp.airLook = glm::vec4(sunsetColour, 0.0f, 0.0f, 0.0f);
         {
             // Aurora activity this frame (pure function of sim time) and the oval it implies.
             const double tSw = (double)simDayJ2000 * 86400.0 + simSecInDay;
@@ -6561,7 +6562,7 @@ glm::vec3 SatelliteSim::skyWhiteBalanceDiv() const
             return std::max(-b + q, 0.0) - std::max(-b - q, 0.0);
         };
         const double L = chord(satphot::kEarthRadiusM + 35000.0) - chord(satphot::kEarthRadiusM + 15000.0);
-        tau += glm::dvec3(0.019, 0.027, 0.0016) * (std::max(L, 0.0) / 20000.0);
+        tau += glm::mix(glm::dvec3(0.019, 0.027, 0.0016), glm::dvec3(0.039, 0.027, 0.0), (double)sunsetColour) * (std::max(L, 0.0) / 20000.0); // ozone.glsl atmOzoneBand
     }
     const glm::dvec3 sunW = glm::exp(-tau);
     glm::dvec3 wb = sunW / std::max(glm::dot(sunW, glm::dvec3(0.2126, 0.7152, 0.0722)), 1e-4);
@@ -7623,6 +7624,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             const float mDay = glm::clamp((sunDirENU.w + 0.2f) / 1.2f, 0.0f, 1.0f);
             dp.misc.x = 1.0f - glm::smoothstep(0.0f, 0.25f, mDay);
             dp.misc.y = (debugDisableMask & 524288u) ? 1.0f : 0.0f;
+            dp.misc.z = sunsetColour;
         }
         // The air in front of a mesh: the optical depth of a sea-level vertical column (BETA x H; common.glsl).
         dp.air = glm::vec4(glm::vec3(5.8e-6f, 13.5e-6f, 33.1e-6f) * atmosRayleighGain * 7994.0f,

@@ -2146,7 +2146,7 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   Rules, each from an artefact seen: g is taken over the WHOLE ray and each sample's ambient counts by the drop of g across it
   (a product per cloud made a layered deck at a low angle transparent, with hard edges); what is lit behind a thin
   cloud is boosted by g / e^-tau, let go past tau 3 (without it: dark outlines in front of a deck); past the 1% cut the
-  depth still ahead is read from the clipmap; under a deck (the map's cover above the last sample's top, or below) the old
+  depth still ahead is read on (next block); under a deck (the map's cover above the last sample's top, or below) the old
   ambient stands, the table being a clear sky, and so it does along a thick deck near the level (a pale glow stood over the
   horizon) and looking down by night (the lamps' way through is their own term's); all of it fades out where a pixel is
   120-350 m wide on the cloud, so orbit keeps its look; a hemisphere's share is capped at 1.1 / 1.5 of what arrives
@@ -2163,6 +2163,20 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   ~58 % direct light) is unchanged.
   Still a colour x a brightness: the moonlit night sky (`skyNgt`), the ground bounce, the beams' ambient, fog and dust, the far
   layer (cv2_far_lit.glsl), the sea's and the mirrors' clouds (cloud_v2_searefl.comp, cloud_refl.comp).
+- **How deep the cloud is behind the point where the march stops (2026-12-29, issue_20261228_181758 reopened, c14;
+  cloud_v2_march.comp `kSkyDepthN` / `cv2CdcMeanPick`, setting `clouds_v2.sky_light_depth` 1, slot 637, UBO `cv2.optics.w`; 0 = the
+  guess).** g(tau) above hangs on the ray's whole depth, and the march stops at 1 % transmittance (tau 4.6). One look 1.25 km ahead
+  came to a third to a half of the depth traced on through the field, so a broad band inside every outline of an opaque cloud passed
+  on 3-5 x the light it should: a pale grey rim, lighter than the body AND than the sky. The rest of the ray is now read in five
+  steps of 250 m x 2^i (7.75 km, stopping at tau 30), each one cell of the clipmap's light mean picked by chance with its trilinear
+  weight (so the history averages to the interpolation; the pick also dithers the level borders), and where the clipmap holds none
+  (past ~25 km, or while it fills) one read of the coarse field. A change of the field's extinction reaches it by itself, storms too.
+  Error of g against the traced depth (mean / rms): shot 4 +0.111 / 0.177 -> -0.004 / 0.066, shot 1 +0.190 / 0.250 -> -0.005 / 0.083,
+  facing the sunset +0.155 / 0.245 -> -0.027 / 0.120. What stays along an edge against blue sky is a line one to a few pixels wide
+  at tau 1-15: the sky behind, really passed on; it is gone by tau 25-35.
+  **Not kept:** turning the direction the sky is read in toward the side the face is open to (the clipmap's gradient, four reads).
+  Path-traced cumulus asks for it (rms 0.25 -> 0.16), the views did not show it, and it cost +0.15 ms.
+  **The brown body** of the same report was the air's (ozone in the upper sky's light, setting `clouds.sunset_colour`), not this term's.
 - **The light on a storm's shaded flank (2026-12-29, c05 part B; cloud_v2_march.comp `cv2FaceOpen`, `faceOut`, `CV2_FACE_SKY`;
   setting `clouds_v2.storm_flank_folds` 0 / 1, default 0, slot 636).** The ambient lets the sky reach a sample down through the
   cloud over it alone (`ambVis`), up to 10 km of it in a storm, and the bounce dies with height squared: a trunk was as dark and

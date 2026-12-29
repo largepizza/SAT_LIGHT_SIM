@@ -4268,7 +4268,7 @@ vec4 refrLookup(float e, out vec4 cols)
 // The optical depth of those columns: Rayleigh, Mie (x 1.1 extinction, as sunPathTauExact), ozone, the haze near clouds.
 vec3 refrTau(vec4 c, vec3 BR, float BM, float hazeK)
 {
-    return BR * c.x + vec3(BM * 1.1 * c.y) + vec3(0.019, 0.027, 0.0016) * c.z + vec3(hazeK * BM * c.w);
+    return BR * c.x + vec3(BM * 1.1 * c.y) + atmOzoneBeta() * c.z + vec3(hazeK * BM * c.w);
 }
 // ── Sunspots (2026-10-27, issue 20261027_000948) ──────────────────────────────────────────────────────────────────
 // Active regions as BIPOLAR GROUPS on the solar sphere (SatelliteSimRefraction.cpp fillSunspots: a pure function of sim
