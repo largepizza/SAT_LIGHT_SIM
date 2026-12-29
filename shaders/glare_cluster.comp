@@ -14,6 +14,7 @@ layout(local_size_x = 64) in;
 #define GLARE_GRID_ACCESS
 #include "glare.glsl"
 #include "cloud_occlusion.glsl"
+#include "mesh_hide.glsl"
 #define GLINT_LIST_BINDING 0
 #define GLINT_LIST_ACCESS readonly
 #define GLINT_LIST_SET 1
@@ -96,6 +97,7 @@ void main()
         float range = sat.rangeM > 0.0 ? sat.rangeM : 5.0e29;
         float vis = cloudPointVisibilityAt(cloudTargetA, cloudTargetB, uv, range, 1.0);
         if (textureLod(sceneDepthTex, uv, 0.0).r < range) vis = 0.0;
+        if (sat.glareFlare < -0.5 && behindMesh(uv, kGroundLightNear * range)) vis = 0.0;
         addToGrid(uv * gpc.screenSizePx, glareClusterQ(s, vis));
     }
     // The mesh glints (glare_mesh_scene.vert): no occlusion test, as their glare has none. maxPointSize > 0.5 = the

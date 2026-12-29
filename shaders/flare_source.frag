@@ -1,5 +1,6 @@
 #version 450
 #include "cloud_occlusion.glsl"
+#include "mesh_hide.glsl"
 
 // ── flare_source.frag ──────────────────────────────────────────────────────────
 // Soft circular falloff per point — the blur/streak compute passes (flare_blur.comp) add the rest
@@ -15,6 +16,7 @@
 layout(location = 0) in vec3  fragColor;
 layout(location = 1) in float fragIntensity;
 layout(location = 2) in float fragRangeM;
+layout(location = 3) flat in float fragGround; // 1 = a light on the ground
 
 layout(location = 0) out vec4 outColor;
 
@@ -41,6 +43,8 @@ void main() {
     if (d > 0.5) discard;
 
     vec2 uv = gl_FragCoord.xy / pc.screenSizePx;
+    // A model hides the ground lights behind it. Not a satellite's: its own model stands before its centre.
+    if (fragGround > 0.5 && behindMesh(uv, kGroundLightNear * fragRangeM)) discard;
     vec4 cloudA = texture(cloudTargetA, uv);
     vec4 cloudB = texture(cloudTargetB, uv);
     float cloudBlockV   = dot(cloudB.rgb, vec3(1.0 / 3.0));
