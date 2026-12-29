@@ -1105,21 +1105,32 @@ void SatelliteSim::cv2EnsureOneMarch(VulkanContext &ctx, bool dust)
     makeComputePipelinesBatch(ctx, jobs);
 }
 
-// How a round of `rays` rays splits a buffer of `have` bytes: the pools at per[] (chunks, light and probe entries a ray) x
-// share x 1.25, and what is left over spread over them. Returns the bytes that asks for (the header is good if have is).
+// How a round of `rays` rays splits a buffer of `have` bytes: a chunk for every ray, the pools at per[] (further chunks,
+// light and probe entries a ray) x share x 1.25, and what is left over spread over the pools. Returns the bytes that
+// asks for (the header is good if have is).
+// per[] is an EARLIER frame's, so what is left over goes out by a cut's own proportions (kCv2RayCutPer), never by per[]'s
+// (2026-12-28, issue_20261228_211152): split by per[], a frame of thin ice alone (samples, no light marches) gave the light
+// list 2% of a buffer half empty, and the next frame, 1.2 km lower at 19.7 km/s, had cloud to light. The samples without an
+// entry are drawn in their own shadow, and they are the last ones dispatched: the frame's bottom rows and the smooth
+// tiles (pass F), as dark 32-px squares. For the frames where nothing is left over the list keeps half an entry a chunk.
+// Nor can any split hold the most a frame can ask for: from inside a thin veil whole bands of rows keep more than 30
+// samples a ray, where the frame from above it kept 4. So a ray owns its first chunk, and past a full pool the walk folds its further samples into it.
 VkDeviceSize SatelliteSim::cv2RayLayout(uint32_t rays, const float per[3], float share, VkDeviceSize have, GpuCv2RayHeader &h) const
 {
     // (words: kCv2RayW, kCv2SmpW, kCv2LitW of cv2_rays.glsl; a chunk is a link + 4 samples, an entry 6 + its group's 1/64)
     constexpr double kRay = 12.0, kChunk = 1.0 + 4.0 * 8.0, kLit = 6.0 + 1.0 / 64.0, kHead = 16.0 + 4.0 * 64.0 * 7.0;
-    const double need[3] = {std::max(1.25 * per[0] * share, 0.05) * rays, std::max(1.25 * per[1] * share, 0.05) * rays,
-                            std::max(1.25 * per[2] * share, 0.02) * rays};
-    const double pools = need[0] * kChunk + (need[1] + need[2]) * kLit, fixed = kRay * rays + kHead;
-    const double k = std::max(((double)have * 0.25 - fixed) / pools, 0.0);
+    const double more = std::max(1.25 * per[0] * share, 0.05);   // (chunks past the rays' own)
+    const double need[3] = {more * rays, std::max(1.25 * per[1] * share, 0.5 * (1.0 + more)) * rays,
+                            std::max(1.25 * per[2] * share, 0.1 * (1.0 + more)) * rays};
+    const double pools = need[0] * kChunk + (need[1] + need[2]) * kLit, fixed = (kRay + kChunk) * rays + kHead;
+    const double left = (double)have * 0.25 - fixed - pools;   // (words; below 0: `have` does not hold this round)
+    const double cut = kCv2RayCutPer[0] * kChunk + (kCv2RayCutPer[1] + kCv2RayCutPer[2]) * kLit;
+    auto cap = [&](int i) { return (uint32_t)std::max(need[i] + left / cut * kCv2RayCutPer[i], 0.0) & ~63u; };
     h = {};
     h.argY = h.argZ = 1;
-    h.capChunk = (uint32_t)(k * need[0]) & ~63u;
-    h.capLit   = (uint32_t)(k * need[1]) & ~63u;
-    h.capProbe = (uint32_t)(k * need[2]) & ~63u;
+    h.capChunk = rays + cap(0);
+    h.capLit   = cap(1);
+    h.capProbe = cap(2);
     h.oNext = rays * 12u;
     h.oSmp  = h.oNext + h.capChunk;
     h.oLit  = h.oSmp + h.capChunk * 32u;
@@ -1142,11 +1153,17 @@ void SatelliteSim::cv2EnsureRayBuffer(VulkanContext &ctx)
         GpuCv2RayHeader h[kCv2RayMaxRounds + 1];
         std::memcpy(h, cv2RayMapped, sizeof h);
         uint32_t sum[3] = {}, top[3] = {};
+        bool full = false;
         for (uint32_t r = 0; r < run.rounds; ++r)
         {
-            const uint32_t u[3] = {h[r].chunks, h[r].lit, h[r].probe};
-            for (int i = 0; i < 3; ++i) { sum[i] += u[i]; top[i] = std::max(top[i], u[i]); }
+            const uint32_t u[3] = {h[r].chunks, h[r].lit, h[r].probe}, c[3] = {h[r].capChunk - h[r].oNext / 12u, h[r].capLit, h[r].capProbe};
+            for (int i = 0; i < 3; ++i)
+            {
+                sum[i] += u[i]; top[i] = std::max(top[i], u[i]);
+                if (u[i] > c[i]) { cv2RayShort[i] += u[i] - c[i]; full = true; }
+            }
         }
+        cv2RayShortFrames += full ? 1u : 0u;
         for (int i = 0; i < 3; ++i) { cv2RayPer[0][i] = (float)sum[i] / (float)std::max(run.rays, 1u); cv2RayUsed[i] = sum[i]; }
         if (run.rounds > 1 && sum[0] > 0)
             cv2RayUneven = std::clamp((float)top[0] * (float)run.rounds / (float)sum[0], 1.0f, 4.0f);
@@ -1162,8 +1179,8 @@ void SatelliteSim::cv2EnsureRayBuffer(VulkanContext &ctx)
     const uint32_t gridRays = std::max(run.rays, cv2QuarterW * cv2QuarterH);
     run = {};
     GpuCv2RayHeader h;
-    const float perMin[3] = {1.25f, 1.0f, 0.25f};   // (under any view: a cut from a clear sky to a storm finds room for most of it)
-    const VkDeviceSize want = std::max(cv2RayWantBytes, cv2RayLayout(gridRays, perMin, 1.0f, 0, h));
+    // (kCv2RayCutPer: under any view, a cut from a clear sky to a storm finds room for most of it)
+    const VkDeviceSize want = std::max(cv2RayWantBytes, cv2RayLayout(gridRays, kCv2RayCutPer, 1.0f, 0, h));
     if (cv2RayLimit_ == 0)
     {
         VkPhysicalDeviceProperties dp;

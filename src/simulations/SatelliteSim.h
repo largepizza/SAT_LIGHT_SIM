@@ -8761,10 +8761,13 @@ private:
     void *cv2RayMapped = nullptr;
     struct Cv2RayRun { uint32_t rounds = 0, rays = 0, raysB = 0; };   // the grid's rounds and rays, pass B's (0: did not run)
     Cv2RayRun cv2RayRunS[VulkanContext::kMaxFramesInFlight];
-    // Per ray of the grid (A) and of pass B: chunks, light entries, probe entries; how much more the fullest round took than
-    // the mean one.
-    float cv2RayPer[2][3] = {{1.25f, 1.0f, 0.25f}, {0.5f, 0.4f, 0.1f}}, cv2RayUneven = 1.5f;
+    // Per ray of the grid (A) and of pass B: chunks past its own first one, light entries, probe entries; how much more the
+    // fullest round took than the mean one.
+    float cv2RayPer[2][3] = {{0.5f, 1.0f, 0.25f}, {0.2f, 0.4f, 0.1f}}, cv2RayUneven = 1.5f;
+    // What a view nobody has marched yet is taken to need a ray: the least the buffer is made for, and how its spare room is split.
+    static constexpr float kCv2RayCutPer[3] = {0.5f, 1.0f, 0.25f};
     uint32_t cv2RayUsed[3] = {}, cv2RayRoundsNow = 0;       // (for `state`)
+    uint32_t cv2RayShort[3] = {}, cv2RayShortFrames = 0;    // entries that found their pool full since the start, and the frames with any (`state`)
     bool cv2StagedNow = false;
     VkDeviceSize cv2RayLayout(uint32_t rays, const float per[3], float share, VkDeviceSize have, GpuCv2RayHeader &h) const;
     void cv2EnsureRayBuffer(VulkanContext &ctx);

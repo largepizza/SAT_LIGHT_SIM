@@ -14,10 +14,11 @@
 // samples (kCv2SmpW each, 4 a chunk), the light list (kCv2LitW each: 2 in, 4 out; the full marches from its start, the
 // probe-only ones from rCapLit: a thread that reads the field once does not wait on one that reads it eleven times) and
 // the light pass's workgroups (each a run of 64 entries of either kind, taken by the entry that opens it, which also
-// counts the indirect dispatch). The host resets the header each frame. Full pools are not an error: a sample without a
-// slot leaves its weight in the ray's wMiss and the rest of the ray's light stands for it, a lit one without a list entry
-// takes its own density along the light. The host grows the pools before that (it reads the header back). Past the buffer's
-// budget the grid is marched in ROUNDS, bands of rows that reuse the buffer one after the other (rRow0 / rRow1).
+// counts the indirect dispatch). The host resets the header each frame. A ray's first chunk is the one of its number, never
+// off the pool. Full pools are not an error: past a full one the ray's last two samples stand for the rest of it (the
+// walk), a lit one without a list entry takes its own density along the light. The host grows the pools before that (it
+// reads the header back). Past the buffer's budget the grid is marched in ROUNDS, bands of rows that reuse the buffer one
+// after the other (rRow0 / rRow1).
 #ifndef CV2_RAYS_GLSL
 #define CV2_RAYS_GLSL
 

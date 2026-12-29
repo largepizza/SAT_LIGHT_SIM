@@ -1229,8 +1229,25 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
       header) x 1.25, up to 256 MB, 128 MB in the browser (WebGPU's default binding limit). A grid that needs more goes through
       it in bands of rows, walk -> light -> shade each, at most 16; a round costs ~0.6 ms, no seam (the bands share nothing).
       Beyond 16 the one shader runs. `clouds_v2.march_mb` sets a smaller limit (0 = none; a test of the rounds). A buffer more
-      than twice what 900 frames needed shrinks. Samples that find no room (the first frame after a cut) keep their opacity and
-      take the ray's mean light (`wMiss`).
+      than twice what 900 frames needed shrinks. Samples that find no room: the next item.
+    - **When the pools do not hold a frame** (2026-12-28, issue_20261228_211152 "Pixelation seen when rapidly descending").
+      The pools are sized by an earlier frame, and falling through a thin veil at 19.7 km/s (1.2 km a frame) the next one can
+      ask for several times as much: from inside the veil whole bands of rows keep more than 30 samples a ray. The rays that
+      find a pool full are the last dispatched, the bottom rows and pass F's smooth tiles, so whatever they lose is drawn as
+      dark 32-px squares for a frame. Three rules keep that from showing:
+        - **A ray owns its first chunk** (the one of its number, not off the pool; `chunks` / `chunks_per_ray` in `state` count
+          the further ones). Off the pool, a ray could be left without a single sample: opaque, and black.
+        - **Past a full pool the ray's last two samples stand for the rest**, one for thin ice and one for all other cloud,
+          each replaced by a newcomer of its kind with the newcomer's share of the weight (a reservoir of one): right on
+          average, a little grain. With one slot for both kinds a veil over a deck was orange-and-grey speckle.
+        - **The room left over is split by a cut's proportions** (`kCv2RayCutPer`), never by the earlier frame's
+          (`cv2RayLayout`), and the light list has at least half an entry a chunk. A frame of thin ice alone (samples, no light
+          marches) left the list 2% of a half-empty buffer, and the next frame's deck was drawn in its own shadow.
+      The recorded trail (264 frames at 22 fps): 7 frames with block edges before, 0 after, also with a 128 MB limit (the
+      browser's); the split alone, 11-12. Rounds sized for the worst case instead (5 chunks a ray while the eye climbs or
+      falls) still ran short. `state`'s `clouds_v2.march_stages.short` counts the refused entries since the start (chunks,
+      light, probe), `short_frames` the frames with any. March at the anvil walk
+      (issue 20261104_111947, moving, 1920x1009): 21.56 ms against 21.31 (A B A B, two launches each); still images the same.
     - **The small passes run beside it** (2026-12-22, `recordCloudsV2`, `clouds_v2.pass_overlap`). The far layer or the sea's
       reflection and the lightning pass (its Sun volume) go beside the walk, the flash volumes and the terrain's Sun-horizon map
       beside the light march, the god rays' froxels and the aerial-perspective volume beside the shading: no barrier but the
