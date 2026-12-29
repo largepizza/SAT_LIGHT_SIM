@@ -75,14 +75,16 @@ def ref(blob,view,L,N,spp,g=.85,maxb=2000):
     return out.reshape(-1,spp,3).mean(1).reshape(N,N,3)
 def inputs(blob,view,N,ns=200):
     d=cm.march_inputs(blob,view,np.array([0,0,1.]),N,ns);return d
-LUM=np.array([.2126,.7152,.0722])
-def ambient(blob,view,D,L,w,N):      # the march's ambient with exact optical depths, gain 1
+LUM=np.array([.2126,.7152,.0722]);GAIN=2.66      # the user's "Sky light on clouds" x the layer's ambient
+def ambient(blob,view,D,L,w,N):      # the march's ambient with exact optical depths: as it was, and capped
     d=cm.march_inputs(blob,view,np.array([0,0,1.]),N,200);sig,dt=d['sig'],d['dt'];W=d['T']*(1-np.exp(-sig*dt))
     hU=(L*w[...,None]*(D[...,2:]>0)).sum((0,1))/(2*np.pi);hD=(L*w[...,None]*(D[...,2:]<0)).sum((0,1))/(2*np.pi)
     tU,tD=d['tT'],d['tB'];hf=tD/np.maximum(tU+tD,1e-6)
     vU=(.7+.3*hf)/(1+.11*tU);vL=(1-hf)*(.3+.7/(1+.11*tU))
-    o=(W[...,None]*(.5*hU*vU[...,None]+.5*hD*vL[...,None])).sum(1);tau=(sig*dt).sum(1)
-    return o.reshape(N,N,3),np.exp(-tau).reshape(N,N),tau.reshape(N,N)
+    cap=lambda v,c: v/(1+(v/c)**4)**.25              # cv2SkyCap
+    amb=lambda u,l: (W[...,None]*(.5*hU*u[...,None]+.5*hD*l[...,None])).sum(1).reshape(N,N,3)
+    tau=(sig*dt).sum(1)
+    return amb(GAIN*vU,GAIN*vL),amb(cap(GAIN*vU,1.1),cap(GAIN*vL,1.5)),np.exp(-tau).reshape(N,N),tau.reshape(N,N)
 
 BANDS = (.85, .72, .6, .5, .4, .3)
 
@@ -95,19 +97,19 @@ def scenes(N, spp):
             for vn, az, ev in (('up-anti', 180, 40), ('up-sun', 0, 40), ('low-sun', 0, 8), ('low-anti', 180, 8), ('down', 90, -40)):
                 a, e = np.radians(az), np.radians(ev)
                 v = np.array([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)])
-                o, T, tau = ambient(bl, v, D, L, w, N)
+                o, oc, T, tau = ambient(bl, v, D, L, w, N)
                 B = {}
                 for g in BANDS:
                     ph = cm.hg(D @ v, g) * w
                     B[g] = (L * ph[..., None]).sum((0, 1)) / ph.sum()
-                yield dict(name=f'{el} {kind} {vn}', r=ref(bl, v, L, N, spp), o=o, T=T, tau=tau, B=B)
+                yield dict(name=f'{el} {kind} {vn}', r=ref(bl, v, L, N, spp), o=o, oc=oc, T=T, tau=tau, B=B)
 
 
-def model(c, k=.04, turn=.4, g2=.4, G=2.0):
+def model(c, k=.04, turn=.4, g2=.4, od=9.):
     T, t = c['T'], c['tau']
-    F, m = (np.exp(-k * t) - T) / (1 - k), np.exp(-turn * t)[..., None]
+    F, m = (np.exp(-k * t) - T) / (1 - k) * np.exp(-(t / od) ** 2), np.exp(-turn * t)[..., None]
     s = np.where(T < 1 - 1e-6, (1 - T - F) / np.maximum(1 - T, 1e-6), 0)
-    return c['o'] * G * s[..., None] + F[..., None] * (c['B'][.85] * m + c['B'][g2] * (1 - m))
+    return c['oc'] * s[..., None] + F[..., None] * (c['B'][.85] * m + c['B'][g2] * (1 - m))
 
 
 def rms(a, b, m):
@@ -120,14 +122,13 @@ if __name__ == '__main__':
     a = ap.parse_args()
     R_ = list(scenes(a.N, a.spp))
     def score(f): return np.mean([rms(f(c) @ LUM, c['r'] @ LUM, c['T'] < .98) for c in R_])
-    for G in (1, 2, 2.66): print(f'old, gain {G}: {score(lambda c: G * c["o"]):.3f}')
-    print(f'new: {score(model):.3f}')
+    print(f'old: {score(lambda c: c["o"]):.3f}   capped alone: {score(lambda c: c["oc"]):.3f}   new: {score(model):.3f}')
     if a.fit:
-        res = sorted((score(lambda c: model(c, k, t, g, G)), k, t, g, G) for k in (.02, .04, .07, .1, .2) for t in (.1, .2, .4, .8)
-                     for g in BANDS[1:] for G in (1.6, 2., 2.4))
-        for r in res[:8]: print('  rms %.3f  k %.2f  turn %.1f  wide g %.2f  ambient gain %.1f' % r)
+        res = sorted((score(lambda c: model(c, k, t, g, od)), k, t, g, od) for k in (.02, .04, .07, .1, .2) for t in (.1, .2, .4, .8)
+                     for g in BANDS[1:] for od in (6., 9., 12., 18., 30., 1e9))
+        for r in res[:8]: print('  rms %.3f  k %.2f  turn %.1f  wide g %.2f  thick cut-off %.0f' % r)
     bins = [(.05, .5), (.5, 2), (2, 5), (5, 12), (12, 30), (30, 99)]
     for c in R_:
         t, n = c['tau'], model(c)
-        print('%-20s' % c['name'], ' '.join('%.3f/%.3f/%.3f' % tuple(q[(t > p) & (t <= u)].mean() for q in (c['r'] @ LUM, 2.66 * c['o'] @ LUM, n @ LUM))
+        print('%-20s' % c['name'], ' '.join('%.3f/%.3f/%.3f' % tuple(q[(t > p) & (t <= u)].mean() for q in (c['r'] @ LUM, c['o'] @ LUM, n @ LUM))
                                           for p, u in bins if ((t > p) & (t <= u)).any()))
