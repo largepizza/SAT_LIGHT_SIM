@@ -768,17 +768,19 @@ float cv2SkyCap(float v, float cap)
 // hangs on, both of which were guessed:
 // - HOW DEEP the cloud is past the point where the march stops (1% transmittance). The guess looked 1.25 km ahead and came
 //   to a third of the depth traced on through the field at a cloud's edges (sunset: 15 for 49), so a broad band inside every
-//   outline of an opaque cloud passed on 3-5 x the light it should: the pale rim. Now kSkySideDepN steps ahead, each 1.5 x the last (6.7 km), through
+//   outline of an opaque cloud passed on 3-5 x the light it should: the pale rim. Now kSkySideDepN steps ahead, each twice the last (7.8 km), through
 //   the clipmap's mean extinction, and past its reach (levels with light sums, 25 km) through the coarse field.
 // - WHERE it comes in. Light does not cross a thick cloud straight, it comes round by the side the face is open to: a lower
 //   edge takes the horizon and the ground, an upper one the sky overhead, one that faces the afterglow the afterglow. The outward
 //   normal (the cloud's mean extinction at four points kSkySideR out from the face) turns the direction the sky is read in,
-//   by kSkySideLean at most, more with the depth (kSkySideTurn). Fitted to 35 path-traced views of cumulus (Sun -4 .. +12 deg).
-const int   kSkySideDepN = 7;
-const float kSkySideR = 600.0, kSkySideLean = 3.386, kSkySideTurn = 0.049;
-// The mean light extinction about a point from the clipmap (cv2CdcMeanAt without its gamma model); u dithers the levels'
-// borders and the reach's, so neither shows as a line that moves with the eye. False: not known there.
-bool cv2SideMean(vec3 rel, float eyeR, float u, out float m)
+//   by a right angle at most, more with the depth (kSkySideTurn), and the sky read there stays as narrow as it is behind a thin
+//   edge for longer (kSkySideWide for kSkyThruTurn). Fitted to 35 path-traced views of cumulus, Sun -4 .. +12 deg: rms 0.25 -> 0.16.
+const int   kSkySideDepN = 5;
+const float kSkySideR = 600.0, kSkySideTurn = 0.13, kSkySideWide = 0.116;
+// The mean light extinction about a point from the clipmap: one of the 8 cells round it, picked by chance (u) with its
+// trilinear weight, so the history averages to the interpolation at an eighth of cv2CdcMeanAt's reads; u.x also dithers the levels' borders
+// and the reach's, so neither shows as a line that moves with the eye. False: not known there.
+bool cv2SideMean(vec3 rel, float eyeR, vec3 u, out float m)
 {
     m = 0.0;
     vec3  d  = vec3(rel.xy, rel.z + eyeR);
@@ -788,28 +790,17 @@ bool cv2SideMean(vec3 rel, float eyeR, float u, out float m)
     if (h < 0.0 || h >= float(kCv2CdcNZ) * kCv2CdcDZ) return true;
     vec2  uv = vec2(dot(d, cv2.layE.xyz), dot(d, cv2.layN.xyz)) * (kCv2CdcR / dA);
     vec2  du = abs(uv - cv2.cdcA.xy);
-    int   lv = int(ceil(log2(max(max(du.x, du.y) / (cv2.cdcA.z * float(kCv2CdcN / 2 - 2)) * (1.0 + 0.4 * u), 1.0))));
+    int   lv = int(ceil(log2(max(max(du.x, du.y) / (cv2.cdcA.z * float(kCv2CdcN / 2 - 2)) * (1.0 + 0.4 * u.x), 1.0))));
     if (lv >= min(min(kCv2CdcL, int(cv2.cdcB.w)), int(cv2.cdcC.y))) return false;
-    vec3  g  = vec3(uv / cv2CdcCell(lv), h / kCv2CdcDZ) - 0.5;
-    ivec3 c0 = ivec3(floor(g));
-    vec3  fr = g - vec3(c0);
-    float s1 = 0.0, wk = 0.0;
-    [[dont_unroll]] for (int k = 0; k < 8; ++k) {
-        ivec3 o  = ivec3(k & 1, (k >> 1) & 1, k >> 2);
-        ivec3 c  = c0 + o;
-        c.z = clamp(c.z, 0, kCv2CdcNZ - 1);
-        int   ci = cv2CdcIndex(c, lv);
-        vec3  wv = mix(1.0 - fr, fr, vec3(o));
-        float w  = ((cv2CdcData[ci] >> 16u) == cv2CdcStamp(c, lv)) ? wv.x * wv.y * wv.z : 0.0;
-        s1 += w * float(cv2CdcData[kCv2CdcTotal + ci]);
-        wk += w;
-    }
-    if (wk <= 1e-3) return false;
-    m = s1 / (wk * kCv2CdcMeanQ * (cv2.cdcA.w > 1.5 ? 36.0 : 9.0));
+    ivec3 c  = ivec3(floor(vec3(uv / cv2CdcCell(lv), h / kCv2CdcDZ) + u - 0.5));
+    c.z      = clamp(c.z, 0, kCv2CdcNZ - 1);
+    int   ci = cv2CdcIndex(c, lv);
+    if ((cv2CdcData[ci] >> 16u) != cv2CdcStamp(c, lv)) return false;
+    m = float(cv2CdcData[kCv2CdcTotal + ci]) / (kCv2CdcMeanQ * (cv2.cdcA.w > 1.5 ? 36.0 : 9.0));
     return true;
 }
 // The sky (and the ground under it) about direction d as a cloud at height h passes it on after tau of optical depth.
-vec3 cv2SkyBehind(vec3 d, vec3 up, vec3 sunDir, float h, float tau)
+vec3 cv2SkyBehind(vec3 d, vec3 up, vec3 sunDir, float h, float tau, float turn)
 {
     float z  = dot(d, up), sunUp = dot(up, sunDir);
     vec3  dH = d - up * z, sH = sunDir - up * sunUp;
@@ -817,7 +808,7 @@ vec3 cv2SkyBehind(vec3 d, vec3 up, vec3 sunDir, float h, float tau)
     vec3  uv = vec3(cv2SunLutUV(sunUp, 0.0).x, cv2SkyDirY(z), 0.0);
     float aN = a * float(kCv2SkyNarN - 1), aW = a * float(kCv2SkyWidN - 1);
     float n0 = min(floor(aN), float(kCv2SkyNarN - 2)), w0 = min(floor(aW), float(kCv2SkyWidN - 2));
-    float m  = exp(-kSkyThruTurn * tau);
+    float m  = exp(-turn * tau);
     vec3  S  = vec3(0.0);
     [[dont_unroll]] for (int i = 0; i < 4; ++i) {
         bool  nar = i < 2;
@@ -1871,17 +1862,18 @@ void main()
             float remK = uintBitsToFloat(rData[rO + 5u]) > 0.0 ? uintBitsToFloat(rData[rO + 4u]) : 1.0;   // (the unmarched part, below)
             tauE = -log(max(T * remK, 1e-4));
             if (cv2.optics.w > 0.5) {   // THE CLOUD'S SIDES (cv2SideMean): the depth ahead, then the face's outward normal
-                float od = 0.0, s0 = tLst, nW = 0.0, tF = dAcc / wAcc, u0 = fract(jitter + 0.37);
+                float od = 0.0, s0 = tLst, nW = 0.0, tF = dAcc / wAcc;
                 vec3  nF = vec3(0.0);
                 bool  dep = T < 0.0101;
                 [[dont_unroll]] for (int i = dep ? 0 : kSkySideDepN; i < kSkySideDepN + 4; ++i) {
-                    if (dep && (i == kSkySideDepN || od > 40.0)) { tauE += od; dep = false; i = kSkySideDepN; }
-                    if (!dep && (tauE < 0.5 || tauE > 45.0)) break;   // (there the side shows in nothing)
+                    if (dep && (i == kSkySideDepN || od > 30.0)) { tauE += od; dep = false; i = kSkySideDepN; }
+                    if (!dep && (tauE < 0.5 || tauE > 34.0)) break;   // (there the side shows in nothing)
                     int   k  = i - kSkySideDepN;
-                    float ds = dep ? 200.0 * exp2(0.6 * float(i)) : kSkySideR, m;
+                    float ds = dep ? 250.0 * exp2(float(i)) : kSkySideR, m;
+                    vec3  u  = fract(jitter + 0.37 + float(i) * vec3(0.6180340, 0.7548777, 0.5698403) + vec3(0.0, 0.31, 0.67));
                     vec3  v  = vec3((k == 0 || k == 3) ? 0.577 : -0.577, (k == 0 || k == 2) ? 0.577 : -0.577, k < 2 ? 0.577 : -0.577);
-                    vec3  q  = dep ? dir * (s0 + ds * fract(u0 + 0.6180340 * float(i))) : dir * tF + v * ds;
-                    if (!cv2SideMean(q, R_EARTH + eyeH, u0, m))
+                    vec3  q  = dep ? dir * (s0 + ds * u.y) : dir * tF + v * ds;
+                    if (!cv2SideMean(q, R_EARTH + eyeH, u, m))
                         m = cv2Field(cv2Pos(q, eyeH, enuToEcef), -1.0, 0.5 * ds).sigma;
                     if (dep) { od += m * ds; s0 += ds; }
                     else     { nF -= v * m;  nW += m; }
@@ -2515,10 +2507,10 @@ void main()
         vec3  pN = eye + dir * tN;
         vec3  dB = dir, nB3 = unpackSnorm4x8(sideN).xyz;
         nB3 -= dir * dot(nB3, dir);
-        float nL3 = length(nB3), aB = kSkySideLean * (1.0 - exp(-kSkySideTurn * tauE)) * min(nL3, 1.0);
+        float nL3 = length(nB3), xB = kSkySideTurn * tauE, aB = 0.5 * PI * (1.0 - exp(-xB * sqrt(xB))) * min(nL3, 1.0);
         if (nL3 > 1e-3) dB = dir * cos(aB) + nB3 * (sin(aB) / nL3);
         L += (thruK * (gE - T)) * exp(-cv2AirOD(eye, dir, eyeH, tN, BETA_R, BETA_M))
-             * cv2SkyBehind(dB, normalize(pN), sunDir, length(pN) - R_EARTH, tauE);
+             * cv2SkyBehind(dB, normalize(pN), sunDir, length(pN) - R_EARTH, tauE, cv2.optics.w > 0.5 ? kSkySideWide : kSkyThruTurn);
     }
 #endif
 
