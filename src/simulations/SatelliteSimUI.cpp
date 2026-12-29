@@ -8400,11 +8400,12 @@ void SatelliteSim::buildSettingsNightLightsTab(const UIInput &inp, UIRenderer &u
         {tx(Txt::SldStreetLightShareNear), &cityStreetShareNear, 0.0f, 1.0f, 0.01f, "%.2f", 225},
         {tx(Txt::SldStreetLightShareFar), &cityStreetShareFar, 0.0f, 1.0f, 0.01f, "%.2f", 226},
         {tx(Txt::SldCityLightOnClouds), &cloudAmbientGain, 0.0f, 20.0f, 0.05f, "%.2f", 6},
-        // "City light blur LOD" (slot 62, clouds.city_light_blur_lod) was removed 2026-10-06: the blur under
-        // cloud drew every city under thin cloud as a grey blob from orbit (sat_sky.frag). Slot 62 is free.
+        // 0 = amber, 1 = the lamps 2040 will have. (Slot 62 was "City light blur LOD", removed 2026-10-06.)
+        {tx(Txt::SldCityLampColour), &cityLampColour, 0.0f, 1.0f, 0.05f, "%.2f", 62},
         {tx(Txt::SldNightSkyLight), &terrainNightSkyLight, 0.0f, 0.5f, 0.005f, "%.3f", 56},
     };
     buildCloudSliderRows(inp, ui, sliders, (int)(sizeof(sliders) / sizeof(sliders[0])));
+    uiToggleRow(inp, ui, "TerrCityDetail", 0, tx(Txt::LblFineCityLights), cityLightDetail, tx(Txt::TipFineCityLights));
 }
 
 // ─── buildSettingsBeamsTab ───────────────────────────────────────────────────
@@ -11333,6 +11334,8 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         // (numbers from before there was a switch: 0 = off, all else on)
         const auto flag = [&](const char *k, bool v) { const auto it = c.find(k); return it == c.end() ? v : it->is_boolean() ? it->get<bool>() : it->is_number() ? it->get<double>() != 0.0 : v; };
         cityRoadLamps = flag("city_road_lamps", cityRoadLamps);
+        cityLightDetail = flag("city_light_detail", cityLightDetail);
+        cityLampColour = settingClamp(c.value("city_lamp_colour", cityLampColour), 0.0f, 1.0f);
         roadCars = flag("city_cars", roadCars);
         roadCarGain = settingClamp(c.value("city_cars_gain", roadCarGain), 0.0f, 10.0f);
         terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 5.0f);
@@ -11729,6 +11732,8 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"ground_imagery", groundImagery},
         {"ground_streets", groundStreets},
         {"city_road_lamps", cityRoadLamps},
+        {"city_light_detail", cityLightDetail},
+        {"city_lamp_colour", cityLampColour},
         {"city_cars", roadCars},
         {"city_cars_gain", roadCarGain},
         {"terrain_raster", terrainRaster},

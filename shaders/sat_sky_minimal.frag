@@ -24,6 +24,7 @@
 #include "terrain.glsl"  // observerPos, enuBasis, posToUV
 #include "depth.glsl"    // unified scene depth (gl_FragDepth)
 #include "potato_sky.glsl"
+#define CITY_LAMP_DIAL 0.0   // (Potato keeps the amber look: its SPIR-V budget is full)
 #include "city_lamps.glsl"
 // Four fields of the frame's CloudParams UBO (binding 9, sat_sky.frag's cloud_params.glsl; 2026-11-18): the Sun's drawn
 // radius ("Sun size (x real)"), the target's height for a pixel's angle, the orbit's colour grade, the city lights'

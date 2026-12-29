@@ -142,6 +142,13 @@ sensor set scene=1 scenemw=0 scenezod=0 sky=model bg=1
 sensor expose
 sensor state
 sensor set scene=0
+# (7f, 7h and the lens again at the other end of "City lamp colour": the lamps 2040 will have)
+set clouds.city_lamp_colour 1
+wait 4
+sensor expose
+sensor stats
+sensor state
+set clouds.city_lamp_colour 0
 """
 
 # The hand values (plan 3.1): Bessell (1979) V zero point and the 8-inch SCT of the worked check.
@@ -410,6 +417,25 @@ def sky_colour_rows(nth, row, rows):
                 (got / exp - 1.0) * 100.0, LAMP_MEAN_TOL, "%")
     else:
         rows.append({"check": "sky colour: eye's ground lamps' mean in Phoenix vs direct mix", "pass": False, "note": "no eye_city_lamp_rgb"})
+    # 7f, 7h and 7d once more with "City lamp colour" at 1 (clouds.city_lamp_colour): the eye's dome, its ground lamps' mean and the
+    # colour lens's sky all follow the 2040 lamps (city_lamps.glsl cityLedShare, photo::cityLampShares).
+    st1, sta1 = nth("sensor stats", 11), nth("sensor state", 7)
+    sc1 = sta1["sensor"]["sky_colour"]
+    row("sky colour: City lamp colour at the real end", sc1.get("lamp_real", 0.0), 1.0, (sc1.get("lamp_real", 0.0) - 1.0) * 100.0, 0.01, "%")
+    f = [ss.band_factor(ss.term_spec("city", led, cool, 1.0), b, True) / ss.band_factor((ss.sun, []), b, True) for b in "RGB"]
+    y = 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2]
+    for b, band in enumerate("RGB"):
+        row("sky colour: real lamps, eye's city dome %s in Phoenix (luminance 1)" % band, sc1["eye_city_rgb"][b], f[b] / y,
+            (sc1["eye_city_rgb"][b] / (f[b] / y) - 1.0) * 100.0, BAND_TOL, "%")
+    w = ss.lamp_shares(led, cool, 1.0)
+    m = [sum(w[j] * lamps[j][b] for j in range(4)) for b in range(3)]
+    for b, pair in ((0, "R/G"), (2, "B/G")):
+        got, exp = m[b] / m[1], sc1["eye_city_lamp_rgb"][b] / sc1["eye_city_lamp_rgb"][1]
+        row("sky colour: real lamps, eye's ground lamps' mean %s in Phoenix vs direct mix" % pair, got, exp, (got / exp - 1.0) * 100.0, LAMP_MEAN_TOL, "%")
+    for b, band in enumerate("RGB"):
+        lb = lum_of(st1, sta1, b)
+        exp = sum(v * ss.band_factor(ss.term_spec(t, led, cool, 1.0), band, True) for t, v in terms_c.items())
+        row("sky colour: real lamps, Phoenix zenith, colour lens %s" % band, lb, exp, (lb / exp - 1.0) * 100.0, BAND_TOL, "%")
     # 7e: the scene render in Phoenix: its zenith's band ratios against the model's
     scn = nth("sensor state", 6)["sensor"].get("scene", {})
     rate = scn.get("centre_e_per_px_s")
