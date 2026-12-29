@@ -1094,6 +1094,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
 
     if (detailAmt >= 0.0) {
         float df = 0.45;   // the detail's mean (inverted-Worley fBm), when it is not fetched
+        float dL = 0.0;    // its coarse octaves (138-17 m) about the mean: the lumps (shreds and skin, below)
 #ifdef CV2_DETAIL_BINDING
         if (detailAmt > 0.0) {
             vec3  dist = (vec3(s.a, s.g, s.b) - vec3(0.5, 0.45, 0.45)) * 0.35;
@@ -1114,6 +1115,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
             // that distance, seen from above as a ring (~220 km out, 143 km up).
             float fS = clamp(0.25 - 0.35 * cv2.tune.y * rV + 0.35 * (1.0 - smoothstep(8.0, 80.0, fpM)), 0.0, 0.7);   // the fine octave's share, by region; more of it up close
             df = mix(0.45, dn.r * (1.0 - fS) + dn.g * fS, detailAmt);
+            dL = (dn.r - 0.45) * detailAmt;
         }
 #endif
         float wz     = cv2.cu2.y * max(wispE, smoothstep(0.45, 0.62, s.a) * (1.0 - 0.6 * billow));
@@ -1129,18 +1131,22 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
 #ifndef SKY_LITE
         // CUMULUS SHREDS ("Cumulus shreds", hurrlook.y; 2026-12-29, c13): a small or dissolving cloud is torn. The bubbles
         // stand outside their cell's dome as single spheres, and with "Erosion detail" at 0.16 nothing bit them: every puff
-        // was a smooth egg. Where the cell is weak (wispE) the erosion takes the detail noise at full contrast, not its small
-        // share, base and inside included: fragments with holes and tails. Gone by a 600 m footprint (cover from orbit stays).
+        // was a smooth egg. Where the cell is weak (wispE) the erosion is the lumps of 340-17 m (the shape volume's B and the
+        // detail's coarse octaves, half each) at full contrast, inside included: fragments with holes and tails. The density is
+        // raised first, so the cover stays about as it was. (The detail's bite with its fine octave, at the same contrast, drew
+        // confetti: a cloud became specks of 20-40 m.) Gone by a 600 m footprint.
         float rag  = cv2.hurrlook.y * wispE * (1.0 - smoothstep(100.0, 600.0, fpM));
-        float bMid = bite - mix(0.45, 0.55, billow);   // the bite about its mean
-        erode = mix(erode, clamp(0.4 + 2.5 * bMid, 0.0, 0.92), min(rag, 1.0));
+        float nL   = 0.5 * (s.b - 0.47) + 0.5 * dL;
+        d     = min(d * (1.0 + 0.8 * rag), 1.0);
+        erode = mix(erode, clamp(0.28 - 3.2 * nL, 0.0, 0.85), rag);
 #endif
         d = clamp((d - erode) / max(1.0 - erode, 1e-3), 0.0, 1.0);
 #ifndef SKY_LITE
         // CUMULUS SKIN DETAIL ("Cumulus skin detail", hurrlook.z; 2026-12-29, c13): near the eye the density's ramp is
         // 50-150 m of smooth fog, an out-of-focus surface. Zero-mean: the detail moves the ramp in and out (0 at d = 0 and
-        // 1: no cloud where there was none, no holes inside), so the cloud keeps its place and size. Below a 60 m footprint.
-        d = clamp(d - cv2.hurrlook.z * 10.0 * bMid * d * (1.0 - d) * (1.0 - deep) * (1.0 - smoothstep(10.0, 60.0, fpM)), 0.0, 1.0);
+        // 1: no cloud where there was none, no holes inside), so the cloud keeps its place and size. Below a 100 m footprint.
+        d = clamp(d + cv2.hurrlook.z * (8.0 * nL - 5.0 * (bite - mix(0.45, 0.55, billow))) * d * (1.0 - d) * (1.0 - deep)
+                    * (1.0 - smoothstep(15.0, 100.0, fpM)), 0.0, 1.0);
 #endif
         if (d <= 0.0) return f;
     }
@@ -1154,7 +1160,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
     // its density ramps in over ~100 m whatever the sharpness — sub-pixel from afar, but a cloud a kilometre or two
     // from the eye was an out-of-focus blob (issue 20261012_235712: "muddy", "no fine detail").
     d = min(d * mix(cv2.extra.x * (1.0 + 2.0 * (1.0 - smoothstep(8.0, 80.0, fpM))), 1.0,
-                    max(smoothstep(150.0, 1500.0, fpM), 0.8 * cv2.cu2.y * wispE)), 1.0);
+                    max(smoothstep(150.0, 1500.0, fpM), max(0.8 * cv2.cu2.y, 0.45 * cv2.hurrlook.y) * wispE)), 1.0);   // (shreds: thin, translucent tails)
 
     // (+ the rain floor above, if any: its share of the extinction is rain.)
     float sigR = f.sigma;
