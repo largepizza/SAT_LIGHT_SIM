@@ -1434,6 +1434,27 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   with the new RADIAL stow (`"stow": {"mode": "radial", "axis": [0, 0, 1], "scale": 0.08}`, launches.md "Unfolding
   after release"), both over the whole window, so the quadrant corners ride the boom tips out; 10 min after release,
   over 15 min (estimates).
+  **What a viewer beside the beam sees** (2026-12-28, issue_20261220_234506: mag 0.59 at 495 km, 26.5 deg off the
+  beam): the film's wide 0.8 % scatter gives 54 % of that light and the aluminium BOOMS 44 %. The booms stand 0.12 m
+  behind the film but in the open slits between the quadrants (0.15 m clear each side, up to 0.40 m where the edges
+  bow), as in the published figure, so they are really seen from the front: with the film's exact outline as an
+  occluder 99 % of their light passes at 0-50 deg from the normal, 82 % at 70, 24 % at 80, and the report's view goes
+  from 0.585 to 0.622 only. The film as an occluder is not in the app. Full occlusion between the parts, film
+  included, dims mirrors brighter than mag 6 by a median 0.14 (p90 0.46, 220 site-aimed views), but the baked
+  octahedral masks cannot hold a slit edge 0.12 m away: selftest p95 0.41 mag at 64 x 64 (gate 0.12), 0.21-0.28 with
+  128 x 128 tables split at the film's plane. Black booms (the figure draws them black; the render, metallic) would
+  read 1.15 in that view and leave that occlusion a median 0.01. **The film's back is matte black** (`film_back`:
+  `black_paint`, albedo 0.04), an estimate: a black back radiates the film's heat and keeps the unlit side dark. A
+  site-aimed mirror never turns its back to the Sun (an idle one stands edge-on to it), so the back shows by Earth
+  light: seen from behind the satellite is a median 0.41 mag fainter than with the aluminium back, at most 0.86; the
+  front, the beam and `crossSectionM2` do not change. Keep its preset `black_paint`: `array_backsheet_dark` counts as
+  solar array (`debrisArrayShare`), which is in the Kessler world hash.
+  **Wrinkles make a haze, not the wide scatter.** NASA's sail films (NTRS 20150021404 Table 2, 20170001488 slide 6;
+  cone angles taken as half-angles) fit a Gaussian of 4.8 deg per axis in the reflected ray holding 0.47 of the light
+  for flat film (haze roughness 0.059), and 5.3 deg holding all of it for a wrinkled, creased sample (0.065). As a
+  `haze` on `mirror_film` that is mag -8 to -4 within 10 deg of the beam at 1000 km, where the model today gives 1.3,
+  and nothing past ~22 deg. A haze also takes its share out of the beam (-0.7 mag at the centre for flat film), but
+  the ground spot would not follow: `crossSectionM2` sums the core and haze lobes. The default has no haze.
 - **Occlusion between parts (Phase 3b / benchmarking M7).**
   `buildSatOcclusion()` makes one occluder per component (plane, box, capped cylinder — a cone uses
   its larger radius, conservative — sphere; `kMaxOccluders` 64, a 64-bit mask per lobe) and
