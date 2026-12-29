@@ -2123,6 +2123,28 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   `sky_ground_albedo` 0.25 (slots 346-348, UBO `cv2.amb`). At physical gain the daytime look matches the user's
   zenith x 2 within a few %; twilight clouds a little darker (the old boost over-lit them); anvil undersides lighter
   (the lower sky). 128 registers, +2 texture reads per lit sample.
+- **The sky's light THROUGH a cloud (2026-12-29, issue_20261228_181758 "Light grey edges around clouds";
+  cloud_v2_march.comp `cv2SkyThru` / `cv2SkyBehind`, setting `clouds_v2.sky_light_through` 1, slot 635, UBO
+  `cv2.grain.w`; 0 = the look before).** The ambient above is a colour x a brightness: a hemisphere's mean, whatever way the
+  eye looks, at full strength at a cloud's thinnest edge. It was 70-77 % of the light of a twilight cumulus' grey (shot 4)
+  edges; taking the upper sky away removes them, no other light term does (each knocked out alone). Cloud scatters
+  forward, so a thin edge shows the sky BEHIND it, spread a little. For a view ray of optical depth tau: e^-tau goes through
+  (the composite), g(tau) - e^-tau arrives scattered forward (the sky about the ray, blurred: HG 0.85 for a thin edge, 0.4 for
+  a thick one), 1 - g(tau) is the ambient as it was; g = e^-tau + (e^-0.04tau - e^-tau) / 0.96 x e^-(tau/18)^2. Fitted to
+  path-traced clouds under this sky (tools/cloud_sky_reference.py: relative rms error 0.60 -> 0.28).
+  The blurred sky is 24 layers of the Sun / sky table (cv2_sunlut.glsl `kCv2Sky*`: 12 raw, 8 narrow, 4 wide, by azimuth from
+  the Sun and direction; baked with the hemispheres, only when a gain or the albedo changes).
+  Rules, each from an artefact seen: g is taken over the WHOLE ray and each sample's ambient counts by the drop of g across it
+  (a product per cloud made a layered deck at a low angle transparent, with hard edges); what is lit behind a thin
+  cloud is boosted by g / e^-tau, let go past tau 3 (without it: dark outlines in front of a deck); past the 1% cut the
+  depth still ahead is read from the clipmap; under a deck (the map's cover above, or below by day) the old ambient stands,
+  the table being a clear sky; all of it fades out where a pixel is 120-350 m wide on the cloud, so orbit keeps its look; a hemisphere's
+  share is capped at 1.1 / 1.5 of what arrives (`cv2SkyCap`), the user's sky gain x 2.66 being meant for a cloud's depth.
+  By night the light from behind is the moonlit sky and the city's dome. The lamps under a cloud keep their own slab
+  transport (the block on the city light from below); only a thin edge seen from below loses 0.85 e^-(tau/3) of it, which it
+  cannot send back. A cloud base takes 60 % of its city light from the night map at ~4x its height (it was the 39-km mip alone: every base of a city alike).
+  Still a colour x a brightness: the moonlit night sky (`skyNgt`), the ground bounce, the beams' ambient, fog and dust, the far
+  layer (cv2_far_lit.glsl), the sea's and the mirrors' clouds (cloud_v2_searefl.comp, cloud_refl.comp).
 - **The droplet phase (2026-11-04, branch qa/20261104/cloud-phase; `cv2Micro*` + `cv2DiffuseField`, cloud_v2_march.comp;
   `cv2.micro`; the user: "water droplets have a very peaky phase ... it changes with droplet size ... the phase isotropizes
   the deeper light travels ... clouds are really bright in their cores").** Water and ice cloud with a light march (not the

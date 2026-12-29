@@ -690,7 +690,7 @@ vec3 beamFinish(vec3 pW, float h, vec3 dir, CV2Field f, float dayness, float og,
 const float kSkyThruK = 0.04, kSkyThruTurn = 0.4, kSkyThruOd = 18.0;
 // Where a pixel is this wide on the cloud (m) its depth is a guess of the coarse field: the ambient as it was (the far
 // layer's too), so nothing changes from orbit.
-const vec2  kSkyThruPix = vec2(60.0, 200.0);
+const vec2  kSkyThruPix = vec2(120.0, 350.0);
 float cv2SkyThru(float tau)
 {
     float e = exp(-tau), x = tau / kSkyThruOd;
@@ -1327,7 +1327,7 @@ void main()
     // of g across them, the opacity so far, the boost of what lies behind the thin clouds passed.
     vec3  aOld = vec3(0.0), aNew = vec3(0.0);
     float wSum = 0.0, bThru = 1.0, topS = 0.0;
-    vec3  nAcc = vec3(0.0);                               // the night's light from behind (the samples' weighted sum)
+    vec3  nAcc = vec3(0.0), lAcc = vec3(0.0);             // the night's light from behind (the samples' weighted sum), the lamps' seen from below
 #endif
     float lOdL = -1.0, lH = 0.0;   // DEEP LIGHT (below): the last lit sample's light optical depth and height
     float tIce = -1.0;   // the batch's first ice sample (the ray's crystal habit is read there, before the lighting loop)
@@ -1771,10 +1771,10 @@ void main()
             CV2Smp s = cv2SmpRead(rOSmp + (cur * 4u + (sk & 3u)) * kCv2SmpW);
             float t = s.t, T = s.Tr, covB = s.cov, wS = s.w, hVs = s.hV;   // (as below)
             CV2Field f = s.f;
+            float thruS = cv2.grain.w * (1.0 - smoothstep(kSkyThruPix.x, kSkyThruPix.y, t * pixAng * cv2.motion.w));
             // (A new cloud, the transmittance within it starts again: it is seen through the ones passed, scattered and straight.)
             if (sk > 0u && T > trEnd * 1.05)
-                bThru = 1.0 + (cv2SkyBoost(-log(max(1.0 - wSum, 1e-4))) - 1.0) * cv2.grain.w
-                            * (1.0 - smoothstep(kSkyThruPix.x, kSkyThruPix.y, t * pixAng * cv2.motion.w));
+                bThru = 1.0 + (cv2SkyBoost(-log(max(1.0 - wSum, 1e-4))) - 1.0) * thruS;
             trEnd = T * exp(-s.tS);
             float bNs = wS;
             wS *= bThru;
@@ -1786,6 +1786,7 @@ void main()
             float T = bTr[bj];                              // (within the cloud the ray is in: see Tent)
             CV2Field f = bF[bj];
             float covB = bCov[bj], wS = bW[bj], hVs = bH[bj], bNs = wS;
+            float thruS = cv2.grain.w * (1.0 - smoothstep(kSkyThruPix.x, kSkyThruPix.y, t * pixAng * cv2.motion.w));
 #endif
             vec3  rel = dir * t;
             CV2Pos p  = cv2Pos(rel, eyeH, enuToEcef);
@@ -2166,10 +2167,10 @@ void main()
                     }
                 }
                 float lU = dot(hU, vec3(0.2126, 0.7152, 0.0722)), lD = dot(hD, vec3(0.2126, 0.7152, 0.0722));
-                if (cv2.grain.w > 0.0 && !thin) {
+                if (thruS > 0.0 && !thin) {
                     float gA = max(cv2.amb.y * f.ambient, 1e-3);
-                    ambVis = mix(ambVis, cv2SkyCap(ambVis * gA, kSkyCapUp) / gA, cv2.grain.w);
-                    ambLow = mix(ambLow, cv2SkyCap(ambLow * gA / 0.35, kSkyCapDn) * 0.35 / gA, cv2.grain.w);
+                    ambVis = mix(ambVis, cv2SkyCap(ambVis * gA, kSkyCapUp) / gA, thruS);
+                    ambLow = mix(ambLow, cv2SkyCap(ambLow * gA / 0.35, kSkyCapDn) * 0.35 / gA, thruS);
                 }
                 ambS = (mix(vec3(lU), hU, ambHue) * ambVis + mix(vec3(lD), hD, ambHue) * (ambLow / 0.35)
                         + skyNgt * (ambVis + ambLow)) * f.ambient;
@@ -2216,7 +2217,7 @@ void main()
             }
 
             // ── Night: city up-light, beams ──
-            vec3 nightS = vec3(0.0), cityS = vec3(0.0);
+            vec3 nightS = vec3(0.0), lampS = vec3(0.0);
             float upB = smoothstep(-0.5, 0.5, dot(dir, up));      // (the half of the sky a ray looks into, blurred by the phase)
             vec3  behN = skyNgt * (f.ambient * upB);
             if (dayness < 0.9) {
@@ -2240,9 +2241,9 @@ void main()
                     // The streets under the cloud themselves (2026-12-29, with cv2SkyThru): a base takes most of its light from
                     // the ground within about twice its height, the 39-km glow is the rest. The glow alone lit every base of
                     // a city's sky the same.
-                    if (cv2.grain.w > 0.0 && lum > kNightFloor) {
+                    if (thruS > 0.0 && lum > kNightFloor) {
                         float lN = clamp(log2(max(p.h, 1.0) * (4.0 / 4900.0)), 0.0, 3.0);
-                        lum = mix(lum, dot(textureBspline(earthNightTex, uv, lN), vec3(0.2126, 0.7152, 0.0722)), 0.6 * cv2.grain.w);
+                        lum = mix(lum, dot(textureBspline(earthNightTex, uv, lN), vec3(0.2126, 0.7152, 0.0722)), 0.6 * thruS);
                     }
                     if (lum > kNightFloor) {
                         float tDn = f.sigma * f.hf * max(f.topH - p.h, 0.0) / max(1.0 - f.hf, 0.05);   // down to the base
@@ -2270,15 +2271,16 @@ void main()
                             lampK = max(dot(max(cr - vec3(0.006, 0.006, 0.0132), vec3(0.0)), vec3(0.2126, 0.7152, 0.0722)) - 0.0005, 0.0)
                                   * (1.0 - dayness) * cloud.sensorSkyTint[1].w * 0.6 * cv2.grain.y;
                         vec3 dome = cityK * cloud.cityGlowTint.rgb * (kCityDomeUp * exp(-p.h / H_R) * (0.5 * cv2.amb.y) * f.ambient);
-                        cityS = cloud.cityLampTint.rgb * (lC * lampK) + dome * ambVis;
-                        behN += cloud.cityLampTint.rgb * (lampK * (1.0 - upB)) + dome * upB;
+                        lampS = cloud.cityLampTint.rgb * (lC * lampK);
+                        ambS += dome * ambVis;
+                        behN += dome * upB;
                     }
                 }
                 if (wantB) nightS += beamFinish(pW, p.h, dir, f, dayness, og, habRay, bE, bEf, bDir, bPh, odB, hVs, skipL || deepL);
             }
 
-            ambS += bounceS + cityS;
-            vec3  S     = keyS + ambS + nightS;
+            ambS += bounceS;
+            vec3  S     = keyS + ambS + nightS + lampS;
             // The air between the eye and THIS sample (2026-11-08, issue_20261108_172203): see cv2AirOD.
             vec3  odA = cv2AirOD(eye, dir, eyeH, t, BETA_R, BETA_M);
             vec3  dLs = wS * S * exp(-odA);
@@ -2289,6 +2291,7 @@ void main()
             aNew += aS * (cv2SkyThru(-log(max(1.0 - wSum, 1e-4))) - cv2SkyThru(-log(max(1.0 - wSum - bNs, 1e-4))));
             wSum += bNs;
             nAcc += behN * bNs;
+            lAcc += lampS * (wS * exp(-odA)) * upB;
             topS  = max(f.topH, p.h);
             ldA  += dot(dLs, vec3(1.0 / 3.0)) * t;
             aAcc += bNs * exp(-dot(odA, vec3(1.0 / 3.0)));   // (the opacity's weight, as wAcc's)
@@ -2349,7 +2352,9 @@ void main()
         vec3  aT = aNew + aOld * (max(cv2SkyThru(-log(max(1.0 - wSum, 1e-4))) - g, 0.0) / wAcc)
                  + max(g - T, 0.0) * exp(-cv2AirOD(eye, dir, eyeH, tN, BETA_R, BETA_M))
                    * (cv2SkyBehind(dir, upN, sunDir, length(pN) - R_EARTH, tau) + nAcc / wSum);
-        L += (aT - aOld) * thruK;
+        // (The lamps under the cloud have the slab's transport of their own; it takes a thin edge as lit all round, and seen from
+        // below that edge sends back little of their light: ~0.11 tau / (1 + 0.11 tau) of it, not 1 - e^-tau.)
+        L += (aT - aOld - lAcc * (0.85 * exp(-tau * (1.0 / 3.0)))) * thruK;
     }
 #endif
 

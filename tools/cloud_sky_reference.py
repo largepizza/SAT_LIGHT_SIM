@@ -11,8 +11,7 @@ of the app's own constants, by backward path tracing; no direct Sun. Against it,
 
     tools/harness/.venv/Scripts/python tools/cloud_sky_reference.py [--fit] [--spp 40]
 
-Measured 2026-12-29: rms error (relative) old 0.60 at the user's gain 2.66 (0.46 at its best gain, 2), new 0.30; thin edges
-(tau < 2) old 0.2-14x the reference (too bright against a dark sky or the ground, too dark toward the glow), new 0.8-1.4x.
+Measured 2026-12-29 at the user's sky gain (2.66): rms error (relative) old 0.60, old with cv2SkyCap 0.39, new 0.28.
 """
 import argparse, os, sys
 import numpy as np
