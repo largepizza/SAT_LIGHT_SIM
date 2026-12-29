@@ -7381,7 +7381,8 @@ void main() {
         bool  cityLOk    = false;
         bool  cityFar    = false;
         float cFoot      = 1e9;
-        float cPixK      = 1.0;   // the pixel's angle over the view's mean (cityRun)
+        float cPixK      = 1.0;   // the pixel's angle along the view's ground direction, and across it, over the view's mean (cityRun)
+        float cPixX      = 1.0;
         float cFootA     = 0.0;   // the footprint along the view, its slope not clamped (cityFootN)
         vec3  cQ         = vec3(0.0);
         // Low-preset procedural nighttime city lights run in the main view, Planetarium (SKY_LITE),
@@ -7419,10 +7420,20 @@ void main() {
 #endif
                 float cT = tHit > 0.0 ? tHit : tSeaLvl;
 #if !defined(SKY_ENV) && !defined(SKY_LITE)
-                // Fine city lights: a wide view's pixels are smaller toward its rim (pixAngle is their mean; enuDir is 1 long on the axis), and
-                // points of one mean pixel were 2-3 of the rim's.
-                cPixK = mix(1.0, min(1.0, 2.0 * tan(0.5 * pc.fovYRad) / pc.fovYRad * pow(dot(enuDir, enuDir), -0.75)),
-                            cloud.cityLightDetail * smoothstep(5.0, 10.0, cPixAng * cT));
+                // Fine city lights: a wide view's pixels are smaller toward its rim (pixAngle is their mean), and points of one mean pixel
+                // were 2-3 of the rim's. The flat picture's pixel at an angle t off the axis is cos(t)^2 wide outward and cos(t) sideways:
+                // with one mean for both, the rim's points were dashes.
+                {
+                    vec3  ax = -vec3(pc.skyView[0][2], pc.skyView[1][2], pc.skyView[2][2]);
+                    vec3  hn = normalize(hitPt);
+                    vec3  uA = hn - dir * dot(hn, dir);
+                    uA /= max(length(uA), 1e-4);
+                    float ca = dot(dir, ax), pk = 2.0 * tan(0.5 * pc.fovYRad) / pc.fovYRad * ca * ca;
+                    float ua = dot(uA, ax), xa = dot(cross(dir, uA), ax);
+                    float fw = cloud.cityLightDetail * smoothstep(5.0, 10.0, cPixAng * cT);
+                    cPixK = mix(1.0, min(1.0, pk / sqrt(ca * ca + ua * ua)), fw);
+                    cPixX = mix(1.0, min(1.0, pk / sqrt(ca * ca + xa * xa)), fw);
+                }
                 cPixAng *= cPixK;
 #endif
                 cQ    = tHit > 0.0 ? terrainQ : vec3(0.0, 0.0, obsEffH + 2.0) + tSeaLvl * dir;
@@ -7948,7 +7959,7 @@ void main() {
 #ifdef SKY_REFL
                 float cPixAng = starHdr1.x;
 #else
-                float cPixAng = pixAngle * cPixK;
+                float cPixAng = pixAngle * cPixX;
 #endif
                 gCityViewE = enuX * dir.x + enuY * dir.y + enuZ * dir.z;
                 gCityFootX = cPixAng * (tHit > 0.0 ? tHit : tSeaLvl)

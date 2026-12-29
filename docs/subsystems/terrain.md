@@ -1022,15 +1022,18 @@ terrain_detail.glsl first; invariants and the reasons behind them:
     levels 0.14 % (old 0.84 %, the fine points unjittered 1.30 %).
   - **How much of a city is lit goes by distance** (`cityLitShare`, `gCityRefK`, `kCityRefPix` = 70 degrees over 1080 lines): by the
     pixel's footprint, a zoom from 7 to 120 degrees at 400 km made a city 2.7 times brighter (measured). Now Toronto's light stays
-    within +-12 % from 120 to 1.8 degrees (old +-46 %); the streets' map alone +-4 %, the points lose light in the last zooms (open).
+    within +-7 % from 120 to 2 degrees (old +-46 %), two thirds of it between 120 and 42.
     From orbit the share stops at what it is 1.5 heights away (`gCityRefMax`), or a wide view's rim is 5 times as lit as its middle.
-  - **A wide view's rim** has smaller pixels than `pixAngle` (the mean): `cPixK` takes the true one from `enuDir`, never a larger one.
+  - **A wide view's rim** has smaller pixels than `pixAngle` (the mean), and not square ones: at an angle t off the axis cos(t)^2
+    wide outward, cos(t) sideways. `cPixK` (along the view's ground direction) and `cPixX` (across it) take the true ones, never
+    larger than the mean. With one mean for both, the towns at the rim of a 120 degree view were dashes; next to the limb some still are.
   - Climbing, finer points change more pixels: 1.17 to 1.4 times the old pattern's flicker (3 to 30 km, 60 frames).
   - **Main roads are lines, the rest points**: of the light along a street `kStPointsFine` 0.75 is in the points where the street is
     as bright as its neighbourhood, `kStPointsMain` 0.25 at three times that (`stLight` x over y). All flat, a dense town whose
     streets the pixel cannot part is a flat field; all points, no road can be followed.
   - Close up (under 5 m a pixel) nothing changes. The dark between the streets skips the points and the window follows the point's
-    size: the sky pass is 0.4 ms cheaper than the old pattern at 17 and at 1.5 degrees (RTX 3070 Ti, 1920 x 1009 at 80 %).
+    size: the sky pass is 0.4 ms cheaper than the old pattern at 17 and at 1.5 degrees, but dearer in wide views, 0.9 ms at 54 and
+    1.2 ms at 120 (400 km over Toronto, RTX 3070 Ti, 1920 x 1009 at 80 %; open).
 - **City lamp colour (2026-12-29, same issue; `clouds.city_lamp_colour`, 0..1, default 0; `cloud.cityLampTint.w`).** 0 = the amber
   look of `kCityLedShare`; 1 = the lamps 2040 will have: of a style's sodium lamps one in five is left (`kCityOldLamps`), the rest
   are LEDs. One blend for every city light, `cityLedShare` (city_lamps.glsl) = `photo::cityLampShares` with `LampMix::real`
