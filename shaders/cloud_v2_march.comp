@@ -1323,7 +1323,7 @@ void main()
     int   nBl = 0;
 #endif
     // (the sky's light through a cloud, cv2SkyThru: what the shading pass settles of it before the ray's samples)
-    float thruK = 0.0, tauE = 0.0, gE = 0.0, ambK = 1.0, behK = 0.0, lmpK = 0.0;
+    float thruK = 0.0, tauE = 0.0, gE = 0.0, ambK = 0.0, ambF = 1.0, behK = 0.0, lmpK = 0.0;
     float lOdL = -1.0, lH = 0.0;   // DEEP LIGHT (below): the last lit sample's light optical depth and height
     float tIce = -1.0;   // the batch's first ice sample (the ray's crystal habit is read there, before the lighting loop)
     // The distance limit is measured from where the ray enters the shell, not from the eye: from
@@ -1762,7 +1762,7 @@ void main()
         uint cur = rData[rO + 9u];
         // THE SKY'S LIGHT THROUGH A CLOUD (cv2SkyThru), all that is the ray's settled before its samples (few registers may
         // live across them: with sums of its own to mix afterwards the pass went from 128 to 208). thruK: how much of it;
-        // tauE, gE: the ray's whole depth and its g; ambK: the samples' drops of g, summed over those kept, to 1 - gE.
+        // tauE, gE: the ray's whole depth and its g; ambK: the depth past the last sample, its drop of g shared by opacity.
         float trEnd = 1.0, wSum = 0.0, bThru = 1.0;
         thruK = nS > 0u ? cv2.grain.w * (1.0 - smoothstep(kSkyThruPix.x, kSkyThruPix.y, dAcc / max(wAcc, 1e-4) * pixAng * cv2.motion.w)) : 0.0;
         if (thruK > 0.0) {
@@ -1776,9 +1776,12 @@ void main()
                 tauE += min((kA ? mA * 250.0 : 6.0) + (kB ? mB * 1000.0 : 6.0), 40.0);
             }
             gE   = cv2SkyThru(tauE);
-            ambK = (1.0 - gE) / max((1.0 - cv2SkyThru(-log(max(T, 1e-4)))) * (1.0 + T * (1.0 - remK) / wAcc), 1e-4);
+            // (ambF: the unmarched part's fill, below, lifts all of the ray's light by this much.)
+            ambK = max(cv2SkyThru(-log(max(T, 1e-4))) - gE, 0.0) / wAcc;
+            ambF = wAcc / (wAcc + T * (1.0 - remK));
             // The table is a clear sky and a lit ground. Under a deck neither is behind this cloud: as far as the map has cloud
-            // over its last sample's top (looking up) or over the ground (looking down, by day) the ambient stays as it was.
+            // over its last sample's top (looking up) or over the ground (looking down) the ambient stays as it was; and looking
+            // down by night, when what is behind is the lamps, whose way through the cloud is their own term's.
             if (cv2.gnd.x > 0.5) {
                 float tN = dAcc / wAcc;
                 vec3  pN = normalize(eye + dir * tN), pE = enuToEcef * vec3(dir.xy * tN, dir.z * tN + R_EARTH + eyeH);
@@ -1786,8 +1789,11 @@ void main()
                 [[dont_unroll]] for (uint k = 4u; k < nS; k += 4u) cE = rData[rONext + cE];
                 CV2Smp sE = cv2SmpRead(rOSmp + (cE * 4u + ((nS - 1u) & 3u)) * kCv2SmpW);
                 float vU = cv2VtUpH(cv2VtUpCell(pE), max(sE.f.topH, length(eye + dir * sE.t) - R_EARTH));
-                float vD = mix(1.0, cv2VtAt4(pE).x, smoothstep(-0.12, -0.02, dot(pN, sunDir)));
+                float vD = cv2VtAt4(pE).x * smoothstep(-0.12, -0.02, dot(pN, sunDir));
                 thruK *= smoothstep(0.2, 0.8, mix(vD, vU, smoothstep(-0.1, 0.1, dot(dir, pN))));
+                // A thick deck seen along itself: the depth ahead is far more than those two reads, a pale glow stood over
+                // the horizon under an overcast. Near the level the map's own column says whether light gets through.
+                thruK *= mix(1.0, smoothstep(0.05, 0.3, cv2VtAt4(pE).x), smoothstep(0.25, 0.08, abs(dot(dir, pN))));
             }
             behK = thruK * max(gE - T * remK, 0.0) / (wAcc + T * (1.0 - remK));   // (the night's light from behind, by opacity)
             // (The lamps under the cloud have the slab's transport of their own; it takes a thin edge as lit all round, and seen
@@ -1807,7 +1813,7 @@ void main()
             float bNs = wS;
             wS *= bThru;
             // The ambient's weight: this sample's drop of g in place of its own opacity.
-            float wA = mix(bNs, (cv2SkyThru(-log(max(1.0 - wSum, 1e-4))) - cv2SkyThru(-log(max(1.0 - wSum - bNs, 1e-4)))) * ambK, thruK);
+            float wA = mix(bNs, (cv2SkyThru(-log(max(1.0 - wSum, 1e-4))) - cv2SkyThru(-log(max(1.0 - wSum - bNs, 1e-4))) + bNs * ambK) * ambF, thruK);
             wSum += bNs;
 #else
         // The batch's light: the front (the light marches) first, then the back in ray order.

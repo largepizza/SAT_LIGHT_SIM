@@ -2137,12 +2137,21 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   Rules, each from an artefact seen: g is taken over the WHOLE ray and each sample's ambient counts by the drop of g across it
   (a product per cloud made a layered deck at a low angle transparent, with hard edges); what is lit behind a thin
   cloud is boosted by g / e^-tau, let go past tau 3 (without it: dark outlines in front of a deck); past the 1% cut the
-  depth still ahead is read from the clipmap; under a deck (the map's cover above, or below by day) the old ambient stands,
-  the table being a clear sky; all of it fades out where a pixel is 120-350 m wide on the cloud, so orbit keeps its look; a hemisphere's
-  share is capped at 1.1 / 1.5 of what arrives (`cv2SkyCap`), the user's sky gain x 2.66 being meant for a cloud's depth.
+  depth still ahead is read from the clipmap; under a deck (the map's cover above the last sample's top, or below) the old
+  ambient stands, the table being a clear sky, and so it does along a thick deck near the level (a pale glow stood over the
+  horizon) and looking down by night (the lamps' way through is their own term's); all of it fades out where a pixel is
+  120-350 m wide on the cloud, so orbit keeps its look; a hemisphere's share is capped at 1.1 / 1.5 of what arrives
+  (`cv2SkyCap`), the user's sky gain x 2.66 being meant for a cloud's depth. Depth, gates and end values are settled BEFORE the
+  samples (the shading pass has the whole ray): sums of its own to mix afterwards took the pass from 128 to 208 registers. The
+  one-shader march (stage 0, debug) keeps the old ambient.
   By night the light from behind is the moonlit sky and the city's dome. The lamps under a cloud keep their own slab
   transport (the block on the city light from below); only a thin edge seen from below loses 0.85 e^-(tau/3) of it, which it
-  cannot send back. A cloud base takes 35 % of its city light from the night map at ~4x its height (it was the 39-km mip alone: every base of a city alike).
+  cannot send back. A cloud base takes 35 % of its city light from the night map at ~4x its height (it was the 39-km mip
+  alone: every base of a city alike).
+  Measured (issue shots, RTX 3070 Ti, 1920x1009): rim-to-sky colour distance (u'v' x 1000) shot 1 23.8 -> 7.0; the
+  cloud's core against its lit side +1 / -6 / +3 % (shots 1, 3, 4); setting 0 = the old shader's image (0.00-0.18 levels);
+  GPU at shot 4 16.40 -> 16.38 ms (5 interleaved reps), an earlier build of the same pass +0.25. An edge lit by the Sun itself (shot 3:
+  ~58 % direct light) is unchanged.
   Still a colour x a brightness: the moonlit night sky (`skyNgt`), the ground bounce, the beams' ambient, fog and dust, the far
   layer (cv2_far_lit.glsl), the sea's and the mirrors' clouds (cloud_v2_searefl.comp, cloud_refl.comp).
 - **The droplet phase (2026-11-04, branch qa/20261104/cloud-phase; `cv2Micro*` + `cv2DiffuseField`, cloud_v2_march.comp;
