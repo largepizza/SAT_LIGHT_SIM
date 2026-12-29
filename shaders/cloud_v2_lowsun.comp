@@ -60,6 +60,7 @@ void main()
     const uint kCells = uint(kCv2LsL * kCv2LsLevelCells), kSlice = kCells / 32u;
     uint  i = gl_GlobalInvocationID.x, mode = uint(cv2.storms2.w), sl = (uint(cv2.storms2.z) - 1u) >> 4u;
     uint  n = i % kSlice, part = i / kSlice;
+    n = (n * 30011u) % kSlice;   // (a bijection: the levels and heights mixed, so a budget that runs out leaves gaps everywhere alike)
     uint  gi = n * 32u + ((pcg3(uvec3(n, 7u, 11u)).x + sl + (mode == 1u ? part * 8u : part)) & 31u);
     int   lv = int(gi / uint(kCv2LsLevelCells)), r = int(gi % uint(kCv2LsLevelCells));
     float cell = cv2LsCell(lv);
@@ -88,6 +89,7 @@ void main()
         else any = (m & 64u) != 0u;
     }
     if (known && !any) return;
+    atomicAdd(cv2EvalCount[known ? 29 : 30], 1u);   // (harness: cells near cloud / cells the clipmap does not know)
     if (mode != 2u && atomicAdd(cv2CdcPad[0], 1u) >= kBudget) return;
 
     vec3  enuZ = normalize(pc.obsECEFDir.xyz);

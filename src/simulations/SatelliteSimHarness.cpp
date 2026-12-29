@@ -1127,7 +1127,7 @@ SAT_SELDOM json SatelliteSim::harnessStateJson()
                                          "rain_map", "flash_probes", "eye_marches", "spare14", "cdc_skipped",
                                          "cdc_baked", "cdc_refused", "cdc_missed", "cdc_missed_od_x1e4",
                                          "miss_l0", "miss_l1", "miss_l2", "miss_l3", "miss_l4", "miss_l5", "miss_l6", "miss_l7",
-                                         "miss_dense", "spare29", "spare30"};
+                                         "miss_dense", "lowsun_near", "lowsun_unknown"};
         json ej;
         uint64_t total = 0;
         for (int i = 0; i < 31; ++i) {
