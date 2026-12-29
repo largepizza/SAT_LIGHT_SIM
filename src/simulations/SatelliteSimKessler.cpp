@@ -1654,7 +1654,88 @@ void SatelliteSim::kesslerRestartInstall(RestartOut &out)
     }
     kWorker->publishPrune = !(std::getenv("SATLIGHTSIM_KESSLER_PUBLISH_PRUNE") &&
                               std::atoi(std::getenv("SATLIGHTSIM_KESSLER_PUBLISH_PRUNE")) == 0);
+    kesslerBlastCollect();
     kWorker->startThread();
+}
+
+// The hits of the player's latest breakup, and of any other in its step (a rollback re-made them), from the world's log;
+// those of earlier breakups are kept as they were read (the log behind them can hold millions of events).
+void SatelliteSim::kesslerBlastCollect()
+{
+    if (!kWorker || kUserEvents.empty())
+    {
+        kBlastSeen.clear();
+        return;
+    }
+    const kessler::World &w = kWorker->w;
+    const double cut = w.stepStart(kUserEvents.back().t);
+    kBlastSeen.erase(std::remove_if(kBlastSeen.begin(), kBlastSeen.end(), [&](const KBlastSeen &h) { return h.tRoot >= cut; }),
+                     kBlastSeen.end());
+    size_t k0 = w.events.size();
+    while (k0 > 0 && w.events.tUpper(k0 - 1) >= cut)
+        --k0;
+    double tRoot = 0.0;
+    for (size_t k = k0; k < w.events.size(); ++k)
+    {
+        if (!w.events.spilled(k))
+            continue;
+        const kessler::Event &e = w.events.spill(k);
+        if (e.origin != kessler::ORIGIN_USER)
+            continue;
+        if (e.pad != kessler::kEvBlast)
+        {
+            tRoot = e.t; // (its hits follow it in the log)
+            continue;
+        }
+        if (tRoot < cut)
+            continue;
+        const bool broke = e.kind == kessler::EV_EXPLOSION || e.catastrophic;
+        const bool died = e.a < w.rosterDead.size() && w.rosterDead[e.a] == w.secOf(e.t);
+        kBlastSeen.push_back({e.t, tRoot, e.a, (uint8_t)(broke ? 2 : died ? 1 : 0)});
+    }
+    std::sort(kBlastSeen.begin(), kBlastSeen.end(), [](const KBlastSeen &a, const KBlastSeen &b) { return a.t < b.t; });
+}
+
+int SatelliteSim::kesslerBlastCount(double tRoot, double tNow) const
+{
+    std::vector<uint32_t> s;
+    for (const KBlastSeen &h : kBlastSeen)
+        if (h.tRoot == tRoot && h.t <= tNow && std::find(s.begin(), s.end(), h.sat) == s.end())
+            s.push_back(h.sat);
+    return (int)s.size();
+}
+
+// Debris takes half a minute to the nearest satellite of a formation, minutes to the others: the toast says it when a hit
+// lands (time running forward over it; a jump says nothing).
+void SatelliteSim::kesslerBlastTell(double tNow)
+{
+    const double t0 = kBlastPrevT;
+    kBlastPrevT = tNow;
+    if (kBlastSeen.empty() || !(tNow > t0) || tNow - t0 > 120.0)
+        return;
+    const KBlastSeen *last = nullptr;
+    int n = 0;
+    for (const KBlastSeen &h : kBlastSeen)
+        if (h.t > t0 && h.t <= tNow)
+        {
+            ++n;
+            if (!last || h.what >= last->what)
+                last = &h;
+        }
+    if (!last)
+        return;
+    std::string name = satLabel((int)last->sat);
+    const size_t p = name.find(tx(Txt::TxtDead));
+    if (p != std::string::npos)
+        name.erase(p);
+    if (n > 1)
+        snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::FmtBlastHitMany), n);
+    else
+        snprintf(screenshotToastText, sizeof(screenshotToastText),
+                 tx(last->what == 2 ? Txt::FmtBlastBroke : last->what == 1 ? Txt::FmtBlastDisabled : Txt::FmtBlastDamaged), name.c_str());
+    screenshotToastTimer = 4.0f;
+    screenshotToastWarn = false;
+    Log::line(std::string("kessler: ") + screenshotToastText);
 }
 
 // An asynchronous restart: wait = true joins it now (another restart, shutdown, a roster rebuild); else installs it
@@ -1891,6 +1972,7 @@ void SatelliteSim::kesslerSync(VulkanContext &ctx)
     kesslerShowUnborn(tNow);
     // ... and a roster satellite killed by a collision is drawn whole, in its own attitude, until the impact itself.
     kesslerRosterHold(nowSec, tNow);
+    kesslerBlastTell(tNow);
     // (2026-10-28) ... and while sim time stands still (held at the frontier after a jump, paused) whenever the mirrored
     // frontier has moved a day since the last pass: generations keep arriving and all of them are older than "now". With
     // the shown second fixed the prune never ran, and a jump to day 600 held the mirror at ~33 GB.
@@ -2871,6 +2953,7 @@ bool SatelliteSim::kesslerBreakupInPlace(const kessler::Event &ev)
                  b.inReach, w.s.blastReachM / 1000.0, b.expected, b.hits, b.killed, b.burst, b.ms);
         Log::line(m);
     }
+    kesslerBlastCollect();
     W.startThread();
     if (ctx_)
         kesslerSync(*ctx_); // the mirror takes the step's records now (the debris is drawn this frame)

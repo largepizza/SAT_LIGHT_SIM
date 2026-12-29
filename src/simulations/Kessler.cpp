@@ -2109,6 +2109,8 @@ std::vector<uint32_t> World::blastNear(const State &c, double t, uint32_t except
     std::mutex mx;
     parallelChunks(roster.size(), [&](size_t a, size_t b) {
         std::vector<uint32_t> mine;
+        const RosterObj *lastC = nullptr; // the formation whose centre was looked at last, and whether it is in reach
+        bool lastIn = false;
         for (size_t i = a; i < b; ++i)
         {
             const RosterObj &o = roster[i];
@@ -2117,7 +2119,20 @@ std::vector<uint32_t> World::blastNear(const State &c, double t, uint32_t except
             if (std::abs((double)o.R - R0) > slack || sec >= rosterEnd[i] || (uint32_t)i == except ||
                 !rosterPresent((uint32_t)i, sec))
                 continue;
-            if (!o.sso)
+            if (o.formation)
+            {
+                // (its members share the centre's orbit: one position for all of them, most of the roster)
+                if (!lastC || lastC->u0 != o.u0 || lastC->raan != o.raan || lastC->incl != o.incl || lastC->R != o.R)
+                {
+                    SatOrbitElems e = rosterOrbitElems(o, s.raanAnchorT);
+                    e.formation = false;
+                    lastIn = glm::length(satOrbitStateAt(e, t).posEci - c.r) <= slack;
+                    lastC = &o;
+                }
+                if (!lastIn)
+                    continue;
+            }
+            else if (!o.sso)
             {
                 const double si = std::sin((double)o.incl);
                 const glm::dvec3 h(si * std::sin((double)o.raan), -si * std::cos((double)o.raan), std::cos((double)o.incl));

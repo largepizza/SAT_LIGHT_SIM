@@ -1056,7 +1056,10 @@ void SatelliteSim::buildKesslerTrackerTab(const UIInput &inp, UIRenderer &ui, fl
                                    : e.kind == kessler::EV_EXPLOSION ? tx(Txt::ValExplosion)
                                    : e.kind == kessler::EV_ASAT      ? tx(Txt::ValAsatStrike)
                                                                      : tx(Txt::ValBreakup);
-                text(msStr("%s%s: %s", kind, user ? tx(Txt::TxtYours) : "", kesslerEventTitle(e).c_str()), Pal::textPrimary, 12, true);
+                const int nHit = user ? kesslerBlastCount(e.t, now) : 0;
+                text(msStr("%s%s: %s%s", kind, user ? tx(Txt::TxtYours) : "", kesslerEventTitle(e).c_str(),
+                           nHit == 1 ? tx(Txt::TxtBlastHitOne) : nHit > 1 ? uiKitStr(tx(Txt::FmtBlastHitN), nHit) : ""),
+                     Pal::textPrimary, 12, true);
                 char u[48], ago[40];
                 fmtUtc(e.t, u, sizeof(u));
                 fmtAgo(now - e.t, ago, sizeof(ago));

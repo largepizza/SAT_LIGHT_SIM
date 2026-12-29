@@ -5290,6 +5290,19 @@ private:
     void kesslerMirrorRewind(double tCheckpoint);
     double kLastBreakupMs = 0.0; // how long the last player breakup took on the main thread (harness state)
     bool kLastBreakupFast = false;
+    // (2026-12-29) What the player's breakups hit (World::blastChain), by time: said in the toast as each one lands, and
+    // counted in the Kessler tab's row of its breakup.
+    struct KBlastSeen
+    {
+        double t, tRoot;
+        uint32_t sat;
+        uint8_t what; // 0 damaged, 1 disabled, 2 broken up
+    };
+    std::vector<KBlastSeen> kBlastSeen;
+    double kBlastPrevT = 1e300; // the last frame's time
+    void kesslerBlastCollect(); // from the world, its worker stopped
+    void kesslerBlastTell(double tNow);
+    int kesslerBlastCount(double tRoot, double tNow) const; // satellites
     bool kForceRebuildOnce = false; // harness `kessler breakup ... rebuild=1`: the old full replay (for comparison)
     void kesslerSyncProcess(int32_t nowSec, double tNow, double budgetMs); // works through the queue of the worker's output
     std::chrono::steady_clock::time_point kHistPruneWall{}; // the last history prune (wall time; kesslerSync)
