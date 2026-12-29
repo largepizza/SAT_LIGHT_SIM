@@ -856,7 +856,9 @@ registers. `ensurePhoneSky` builds both sets on demand and `skyNc_` says which o
   the desktop), so one SPIR-V serves both. Writer and reader take it from the same block.
 - The march has no beam loop under `SKY_NO_CLOUDS`: the Reflect Orbital beams are drawn as quads (`recordPhoneBeams`) whenever
   `skyNc_`. The quads count the air only up to the beam; the loop dimmed it by the air to the END of the view ray, so
-  a beam faded before it reached the ground. They reach the ground now.
+  a beam faded before it reached the ground. They reach the ground now. Seen from INSIDE a beam the loop leaves a dark band along
+  the horizon (35.38 N 120.05 W, 2040-12-08T02:30Z); Low and up still draw the loop and have it. With the beams off the two skies agree
+  within the noise there.
 
 **`liteMode` (`display.lite`)** turns the rest of a phone's set on without phone mode. Ask the right question:
 - `phone::active()`: is this a phone (its interface, memory limits, watchdogs, short dispatches)?
@@ -870,7 +872,8 @@ weak machine that asks for full graphics. `bootModeOf` counts it as Full, though
 its launch builds no volumetric cloud pipelines (`cloudsDeferred`).
 - GPU ms, Lite / Low, RTX 3070 Ti, 1600x900: ground 1.11 / 5.34, 9 km 1.20 / 4.85, among clouds at 11 km 1.61 / 5.63, 400 km
   3.10 / 5.94 (over clouds 3.47 / 7.29), a launch at twilight 2.61 / 8.71. Not measured on a weak card.
-- Known differences from Low: smoother ground close up, the stand-in clouds' softer edges.
+- Known differences from Low: smoother ground close up, the stand-in clouds' softer edges, a storm's shadow on the ground much weaker
+  (5 S 67 W under a multicell: Low's ground is dark, Lite's sunlit). No fog, no radar, no storm bookmarks (`tierNeedReason`).
 - **The way back is the part that breaks.** The stand-in borrows bindings of the desktop's clouds (the noise volume) and the
   weather cube. Leaving it must bind `cv2ShapeActiveView()` again and forget the cube's stamp (`cv2WxHash = 0`), or Low
   and High have an empty sky afterwards. Check with the same view before and after a visit:
