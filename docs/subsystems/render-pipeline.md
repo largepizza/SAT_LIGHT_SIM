@@ -845,6 +845,37 @@ generator in the workstream-C report). GPU ms at 1600x900 / 1920x1009:
 The main-thread CPU (summed buckets) is 0.5-2 ms everywhere but 1 h/s (~4 ms Potato, ~6-7 ms the rest: Kessler,
 launches, storms). Potato's frame is mostly fixed cost; Planetarium is 2-5 ms; Low is ~0.6-0.75x Medium.
 
+### The sky without cloud code, and Lite: a phone's Full on the desktop (2026-12-28)
+
+**Planetarium's sky is its own pipeline** (`skyNoClouds()` = `cloudlessOn()` and, off phones, `display.sky_cloudless`,
+default on): `sat_sky.frag`, the haze volume and the march built with `SKY_NO_CLOUDS`, what the phone has always used
+(web/MOBILE.md "The picture"). The knockout bits skip the clouds' work, but the code stayed in the shader and cost its
+registers. `ensurePhoneSky` builds both sets on demand and `skyNc_` says which one the frame has.
+- Same picture as the old way within the noise of two equal runs (six views); GPU time of the frame -3 to -15 %.
+- The haze volume's columns are a RUNTIME number under `SKY_NO_CLOUDS` (`cv2.ciHu2.x` = `skyApCols()`: 80 on phones, 160 on
+  the desktop), so one SPIR-V serves both. Writer and reader take it from the same block.
+- The march has no beam loop under `SKY_NO_CLOUDS`: the Reflect Orbital beams are drawn as quads (`recordPhoneBeams`) whenever
+  `skyNc_`. The quads count the air only up to the beam; the loop dimmed it by the air to the END of the view ray, so
+  a beam faded before it reached the ground. They reach the ground now.
+
+**`liteMode` (`display.lite`)** turns the rest of a phone's set on without phone mode. Ask the right question:
+- `phone::active()`: is this a phone (its interface, memory limits, watchdogs, short dispatches)?
+- `phoneSet()` = `phone::active() || liteMode`: does the picture come from the phone's set (small sky, stand-in clouds,
+  storms, plumes, beams)? Off phones `setLite(on)` sets the four switches `phoneProtoClouds / Plumes / Beams / Weather`.
+- `skySmallNow_`: this frame draws the sky in the small target the phone's composite reads (`phoneSkyOn()`).
+
+**The preset Lite** (`GraphicsPreset::Lite`, appended as 7: the saved numbers of the others stay) sits between Planetarium
+and Low: Planetarium's row of values plus `setLite(true)`. It is what the first-run benchmark and `recommendedFullPreset` give a
+weak machine that asks for full graphics. `bootModeOf` counts it as Full, though its mask holds the cloud knockouts, and
+its launch builds no volumetric cloud pipelines (`cloudsDeferred`).
+- GPU ms, Lite / Low, RTX 3070 Ti, 1600x900: ground 1.11 / 5.34, 9 km 1.20 / 4.85, among clouds at 11 km 1.61 / 5.63, 400 km
+  3.10 / 5.94 (over clouds 3.47 / 7.29), a launch at twilight 2.61 / 8.71. Not measured on a weak card.
+- Known differences from Low: smoother ground close up, the stand-in clouds' softer edges.
+- **The way back is the part that breaks.** The stand-in borrows bindings of the desktop's clouds (the noise volume) and the
+  weather cube. Leaving it must bind `cv2ShapeActiveView()` again and forget the cube's stamp (`cv2WxHash = 0`), or Low
+  and High have an empty sky afterwards. Check with the same view before and after a visit:
+  `preset Low; capture a; preset Lite; wait 600; preset Low; capture b`.
+
 ### All-platform changes that came out of this pass (land on `main`, not tier-gated)
 
 - **Sun corona bridge** (`sat_sky.frag` "Sun disc + atmospheric corona"): three stacked

@@ -261,13 +261,20 @@ void SatelliteSim::updatePhoneCool()
     c.most = std::max(c.most, c.step);
 }
 
-bool SatelliteSim::skyNoClouds() const { return phone::active() && cloudlessOn(); }
+bool SatelliteSim::skyNoClouds() const { return cloudlessOn() && (phoneSet() || skyCloudless); }
+
+void SatelliteSim::setLite(bool on)
+{
+    liteMode = on;
+    if (!phone::active()) // (a phone's follow its own modes: phoneSetMode)
+        phoneProtoPlumes = phoneProtoClouds = phoneProtoBeams = phoneProtoWeather = on;
+}
 
 bool SatelliteSim::phoneSkyOn() const
 {
     static const bool off = [] { const char *e = std::getenv("SATLIGHTSIM_PHONE_SKY"); return e && e[0] == '0'; }();
     // (`shaders reload sky_taa=<file>`: a variant of the small sky by its name, else the big one)
-    return skyNc_ && !off && !potatoSkyOn() && (skyTaaFragSpvOverride.empty() || skyTaaFragSpvOverride.find("sat_sky_phone") != std::string::npos);
+    return skyNc_ && skySmallNow_ && !off && !potatoSkyOn() && (skyTaaFragSpvOverride.empty() || skyTaaFragSpvOverride.find("sat_sky_phone") != std::string::npos);
 }
 
 bool SatelliteSim::phoneReflSmall()
@@ -278,9 +285,10 @@ bool SatelliteSim::phoneReflSmall()
 
 void SatelliteSim::ensurePhoneSky(VulkanContext &ctx)
 {
-    if (skyNc_ == skyNoClouds())
+    const bool small = phoneSet();
+    if (skyNc_ == skyNoClouds() && skySmallNow_ == small)
         return;
-    skyNc_ = !skyNc_;
+    skyNc_ = skyNoClouds(), skySmallNow_ = small;
     ctx.drainFrames();
     vkDestroyPipeline(ctx.device, cloudMarchPipeline, nullptr);
     vkDestroyPipelineLayout(ctx.device, cloudMarchPipeLayout, nullptr);
@@ -291,13 +299,22 @@ void SatelliteSim::ensurePhoneSky(VulkanContext &ctx)
     createSkyTaaResources(ctx);
 }
 
+// Width / height of the picture: a phone's as its field of view was last set for, elsewhere the window's.
+float SatelliteSim::viewAspect() const
+{
+    if (phone::active() || !ctx_)
+        return phoneAspect_;
+    return (float)ctx_->swapExtent.width / (float)std::max(1u, ctx_->swapExtent.height);
+}
+
 // The view as a cone about its axis (ENU).
 void SatelliteSim::phoneViewCone(glm::vec3 &axis, float &half) const
 {
     const glm::mat4 V = camera.viewMatrix();
     axis = -glm::vec3(V[0][2], V[1][2], V[2][2]);
     const float t = std::tan(glm::radians(camera.fovYDeg) * 0.5f);
-    half = std::atan(t * std::sqrt(1.0f + phoneAspect_ * phoneAspect_));
+    const float a = viewAspect();
+    half = std::atan(t * std::sqrt(1.0f + a * a));
 }
 
 static bool sphereInCone(const glm::vec3 &c, float r, const glm::vec3 &axis, float half)
@@ -348,7 +365,7 @@ bool SatelliteSim::phoneCometRect(VulkanContext &ctx, double t, const glm::dvec3
     if (phoneCullsOff())
         return true;
     const glm::mat3 V(camera.viewMatrix());
-    const float ty = std::tan(glm::radians(camera.fovYDeg) * 0.5f), tx = ty * (phone::active() ? phoneAspect_ : (float)ctx.swapExtent.width / (float)ctx.swapExtent.height);
+    const float ty = std::tan(glm::radians(camera.fovYDeg) * 0.5f), tx = ty * viewAspect();
     const double r = glm::length(glm::dvec3(obsECI)), k = std::min((double)kEarthR / r, 1.0);
     const float limb = -(float)std::acos(k);
     glm::vec2 lo(1.0f), hi(-1.0f); // -1 .. 1 across the picture, up
@@ -699,7 +716,7 @@ void SatelliteSim::phoneCityWedge(CitySpritePC &c, bool water) const
         const glm::vec3 right(V[0][0], V[1][0], V[2][0]), up(V[0][1], V[1][1], V[2][1]);
         const float t = std::tan(glm::radians(camera.fovYDeg) * 0.5f);
         const float sig = std::max(0.1f, 1.05f * std::sqrt(0.5f * waterPointsS2)); // (its own least; last frame's sea)
-        const float y = t * (1.0f + 4.0f * sig / t + 0.05f), x = y * phoneAspect_;
+        const float y = t * (1.0f + 4.0f * sig / t + 0.05f), x = y * viewAspect();
         for (int k = 0; k < 4; ++k)
         {
             const glm::vec3 d = axis + right * (k & 1 ? x : -x) + up * (k & 2 ? y : -y);
@@ -816,7 +833,7 @@ bool SatelliteSim::phoneCityLevel(float radiusM, float light)
 
 bool SatelliteSim::phoneSkyApKeeps(const CloudMarchPC &cpc)
 {
-    if (!skyNc_)
+    if (!skyNc_ || !phone::active())
         return false;
     uint64_t h = 14695981039346656037ull;
     const auto add = [&](const auto &v) {
@@ -1714,7 +1731,7 @@ uint32_t SatelliteSim::nearBound(uint32_t serial) const
 // light the ground are in every list, and those that water can mirror into the picture are (phoneViewWater).
 bool SatelliteSim::phoneViewMay() const
 {
-    return phoneView_.on && phoneView_.pipe && (phoneView_.wet || phoneViewWater().x <= 0.0f) && (phoneSkyOn() || potatoSkyOn()) && !phoneCullsOff();
+    return phone::active() && phoneView_.on && phoneView_.pipe && (phoneView_.wet || phoneViewWater().x <= 0.0f) && (phoneSkyOn() || potatoSkyOn()) && !phoneCullsOff();
 }
 
 // Where water mirrors satellites (night, below 40 km: recordWaterPoints): x = the tangent, up the picture, out to which water_points.comp

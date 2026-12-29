@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Lite, a new graphics preset between Planetarium and Low**: clouds, thunderstorms, rain, rocket plumes and mirror beams drawn the light way
+  the phone version draws them, in a quarter to half of Low's time. Weak graphics cards that ask for full graphics start with it.
+- **Planetarium is faster**: its sky no longer carries the clouds' code (3 to 15 % of the frame).
+- **Planetarium's mirror beams reach the ground**: they faded out on the way down.
 - **A full Moon shows its seas**: at night it was an even white disc. Its light on the land, the clouds and the sea is the same.
 - **No rings in dark skies**: the screen's 256 steps no longer show as bands around the horizon's glow (below 100% render scale, and in Potato).
 - **Faster near the ground**: only the satellites that can stand above your horizon are worked out, and on Low every second frame while you stand still.

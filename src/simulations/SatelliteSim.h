@@ -209,6 +209,8 @@ enum class GraphicsPreset
                  // the scene-depth pass, and the beam/sky-glow loops are ALL knocked out; 0.5 render
                  // scale. Appended after Custom on purpose: the persisted int index (saveSettings
                  // writes (int)graphicsPreset) of every pre-existing preset stays unchanged.
+    Lite,        // between Planetarium and Low (2026-12-28): what a phone's Full draws, on any machine (SatelliteSim::liteMode): Planetarium's
+                 // row with the small sky, simple clouds, storms, rain, plumes and light beams. (Appended, as Potato.)
 };
 
 // ── Orbit distribution type ────────────────────────────────────────────────────
@@ -1205,7 +1207,7 @@ struct GpuCloudV2Params
     // -- cirrus-hurr (2026-11-05, night wave agent D): fibrous cirrus + hurricane CDO tops --
     glm::vec4 ciHu;                     // x "Cirrus fibres" (filament contrast), y "Cirrus hooks" (heads + hooked fall streaks),
                                         // z the strength of the land mirrored in water (0 = not run, water_land.comp), w the height no land about stands over (m)
-    glm::vec4 ciHu2;                    // x "Hurricane top density" (x the anvil plate's ice under a CDO), y "Cumulus core", z "Cumulus bubble warp" (m), w "Cumulus head width"
+    glm::vec4 ciHu2;                    // x the haze volume's columns (skyApCols), y "Cumulus core", z "Cumulus bubble warp" (m), w "Cumulus head width"
     glm::vec4 storm3a;                  // 2026-11-05 (storm3): x anvil fibres, y their along-wind count / 2pi, z 1 / across spacing (1/m), w storm bubbles
     glm::vec4 storm3b;                  // 2026-11-05 (storm3): x the plate's share of the Cb erosion, y lid lobes, z underside lobes, w spare
     // -- vertical (2026-11-05, night wave agent E): varied cloud bases, mid-level wisps, orographic clouds --
@@ -5776,7 +5778,7 @@ private:
     void phoneDefaults();            // before the settings load: what a phone starts with where the file says nothing
     // What Full adds to Planetarium: four switches under the preset in Settings > Display (settings phone.proto_*, env
     // SATLIGHTSIM_PHONE_PROTO=plumes+clouds+beams+weather). Potato leaves them as they are and draws none of them.
-    // Only ever true while phone::active(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
+    // Only ever true while phoneSet(). Off costs nothing: no pass, no memory, no shader in the start's warm-up.
     bool phoneProtoPlumes = false, phoneProtoClouds = false, phoneProtoBeams = false, phoneProtoWeather = false; // (the weather only with the clouds)
     // A browser makes their pipelines ahead when they are asked for, a few at a time, in this order (web/page/boot.js, the rounds from the fifth
     // on); until then the old picture runs. phoneOpen: this one may make and draw what it is (one opens every ten frames).
@@ -5829,6 +5831,14 @@ private:
     void ensurePhoneSky(VulkanContext &ctx);
     const char *cloudMarchShader() const { return skyNc_ ? (phoneAuroraWay() ? "shaders/cloud_march_nc_tab.comp.spv" : "shaders/cloud_march_nc.comp.spv") : "shaders/cloud_march.comp.spv"; }
     bool skyNc_ = false;
+    bool skyCloudless = true; // display.sky_cloudless (json only): Planetarium's sky and composite from those shaders on every machine
+    // A phone's way of drawing on any machine (display.lite, the Lite preset): the small sky below and, with their four switches (phoneProto*), its
+    // clouds, storms and rain, launch plumes and light shafts. setLite sets the switches with it.
+    bool liteMode = false;
+    bool phoneSet() const { return phone::active() || liteMode; }
+    void setLite(bool on);
+    bool skySmallNow_ = false; // (as the pipelines are made)
+    float viewAspect() const;
     // ... and drawn by a small shader of its own (sat_sky_phone.frag, over potato_sky.comp's table) in place of sat_sky.frag's.
     // SATLIGHTSIM_PHONE_SKY=0: the big one.
     bool phoneSkyOn() const;
@@ -7114,7 +7124,7 @@ private:
     VkImageView noiseTexView = VK_NULL_HANDLE;
     struct { VkImage img = VK_NULL_HANDLE; VmaAllocation mem = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE; VkSampler sampler = VK_NULL_HANDLE; bool bound = false; } phoneSea_; // SatelliteSimPhoneSea.cpp
     VkDescriptorImageInfo phoneSeaImage(VulkanContext &ctx);
-    void phoneSeaBind(VulkanContext &ctx);
+    void phoneSeaBind(VulkanContext &ctx, bool waves);
     void phoneSeaDestroy(VkDevice device);
     VkSampler noiseSampler = VK_NULL_HANDLE;
     // Moon texture (binding 2): near-side face disc image for surface detail.
@@ -8610,7 +8620,7 @@ private:
     // its engine light are drawn there: none of them reads the plume.
     bool launchPlumesDrawn() const { return (!lightSkyOn() && !cloudlessOn()) || phonePlumesDesktop(); }
     // A phone's own exhaust (SatelliteSimPhonePlumes.cpp), behind its switch: neither the parcels' Gaussians nor the bricks.
-    bool phonePlumesWanted() const { return phoneProtoPlumes && phone::active() && cloudlessOn() && !lightSkyOn() && !phonePlumesDesktop() && launchPlumeGain > 0.0f; }
+    bool phonePlumesWanted() const { return phoneProtoPlumes && phoneSet() && cloudlessOn() && !lightSkyOn() && !phonePlumesDesktop() && launchPlumeGain > 0.0f; }
     bool phonePlumesOn() const { return phonePlumesWanted() && phoneOpen(kPhPlumes); }
     static bool phonePlumesDesktop(); // SATLIGHTSIM_PHONE_PLUMES=desktop (a test): the desktop's plumes on a phone's Planetarium
     // How a twilight launch is watched: from further back, for its sunlit exhaust, where one is drawn; else beside the pad.
@@ -8634,7 +8644,7 @@ private:
     const char *tierNeedReason(uint32_t needs) const
     {
         if ((needs & kNeedClouds) && cloudsV2Off())
-            return tx(phoneProtoClouds ? Txt::PhCloudsNoWeather : phone::active() ? Txt::PhNoClouds : Txt::TipTierNeedClouds);
+            return tx(liteMode ? Txt::LiteCloudsNote : phoneProtoClouds ? Txt::PhCloudsNoWeather : phone::active() ? Txt::PhNoClouds : Txt::TipTierNeedClouds);
         if ((needs & kNeedAurora) && (debugDisableMask & 32u) != 0u)
             return tx(Txt::TipTierNeedAurora);
         if ((needs & kNeedEclipse) && potatoSkyOn())
@@ -8803,7 +8813,7 @@ private:
     float cv2SkyApLimb = 1.0f;
     VkPipeline            skyApPipeline   = VK_NULL_HANDLE;
     VkPipeline            skyApNcPipeline = VK_NULL_HANDLE;   // -DSKY_NO_CLOUDS, a phone's: skyApCols() columns, made at first use
-    uint32_t              skyApCols() const { return skyNc_ && skyTaaWanted() ? 80u : kSkyApX; }   // == include/sky_ap.glsl SKY_AP_COLS
+    uint32_t              skyApCols() const { return phone::active() && skyNc_ && skyTaaWanted() ? 80u : kSkyApX; }   // (the shaders': CloudV2Params.ciHu2.x)
     VkPipelineLayout      skyApPipeLayout = VK_NULL_HANDLE;
     VkDescriptorSetLayout skyApSetLayout  = VK_NULL_HANDLE;
     VkDescriptorPool      skyApPool       = VK_NULL_HANDLE;
@@ -12448,6 +12458,8 @@ private:
     void peekBootSettings();
     int deviceRecommendedBootMode(VulkanContext &ctx) const; // 0 Full / 1 Planetarium / 2 Potato — see the .cpp
     GraphicsPreset recommendedFullPreset(VulkanContext &ctx) const;
+    bool bootChoiceMakesLite(VulkanContext &ctx) const;
+    bool bootPeekLite = false; // the saved settings draw Lite (display.lite: the preset, or a Custom made from it)
     void applyBootChoice(VulkanContext &ctx, bool crashDetected);
     void phoneLightModeOnly();
     bool fullSkyNeeded() const;
@@ -13427,4 +13439,4 @@ static constexpr int kIntroYearIndex = 0;  // "2040" title/date card
 static constexpr int kIntroTitleIndex = 6; // "SAT LIGHT SIM"
 // The UC1 benchmark measures over the whole caption period (the player on the ground, steering).
 static constexpr float kIntroBenchEndT = songbeat * 7.0f;
-static constexpr const char *kGraphicsPresetNames[] = {"Planetarium", "Low", "Medium", "High", "Ultra", "Custom", "Potato"};
+static constexpr const char *kGraphicsPresetNames[] = {"Planetarium", "Low", "Medium", "High", "Ultra", "Custom", "Potato", "Lite"};

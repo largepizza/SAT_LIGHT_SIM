@@ -3587,7 +3587,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         waterLandNow_ = 0.0f;
     p.ciHu  = glm::vec4(std::clamp(cv2CirrusFibres, 0.0f, 2.0f), std::clamp(cv2CirrusHooks, 0.0f, 2.0f), waterLandNow_,
                         waterLandNow_ > 0.0f ? waterLandTopM() : 0.0f);
-    p.ciHu2 = glm::vec4(0.0f, std::clamp(cv2CuCore, 0.0f, 1.0f), std::clamp(cv2CuBubbleWarp, 0.0f, 400.0f), std::clamp(cv2CuHeadWidth, 0.0f, 1.0f));
+    p.ciHu2 = glm::vec4((float)skyApCols(), std::clamp(cv2CuCore, 0.0f, 1.0f), std::clamp(cv2CuBubbleWarp, 0.0f, 400.0f), std::clamp(cv2CuHeadWidth, 0.0f, 1.0f));
     // Shallow cumulus heaps (2026-11-08, pucks; clouds_v2.glsl cv2LowA).
     p.pucks = glm::vec4(std::clamp(cv2CuHeaps, 0.0f, 1.0f), std::clamp(cv2CuHeapDepth, 0.0f, 2.0f), 0.0f, 0.0f);
     // A hurricane's CDO sheet and eyewall (2026-11-08, hurricane; clouds_v2.glsl cv2CdoShare, cv2LowA "THE EYEWALL").
@@ -4099,7 +4099,7 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     FPROF_SCOPE("recordWeatherEvolution");
     if (!cv2WxPipeline || cv2WxSets.size() != kCv2WeatherMips)
         return;
-    if (phone::active() && cloudsNotDrawn() && !phoneCullsOff() && !(phoneClouds_.made && phoneCloudsWanted()))
+    if (phoneSet() && cloudsNotDrawn() && !phoneCullsOff() && !(phoneClouds_.made && phoneCloudsWanted()))
     {
         cv2WxHash = 0; // (every face and level is baked again when the clouds return)
         recordHazeWeather(cmd);
@@ -4141,7 +4141,7 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
         due = std::min(due, (double)std::clamp(cv2WxTickS, 0.5f, 120.0f));
     // A phone's clouds stand in maps of their own that look here every half minute at the soonest: a quarter of a face a frame and no more,
     // whatever the clock's speed (phoneClouds_). After a jump all six, four pieces a frame, and the clouds wait for them.
-    const bool rare = phone::active();
+    const bool rare = phone::active() || phoneWx_.img;
     if (rare)
         due = std::max(due, 60.0);
     // The faces the eye can see (2026-10-25): a face's directions lie within 54.7 deg of its axis; the eye sees a cap of

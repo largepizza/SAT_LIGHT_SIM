@@ -131,12 +131,13 @@ VkDescriptorImageInfo SatelliteSim::phoneSeaImage(VulkanContext &ctx)
     return {phoneSea_.sampler, phoneSea_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
 }
 
-// Binding 14 of the sky's set, where the desktop has its cities' pattern.
-void SatelliteSim::phoneSeaBind(VulkanContext &ctx)
+// Binding 14 of the sky's set: the waves' picture for the small sky, the cities' pattern for the big one.
+void SatelliteSim::phoneSeaBind(VulkanContext &ctx, bool waves)
 {
-    if (phoneSea_.bound || !skyDescSet)
+    if (phoneSea_.bound == waves || !skyDescSet || (!waves && !cityDayDetailView))
         return;
-    const VkDescriptorImageInfo ii = phoneSeaImage(ctx);
+    const VkDescriptorImageInfo ii = waves ? phoneSeaImage(ctx)
+                                           : VkDescriptorImageInfo{cityDayDetailSampler, cityDayDetailView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     w.dstSet = skyDescSet;
     w.dstBinding = 14;
@@ -144,7 +145,7 @@ void SatelliteSim::phoneSeaBind(VulkanContext &ctx)
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     w.pImageInfo = &ii;
     frameSafeUpdateDescriptorSets(ctx.device, 1, &w, 0, nullptr);
-    phoneSea_.bound = true;
+    phoneSea_.bound = waves;
 }
 
 void SatelliteSim::phoneSeaDestroy(VkDevice device)

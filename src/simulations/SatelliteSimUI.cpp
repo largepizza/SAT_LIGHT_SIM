@@ -4353,7 +4353,7 @@ void SatelliteSim::buildSettingsTabBody(const UIInput &inp, UIRenderer &ui, int 
                                                .backgroundColor = Pal::rowHighlight,
                                                .cornerRadius = CLAY_CORNER_RADIUS(4)})
             {
-                CLAY_TEXT(txc(phoneProtoClouds ? Txt::PhCloudsNoWeather : phone::active() ? Txt::PhNoClouds : Txt::NoteCloudsTabOff),
+                CLAY_TEXT(txc(liteMode ? Txt::LiteCloudsNote : phoneProtoClouds ? Txt::PhCloudsNoWeather : phone::active() ? Txt::PhNoClouds : Txt::NoteCloudsTabOff),
                           CLAY_TEXT_CONFIG({.textColor = Pal::textWarn, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_WORDS}));
             }
         }
@@ -4383,7 +4383,7 @@ void SatelliteSim::buildSettingsTabBody(const UIInput &inp, UIRenderer &ui, int 
                                            .backgroundColor = Pal::rowHighlight,
                                            .cornerRadius = CLAY_CORNER_RADIUS(4)})
             {
-                CLAY_TEXT(txc(phoneProtoClouds ? Txt::PhCloudsNoWeather : phone::active() ? Txt::PhNoClouds : Txt::NoteWeatherTabOff),
+                CLAY_TEXT(txc(liteMode ? Txt::LiteCloudsNote : phoneProtoClouds ? Txt::PhCloudsNoWeather : phone::active() ? Txt::PhNoClouds : Txt::NoteWeatherTabOff),
                           CLAY_TEXT_CONFIG({.textColor = Pal::textWarn, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_WORDS}));
             }
         }
@@ -5498,9 +5498,9 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
     {
         // Display order is cheapest -> most expensive, independent of the enum's numeric order (Potato is enum value
         // 6, appended after Custom). Custom has no button: it is a status ("an advanced slider was edited by hand").
-        static const char *kPresetLabels[6] = {tx(Txt::OptPotato), tx(Txt::OptPlanetarium), tx(Txt::OptLow), tx(Txt::OptMedium), tx(Txt::OptHigh), tx(Txt::OptUltra)};
-        static const GraphicsPreset kPresetValues[6] = {
-            GraphicsPreset::Potato, GraphicsPreset::Planetarium, GraphicsPreset::Low,
+        static const char *kPresetLabels[7] = {tx(Txt::OptPotato), tx(Txt::OptPlanetarium), tx(Txt::OptLite), tx(Txt::OptLow), tx(Txt::OptMedium), tx(Txt::OptHigh), tx(Txt::OptUltra)};
+        static const GraphicsPreset kPresetValues[7] = {
+            GraphicsPreset::Potato, GraphicsPreset::Planetarium, GraphicsPreset::Lite, GraphicsPreset::Low,
             GraphicsPreset::Medium, GraphicsPreset::High, GraphicsPreset::Ultra};
         if (phone::active()) // (its own three: phoneSetMode)
         {
@@ -5510,7 +5510,7 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
                 phoneSetMode(2 - c);
             phoneSwitchRows(inp, ui);
         }
-        const int nPresets = 6;
+        const int nPresets = 7;
         int cur = -1;
         for (int i = 0; i < nPresets; ++i)
             if (graphicsPreset == kPresetValues[i])
@@ -10081,6 +10081,7 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
                  kBitCirrusMarch | kBitCloudMarch | kBitSkyGlowLoop | kBitMinimalSky,
              1.0f, 0.0f, 160.0f, 3.0f, 0.025f, 6.0f, 20.0f, 2.0f, 3.0f, 5.0f, 3.0f, 50000.0f, 100000.0f, 5000.0f, 10000.0f};
         break;
+    case GraphicsPreset::Lite: // (its own sky, clouds and plumes: setLite below)
     case GraphicsPreset::Planetarium:
         // Low without the clouds (2026-12-23, the user: "it may just be worth it to have the streamed terrain in
         // Planetarium, where the jump to low just adds the clouds. Potato can stay potato"). Low's row, with both cloud
@@ -10149,6 +10150,7 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
     if (phone::active() && p != GraphicsPreset::Potato)
         v.renderScale = dynResEnabled ? 0.25f : p == GraphicsPreset::High || p == GraphicsPreset::Ultra ? 0.5f : 0.4f;
     phoneRes_ = {};
+    setLite(p == GraphicsPreset::Lite);
 
     debugDisableMask = v.mask;
     renderScale = v.renderScale;
@@ -10187,7 +10189,7 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
     // ensureCv2CdcBuf) and 0.9-1.8 ms/frame cell-check/bake overhead on half-res sparse clouds.
     // terrainRaster: 4 = un-lifted true surface (Low), 5 = 2-tap refined true surface (Medium/High), 1 = conservative seed (Ultra).
     {
-        const bool isLow = (p == GraphicsPreset::Low || p == GraphicsPreset::Planetarium);
+        const bool isLow = (p == GraphicsPreset::Low || p == GraphicsPreset::Planetarium || p == GraphicsPreset::Lite);
         const bool isMedOrHigh = (p == GraphicsPreset::Medium || p == GraphicsPreset::High);
         cv2DeepLightT = isLow ? 0.30f : 0.10f;
         cv2OpacityStopT = isLow ? 0.06f : 0.0f;
@@ -10384,7 +10386,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         meshShadowMaps = p.value("mesh_shadow_maps", meshShadowMaps);
     }
 
-    if (phone::active() && j.contains("phone"))
+    if (phoneSet() && j.contains("phone"))
     {
         auto &p = j["phone"];
         phoneProtoPlumes = p.value("proto_plumes", phoneProtoPlumes);
@@ -10418,6 +10420,9 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
             skyTaaEyeFromGpuGround = d.value("sky_taa_gpu_eye", skyTaaEyeFromGpuGround);
             skyGrain = d.value("sky_grain", skyGrain);
             satNearList = d.value("sat_near_list", satNearList);
+            skyCloudless = d.value("sky_cloudless", skyCloudless);
+            if (const bool lite = d.value("lite", liteMode); lite != liteMode)
+                setLite(lite);
             satRestLow = d.value("sat_rest", satRestLow);
             int fpsCapVal = d.value("fps_cap_mode", (int)fpsCapMode);
             fpsCapMode = (fpsCapVal >= 0 && fpsCapVal <= 4) ? (FpsCapMode)fpsCapVal : FpsCapMode::VSync;
@@ -10427,7 +10432,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
             // above; this is a different case (file exists, schema matches, preset just never
             // existed as a concept yet).
             int presetVal = d.value("graphics_preset", (int)GraphicsPreset::Custom);
-            graphicsPreset = (presetVal >= 0 && presetVal <= (int)GraphicsPreset::Potato)
+            graphicsPreset = (presetVal >= 0 && presetVal <= (int)GraphicsPreset::Lite)
                                  ? (GraphicsPreset)presetVal
                                  : GraphicsPreset::Custom;
             showAdvancedSettings = d.value("show_advanced_settings", showAdvancedSettings);
@@ -11573,7 +11578,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"sharp_mirror_reflections", sharpReflections},
         {"mesh_shadow_maps", meshShadowMaps}}; }();
 
-    if (phone::active())
+    if (phoneSet())
         j["phone"] = {{"proto_plumes", phoneProtoPlumes}, {"proto_clouds", phoneProtoClouds}, {"clouds_motion", phoneCloudsMotion}, {"clouds_far_km", phoneCloudsFarKm}, {"plume_cap", phonePlumeCap}, {"proto_beams", phoneProtoBeams}, {"proto_weather", phoneProtoWeather}, {"sea_waves", phoneSeaWaves}};
     j["display"] = SAT_OWN_JSON { return {
         {"ui_scale", uiScaleUser},
@@ -11593,6 +11598,8 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"sky_taa_gpu_eye", skyTaaEyeFromGpuGround},
         {"sky_grain", skyGrain},
         {"sat_near_list", satNearList},
+        {"sky_cloudless", skyCloudless},
+        {"lite", liteMode},
         {"sat_rest", satRestLow},
         {"fps_cap_mode", (int)fpsCapMode},
         {"graphics_preset", (int)graphicsPreset},

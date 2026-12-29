@@ -37,13 +37,13 @@ namespace
         kBootPlanetarium = 1,
         kBootPotato = 2
     };
-    int bootModeOf(int preset, uint32_t mask)
+    int bootModeOf(int preset, uint32_t mask, bool lite = false)
     {
         if (preset == (int)GraphicsPreset::Potato)
             return kBootPotato;
         if (preset == (int)GraphicsPreset::Planetarium)
             return kBootPlanetarium;
-        if (preset == (int)GraphicsPreset::Custom || preset < 0)
+        if ((preset == (int)GraphicsPreset::Custom || preset < 0) && !lite) // (Lite: "Full graphics", though its mask has no clouds' march)
         { // a hand-tuned Custom: whichever sky its knockout mask draws
             if (mask & kBitMinimalSkyB)
                 return kBootPotato;
@@ -105,6 +105,7 @@ void SatelliteSim::peekBootSettings()
             const auto &d = j["display"];
             bootPeekAsk = d.value("ask_graphics_mode", true);
             bootPeekPreset = d.value("graphics_preset", -1);
+            bootPeekLite = bootPeekPreset == (int)GraphicsPreset::Lite || (bootPeekPreset == (int)GraphicsPreset::Custom && d.value("lite", false));
             bootPeekMask = (uint32_t)d.value("debug_disable_mask", (int64_t)0);
             // The UI theme too, so the chooser and the loading screen already use it (Night red: no
             // bright screen before the sim is up).
@@ -131,13 +132,19 @@ int SatelliteSim::deviceRecommendedBootMode(VulkanContext &ctx) const
 }
 
 // "Full graphics" when the saved preset is a light one (or there is none): the device seed if it is a full
-// tier, else Low (Medium's effects at a 50% render scale) — an integrated GPU's user who asked for clouds.
+// tier, else Lite (a phone's clouds and plumes, a quarter of Low's time) — an integrated GPU's user who asked for clouds.
 GraphicsPreset SatelliteSim::recommendedFullPreset(VulkanContext &ctx) const
 {
     const GraphicsPreset seed = seedGraphicsPresetFromDevice(ctx);
     if (seed == GraphicsPreset::Planetarium || seed == GraphicsPreset::Potato)
-        return GraphicsPreset::Low;
+        return GraphicsPreset::Lite;
     return seed;
+}
+
+// "Full graphics" on the start screen ends on Lite (applyBootChoice): no full tier is saved, and the machine is a weak one.
+bool SatelliteSim::bootChoiceMakesLite(VulkanContext &ctx) const
+{
+    return (!bootPeekHasFile || bootPeekPreset < 0 || bootModeOf(bootPeekPreset, bootPeekMask, bootPeekLite) != kBootFull) && recommendedFullPreset(ctx) == GraphicsPreset::Lite;
 }
 
 bool SatelliteSim::prepareBootChooser(VulkanContext &ctx, BootChooserSpec &spec)
@@ -155,7 +162,7 @@ bool SatelliteSim::prepareBootChooser(VulkanContext &ctx, BootChooserSpec &spec)
     spec.recommendedIdx = rec;
     int def = rec;
     if (bootPeekHasFile && bootPeekPreset >= 0) // a returning player: what they ran last time
-        def = std::max(bootModeOf(bootPeekPreset, bootPeekMask), least);
+        def = std::max(bootModeOf(bootPeekPreset, bootPeekMask, bootPeekLite), least);
     const char *lost = std::getenv("SATLIGHTSIM_PHONE_PROTO_LOST");
     if (phone::active() && bootPeekSwitches && def == kBootPlanetarium)
         def = bootPeekCrash || !lost || *lost != '1' ? kBootFull : kBootPlanetarium; // (a crash takes its step just below)
@@ -191,7 +198,7 @@ void SatelliteSim::applyBootChoice(VulkanContext &ctx, bool crashDetected)
     askGraphicsModeOnStartup = bootChoiceAsk;
     if (crashDetected)
         crashRecoveryMode = true; // still no intro benchmark this launch
-    const int now = bootModeOf((int)graphicsPreset, debugDisableMask);
+    const int now = bootModeOf((int)graphicsPreset, debugDisableMask, liteMode);
     if (phone::active())
     {
         // As a desktop's "Full graphics" keeps a full tier or a Custom: with any switch on already, Full changes nothing.
@@ -302,7 +309,7 @@ void SatelliteSim::webWarmStart(VulkanContext &ctx)
     webBoot.t0 = steadyNowS();
     vkwWarm(!webAsPlayed() ? kWarmAll
                            : warmOf(bootChoiceMode >= 0   ? bootChoiceMode
-                                    : bootPeekPreset >= 0 ? bootModeOf(bootPeekPreset, bootPeekMask)
+                                    : bootPeekPreset >= 0 ? bootModeOf(bootPeekPreset, bootPeekMask, bootPeekLite)
                                                           : deviceRecommendedBootMode(ctx)), 0);
 }
 
@@ -316,7 +323,7 @@ bool SatelliteSim::bootWait(std::string &line, float &done)
         web_started();
         return false;
     }
-    const int want = warmOf(bootModeOf((int)graphicsPreset, debugDisableMask));
+    const int want = warmOf(bootModeOf((int)graphicsPreset, debugDisableMask, liteMode));
     vkwWarm(want, 0); // (the settings may say otherwise than webWarmStart thought)
     double left = 0.0;
     const int n = vkwPipelinesLeft(want, &left);
@@ -338,7 +345,7 @@ bool SatelliteSim::bootWait(std::string &line, float &done)
 
 int SatelliteSim::webModeNow() const
 {
-    const int m = webHold.active ? bootModeOf((int)webHold.preset, webHold.mask) : bootModeOf((int)graphicsPreset, debugDisableMask);
+    const int m = webHold.active ? bootModeOf((int)webHold.preset, webHold.mask) : bootModeOf((int)graphicsPreset, debugDisableMask, liteMode);
     if (phone::active())
         return m == kBootPlanetarium && phoneProtoAny() ? kBootFull : std::max(m, (int)kBootPlanetarium);
     return m;
@@ -437,7 +444,7 @@ void SatelliteSim::webHoldMode(VulkanContext &ctx)
                              &cv2AdaptiveRate, &cv2SparseWhenStill, &cv2FullRes, &cv2CdcMaxRate, &cv2SunVolumeMaxStepS,
                              &cv2DeepLightT, &cv2OpacityStopT, &cv2GodrayReads, &cv2GodrayFroxels, &cv2CdcSkip, &terrainRaster,
                              &terrainDetailStrength, &terrainShadowStrength, &terrainMaterialStrength, &terrainTextureStrength};
-    const int want = webHold.active ? webHold.want : warmOf(bootModeOf((int)graphicsPreset, debugDisableMask));
+    const int want = webHold.active ? webHold.want : warmOf(bootModeOf((int)graphicsPreset, debugDisableMask, liteMode));
     if (!webHold.active)
     {
         if ((want & ~webHold.have) == 0)
@@ -557,7 +564,7 @@ void SatelliteSim::updateBootSafetyNet()
     Log::line(msg);
     if (median <= thresholdMs || graphicsPreset == GraphicsPreset::Potato)
         return;
-    const GraphicsPreset to = bootModeOf((int)graphicsPreset, debugDisableMask) == kBootFull ? GraphicsPreset::Planetarium
+    const GraphicsPreset to = bootModeOf((int)graphicsPreset, debugDisableMask, liteMode) == kBootFull ? GraphicsPreset::Planetarium
                                                                                              : GraphicsPreset::Potato;
     applyGraphicsPreset(to);
     snprintf(graphicsAutoNoticeText, sizeof(graphicsAutoNoticeText),

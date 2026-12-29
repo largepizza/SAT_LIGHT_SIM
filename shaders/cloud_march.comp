@@ -2563,7 +2563,9 @@ void main() {
     vec3  tileAxis;
     float tileHalfAngle;
     tileViewCone(size, tanHalfFov, camToENU, tileAxis, tileHalfAngle);
+#ifndef SKY_NO_CLOUDS   // (its beams: beam_lines.vert, over whatever this pass drew)
     cullBeamsForTile(tileAxis, tileHalfAngle, obsPos);
+#endif
     if (dustCount > 0u) cullDustForTile(tileAxis, tileHalfAngle);   // dustCount: uniform, so the barriers are too
 #endif
 
@@ -2926,7 +2928,7 @@ void main() {
     // cloud_march bucket keeps even at Planetarium with cloudCoverage=0.
     // The drawn pointing ray: the beam itself while the volumetric shafts are off (cv2.beam.x, "Beam
     // shafts"), and each beam's own faint streak beside them ("Beam lines", cv2.atmo.w; 2026-09-28).
-#ifndef GLOW_ONLY
+#ifndef SKY_NO_CLOUDS
     if (cloud.showBeamDebugRays != 0u && (cloud.dbgDisableMask & 8192u) == 0u && (cv2.beam.x <= 0.0 || cv2.atmo.w > 0.0)) {
         // Thin off-white/yellow line (2026-08-06 user request; previously a 2500 m green tube,
         // itself already thinned from 15000 m in C12 follow-up #13). kDebugRayMinAngRad keeps a

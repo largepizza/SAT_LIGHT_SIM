@@ -59,7 +59,7 @@ void barrier(VkCommandBuffer cmd, VkPipelineStageFlags to = VK_PIPELINE_STAGE_CO
 }
 } // namespace
 
-bool SatelliteSim::phoneCloudsWanted() const { return phone::active() && phoneProtoClouds && cloudsNotDrawn() && !photoSceneBusy(); }
+bool SatelliteSim::phoneCloudsWanted() const { return phoneSet() && phoneProtoClouds && cloudsNotDrawn() && !photoSceneBusy(); }
 bool SatelliteSim::phoneCloudsOn() const { return phoneClouds_.shown && phoneCloudsWanted(); }
 
 // ─── Made when switched on, given back when switched off ─────────────────────
@@ -420,7 +420,8 @@ void SatelliteSim::destroyPhoneClouds(VkDevice device)
     c = PhoneClouds{};
 }
 
-// Bindings 3 and 5 of the cloud sets: the finished volumes, or the stand-in.
+// Bindings 3 and 5 of the cloud sets: the finished volumes; off, the desktop's own where its clouds are made (another mode comes next), else the
+// stand-in.
 void SatelliteSim::phoneCloudNoiseBind(VulkanContext &ctx, bool on)
 {
     const PhoneClouds &c = phoneClouds_;
@@ -428,7 +429,8 @@ void SatelliteSim::phoneCloudNoiseBind(VulkanContext &ctx, bool on)
         const bool rough = v && c.ownNoise[k] && !c.noiseWhole;
         return VkDescriptorImageInfo{rough ? c.rough : cv2RepeatSampler, v ? v : cv2BvDummyView, v && !rough ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
     };
-    const VkDescriptorImageInfo ii[2] = {info(on ? cv2ShapeBillowView : VK_NULL_HANDLE, 1), info(on || !c.ownNoise[0] ? cv2MesoView : VK_NULL_HANDLE, 0)};
+    const VkDescriptorImageInfo own{cv2RepeatSampler, cv2FullDeferred ? VK_NULL_HANDLE : cv2ShapeActiveView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkDescriptorImageInfo ii[2] = {!on && own.imageView ? own : info(on ? cv2ShapeBillowView : VK_NULL_HANDLE, 1), info(on || !c.ownNoise[0] ? cv2MesoView : VK_NULL_HANDLE, 0)};
     const VkDescriptorImageInfo wx{cv2RepeatSampler, on && phoneWx_.view ? phoneWx_.view : cv2WeatherView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet w[6]{};
     for (int i = 0; i < 2; ++i)
@@ -453,6 +455,7 @@ void SatelliteSim::phoneCloudsTick(VulkanContext &ctx)
         const bool noise[2] = {c.ownNoise[0] && !potatoMesoBound, c.ownNoise[1]};
         phoneCloudNoiseBind(ctx, false);
         destroyPhoneClouds(ctx.device);
+        cv2WxHash = 0; // (the desktop's cube stood still while the clouds' own was baked: every face of it anew)
         const auto drop = [&](VkImage &img, VmaAllocation &mem, VkImageView &view) {
             vkDestroyImageView(ctx.device, view, nullptr);
             vkDestroyImage(ctx.device, img, nullptr);

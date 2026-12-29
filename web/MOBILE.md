@@ -81,6 +81,10 @@ A phone has **Full**, **Planetarium** and **Potato**, on the start screen (`prep
 - **No desktop mode**: Low to Ultra march the clouds by indirect dispatches. Settings saved with one of them, or a Custom with a clouds' march in it, start in Planetarium (`phoneLightModeOnly`); Settings >
   Performance has no knockouts there. The harness still sets any (`preset Low`; `preset Full` is the phone's), and `SATLIGHTSIM_PHONE` on a PC does too.
 
+**The desktop has this set too** (`display.lite`, the preset Lite; `docs/subsystems/render-pipeline.md`, "The sky without cloud
+code, and Lite"). Code about the picture asks `phoneSet()`; code about the device (interface, memory, watchdogs, short
+dispatches) asks `phone::active()`.
+
 ## The interface
 
 `SatelliteSimPhoneUI.cpp`, in place of the corner panels, the popups and the selection's panel; the hooks in
@@ -544,7 +548,7 @@ With `test=1` the page sends its console and the app's own log lines (marked `A`
     | the same, looking 40 degrees up | 0.37 / 0.33 | 0.098 / 0.057 | 0.12 / 0.10 | 7 / 5 |
     | the same, from 5 km | 0.51 / 0.45 | 0.10 / 0.08 | 0.21 / 0.19 | 7 / 5 |
     | Potato, 418 km | 0.89 / 0.59 | 0.44 / 0.21 | 0.10 / 0.04 | |
-- **The haze volume is 80 columns wide** there (`SKY_AP_COLS`, `skyApCols()`; 160 elsewhere, and where the grid goes round the whole
+- **The haze volume is 80 columns wide** there (`SKY_AP_COLS`, a runtime number: `cv2.ciHu2.x` = `skyApCols()`; 160 elsewhere, and where the grid goes round the whole
   horizon). Nine views: no pixel more than 4 of 255 off but for the city lights' twinkle.
 - **Streamed ground** is rebaked into its levels one WHOLE level a frame, the coarsest first (`recordTerrainClip`,
   `tcPhoneBake_`): a jump used to rebuild every level in one frame (a pass of 0.4 - 1 s on an S22). A new epoch marks the

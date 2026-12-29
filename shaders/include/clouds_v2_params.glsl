@@ -237,7 +237,7 @@ layout(std140, set = 0, binding = CV2_PARAMS_BINDING) uniform CloudV2Params {
     vec4  shade;
     // -- cirrus-hurr (2026-11-05, night wave agent D) -- x "Cirrus fibres" (cv2IceFibres' filament contrast), y "Cirrus hooks"
     // (heads and hooked fall streaks), z the strength of the land mirrored in water
-    // (water_land.comp, 0 = not run this frame), w the height no land about stands over (m); ciHu2: x "Hurricane top density" (x the plate's ice), y "Cumulus core", z "Cumulus bubble warp" (m), w "Cumulus head width"
+    // (water_land.comp, 0 = not run this frame), w the height no land about stands over (m); ciHu2: x the haze volume's columns (sky_ap.glsl SKY_AP_COLS), y "Cumulus core", z "Cumulus bubble warp" (m), w "Cumulus head width"
     vec4  ciHu;
     vec4  ciHu2;
     // 2026-11-05 (storm3, storms in the cumulus look; cv2AnvilFibre / cv2FieldLow): x "Anvil fibres" (0 = the eroded plate

@@ -443,10 +443,14 @@ void SatelliteSim::init(VulkanContext &ctx)
                                                                                                    : 0;
         else if (mode < 0)
             mode = deviceRecommendedBootMode(ctx); // a first run seeds from the device
+        // Lite draws no volumetric clouds either: chosen again ("Full graphics" keeps it), or what a weak machine's Full is
+        const bool lite = !phone::active() && (bootChoiceMode == 0 ? bootPeekLite || bootChoiceMakesLite(ctx) : bootChoiceMode < 0 && !crashDetected && bootPeekLite);
+        if (lite)
+            mode = 1;
         const bool liteMask = bootChoiceMode < 0 && !crashDetected && bootPeekPreset == (int)GraphicsPreset::Custom &&
                               (bootPeekMask & 524288u) != 0u;
         fullSkyDeferred = mode == 2 || liteMask;
-        skyNc_ = phone::active() && mode != 0; // (ensurePhoneSky puts it right once the settings are read)
+        skyNc_ = (phone::active() || skyCloudless) && mode != 0, skySmallNow_ = phone::active() || lite; // (ensurePhoneSky puts it right once the settings are read)
         cloudsDeferred = mode >= 1;
         if (fullSkyDeferred)
             Log::line("init: light tier — full sky pipelines deferred");
@@ -1682,8 +1686,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // anything below binds skyDescSet.
     updateMoonDescriptor(ctx, (debugDisableMask & 262144u) != 0u);
     // Binding 15: Potato's sky tables while its own shader draws (at 100% render scale) or a phone's Planetarium, the city detail map otherwise.
-    if (phoneSkyOn())
-        phoneSeaBind(ctx);
+    phoneSeaBind(ctx, phoneSkyOn());
     updatePotatoDescriptor(ctx, ((debugDisableMask & 262144u) != 0u && renderScaleNow >= 0.999f) || (phoneSkyOn() && skyTaaWanted()));
     // The half-res compute targets follow the render scale (computeHalfExtent): recreate them when the
     // slider, a preset, the harness, the settings load or the automatic scale moved it. Before anything is
@@ -4404,7 +4407,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         const bool leaps = phone::active() && phoneShort_.fast && std::abs(simDt) * 1.1e-3f > 0.01745f;
         // Low on a PC: from near the ground, where a satellite 550 km up goes less than half a pixel a frame (zoomed in the rest would be seen as a stutter).
         const bool lowRests = satRestLow && std::max(obsTerrainH, obsHeightOffset) < 1.0e5f && std::abs(simDt) * 0.014f < 0.5f * satHdr.pixelAngle;
-        const bool lowStagger = canReuseBase && ((graphicsPreset == GraphicsPreset::Low && (lowRests || phone::active())) || phoneRes_.halves() || leaps) && !satOrbitSkippedLast &&
+        const bool lowStagger = canReuseBase && (((graphicsPreset == GraphicsPreset::Low || graphicsPreset == GraphicsPreset::Lite) && (lowRests || phone::active())) || phoneRes_.halves() || leaps) && !satOrbitSkippedLast &&
                                 satOrbitCacheFrames >= 2 && (cv2BvSites == 0 || !phone::active()) && std::abs(simDt) > 0.0f && // (a mirror's beam is a frame old then too)
                                 (leaps || std::abs(simDt) <= dtMost) && slowH == satOrbitLastSlowHash &&
                                 eyeStays && turned < turnMost && (!phoneRes_.shows || phoneRes_.second == 2 || leaps) &&
@@ -4880,7 +4883,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
 
         const int need = phoneComposite();
         // A flame's rectangle over the cheap picture, unless something in the view dims what is behind it (SatelliteSimPhoneFlames.cpp).
-        const bool cheap = need == 2 && phone::active() && skyNc_ && phoneFlamesPlan(ctx), flames = cheap && !phoneFlames_.groups.empty();
+        const bool cheap = need == 2 && skyNc_ && phoneFlamesPlan(ctx), flames = cheap && !phoneFlames_.groups.empty();
         const int composite = cheap ? phoneGlow() : need;
         ++phoneReport_.comp[composite], phoneReport_.flames += flames, phoneReport_.flameShare += flames ? phoneFlames_.share : 0.0f;
         phoneFlames_.plainB = cloudMarchTargetsClear || (phoneFlames_.plainB && composite < 2 && cloudTargetsGen_ == phoneFlames_.plainGen);
@@ -4976,7 +4979,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             phoneFlames_.plainB = true, phoneFlames_.plainGen = cloudTargetsGen_;
             cloudMarchTargetsClear = false;
         }
-        if (composite < 2 && !keeps && rests < 2 && phoneBeamsShown())
+        if (skyNc_ && !keeps && rests < 2 && phoneBeamsShown()) // (the composite without clouds has no loop over them)
         {
             recordPhoneBeams(cmd, ctx);
             cloudMarchTargetsClear = false;
@@ -11289,8 +11292,8 @@ void SatelliteSim::startIntroReplay()
 }
 
 // ─── introBenchDecision ──────────────────────────────────────────────────────
-// UC1 mechanism 2's rule: over 33 ms (under ~30 FPS) it steps down a tier (Medium -> Low -> Planetarium -> Potato),
-// under 4.8 ms (0.4x the 12 ms target of RELEASE_v1_1_PLAN.md) it steps up (Potato -> Planetarium, Low -> Medium ->
+// UC1 mechanism 2's rule: over 33 ms (under ~30 FPS) it steps down a tier (Medium -> Low -> Lite -> Planetarium -> Potato),
+// under 4.8 ms (0.4x the 12 ms target of RELEASE_v1_1_PLAN.md) it steps up (Potato -> Planetarium -> Lite, Low -> Medium ->
 // High). High, Ultra and Custom are never moved. The step-down line was 18 ms (1.5x the target) until 2026-11-18:
 // Medium measures 17.3 ms at 1600x900 on the dev machine, and most players are meant to stay in Medium.
 GraphicsPreset SatelliteSim::introBenchDecision(float avgMs, GraphicsPreset from)
@@ -11302,6 +11305,8 @@ GraphicsPreset SatelliteSim::introBenchDecision(float avgMs, GraphicsPreset from
         if (from == GraphicsPreset::Medium)
             to = GraphicsPreset::Low;
         else if (from == GraphicsPreset::Low)
+            to = GraphicsPreset::Lite;
+        else if (from == GraphicsPreset::Lite)
             to = GraphicsPreset::Planetarium;
         else if (from == GraphicsPreset::Planetarium)
             to = GraphicsPreset::Potato;
@@ -11310,6 +11315,8 @@ GraphicsPreset SatelliteSim::introBenchDecision(float avgMs, GraphicsPreset from
     {
         if (from == GraphicsPreset::Potato)
             to = GraphicsPreset::Planetarium;
+        else if (from == GraphicsPreset::Planetarium)
+            to = GraphicsPreset::Lite;
         else if (from == GraphicsPreset::Low)
             to = GraphicsPreset::Medium;
         else if (from == GraphicsPreset::Medium)
@@ -14272,7 +14279,7 @@ void SatelliteSim::createCloudMarchResources(VulkanContext &ctx)
     {
         ctx.createImage(w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                            (phone::active() ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0),   // (recordPhoneBeams)
+                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,   // (recordPhoneBeams)
                         img, mem);
         VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vci.image = img;
@@ -14485,7 +14492,8 @@ void SatelliteSim::createCloudMarchDescriptors(VulkanContext &ctx)
     }
     frameSafeUpdateDescriptorSets(ctx.device, 34, writes, 0, nullptr);
     if (phone::active())
-        createPhoneAurora(ctx), createPhoneFlames(ctx);
+        createPhoneAurora(ctx);
+    createPhoneFlames(ctx);
 }
 
 // ─── createCloudMarchPipeline ──────────────────────────────────────────────────
@@ -14516,7 +14524,7 @@ void SatelliteSim::createCloudMarchPipeline(VulkanContext &ctx)
     vkDestroyShaderModule(ctx.device, mod, nullptr);
     vkDestroyPipeline(ctx.device, cloudMarchGlowPipeline, nullptr);
     cloudMarchGlowPipeline = VK_NULL_HANDLE;
-    if (skyNc_) // a phone's: the aurora and the airglow alone (phoneComposite)
+    if (skyNc_) // the aurora and the airglow alone (phoneComposite)
     {
         ci.stage.module = mod = ctx.loadShader(phoneAuroraWay() ? "shaders/cloud_march_nc_aurora.comp.spv" : "shaders/cloud_march_nc_glow.comp.spv");
         if (vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &cloudMarchGlowPipeline) != VK_SUCCESS)

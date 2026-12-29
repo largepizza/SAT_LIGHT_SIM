@@ -13,10 +13,10 @@
 const int   kSkyApX = 160, kSkyApY = 90, kSkyApZ = 32;    // == SatelliteSim.h kSkyApX/Y/Z
 const int   kSkyApLimbA = 160, kSkyApLimbE = 64;          // == SatelliteSim.h kSkyApLimbA/E
 // The columns in use, from the left: the tiles', and the limb grid's unless it goes all the way round (then every column,
-// for the texture's own wrap). The sky without the clouds is a phone's: 80 across its narrow screen. == SatelliteSim::skyApCols
+// for the texture's own wrap). The sky without the clouds asks how many: a phone has 80 across its narrow screen, a desktop all. == SatelliteSim::skyApCols
 #ifndef SKY_AP_COLS
 #ifdef SKY_NO_CLOUDS
-#define SKY_AP_COLS 80
+#define SKY_AP_COLS int(cv2.ciHu2.x)
 #else
 #define SKY_AP_COLS kSkyApX
 #endif

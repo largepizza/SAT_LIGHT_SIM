@@ -28,7 +28,7 @@ constexpr uint32_t kTabW = 512, kTabAuroraH = 256, kTabAirH = 128, kTabShimH = 3
 
 int SatelliteSim::phoneAuroraWay()
 {
-    static const int way = [] { const char *e = std::getenv("SATLIGHTSIM_PHONE_AURORA"); return e && *e ? std::atoi(e) : 2; }();
+    static const int way = [] { const char *e = std::getenv("SATLIGHTSIM_PHONE_AURORA"); return e && *e ? std::atoi(e) : phone::active() ? 2 : 0; }();
     return way;
 }
 

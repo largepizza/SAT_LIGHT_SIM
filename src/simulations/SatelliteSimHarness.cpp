@@ -781,6 +781,7 @@ SAT_SELDOM json SatelliteSim::harnessStateJson()
                    {"ui_visible", uiVisible},
                    {"ui_scale", uiScale},
                    {"phone", phone::active() ? phoneState() : json()},
+                   {"lite", liteMode ? json{{"switches", phoneProtoOn()}, {"clouds", phoneCloudsJson()}, {"plumes", phonePlumesJson()}} : json()},
                    {"ui_scale_setting", uiScaleUser},
                    {"ui_scale_auto", uiScaleAuto},
                    {"ui_dpi_scale", uiDpiScale}};
@@ -5114,7 +5115,7 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
             r["message"] = "preset Full: " + phoneProtoOn();
             return Status::Done;
         }
-        for (int i = 0; i <= (int)GraphicsPreset::Potato; ++i)
+        for (int i = 0; i <= (int)GraphicsPreset::Lite; ++i)
             if (ieq(pos(0), kGraphicsPresetNames[i]))
             {
                 applyGraphicsPreset((GraphicsPreset)i);
@@ -5123,7 +5124,7 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
                 r["message"] = std::string("preset ") + kGraphicsPresetNames[i];
                 return Status::Done;
             }
-        fail("preset: Planetarium, Low, Medium, High, Ultra, Potato (or Custom); on a phone Full too");
+        fail("preset: Planetarium, Lite, Low, Medium, High, Ultra, Potato (or Custom); on a phone Full too");
     }();
     if (n == "knockout" || n == "ko") return SAT_OWN
     {
