@@ -1166,7 +1166,12 @@ void SatelliteSim::cv2EnsureRayBuffer(VulkanContext &ctx)
         cv2RayShortFrames += full ? 1u : 0u;
         for (int i = 0; i < 3; ++i) { cv2RayPer[0][i] = (float)sum[i] / (float)std::max(run.rays, 1u); cv2RayUsed[i] = sum[i]; }
         if (run.rounds > 1 && sum[0] > 0)
-            cv2RayUneven = std::clamp((float)top[0] * (float)run.rounds / (float)sum[0], 1.0f, 4.0f);
+        {   // (each kind by its own fullest round: a photo's rows of lit cloud base take many more light entries than chunks)
+            float un = 1.0f;
+            for (int i = 0; i < 3; ++i)
+                if (sum[i] > run.rays / 50) un = std::max(un, (float)top[i] * (float)run.rounds / (float)sum[i]);
+            cv2RayUneven = std::min(un, 4.0f);
+        }
         if (run.raysB > 0)
         {
             const GpuCv2RayHeader &b = h[kCv2RayMaxRounds];
