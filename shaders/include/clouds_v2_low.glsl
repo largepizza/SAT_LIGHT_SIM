@@ -117,7 +117,8 @@ void cv2HurrAt(vec3 wdF, float ceA, float clA, out float hR, out float hW, out f
 // (cv2FieldLow) so a storm cloud stands on the field's base (2026-11-08, issue_20261108_135011).
 float gCv2BaseLow = -1.0;
 // The three terms of the field the far layer's column (cv2FarColumn) shares with cv2LowA (2026-12-29, c13).
-const float kCv2ClCell = 0.3, kCv2ClAmp = 0.16, kCv2ClThin = 0.69, kCv2ClLane = 1.0;
+const float kCv2ClCell = 0.45, kCv2ClAmp = 0.22, kCv2ClLane = 0.7;
+float cv2ClumpLift(float covT) { return 0.0; }
 float cv2SheetShare(float conv, float covT)   // stratocumulus: 1 half way between the stratiform and the convective types
 {
     return 4.0 * conv * (1.0 - conv) * smoothstep(0.4, 0.7, covT);
@@ -135,7 +136,7 @@ float cv2SheetField(float shC, float rim)     // closed cells: the field a littl
 float cv2Clump(float fc, float a1, float a4, float a16, float covT)
 {
     float zc = clamp((0.4 * (a1 - 0.5) + 0.65 * (a4 - 0.5) + 0.65 * (a16 - 0.5)) * (1.0 / 0.057), -2.5, 2.5);
-    return cv2.pucks.z * (kCv2ClCell * (0.55 - fc) + kCv2ClAmp * zc - 0.014 - kCv2ClThin * max(0.6 - covT, 0.0) * max(0.6 - covT, 0.0));
+    return cv2.pucks.z * (kCv2ClCell * (0.55 - fc) + kCv2ClAmp * zc + cv2ClumpLift(covT));
 }
 bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormIn, inout CV2Field f, out CV2Carve c)
 {
@@ -1196,7 +1197,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         // CUMULUS SKIN DETAIL ("Cumulus skin detail", hurrlook.z; 2026-12-29, c13): near the eye the density's ramp is
         // 50-150 m of smooth fog, an out-of-focus surface. Zero-mean: the detail moves the ramp in and out, at full strength from
         // d ~ 0.12 down (what is SEEN is the ramp's foot: at d (1 - d) it hardly moved; nothing at d = 0 and 1: no cloud where there was none, no holes inside), so the cloud keeps its place and size. Below a 100 m footprint.
-        d = clamp(d + cv2.hurrlook.z * (8.0 * nL - 5.0 * (bite - mix(0.45, 0.55, billow))) * 0.3 * min(8.0 * d, 1.0) * (1.0 - d) * (1.0 - deep)
+        d = clamp(d + cv2.hurrlook.z * (8.0 * nL - 5.0 * (bite - mix(0.45, 0.55, billow))) * 0.3 * min(8.0 * d, 1.0) * (1.0 - d) * (1.0 - smoothstep(0.9, 1.0, deep))
                     * (1.0 - smoothstep(15.0, 100.0, fpM)), 0.0, 1.0);
 #endif
         if (d <= 0.0) return f;
