@@ -290,6 +290,13 @@ float gCv2VolLift = 0.0;   // how near a recorded storm's trunk stands under the
 // cv2HighSigma. fine = false: the reach alone (the high layer's early out), the outline's extent with no frays.
 float gCv2CdoRip = 0.0;
 float gCv2CdoR   = 200000.0;   // (flowmaps, 2026-11-10) the CDO radius of the sheet read last (m): the sheet's lumps scale with it
+#ifdef CV2_FAR_SHEET
+// The far layer's hurricane (cloud_v2_far.comp, 2026-12-29): where the sheet stands (its base, its depth, its share), the ripple and
+// the swells of its top, and how far inside an eye the point is (1 in the middle). And its OUTFLOW, the far layer's alone: past the
+// shield's edge the ice streams away in long streaks that turn the other way the further out they get (they trail far more openly
+// than the arms, ~50 degrees across the wind), out to about two CDO radii.
+float gCv2ShA = 0.0, gCv2ShB = 0.0, gCv2ShT = 0.0, gCv2ShRel = 0.0, gCv2ShEye = 0.0;
+#endif
 float cv2CdoShare(vec3 wF, float warp, bool fine)
 {
     float a = 0.0;
@@ -302,7 +309,12 @@ float cv2CdoShare(vec3 wF, float warp, bool fine)
         vec3  off = (wF - cy.b.xyz) * R_EARTH;
         float r   = length(off);
         float cdo = max(cy.c.y, 1000.0);
+#ifdef CV2_FAR_SHEET
+        if (r > 2.4 * cdo) continue;
+        if (cy.c.x > 0.0) gCv2ShEye = max(gCv2ShEye, 1.0 - smoothstep(0.8, 1.5, r / cy.c.x));
+#else
         if (r > 1.6 * cdo) continue;
+#endif
         float sw  = cv2.hurricane.x;
         float th  = atan(dot(off, nW), dot(off, eW));
         float lr  = log(max(r, 1000.0) / max(cy.d.x, 2000.0));
@@ -342,6 +354,24 @@ float cv2CdoShare(vec3 wF, float warp, bool fine)
                 gCv2CdoR   = cdo;
             }
         }
+#ifdef CV2_FAR_SHEET
+        {
+            float ur = r / cdo;
+            float o  = smoothstep(0.55, 0.95, ur) * smoothstep(0.1, 0.35, cy.a.w);
+            if (fine && o > 0.0) {
+                // (Whole periods round the storm: no seam. 5 swaths of streaks, 15 fine ones in them; drawn out along their run.)
+                vec2  oc = vec2((hth + 0.85 * lr) * (1.0 / 6.2831853), lr);
+                vec4  s1 = textureLod(cv2ShapeTex, vec3(oc.x * 4.0, oc.y * 0.30, fract(cy.c.w * 0.37)), 1.0);
+                vec4  s2 = textureLod(cv2ShapeTex, vec3(oc.x * 13.0, oc.y * 0.45, fract(cy.c.w * 0.71)), 0.0);
+                float n1 = clamp((s1.a - 0.36) * 4.0, 0.0, 1.0), n2 = clamp((s2.a - 0.36) * 4.0, 0.0, 1.0);
+                o *= smoothstep(0.25, 0.8, 0.6 * n1 + 0.4 * n2) * (1.0 - smoothstep(0.9, 1.3 + 1.1 * n1, ur));
+                // The rim itself frays the same way: soft, never a cut.
+                s *= mix(1.0, smoothstep(0.1, 0.6, 0.5 * n1 + 0.5 * n2), smoothstep(0.45, 1.0, ur));
+                s  = max(s, 0.45 * o);
+            }
+            else if (!fine) s = max(s, 0.45 * o * (1.0 - smoothstep(1.6, 2.4, ur)));
+        }
+#endif
         a = max(a, s);
     }
 #endif
@@ -416,9 +446,13 @@ float cv2HighSigma(CV2Pos q, float fpM, out float hfH, out float topH)
     {   // the sheet: its top just under the tropopause (+-200 m), 400 m + "Anvil thickness" (<= 2.2 km) where its share is full
         float thA = 400.0 + min(cv2.anvil2.x, 2200.0) * pow(aS, 1.2) * (0.8 + 0.4 * cl.g);
         float tA  = tropTop - 100.0 + 500.0 * aS * aS + (cl.r - 0.5) * 400.0 + (140.0 * gCv2CdoRip + 400.0 * lmp) * aS
-                 + 900.0 * gCv2VolLift * gCv2VolLift * aS;   // (the swirl ripple, the lumps; a broad swell over each tower under it, its cap standing out of that)
+                 + 500.0 * gCv2VolLift * gCv2VolLift * aS;   // (the swirl ripple, the lumps; a broad swell over each tower under it, its cap standing out of that)
         zb    = mix(zb, tA - thA, aS);
         thick = mix(thick, thA, aS);
+#ifdef CV2_FAR_SHEET
+        gCv2ShA = aS; gCv2ShB = zb; gCv2ShT = thick;
+        gCv2ShRel = (0.18 * gCv2CdoRip + 1.8 * lmp + 5.0 * (cl.a - 0.5) + 3.0 * rgN) * smoothstep(0.2, 0.6, aS);
+#endif
     }
     float z      = (q.h - zb) / thick;
     if (z <= 0.0 || z >= 1.0) return 0.0;
@@ -1335,6 +1369,7 @@ uint gCv2LayHit = 0u;
 #endif
 CV2Field cv2Field(CV2Pos q, float detailAmt, float fpM)
 {
+    gCv2HurrMass = 0.0;
     uint lm = gCv2LayMask;
     gCv2FlowSet = false;
     gCv2FlowD   = cv2FlowDisp(cv2Drift(q.dirE), vec3(0.0));
@@ -1448,11 +1483,6 @@ CV2Field cv2Field(CV2Pos q, float detailAmt, float fpM)
     // (A cirrus sheet ends at a recorded storm's own ice; a hurricane's shield does not: its towers stand in it, one surface with their
     // caps. Cut away there, each tower stood in a dark hole of its own.)
     if (CV2_STORM_V) sh *= 1.0 - col.storm * (1.0 - gCv2AnvK);
-#ifdef CV2_FAR_KEEP
-    // (From orbit the far layer draws the whole shield. Kept here round each tower as well it showed as a patch with the
-    // clipmap's straight sides, lit otherwise than the rest.)
-    if (CV2_STORM_V) sh *= 1.0 - gCv2AnvK * ((gCv2FarKeep >= 0.0) ? gCv2FarKeep : cloud.auroraLight.w);
-#endif
 #endif
     hfX = hfH; topX = topHh;
     if (sh > 0.0) cv2Add(f, sh, hfX, topX, 0.0);
@@ -1491,7 +1521,23 @@ CV2Field cv2Field(CV2Pos q, float detailAmt, float fpM)
             float keep = stU ? smoothstep(-3000.0, -1000.0, CV2_STORM_V && !gCv2VolCap ? max(sg.m, sg.mV) : sg.m) : 0.0;
             // (Not a hurricane's towers: from orbit they stand under the shield, which the far layer draws behind whatever the march
             // keeps, so each tower lay on it as a grey patch.)
-            f.sigma *= 1.0 - fk * (1.0 - keep);
+            float thin = 1.0 - fk * (1.0 - keep);
+            // A HURRICANE, its sheet, the mass under it and the towers in it: down through the blend the march has all of it or
+            // nothing, ray by ray, and the far layer the other rays. Thinned as the rest is, 20 optical depths of it stay to
+            // nearly full share, in the sheet's shadow: a dark hole round the eye in the far layer's white shield (300-390 km).
+            if (CV2_STORM_V) {
+                float hu = max(max(gCv2HurrMass, sh > 0.0 ? gCv2AnvK : 0.0), gCv2VolCap ? smoothstep(-1150.0, -900.0, sg.mV) : 0.0);
+                if (hu > 0.0) {
+                    float mk = 1.0 - smoothstep(0.75, 1.0, fk);
+#if defined(CV2_FLOW_DITHER)
+                    mk = step(0.01 + 0.99 * fract(52.9829189 * fract(dot(vec2(CV2_RAY_ID), vec2(0.06711056, 0.00583715))) + 0.6180340 * cv2.frame.x), mk);
+#else
+                    mk = step(1e-4, mk);   // (the occupancy bake: whole until the end)
+#endif
+                    thin = mix(thin, mk, smoothstep(0.0, 0.3, hu));
+                }
+            }
+            f.sigma *= thin;
 #ifdef CV2_LAYER_HITS
             if (fk >= 0.999 && keep <= 0.0) gCv2LayHit = 0u;
 #endif

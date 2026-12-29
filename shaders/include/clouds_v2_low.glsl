@@ -22,6 +22,7 @@ float gCv2RainCore = 0.0;
 // The low field's own base at the last cv2LowA (m; -1 where it returned before computing it): a storm's margin takes it
 // (cv2FieldLow) so a storm cloud stands on the field's base (2026-11-08, issue_20261108_135011). A recorded storm sets its own.
 float gCv2BaseLow = -1.0;
+float gCv2HurrMass = 0.0;              // the hurricane's deep mass at the low field's point, 0..1 (cv2LowA; cv2Field's hand-over to the far layer)
 bool  gCv2VolCap   = false;            // ... that cell stands under a hurricane's shield (CV2Cell.a.w < 0)
 vec2  gCv2VolSpan  = vec2(0.0, 1.0);   // ... the strongest cell's cv2VolSpan at the sample (cv2VolWalk)
 float gCv2VolBase  = 0.0;   // a recorded storm's own cloud base where stormProx > 0 (cv2VolWalk): the cumulus round it stand on it
@@ -329,6 +330,7 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // "Hurricane smoothing" (hurricane.w) calms the low field's lobes, erosion and cut-through.
     // (The loop is cv2HurrAt, above, skipped on a ray no cyclone can reach: gCv2HurrNear, the march's per-ray test.)
     float eyw = 0.0, hR = 0.0, hW = 0.0, hE = 1.0;
+    gCv2HurrMass = 0.0;
 #if !defined(SKY_LITE) && defined(CV2_STORM_BINDING)
     if (gCv2HurrNear && cv2.hurricane.y + cv2.hurricane.z + cv2.hurricane.w > 0.0) {
         float eyeM;
@@ -338,6 +340,7 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
         topMax += 4000.0 * eyw;
         // (The ramp is full overcast: "Hurricane fill" (hurricane.z) closes the gaps between the mass's cells where it stands.)
         hR    *= cv2.hurricane.z * sK;
+        gCv2HurrMass = hR;
         covT   = min(covT + smoothstep(0.0, 0.4, hR), 1.0);
         covT  += min(eyeM, 0.0) * (1.0 / 1500.0);   // (the eye's floor, whatever "Hurricane eyewall": the bake clears only its middle)
         // THE EYE'S FLOOR (2026-11-11, hurrlook; issue_20261111_165853 "Parameter to control hurricane eye clearness"): the cut
@@ -850,7 +853,7 @@ vec4 cv2AnvilFibreTex(vec3 wd, float h, float fpM, float acrossK, out float lod)
     lod = cv2Lod(fpM, aK);
     return textureLod(cv2ShapeTex, c + vec3(0.37, 0.61, 0.19), lod);
 }
-// (open: 0 inside the plate, 1 at its outline. Only there do gaps go through: over the plate itself, seen from below, they were dark
+// (open: 0 inside the plate, 1 at its outline. Only there do gaps nearly go through: over the plate itself, seen from below, they were dark
 // tears in the sheet.)
 float cv2AnvilFibre(vec3 wd, float h, float fpM, float edge, float open)
 {
@@ -859,7 +862,7 @@ float cv2AnvilFibre(vec3 wd, float h, float fpM, float edge, float open)
     float n   = clamp(0.5 + 2.5 * (s.a - 0.5) + 1.2 * (s.g - 0.45), 0.0, 1.0);
     float cut = mix(0.0, 0.42, edge);
     float k   = mix(mix(0.8, 0.55, open), 1.1, smoothstep(cut, cut + 0.45, n))
-              * mix(mix(0.75, 0.0, open), 1.0, smoothstep(cut - 0.05, cut + 0.2, n + 0.25 * (1.0 - edge)));
+              * mix(mix(0.8, 0.35, open), 1.0, smoothstep(cut - 0.05, cut + 0.2, n + 0.25 * (1.0 - edge)));
     // Sub-pixel fibres average to their mean (the far field keeps the sheet's opacity).
     return mix(k, mix(0.85, 0.6, edge), smoothstep(1.5, 4.0, lod));
 }
@@ -1175,7 +1178,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
     // (storm3) An anvil plate's ice combed into fibres (cv2AnvilFibre), inside the cloud only (one fetch where the plate
     // has density, not over the band its surface may reach): toward its skin (Ph small) the fibres open into wisps.
     if (lobeRef < 0.0) {
-        d *= mix(1.0, cv2AnvilFibre(wd, q.h, fpM, 1.0 - Ph, smoothstep(0.3, 0.6, sg.cap)), -lobeRef);
+        d *= mix(1.0, cv2AnvilFibre(wd, q.h, fpM, 1.0 - Ph, smoothstep(0.5, 0.95, sg.cap)), -lobeRef);
         if (d <= 0.0) return f;
     }
 #endif

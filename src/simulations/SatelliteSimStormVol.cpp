@@ -64,7 +64,7 @@ struct SatelliteSim::StormVol
     struct Rec
     {
         std::string name;
-        float base = 1000, tropo = 12000, life = 0;
+        float base = 1000, tropo = 12000, life = 0, topMax = 0;   // (topMax: the highest its cloud gets, m)
         uint32_t first = 0;   // its first frame among all
         std::vector<Frame> fr;
     };
@@ -281,7 +281,7 @@ void SatelliteSim::createStormVol(VulkanContext &ctx)
                             F.off[k] = d0 + q.at("blob").at(k).at(0).get<uint64_t>();
                             F.len[k] = q.at("blob").at(k).at(1).get<uint32_t>();
                         }
-                        topMax = std::max(topMax, F.top);
+                        topMax = R.topMax = std::max(topMax, F.top);
                         R.fr.push_back(F);
                     }
                     if (R.fr.size() < 2) continue;
@@ -642,8 +642,11 @@ void SatelliteSim::stormVolCells()
                 const float rlow = A.rlow + (B.rlow - A.rlow) * s, vig = A.vig + (B.vig - A.vig) * s;
                 g.o = glm::vec4(glm::vec3(d), stormCellReach(T.rec, k, T.across));
                 g.e = glm::vec4(glm::vec3(ex), T.mirror ? -inv : inv);
-                g.z = glm::vec4(R.base, (R.tropo - R.base) / std::max(T.up, 0.1f), 0.0f, T.across);
-                g.a = glm::vec4(A.cx, A.cy, 0.5f / A.half, T.kind == wx::StormKind::Tropical ? -dt : dt);   // (the sign: under a hurricane's shield)
+                // (What its height is measured in: the recording's own tropopause. Under a hurricane's shield, the highest it gets,
+                // so its cap comes out of the shield whether or not the recorded storm overshot.)
+                const bool cap = T.kind == wx::StormKind::Tropical;
+                g.z = glm::vec4(R.base, ((cap ? std::max(R.topMax, R.base + 1000.0f) : R.tropo) - R.base) / std::max(T.up, 0.1f), 0.0f, T.across);
+                g.a = glm::vec4(A.cx, A.cy, 0.5f / A.half, cap ? -dt : dt);   // (the sign: under a hurricane's shield)
                 g.az = glm::vec4(A.z0, 1.0f / (A.z1 - A.z0), B.z0, 1.0f / (B.z1 - B.z0));
                 uint32_t bits = code[0] | (code[1] << 16);
                 float bf;
