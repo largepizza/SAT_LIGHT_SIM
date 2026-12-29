@@ -117,26 +117,33 @@ void cv2HurrAt(vec3 wdF, float ceA, float clA, out float hR, out float hW, out f
 // (cv2FieldLow) so a storm cloud stands on the field's base (2026-11-08, issue_20261108_135011).
 float gCv2BaseLow = -1.0;
 // The three terms of the field the far layer's column (cv2FarColumn) shares with cv2LowA (2026-12-29, c13).
-const float kCv2ClCell = 0.45, kCv2ClAmp = 0.22, kCv2ClLane = 0.7;
-float cv2ClumpLift(float covT) { return 0.0; }
 float cv2SheetShare(float conv, float covT)   // stratocumulus: 1 half way between the stratiform and the convective types
 {
+#ifdef SKY_LITE
+    return 0.0;
+#else
     return 4.0 * conv * (1.0 - conv) * smoothstep(0.4, 0.7, covT);
+#endif
 }
 float cv2SheetField(float shC, float rim)     // closed cells: the field a little up inside a cell, down at its rim (rim: the meso volume's B)
 {                                             // (about zero-mean: at 0.8 coverage the 2D field covers ~0.9 already)
     return shC * 0.35 * (rim - 0.8);
 }
-// "Cumulus clustering" (pucks.z), added to a convective field fc: its cells' share shrinks towards their mean, and the cluster
-// Perlin at 1x, 4x and 16x (8-64, 2-16, 0.5-4 km; spread 0.057 each) takes its place. A level set of fractal noise has a
-// power law of sizes and gathers in groups. The cells keep each cloud's domes (cellsC, capS). The last term keeps the COVER: solved
-// in a numpy port of this field (3 x 80 km squares), so that at 0.25 / 0.35 / 0.45 / 0.6 / 0.8 coverage the drawn area stays what
-// it was (0.06 / 0.16 / 0.31 / 0.55 / 0.81); without it a sparse sky doubled its clouds. Area-weighted cloud diameter there:
-// 3.9 -> 4.8, 5.3 -> 8.9, 8 -> 16 km. (The old field's count already fell as size^-1.9: what it lacked is the grouping.)
-float cv2Clump(float fc, float a1, float a4, float a16, float covT)
+// "Cumulus clustering" (pucks.z). cv2ClumpZ: where convection gathers, the cluster Perlin at 1x, 4x and 16x (64-256 / 8, 2-16,
+// 0.5-4 km octaves; spread 0.057 each), about N(0, 0.9). cv2Clump, added to a convective field fc: its cells' share shrinks towards
+// their mean and that fractal noise takes its place: groups, large clouds of several domes (the cells keep them: cellsC, capS).
+const float kCv2ClCell = 0.45, kCv2ClAmp = 0.22, kCv2ClLane = 0.35, kCv2ClLaneZ = 0.2;
+float cv2ClumpZ(float a1, float a4, float a16)
 {
-    float zc = clamp((0.4 * (a1 - 0.5) + 0.65 * (a4 - 0.5) + 0.65 * (a16 - 0.5)) * (1.0 / 0.057), -2.5, 2.5);
-    return cv2.pucks.z * (kCv2ClCell * (0.55 - fc) + kCv2ClAmp * zc + cv2ClumpLift(covT));
+    return clamp((0.4 * (a1 - 0.5) + 0.65 * (a4 - 0.5) + 0.65 * (a16 - 0.5)) * (1.0 / 0.057), -2.5, 2.5);
+}
+float cv2Clump(float fc, float a1, float a4, float a16)
+{
+#ifdef SKY_LITE
+    return 0.0;
+#else
+    return cv2.pucks.z * (kCv2ClCell * (0.55 - fc) + kCv2ClAmp * cv2ClumpZ(a1, a4, a16));
+#endif
 }
 bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormIn, inout CV2Field f, out CV2Carve c)
 {
@@ -433,7 +440,10 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // CUMULUS CLUSTERING ("Cumulus clustering", pucks.z; 2026-12-29, c13): convection gathers. The cells alone stand at an even
     // spacing, all of about one size; cv2Clump gives the field to the fractal noise already read: many scraps, few large
     // clouds of several domes on one base, clear lanes. (In fieldB too: the large ones are the tall ones.)
-    field += cv2Clump(fieldConv, cl.a, cl4.a, cl16.a, covT) * ty.look.z + cv2SheetField(shC, ce.b);
+    field += cv2Clump(fieldConv, cl.a, cl4.a, cl16.a) * ty.look.z + cv2SheetField(shC, ce.b);
+#ifndef SKY_LITE
+    float lane       = cv2.pucks.z * kCv2ClLane * max(kCv2ClLaneZ - cv2ClumpZ(cl.a, cl4.a, cl16.a), 0.0) * ty.look.z * (1.0 - deep);
+#endif
     float thr        = 1.0 - covT + cv2ZeroCoverLift(covT);
     // How far into the cloud this column is: 0 at the edge, 1 well inside. Not normalised by the
     // coverage, so sparse fair-weather cells stay small and low; only a dense field builds towers.
@@ -452,7 +462,7 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
                      : cellsC;
     float fieldB     = 0.15 + 0.85 * sqrt(min(cellsB * 1.8, 1.0)) * mix(0.6, 1.0, cl.r)
                      + 0.08 * clamp(fz, -2.5, 2.5);
-    fieldB += cv2Clump(fieldB, cl.a, cl4.a, cl16.a, covT) * ty.look.z;
+    fieldB += cv2Clump(fieldB, cl.a, cl4.a, cl16.a) * ty.look.z;
     // Its HEIGHT keys on the 5-km map's own coverage (a cloudy texel builds tall cells, a clear one only
     // low puffs), not on the placement's fraction: that flattened the big cumulus masses (review 19).
     float eB         = clamp((fieldB - thr) / 0.55, 0.0, 1.0);
@@ -797,11 +807,12 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // stand on the margin, and with only the threshold lifted they kept a field of lobes standing where e is 0.)
     m0 -= cv2.cloudflip.z * cv2ZeroCoverLift(covT);
 #ifndef SKY_LITE
-    // CLEAR LANES ("Cumulus clustering", 2026-12-29, c13): e is clamped at 0, so the margin of a clear column was ~0 however far the
-    // field lies under the threshold, and the bubbles' and lobes' crests stood over it everywhere: the same ~400 m round puffs at
-    // the same even spacing at 0.25 and at 0.45 coverage, inside every lane. With the shortfall in the margin they stand only
-    // round the clouds.
-    m0 -= cv2.pucks.z * kCv2ClLane * max(-xe, 0.0) * (1.0 / 0.55) * (1.0 - flatK);
+    // CLEAR LANES ("Cumulus clustering", 2026-12-29, c13): e is clamped at 0, so the margin of a clear column is ~0 however far the
+    // field lies under the threshold, and the bubbles' and lobes' crests stand over it everywhere: the same ~400 m round puffs at
+    // the same even spacing at 0.10 and at 0.45 coverage. Between the groups (cv2ClumpZ under kCv2ClLaneZ) the margin falls away:
+    // the puffs shrink toward a lane and are gone inside it. By the 0.5-64 km noise only: with the field's whole shortfall the
+    // imagery's ~320 km term emptied whole regions of their fair-weather cumulus.
+    m0 -= lane;
 #endif
     c.m0 = m0; c.hb = hb; c.baseAmp = baseAmp; c.lobeRef = lobeRef; c.bigL = bigL; c.deep = deep; c.lobeKL = lobeKL;
     c.aBase = aBase; c.aRamp = aRamp; c.AshK = AshK; c.phK = phK; c.phP = phP; c.subPix = subPix; c.PhSub = PhSub;
@@ -1289,7 +1300,7 @@ CV2Far cv2FarColumn(CV2Pos q, float fpM)
     float zMs   = mix(fz, cv2MorphZ(wd, mpF, fpF, strat, seaM, cl.r), cv2.morph.x);
     // (Clustering and the stratocumulus sheet as cv2LowA, 2026-12-29.)
     float shC   = cv2.pucks.w * cv2SheetShare(ty.look.z, covT);
-    field += 0.3 * cv2.morph.y * clamp(zMs, -2.5, 2.5) + cv2Clump(fcF, cl.a, cl4.a, cl16.a, covT) * ty.look.z + cv2SheetField(shC, ce.b);
+    field += 0.3 * cv2.morph.y * clamp(zMs, -2.5, 2.5) + cv2Clump(fcF, cl.a, cl4.a, cl16.a) * ty.look.z + cv2SheetField(shC, ce.b);
     float thr   = 1.0 - covT - cv2.farTune.y + cv2ZeroCoverLift(covT);   // review 24: "Far cloud layer coverage bias"
     float sigU = mix(0.03, 0.03 + 0.2 * smoothstep(0.0, 3.0, lodCell), ty.look.z) * max(cv2.farTune.w, 0.05);
     // WHERE THE MARCH DRAWS CLOUD (issue 20261021_173412). The march does not draw cloud wherever the field passes the
@@ -1314,7 +1325,7 @@ CV2Far cv2FarColumn(CV2Pos q, float fpM)
                      ? mix(cellsC, cv2MesoSmoothG(cellUV, max(lodCell, 4.0)), deepE)
                      : cellsC;
         float fieldB = 0.15 + 0.85 * sqrt(min(cellsB * 1.8, 1.0)) * mix(0.6, 1.0, cl.r) + 0.08 * clamp(fz, -2.5, 2.5);
-        fieldB += cv2Clump(fieldB, cl.a, cl4.a, cl16.a, covT) * ty.look.z;
+        fieldB += cv2Clump(fieldB, cl.a, cl4.a, cl16.a) * ty.look.z;
         float eB     = clamp((fieldB - thr0) / 0.55, 0.0, 1.0);
         float reqMin = 0.2 * smoothstep(0.1, 0.6, eB);
         float capS   = 0.3 + 0.7 * mix(ce.g, min(cellsC * 1.8, 1.0), deepE);
