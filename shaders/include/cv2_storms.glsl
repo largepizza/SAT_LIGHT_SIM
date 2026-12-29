@@ -92,7 +92,7 @@ struct CV2Cell {
     vec4 az;   // xy its foot and 1 / its height, zw the next key's
     vec4 b;    // the next key's box as a.xyz, w where between the two now is (0..1)
     vec4 n;    // x the two keys' slots in the atlas (uint bits, cv2VolSlot: the last | the next << 16), y the trunk's radius (m),
-               //   z the cumulus' share round it (0..1), w its strength
+               //   z the cumulus' share round it (0..1), w x its kind's flash rate (cloud_v2_lightning.comp)
     vec4 r;    // the rain core: xy its place, z its radius, w its strength (0 none)
     vec4 n2;   // xyz the first noise copy's offset, w its age (0..1 of its life)
     vec4 r2;   // x metres taken off the margin (a storm at the end of its recording sinks away), yzw the second noise copy's offset

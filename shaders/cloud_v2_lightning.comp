@@ -657,6 +657,9 @@ void main()
                 if (act <= 0.0) continue;
                 kd     = cv2TowerKindL(tw.c);
                 pSlot  = cv2.lightning.x / 60.0 * kCv2FlashSlot * act * kCv2KindRate[kd];
+                // (A storm of recorded cells has other numbers of them than the catalog's towers that the rates are per: a line three
+                // times as many, a cluster one. SatelliteSim::updateStorms.)
+                if (cv2.stormU.x > 1.5) pSlot *= cv2Cells[idx].n.w;
                 // floor(pSlot) flashes a slot and one more with the rest's probability (try m fires below pSlot - m),
                 // up to 8 a slot: 240 a minute from one tower. (It was 3 tries: 90 a minute.)
                 nM     = clamp(int(ceil(pSlot)), 1, 8);
