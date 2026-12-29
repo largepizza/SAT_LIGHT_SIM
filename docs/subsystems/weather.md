@@ -1261,6 +1261,41 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   `towerCycleAt`. Cost: closed nothing; open on the Cyclones tab `build_ui` +0.17 ms (layout of the rows), the map raster
   only on a box change.
 
+## Storm volumes (`clouds_v2.storm_model` 1, 2026-12-29; `cv2_stormvol.glsl`, `SatelliteSimStormVol.cpp`, `tools/storm_bake`)
+
+A storm's shape is a RECORDING: a simulated (or computed) storm baked to key frames of a signed margin (metres to the cloud's
+surface, positive inside) and the motion between them. `storm_model` 0 draws the towers' and shields' own formula shapes
+("Storm OBJECTS" above; clouds.md "Storms through the cumulus field"). Without a library file, on a phone, in the browser and
+under Lite the old model draws whatever the setting says (`stormSpecWanted` / `stormModelNow`).
+
+- **Library**: `assets/storms/storms.slib` (gitignored, generated; `SATLIGHTSIM_STORM_LIBRARY` overrides the path).
+  `bake.py bake <storm dir> --out x.stm` (exchange format in the folder's storm.json + qc / qi / qr / u / v / w `.f16`), then
+  `bake.py pack a.stm b.stm --out assets/storms/storms.slib`; `info` prints sizes, `check` the error between keys, `synth` a test storm.
+  A frame: margin 192 x 192 x 96 R8 (curve m / (|m| + 600), -1000..+1000 m), motion 48 x 48 x 24 RGBA8 (+-32 m/s, a = how thin and
+  icy), top and base maps in the motion's last 4 slices, each at three levels; delta + zlib, about 14 : 1. Each frame has its own
+  box, so a young tower has 40-m voxels and an old anvil 130 m. One ordinary cell of 102 minutes: 65 keys, 21.6 MB, 3-5 min to bake.
+- **What the baker leaves out**: detached low bits and the skin of cloud a cold pool draws along the condensation level (`kept`); the
+  app's cumulus field stands there. That choice is made piece by piece and flips when two pieces touch, so `kept_share` carries it over
+  minutes and the piece shrinks or grows (error between keys 30 s either side in the lowest 1.5 km: 284 m before, 31 m after).
+- **Key spacing** (cell250_dense, rms at the surface against the simulation's own frame between keys): 30 s 17 m, 60 s 48 m, 90 s 66 m,
+  120 s 104 m; measured before `kept_share`. 60 s while it grows is near one voxel. The motion is worth little over a cross-fade
+  in that number (60 s: 48 against 51 m); it is there so turrets rise instead of fading, and to carry the noise.
+- **Atlas**: 960 x 960 x 192 R8 + 240 x 240 x 56 RGBA8, 190 MB, 50 cells: every frame's quarter level always resident (64 a cell), 16
+  cells for half levels, the rest full. A worker thread reads and unpacks; at most 12 MB and 1.5 ms are copied a frame. A cell's level
+  follows the pixels a voxel covers. The SHAPE is a function of the sim time alone; the LEVEL depends on what has arrived. While an export
+  accumulates (`cv2HqHistWeight` > 0) `stormVolWait` blocks until all wanted volumes are there, and the frame's own copy is
+  skipped, because both use the same staging buffer.
+- **Cells** (`wx::Catalog::cellsAt`, `cycloneCellsAt`): a storm is one cell or several of different age, chosen by its seed
+  (recording, mirror, stretch, age, turned to the shear); the lines and complexes are chains of cells. They fill the tower
+  list, so the lightning, the weather bake and the orbit skip follow. `Storm::cellTail` lengthens a storm for its last cells; the
+  calibration of the storm count does not see it.
+- **Shader**: `cv2StormGeom` -> `cv2VolWalk` gives the strongest cell's margin, two-sided (`p - v s` in key A, `p + v (1 - s)` in key
+  B), cells joined by a 900-m smooth union. `cv2FieldLow` joins it with the cumulus margin before lobes, erosion and light, so there is
+  one surface and one light. The lobes' and grain's noise are read at both keys' material points with an offset per key and
+  their weights normalised to a constant spread, so the grain rides up and never winds up. The march gets model 2 by specialization constant 4.
+- **Sliders**: tower radius, cumulus reach and cumulus top are capped to 6, 12 and 4.5 km here; anvil sliders only shape the plates of
+  lines and cyclones. Harness: `state` -> storms.`volumes` (model, frames, wanted, missing, slots in use).
+
 ## Lightning, thunder and weather evolution (from "Subsystem: Clouds v2")
 
 - **Lightning + thunder (rebuilt 2026-10-05; `cloud_v2_lightning.comp`, `SatelliteSimLightning.cpp`,
