@@ -745,6 +745,7 @@ const float kSkyCapUp = 1.1, kSkyCapDn = 1.5;
 // nothing at the trunk's edges), and any cloud by its depth, base to top: full from kFaceDeep.y, none under kFaceDeep.x (the same
 // lack is there in smaller cloud, 1/2 to 1/3 of the traced light, but its shaded sides are tuned as they are).
 const float kFaceSky   = 1.5;
+const float kFaceOcc   = 0.6, kFaceOccFar = 0.76;
 const vec2  kFaceDeep  = vec2(3500.0, 7000.0);
 // The sky an anvil hides from it: x (dz / sqrt(dz^2 + reach^2))^0.3, dz the anvil's height over the sample (its underside
 // ~kAnvilThick under the cloud's top), reach how far it stands out over the face (faceOut below). Fitted to four anvils' traces, rms 0.06.
@@ -1855,7 +1856,7 @@ void main()
         }
         // How far cloud stands out over the face this ray meets (m; cv2FaceOpen): the map's cloud above the face's height, 3 and
         // 11 km out from it toward the eye.
-        float faceOut = 0.0;
+        float faceOut = 0.0, mOcc = kFaceOccFar, tOcc = -1e9;
         if (cv2.gnd.x > 0.5 && nS > 0u) {
             float tV = dAcc / max(wAcc, 1e-4), hV0 = length(eye + dir * tV) - R_EARTH;
             vec3  oV = normalize(vec3(dir.xy, 1e-6));
@@ -1890,6 +1891,7 @@ void main()
             float covB = bCov[bj], wS = bW[bj], hVs = bH[bj], bNs = wS, wA = wS;
             const float thruS = 0.0;   // (the sky's light through a cloud needs the whole ray first: the staged march's)
             const float faceOut = 0.0, stS = 0.0;
+            float mOcc = kFaceOccFar, tOcc = -1e9;
 #endif
             vec3  rel = dir * t;
             CV2Pos p  = cv2Pos(rel, eyeH, enuToEcef);
@@ -2278,7 +2280,16 @@ void main()
                 if (!thin) {
                     float gF = max(cv2.amb.y * f.ambient, 1e-3), dF = dot(up, dir);
                     float dz = max(f.topH - kAnvilThick - p.h, 300.0);
-                    float oF = kFaceSky * 0.5 / gF * cv2FaceOpen(f, p.h, T, stS);
+                    float oF = kFaceSky * 0.5 / gF * cv2FaceOpen(f, p.h, T, stS)
+                             * mix(1.0, exp(-f.sigma * 150.0), 0.3);   // (denser is darker, as in ambVis)
+                    // The lobes around it: the clipmap's cloud 0.5 km out from here, toward the eye and up. One read per
+                    // 150 m of the ray and only where it still shows; past the clipmap's reach, its average share.
+                    if (oF > 1e-3 && T > 0.1 && abs(t - tOcc) > 150.0) {
+                        float mO;
+                        tOcc = t;
+                        mOcc = cv2CdcMeanAt(rel + 350.0 * (up - dir), R_EARTH + eyeH, 300.0, jitter, mO) ? exp(-300.0 * mO) : kFaceOccFar;
+                    }
+                    oF *= mix(1.0, mOcc, kFaceOcc);
                     // (a lobe's underside sees less sky than its top: cloud 250 m up; a lumpy tower, traced: x 0.8)
                     ambVis = max(ambVis, oF * mix(0.75, 1.0, exp(-50.0 * sigUp)) * (1.0 - dF) * pow(dz / sqrt(dz * dz + faceOut * faceOut), 0.3));
                     ambLow = max(ambLow, 0.35 * oF * (1.0 - dF * dF));
