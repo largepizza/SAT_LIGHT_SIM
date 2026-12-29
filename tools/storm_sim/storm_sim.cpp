@@ -100,7 +100,7 @@ struct Sim {
     void init() {
         g.nx = int(c.num("n", 200, 0)); g.ny = int(c.num("n", 200, 1)); g.nz = int(c.num("n", 80, 2));
         g.dx = c.num("dx", 250); g.dz = c.num("dz", g.dx);
-        if (g.nx % 8) { say("nx must be a multiple of 8\n"); exit(1); }
+        if (g.nx % 16) { say("nx must be a multiple of 16\n"); exit(1); }
         g.sx = g.nx + 2 * G; g.sy = g.ny + 2 * G; g.sz = g.nz + 2 * G;
         for (Field* f : {&u, &v, &w, &u1, &v1, &w1, &u2, &v2, &w2, &B}) f->alloc(g);
         for (auto& f : s) f.alloc(g);
@@ -141,7 +141,7 @@ struct Sim {
         // Weisman and Klemp (1982): theta and humidity curves below the tropopause, isothermal above.
         const float ztr = c.num("tropopause", 12500), th0 = c.num("theta0", 301), qv0 = c.num("qv0", 14.5f) * 1e-3f;
         const float thtr = c.num("theta_trop", 345), rhTop = c.num("rh_top", 0.35f), rhExp = c.num("rh_exp", 1.25f), zmix = c.num("mixed_layer", 0), pw = c.num("theta_exp", 1.25f);
-        const float rhStrat = c.num("rh_strat", 0.1f), cap = c.num("cap", 0), zcap = c.num("cap_z", 1800);
+        const float rhStrat = c.num("rh_strat", 0.1f), rhMax = c.num("rh_max", 0.95f), cap = c.num("cap", 0), zcap = c.num("cap_z", 1800);
         auto rh = c.rows("rh");  // optional points: height, relative humidity
         const bool neutral = c.num("neutral", 0) != 0;
         const int nz = g.nz;
@@ -158,6 +158,7 @@ struct Sim {
             else if (z <= ztr) { th = th0 + (thtr - th0) * powf(zz, pw); r = 1 - (1 - rhTop) * powf(z / ztr, rhExp); }
             else { if (Ttr == 0) { piTr = pi; Ttr = float(thtr * piTr); } th = thtr * expf(kG / (kCp * Ttr) * (z - ztr)); r = rhStrat + (rhTop - rhStrat) * expf(-(z - ztr) / 700); }
             if (cap > 0) { float d = (z - zcap) / 400; th += cap * expf(-d * d); }
+            r = std::min(r, rhMax);
             if (!rh.empty()) r = interp(rh, z, 1);
             b.th[k] = th;
             float qv = 0;
@@ -227,7 +228,7 @@ struct Sim {
     // Flux through one row of faces: mean mass flux (c0 m0 + c1 m1) / 2 times the 5th-order upwind value.
     static void flux5(float* out, const float* m0, float c0, const float* m1, float c1, const float* q, ptrdiff_t s, int n) {
         const vf a0(0.5f * c0), a1(0.5f * c1), k1(37.f / 60), k2(-8.f / 60), k3(1.f / 60), d1(10.f / 60), d2(-5.f / 60), d3(1.f / 60);
-        for (int i = 0; i < n; i += 8) {
+        for (int i = 0; i < n; i += VW) {
             vf m = a0 * vf::load(m0 + i) + a1 * vf::load(m1 + i);
             vf p0 = vf::load(q + i), p1 = vf::load(q + i + s), p2 = vf::load(q + i + 2 * s), q1 = vf::load(q + i - s), q2 = vf::load(q + i - 2 * s), q3 = vf::load(q + i - 3 * s);
             (m * (k1 * (p0 + q1) + k2 * (p1 + q2) + k3 * (p2 + q3)) - vabs(m) * (d1 * (p0 - q1) + d2 * (p1 - q2) + d3 * (p2 - q3))).store(out + i);
@@ -239,7 +240,7 @@ struct Sim {
         const float rd = 1 / g.dx, rz = 1 / g.dz;
 #pragma omp parallel
         {
-            const int row = nx + 16;
+            const int row = nx + 32;
             vector<float> zb[3]; for (auto& z : zb) z.assign(size_t(row) * ny, 0.f);
             vector<float> buf(size_t(row) * 12);
             float* fx = buf.data() + 8; float *yl[3], *yh[3]; for (int m = 0; m < 3; ++m) { yl[m] = buf.data() + row * (1 + m); yh[m] = buf.data() + row * (4 + m); }
@@ -273,7 +274,7 @@ struct Sim {
                     if (k > 0) flux5(yh[2], V + o + sy - sz, b.rho[k - 1], V + o + sy, r, W + o + sy, sy, nx);
                     auto put = [&](const float* q0, float* qn, const float* xl, const float* xh, const float* yL, const float* yH, float* zl, const float* zh, float irr, const float* b0, const float* b1) {
                         const vf cx(-h * rd * irr), cz(-h * rz * irr), hb(0.5f * h);
-                        for (int i = 0; i < nx; i += 8) {
+                        for (int i = 0; i < nx; i += VW) {
                             vf zt = vf::load(zh + i);
                             vf x = vf::load(q0 + i) + cx * (vf::load(xh + i) - vf::load(xl + i) + vf::load(yH + i) - vf::load(yL + i)) + cz * (zt - vf::load(zl + i));
                             if (b0) x = x + hb * (vf::load(b0 + i) + vf::load(b1 + i));
@@ -308,7 +309,7 @@ struct Sim {
             const vf t0(b.th[k]), it(kG / b.th[k]), q0(b.qv[k]), a(0.608f * kG), gg(kG);
             for (int j = 0; j < g.ny; ++j) {
                 const size_t r = g.at(0, j, k);
-                for (int i = 0; i < g.nx; i += 8) {
+                for (int i = 0; i < g.nx; i += VW) {
                     vf l = vf::load(s[QC].p() + r + i) + vf::load(s[QI].p() + r + i) + vf::load(s[QR].p() + r + i) + vf::load(s[QG].p() + r + i);
                     ((vf::load(s[TH].p() + r + i) - t0) * it + a * (vf::load(s[QV].p() + r + i) - q0) - gg * l).store(o + r + i);
                 }
@@ -377,14 +378,14 @@ struct Sim {
     // ------------------------------------------------------------ scalars: one split PPM step (Colella and Woodward 1984)
     // cr = signed Courant number of the face between cells -1 and 0 (referred to the upwind cell); out = face value * mass
     static inline vf ppm(const float* q, ptrdiff_t s, vf mass, vf cour) {
-        vf pos = gt(mass, vf(0.f));
+        vm pos = gt(mass, vf(0.f));
         vf q0 = vf::load(q), q1 = vf::load(q + s), q2 = vf::load(q + 2 * s), q3 = vf::load(q + 3 * s), m1 = vf::load(q - s), m2 = vf::load(q - 2 * s), m3 = vf::load(q - 3 * s), m4 = vf::load(q - 4 * s);
         vf a = sel(pos, m1, q0), p1 = sel(pos, q0, m1), p2 = sel(pos, q1, m2), p3 = sel(pos, q2, m3), n1 = sel(pos, m2, q1), n2 = sel(pos, m3, q2), n3 = sel(pos, m4, q3);
         const vf k1(37.f / 60), k2(-8.f / 60), k3(1.f / 60);
         vf R = k1 * (a + p1) + k2 * (n1 + p2) + k3 * (n2 + p3), L = k1 * (n1 + a) + k2 * (n2 + p1) + k3 * (n3 + p2);
         R = vmax(vmin(R, vmax(a, p1)), vmin(a, p1)); L = vmax(vmin(L, vmax(a, n1)), vmin(a, n1));
         vf dR = R - a, dL = L - a;
-        vf ok = gt(vf(0.f), dR * dL), aR = vabs(dR), aL = vabs(dL);
+        vm ok = gt(vf(0.f), dR * dL); vf aR = vabs(dR), aL = vabs(dL);
         vf dR2 = sel(gt(aR, aL + aL), vf(-2.f) * dL, dR), dL2 = sel(gt(aL, aR + aR), vf(-2.f) * dR, dL);
         dR2 = andv(ok, dR2); dL2 = andv(ok, dL2);
         vf cc = vabs(cour);
@@ -419,11 +420,11 @@ struct Sim {
                             if (!live[n]) continue;
                             float* q = s[n].p() + o;
                             for (int i = 0; i < G; ++i) { q[-1 - i] = q[nx - 1 - i]; q[nx + i] = q[i]; }
-                            for (int i = 0; i < nx + 1; i += 8) {
+                            for (int i = 0; i < nx + 1; i += VW) {
                                 vf m = vf(hx * r) * vf::load(U + o + i), ru = sel(gt(m, vf(0.f)), vf::load(ro + i - 1), vf::load(ro + i));
                                 ppm(q + i, 1, m, m / ru).store(f + i);
                             }
-                            for (int i = 0; i < nx; i += 8) {
+                            for (int i = 0; i < nx; i += VW) {
                                 vf r0 = vf::load(ro + i), r1 = r0 - vf(hx * r) * (vf::load(U + o + i + 1) - vf::load(U + o + i));
                                 ((vf::load(q + i) * r0 - (vf::load(f + i + 1) - vf::load(f + i))) / r1).store(q + i);
                             }
@@ -444,14 +445,14 @@ struct Sim {
                         for (int m = 0; m < G; ++m) { memcpy(q + g.at(0, -1 - m, k), q + g.at(0, ny - 1 - m, k), 4 * nx); memcpy(q + g.at(0, ny + m, k), q + g.at(0, m, k), 4 * nx); }
                         for (int j = 0; j <= ny; ++j) {
                             const size_t o = g.at(0, j, k); float *f = &F[size_t(row) * j], *ro = &R[size_t(row) * (j + 1)];
-                            for (int i = 0; i < nx; i += 8) {
+                            for (int i = 0; i < nx; i += VW) {
                                 vf m = vf(hx * r) * vf::load(V + o + i), ru = sel(gt(m, vf(0.f)), vf::load(ro + i - row), vf::load(ro + i));
                                 ppm(q + o + i, sy, m, m / ru).store(f + i);
                             }
                         }
                         for (int j = 0; j < ny; ++j) {
                             const size_t o = g.at(0, j, k); float *f = &F[size_t(row) * j], *ro = &R[size_t(row) * (j + 1)];
-                            for (int i = 0; i < nx; i += 8) {
+                            for (int i = 0; i < nx; i += VW) {
                                 vf r0 = vf::load(ro + i), r1 = r0 - vf(hx * r) * (vf::load(V + o + i + sy) - vf::load(V + o + i));
                                 ((vf::load(q + o + i) * r0 - (vf::load(f + i + row) - vf::load(f + i))) / r1).store(q + o + i);
                             }
@@ -483,7 +484,7 @@ struct Sim {
                                 continue;
                             }
                             const vf hr(hz * b.rhow[k]);
-                            for (int i = 0; i < nx; i += 8) {
+                            for (int i = 0; i < nx; i += VW) {
                                 vf wv = vf::load(W + o + i);
                                 if (falls) wv = wv - vf::load(&Vt[size_t(row) * k + i]);
                                 vf m = hr * wv, ru = sel(gt(m, vf(0.f)), vf::load(ro + i - row), vf::load(ro + i));
@@ -492,7 +493,7 @@ struct Sim {
                         }
                         for (int k = 0; k < nz; ++k) {
                             const size_t o = g.at(0, j, k); float *f = &F[size_t(row) * k], *ro = &R[size_t(row) * (k + 1)];
-                            for (int i = 0; i < nx; i += 8) {
+                            for (int i = 0; i < nx; i += VW) {
                                 vf r0 = vf::load(ro + i), r1 = r0 - vf(hz) * (vf(b.rhow[k + 1]) * vf::load(W + o + i + sz) - vf(b.rhow[k]) * vf::load(W + o + i));
                                 ((vf::load(q + o + i) * r0 - (vf::load(f + i + row) - vf::load(f + i))) / r1).store(q + o + i);
                             }
@@ -522,6 +523,61 @@ struct Sim {
     void scalars() {
         if (xFirst) { sweep(0, false, false); sweep(1, true, false); sweep(2, true, false); }
         else { sweep(2, false, false); sweep(1, false, true); sweep(0, false, true); }
+    }
+    // ------------------------------------------------------------ unresolved mixing (Smagorinsky and Lilly)
+    // K = (smag * cell)^2 * |deformation| * sqrt(1 - Ri / Pr): stops cumulus and shear layers from collapsing to one cell.
+    // Velocities are mixed before the last pressure solve, so that what carries the scalars stays free of divergence.
+    void mixing(bool velocities) {
+        if (smag <= 0) return;
+        if (velocities) {
+        float* K = u2.p(); const size_t X = 1, Y = g.sx, Z = g.sx * g.sy; const float rd = 1 / g.dx, rz = 1 / g.dz, l2 = smag * smag * powf(g.dx * g.dx * g.dz, 2.f / 3), kMax = 0.1f * g.dx * g.dx / dt;
+#pragma omp parallel for schedule(dynamic, 2)
+        for (int k = 0; k < g.nz; ++k) {
+            const int kp = std::min(k + 1, g.nz - 1), km = std::max(k - 1, 0); const float iz = 1 / ((kp - km) * g.dz), gt0 = kG / b.th[k];
+            for (int j = 0; j < g.ny; ++j) {
+                const size_t o = g.at(0, j, k); const float *U = u.p() + o, *V = v.p() + o, *W = w.p() + o, *T = s[TH].p() + o, *C = s[QC].p() + o, *I = s[QI].p() + o; float* q = K + o;
+                const ptrdiff_t up = (kp - k) * ptrdiff_t(Z), dn = (km - k) * ptrdiff_t(Z);
+                for (int i = 0; i < g.nx; ++i) {
+                    float ux = (U[i + 1] - U[i]) * rd, vy = (V[i + Y] - V[i]) * rd, wz = (W[i + Z] - W[i]) * rz;
+                    float uy = (U[i + Y] + U[i + 1 + Y] - U[i - Y] - U[i + 1 - Y]) * 0.25f * rd, vx = (V[i + 1] + V[i + 1 + Y] - V[i - 1] - V[i - 1 + Y]) * 0.25f * rd;
+                    float uz = (U[i + up] + U[i + 1 + up] - U[i + dn] - U[i + 1 + dn]) * 0.5f * iz, wx = (W[i + 1] + W[i + 1 + Z] - W[i - 1] - W[i - 1 + Z]) * 0.25f * rd;
+                    float vz = (V[i + up] + V[i + Y + up] - V[i + dn] - V[i + Y + dn]) * 0.5f * iz, wy = (W[i + Y] + W[i + Y + Z] - W[i - Y] - W[i - Y + Z]) * 0.25f * rd;
+                    float S2 = 2 * (ux * ux + vy * vy + wz * wz) + (uy + vx) * (uy + vx) + (uz + wx) * (uz + wx) + (vz + wy) * (vz + wy);
+                    float N2 = C[i] + I[i] > 1e-6f ? 0 : gt0 * (T[i + up] - T[i + dn]) * iz;  // cloudy air mixes as if neutral
+                    q[i] = std::min(kMax, l2 * sqrtf(std::max(0.f, S2 - 3 * N2)));
+                }
+            }
+        }
+        ghost(u2);
+        }
+        const size_t X = 1, Y = g.sx, Z = g.sx * g.sy; const float rd = 1 / g.dx, rz = 1 / g.dz;
+        auto apply = [&](Field& F, ptrdiff_t so, float fac, const vector<float>* base) {
+            float* o = v2.p(); const float* f = F.p(); const float *Kp = u2.p();
+#pragma omp parallel for schedule(dynamic, 2)
+            for (int k = 0; k < g.nz; ++k) {
+                const bool face = so == ptrdiff_t(Z);
+                const float r = face ? b.rhow[k] : b.rho[k], rl = face ? (k ? b.rho[k - 1] : 0) : b.rhow[k] * (k > 0), rh = face ? b.rho[k] : b.rhow[k + 1] * (k + 1 < g.nz);
+                const vf c(0.25f * fac * dt * rd * rd), cl(0.25f * fac * dt * rz * rz * rl / r), ch(0.25f * fac * dt * rz * rz * rh / r);
+                const vf bl(base && k > 0 ? (*base)[k] - (*base)[k - 1] : 0.f), bh(base && k + 1 < g.nz ? (*base)[k + 1] - (*base)[k] : 0.f);
+                for (int j = 0; j < g.ny; ++j) {
+                    const size_t a = g.at(0, j, k);
+                    for (int i = 0; i < g.nx; i += VW) {
+                        const float *p = f + a + i, *q = Kp + a + i;
+                        auto kk = [&](ptrdiff_t s) { return vf::load(q + s) + vf::load(q + s - so); };
+                        vf f0 = vf::load(p), k0 = kk(0);
+                        auto fl = [&](ptrdiff_t s) { return (k0 + kk(s)) * (vf::load(p + s) - f0); };
+                        vf d = c * (fl(X) + fl(-ptrdiff_t(X)) + fl(Y) + fl(-ptrdiff_t(Y))) + ch * (k0 + kk(Z)) * (vf::load(p + Z) - f0 - bh) + cl * (k0 + kk(-ptrdiff_t(Z))) * (vf::load(p - Z) - f0 + bl);
+                        (f0 + d).store(o + a + i);
+                    }
+                }
+            }
+            if (so == ptrdiff_t(Z)) for (int k : {0, g.nz}) memset(o + g.at(-G, -G, k), 0, 4 * Z);
+            std::swap(F, v2);
+        };
+        if (velocities) { velGhost(u1, v1, w1); apply(u1, X, 1, nullptr); apply(v1, Y, 1, nullptr); apply(w1, Z, 1, nullptr); return; }
+        for (int n = 0; n < QR; ++n) ghost(s[n]);
+        const float pr = c.num("smag_heat", 2);
+        apply(s[TH], 0, pr, &b.th); apply(s[QV], 0, pr, &b.qv); apply(s[QC], 0, pr, nullptr); apply(s[QI], 0, pr, nullptr);
     }
     // ------------------------------------------------------------ phase changes
     void micro() {
@@ -677,15 +733,16 @@ struct Sim {
         auto press = [&](Field& a, Field& q, Field& e, float h) { if (lag) pushBy(a, q, e, h / dtPhi); else project(a, q, e); };
         momentum(u, v, w, u, v, w, u1, v1, w1, hs[0]); tm[1] += T.lap(); press(u1, v1, w1, hs[0]); tm[2] += T.lap(); velGhost(u1, v1, w1); tm[3] += T.lap();
         momentum(u, v, w, u1, v1, w1, u2, v2, w2, hs[1]); tm[1] += T.lap(); press(u2, v2, w2, hs[1]); tm[2] += T.lap(); velGhost(u2, v2, w2); tm[3] += T.lap();
-        momentum(u, v, w, u2, v2, w2, u1, v1, w1, hs[2]); tm[1] += T.lap(); project(u1, v1, w1); dtPhi = dt; tm[2] += T.lap(); velGhost(u1, v1, w1); tm[3] += T.lap();
+        momentum(u, v, w, u2, v2, w2, u1, v1, w1, hs[2]); tm[1] += T.lap(); mixing(true); tm[7] += T.lap(); project(u1, v1, w1); dtPhi = dt; tm[2] += T.lap(); velGhost(u1, v1, w1); tm[3] += T.lap();
         std::swap(u, u1); std::swap(v, v1); std::swap(w, w1);
         const size_t N = g.total();  // u1 = mean of old and new: carries the scalars
         for (int m = 0; m < 3; ++m) {
             const float* a = (m == 0 ? u : m == 1 ? v : w).p(); float* o = (m == 0 ? u1 : m == 1 ? v1 : w1).p();
 #pragma omp parallel for schedule(static)
-            for (int64_t i = 0; i < int64_t(N / 8 * 8); i += 8) (vf(0.5f) * (vf::load(a + i) + vf::load(o + i))).store(o + i);
+            for (int64_t i = 0; i < int64_t(N / VW * VW); i += VW) (vf(0.5f) * (vf::load(a + i) + vf::load(o + i))).store(o + i);
         }
         scalars(); xFirst = !xFirst; tm[4] += T.lap();
+        mixing(false); tm[7] += T.lap();
         micro(); tm[5] += T.lap();
         forcing(); makeB(); velGhost(u, v, w); tm[6] += T.lap();
         t += dt;
@@ -702,6 +759,42 @@ struct Sim {
         io(phi.data(), phi.size() * 4);
         ok = fclose(f) == 0 && ok;
         return ok;
+    }
+    // Start from the restart file of a run on cells twice as wide (same domain and case): saves the hour before the first cloud.
+    bool refine(const string& path, double* extra, int nExtra) {
+        FILE* f = fopen(path.c_str(), "rb"); if (!f) return false;
+        const int cx = g.nx / 2, cy = g.ny / 2, cz = g.nz / 2; int in[5];
+        if (fread(in, 4, 5, f) != 5 || in[1] != cx || in[2] != cy || in[3] != cz || in[4] != noiseN) { say("%s is not a run with half the cells\n", path.c_str()); fclose(f); return false; }
+        auto rd = [&](void* p, size_t n) { if (fread(p, 1, n, f) != n) say("short restart file\n"); };
+        rd(&t, 8); rd(&dtFree, 4); rd(&dtPhi, 4); rd(&dtPhi, 4); rd(&steps, 8); rd(&xFirst, 1); rd(&precip, 8); rd(&evapIn, 8); rd(&noiseT, 4); rd(noiseA.data(), noiseA.size() * 4); rd(noiseB.data(), noiseB.size() * 4); rd(&rng, sizeof rng); rd(extra, size_t(nExtra) * 8);
+        steps = 0; dtFree = 0;
+        const size_t X = cx + 2 * G, Y = cy + 2 * G, Z = cz + 2 * G; vector<float> q(X * Y * Z);
+        auto base = [&](const vector<float>& p, float z) { float a = std::clamp(z / g.dz - 0.5f, 0.f, float(g.nz) - 1.001f); int k = int(a); return p[k] + (a - k) * (p[k + 1] - p[k]); };
+        Field* all[9] = {&u, &v, &w, &s[0], &s[1], &s[2], &s[3], &s[4], &s[5]};
+        for (int n = 0; n < 9; ++n) {
+            rd(q.data(), q.size() * 4);
+            const vector<float>* b0 = n == 3 ? &b.th : n == 4 ? &b.qv : nullptr;
+            const float ox = n == 0 ? 0 : -0.25f, oy = n == 1 ? 0 : -0.25f, oz = n == 2 ? 0 : -0.25f; const int kn = n == 2 ? cz : cz - 1;
+#pragma omp parallel for
+            for (int k = 0; k < g.nz; ++k) {
+                float az = k * 0.5f + oz; int k0 = int(floorf(az)); float rz = az - k0; int k1 = std::clamp(k0 + 1, 0, kn); k0 = std::clamp(k0, 0, kn);
+                const float bf = b0 ? (*b0)[k] : 0, c0 = b0 ? base(*b0, (k0 + 0.5f) * 2 * g.dz) : 0, c1 = b0 ? base(*b0, (k1 + 0.5f) * 2 * g.dz) : 0;
+                for (int j = 0; j < g.ny; ++j) {
+                    float ay = j * 0.5f + oy; int j0 = int(floorf(ay)); float ry = ay - j0; int j1 = (j0 + 1) % cy; j0 = (j0 + cy) % cy;
+                    for (int i = 0; i < g.nx; ++i) {
+                        float ax = i * 0.5f + ox; int i0 = int(floorf(ax)); float rx = ax - i0; int i1 = (i0 + 1) % cx; i0 = (i0 + cx) % cx;
+                        auto L = [&](int jj, int kk) { const float* r = &q[G + X * (size_t(jj + G) + Y * size_t(kk + G))]; return r[i0] + rx * (r[i1] - r[i0]); };
+                        float a = L(j0, k0) + ry * (L(j1, k0) - L(j0, k0)) - c0, e = L(j0, k1) + ry * (L(j1, k1) - L(j0, k1)) - c1;
+                        all[n]->p()[g.at(i, j, k)] = bf + a + rz * (e - a);
+                    }
+                }
+            }
+        }
+        fclose(f);
+        std::normal_distribution<float> d(0, c.num("noise", 0.1f));
+        for (int k = 0; k < g.nz && b.z[k] < 1000; ++k) for (int j = 0; j < g.ny; ++j) for (int i = 0; i < g.nx; ++i) s[TH].p()[g.at(i, j, k)] += d(rng);
+        makeB(); fillAll(); project(u, v, w); velGhost(u, v, w);
+        return true;
     }
     double stopAt = 1e18; float dtPhi = 1, dtFree = 0; int64_t steps = 0; bool lagPressure = true;
     double total(int n) const { double m = 0;
@@ -741,6 +834,11 @@ int main(int argc, char** argv) {
         out.nf = int(x[3]); out.tFirst = x[0] - x[3] * dtOut;
         say("restarted at %.1f min\n", S.t / 60);
     }
+    if (S.c.kv.count("refine")) {
+        if (!S.refine(S.c.str("refine", ""), x, 4)) { say("cannot refine\n"); return 1; }
+        x[0] = std::max(double(S.c.num("out_from", 0)), S.t); x[1] = S.t; x[2] = out.water() + S.precip - S.evapIn; x[3] = 0;
+        say("refined from %s at %.1f min\n", S.c.str("refine", "").c_str(), S.t / 60);
+    }
     double lastSave = t0; int64_t n = 0;
     while (true) {
         if (S.t >= x[1] - 1e-3) { out.log(n, omp_get_wtime() - t0, x[2]); x[1] += dtLog; }
@@ -757,6 +855,6 @@ int main(int argc, char** argv) {
         if (S.c.kv.count("save_at") && fabs(S.t - S.c.num("save_at", 0)) < 1e-3) S.state(out.dir + "/branch.bin", true, x, 4);
     }
     double w = omp_get_wtime() - t0;
-    say("done: %lld steps in %.0f s, %.1f ns per cell and step. cfl %.0f momentum %.0f pressure %.0f ghosts %.0f scalars %.0f micro %.0f forcing %.0f s\n", (long long)n, w, w * 1e9 / (double(n) * S.g.nx * S.g.ny * S.g.nz), S.tm[0], S.tm[1], S.tm[2], S.tm[3], S.tm[4], S.tm[5], S.tm[6]);
+    say("done: %lld steps in %.0f s, %.1f ns per cell and step. cfl %.0f momentum %.0f pressure %.0f ghosts %.0f scalars %.0f micro %.0f forcing %.0f mixing %.0f s\n", (long long)n, w, w * 1e9 / (double(n) * S.g.nx * S.g.ny * S.g.nz), S.tm[0], S.tm[1], S.tm[2], S.tm[3], S.tm[4], S.tm[5], S.tm[6], S.tm[7]);
     return 0;
 }

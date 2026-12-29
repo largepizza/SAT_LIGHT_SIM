@@ -42,7 +42,7 @@ struct Hartley {
                 const float* in[5];
                 float* out[5];
                 for (int j = 0; j < r; ++j) { in[j] = x + size_t(q + s * (p + m * j)) * E; out[j] = y + size_t(q + s * (r * p + j)) * E; }
-                for (int b = 0; b < B; b += 8) {
+                for (int b = 0; b < B; b += VW) {
                     vf ar[5], ai[5], cr[5], ci[5];
                     for (int j = 0; j < r; ++j) { ar[j] = vf::load(in[j] + b); ai[j] = vf::load(in[j] + B + b); }
                     if (r == 4) {
@@ -107,7 +107,7 @@ struct Hartley {
             for (int k = 0; k <= n / 2; ++k) {
                 int kk = (n - k) % n;
                 float *zk = a + size_t(k) * C, *zq = a + size_t(kk) * C;
-                for (int i = 0; i < B; i += 8) {
+                for (int i = 0; i < B; i += VW) {
                     vf rk = vf::load(zk + i), ik = vf::load(zk + B + i), rq = vf::load(zq + i), iq = vf::load(zq + B + i), h(0.5f);
                     vf sr = h * (rk + rq), dr = h * (rk - rq), si = h * (ik + iq), di = h * (ik - iq);
                     (sr + di).store(zq + i); (si - dr).store(zq + B + i);

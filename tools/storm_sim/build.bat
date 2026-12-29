@@ -12,4 +12,7 @@ cd /d "%~dp0"
 if not exist out mkdir out
 set NAME=%1
 if "%NAME%"=="" set NAME=storm_sim
-cl /nologo /std:c++20 /O2 /arch:AVX2 /fp:fast /openmp:llvm /EHsc /W3 /D_CRT_SECURE_NO_WARNINGS storm_sim.cpp /Fo:out\%NAME%.obj /Fe:out\%NAME%.exe
+rem second argument: AVX2 (default, any recent CPU) or AVX512
+set ARCH=%2
+if "%ARCH%"=="" set ARCH=AVX2
+cl /nologo /std:c++20 /O2 /arch:%ARCH% /fp:fast /openmp:llvm /EHsc /W3 /D_CRT_SECURE_NO_WARNINGS storm_sim.cpp /Fo:out\%NAME%.obj /Fe:out\%NAME%.exe

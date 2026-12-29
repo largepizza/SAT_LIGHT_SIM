@@ -44,7 +44,7 @@ struct Output {
         FILE* f = fopen(p, "wb"); if (!f || fwrite(o.data(), 2, o.size(), f) != o.size()) say("cannot write %s\n", p); if (f) fclose(f);
     }
     bool has(const char* n) const { return ("," + fields + ",").find("," + string(n) + ",") != string::npos; }
-    void frame() {
+    void put() {
         const Grid& g = S.g; const size_t sy = g.sx, sz = g.sx * g.sy; const float* r = S.b.rho.data();
         if (has("qc")) write("qc", [&](size_t o, int k) { return r[k] * S.s[QC].p()[o]; });
         if (has("qi")) write("qi", [&](size_t o, int k) { return r[k] * S.s[QI].p()[o]; });
@@ -53,19 +53,28 @@ struct Output {
         if (has("v")) write("v", [&](size_t o, int) { return S.vmove + 0.5f * (S.v.p()[o] + S.v.p()[o + sy]); });
         if (has("w")) write("w", [&](size_t o, int) { return 0.5f * (S.w.p()[o] + S.w.p()[o + sz]); });
         if (has("th")) write("th", [&](size_t o, int k) { return S.s[TH].p()[o] - S.b.th[k]; });
-        if (tFirst < 0) tFirst = S.t;
         std::ofstream f(dir + "/storm.json");
         f << "{\"name\":\"" << fs::path(dir).filename().string() << "\",\"source\":\"storm_sim\",\"nx\":" << (x1 - x0) / co << ",\"ny\":" << (y1 - y0) / co << ",\"nz\":" << z1 / co << ",\"dx_m\":" << g.dx * co << ",\"dz_m\":" << g.dz * co
           << ",\"nt\":" << nf + 1 << ",\"dt_s\":" << S.c.num("out_dt", 120) << ",\"t0_s\":" << tFirst << ",\"ground_z_m\":0,\"move\":[" << S.umove << "," << S.vmove << "],\"tropopause_m\":" << S.c.num("tropopause", 12500) << ",\"fields\":[";
         bool first = true; for (const char* n : {"qc", "qi", "qr", "u", "v", "w", "th"}) if (has(n)) { f << (first ? "" : ",") << '"' << n << '"'; first = false; }
         f << "],\"wind\":["; for (int k = 0; k < z1 / co; ++k) f << (k ? "," : "") << "[" << S.b.u[k * co] + S.umove << "," << S.b.v[k * co] + S.vmove << "]"; f << "]}\n";
+    }
+    void frame() {
+        if (tFirst < 0) tFirst = S.t;
+        put();
+        if (S.c.num("fine", 0) != 0) {  // the cloud alone at full resolution, in a folder beside this one
+            const string d = dir, f = fields; const int c = co, X = x1, Y = y1, Z = z1;
+            dir = d + "_fine"; if (nf == 0) { fs::create_directories(dir); system(("compact /c /q \"" + dir + "\" >nul 2>&1").c_str()); }
+            fields = "qc,qi"; co = 1; put();
+            dir = d; fields = f; co = c; x1 = X; y1 = Y; z1 = Z;
+        }
         if (pics) picture();
         ++nf;
     }
     void picture() {
-        const Grid& g = S.g; Vol V; V.nx = g.nx; V.ny = g.ny; V.nz = g.nz; V.dx = g.dx; V.dz = g.dz; V.e.resize(size_t(g.nx) * g.ny * g.nz);
+        const Grid& g = S.g; const float rain = S.c.num("show_rain", 0); Vol V; V.nx = g.nx; V.ny = g.ny; V.nz = g.nz; V.dx = g.dx; V.dz = g.dz; V.e.resize(size_t(g.nx) * g.ny * g.nz);
 #pragma omp parallel for
-        for (int k = 0; k < g.nz; ++k) for (int j = 0; j < g.ny; ++j) { const size_t o = g.at(0, j, k); for (int i = 0; i < g.nx; ++i) V.e[V.at(i, j, k)] = S.b.rho[k] * (150 * S.s[QC].p()[o + i] + 41 * S.s[QI].p()[o + i] + 2.0f * S.s[QG].p()[o + i] + 0.7f * S.s[QR].p()[o + i]); }
+        for (int k = 0; k < g.nz; ++k) for (int j = 0; j < g.ny; ++j) { const size_t o = g.at(0, j, k); for (int i = 0; i < g.nx; ++i) V.e[V.at(i, j, k)] = S.b.rho[k] * (150 * S.s[QC].p()[o + i] + 41 * S.s[QI].p()[o + i] + rain * (2.0f * S.s[QG].p()[o + i] + 0.7f * S.s[QR].p()[o + i])); }
         const float az = S.c.num("sun", 215, 0) * 0.0174533f, el = S.c.num("sun", 40, 1) * 0.0174533f; V.light(az, el);
         const float X = g.nx * g.dx, Y = g.ny * g.dx; char p[600]; const float cx = S.c.num("look", X / 2000, 0) * 1000, cy = S.c.num("look", Y / 2000, 1) * 1000, span = S.c.num("look", X / 1000, 2) * 1000;
         const int W = int(S.c.num("pic", 1000)); const float zt = std::min(g.nz * g.dz, 18000.f), ys = std::min(Y, span);
