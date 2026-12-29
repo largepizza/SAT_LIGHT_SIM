@@ -365,7 +365,8 @@ void SatelliteSim::smokeLayerBuild(const glm::dvec3 &upIn)
     hf[10] = kLayerG;
     hf[11] = kLayerSkyShare;
     hf[12] = std::max(wildfireSmokeBright, 0.0f);
-    hf[13] = hf[14] = hf[15] = 0.0f;
+    hf[13] = sunsetColour;   // (opt2.y)
+    hf[14] = hf[15] = 0.0f;
     if (ctx_) ctx_->mirrorDirty(smokeLayerMapped, 0, kSmokeLayerHeader + (VkDeviceSize)W * W * sizeof(glm::uvec2));
     smokeLayerBuildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }

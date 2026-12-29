@@ -2275,7 +2275,7 @@ bool SatelliteSim::cv2SunLutStale() const
 {
     return cv2SunLutPipeline &&
         (cv2SunLutKey[0] != cv2CloudSunRayleigh || cv2SunLutKey[1] != atmosRayleighGain || cv2SunLutKey[2] != atmosMieGain
-         || cv2SunLutKey[3] != cv2SkyGroundAlbedo || cv2SunLutKey[4] != photoSceneLutGain());
+         || cv2SunLutKey[3] != cv2SkyGroundAlbedo || cv2SunLutKey[4] != photoSceneLutGain() || cv2SunLutKey[5] != sunsetColour);
 }
 // The Sun / sky colour table's bake (the march's set 0 and push constants are bound).
 void SatelliteSim::recordSunLut(VkCommandBuffer cmd)
@@ -2299,6 +2299,7 @@ void SatelliteSim::recordSunLut(VkCommandBuffer cmd)
     cv2SunLutKey[3] = cv2SkyGroundAlbedo;
     cv2SunLutKey[0] = cv2CloudSunRayleigh;
     cv2SunLutKey[1] = atmosRayleighGain;
+    cv2SunLutKey[5] = sunsetColour;
     cv2SunLutKey[2] = atmosMieGain;
     cv2SunLutKey[4] = photoSceneLutGain();   // photo mode's pre-gain on the Sun's light (cloud.cityGlowTint.w)
 }
@@ -2354,6 +2355,7 @@ void SatelliteSim::recordPotatoTable(VkCommandBuffer cmd, CloudMarchPC cpc)
         add(c.mwLook.x, 0.01f); add(c.mwLook2.y, 0.01f); add(c.mwStar2.y, 0.02f);
         add(c.skyGlareVisibility, 0.01f);
     }
+    add4(c.airLook, 0.002f);
     add(c.atmosRayleighGain, 0.002f); add(c.atmosMieGain, 0.002f); add(std::log(std::max(c.exposureScale, 1e-6f)), expoStep);
     add(c.whiteBalance, 0.005f); add4(c.wbRef, 0.002f); add4(c.moonMisc, 0.002f); add(c.taaJitter.z, 0.005f);
     add(c.airglowGain * c.airglowGreenGain, 1e-4f); add(c.airglowGain * c.airglowSodiumGain, 2e-4f); add(c.airglowGain * c.airglowRedGain, 1e-5f); add(c.airglowCoverageGain, 0.01f);

@@ -86,7 +86,7 @@ layout(set = 1, binding = 6, std140) uniform MeshDeferred {
     vec4 camFwd;   // xyz = its forward axis, w = 1 / height
     vec4 tone;     // the sky's cv2.tone (sky_agx.glsl): x = AgX on, w = its range
     vec4 wbDiv;    // xyz = the sky's white-balance divisor (SatelliteSim::skyWhiteBalanceDiv), w = highlight roll-off
-    vec4 misc;     // x = the dark-sky toe lift's amount (0..1; sat_sky.frag's mNight), y = 1 on SKY_LITE (Planetarium)
+    vec4 misc;     // x = the dark-sky toe lift's amount (0..1; sat_sky.frag's mNight), y = 1 on SKY_LITE (Planetarium), z "Sunset colour" (ozone.glsl atmOzoneBand)
     vec4 air;      // xyz = the Rayleigh optical depth of a sea-level vertical column (BETA_R x H_R), w = the haze's
     // The Sun's veiling light and lens flare over mesh pixels (sunLens below; sat_sky.frag's own, per frame):
     vec4 lensSun;  // xyz = the Sun's centre AS SEEN (refracted; world axes), w = the corona's sigma (rad)
@@ -741,12 +741,12 @@ vec3 sunLens(vec3 rd, vec2 uv, vec3 ro)
             vec3 BR  = dfr.air.xyz / H_R;
             vec3 tau;
             if (dfr.lensTc.x >= 0.0) {
-                tau = BR * dfr.lensTc.x + vec3(dfr.air.w / H_M * dfr.lensTc.y) + vec3(0.019, 0.027, 0.0016) * dfr.lensTc.z
+                tau = BR * dfr.lensTc.x + vec3(dfr.air.w / H_M * dfr.lensTc.y) + atmOzoneBand(dfr.misc.z) * dfr.lensTc.z
                     + vec3(dfr.lensB.x * dfr.lensTc.w);
             } else {
                 float r = length(ro), cz = dot(ro, sApp) / r;
                 tau = BR * (atmColumnInf(r, cz, H_R) * H_R) + vec3(dfr.air.w / H_M * (atmColumnInf(r, cz, H_M) * H_M))
-                    + atmOzoneTau(ro, sApp) + vec3(dfr.lensB.y / max(cz, 0.05));
+                    + atmOzoneBand(dfr.misc.z) * atmOzonePath(ro, sApp) + vec3(dfr.lensB.y / max(cz, 0.05));
             }
             vec3  Tc = exp(-tau) * cloudAtSun;
             gs    = 1.0 - exp(-60.0 * dot(Tc, kLum));   // the veil follows the light that arrives
