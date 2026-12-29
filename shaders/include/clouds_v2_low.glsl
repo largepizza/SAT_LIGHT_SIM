@@ -908,7 +908,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         c.lobeKL  = mix(c.lobeKL, lobeS * mix(1.0, lkP, sg.deck) * (1.0 - 0.75 * sg.cap), wS);
 #ifdef CV2_STORMVOL
         // (The recording holds the storm's own turrets: only the billows under its resolution are added, few on thin ice.)
-        float lobeA = kCv2VolLobeA * min(cv2.stormU.w, 2.0) * (1.0 - 0.75 * thinV) / cv2.stormU.y;
+        float lobeA = kCv2VolLobeA * min(cv2.stormU.w, 2.0) * (1.0 - 0.5 * thinV) / cv2.stormU.y;
         if (CV2_STORM_V) c.lobeKL += lobeA * wV;
 #endif
         c.aBase   = mix(c.aBase, 0.3, wS);
@@ -916,7 +916,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         c.AshK    = mix(c.AshK, 0.0, wS);
         // The surface ramps in over stormU.z metres whatever the storm's size (a tower is km wide, its skin is not).
         // (Never sharper than ~1.5 footprints: a cut-out edge a pixel cannot resolve stipples from afar.)
-        c.phK     = mix(c.phK, cv2.stormU.y / max(cv2.stormU.z * (1.0 + 2.5 * thinV), 1.5 * fpM), wS);
+        c.phK     = mix(c.phK, cv2.stormU.y / max(mix(cv2.stormU.z, 80.0 + 300.0 * thinV, vol), 1.5 * fpM), wS);
         c.phP     = mix(c.phP, 0.0, wS);
         c.subPix  = mix(c.subPix, 0.0, wS);
         // (sg.sig: 1, or a hurricane CDO's top density factor.)

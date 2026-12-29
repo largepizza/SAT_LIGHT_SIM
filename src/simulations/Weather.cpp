@@ -1224,8 +1224,21 @@ void Catalog::cellsAt(double t, const std::vector<const Storm *> &storms, const 
             }
             // (Birth times as drawn, not stretched by "Storm life": a multicell's daughters follow within the half hour.)
             const double born = S->kind == StormKind::Supercell ? (double)ts.t0 : (double)ts.t0 / ls;
-            put(i, ts.seed, ts.offE, ts.offN, tau - born, ts.peak < 0.44f ? RecClass::Congestus : RecClass::Ordinary, ts.peak,
-                (double)r.pace, ts, 1.0);
+            // A cell lives as long as its recording, a tower of the catalog as long as "Storm life" says (hours at the user's 5x):
+            // it renews itself. The next cell rises beside the last, upwind of it, while the old one's anvil drifts off, until the
+            // tower's time is nearly over. (Played once, a storm that the catalog calls mature stood there without a cloud.)
+            const double per = (42.0 + 12.0 * u53(mix64((uint64_t)ts.seed ^ 0x9E4ull))) * kMin * (double)r.pace;
+            const double lastS = (double)ts.t0 + (double)ts.life - 60.0 * kMin * (double)r.pace;
+            for (int64_t q = (int64_t)std::floor((tau - born) / per); q >= 0 && born + (double)q * per > tau - lifeMax; --q) {
+                const double start = born + (double)q * per;
+                if (q > 0 && start > lastS) continue;
+                const uint64_t h = mix64((uint64_t)ts.seed * 0x9E3779B97F4A7C15ull + (uint64_t)q);
+                const double az = 2.0 * kPi * u53(h), rr = q > 0 ? (double)r.cellR * (0.3 + 0.4 * u53(mix64(h ^ 1))) : 0.0;
+                const double back = 2.5 * (tau - start) - (q > 0 ? 0.4 * (double)r.cellR : 0.0);
+                put(i + 16 * (int)(q & 15), q > 0 ? (uint32_t)(h >> 32) : ts.seed, ts.offE + rr * std::cos(az) + back * glm::dot(glm::dvec3(S->shear), e),
+                    ts.offN + rr * std::sin(az) + back * glm::dot(glm::dvec3(S->shear), n), tau - start,
+                    ts.peak < 0.44f ? RecClass::Congestus : RecClass::Ordinary, ts.peak, (double)r.pace, ts, 1.0);
+            }
         }
     }
     impl_->st.towersAlive = (int)out.size();

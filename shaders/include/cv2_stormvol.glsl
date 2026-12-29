@@ -4,9 +4,10 @@
 // frames round "now" of the storms in sight in two atlases (SatelliteSimStormVol.cpp); each tower of the storm index is one
 // CELL (CV2Cell) that says which recording, which moment, turned, mirrored and stretched how.
 //
-// Between two keys the surface is carried by the motion from both sides, never cross-faded in place: a turret rises and
-// widens. The billows' and the grain's noise are read at the point the air was at the last key and will be at the next, so
-// they ride up with the cloud; each key has a noise of its own, faded in and out with the key's weight, so nothing winds up
+// Between two keys (60 s) the two margins are blended in place: a distance blends into the surface between, and a turret's
+// cap climbs at half its air's speed, so carrying the shape by the air (CV2_VOL_MOVE, for comparing) overshoots
+// (storm bench: overlap with the simulation 0.903 blended, 0.886 carried). The billows' and the grain's noise do ride the
+// air's motion: two copies half a period apart (240 s), each faded out where it starts again, so nothing winds up
 // and the picture stays a pure function of the time.
 //
 // Needs CV2_STORMVOL_BINDING (the margin atlas; the motion atlas is the next binding) and CV2_STORM_BINDING.
@@ -22,8 +23,9 @@ const float kCv2VolKM    = 600.0;                        // the margin byte's cu
 const float kCv2VolVMax  = 32.0;                         // m/s at a motion byte's ends
 const float kCv2VolHMax  = 20400.0;                      // m at a map byte of 1
 const float kCv2VolZM    = 24.0 / 28.0;                  // the motion's share of its slot's slices (the rest are the maps)
-const float kCv2VolLobe  = 1.0 / 2600.0;                 // the billows under the recording's own (1 / the shape tile, m): 650, 325, 160 m
-const float kCv2VolLobeA = 330.0;                        // ... and their reach (m of margin per unit of noise x 2)
+const float kCv2VolT     = 240.0;                        // s: the life of one copy of the noise (= kNoiseLife, SatelliteSimStormVol.cpp)
+const float kCv2VolLobe  = 1.0 / 4000.0;                 // the billows under the recording's own (1 / the shape tile, m): 1000, 500, 250 m
+const float kCv2VolLobeA = 500.0;                        // ... and their reach (m of margin per unit of noise x 2)
 const float kCv2VolUnion = 900.0;                        // neighbouring cells join over this (m)
 
 // A slot code: x | y << 5 | z << 10 | level << 14, in the atlas' smallest slots.
@@ -84,8 +86,12 @@ void cv2VolWalk(uvec2 bin, vec3 wd, float h, vec2 bs, out float best, out uint i
     float hb = h - bs.x;
     for (uint k = 0u; k < bin.y; ++k) {
         uint  i = cv2StormList[bin.x + k];
+        // (A sample outside costs this one test: two of the cell's ten vectors, no texture.)
+        vec4  co = cv2Cells[i].o;
+        float cz = cv2Cells[i].z.w;                                    // (0: nothing resident yet, or a tower without a recording)
+        vec3  dh = (wd - co.xyz) * R_EARTH;
+        if (dot(dh, dh) >= co.w * co.w * cz * cz) continue;
         CV2Cell c = cv2Cells[i];
-        if (c.z.w <= 0.0) continue;                                    // (nothing resident yet, or a tower without a recording)
         vec3  p  = cv2VolPoint(c, wd, hb / bs.y);
         float r  = length(p.xy);
         if (r > c.o.w) continue;
@@ -98,9 +104,13 @@ void cv2VolWalk(uvec2 bin, vec3 wd, float h, vec2 bs, out float best, out uint i
         if (u.z < 0.55 && r > rL + 1000.0) continue;                   // beside the trunk, under the anvil: clear
         uint  sl = floatBitsToUint(c.n.x);
         float s  = c.b.w;
+#ifdef CV2_VOL_MOVE
         vec3  v  = (cv2VolMotion(sl & 0xFFFFu, u).xyz * 2.0 - 1.0) * (kCv2VolVMax * c.a.w);
-        float m  = mix(cv2VolMargin(sl & 0xFFFFu, cv2VolU(p - v * s, c.a, c.az.xy)),
-                       cv2VolMargin(sl >> 16u, cv2VolU(p + v * (1.0 - s), c.b, c.az.zw)), s) * c.z.w - c.r2.x;
+        vec3  uA = cv2VolU(p - v * s, c.a, c.az.xy), uB = cv2VolU(p + v * (1.0 - s), c.b, c.az.zw);
+#else
+        vec3  uA = u, uB = cv2VolU(p, c.b, c.az.zw);
+#endif
+        float m  = mix(cv2VolMargin(sl & 0xFFFFu, uA), cv2VolMargin(sl >> 16u, uB), s) * c.z.w - c.r2.x;
         give = max(give, smoothstep(-900.0, -200.0, m));
         if (m > best) { gap = m - best; best = cv2VolSMax(m, best, kCv2VolUnion); idx = i; }
         else          { gap = min(gap, best - m); best = cv2VolSMax(best, m, kCv2VolUnion); }
@@ -124,7 +134,7 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, float h, vec2 bs, float m, float gap,
     uint  sl   = floatBitsToUint(c.n.x);
     float s    = c.b.w;
     vec3  u    = cv2VolU(p, c.a, c.az.xy);
-    vec4  mo   = cv2VolMotion(sl & 0xFFFFu, u);
+    vec4  mo   = mix(cv2VolMotion(sl & 0xFFFFu, u), cv2VolMotion(sl >> 16u, cv2VolU(p, c.b, c.az.zw)), s);   // (steady across a key)
     vec4  mp   = cv2VolMotion(sl & 0xFFFFu, vec3(u.xy, kCv2VolMap));
     vec2  tb   = mix(mp.xy, mp.zw, s) * kCv2VolHMax;
     k.top  = bs.x + (tb.x - c.z.x) / c.z.y * bs.y;
@@ -135,13 +145,17 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, float h, vec2 bs, float m, float gap,
     k.det  = 0.45;
     // (Past the lobes' reach, or deep inside, nothing of the noise shows.)
     if (m < -kCv2VolLobeA || m > 1500.0) return k;
-    vec3  v  = (mo.xyz * 2.0 - 1.0) * (kCv2VolVMax * c.a.w);
-    vec3  pA = p - v * s, pB = p + v * (1.0 - s);
-    vec2  w  = vec2(1.0 - s, s) * inversesqrt((1.0 - s) * (1.0 - s) + s * s);   // (independent noises: their spread stays 1)
+    vec3  v  = (mo.xyz * 2.0 - 1.0) * (kCv2VolVMax * kCv2VolT);
+    float fA = c.n2.w, fB = fract(fA + 0.5);                                    // the two copies' ages, 0..1 of their life
+    vec3  pA = p - v * (fA - 0.5), pB = p - v * (fB - 0.5);
+    vec2  w  = 1.0 - abs(2.0 * vec2(fA, fB) - 1.0);
+    w *= inversesqrt(dot(w, w));                                                // (independent noises: their spread stays 1)
     vec3  oA = c.n2.xyz, oB = c.r2.yzw;
     // Turned off the tile's axes.
     const mat3 kT = mat3(0.8138, 0.4698, 0.3420, -0.5438, 0.8232, 0.1632, -0.2049, -0.3188, 0.9254);
     pA = kT * pA; pB = kT * pB;
+    // (Bent by a slow warp, half a billow: no rows of like cells.)
+    pA += 380.0 * sin(pA.yzx * (6.2832 / 3300.0) + 6.2832 * oA); pB += 380.0 * sin(pB.yzx * (6.2832 / 3300.0) + 6.2832 * oB);
     float lod = cv2Lod(fpM, kCv2VolLobe);
     float fpK = 1.0 - smoothstep(120.0, 500.0, fpM);
     if (fpK > 0.0) {

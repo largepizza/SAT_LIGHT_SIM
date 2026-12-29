@@ -35,6 +35,7 @@ constexpr double kRe = 6371000.0;   // (= common.glsl's R_EARTH as the storm cod
 constexpr uint32_t kCellsX = 5, kCellsY = 5, kCellsZ = 2, kCells = kCellsX * kCellsY * kCellsZ;
 constexpr uint32_t kNX = 192, kNZ = 96, kVX = 48, kVZ = 28;   // = bake.py NX, NZ, NQ, MZ
 constexpr uint32_t kL1Cells = 16;                             // 128 half frames
+constexpr double kNoiseLife = 240.0;                          // s, = kCv2VolT (cv2_stormvol.glsl)
 constexpr VkDeviceSize kStageBytes = 12ull << 20;             // copied a frame at most (three full frames)
 
 uint32_t mBytes(int l) { return (kNX >> l) * (kNX >> l) * (kNZ >> l); }
@@ -627,8 +628,11 @@ void SatelliteSim::stormVolCells()
                 // At the end of its recording what is left sinks into the clear; a cell that comes in by nearness grows out of it.
                 const float over = glm::smoothstep(0.85f, 1.0f, T.recT / std::max(R.life, 1.0f));
                 g.r2.x = 1000.0f * std::max(over, 1.0f - T.share) * T.across;
-                const uint32_t hA = hash32(T.seed ^ (0x9E37u * (uint32_t)k)), hB = hash32(T.seed ^ (0x9E37u * (uint32_t)(k + 1)));
-                g.n2 = glm::vec4(u01(hA), u01(hash32(hA + 1u)), u01(hash32(hA + 2u)), 0.0f);
+                // The noise's two copies: each has a place in the tile of its own per life.
+                const double nt = (double)T.recT / kNoiseLife + 1000.0 + u01(hash32(T.seed)), nb = nt + 0.5;
+                const uint32_t hA = hash32(T.seed ^ (0x9E37u * (uint32_t)(2 * (int)std::floor(nt)))),
+                               hB = hash32(T.seed ^ (0x9E37u * (uint32_t)(2 * (int)std::floor(nb) + 1)));
+                g.n2 = glm::vec4(u01(hA), u01(hash32(hA + 1u)), u01(hash32(hA + 2u)), (float)(nt - std::floor(nt)));
                 g.r2.y = u01(hB); g.r2.z = u01(hash32(hB + 1u)); g.r2.w = u01(hash32(hB + 2u));
             }
         }
@@ -692,5 +696,21 @@ nlohmann::json SatelliteSim::stormVolJson() const
     int cells = 0;
     for (const wx::Tower &T : stormTowers) cells += T.rec >= 0;
     j["cells"] = cells;
+    // The nearest cells: which storm, how far and where, which moment of the recording, how strong.
+    const double ph = cloudDriftPhase();
+    const glm::dvec3 o = glm::normalize(glm::dvec3(obsDir));
+    const glm::dvec3 e(o.x * std::cos(ph) - o.y * std::sin(ph), o.x * std::sin(ph) + o.y * std::cos(ph), o.z);
+    std::vector<std::pair<double, const wx::Tower *>> nr;
+    for (const wx::Tower &T : stormTowers) nr.push_back({std::acos(std::clamp(glm::dot(glm::normalize(T.dir), e), -1.0, 1.0)) * kRe / 1000.0, &T});
+    std::sort(nr.begin(), nr.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    const glm::dvec3 ea = glm::normalize(glm::cross(glm::dvec3(0, 0, 1), e)), no = glm::cross(e, ea);
+    for (size_t i = 0; i < std::min<size_t>(nr.size(), 24); ++i)
+    {
+        const wx::Tower &T = *nr[i].second;
+        const double az = std::atan2(glm::dot(glm::dvec3(T.dir), ea), glm::dot(glm::dvec3(T.dir), no)) * 57.29578;
+        j["near"].push_back({{"storm", std::to_string(T.stormId)}, {"kind", (int)T.kind}, {"km", std::round(nr[i].first * 10.0) / 10.0},
+                             {"az", std::round(az < 0 ? az + 360 : az)}, {"rec", T.rec}, {"min", std::round(T.recT / 6.0f) / 10.0f},
+                             {"age_min", std::round(T.age / 6.0f) / 10.0f}, {"strength", std::round(T.strength * 100.0f) / 100.0f}});
+    }
     return j;
 }

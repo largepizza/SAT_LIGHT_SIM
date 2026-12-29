@@ -94,7 +94,7 @@ struct CV2Cell {
     vec4 n;    // x the two keys' slots in the atlas (uint bits, cv2VolSlot: the last | the next << 16), y the trunk's radius (m),
                //   z the cumulus' share round it (0..1), w its strength
     vec4 r;    // the rain core: xy its place, z its radius, w its strength (0 none)
-    vec4 n2;   // xyz the last key's noise offset
+    vec4 n2;   // xyz the first noise copy's offset, w its age (0..1 of its life)
     vec4 r2;   // x metres taken off the margin (a storm at the end of its recording sinks away), yzw the next key's noise offset
 };
 

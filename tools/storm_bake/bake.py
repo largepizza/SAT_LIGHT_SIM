@@ -66,10 +66,27 @@ class Storm:
         return a.reshape(self.nz, self.ny, self.nx).astype(np.float32)
 
 
-def kept(sig, S):
+def fields(S, i):
+    """One source frame: the extinction (1/m), the ice's share of it, and what is cloud. `ex` (kg/m3, signed: the condensate inside,
+    less the vapour missing outside) places the edge between the cells where the simulation wrote it."""
+    qi = SIG_I * S.read("qi", i)
+    tot = SIG_W * S.read("qc", i) + qi
+    if S.has("ex"):
+        ex = S.read("ex", i) - THR / SIG_W
+        return tot, qi, ex > 0.0, ex / (np.abs(ex) + 2.0e-4)
+    return tot, qi, tot > THR, None
+
+
+def walls(S, z=None):
+    """Metres to the domain's nearest side wall (y, x): cloud there is cut by the domain."""
+    f = lambda n: np.minimum(np.arange(n) + 0.5, n - np.arange(n) - 0.5) * S.dx
+    return np.minimum(f(S.ny)[:, None], f(S.nx)[None, :])
+
+
+def kept(on, S):
     """The cells of the storm itself, without what is not: bits standing alone low down, and the skin of cloud a cold pool draws along the
     condensation level round the trunk (the app's own cumulus field stands there)."""
-    on = sig > THR
+    on = on.copy()
     if not on.any():
         return on
     z = (np.arange(S.nz) + 0.5) * S.dz
@@ -80,12 +97,15 @@ def kept(sig, S):
         on[:lo] &= keep
     lab, n = nd.label(on)
     if n > 1:
-        size = np.bincount(lab.ravel()); size[0] = 0
+        size = np.bincount(lab.ravel(), minlength=n + 1); size[0] = 0
+        wall = np.zeros(n + 1, bool)
+        wall[np.unique(lab[:, walls(S) < 2.0 * S.dx])] = True
         tops = np.zeros(n + 1, int)
         for k in range(S.nz):
             tops[np.unique(lab[k])] = k
         big = size.max()
         ok = (size >= 0.25 * big) | ((z[tops] > 5000.0) & (size >= 0.01 * big))
+        ok &= ~wall | (size == big)
         ok[0] = False
         on = ok[lab]
     return on
@@ -118,10 +138,12 @@ def scan(a):
     """Pass 1, one source frame: extents, the low trunk's centre, top, volume."""
     d, i, tmp = a
     S = Storm(d)
-    sig = SIG_W * S.read("qc", i) + SIG_I * S.read("qi", i)
-    on = kept(sig, S)
-    np.save(os.path.join(tmp, f"s{i:04d}.npy"), np.stack([np.packbits(sig > THR), np.packbits(on)]))
+    sig, _, raw, _ = fields(S, i)
+    on = kept(raw, S)
+    np.save(os.path.join(tmp, f"s{i:04d}.npy"), np.stack([np.packbits(raw), np.packbits(on)]))
     sig = soft(sig, on)
+    if S.has("ex"):
+        sig = np.where(on, np.maximum(sig, 2.0 * THR), 0.0)
     r = dict(i=i, t=S.t0 + i * S.dt, any=bool(on.any()))
     if not r["any"]:
         return r
@@ -194,18 +216,19 @@ def key_frame(a):
     """Pass 2, one key: the margin on its own box, the thinness, the maps (saved beside the work file)."""
     d, tmp, k, i, box, org = a
     S = Storm(d)
-    qc, qi = SIG_W * S.read("qc", i), SIG_I * S.read("qi", i)
+    tot, qi, raw, edge = fields(S, i)
     z, y, x = axes(box, NX, NZ)
     h = ((0.0, S.dz), (0.0, S.dx), (0.0, S.dx))
     dv = ((box[4] - box[3]) / NZ, 2 * box[2] / NX, 2 * box[2] / NX)
     # averaged first where the box's voxels are coarser than the source's
     f = [max(0.0, dv[0] / S.dz - 1.0) * 0.5, max(0.0, dv[1] / S.dx - 1.0) * 0.5, max(0.0, dv[2] / S.dx - 1.0) * 0.5]
-    tot = qc + qi
     share = kept_share(S, tmp, i)
-    tot = soft(tot, (tot > THR) & (share > 0.05))
+    on = raw & (share > 0.05)
+    tot = soft(tot, on)
     # The surface: a level set of the log of the extinction (its gradient does not depend on how dense the cloud is), smoothed by a
     # voxel's half so a cell-wide step does not terrace.
-    phi = np.clip(np.log(np.maximum(tot, THR * 0.05) / THR), -3.0, 3.0)
+    # (With `ex` the zero crossing between the cells is the simulation's own.)
+    phi = np.clip(np.log(np.maximum(tot, THR * 0.05) / THR), -3.0, 3.0) if edge is None else np.where(on | ~raw, edge, -1.0)
     if max(f) > 0.0:
         phi = nd.gaussian_filter(phi, f, mode="nearest")
         tot = nd.gaussian_filter(tot, f, mode="nearest"); qi = nd.gaussian_filter(qi, f, mode="nearest")
@@ -214,6 +237,8 @@ def key_frame(a):
     m = signed_distance(phi, dv)
     # (a piece on its way in or out grows from its middle or shrinks to it)
     m -= 1000.0 * (1.0 - np.clip((sample(share, z, y + org[1], x + org[0], h) - 0.05) / 0.85, 0.0, 1.0))
+    dw = np.minimum(np.minimum(x + org[0], S.nx * S.dx - x - org[0])[None, :], np.minimum(y + org[1], S.ny * S.dx - y - org[1])[:, None])
+    m = np.minimum(m, 0.7 * (dw - 1500.0)[None])                    # (the domain's wall cuts nothing square)
     z2, y2, x2 = axes(box, NX // 2, NZ // 2)
     t2 = sample(nd.gaussian_filter(tot, 1.0), z2, y2 + org[1], x2 + org[0], h)
     i2 = sample(nd.gaussian_filter(qi, 1.0), z2, y2 + org[1], x2 + org[0], h)
@@ -255,8 +280,9 @@ def at(vol, box, z, y, x):
 
 
 def motion(a):
-    """Pass 3, the interval k -> k + 1: the velocity field u for which A(x - u dt / 2) and B(x + u dt / 2) agree, on A's box at half
-    the margin's grid. Starts from the source's own wind where it has one, then coarse to fine (an optical flow on distances)."""
+    """Pass 3, the interval k -> k + 1: how the air moves, in the storm's own frame, on A's box at half the margin's grid: the
+    source's own wind where it has one, else the field u for which A(x - u dt / 2) and B(x + u dt / 2) agree (coarse to fine, an
+    optical flow on distances). It carries the billows' noise, not the shape."""
     d, tmp, k, boxA, boxB, dt, i, org, vel = a
     S = Storm(d)
     A = np.load(os.path.join(tmp, f"k{k:04d}.npz")); B = np.load(os.path.join(tmp, f"k{k + 1:04d}.npz"))
@@ -265,15 +291,18 @@ def motion(a):
     Z, Y, X = Z.astype(np.float32), Y.astype(np.float32), X.astype(np.float32)
     dv = [(boxA[4] - boxA[3]) / (NZ // 2), 2 * boxA[2] / (NX // 2), 2 * boxA[2] / (NX // 2)]
     U = np.zeros((3,) + Z.shape, np.float32)                       # w, v, u (axis order)
-    if S.has("u") and S.has("v") and S.has("w"):
+    air = S.has("u") and S.has("v") and S.has("w")
+    mv = S.j.get("move", [0.0, 0.0])                               # (the source's box moves with the storm, its winds are over the ground)
+    if air:
         h = ((0.0, S.dz), (0.0, S.dx), (0.0, S.dx))
         for c, f in enumerate(("w", "v", "u")):
             q = nd.gaussian_filter(S.read(f, i), 1.0)
-            U[c] = sample(q, z, y + org[1], x + org[0], h) - (0.0, vel[1], vel[0])[c]
+            U[c] = sample(q, z, y + org[1], x + org[0], h) - (0.0, vel[1] + mv[1], vel[0] + mv[0])[c]
+        np.clip(U, -V_MAX, V_MAX, out=U)
     mA, mB = A["m"].astype(np.float32), B["m"].astype(np.float32)
     lim = 25.0
     e0 = e1 = 0.0
-    for lev, (sg, it) in enumerate(((6.0, 6), (3.0, 8), (1.5, 8))):
+    for lev, (sg, it) in enumerate(() if air else ((6.0, 6), (3.0, 8), (1.5, 8))):
         a_ = nd.gaussian_filter(mA, sg * 0.7) if sg > 2 else mA
         b_ = nd.gaussian_filter(mB, sg * 0.7) if sg > 2 else mB
         for n in range(it):
@@ -424,7 +453,7 @@ def cmd_bake(o):
         for k, e0, e1 in ex.map(motion, [(o.storm, tmp, k, keys[k]["box"], keys[k + 1]["box"], keys[k + 1]["t"] - keys[k]["t"], keys[k]["i"],
                                           keys[k]["org"], (vx, vy)) for k in range(n - 1)]):
             e.append((e0, e1))
-        print(f"  motion {time.time() - t0:.0f} s; mismatch at the surface half way: {np.mean([a for a, _ in e]):.0f} -> {np.mean([b for _, b in e]):.0f} m rms")
+        print(f"  motion {time.time() - t0:.0f} s; the two keys carried to the middle differ {np.mean([b for _, b in e]):.0f} m rms at the surface")
         blobs, table, off = [], [], 0
         for k, bl in ex.map(pack_key, [(tmp, k, k == n - 1) for k in range(n)]):
             table.append([[off + sum(map(len, bl[:q])), len(bl[q])] for q in range(6)])
