@@ -2163,6 +2163,36 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   ~58 % direct light) is unchanged.
   Still a colour x a brightness: the moonlit night sky (`skyNgt`), the ground bounce, the beams' ambient, fog and dust, the far
   layer (cv2_far_lit.glsl), the sea's and the mirrors' clouds (cloud_v2_searefl.comp, cloud_refl.comp).
+- **The light on a storm's shaded flank (2026-12-29, c05 part B; cloud_v2_march.comp `cv2FaceOpen`, `faceOut`, `CV2_FACE_SKY`;
+  setting `clouds_v2.storm_flank_folds` 0 / 1, default 0, slot 636).** The ambient lets the sky reach a sample down through the
+  cloud over it alone (`ambVis`), up to 10 km of it in a storm, and the bounce dies with height squared: a trunk was as dark and
+  blue as the sea or haze behind it. A wall sees half the sky sideways, and the ground. Path traced
+  (tools/cloud_tower_reference.py: a 10 km cylinder, with and without an anvil), a shaded flank has ~40 % of its lit side's light,
+  nearly all sky and ground: the Sun through the tower gives 1-10 %, so letting more of it through is wrong. The march's terms give
+  0.17 of the traced light there (knockouts in the app: sky above 43 %, light from below 54 %, bounce 2 %, Sun ~0).
+  So sky, lower hemisphere and Sun-lit ground also enter through the face the eye looks at: `CV2_FACE_SKY` x the diffuse
+  transmission 1 / (1 + 0.11 tau) of the depth from the eye x the half sphere's share above / below the horizon, taken where it
+  is more than the old term; nothing with the eye inside the cloud. The sky's part is cut where an anvil stands out over the
+  face (its reach from the map's cloud above the face's height, `cv2VtUpH` 3 and 11 km toward the eye, once per ray); the
+  ground's is not (path traced: an anvil overhead takes none of it). A lobe's underside (cloud 250 m up, `sigUp`) takes x 0.75 of
+  the sky (a lumpy tower, traced: 0.8 - 0.9).
+  WHERE: a storm object's cloud (its share of the low field, `gCv2StormShare`, 7 bits of the walk's sample), and any cloud deeper than
+  3.5-7 km (`kFaceDeep`). By depth alone the trunk had hard dark patches: a recorded column's top is its own turret's.
+  HOW STRONG: 0.75, a third of the traced smooth tower's level (2.2). Shaded trunk / lit side in linear cloud radiance, three storm
+  views: 0.11-0.13 before, 0.17-0.20 now; 2.2 made the flank as bright as the lit folds, and from 1.1 up it reads as one flat
+  sheet, because the light enters without regard to the lobes. `storm_flank_folds` 1 = 1.5 x (1 - 0.6 x the cloud 0.5 km out toward the
+  eye and up, from the clipmap, one read per 150 m of the ray while it still shows; its mean 0.76 beyond the clipmap): 0.20-0.29,
+  folds visible in the shade; nothing gained beyond the clipmap (a storm ~55 km away stays smooth).
+  COST, 4 interleaved pairs, no compiler running: the default -0.02 ms in a view without a storm (issue_20261104_230832 shot 1), -0.13 ms at a
+  storm's place with storm_model 0, both ~0 (pairs spread over 0.2 and 0.7 ms), so it has no skip for rays without storm cloud: one was tried, same
+  image, no gain. Near a storm the light alone was +0.03 ms (5 pairs, at 2.2). With the folds +0.37 ms in the view WITHOUT a storm (3 pairs),
+  where they change nothing: their clipmap read takes the shading pass from 128 to 237 registers (every variant with it, runs 3 and 4). Near a storm unresolved, -0.09 ms over 3 pairs (+0.53 with a read per
+  sample). Hence the switch is bit 3 (8) of specialization constant 4 (`cloudSpecWanted`; the low 3 bits are the storm model): at 0
+  the folds' code is not in the pipeline, and walk / light / shade are at 128 registers. OPEN: the folds within 128 (the read in the walk, kept with the sample). Ordinary cloud: 0.00-0.04 levels against the old shaders in the same settled view.
+  RELIEF: std / mean inside the shade is lower than before (N40 0.108 -> 0.064, folds 0.090), as the mean rose; against the lit side the
+  lumps keep about their size, with the folds they are larger. Traced for a lumpy tower: 0.075.
+  OPEN: smaller cloud lacks the same light (a 4.5 km congestus has 0.28 of the traced, 1.6 km 0.45); `kFaceDeep` 1500-4000 gives the
+  congestus 0.91 in the trace, but changed <= 1 % of the pixels in the app's views. The mirrors' and the sea's clouds keep the old terms.
 - **The droplet phase (2026-11-04, branch qa/20261104/cloud-phase; `cv2Micro*` + `cv2DiffuseField`, cloud_v2_march.comp;
   `cv2.micro`; the user: "water droplets have a very peaky phase ... it changes with droplet size ... the phase isotropizes
   the deeper light travels ... clouds are really bright in their cores").** Water and ice cloud with a light march (not the

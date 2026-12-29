@@ -1336,6 +1336,7 @@ uint gCv2LayHit = 0u;
 CV2Field cv2Field(CV2Pos q, float detailAmt, float fpM)
 {
     uint lm = gCv2LayMask;
+    gCv2StormShare = 0.0;   // (a read that skips the low cloud)
     gCv2FlowSet = false;
     gCv2FlowD   = cv2FlowDisp(cv2Drift(q.dirE), vec3(0.0));
     gCv2FlowSet = true;
