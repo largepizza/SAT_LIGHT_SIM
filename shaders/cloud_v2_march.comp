@@ -268,6 +268,11 @@ const float kCv2MoonMieCap = 40.0;   // the Mie table's 8 P past ~3 deg; see the
 // position among dark ones is the firefly, a veil lit at every position keeps its peak. Elsewhere -- past the cone, by
 // the Moon, where no read lies within the pixels (cloud within a few km), without the droplet phase -- no
 // position is kept and the sample's light is computed as before, operation for operation.
+//   NO CIRCLE ROUND THE SUN (2026-12-28, issue_20261228_211856, cluster c02: a sharp-edged disc 5 deg round the Sun, drawn
+// over the clouds). A position is of the step only as far as the step goes: gFwReach ends at the view step's length too.
+// In cloud a few to tens of km away the reads (6 x 167 m) ran past the step (at most ~1.2% of the distance) into the cloud
+// BEHIND it, whose sunward side is lit and which this sample hides: the mean lit the whole cone from there. And the mean is
+// blended into the sample's own light from kCv2FwdCosIn (3.5 deg) out to the cone's edge, where none of it is left.
 #ifndef CV2_FWD_LINE
 #define CV2_FWD_LINE 1
 #endif
@@ -278,6 +283,7 @@ const float kCv2MoonMieCap = 40.0;   // the Mie table's 8 P past ~3 deg; see the
 #define CV2_FWD_RISE 8.0
 #endif
 const float kCv2FwdCos = 0.9962;   // 5 deg: the droplet phase is ~11-30 there (4-30 um), 400-1300 at 1.2 deg
+const float kCv2FwdCosIn = 0.99813;   // 3.5 deg: inside, the mean alone
 const float kCv2FwdPix = 4.0;
 #if CV2_FWD_LINE
 float gFwReach = -1.0, gFwStepW = 0.0;   // in: how far along the light a read is still on the view ray (m; < 0: off), the view step (m)
@@ -805,8 +811,9 @@ vec3 cv2DropletPhase(float cosK, float reff, float ice, float cap)
 
 #if CV2_FWD_LINE && (CV2_STAGE == 0 || CV2_STAGE == 2)
 // THE FORWARD PEAK ALONG THE SUN'S LINE: the Poisson weights of the orders 0..3, averaged over the sample (its optical depth
-// toward the Sun od, over its own step tS) and the light march's reads on the view ray (gFwE / gFwO, gFwM > 0).
-vec4 cv2FwdOrders(float od, float tS, float pMg)
+// toward the Sun od, over its own step tS) and the light march's reads on the view ray (gFwE / gFwO, gFwM > 0),
+// blended into the sample's own (e^-od, ...) towards the cone's edge (cosK: the cosine to the Sun).
+vec4 cv2FwdOrders(float od, float tS, float pMg, float cosK)
 {
     // In units of this step's opacity rS (the sample's weight in the ray holds it): the sample is e0,
     // the reads gFwE. c0: CV2_FWD_LONE of phase in those units; mR / nP: the positions' lit share x c0.
@@ -822,7 +829,8 @@ vec4 cv2FwdOrders(float od, float tS, float pMg)
         float oj = gFwO[j];
         qS += min(gFwE[j], lim) * vec4(1.0, oj, 0.5 * oj * oj, oj * oj * oj * (1.0 / 6.0));
     }
-    return qS / (nP * rS);
+    return mix(exp(-od) * vec4(1.0, od, 0.5 * od * od, od * od * od * (1.0 / 6.0)), qS / (nP * rS),
+               smoothstep(kCv2FwdCos, kCv2FwdCosIn, cosK));
 }
 #endif
 
@@ -1191,6 +1199,7 @@ void main()
         gFwReach = (!moonIsKey && cosSun > kCv2FwdCos && cv2.micro.x > 0.0 && cv2.ms.x > 0.5)
                  ? kCv2FwdPix * fp / max(sqrt(max(1.0 - cosSun * cosSun, 0.0)), 1e-4) : -1.0;
         gFwStepW = s.tS / max(f.sigma, 1e-9);
+        gFwReach = min(gFwReach, gFwStepW);   // (past the step's end is the cloud behind it)
 #endif
         float odL, sigUp, odB, odBk;
         lightAmbOD(rel, keyDir, up, eyeH, enuToEcef, nL, lSeg0, cv2LightJitter(pix, visit),
@@ -1199,7 +1208,7 @@ void main()
         vec4  qP = vec4(0.0);
 #if CV2_FWD_LINE
         if (gFwM > 0 && cv2KeyOD(f, odL, false, p.h, dot(up, keyDir)) == odL)
-            qP = cv2FwdOrders(odL, s.tS, cv2DropletPhase(cosSun, cv2MicroReff(f.hf, f.topH, p.h), cv2MicroIce(p.h), 1e9).g);
+            qP = cv2FwdOrders(odL, s.tS, cv2DropletPhase(cosSun, cv2MicroReff(f.hf, f.topH, p.h), cv2MicroIce(p.h), 1e9).g, cosSun);
 #endif
         rData[eO + 2u] = packHalf2x16(vec2(min(odL, 65000.0), sigUp * 1024.0));
         rData[eO + 3u] = packHalf2x16(vec2(min(odB, 65000.0), min(odBk, 65000.0)));
@@ -1871,11 +1880,13 @@ void main()
             bool deepL = T < cv2.hurrperf.x && lOdL >= 0.0 && !rainL && !faint;
 #if CV2_FWD_LINE
             // THE FORWARD PEAK ALONG THE SUN'S LINE (lightAmbOD's head): a light read at distance s along the light is
-            // s sin(angle to the Sun) off the view ray; within kCv2FwdPix pixels of it, it is a position of this step.
+            // s sin(angle to the Sun) off the view ray; within kCv2FwdPix pixels of it, and
+            // within the step's length, it is a position of this step.
             gFwM     = 0;
             gFwReach = (!moonIsKey && cosK > kCv2FwdCos && cv2.micro.x > 0.0 && cv2.ms.x > 0.5)
                      ? kCv2FwdPix * fp / max(sqrt(max(1.0 - cosK * cosK, 0.0)), 1e-4) : -1.0;
             gFwStepW = bS[bj] / max(f.sigma, 1e-9);
+            gFwReach = min(gFwReach, gFwStepW);   // (past the step's end is the cloud behind it)
 #endif
             if (!skipL)
                 lightAmbOD(rel, keyDir, up, eyeH, enuToEcef, nL, lSeg0,
@@ -1955,7 +1966,7 @@ void main()
 #if CV2_STAGE == 3
                     if (qPl.x > 0.0 && !deepL) { qP = qPl; eKey = qP.x; }
 #elif CV2_FWD_LINE
-                    if (gFwM > 0 && !skipL && od == odL) { qP = cv2FwdOrders(od, bS[bj], pM.g); eKey = qP.x; }
+                    if (gFwM > 0 && !skipL && od == odL) { qP = cv2FwdOrders(od, bS[bj], pM.g, cosK); eKey = qP.x; }
 #endif
                     msK = skipL ? 0.0 : cv2.micro.w * tCh / (tCh + 2.0) * cv2DiffuseField(od, odBk, hVs, cosK, sh.z, 0.0)
                                         + min(cv2MicroOrdersQ(qP, cosK, sh), cap);

@@ -3295,6 +3295,23 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     with a cap of 20 on the mean: 2.51 / 97.4 / 207 (the band); the brightest position limited to 20 + 3 x the
     others' mean: 2.80 / 95.6 / 236; a limit rising with the square of the lit share: 2.85 / 99.5 / 235; rise 30
     instead of 8: 2.91 / 105.0 / 235.
+  - **A position ends with the step, and the mean fades out at the cone's edge (2026-12-28, issue_20261228_211856,
+    cluster c02).** `gFwReach` is the smaller of the 4 pixels and the view step's own length, and `cv2FwdOrders` blends the
+    mean into the sample's own weights between 3.5 deg (`kCv2FwdCosIn`: the mean alone) and 5 deg (`kCv2FwdCos`: none of
+    it). With the pixels as the only limit a sunset drew a sharp-edged disc of 5 deg radius over the clouds. A step is at
+    most ~1.2% of the distance (from `march.z` up), so in cloud a few to tens of km away the reads (6 x 167 m) ran past
+    it into the cloud behind, whose sunward side is lit and which the sample hides: the mean brightened everything in the
+    cone, by up to 60 levels at its edge. At the zoomed view above (300+ km, a 3.6-km step) every read is inside the step
+    and nothing changed. The limit is what keeps the light right, the blend takes the seam that is left: at the report's
+    shot 1 the median step across 5 deg, measured against `CV2_FWD_LINE 0`, is 7.4 levels before, 1.5 with the limit
+    alone, 0.65 with the blend alone (which leaves the false light inside the cone: +13% at 2-3 deg), 0.26 with both.
+    Measured on the shipped SPVs (RTX 3070 Ti, 1920x1009, time paused, 200 frames after each reload; old -> new; `radial.py`
+    in `qa/waves/20261228/evidence/20261228_211856`). Median step at shot 1: 10.7 -> 0.42 levels (the scene's own: 0.20);
+    largest 4-deg sector of the step against the mean switched off, shots 1 / 2 / 3 / 5: 64 / 42 / 46 / 65 -> 11 / 6 / 3 / 7
+    (two captures of one shader: up to 23). Shot 4 looks at cloud too dark there to show it (1.4 -> 1.2). The stipple of
+    192512 shot 3 stays away: high-pass sd 2.8-3.5 -> 2.5-3.7 (3.9-4.0 with the mean off), region mean 120.3 -> 120.4, band
+    230.0 -> 229.9; shot 2: 5.9 -> 5.9. Light pass 1.31 -> 1.34 / 1.09 -> 1.10 / 0.35 -> 0.34 ms (shots 1 and 5, 192512
+    shot 3; 5 interleaved reps); 128 registers in each stage, 255 in the one shader, before and after.
   - **Open.** What is left at shot 3 is the same one-point-per-step sampling acting on the diffuse light (changing
     part ~1.2-1.3 with the peak capped away) and the scene's detail. The band reads ~5% less bright (its phase is
     limited at 180). The still view's deposit limit is why no amount of accumulation converges on such a pixel: a
