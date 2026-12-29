@@ -433,7 +433,7 @@ def sky_colour_rows(nth, row, rows):
         got, exp = m[b] / m[1], sc1["eye_city_lamp_rgb"][b] / sc1["eye_city_lamp_rgb"][1]
         row("sky colour: real lamps, eye's ground lamps' mean %s in Phoenix vs direct mix" % pair, got, exp, (got / exp - 1.0) * 100.0, LAMP_MEAN_TOL, "%")
     for b, band in enumerate("RGB"):
-        lb = lum_of(st1, sta1, b)
+        lb = lum_of(st1, sta1, b, st1["exposure_s"])   # ("sensor use" set its own time)
         exp = sum(v * ss.band_factor(ss.term_spec(t, led, cool, 1.0), band, True) for t, v in terms_c.items())
         row("sky colour: real lamps, Phoenix zenith, colour lens %s" % band, lb, exp, (lb / exp - 1.0) * 100.0, BAND_TOL, "%")
     # 7e: the scene render in Phoenix: its zenith's band ratios against the model's
