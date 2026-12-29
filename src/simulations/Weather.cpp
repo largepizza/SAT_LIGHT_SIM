@@ -1196,10 +1196,13 @@ void Catalog::cellsAt(double t, const std::vector<const Storm *> &storms, const 
             continue;
         }
         // One recording of the whole cluster, where there is one. A storm that lives longer than it (hours at a long "Storm
-        // life") starts it again upwind as the last trunk dies, under what is left of its anvil.
+        // life") starts it again upwind as the last trunk dies, under what is left of its anvil. A supercell plays the same while the
+        // library holds none of its own kind: the cluster has the wide shield.
         bool own = false;
         const TowerSpec &t0 = S->towers[0];
-        if (S->kind == StormKind::Multicell) {
+        bool cluster = S->kind == StormKind::Multicell;
+        if (S->kind == StormKind::Supercell) { pickRecording(r, RecClass::Supercell, t0.seed, &own); cluster = !own; }
+        if (cluster) {
             const int k = pickRecording(r, RecClass::Multicell, t0.seed, &own);
             if (own) {
                 double end = 0.0;
@@ -1275,7 +1278,7 @@ void Catalog::cycloneCellsAt(double t, const CellRules &r, std::vector<Tower> &t
         T.recT = (float)((x - std::floor(x)) * (double)r.recs[k0].life);
         T.recRate = (float)((double)r.recs[k0].life / per);
         T.across = (float)(0.7 + 0.25 * u53(h));
-        T.up = (float)(0.96 + 0.08 * u53(mix64(h ^ 1)));
+        T.up = (float)(1.08 + 0.08 * u53(mix64(h ^ 1)));   // (its highest top over the tropopause's height; the shield's lies 400-900 m over that)
         T.mirror = (h & 1u) != 0u;
         T.share = 1.0f;
     }
