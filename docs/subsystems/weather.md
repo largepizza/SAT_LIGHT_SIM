@@ -1272,7 +1272,8 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   `bake.py bake <storm dir> --out x.stm` (exchange format in the folder's storm.json + qc / qi / qr / u / v / w `.f16`), then
   `bake.py pack a.stm b.stm --out assets/storms/storms.slib`; `info` prints sizes, `check` the error between keys, `synth` a test storm.
   A frame: margin 192 x 192 x 96 R8 (curve m / (|m| + 600), -1000..+1000 m), motion 48 x 48 x 52 RGBA8 (+-32 m/s: 24 slices of the
-  SHAPE's motion with a = how thin and icy, 24 of the AIR's, 4 of top and base maps), each at three levels; delta + zlib. Each frame has
+  SHAPE's motion with a = how thin and icy, 24 of the AIR's, 4 of top and base maps), each at three levels; delta + zlib (`deflate`: runs alone are
+  12 % shorter than the usual search; `pack --far 4` also rounds the codes beyond 360 m from the surface, 8 % more). Each frame has
   its own box, so a young tower has 40-m voxels and an old anvil 130-170 m. shear250 (one ordinary cell, 119 min): 97 keys, 43 MB,
   7 min to bake; multi250 (153 min): 128 keys, 67 MB, 12 min. `pack` also writes each frame's trunk (`low`: middle and radius of the cloud
   up to 2 km over the base) and the vigour that follows from it; the file's `rlow` holds the low anvil too (up to 65 km) and is only a bound.
@@ -1286,7 +1287,7 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   `--rim M` thins an anvil that ran into the simulation's walls; `--fine DIR` takes the surface from a finer run of the same storm.
   `bake.py sides` finds straight sides: cloud in the outermost cells of a key's box, or a flat wall square to it (1 km high, 3 km and 8
   voxels wide, within 40 m of a plane). `bake` ends with it and `pack` starts with it; both exit 1.
-- **Key spacing**: 60 s until 5 min after the last updraft over 5 m/s, then 180 s (cell250_dense, rms at the surface between keys: 30 s
+- **Key spacing**: 60 s until 5 min after the last updraft over 5 m/s, then 180 s; `--dt-grow 90` for the big groups and the second ordinary storm, for the file's size (cell250_dense, rms at the surface between keys: 30 s
   17 m, 60 s 48 m, 90 s 66 m, 120 s 104 m). The shape is moved by a motion FITTED to the two margins, never by the air's: a turret's cap
   climbs at half its air's speed. `CV2_VOL_STILL` (a define) blends the two margins in place, one read a cell cheaper.
 - **Atlas**: 960 x 960 x 192 R8 + 240 x 240 x 104 RGBA8, about 200 MB, 50 cells: every frame's quarter level always resident (64 a cell), 16
@@ -1308,6 +1309,9 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   surface's normal) by 150-300 m, more on rising air and the upwind flank, few on thin ice. The noise rides the AIR's motion in two
   copies of 120 s each, half a life apart and faded out where they restart: over 240 s the shear of a rising flank drew it into strands. Old ice
   has fibres instead, a fan from upwind of the trunk: a faint relief that only stands out, so it never cuts through a thin sheet.
+  Thin ice keeps two thirds of its lobes on the rim and underside of the anvil and 15 % on its top: with 15 % everywhere the rim was porcelain.
+  The FORMULA shield (lines, cyclones) has fibres that cut: where it is solid (`sg.cap` over 0.3 .. 0.6) they no longer open it
+  (`cv2AnvilFibre`'s `open`), or from below they are dark slits.
 - **Fewer reads**: the walk reads the nearer key first and the other one only within 950 m of the surface; the light pass's steps past its
   second read no billows (`CV2_VOL_CRUDE`).
 - **Paused time**: which storms are drawn from recordings depends on where the eye is (`CellRules::farM`), so `updateStorms` makes the list
@@ -1315,7 +1319,9 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   storm that comes into sight grown, or whose volume arrives in finer voxels at the same moment, sets `stormVolMoved_`, and the clipmap is
   off until 24 frames after the last such change, then starts a new epoch (`fillCloudsV2Params`).
 - **Hurricanes** (`cv2HighSigma`): the shield swells by up to 900 m over each tower under it (`gCv2VolLift`), and is not cut away round a
-  tower as a cirrus sheet is. From orbit the far layer alone draws the shield; the march draws only the towers.
+  tower as a cirrus sheet is. A cyclone's cells carry a negative `CV2Cell.a.w` (the shader reads its size, the sign says "tropical",
+  `gCv2VolCap`): their recording's top stands 4 to 13 % over the shield (`cycloneCellsAt`), so the caps break through it. From orbit the
+  far layer alone draws the shield and leaves these caps out of its keep-clear mask: with it each cap was a pale square patch.
 - **The base** (`cv2VolSpan`): a storm stands on the condensation level of the country it is in, `cv2BaseShift`'s for a convective cloud,
   once for the whole storm (sea and day on the CPU, `CV2Cell.l.w`; how dry the country is from the map at the storm's axis, `z.z`):
   sample by sample it would step at a coast, and on the cumulonimbus type's fixed base the cumulus field's own cut it flat 1.7 km up.
