@@ -147,6 +147,34 @@ vec3 skyRadiance(vec3 p, vec3 d, vec3 sd, vec3 BR, float BM, out float gndT, out
     return L;
 }
 
+// Passes 4 and 5 (2026-12-29): the sky by direction, as it is and as a cloud's scattering blurs it (cv2_sunlut.glsl).
+vec3 skyDirVec(float yRow, float phi)          // the direction of a row (texel units) at an azimuth from the Sun
+{
+    float s = clamp(yRow / (kCv2SunLutH - 1.0), 0.0, 1.0) * 2.0 - 1.0, z = s * abs(s);
+    return vec3(sqrt(max(1.0 - z * z, 0.0)) * vec2(cos(phi), sin(phi)), z);
+}
+vec3 skyRawAt(float x, vec3 d)
+{
+    float a = acos(clamp(d.x / max(length(d.xy), 1e-6), -1.0, 1.0)) * (float(kCv2SkyRawN - 1) / 3.14159265);
+    float a0 = min(floor(a), float(kCv2SkyRawN - 2)), y = cv2SkyDirY(d.z);
+    return mix(textureLod(cv2SunLutTex, vec3(x, y, float(kCv2SkyRaw) + a0), 0.0).rgb,
+               textureLod(cv2SunLutTex, vec3(x, y, float(kCv2SkyRaw) + a0 + 1.0), 0.0).rgb, a - a0);
+}
+// The raw sky's mean about d, weighted by HG(g): 8 x 12 directions drawn from the phase itself.
+vec3 skyBlur(float x, vec3 d, float g)
+{
+    vec3 a = abs(d.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+    vec3 t1 = normalize(cross(d, a)), t2 = cross(d, t1), sum = vec3(0.0);
+    [[dont_unroll]] for (int i = 0; i < 96; ++i) {
+        float u = (float(i >> 3) + 0.5) / 12.0;
+        float s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u);
+        float c = clamp((1.0 + g * g - s * s) / (2.0 * g), -1.0, 1.0), r = sqrt(max(1.0 - c * c, 0.0));
+        float p = 6.2831853 * (float(i & 7) + 0.6180340 * float(i >> 3)) / 8.0;
+        sum += skyRawAt(x, d * c + (t1 * cos(p) + t2 * sin(p)) * r);
+    }
+    return sum / 96.0;
+}
+
 void main()
 {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
@@ -265,6 +293,33 @@ void main()
     // subnormal in these half-float layers and in the half-float cloud targets: steps of 6e-8 drew it as green / magenta
     // contours (issue 20261212_174412). Psi (layer 4, a log) is not scaled: the sky pass's air is x G on its own.
     const float lutK = (cloud.cityGlowTint.w > 0.0) ? cloud.cityGlowTint.w : 1.0;
+    if (pass == 4u) {
+        // The ground: lit by the sky (as pass 3) and, here, by the Sun (radiance x 4 pi = 4 albedo E): a thin cloud seen
+        // from above passes the lit ground's light on, not the air's alone.
+        vec3 q = vec3(0.0, 0.0, R_EARTH + kCv2SkyDirH);
+        [[dont_unroll]] for (int a = 0; a < kCv2SkyRawN; ++a) {
+            float gT; vec3 gP;
+            vec3  d = skyDirVec(float(px.y), 3.14159265 * float(a) / float(kCv2SkyRawN - 1));
+            vec3  L = skyRadiance(q, d, sd, BETA_R, BETA_M, gT, gP) * lutK;
+            if (gT > 0.0) {
+                vec3 gN = normalize(gP);
+                L += gT * albedo * (textureLod(cv2SunLutTex, vec3(cv2SunLutUV(dot(gN, sd), 0.0), 2.0), 0.0).rgb
+                                    + 4.0 * lutK * max(dot(gN, sd), 0.0) * sunAt(gP + gN, sd, BETA_R, BETA_M));
+            }
+            imageStore(sunLutOut, ivec3(px, kCv2SkyRaw + a), vec4(L, 1.0));
+        }
+        return;
+    }
+    if (pass == 5u) {
+        float x = (float(px.x) + 0.5) / kCv2SunLutW;
+        [[dont_unroll]] for (int a = 0; a < kCv2SkyNarN; ++a)
+            imageStore(sunLutOut, ivec3(px, kCv2SkyNar + a),
+                       vec4(skyBlur(x, skyDirVec(float(px.y), 3.14159265 * float(a) / float(kCv2SkyNarN - 1)), kCv2SkyGNar), 1.0));
+        [[dont_unroll]] for (int a = 0; a < kCv2SkyWidN; ++a)
+            imageStore(sunLutOut, ivec3(px, kCv2SkyWid + a),
+                       vec4(skyBlur(x, skyDirVec(float(px.y), 3.14159265 * float(a) / float(kCv2SkyWidN - 1)), kCv2SkyGWid), 1.0));
+        return;
+    }
     if (pass == 2u) {
         // The key light's own Rayleigh (cv2.atmo.x x physical), the sky's with the sky's gain: as the march had them.
         vec3 sun = sunColorAt(p, sd, BETA_R_BASE * cv2.atmo.x, BETA_M);

@@ -32,12 +32,16 @@ const char *skyTermName(int term);
 struct LampMix
 {
     double led = 0.7, cool = 0.3;
+    double real = 0.0; // "City lamp colour" (clouds.city_lamp_colour): 0 = kCityLedShare's blend, 1 = the lamps 2040 will have
 };
 // The 2040 LED share (2026-12-12, issue_20261212_224459, terrain.md "City lamp colours"): every city light's LED share of
 // the light is this x the place's (LampMix::led, the regional styles'), the rest high-pressure sodium. The one blend the
-// eye's lamps, sprites, dome and lit clouds and photo mode's lamps all take (cityLampShares; city_lamps.glsl
+// eye's lamps, sprites, dome and lit clouds and photo mode's lamps all take at LampMix::real = 0 (cityLampShares; city_lamps.glsl
 // kCityLedShare holds the same number, sky_spectra.py reads it from there). 1 = the styles' own share.
 inline constexpr double kCityLedShare = 0.8;
+// At LampMix::real = 1: of the lamps the style still has as sodium this share is left, the rest are LEDs (city_lamps.glsl
+// kCityOldLamps, cityLedShare); in between, a line.
+inline constexpr double kCityOldLamps = 0.2;
 // The mix at a place: sat_sky.frag cityStyleWeights' nine regional styles (kCsLamp x: the LED offset, y: the cool
 // share) at the regional mean (density 0.5, the per-district noise at its mean 0.5): led = 0.725 + offset.
 LampMix lampMixAt(double latDeg, double lonDeg);

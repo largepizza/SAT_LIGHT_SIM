@@ -22,6 +22,7 @@ layout(set = 0, binding = 1) readonly buffer SatVisibleBuf { SatVisible satellit
 #define GLARE_GRID_BINDING 1
 #include "glare.glsl"
 #include "cloud_occlusion.glsl"
+#include "mesh_hide.glsl"
 
 layout(set = 0, binding = 5) uniform sampler2D cloudTargetA;
 layout(set = 0, binding = 6) uniform sampler2D cloudTargetB;
@@ -73,6 +74,9 @@ void main()
     float tanHalfFov = tan(gpc.fovYRad * 0.5);
     vec2  ndc = vec2(cam.x / (-cam.z) / (tanHalfFov * gpc.aspect), -cam.y / (-cam.z) / tanHalfFov);
     if (any(greaterThan(abs(ndc), vec2(1.3)))) { cull(); return; }
+
+    // A light on the ground (glareFlare -1) behind a model; a satellite's own model stands before its centre.
+    if (sat.glareFlare < -0.5 && behindMesh(ndc * 0.5 + 0.5, kGroundLightNear * sat.rangeM)) { cull(); return; }
 
     float radius = gpc.sizePx * (0.6 + s) * glareNearScale(sat.rangeM); // a near source glares wider
     gl_Position  = vec4(ndc, 0.5, 1.0);

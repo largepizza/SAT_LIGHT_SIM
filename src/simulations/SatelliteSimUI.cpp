@@ -747,8 +747,8 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     // ... and the scene renders an exposure waits for (SatelliteSimPhotoSceneHook.cpp). After the window's tick: an
     // exposure's start turns the viewfinder on, the window may turn it off again, and the render's hold reads it.
     if (ctx_) photoScenePoll(*ctx_);
-    // clouds_v2.storm_unified is a specialization constant of the cloud pipelines: rebuild them when it changes.
-    if (ctx_ && cv2ResolvePipeline && (cv2StormUnified > 0.5f ? 1u : 0u) != cv2StormSpecBuilt)
+    // clouds_v2.storm_unified / storm_model / storm_flank_folds are a specialization constant of the cloud pipelines: rebuild them when it changes.
+    if (ctx_ && cv2ResolvePipeline && cloudSpecWanted() != cv2StormSpecBuilt)
     {
         std::string st;
         const std::string err = reloadCloudsV2Shaders(*ctx_, cv2LastSpv[0], st, 0, 0, cv2LastSpv[1], cv2LastSpv[2], cv2LastSpv[3], cv2LastSpv[4], cv2LastSpv[5]);
@@ -2642,7 +2642,7 @@ void SatelliteSim::updateViewerView(const UIInput &inp, UIRenderer &ui)
     };
     const bool overImg = (infoChrome.open && overBox(Clay_GetElementData(CLAY_ID("ViewerImageMini")))) ||
                          (viewerChrome.open && overBox(Clay_GetElementData(CLAY_ID("ViewerImagePop")))) ||
-                         (msChrome.open && msTab == 4 && overBox(Clay_GetElementData(CLAY_ID("MitLabViewer"))));
+                         (msChrome.open && msTab == 4 && overMsList(inp) && overBox(Clay_GetElementData(CLAY_ID("MitLabViewer"))));
     if (phone::active()) // (the info window's render never scrolls: any finger on it turns it; the lab's sits in a list)
     {
         if (infoChrome.open) ui.touchZone(UIRenderer::TouchZone::Press, Clay_GetElementData(CLAY_ID("ViewerImageMini")));
@@ -2909,8 +2909,15 @@ void SatelliteSim::infoExplodeNow(int sat, uint8_t kind)
     kUiMsg[0] = '\0';
     kesslerBreakupFromUi(sat, kind); // writes kUiMsg: "<what>: <satellite>" or "Not now: <why>"
     const bool failed = !kUiMsg[0] || strncmp(kUiMsg, "Not now", 7) == 0 || strncmp(kUiMsg, "No ", 3) == 0;
-    snprintf(screenshotToastText, sizeof(screenshotToastText), "%s", kUiMsg[0] ? kUiMsg : "Breakup refused");
-    screenshotToastTimer = failed ? 5.0f : 3.0f;
+    // The world is a pure function of the time: with the clock in reverse the next frame lies before the breakup and
+    // the satellite was whole again (2026-12-28, issue_20261221_194700). So the clock turns forward, at the same speed.
+    // Reversed or set back by hand afterwards, time still undoes the breakup.
+    const bool turned = !failed && timeDir < 0.0f;
+    if (turned)
+        timeDir = 1.0f;
+    snprintf(screenshotToastText, sizeof(screenshotToastText), turned ? tx(Txt::FmtTimeSetForward) : "%s",
+             kUiMsg[0] ? kUiMsg : "Breakup refused");
+    screenshotToastTimer = failed || turned ? 5.0f : 3.0f;
     screenshotToastWarn = failed;
     Log::line(std::string("info window breakup: ") + screenshotToastText);
 }
@@ -3144,16 +3151,21 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                                           startFollow(viewerSatIndex, true);
                                       }
                                   }
-                                  const bool tracking = trackActive && isSelected;
-                                  if (uiButton(inp, ui, "InfoActBtn", 2, tx(Txt::BtnTrack), tx(Txt::TipKeepTheCameraOnItAs),
-                                               tracking, actOk, true))
+                                  // (as T does, during Go to too: trackToggle)
+                                  const bool tracking = isSelected && trackShownOn();
+                                  const char *trackTip = !followActive                 ? tx(Txt::TipKeepTheCameraOnItAs)
+                                                         : isFollowing(viewerSatIndex) ? tx(Txt::TipAim)
+                                                         : tracking                    ? tx(Txt::TipAimRidden)
+                                                                                       : tx(Txt::TipAimSelection);
+                                  if (uiButton(inp, ui, "InfoActBtn", 2, tx(Txt::BtnTrack), trackTip, tracking, actOk, true))
                                   {
                                       if (tracking)
-                                          stopTrack();
+                                          trackToggle();
                                       else
                                       {
                                           selectSatellite(viewerSatIndex);
-                                          startTrack();
+                                          if (!trackShownOn())
+                                              trackToggle();
                                       }
                                   }
                                   // The lobe explorer (2026-12-01, SatelliteSimLobeExplorer.cpp): this satellite's
@@ -3588,7 +3600,7 @@ bool SatelliteSim::viewTitleIconsHovered(int winId) const
 // icon buttons included; a button that needs a sentence to explain itself is mislabeled.
 // Returns true when clicked this frame.
 bool SatelliteSim::buildSelActionButton(const UIInput &inp, UIRenderer &ui, int id, const char *name, int iconIdx,
-                                        bool on, bool &hov)
+                                        bool on, bool &hov, const char *tipText)
 {
     bool clicked = false;
     // FPS mode: the screen centre is the pointer of the popup by the satellite (ids 4-7), and of nothing else: its
@@ -3633,7 +3645,8 @@ bool SatelliteSim::buildSelActionButton(const UIInput &inp, UIRenderer &ui, int 
         }
         // The tooltip is the button's name and its key (2026-10-28): I Info, G Go to, T Track.
         const int kb = (id % 4) == 0 ? (int)KB_INFO : (id % 4) == 1 ? (int)KB_FOLLOW_STAY : (id % 4) == 3 ? (int)KB_TRACK : -1;
-        const char *tip = (kb >= 0 && keybindings[kb].key >= 0) ? uiKitStr("%s (%s)", name, keyDisplayName(keybindings[kb].key)) : name;
+        const char *what = tipText ? tipText : name;
+        const char *tip = (kb >= 0 && keybindings[kb].key >= 0) ? uiKitStr("%s (%s)", what, keyDisplayName(keybindings[kb].key)) : what;
         ui.tooltip(fpsInp, n, tip, fs(11));
         CLAY(CLAY_SIDI(CLAY_STRING("SelActIcon"), id),
              {.layout = {.sizing = {CLAY_SIZING_FIXED(isz), CLAY_SIZING_FIXED(isz)}},
@@ -3837,9 +3850,9 @@ void SatelliteSim::buildFollowHud(const UIInput &inp, UIRenderer &ui)
         CLAY_TEXT(ls, CLAY_TEXT_CONFIG({.textColor = Pal::textPrimary, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_NONE}));
         Clay_String ds{false, (int32_t)strlen(distBuf), distBuf};
         CLAY_TEXT(ds, CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(11), .wrapMode = CLAY_TEXT_WRAP_NONE}));
-        if (chipButton("FollowAimBtn", followAimLock ? tx(Txt::BtnAimLocked) : tx(Txt::BtnAimFree), hovFollowAim,
-                       uiKitStr("%s (%s)", tx(Txt::TipAim), keyDisplayName(keybindings[KB_TRACK].key))))
-            followAimLock = !followAimLock;
+        if (chipButton("FollowAimBtn", trackActive ? tx(Txt::BtnAimSelection) : followAimLock ? tx(Txt::BtnAimLocked) : tx(Txt::BtnAimFree),
+                       hovFollowAim, uiKitStr("%s (%s)", rideAimTip(), keyDisplayName(keybindings[KB_TRACK].key))))
+            trackToggle();
         static char stayTip[96];
         snprintf(stayTip, sizeof(stayTip), tx(Txt::FmtTipStayHere),
                  keyDisplayName(keybindings[KB_FOLLOW_STAY].key));
@@ -3918,13 +3931,15 @@ void SatelliteSim::buildTraceButton(const UIInput &inp, UIRenderer &ui, int idx)
 // Go to, which moves it) and the wheel still zooms. A toggle: the button stays lit while the lock is
 // on, and clicking it again looks away. Any satellite works (no geometry model needed) — what is
 // tracked is the satellite itself, and the reticle + the out-of-view chip say where it is. The lock is
-// released by the `camera` command, by deselecting, by selecting a planet and by follow mode.
+// released by the `camera` command, by deselecting, by selecting a planet and by starting or leaving Go to. During a
+// ride with another object it aims from there (trackToggle); the tooltip says so.
 void SatelliteSim::buildTrackButton(const UIInput &inp, UIRenderer &ui, int idx)
 {
     const bool baseSel = selectedSatIndex < 0 && (selectedMoonBase >= 0 || selectedMoon); // a Moon-base glint (2026-10-28), the Moon (2026-12-15)
     if (!baseSel && (selectedSatIndex < 0 || selectedSatIndex >= (int)satOrbits.size()))
         return;
-    if (buildSelActionButton(inp, ui, idx * 4 + 3, tx(Txt::BtnTrack), kIconTrack, trackShownOn(), hovSelTrackBtn))
+    if (buildSelActionButton(inp, ui, idx * 4 + 3, tx(Txt::BtnTrack), kIconTrack, trackShownOn(), hovSelTrackBtn,
+                             rideSelectionIsOther() ? rideAimTip() : nullptr))
         trackToggle();
 }
 
@@ -4851,6 +4866,15 @@ void SatelliteSim::buildSettingsConstellationsTab(const UIInput &inp, UIRenderer
             if (anyVariant && uiToggleRow(inp, ui, "ConstMitig", (int)g, tx(Txt::LblBrightnessMitigation), mit,
                                           tx(Txt::TipBrightnessMitigation)))
                 constMitigation = mit;
+            // The group with the Reflect mirrors: their boom finish (the Mitigation Lab's switch, a setting of its own).
+            bool anyReflect = false;
+            for (int ci : groups[g])
+                anyReflect = anyReflect || (constellations[ci].typeIdx < satTypes.size() &&
+                                            satTypes[constellations[ci].typeIdx].modelId.rfind("reflect_orbital", 0) == 0);
+            bool matte = reflectMatteBooms;
+            if (anyReflect && uiToggleRow(inp, ui, "ConstMatteBooms", (int)g, tx(Txt::LblReflectMatteBooms), matte,
+                                          tx(Txt::TipReflectMatteBooms)))
+                reflectMatteBooms = matte;
         }
 
         // ── Entries ────────────────────────────────────────────────
@@ -7804,6 +7828,7 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         // 2026-10-11: the altostratus sheets' own density, the layer's thickness, how large its sheets are, how much
         // of the sky they take, and how hard a shadow it casts on the clouds that rise through it.
         {tx(Txt::SldAltostratusDensityX), &cv2AsDensity, 0.0f, 12.0f, 0.1f, "%.1f", 273},
+        {tx(Txt::SldAltostratusVeil), &cv2AsVeil, 0.0f, 1.0f, 0.05f, "%.2f", 531},
         {tx(Txt::SldMidLayerThicknessX), &cv2MidThick, 0.25f, 3.0f, 0.05f, "%.2f", 274},
         {tx(Txt::SldMidLayerFieldSizeKm0), &cv2MidFieldKm, 0.0f, 3000.0f, 50.0f, "%.0f", 276},
         {tx(Txt::SldMidLayerCoverBias), &cv2MidCover, -2.0f, 4.0f, 0.1f, "%.1f", 277},
@@ -7840,6 +7865,8 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldStormCumulusFineLobes), &cv2CuFineLobes, 0.0f, 2.0f, 0.05f, "%.2f", 292},
         {tx(Txt::SldCbTowerFineLobes), &cv2CbFineLobes, 0.0f, 2.0f, 0.05f, "%.2f", 293},
         {tx(Txt::SldCumulusWisps), &cv2CuWisps, 0.0f, 1.0f, 0.05f, "%.2f", 294},
+        {tx(Txt::SldCumulusShreds), &cv2CuShreds, 0.0f, 2.0f, 0.05f, "%.2f", 522},
+        {tx(Txt::SldCumulusClustering), &cv2CuCluster, 0.0f, 1.0f, 0.05f, "%.2f", 524},
         // Cumulus turrets (2026-11-04, issue 20261104_181014): slots 476-479.
         {tx(Txt::SldCumulusTurrets), &cv2CuTurrets, 0.0f, 2.0f, 0.05f, "%.2f", 476},
         {tx(Txt::SldTurretStretch), &cv2CuTurretStretch, 0.0f, 0.8f, 0.05f, "%.2f", 477},
@@ -7901,6 +7928,8 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldSkyLightOnCloudsXPhysical), &cv2SkyLightGain, 0.0f, 4.0f, 0.05f, "%.2f", 347},
         {tx(Txt::SldGroundAlbedoSkyLight), &cv2SkyGroundAlbedo, 0.0f, 1.0f, 0.01f, "%.2f", 348},
         {tx(Txt::SldSkyLightKeepsHue), &cv2SkyLightHue, 0.0f, 1.0f, 0.05f, "%.2f", 473},
+        {tx(Txt::SldSkyLightThroughCloud), &cv2SkyLightThrough, 0.0f, 1.0f, 0.05f, "%.2f", 635},
+        {tx(Txt::SldStormFlankFolds), &cv2StormFlankFolds, 0.0f, 1.0f, 1.0f, "%.0f", 636},
         {tx(Txt::SldMultiScatterSideEscape), &cv2MsSideEscape, 0.0f, 0.4f, 0.01f, "%.2f", 474},
         {tx(Txt::SldSkyModel0Single1Multi), &cv2SkyMs, 0.0f, 1.0f, 1.0f, "%.0f", 352},
         {tx(Txt::SldGroundLightUnderCloud01), &cv2GroundOvercast, 0.0f, 1.0f, 1.0f, "%.0f", 353},
@@ -8376,11 +8405,12 @@ void SatelliteSim::buildSettingsNightLightsTab(const UIInput &inp, UIRenderer &u
         {tx(Txt::SldStreetLightShareNear), &cityStreetShareNear, 0.0f, 1.0f, 0.01f, "%.2f", 225},
         {tx(Txt::SldStreetLightShareFar), &cityStreetShareFar, 0.0f, 1.0f, 0.01f, "%.2f", 226},
         {tx(Txt::SldCityLightOnClouds), &cloudAmbientGain, 0.0f, 20.0f, 0.05f, "%.2f", 6},
-        // "City light blur LOD" (slot 62, clouds.city_light_blur_lod) was removed 2026-10-06: the blur under
-        // cloud drew every city under thin cloud as a grey blob from orbit (sat_sky.frag). Slot 62 is free.
+        // 0 = amber, 1 = the lamps 2040 will have. (Slot 62 was "City light blur LOD", removed 2026-10-06.)
+        {tx(Txt::SldCityLampColour), &cityLampColour, 0.0f, 1.0f, 0.05f, "%.2f", 62},
         {tx(Txt::SldNightSkyLight), &terrainNightSkyLight, 0.0f, 0.5f, 0.005f, "%.3f", 56},
     };
     buildCloudSliderRows(inp, ui, sliders, (int)(sizeof(sliders) / sizeof(sliders[0])));
+    uiToggleRow(inp, ui, "TerrCityDetail", 0, tx(Txt::LblFineCityLights), cityLightDetail, tx(Txt::TipFineCityLights));
 }
 
 // ─── buildSettingsBeamsTab ───────────────────────────────────────────────────
@@ -10361,6 +10391,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         starmindArrayTiltSsoDeg = p.value("starmind_array_tilt_sso_deg", starmindArrayTiltSsoDeg);
         starmindArrayTilt30Deg = p.value("starmind_array_tilt_30_deg", starmindArrayTilt30Deg);
         constMitigation = p.value("brightness_mitigation", constMitigation); // applied by recordCompute
+        reflectMatteBooms = p.value("reflect_matte_booms", reflectMatteBooms); // applied by recordCompute
         if (p.contains("sat_part_occlusion"))
         {
             const auto &v = p["sat_part_occlusion"];
@@ -11005,6 +11036,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2CdcMotionLowEpoch = c.value("cdc_motion_low_epoch", cv2CdcMotionLowEpoch);
         cv2CdcMotionLowMaxM = c.value("cdc_motion_low_max_m", cv2CdcMotionLowMaxM);
         cv2StormUnified = c.value("storm_unified", cv2StormUnified);
+        stormModel = c.value("storm_model", stormModel) > 0.5f ? 1.0f : 0.0f;
         cv2StormUnifiedScaleM = settingClamp(c.value("storm_unified_scale_m", cv2StormUnifiedScaleM), 200.0f, 50000.0f);
         cv2StormUnifiedRampM = settingClamp(c.value("storm_unified_ramp_m", cv2StormUnifiedRampM), 20.0f, 5000.0f);
         cv2StormUnifiedLobes = settingClamp(c.value("storm_unified_lobes", cv2StormUnifiedLobes), 0.0f, 4.0f);
@@ -11058,6 +11090,9 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2CuFineLobes = c.value("storm_cumulus_fine_lobes", cv2CuFineLobes);
         cv2CbFineLobes = c.value("cb_fine_lobes", cv2CbFineLobes);
         cv2CuWisps = c.value("cumulus_wisps", cv2CuWisps);
+        cv2CuShreds = c.value("cumulus_shreds", cv2CuShreds);
+        cv2CuCluster = c.value("cumulus_clustering", cv2CuCluster);
+        cv2AsVeil = c.value("altostratus_veil", cv2AsVeil);
         cv2CuTurrets = c.value("cumulus_turrets", cv2CuTurrets);
         cv2CuTurretStretch = c.value("cumulus_turret_stretch", cv2CuTurretStretch);
         cv2CuTurretLean = c.value("cumulus_turret_lean", cv2CuTurretLean);
@@ -11109,6 +11144,8 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2SkyLightGain    = settingClamp(c.value("sky_light_gain", cv2SkyLightGain), 0.0f, 4.0f);
         cv2SkyGroundAlbedo = settingClamp(c.value("sky_ground_albedo", cv2SkyGroundAlbedo), 0.0f, 1.0f);
         cv2SkyLightHue     = settingClamp(c.value("sky_light_hue", cv2SkyLightHue), 0.0f, 1.0f);
+        cv2StormFlankFolds = settingClamp(c.value("storm_flank_folds", cv2StormFlankFolds), 0.0f, 1.0f);
+        cv2SkyLightThrough = settingClamp(c.value("sky_light_through", cv2SkyLightThrough), 0.0f, 1.0f);
         cv2MsSideEscape    = settingClamp(c.value("ms_side_escape", cv2MsSideEscape), 0.0f, 0.4f);
         cv2SkyMs           = settingClamp(c.value("sky_multiple_scattering", cv2SkyMs), 0.0f, 1.0f);
         cv2GroundOvercast  = settingClamp(c.value("ground_overcast", cv2GroundOvercast), 0.0f, 1.0f);
@@ -11308,6 +11345,8 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         // (numbers from before there was a switch: 0 = off, all else on)
         const auto flag = [&](const char *k, bool v) { const auto it = c.find(k); return it == c.end() ? v : it->is_boolean() ? it->get<bool>() : it->is_number() ? it->get<double>() != 0.0 : v; };
         cityRoadLamps = flag("city_road_lamps", cityRoadLamps);
+        cityLightDetail = flag("city_light_detail", cityLightDetail);
+        cityLampColour = settingClamp(c.value("city_lamp_colour", cityLampColour), 0.0f, 1.0f);
         roadCars = flag("city_cars", roadCars);
         roadCarGain = settingClamp(c.value("city_cars_gain", roadCarGain), 0.0f, 10.0f);
         terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 5.0f);
@@ -11573,6 +11612,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"starmind_array_tilt_sso_deg", starmindArrayTiltSsoDeg},
         {"starmind_array_tilt_30_deg", starmindArrayTilt30Deg},
         {"brightness_mitigation", constMitigation},
+        {"reflect_matte_booms", reflectMatteBooms},
         {"sat_part_occlusion", satPartOcclusion},
         {"full_renderer_reflections", envReflections},
         {"sharp_mirror_reflections", sharpReflections},
@@ -11703,6 +11743,8 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"ground_imagery", groundImagery},
         {"ground_streets", groundStreets},
         {"city_road_lamps", cityRoadLamps},
+        {"city_light_detail", cityLightDetail},
+        {"city_lamp_colour", cityLampColour},
         {"city_cars", roadCars},
         {"city_cars_gain", roadCarGain},
         {"terrain_raster", terrainRaster},
@@ -11938,6 +11980,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"cdc_motion_low_epoch", cv2CdcMotionLowEpoch},
         {"cdc_motion_low_max_m", cv2CdcMotionLowMaxM},
         {"storm_unified", cv2StormUnified},
+        {"storm_model", stormModel},
         {"storm_unified_scale_m", cv2StormUnifiedScaleM},
         {"storm_unified_ramp_m", cv2StormUnifiedRampM},
         {"storm_unified_lobes", cv2StormUnifiedLobes},
@@ -11991,6 +12034,9 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"storm_cumulus_fine_lobes", cv2CuFineLobes},
         {"cb_fine_lobes", cv2CbFineLobes},
         {"cumulus_wisps", cv2CuWisps},
+        {"cumulus_shreds", cv2CuShreds},
+        {"cumulus_clustering", cv2CuCluster},
+        {"altostratus_veil", cv2AsVeil},
         {"cumulus_turrets", cv2CuTurrets},
         {"cumulus_turret_stretch", cv2CuTurretStretch},
         {"cumulus_turret_lean", cv2CuTurretLean},
@@ -12041,6 +12087,8 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"sky_light_gain", cv2SkyLightGain},
         {"sky_ground_albedo", cv2SkyGroundAlbedo},
         {"sky_light_hue", cv2SkyLightHue},
+        {"sky_light_through", cv2SkyLightThrough},
+        {"storm_flank_folds", cv2StormFlankFolds},
         {"ms_side_escape", cv2MsSideEscape},
         {"sky_multiple_scattering", cv2SkyMs},
         {"ground_overcast", cv2GroundOvercast},

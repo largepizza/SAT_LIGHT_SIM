@@ -14,10 +14,11 @@
 // samples (kCv2SmpW each, 4 a chunk), the light list (kCv2LitW each: 2 in, 4 out; the full marches from its start, the
 // probe-only ones from rCapLit: a thread that reads the field once does not wait on one that reads it eleven times) and
 // the light pass's workgroups (each a run of 64 entries of either kind, taken by the entry that opens it, which also
-// counts the indirect dispatch). The host resets the header each frame. Full pools are not an error: a sample without a
-// slot leaves its weight in the ray's wMiss and the rest of the ray's light stands for it, a lit one without a list entry
-// takes its own density along the light. The host grows the pools before that (it reads the header back). Past the buffer's
-// budget the grid is marched in ROUNDS, bands of rows that reuse the buffer one after the other (rRow0 / rRow1).
+// counts the indirect dispatch). The host resets the header each frame. A ray's first chunk is the one of its number, never
+// off the pool. Full pools are not an error: past a full one the ray's last two samples stand for the rest of it (the
+// walk), a lit one without a list entry takes its own density along the light. The host grows the pools before that (it
+// reads the header back). Past the buffer's budget the grid is marched in ROUNDS, bands of rows that reuse the buffer one
+// after the other (rRow0 / rRow1).
 #ifndef CV2_RAYS_GLSL
 #define CV2_RAYS_GLSL
 
@@ -46,8 +47,8 @@ float cv2SigmaKept(float s) { return unpackHalf2x16(packHalf2x16(vec2(min(s * 10
 #if CV2_STAGE == 1
 // A kept sample (the walk's): its field, distance, the transmittance within its cloud (Tr), its weight in the ray's light,
 // the map's cover under thin ice, the view depth into the cloud (hV), its own optical depth over its step (tS), its entry
-// in the light list, and whether its light march is the deep one (the probe alone, "DEEP LIGHT").
-void cv2SmpWrite(uint o, CV2Field f, float t, float Tr, float w, float cov, float hV, float tS, uint lit, bool deep)
+// in the light list, whether its light march is the deep one (the probe alone, "DEEP LIGHT"), and a storm object's share (7 bits).
+void cv2SmpWrite(uint o, CV2Field f, float t, float Tr, float w, float cov, float hV, float tS, uint lit, bool deep, float storm)
 {
     rData[o]      = floatBitsToUint(t);
     rData[o + 1u] = packHalf2x16(vec2(min(f.sigma * 1024.0, 65000.0), min(tS, 65000.0)));
@@ -55,7 +56,7 @@ void cv2SmpWrite(uint o, CV2Field f, float t, float Tr, float w, float cov, floa
     rData[o + 3u] = uint(clamp(f.topH * 2.0 + 0.5, 0.0, 65535.0)) | (uint(clamp(f.hf, 0.0, 1.0) * 65535.0 + 0.5) << 16u);
     rData[o + 4u] = packHalf2x16(vec2(f.msBright, f.ambient));
     rData[o + 5u] = packSnorm4x8(vec4(f.deck, f.soft, f.thin, f.rain > 0.0 ? max(f.rain, 1.0 / 127.0) : 0.0));
-    rData[o + 6u] = uint(clamp(cov, 0.0, 1.0) * 255.0 + 0.5) | (deep ? 0x100u : 0u) | (uint(clamp(hV, 0.0, 1.0) * 65535.0 + 0.5) << 16u);
+    rData[o + 6u] = uint(clamp(cov, 0.0, 1.0) * 255.0 + 0.5) | (deep ? 0x100u : 0u) | (uint(clamp(storm, 0.0, 1.0) * 127.0 + 0.5) << 9u) | (uint(clamp(hV, 0.0, 1.0) * 65535.0 + 0.5) << 16u);
     rData[o + 7u] = lit;
 }
 // An entry of the light list for sample smp of the ray (its texel and flags: main), or none left.
@@ -74,7 +75,7 @@ uint cv2LitAlloc(uint smp, uint ray, bool probe)
     return i;
 }
 #else
-struct CV2Smp { CV2Field f; float t, Tr, w, cov, hV, tS; uint lit; bool deep; };
+struct CV2Smp { CV2Field f; float t, Tr, w, cov, hV, tS, storm; uint lit; bool deep; };
 CV2Smp cv2SmpRead(uint o)
 {
     CV2Smp s;
@@ -87,7 +88,7 @@ CV2Smp cv2SmpRead(uint o)
     s.f.topH = float(h & 0xFFFFu) * 0.5; s.f.hf = float(h >> 16u) * (1.0 / 65535.0);
     s.f.msBright = c.x; s.f.ambient = c.y;
     s.f.deck = d.x; s.f.soft = d.y; s.f.thin = d.z; s.f.rain = d.w;
-    s.cov = float(k & 0xFFu) * (1.0 / 255.0); s.deep = (k & 0x100u) != 0u; s.hV = float(k >> 16u) * (1.0 / 65535.0);
+    s.cov = float(k & 0xFFu) * (1.0 / 255.0); s.deep = (k & 0x100u) != 0u; s.storm = float((k >> 9u) & 127u) * (1.0 / 127.0); s.hV = float(k >> 16u) * (1.0 / 65535.0);
     s.lit = rData[o + 7u];
     return s;
 }

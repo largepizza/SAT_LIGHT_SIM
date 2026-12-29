@@ -168,7 +168,7 @@ def build(side=55.0, cant_deg=0.0, outer_sag=0.9, boom_sag=0.25, gap=0.15):
         "deployment": {"unfold_delay_s": 600, "unfold_s": 900},
         "materials": [
             {"name": "mirror_film", "preset": "mirror", "diffuse_albedo": 0.008},
-            {"name": "film_back", "preset": "aluminum", "diffuse_albedo": 0.1, "roughness": 0.3},
+            {"name": "film_back", "preset": "black_paint", "diffuse_albedo": 0.04},
             {"name": "boom", "preset": "aluminum", "diffuse_albedo": 0.35, "roughness": 0.25},
             {"name": "bus_dark", "preset": "black_paint"},
             {"name": "solar", "preset": "solar_cell"},
@@ -207,8 +207,9 @@ def build(side=55.0, cant_deg=0.0, outer_sag=0.9, boom_sag=0.25, gap=0.15):
                        "core uses the sharp Beckmann solar-disc convolution (drops cleanly past the limb instead of a "
                        "GGX 1/theta^4 tail), while 0.8% Lambertian diffuse scatter models film micro-roughness, seams, "
                        "and tensioned-edge scatter (~mag +0.4 overhead to +2.1 at 30 deg outside the beam)."},
-            {"subject": "film_back", "status": "estimate", "value": "dull aluminium (albedo 0.1, roughness 0.3)",
-             "source": "Back of the membrane unpublished."},
+            {"subject": "film_back", "status": "estimate", "value": "matte black (albedo 0.04, F0 0.04)",
+             "source": "Unpublished: an engineering choice. A black back radiates the film's absorbed heat (bare "
+                       "aluminium hardly does) and keeps the unlit side dark in the sky (suppression)."},
             {"subject": "boom", "status": "estimate", "value": "aluminium (albedo 0.35, roughness 0.25)",
              "source": "Boom finish unpublished; the render 2.png shows light metallic booms."},
             {"subject": "bus_dark", "status": "estimate", "value": "black paint", "source": "Unpublished."},

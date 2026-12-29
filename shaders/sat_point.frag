@@ -13,6 +13,7 @@
 #define POINT_STYLE_BINDING 11 // pointStyleBuf, descSet (shared with sat_flare.comp)
 #include "point_style.glsl"
 #include "cloud_occlusion.glsl"
+#include "mesh_hide.glsl"
 
 layout(location = 0) in vec3  fragColor;
 layout(location = 1) in float fragIntensity;
@@ -60,6 +61,8 @@ void main() {
     vec2  c = gl_PointCoord - 0.5;
     float d = length(c);
     if (d > 0.5) discard;
+    // A city light passes the hardware test everywhere (sat_point.vert), a model's depth included (issue_20261221_000356).
+    if (fragManualDepth > 0.5 && behindMesh(gl_FragCoord.xy / pc.screenSizePx, fragRangeM)) discard;
 
     // Knockout bit 4096 (profiling-only, added 2026-08-09): this pipeline had no knockout bit at
     // all before now, unlike every other perf-sensitive block in the codebase (see CLAUDE.md's

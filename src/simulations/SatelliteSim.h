@@ -304,6 +304,9 @@ struct SatelliteType
     GpuSatOcclusionPack occlusionGpu = {};
     // The loaded model itself (components, materials) — the mesh renderer draws it (Phase 4).
     std::shared_ptr<const SatModel> model = {};
+    // While a Reflect type flies with matte booms (applyReflectBoomFinish): the model and lobes as loaded. Else null.
+    std::shared_ptr<const SatModel> modelAsFiled = {};
+    std::vector<GpuSatLobe> lobesAsFiled = {};
     float meshRadiusM = 0.0f; // bounding radius of its triangles about their AABB centre (Phase 4d)
     float meshFill = 0.0f;    // mean projected area (surface / 4) over the bounding disc's (2026-10-07)
     float massKg = 0.0f;      // "mass_kg" (Kessler: collisions, drag); 0 = a default by model (kesslerTypeMass)
@@ -2178,7 +2181,7 @@ struct GpuCloudParams
                              // coefficient directly, since per-sample density `d` is clamped to
                              // [0,1] before extinction is derived, so the `density` slider alone
                              // has a hard ceiling on achievable opacity. Default 1.0.
-    float cityLightBlurLod;  // repurposed from pad15 — see cloud_params.glsl. Mip LOD blend
+    float cityLightDetail;   // "Fine city lights" 0 / 1 (2026-12-29; the slot was cityLightBlurLod's). cloud_params.glsl.
                              // target for earthNightTex/cityNightDetailTex under cloud, at full
                              // local cloud opacity. Default 3.0; 0 disables the blur.
     // Atmospheric scattering strength gains — see cloud_params.glsl for the full rationale.
@@ -2450,6 +2453,7 @@ static_assert(offsetof(GpuCloudParams, skyLodScreenH) == 68 && offsetof(GpuCloud
                   offsetof(GpuCloudParams, moonPole) == 12224 && offsetof(GpuCloudParams, moonPrime) == 12240 && offsetof(GpuCloudParams, mwLook) == 12256 && offsetof(GpuCloudParams, mwLook2) == 12272,
               "sat_sky_phone.frag CloudParamsPhone offsets");
 static_assert(offsetof(GpuCloudParams, surgeInfo) == 11168, "sat_sky_minimal.frag CloudParamsSun.surgeInfo offset");
+static_assert(offsetof(GpuCloudParams, cityLampTint) == 12528, "sat_sky_phone.frag CloudParamsPhone.cityLampTint offset");
 
 // ── Push constants for sat_orbit.comp ────────────────────────────────────────
 // Offsets verified against the push_constant block in sat_orbit.comp.
@@ -3047,9 +3051,9 @@ private:
     // The one place the selection panel's and the out-of-view chip's action buttons are drawn: the icon
     // alone, tooltip = the button's name. `id` must be unique among the buttons drawn this frame (the
     // panel and the chip each pass their own); `name` must outlive the frame (Clay stores the pointer
-    // for the tooltip) — all callers pass a literal.
+    // for the tooltip) — all callers pass a literal. `tipText` replaces the name in the tooltip.
     bool buildSelActionButton(const UIInput &inp, UIRenderer &ui, int id, const char *name, int iconIdx,
-                              bool on, bool &hov);
+                              bool on, bool &hov, const char *tipText = nullptr);
 
     // ── Phase 4: satellite mesh renderer + model viewer (.plans/SAT_RENDERER_PHASE4.md) ──────────
     // "VIEW" on a constellation row (or "Info" on a selected satellite — it was "View model" until the
@@ -3498,14 +3502,16 @@ private:
     // frame, so it stays centred as it crosses the sky, while the observer stays where it is (WASD
     // still walks) and the wheel's FOV zoom still works — follow mode is the opposite bargain, it
     // moves the observer to the satellite. buildUI swallows look input while the lock is on, since
-    // nothing may fight the aim; the `camera` command, a deselect, a planet selection, follow mode and
-    // the info window's Go to all release it. Tracking a satellite that has gone below the horizon
+    // nothing may fight the aim; the `camera` command, a deselect, a planet selection, starting or leaving
+    // Go to all release it. Tracking a satellite that has gone below the horizon
     // keeps working on purpose (the aim just goes behind the Earth) instead of silently dropping.
+    // During Go to it holds a selection OTHER than the ridden object (rideSelectionIsOther): followAimLock is off then.
     bool trackActive = false;
     bool hovSelTrackBtn = false;
     void startTrack();
     void stopTrack();
     void updateTrack();
+    bool rideSelectionIsOther() const; // riding, and something else Track can aim at is selected
     // Point the camera at an az/el in the observer's local ENU (camAimAzEl); the harness's `camera az=` / `look` /
     // `track` commands go through it as well. An aim levels the horizon; keepRoll (the per-frame re-aims: Track,
     // inertial) turns the camera onto the new direction the shortest way instead, keeping its roll.
@@ -4604,6 +4610,7 @@ private:
     std::vector<UITextQuad> mitLabViewQuads;
     std::vector<std::string> mitLabLabelStrs;
     void buildMitigationLabTab(const UIInput &inp, UIRenderer &ui);
+    bool overMsList(const UIInput &inp) const; // the pointer is on the Missions list, not on a part scrolled out of it
     nlohmann::json mitigationLabJson() const;
     int msBuildOutOpen = -1;             // Ongoing's BUILD-OUT list: -1 = auto (collapsed once every cohort is complete)
     double msNextWall = -1e300, msNextSim = -1e300; // when the next-launches rows were made (wall clock, sim time)
@@ -5284,6 +5291,19 @@ private:
     void kesslerMirrorRewind(double tCheckpoint);
     double kLastBreakupMs = 0.0; // how long the last player breakup took on the main thread (harness state)
     bool kLastBreakupFast = false;
+    // (2026-12-29) What the player's breakups hit (World::blastChain), by time: said in the toast as each one lands, and
+    // counted in the Kessler tab's row of its breakup.
+    struct KBlastSeen
+    {
+        double t, tRoot;
+        uint32_t sat;
+        uint8_t what; // 0 damaged, 1 disabled, 2 broken up
+    };
+    std::vector<KBlastSeen> kBlastSeen;
+    double kBlastPrevT = 1e300; // the last frame's time
+    void kesslerBlastCollect(); // from the world, its worker stopped
+    void kesslerBlastTell(double tNow);
+    int kesslerBlastCount(double tRoot, double tNow) const; // satellites
     bool kForceRebuildOnce = false; // harness `kessler breakup ... rebuild=1`: the old full replay (for comparison)
     void kesslerSyncProcess(int32_t nowSec, double tNow, double budgetMs); // works through the queue of the worker's output
     std::chrono::steady_clock::time_point kHistPruneWall{}; // the last history prune (wall time; kesslerSync)
@@ -7546,6 +7566,9 @@ private:
     float cv2CuFineLobes = 0.33f;          // "Storm cumulus fine lobes": the cumulus-scale lobes kept on deep convection's storm-scale ones (was 0.28, 2026-12-22 bake)
     float cv2CbFineLobes = 0.5f;          // "Cb tower fine lobes": the same on the towers
     float cv2CuWisps = 0.21f;              // "Cumulus wisps": erosion concentrated at the cloud's edge (frayed edges, solid cores) (was 0.5, 2026-11-10 bake)
+    float cv2CuShreds = 1.0f;             // "Cumulus shreds" (slot 522, 2026-12-29): small and dissolving cumulus torn by the detail noise; 0 = smooth puffs as before
+    float cv2CuCluster = 1.0f;            // "Cumulus clustering" (slot 524, 2026-12-29): cumulus gathered in groups of unlike sizes; 0 = the even field as before
+    float cv2AsVeil = 1.0f;               // "Altostratus veil" (slot 531): altostratus as one smooth, faintly fibrous sheet; 0 = cut by the altocumulus' cloudlets as before
     // Cumulus turrets (2026-11-04, issue 20261104_181014 "General Cloud Shapes"): a 3D field of towers at 0.36-2.9 km (the storm
     // shape volume read 2x, as thick cumulus' big lobes) on every convective cloud thicker than ~250 m, stretched upward and
     // leaned with the cells, skewed so few turrets rise high: the cell's dome becomes a cluster of towers of varied height.
@@ -7621,6 +7644,8 @@ private:
     // Cloud contrast (2026-11-04, cloud_v2_march.comp; clouds.md "Cloud contrast"): sky light diffused through cloud keeps the
     // sky's colour (cloud scattering is grey), and the diffuse field escapes a lobed cloud's sides before its shaded face.
     float cv2SkyLightHue = 0.7f;          // 0..1: 1 = the sky's light keeps its hue through cloud (0 = greyed with depth, as before) (was 1.0, 2026-11-10 bake)
+    float cv2StormFlankFolds = 0.0f;      // 0 / 1: a storm's shaded side keeps its folds: more light, less of it between the lobes (up to +0.5 ms with a storm near)
+    float cv2SkyLightThrough = 1.0f;      // 0..1: thin cloud passes on the sky behind it (cv2SkyThru); 0 = the ambient alone at every edge, as before 2026-12-29
     float cv2MsSideEscape = 0.33f;        // the diffuse field's side escape, e^(-k t) (0.11: fitted to lobed clouds lit from the side; 0.05 = the 2026-10-26 fit, the A/B) (was 0.31, 2026-11-15 bake)
     float cv2SkyMs = 1.0f;                // the SKY PASS's multiple scattering (sat_sky.frag, sky_ap.comp; 0 = single + the shadowed-air term)
     float cv2GroundOvercast = 1.0f;       // the ground's light under cloud (cloud_v2_lightning.comp's cv2Vt map; needs cv2SkyMs)
@@ -8029,7 +8054,11 @@ private:
     static constexpr VkDeviceSize kDustHeadOffset = kCyclonesOffset + sizeof(GpuStormCyclone) * kCycloneMax;
     static constexpr VkDeviceSize kDustFrameOffset = kDustHeadOffset + 16;
     static constexpr VkDeviceSize kDustGridOffset = kDustFrameOffset + 64;
-    static constexpr VkDeviceSize kStormEnvTableOffset = kDustGridOffset + 4ull * kDustGridN * kDustGridN;
+    // The towers' RECORDINGS (clouds_v2.storm_model 1, = cv2_storms.glsl CV2Cell; SatelliteSimStormVol.cpp), by tower index.
+    struct GpuStormCell { glm::vec4 o, e, z, a, az, b, n, r, n2, r2, l; };
+    static_assert(sizeof(GpuStormCell) == 176, "GpuStormCell == cv2_storms.glsl's CV2Cell");
+    static constexpr VkDeviceSize kStormCellsOffset = kDustGridOffset + 4ull * kDustGridN * kDustGridN;
+    static constexpr VkDeviceSize kStormEnvTableOffset = kStormCellsOffset + sizeof(GpuStormCell) * kStormMaxTowers;
     static constexpr VkDeviceSize kStormEnvListOffset = kStormEnvTableOffset + 8ull * kStormEnvTableSize;
     // The envelope index's own copy of the towers, a.xyz where the low cloud's weather lookup sees each (the flowed map,
     // cv2FlowDisp): the bake stamps there (buildStormEnvIndex).
@@ -8473,6 +8502,32 @@ private:
     void createStormBuffer(VulkanContext &ctx);
     void destroyStormBuffer(VkDevice device);
     void updateStorms();                         // per frame, before the clouds are recorded
+    // The recorded storms (SatelliteSimStormVol.cpp): the library, its atlases and the cells drawn from them.
+    struct StormVol;
+    std::shared_ptr<StormVol> stormVol_;   // (shared: its type is that file's)
+    float stormModel = 1.0f;                     // clouds_v2.storm_model: 1 recorded storms, 0 the towers' and shields' own shapes
+    double stormVolLastT_ = 0.0, stormVolStep_ = 0.0;
+    glm::dvec3 stormCellEye_{0.0};        // the eye (map frame) and the reach the cells' list was made for
+    double stormCellFar_ = 0.0;
+    bool   stormVolMoved_ = false;        // a storm in sight came into the picture or changed its voxel size otherwise than by time (the clipmap)
+    void createStormVol(VulkanContext &ctx);
+    void destroyStormVol(VkDevice dev);
+    bool stormVolReady() const;
+    uint32_t stormModelNow() const, stormSpecWanted() const, cloudSpecWanted() const;
+    float stormTowerRadiusKm() const, stormCumulusReachKm() const, stormCumulusTopKm() const;
+    VkDescriptorImageInfo stormVolInfo(int which) const;
+    void stormVolStream(VulkanContext &ctx, VkCommandBuffer cmd, bool block);
+    void stormVolCells();
+    void stormVolWait(VulkanContext &ctx);
+    void stormCellRules(wx::CellRules &r) const;
+    bool stormCellState(const wx::Tower &T, float &vig, float &reachM, float &trunkM) const;
+    float stormCellReach(int rec, size_t k, float across) const;
+    // Where anything of a recorded cell stands: its cloud's box and two discs (the trunk with its cumulus, the rain), in the
+    // recording's metres; x, y its axes on the ground, scaled (a dot product of an offset in metres gives the place). at, r: the
+    // one disc that holds all of it (map frame, metres). For the bins.
+    struct StormCellArea { glm::dvec3 d, x, y; double scale = 1.0; double cx = 0, cy = 0, half = 0; glm::dvec3 disc[4]; int discs = 0; glm::dvec3 at; double r = 0; };
+    bool stormCellArea(const wx::Tower &T, StormCellArea &a) const;
+    nlohmann::json stormVolJson() const;
     void buildStormEnvIndex();                   // on a frame the weather bake runs (its storm cloud field)
     // (2026-10-27, weather perf pass 2) The envelope index is built on a worker (stormEnvJob), its own threads, not the
     // storm pool (the main thread uses that later in the frame), and joined before the frame's uploads
@@ -8759,10 +8814,13 @@ private:
     void *cv2RayMapped = nullptr;
     struct Cv2RayRun { uint32_t rounds = 0, rays = 0, raysB = 0; };   // the grid's rounds and rays, pass B's (0: did not run)
     Cv2RayRun cv2RayRunS[VulkanContext::kMaxFramesInFlight];
-    // Per ray of the grid (A) and of pass B: chunks, light entries, probe entries; how much more the fullest round took than
-    // the mean one.
-    float cv2RayPer[2][3] = {{1.25f, 1.0f, 0.25f}, {0.5f, 0.4f, 0.1f}}, cv2RayUneven = 1.5f;
+    // Per ray of the grid (A) and of pass B: chunks past its own first one, light entries, probe entries; how much more the
+    // fullest round took than the mean one.
+    float cv2RayPer[2][3] = {{0.5f, 1.0f, 0.25f}, {0.2f, 0.4f, 0.1f}}, cv2RayUneven = 1.5f;
+    // What a view nobody has marched yet is taken to need a ray: the least the buffer is made for, and how its spare room is split.
+    static constexpr float kCv2RayCutPer[3] = {0.5f, 1.0f, 0.25f};
     uint32_t cv2RayUsed[3] = {}, cv2RayRoundsNow = 0;       // (for `state`)
+    uint32_t cv2RayShort[3] = {}, cv2RayShortFrames = 0;    // entries that found their pool full since the start, and the frames with any (`state`)
     bool cv2StagedNow = false;
     VkDeviceSize cv2RayLayout(uint32_t rays, const float per[3], float share, VkDeviceSize have, GpuCv2RayHeader &h) const;
     void cv2EnsureRayBuffer(VulkanContext &ctx);
@@ -8906,6 +8964,7 @@ private:
     VkImage cv2SunLutImg = VK_NULL_HANDLE;
     VmaAllocation cv2SunLutMem = VK_NULL_HANDLE;
     VkImageView cv2SunLutView = VK_NULL_HANDLE;
+    static constexpr uint32_t kCv2SunLutLayers = 29;                         // == cv2_sunlut.glsl
     static constexpr uint32_t kCv2SunLutW = 256, kCv2SunLutH = 76;   // == cv2_sunlut.glsl
     float cv2SunLutKey[5] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f};             // the gains it was baked with (+ photo's G)
     VkBuffer cv2FlashBuf = VK_NULL_HANDLE;
@@ -10000,6 +10059,10 @@ private:
     float starmindBusPitch30Deg = 12.0f;     // 30 deg shells bus pitch (0..40 deg)
     float starmindArrayTiltSsoDeg = 15.0f;   // SSO X-ring array tilt (0..40 deg; model default 15 deg)
     float starmindArrayTilt30Deg = 15.0f;    // 30 deg shells array tilt (0..15 deg; capped at 15 deg)
+    // photometry.reflect_matte_booms (2026-12-28, Missions > Mitigation Lab, Settings > Constellations): every Reflect
+    // mirror's booms matte black instead of aluminium. Live, in place (applyReflectBoomFinish); no part of
+    // brightness_mitigation, which is Starmind's. Off = the design as drawn.
+    bool reflectMatteBooms = false;
     // ── Dark-sky exposure gate (Milky Way / zodiacal / aurora) ────────────────
     // The city half of the sky background is the skyglow model since 2026-10-28 (skyglowGain, updateLightPollutionDome,
     // shaders/include/darksky.glsl): mwPollutionThresholdLo/Hi and darkSkyCityMag (a log ramp of the night map from
@@ -10226,6 +10289,12 @@ private:
     float citySpriteGround = 1.0f;      // the ground glitter's share kept where the sprites carry the light (was 0.98, 2026-12-22 bake)
     float cityTwinkleRate = 4.0f;        // glitter + sprite scintillation rate (1 = 0.5-1.2 rad/s)
     float citySpriteStartFootM = 8.3f;  // sprites begin where a pixel spans this much ground (m): far only (was 10, 2026-12-22 bake)
+    // "City lamp colour" (2026-12-29, issue_20261228_210457; clouds.city_lamp_colour): 0 = the amber look, 1 = the lamps 2040 will
+    // have, nearly all white LEDs (city_lamps.glsl cityLedShare). Ground, far lights, dome, clouds and photo mode together.
+    float cityLampColour = 0.0f;
+    // "Fine city lights" (the same issue; clouds.city_light_detail): from afar finer points that split as the view zooms in, most
+    // of a town's light along its real streets, and a brightness that does not change with the zoom (sat_sky.frag cityGlitterFine).
+    bool cityLightDetail = true;
     // City light LOD (review 13, Night lights tab): the ground footprint (m per pixel) where each layer ends.
     float cityPostsFootM = 27.0f;        // lamp posts and their pools
     float cityGridFootM = 310.0f;        // the street grid (past it: the glitter alone) (was 400, 2026-12-22 bake)
@@ -10274,7 +10343,7 @@ private:
     // knob is still live if it's ever needed.
     float cloudOpacityScale = 0.46f;
     // (cityLightBlurLod, the city lights' blur under cloud, was removed 2026-10-06: from orbit it drew every
-    // city under thin cloud as a ~1000-km grey blob. GpuCloudParams::cityLightBlurLod is unread, written 0.)
+    // city under thin cloud as a ~1000-km grey blob. Its GpuCloudParams slot is cityLightDetail since 2026-12-29.)
     // Atmospheric scattering strength gains (see GpuCloudParams::atmosRayleighGain/atmosMieGain
     // and common.glsl's BETA_R_BASE/BETA_M_BASE) — 1.0 reproduces the original hardcoded physical
     // constants exactly. Rayleigh gain controls how much red/orange the sky and horizon clouds
@@ -11694,6 +11763,7 @@ private:
     // sprites draw their lamps from it (CitySpritePC::lampMix), so their mean is the dome's mix (city_lamps.glsl).
     glm::vec2 cityLampMix() const;
     mutable glm::vec2 cityGlowCell_ = glm::vec2(1e9f);
+    mutable float cityGlowReal_ = -1.0f; // the cityLampColour the cached colours were made with
     mutable glm::vec3 cityGlowTint_ = glm::vec3(1.0f);
     mutable glm::vec3 cityLampTint_ = glm::vec3(1.0f);
     mutable glm::vec2 cityLampMix_ = glm::vec2(0.7f, 0.3f);
@@ -12326,7 +12396,7 @@ private:
     bool draggingPhoto[56] = {};
     // One slot count for all four per-slider arrays (and cloudBufs in buildCloudSliderRows), so they
     // cannot drift apart again. 112-151: the clouds v2 sliders (2026-09-27).
-    static constexpr int kCloudSliderSlots = 635;   // 634 (2026-12-22): real streets (Terrain); 633 (2026-12-22): streamed ground colour, 632: streamed elevation (Terrain); 631 (2026-12-22): land reflections (sea); 630 (2026-11-23): lightning rate: heavy rain (Weather > Lightning); was 630; 629 (2026-11-22): cloud-to-ground share (Weather > Lightning); was 629; 628 (2026-11-22): lightning glow colour; was 628; 531 FREE (2026-11-18: "Fractus" removed, issue_20261118_210125; not renumbered); 627 (2026-11-18): Sun size (x real) (Sky tab); was 627; 626 (2026-11-16): mouse sensitivity (Controls); was 626; 625 (2026-11-14): auto-level up to (km) (Controls); was 625; 624 (2026-11-14): Starship orbital vent (Launches); was 624; 616-623 (2026-11-12 wave, reserved per cluster): 616-619 ocean reflections, 620-621 model glare, 622-623 storm shape; was 616; 608-615 (2026-11-11 wave, reserved per cluster): 608-611 hurricane look, 612-613 smalls, 614-615 hurricane perf; was 608; 560-607 (2026-11-10 wave, reserved per cluster): 560-567 flowmaps, 568-575 storms, 576-579 horizon, 580-583 grain, 584-591 optics, 592-595 smalls, 596-599 rainperf, 600-607 hurricane shape; was 560; 549-550 (2026-11-08, pucks): shallow cumulus heaps / depth; 544-548 (2026-11-08): single-storm anvils, storm complex spacing, cirrus flow window, (547 free: the retired CDO plate), storm mass; 522-524 free (the CDO plate's top sliders, retired 2026-11-08); 553-555 (2026-11-05): cumulus core, bubble warp, head width; 552 (2026-11-05, envelope): cumulus tower spread (552-559 reserved); 544-551 (2026-11-05, storm-above): reserved, none used; 536-538 (2026-11-05, light3): AgX range, white balance from cloud sunlight, auto exposure target; 528-535 (2026-11-05, vertical): cloud base LCL / cell / regional spread, fractus, mid wisps, orographic amount / wind / direction; 496-498 (2026-11-05, shape2): bubble hierarchy / size / base; 504-511 (2026-11-05, storm3): anvil fibres, storm bubbles, anvil erosion; 512-513 (2026-11-05, light2): white balance reference / hold; 520-524 (2026-11-05, cirrus-hurr): cirrus fibres / hooks, hurricane top smoothing / streaks / density; 496-527: the 2026-11-05 night wave; 494-495 (2026-11-04): cumulus bubbles;   // 440-441 (2026-11-03): turbulence cell size / speed; 450-452: anvil formation / decay time, tower growth time; 455-461: hurricane shape; was 435;   // 428-434 (2026-10-30): the second stage's jellyfish (streaks, nucleus, staging cloud); was 428;   // 400-427 (2026-10-28): the settings round-up (Sky tab, Weather fires / haboobs, ocean motion filter, plume dispersal, TAA weights); was 357;   // 355-356 (2026-10-27): Moon relief / shadows; 354 (2026-10-27): the Sun's sea glitter; 353 (2026-10-26): the ground's light under cloud; 352 (2026-10-26): the sky's multiple scattering; 349-351 (2026-10-26): the tonemap; 346-348 (2026-10-26): the sky's light on the clouds; 342-345 (2026-10-26): delta-Eddington multiple scattering; 341: terrain shadows at half res; 339-340 (2026-10-25): smooth tiles; 330-334 (2026-10-23): rain / snow motion (fall, surface wind, storm outflow,
+    static constexpr int kCloudSliderSlots = 637;   // 636 (2026-12-29): folds in a storm's shade; 635 (2026-12-29): sky light through thin cloud; 634 (2026-12-22): real streets (Terrain); 633 (2026-12-22): streamed ground colour, 632: streamed elevation (Terrain); 631 (2026-12-22): land reflections (sea); 630 (2026-11-23): lightning rate: heavy rain (Weather > Lightning); was 630; 629 (2026-11-22): cloud-to-ground share (Weather > Lightning); was 629; 628 (2026-11-22): lightning glow colour; was 628; 531 FREE (2026-11-18: "Fractus" removed, issue_20261118_210125; not renumbered); 627 (2026-11-18): Sun size (x real) (Sky tab); was 627; 626 (2026-11-16): mouse sensitivity (Controls); was 626; 625 (2026-11-14): auto-level up to (km) (Controls); was 625; 624 (2026-11-14): Starship orbital vent (Launches); was 624; 616-623 (2026-11-12 wave, reserved per cluster): 616-619 ocean reflections, 620-621 model glare, 622-623 storm shape; was 616; 608-615 (2026-11-11 wave, reserved per cluster): 608-611 hurricane look, 612-613 smalls, 614-615 hurricane perf; was 608; 560-607 (2026-11-10 wave, reserved per cluster): 560-567 flowmaps, 568-575 storms, 576-579 horizon, 580-583 grain, 584-591 optics, 592-595 smalls, 596-599 rainperf, 600-607 hurricane shape; was 560; 549-550 (2026-11-08, pucks): shallow cumulus heaps / depth; 544-548 (2026-11-08): single-storm anvils, storm complex spacing, cirrus flow window, (547 free: the retired CDO plate), storm mass; 522-524 free (the CDO plate's top sliders, retired 2026-11-08); 553-555 (2026-11-05): cumulus core, bubble warp, head width; 552 (2026-11-05, envelope): cumulus tower spread (552-559 reserved); 544-551 (2026-11-05, storm-above): reserved, none used; 536-538 (2026-11-05, light3): AgX range, white balance from cloud sunlight, auto exposure target; 528-535 (2026-11-05, vertical): cloud base LCL / cell / regional spread, fractus, mid wisps, orographic amount / wind / direction; 496-498 (2026-11-05, shape2): bubble hierarchy / size / base; 504-511 (2026-11-05, storm3): anvil fibres, storm bubbles, anvil erosion; 512-513 (2026-11-05, light2): white balance reference / hold; 520-524 (2026-11-05, cirrus-hurr): cirrus fibres / hooks, hurricane top smoothing / streaks / density; 496-527: the 2026-11-05 night wave; 494-495 (2026-11-04): cumulus bubbles;   // 440-441 (2026-11-03): turbulence cell size / speed; 450-452: anvil formation / decay time, tower growth time; 455-461: hurricane shape; was 435;   // 428-434 (2026-10-30): the second stage's jellyfish (streaks, nucleus, staging cloud); was 428;   // 400-427 (2026-10-28): the settings round-up (Sky tab, Weather fires / haboobs, ocean motion filter, plume dispersal, TAA weights); was 357;   // 355-356 (2026-10-27): Moon relief / shadows; 354 (2026-10-27): the Sun's sea glitter; 353 (2026-10-26): the ground's light under cloud; 352 (2026-10-26): the sky's multiple scattering; 349-351 (2026-10-26): the tonemap; 346-348 (2026-10-26): the sky's light on the clouds; 342-345 (2026-10-26): delta-Eddington multiple scattering; 341: terrain shadows at half res; 339-340 (2026-10-25): smooth tiles; 330-334 (2026-10-23): rain / snow motion (fall, surface wind, storm outflow,
     // gust fronts, drop persistence); 326: "Tropical cyclones (x)"; 325: "Storm complexes"; 321-324 (2026-10-23): storm
     // objects (frequency, life, cloud field, moat);
     // was 321: 313-320 (2026-10-21, merged 10-22): the exhaust sliders (Launches);
@@ -12623,6 +12693,7 @@ private:
     std::vector<std::pair<VkDescriptorPool, uint64_t>> rosterSetPoolsOld;   // (pool, retire frame)
     void rebuildRoster(VulkanContext &ctx);             // after `constellations` changed (drops index-keyed state)
     void applyStarmindBusPitch(VulkanContext &ctx);                    // starmindBusPitchDeg -> the mitigated Starmind types' groups (CPU + GPU)
+    void applyReflectBoomFinish(VkCommandBuffer cmd, VulkanContext &ctx); // reflectMatteBooms -> the Reflect types' lobes and materials
     void applyConstMitigation(VulkanContext &ctx);      // constMitigation -> the entries' types (a rebuild on change)
     bool rosterRemove(VulkanContext &ctx, const std::string &name);
     bool rosterAdd(VulkanContext &ctx, const std::string &name, std::string *why = nullptr);
@@ -13333,7 +13404,8 @@ private:
     // 3 (2026-11-14): Z / C roll; Reset Elevation Z -> X, Toggle Cursor off C. 4 (2026-11-16): Tab toggles the FPS
     // mode (Toggle Cursor), Toggle UI moves to U (a saved default Tab on Toggle UI migrates; see loadSettings).
     static constexpr int kKeyLayoutVersion = 4;
-    void trackToggle();          // Track (key T, the panel's button); during Go to it is the aim lock
+    void trackToggle();          // Track (key T, every Track / aim button); during Go to: the selection <-> the ridden object
+    const char *rideAimTip() const; // the tooltip of those buttons during Go to (nullptr otherwise)
     bool trackShownOn() const;   // the Track button lit
     bool selectionKeyAction(int bindIdx); // KB_INFO / KB_TRACK / KB_FOLLOW_STAY on the selection; false = nothing to do
     int padFocus = 0;               // 0 Info, 1 Go to, 2 Trace pass, 3 Track

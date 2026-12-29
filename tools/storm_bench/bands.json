@@ -1,0 +1,18 @@
+{
+  "_source": "storms/refs/NUMBERS.md v1 (sections 0-9); [low, high]. An ordinary single cell; bigger storms run past top/anvil sizes.",
+  "top_max_km": [10, 16],
+  "top_rise_mps": [2, 10],
+  "widen_with_height": [0.1, 0.5],
+  "aspect_growing": [0.8, 3.0],
+  "anvil_radius_max_km": [10, 30],
+  "anvil_growth_mps": [1.5, 8],
+  "anvil_down_up_ratio": [1.2, 6],
+  "outline_dim_side": [1.15, 1.4],
+  "outline_dim_top": [1.15, 1.4],
+  "relief_slope": [0.3, 0.9],
+  "texture_up_growing_mps": [0.5, 8],
+  "texture_up_decay_mps": [-4, 0.5],
+  "new_from_nowhere_max": [0, 0.005],
+  "top_jump_mps": [0, 15],
+  "mass_jump": [0, 0.15]
+}

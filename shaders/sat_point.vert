@@ -97,6 +97,7 @@ void main() {
     // depth 0 (always passes; points write no depth) and the fragment shader tests it against the unjittered
     // half-res scene depth instead, as the renderScale < 1 path always did. (Unjittered only while the terrain is
     // marched: the true-surface raster seeds it with the TAA's jitter, hence the fragment's 3x3 window, 2026-12-01.)
+    // That depth holds no meshes: the fragment shader tests theirs as well (mesh_hide.glsl).
     const bool cityLight = sat.meshPx < -0.5;
     gl_Position  = vec4(ndcX, ndcY, cityLight ? 0.0 : sceneDepthFromDistance(sat.rangeM), 1.0);
     fragManualDepth = cityLight ? 1.0 : 0.0;

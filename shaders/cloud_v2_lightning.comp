@@ -32,6 +32,7 @@ layout(push_constant) uniform PC {        // == CloudMarchPC (cloud_v2_march.com
 #define CV2_ELEV_BINDING    25   // the elevation map: orographic clouds (clouds_v2.glsl cv2OroField)
 #define CV2_MORPH_BINDING   20   // the march set's (review 19: every consumer places clouds alike)
 #define CV2_STORM_BINDING   26   // the storm objects' towers (cv2_storms.glsl)
+#define CV2_STORMVOL_BINDING 35  // and 36: the recorded storms (cv2_stormvol.glsl)
 #include "clouds_v2.glsl"
 layout(std430, set = 0, binding = 8) buffer TerrainFrame { vec4 terrainFrame; };
 #define CV2_FLASH_BINDING 12
@@ -656,6 +657,9 @@ void main()
                 if (act <= 0.0) continue;
                 kd     = cv2TowerKindL(tw.c);
                 pSlot  = cv2.lightning.x / 60.0 * kCv2FlashSlot * act * kCv2KindRate[kd];
+                // (A storm of recorded cells has other numbers of them than the catalog's towers that the rates are per: a line three
+                // times as many, a cluster one. SatelliteSim::updateStorms.)
+                if (cv2.stormU.x > 1.5) pSlot *= cv2Cells[idx].n.w;
                 // floor(pSlot) flashes a slot and one more with the rest's probability (try m fires below pSlot - m),
                 // up to 8 a slot: 240 a minute from one tower. (It was 3 tries: 90 a minute.)
                 nM     = clamp(int(ceil(pSlot)), 1, 8);

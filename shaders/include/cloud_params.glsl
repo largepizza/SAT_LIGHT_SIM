@@ -146,7 +146,8 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // even a fully correct opacity value still looks wrong if what leaks through is pixel-sharp.
     // This is the mip LOD used at full (opacity=1) blur strength; 0 disables the effect.
     // UNREAD since 2026-10-06: the blur was removed (from orbit it drew cities under thin cloud as blobs).
-    float cityLightBlurLod;
+    // Since 2026-12-29 "Fine city lights" (clouds.city_light_detail): 1 = sat_sky.frag cityGlitterFine and the light held through a zoom.
+    float cityLightDetail;
     // Atmospheric scattering strength gains: scale the physical Rayleigh/Mie coefficients
     // (BETA_R_BASE/BETA_M_BASE, common.glsl) uniformly across every consumer that shadows them
     // (sat_sky.frag's evalCloudLayer/main — atmosphere, terrain ambient, ocean reflection, moon/
@@ -576,7 +577,8 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     // now (luminance 1), w the eye's share (eye_photo_colours x inside the air): the 630-nm airglow band's colour.
     vec4  zenithSkyTint;
     // -- cityLampTint (12528 -> 12544, 2026-12-13; SatelliteSim.h GpuCloudParams): xyz the direct unscattered lamp mix
-    // colour at luminance 1 (photo::cityLampMixRgb): direct street-lamp lighting of cloud undersides and rain. w unused.
+    // colour at luminance 1 (photo::cityLampMixRgb): direct street-lamp lighting of cloud undersides and rain. w (2026-12-29):
+    // "City lamp colour", 0 = the amber look, 1 = the 2040 mix (city_lamps.glsl cityLedShare).
     vec4  cityLampTint;
     // -- eyeCamX / eyeCamY / eyeCamZ (12544 -> 12592, 2026-12-13; SatelliteSim.h GpuCloudParams): the eye camera's
     // ENU basis (right, up, forward) with tan(fovY/2)*aspect in eyeCamX.w, tan(fovY/2) in eyeCamY.w, and live-view

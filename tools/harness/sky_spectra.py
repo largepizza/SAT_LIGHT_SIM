@@ -200,18 +200,25 @@ def city_led_share():
     return float(re.search(r"const float kCityLedShare\s*=\s*([0-9.]+)", src).group(1))
 
 
-def lamp_shares(led, cool):
+def city_old_lamps():
+    """kCityOldLamps (city_lamps.glsl; photo::kCityOldLamps): the share left of a style's sodium lamps in the real 2040 mix."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "shaders", "include", "city_lamps.glsl")
+    return float(re.search(r"const float kCityOldLamps\s*=\s*([0-9.]+)", open(path, encoding="utf-8").read()).group(1))
+
+
+def lamp_shares(led, cool, real=0.0):
     """The four lamps' shares of a place's light (photo::cityLampShares, city_lamps.glsl cityLampShares): sodium,
-    warm LED, cool LED, metal halide, at the style's LED share `led` x kCityLedShare."""
-    led *= city_led_share()
+    warm LED, cool LED, metal halide, at the style's LED share `led` x kCityLedShare; toward the lamps 2040 will have by
+    `real` ("City lamp colour", clouds.city_lamp_colour)."""
+    led = led * city_led_share() * (1.0 - real) + (1.0 - city_old_lamps() * (1.0 - led)) * real
     wS = 0.85 * (1.0 - cool)
     return [1.0 - led, led * wS, led * (0.85 - wS), led * 0.15]
 
 
-def city(led, cool):
+def city(led, cool, real=0.0):
     """The skyglow: the place's lamp mix (lamp_shares: the luminance shares of sodium, warm LED, cool LED and metal
     halide ~ a 4200 K continuum, at the style's LED share x kCityLedShare) x scatter()."""
-    w = lamp_shares(led, cool)
+    w = lamp_shares(led, cool, real)
     parts = [(w[0], lamp_hps()), (w[1], lamp_led("warm")), (w[2], lamp_led("cool")), (w[3], planck_photons(4200.0))]
     norm = []
     for w, f in parts:
@@ -266,8 +273,8 @@ def band_factor(spec, band, bayer):
 TERMS = ["natural", "city", "twilight", "moon", "beam"]
 
 
-def term_spec(name, led=0.7, cool=0.3):
-    return {"natural": natural, "twilight": twilight, "moon": moon, "beam": beam}[name]() if name != "city" else city(led, cool)
+def term_spec(name, led=0.7, cool=0.3, real=0.0):
+    return {"natural": natural, "twilight": twilight, "moon": moon, "beam": beam}[name]() if name != "city" else city(led, cool, real)
 
 
 def lamp_glsl():

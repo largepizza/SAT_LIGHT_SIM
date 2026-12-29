@@ -451,6 +451,15 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   350 ms frames over Anchorage (the user's profile; 3-4 ms after). Harness framing: `beams` / `beams go`
   (the site where beams converge NOW — a guessed time and site framed none three times), coverage forced to
   0 / up for clear / cloudy nights (harness_runs/cloud_v2_p10b.satcmd).
+  **Each mirror has its own halo and sundogs** (2026-12-29, issue_20261221_195754, `beamIceOptics`): at a ray's first
+  beam-lit ice sample the ice optics table is read for every beam whose disk covers the point, weighted by its irradiance
+  there x the site's display scale, and the sum serves the ray (as `phIceSun` does for the Sun). The direction is toward the
+  SATELLITE (range = (R - 30 m) / 0.0046505, the footprint's radius run backwards), not along the beam's axis, so the ring
+  is concentric with the mirror the eye sees (the axis is up to ~1 deg off at cirrus height). The table at the site's mean
+  direction (`dirS`) made ONE halo about a point between the mirrors, which moved with none of them. The snow's halo, the
+  rain's bow and the droplet phase's narrow part still stand at the mean direction.
+  With one mirror the picture is the axis's one with the sundog moved ~0.3 deg onto the mirror. Cost at the report's view
+  (RTX 3070 Ti, 1920x1009, 10 interleaved pairs of 60 frames): +0.20 +- 0.10 ms GPU total (median +0.09).
   **Multiple scattering is the Moon's** (2026-11-13, issue_20261113_183043): `beamFinish` takes the diffuse field
   (`cv2DiffuseField`, cv2.ms.x 1) at the beam's phase angle, the far side the column's path to its base along the beam
   (the Moon's `odBkA`, no field reads), `hV` = the march's `bH`. With the octaves (still the fallback, cv2.ms.x 0) a
@@ -994,7 +1003,7 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   reach test for the hurricane fill (`gCv2HurrNear`, the march beside the flow map's `cycNear`: `cv2HurrAt` looped over every
   cyclone on the planet, 1-2 at an ordinary view, at every low-field sample; on a ray none can reach within 1.3 CDO radii
   + the flow warp's margin every iteration would `continue`); `cycNear` folded into `tCycD` (+1e30 = no vortex near); the
-  beams' ice and snow halos from one `cv2IceOptics2` call. Gate (base vs d4 interleaved, 3 x 60 frames, cloud_march):
+  beams' ice and snow halos from one `cv2IceOptics2` call (gone 2026-12-29: the ice's is per mirror, once a ray). Gate (base vs d4 interleaved, 3 x 60 frames, cloud_march):
   orbit 17.80 / 17.68, cumulus 8.45 / 8.42, field 7.95 / 7.92, fill view 19.03 / 19.09, eye 40.87 / 40.97 -- every pair
   inside the A-vs-A spread, no view slower, none measurably faster. Parity: the halo view (issue_20261110_180734 shot 2)
   0.05% of pixels past 8 levels against a 0.04% floor; the fill and eye views cannot resolve it -- two reloads of the SAME
@@ -1229,8 +1238,25 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
       header) x 1.25, up to 256 MB, 128 MB in the browser (WebGPU's default binding limit). A grid that needs more goes through
       it in bands of rows, walk -> light -> shade each, at most 16; a round costs ~0.6 ms, no seam (the bands share nothing).
       Beyond 16 the one shader runs. `clouds_v2.march_mb` sets a smaller limit (0 = none; a test of the rounds). A buffer more
-      than twice what 900 frames needed shrinks. Samples that find no room (the first frame after a cut) keep their opacity and
-      take the ray's mean light (`wMiss`).
+      than twice what 900 frames needed shrinks. Samples that find no room: the next item.
+    - **When the pools do not hold a frame** (2026-12-28, issue_20261228_211152 "Pixelation seen when rapidly descending").
+      The pools are sized by an earlier frame, and falling through a thin veil at 19.7 km/s (1.2 km a frame) the next one can
+      ask for several times as much: from inside the veil whole bands of rows keep more than 30 samples a ray. The rays that
+      find a pool full are the last dispatched, the bottom rows and pass F's smooth tiles, so whatever they lose is drawn as
+      dark 32-px squares for a frame. Three rules keep that from showing:
+        - **A ray owns its first chunk** (the one of its number, not off the pool; `chunks` / `chunks_per_ray` in `state` count
+          the further ones). Off the pool, a ray could be left without a single sample: opaque, and black.
+        - **Past a full pool the ray's last two samples stand for the rest**, one for thin ice and one for all other cloud,
+          each replaced by a newcomer of its kind with the newcomer's share of the weight (a reservoir of one): right on
+          average, a little grain. With one slot for both kinds a veil over a deck was orange-and-grey speckle.
+        - **The room left over is split by a cut's proportions** (`kCv2RayCutPer`), never by the earlier frame's
+          (`cv2RayLayout`), and the light list has at least half an entry a chunk. A frame of thin ice alone (samples, no light
+          marches) left the list 2% of a half-empty buffer, and the next frame's deck was drawn in its own shadow.
+      The recorded trail (264 frames at 22 fps): 7 frames with block edges before, 0 after, also with a 128 MB limit (the
+      browser's); the split alone, 11-12. Rounds sized for the worst case instead (5 chunks a ray while the eye climbs or
+      falls) still ran short. `state`'s `clouds_v2.march_stages.short` counts the refused entries since the start (chunks,
+      light, probe), `short_frames` the frames with any. March at the anvil walk
+      (issue 20261104_111947, moving, 1920x1009): 21.56 ms against 21.31 (A B A B, two launches each); still images the same.
     - **The small passes run beside it** (2026-12-22, `recordCloudsV2`, `clouds_v2.pass_overlap`). The far layer or the sea's
       reflection and the lightning pass (its Sun volume) go beside the walk, the flash volumes and the terrain's Sun-horizon map
       beside the light march, the god rays' froxels and the aerial-perspective volume beside the shading: no barrier but the
@@ -2106,6 +2132,67 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   `sky_ground_albedo` 0.25 (slots 346-348, UBO `cv2.amb`). At physical gain the daytime look matches the user's
   zenith x 2 within a few %; twilight clouds a little darker (the old boost over-lit them); anvil undersides lighter
   (the lower sky). 128 registers, +2 texture reads per lit sample.
+- **The sky's light THROUGH a cloud (2026-12-29, issue_20261228_181758 "Light grey edges around clouds";
+  cloud_v2_march.comp `cv2SkyThru` / `cv2SkyBehind`, setting `clouds_v2.sky_light_through` 1, slot 635, UBO
+  `cv2.grain.w`; 0 = the look before).** The ambient above is a colour x a brightness: a hemisphere's mean, whatever way the
+  eye looks, at full strength at a cloud's thinnest edge. It was 70-77 % of the light of a twilight cumulus' grey (shot 4)
+  edges; taking the upper sky away removes them, no other light term does (each knocked out alone). Cloud scatters
+  forward, so a thin edge shows the sky BEHIND it, spread a little. For a view ray of optical depth tau: e^-tau goes through
+  (the composite), g(tau) - e^-tau arrives scattered forward (the sky about the ray, blurred: HG 0.85 for a thin edge, 0.4 for
+  a thick one), 1 - g(tau) is the ambient as it was; g = e^-tau + (e^-0.04tau - e^-tau) / 0.96 x e^-(tau/18)^2. Fitted to
+  path-traced clouds under this sky (tools/cloud_sky_reference.py: relative rms error 0.60 -> 0.28).
+  The blurred sky is 24 layers of the Sun / sky table (cv2_sunlut.glsl `kCv2Sky*`: 12 raw, 8 narrow, 4 wide, by azimuth from
+  the Sun and direction; baked with the hemispheres, only when a gain or the albedo changes).
+  Rules, each from an artefact seen: g is taken over the WHOLE ray and each sample's ambient counts by the drop of g across it
+  (a product per cloud made a layered deck at a low angle transparent, with hard edges); what is lit behind a thin
+  cloud is boosted by g / e^-tau, let go past tau 3 (without it: dark outlines in front of a deck); past the 1% cut the
+  depth still ahead is read from the clipmap; under a deck (the map's cover above the last sample's top, or below) the old
+  ambient stands, the table being a clear sky, and so it does along a thick deck near the level (a pale glow stood over the
+  horizon) and looking down by night (the lamps' way through is their own term's); all of it fades out where a pixel is
+  120-350 m wide on the cloud, so orbit keeps its look; a hemisphere's share is capped at 1.1 / 1.5 of what arrives
+  (`cv2SkyCap`), the user's sky gain x 2.66 being meant for a cloud's depth. Depth, gates and end values are settled BEFORE the
+  samples (the shading pass has the whole ray): sums of its own to mix afterwards took the pass from 128 to 208 registers. The
+  one-shader march (stage 0, debug) keeps the old ambient.
+  By night the light from behind is the moonlit sky and the city's dome. The lamps under a cloud keep their own slab
+  transport (the block on the city light from below); only a thin edge seen from below loses 0.85 e^-(tau/3) of it, which it
+  cannot send back. A cloud base takes 35 % of its city light from the night map at ~4x its height (it was the 39-km mip
+  alone: every base of a city alike).
+  Measured (issue shots, RTX 3070 Ti, 1920x1009): rim-to-sky colour distance (u'v' x 1000) shot 1 23.8 -> 7.0; the
+  cloud's core against its lit side +1 / -6 / +3 % (shots 1, 3, 4); setting 0 = the old shader's image (0.00-0.18 levels);
+  GPU at shot 4 16.40 -> 16.38 ms (5 interleaved reps), an earlier build of the same pass +0.25. An edge lit by the Sun itself (shot 3:
+  ~58 % direct light) is unchanged.
+  Still a colour x a brightness: the moonlit night sky (`skyNgt`), the ground bounce, the beams' ambient, fog and dust, the far
+  layer (cv2_far_lit.glsl), the sea's and the mirrors' clouds (cloud_v2_searefl.comp, cloud_refl.comp).
+- **The light on a storm's shaded flank (2026-12-29, c05 part B; cloud_v2_march.comp `cv2FaceOpen`, `faceOut`, `CV2_FACE_SKY`;
+  setting `clouds_v2.storm_flank_folds` 0 / 1, default 0, slot 636).** The ambient lets the sky reach a sample down through the
+  cloud over it alone (`ambVis`), up to 10 km of it in a storm, and the bounce dies with height squared: a trunk was as dark and
+  blue as the sea or haze behind it. A wall sees half the sky sideways, and the ground. Path traced
+  (tools/cloud_tower_reference.py: a 10 km cylinder, with and without an anvil), a shaded flank has ~40 % of its lit side's light,
+  nearly all sky and ground: the Sun through the tower gives 1-10 %, so letting more of it through is wrong. The march's terms give
+  0.17 of the traced light there (knockouts in the app: sky above 43 %, light from below 54 %, bounce 2 %, Sun ~0).
+  So sky, lower hemisphere and Sun-lit ground also enter through the face the eye looks at: `CV2_FACE_SKY` x the diffuse
+  transmission 1 / (1 + 0.11 tau) of the depth from the eye x the half sphere's share above / below the horizon, taken where it
+  is more than the old term; nothing with the eye inside the cloud. The sky's part is cut where an anvil stands out over the
+  face (its reach from the map's cloud above the face's height, `cv2VtUpH` 3 and 11 km toward the eye, once per ray); the
+  ground's is not (path traced: an anvil overhead takes none of it). A lobe's underside (cloud 250 m up, `sigUp`) takes x 0.75 of
+  the sky (a lumpy tower, traced: 0.8 - 0.9).
+  WHERE: a storm object's cloud (its share of the low field, `gCv2StormShare`, 7 bits of the walk's sample), and any cloud deeper than
+  3.5-7 km (`kFaceDeep`). By depth alone the trunk had hard dark patches: a recorded column's top is its own turret's.
+  HOW STRONG: 0.75, a third of the traced smooth tower's level (2.2). Shaded trunk / lit side in linear cloud radiance, three storm
+  views: 0.11-0.13 before, 0.17-0.20 now; 2.2 made the flank as bright as the lit folds, and from 1.1 up it reads as one flat
+  sheet, because the light enters without regard to the lobes. `storm_flank_folds` 1 = 1.5 x (1 - 0.6 x the cloud 0.5 km out toward the
+  eye and up, from the clipmap, one read per 150 m of the ray while it still shows; its mean 0.76 beyond the clipmap): 0.20-0.29,
+  folds visible in the shade; nothing gained beyond the clipmap (a storm ~55 km away stays smooth).
+  COST, 4 interleaved pairs, no compiler running: the default -0.02 ms in a view without a storm (issue_20261104_230832 shot 1), -0.13 ms at a
+  storm's place with storm_model 0, both ~0 (pairs spread over 0.2 and 0.7 ms), so it has no skip for rays without storm cloud: one was tried, same
+  image, no gain. Near a storm the light alone was +0.03 ms (5 pairs, at 2.2). With the folds +0.37 ms in the view WITHOUT a storm (3 pairs),
+  where they change nothing: their clipmap read takes the shading pass from 128 to 237 registers (every variant with it, runs 3 and 4). Near a storm unresolved, -0.09 ms over 3 pairs (+0.53 with a read per
+  sample). Hence the switch is bit 3 (8) of specialization constant 4 (`cloudSpecWanted`; the low 3 bits are the storm model): at 0
+  the folds' code is not in the pipeline, and walk / light / shade are at 128 registers. OPEN: the folds within 128 (the read in the walk, kept with the sample). Ordinary cloud: 0.00-0.04 levels against the old shaders in the same settled view.
+  RELIEF: std / mean inside the shade is lower than before (N40 0.108 -> 0.064, folds 0.090), as the mean rose; against the lit side the
+  lumps keep about their size, with the folds they are larger. Traced for a lumpy tower: 0.075.
+  OPEN: smaller cloud lacks the same light (a 4.5 km congestus has 0.28 of the traced, 1.6 km 0.45); `kFaceDeep` 1500-4000 gives the
+  congestus 0.91 in the trace, but changed <= 1 % of the pixels in the app's views. The mirrors' and the sea's clouds keep the old terms.
 - **The droplet phase (2026-11-04, branch qa/20261104/cloud-phase; `cv2Micro*` + `cv2DiffuseField`, cloud_v2_march.comp;
   `cv2.micro`; the user: "water droplets have a very peaky phase ... it changes with droplet size ... the phase isotropizes
   the deeper light travels ... clouds are really bright in their cores").** Water and ice cloud with a light march (not the
@@ -3295,6 +3382,23 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     with a cap of 20 on the mean: 2.51 / 97.4 / 207 (the band); the brightest position limited to 20 + 3 x the
     others' mean: 2.80 / 95.6 / 236; a limit rising with the square of the lit share: 2.85 / 99.5 / 235; rise 30
     instead of 8: 2.91 / 105.0 / 235.
+  - **A position ends with the step, and the mean fades out at the cone's edge (2026-12-28, issue_20261228_211856,
+    cluster c02).** `gFwReach` is the smaller of the 4 pixels and the view step's own length, and `cv2FwdOrders` blends the
+    mean into the sample's own weights between 3.5 deg (`kCv2FwdCosIn`: the mean alone) and 5 deg (`kCv2FwdCos`: none of
+    it). With the pixels as the only limit a sunset drew a sharp-edged disc of 5 deg radius over the clouds. A step is at
+    most ~1.2% of the distance (from `march.z` up), so in cloud a few to tens of km away the reads (6 x 167 m) ran past
+    it into the cloud behind, whose sunward side is lit and which the sample hides: the mean brightened everything in the
+    cone, by up to 60 levels at its edge. At the zoomed view above (300+ km, a 3.6-km step) every read is inside the step
+    and nothing changed. The limit is what keeps the light right, the blend takes the seam that is left: at the report's
+    shot 1 the median step across 5 deg, measured against `CV2_FWD_LINE 0`, is 7.4 levels before, 1.5 with the limit
+    alone, 0.65 with the blend alone (which leaves the false light inside the cone: +13% at 2-3 deg), 0.26 with both.
+    Measured on the shipped SPVs (RTX 3070 Ti, 1920x1009, time paused, 200 frames after each reload; old -> new; `radial.py`
+    in `qa/waves/20261228/evidence/20261228_211856`). Median step at shot 1: 10.7 -> 0.42 levels (the scene's own: 0.20);
+    largest 4-deg sector of the step against the mean switched off, shots 1 / 2 / 3 / 5: 64 / 42 / 46 / 65 -> 11 / 6 / 3 / 7
+    (two captures of one shader: up to 23). Shot 4 looks at cloud too dark there to show it (1.4 -> 1.2). The stipple of
+    192512 shot 3 stays away: high-pass sd 2.8-3.5 -> 2.5-3.7 (3.9-4.0 with the mean off), region mean 120.3 -> 120.4, band
+    230.0 -> 229.9; shot 2: 5.9 -> 5.9. Light pass 1.31 -> 1.34 / 1.09 -> 1.10 / 0.35 -> 0.34 ms (shots 1 and 5, 192512
+    shot 3; 5 interleaved reps); 128 registers in each stage, 255 in the one shader, before and after.
   - **Open.** What is left at shot 3 is the same one-point-per-step sampling acting on the diffuse light (changing
     part ~1.2-1.3 with the peak capped away) and the scene's detail. The band reads ~5% less bright (its phase is
     limited at 180). The still view's deposit limit is why no amount of accumulation converges on such a pixel: a
@@ -4503,6 +4607,35 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     interleaved reps, other agents on the GPU): cloud_march 10.19 -> 10.87 ms (Amazon from the ground), 7.87 -> 8.34
     (Amazon across at 4 km), 11.19 -> 11.33 (Darwin across, 3 km), 8.22 -> 8.41 (trade across, 3 km), 12.29 -> 12.01
     (congestus across, 7 km); rep half-ranges <= 0.16 ms. The cost is the taller towers' extra volume, not the code.
+- **Layer cloud shapes: shreds, clustering, altostratus veil** (2026-12-29, wave 20261228 c13; `cv2LowA` /
+  `cv2FieldLow` / `cv2FarColumn` / `cv2MidSigma`). Three settings, each 0 = the shape before it; none acts in SKY_LITE.
+  - `cumulus_shreds` (`hurrlook.y`, 0..2, slot 522): where a cell is weak (`wispE`, strength e < 0.3; at 2, e < 0.8) the erosion is
+    the lumps of 340-17 m (shape B + detail R), after a density boost that keeps the cover. The bubbles stand outside their
+    cell's dome and the erosion was ~12 %, so a small cloud was a smooth egg. Thresholding the fine detail alone drew 20-40 m
+    specks (confetti). A storm's own cloud (`wispE` <= 0) is left alone.
+  - Near clouds stay soft: the ramp (50-150 m) is what is seen. Two forms of a "skin detail" were taken out
+    again (below a 100 m footprint): a zero-mean term added to d moves the surface by ~7 m and cannot be seen; lumps that cut into
+    the ramp's foot after a density boost change only the outline's texture, at any of three strengths. It needs a steeper margin.
+  - `cumulus_clustering` (`pucks.z`, 0..1, slot 524; `cv2ClumpZ`, `cv2Clump`): 45 % of the cells' contrast gives way to the cluster
+    Perlin at 1x, 4x and 16x, and between the groups the margin falls away (`lane`). THE LANES ARE THE POINT: e is clamped at 0,
+    so the margin of clear sky is ~0 however far the field lies under the threshold, and the bubbles' crests lift it over 0
+    everywhere: ~400 m round puffs at the same places at 0.10 and at 0.45 coverage. The lanes follow the 0.5-64 km cluster noise
+    only. With the field's whole shortfall the imagery term (~320 km) emptied entire regions of their fair-weather cumulus.
+    `cv2ClumpK`: gone from 0.65 to 0.95 coverage, so a deck stays closed (lanes through one cost ~1 ms, issue_20261109_184851 shot 5).
+    Drawn cover straight down from 25 km, mean of 4 ocean sites, at map cover 0.10 / 0.25 / 0.45 / 0.70: without it 0.11 / 0.11 / 0.13 /
+    0.20, with it 0.10 / 0.11 / 0.15 / 0.22 (single sites 0.04-0.26 at 0.45, without it 0.11-0.14). Area in clouds under 0.8 km
+    (an earlier build, same weights): 55 / 63 / 57 / 27 %, then 32 / 26 / 13 / 6 %.
+  - No setting of its own for stratocumulus: one that halved the span, lifted the field inside the closed cells and took the bubbles
+    away could not be told from the clustering alone at 0.8 coverage, and cost 0.1-0.5 ms. From orbit the type at 0.8 is still
+    scattered cloud, not a deck of closed cells.
+  - `altostratus_veil` (`hurrlook.w`, 0..1, slot 531): on the altostratus share the mid layer's shaping noise falls to a fifth. With the
+    altocumulus' cloudlet noise it was a field of broken cloudlets from the ground. NO SECOND FETCH here: a read of the shape volume
+    stretched along the wind, behind `if (veil > 0)`, cost up to ~0.8 ms with the setting at 0 too.
+  - Cost against the shaders without them, all three on (GPU frame, 3-4 interleaved repeats): issue_20261109_184851 shot 5 +0.1 ms,
+    shot 4 0.0, natural cumulus from 9.5 km +0.2, near congestus +0.1. Code in `cv2LowA` costs with its setting at 0 as well.
+  - Judge cover at several sites 100 km and more apart: one site can lie in a clear patch of the imagery term. A laboratory view is a
+    `weather` shader variant that stores one type and one coverage over the globe; it does not place altocumulus (`cv2MidSigma`
+    has its own regional noise).
 - **The blue-noise tile drawn over half-shadowed cloud, and shadows only near the eye (2026-10-12, user issues
   20261012_202341 / _195811; Sun 0.1-0.9 deg, light footprint 0, accumulation 0, history weight 0.02):**
     - **Clear sky returns to exactly clear (2026-12-19, issue_20261219_194209 "Odd temporal artifact on the sun grazing

@@ -1631,6 +1631,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     applyPendingRosterSet(ctx); // (a roster rebuild: before anything records a roster buffer)
     applyConstMitigation(ctx); // a roster rebuild when the setting changed: before anything records a roster buffer
     applyStarmindBusPitch(ctx); // the live bus pitch: a few floats of the type table
+    applyReflectBoomFinish(cmd, ctx); // the Reflect mirrors' boom finish: a few lobes and one mesh material
     cv2SyncShapeVolume(ctx);   // before anything below binds a set that reads the shape volume
     cv2EnsureCdcBuffer(ctx);   // ... or the clipmap
     skyTaaFrameDt = dt;
@@ -2033,6 +2034,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     stormsUpdatedEarly = false;
     if (stormEnvAsync && cv2WxLastAllSix && stormsMainPathLast)
     {
+        if (cv2HqHistWeight <= 0.0f) stormVolStream(ctx, cmd, false);
         updateStorms();
         stormsUpdatedEarly = true;
         if (stormObjects && cv2CbColumns > 0.0f && stormCloudField > 0.0f)
@@ -2260,6 +2262,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         std::vector<BvRec> bvRecs;
         int gbTarget[kMaxGroundBeams];   // each ground-beam entry's reflector target (the volume's sites skip their spot)
         std::fill(std::begin(gbTarget), std::end(gbTarget), -1);
+        // The share of each entry's light that the light volume draws (2026-12-29, issue_20261220_233000): the test bvRecs
+        // takes below, 0 for a beam still slewing to its site.
+        float gbVolume[kMaxGroundBeams] = {};
         glm::vec3 obsPosLocalForLights(0.0f, 0.0f, followActive ? (float)followRadiusM : obsEyeRadiusM());
 
         TopK groundTopK;
@@ -2320,6 +2325,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                                       // ~10 from 120 km away (50 km gave 30 there)
         constexpr float kBeamSiteConvRad = 0.174533f; // radians(10) — the same converged/transiting
                                                       // boundary the cluster split below uses
+        // How much of beam s lands on its site, 0..1: the beam line's miss distance (toSite = satellite -> site, dir the beam's
+        // direction) in footprint radii, full inside half a radius, gone past 1.5.
+        auto beamOnSite = [&](uint32_t s, const glm::vec3 &toSite, const glm::vec3 &dir)
+        {
+            const glm::vec3 missV = toSite - dir * glm::dot(toSite, dir);
+            return 1.0f - glm::smoothstep(0.5f, 1.5f, glm::length(missV) / std::max(beamsIn[s].footprintRadM, 100.0f));
+        };
         ambBeamSiteRaw = 0.0f;
         ambBeamNearRaw = 0.0f;
 
@@ -2675,6 +2687,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                     gb.intensity = intensity; // ranking key only — see GpuGroundBeam's comment
                     groundBeams.entries[insertIdx] = gb;
                     gbTarget[insertIdx] = (int)beamsIn[s].targetIdx;
+                    gbVolume[insertIdx] = beamsIn[s].aimErrorRad <= kBeamSiteConvRad ? beamOnSite(s, tE - sE, rDir) : 0.0f;
                 }
             }
 
@@ -2721,10 +2734,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                         // count) in footprint radii: full inside half a radius, gone past 1.5. And a
                         // slewing beam gets no light of its own any more (the individuals pool
                         // stays empty): a sweeping patch of light on cloud read as an artifact.
-                        glm::vec3 toSite = tE - sE;
-                        glm::vec3 missV = toSite - rDir * glm::dot(toSite, rDir);
-                        float missR = glm::length(missV) / std::max(beamsIn[s].footprintRadM, 100.0f);
-                        float onSite = 1.0f - glm::smoothstep(0.5f, 1.5f, missR);
+                        const float onSite = beamOnSite(s, tE - sE, rDir);
                         if (!converged || onSite <= 0.0f)
                             continue;
                         intensity *= onSite;
@@ -3149,7 +3159,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             for (uint32_t i = 0; i < n; ++i)
                 if (!covered(i))
                 {
-                    if (i != front) { std::swap(groundBeams.entries[i], groundBeams.entries[front]); std::swap(gbTarget[i], gbTarget[front]); }
+                    if (i != front) { std::swap(groundBeams.entries[i], groundBeams.entries[front]); std::swap(gbTarget[i], gbTarget[front]); std::swap(gbVolume[i], gbVolume[front]); }
                     ++front;
                 }
             groundBeams.pad1 = (cv2BvSites > 0) ? front : n;
@@ -3176,6 +3186,15 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             }
             if (phoneSkyOn())
                 fillPhonePools(groundBeams, gbTarget);
+            // Live View reads eTop of the boxed sites' beams as "the light this beam has in the eye's targets": what the
+            // box holds of it. A slewing beam has none there; its cylinder was a hard white column over the cloud deck.
+            for (uint32_t i = front; i < n; ++i)
+                for (int k = 0; k < kBvSites; ++k)
+                    if (bvSlotTarget[k] >= 0 && bvSlotTarget[k] == gbTarget[i])
+                    {
+                        groundBeams.entries[i].eTop *= gbVolume[i] * bvSlotW[k];
+                        break;
+                    }
             // A box that is fading in or out (bvSlotW < 1) lights its ground with that share only: the site's spots
             // carry the rest, so the ground keeps its light through a handover. Each of its entries stays behind pad1
             // with w x the share (a solar park's glint reads every entry) and gets a copy in front of pad1 with the
@@ -3558,7 +3577,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cp.terrainErosion = glm::vec4(terrainErosionStrength, terrainErosionBranch, terrainNightSkyLight, terrainSkyLight); // (the 2041 supernova lights through the night key, nightKeyENU)
         }
         cp.cloudOpacityScale = cloudOpacityScale;
-        cp.cityLightBlurLod = 0.0f; // unread since 2026-10-06 (the blur under cloud was removed)
+        cp.cityLightDetail = cityLightDetail ? 1.0f : 0.0f;
         cp.cloudWarpStrength = cloudWarpStrength;
         cp.cloudWarpFreq = cloudWarpFreq;
         cp.cloudSurfaceCarve = cloudSurfaceCarve;
@@ -3622,7 +3641,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         }
         cp.auroraLight = glm::vec4(auroraLight, cloudFarKeep());   // w: the far share the march keeps the storms through
         cp.cityGlowTint = glm::vec4(cityGlowTint(), 0.0f);          // the city dome's colour: the place's lamp mix, scattered
-        cp.cityLampTint = glm::vec4(cityLampTint(), 0.0f);          // the direct unscattered lamp mix (cloud bases, rain)
+        cp.cityLampTint = glm::vec4(cityLampTint(), cityLampColour);          // the direct unscattered lamp mix (cloud bases, rain)
         {
             // The eye's night sky in photo mode's colours (sky-bodies.md "The eye's night colours"): one source, the
             // sensor's spectra through the colour lens, daylight balanced (the Sun = white), luminance 1.
@@ -4344,6 +4363,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         slowH = hashBytes(slowH, &starmindBusPitch30Deg, sizeof(starmindBusPitch30Deg));
         slowH = hashBytes(slowH, &starmindArrayTiltSsoDeg, sizeof(starmindArrayTiltSsoDeg));
         slowH = hashBytes(slowH, &starmindArrayTilt30Deg, sizeof(starmindArrayTilt30Deg));
+        slowH = hashBytes(slowH, &reflectMatteBooms, sizeof(reflectMatteBooms));
         if (!phone::active()) // (phoneRestShows looks at each of them; one more or fewer, somewhere, is most of what changed here above the launches)
             slowH = hashBytes(slowH, &kFireCount, sizeof(kFireCount));
         slowH = hashBytes(slowH, &kPoolGpu, sizeof(kPoolGpu));
@@ -4542,25 +4562,33 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             };
             std::vector<Near> near;
             near.reserve(nearCandLast.size() + 1);
-            auto add = [&](uint32_t sat, bool first) {
+            auto add = [&](uint32_t sat, double rank) { // (rank < 0: before the list, the lowest first)
                 if (sat >= (uint32_t)satOrbits.size())
                     return;
                 const glm::dvec3 rel = satOrbitStateAt(orbitElemsOf(satOrbits[sat]), tN).posEci - eyeEci;
                 const double d2 = glm::dot(rel, rel);
                 if (std::isfinite(d2))
-                    near.push_back({first ? -1.0 : d2, sat, rel});
+                    near.push_back({rank < 0.0 ? rank : d2, sat, rel});
             };
             // (not a rocket / ship / capsule: those are drawn by the CPU alone and have no record in the dispatch)
             if (followActive && followSatIndex >= 0 && !followIsTransient())
-                add((uint32_t)followSatIndex, true); // never waits for the list (nor depends on it)
+                add((uint32_t)followSatIndex, -1.0); // never waits for the list (nor depends on it)
             // The tracked one too, at any range (sat_orbit.comp takes entry 0 past the radius): the 1-9 m of rounding is
             // up to a few pixels at the narrowest field from 500 km.
             const int pinned = followActive ? followSatIndex : trackActive ? selectedSatIndex : -1;
             if (!followActive && pinned >= 0 && pinned < (int)activeSatCount)
-                add((uint32_t)pinned, true);
+                add((uint32_t)pinned, -1.0);
+            // Riding with one and aimed at another (rideSelectionIsOther): the aimed one is entry 0. The ridden one is
+            // exact as any entry inside the radius; farther from it than that it keeps the place.
+            const int rideAim = followActive && trackActive && rideSelectionIsOther() && selectedSatIndex >= 0 &&
+                                        selectedSatIndex < (int)activeSatCount && glm::length(followOffset) < (double)nearRadiusM
+                                    ? selectedSatIndex
+                                    : -1;
+            if (rideAim >= 0)
+                add((uint32_t)rideAim, -2.0);
             for (uint32_t sat : nearCandLast)
-                if ((int)sat != pinned)
-                    add(sat, false);
+                if ((int)sat != pinned && (int)sat != rideAim)
+                    add(sat, 0.0);
             std::sort(near.begin(), near.end(), [](const Near &a, const Near &b) {
                 return a.d2 != b.d2 ? a.d2 < b.d2 : a.sat < b.sat;
             });
@@ -6594,6 +6622,12 @@ void SatelliteSim::writeMeshSceneDescriptors(VulkanContext &ctx)
                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &instInfo, nullptr};
         frameSafeUpdateDescriptorSets(ctx.device, 2, gw, 0, nullptr);
     }
+    {   // the ground lights and the images in water behind a model (include/mesh_hide.glsl)
+        const VkDescriptorImageInfo hide{sceneDepthSampler, meshRenderer.sceneDistView(), VK_IMAGE_LAYOUT_GENERAL};
+        const VkWriteDescriptorSet hw{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, descSet, 13, 0, 1,
+                                      VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &hide, nullptr, nullptr};
+        frameSafeUpdateDescriptorSets(ctx.device, 1, &hw, 0, nullptr);
+    }
     writeLightningMeshDescriptor(ctx); // the engine lights' pass reads the mesh distance too (lightning.frag)
     writeCloudReflDescriptors(ctx);
 }
@@ -8007,6 +8041,7 @@ void SatelliteSim::stopFollow(bool fly)
 {
     if (!followActive)
         return;
+    stopTrack(); // the ride's aim at the selection ends with it: the view goes home, to the saved one
     if (fly && followFlight != 2)
     {
         // Fly home: updateFollow ends follow mode (this function, fly = false) on arrival.
@@ -8148,6 +8183,7 @@ bool SatelliteSim::followReturn(std::string *msg)
                 *msg = std::string("Returning to ") + followLastLabel;
             return followActive;
         }
+        stopTrack(); // (the default view looks at the ridden object)
         const SatMeshRenderer::TypeMesh *tm = meshRenderer.typeMesh((int)satOrbits[followSatIndex].typeIdx);
         const double r = std::max(1.0, tm ? (double)tm->boundsRadius : 1.0);
         const glm::dvec3 camNow = followObsEcef - followLastP + followTargetEcef(followSatIndex, t);
@@ -8649,7 +8685,9 @@ void SatelliteSim::updateFollow(float dt)
                         followSavedFacing = glm::vec3(glm::normalize(hS));
                     followSavedEl = (float)glm::degrees(std::asin(std::clamp(glm::dot(dS, upH), -1.0, 1.0)));
                 }
+                const bool aimed = trackActive;
                 stopFollow(false);   // restores the saved observer, facing, elevation and FOV exactly
+                trackActive = aimed; // (Track pressed on the way home holds the selection from the ground too)
                 return;
             }
         }
@@ -8820,8 +8858,23 @@ void SatelliteSim::startTrack()
     updateTrack(); // aim on the click's own frame, not the next one
 }
 
+// Riding with an object (Go to) while something else Track can aim at is selected: another satellite, the Moon, a
+// Moon-base glint. T and the buttons then aim at the selection; else they work Go to's own aim (trackToggle).
+bool SatelliteSim::rideSelectionIsOther() const
+{
+    if (!followActive)
+        return false;
+    if (selectedSatIndex >= 0)
+        return selectedSatIndex < (int)satOrbits.size() && !isFollowing(selectedSatIndex);
+    return (selectedMoonBase >= 0 || selectedMoon) && selectedPlanetIndex < 0 && selectedCometIndex < 0 && selectedStarIndex < 0;
+}
+
 void SatelliteSim::stopTrack()
 {
+    // Let go of during a ride, the view stays where it points and the aim is free (a phone's holds the ridden object:
+    // its drags go round it).
+    if (trackActive && followActive)
+        followAimLock = phone::active();
     trackActive = false;
 }
 
@@ -8832,8 +8885,22 @@ void SatelliteSim::updateTrack()
 {
     if (!trackActive)
         return;
+    // Riding (2026-12-28, issue_20261221_194303): updateFollow moves the eye, this aims it, so Go to's own aim is off.
+    // Nothing else selected any more: the selection became the ridden object (Go to's aim takes over), or it is gone
+    // (deselected, destroyed: the view stays where it points).
+    if (followActive)
+    {
+        if (!rideSelectionIsOther())
+        {
+            stopTrack();
+            if (isFollowing(selectedSatIndex))
+                followAimLock = true;
+            return;
+        }
+        followAimLock = false;
+    }
     // A Moon-base glint (2026-10-28, issue 20261028_192740): its place on the drawn Moon.
-    if (!followActive && selectedSatIndex < 0 && selectedMoonBase >= 0 && selectedPlanetIndex < 0 && selectedCometIndex < 0 &&
+    if (selectedSatIndex < 0 && selectedMoonBase >= 0 && selectedPlanetIndex < 0 && selectedCometIndex < 0 &&
         selectedStarIndex < 0)
     {
         glm::vec3 d;
@@ -8842,7 +8909,7 @@ void SatelliteSim::updateTrack()
         return;
     }
     // The Moon (2026-12-15, issue_20261215_203855): its drawn disc's centre (held while the Earth's limb hides it).
-    if (!followActive && selectedSatIndex < 0 && selectedMoon && selectedMoonBase < 0 && selectedPlanetIndex < 0 &&
+    if (selectedSatIndex < 0 && selectedMoon && selectedMoonBase < 0 && selectedPlanetIndex < 0 &&
         selectedCometIndex < 0 && selectedStarIndex < 0)
     {
         glm::vec3 d;
@@ -8850,10 +8917,9 @@ void SatelliteSim::updateTrack()
             aimCameraAzEl(glm::degrees(atan2f(d.x, d.y)), glm::degrees(asinf(glm::clamp(d.z, -1.0f, 1.0f))), true);
         return;
     }
-    if (followActive || selectedSatIndex < 0 || selectedSatIndex >= (int)satOrbits.size())
+    if (selectedSatIndex < 0 || selectedSatIndex >= (int)satOrbits.size())
     {
-        // Nothing to track: follow mode drives the camera itself, and a planet selection (or none) has
-        // no orbit to point at.
+        // Nothing to track: a planet selection (or none) has no orbit to point at.
         stopTrack();
         return;
     }
@@ -9470,6 +9536,7 @@ void SatelliteSim::computeSelectedTrace()
     s.typeName = type.name;
     s.satelliteIndex = selectedSatIndex;
     s.lobeBudget = type.lobeBudget;
+    s.matteBooms = type.modelAsFiled != nullptr;
     s.occlusion = satOcclusionForType(type);
     s.orbit = orbitElemsOf(orb);
     s.obsDirEcef = glm::dvec3(obsDir);
@@ -9731,6 +9798,8 @@ void SatelliteSim::startBulkExport()
                    {"note", "t_j2000 is seconds since J2000 (UTC; the Earth rotation angle is GMST). "
                             "Rows: every instant at the cadence with the Sun in the window and the satellite above the "
                             "elevation limit and fully sunlit; `pass` numbers consecutive runs of such instants."}};
+    if (type.modelAsFiled)
+        job->header.push_back({"matte_booms", "1"}); // (photometry.reflect_matte_booms: not the model file's finish)
     std::string safe;
     for (char c : sourceName)
     {
@@ -10241,6 +10310,11 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         ctx.writeTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 6);
     }
 
+#if SAT_TERRAIN_STREAM
+    if (!skyTaaUsedThisFrame)
+        drawRoadCars(cmd, ctx); // before the models, which hide those behind them (this draw takes no depth test)
+#endif
+
     // ── Pass 1.2: the satellite meshes (lit and resolved at this resolution by mesh_deferred_light.comp), over the
     // background whatever scale it rendered at, depth-tested against solid terrain/ocean; then their own depth, and
     // finally opaque-cloud depth (LESS) so stars/points behind opaque clouds stay occluded.
@@ -10313,10 +10387,6 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
         recordPlanetDiscs(cmd, pc);                  // the resolved discs (SatelliteSimPlanets.cpp)
     }
 
-#if SAT_TERRAIN_STREAM
-    if (!skyTaaUsedThisFrame)
-        drawRoadCars(cmd, ctx);
-#endif
     drawPhonePlumes(cmd, ctx); // (a phone's launches: over the sky and the stars, under the glare)
 
     // ── Pass 3.7: orbit lines and the reference circles (SatelliteSimOrbitLines.cpp; nothing while none is on) ──
@@ -12192,16 +12262,34 @@ bool SatelliteSim::selectionKeyAction(int bindIdx)
     return false;
 }
 
-// Track (the T key and the selection panel's button). During Go to the camera rides with the object and
-// Track's lock would fight it (updateTrack dropped it at once: T did nothing): there Track is Go to's own aim
-// lock, the "Aim: locked / free" chip, so the object is kept centred while you move.
+// Track (the T key, the selection panel's and the Info window's button, the ride chip's aim button). During Go to
+// (2026-12-28) it switches the aim between the selection, when that is something else (the ride goes on), and the ridden
+// object; with nothing else selected it is Go to's own aim lock, the "Aim locked / free" chip.
 void SatelliteSim::trackToggle()
 {
     if (followActive)
     {
-        followAimLock = !followAimLock;
-        snprintf(screenshotToastText, sizeof(screenshotToastText), "%s",
-                 followAimLock ? tx(Txt::ToastAimLocked) : tx(Txt::ToastAimFree));
+        std::string at;
+        if (trackActive)
+        {
+            stopTrack();
+            followAimLock = true;
+            at = satLabel(followSatIndex);
+        }
+        else if (rideSelectionIsOther())
+        {
+            startTrack();
+            at = selectedSatIndex >= 0 ? satLabel(selectedSatIndex)
+                 : selectedMoonBase >= 0 && selectedMoonBase < (int)lunarBases_.size() ? lunarBases_[(size_t)selectedMoonBase].name
+                                                                                       : std::string(tx(Txt::SecTheMoon));
+        }
+        else
+            followAimLock = !followAimLock;
+        if (at.empty())
+            snprintf(screenshotToastText, sizeof(screenshotToastText), "%s",
+                     followAimLock ? tx(Txt::ToastAimLocked) : tx(Txt::ToastAimFree));
+        else
+            snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::FmtToastAim), at.c_str());
         screenshotToastTimer = 2.0f;
         screenshotToastWarn = false;
         return;
@@ -12212,7 +12300,16 @@ void SatelliteSim::trackToggle()
         startTrack();
 }
 
-bool SatelliteSim::trackShownOn() const { return followActive ? followAimLock : trackActive; }
+// Lit = the camera is held on what the button belongs to, the selection.
+bool SatelliteSim::trackShownOn() const { return followActive && !rideSelectionIsOther() ? followAimLock : trackActive; }
+
+// What T and its buttons will do during a ride (tooltips); nullptr = Track as it is anywhere else.
+const char *SatelliteSim::rideAimTip() const
+{
+    if (!followActive)
+        return nullptr;
+    return trackActive ? tx(Txt::TipAimRidden) : rideSelectionIsOther() ? tx(Txt::TipAimSelection) : tx(Txt::TipAim);
+}
 
 // ─── onKey ────────────────────────────────────────────────────────────────────
 // Shared event-action dispatch — see declaration in SatelliteSim.h for why this is split
@@ -12721,7 +12818,7 @@ void SatelliteSim::createDescriptors(VulkanContext &ctx)
 {
     // Binding 0 (satInputBuf) was removed with GpuSatInput in the lighting overhaul's Phase 1 —
     // binding numbers are left as-is (not compacted) so no consuming shader had to change.
-    VkDescriptorSetLayoutBinding bindings[12] = {};
+    VkDescriptorSetLayoutBinding bindings[13] = {};
     bindings[0] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
                    VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT, nullptr};
     bindings[1] = {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
@@ -12762,15 +12859,18 @@ void SatelliteSim::createDescriptors(VulkanContext &ctx)
                     VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}; // pointStyleBuf
     // Phase 4d: the CPU's this-frame mesh list with sprite weights (GpuMeshKeepList).
     bindings[11] = {12, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    // The 3D models' distance (include/mesh_hide.glsl): written by writeMeshSceneDescriptors() once the mesh renderer
+    // exists, and again whenever its targets are made.
+    bindings[12] = {13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, occStages, nullptr};
 
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 12;
+    li.bindingCount = 13;
     li.pBindings = bindings;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &descLayout);
 
     VkDescriptorPoolSize ps[3] = {
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 3;
@@ -13525,9 +13625,9 @@ bool SatelliteSim::swapSatRosterDescriptors(VulkanContext &ctx)
     if (ctx.framesInFlight <= 1)
         return false; // (one frame in flight: the update in place drains nothing anyway)
     struct Pair { VkDescriptorSet *set; VkDescriptorSetLayout layout; uint32_t first, count; };
-    // The sets writeSatRosterDescriptors writes, with every binding of their layouts (descSet: 1..12). Every count below
+    // The sets writeSatRosterDescriptors writes, with every binding of their layouts (descSet: 1..13). Every count below
     // comes from this table: a written one, left at 10 over 8 rows, crashed at the pool's first growth in the Fury (16,384 records).
-    const Pair pairs[] = {{&descSet, descLayout, 1, 12},
+    const Pair pairs[] = {{&descSet, descLayout, 1, 13},
                           {&orbitDescSet, orbitDescLayout, 0, 12},
                           {&occDescSet, occDescLayout, 0, 8},
                           {&satRebakeDescSet, satRebakeDescLayout, 0, 4},
@@ -13734,6 +13834,80 @@ void SatelliteSim::applyStarmindBusPitch(VulkanContext &ctx)
         char msg[192];
         snprintf(msg, sizeof(msg), "Starmind profile on '%s': pitch %.1f deg (baked %.1f, root %+.1f), array tilt %.1f deg",
                  t.modelId.c_str(), want, p0, d, wantTilt);
+        Log::line(msg);
+    }
+}
+
+// photometry.reflect_matte_booms: the Reflect mirrors' booms matte black (satModelMatteBooms) or as filed. Only that
+// material differs, so the lobes keep their count, order, normals, areas and occlusion samples, and only their
+// reflectance is written: into the type (every CPU evaluator), satLobeBuf and the mesh renderer's materials. No roster
+// rebuild; the beam and its spot read the film (crossSectionM2 / mirrorFrac), the Kessler world the masses and areas:
+// neither moves. Compared every frame like the bus pitch, so a reloaded type table gets it again by itself.
+void SatelliteSim::applyReflectBoomFinish(VkCommandBuffer cmd, VulkanContext &ctx)
+{
+    if (!satTypeMapped || !satLobeMapped)
+        return;
+    for (size_t ti = 0; ti < satTypes.size(); ++ti)
+    {
+        SatelliteType &t = satTypes[ti];
+        if (!t.model || (t.modelAsFiled != nullptr) == reflectMatteBooms || t.modelId.rfind("reflect_orbital", 0) != 0)
+            continue;
+        const auto t0 = std::chrono::steady_clock::now();
+        std::vector<GpuSatLobe> lobes;
+        if (reflectMatteBooms)
+        {
+            auto black = std::make_shared<SatModel>();
+            if (!satModelMatteBooms(*t.model, *black))
+                continue; // (a model of the user's own without a "boom" material)
+            SatLobeBakeStats stats;
+            const std::vector<GpuSatLobe> baked = bakeSatLobes(*black, tessellateSatModel(*black), t.lobeBudget, stats);
+            lobes = t.lobes; // (the occlusion samples and the build dates stay)
+            bool same = baked.size() == lobes.size();
+            for (size_t li = 0; same && li < lobes.size(); ++li)
+            {
+                // (tolerances: the filed lobes may come from the disk cache of another build)
+                same = baked[li].group == lobes[li].group && glm::dot(baked[li].normalT, lobes[li].normalT) > 0.99999f &&
+                       std::abs(baked[li].diffArea - lobes[li].diffArea) <= 1e-3f * lobes[li].diffArea;
+                lobes[li].albedoD = baked[li].albedoD;
+                lobes[li].f0 = baked[li].f0;
+                lobes[li].alpha2Mat = baked[li].alpha2Mat;
+                lobes[li].distribution = baked[li].distribution;
+            }
+            if (!same)
+            {
+                Log::line("matte booms: '" + t.modelId + "' bakes to other lobes with them, left as filed");
+                reflectMatteBooms = false;
+                return;
+            }
+            t.lobesAsFiled = std::move(t.lobes);
+            t.modelAsFiled = std::move(t.model);
+            t.model = std::move(black);
+        }
+        else
+        {
+            lobes = std::move(t.lobesAsFiled);
+            t.lobesAsFiled.clear();
+            t.model = std::move(t.modelAsFiled);
+            t.modelAsFiled = nullptr;
+        }
+        t.lobes = std::move(lobes);
+        const uint32_t first = reinterpret_cast<const GpuSatType *>(static_cast<const char *>(satTypeMapped) +
+                                                                    kSatTypeArrayOffset)[ti].firstLobe;
+        GpuSatLobe *dst = static_cast<GpuSatLobe *>(satLobeMapped) + first;
+        for (size_t li = 0; li < t.lobes.size(); ++li)
+        {
+            dst[li].albedoD = t.lobes[li].albedoD;
+            dst[li].f0 = t.lobes[li].f0;
+            dst[li].alpha2Mat = t.lobes[li].alpha2Mat;
+            dst[li].distribution = t.lobes[li].distribution;
+        }
+        ctx.mirrorDirty(satLobeMapped, sizeof(GpuSatLobe) * first, sizeof(GpuSatLobe) * t.lobes.size());
+        meshRenderer.setTypeMaterials(cmd, (int)ti, *t.model);
+        traceSetup.obsRadiusM = -1.0; // the flare trace of a selected one is stale (traceSetupStale compares it)
+        char msg[160];
+        snprintf(msg, sizeof(msg), "Reflect booms on '%s': %s (%zu lobes, %.2f ms)", t.modelId.c_str(),
+                 reflectMatteBooms ? "matte black" : "aluminium, as filed", t.lobes.size(),
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         Log::line(msg);
     }
 }
@@ -14822,7 +14996,7 @@ void SatelliteSim::createSceneDepthPipeline(VulkanContext &ctx)
 // set — see that shader's header, still applicable, for why this isn't built on any shared grid).
 void SatelliteSim::createBeamSelfMarchDescriptors(VulkanContext &ctx)
 {
-    VkDescriptorSetLayoutBinding bindings[11] = {};
+    VkDescriptorSetLayoutBinding bindings[13] = {};
     bindings[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     bindings[1] = {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     bindings[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
@@ -14836,15 +15010,17 @@ void SatelliteSim::createBeamSelfMarchDescriptors(VulkanContext &ctx)
     bindings[8] = {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     bindings[9] = {9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};   // morphology (review 19)
     bindings[10] = {10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};       // storm objects' towers
+    bindings[11] = {11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};   // the recorded storms
+    bindings[12] = {12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
 
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 11;
+    li.bindingCount = 13;
     li.pBindings = bindings;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &beamSelfMarchDescLayout);
 
     VkDescriptorPoolSize ps[3] = {
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 7},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 9},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 3;

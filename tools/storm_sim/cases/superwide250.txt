@@ -1,0 +1,34 @@
+# The supercell of supercell250.txt in a box 1.5 times as wide, with its feed cut at minute 90: the whole life with a clean end.
+# Strong veering wind (after Weisman and Klemp), high CAPE, one broad heated patch that travels with the storm.
+out E:/storm_data/superwide250
+n 576 384 72
+dx 250
+tropopause 12500
+theta_trop 344
+qv0 13.8
+mixed_layer 500
+rh_top 0.35
+rh_exp 1.0
+rh_max 0.85
+cap 0.5
+cap_z 2200
+wind 0 0 0
+wind 500 3.1 0.4
+wind 1000 5.6 1.8
+wind 1500 7.4 4.3
+wind 2000 8.5 6.5
+wind 6000 25 7
+wind 12000 30 7
+wind 20000 30 7
+move 12 3
+smag 0.07
+smag_heat 1
+heat 40000 44000 7500 7500 480 900 0 5400 600     # x y rx ry(m) sensible latent(W/m2) from until ramp(s)
+heat_noise 1.4
+noise 0.1
+edge 6000
+t_end 9900
+out_dt 60
+out_from 1080
+# The end: from minute 90 the storm runs into drier low-level air (a supercell would otherwise live for hours).
+feed_end 5400 400 3000 0.4     # from(s) time scale(s) below(m) fraction of the sounding's vapour

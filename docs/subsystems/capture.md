@@ -145,6 +145,15 @@ HQ cinematic export is NOT changed: it still marches the sparse grid at `photoSt
 running mean already, but by the same rate code a pose's rays are the sparse grid's, not measured here; full rate
 there multiplies export time, a decision for the user).
 
+**A photo is marched in rounds (2026-12-29).** Its 7.7M rays do not fit the staged march's buffer, so the rows go in bands
+(`recordCv2StagedMarch`). Until every ray owned its first samples (clouds.md, "The staged march") the last 16-60 rows of a band ran
+out of sample or light entries and were drawn darker: straight horizontal strips across the picture, up to 9 levels, at every band's
+end (the user's photos of 2026-12-28; steps at rows 256 / 512 / 768). The rounds are planned by the fullest one of EACH kind of entry
+(chunks, light, probe; `cv2RayUneven`), as lit cloud bases take far more light than sample entries. `state` ->
+`clouds_v2.march_stages.short_frames` counts the first 3-4 frames of a photo that still run short (of 48; nothing visible).
+Detector: median over the columns of the brightness step at each row; before 1.0-3.0 levels at the bands of issue_20261228_181758's
+view, after nothing over the picture's own 0.5; the same at a dense base (shot 4) and with `march_mb` 176.
+
 ## Cinematics (review 17, 2026-10-01)
 
 `Cinematic.h/.cpp` (data: shots of `CineKey`s, `cineEval` — the Catmull-Rom path the harness used — JSON

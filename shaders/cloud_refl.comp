@@ -48,6 +48,7 @@ layout(push_constant) uniform PC {
 #define CV2_MORPH_BINDING   20
 #define CV2_ELEV_BINDING    25
 #define CV2_STORM_BINDING   26
+#define CV2_STORMVOL_BINDING 35  // and 36: the recorded storms (cv2_stormvol.glsl)
 #include "clouds_v2.glsl"
 #include "atmosphere.glsl"
 #include "eclipse.glsl"

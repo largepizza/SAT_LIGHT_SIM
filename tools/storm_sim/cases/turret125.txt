@@ -1,0 +1,31 @@
+# Small box: what a tower's surface looks like at 125 m, for choosing mixing and gustiness (a few minutes a run).
+out out/turret
+n 160 160 88
+dx 125
+tropopause 12500
+theta_trop 345.5
+qv0 13.2
+mixed_layer 600
+rh_top 0.35
+rh_exp 0.9
+rh_max 0.85
+cap 0.5
+cap_z 2200
+wind 0 0 0
+wind 1000 1.5 0
+wind 6000 5.5 0.5
+wind 12000 12 2
+move 3.2 0
+smag 0.14
+smag_heat 1.0
+heat 9000 10000 3500 3500 600 1000 0 3900 300
+heat_noise 1.2
+noise 0.2
+edge 2500
+sponge 9500
+t_end 2040
+out_dt 120
+out_from 1080
+fields none
+pic 1000
+sun 215 35
