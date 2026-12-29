@@ -136,6 +136,9 @@ vec3 bvColumnLight(vec3 eye, vec3 dir, float t0, float t1, float b, float sinEl,
     float colR = abs(dh) < 1e-3 ? len * 0.5 * (ca + cb) : len * (ca - cb) / dh;
     ca = exp(-max(h0, 0.0) / H_M); cb = exp(-max(h1, 0.0) / H_M); dh = (h1 - h0) / H_M;
     float colM = abs(dh) < 1e-3 ? len * 0.5 * (ca + cb) : len * (ca - cb) / dh;
+    // (the sensor's physical render: the real upper air's share of the 8-km exponential, 0.74 at 25 km, 0.45 at 40; the
+    // eye's shafts keep the exponential they were tuned with. == sat_sky.frag liveBeamAir)
+    if (cloud.sensorSkyTint[0].w > 1.5) colR *= atmRayScatK(hM);
     vec3  sc = BETA_R * colR * phaseR(b) + vec3(BETA_M * cv2.beam.y * colM * phaseM(b));
     vec3  tau = BETA_R * (H_R * atmColumn(eye, dir, tq, H_R)) + vec3(BETA_M * 1.1 * H_M * atmColumn(eye, dir, tq, H_M));
     vec3  inAir = bvAirTransmit(sinEl, hM, cloud.atmosRayleighGain, cloud.atmosMieGain)
@@ -308,6 +311,7 @@ void main()
             float colR = abs(dh) < 1e-3 ? len * 0.5 * (ca + cb) : len * (ca - cb) / dh;
             ca = exp(-max(h0, 0.0) / H_M); cb = exp(-max(h1, 0.0) / H_M); dh = (h1 - h0) / H_M;
             float colM = abs(dh) < 1e-3 ? len * 0.5 * (ca + cb) : len * (ca - cb) / dh;
+            if (physSensor) colR *= atmRayScatK(max(0.5 * (h0 + h1), 0.0));
             vec3  sc = BETA_R * colR * phaseR(b) + vec3(BETA_M * cv2.beam.y * colM * phaseM(b));
             vec3  tau = BETA_R * (H_R * atmColumn(eye, dir, tq, H_R)) + vec3(BETA_M * 1.1 * H_M * atmColumn(eye, dir, tq, H_M));
             float hM  = max(0.5 * (h0 + h1), 0.0);

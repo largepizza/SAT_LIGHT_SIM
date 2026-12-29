@@ -334,6 +334,11 @@ class EventLog
 // Event::pad on an engine grid hit read from the compact event log: its projectile's speed and mass are drawn at
 // replay (World::fillGridHits), as the sampling step drew them.
 constexpr uint8_t kEvNeedsGridDraw = 1;
+// Event::pad on what a PLAYER breakup's debris did to the satellites around it in the first minutes (World::blastChain):
+// a hit (EV_COLLISION: b a large piece's record, or kSmallRef) or a satellite the hit burst (EV_EXPLOSION). A small
+// fragment's hit keeps in sampleDt (unused by a grid hit) how many events back the breakup that threw it is: its
+// direction is the line from there.
+constexpr uint8_t kEvBlast = 2;
 
 class World;
 // The check over a step's grid hits' (speed, mass) bits, in order (the compact log stores it; replay compares).
@@ -483,6 +488,14 @@ struct WorldSettings
     uint32_t debrisType = 0;
     uint8_t debrisConst = 0;
     double debrisModelArea = 0.03; // the debris type's mean area (fragment flux scale)
+    // A player breakup's debris against the satellites around it (World::blastChain). Not in the world hash: only a
+    // history with a player breakup in it reads them (the cached / shipped one never does).
+    bool blast = true;           // false: damageCluster's flat clusterHitP, as the engine's own breakups
+    double blastLcMin = 0.01;    // the smallest fragment that damages what it hits (m): the usual 1-cm lethal limit
+    double blastReachM = 100e3;  // satellites within this of the breakup
+    double blastDurS = 1800.0;   // for this long after it (then the density grid's 6-h samples have it)
+    double blastBurstP = 0.25;   // a hit on the body (not an array or a radiator) bursts a tank or a battery
+    int blastMaxEvents = 128;    // per player breakup, its chain included
     EngineParams engine;
 };
 
@@ -594,7 +607,14 @@ public:
     double profPrep = 0.0, profFlush = 0.0;
     // Applies one event (fills its record range and pushes it to `events`). Returns false (and does
     // nothing) when an object it names is no longer alive at its time.
+    // A player's breakup also takes what its debris hits in the next minutes with it (blastChain: events of their own).
     bool apply(Event ev);
+    // What the last player breakup's debris did (blastChain; harness, tests).
+    struct BlastStats
+    {
+        uint32_t inReach = 0, hits = 0, killed = 0, burst = 0; // satellites in reach; hits applied; of them disabled, broken up
+        double expected = 0.0, ms = 0.0;                    // the mean number of hits of the first breakup; the time it took
+    } blastStats;
     // Runs from the frontier to tEnd: due seed / user events (in `pending`, sorted by time) and engine
     // samples. Stops early when *stop turns true.
     void simulate(double tEnd, std::vector<Event> &pending, size_t &pendingNext, const bool *stop);
@@ -607,12 +627,29 @@ public:
 
 private:
     uint32_t addRecord(const PoolRec &r);
+    bool applyOne(Event ev, std::vector<uint32_t> *slots = nullptr);
+    struct BlastHit
+    {
+        double t = 0.0;
+        uint32_t ref = kNoRef, prj = kSmallRef; // the satellite; the piece's record, or a small fragment
+        uint32_t src = 0, seed = 0;             // the breakup's event index
+        float v = 0.0f, m = 0.0f;
+        bool operator>(const BlastHit &o) const
+        {
+            return t != o.t ? t > o.t : (ref != o.ref ? ref > o.ref : seed > o.seed);
+        }
+    };
+    void blastChain(size_t evIdx, const std::vector<uint32_t> &slots);
+    std::vector<uint32_t> blastNear(const State &c, double t, uint32_t except) const;
+    double blastHits(size_t evIdx, const std::vector<uint32_t> &slots, const std::vector<uint32_t> &nearRefs, double tEnd,
+                     std::vector<BlastHit> &out) const;
+    void addTornPieces(BreakupResult &br, uint32_t ref, uint32_t seed) const;
     void killRoster(uint32_t ref, double t, uint32_t eventIdx);
     bool prepInputs(const Event &ev, int maxRec, ApplyPrep &p) const;
     void prepOutputs(const Event &ev, ApplyPrep &p) const;
     void planFragments(const BreakupResult &br, uint32_t refA, uint32_t refB, const State &sa, const State &sb, double t,
                        uint32_t seed, ApplyPrep &p) const;
-    void commitFragments(ApplyPrep &p, uint32_t eventIdx);
+    void commitFragments(ApplyPrep &p, uint32_t eventIdx, std::vector<uint32_t> *slots);
     void planSmall(const BreakupResult &br, const State &st, double t, uint32_t seed, ApplyPrep &p) const;
     void commitSmall(const ApplyPrep &p, uint32_t seed, Event &ev);
     void depositSmall(int32_t key, const ApplyPrep::Small &sm, uint64_t pseed);
@@ -631,6 +668,7 @@ private:
     mutable bool lifeTabFull = false;
     BreakupSizes sizesFor(uint32_t refA, uint32_t refB, int maxLarge) const;
     int kindOf(uint32_t ref, double h) const;
+    int struckPart(uint32_t ref, uint32_t seed) const;
     void addStructuralPieces(BreakupResult &br, uint32_t ref, int side, uint32_t seed) const;
     void damageCluster(uint32_t ref, double t, uint32_t eventIdx, uint32_t seed);
     PoolRec recordFromState(const State &st, double t, uint32_t parentRef, const glm::dvec3 &dv) const;

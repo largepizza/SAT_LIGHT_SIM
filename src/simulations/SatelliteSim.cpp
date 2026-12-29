@@ -2262,6 +2262,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         std::vector<BvRec> bvRecs;
         int gbTarget[kMaxGroundBeams];   // each ground-beam entry's reflector target (the volume's sites skip their spot)
         std::fill(std::begin(gbTarget), std::end(gbTarget), -1);
+        // The share of each entry's light that the light volume draws (2026-12-29, issue_20261220_233000): the test bvRecs
+        // takes below, 0 for a beam still slewing to its site.
+        float gbVolume[kMaxGroundBeams] = {};
         glm::vec3 obsPosLocalForLights(0.0f, 0.0f, followActive ? (float)followRadiusM : obsEyeRadiusM());
 
         TopK groundTopK;
@@ -2322,6 +2325,13 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                                       // ~10 from 120 km away (50 km gave 30 there)
         constexpr float kBeamSiteConvRad = 0.174533f; // radians(10) — the same converged/transiting
                                                       // boundary the cluster split below uses
+        // How much of beam s lands on its site, 0..1: the beam line's miss distance (toSite = satellite -> site, dir the beam's
+        // direction) in footprint radii, full inside half a radius, gone past 1.5.
+        auto beamOnSite = [&](uint32_t s, const glm::vec3 &toSite, const glm::vec3 &dir)
+        {
+            const glm::vec3 missV = toSite - dir * glm::dot(toSite, dir);
+            return 1.0f - glm::smoothstep(0.5f, 1.5f, glm::length(missV) / std::max(beamsIn[s].footprintRadM, 100.0f));
+        };
         ambBeamSiteRaw = 0.0f;
         ambBeamNearRaw = 0.0f;
 
@@ -2677,6 +2687,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                     gb.intensity = intensity; // ranking key only — see GpuGroundBeam's comment
                     groundBeams.entries[insertIdx] = gb;
                     gbTarget[insertIdx] = (int)beamsIn[s].targetIdx;
+                    gbVolume[insertIdx] = beamsIn[s].aimErrorRad <= kBeamSiteConvRad ? beamOnSite(s, tE - sE, rDir) : 0.0f;
                 }
             }
 
@@ -2723,10 +2734,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                         // count) in footprint radii: full inside half a radius, gone past 1.5. And a
                         // slewing beam gets no light of its own any more (the individuals pool
                         // stays empty): a sweeping patch of light on cloud read as an artifact.
-                        glm::vec3 toSite = tE - sE;
-                        glm::vec3 missV = toSite - rDir * glm::dot(toSite, rDir);
-                        float missR = glm::length(missV) / std::max(beamsIn[s].footprintRadM, 100.0f);
-                        float onSite = 1.0f - glm::smoothstep(0.5f, 1.5f, missR);
+                        const float onSite = beamOnSite(s, tE - sE, rDir);
                         if (!converged || onSite <= 0.0f)
                             continue;
                         intensity *= onSite;
@@ -3151,7 +3159,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             for (uint32_t i = 0; i < n; ++i)
                 if (!covered(i))
                 {
-                    if (i != front) { std::swap(groundBeams.entries[i], groundBeams.entries[front]); std::swap(gbTarget[i], gbTarget[front]); }
+                    if (i != front) { std::swap(groundBeams.entries[i], groundBeams.entries[front]); std::swap(gbTarget[i], gbTarget[front]); std::swap(gbVolume[i], gbVolume[front]); }
                     ++front;
                 }
             groundBeams.pad1 = (cv2BvSites > 0) ? front : n;
@@ -3178,6 +3186,15 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             }
             if (phoneSkyOn())
                 fillPhonePools(groundBeams, gbTarget);
+            // Live View reads eTop of the boxed sites' beams as "the light this beam has in the eye's targets": what the
+            // box holds of it. A slewing beam has none there; its cylinder was a hard white column over the cloud deck.
+            for (uint32_t i = front; i < n; ++i)
+                for (int k = 0; k < kBvSites; ++k)
+                    if (bvSlotTarget[k] >= 0 && bvSlotTarget[k] == gbTarget[i])
+                    {
+                        groundBeams.entries[i].eTop *= gbVolume[i] * bvSlotW[k];
+                        break;
+                    }
             // A box that is fading in or out (bvSlotW < 1) lights its ground with that share only: the site's spots
             // carry the rest, so the ground keeps its light through a handover. Each of its entries stays behind pad1
             // with w x the share (a solar park's glint reads every entry) and gets a copy in front of pad1 with the

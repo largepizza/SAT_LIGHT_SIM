@@ -2853,8 +2853,26 @@ command `sensorscene` (`hdoc.py sensorscene`).
       At 84 beams the reporter's pointing reads -3.84 EV in the scene render and -0.55 EV in Live View: the 84
       mirrors are in the frame, Live View draws them as points and the meter's scene render leaves satellites out
       ("Out", above); with `sats=0` the two agree to +0.05 EV.
-    - Limits: `GroundBeamsBuf` holds the 256 strongest beams in range; an aurora or the red airglow seen THROUGH a
-      shaft takes the shaft's conversion; "Beam shafts" (`cv2.beam.x`) other than 1 scales the shafts here too; the
+    - **What takes the beams' conversion (2026-12-29, `issue_20261220_233000`: solid salmon-red columns to 60 km).** The
+      conversion is 16-40x the night's, so whatever else a ray holds must not take it. (1) The red airglow band
+      (`liveRedAirglow`, the twin of cloud_march.comp's `airglowRedMarchCS`: keep them in step) is taken out of `cloudA`
+      again before the conversion: the exposure draws no airglow (`airglowGain` 0, the natural sky's background holds
+      it), and Live View, which adds that background too, counted the band twice (red +0.9 EV over the exposure in every
+      clear cell, +3 EV inside a beam's cylinder). (2) In clear air the share is held to the light the crossed beams put
+      there (`liveBeamAir` = the volume's `bvColumnLight`), 1.15x at most, per channel, so an aurora behind a shaft
+      keeps the night conversion. (3) A cloud takes it where the ray is inside the beam AT the cloud (`cloudA.a` of the
+      four texels around it, each by its own distance: one texel's drew the eye's texels as steps in a narrow field): a deck behind or under a beam's length stays with the night conversion (it was hard white columns). (4)
+      Only the beams of the light volume's sites count (`groundBeamPad1` on): a site beyond the four boxes puts no
+      shaft in `cloudA`, only the merged clusters from 15.5 km up, and those keep the night conversion (dim). And of
+      those sites' beams only what the box holds: the CPU scales `eTop` by the volume's own on-site test
+      (`beamOnSite`) and the slot's fade, 0 for a beam still slewing to its site. Slewing beams light no air and no
+      cloud by design; in Live View their cylinders were the hard white columns over the deck.
+    - The physical render's shafts use the real upper air (`atmRayScatK` in `cloud_v2_beamvol.comp`, `sensorSkyTint[0].w`
+      > 1.5): the 8-km exponential held 1.35x (25 km) to 2.2x (40 km) the air there is. The eye keeps the exponential.
+    - Not covered: a rocket's exhaust trail in `cloudA` (another light than the beams'): 1200 km off in twilight, Live View
+      drew it 4.7x the exposure (blue 150 against 32 e-/px/s; 26 with launches off), behind a beam site in the report's
+      shot 3. Compare beams there with `launches.enabled false`.
+    - Limits: `GroundBeamsBuf` holds the 256 strongest beams in range; "Beam shafts" (`cv2.beam.x`) other than 1 scales the shafts here too; the
       landing point is taken at sea level (a high site's cylinder is offset by its height / tan(elevation)).
     - Cost: the loop runs in Live View's scene render only (<= 960 px). Live View at 1920x1009 (RTX 3070 Ti), GPU
       total less the orbit bucket, one launch each: 32.1 -> 29.4 ms at 2 beams, 37.8 -> 37.3 ms at 84 (not

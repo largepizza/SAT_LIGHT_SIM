@@ -68,7 +68,7 @@ harness::Status SatelliteSim::harnessSensor(harness::Active &a)
         {
             P.liveSet(*this, ctx, c.flag("on", true));
         }
-        r["live_view"] = P.liveJson();
+        r["live_view"] = P.liveJson(c.flag("grid", false));
         r["sensor"] = P.stateJson(*this);
         return Status::Done;
     }
