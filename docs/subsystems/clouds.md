@@ -2170,11 +2170,14 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   without an anvil), a shaded flank has ~40 % of its lit side's light, nearly all sky and ground: the Sun through the tower
   gives 1-10 %, so letting more of it through is wrong. The march's terms give 0.17 of the traced light there, in the app the
   trunk had 10 % of the lit side's radiance (knockouts: sky above 43 %, light from below 54 %, bounce 2 %, Sun ~0).
-  So sky, lower hemisphere and Sun-lit ground also enter through the face the eye looks at: `kFaceSky` 2.2 x the diffuse
+  So sky, lower hemisphere and Sun-lit ground also enter through the face the eye looks at: `kFaceSky` 1.5 x the diffuse
   transmission 1 / (1 + 0.11 tau) of the depth from the eye x the half sphere's share above / below the horizon, taken where it
   is more than the old term; nothing with the eye inside the cloud. The sky's part is cut where an anvil stands out over the
   face (its reach from the map's cloud above the face's height, `cv2VtUpH` 3 and 11 km toward the eye, once per ray); the
   ground's is not (path traced: an anvil overhead takes none of it).
+  2.2 is the traced smooth tower's level; in the app it made the flank as bright as the lit side's own folds (197 of 225 levels) and
+  washed the storm out, so it is a third under it. A lobe's underside (cloud 250 m up, `sigUp`) takes x 0.75 of the sky (a lumpy
+  tower, traced: 0.8 - 0.9).
   WHERE: a storm object's cloud (its share of the low field, `gCv2StormShare`, 7 bits of the walk's sample), and any cloud deeper than
   3.5-7 km (`kFaceDeep`). By depth alone the trunk had hard dark patches: a recorded column's top is its own turret's.
   OPEN: smaller cloud lacks the same light (a 4.5 km congestus has 0.28 of the traced, 1.6 km 0.45); `kFaceDeep` 1500-4000 gives the
