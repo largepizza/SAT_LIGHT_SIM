@@ -602,10 +602,44 @@ bool beamGather(vec3 pW, float h, vec3 dir, vec3 eye, out float Esum, out float 
     return true;
 }
 
+// Each mirror's own halo and sundogs in thin ice (2026-12-29, issue_20261221_195754): the ice optics table at every beam
+// whose disk covers the point, weighted by its light there. The beams of a site cross at the ground only: at cirrus height
+// they come from all over the sky, and at their mean direction (dirS, until then) one halo stood round a point between
+// the mirrors and moved with none of them. The light's direction is toward the SATELLITE from the point (its range from
+// the footprint's radius, R = 30 m + range x tan(the Sun's radius), sat_orbit.comp), not along the beam's axis: the ring
+// is then concentric with the mirror the eye sees, where the axis put it up to a degree off (10 km / 700 km).
+// Once a ray, at its first beam-lit ice sample (as the Sun's and the Moon's: phIceSun), so the scan of the site's beams
+// costs a few dozen dot products a ray and the table is read for the covering beams alone.
+vec3 beamIceOptics(vec3 pW, vec3 dir, vec3 eye, vec4 hab)
+{
+    vec3  acc = vec3(0.0), upP = normalize(pW);
+    float wS  = 0.0;
+    [[dont_unroll]] for (uint s = 0u; s < min(bvSiteCount, kBvSites); ++s) {
+        vec3 L;
+        if (!bvInBox(s, pW - eye, L)) continue;
+        vec3  ax = bvSites[s].ax.xyz, ay = bvSites[s].ay.xyz, az = bvSites[s].az.xyz;
+        vec3  dL = vec3(dot(dir, ax), dot(dir, ay), dot(dir, az)), uL = vec3(dot(upP, ax), dot(upP, ay), dot(upP, az));
+        // (a site's light on the eye's display scale, as the volume's: the weights add up across two sites' boxes)
+        float kS = (cloud.sensorSkyTint[0].w > 1.5) ? 1.0 : bvSiteScale(bvSites[s].az.w);
+        uint  b0 = uint(bvSites[s].ax.w), b1 = min(b0 + uint(bvSites[s].ay.w), kBvMaxBeams);
+        [[dont_unroll]] for (uint b = b0; b < b1; ++b) {
+            vec4  g = bvBeams[b].g, d = bvBeams[b].d;
+            vec3  rel = L - g.xyz, perp = rel - d.xyz * dot(rel, d.xyz);
+            float d2 = dot(perp, perp);
+            if (g.w <= 0.0 || d2 > d.w * d.w * (kBvDiskCut * kBvDiskCut)) continue;
+            float w  = g.w * kS * beamDisk(d2, d.w);
+            float rg = max(d.w - 30.0, 100.0) * (1.0 / 0.0046505);   // the satellite's range (m)
+            wS  += w;
+            acc += w * cv2IceOptics(dL, normalize(d.xyz * rg - rel), uL, hab);
+        }
+    }
+    return acc / max(wS, 1e-20);
+}
+
 // odMarch: the cloud between this sample and the satellites, three jittered steps up the beam (100, 200, 300 m =
 // kBvNearM, lightAmbOD), backed by the beam volume's own multi-beam near optical depth (odVolNear from Efull / Esum)
 // so wispy/deep samples (noNearMarch) or single-direction misses never light cloud undersides brightly.
-vec3 beamFinish(vec3 pW, float h, vec3 dir, CV2Field f, float dayness, float og, vec4 hab,
+vec3 beamFinish(vec3 pW, float h, vec3 dir, CV2Field f, float dayness, float og, vec3 opI,
                 float Esum, float Efull, vec3 dirS, float phSum, float odMarch, float hV, bool noNearMarch)
 {
     vec3  upB = normalize(pW);
@@ -633,13 +667,10 @@ vec3 beamFinish(vec3 pW, float h, vec3 dir, CV2Field f, float dayness, float og,
         vec3 pWm = 8.0 * textureLod(cv2MieTex, vec2(acos(clamp(cosB, -1.0, 1.0)) * (1.0 / PI), cv2MicroRowV(reff)), 0.0).rgb;
         ph = min(mix(pWm, vec3(0.45 * cv2HG(cosB, 0.995) + 0.55 * cv2HG(cosB, 0.55)), ice) * phK, vec3(kCv2MoonMieCap));
     }
-    // The ice's and the snow's halos round the satellites at one geometry (cv2IceOptics2, 2026-11-11: one frame, each table
-    // row once; two calls here, inside the light loop, were one of the three loads of the merged march's 255 registers).
+    // The ice's halos are each mirror's own (opI: beamIceOptics, once a ray); the snow's stay at the beams' mean direction.
     float liq   = cv2.precip.w;
-    bool  wantI = f.thin > 0.0, wantS = f.rain > 0.0 && liq < 1.0;
-    vec3  opI = vec3(0.0), opS = vec3(0.0);
-    if (wantI || wantS)
-        cv2IceOptics2(dir, dirS, vec3(0.0, 0.0, 1.0), wantI ? hab : vec4(0.0), wantS ? vec4(0.2, 0.35, 0.0, 0.0) : vec4(0.0), opI, opS);
+    vec3  opS = vec3(0.0);
+    if (f.rain > 0.0 && liq < 1.0) opS = cv2IceOptics(dir, dirS, vec3(0.0, 0.0, 1.0), vec4(0.2, 0.35, 0.0, 0.0));
     if (f.thin > 0.0)   // ice, delta-scaled (see the march)
         ph = mix(ph, vec3(cv2HG(cosB, 0.3)) + og * opI / 0.55, f.thin);
     // Precipitation: rain (the bows opposite the satellites) or, where the shafts' air is below freezing (cv2.precip.w,
@@ -1150,6 +1181,8 @@ void main()
     vec3  phIceMoon  = vec3(cv2HG(cosMoon, 0.3));
     bool  iceHabitSet = og <= 0.0;
     vec4  habRay = vec4(0.0);                         // the region's crystal habit (beams reuse it)
+    vec3  beamIce = vec3(0.0);                        // the Reflect mirrors' halos (beamIceOptics)
+    bool  beamIceSet = false;
     // Rain: drops are millimetres, so their forward light is a diffraction spike well under a degree
     // wide plus a broad refracted lobe. One HG(0.8) (~20 deg) lit shafts toward the Sun as white walls.
     vec3  phRainSun  = vec3(0.3 * cv2HG(cosSun, 0.97) + 0.55 * cv2HG(cosSun, 0.35))
@@ -2313,7 +2346,8 @@ void main()
                         behN += dome * upB;
                     }
                 }
-                if (wantB) nightS += beamFinish(pW, p.h, dir, f, dayness, og, habRay, bE, bEf, bDir, bPh, odB, hVs, skipL || deepL);
+                if (wantB && f.thin > 0.0 && og > 0.0 && !beamIceSet) { beamIce = beamIceOptics(pW, dir, eye, habRay); beamIceSet = true; }
+                if (wantB) nightS += beamFinish(pW, p.h, dir, f, dayness, og, beamIce, bE, bEf, bDir, bPh, odB, hVs, skipL || deepL);
             }
 
             ambS += bounceS;

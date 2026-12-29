@@ -451,6 +451,15 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   350 ms frames over Anchorage (the user's profile; 3-4 ms after). Harness framing: `beams` / `beams go`
   (the site where beams converge NOW — a guessed time and site framed none three times), coverage forced to
   0 / up for clear / cloudy nights (harness_runs/cloud_v2_p10b.satcmd).
+  **Each mirror has its own halo and sundogs** (2026-12-29, issue_20261221_195754, `beamIceOptics`): at a ray's first
+  beam-lit ice sample the ice optics table is read for every beam whose disk covers the point, weighted by its irradiance
+  there x the site's display scale, and the sum serves the ray (as `phIceSun` does for the Sun). The direction is toward the
+  SATELLITE (range = (R - 30 m) / 0.0046505, the footprint's radius run backwards), not along the beam's axis, so the ring
+  is concentric with the mirror the eye sees (the axis is up to ~1 deg off at cirrus height). The table at the site's mean
+  direction (`dirS`) made ONE halo about a point between the mirrors, which moved with none of them. The snow's halo, the
+  rain's bow and the droplet phase's narrow part still stand at the mean direction.
+  With one mirror the picture is the axis's one with the sundog moved ~0.3 deg onto the mirror. Cost at the report's view
+  (RTX 3070 Ti, 1920x1009, 10 interleaved pairs of 60 frames): +0.20 +- 0.10 ms GPU total (median +0.09).
   **Multiple scattering is the Moon's** (2026-11-13, issue_20261113_183043): `beamFinish` takes the diffuse field
   (`cv2DiffuseField`, cv2.ms.x 1) at the beam's phase angle, the far side the column's path to its base along the beam
   (the Moon's `odBkA`, no field reads), `hV` = the march's `bH`. With the octaves (still the fallback, cv2.ms.x 0) a
@@ -994,7 +1003,7 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   reach test for the hurricane fill (`gCv2HurrNear`, the march beside the flow map's `cycNear`: `cv2HurrAt` looped over every
   cyclone on the planet, 1-2 at an ordinary view, at every low-field sample; on a ray none can reach within 1.3 CDO radii
   + the flow warp's margin every iteration would `continue`); `cycNear` folded into `tCycD` (+1e30 = no vortex near); the
-  beams' ice and snow halos from one `cv2IceOptics2` call. Gate (base vs d4 interleaved, 3 x 60 frames, cloud_march):
+  beams' ice and snow halos from one `cv2IceOptics2` call (gone 2026-12-29: the ice's is per mirror, once a ray). Gate (base vs d4 interleaved, 3 x 60 frames, cloud_march):
   orbit 17.80 / 17.68, cumulus 8.45 / 8.42, field 7.95 / 7.92, fill view 19.03 / 19.09, eye 40.87 / 40.97 -- every pair
   inside the A-vs-A spread, no view slower, none measurably faster. Parity: the halo view (issue_20261110_180734 shot 2)
   0.05% of pixels past 8 levels against a 0.04% floor; the fill and eye views cannot resolve it -- two reloads of the SAME

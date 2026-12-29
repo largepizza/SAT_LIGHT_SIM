@@ -151,6 +151,8 @@ struct SatelliteSim::PhotoState::Live
     bool ready = false; // true once at least one Live View frame has rendered into liveImg
     uint32_t w = 0, h = 0;
     uint32_t frameCount = 0;
+    std::vector<float> gridRate; // the last metered frame's 32 x 24 cells, electrons / px / s per band (sensor live grid=1)
+    int gridBands = 0;
 
     // Images & render passes
     VkRenderPass sceneRp = VK_NULL_HANDLE;
@@ -1192,6 +1194,10 @@ void SatelliteSim::PhotoState::livePoll(SatelliteSim &sim, VulkanContext &ctx)
     const size_t N = (size_t)kLiveMeterW * kLiveMeterH;
 
     std::vector<float> meanBand(N), maxBand(N);
+    L.gridBands = nb;
+    L.gridRate.resize(N * nb);
+    for (size_t k = 0; k < N; ++k)
+        for (int b = 0; b < nb; ++b) L.gridRate[k * nb + b] = (float)((double)px[k * 4 + b] * invT);
     // The specular guard (SatelliteSimPhotoMeter.h; issue_20261215_203855). These 768 cells are sparse samples (each a
     // 2 x 2-texel tap of liveImg), so a specular source is in the reading only when it happens to sit on one: a cell at
     // the cap moved shot 1's mean by +0.3 EV as the Sun's core crossed it. A cell therefore counts with a weight:
@@ -1517,7 +1523,7 @@ bool SatelliteSim::PhotoState::liveViewOverride(const SatelliteSim &sim, satphot
     return true;
 }
 
-nlohmann::json SatelliteSim::PhotoState::liveJson() const
+nlohmann::json SatelliteSim::PhotoState::liveJson(bool grid) const
 {
     nlohmann::json j;
     j["enabled"] = liveView;
@@ -1526,6 +1532,13 @@ nlohmann::json SatelliteSim::PhotoState::liveJson() const
     j["frames"] = liveGpu ? liveGpu->frameCount : 0u;
     j["sat_snap_valid"] = liveGpu && liveGpu->satSnapValid;
     j["star_count"] = liveGpu ? liveGpu->starCount : 0u;
+    if (grid && liveGpu && !liveGpu->gridRate.empty())
+    {
+        // The last metered frame's cells (electrons / px / s per band, rows from the top): (x + 0.5) / 32, (y + 0.5) / 24 of the target.
+        nlohmann::json g = nlohmann::json::array();
+        for (float v : liveGpu->gridRate) g.push_back(v);
+        j["grid"] = {{"w", kLiveMeterW}, {"h", kLiveMeterH}, {"bands", liveGpu->gridBands}, {"e_px_s", std::move(g)}};
+    }
     return j;
 }
 
