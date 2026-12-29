@@ -581,7 +581,17 @@ other agents). After the change the fingerprint above is also what Potato shows 
       10 min, at ~0.01 hits each).
     - Measured without the app (200 seeds): a ring of 10 at 1.5 km takes 1.9 hits a breakup (1.2 satellites disabled; none
       hit in 15 %), 0.6 for the nearest (927 m), 0.05 for the furthest; first hit after 33 s on average; hits against
-      distance over 0.5-32 km within 1.5 sigma of 1 / r^2. 1.4M satellites: 6-20 ms.
+      distance over 0.5-32 km within 1.5 sigma of 1 / r^2. In the app (1.39M satellites) the blast takes 5-13 ms of a
+      breakup in place, which takes 68-89 ms in all (85-102 with the old rule); `blastNear` tests a formation's centre once
+      for its members. The FIRST breakup before the storm still holds its frame 0.6-0.9 s with either rule
+      (`kesslerRestart` on the main thread: `launch.planTower` + `launch.buildBatch`), not this code: its blast runs on
+      the restart's thread.
+    - What says so: `kesslerBlastTell` puts "Debris hit <satellite> (and disabled it / and broke it up)" in the toast and
+      the log when a hit lands while time runs forward over it (steps up to 120 s; a jump says nothing), from `kBlastSeen`,
+      which `kesslerBlastCollect` reads out of the world after each breakup, before the worker's thread starts. The
+      Kessler tab's "Latest breakups" row of the breakup counts the satellites hit so far; before the storm that list
+      shows only once the player has made a breakup.
+    - A struck satellite is still DRAWN WHOLE (its pieces fly off, the model keeps the part); only a disabled one tumbles.
     - Harness: `kessler state` -> `blast_hits` (all, landed or to come); the log says how many. Environment
       `SATLIGHTSIM_KESSLER_BLAST=0` is the old flat share.
   - **Time keeps running**: sim time may lead the frontier by ~2 s of the current warp (at most one step) before it
