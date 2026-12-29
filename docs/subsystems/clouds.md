@@ -2183,11 +2183,12 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   sheet, because the light enters without regard to the lobes. `storm_flank_folds` 1 = 1.5 x (1 - 0.6 x the cloud 0.5 km out toward the
   eye and up, from the clipmap, one read per 150 m of the ray while it still shows; its mean 0.76 beyond the clipmap): 0.20-0.29,
   folds visible in the shade; nothing gained beyond the clipmap (a storm ~55 km away stays smooth).
-  COST: the light alone +0.03 ms (storm near) and +0.11 ms (shot 4 of 20261228_181758), 5 interleaved pairs each. With the folds, near:
-  -0.09 ms (three clean pairs spread over 0.6 ms: unresolved), and +0.53 with a read per sample; +0.37 ms in a view WITHOUT a
-  storm (issue_20261104_230832 shot 1, three clean pairs), its cause not separated: code size is the suspect. Hence the switch is bit 3 (8) of
-  specialization constant 4 (`cloudSpecWanted`; the low 3 bits are the storm model): at 0 the folds' code is not in the pipeline.
-  Walk / light / shade 128 registers. Ordinary cloud: 0.00-0.04 levels against the old shaders in the same settled view.
+  COST, 4 interleaved pairs, no compiler running: the default -0.02 ms in a view without a storm (issue_20261104_230832 shot 1), -0.13 ms at a
+  storm's place with storm_model 0, both ~0 (pairs spread over 0.2 and 0.7 ms), so it has no skip for rays without storm cloud: one was tried, same
+  image, no gain. Near a storm the light alone was +0.03 ms (5 pairs, at 2.2). With the folds +0.37 ms in the view WITHOUT a storm (3 pairs),
+  where they change nothing: the code's presence. Near a storm unresolved, -0.09 ms over 3 pairs (+0.53 with a read per
+  sample). Hence the switch is bit 3 (8) of specialization constant 4 (`cloudSpecWanted`; the low 3 bits are the storm model): at 0
+  the folds' code is not in the pipeline. Walk / light / shade 128 registers. Ordinary cloud: 0.00-0.04 levels against the old shaders in the same settled view.
   RELIEF: std / mean inside the shade is lower than before (N40 0.108 -> 0.064, folds 0.090), as the mean rose; against the lit side the
   lumps keep about their size, with the folds they are larger. Traced for a lumpy tower: 0.075.
   OPEN: smaller cloud lacks the same light (a 4.5 km congestus has 0.28 of the traced, 1.6 km 0.45); `kFaceDeep` 1500-4000 gives the
