@@ -794,7 +794,7 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         vkCreatePipelineLayout(dev, &pli, nullptr, &skyApPipeLayout);
     }
     initCloudReflLayout(ctx);
-    gCv2StormSpec = stormSpecWanted();
+    gCv2StormSpec = cloudSpecWanted();
     cv2StormSpecBuilt = gCv2StormSpec;
     // Always build Sun LUT pipeline (small; Planetarium's sky needs it without the clouds).
     cv2SunLutPipeline = makeComputePipeline(ctx, "shaders/cloud_v2_sunlut.comp.spv", cv2MarchPipeLayout);
@@ -1540,7 +1540,7 @@ std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::s
     // experiments can share one live app without overwriting the shipped SPVs; an empty one loads the shipped file.
     auto pick = [](const std::string &o, const char *def) { return o.empty() ? def : o.c_str(); };
     if (wgX && wgY) { cv2MarchWg[0] = wgX; cv2MarchWg[1] = wgY; }
-    gCv2StormSpec = stormSpecWanted();
+    gCv2StormSpec = cloudSpecWanted();
     cv2StormSpecBuilt = gCv2StormSpec;
     cv2LastSpv[0] = marchSpv; cv2LastSpv[1] = resolveSpv; cv2LastSpv[2] = lightningSpv; cv2LastSpv[3] = compositeSpv; cv2LastSpv[4] = cdcSpv;
     cv2LastSpv[5] = farSpv;

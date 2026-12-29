@@ -96,9 +96,9 @@ CV2Storm cv2StormNone()
 // shaders read the uniform. 0 the old separate density functions, 1 the margin built from towers and shields (cv2StormGeom),
 // 2 the recorded storms' margin in the towers' place (cv2_stormvol.glsl), the shields as in 1.
 #ifdef CV2_DUST_SPEC
-layout(constant_id = 4) const int kCv2StormSpec = 1;
-#define CV2_STORM_U (kCv2StormSpec != 0)
-#define CV2_STORM_V (kCv2StormSpec == 2)
+layout(constant_id = 4) const int kCv2StormSpec = 1;   // + 8: the folds of a storm's shaded flank (cloud_v2_march.comp kFaceFolds)
+#define CV2_STORM_U ((kCv2StormSpec & 7) != 0)
+#define CV2_STORM_V ((kCv2StormSpec & 7) == 2)
 #else
 #define CV2_STORM_U (cv2.stormU.x > 0.5)
 #define CV2_STORM_V (cv2.stormU.x > 1.5)

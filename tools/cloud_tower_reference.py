@@ -10,8 +10,8 @@ eye looks at (`face`), and with the anvil's shade on that (`shade`). Luminance p
 
 Measured 2026-12-29, model / traced: an 11 km tower now 0.17, face 0.92; with anvils now 0.16-0.41 (3 km up .. just under the
 anvil), face 1.10-1.37, shade 0.93-0.61; a 5.5 km congestus now 0.28 (the fade by depth leaves it 0.30; a storm object's own
-cloud takes the face's light at any depth). The app takes 1.5 / 2.2
-of the level computed here.
+cloud takes the face's light at any depth). The app takes 0.75 / 2.2
+of the level computed here (1.5 / 2.2 with clouds_v2.storm_flank_folds).
 """
 import argparse, os, sys
 import numpy as np

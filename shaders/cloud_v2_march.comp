@@ -740,11 +740,14 @@ const float kSkyCapUp = 1.1, kSkyCapDn = 1.5;
 // ambient lets the sky reach a sample down through the cloud over it alone (ambVis: up to 10 km of it in a storm); the wall of a
 // tower sees half the sky sideways, and the ground. Path traced (tools/cloud_tower_reference.py), a 10 km tower's shaded flank
 // has ~40% of its lit side's light, nearly all of it sky and ground (the Sun through the tower: 1-10%); the ambient gave ~1/6
-// of that. Light through that face: kFaceSky (2.2 = the traced level; less, or the flank is as bright as the lit side's folds) x its diffuse transmission over the depth from the eye, x the half sphere's share
+// of that. Light through that face: CV2_FACE_SKY (2.2 = the traced level; less, or the flank is as bright as the lit side's folds) x its diffuse transmission over the depth from the eye, x the half sphere's share
 // above / below the horizon. For a storm object's cloud (its share: a recorded column's own top is a turret's, so its depth says
 // nothing at the trunk's edges), and any cloud by its depth, base to top: full from kFaceDeep.y, none under kFaceDeep.x (the same
 // lack is there in smaller cloud, 1/2 to 1/3 of the traced light, but its shaded sides are tuned as they are).
-const float kFaceSky   = 1.5;
+// clouds_v2.storm_flank_folds (a bit of the specialization constant: its code is out of the pipeline at 0): twice the light, less of it
+// where the lobes around the point stand close: x mix(1, light past them, kFaceOcc), kFaceOccFar its mean beyond the clipmap.
+const bool  kFaceFolds = (kCv2StormSpec & 8) != 0;
+#define CV2_FACE_SKY (kFaceFolds ? 1.5 : 0.75)
 const float kFaceOcc   = 0.6, kFaceOccFar = 0.76;
 const vec2  kFaceDeep  = vec2(3500.0, 7000.0);
 // The sky an anvil hides from it: x (dz / sqrt(dz^2 + reach^2))^0.3, dz the anvil's height over the sample (its underside
@@ -2280,16 +2283,16 @@ void main()
                 if (!thin) {
                     float gF = max(cv2.amb.y * f.ambient, 1e-3), dF = dot(up, dir);
                     float dz = max(f.topH - kAnvilThick - p.h, 300.0);
-                    float oF = kFaceSky * 0.5 / gF * cv2FaceOpen(f, p.h, T, stS)
+                    float oF = CV2_FACE_SKY * 0.5 / gF * cv2FaceOpen(f, p.h, T, stS)
                              * mix(1.0, exp(-f.sigma * 150.0), 0.3);   // (denser is darker, as in ambVis)
                     // The lobes around it: the clipmap's cloud 0.5 km out from here, toward the eye and up. One read per
                     // 150 m of the ray and only where it still shows; past the clipmap's reach, its average share.
-                    if (oF > 1e-3 && T > 0.1 && abs(t - tOcc) > 150.0) {
+                    if (kFaceFolds && oF > 1e-3 && T > 0.1 && abs(t - tOcc) > 150.0) {
                         float mO;
                         tOcc = t;
                         mOcc = cv2CdcMeanAt(rel + 350.0 * (up - dir), R_EARTH + eyeH, 300.0, jitter, mO) ? exp(-300.0 * mO) : kFaceOccFar;
                     }
-                    oF *= mix(1.0, mOcc, kFaceOcc);
+                    if (kFaceFolds) oF *= mix(1.0, mOcc, kFaceOcc);
                     // (a lobe's underside sees less sky than its top: cloud 250 m up; a lumpy tower, traced: x 0.8)
                     ambVis = max(ambVis, oF * mix(0.75, 1.0, exp(-50.0 * sigUp)) * (1.0 - dF) * pow(dz / sqrt(dz * dz + faceOut * faceOut), 0.3));
                     ambLow = max(ambLow, 0.35 * oF * (1.0 - dF * dF));
@@ -2406,7 +2409,7 @@ void main()
             // an anvil overhead takes nothing off it (path traced).
             if (!thin && !moonIsKey && cloud.moonMisc.y < 0.5) {
                 float dF = dot(up, dir);
-                bounceS = max(bounceS, sunCol * (sunVis * cv2.look2.y * cv2.look2.x * max(dot(up, sunDir), 0.0) * (kFaceSky / 2.2) * kBounceOpen * kBounceAlbHigh
+                bounceS = max(bounceS, sunCol * (sunVis * cv2.look2.y * cv2.look2.x * max(dot(up, sunDir), 0.0) * (CV2_FACE_SKY / 2.2) * kBounceOpen * kBounceAlbHigh
                                                  * (1.0 - dF * dF) * cv2FaceOpen(f, p.h, T, stS)));
             }
             ambS += bounceS;
