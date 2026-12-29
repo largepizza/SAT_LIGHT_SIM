@@ -2674,8 +2674,8 @@ void SatelliteSim::createWildfireGround(VulkanContext &ctx)
 
 void SatelliteSim::recordWildfireGround(VkCommandBuffer cmd, VulkanContext &ctx)
 {
-    if ((firePtCount == 0 && flameCount == 0) || fireGroundFailed || !kFireBuf || !kDustBuf)
-        return;
+    if ((firePtCount == 0 && flameCount == 0) || fireGroundFailed || !kFireBuf || !kDustBuf || !tcGroundHeld_)
+        return;   // (without the drawn ground they keep the CPU's heights)
     createWildfireGround(ctx);
     if (!fireGroundPipe)
         return;

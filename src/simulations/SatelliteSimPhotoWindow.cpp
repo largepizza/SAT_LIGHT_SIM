@@ -888,6 +888,7 @@ nlohmann::json SatelliteSim::photoPrefsJson() const
 // ── Open / close, and what runs every frame once the window has been opened ───────────────────────────────────────
 void SatelliteSim::photoWindowToggle()
 {
+    if (phone::active()) return;   // (no photo mode there: web/MOBILE.md, "Not on a phone")
     photoChrome.open = !photoChrome.open;
     if (photoChrome.open) uiVisible = true;
 }

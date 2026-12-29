@@ -11,6 +11,7 @@
 // (0: none near), z = the distance to the edge of the asphalt, 4 a metre + 128, w = the lamps' light x 100.
 #include "SatelliteSim.h"
 #include "Log.h"
+#include "../FrameProfile.h"
 
 #include "stb_image.h"
 
@@ -33,7 +34,7 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr int kTile = 256, kMips = 5, kNear = 512;      // a tile's texels in the light and in the near texture
 constexpr int kCell = 16, kGrid = 128;                  // the gain's: per tile, per window
 constexpr int kInFlight = 8, kUploadsPerFrame = 4;
-constexpr int kStIdBase = 3 << 29;
+constexpr int kStIdBase = 3 << 29, kStSerials = 1 << 18;
 constexpr double kEarthRound = 40030174.0;              // 2 pi R_EARTH
 constexpr float kLampStepM = 35.0f;                     // ground_streets.glsl kStLampM
 constexpr float kPoolM = 9.0f, kPoolMax = 4.0f;         // a lamp's pool (sigma, ground_streets.glsl kStPoolM), and the most a texel holds
@@ -87,8 +88,8 @@ struct Pb
 };
 struct Pt { float x, y; };
 // Light a metre (a side street under its lamps ~0.6), half its width, whether it is one a town has (Draw::lit).
-struct RoadClass { std::string_view name; float light, halfM; bool town; };
-constexpr RoadClass kRoads[] = {{"motorway", 1.2f, 6.0f, false}, {"trunk", 1.2f, 5.5f, false}, {"primary", 1.5f, 6.0f, false},
+struct RoadClass { std::string_view name; float light, halfM; bool town, fast = false; };
+constexpr RoadClass kRoads[] = {{"motorway", 1.2f, 6.0f, false, true}, {"trunk", 1.2f, 5.5f, false, true}, {"primary", 1.5f, 6.0f, false},
                                 {"secondary", 1.3f, 5.5f, false}, {"tertiary", 1.0f, 4.5f, false}, {"minor", 0.6f, 3.6f, true},
                                 {"service", 0.25f, 2.4f, true}, {"busway", 0.5f, 3.5f, true}, {"pedestrian", 0.5f, 0.0f, true}};
 struct AreaClass { std::string_view name; float light; };           // 100 x lit street metres a m^2, as zoom 12 has them there
@@ -125,6 +126,9 @@ template <class F> void paths(Pb g, float scale, F &&path)
 
 struct Draw
 {
+    bool runs = false;                      // the roads for the cars (SatelliteSim::roadCars)
+    bool left = false;                      // they drive on the left: a one-way road's lamps stand there
+    bool rows = false;                      // the lamps in rows (SatelliteSim::cityRoadLamps)
     int z = 0, x = 0, y = 0;
     float mpp = 1.0f, lpp = 1.0f;           // metres a texel of what is drawn, and of the light
     std::vector<float> light;               // kTile^2: 100 x lit metres a m^2
@@ -132,6 +136,10 @@ struct Draw
     std::vector<float> town, lit;           // the part of it that says "a town"; the share of the lamps that stand (kLit^2)
     std::vector<float> edge, lampD, pool;   // kNear^2
     std::vector<uint8_t> near;
+    // The near tile's roads. (rows, runs)
+    struct Road { std::vector<Pt> p; int c, way, ramp; bool under; };     // (under: a tunnel, for the cars' runs only)
+    std::vector<Road> roads;
+    std::vector<uint8_t> amber;             // kBlk^2: a block with sodium lamps
 
     void street(const std::vector<Pt> &p, float w, std::vector<float> &light)
     {
@@ -179,7 +187,8 @@ struct Draw
                 near[4 * i] = (uint8_t)qx, near[4 * i + 1] = (uint8_t)qy;
             }
     }
-    void asphalt(const std::vector<Pt> &p, const RoadClass &c)
+    // way: 1 = one way, along the line, -1 = against it, 0 = both
+    void asphalt(const std::vector<Pt> &p, const RoadClass &c, int way)
     {
         const float N = (float)kNear;
         const float reach = c.halfM > 0.0f ? (c.halfM + 16.0f) / mpp + 1.0f : 0.0f;
@@ -202,7 +211,7 @@ struct Draw
             const bool ax0 = std::abs(dx) >= std::abs(dy);
             const float u0 = ax0 ? ax : ay, du = ax0 ? dx : dy, lo = std::min(u0, u0 + du), hi = std::max(u0, u0 + du);
             const double org = (double)(ax0 ? x : y) * kNear;
-            const float sg = du < 0.0f ? -1.0f : 1.0f, nx = -dy * sg / len, ny = dx * sg / len;   // (to its left, going east / south)
+            const float sg = du < 0.0f ? -1.0f : 1.0f, nx = -dy * sg / len, ny = dx * sg / len;   // (to its right, going east / south)
             for (double k = std::ceil((org + lo) / step); k * step < org + hi; k += 1.0)
             {
                 const float t = du != 0.0f ? (float)((k * step - org) - u0) / du : 0.0f;
@@ -213,6 +222,20 @@ struct Draw
                 const float side = ((kk ^ cross) & 1) ? 1.0f : -1.0f, off = side * (c.halfM + 0.8f) / mpp;
                 const float al = ((float)(h & 255) / 255.0f - 0.5f) * 0.35f * step;       // (not in rows across parallel streets)
                 const uint32_t own = h >> 8 & 255;
+                if (rows)
+                {
+                    // In rows: evenly spaced, the sides in turn (one way: all at its outer edge), each nearly as bright as the next. A side
+                    // street has every second one, weaker; a motorway's carriageway too, stronger. Parallel streets are out of step by a wave across them, slow enough that a slanting street keeps its spacing.
+                    if (own < 8) continue;
+                    const bool few = c.town || (way && c.fast);
+                    if (few && (kk & 1)) continue;
+                    const int n = few ? kk >> 1 : kk;
+                    const float turn = (float)((ax0 ? y : x) & 255) * (float)kNear + (ax0 ? Y : X), wave = 0.3f * step * std::sin(turn * (6.2831853f / 128.0f));
+                    const float o = (way ? (left ? -sg : sg) * (float)way : n & 1 ? 1.0f : -1.0f) * (c.halfM + 0.8f) / mpp, l = std::max(std::abs(du), 1e-3f);
+                    lamp(X + nx * o + dx * wave / l, Y + ny * o + dy * wave / l,
+                         c.light * len / l * step * mpp / kLampStepM * (c.town ? 1.5f : few ? 1.6f : 1.0f) * (0.85f + 0.3f * (float)own / 255.0f));
+                    continue;
+                }
                 if (own < 26) continue;                                                   // (one in ten is dark, the others each their own)
                 lamp(X + nx * off + dx / len * al, Y + ny * off + dy / len * al,
                      c.light * len / std::max(std::abs(du), 1e-3f) * step * mpp / kLampStepM * (0.55f + 1.13f * (float)own / 255.0f));
@@ -267,6 +290,52 @@ struct Draw
                 float &o = area[(size_t)y * kTile + px];
                 o = std::max(o, v * std::min(cover[(size_t)px], 1.0f));
             }
+        }
+    }
+    // Which blocks still have sodium lamps (2040: few). A block is what the main roads enclose, their own strip left out, so no road changes
+    // colour on its way; one that reaches over the tile's edge would be seen by two tiles and has none.
+    static constexpr int kBlk = 128;
+    void solveAmber()
+    {
+        amber.assign((size_t)kBlk * kBlk, 0);
+        static thread_local std::vector<uint8_t> wall;
+        static thread_local std::vector<int> run;
+        wall.assign((size_t)kBlk * kBlk, 0);
+        const float r = std::max(20.0f / (mpp * (float)(kNear / kBlk)), 0.75f);
+        for (const Road &q : roads)
+        {
+            if (kRoads[q.c].town || q.under) continue;
+            for (size_t i = 0; i + 1 < q.p.size(); ++i)
+            {
+                const float ax = q.p[i].x * kBlk, ay = q.p[i].y * kBlk, dx = q.p[i + 1].x * kBlk - ax, dy = q.p[i + 1].y * kBlk - ay;
+                const int n = std::max((int)(std::max(std::abs(dx), std::abs(dy)) * 2.0f), 1);
+                for (int s = 0; s <= n; ++s)
+                {
+                    const float X = ax + dx * (float)s / (float)n, Y = ay + dy * (float)s / (float)n;
+                    for (int y = std::max((int)std::floor(Y - r), 0); y <= std::min((int)std::floor(Y + r), kBlk - 1); ++y)
+                        for (int x = std::max((int)std::floor(X - r), 0); x <= std::min((int)std::floor(X + r), kBlk - 1); ++x)
+                            wall[(size_t)y * kBlk + x] = 1;
+                }
+            }
+        }
+        for (int i = 0; i < kBlk * kBlk; ++i)
+        {
+            if (wall[(size_t)i]) continue;
+            run.clear(), run.push_back(i), wall[(size_t)i] = 1;
+            bool edge = false;
+            int64_t sx = 0, sy = 0;
+            for (size_t k = 0; k < run.size(); ++k)
+            {
+                const int px = run[k] % kBlk, py = run[k] / kBlk;
+                sx += px, sy += py;
+                edge = edge || px == 0 || py == 0 || px == kBlk - 1 || py == kBlk - 1;
+                const int at[4] = {px > 0 ? run[k] - 1 : -1, px < kBlk - 1 ? run[k] + 1 : -1, py > 0 ? run[k] - kBlk : -1, py < kBlk - 1 ? run[k] + kBlk : -1};
+                for (int a : at)
+                    if (a >= 0 && !wall[(size_t)a]) wall[(size_t)a] = 1, run.push_back(a);
+            }
+            const int64_t n = (int64_t)run.size();
+            if (edge || (hash2(x * 2 + (int)(2 * sx / (n * kBlk)), y * 2 + (int)(2 * sy / (n * kBlk))) >> 16 & 255) > 100) continue;
+            for (int a : run) amber[(size_t)a] = 1;
         }
     }
     // Which roads have lamps: those among side streets and built-up land. A highway between towns has none (the map does not
@@ -335,16 +404,22 @@ struct Draw
         const bool roads = name == "transportation";
         if (!roads && name != "landuse") return true;
         if (!extent) return false;
-        int kClass = -1, kBrunnel = -1;
+        int kClass = -1, kBrunnel = -1, kWay = -1, kRamp = -1;
         for (size_t i = 0; i < keys.size(); ++i)
             if (keys[i].text() == "class") kClass = (int)i;
             else if (keys[i].text() == "brunnel") kBrunnel = (int)i;
+            else if (keys[i].text() == "oneway") kWay = (int)i;
+            else if (keys[i].text() == "ramp") kRamp = (int)i;
+        std::vector<int> num(vals.size(), 0);       // per value: the number it is, -1 / 0 / 1
         std::vector<int> cls(vals.size(), -1);      // per value: which class it names (-2: a tunnel)
         for (size_t i = 0; i < vals.size(); ++i)
         {
             Pb s{nullptr, nullptr};
             Pb q = vals[i];
-            if (!q.next(f, s, v) || f != 1) continue;
+            if (!q.next(f, s, v)) continue;
+            if (f == 6) v = v >> 1 ^ (0 - (v & 1));                 // (zigzag)
+            if (f >= 4 && f <= 7) num[i] = std::clamp((int)(int64_t)v, -1, 1);
+            if (f != 1) continue;
             const std::string_view t = s.text();
             if (t == "tunnel") cls[i] = -2;
             if (roads) { for (size_t c = 0; c < std::size(kRoads); ++c) if (kRoads[c].name == t) cls[i] = (int)c; }
@@ -361,20 +436,25 @@ struct Draw
                 else if (f == 3) type = v;
                 else if (f == 4) geom = sub;
             }
-            int c = -1;
+            int c = -1, way = 0, ramp = 0;
+            bool under = false;
             while (tags.p < tags.e && !tags.bad)
             {
                 const uint64_t k = tags.num(), w = tags.num();
                 if (w >= cls.size()) continue;
-                if ((int)k == kClass) c = c == -2 ? -2 : cls[(size_t)w];
-                else if ((int)k == kBrunnel && cls[(size_t)w] == -2) c = -2;
+                if ((int)k == kWay) way = num[(size_t)w];
+                if ((int)k == kRamp) ramp = num[(size_t)w];
+                if ((int)k == kClass) c = cls[(size_t)w];
+                else if ((int)k == kBrunnel && cls[(size_t)w] == -2) under = true;
             }
-            if (c < 0 || type != (roads ? 2u : 3u)) continue;
+            if (c < 0 || type != (roads ? 2u : 3u) || (under && !(nearTile && runs))) continue;
             if (!roads) fill(geom, scale, kAreas[c].light);
             else
                 paths(geom, scale, [&](const std::vector<Pt> &p) {
-                    if (nearTile) asphalt(p, kRoads[c]);
-                    else street(p, kRoads[c].light, light);
+                    if (nearTile && (rows || runs)) this->roads.push_back({p, c, way, ramp, under});
+                    if (under) return;
+                    if (!nearTile) street(p, kRoads[c].light, light);
+                    else if (!rows) asphalt(p, kRoads[c], way);
                     if (kRoads[c].town) street(p, kRoads[c].light, town);
                 });
         }
@@ -419,11 +499,14 @@ void SatelliteSim::stDecode(const TsBytes &in, StTile &out)
     if (!in.data || in.len < 1) return;
     static Draw d;                          // (this thread's only)
     const bool near = (in.id & 1023) / 64 == kStLayers;
+    d.rows = stRows.load(), d.runs = stRuns.load();
+    d.roads.clear();
     const int side = near ? kNear : kTile;
     d.z = in.z, d.x = in.x, d.y = in.y;
     const double lat = std::atan(std::sinh(kPi * (1.0 - 2.0 * (in.y + 0.5) / std::exp2((double)in.z))));
     d.mpp = (float)(kEarthRound * std::cos(lat) / std::exp2((double)in.z) / side);
     d.lpp = d.mpp * (float)side / kTile;
+    d.left = near && cars::leftHand(glm::degrees(lat), (in.x + 0.5) / std::exp2((double)in.z) * 360.0 - 180.0);
     const bool areas = !near && in.z <= 10;
     if (near)
     {
@@ -455,10 +538,28 @@ void SatelliteSim::stDecode(const TsBytes &in, StTile &out)
     });
     if (near)
     {
+        if (d.runs)
+        {
+            static thread_local std::vector<cars::Line> lines;
+            lines.clear();
+            static_assert(sizeof(Pt) == 2 * sizeof(float));
+            for (const Draw::Road &r : d.roads)
+                if (r.c < cars::kClasses) lines.push_back({&r.p[0].x, (int)r.p.size(), r.c, r.way, r.ramp, r.under});
+            cars::build(out.cars, lines, d.mpp * (float)side, in.x, in.y, [&](float u, float v) { return d.litAt(u, v); });
+            out.cars.left = d.left;
+        }
+        if (d.rows)
+        {
+            d.solveAmber();
+            for (const Draw::Road &r : d.roads)
+                if (!r.under) d.asphalt(r.p, kRoads[r.c], r.way);
+        }
         for (size_t i = 0; i < d.edge.size(); ++i)
         {
             d.near[4 * i + 2] = (uint8_t)std::clamp((int)std::lround(d.edge[i] * 4.0f) + 128, 0, 255);
             d.near[4 * i + 3] = (uint8_t)std::lround(std::sqrt(std::min(d.pool[i] * d.litAt(((float)(i % kNear) + 0.5f) / kNear, ((float)(i / kNear) + 0.5f) / kNear) / kPoolMax, 1.0f)) * 255.0f);
+            if (d.rows)     // (its last bit: sodium lamps here)
+                d.near[4 * i + 3] = (uint8_t)((d.near[4 * i + 3] & 254) | d.amber[(i / kNear) / (kNear / Draw::kBlk) * Draw::kBlk + (i % kNear) / (kNear / Draw::kBlk)]);
         }
         out.near = d.near;
         return;
@@ -499,9 +600,10 @@ void SatelliteSim::createStreets(VulkanContext &ctx)
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mips, 0, layers};
         vkCreateImageView(ctx.device, &vi, nullptr, &view);
     };
-    make(VK_FORMAT_R16_SFLOAT, kGiTiles * kTile, kMips, kStLayers, stLightImg, stLightMem, stLightView);
-    make(VK_FORMAT_R16G16_SFLOAT, kGrid, 1, kStLayers, stGainImg, stGainMem, stGainView);
-    make(VK_FORMAT_R8G8B8A8_UNORM, kStNearTiles * kNear, 1, 1, stNearImg, stNearMem, stNearView);
+    const bool full = tcGroundHeld_;
+    make(VK_FORMAT_R16_SFLOAT, full ? kGiTiles * kTile : 1, full ? kMips : 1, kStLayers, stLightImg, stLightMem, stLightView);
+    make(VK_FORMAT_R16G16_SFLOAT, full ? kGrid : 1, 1, kStLayers, stGainImg, stGainMem, stGainView);
+    make(VK_FORMAT_R8G8B8A8_UNORM, full ? kStNearTiles * kNear : 1, 1, 1, stNearImg, stNearMem, stNearView);
     VkPhysicalDeviceFeatures pf{};
     vkGetPhysicalDeviceFeatures(ctx.physicalDevice, &pf);
     VkPhysicalDeviceProperties pp{};
@@ -668,21 +770,42 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
 {
     const double lat = std::asin(std::clamp(up.z, -1.0, 1.0));
     const bool on = streetsActive() && std::abs(lat) < 1.4835;
-    u.stPar = glm::vec4(on ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
-    const double agl = std::max((double)obsHeightOffset - (double)obsTerrainH, 2.0);
+    u.stPar = glm::vec4(on ? 1.0f : 0.0f, cityRoadLamps ? 1.0f : 0.0f, 0.0f, 0.0f);
+    if (!roadCars && roadCars_.setLayout)
+    {
+        destroyRoadCars(ctx);
+        for (StSlot &s : stSlots[kStLayers]) s.cars = {};
+    }
+    if (const bool rows = stRows.exchange(cityRoadLamps) != cityRoadLamps, runs = stRuns.exchange(roadCars) != roadCars; rows || (runs && roadCars))
+        for (StSlot &s : stSlots[kStLayers]) s.ready = false, s.want = -1;     // (the near tiles are drawn anew)
+    stTileM = (double)u.giPx[0].w * kTile;
+    stObsX = giWinX[0] + (double)u.giPx[0].x / kTile, stObsY = giWinY[0] + (double)u.giPx[0].y / kTile;
+    const double agl = std::max((double)groundSpot_.height - (double)groundSpot_.terrain, 2.0);
     // Dusk or night somewhere in sight: the visible ground reaches acos(R / (R + h)) from here.
     const double sunAlt = std::asin(std::clamp((double)sunDirENU.w, -1.0, 1.0));
-    const bool dusk = sunAlt - std::acos(6371000.0 / (6371000.0 + std::max((double)obsHeightOffset, 0.0))) < glm::radians(6.0);
+    const bool dusk = sunAlt - std::acos(6371000.0 / (6371000.0 + std::max((double)groundSpot_.height, 0.0))) < glm::radians(6.0);
     const double nowT = glfwGetTime();
-    const int more = stLastT > 0.0 && nowT - stLastT > 0.2 ? 4 : 1;
+    const int more = stLastT > 0.0 && nowT - stLastT > 0.2 && !phoneGround() ? 4 : 1;
     stLastT = nowT;
+    stNearX = (int)std::lround((double)(giWinX[0] + u.giPx[0].x / (float)kTile)) - kStNearTiles / 2;
+    stNearY = (int)std::lround((double)(giWinY[0] + u.giPx[0].y / (float)kTile)) - kStNearTiles / 2;
+    const auto late = [&](const StTile &t) {     // (as updateTerrainStream's)
+        const int j = (t.id & 1023) / 64;
+        const bool near = j == kStLayers;
+        const int n = near ? kStNearTiles : kGiTiles, wx = near ? stNearX : giWinX[2 * j], wy = near ? stNearY : giWinY[2 * j];
+        const StSlot &s = stSlots[j][(t.id & 1023) % 64];
+        return groundFlight_ == GroundFlight::Ahead && (s.want != t.id || !t.ok || s.wantX < wx || s.wantX >= wx + n || s.wantY < wy || s.wantY >= wy + n);
+    };
+    const bool ups = groundTiles(1, true) > 0;
+    int most = groundTiles(kUploadsPerFrame * more, true);
     std::vector<StTile> got;
     {
         std::lock_guard<std::mutex> lk(tsMutex);
-        while (!stOut.empty() && got.size() < (size_t)kUploadsPerFrame * more)
+        while (!stOut.empty() && most > 0)
         {
             got.push_back(std::move(stOut.front()));
             stOut.pop_front();
+            most -= late(got.back()) ? 0 : 1;
         }
     }
     bool openL = false, openN = false;
@@ -698,21 +821,24 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
         if (!t.ok)
         {
             ++stFailed;
-            stPause = std::min(stPause > 0.0 ? stPause * 2.0 : 2.0, 60.0);
-            stPauseUntil = nowT + stPause;
+            if (t.wait >= 0) stPatience.failed(t.id, kStSerials, stSerial, nowT, t.wait);
         }
-        else
-            stPause = 0.0;
+        if (t.wait < 0) stPatience.came(t.id, kStSerials);
         if (s.want != t.id) continue;       // the window moved on, and this slot asked for another tile since
+        const bool gone = late(t);
         s.want = -1;
         if (!t.ok)
         {
-            s.retryAt = nowT + 20.0;
+            s.failed(nowT, t.wait >= 0 ? stPatience.until : nowT + 20.0, stPatience.answers);
             continue;
         }
+        if (gone) continue;
+        s.fails = 0;
         s.x = s.wantX, s.y = s.wantY;
         s.ready = true;
         s.mean = std::move(t.mean);
+        s.cars = std::move(t.cars);
+        s.born = (float)nowT;
         ++stLoaded, ++stChange[j];
         const bool near = j == kStLayers;
         const size_t bytes = near ? t.near.size() : t.light.size() * 2;
@@ -731,14 +857,14 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
         }
         open(near ? openN : openL, near ? stNearImg : stLightImg);
         vkCmdCopyBufferToImage(cmd, a.buf, near ? stNearImg : stLightImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, (uint32_t)mips, c);
+        if (++phoneShort_.groundUploads % 6 == 0)
+            phoneGroundCut(cmd);
     }
     if (openL) stBarrier(cmd, stLightImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
     if (openN) stBarrier(cmd, stNearImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
 
     // What is there, and what to ask for: the coarse layers first (the finer ones take their light from them), then near before
     // far; the light's only near dusk and at night, the asphalt's only where a pixel is finer than the pictures.
-    stNearX = (int)std::lround((double)(giWinX[0] + u.giPx[0].x / (float)kTile)) - kStNearTiles / 2;
-    stNearY = (int)std::lround((double)(giWinY[0] + u.giPx[0].y / (float)kTile)) - kStNearTiles / 2;
     const double pixA = glm::radians((double)camera.fovYDeg) / std::max(1u, ctx.swapExtent.height);
     struct Cand { double key; int j, x, y; };
     std::vector<Cand> want;
@@ -749,7 +875,7 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
         const int k = near ? 0 : 2 * j, tiles = near ? kStNearTiles : kGiTiles, n = 1 << (kGiZoomMax - k);
         const int wx = near ? stNearX : giWinX[k], wy = near ? stNearY : giWinY[k];
         const double m = (double)u.giPx[k].w;
-        const bool ask = on && speed < 1.5 * kTile * m && (near ? agl * pixA < 4.0 : dusk && (j == kStLayers - 1 || agl * pixA < 4.0 * m));
+        const bool ask = on && ups && speed < 1.5 * kTile * m && (near ? agl * pixA < 4.0 : dusk && (j == kStLayers - 1 || agl * pixA < 4.0 * m));
         uint64_t mask = 0;
         for (int b = 0; b < tiles; ++b)
             for (int a = 0; a < tiles; ++a)
@@ -764,15 +890,15 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
                 }
                 if (!ask) continue;
                 ++stMissing;
-                if ((s.want >= 0 && s.wantX == x && s.wantY == y) || nowT < s.retryAt) continue;
+                if ((s.want >= 0 && s.wantX == x && s.wantY == y) || s.waits(x, y, nowT)) continue;
                 const double dx = (double)x + 0.5 - giWinX[k] - (double)u.giPx[k].x / kTile, dy = (double)y + 0.5 - giWinY[k] - (double)u.giPx[k].y / kTile;
                 want.push_back({std::sqrt(dx * dx + dy * dy) + 1.5 * (near ? 0.0 : kStLayers - 1 - j), j, x, y});
             }
         u.stWin[j] = near ? glm::ivec4(wx - giWinX[0], wy - giWinY[0], (int)(uint32_t)mask, 0)
                           : glm::ivec4(0, 0, (int)(uint32_t)mask, (int)(uint32_t)(mask >> 32));
     }
-    const int room = kInFlight * more - stLoading;
-    if (room > 0 && !want.empty() && nowT >= stPauseUntil)
+    const int room = stPatience.room(nowT, kInFlight * more - stLoading);
+    if (room > 0 && !want.empty())
     {
         const size_t take = std::min(want.size(), (size_t)room);
         std::partial_sort(want.begin(), want.begin() + (long)take, want.end(), [](const Cand &a, const Cand &b) { return a.key < b.key; });
@@ -782,15 +908,16 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
             const bool near = c.j == kStLayers;
             const int tiles = near ? kStNearTiles : kGiTiles, si = wrap(c.y, tiles) * tiles + wrap(c.x, tiles), z = near ? kGiZoomMax : kGiZoomMax - 2 * c.j;
             StSlot &s = stSlots[c.j][si];
-            stSerial = (stSerial + 1) & 0x3ffff;
+            stSerial = (stSerial + 1) & (kStSerials - 1);
             s.want = kStIdBase | stSerial << 10 | (c.j * 64 + si);
             s.wantX = c.x, s.wantY = c.y;
             web_tile_request(2, s.want, z, wrap(c.x, 1 << z), c.y);
+            stPatience.ask(nowT);
             ++stLoading;
         }
     }
     // The gain of one layer a frame, the coarsest whose tiles, window or parent changed.
-    if (!on) return;
+    if (!on || groundFlight_ != GroundFlight::None) return;     // (a flight's end has them within the next frames)
     for (int j = kStLayers - 1; j >= 0; --j)
     {
         const int k = 2 * j;
@@ -799,6 +926,12 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
         for (uint64_t v : {(uint64_t)(uint32_t)giWinX[k], (uint64_t)(uint32_t)giWinY[k], (uint64_t)stChange[j], j + 1 < kStLayers ? stGainKey[j + 1] : 0ull})
             key = (key ^ v) * 1099511628211ull;
         if (stGainKey[j] == key) continue;
+        // (a phone: every tile that comes in changes a layer and those under it, and a solve is a millisecond and a half of a PC.
+        // While they stream in that was one a frame; a second apart it ends at the same light. At a quarter of a second it was still one a frame on an
+        // S22 just after a flight down, 17 ms of 230.)
+        if (phone::active() && nowT - stSolvedAt < (stLoading > 0 ? 1.0 : 0.25)) break;
+        stSolvedAt = nowT;
+        FPROF_SCOPE("streets.gain");
         stGainKey[j] = key;
         stSolveGain(j, (float)std::max(std::cos(lat), 0.1));
         const VulkanContext::StagingAlloc a = ctx.stagingAlloc(stGainPx.size() * 4);
@@ -817,8 +950,8 @@ void SatelliteSim::updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const 
 
 nlohmann::json SatelliteSim::streetsState() const
 {
-    return {{"active", streetsActive()}, {"loaded", stLoaded}, {"loading", stLoading}, {"missing", stMissing}, {"failed", stFailed},
-            {"mb", (double)stBytesGot / 1048576.0}, {"decode_ms", stDecodeMs}, {"solves", stSolves}};
+    return {{"active", streetsActive()}, {"loaded", stLoaded}, {"loading", stLoading}, {"missing", stMissing}, {"failed", stFailed}, {"asked", stPatience.asked}, {"patience_s", stPatience.step}, {"waits_s", std::max(stPatience.until - glfwGetTime(), 0.0)},
+            {"mb", (double)stBytesGot / 1048576.0}, {"decode_ms", stDecodeMs}, {"solves", stSolves}, {"cars", roadCarsState()}};
 }
 
 #endif

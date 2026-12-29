@@ -283,11 +283,12 @@ struct Catalog::Impl {
                         size_t n;
                         {
                             std::unique_lock<std::mutex> lk(m);
-                            cvWork.wait(lk, [&] { return quit || gen != seen; });
+                            cvWork.wait(lk, [&] { return quit || (gen != seen && job); });
                             if (quit) return;
                             seen = gen;
                             f = job;
                             n = nJobs;
+                            ++busy;
                         }
                         for (size_t i; (i = next.fetch_add(1)) < n;) (*f)(i);
                         std::lock_guard<std::mutex> lk(m);
@@ -315,12 +316,14 @@ struct Catalog::Impl {
                 job = &f;
                 nJobs = n;
                 next = 0;
-                busy = (int)th.size();
                 ++gen;
             }
             cvWork.notify_all();
             for (size_t i; (i = next.fetch_add(1)) < n;) f(i);
+            // Everything is taken: only the workers that took some are waited for. One that has not woken yet finds no job
+            // and goes back to sleep; waiting for all of them made each call last as long as the slowest wake-up.
             std::unique_lock<std::mutex> lk(m);
+            job = nullptr;
             cvDone.wait(lk, [&] { return busy == 0; });
         }
         ~Pool() { stop(); }

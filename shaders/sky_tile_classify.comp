@@ -18,7 +18,8 @@ layout(push_constant) uniform PC {
     uint tilesX;
     uint tilesY;
     uint tileStride;
-    uint pad0, pad1, pad2;
+    uint skyOrMixed;    // 1: only those two buckets (a phone's)
+    uint pad1, pad2;
 } pc;
 
 layout(set = 0, binding = 0) uniform sampler2D sceneDepthTex;
@@ -87,6 +88,7 @@ void main()
         uint bucket = (sMask == 0u)        ? 0u :
                       (sMask == BIT_OCEAN) ? 1u :
                       (sMask == BIT_LAND)  ? 2u : 3u;
+        if (bucket != 0u && pc.skyOrMixed != 0u) bucket = 3u;
         atomicMax(fsCmds[bucket].instanceCount, 1u);
         if (bucket < 3u) {
             uint slot = atomicAdd(stampCmds[bucket].instanceCount, 1u);

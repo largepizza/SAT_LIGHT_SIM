@@ -108,6 +108,7 @@ public:
         struct Option { std::string label, detail; bool small = false; };
         std::string title, subtitle, note; // note: e.g. "the last session did not close properly"
         std::vector<Option> options;
+        int  first = 0;                    // the options before it are not offered (the numbers of the others stay)
         int  defaultIdx = 0;               // pre-selected (the recommendation)
         int  recommendedIdx = 0;           // marked "recommended"
         bool askAgain = true;              // the checkbox's initial state

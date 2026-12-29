@@ -21,6 +21,10 @@ layout(set = 0, binding = 2) buffer SatListBuf {
     uint listCount;
     uint dispatchX, dispatchY, dispatchZ;
     uint drawVertexCount, drawInstanceCount, drawFirstVertex, drawFirstInstance;
+#ifdef PHONE_LIST
+    uint between[5016];
+    uint litCount, litBase, litRoom, litOn;   // those with light in them once more, for the draws (SatelliteSim::phoneLit)
+#endif
 };
 #define POINT_STYLE_BINDING 3
 #include "point_style.glsl"
@@ -50,4 +54,10 @@ void main()
                                   pointSpriteSizePx(psf.y), abs(f.colRange.w) * 0.995, -1.0);
     visibleSatIdx[slot] = 0xFFFFFFFFu;
     atomicMax(drawVertexCount, slot + 1u);
+#ifdef PHONE_LIST
+    if (litRoom != 0u) {
+        uint b = atomicAdd(litCount, 1u);
+        if (b < litRoom) satellites[litBase + b] = satellites[slot];
+    }
+#endif
 }

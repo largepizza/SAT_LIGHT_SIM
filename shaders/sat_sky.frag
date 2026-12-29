@@ -445,6 +445,9 @@ layout(set = TD_CLIP_SET, binding = 3, r32f) uniform readonly image2D tdRasterT;
 bool bvGroundLight(vec3 rel, out float E, out float Ep, out vec3 L)
 {
     E = 0.0; Ep = 0.0; L = vec3(0.0, 0.0, 1.0);
+#ifdef SKY_NO_CLOUDS   // (the beams' light volume belongs to the clouds' march)
+    return false;
+#else
     // Every box holding the point, summed: each holds only its own site's beams, and close sites' +-200 km boxes overlap
     // (the first box alone lit a site's ground with a neighbour's light: issue_20261203_192945, the Mojave's sites).
     vec3 dS = vec3(0.0);
@@ -473,8 +476,13 @@ bool bvGroundLight(vec3 rel, out float E, out float Ep, out vec3 L)
     if (E <= 0.0) return false;
     L = normalize(dS);
     return true;
+#endif
 }
+#ifdef SKY_NO_CLOUDS
+bool bvAnySite() { return false; }
+#else
 bool bvAnySite() { return cv2BvHdr[0].w > 0.5 || cv2BvHdr[4].w > 0.5 || cv2BvHdr[8].w > 0.5 || cv2BvHdr[12].w > 0.5; }
+#endif
 #include "sky_agx.glsl"   // skyAgX: the tonemap (AgX)
 // Phase 4: Hardware-filtered 3D RGBA16F aerial-perspective + orbital-limb LUT (tcSet binding 4).
 #if defined(SKY_SUN_SHADOW) && defined(SKY_AP_TEX)
@@ -596,6 +604,9 @@ vec3 cv2SkyPsiAt(float mu, float h)
 bool bvGroundLightRefl(vec3 relMain, out float E, out vec3 L)
 {
     E = 0.0; L = vec3(0.0, 0.0, 1.0);
+#ifdef SKY_NO_CLOUDS
+    return false;
+#else
     // Every box holding the point, summed: each holds only its own site's beams, and close sites' +-200 km boxes overlap
     // (the first box alone lit a site's ground with a neighbour's light: issue_20261203_192945, the Mojave's sites).
     vec3 dS = vec3(0.0);
@@ -622,8 +633,13 @@ bool bvGroundLightRefl(vec3 relMain, out float E, out vec3 L)
     if (E <= 0.0) return false;
     L = normalize(dS);
     return true;
+#endif
 }
+#ifdef SKY_NO_CLOUDS
+bool bvAnySiteRefl() { return false; }
+#else
 bool bvAnySiteRefl() { return cv2BvHdr[0].w > 0.5 || cv2BvHdr[4].w > 0.5 || cv2BvHdr[8].w > 0.5 || cv2BvHdr[12].w > 0.5; }
+#endif
 #endif
 #include "eclipse.glsl"  // the Moon's shadow per point (solar eclipses)     // unified scene depth (gl_FragDepth)
 
@@ -1513,6 +1529,10 @@ vec3 cityLightStreets(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, GiMap m, vec4 L, 
     vec2  pN = stNearAt(m, wN);
     float la = length(m.ga), lb = length(m.gb), lA = max(max(la, lb), 1e-3), lX = min(la, lb);
     wN *= (1.0 - smoothstep(6.0, 14.0, foot)) * (1.0 - smoothstep(40.0, 120.0, lA));
+    if (stPar.y > 0.5) {                                            // (the lamps in rows, clouds.city_road_lamps: no points among them)
+        eG  *= 1.0 - wN;
+        art  = mix(art, 0.45, wN);
+    }
     if (wN > 0.0) {
         float mT = m.cosR / (2.0 * giPx[0].z);                      // m a texel
         vec2  nA = (la > lb ? m.ga : m.gb) / lA;                    // along the footprint
@@ -1529,7 +1549,10 @@ vec3 cityLightStreets(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, GiMap m, vec4 L, 
             for (int i = -nP; i <= nP; ++i) po += stPool(pN + nA * (float(i) * lA / (float(2 * nP + 1) * mT)));
             po /= float(2 * nP + 1);
         }
-        vec3 poC = cityLampZone(zone, lp);
+        bool rows = stPar.y > 0.5;
+        // (rows: each block's own colour, and from afar the city's; never at once where the near texture ends)
+        float own = 1.0 - 0.75 * max(smoothstep(1.0, 5.0, lX), smoothstep(1000.0, 3200.0, length(q.xy)));
+        vec3 poC = rows ? mix(meanC, stLampNear(pN), own) : cityLampZone(zone, lp);
         poolC    = poC * (po * E * (1.0 - kStHeadShare) / (kStPoolM * kStPoolM) * wN * wP * art);
         // Their heads.
         vec2  s2 = 0.25 * vec2(lA * lA, lX * lX);
@@ -1547,9 +1570,13 @@ vec3 cityLightStreets(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, GiMap m, vec4 L, 
             vec2  d = (at - pN) * mT;
             float a = dot(d, nA), b = dot(d, vec2(-nA.y, nA.x));
             ivec2 id = ivec2(floor(at * 16.0 + 0.5)) & 32767;
-            hd += cityLampZone(clamp(zone + 0.12 * tdRand3(ivec3(id, 91)).x, 0.0, 1.0), lp) * (stPool(at) * exp(-0.5 * (a * a / hd2.x + b * b / hd2.y)));
+            hd += (rows ? mix(meanC, stLampAt(at), own) : cityLampZone(clamp(zone + 0.12 * tdRand3(ivec3(id, 91)).x, 0.0, 1.0), lp)) * (stPool(at) * exp(-0.5 * (a * a / hd2.x + b * b / hd2.y)));
         }
         eS = mix(eS, hd * (E * kStHeadShare / sqrt(hd2.x * hd2.y)) + eS * ((1.0 - kStHeadShare) * (1.0 - wP)), wN);
+        if (rows) {
+            vec2 c = floor(pN / 4.0);
+            eS += (E * wN) * stWindows(pN, c, tdRand3(ivec3(ivec2(c) & 511, 92)) * 0.5 + 0.5, mT, nA, lA, lX, 0.25, L.y);
+        }
     }
     // Close up a city is mostly dark between its lights (cityLightPattern's ramp).
     float e = mix(0.12, 1.0, smoothstep(0.1 * cloud.cityLod.w, 0.875 * cloud.cityLod.w, foot));
@@ -2030,123 +2057,7 @@ float farmRows(vec2 lf, vec2 sz, float pitch, float foot) {
 //   PADDIES (monsoon Asia where the map is green): 120-260-m blocks of small bunded plots, a share of them
 //     flooded (the share varies by region: planting season).
 // It replaced a stretched Voronoi patchwork, which from the air read as pentagons, not fields.
-// ── Solar PV parks (2026-10-02) ─────────────────────────────────────────────────────────────────
-// The exact box-filtered coverage of a pulse train (pulses of width w centred on multiples of P) over
-// [x - h, x + h]: continuous at any footprint, so rows resolve close up and average to their ground
-// cover ratio from afar, with no aliasing in between.
-float solarPulseInt(float x, float P, float w) {
-    float k = floor(x / P + 0.5);
-    return k * w + clamp(x - k * P + 0.5 * w, 0.0, w);
-}
-float solarPulseCover(float x, float h, float P, float w) {
-    if (h < 1e-3) return abs(x - P * floor(x / P + 0.5)) < 0.5 * w ? 1.0 : 0.0;
-    return clamp((solarPulseInt(x + h, P, w) - solarPulseInt(x - h, P, w)) / (2.0 * h), 0.0, 1.0);
-}
-// The panels' glass: a Beckmann lobe (slope variance s2) in this pass's units (pi L / E: a white
-// Lambertian face lit at normal incidence = 1), Schlick F (anti-reflective glass, F0 ~0.03), Smith G.
-// The same form as the sea's Sun glint (review 22).
-float solarGlint(vec3 n, vec3 v, vec3 l, float s2) {
-    float nl = dot(n, l), nv = dot(n, v);
-    if (nl <= 0.0 || nv <= 0.0) return 0.0;
-    vec3  hv = normalize(l + v);
-    float nh = max(dot(n, hv), 1e-3);
-    float c2 = nh * nh;
-    float D  = exp(-(1.0 - c2) / (c2 * s2)) / (PI * s2 * c2 * c2);
-    float F  = 0.03 + 0.97 * pow(1.0 - max(dot(hv, v), 0.0), 5.0);
-    float sq = sqrt(s2);
-    float aV = nv / (sq * sqrt(max(1.0 - nv * nv, 1e-6)));
-    float aL = nl / (sq * sqrt(max(1.0 - nl * nl, 1e-6)));
-    float gV = aV < 1.6 ? (3.535 * aV + 2.181 * aV * aV) / (1.0 + 2.276 * aV + 2.577 * aV * aV) : 1.0;
-    float gL = aL < 1.6 ? (3.535 * aL + 2.181 * aL * aL) / (1.0 + 2.276 * aL + 2.577 * aL * aL) : 1.0;
-    return min(PI * F * D * gV * gL / (4.0 * nv), 400.0);
-}
-vec3 solarOctDecode(uint w) {
-    vec2  e = unpackSnorm2x16(w);
-    vec3  d = vec3(e, 1.0 - abs(e.x) - abs(e.y));
-    if (d.z < 0.0) d.xy = (1.0 - abs(d.yx)) * vec2(d.x >= 0.0 ? 1.0 : -1.0, d.y >= 0.0 ? 1.0 : -1.0);
-    return normalize(d);
-}
-// One park at the terrain point q (observer ENU, from its sea-level point), viewed along dir (unit,
-// observer ENU) with a pixel of pixAngle at distance t over ground of up vector `up`, the Sun along sunD.
-// Returns the share of the pixel the panels cover AS SEEN (a tilted panel viewed across its row hides
-// the ground behind it); blockK = the park ground's share; shade = the share of the visible ground in the
-// panels' shadow; n = the (per-row jittered) panel normal; s2 = the glass's slope variance plus the
-// row-to-row tilt spread the pixel cannot resolve.
-// urbanK: the city's presence at the pixel; a block is dropped (to the rooftops) where its hash is below
-// it, so ground rows thin out block by block into a city. out radK: a smooth radial density for them.
-float solarSiteAt(SolarSite S, vec3 q, vec3 dir, vec3 up, vec3 sunD, float pixAngle, float t, float urbanK,
-                  out float blockK, out float parkK, out float radK, out float shade, out vec3 n, out float s2) {
-    blockK = 0.0; parkK = 0.0; radK = 0.0; shade = 0.0; n = S.normal.xyz; s2 = 1.5e-4;
-    vec3  d  = q - S.centerQ.xyz;
-    float u  = dot(d, S.across.xyz), v = dot(d, S.along.xyz);
-    float R0 = S.centerQ.w;
-    // Footprint along each axis: the pixel stretched along the horizontal view direction by 1/|dir.up|.
-    float dz  = dot(dir, up);
-    float du  = max(abs(dz), 0.04);
-    float fp  = pixAngle * t;
-    vec3  dh  = dir - up * dz;
-    float dh2 = max(dot(dh, dh), 1e-6);
-    float cu  = dot(dh, S.across.xyz), cv = dot(dh, S.along.xyz);
-    float hu  = 0.5 * fp * mix(1.0, 1.0 / du, cu * cu / dh2);
-    float hv  = 0.5 * fp * mix(1.0, 1.0 / du, cv * cv / dh2);
-    float rr  = length(vec2(u, v));
-    radK = 1.0 - smoothstep(0.55, 1.25, rr / max(R0, 1.0));
-    if (rr > 1.35 * R0 + 2.0 * max(hu, hv)) return 0.0;
-
-    float P = S.along.w, W = S.normal.w, L = S.params.w;
-    float seed = S.across.w;
-    // Plots of 4 x 4 blocks are what a park is assembled from: a plot is in or out of the wobbly outline as
-    // a whole (a chunky, rectilinear edge, like real parks' land parcels); inside, a few single blocks stay
-    // empty (substations, drainage). Blocks: whole rows x a few segments, 6-m service roads between.
-    float Bu = P * floor(170.0 / P), Bv = L * max(1.0, floor(190.0 / L));
-    vec2  bi = floor(vec2(u / Bu, v / Bv));
-    vec2  pi = floor(bi / 4.0);
-    vec2  pc = (pi + 0.5) * 4.0 * vec2(Bu, Bv);
-    float phi  = atan(pc.y, pc.x);
-    float Rphi = R0 * (0.9 + 0.12 * sin(3.0 * phi + seed) + 0.07 * sin(5.0 * phi + 1.7 * seed));
-    float hP   = tdRand3(ivec3(ivec2(pi), int(seed) + 9151)).x * 0.5 + 0.5;
-    float occP = hP < 1.0 - smoothstep(0.75, 1.1, length(pc) / max(Rphi, 1.0)) ? 1.0 : 0.0;
-    float hB   = tdRand3(ivec3(ivec2(bi), int(seed) + 9137)).x * 0.5 + 0.5;
-    float hU   = tdRand3(ivec3(ivec2(bi), int(seed) + 9161)).x * 0.5 + 0.5;
-    float occB = (hB < 0.95 && hU >= urbanK) ? 1.0 : 0.0;
-    vec2  lb   = vec2(u, v) - (bi + 0.5) * vec2(Bu, Bv);
-    float inB  = cityBoxCover(lb.x, Bu - 12.0, 2.0 * hu) * cityBoxCover(lb.y, Bv - 12.0, 2.0 * hv);
-    float meanIn = (Bu - 12.0) * (Bv - 12.0) / (Bu * Bv);
-    // Past ~half a block per pixel the blocks' expectation; past half a plot the outline's.
-    float fb   = 2.0 * max(hu, hv);
-    float kBlk = smoothstep(0.2 * Bu, 0.6 * Bu, fb);
-    float kPlt = smoothstep(0.8 * Bu, 2.4 * Bu, fb);
-    float plotMean = 1.0 - smoothstep(0.75, 1.1, rr / max(R0 * 0.9, 1.0));
-    parkK  = mix(occP, plotMean, kPlt);   // inside the park's plots (farms give way here)
-    blockK = parkK * mix(occB * inB, 0.95 * meanIn * (1.0 - urbanK), kBlk);
-    if (blockK <= 0.0) return 0.0;
-
-    // Rows across (with the view's parallax: a panel of width W tilted to normal n covers W |nz + nx dx/dz|
-    // of ground seen along dir, its centre 1.6 m up shifted by -1.6 dx/dz), segments along with their gaps.
-    float nx = dot(n, S.across.xyz), nz = dot(n, up);
-    float vr = clamp(dot(dir, S.across.xyz) / min(dz, -0.03), -30.0, 30.0);
-    float Wv = min(W * abs(nz + nx * vr), 0.98 * P);
-    float rowC = solarPulseCover(u + 1.6 * vr, hu, P, Wv);
-    float segC = solarPulseCover(v, hv, L, L - (S.params.y > 0.5 ? 2.0 : 1.0));
-    // Their shadows on the ground (the Sun's projection, the same form), on the ground left visible.
-    float sz = dot(sunD, up);
-    if (sz > 0.02) {
-        float sr = clamp(dot(sunD, S.across.xyz) / sz, -30.0, 30.0);
-        float Ws = min(W * abs(nz + nx * sr), 0.98 * P);
-        shade = solarPulseCover(u + 1.6 * sr, hu, P, Ws) * segC * smoothstep(0.02, 0.08, sz);
-    }
-    // Each row segment is tilted by its own +-1.5 degrees about the row axis (tracker tolerance, table
-    // build): resolved, a glint path breaks into separate rows; unresolved, it widens the lobe.
-    float rowK = floor((u + 1.6 * vr) / P + 0.5), segK = floor(v / L);
-    float jit  = tdRand3(ivec3(int(rowK), int(segK), int(seed) + 4241)).x * 0.026;
-    float resK = 1.0 - smoothstep(0.5 * P, 2.0 * P, 2.0 * hu);
-    vec3  perp = normalize(cross(S.along.xyz, n));
-    n  = normalize(n + perp * (jit * resK));
-    s2 = 1.5e-4 + 2.2e-4 * (1.0 - resK) + 2e-5;
-    float cov = rowC * segC;
-    shade *= 1.0 - cov;
-    return blockK * cov;
-}
+#include "solar_parks.glsl"   // solarSiteAt, solarGlint, solarOctDecode
 
 // ── Launch pads (2026-10-19, SatelliteSimLaunches.cpp launchFillPadParams) ───────────────────────────────────────
 // The flat parts of the launch sites near the observer (cloud.padQ/U/Aux, the nearest PAD_MAX): graded ground,
@@ -4551,6 +4462,20 @@ vec3 liveCloudShares(vec3 p, vec3 sunDir)
 }
 #endif
 
+// A phone's sky watches itself (web/MOBILE.md "The ground"): after each part of the light, a colour that is no number (some
+// driver's pow, exp or normalize) falls back to the light before that part, and the pixel's alpha says which part it was
+// (1 + the stage; sky_taa.comp reads anything over 1 as an ordinary pixel, ?earthtest=1 reads the stage).
+// (the open sky's tiles too: they are most of a phone's sky once their shader is made)
+#if defined(SKY_NO_CLOUDS) && defined(SKY_TAA) && !defined(SKY_OCEAN_ONLY)
+#define SKY_GUARD 1
+bool  notNumber(float v) { return (floatBitsToUint(v) & 0x7f800000u) == 0x7f800000u; }   // (the bits: isnan may be folded away)
+vec3  gGoodColor = vec3(0.0);
+float gBadStage  = 0.0;
+#define SKY_STAGE(k) { if (notNumber(color.r) || notNumber(color.g) || notNumber(color.b)) { color = gGoodColor; if (gBadStage <= 1.0) gBadStage = k; } else gGoodColor = color; }
+#else
+#define SKY_STAGE(k)
+#endif
+
 void main() {
     // Runtime-tunable scattering strength — shadows the physical base constants (common.glsl)
     // with the user-facing "Rayleigh gain"/"Mie/haze gain" sliders, visible to every use of
@@ -4646,6 +4571,10 @@ void main() {
 #endif
 #endif
 
+#ifdef SKY_GUARD
+    // (the eye is as high as the program says, or on the ground over that: 1e30 here draws just what a Galaxy S22 showed)
+    if (notNumber(obsEffH) || abs(obsEffH - max(pc.obsECEFDir.w, 0.0)) > 9500.0) obsEffH = max(pc.obsECEFDir.w, 0.0), gBadStage = 1.0;
+#endif
     // Observer position: +2 m eye height above ground.
     vec3 obsPos = observerPos(obsEffH);
 
@@ -5122,6 +5051,9 @@ void main() {
 #ifdef SKY_ONLY
     const float tSurface = -1.0;
 #else
+#ifdef SKY_GUARD
+    if (notNumber(tHit) || notNumber(tSeaLvl)) tHit = -1.0, tSeaLvl = (tBase.x > 0.0) ? tBase.x : -1.0, gBadStage = 2.0;
+#endif
     // (Satellite meshes are not this pass's surfaces since 2026-12-08: mesh_composite.frag draws them over its output.)
     float tSurface = (tHit > 0.0) ? tHit : tSeaLvl;
 #endif // !SKY_ONLY
@@ -5175,12 +5107,15 @@ void main() {
         liveInEye   = (eyeVz > 1e-5) && all(greaterThanEqual(eUV, vec2(0.0))) && all(lessThanEqual(eUV, vec2(1.0)));
         cloudUV     = clamp(eUV, vec2(0.0), vec2(1.0));
     }
-    vec4  cloudACenter   = liveInEye ? texture(cloudTargetA, cloudUV) : vec4(0.0, 0.0, 0.0, -1.0);
-    vec4  cloudBCenter   = liveInEye ? texture(cloudTargetB, cloudUV) : vec4(1.0);
+    vec4  cloudACenter   = liveInEye ? textureLod(cloudTargetA, cloudUV, 0.0) : vec4(0.0, 0.0, 0.0, -1.0);
+    vec4  cloudBCenter   = liveInEye ? textureLod(cloudTargetB, cloudUV, 0.0) : vec4(1.0);
 #else
     vec2  cloudUV        = gl_FragCoord.xy / vec2(cloud.skyScreenW, cloud.skyScreenH);
-    vec4  cloudACenter   = texture(cloudTargetA, cloudUV);
-    vec4  cloudBCenter   = texture(cloudTargetB, cloudUV);
+    // (level 0, the only one: texture() here, past the terrain march, is undefined where neighbouring pixels left the march
+    // differently. The S22 then sees no light through the clouds and shades no ground: web/MOBILE.md, "The missing ground".
+    // Without clouds too: these two carry the aurora, the airglow, the beams and the fireballs' dust.)
+    vec4  cloudACenter   = textureLod(cloudTargetA, cloudUV, 0.0);
+    vec4  cloudBCenter   = textureLod(cloudTargetB, cloudUV, 0.0);
 #endif
     // 3x3 box-blurred over cloudTargetA/B's own half-res texels — same idiom as the
     // cloudGroundShadow 5x5 blur further down. A cloud edge is a single evaluation per half-res
@@ -5228,6 +5163,7 @@ void main() {
 #ifdef SKY_SENSOR
     if (!gSensorLive)
 #endif
+#ifndef SKY_NO_CLOUDS   // (no cloud edge to place without clouds: the aurora, airglow and dust the targets carry are smooth)
     {
         ivec2 ds = textureSize(sceneDepthTex, 0);
         vec2  hp = cloudUV * vec2(ds) - 0.5;
@@ -5285,12 +5221,14 @@ void main() {
         }
     }
 #endif
+#endif
     vec4  cloudA         = vec4(cloudARgb, cloudACenter.a);
     vec4  cloudB         = vec4(cloudBRgb, cloudBCenter.a);
     // Review 18: the FAR CLOUD LAYER (cloud_v2_far.comp), behind everything the half-res composite carries
     // (its clouds are faded out by the same share in cloud_march.comp; aurora, airglow and beam light stay
     // in front): color' = (color T_f + B_f) T + A.
     float farOpq = 0.0, tFarL = 1e12;
+#ifndef SKY_NO_CLOUDS
 #ifdef SKY_SENSOR
     if (cloud.farBlend > 0.0 && (!gSensorLive || liveInEye)) {
 #else
@@ -5325,6 +5263,7 @@ void main() {
         cloudB.rgb *= Tf;
         if (farOpq > 0.0 && tFarS > 0.0) tFarL = tFarS;
     }
+#endif
 #ifdef SKY_SENSOR
     // Live View (flag 64) reads the eye's cloud targets without resetting cloud history: convert eye-gain
     // cloudA.rgb into physical u using the CLOUD POINT's local solar/lunar elevation (not observer sunDirENU.w,
@@ -5439,7 +5378,7 @@ void main() {
 #endif
     // Target A's alpha is a signed distance in km (include/cloud_occlusion.glsl): >= 0 opaque.
     float tCloudOcclude  = (cloudA.a >= 0.0) ? cloudA.a * 1000.0 : -1.0;
-#if !defined(SKY_ENV) && !defined(SKY_LITE)
+#if !defined(SKY_ENV) && !defined(SKY_LITE) && !defined(SKY_NO_CLOUDS)
     // PER TEXEL, not the filtered alpha (2026-11-23, wave c28 "dark dashes along the horizon in heavy rain"): at a
     // texel boundary where an opaque texel (+d km) meets one that is not (-its mean distance, or -60000 with no
     // cloud), the bilinear alpha lands anywhere between, often just >= 0: an "opaque cloud" a few metres from the
@@ -6302,6 +6241,8 @@ void main() {
     airFront *= gSensorG * 0.25;
 #endif
 
+    SKY_STAGE(3.0)   // the air
+
     // City light-pollution glow dome, composited once here (see accumCity comment in the loop
     // above). nightFactor fades it out through the day — cheap local gate rather than reusing
     // any later-computed day/night variable, since none exists yet at this point in main().
@@ -6784,6 +6725,8 @@ void main() {
     }
 #endif
 
+    SKY_STAGE(4.0)   // the city glow, the airglow, the satellites' glow
+
     // ── Phase 3: ground / terrain composite ──────────────────────────────────
     // The atmosphere was truncated at tSurface, so odR_cam/odM_cam represent
     // optical depth from the observer to the surface. Transmittance = e^(-tau).
@@ -6900,7 +6843,7 @@ void main() {
         // widening this back out.
         const float kShadowBlurSpread = 1.7;
         float cloudShadowT = cloudBCenter.a;   // centre tap — already sampled above, don't re-fetch
-#ifndef SKY_ENV
+#if !defined(SKY_ENV) && !defined(SKY_NO_CLOUDS)
         {
             // Review 9: a [1 2 1] tent at 1-texel spacing — it averages cloud_march.comp's 2x2 ordered
             // shadow offsets EXACTLY at any sub-texel position (a period-2 pattern under [1 2 1] (x) the
@@ -7578,7 +7521,7 @@ void main() {
                 sunTransMax  = maxAttn;
             }
         }
-#if !defined(SKY_LITE) && !defined(SKY_ENV)
+#if !defined(SKY_LITE) && !defined(SKY_ENV) && !defined(SKY_NO_CLOUDS)
         // Wildfire smoke between this point and the Sun (2026-10-23): dims and reddens its direct light, land and sea.
         // (not at night: 1 ms from orbit; not under full cloud shadow: every use of sunSpecTint is x cloudShadowT)
         if ((smokeCount(selCount) > 0u || selList[kSkySmokePallBase].c.x > 0.5) && cloudShadowT > 1e-4 &&
@@ -8410,7 +8353,7 @@ void main() {
             // the sea horizon under the bright sky. The air in front of the sea is the aerial perspective's.
             float reflStr  = fresnel;
             vec4 wland = vec4(0.0);   // the land the pixel's facets mirror (waterLandAt)
-#if !defined(SKY_LITE) && !defined(SKY_ENV)
+#if !defined(SKY_LITE) && !defined(SKY_ENV) && !defined(SKY_NO_CLOUDS)
             if (cv2.ciHu.z > 0.0 && !dbgSkipOceanRefl())
                 wland = waterLandAt(dir, waveN, surfUp, (0.003 + 0.00512 * 7.0 * clamp(seaState, 0.2, 2.5)) * seaVarK
                                                         + 0.06 * seaRoughFoot, dist);
@@ -8549,6 +8492,7 @@ void main() {
                 // above it; x3 keeps that band's cloud share, 0.80 -> 0.82 at 233558), at the pass's mip for a spread of
                 // kSrSpreadRad (cloud_v2_searefl.comp: levels 1-6, in a row under the region), trilinear. The facets still
                 // shape the sea through the Fresnel term and the clear sky's reflection (reflDir), as with the pass off.
+#ifndef SKY_NO_CLOUDS
                 int srMode = int(cv2.shade.w + 0.5);
                 if ((srMode & 1) != 0) {
                     const float kSrLift      = 3.0;    // x reflDir's roughness lift (0.12 x seaRough)
@@ -8613,6 +8557,7 @@ void main() {
                     reflCloudOccl = sr.a;
                     dbgReflUV.z   = sr.a;
                 }
+#endif
                 // The terrain in the mirrored DIRECTION (screen space, for the aurora and Milky Way reflections below).
                 vec3  reflCam = mat3(pc.skyView) * reflDir;
 #ifdef SKY_SENSOR
@@ -8638,7 +8583,7 @@ void main() {
                 // (2026-12-21): a lake mirrored the twilight straight through the mountain over it. Its own light: 0.15 of
                 // the sky's (measured on the lake's mountain in an exposure: 3.7 against 26.7 e-). By day the sea still mirrors a sky without land (terrain.md).
                 reflColor *= mix(1.0, mix(0.15, 1.0, reflTerrainOccl), (1.0 - smoothstep(-0.1, 0.0, sunDirENU.w)) * (1.0 - cv2.ciHu.z));
-#ifndef SKY_ENV
+#if !defined(SKY_ENV) && !defined(SKY_NO_CLOUDS)
                 // The land in the mirror, marched (water_land.comp): its light in place of the sky's, clouds' and all's behind it.
                 if (cv2.ciHu.z > 0.0) {
 #ifdef SKY_SENSOR
@@ -9274,6 +9219,7 @@ void main() {
         color += surfColor * surfAttn;
     }
 #endif // !SKY_ONLY
+    SKY_STAGE(5.0)   // the ground, the sea
 
     // Sky-only snapshot for evalCloudLayer's aerial-perspective term below — everything folded
     // into `color` up to this point is atmosphere/sky (Rayleigh/Mie inscatter, city/beam glow,
@@ -9296,6 +9242,7 @@ void main() {
     // so the farthest-from-a-ground-observer shell must be drawn FIRST (as background) and the
     // nearest drawn LAST (on top) for correct back-to-front compositing — ascending-index order
     // had this backwards (cirrus drew over the low deck regardless of which was actually nearer).
+#ifndef SKY_NO_CLOUDS
     for (int li = 3; li >= 0; --li) {
         if (cloud.layers[li].enabled < 0.5) continue;
 #ifdef SKY_REFL
@@ -9339,6 +9286,7 @@ void main() {
             skyOnlyColor,
             color);
     }
+#endif
 #endif // !SKY_LITE
 
     // ── Half-resolution cloud composite (C15-perf) ───────────────────────────────
@@ -9382,6 +9330,7 @@ void main() {
     }
 #endif
     color = color * cloudB.rgb + cloudA.rgb + (cityGlowFront + airFront) * (vec3(1.0) - cloudB.rgb);
+    SKY_STAGE(6.0)   // the half-size composite
 #ifdef SKY_ENV
     // From orbit the curtains are in front of every cloud deck: added on top.
     color += envAurora(obsPos, dir, tSurface, enuX, enuY, enuZ, sunDirECEF);
@@ -9684,6 +9633,8 @@ void main() {
     gSeaNight *= clamp(cloudBlock, 0.0, 1.0);
     color += gSeaNight;
 #endif
+
+    SKY_STAGE(7.0)   // the exposure and the tone curve
 
     // ── Milky Way skybox ───────────────────────────────────────────────────────
     // Diffuse galactic-plane glow behind the discrete star catalog (star_point.vert/frag).
@@ -10203,6 +10154,8 @@ void main() {
 #endif
     }
 
+    SKY_STAGE(8.0)   // the Milky Way, the zodiacal light, the moonlit sky
+
     // ── Moon glow: tight corona + wide diffuse halo (atmosphere-only) ─────────
     if (moonDirENU.z > limbZ - 0.05) {
         vec3  moonDir3  = normalize(moonDirENU.xyz);
@@ -10425,11 +10378,13 @@ void main() {
                         vec2 uk = uvS + vec2(o.x / pc.aspect, o.y);
                         if (any(lessThan(uk, vec2(0.0))) || any(greaterThan(uk, vec2(1.0)))) continue;
                         vec3 ck = texture(cloudTargetB, uk).rgb;
+#ifndef SKY_NO_CLOUDS
                         if (cloud.farBlend > 0.0) {
                             ivec2 fsz = imageSize(cloudFarImg);
                             ivec2 fpx = clamp(ivec2(uk * vec2(fsz)), ivec2(0), fsz - 1);
                             ck *= mix(1.0, imageLoad(cloudFarImg, fpx).a, cloud.farBlend);
                         }
+#endif
                         cs += ck;
                         ns += 1.0;
                     }
@@ -10606,6 +10561,33 @@ void main() {
         color += flareAccum;
     }
 
+    SKY_STAGE(9.0)   // the Sun, the Moon, the lens
+#ifdef SKY_GUARD
+    // A phone's ground is never black: where a part of the light was no number, or where nothing at all came out under a
+    // risen Sun, the plain day and night maps on the smooth Earth stand in, as in Potato; over the horizon a plain blue.
+    float fSun = normalize(pc.sunDirENU.xyz).z;
+#ifndef SKY_ONLY
+    if (tBase.x > 0.0) {
+        float fT  = (obsEffH + 2.0) * (2.0 * R_EARTH + obsEffH + 2.0) / tBase.y;
+        vec3  fN  = normalize(obsPos + fT * dir);
+        float fS  = dot(fN, normalize(pc.sunDirENU.xyz));
+        bool  dark = fS > 0.1 && max(color.r, max(color.g, color.b)) < 1e-5;
+        if (dark && gBadStage <= 1.0) gBadStage = 10.0;
+        if (dark || gBadStage > 1.0) {   // (1: the eye's height was put right, the ground is there)
+            vec2  fUV  = posToUV(fN.x * enuX + fN.y * enuY + fN.z * enuZ);
+            float fL   = clamp(log2(max(pixAngle * fT / max(-dot(fN, dir), 0.05) / 4900.0, 1.0)), 0.0, 9.0);
+            float fLit = smoothstep(-0.10, 0.18, fS);
+            color = mix(textureLod(earthNightTex, fUV, fL).rgb * 0.4, textureLod(earthDayTex, fUV, fL).rgb * (0.05 + 0.95 * fLit), fLit);
+            tHit = -1.0;
+            tSeaLvl = fT;
+        }
+    } else
+#endif
+    if (gBadStage > 1.0 && gBadStage < 4.0) {
+        color += vec3(0.10, 0.22, 0.50) * smoothstep(-0.10, 0.25, fSun) * exp(-max(obsEffH, 0.0) / 9000.0);
+    }
+#endif
+
     outColor = vec4(color, 1.0);
 #ifndef SKY_NO_DEBUG_VIEWS
     if (terrainDebugActive) outColor = vec4(terrainDebugColor, 1.0);
@@ -10640,7 +10622,9 @@ void main() {
     // The Moon at its distance (2026-09-30): stars and planets behind it are depth-occluded, satellites
     // (nearer) draw in front.
     if (tOcclude < 0.0 && moonDiscHit) tOcclude = cloud.moonMisc.w * 1000.0;
+#if !defined(SKY_TAA) || !defined(SKY_NO_CLOUDS)   // (a phone's sky pass has no depth to write: on the web it became a colour output without a target)
     gl_FragDepth = (tOcclude >= 0.0) ? sceneDepthFromDistance(tOcclude) : 1.0;
+#endif
 #ifdef SKY_TAA
     outDepthCopy = (tOcclude >= 0.0) ? sceneDepthFromDistance(tOcclude) : 1.0;
     // Alpha 0.8 = the depth is an opaque CLOUD's (its light's mean distance, not a surface): sky_taa.comp takes the
@@ -10654,6 +10638,9 @@ void main() {
     // its world-down neighbour, which sees that crest, by 1 - e. Only on otherwise unmarked pixels (alpha 1).
     if (outColor.a == 1.0 && edgeE < 1.0 && !terrainDebugActive)
         outColor.a = 0.98 + 0.015 * edgeE;
+#endif
+#ifdef SKY_GUARD
+    if (gBadStage > 0.0) outColor.a = 1.0 + gBadStage;
 #endif
 #endif
 #endif

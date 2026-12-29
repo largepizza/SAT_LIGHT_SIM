@@ -3,6 +3,9 @@
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 #include <emscripten/threading.h>
+#include <emscripten/heap.h>
+#include <unistd.h>
+#include <wasm_simd128.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -26,6 +29,8 @@ static std::mutex g_buffersLock, g_laterLock;
 static std::unordered_map<uint64_t, VkBuffer> g_buffers;
 static std::atomic<VkDeviceSize> g_gpuBytes;
 static std::atomic<uint32_t> g_allocs;
+static std::mutex g_allocsLock;                                 // g_allocList and the names in it
+static std::set<VmaAllocation> g_allocList;
 static std::vector<std::function<void()>> g_later;
 template <class F> static bool later(F f)
 {
@@ -76,15 +81,17 @@ static void initDevice()
     g_queue = wgpuDeviceGetQueue(g_dev);
     wgpuDeviceGetLimits(g_dev, &caps.lim);
     auto has = [](WGPUFeatureName f) { return (bool)wgpuDeviceHasFeature(g_dev, f); };
+    caps.farFields = EM_ASM_INT({ return Module.vkwFarFields ? 1 : 0; }) != 0;
     caps.float32Filterable = has(WGPUFeatureName_Float32Filterable);
     caps.float32Blendable = has(WGPUFeatureName_Float32Blendable);
     caps.tier1 = has(WGPUFeatureName_TextureFormatsTier1);
     caps.tier2 = has(WGPUFeatureName_TextureFormatsTier2);
     caps.bc = has(WGPUFeatureName_TextureCompressionBC);
+    caps.astc = has(WGPUFeatureName_TextureCompressionASTC);
     caps.indirectFirst = has(WGPUFeatureName_IndirectFirstInstance);
     caps.d32s8 = has(WGPUFeatureName_Depth32FloatStencil8);
-    logf(0, "device: f32filter %d f32blend %d tier1 %d tier2 %d bc %d; textures/stage %u, storage buffers %u, storage textures %u, 2D %u",
-         caps.float32Filterable, caps.float32Blendable, caps.tier1, caps.tier2, caps.bc, caps.lim.maxSampledTexturesPerShaderStage,
+    logf(0, "device: f32filter %d f32blend %d tier1 %d tier2 %d bc %d astc %d; textures/stage %u, storage buffers %u, storage textures %u, 2D %u",
+         caps.float32Filterable, caps.float32Blendable, caps.tier1, caps.tier2, caps.bc, caps.astc, caps.lim.maxSampledTexturesPerShaderStage,
          caps.lim.maxStorageBuffersPerShaderStage, caps.lim.maxStorageTexturesPerShaderStage, caps.lim.maxTextureDimension2D);
 }
 
@@ -123,6 +130,8 @@ FormatInfo formatInfo(VkFormat f)
     case VK_FORMAT_BC4_UNORM_BLOCK: if (!caps.bc) return i; i = mk(WGPUTextureFormat_BC4RUnorm, 8, false, false); i.block = 4; return i;
     case VK_FORMAT_BC7_UNORM_BLOCK: if (!caps.bc) return i; i = mk(WGPUTextureFormat_BC7RGBAUnorm, 16, false, false); i.block = 4; return i;
     case VK_FORMAT_BC7_SRGB_BLOCK: if (!caps.bc) return i; i = mk(WGPUTextureFormat_BC7RGBAUnormSrgb, 16, false, false); i.block = 4; return i;
+    case VK_FORMAT_ASTC_4x4_UNORM_BLOCK: if (!caps.astc) return i; i = mk(WGPUTextureFormat_ASTC4x4Unorm, 16, false, false); i.block = 4; return i;
+    case VK_FORMAT_ASTC_4x4_SRGB_BLOCK: if (!caps.astc) return i; i = mk(WGPUTextureFormat_ASTC4x4UnormSrgb, 16, false, false); i.block = 4; return i;
     default: return i;
     }
 }
@@ -168,16 +177,32 @@ WGPUBuffer gpuOf(VkBuffer b)
     g_gpuBytes += b->size;
     return b->gpu;
 }
+// The same bytes? n is a multiple of 16. (The C library's memcmp goes 4 bytes at a time here: it was a tenth of a phone's core.)
+static bool same(const uint8_t *a, const uint8_t *b, size_t n)
+{
+    size_t i = 0;
+    for (; i + 64 <= n; i += 64)
+    {
+        const v128_t d = wasm_v128_or(wasm_v128_or(wasm_v128_xor(wasm_v128_load(a + i), wasm_v128_load(b + i)), wasm_v128_xor(wasm_v128_load(a + i + 16), wasm_v128_load(b + i + 16))),
+                                      wasm_v128_or(wasm_v128_xor(wasm_v128_load(a + i + 32), wasm_v128_load(b + i + 32)), wasm_v128_xor(wasm_v128_load(a + i + 48), wasm_v128_load(b + i + 48))));
+        if (wasm_v128_any_true(d)) return false;
+    }
+    for (; i < n; i += 16)
+        if (wasm_v128_any_true(wasm_v128_xor(wasm_v128_load(a + i), wasm_v128_load(b + i)))) return false;
+    return true;
+}
 void syncHost(VkBuffer b)
 {
     if (!b->shadow || b->syncSerial == submitSerial + 1)
         return;
     b->syncSerial = submitSerial + 1;
+    const VkDeviceSize size = std::min(b->size, b->used);
+    b->looked += size;
     WGPUBuffer g = gpuOf(b);
     if (b->sent.empty())
     {
         b->sent.assign(b->shadow, b->shadow + b->size);
-        wgpuQueueWriteBuffer(queue(), g, 0, b->shadow, b->size);
+        putBuffer(g, 0, b->shadow, b->size);
         return;
     }
     constexpr size_t kChunk = 16384;
@@ -185,23 +210,28 @@ void syncHost(VkBuffer b)
     auto flush = [&](size_t end) {
         if (run == SIZE_MAX) return;
         memcpy(b->sent.data() + run, b->shadow + run, end - run);
+        settle();
         wgpuQueueWriteBuffer(queue(), g, run, b->shadow + run, end - run);
+        b->pushed += end - run, ++b->pushes;
         run = SIZE_MAX;
     };
-    for (size_t o = 0; o < b->size; o += kChunk)
+    for (size_t o = 0; o < size; o += kChunk)
     {
-        const size_t n = std::min<size_t>(kChunk, b->size - o);
-        if (memcmp(b->shadow + o, b->sent.data() + o, n) != 0)
+        const size_t n = std::min<size_t>(kChunk, size - o);
+        if (!same(b->shadow + o, b->sent.data() + o, n))
         {
             if (run == SIZE_MAX) run = o;
         }
         else
             flush(o);
     }
-    flush(b->size);
+    flush(size);
 }
+// Only so much of a host-visible buffer is read by what is submitted next (from its start).
+extern "C" void vkwHostUsed(VkBuffer b, uint64_t bytes) { b->used = (bytes + 15) & ~15ull; }
 
 // ------------------------------------------------------------------------------------------------ shader modules
+static std::shared_ptr<Module> parseModule(const char *text, size_t n);
 Module::~Module()
 {
     if (mod) wgpuShaderModuleRelease(mod);
@@ -228,6 +258,12 @@ WGPUShaderModule Module::get(bool noDepth)
     }
     if (!mod)
     {
+        if (code.empty() && !keep)                      // dropped (dropModules): only `web reload` of its pipeline's other shader asks again
+        {
+            logf(1, "[webgpu] %s: its text is read again", name.c_str());
+            readAgain();
+        }
+        ++tally[cModules], tally[cModuleKb] += (int)(code.size() >> 10);
         WGPUShaderSourceWGSL src{};
         src.chain.sType = WGPUSType_ShaderSourceWGSL;
         src.code = sv(code);
@@ -238,6 +274,13 @@ WGPUShaderModule Module::get(bool noDepth)
         if (code.find(kDepth) == std::string::npos) code.clear(), code.shrink_to_fit();
     }
     return mod;
+}
+void Module::readAgain()
+{
+    ++tally[cTexts];
+    std::ifstream f("shaders/" + name + ".spv", std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(f)), {});
+    if (!text.empty()) code = std::move(parseModule(text.data(), text.size())->code);
 }
 static std::vector<std::string> split(const std::string &s)
 {
@@ -259,10 +302,115 @@ static WGPUTextureViewDimension dimFromName(const std::string &n)
     if (n == "2d_array" || n == "depth_2d_array") return WGPUTextureViewDimension_2DArray;
     return WGPUTextureViewDimension_2D;
 }
+// 32-bit float textures, where the device cannot filter them (no float32-filterable: Adreno, Mali, Apple's phones): the
+// shader reads their texels and does the sampler's work. By name, with the sampler the app binds: which image a binding
+// gets is not known here. bindGroup() names what is missing from this list, or has another sampler, on every device.
+struct Float32Texture { const char *name; bool linear, repeat; };
+static const Float32Texture kFloat32Textures[] = {
+    {"sceneDepthTex_texture_0", false, false}, {"sceneDepth_texture_0", false, false}, {"histDepth_texture_0", false, false},
+    {"tdClipA_texture_0", false, true}, {"fieldTex_texture_0", true, false}, {"brickTTex_texture_0", true, false}, {"histAgeTex_texture_0", true, false},
+    {"uSensor_texture_0", false, false}, {"imageSrc_texture_0", false, false}, {"psfCoreTex_texture_0", false, false}, {"psfWideTex_texture_0", false, false},
+};
+static const Float32Texture *float32Texture(const std::string &var)
+{
+    for (const Float32Texture &f : kFloat32Textures)
+        if (var == f.name) return &f;
+    return nullptr;
+}
+static void readFloat32ByHand(std::string &t)
+{
+    std::string more;
+    size_t head = 0;        // the records are its first lines
+    while (t.compare(head, 3, "//!") == 0 && (head = t.find('\n', head)) != std::string::npos) ++head;
+    const std::string records = t.substr(0, head);
+    for (const Float32Texture &f : kFloat32Textures)
+    {
+        const std::string v = f.name, record = " f32 filter " + v;
+        if (records.find(record) == std::string::npos) continue;
+        const size_t r = t.find(record);
+        const size_t rec = t.rfind("//!b", r);
+        const bool array = t.substr(rec, r - rec).find("2d_array") != std::string::npos;
+        t.replace(r, 11, " f32 load");     // (" f32 filter")
+        // textureSample((V), (S), uv...) and its like: the texture's own function, without texture and sampler
+        std::string out;
+        size_t from = 0;
+        const std::string arg = "(" + v + "), (";
+        for (size_t p = t.find(arg); p != std::string::npos; p = t.find(arg, p + 1))
+        {
+            size_t a = p, b = std::string::npos;
+            std::string call;
+            auto before = [&](const char *s) { const size_t n = strlen(s); return a >= n && t.compare(a - n, n, s) == 0; };
+            if (before("textureSampleLevel(")) call = "vkwLevel_" + v + "(", b = a - 19;
+            else if (before("textureSample(")) call = "vkwSample_" + v + "(", b = a - 14;
+            else if (before(")), "))
+            {
+                const size_t g = t.rfind("textureGather((i32(", a);
+                if (g != std::string::npos && a - g < 32) call = "vkwGather_" + v + "(" + t.substr(g + 14, a - g - 14), b = g;
+            }
+            const size_t e = t.find("), ", p + arg.size());
+            if (call.empty() || e == std::string::npos) continue;     // textureLoad, textureDimensions
+            out.append(t, from, b - from), out += call, from = e + 3;
+        }
+        out.append(t, from, std::string::npos);
+        t = std::move(out);
+        const std::string at = array ? ", layer : u32" : "", l = array ? ", layer" : "";
+        const std::string wrap = f.repeat ? "((c % n) + n) % n" : "clamp(c, vec2<i32>(0), n - vec2<i32>(1))";
+        const std::string at4 = "(uv : vec2<f32>, n : vec2<i32>" + at + ") -> mat4x4<f32>\n{\n    let a = vec2<i32>(floor(uv * vec2<f32>(n) - 0.5));\n"
+            "    let i = vkwWrap_" + v + "(a, n);\n    let j = vkwWrap_" + v + "(a + vec2<i32>(1), n);\n"
+            "    return mat4x4<f32>(textureLoad(" + v + ", vec2<i32>(i.x, j.y)" + l + ", 0), textureLoad(" + v + ", j" + l + ", 0), textureLoad(" + v +
+            ", vec2<i32>(j.x, i.y)" + l + ", 0), textureLoad(" + v + ", i" + l + ", 0));\n}\n";
+        more += "fn vkwWrap_" + v + "(c : vec2<i32>, n : vec2<i32>) -> vec2<i32> { return " + wrap + "; }\n";
+        more += "fn vkwFour_" + v + at4;       // (textureGather's order)
+        more += "fn vkwGather_" + v + "(c : i32, uv : vec2<f32>" + at + ") -> vec4<f32>\n{\n    let q = vkwFour_" + v + "(uv, vec2<i32>(textureDimensions(" + v +
+            ", 0))" + l + ");\n    return vec4<f32>(q[0][c], q[1][c], q[2][c], q[3][c]);\n}\n";
+        more += "fn vkwSample_" + v + "(uv : vec2<f32>" + at + ") -> vec4<f32>\n{\n    let n = vec2<i32>(textureDimensions(" + v + ", 0));\n";
+        if (f.linear)
+            more += "    let f = fract(uv * vec2<f32>(n) - 0.5);\n    let q = vkwFour_" + v + "(uv, n" + l + ");\n"
+                    "    return mix(mix(q[3], q[2], f.x), mix(q[0], q[1], f.x), f.y);\n}\n";
+        else
+            more += "    return textureLoad(" + v + ", vkwWrap_" + v + "(vec2<i32>(floor(uv * vec2<f32>(n))), n)" + l + ", 0);\n}\n";
+        more += "fn vkwLevel_" + v + "(uv : vec2<f32>" + at + ", lod : f32) -> vec4<f32> { return vkwSample_" + v + "(uv" + l + "); }\n";     // (one mip each)
+    }
+    t += more;
+}
+// Where the driver misreads fields past 64 KB (page/boot.js, readsFarFields): the shader's own changes for that, which
+// web/tools/far_fields.py leaves behind it as `//!e <start> <length> <text>` lines, in order. Elsewhere they are dropped.
+static void farFields(std::string &t)
+{
+    const size_t end = t.find("\n//!e ");
+    if (end == std::string::npos) return;
+    std::string out;
+    size_t from = 0;
+    for (size_t i = end + 1; caps.farFields && i < t.size();)
+    {
+        size_t e = t.find('\n', i);
+        if (e == std::string::npos) e = t.size();
+        char *p = nullptr;
+        const size_t at = strtoul(t.c_str() + i + 5, &p, 10), len = strtoul(p, &p, 10), text = p + 1 - t.c_str();
+        out.append(t, from, at - from).append(t, text, e - text);
+        from = at + len, i = e + 1;
+    }
+    out.append(t, from, end + 1 - from);
+    t = std::move(out);
+}
+// The converter's limit on every loop (LOOP_CAP in web/tools/build_shaders.py: 1048576 turns) is there for the compiler; a phone
+// that got a loop's own end wrong would run them all, in one pass, and lose the device. 16384 is more than any loop takes there
+// (the most: a list's points over its workgroups). VKWGPU_CAP sets another. The text keeps its length.
+static void capLoops(std::string &t)
+{
+    static const std::string cap = getenv("VKWGPU_CAP") ? getenv("VKWGPU_CAP") : "16384";
+    if (!light() || cap.size() > 7) return;
+    static const char k[] = "32(1048576)";
+    for (size_t at = 0; (at = t.find(k, at)) != std::string::npos; at += sizeof k)
+        if (at > 3 && !t.compare(at - 3, 2, "< ")) t.replace(at + 3, 7, cap + std::string(7 - cap.size(), ' '));
+}
 static std::shared_ptr<Module> parseModule(const char *text, size_t n)
 {
     auto m = std::make_shared<Module>();
     m->code.assign(text, strnlen(text, n));
+    farFields(m->code);
+    capLoops(m->code);
+    if (!caps.float32Filterable) readFloat32ByHand(m->code);
     const std::string &t = m->code;
     size_t i = 0;
     while (t.compare(i, 3, "//!") == 0)
@@ -291,6 +439,7 @@ static std::shared_ptr<Module> parseModule(const char *text, size_t n)
                 b.kind = Binding::Texture;
                 b.multisampled = w[4] == "multisampled_2d";
                 b.dim = dimFromName(w[4]);
+                if (w.size() > 7) b.var = w[7];
                 if (w[5] == "u32") b.sample = WGPUTextureSampleType_Uint;
                 else if (w[5] == "depth") b.sample = WGPUTextureSampleType_Depth;
                 else b.sample = (w[6] == "load" || b.multisampled) ? WGPUTextureSampleType_UnfilterableFloat : WGPUTextureSampleType_Float;
@@ -500,17 +649,28 @@ std::string pipelineName(VkPipeline p)
 }
 bool pipelinesAsync = false;
 int pipelinesPending = 0;
+int tally[cCounts];
 struct Ticket { std::shared_ptr<VkPipeline_T *> p; size_t variant; std::string name; double t0; };
+// The page's notes (page/diag.js): what is being done, before it is done, for the next visit to show if this one dies.
+EM_JS(void, vkw_note_step, (const char *what, int gpuMB, int usedMB), { Module.satGraphics = gpuMB, Module.satProgram = usedMB; window.Diag?.step(UTF8ToString(what)); });
+EM_JS(void, vkw_note_pipe, (const char *name, int begins, int gpuMB), { Module.satGraphics = gpuMB; window.Diag?.pipe(UTF8ToString(name), begins); });
+EM_JS(void, vkw_note_gpu, (int gpuMB), { Module.satGraphics = gpuMB; });
+static int gpuMB() { return (int)(g_gpuBytes >> 20); }
+extern "C" int vkw_gpu_mb() { return gpuMB(); }
+extern "C" void vkwStep(const char *what) { if (emscripten_is_main_browser_thread()) vkw_note_step(what, gpuMB(), (int)((uintptr_t)sbrk(0) >> 20)); }
 static void *ticket(VkPipeline p, size_t variant, const std::string &name)
 {
-    ++pipelinesPending;
+    ++pipelinesPending, ++tally[cBegun];
     if (vkw_trace()) logf(0, "compile: %s", p->key.c_str());
+    vkw_note_pipe(name.c_str(), 1, gpuMB());
     return new Ticket{p->self, variant, name, emscripten_get_now()};
 }
 static void warmBack(VkPipeline p, double ms);
 static void settled(Ticket *t, bool ok, WGPUStringView msg)
 {
-    --pipelinesPending;
+    --pipelinesPending, ++tally[cDone];
+    vkw_wake(0);
+    vkw_note_pipe(t->name.c_str(), 0, gpuMB());
     if (*t->p) warmBack(*t->p, emscripten_get_now() - t->t0);
     startQueued();
     if (!ok) logf(3, "[webgpu] %s: %.*s", t->name.c_str(), (int)msg.length, msg.data);
@@ -802,10 +962,13 @@ static int rankOf(VkPipeline p) { return vkw_warm_rank(fullName(p).c_str()); }
 // Whose turn is first: the order of the list, but for the longest (a mode waits for all of its rounds, and ends with
 // whichever of those is started last). Not in the last round: nothing waits for that one.
 static double warmMs(int rank);
-static int turnOf(int rank) { return rank >= 0 && rank < 3000 && warmMs(rank) >= 10000 ? rank - 3000 : rank; }
+// A phone's switches (rounds 4 to 7, vkwWarmSoon): someone waits for them, so before that one.
+constexpr int kRounds = 8;
+static int turnOf(int rank) { return rank >= 4000 ? 2000 + (rank - 4000) / 1000 * 100 + rank % 1000 : rank >= 0 && rank < 3000 && warmMs(rank) >= 10000 ? rank - 3000 : rank; }
 static int g_rounds = 0;                                // the rounds wanted so far, a bit each (vkwWarm)
 static bool inRounds(int rank, int rounds) { return rank >= 0 && (rounds >> rank / 1000 & 1); }
 static int g_most = 0;                                  // compiles at a time
+static std::deque<std::pair<int, int>> g_soon;          // lines (round, place) whose turn to be read has not come (vkwWarmSoon)
 EM_JS(int, vkw_test_textures, (), { return Module.vkwTextures | 0; });
 // Whether using this pipeline now would not make anyone wait. (One that is not built ahead is made on its first use, so: yes.)
 extern "C" int webPipelineMade(VkPipeline p)
@@ -846,9 +1009,8 @@ void startQueued()
         if (!p || p->failed || p->layout) continue;     // gone, or a submit was first
         const bool was = std::exchange(pipelinesAsync, true);
         if (p->compute) prepare(p);
-        else if (!p->dynBias)
+        else if (const auto &r = p->raster; !p->dynBias || r.depthBiasSlopeFactor)      // (a bias set while drawing: with the one the app names here)
         {
-            const auto &r = p->raster;
             if (r.depthBiasEnable) renderPipeline(p, r.depthBiasConstantFactor, r.depthBiasClamp, r.depthBiasSlopeFactor);
             else renderPipeline(p, 0.f, 0.f, 0.f);
         }
@@ -867,6 +1029,15 @@ static void warmBack(VkPipeline p, double ms)
 }
 // How long until every pipeline of these rounds of warm.json (a bit each) is compiled: how many are left, and the seconds
 // that should take on this computer (as much slower or faster than warm.json's times as the ones already back were).
+// Whether a pipeline (without depth bias) can be used in this frame; starts it when nothing has, and never waits for it.
+extern "C" int vkwReady(VkPipeline p)
+{
+    if (!p) return 0;
+    const bool was = std::exchange(pipelinesAsync, true);
+    const bool made = p->compute ? prepare(p) && p->cp : renderPipeline(p, 0.f, 0.f, 0.f) != nullptr;
+    pipelinesAsync = was;
+    return made;
+}
 extern "C" int vkwPipelinesLeft(int rounds, double *seconds)
 {
     if (seconds) *seconds = 0;
@@ -887,6 +1058,7 @@ extern "C" int vkwPipelinesLeft(int rounds, double *seconds)
         if (q.rank == -2) q.rank = rankOf(*q.self), q.turn = turnOf(q.rank);
         if (inRounds(q.rank, rounds) && !(*q.self)->layout) add(q.rank, 0);
     }
+    for (const auto &[r, i] : g_soon) if (rounds >> r & 1) add(1000 * r + i, 0);
     if (seconds) *seconds = std::max(longest, sum / std::max(g_most, 1)) / 1000;
     return n;
 }
@@ -985,6 +1157,7 @@ static void joinBuffers(VkBuffer head, VkBuffer tail, uint64_t at)
     d.size = at + tail->size;
     d.usage = WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst | WGPUBufferUsage_Storage;
     WGPUBuffer g = wgpuDeviceCreateBuffer(dev(), &d);
+    land();
     for (VkBuffer b : {head, tail})
     {
         if (b->gpu) wgpuBufferRelease(b->gpu);      // not destroyed: commands already recorded may name it
@@ -1074,6 +1247,15 @@ VkDescriptorSet_T::Group &bindGroup(VkDescriptorSet set, GroupLayout *gl)
                     break;
                 }
                 e.textureView = s->view->get(b.kind == Binding::Image);
+                if (const WGPUTextureFormat vf = s->view->desc.format; !b.var.empty() && s->smp &&
+                    (vf == WGPUTextureFormat_R32Float || vf == WGPUTextureFormat_RG32Float || vf == WGPUTextureFormat_RGBA32Float))
+                {
+                    const Float32Texture *f = float32Texture(b.var);
+                    static std::set<std::string> said;
+                    if ((b.sample == WGPUTextureSampleType_Float || f) && (!f || f->linear != s->smp->linear || f->repeat != s->smp->repeat) && said.insert(b.var).second)
+                        logf(2, "%s is a 32-bit float texture with a %s, %s sampler: kFloat32Textures (resources.cpp) must say so, for devices that cannot filter it",
+                             b.var.c_str(), s->smp->linear ? "linear" : "nearest", s->smp->repeat ? "repeating" : "clamped");
+                }
                 if (b.kind == Binding::Image && b.access != WGPUStorageTextureAccess_ReadOnly) g.written.push_back(s->view->img);
             }
             else missing = true, e.textureView = dummyView(b);
@@ -1096,6 +1278,7 @@ using namespace vkw;
 
 void VkDescriptorSet_T::invalidate()
 {
+    if (!groups.empty()) land();
     for (auto &g : groups)
     {
         wgpuBindGroupRelease(g.group);
@@ -1105,6 +1288,13 @@ void VkDescriptorSet_T::invalidate()
 }
 WGPUTextureView VkImageView_T::get(bool oneMip)
 {
+    if (turn != img->turn)
+    {
+        land();
+        if (view) wgpuTextureViewRelease(view);
+        if (single) wgpuTextureViewRelease(single);
+        view = single = nullptr, turn = img->turn;
+    }
     WGPUTextureView &v = oneMip && desc.mipLevelCount > 1 ? single : view;
     if (!v)
     {
@@ -1209,6 +1399,7 @@ void vkGetPhysicalDeviceFeatures(VkPhysicalDevice, VkPhysicalDeviceFeatures *f)
         f->largePoints = f->drawIndirectFirstInstance = VK_TRUE;
     f->shaderStorageImageReadWithoutFormat = f->shaderStorageImageWriteWithoutFormat = VK_FALSE;
     f->textureCompressionBC = caps.bc;
+    f->textureCompressionASTC_LDR = caps.astc;
     f->drawIndirectFirstInstance = caps.indirectFirst;
 }
 void vkGetPhysicalDeviceFeatures2(VkPhysicalDevice d, VkPhysicalDeviceFeatures2 *f) { vkGetPhysicalDeviceFeatures(d, &f->features); }
@@ -1264,6 +1455,12 @@ void vkGetDeviceQueue(VkDevice, uint32_t, uint32_t, VkQueue *q) { *q = (VkQueue)
 // ------------------------------------------------------------------------------------------------ memory (VMA's names)
 VkResult vmaCreateAllocator(const VmaAllocatorCreateInfo *, VmaAllocator *a) { *a = (VmaAllocator)1; return VK_SUCCESS; }
 void vmaDestroyAllocator(VmaAllocator) {}
+static void listed(VmaAllocation a)
+{
+    ++g_allocs;
+    std::lock_guard<std::mutex> l(g_allocsLock);
+    g_allocList.insert(a);
+}
 VkResult vmaCreateBuffer(VmaAllocator, const VkBufferCreateInfo *ci, const VmaAllocationCreateInfo *ai, VkBuffer *out, VmaAllocation *mem, VmaAllocationInfo *info)
 {
     const VkMemoryPropertyFlags need = ai->requiredFlags;
@@ -1286,7 +1483,7 @@ VkResult vmaCreateBuffer(VmaAllocator, const VkBufferCreateInfo *ci, const VmaAl
     auto *a = new VmaAllocation_T;
     a->buf = b, a->size = b->size, a->memoryType = host ? 1 : 0;
     b->alloc = a;
-    ++g_allocs;
+    listed(a);
     *out = b, *mem = a;
     if (info) *info = {a->memoryType, VK_NULL_HANDLE, 0, a->size, b->shadow, nullptr, nullptr};
     return VK_SUCCESS;
@@ -1351,12 +1548,12 @@ VkResult vmaCreateImage(VmaAllocator, const VkImageCreateInfo *ci, const VmaAllo
     a->img = m;
     uint64_t bytes = 0;
     for (uint32_t i = 0; i < m->mips; ++i)
-        bytes += (uint64_t)((std::max(1u, m->w >> i) + fi.block - 1) / fi.block) * ((std::max(1u, m->h >> i) + fi.block - 1) / fi.block)
+        bytes += (uint64_t)((std::max(1u, m->w >> (i + m->shrink)) + fi.block - 1) / fi.block) * ((std::max(1u, m->h >> (i + m->shrink)) + fi.block - 1) / fi.block)
                  * std::max(1u, m->d >> i) * fi.bytes;
     a->size = bytes * m->layers * m->samples;
     g_gpuBytes += a->size;
     m->alloc = a;
-    ++g_allocs;
+    listed(a);
     *out = m, *mem = a;
     if (info) *info = {0, VK_NULL_HANDLE, 0, a->size, nullptr, nullptr, nullptr};
     return VK_SUCCESS;
@@ -1374,6 +1571,10 @@ void vmaFreeMemory(VmaAllocator, VmaAllocation a)
 {
     if (!a || later([=] { vmaFreeMemory(nullptr, a); })) return;
     --g_allocs;
+    {
+        std::lock_guard<std::mutex> l(g_allocsLock);
+        g_allocList.erase(a);
+    }
     if (a->buf) a->buf->alloc = nullptr;
     if (a->img) a->img->alloc = nullptr;
     delete a;
@@ -1382,7 +1583,11 @@ VkResult vmaMapMemory(VmaAllocator, VmaAllocation a, void **p) { *p = a && a->bu
 void vmaUnmapMemory(VmaAllocator, VmaAllocation) {}
 VkResult vmaInvalidateAllocation(VmaAllocator, VmaAllocation, VkDeviceSize, VkDeviceSize) { return VK_SUCCESS; }
 VkResult vmaFlushAllocation(VmaAllocator, VmaAllocation, VkDeviceSize, VkDeviceSize) { return VK_SUCCESS; }
-void vmaSetAllocationName(VmaAllocator, VmaAllocation, const char *) {}
+void vmaSetAllocationName(VmaAllocator, VmaAllocation a, const char *n)
+{
+    std::lock_guard<std::mutex> l(g_allocsLock);
+    a->name = n;
+}
 void vmaGetAllocationInfo(VmaAllocator, VmaAllocation a, VmaAllocationInfo *i) { *i = {a->memoryType, VK_NULL_HANDLE, 0, a->size, a->buf ? a->buf->shadow : nullptr, nullptr, nullptr}; }
 void vmaGetAllocationInfo2(VmaAllocator al, VmaAllocation a, VmaAllocationInfo2 *i) { vmaGetAllocationInfo(al, a, &i->allocationInfo); i->blockSize = a->size; i->dedicatedMemory = VK_TRUE; }
 void vmaCalculateStatistics(VmaAllocator, VmaTotalStatistics *s)
@@ -1397,6 +1602,68 @@ void vmaGetHeapBudgets(VmaAllocator, VmaBudget *b)
     b[0].statistics.allocationBytes = b[0].statistics.blockBytes = b[0].usage = g_gpuBytes;
     b[0].budget = 8ull << 30;
     b[1].budget = 4ull << 30;
+}
+
+// What the app holds, for the page's memory account (page/diag.js, web/tools/memory.js): JSON. MB by name, largest first, as
+// [on the graphics card, in the program's memory, how many, name]. A host-visible buffer is there three times: the CPU's side,
+// what the card last had of it (syncHost), and the card's.
+extern "C" EMSCRIPTEN_KEEPALIVE const char *vkwMemJson(int most)
+{
+    struct Row { double gpu = 0, cpu = 0; int n = 0; };
+    std::map<std::string, Row> by;
+    Row all;
+    double textures = 0;
+    {
+        std::lock_guard<std::mutex> l(g_allocsLock);
+        for (VmaAllocation a : g_allocList)
+        {
+            double gpu = 0, cpu = 0;
+            if (a->img) gpu = (double)a->size * (a->img->was ? 2 : 1), textures += gpu;
+            if (a->buf) gpu = a->buf->gpu && !a->buf->joined ? (double)a->size : 0, cpu = (a->buf->shadow ? (double)a->size : 0) + (double)a->buf->sent.capacity();
+            Row &r = by[a->name];
+            r.gpu += gpu, r.cpu += cpu, ++r.n;
+            all.gpu += gpu, all.cpu += cpu, ++all.n;
+        }
+    }
+    std::vector<std::pair<std::string, Row>> v(by.begin(), by.end());
+    std::sort(v.begin(), v.end(), [](auto &x, auto &y) { return x.second.gpu + x.second.cpu > y.second.gpu + y.second.cpu; });
+    constexpr double MB = 1.0 / 1048576;
+    char buf[400];
+    snprintf(buf, sizeof buf, "{\"heap\":%.0f,\"sbrk\":%.0f,\"gpu\":%.1f,\"textures\":%.1f,\"cpu\":%.1f,\"n\":%d,\"list\":[", emscripten_get_heap_size() * MB,
+             (double)(uintptr_t)sbrk(0) * MB, all.gpu * MB, textures * MB, all.cpu * MB, all.n);
+    static std::string o;
+    o = buf;
+    for (int i = 0; i < most && i < (int)v.size(); ++i)
+    {
+        snprintf(buf, sizeof buf, "%s[%.1f,%.1f,%d,\"%.300s\"]", i ? "," : "", v[i].second.gpu * MB, v[i].second.cpu * MB, v[i].second.n, v[i].first.c_str());
+        o += buf;
+    }
+    return (o += "]}").c_str();
+}
+
+// Which host-visible buffers cost the frames most (trace): a line every `frames` frames, KB looked through and sent a frame.
+extern "C++" void vkw::logHost(int frames)
+{
+    struct Row { double looked, pushed, pushes; std::string name; };
+    std::vector<Row> v;
+    double looked = 0, pushed = 0, pushes = 0;
+    {
+        std::lock_guard<std::mutex> l(g_allocsLock);
+        const double k = 1.0 / frames;
+        for (VmaAllocation a : g_allocList)
+            if (VkBuffer b = a->buf; b && b->looked)
+            {
+                v.push_back({b->looked * k / 1024, b->pushed * k / 1024, b->pushes * k, a->name});
+                looked += v.back().looked, pushed += v.back().pushed, pushes += v.back().pushes;
+                b->looked = b->pushed = 0, b->pushes = 0;
+            }
+    }
+    std::sort(v.begin(), v.end(), [](auto &x, auto &y) { return x.looked + 4 * x.pushed > y.looked + 4 * y.pushed; });
+    std::string s;
+    char t[160];
+    for (size_t i = 0; i < v.size() && i < 14; ++i)
+        snprintf(t, sizeof t, "; %.80s %.0f/%.0f in %.1f", v[i].name.c_str(), v[i].looked, v[i].pushed, v[i].pushes), s += t;
+    logf(0, "host buffers a frame: %zu, %.0f KB looked through, %.0f KB sent in %.1f writes%s", v.size(), looked, pushed, pushes, s.c_str());
 }
 
 // ------------------------------------------------------------------------------------------------ views, samplers
@@ -1452,6 +1719,7 @@ VkResult vkCreateSampler(VkDevice, const VkSamplerCreateInfo *ci, const VkAlloca
     if (ci->compareEnable) d.compare = cmp(ci->compareOp);
     auto *s = new VkSampler_T;
     s->smp = wgpuDeviceCreateSampler(dev(), &d);
+    s->linear = d.magFilter == WGPUFilterMode_Linear, s->repeat = d.addressModeU == WGPUAddressMode_Repeat;
     for (int v : {(int)d.addressModeU, (int)d.addressModeV, (int)d.addressModeW, (int)d.magFilter, (int)d.minFilter, (int)d.mipmapFilter, (int)d.maxAnisotropy, (int)d.compare})
         s->state = s->state * 31 + (uint64_t)v;
     *o = s;
@@ -1552,9 +1820,14 @@ void vkDestroyFramebuffer(VkDevice, VkFramebuffer f, const VkAllocationCallbacks
 VkResult vkCreateShaderModule(VkDevice, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *, VkShaderModule *o)
 {
     *o = new VkShaderModule_T{parseModule((const char *)ci->pCode, ci->codeSize)};
+    if ((*o)->m) (*o)->m->open = true;
     return VK_SUCCESS;
 }
-void vkDestroyShaderModule(VkDevice, VkShaderModule m, const VkAllocationCallbacks *) { delete m; }
+void vkDestroyShaderModule(VkDevice, VkShaderModule m, const VkAllocationCallbacks *)
+{
+    if (m && m->m) m->m->open = false;
+    delete m;
+}
 static std::set<VkPipeline> g_pipelines;
 static std::mutex g_pipelinesLock;                      // the app makes pipelines on several threads at once
 // The app's new pipeline: one it already has that is the same, one compiled before it was asked for, or p itself.
@@ -1790,7 +2063,12 @@ static bool makeSpare(VkPipeline p)
 static std::map<std::string, std::weak_ptr<Module>> g_moduleFiles;
 static std::shared_ptr<Module> moduleFile(const std::string &n)
 {
-    if (auto m = g_moduleFiles[n].lock()) return m;
+    if (auto m = g_moduleFiles[n].lock())
+    {
+        if (!m->mod && m->code.empty()) m->readAgain();     // (let go: its file is here now, vkw_warm_fetch, not when the compile begins)
+        return m;
+    }
+    ++tally[cTexts];
     std::ifstream f("shaders/" + n + ".spv", std::ios::binary);
     const std::string text((std::istreambuf_iterator<char>(f)), {});
     if (text.empty()) return nullptr;
@@ -1816,6 +2094,36 @@ static std::shared_ptr<Module> moduleOf(std::string n, std::map<uint32_t, uint32
     if (m && all && !m->overrides.empty()) return nullptr;      // (which constants? the app's own pipeline has them)
     return m;
 }
+// One line of warm.json, made without the app, into the queue. False: past the round's end.
+static bool warmLine(int r, int i)
+{
+    char *line = vkw_warm_line(r, i);
+    if (!line) return false;
+    char name[256], state[1024];
+    double ms = 0;
+    const int got = sscanf(line, "%255s %lf %1023s", name, &ms, state);
+    free(line);
+    if (got < 2) return true;
+    g_warm[1000 * r + i] = ms;
+    const std::string n = name;
+    const size_t plus = n.find('+');
+    auto *p = new VkPipeline_T;
+    bool all = false;
+    if (plus == std::string::npos) p->compute = true, p->cs = moduleOf(n, p->csSpec, all);
+    else if (got == 3)
+    {
+        p->vs = moduleOf(n.substr(0, plus), p->vsSpec, all);
+        if (n.substr(plus + 1) != "-" && !(p->fs = moduleOf(n.substr(plus + 1), p->fsSpec, all))) p->vs = nullptr;
+        if (p->vs && !readState(p, state)) logf(2, "warm.json: the state of %s does not read", name), p->vs = nullptr;
+    }
+    if (!p->cs && !p->vs) { delete p; return true; }
+    p->key = fullName(p);
+    std::lock_guard<std::mutex> l(g_pipelinesLock);
+    if (std::any_of(g_pipelines.begin(), g_pipelines.end(), [&](VkPipeline q) { return q->key == p->key; })) { delete p; return true; }    // (the app was first)
+    { std::lock_guard<std::mutex> l2(g_spareLock); g_spare.emplace(p->key, p); }
+    queuePipeline(p);
+    return true;
+}
 // These rounds of warm.json are wanted too (a bit each), `most` compiles at a time (0: as many as the page says): everything
 // in them that can be made without the app goes into the queue now.
 extern "C" void vkwWarm(int rounds, int most)
@@ -1827,33 +2135,44 @@ extern "C" void vkwWarm(int rounds, int most)
     for (int r = 0; r < 4; ++r) if (more >> r & 1) vkw_warm_fetch(r);
     for (int r = 0; r < 4; ++r)
         for (int i = 0; more >> r & 1; ++i)
+            if (!warmLine(r, i)) break;
+    startQueued();
+}
+// The same while a picture is drawn (a phone's switches): the files are fetched beside it, and warmStep reads one line a frame,
+// none whose file is not here yet, so no frame waits for the network or parses more than one pipeline's shaders.
+extern "C" void vkwWarmSoon(int rounds)
+{
+    if (vkw_prewarm() <= 0) return;
+    const int more = rounds & ~g_rounds;
+    g_rounds |= rounds;
+    for (int r = 0; r < kRounds; ++r)
+    {
+        if (!(more >> r & 1)) continue;
+        vkw_warm_fetch(r);
+        for (int i = 0; char *line = vkw_warm_line(r, i); ++i)
         {
-            char *line = vkw_warm_line(r, i);
-            if (!line) break;
-            char name[256], state[1024];
             double ms = 0;
-            const int got = sscanf(line, "%255s %lf %1023s", name, &ms, state);
+            sscanf(line, "%*s %lf", &ms);
             free(line);
-            if (got < 2) continue;
             g_warm[1000 * r + i] = ms;
-            const std::string n = name;
-            const size_t plus = n.find('+');
-            auto *p = new VkPipeline_T;
-            bool all = false;
-            if (plus == std::string::npos) p->compute = true, p->cs = moduleOf(n, p->csSpec, all);
-            else if (got == 3)
-            {
-                p->vs = moduleOf(n.substr(0, plus), p->vsSpec, all);
-                if (n.substr(plus + 1) != "-" && !(p->fs = moduleOf(n.substr(plus + 1), p->fsSpec, all))) p->vs = nullptr;
-                if (p->vs && !readState(p, state)) logf(2, "warm.json: the state of %s does not read", name), p->vs = nullptr;
-            }
-            if (!p->cs && !p->vs) { delete p; continue; }
-            p->key = fullName(p);
-            std::lock_guard<std::mutex> l(g_pipelinesLock);
-            if (std::any_of(g_pipelines.begin(), g_pipelines.end(), [&](VkPipeline q) { return q->key == p->key; })) { delete p; continue; }    // (the app was first)
-            { std::lock_guard<std::mutex> l2(g_spareLock); g_spare.emplace(p->key, p); }
-            queuePipeline(p);
+            g_soon.push_back({r, i});
         }
+    }
+}
+// (its open would wait: asked for once more if it had failed, for as long as it takes)
+EM_JS(int, vkw_warm_here, (int round, int i), {
+    const W = Module.webFiles, names = Module.vkwWarm.rounds[round][i].split(' ')[0].replace(/[[][^[]*?]/g, '').split('+').filter(x => x !== '-');
+    const away = W ? names.map(x => W.pending(`/app/shaders/${x}.spv`)).filter(Boolean) : [];
+    for (const n of away) n.webMust = true, W.fetch(n);
+    return away.length ? 0 : 1;
+});
+void vkw::warmStep()
+{
+    if (g_soon.empty() || pipelinesPending >= std::max(g_most, 1)) return;
+    const auto [r, i] = g_soon.front();
+    if (!vkw_warm_here(r, i)) return;
+    g_soon.pop_front();
+    warmLine(r, i);
     startQueued();
 }
 // With the device, before the app has read its settings: Planetarium's rounds, which every mode but Potato needs (and the
@@ -1875,6 +2194,41 @@ VkPipeline vkw::standIn(VkPipeline p)
         if (is(q, "sat_sky_taa_clip") && q->ds.stencilTestEnable == p->ds.stencilTestEnable && !q->failed && q->colorFormats == p->colorFormats && q->depthFormat == p->depthFormat) return q;
     return nullptr;
 }
+// While the page holds a shader module, the browser's graphics process keeps the parsed program (half a megabyte and more
+// each, some 280 of them: 180 MB, counted in the 80 KB blocks of its parser). On a phone a module is let go once every
+// pipeline made from it is there and the app has closed it, so nobody can ask for it again (a new pipeline opens the file itself);
+// not one whose depth bias is set while drawing: that makes pipelines as it goes. Not before 10 s without a compile (the rounds
+// of warm.json share shaders), and four in a frame: the graphics process frees each one's program when it is told.
+void vkw::dropModules()
+{
+    static const bool off = !light() || getenv("VKWGPU_KEEP_MODULES");      // (to compare)
+    static double next = 0;
+    const double now = emscripten_get_now();
+    if (off) return;
+    if (pipelinesPending) { next = now + 10000; return; }
+    if (now < next) return;
+    next = now + 5000;
+    std::set<Module *> done, wanted;
+    const auto look = [&](VkPipeline p) {
+        const bool made = p->failed || (p->compute ? p->cp != nullptr : !p->dynBias && drawable(p));
+        for (auto *m : {p->vs.get(), p->fs.get(), p->cs.get()}) if (m) (made ? done : wanted).insert(m);
+    };
+    std::lock_guard<std::mutex> l(g_pipelinesLock);
+    std::lock_guard<std::mutex> l2(g_spareLock);
+    for (VkPipeline p : g_pipelines) look(p);
+    for (auto &kv : g_spare) look(kv.second);
+    int n = 0;
+    for (Module *m : done)
+    {
+        if (m->keep || m->open || (!m->mod && !m->flat) || wanted.count(m)) continue;
+        if (m->mod) wgpuShaderModuleRelease(m->mod);
+        if (m->flat) wgpuShaderModuleRelease(m->flat);
+        m->mod = m->flat = nullptr;
+        ++tally[cGone];
+        if (++n == 4) { next = now; break; }
+    }
+    if (n && vkw_trace()) logf(0, "%d shader modules let go", n);
+}
 // Testing (web/tools/live.js, `web reload <shader>`): the page fetched a new text for a shader; every pipeline made
 // from the old one is made again at its next use.
 EM_JS(char *, vkw_take_reload, (), { const q = Module.vkwReload; return q && q.length ? stringToNewUTF8(q.shift()) : 0; });
@@ -1883,6 +2237,7 @@ void vkw::takeReloads()
     while (char *text = vkw_take_reload())
     {
         const auto m = parseModule(text, strlen(text));
+        m->keep = true;
         free(text);
         int n = 0;
         for (VkPipeline p : g_pipelines)

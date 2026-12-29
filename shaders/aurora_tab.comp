@@ -1,0 +1,40 @@
+#version 450
+// The slow noises of the aurora and the red airglow as a picture (include/aurora_tab.glsl), for a phone's cloud_march.comp:
+// it asked for them three times a step, 24 hashed gradients. Made again when they have drifted (recordAuroraTab).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform PC {
+    float t;          // the sky's seconds, as cloud_march.comp's waveTime
+    float azFreq, colatFreq, driftRate;
+    vec4  airOfs;     // airglowTimeOfs(t)
+    int   row0;       // the first row to write (0, 256 or 384)
+    float shimmerRate;
+} pc;
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D tab;
+#include "warp_perlin.glsl"
+#include "aurora_tab.glsl"
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy) + ivec2(0, pc.row0);
+    if (px.x >= int(kAurTabSize.x) || px.y >= int(kAurTabSize.y)) return;
+    float az = (float(px.x) / (kAurTabSize.x - 1.0) - 0.5) * 6.28318531;
+    vec4  v  = vec4(0.0);
+    if (px.y < int(kAurTabRows)) {
+        // (cloud_march.comp auroraCoverage and auroraOvalMask, word for word)
+        float colat = float(px.y) / (kAurTabRows - 1.0) * kAurTabColat;
+        vec2  ring  = vec2(cos(az), sin(az));
+        v.r = warpPerlin3(vec3(ring * pc.azFreq + pc.t * pc.driftRate, degrees(colat) * pc.colatFreq));
+        v.g = warpPerlin3(vec3(ring * 3.0, pc.t * 0.003));
+    } else if (px.y < int(kAurTabRows + kAirTabRows)) {
+        // (cloud_march.comp airglowPatterns)
+        float th = (float(px.y) - kAurTabRows) / (kAirTabRows - 1.0) * 3.14159265;
+        vec3  d  = vec3(sin(th) * cos(az), sin(th) * sin(az), cos(th));
+        v.r = warpPerlin3(d * 4.0 + pc.airOfs.xyz + vec3(0.0, 17.0, -5.0));
+        v.g = warpPerlin3(d * 2.0 + 0.6 * pc.airOfs.xyz + vec3(41.0, -7.0, 12.0));
+        v.b = warpPerlin3(d * 2.0 + 0.6 * pc.airOfs.xyz + vec3(-19.0, 53.0, 8.0));
+    } else {
+        // (cloud_march.comp auroraCurtainNoise: 21 = 0.3 kAuroraRadialFreq, 1.8e-6 = 0.3 kAuroraAltFreq)
+        v.r = warpPerlin3(vec3(float(px.x) / (kAurTabSize.x - 1.0) * kAurTabColat * 21.0,
+                               (float(px.y) - kAurTabRows - kAirTabRows) / (kShimTabRows - 1.0) * kShimTabAltM * 1.8e-6, pc.t * pc.shimmerRate));
+    }
+    imageStore(tab, px, v);
+}

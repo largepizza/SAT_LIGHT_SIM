@@ -20,6 +20,8 @@ node web/tools/run.js --live --out out/   # stays open for: node web/tools/live.
 but it never touches the graphics card. `--trace 1` logs pipelines and frames, `--trace 2` times every pass. The run
 stops when Chrome's graphics process passes `--mem` MB (9000): the software adapter needs over 30 GB for
 `cloud_v2_march.comp`, so test Low there with `knockout +volumetric_cloud_march`.
+Like the desktop's `run.py` it names each command that failed and exits 1 (`--may-fail`: named, but the run passes), also when the
+app left no summary; `gpu_run.py` passes that code on, and `live.js` exits 1 for a failed command of its batch.
 `web/fonts/ui.ttf` is Selawik (SIL Open Font License), which has Segoe UI's character widths.
 
 ## Publish
@@ -29,8 +31,10 @@ python web/tools/pack.py web/build dist   # a static site: files deflated, in pa
 node web/tools/serve.js dist              # try it
 ```
 
-470 MB in 728 files (2026-12-23). `files.py` leaves out what the browser never opens (`UNUSED`: the original of a map that is
-there ready for the graphics card), 75 MB.
+475 MB in 773 files (2026-12-25), 35 MB of them the phones' maps (`phone/`, `phone.astc/`: `tools/phone_maps.py`, MOBILE.md). `files.py`
+leaves out what the browser never opens (`UNUSED`: the original of a map that is there ready for the graphics card), 75 MB, and
+`pack.py` the maps' full `.jpg` forms (31 MB: a WebGPU device has BC or ASTC textures) and the phones' BC forms (17 MB). That needs the ASTC set, made only where
+`pip install astc-encoder-py archspec` was run for the Python that runs `build.py`; without it the pack is over itch.io's size. The satellite models' bake (`model_bake_cache.bin`, 80 MB, 16 s of a first start) is copied into the build folder by hand from beside a desktop build's exe; `pack.py` stops without it.
 
 **itch.io** (limits: 500 MB unpacked, 1,000 files, 200 MB a file; `pack.py` says how the pack stands against them): `pack.py
 web/build dist --zip` writes `dist.zip`, uploaded as an HTML project with **SharedArrayBuffer support** ticked (Embed options >
@@ -40,7 +44,7 @@ deflated without gzip's header because itch.io announces whatever begins like gz
 the page once more.
 
 The host must send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`: `_headers` in
-the folder says so to Cloudflare Pages and Netlify. Where neither works (GitHub Pages) the page installs a service worker
+the folder says so to Cloudflare Pages and Netlify. All but `again.html`, which must go without them (web/MOBILE.md: it ends the old page's process). Where neither works (GitHub Pages) the page installs a service worker
 that adds them and loads itself once more (`page/isolate.js`; `BARE=1` with `serve.js` tries it). https is needed either way.
 A visitor downloads only the files the app opens.
 
@@ -50,6 +54,7 @@ A visitor downloads only the files the app opens.
 |---|---|
 | `tools/live.js <out> "cmds"` or `-f file` | Harness batches against a `--live` run. `web reload a.frag b.comp` in a batch takes these converted shaders from the server again. At seconds a frame `wait N` stops after 2 s of real time: `wait N maxs=0` runs N frames. |
 | `run.js --free`, then `tools/input.js <out> "move x y; click x y; key Tab; shot a"` | The app as a visitor sees it, with real mouse and keyboard events. |
+| `run.js --phone [WxH@density]` (with `--free` or `--live`), then `tools/input.js <out> "tap x y; drag x0 y0 x1 y1; pinch cx cy d0 d1; rotate 90; tilt 0 90 0"` | The app as a phone's Chrome opens it: screen, fingers, turning, attitude sensor (`tools/phone.js`; the list of finger actions heads `input.js`). The graphics card and the memory limits stay the PC's. |
 | `tools/compare.py <web captures> <desktop captures> a=b ... -o sheet.png` | Web and desktop side by side, with the mean difference. Match `moon.sky_exposure` of the two states first: `set clouds_v2.auto_exposure 0`, `set clouds_v2.exposure_ev X`. |
 | `tools/check_layouts.py <web shaders> <desktop shaders>` | Every buffer member's offset, type and stride against the desktop's SPIR-V. `sat_orbit`'s `beamGlowDome` is the one intended difference. |
 | `tools/film.js <out> <seconds> [step] "<actions>"` | Films a visit (pictures by time) and clicks, types, takes shots and evaluates at given seconds; started beside `gpu_run.py --free`. |
@@ -58,6 +63,9 @@ A visitor downloads only the files the app opens.
 | `tools/inline_size.py web/build/shaders/<name>.spv [--top N] [--of f]` | How large a shader is once every function is written out where it is called, and what makes it so. See "Build time" below. |
 | `tools/pipe_time.js <shaders> <names> --out <dir>` | The time the browser takes to build each pipeline alone, and Dawn's HLSL for it. On the real card: `gpu_run.py --tool pipe_time.js`. |
 | `tools/draw_check.js <shaders> <name>` | One pixel drawn with one shader on the software adapter: finds the shader that takes the graphics process down. |
+| `run.js --cpu 4` (also with `gpu_run.py`) | The page's thread 4 times slower (DevTools), the workers and the graphics card at their speed: a phone's core for frames and the start (MOBILE.md, "Frames and the start"). |
+| `run.js --sound --probe --q "block=phone"` (`&busy=20`), then `tools/sound_gaps.py <out> [from] [to]` | Records what reaches the speakers while the page's thread is held as a phone's frames hold it (`sound_probe.js`; `busy`: workers that take every core), and counts the gaps. `--env SATLIGHTSIM_WEB_SOUND=old` is miniaudio's device, `=disk` the new way with files read while they play. The browser itself is muted. |
+| `run.js --memlog [--memdetail s] --q "phone=1&nobc=1"` | What the page, the program and the graphics hold, by name, as a phone starts it (MOBILE.md, "Memory"). |
 | `tools/bake_noise.py` | The three noise volumes, computed on the CPU. The software adapter would need an hour for them, so `run.js` leaves them blank without this. |
 
 ## How it works
@@ -110,11 +118,26 @@ What WebGPU lacks, and what stands in for it:
   Kessler log (44 MB) waits until the Fury is 60 days away; its first bytes are a file of their own (`.head`, `files.py`).
   The soundtrack's analysis is shipped (`web/music_analysis`: copies of the app's `user_data/music_analysis/*.json` with
   the track's CRC-32 as `track_crc`), so that no track is fetched before it plays.
+- **Sound** (`src/WebSound.h`, `vkwgpu/sound.cpp`, `page/sound.js`): a thread mixes it ahead (100 ms, a phone 200; more where that runs dry) into
+  a ring in the program's memory, and an AudioWorklet, the browser's own audio thread, plays that. miniaudio's device was a ScriptProcessorNode,
+  whose callback runs on the page's thread and holds 43 ms: every longer frame was a gap. The files are read whole into memory by a worker before
+  they play, because each read of an open file is a call to the page's thread. A hidden page fades out and stops, and goes on from there. Numbers:
+  docs/subsystems/sound.md, "In a browser". Not used: miniaudio's own worklet mode (`-sAUDIO_WORKLET -sWASM_WORKERS`) mixes on the audio thread
+  itself, 128 frames at a time, where one lock or a slow synth is a gap.
 - **Files for the visitor** (screenshots, photo and table exports): `page/exports.js` watches the app's folders for them,
   hands each over as a download once it is complete (a folder as one .zip) and removes it.
 - **Video export**: `vkwgpu/video.cpp` stands in for ffmpeg and `page/video.js` does the work: the browser's own encoders
   (WebCodecs, H.264 with AAC or else Opus) and an MP4 writer.
 - **Keys**: all go to the app, except reload (F5, Ctrl+R) and the developer tools (Ctrl+Shift+I/J).
+- 32-bit float textures on a device without `float32-filterable` (phones): the shader reads their texels and does the
+  sampler's work (readFloat32ByHand, resources.cpp), for the names in kFloat32Textures. On every device a texture missing
+  from that list is named in the log. Photo mode's are not in it yet (they go through functions that take a texture). Test
+  with `run.js --q "phone=1&hide=float32-filterable"`: without this every frame is refused and the canvas shows old ones.
+- **Storage buffers with fields past 64 KB**: Qualcomm's driver (Galaxy S22) keeps 16 bits of a field's position, so a
+  satellite type at byte 458,944 was read at byte 192. Its surface count came out as a billion, the loop over it never
+  ended and the device was lost after 2 s. The page checks for this at start (`readsFarFields`, page/boot.js); where it
+  happens such a buffer is read as one flat array (`tools/far_fields.py`: 42 shaders carry the changes behind their
+  text). Test with `--q "far=1"`.
 - **Textures past the device's 2D limit**: stored at half size.
 - **Block members at fixed offsets** (`layout(offset = N)`): padding is added in the converted GLSL (`fix_offset`).
 - **The window**: the canvas fills the page at native pixels, and one GLFW screen coordinate is one pixel

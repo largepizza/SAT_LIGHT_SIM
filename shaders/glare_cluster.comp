@@ -35,7 +35,19 @@ layout(set = 0, binding = 10) readonly buffer SatListBuf {
     uint listCount;
     uint dispatchX, dispatchY, dispatchZ;
     uint drawVertexCount, drawInstanceCount, drawFirstVertex, drawFirstInstance;
+#ifdef PHONE_PIECES
+    uint between[5016];
+    uint litCount, litBase, litRoom, litOn;   // those with light in them once more, for the draws (SatelliteSim::phoneLit)
+#endif
 };
+
+#ifdef PHONE_PIECES    // a phone's dispatch of some of the groups: falloff is its first thread (SatelliteSim::phoneRest)
+#define THREAD (gl_GlobalInvocationID.x + uint(gpc.falloff))
+#define GROUP_0 THREAD < 64u
+#else
+#define THREAD gl_GlobalInvocationID.x
+#define GROUP_0 gl_WorkGroupID.x == 0u
+#endif
 
 void addToGrid(vec2 px, uint q)
 {
@@ -53,17 +65,30 @@ void addToGrid(vec2 px, uint q)
 void main()
 {
     if (gpc.gridW == 0u || gpc.gain <= 0.0) return;
-    uint stride = gl_NumWorkGroups.x * 64u;
+    // The dispatch's 256 groups (SatelliteSim.cpp), as a constant: in the browser gl_NumWorkGroups is a uniform, and a stride that
+    // reads 0 there once is a loop without an end in 16384 threads (web/MOBILE.md, "A lost device").
+    const uint stride = 256u * 64u;
     uint n = drawVertexCount;
     float tanHalfFov = tan(gpc.fovYRad * 0.5);
-    for (uint k = gl_GlobalInvocationID.x; k < n; k += stride) {
+#ifdef PHONE_PIECES
+    uint from = 0u;
+    if (litOn != 0u) n = min(litCount, litRoom), from = litBase;
+    for (uint k = THREAD; k < n; k += stride) {
+        SatVisible sat = satellites[from + k];
+#else
+    for (uint k = THREAD; k < n; k += stride) {
         SatVisible sat = satellites[k];
+#endif
         // glare.vert's response, threshold and projection (respecting bloomGlareKeep in sat.color.a).
         float bgKeep = unpackUnorm4x8(sat.color).a;
         float b = glareLogB(max(sat.flareIntensity * bgKeep, sat.glareFlare));
         float s = b - gpc.threshold;
         if (s <= 0.0) continue;
+#ifdef PHONE_PIECES   // (a phone: how far the eye went since the list was made, SatelliteSim::phoneListView)
+        vec3 cam = (gpc.skyView * vec4(sat.skyDir, sat.rangeM > 0.0 ? 1.0 / sat.rangeM : 0.0)).xyz;
+#else
         vec3 cam = (gpc.skyView * vec4(sat.skyDir, 0.0)).xyz;
+#endif
         if (cam.z >= -0.001) continue;
         vec2 ndc = vec2(cam.x / (-cam.z) / (tanHalfFov * gpc.aspect), -cam.y / (-cam.z) / tanHalfFov);
         if (any(greaterThan(abs(ndc), vec2(1.3)))) continue;
@@ -75,7 +100,7 @@ void main()
     }
     // The mesh glints (glare_mesh_scene.vert): no occlusion test, as their glare has none. maxPointSize > 0.5 = the
     // list was written this frame.
-    if (gpc.maxPointSize > 0.5 && gl_WorkGroupID.x == 0u) {
+    if (gpc.maxPointSize > 0.5 && GROUP_0) {
         uint nGlints = min(glints.vertexCount, kMaxGlints);
         for (uint i = gl_LocalInvocationID.x; i < nGlints; i += 64u) {
             vec4 p = glints.glintPos[i];

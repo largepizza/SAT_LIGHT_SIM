@@ -258,7 +258,7 @@ bool SatelliteSim::reflectorSiteWatch(int site, std::string &msg)
     const glm::dvec3 d = glm::normalize(u * ((double)reflectorTargetsRadiusM[site] + 1500.0) - obs * eyeR);
     aimCameraAzEl((float)degR(std::atan2(glm::dot(d, oe), glm::dot(d, on))),
                   (float)degR(std::asin(std::clamp(glm::dot(d, obs), -1.0, 1.0))));
-    camera.fovYDeg = std::max(camera.fovYDeg, 60.0f);
+    camera.fovYDeg = std::max(camera.fovYDeg, viewFov(60.0f));
     char b[300];
     snprintf(b, sizeof(b), tx(Txt::FmtWatchingReflectorSite), reflectorName[site].c_str(), R.mirrors, kDistM / 1000.0,
              compass8(R.fromAzDeg + 90.0));

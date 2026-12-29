@@ -367,7 +367,7 @@ bool SatelliteSim::terrainRasterWanted(const GpuCloudParams &cp) const
         return false;
     if (!terrainClipActive() || sceneDepthClipPipeline == VK_NULL_HANDLE)
         return false;   // the mesh reads the clipmap: the procedural marches would see another surface
-    if ((debugDisableMask & (1u | 1024u)) != 0u || terrainDebugView != 0)
+    if ((debugDisableMask & (1u | 1024u)) != 0u || terrainDebugView != 0 || phoneGroundStep_ > 0)
         return false;   // the terrain / depth knockouts and the terrain debug views keep the marched reference
     if (cp.skyScreenW < 1.0f || cp.skyScreenH < 1.0f)
         return false;
@@ -455,6 +455,7 @@ void SatelliteSim::recordTerrainRaster(VkCommandBuffer cmd, VulkanContext &ctx, 
     rb.renderArea = {{0, 0}, {trW, trH}};
     rb.clearValueCount = 2;
     rb.pClearValues = clears;
+    phoneDrawCut(cmd);
     vkCmdBeginRenderPass(cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
     {
         const VkViewport vp{0.0f, 0.0f, (float)trW, (float)trH, 0.0f, 1.0f};
@@ -469,6 +470,17 @@ void SatelliteSim::recordTerrainRaster(VkCommandBuffer cmd, VulkanContext &ctx, 
         // Draws: a whole run of fully visible wedges is one draw; otherwise each wedge's runs of visible bands.
         const uint32_t perRing = (uint32_t)(kTrCols / kTrSectors) * 6u;
         const uint32_t perSector = (uint32_t)(kTrRings - 1) * perRing;
+        // (A phone: no more than six wedges a submit.)
+        const uint32_t most = phoneGround() ? 6u * perSector : ~0u;
+        uint32_t held = 0;
+        phoneShort_.groundDraws = 1;
+        const auto draw = [&](uint32_t n, uint32_t from)
+        {
+            if (held != 0 && n > most - std::min(held, most))
+                phoneDrawCut(cmd), held = 0, ++phoneShort_.groundDraws;
+            held += n;
+            vkCmdDrawIndexed(cmd, n, 1, from, 0, 0);
+        };
         auto full = [&](int sec)
         {
             for (int bnd = 0; bnd < kTrBands; ++bnd)
@@ -481,9 +493,9 @@ void SatelliteSim::recordTerrainRaster(VkCommandBuffer cmd, VulkanContext &ctx, 
             if (full(sec))
             {
                 int e = sec;
-                while (e + 1 < kTrSectors && full(e + 1))
+                while (e + 1 < kTrSectors && (uint32_t)(e + 2 - sec) <= most / perSector && full(e + 1))
                     ++e;
-                vkCmdDrawIndexed(cmd, (uint32_t)(e - sec + 1) * perSector, 1, (uint32_t)sec * perSector, 0, 0);
+                draw((uint32_t)(e - sec + 1) * perSector, (uint32_t)sec * perSector);
                 trSectorsDrawn += (uint32_t)(e - sec + 1) * kTrBands;
                 sec = e + 1;
                 continue;
@@ -499,7 +511,7 @@ void SatelliteSim::recordTerrainRaster(VkCommandBuffer cmd, VulkanContext &ctx, 
                 while (e + 1 < kTrBands && vis[sec][e + 1])
                     ++e;
                 const uint32_t i0 = (uint32_t)kBandRing[bnd], i1 = (uint32_t)kBandRing[e + 1];
-                vkCmdDrawIndexed(cmd, (i1 - i0) * perRing, 1, (uint32_t)sec * perSector + i0 * perRing, 0, 0);
+                draw((i1 - i0) * perRing, (uint32_t)sec * perSector + i0 * perRing);
                 trSectorsDrawn += (uint32_t)(e - bnd + 1);
                 bnd = e + 1;
             }
@@ -507,6 +519,7 @@ void SatelliteSim::recordTerrainRaster(VkCommandBuffer cmd, VulkanContext &ctx, 
         }
     }
     vkCmdEndRenderPass(cmd);
+    phoneDrawCut(cmd);
 
     // The readers' flag (terrain_clip.glsl's tcAxE.w; recordTerrainClip wrote 0 this frame).
     // 1.0 = conservative seed (modes 1/3), 2.0 = true un-lifted surface (mode 4, Low), 3.0 = refined true surface (mode 5, Med/High).

@@ -324,6 +324,9 @@ anything that is constant per type goes in `GpuSatType`.
 [48] tumbleAxisZ, alignTerminator, typeIdx (uint), constIdx (uint)
 ```
 `static_assert(sizeof(GpuSatOrbit) == 64)` — do not change field order without updating both structs.
+
+The CPU's record (`SatOrbit`, 76 bytes, asserted: 1.5 million are kept) does not store `cosI .. sinRaan`: `uploadSatOrbits()` works
+them out with the same `cosf` / `sinf` from the same `incl` / `raan` (0 for an `alignTerminator` plane), and is the only place that needs them.
 **Formation ring members** (2026-10-06): `constIdx` carries `kGpuFormationBit` (0x80000000; the shader masks
 the index with 31 for the enabled/highlight masks), the tumble slots hold the Clohessy-Wiltshire coefficients
 (tumbleAxisX/Y/Z = formP, formQ, formK; tumbleRate/Phase 0), and the Tumble attitude law reads +Z for them —

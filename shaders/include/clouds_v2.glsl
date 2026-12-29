@@ -12,7 +12,9 @@
 
 #ifdef CV2_WEATHER_ONLY
 layout(set = 0, binding = CV2_WEATHER_BINDING) uniform samplerCube cv2WeatherTex;
+#ifndef CV2_WX_LOD
 #define CV2_WX_LOD(l) ((l) + 1.0)
+#endif
 #elif !defined(CV2_PARAMS_ONLY)
 #include "clouds_v2_samplers.glsl"
 #ifndef CV2_SAMPLERS_ONLY

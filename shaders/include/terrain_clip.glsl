@@ -61,7 +61,7 @@ layout(std140, set = TD_CLIP_SET, binding = TD_CLIP_UBO_BINDING) uniform TdClip 
     ivec4 giWin[9];
     ivec4 stWin[5];               // the streets (ground_streets.glsl): zw = the light's tiles that have arrived, windows giWin[2 j]'s;
                                   // [4]: xy = the near window's first tile in giWin[0]'s, z = its tiles (4 x 4)
-    vec4  stPar;                  // x = streets on
+    vec4  stPar;                  // x = streets on, y = their lamps in rows (SatelliteSim::cityRoadLamps)
 #endif
 };
 

@@ -26,6 +26,8 @@ import subprocess
 import sys
 import tempfile
 
+import far_fields
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SRC = os.path.join(ROOT, "shaders")
 SHIM = os.path.join(ROOT, "web", "shaders", "web_shim.glsl")
@@ -486,6 +488,23 @@ def own_counter(t, a, body, fn0, fn1, end):
     return f"for(var {v} : {kind} = {kind}({d.group(2)}); {cap}; {one[:-1]})\n", decl, steps
 
 
+# Images with a single level. texture() of one in a fragment shader takes its level from the neighbouring pixels, which is
+# undefined past a branch or a loop they left differently: the S22 read 0 there and shaded no ground (web/MOBILE.md, "The
+# missing ground"). Level 0 is what it means everywhere, so say so. (A new image: here only if it is created without mips.)
+ONE_LEVEL = {"cloudTargetA", "cloudTargetB", "sceneDepthTex", "sceneDepth", "skyApTex", "cloudNoiseTex", "auroraNoiseTex",
+             "splatTex", "fieldTex", "gradTex", "frameTex", "glareTex"}
+
+
+def level_zero(t):
+    out, i = [], 0
+    for m in re.finditer(r"\btextureSample(?=\(\(?(\w+?)_texture_\d+\b)", t):
+        if m.group(1) in ONE_LEVEL and m.start() >= i:
+            end = match_close(t, m.end())
+            out += [t[i:m.start()], "textureSampleLevel", level_zero(t[m.end():end]), ", (0.0f))"]
+            i = end + 1
+    return "".join(out) + t[i:]
+
+
 def post(t, stage, points, name="", source=""):
     t = fix_formats(negations(t), name, source)
     # wrapper struct { data : array<T, i32(S)>, } -> a runtime-sized array member
@@ -511,6 +530,8 @@ def post(t, stage, points, name="", source=""):
     t = re.sub(r"\bprecise var\b", "var", t)
     if stage != "compute":
         t = fix_locations(t, stage, source)
+    if stage == "fragment":
+        t = level_zero(t)
     t = fix_atomics(t)
     # Slang puts a combined sampler's texture at N and its sampler at N + 1: move the sampler out of the way
     tex = {(g, v): int(b) for b, g, v in re.findall(r"@binding\((\d+)\) @group\((\d+)\) var (\w+)_texture_\d+ :", t)}
@@ -634,10 +655,12 @@ def variants():
     with open(os.path.join(ROOT, "CMakeLists.txt"), encoding="utf-8") as f:
         t = re.sub(r"^\s*#[^\n]*", "", f.read(), flags=re.M)
     t = re.sub(r"foreach\((\w+)\s+([^)]*)\)(.*?)endforeach\(\)", unroll, t, flags=re.S)
-    outs = dict(re.findall(r'set\((\w+)\s+"\$\{SHADER_OUT_DIR\}/([\w.]+)\.spv"\)', t))
-    jobs = []
-    for var, src, rest in re.findall(r'sat_add_shader\(\$\{(\w+)\}\s+"\$\{SHADER_SRC_DIR\}/([\w.]+)"\s+"[^"]*"([^)]*)\)', t):
-        if var in outs:
+    # In order: a loop sets the same variable to another name each time round.
+    outs, jobs = {}, []
+    for name, to, var, src, rest in re.findall(r'set\((\w+)\s+"\$\{SHADER_OUT_DIR\}/([\w.]+)\.spv"\)|sat_add_shader\(\$\{(\w+)\}\s+"\$\{SHADER_SRC_DIR\}/([\w.]+)"\s+"[^"]*"([^)]*)\)', t):
+        if name:
+            outs[name] = to
+        elif var in outs:
             defs = re.findall(r"-D\w+(?:=\w+)?", rest)
             if not defs:
                 sys.exit(f"{outs[var]}: a variant without defines: CMakeLists.txt changed shape, fix variants()")
@@ -663,11 +686,21 @@ def convert(job, tree, out, slangc):
     points = stage == "vertex" and "gl_PointSize" in re.sub(r"//[^\n]*", "", expand(src))
     try:
         t = post(t, stage, points, name, expand(src) + POINT_VERT_HEAD + "layout(location = 15) in vec2 webPointCoord;")
+        t = far_fields.with_far_edits(t)
     except Exception as e:  # noqa: BLE001 - reported per shader
         return name, f"post-processing: {e!r}"
     with open(os.path.join(out, name + ".spv"), "w", encoding="utf-8", newline="\n") as f:
         f.write(t)
     return name, None
+
+
+# Shaders that may fail to convert: both belong to the old demos that src/main.cpp has switched off (Particles, Scene3DDemo).
+# Any other failure ends the build. Neither is in the pack, so a page that asks for one stops with "Cannot open shader"
+# (VulkanContext::loadShader).
+MAY_FAIL = {
+    "particles_update.comp": "Slang: unhandled use of array-like SSBO",
+    "scene_mesh.vert": "Slang: a function that does not return in every case",
+}
 
 
 def main():
@@ -683,9 +716,12 @@ def main():
     jobs = [(f, f, []) for f in sorted(os.listdir(SRC)) if os.path.splitext(f)[1] in STAGES] + variants()
     # Streamed elevation (shaders/include/terrain_stream.glsl): the terrain clipmap's bake and every reader of it.
     # The passes that stand things on the ground read it there too (the desktop's evaluate the detail or take the DEM).
-    clip = ("terrain_clip_bake.comp", "terrain_raster.vert", "water_land.comp")
+    clip = ("terrain_clip_bake.comp", "terrain_raster.vert", "water_land.comp", "road_cars.vert")
     jobs += [(s.replace(".comp", "_clip.comp"), s, ["-DTD_CLIPMAP"])
              for s in ("city_sprites.comp", "bolt_ground.comp", "wildfire_ground.comp", "terrain_probe.comp")]
+    jobs.append(("city_sprites_phone.comp", "city_sprites.comp", ["-DCITY_PHONE", "-DTD_CLIPMAP"]))
+    jobs += [(f"{s}_phone.comp", f"{s}.comp", ["-DPHONE_PIECES"]) for s in ("glare_cluster", "water_points", "sat_rebake")]
+    jobs.append(("sat_orbit_stats_phone.comp", "sat_orbit.comp", ["-DSAT_STATS", "-DPHONE_PIECES"]))
     jobs.append(("city_sprites_sensor_clip.comp", "city_sprites.comp", ["-DCITY_SENSOR", "-DTD_CLIPMAP", "-DTD_CLIP_SET=2"]))
     jobs = [(n, s, d + ["-DTD_STREAM", "-DSKY_NO_PLANS"] if "-DTD_CLIPMAP" in d or n in clip else d) for n, s, d in jobs]
     # The lightning pass's five jobs, a pipeline each (cloud_v2_lightning.comp CV2_LT_PART).
@@ -694,10 +730,16 @@ def main():
     if a.variant:
         name, rest = a.variant.split("=", 1)
         jobs, a.names = [(name, rest.split(",")[0], rest.split(",")[1:])], [name]
+    # One job a name (CMakeLists.txt and the list above both name some): two writing one file would leave whichever ended last.
+    for n in {j[0] for j in jobs}:
+        same = [j for j in jobs if j[0] == n]
+        if any(j[1] != same[0][1] or set(j[2]) != set(same[0][2]) for j in same):
+            sys.exit(f"{n}: asked for from different sources: {same}")
+    jobs = list({j[0]: j for j in jobs}.values())
     if a.names:
         jobs = [j for j in jobs if j[0] in a.names]
-    with open(__file__, "rb") as f, open(SHIM, "rb") as g:
-        tool = hashlib.sha1(f.read() + g.read()).hexdigest()
+    with open(__file__, "rb") as f, open(SHIM, "rb") as g, open(far_fields.__file__, "rb") as h:
+        tool = hashlib.sha1(f.read() + g.read() + h.read()).hexdigest()
     todo, stamps = [], {}
     for j in jobs:
         h = hashlib.sha1((tool + expand(j[1]) + repr(j)).encode()).hexdigest()
@@ -732,10 +774,13 @@ def main():
                 else:
                     with open(os.path.join(a.out, name + ".hash"), "w") as f:
                         f.write(stamps[name])
+    bad = [n for n in failed if n not in MAY_FAIL]
     for n, e in failed.items():
-        print(f"  FAILED {n}: {e}")
+        print(f"  FAILED {n}: {e}" if n in bad else f"  not converted, not used ({MAY_FAIL[n]}): {n}")
     print(f"shaders: {len(jobs)} wanted, {len(todo)} converted now, {len(failed)} failed")
-    return 0
+    if bad:
+        print(f"ERROR: {len(bad)} shader(s) the browser needs did not convert: {', '.join(bad)}")
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":

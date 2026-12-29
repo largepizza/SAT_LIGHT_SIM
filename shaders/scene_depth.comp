@@ -96,7 +96,22 @@ float lakeLevelAtEye()
     return lev;
 }
 
-void main() {
+#ifdef SKY_NO_PLANS   // (web/tools/build_shaders.py gives it to the browser's terrain variants, and only to those)
+#define SD_WEB
+#endif
+#ifdef SD_WEB
+// The Sun's shadow march is most of this pass's cost on a phone. While the camera moves (quarterPass -3 or 3) one texel in
+// four marches and its three neighbours on the same ground take its share; standing still each has its own.
+shared vec2 sSun[64];     // x the leader's distance (< 0 none), y its share of the Sun
+bool  gStore = false, gMarch = false, gDry = false;
+vec3  gQ, gUp;
+float gT, gShadow, gLod, gHc;
+#define SD_MAIN sdSurface
+#else
+#define SD_MAIN main
+#endif
+
+void SD_MAIN() {
     ivec2 size  = imageSize(sceneDepth);
     ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
     if (coord.x >= size.x || coord.y >= size.y) return;
@@ -109,14 +124,19 @@ void main() {
     // ran the whole detail + erosion at the observer for the same number.
     const bool quarter = pc.quarterPass > 0.5 && pc.quarterPass < 1.5;
     const bool trueSurface = pc.quarterPass < -0.5;
-    if (pc.quarterPass > 1.5) {
-        if (coord == ivec2(0))
+    if (pc.quarterPass > 1.5 && pc.quarterPass < 2.5) {
+        if (coord == ivec2(0)) {
             // .xyz only: .w is the rain rate at the eye, written by cloud_v2_march.comp (read on the host
             // for the rain ambience).
             // .z = the drawn level of the lake at or nearest the eye (0: the sea), for the lights mirrored in it (lakeLevelAtEye).
-            terrainFrame.xyz = vec3(observerEffHeightDetailed(earthElevTex, earthSpecTex, pc.obsECEFDir),
-                                    observerEffHeightDetailed(earthElevTex, earthSpecTex, vec4(pc.obsECEFDir.xyz, 0.0)),
-                                    lakeLevelAtEye());
+            vec3 f = vec3(observerEffHeightDetailed(earthElevTex, earthSpecTex, pc.obsECEFDir),
+                          observerEffHeightDetailed(earthElevTex, earthSpecTex, vec4(pc.obsECEFDir.xyz, 0.0)),
+                          lakeLevelAtEye());
+            // Every pass stands on these: a ground no place on Earth has (a phone's driver) is taken as sea level.
+            // (the bits: a comparison with a NaN may be folded away)
+            bvec3 bad = greaterThan(floatBitsToUint(f) & 0x7fffffffu, floatBitsToUint(vec3(9500.0 + max(pc.obsECEFDir.w, 0.0), 9500.0, 9500.0)));
+            terrainFrame.xyz = mix(f, vec3(max(pc.obsECEFDir.w, 0.0), 0.0, 0.0), bad);
+        }
         return;
     }
 
@@ -187,8 +207,14 @@ void main() {
                 // jitter, so re-reading seedDepthTex every frame shifts half-res silhouettes and strobes occluded
                 // city sprites; hold the previous frame's static terrain/sea/sky depth while still updating sun
                 // shadows and dynamic meshes below.
+#ifdef SD_WEB   // (WebGPU copies an image that is also read whole before every dispatch. The browser's hold is the program's: in a
+                // still view the pass does not run, and when it does it reads a raster of the same jitter: SatelliteSim.cpp, depthStill)
+                const bool holdSurface = false;
+                const vec2 prevD = vec2(0.0, 3.0);
+#else
                 const bool holdSurface = pc.quarterPass < -1.5;
                 vec2 prevD = holdSurface ? imageLoad(sceneDepth, coord).rg : vec2(0.0, 3.0);
+#endif
                 if (holdSurface && prevD.g < 2.5) {
                     if (prevD.r < 0.5 * kNoSurfaceT && prevD.g < 2.2)
                         tHit = min(prevD.r, tExit);
@@ -213,13 +239,20 @@ void main() {
     //   1.75        = unshadowed strictly dry land (BIT_LAND)
     //   2.0         = pure sky (when .r >= 0.5*kNoSurfaceT) or coastal/mixed surface (BIT_LAND|BIT_OCEAN)
     //   2.25        = strictly open ocean (tHit < 0, earthSpecTex.r > 0.70, BIT_OCEAN)
+    //   1.95, 2.125 = 2.0 where the streamed ground says which: land, water (a phone's, for water_points.comp; 2.0 to the others)
     float shadow = 2.0;
+#if defined(TD_STREAM) && defined(PHONE_PIECES)
+    int   wet    = -1;     // the streamed ground's word: 1 water, 0 land, -1 none
+#endif
     if (!quarter && tHit > 0.0) {
         vec3  q   = vec3(0.0, 0.0, obsEffH + 2.0) + tHit * dir;
         vec3  pE  = q.x * enuX + q.y * enuY + (R_EARTH + q.z) * enuZ;
         float wSdf = textureLod(earthSpecTex, posToUV(pE), 0.0).r;
         float h0d, hM3;
         tdSurfAt(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, tdGeomLodM(tHit, pc.fovYRad / float(2 * size.y)), h0d, hM3);
+#if defined(TD_STREAM) && defined(PHONE_PIECES)
+        wet = hM3 <= kTdWaterMark ? 1 : 0;
+#endif
         if (trueSurface && hM3 <= kTdWaterMark && h0d <= 0.0) {
             // Open ocean hit on un-lifted raster mesh: treat as analytic sea sphere so OCEAN_ONLY stencil works.
             tHit = -1.0;
@@ -236,8 +269,12 @@ void main() {
                     float lod = tdGeomLodM(tHit, pc.fovYRad / float(2 * size.y));
                     float h0;
                     float hC3 = terrainHeightCoarse(earthElevTex, earthSpecTex, q, enuX, enuY, enuZ, lod, kTdCoarseOctaves - 1, h0);
+#ifdef SD_WEB
+                    gMarch = true; gDry = pureDryLand; gQ = q; gUp = upQ; gLod = lod; gHc = hC3;
+#else
                     float sh  = terrainSunShadow(earthElevTex, earthSpecTex, q, upQ, sd, enuX, enuY, enuZ, lod, hC3);
                     shadow = pureDryLand ? sh : -(sh + 1.0);
+#endif
                 }
             }
         }
@@ -248,11 +285,51 @@ void main() {
         if (wSdf > 0.70)
             shadow = 2.25;
     }
+#if defined(TD_STREAM) && defined(PHONE_PIECES)
+    if (shadow == 2.0 && wet >= 0) shadow = wet == 1 ? 2.125 : 1.95;
+#endif
     // Same "effective surface distance" definition as sat_sky.frag's tSurface: terrain if the
     // march found any, else the sea-level sphere. Converted to the large-finite sentinel so every
     // consumer can use a branch-free min()/>= without its own "did we hit anything" guard.
     float tSurface = (tHit > 0.0) ? tHit : tSeaLvl;
     float tOut = tSurface > 0.0 ? tSurface : kNoSurfaceT;
     // (.g was 3 on a satellite / rocket mesh until 2026-12-08: no mesh is in this depth any more.)
+#ifdef SD_WEB
+    gStore = true; gT = tOut; gShadow = shadow;
+#else
     imageStore(sceneDepth, coord, vec4(tOut, shadow, 0.0, 0.0));
+#endif
 }
+
+#ifdef SD_WEB
+void main() {
+    sdSurface();
+    if (pc.quarterPass > 0.5 && pc.quarterPass < 2.5) {
+        if (gStore) imageStore(sceneDepth, ivec2(gl_GlobalInvocationID.xy), vec4(gT, gShadow, 0.0, 0.0));
+        return;
+    }
+    const bool  shareSun = pc.quarterPass < -2.5 || pc.quarterPass > 2.5;
+    const uvec2 lp   = gl_LocalInvocationID.xy;
+    const uint  cell = (lp.y >> 1) * 8u + (lp.x >> 1);
+    const bool  lead = ((lp.x | lp.y) & 1u) == 0u;
+    vec3 enuX, enuY, enuZ;
+    enuBasis(pc.obsECEFDir.xyz, enuX, enuY, enuZ);
+    float sh   = -1.0;
+    for (int k = 0; k < 2; ++k) {
+        bool go = gMarch && (k == 0 ? (lead || !shareSun) : sh < 0.0);
+        if (k == 1 && go && sSun[cell].x > 0.0 && abs(sSun[cell].x - gT) < 0.05 * gT + 2.0) {
+            sh = sSun[cell].y;
+            go = false;
+        }
+        if (go)
+            sh = terrainSunShadow(earthElevTex, earthSpecTex, gQ, gUp, normalize(pc.sunDirENU.xyz), enuX, enuY, enuZ, gLod, gHc);
+        if (k == 0) {
+            if (lead) sSun[cell] = vec2(gMarch ? gT : -1.0, sh);
+            memoryBarrierShared();
+            barrier();
+        }
+    }
+    if (gMarch) gShadow = gDry ? sh : -(sh + 1.0);
+    if (gStore) imageStore(sceneDepth, ivec2(gl_GlobalInvocationID.xy), vec4(gT, gShadow, 0.0, 0.0));
+}
+#endif

@@ -10,6 +10,7 @@
 #include <glm/glm.hpp>
 #include <cstdint>
 #include <functional>
+#include <memory>
 
 namespace meteors
 {
@@ -99,7 +100,10 @@ struct GenParams
     // widened by it, so a cache generated at one eye holds every meteor any eye within it can see (2026-10-28: the
     // existence of a meteor a cached bin holds must not depend on where the eye stood when the bin was made).
     double eyeMarginM = 0.0;
+    const struct Cells *cells = nullptr; // cellsInReach for this eye, margin, cullMag and onlyBand (null: made in the call)
 };
+struct Cells;
+std::shared_ptr<const Cells> cellsInReach(const glm::dvec3 &eyeEcef, double marginM, double cullMag, int band);
 // Calls cb for every meteor (deterministic order). Returns the number of Poisson draws made (the cost).
 int generate(const GenParams &p, const std::function<void(const Meteor &)> &cb);
 

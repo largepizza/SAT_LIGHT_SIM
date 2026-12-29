@@ -6,6 +6,7 @@
 #include "vk_mem_alloc.h"
 
 #include <cstdint>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <string>
@@ -33,6 +34,7 @@ struct Binding   // one `//!b` record of a converted shader
     WGPUTextureFormat format = WGPUTextureFormat_Undefined;
     WGPUStorageTextureAccess access = WGPUStorageTextureAccess_WriteOnly;
     bool multisampled = false;
+    std::string var;                    // Texture: its name in the shader (for messages)
     WGPUShaderStage stages = 0;
 };
 
@@ -43,8 +45,11 @@ struct Module    // shared by the VkShaderModule and the pipelines made from it
     std::vector<uint32_t> outputs;
     std::vector<std::pair<uint32_t, bool>> overrides;   // @id numbers present in the text
     bool points = false, usesPush = false, usesDraw = false;
+    bool keep = false;                                  // its text is not the file's (takeReloads): never dropped
+    std::atomic<bool> open{false};                      // the app still has the VkShaderModule: more pipelines may come from it
     WGPUShaderModule mod = nullptr, flat = nullptr;
     WGPUShaderModule get(bool noDepth = false);         // noDepth: for a pass without a depth aspect (see its body)
+    void readAgain();                                   // the text, from its file
     ~Module();
 };
 
@@ -74,6 +79,9 @@ struct VkBuffer_T
     std::vector<uint8_t> sent;         // host-visible with a GPU twin: what the GPU last had
     bool gpuWritten = false;           // a shader writes it: read back after each submit
     uint64_t syncSerial = 0;           // the submit its CPU side was last pushed for
+    VkDeviceSize used = ~0ull;         // the part of it that is read at all (vkwHostUsed)
+    uint64_t looked = 0, pushed = 0;   // bytes compared and sent since the last logHost
+    uint32_t pushes = 0;
     VmaAllocation alloc = nullptr;
 };
 struct VkImage_T
@@ -87,6 +95,8 @@ struct VkImage_T
     WGPUTexture was = nullptr;         // a copy for shaders that read and write it (refreshCopy), made on demand
     uint64_t version = 0;              // counts the writes
     void touch() { fresh = false, ++version; }
+    WGPUTexture own = nullptr;         // a swapchain image that stands for the canvas now: its own texture (borrowCanvas)
+    uint32_t turn = 0;                 // counts the changes of tex: views of the one before are made again
     bool is3D = false, fresh = true;   // fresh: nothing has written it, so it still holds zeros
     VmaAllocation alloc = nullptr;
 };
@@ -96,12 +106,14 @@ struct VkImageView_T
     VkImage img = nullptr;
     WGPUTextureViewDescriptor desc{};
     WGPUTextureView view = nullptr, single = nullptr;   // single: its first mip alone, for storage and attachments
+    uint32_t turn = 0;                 // (the image's, when view and single were made)
     uint64_t wasVersion = ~0ull;       // the version of the image this view's part of `was` holds
     WGPUTextureView get(bool oneMip);
 };
 struct VkSampler_T
 {
     WGPUSampler smp = nullptr;
+    bool linear = false, repeat = false;
     uint64_t state = 0;     // filters and address modes (not the mip range: views end at their last mip anyway)
 };
 struct VkDescriptorSetLayout_T
@@ -209,4 +221,6 @@ struct VmaAllocation_T
     VkImage img = nullptr;
     VkDeviceSize size = 0;
     uint32_t memoryType = 0;
+    std::string name;                  // who made it (nameAllocation, src/VulkanContext.cpp): the memory account
+    const char *said = nullptr;        // the same for the flight recorder, kept for good (whose)
 };

@@ -74,7 +74,7 @@ void main()
 {
     ivec2 g = ivec2(gl_GlobalInvocationID.xy);
     gApLimb = gl_GlobalInvocationID.z > 0u;
-    if (gApLimb ? (g.x >= kSkyApLimbA || g.y >= kSkyApLimbE) : (g.x >= kSkyApX || g.y >= kSkyApY)) return;
+    if (gApLimb ? (g.x >= kSkyApLimbA || g.y >= kSkyApLimbE) : (g.x >= SKY_AP_COLS || g.y >= kSkyApY)) return;
 
     vec3  BETA_R = BETA_R_BASE * cloud.atmosRayleighGain;
     float BETA_M = BETA_M_BASE * cloud.atmosMieGain;
@@ -85,7 +85,7 @@ void main()
 
     // The tile's ray: cloud_v2_froxel.comp's, through the same sample point (so apGodT reads its own column).
     vec3  jit = cv2FroxJitter();
-    vec2  ndc = (vec2(g) + jit.xy) / vec2(kSkyApX, kSkyApY) * 2.0 - 1.0;
+    vec2  ndc = (vec2(g) + jit.xy) / vec2(SKY_AP_COLS, kSkyApY) * 2.0 - 1.0;
     float th  = tan(pc.fovYRad * 0.5);
     vec3  dir = normalize(mat3(transpose(pc.skyView)) * vec3(ndc.x * th * pc.aspect, -ndc.y * th, -1.0));
 
@@ -94,8 +94,10 @@ void main()
     // The limb grid's ray: column = azimuth, row = sin(elevation) (skyApLimbFrame; the sky pass maps a pixel back).
     if (gApLimb) {
         vec4  fr = skyApLimbFrame(mat3(transpose(pc.skyView)), pc.fovYRad, pc.aspect, obsPos.z);
-        float az = (fr.y >= PI - 1e-4) ? fr.x + (float(g.x) / float(kSkyApLimbA) - 0.5) * 2.0 * PI
-                                       : fr.x + (float(g.x) / float(kSkyApLimbA - 1) * 2.0 - 1.0) * fr.y;
+        bool  round = fr.y >= PI - 1e-4;
+        if (!round && g.x >= SKY_AP_COLS) return;
+        float az = round ? fr.x + (float(g.x) / float(kSkyApLimbA) - 0.5) * 2.0 * PI
+                                       : fr.x + (float(g.x) / float(SKY_AP_COLS - 1) * 2.0 - 1.0) * fr.y;
         float sz = clamp(fr.z + fr.w * float(g.y) / float(kSkyApLimbE - 1), -1.0, 1.0);
         // Pin the two rows straddling Earth's limb right onto limbZ +- eps so neither side holds a
         // row up to 1 full grid step away from the horizon (removes the bright limb hairline).
@@ -121,7 +123,7 @@ void main()
         for (int z = 0; z < kSkyApZ; ++z) apWrite(g, z, vec3(0.0), 0.0, vec3(0.0), 0.0, 0.0, 0.0, 0.0, 0.0, vec2(1.0));
         return;
     }
-    ivec2 fg = clamp(ivec2(floor(vec2(g) * 2.0 + jit.xy + 0.5)), ivec2(0), ivec2(kCv2FroxX - 1, kCv2FroxY - 1));
+    ivec2 fg = clamp(ivec2(floor(vec2(g) * vec2(float(kCv2FroxX) / float(SKY_AP_COLS), 2.0) + jit.xy + 0.5)), ivec2(0), ivec2(kCv2FroxX - 1, kCv2FroxY - 1));
 
     // The pixel loop's step length (its adaptive N_VIEW: kAtmosRefTEnd / viewSamplesMin), the cap on a sub-step here.
     float viewSamplesMin = max(2.0, cloud.viewSamplesMin);
@@ -331,7 +333,9 @@ void main()
             shDSky = shD;
         }
         vec2 nrm = skyApNorm(obsPos, dir, tSl);
-        vec3 apAdd = skyMsOn ? msS : skyShadow * (BETA_R * shR + vec3(BETA_M * shM));
+        // One of the two is on, the other 0: a sum, not `skyMsOn ? msS : ...`. A Galaxy S22's driver (Adreno 7xx, 2026-12) compiles
+        // that choice wrongly in this shader: msS became 0 in half the tiles, along rings (web/MOBILE.md, "The rings").
+        vec3 apAdd = msS + skyShadow * (BETA_R * shR + vec3(BETA_M * shM));
         apWrite(g, z, accumR, accumM, apAdd, accumCity,
                 odR_cam, odM_cam, airG, airS, nrm);
         // Slice 0 (the ray's start, no air yet) takes slice 1's values per unit of air: a near surface multiplies them

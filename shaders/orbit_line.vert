@@ -16,6 +16,7 @@ layout(push_constant) uniform PC {
     vec4 obsEci;      // xyz = the observer (ECI, m), w = the sun-synchronous node advance since the anchor (rad)
     vec4 proj;        // x = tan(fovY / 2), y = aspect, zw = the target's size (px)
     vec4 misc;        // x = segments per ring, y = opacity, z = fade start (m), w = fade end (m; 0 = no fade)
+    vec4 wide;        // x = half the width (px): two vertices a node, a triangle strip; 0 = a line strip
 } pc;
 
 layout(location = 0) out vec4 fragColor;
@@ -23,7 +24,8 @@ layout(location = 1) out vec3 fragCam; // camera-space position (m): its length 
 
 void main() {
     const float kTwoPi = 6.28318530718;
-    float u    = kTwoPi * float(gl_VertexIndex) / max(pc.misc.x, 3.0);
+    bool  ribbon = pc.wide.x > 0.0;
+    float u    = kTwoPi * float(ribbon ? gl_VertexIndex >> 1 : gl_VertexIndex) / max(pc.misc.x, 3.0);
     float raan = inRing.x + inRing.w * pc.obsEci.w;
     float cr = cos(raan), sr = sin(raan), ci = cos(inRing.y), si = sin(inRing.y);
     vec3 P = vec3(cr, sr, 0.0);              // toward the ascending node
@@ -35,6 +37,15 @@ void main() {
     // the camera. The depth test is the fragment shader's, against the scene's true distance.
     float w = -cam.z;
     gl_Position = vec4(cam.x / (pc.proj.x * pc.proj.y), -cam.y / pc.proj.x, 0.5 * w, w);
+    if (ribbon) {
+        // The curve's direction on screen, d(xy / w) x w^2, from its derivative in clip space; half the width across it.
+        vec3 dc  = (pc.camFromEci * vec4(inRing.z * (cos(u) * Q - sin(u) * P), 0.0)).xyz;
+        vec2 dxy = vec2(dc.x / (pc.proj.x * pc.proj.y), -dc.y / pc.proj.x);
+        vec2 dir = (dxy * w + gl_Position.xy * dc.z) * pc.proj.zw;
+        dir = normalize(dir + vec2(1e-20, 0.0));
+        float side = (gl_VertexIndex & 1) == 0 ? -1.0 : 1.0;
+        gl_Position.xy += vec2(-dir.y, dir.x) * (side * 2.0 * pc.wide.x * w) / pc.proj.zw;
+    }
     fragColor = inColor;
     fragCam   = cam;
 }

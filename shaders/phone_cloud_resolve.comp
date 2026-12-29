@@ -1,0 +1,179 @@
+#version 450
+// ── A phone's clouds: this frame's quarter of the picture joined to the frames before (web/MOBILE.md "The clouds") ──
+// The march draws one pixel of each 2 x 2; the other three come from the last picture, turned and moved from where the eye was then
+// (at the cloud's own distance), and held to what this frame's neighbours allow. A pixel without a past (the edge that comes in
+// during a turn) takes its neighbours' smooth mean instead of one noisy ray. While the view moves the march takes a part of
+// its texels (pclMarchedX): only those count here. Where the view stands (look.z) a texel changes by its own rays alone, one in 16 frames:
+// no neighbours' mean, nothing that could show which were marched; in between it only goes with the wind.
+layout(local_size_x = 8, local_size_y = 8) in;
+#define PCL_SET 0
+#define PCL_B0 0
+#define PCL_NO_UP
+#define PCL_UBO_ONLY
+#include "phone_cloud_map.glsl"
+layout(set = 0, binding = 3) uniform sampler2D newA;
+layout(set = 0, binding = 4) uniform sampler2D newB;
+layout(set = 0, binding = 5) uniform sampler2D oldA;
+layout(set = 0, binding = 6) uniform sampler2D oldB;
+layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D outA;
+layout(set = 0, binding = 8, rgba16f) uniform writeonly image2D outB;
+
+// The past at uv, sharp (Catmull-Rom in five reads, within the four texels round it): a mean moved by a part of a texel every frame blurs otherwise.
+vec4 past(vec2 uv, vec2 sz)
+{
+    vec2  p = uv * sz, c = floor(p - 0.5) + 0.5, f = p - c, f2 = f * f, f3 = f2 * f;
+    vec2  w0 = f2 - 0.5 * (f3 + f), w1 = 1.5 * f3 - 2.5 * f2 + 1.0, w3 = 0.5 * (f3 - f2), w2 = vec2(1.0) - w0 - w1 - w3, w12 = w1 + w2;
+    vec2  t0 = (c - 1.0) / sz, t12 = (c + w2 / w12) / sz, t3 = (c + 2.0) / sz;
+    vec4  s = textureLod(oldA, vec2(t12.x, t0.y), 0.0) * (w12.x * w0.y) + textureLod(oldA, vec2(t0.x, t12.y), 0.0) * (w0.x * w12.y)
+            + textureLod(oldA, t12, 0.0) * (w12.x * w12.y) + textureLod(oldA, vec2(t3.x, t12.y), 0.0) * (w3.x * w12.y)
+            + textureLod(oldA, vec2(t12.x, t3.y), 0.0) * (w12.x * w3.y);
+    s /= w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+    ivec2 i = ivec2(c), e = ivec2(sz) - 1;
+    vec4  a = texelFetch(oldA, clamp(i, ivec2(0), e), 0), b = texelFetch(oldA, clamp(i + ivec2(1, 0), ivec2(0), e), 0),
+          g = texelFetch(oldA, clamp(i + ivec2(0, 1), ivec2(0), e), 0), d = texelFetch(oldA, clamp(i + ivec2(1, 1), ivec2(0), e), 0);
+    return clamp(s, min(min(a, b), min(g, d)), max(max(a, b), max(g, d)));
+}
+vec2 before(vec2 at, float dist)                                  // where a cloud this far off was a frame ago; at: a pixel's middle
+{
+    vec2  ndc = at / pcl.size.zw * 2.0 - 1.0;
+    vec3  p = normalize(ndc.x * pcl.camX.xyz - ndc.y * pcl.camY.xyz + pcl.camZ.xyz) * dist;
+    float z = max(-dot(pcl.prevZ.xyz, p) - pcl.prevZ.w, 1e-3);
+    return vec2(0.5, 0.5) + vec2(0.5, -0.5) * vec2(dot(pcl.prevX.xyz, p) + pcl.prevX.w, dot(pcl.prevY.xyz, p) + pcl.prevY.w) / z;
+}
+// To the half-float's own steps, up or down by chance: a mean carried on by less than a step a frame, always rounded the same way, loses its
+// colour and its cover at different rates (dark dots in thin cloud).
+vec4 halves(vec4 v, ivec2 px)
+{
+    vec4 step = exp2(floor(log2(max(v, vec4(1e-4)))) - 10.0);
+    vec4 r = fract(52.9829189 * fract(vec4(dot(vec2(px), vec2(0.06711056, 0.00583715))) + vec4(0.0, 0.25, 0.5, 0.75)) + pcl.jit.x * 0.5 + pcl.camX.w * 0.61803399 + pcl.look.w * 0.754877);
+    return floor(v / step + r) * step;
+}
+// False: this texel has no past (new sky at the edge of a small turn).
+bool stands(ivec2 px, ivec2 sz)
+{
+    vec4  h = texelFetch(oldA, px, 0), hb = texelFetch(oldB, px, 0);
+    bool  sway = pcl.fade.w > 0.0;                                // (a hand's tremor: all of the picture is carried, not the clouds in the wind alone)
+    if (pcl.camZ.w > 0.5 || sway) {
+        float t = h.a, dist = hb.x;                               // (the densest round it: an edge goes with its cloud)
+        for (int k = 0; k < 4; ++k) {
+            ivec2 q = clamp(px + ivec2(2 * (k & 1) - 1, (k & 2) - 1), ivec2(0), sz - 1);
+            float a = texelFetch(oldA, q, 0).a;
+            if (a < t) { t = a; dist = texelFetch(oldB, q, 0).x; }
+        }
+        bool  cloud = t < 0.985 && dist > 0.0;
+        if (cloud || sway) {
+            vec2  at = vec2(px) + 0.5, uv = before(at, cloud ? 1000.0 * dist : 1e7);
+            bool  in1 = uv.x > 0.0 && uv.y > 0.0 && uv.x < 1.0 && uv.y < 1.0;
+            if (sway && !in1) return false;
+            if (in1 && length(uv * vec2(sz) - at) > 0.002) {
+                h = past(uv, vec2(sz));
+                if (sway) hb = texelFetch(oldB, clamp(ivec2(uv * vec2(sz)), ivec2(0), sz - 1), 0);
+            }
+        }
+    }
+    h.rgb *= pcl.look.z;
+    ivec2 m = px >> 1;
+    if ((px & 1) == ivec2(pcl.jit.xy + 0.5) && (m.x & 3) == pclMarchedX(m.y)) {
+        vec4  c = texelFetch(newA, m, 0), b = texelFetch(newB, m, 0);
+        float a = 1.0 / (1.0 + clamp(0.25 * hb.w, 2.0, sway ? 5.0 : 10.0));   // (its age counts frames: four to a ray of its own; carried on every frame it blurs a little: a shorter mean)
+        h  = mix(h, c, a);
+        hb = vec4(b.xy, mix(hb.z, b.z, 0.4), min(hb.w + 4.0, 40.0));
+    }
+    h = clamp(h, vec4(0.0), vec4(4.0, 4.0, 4.0, 1.0));
+    if (pcl.camZ.w > 0.5 || sway) h = halves(h, px);
+    imageStore(outA, px, h);
+    imageStore(outB, px, hb);
+    return true;
+}
+
+void main()
+{
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy), sz = ivec2(pcl.size.zw), ms = ivec2(pcl.size.xy);
+    if (px.x >= sz.x || px.y >= sz.y) return;
+    if (pcl.look.z > 0.5 && stands(px, sz)) return;
+    ivec2 m = px >> 1, cell = px & 1, jc = ivec2(pcl.jit.xy + 0.5);
+    bool  all = pcl.look.w < 0.5, own = cell == jc;
+    vec2  off = (vec2(cell) - vec2(jc)) * 0.5;                    // from the ray of this texel, in march texels
+    vec4  sum = vec4(0.0), m1 = vec4(0.0), m2 = vec4(0.0), mid = vec4(0.0);
+    float wsum = 0.0, tMin = 2.0, n = 9.0;
+    ivec2 best = m, near = clamp(m, ivec2(0), ms - 1);
+    if (all) {
+        for (int k = 0; k < 9; ++k) {
+            ivec2 o = ivec2(k % 3, k / 3) - 1, q = clamp(m + o, ivec2(0), ms - 1);
+            vec4  c = texelFetch(newA, q, 0);
+            vec2  d = vec2(o) - off;
+            float w = exp(-1.6 * dot(d, d));
+            sum += c * w; wsum += w;
+            m1 += c; m2 += c * c;
+            if (k == 4) mid = c;
+            if (c.a < tMin) { tMin = c.a; best = q; }
+        }
+    } else {
+        // One in each of five rows, the nearest there; a wide mean, or new sky shows the pattern as dots.
+        float dMin = 1e3;
+        n = 0.0;
+        for (int k = 0; k < 5; ++k) {
+            int   y = m.y + k - 2, ox = ((pclMarchedX(y) - m.x + 2) & 3) - 2;
+            if (ox == -2 && (off.x > 0.0 || m.x < 2)) ox = 2;
+            ivec2 q = ivec2(m.x + ox, y);
+            if (q.x < 0 || q.y < 0 || q.x >= ms.x || q.y >= ms.y) continue;
+            vec4  c = texelFetch(newA, q, 0);
+            vec2  d = vec2(q - m) - off;
+            float dd = dot(d, d), w = exp(-0.6 * dd);
+            sum += c * w; wsum += w;
+            m1 += c; m2 += c * c; n += 1.0;
+            if (c.a < tMin) { tMin = c.a; best = q; }
+            if (dd < dMin) { dMin = dd; near = q; mid = c; }
+        }
+        own = own && near == m;
+    }
+    vec4  soft = sum / wsum;
+    vec4  bN = texelFetch(newB, best, 0), bM = texelFetch(newB, near, 0);
+    vec4  cur = soft;
+    if (own) cur = mid;
+
+    // Where this pixel was a frame ago.
+    vec2  ndc = (vec2(px) + 0.5) / pcl.size.zw * 2.0 - 1.0;
+    vec3  dir = normalize(ndc.x * pcl.camX.xyz - ndc.y * pcl.camY.xyz + pcl.camZ.xyz);
+    // Past the Earth's edge, over every cloud (the highest storm: 15 km): nothing, whatever stood there a frame ago (in a fast climb a strip of the old horizon hung before the stars).
+    if ((dir.z < 0.0 ? (kPclR + pcl.eye.x) * length(dir.xy) - kPclR : pcl.eye.x) > 25000.0) {
+        imageStore(outA, px, vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(outB, px, vec4(0.0, 0.0, 1.0, 0.0));
+        return;
+    }
+    float dist = 1e7;
+    if (tMin < 0.985 && bN.x > 0.0) dist = bN.x * 1000.0;
+    else if (bM.y > 0.0 && bM.y < 59000.0) dist = bM.y * 1000.0;   // (a clear ray: what it ends at. Taken as far off, it kept the picture's old clouds, dashes behind each of them in a dive)
+    vec3  p = dir * dist;
+    float pz = dot(pcl.prevZ.xyz, p) + pcl.prevZ.w;
+    vec2  pn = vec2(dot(pcl.prevX.xyz, p) + pcl.prevX.w, dot(pcl.prevY.xyz, p) + pcl.prevY.w) / max(-pz, 1e-3);
+    vec2  uv = vec2(0.5 + 0.5 * pn.x, 0.5 - 0.5 * pn.y);
+    vec4  outC = soft;
+    float age = 0.0, shade = bM.z;
+    if (pcl.camY.w < 0.5 && pz < 0.0 && uv.x > 0.0 && uv.y > 0.0 && uv.x < 1.0 && uv.y < 1.0) {
+        vec4  h = textureLod(oldA, uv, 0.0), hb = textureLod(oldB, uv, 0.0);
+        vec2  went = (uv - (vec2(px) + 0.5) / pcl.size.zw) * pcl.size.zw;
+        float mv = smoothstep(0.5, 8.0, length(went));
+        vec4  mean = m1 / n, sd = sqrt(max(m2 / n - mean * mean, vec4(0.0)));
+        vec4  g = sd * mix(2.2, 1.3, mv) + vec4(0.004);
+        vec4  hc = clamp(h, mean - g, mean + g);
+        if (!all) hc = mix(h, hc, 0.35);                        // (five that agree by chance are no reason to cut: squares)
+        float pull = clamp(length((h - hc) * vec4(1.0, 1.0, 1.0, 0.5)) * 4.0, 0.0, 1.0);
+        age = min(hb.w * (1.0 - 0.5 * pull) + 1.0, mix(24.0, 10.0, mv));
+        float a = 1.0 / (age + 1.0);
+        a = max(a, own ? 0.10 : 0.02);
+        if (!own) a *= mix(0.5, 1.0, smoothstep(4.0, 1.0, age));
+        // (young: still the neighbours' mean, a ray of its own is too noisy)
+        cur  = mix(cur, soft, smoothstep(6.0, 1.0, age));
+        outC = mix(hc, cur, a);
+        // (the sea's shadow stands on the sea: beside a cloud its past is where this ray ends, not where the cloud was; read there it went along with the cloud, grey bars in a dive)
+        float was = hb.z;
+        if (tMin < 0.985 && bN.x > 0.0 && bM.y > 0.0 && bM.y < 59000.0) {
+            vec2  us = before(vec2(px) + 0.5, 1000.0 * bM.y);
+            was = us.x > 0.0 && us.y > 0.0 && us.x < 1.0 && us.y < 1.0 ? textureLod(oldB, us, 0.0).z : bM.z;
+        }
+        shade = mix(was, bM.z, max(a, 0.1));
+    }
+    imageStore(outA, px, clamp(outC, vec4(0.0), vec4(4.0, 4.0, 4.0, 1.0)));
+    imageStore(outB, px, vec4(bN.x, bM.y, shade, age));
+}

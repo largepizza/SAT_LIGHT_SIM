@@ -21,6 +21,11 @@ from concurrent.futures import ProcessPoolExecutor
 PART = 20 << 20
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOCAL_ONLY = ("test_noise/",)
+# The maps are there as BC (the app's own), as ASTC one level smaller (phone.astc/: web/tools/phone_maps.py, with its encoder
+# installed) and as small pictures (phone/*.jpg, 4 MB) for a device with neither. Left out where all three are: the full
+# pictures (31 MB), and the phone's BC files (17 MB): a phone without ASTC takes the app's own.
+BLOCKS = {"8k_earth_daymap.jpg": "bc7", "8k_earth_nightmap.jpg": "bc7", "8k_earth_clouds.jpg": "bc4", "city_day_detail.jpg": "bc7",
+          "city_night_detail.jpg": "bc7", "planet_maps.rgba8": "bc7"}
 FORMAT = "deflate-raw"                                                      # another one here packs everything anew
 ITCH_MB, ITCH_FILES, ITCH_FILE_MB, ITCH_PATH = 500, 1000, 200, 240          # https://itch.io/docs/creators/html5
 
@@ -50,6 +55,22 @@ def main():
     build, out = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
     with open(os.path.join(build, "sources.json")) as f:
         sources = {k: v for k, v in json.load(f).items() if not k.startswith(LOCAL_ONLY)}
+    for f, ext in BLOCKS.items():
+        other = "assets/textures/" + f.rsplit(".", 1)[0] + "." + ext
+        if other in sources and "phone.astc/" + other in sources:
+            sources.pop("assets/textures/" + f, None)
+    for k in [k for k in sources if k.startswith("phone.astc/")]:
+        sources.pop("phone/" + k[len("phone.astc/"):], None)
+    if not any(k.startswith("phone.astc/") for k in sources):
+        print("pack: STOPPED: the build has no maps in ASTC (phone.astc/), the ones nearly every phone takes. pip install astc-encoder-py archspec,\n"
+              "      then web/tools/build.py --only files. --test packs without them: over itch.io's size, and plain pictures for phones without BC.")
+        if "--test" not in sys.argv:
+            return 1
+    if "model_bake_cache.bin" not in sources:
+        print("pack: STOPPED: the build has no baked satellite models: every first start would spend 16 s making them. Copy model_bake_cache.bin from\n"
+              "      beside a desktop build's exe (it is written at that build's first start) into", build, "\n      then web/tools/build.py --only files. --test packs without it.")
+        if "--test" not in sys.argv:
+            return 1
     if not os.path.exists(os.path.join(HERE, "..", "fonts", "ui.ttf")):
         print("pack: web/fonts/ui.ttf is missing. The font lent for local tests must not be published.")
         if "--test" not in sys.argv:
@@ -82,11 +103,12 @@ def main():
         for f in fs:
             if os.path.normpath(os.path.join(d, f)) not in keep:
                 os.remove(os.path.join(d, f))
-    for f in ("index.html", "boot.js", "exports.js", "isolate.js", "warm.json", "first.json"):
+    for f in ("index.html", "again.html", "boot.js", "diag.js", "exports.js", "isolate.js", "warm.json", "first.json", "earthtest.js", "hazelab.js", "sound.js", "earthtest.json"):
         shutil.copyfile(os.path.join(HERE, "..", "page", f), os.path.join(out, f))
     # what Cloudflare Pages and Netlify read; on a host without headers the page adds them itself (page/isolate.js)
     with open(os.path.join(out, "_headers"), "w", newline="\n") as f:
         f.write("/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n"
+                "/again.html\n  Cross-Origin-Opener-Policy: unsafe-none\n  Cross-Origin-Embedder-Policy: unsafe-none\n"      # (web/MOBILE.md; joined to the above by a comma it is no policy, which is the same)
                 "/files/*\n  Cache-Control: public, max-age=31536000, immutable\n")
     # the program goes as it is: hosts compress .wasm themselves, and only a plain one keeps its compiled code in the
     # browser's cache between visits

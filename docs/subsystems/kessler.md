@@ -235,7 +235,7 @@ other agents). After the change the fingerprint above is also what Potato shows 
   `tools/harness/scripts/kessler_collision_closeup.satcmd`. Open: in that view the target ring's own sprites bloom into
   large white ellipses around the impact whether the stand-in is drawn or not (present in the report's shot 1), hiding it.
 - **Pool records** (`kessler::PoolRec`, 64-B `GpuKepOrbit` in kesslerBuf from `poolWord0`, satellite indices
-  from `activeSatCount` on; appended to the CPU's `satOrbits` with `poolSlot`, so every index-based path works).
+  from `activeSatCount` on; appended to the CPU's `satOrbits` with `poolSlot()`, so every index-based path works).
   Keplerian with **relative J2**: a child keeps its parent's rates plus the J2 DIFFERENCE between them
   (`recordFromState`), so a cloud spreads around its parent's plane without the roster needing J2 of its own.
   Drag (`decayTime`, Vallado's exponential atmosphere x the storm's heating, `stormDensityGain` 7) sets only the
@@ -476,7 +476,7 @@ other agents). After the change the fingerprint above is also what Potato shows 
   layout: roster words, deployment era, launch block, records), and the old buffers are destroyed two frames later
   (`kRetired`, `kesslerRetireTick` after the fence). Every record already up stays up and the launch block is kept
   (`kesslerBufGen` is not bumped). It was `vkDeviceWaitIdle` + a synchronous roster upload + every record re-sent:
-  20-30 ms, ~4 times a session. Restarts and the init still take the synchronous path. **(2026-10-27) Nothing in a growth waits:** the five sets binding the pool's buffers are swapped for fresh copies (`swapSatRosterDescriptors`, their own pool, retired a few frames later) — the in-place update drained both frames in flight, 24-62 ms at 1 d/s after the CME (the allocation itself is 0.5-2.6 ms) — and the sync stops at the first record past the capacity while the buffers made ahead are not ready (`kesslerGrowReady`: sim time holds at the frontier; `kessler state` -> `grow_holds`). The worker's output is
+  20-30 ms, ~4 times a session. Restarts and the init still take the synchronous path. **(2026-10-27) Nothing in a growth waits:** the sets binding the pool's buffers are swapped for fresh copies (`swapSatRosterDescriptors`, their own pool, retired a few frames later; its table holds every set `writeSatRosterDescriptors` writes with all bindings of its layout, and every count comes from the table: a count of 10 left over 8 rows crashed at the first growth, and the city lamps' tenth binding, not in the table, was undefined after one) — the in-place update drained both frames in flight, 24-62 ms at 1 d/s after the CME (the allocation itself is 0.5-2.6 ms) — and the sync stops at the first record past the capacity while the buffers made ahead are not ready (`kesslerGrowReady`: sim time holds at the frontier; `kessler state` -> `grow_holds`). The worker's output is
   mirrored within `kSyncBudgetMs` (3 ms) a frame, all of it: pool changes, then roster changes, events and small-
   fragment streams in pieces of 4096 with a look at the clock after each, resuming where it stopped
   (`SyncBatch::rdNext / evNext / stNext`; the batch's frontier is taken only once it is all in, so sim time holds

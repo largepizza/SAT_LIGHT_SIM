@@ -58,6 +58,9 @@ layout(set = 0, binding = 2, std430) readonly buffer OrbitalFxSSBO {
     GpuOrbitalVent  vents[16];
     GpuOrbitalColl  colls[16];
     GpuOrbitalPlume plumes[16];
+#ifdef OFX_TILE
+    vec4 tile[2];   // a phone's small picture (SatelliteSimPhoneFx.cpp): the screen pixel at its corner (xy), its texels a pixel (z); its size (xy), the distance the others are told by (z, m)
+#endif
 } ofx;
 
 #endif

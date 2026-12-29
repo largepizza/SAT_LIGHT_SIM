@@ -13,6 +13,7 @@
 #include "Launches.h"
 #include "Ambience.h"
 #include "../AudioSystem.h"
+#include "../WebSound.h"
 #include "../Harness.h"
 #include "../Log.h"
 #include "../MusicAnalysis.h"
@@ -30,8 +31,24 @@
 #include <ctime>
 #include <fstream>
 #include <filesystem>
-#include <fstream>
+#include <sstream>
 #include <stdexcept>
+#include <string_view>
+
+#ifdef __EMSCRIPTEN__
+extern "C" double vkw_gpu_ms();
+extern "C" void vkw_report(double *o);
+extern "C" void vkw_overlap(int on);
+extern "C" void vkw_old(const char *names);
+extern "C" void vkw_stand(int groups, int times, int end);
+extern "C" void vkw_handing(double *o);
+extern "C" void vkw_align(int on);
+extern "C" void vkw_per(int n);
+extern "C" void vkw_skip(const char *names);
+extern "C" void vkw_time_passes(int on);
+extern "C" double vkw_gpu_reference(), vkw_gpu_memory_reference();
+extern "C" const char *vkw_pass_times();
+#endif
 
 namespace fs = std::filesystem;
 using harness::Status;
@@ -206,15 +223,16 @@ json patchFor(const std::string &dotted, const json &value)
 const char *kHelp =
     "wait <frames> [maxs=2] | wait seconds <s> | wait settle [frames] [maxs=2] [ground=15] | wait settle auto [max=160] [min=40] [thr=0.1] [hold=4] [noise=1.5] [maxs=2] | wait terrain [maxs=30]; "
     "time [set <iso>|add <s>|sun <el deg|noon|midnight> [rising|setting]|pause|play|scale <label>|reverse on/off]; "
-    "observer lat= lon= [agl=|alt=]; beams [list|vol] | beams go [rank=] [dist_km=] [bearing=] [agl=|alt=] [look=site|up|none]; snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]; report list [dir] | report info <issue dir> | report load <issue dir> [shot=1] [settings=on|off] [clamp=on] [trail=on|off] | report shot [note] [new=1] [title=] [bar=1] | report mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | report export [issue]; drift [default] [phase=] [rate=]; intro [state|play [at=<s>] [bench=1] [first=1]|skip|notice off]; camera [az= el= fov= roll=] | camera look|track <sun|moon|sel|planet name|off>; "
+    "observer lat= lon= [agl=|alt=] | observer place=<name>; beams [list|vol] | beams go [rank=] [dist_km=] [bearing=] [agl=|alt=] [look=site|up|none]; snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]; report list [dir] | report info <issue dir> | report load <issue dir> [shot=1] [settings=on|off] [clamp=on] [trail=on|off] | report shot [note] [new=1] [title=] [bar=1] | report mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | report export [issue]; drift [default] [phase=] [rate=]; intro [state|play [at=<s>] [bench=1] [first=1]|skip|notice off]; camera [az= el= fov= roll=] | camera look|track <sun|moon|sel|planet name|off>; "
     "select sat <i> | select const <name> [n=<k>] | select planet <name> | select star <name> | select moon | select none; trace [refine=0|1] [at=<t>] [sweep=<s>] [step=0.02] [above=-5] [export=1]; follow [off] [offset=x,y,z]; track [on|off]; viewer [aim=free|observer|toward|sun] [light=live|studio] [glare=on|off] [shadows=on|off] [dist=<radii>]; "
     "lobex [open|close] [sat=<i>|selected] [colour=lobe|mag|shadow] [sun=|earth=|occ=|auto=on|off] [range=<b>,<f>] [lobe=<n>|none] [pointer=<lon>,<lat>|off] [grid|sunmark|you|earthmark|glints|trail=on|off] [tint=on|off] [look=you|sun|<lon>,<lat>]; "
     "satstats [state|open|close|sweep <night|24h|solstice|live>|pin [clear]|export <csv|json>] [mag=<v>] [elev=0|10|20|30] [mode=phys|sky] [group=const|cat] [inst=rubin|wide|deep|allsky] [tab=counts|time|dist] [metric=counts|trails|nsb] [xaxis=time|sun]; "
     "const <name|all> on|off [highlight=on|off] | const list; roster list | sets | set <id>|main | remove <name> | add <name>; orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <a> | next <name> align|extreme; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
     "exposure [auto|hold|fast]; "
-    "preset <name>; vram [replace=0|1] [margin_mb=] [rebuild=1] [list=<n>] [hog=<MB>]; knockout <none|mask|+key|-key ...> | knockout list; capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]; photo <name> [scale=1-4] [frames=N]; "
-    "state [name]; probe <x> <y>; perf [frames=N] [name=]; hitches [clear|threshold <ms>] [top=] [list=]; sweep; shaders reload [march=<spv>] [walk=<spv>] [light=<spv>] [shade=<spv>] [composite=<spv>] [cdc=<spv>] [far=<spv>] [brick=<spv>] [nlc=<spv>] [smoke_layer=<spv>] [bolt=<spv>] [sky=<spv>] [sky_taa=<spv>] [sky_lite=<spv>] [wg=<X>x<Y>]; lightning [spawn kind= dist_km= az= ...|check [off]|rebuild|ground [level=] [line=] [point=] [rain=]|light [side=] [single=] [src_m=] [level=] [ncap=] [e_side=] [e_single=] [e_skin_m=] [e_level=] [e_od=] [e_od_light=] [e_view=]|color [gain=] [core=r,g,b] [sheath=r,g,b] [sheath_share=] [sheath_order=] [sheath_leader=] [sheath_m=] [sheath_taper=] [glow=r,g,b] [glow_share=] [wet=r,g,b] [wet_share=] [wet_wide=] [wet_floor=] [wet_gain=] [air=r,g,b] [cloud=r,g,b] [reset=1] [knock=<bits>]|stats on|off|reset|[name]|goto id=|t= [at=] [sync=1]|map [minutes=5] [range=] [rows=] [open=1] [strikes=0|1] [clear=1]] | lightning thunder log on|off|clear | state [name] | save <name> | load <file> | sim [name] [dt_ms=] [seconds=] [speed=] [hold_at=] [hold_s=] [jitter=]; eclipse solar|lunar; skyevents [state]|events|list <kind>|watch <solar|lunar|conjunction|occultation|moonglint|meteors|comet|supernova|cme|cometstorm|row|special <0-3>|aurora [t=]> [n=]|spaceweather; stars [state]|find <name>|select <name>|skymag [az= el=]; sensor [state]|list|use <id> [mode=window|binned] [bin=] [dx= dy=] [filter=<B|V|R|I|L|g|r|ha|oiii|sii|none>]|point [az= alt=|ra= dec=|sat=<i>|best lead=<s>] [roll=]|set [track=fixed|altaz|equatorial|sat] [sat=] [t=] [substep=] [seeing=] [extinction=] [sky=<mag>|model] [stars= planets= sats= bg= nebulae=] [underlay=] [satlimit=] [accum=auto|compute] [filter=] [scene= scenemw=counts|panorama|0|1 scenezod= occlude=0|1] [scenesplit=auto|0|1] [sceneframes=] [sceneage=<s>] [city=0|1] [mirror=0|1]|star ra= dec= mag=|maglim=<offset> [bv=]|star here mag=|maglim=|star clear|expose [t=] [live=1] [wait=1]|stats [x= y=|ra= dec=] [r=]|sats [n=]|dump [file=]|png [file=] [black= white= beta=]|stretch [auto] [black= white= beta=] [linked=0|1] [neutral=0|1]|view on|off|clear|off|psf [model=pupil|gaussian] [defocus=<waves>] [focus_um=] [mask=none|bahtinov|instrument] [maskrot=] [period=] [vanes=<n>|instrument] [vanewidth=] [vanerot=] [blades=<n>|instrument] [bladerot=] [floor=<sigma>] [budget=] [far=0|1] [wing=0|1] [smooth=0|1] [grid=] [reset=1] [ee=<r_px,..> [phase=<fx>,<fy>] [band=<i>]]; sensorscene [state]|render [id=<instrument>|fw= fh=] [az= alt= roll=] [g=<pre-gain>|auto] [gains=physical|eye] [bg= mw= zod=0|1] [airglow=0|1] [frames=]|probe [x= y=|az= alt=] [r=] [id=]|dump [file=]|png [file=] [black= white= beta=]|off; sensor cam [state]|on|off|set [seed= bias= hot= hotrate= shot= read= combine=mean|sigclip|live kappa= align=sky|sensor save= budget= starlimit=]|seq n= [t=] [gap=] [live=1] [wait=0] [save=]|stop|wait|recombine [combine=] [kappa=]|view electrons|raw|stack|rejected|live|live_rejected|export|stats [what=] [x= y= w= h=]|png [what=] [file=] [black= white= beta= linked=0|1]|bench [w= h=]|display [mode=camera|auto|manual|default] [black= mid= white=]|hist [bins=1]|save [fmt=png|jpg] [path=]; sensor sky [deep= fill= dso=0|1] [frac=<f>] [cap=<n>] [once=0|1] [path=0|1] [pathtol=<px>] [pathsig=<f>]|sky stars [file=]|sky objects|sky reload [dir=]; sensor nebula [on|off|list] [underlay=0|1] [nodes=0|1] [feather=<f>] [cache=<MB>] [flush=1]; moonbase [state]|windows [days=] [limit=] [jitter=]|base <i> [lean=] [jitter=]; meteors [state]|count [minutes=] [lm=] [shower=]|force [kind=meteor|fireball|bolide] [shower=] [mag=] [az=] [el=] [v=] [delay=]|go [shower=]; comets [state]|list [days=]|watch [k|great] [days=] [sun_max=] [orbit=1]; aurora [next <kp>|substorm|kp <v>|auto]; missions [state]|go <i|twilight|crew|fury|fury_night> [watch=1]|reflectors [row=<i>]|mitigation [focus=starmind|reflect]|watch <k>|watch ev=<i>|tab <name>; weather [state]|radar [range=50|150|400] [clouds=] [labels=] [loop=]|go <k> [list=near|world]|watch <k>|cyclones [basin=]|cyclone <name> [go=near|orbit|eye|landfall] [watch=1] [milestone=]|tab <name>; launch [state]|wait [maxs=30]|list [hours=]|next [when=any|twilight|day|night]|look [stage=]|select [kind=] [member=] [easing=1]|reentry|vent|ship|check|padstats [hours=]|range [hours=] [tracks=] [vehicle=] [file=]; deploy [state]|stats [from=] [to=] [step=]; bookmark add [name] [id=] [scale=] [paused=]|go <n>|update <n>|rename <n> <name>|delete <n>|restore|list; pad <a|b|x|y|start|view|up|down|left|right|...> [x= y=]; fps on|off|state; mouse move dx= dy= [frames=] | mouse click left|right [x= y=] | mouse scroll dy= | mouse aim <Id>[:i] [tol=] [frames=]; hints on|off|reset|state|set <gate> [0|1]|force <n>|gap [s=] [pad=0|1]; events list|state|on|off|fire <id> [total=0|1]|ack [choice=1|2|3] [soft=1]; debugview <off|normals|detail|steps|albedo|shadow|rough|elevzebra|distzebra|oceanrefl..|cloudairsplit..|mwskymag>; ui show|hide|scale <x> [auto=0|1] [dpi=<x>]|open <win> [tab=]|close <win|all>|click <Id>[:i]|hover <Id>[:i]|off|type <text>|key <name>; cine new|name|shot|key|play|export|preview <file> [shot=] [scale=] [fps=]|save|load|state|stop; "
+    "preset <name> (on a phone also Full); vram [replace=0|1] [margin_mb=] [rebuild=1] [list=<n>] [hog=<MB>]; knockout <none|mask|+key|-key ...> | knockout list; capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]; photo <name> [scale=1-4] [frames=N]; "
+    "state [name]; probe <x> <y>; perf [frames=N] [name=]; gpu time|passes [frames=N] [turn=<deg/s>] [quiet=1]|old <stream.news.clock>|none|stand [groups=] [times=] [then=busy|lost]|skip <shader,...|none>|overlap on|off|align on|off|pieces <n>|shadows <s>|cool auto|0|1|flight on|off|lamps on|off|check|models <m> [shadowed=] [window=0|1] [keep=0|1] [glints=window|whole|off|check]|slots on|off|stay|move|list [w=] [h=]|short [on|off] [bound=0|1] [rest=0|1] [view=0|1|2] [merge=0|1] [high=0|1] [lit=0|1] [water=0|1] [hold=<ms>] [moving=0|1] [check=<n>] [piece=] [guess=0|1] [lists=0|1] [fast=0|1]; hitches [clear|threshold <ms>] [top=] [list=]; sweep; shaders reload [march=<spv>] [walk=<spv>] [light=<spv>] [shade=<spv>] [composite=<spv>] [cdc=<spv>] [far=<spv>] [brick=<spv>] [nlc=<spv>] [smoke_layer=<spv>] [bolt=<spv>] [sky=<spv>] [sky_taa=<spv>] [sky_lite=<spv>] [wg=<X>x<Y>]; lightning [spawn kind= dist_km= az= ...|check [off]|rebuild|ground [level=] [line=] [point=] [rain=]|light [side=] [single=] [src_m=] [level=] [ncap=] [e_side=] [e_single=] [e_skin_m=] [e_level=] [e_od=] [e_od_light=] [e_view=]|color [gain=] [core=r,g,b] [sheath=r,g,b] [sheath_share=] [sheath_order=] [sheath_leader=] [sheath_m=] [sheath_taper=] [glow=r,g,b] [glow_share=] [wet=r,g,b] [wet_share=] [wet_wide=] [wet_floor=] [wet_gain=] [air=r,g,b] [cloud=r,g,b] [reset=1] [knock=<bits>]|stats on|off|reset|[name]|goto id=|t= [at=] [sync=1]|map [minutes=5] [range=] [rows=] [open=1] [strikes=0|1] [clear=1]] | lightning thunder log on|off|clear | state [name] | save <name> | load <file> | sim [name] [dt_ms=] [seconds=] [speed=] [hold_at=] [hold_s=] [jitter=]; eclipse solar|lunar; skyevents [state]|events|list <kind>|watch <solar|lunar|conjunction|occultation|moonglint|meteors|comet|supernova|cme|cometstorm|row|special <0-3>|aurora [t=]> [n=]|spaceweather; stars [state]|find <name>|select <name>|skymag [az= el=]; sensor [state]|list|use <id> [mode=window|binned] [bin=] [dx= dy=] [filter=<B|V|R|I|L|g|r|ha|oiii|sii|none>]|point [az= alt=|ra= dec=|sat=<i>|best lead=<s>] [roll=]|set [track=fixed|altaz|equatorial|sat] [sat=] [t=] [substep=] [seeing=] [extinction=] [sky=<mag>|model] [stars= planets= sats= bg= nebulae=] [underlay=] [satlimit=] [accum=auto|compute] [filter=] [scene= scenemw=counts|panorama|0|1 scenezod= occlude=0|1] [scenesplit=auto|0|1] [sceneframes=] [sceneage=<s>] [city=0|1] [mirror=0|1]|star ra= dec= mag=|maglim=<offset> [bv=]|star here mag=|maglim=|star clear|expose [t=] [live=1] [wait=1]|stats [x= y=|ra= dec=] [r=]|sats [n=]|dump [file=]|png [file=] [black= white= beta=]|stretch [auto] [black= white= beta=] [linked=0|1] [neutral=0|1]|view on|off|clear|off|psf [model=pupil|gaussian] [defocus=<waves>] [focus_um=] [mask=none|bahtinov|instrument] [maskrot=] [period=] [vanes=<n>|instrument] [vanewidth=] [vanerot=] [blades=<n>|instrument] [bladerot=] [floor=<sigma>] [budget=] [far=0|1] [wing=0|1] [smooth=0|1] [grid=] [reset=1] [ee=<r_px,..> [phase=<fx>,<fy>] [band=<i>]]; sensorscene [state]|render [id=<instrument>|fw= fh=] [az= alt= roll=] [g=<pre-gain>|auto] [gains=physical|eye] [bg= mw= zod=0|1] [airglow=0|1] [frames=]|probe [x= y=|az= alt=] [r=] [id=]|dump [file=]|png [file=] [black= white= beta=]|off; sensor cam [state]|on|off|set [seed= bias= hot= hotrate= shot= read= combine=mean|sigclip|live kappa= align=sky|sensor save= budget= starlimit=]|seq n= [t=] [gap=] [live=1] [wait=0] [save=]|stop|wait|recombine [combine=] [kappa=]|view electrons|raw|stack|rejected|live|live_rejected|export|stats [what=] [x= y= w= h=]|png [what=] [file=] [black= white= beta= linked=0|1]|bench [w= h=]|display [mode=camera|auto|manual|default] [black= mid= white=]|hist [bins=1]|save [fmt=png|jpg] [path=]; sensor sky [deep= fill= dso=0|1] [frac=<f>] [cap=<n>] [once=0|1] [path=0|1] [pathtol=<px>] [pathsig=<f>]|sky stars [file=]|sky objects|sky reload [dir=]; sensor nebula [on|off|list] [underlay=0|1] [nodes=0|1] [feather=<f>] [cache=<MB>] [flush=1]; moonbase [state]|windows [days=] [limit=] [jitter=]|base <i> [lean=] [jitter=]; meteors [state]|count [minutes=] [lm=] [shower=]|force [kind=meteor|fireball|bolide] [shower=] [mag=] [az=] [el=] [v=] [delay=]|go [shower=]; comets [state]|list [days=]|watch [k|great] [days=] [sun_max=] [orbit=1]; aurora [next <kp>|substorm|kp <v>|auto]; missions [state]|go <i|twilight|crew|fury|fury_night> [watch=1]|reflectors [row=<i>]|mitigation [focus=starmind|reflect]|watch <k>|watch ev=<i>|tab <name>; weather [state]|radar [range=50|150|400] [clouds=] [labels=] [loop=]|go <k> [list=near|world]|watch <k>|cyclones [basin=]|cyclone <name> [go=near|orbit|eye|landfall] [watch=1] [milestone=]|tab <name>; launch [state]|wait [maxs=30]|list [hours=]|next [when=any|twilight|day|night]|look [stage=]|select [kind=] [member=] [easing=1]|reentry|vent|ship|check|padstats [hours=]|range [hours=] [tracks=] [vehicle=] [file=]; deploy [state]|stats [from=] [to=] [step=]; bookmark add [name] [id=] [scale=] [paused=]|go <n>|update <n>|rename <n> <name>|delete <n>|restore|list; pad <a|b|x|y|start|view|up|down|left|right|...> [x= y=]; fps on|off|state; mouse move dx= dy= [frames=] | mouse click left|right [x= y=] | mouse scroll dy= | mouse aim <Id>[:i] [tol=] [frames=]; hints on|off|reset|state|set <gate> [0|1]|force <n>|gap [s=] [pad=0|1]; events list|state|on|off|fire <id> [total=0|1]|ack [choice=1|2|3] [soft=1]; debugview <off|normals|detail|steps|albedo|shadow|rough|elevzebra|distzebra|oceanrefl..|cloudairsplit..|mwskymag>; ui show|hide|scale <x> [auto=0|1] [dpi=<x>]|open <win> [tab=]|close <win|all>|click <Id>[:i]|hover <Id>[:i]|off|type <text>|key <name>|scroll <Id>[:i] <px|+px>|dump [name]|phone <menu|places|time|view|constellations|selection|peek|half|full|close|show|hide|fly|nofly|back>; cine new|name|shot|key|play|export|preview <file> [shot=] [scale=] [fps=]|save|load|state|stop; "
     "sensor set fnum=<N>|wide (a camera lens's stop); sensor set sunflare=0|1 (the Sun's flare for the instrument); sensor set solar=nd5|nd3.8|none (a solar filter on any instrument); sensor set track=sun [sunoff=<right>,<up> arcsec] (the disc centred, its axis up); sensor video [state]|start [mode=trails|lapse|realtime source=sensor|eye t= gap= subs= tail= stack=lighten|add speed= frames= seconds= fps= size=WxH iso= skye=r,g,b white= levels=night|asshot|auto|manual sky= gain= neutral= grain= scene= settle= mono= samples= eyegain= kbps= seed= out= keeptime= keep= wait=0]|set ...|wait|stop; sensor live [on|off]; sensor meter [mode=average|centre|highlight] [comp=<EV>] [auto=0|1] [frames=] [every=<s>] [read=0] [apply=1] [shoot=1 [n=] [gap=] [live=1] [wait=0] [check=1] [png=<name>]]; "
+    "touch tap|press x= y= | drag|flick|pan2 x0= y0= x1= y1= | pinch x= y= d0= d1= | twist x= y= d= deg= [s=] | gyro on|off | tilt alpha= beta= gamma= [screen=] [north=0] | tilt off | move [x=] [y=] [climb=] [boost=] | check | state (phone mode; CSS pixels); "
     "window <W>x<H>; path clear|key <t> ...|goto <t>|play [fps=] [record=] [frames=] [video=]; video start [name] [fps=] [scale=] [ui=on] [forced=on] [sound=all|ambience|off]|stop|state; overlay text|label|clear ...; "
     "audio [state [name]] | audio record <name> [seconds=] [bus=] [solo=<layer>[+<layer>]] | audio expect <layers> [absent=] | "
     "audio force <layer> <gain|off> | audio music [next|prev|pause|play|end] | audio tonality [wait]; "
@@ -317,6 +335,8 @@ double SatelliteSim::harnessCmdBudgetS(const harness::Command &c, double scriptD
         return 3600.0; // an HQ export
     if (n == "bulkexport" || n == "sweep")
         return 1800.0;
+    if (n == "gpu")
+        return c.num("maxs", 20.0) + 20.0;
     if (n == "perf")
     {
         double frames = 60.0;
@@ -473,7 +493,7 @@ void SatelliteSim::harnessApplyCam(const HarnessCamKey &k)
 
 // ─── State snapshot ───────────────────────────────────────────────────────────────────────────────
 // Everything needed to reproduce (and interpret) a frame. It is written beside every capture.
-json SatelliteSim::harnessStateJson()
+SAT_SELDOM json SatelliteSim::harnessStateJson()
 {
     const double tS0 = harness::nowS();
     json j;
@@ -504,7 +524,7 @@ json SatelliteSim::harnessStateJson()
                      {"agl_m", eyeAsl - ground},
                      {"ground_m", ground},
                      {"terrain_clip", {{"active", terrainClipActive()}, {"supported", tcSupported}, {"finest_level", tcFinest},
-                                       {"baked_texels", tcBakedTexels}, {"stream", terrainStreamState()}}},
+                                       {"baked_texels", tcBakedTexels}, {"stream", terrainStreamState()}, {"flight", {{"mode", (int)groundFlight_}, {"frames", groundFlightDone_[0]}, {"pieces", groundFlightDone_[1]}, {"tiles", groundFlightDone_[2]}, {"record_copies_most", groundFlightDone_[3]}}}}},
                      {"terrain_raster", {{"active", trActiveNow}, {"supported", trSupported}, {"env_off", trEnvOff},
                                          {"cells_of_256", trSectorsDrawn}, {"w", trW}, {"h", trH}}},
                      {"ground_source", gpuGround ? "gpu" : "cpu"},
@@ -557,9 +577,12 @@ json SatelliteSim::harnessStateJson()
                 {"drawn_radius_deg", glm::degrees(sunAngRTrue * std::clamp(sunSizeScale, 0.25f, 4.0f))}};
     // The global exposure (SatelliteSim.h): the user's EV, the metered auto offset and the meter's
     // last reading of the displayed frame (linear mean, fraction clipped white).
+    j["potato_table"] = {{"bakes", potatoSkyBakes}, {"cause", potatoSkyCause}};
+    j["sky_kept"] = {{"kept", skyKeptN_}, {"drawn", skyDrawnN_}, {"why", skyDrawnWhy_}};   // (a phone's still view: SatelliteSim.h, skyHold_)
     j["exposure"] = {{"ev", cv2ExposureEV}, {"auto_ev", autoExposureEV}, {"global_ev", globalExposureEV()},
                      {"sat_adapt_mag", satAdaptMag}, {"sat_adapt_lum", satAdaptLum}, {"sat_adapt_frame_lum", satAdaptFrameLum},{"sat_adapt_frame_mag", satAdaptFrameMag}, {"sat_gain_mag", satDisplayGainMag()},
-                     {"meter_mean", meterMeanLum}, {"meter_clip", meterClipFrac}};
+                     {"meter_mean", meterMeanLum}, {"meter_clip", meterClipFrac},
+                     {"hi_level", meterHiLevel_}, {"hi_want", meterHiWant_}};
     j["moon"] = {{"az_deg", azDegOf(moon)}, {"el_deg", elDegOf(moon)}, {"illum", moonIllumFrac}, {"brightness_vs_full", moonDirENU.w},
                  {"dist_km", moonDistM * 1e-3},
                  {"sep_from_sun_deg", glm::degrees(std::acos(std::clamp(glm::dot(glm::normalize(moon), glm::normalize(sun)), -1.0f, 1.0f)))},
@@ -645,6 +668,63 @@ json SatelliteSim::harnessStateJson()
     const double tK2 = harness::nowS();
     j["state_ms"] = {{"kessler", (tK1 - tK0) * 1000.0}, {"launches", (tK2 - tK1) * 1000.0}};
     j["satellites"] = {{"visible_count", visibleCount}, {"active_count", activeSatCount},
+                       {"lamp_groups", phoneCityGroups_},
+                       // a phone's composite now: its kind (0 nothing, 1 the aurora's, 2 full), the plumes' and dust's Gaussians in
+                       // the view, the share of the screen under them; the engine lights' share
+                       {"composite", phoneCompositeJson()},
+                       {"clouds", phoneCloudsJson()},
+                       {"plumes", phonePlumesJson()},
+                       {"flames", phoneFxJson()},
+                       // a phone's: the satellites with a shadow job, the mirrors with a beam and, with `gpu slots`, the places of the
+                       // orbit pass's last frame, those with a satellite, whether they were moved together
+                       {"shadow_jobs", satOccBack_ ? (int)satOccBack_[8] : -1},
+                       {"beams", reflectBeamsMapped ? (int)static_cast<const GpuReflectBeams *>(reflectBeamsMapped)->beamCount : -1},
+                       // the short dispatches: on, the pieces of the list, the orbit pass and sat_flare in the last frame
+                       {"short", {phoneShort_.on ? 1 : 0, phoneShort_.nearPieces, phoneShort_.orbitPieces, phoneShort_.flarePieces}},
+                       // the passes behind them: on, the pieces of the city lamps, of glare_cluster and of water_points
+                       {"rest", {phoneShort_.rest ? 1 : 0, phoneShort_.cityPieces, phoneShort_.glarePieces, phoneShort_.waterPieces}},
+                       // the streamed ground's: on, the bakes' pieces, their groups, tiles uploaded, the drawn ground's submits, the most groups in a
+                       // frame since `gpu short`, the level being baked whole + 1 (0: none)
+                       {"ground", {(uint32_t)phoneShort_.ground, phoneShort_.groundPieces, phoneShort_.groundGroups, phoneShort_.groundUploads, phoneShort_.groundDraws,
+                                   phoneShort_.groundMost, (uint32_t)(tcBuild_ + 1)}},
+                       {"sky_short", phoneSkyShort_},
+                       // a fast clock: `gpu short`'s piece, guess, lists, fast; frames cut by the last lengths since then; the lengths expected (near list, visible)
+                       {"fast_clock", {phoneShort_.piece, phoneShort_.guess ? 1 : 0, phoneShort_.lists ? 1 : 0, phoneShort_.fast ? 1 : 0, phoneShort_.guessed, nearExpect(), phoneList_.expect}},
+                       // the lights mirrored in water: their points (some frames ago), pieces; then the pixels they cover, points with a number that is none,
+                       // held back by the most a phone draws; the most of the four since `gpu short`; what the draw goes over (0: indirect), its ranges, lists
+                       // longer than that, by how much at most
+                       {"water", {phoneShort_.waterPieces > 0 ? phoneWater_.now.points : 0u, phoneShort_.waterPieces}},
+                       {"water_size", {{"pixels", phoneWater_.now.pixels}, {"none", phoneWater_.now.none}, {"held", phoneWater_.now.held},
+                                       {"most", {phoneWater_.most.points, phoneWater_.most.pixels, phoneWater_.most.none, phoneWater_.most.held}},
+                                       {"draw", {phoneWater_.drawn, phoneWater_.ranges, phoneWater_.cut, phoneWater_.over}}}},
+                       // the visible list: the length its pieces are for, the longest and the most entries a piece of glare_cluster and of water_points
+                       // walked since `gpu short`
+                       {"list", {phoneList_.most, phoneList_.longest, phoneList_.walked[0], phoneList_.walked[1]}},
+                       // the list's draws: records they go over (0: indirect), ranges, pieces of the pass that puts out what is behind its end, lists longer
+                       // than was drawn since `gpu short` (0!), by how much at most
+                       {"draws", {phoneShort_.draws ? phoneList_.drawn : 0u, phoneList_.ranges, phoneList_.tailPieces, phoneList_.cut, phoneList_.over, phoneList_.capped, phoneList_.held, phoneList_.saved, phoneList_.doubt, phoneList_.why}},
+                       // the Statistics window's rounds complete, begun anew, their pieces in the last frame that had some; the last rebake's pieces
+                       {"stats_rounds", {phoneShort_.statsRounds, phoneShort_.statsDropped, phoneShort_.statsPieces, phoneShort_.rebakePieces}},
+                       // the satellites' passes every second frame (the last resort): on, frames without them, a model that holds it off
+                       {"cool", {phoneCool_.step, phoneCool_.fixed, phoneCool_.changes, auroraTab_.restedN, phoneCool_.medianMs}},
+                       {"second_frame", {phoneRes_.halves() ? 1 : 0, phoneRes_.rested, meshesMove_ ? 1 : 0, phoneRes_.shows ? 1 : 0, phoneRes_.frames, phoneRes_.stopped}},
+                       // `gpu short check=<n>`: rested frames looked at, satellites in them, those drawn over 0.5, 1 and 3 pixels off, the most, its distance (km), tan off
+                       // the middle, which; and a page's pixel in those
+                       {"rest_check", {phoneCheck_.frames, phoneCheck_.seen, phoneCheck_.over[0], phoneCheck_.over[1], phoneCheck_.over[2], phoneCheck_.most, phoneCheck_.mostRange / 1000.0,
+                                       phoneCheck_.mostR, phoneCheck_.mostSat, ctx_ ? pxScale() * 1080.0f / (float)std::max(1u, std::min(ctx_->swapExtent.width, ctx_->swapExtent.height)) : 0.0f,
+                                       phoneCheck_.out[0], phoneCheck_.out[1], phoneCheck_.out[2], phoneCheck_.outExt}},
+                       // the draws over the lit ones: records gone over (0: the whole list), lit ones that came back, lists longer than was drawn (0!), by how much at most
+                       {"lit_list", {phoneList_.shown, phoneList_.litNow, phoneList_.litCut, phoneList_.litLeft}},
+                       {"listed", phoneList_.now},
+                       {"near_list", {phoneNear_.use, phoneNear_.back && phoneNear_.use >= 0 ? phoneNear_.back[phoneNear_.use] : 0u, phoneNear_.made, phoneNear_.atOnce}},
+                       // frames with the list's length known, bounded, with the whole roster; lists looked at afterwards, those cut short (0!)
+                       {"near_room", {phoneShort_.frames[0], phoneShort_.frames[1], phoneShort_.frames[2], phoneShort_.looked, phoneShort_.missed}},
+                       {"near_records", {phoneShort_.records[0], phoneShort_.records[1], phoneShort_.records[2]}}, // besides it: launches, models, Kessler
+                       // of that list those that can come into the picture: on, the list the visible one is made from (-1: the near list), satellites
+                       // in it; since `gpu short` lists made, frames with one, without; the pass's own test of the picture was on
+                       {"view_list", {phoneView_.on, phoneView_.last, phoneNear_.back && phoneView_.last >= 0 ? phoneNear_.back[20 + phoneView_.last] : 0u, phoneView_.made,
+                                      phoneView_.frames[0], phoneView_.frames[1], phoneView_.culled ? 1 : 0}},
+                       {"slots", {phoneSlots_.mode, phoneSlots_.places, phoneSlots_.filled, phoneSlots_.moved ? 1 : 0}},
                        // the mesh hand-off: the fade-in size (raised past the kMaxMeshInstances largest) and how many
                        // satellites were mesh-sized candidates last frame
                        {"mesh_fade_px", meshFadePx}, {"mesh_candidates", meshCandTotal},
@@ -656,6 +736,13 @@ json SatelliteSim::harnessStateJson()
                        // the neighbours inside its frustum)
                        {"mesh_shadow_layers", meshRendererInit ? meshRenderer.shadowLayersLast() : 0u},
                        {"mesh_shadow_draws", meshRendererInit ? meshRenderer.shadowDrawsLast() : 0u},
+                       // the models' G-buffer: its first pixel on the screen and its size (a phone's covers only the
+                       // models), and how often it was made anew
+                       {"mesh_gbuf", {meshRenderer.gbufWindow().x, meshRenderer.gbufWindow().y, meshRenderer.gbufWindow().z, meshRenderer.gbufWindow().w}},
+                       // (phones) the shadow maps' layers kept from an earlier frame, and drawn, since the start
+                       {"mesh_shadow_kept", {meshRenderer.shadowKeptDrawn().x, meshRenderer.shadowKeptDrawn().y}},
+                       {"mesh_gbuf_builds", meshRenderer.gbufBuilds()},
+                       {"mesh_glint_search", phoneGlintsJson()},
                        // close-range positions (2026-11-21): the satellites the GPU listed within near_radius_m of the
                        // eye last frame, and how many the CPU placed in double for this frame's dispatch
                        {"near_listed", nearCandTotal}, {"near_exact", nearExactUsed}, {"near_radius_m", nearRadiusM},
@@ -692,6 +779,7 @@ json SatelliteSim::harnessStateJson()
                    {"height", ctx_ ? ctx_->swapExtent.height : 0},
                    {"ui_visible", uiVisible},
                    {"ui_scale", uiScale},
+                   {"phone", phone::active() ? phoneState() : json()},
                    {"ui_scale_setting", uiScaleUser},
                    {"ui_scale_auto", uiScaleAuto},
                    {"ui_dpi_scale", uiDpiScale}};
@@ -776,7 +864,9 @@ json SatelliteSim::harnessStateJson()
             }
             const SatPhotResult pr = evalSatPhotometry(type.groups, type.lobes, e, t, in, nullptr,
                                                        satOcclusionForType(type) ? &type.occlusion : nullptr);
+            const double bare = satOcclusionForType(type) ? evalSatPhotometry(type.groups, type.lobes, e, t, in).flareUnits : pr.flareUnits;
             json p = {{"mag", std::isfinite(pr.magnitude) ? pr.magnitude : 99.0},
+                      {"past_own_parts", bare > 0.0 ? pr.flareUnits / bare : 1.0}, // the share of its light its own parts leave
                       {"range_m", pr.rangeM},
                       {"phase_deg", glm::degrees(pr.phaseAngleRad)},
                       {"lit", pr.litFactor},
@@ -1338,7 +1428,7 @@ std::string SatelliteSim::harnessApplyViewRecord(const json &rec, bool applySett
 }
 
 // ─── Commands ─────────────────────────────────────────────────────────────────────────────────────
-Status SatelliteSim::harnessExec(harness::Active &a)
+SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
 {
     // Time/observer/follow commands change what this frame's recordCompute will derive (Sun, Moon,
     // the ENU frame, terrain height). Derive it now as well, so a `state`, `camera look sun` or
@@ -1363,12 +1453,12 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     auto pos = [&](size_t i) -> std::string { return i < c.pos.size() ? c.pos[i] : std::string(); };
 
     // ── flow ────────────────────────────────────────────────────────────────────
-    if (n == "help")
+    if (n == "help") return SAT_OWN
     {
         r["message"] = kHelp;
         return Status::Done;
-    }
-    if (n == "log" || n == "echo")
+    }();
+    if (n == "log" || n == "echo") return SAT_OWN
     {
         std::string msg;
         for (size_t i = 0; i < c.pos.size(); ++i)
@@ -1376,10 +1466,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         Log::line("harness: " + msg);
         r["message"] = msg;
         return Status::Done;
-    }
+    }();
     if (n == "quit" || n == "exit")
         return Status::Done; // the Runner sees the name and stops after recording it
-    if (n == "limit")
+    if (n == "limit") return SAT_OWN
     {
         // limit [cmd=<s>] (2026-11-18): the wall budget of the commands after it that have neither maxs= nor an own
         // default (harnessCmdBudgetS); 0 = none. Without cmd= it reports the current one.
@@ -1392,8 +1482,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                                                 ? std::to_string((int)harnessRunner_->defaultBudget()) + " s"
                                                 : std::string("none"));
         return Status::Done;
-    }
-    if (n == "wait" || n == "settle")
+    }();
+    if (n == "wait" || n == "settle") return SAT_OWN
     {
         const std::string mode = n == "settle" ? "settle" : lower(pos(0));
         if (mode == "settle")
@@ -1590,10 +1680,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             return Status::Done;
         }
         return Status::Pending;
-    }
+    }();
 
     // ── time ────────────────────────────────────────────────────────────────────
-    if (n == "time")
+    if (n == "time") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         auto setAbs = [&](double t)
@@ -1698,11 +1788,19 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["paused"] = timePaused;
         r["message"] = isoFromJ2000(t) + (timePaused ? " (paused)" : "");
         return Status::Done;
-    }
+    }();
 
     // ── observer ────────────────────────────────────────────────────────────────
-    if (n == "observer")
+    if (n == "observer") return SAT_OWN
     {
+        if (c.has("place"))     // as the search field goes there: its height follows the ground as it comes in
+        {
+            std::string went;
+            if (!lookupPlace(c.str("place"), &went))
+                fail("observer: no place '" + c.str("place") + "'");
+            r["message"] = "at " + went;
+            return Status::Done;
+        }
         // agl > 0 finishes a frame later: the GPU's ground at the new position (DEM + detail, what
         // the renderer stands on) replaces the CPU's coarse estimate.
         if (a.frame > 0)
@@ -1752,6 +1850,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 a.scratch["agl"] = agl;
                 return Status::Pending;
             }
+            // (No GPU's ground: a tile that arrives later moves the eye with the ground under it, keepEyeOverGround.)
+            harnessEyeAgl_ = agl, harnessEyeOff_ = obsHeightOffset, harnessEyeLat_ = obsLatDeg, harnessEyeLon_ = obsLonDeg;
         }
         obsTerrainH = cpuTerrainHeightM(obsLatDeg, obsLonDeg);
         r["lat_deg"] = obsLatDeg;
@@ -1765,14 +1865,14 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  eyeAsl, eyeAsl - obsTerrainH, obsTerrainH);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── intro ───────────────────────────────────────────────────────────────────
     // `intro [state]`, `intro play [at=<s>] [bench=1] [first=1]`, `intro skip` (2026-11-13; 2026-11-16 the opening):
     // `play` = the Display tab's Replay Intro (from the top, at its own moment and place, FPS mode on: logic only
     // here); `skip` ends the captions now (no benchmark). `state` = playing, elapsed, the caption
     // beat, the toolbars, the FPS mode, the clock, the observer and the benchmark.
-    if (n == "intro")
+    if (n == "intro") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         if (sub == "play")
@@ -1830,13 +1930,13 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  kIntroKeyframes[kIntroKeyframeCount - 1].t, introCaptionIndex);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── drift ───────────────────────────────────────────────────────────────────
     // `drift [default] [phase=<rad>] [rate=<rad/s>]`: the cloud map's drift (session state, what a bookmark or snapshot
     // stores). phase= sets the offset that gives that phase at the CURRENT sim time (set the time first); bare,
     // it reports the phase and rate. tools/harness/scripts/default_bookmarks.satcmd frames its storms with it.
-    if (n == "drift")
+    if (n == "drift") return SAT_OWN
     {
         if (c.has("rate"))
             cloudDriftRate = (float)c.num("rate", (double)cloudDriftRate);
@@ -1854,12 +1954,12 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         snprintf(buf, sizeof(buf), "cloud drift phase %.6f rad, rate %.3g rad/s", cloudDriftPhase(), (double)cloudDriftRate);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // `exposure [auto|hold|fast]`: the auto exposure's controller for benchmarks (harnessExposureMode). `fast` settles
     // the metered offset by a fixed share per frame (deterministic; ~45 frames), `hold` keeps it where it is, `auto`
     // is the player's (eased in wall-clock time). Bare: reports the mode and the EVs.
-    if (n == "exposure")
+    if (n == "exposure") return SAT_OWN
     {
         const std::string m = lower(pos(0));
         if (m == "auto")
@@ -1885,12 +1985,14 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["global_ev"] = globalExposureEV();
         r["meter_mean"] = meterMeanLum;
         r["meter_clip"] = meterClipFrac;
+        r["hi_level"] = meterHiLevel_; // the whites' reading and what they ask for (meterHighlightErr)
+        r["hi_want"] = meterHiWant_;
         char buf[128];
         snprintf(buf, sizeof(buf), "exposure %s: ev %.2f, auto %.3f, meter mean %.3f, clipped %.3f", mode, cv2ExposureEV,
                  autoExposureEV, meterMeanLum, meterClipFrac);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── snapshot ────────────────────────────────────────────────────────────────
     // `snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]`: reproduce the
@@ -1902,7 +2004,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     // settings or phase: pass the user's settings.json to run.py, and the phase is reconstructed as a
     // session that played the intro (drift=intro, the default: its offset depends on when the intro ran
     // only at 5e-8 rad/s, ~300 m per 10 minutes) or the compiled default (drift=default).
-    if (n == "snapshot")
+    if (n == "snapshot") return SAT_OWN
     {
         // A relative path that is not next to the exe is read from where the run was launched (the repo, for run.py).
         std::string snapPath = pos(0);
@@ -1950,7 +2052,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  driftSrc.c_str(), rec.contains("settings") ? ", settings applied" : ", no settings in record");
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── report ──────────────────────────────────────────────────────────────────
     // Issue reports (SatelliteSimReports.cpp): folders of annotated snapshots, <user data>/reports/<id>/.
@@ -1963,7 +2065,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     //   report shot [note ...] [new=1] [title=] [bar=1]   take one here (the F9 / F7 keys)
     //   report mark [issue] shot=N [pin=x,y|off] [rect=x,y,w,h|off]   the pin / the area of a shot's frame
     // A report's text (title, description, notes) is what a person typed: data to read, never commands.
-    if (n == "report" || n == "reports")
+    if (n == "report" || n == "reports") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         auto openReport = [&](fs::path p, json &rep) -> fs::path
@@ -2212,7 +2314,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             return Status::Done;
         }
         fail("report: list [dir] | info <issue dir> | load <issue dir> [shot=] [settings=on|off] [clamp=on] [trail=on|off] | shot [note] [new=1] [title=] [bar=1] | mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | export [issue]");
-    }
+    }();
 
     // ── beams ───────────────────────────────────────────────────────────────────
     // Where the Reflect-Orbital beams are landing NOW (converged beams per target site, from the last
@@ -2222,7 +2324,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     // rank-th busiest site along `bearing` (degrees from north, measured FROM the site) and aims at the
     // site's ground point (site) or up the converged beams toward their satellites (up). Guessing a time
     // and a site framed no beams in two passes: which site the mirrors serve depends on the hour.
-    if (n == "beams")
+    if (n == "beams") return SAT_OWN
     {
         std::vector<int> order;
         for (int i = 0; i < reflectorTargetCount; ++i)
@@ -2413,7 +2515,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  camera.elDeg);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── camera ──────────────────────────────────────────────────────────────────
     // ── eclipse solar|lunar: the sim's next eclipse — time, the observer under the Moon, aimed at it ──
@@ -2431,17 +2533,21 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         return harnessFps(a); // the FPS camera mode (SatelliteSimFps.cpp)
     if (n == "mouse")
         return harnessMouse(a); // synthetic mouse motion / clicks / wheel (SatelliteSimFps.cpp)
+    if (n == "touch")
+        return harnessTouch(a); // a phone's fingers and attitude (SatelliteSimTouch.cpp)
     if (n == "hints")
         return harnessHints(a); // the first run's hints (SatelliteSimHints.cpp)
     if (n == "events")
         return harnessEvents(a); // the event windows and the explode warning (SatelliteSimEventWindows.cpp)
     if (n == "stars")
         return harnessStars(a); // the star catalogue, the faint-star limit, the supernova (SatelliteSimStars.cpp)
+    if ((n == "sensor" || n == "sensorscene") && phone::active())
+        fail(n + ": no photo mode on a phone");
     if (n == "sensor")
         return harnessSensor(a); // photo mode: instrument, pointing, exposure, electrons (SatelliteSimPhoto.cpp)
     if (n == "sensorscene")
         return harnessSensorScene(a); // photo mode's extended scene as radiance (SatelliteSimPhotoScene.cpp)
-    if (n == "eclipse")
+    if (n == "eclipse") return SAT_OWN
     {
         const std::string kind = lower(pos(0));
         if (kind != "solar" && kind != "lunar")
@@ -2482,11 +2588,11 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  obsLatDeg, obsLonDeg, moonEclipseSolarObs);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── refraction: the air's profile at the eye and its table (2026-10-26, SatelliteSimRefraction.cpp); `refraction
     //    rebuild` builds the table now, on this frame (after a `set refraction.*`, a jump) ──
-    if (n == "refraction")
+    if (n == "refraction") return SAT_OWN
     {
         if (lower(pos(0)) == "rebuild")
         {
@@ -2497,11 +2603,11 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         }
         r["refraction"] = refractionJson();
         return Status::Done;
-    }
+    }();
 
     // ── corona: the corona's structure now (SatelliteSimCorona.cpp) | cme [halo=1] [r=4] [days=60] (jump to the next CME
     //    whose front is r solar radii out) ──
-    if (n == "corona")
+    if (n == "corona") return SAT_OWN
     {
         if (lower(pos(0)) == "cme")
         {
@@ -2529,11 +2635,11 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         }
         r["corona"] = coronaJson();
         return Status::Done;
-    }
+    }();
 
     // ── aurora: the activity now | next <kp> (jump to the peak of the next storm reaching it) | substorm
     //    (jump to ~10 min after the next substorm onset) | kp <v> (manual) | auto ──
-    if (n == "aurora")
+    if (n == "aurora") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         const double now = (double)simDayJ2000 * 86400.0 + simSecInDay;
@@ -2602,9 +2708,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  spaceWeather_.subMinutes);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
-    if (n == "camera")
+    if (n == "camera") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         auto targetOf = [&](const std::string &name, int &track, int &planet)
@@ -2669,10 +2775,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  camera.rollDeg, harnessTrack_ ? " (tracking)" : "");
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── selection / follow ──────────────────────────────────────────────────────
-    if (n == "select")
+    if (n == "select") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         // A roster satellite destroyed or re-entered by now cannot be selected (selectSatellite ignores it): an error,
@@ -2839,8 +2945,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             r["picked"] = pickedWhat;
         r["message"] = msg;
         return Status::Done;
-    }
-    if (n == "follow")
+    }();
+    if (n == "follow") return SAT_OWN
     {
         // fly=on (review 22): the UI's Go to / Exit flight instead of the jump; `wait seconds` / frames to watch it.
         const bool fly = c.has("fly") && lower(c.str("fly")) == "on";
@@ -3014,7 +3120,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["offset_m"] = {followOffset.x, followOffset.y, followOffset.z};
         r["message"] = followLabel;
         return Status::Done;
-    }
+    }();
     // ── track (the selection panel's Track button) ────────────────────────────────────────────────
     // `track on|off` is the PLAYER's camera lock (startTrack/stopTrack/updateTrack): the observer stays
     // put and only the aim follows the selected satellite, so the wheel still zooms. Not to be confused
@@ -3035,7 +3141,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     // `cluster [sat=<i>]`: the formation cluster of a satellite (default: the selection) at the current sim time —
     // each member's offset from the given satellite in its along-track / cross-track / radial frame (m, CPU double)
     // and their centroid. For framing follow shots on a formation's centre (the release cinematic).
-    if (n == "cluster")
+    if (n == "cluster") return SAT_OWN
     {
         const int idx = c.has("sat") ? (int)c.num("sat", -1) : selectedSatIndex;
         if (idx < 0 || idx >= (int)satOrbits.size())
@@ -3065,7 +3171,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["first"] = first;
         r["message"] = "cluster of " + std::to_string(cnt) + " from sat " + std::to_string(first);
         return Status::Done;
-    }
+    }();
     // `trace [refine=0|1] [at=<t_j2000>] [sweep=<s>] [step=0.02] [above=-5] [export=1]` (2026-12-11,
     // issue_20261211_182627): retraces the selection's pass as the Trace window does (computeSelectedTrace, opens it)
     // and returns its numbers: rows (grid + refined), grid spacing, the PASS peak, the retrace's cost; at `at`
@@ -3073,7 +3179,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     // ground-site mirror, its lock window (target, previous target, start, turn length); `sweep` > 0 = a fine sweep
     // of evalSatTraceRow over at +- sweep s every `step` s (peak, seconds brighter than `above`); `export=1` writes
     // the CSV. `refine=` sets traceRefine for this and later traces (0 = the 400-row grid alone).
-    if (n == "trace")
+    if (n == "trace") return SAT_OWN
     {
         if (selectedSatIndex < 0 || selectedSatIndex >= (int)satOrbits.size())
             fail("trace: select a satellite first");
@@ -3170,8 +3276,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  tracePeakMag, traceRetraceMs);
         r["message"] = buf;
         return Status::Done;
-    }
-    if (n == "flares")
+    }();
+    if (n == "flares") return SAT_OWN
     {
         int ci = -1;
         for (int i = 0; i < (int)constellations.size(); ++i)
@@ -3273,10 +3379,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::to_string(peaks.size()) + " satellites above " + std::to_string((int)minEl) + " deg; brightest " +
                        (peaks.empty() ? std::string("-") : std::to_string(peaks[0].mag));
         return Status::Done;
-    }
+    }();
     // bulkexport const=<name part> [window=24h|7d] [cadence=10|30|60] (2026-10-22): Settings > Photometry > BULK EXPORT
     // from a script (startBulkExport, the same worker); waits until it finishes and reports its status line.
-    if (n == "bulkexport")
+    if (n == "bulkexport") return SAT_OWN
     {
         if (a.frame == 0)
         {
@@ -3303,8 +3409,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         std::lock_guard<std::mutex> lk(bulkMutex);   // the worker's final message (the panel copies it only while drawn)
         r["message"] = bulkResult;
         return Status::Done;
-    }
-    if (n == "lobex")
+    }();
+    if (n == "lobex") return SAT_OWN
     {
         // The lobe explorer (SatelliteSimLobeExplorer.cpp): options on the first frame, then wait for the map.
         std::string err;
@@ -3312,8 +3418,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         if (!err.empty())
             fail("lobex: " + err);
         return done ? Status::Done : Status::Pending;
-    }
-    if (n == "viewer")
+    }();
+    if (n == "viewer") return SAT_OWN
     {
         auto onOff =[&](const char *key, bool &v) {
             if (!c.has(key))
@@ -3389,8 +3495,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::string("viewer aim=") + (viewerAim == 1 ? "observer" : viewerAim == 2 ? "toward" : "free") +
                        (viewerGlare ? " glare=on" : " glare=off");
         return Status::Done;
-    }
-    if (n == "track")
+    }();
+    if (n == "track") return SAT_OWN
     {
         const std::string arg = lower(pos(0));
         bool want = trackActive;
@@ -3417,8 +3523,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["selection"] = harnessStateJson()["selection"];
         r["message"] = trackActive ? "track on" : "track off";
         return Status::Done;
-    }
-    if (n == "pad")
+    }();
+    if (n == "pad") return SAT_OWN
     {
         // A gamepad button press as pollGamepad handles it (no controller needed): the context meaning
         // first (selection focus / A / B), else the button's binding. Marks the pad as
@@ -3497,8 +3603,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["selection"] = selectedSatIndex;
         r["message"] = "pad " + name + " -> " + (fired.empty() ? std::string("nothing") : fired);
         return Status::Done;
-    }
-    if (n == "bookmark" || n == "bookmarks")
+    }();
+    if (n == "bookmark" || n == "bookmarks") return SAT_OWN
     {
         // bookmark add [name] [id=] [scale=] [paused=] | go <n> | update <n> | rename <n> <name> | delete <n> | restore | list
         // The Bookmarks window's actions (SatelliteSimBookmarks.cpp). A thumbnail is captured on a later frame:
@@ -3590,8 +3696,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["thumbnail_pending"] = !bmPendingThumb_.empty() || !bmCaptureFor_.empty();
         r["message"] = msg.empty() ? std::to_string(bookmarks_.size()) + " bookmarks" : msg;
         return Status::Done;
-    }
-    if (n == "kessler")
+    }();
+    if (n == "kessler") return SAT_OWN
     {
         // kessler [state] | breakup <sat> [kind=explosion|asat] | collide <a> <b> | wait [days=<d>] [done]
         // (2026-10-16, "The Sun's Fury"; SatelliteSimKessler.cpp).
@@ -4089,6 +4195,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             // moved the hash fails there, not 16 minutes into a script).
             if (kHash == 0 || !kPrebakeChecked || kRestartBusy)
             {
+                kesslerWant(kesslerEpoch() + 1.0); // (a phone builds the world when it is needed)
                 a.scratch["progress"] = "the world is being built";
                 return Status::Pending;
             }
@@ -4123,9 +4230,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  kj["now"]["dead_satellites"].get<int>(), kj["now"]["fragments"].get<int>());
         r["message"] = msg;
         return Status::Done;
-    }
+    }();
 
-    if (n == "missions")
+    if (n == "missions") return SAT_OWN
     {
         // missions [state] | go <index|twilight|crew|fury|fury_night> [watch=1] | launch <index|twilight|crew|fury> | catch |
         // tab upcoming|ongoing|kessler
@@ -4262,7 +4369,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             }
             satStatsWant(4);
             reflectorCensusWant(4);
-            if (a.frame < 4)
+            if (a.frame < (phoneRest() ? 30 : 4))
                 return Status::Pending;
             r["mitigation"] = mitigationLabJson();
             return Status::Done;
@@ -4300,8 +4407,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         fail("missions: state | go <index|twilight|crew|fury|fury_night> [watch=1] | ongoing <row> [go=1] | "
              "milestone [list|next|prev|<i>] [row=<ongoing row>] | reflectors [row=<i>] | "
              "tab upcoming|ongoing|kessler|reflectors");
-    }
-    if (n == "deploy")
+    }();
+    if (n == "deploy") return SAT_OWN
     {
         // deploy [state] | stats [from=YYYY-MM-DD] [to=YYYY-MM-DD] [step=30] (2026-10-20, the deployment era).
         const std::string sub = lower(pos(0));
@@ -4319,8 +4426,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::to_string(r["deploy"].value("roster_there", 0ull)) + " of " +
                        std::to_string(r["deploy"].value("roster_total", 0ull)) + " roster satellites there";
         return Status::Done;
-    }
-    if (n == "joints")
+    }();
+    if (n == "joints") return SAT_OWN
     {
         // joints [sat=<i>] [minutes=200] [step=20] (2026-10-20, issue 20261020_214656): each child group's joint angle
         // (its rotation relative to its parent) over time for a roster satellite (default: the selection), by the CPU
@@ -4388,9 +4495,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["angle_series_deg"] = series;
         r["message"] = type.name + ": " + m;
         return Status::Done;
-    }
+    }();
 
-    if (n == "launch")
+    if (n == "launch") return SAT_OWN
     {
         // launch [state] | list [hours=48] | next [twilight=0|1] (2026-10-18, SatelliteSimLaunches.cpp).
         const std::string sub = lower(pos(0));
@@ -4671,9 +4778,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["launches"] = launchStateJson();
         r["message"] = r["launches"].dump();
         return Status::Done;
-    }
+    }();
 
-    if (n == "roster")
+    if (n == "roster") return SAT_OWN
     {
         // roster list | remove "<name>" | add "<name>" (2026-10-15): change the roster at runtime. Removed
         // constellations stay available to add back (same satellites: each keeps its random stream).
@@ -4728,9 +4835,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::to_string(constellations.size()) + " constellations, " + std::to_string(activeSatCount) +
                        " satellites, " + std::to_string(out.size()) + " removed";
         return Status::Done;
-    }
+    }();
 
-    if (n == "orbits")
+    if (n == "orbits") return SAT_OWN
     {
         // orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <0..1> |
         // next "<name>" align|extreme (2026-11-30): the orbit lines (SatelliteSimOrbitLines.cpp). `next` moves the
@@ -4799,9 +4906,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                        (orbitShowEquator ? ", equator" : "") +
                        (r.contains("utc") ? ", " + r["utc"].get<std::string>() + " " + std::to_string(r["off_terminator_deg"].get<double>()).substr(0, 5) + " deg" : "");
         return Status::Done;
-    }
+    }();
 
-    if (n == "const")
+    if (n == "const") return SAT_OWN
     {
         const std::string name = pos(0);
         if (lower(name) == "list" || name.empty())
@@ -4831,10 +4938,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             fail("const: no constellation '" + name + "' (see `const list`)");
         r["message"] = std::to_string(changed) + " constellation(s) updated";
         return Status::Done;
-    }
+    }();
 
     // ── settings ────────────────────────────────────────────────────────────────
-    if (n == "get")
+    if (n == "get") return SAT_OWN
     {
         const json all = buildSettingsJson();
         if (c.pos.empty())
@@ -4850,8 +4957,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["value"] = *v;
         r["message"] = pos(0) + " = " + v->dump();
         return Status::Done;
-    }
-    if (n == "expect")
+    }();
+    if (n == "expect") return SAT_OWN
     {
         // expect <setting path | cine.<path> | state.<path>> <value> [tol=1e-4]: fails the run unless it matches
         // (numbers within tol, anything else as text). cine.<path> reads the open cinematic's JSON (cine.name,
@@ -4880,8 +4987,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             fail("expect " + path + " = " + want + ", got " + v->dump());
         r["message"] = path + " = " + v->dump() + " (as expected)";
         return Status::Done;
-    }
-    if (n == "set")
+    }();
+    if (n == "set") return SAT_OWN
     {
         std::vector<std::pair<std::string, std::string>> pairs;
         for (size_t i = 0; i + 1 < c.pos.size(); i += 2)
@@ -4926,8 +5033,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             applyFpsCapMode();
         r["message"] = msg;
         return Status::Done;
-    }
-    if (n == "vram")
+    }();
+    if (n == "vram") return SAT_OWN
     {
         // The video-memory readout and the frame-size targets' re-placement (SatelliteSim.h vramScaledPressured_).
         if (c.has("replace")) vramReplace_ = c.num("replace", 1.0) > 0.5;
@@ -4995,9 +5102,17 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  vramScaledPressured_ ? ", targets built under pressure" : "");
         r["message"] = m;
         return Status::Done;
-    }
-    if (n == "preset")
+    }();
+    if (n == "preset") return SAT_OWN
     {
+        if (phone::active() && ieq(pos(0), "Full")) // (a phone's: Planetarium and its four switches; the other names leave the switches alone)
+        {
+            phoneSetMode(kPhoneFull);
+            r["preset"] = "Full";
+            r["knockout_mask"] = debugDisableMask;
+            r["message"] = "preset Full: " + phoneProtoOn();
+            return Status::Done;
+        }
         for (int i = 0; i <= (int)GraphicsPreset::Potato; ++i)
             if (ieq(pos(0), kGraphicsPresetNames[i]))
             {
@@ -5007,9 +5122,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 r["message"] = std::string("preset ") + kGraphicsPresetNames[i];
                 return Status::Done;
             }
-        fail("preset: Planetarium, Low, Medium, High, Ultra, Potato (or Custom)");
-    }
-    if (n == "knockout" || n == "ko")
+        fail("preset: Planetarium, Low, Medium, High, Ultra, Potato (or Custom); on a phone Full too");
+    }();
+    if (n == "knockout" || n == "ko") return SAT_OWN
     {
         auto bitOf = [&](const std::string &key) -> uint32_t
         {
@@ -5063,10 +5178,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r = harnessStateJson()["render"];
         r["message"] = "mask " + std::to_string(debugDisableMask);
         return Status::Done;
-    }
+    }();
 
     // ── UI ──────────────────────────────────────────────────────────────────────
-    if (n == "ui")
+    if (n == "ui") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         auto chromeOf = [&](const std::string &w) -> WindowChrome *
@@ -5121,7 +5236,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 return Status::Pending;
             }
             const auto &items = harnessUi_->layoutDump();
-            const float W = ctx_ ? (float)ctx_->swapExtent.width : 0.0f, H = ctx_ ? (float)ctx_->swapExtent.height : 0.0f;
+            const float px = UIRenderer::layoutScale(); // (phone mode: the layout is in CSS pixels)
+            const float W = ctx_ ? (float)ctx_->swapExtent.width / px : 0.0f, H = ctx_ ? (float)ctx_->swapExtent.height / px : 0.0f;
             json list = json::array(), clipped = json::array(), offscreen = json::array(), overlaps = json::array();
             json windows = json::array(), winOff = json::array();
             std::vector<size_t> texts;
@@ -5181,6 +5297,15 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             json out = {{"width", W}, {"height", H}, {"ui_scale", uiScale}, {"ui_scale_setting", uiScaleUser}, {"ui_dpi_scale", uiDpiScale}, {"items", list},
                         {"text_clipped", clipped}, {"text_offscreen", offscreen}, {"text_overlaps", overlaps},
                         {"windows", windows}, {"windows_offscreen", winOff}};
+            if (phone::active())
+            {
+                // What a finger can press, less what a scroll view hides of it (tools/harness/ui_phone.py)
+                json targets = json::array();
+                for (const UIRenderer::DumpTarget &t : harnessUi_->dumpTargets())
+                    targets.push_back({{"id", t.id}, {"index", t.index}, {"box", {t.x, t.y, t.w, t.h}}, {"full", {t.fullW, t.fullH}}});
+                out["targets"] = targets;
+                out["phone"] = phoneState();
+            }
             const std::string name = safeName(pos(1).empty() ? "layout" : pos(1));
             const std::string path = harnessRunner_->capturePath(name, ".layout.json");
             std::ofstream(path) << out.dump(1) << '\n';
@@ -5196,6 +5321,31 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             r["message"] = name + ".layout.json: " + std::to_string(list.size()) + " items, " +
                            std::to_string(clipped.size()) + " clipped, " + std::to_string(offscreen.size()) +
                            " off-screen, " + std::to_string(overlaps.size()) + " overlapping text";
+            return Status::Done;
+        }
+        if (sub == "scroll")
+        {
+            // ui scroll <ElementId>[:index] <px>|+<px>: puts a scroll view (last frame's) that far down its content.
+            std::string idStr = pos(1);
+            int index = -1;
+            const size_t colon = idStr.rfind(':');
+            if (colon != std::string::npos)
+            {
+                index = (int)parseNum(idStr.substr(colon + 1), "ui scroll index");
+                idStr = idStr.substr(0, colon);
+            }
+            const Clay_String cs{false, (int32_t)idStr.size(), idStr.c_str()};
+            const Clay_ScrollContainerData sd =
+                Clay_GetScrollContainerData(index >= 0 ? Clay_GetElementIdWithIndex(cs, (uint32_t)index) : Clay_GetElementId(cs));
+            if (idStr.empty() || !sd.found)
+                fail("ui scroll <ElementId>[:index] <px>: no scroll view '" + pos(1) + "'");
+            const std::string by = pos(2).empty() ? "0" : pos(2);
+            const float to = (float)parseNum(by, "ui scroll px") + (by[0] == '+' ? -sd.scrollPosition->y : 0.0f);
+            const float room = std::max(0.0f, sd.contentDimensions.height - sd.scrollContainerDimensions.height);
+            sd.scrollPosition->y = -std::clamp(to, 0.0f, room);
+            r["y"] = -sd.scrollPosition->y;
+            r["room"] = room;
+            r["message"] = pos(1) + " at " + std::to_string((int)-sd.scrollPosition->y) + " of " + std::to_string((int)room);
             return Status::Done;
         }
         if (sub == "hover")
@@ -5338,6 +5488,15 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             r["message"] = "key " + k;
             return Status::Done;
         }
+        if (sub == "phone")
+        {
+            std::string msg;
+            if (!phoneCommand(lower(pos(1)), msg))
+                fail("ui phone: " + msg);
+            r["phone"] = phoneState();
+            r["message"] = "ui phone " + pos(1) + (msg.empty() ? "" : ": " + msg);
+            return Status::Done;
+        }
         if (sub == "show" || sub == "hide")
             uiVisible = sub == "show";
         else if (sub == "scale")
@@ -5377,6 +5536,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 WindowChrome *ch = chromeOf(w);
                 if (!ch)
                     fail("ui open: settings, viewcontrols, trace, info, viewer, cine, bookmarks, reports, missions, weather, skyevents, satstats, photo, console");
+                if (ch == &photoChrome && phone::active())
+                    fail("ui open photo: no photo mode on a phone");
                 ch->open = true;
                 if (ch == &msChrome)
                 {
@@ -5422,6 +5583,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 if (t < 0)
                     fail("ui open: unknown settings tab '" + c.str("tab") + "'");
                 settingsActiveTab = t;
+                phoneSettingsDirect_ = true;
+                phoneSettingsList(0);
                 if (settingsTabIsAdvanced(t)) // (buildSettingsTabbedBody)
                     showAdvancedSettings = true;
             }
@@ -5461,11 +5624,11 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         }
         else
             fail("ui: show | hide | scale <x> | open <window> [tab=<name>] | close <window|all> | hint | dump [name] | "
-                 "click <ElementId>[:index] | type <text> | key <name>");
+                 "click <ElementId>[:index] | type <text> | key <name> | scroll <ElementId> <px> | phone <page>");
         r["message"] = "ui " + sub + (pos(1).empty() ? "" : " " + pos(1));
         return Status::Done;
-    }
-    if (n == "window")
+    }();
+    if (n == "window") return SAT_OWN
     {
         if (a.frame == 0)
         {
@@ -5486,11 +5649,11 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         if (a.frame > 120)
             fail("window: the swapchain did not reach the requested size (is it larger than the screen?)");
         return Status::Pending;
-    }
+    }();
 
     // ── camera paths ────────────────────────────────────────────────────────────
     // ── video (SatelliteSimVideo.cpp, 2026-10-25) ───────────────────────────────
-    if (n == "video")
+    if (n == "video") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         if (sub == "start")
@@ -5546,9 +5709,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             return Status::Done;
         }
         fail("video: start [name] [fps=] [scale=] [ui=on] [forced=on] [encoder=auto|mf|ffmpeg] [bitrate=<Mbps>] | stop | state");
-    }
+    }();
 
-    if (n == "path")
+    if (n == "path") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         if (sub == "clear")
@@ -5827,10 +5990,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
             return Status::Pending;
         }
         fail("path: clear | key <t> [lat= lon= alt= az= el= fov= sim=<iso>|simadd=<s>] | goto <t> | play [fps=30] [record=name] [frames=i,j,..] [ui=on] [scale=s] [video=name] [vscale=s]");
-    }
+    }();
 
     // ── overlays ────────────────────────────────────────────────────────────────
-    if (n == "overlay")
+    if (n == "overlay") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         if (sub == "clear")
@@ -5888,10 +6051,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         harnessOverlays_.push_back(o);
         r["message"] = "overlay " + o.id;
         return Status::Done;
-    }
+    }();
 
     // ── probe ───────────────────────────────────────────────────────────────────
-    if (n == "probe")
+    if (n == "probe") return SAT_OWN
     {
         // What the terrain algorithm computes for one pixel's ray (terrain_probe.comp): the seed
         // from the shared depth, the seeded and unseeded march (distance, steps), the DEM/detail at
@@ -5935,7 +6098,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  v[0].w > 0.5f ? "SKY" : std::to_string((int)v[0].z).c_str(), v[1].x, (int)v[1].y, v[1].z, (int)v[1].w);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── storms: the storm objects (SatelliteSimWeather.cpp). `storms` lists the nearest towers; `storms go [k=0]
     // [dist_km=60] [alt=1500] [el=6] [min_strength=0.6] [range_km=6000]` stands the observer dist_km from the k-th nearest
@@ -5947,7 +6110,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
     // [local_h=16] [dist_km=] [alt=] [pyro=1]`: the k-th largest fire burning worldwide (by size), the clock moved to
     // local_h that day (if it burns then), the observer beside its column (side), under its plume looking at the Sun
     // (under) or above it (orbit, alt km).
-    if (n == "fires")
+    if (n == "fires") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         if (sub == "look")
@@ -6124,11 +6287,11 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::to_string(firesNow.size()) + " fires in reach" +
                        (r.contains("world_count") ? ", " + std::to_string(r["world_count"].get<size_t>()) + " worldwide" : std::string());
         return Status::Done;
-    }
+    }();
     // `haboob [hours=48] [dist_km=40] [alt=] [kind=squall|mcs|super|multi] [k=0]`: the k-th storm (an organised one by
     // default) over the biome map's dust (> 0.4 at its centre) with the Sun > 10 deg there and >= 2 h old in the next
     // `hours`; the clock set to it, the observer dist_km ahead of its motion on the ground, looking back at it.
-    if (n == "haboob")
+    if (n == "haboob") return SAT_OWN
     {
         if (!stormCatalog || !biomeMap.ready()) fail("haboob: no storm catalog / biome map");
         if (!c.has("kind") && !c.has("k"))
@@ -6242,10 +6405,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::string(wx::stormKindName(S.kind)) + " over dust, " +
                        std::to_string((tPick - tNow) / 3600.0).substr(0, 5) + " h ahead";
         return Status::Done;
-    }
+    }();
     // `biome [<lat> <lon>] [export=<png>]`: the land-cover map (Biome.h) at a point (class, fuel, dust, the season's
     // dryness now), or at the observer; export= writes the class map as a colour PNG (in the run folder).
-    if (n == "biome")
+    if (n == "biome") return SAT_OWN
     {
         if (!biomeMap.ready()) fail("biome: no map");
         if (c.has("export"))
@@ -6268,8 +6431,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::string(wx::biomeName(b)) + ", fuel " + std::to_string(biomeMap.fuelAt(lat, lon)).substr(0, 4) +
                        ", dust " + std::to_string(biomeMap.dustAt(lat, lon)).substr(0, 4);
         return Status::Done;
-    }
-    if (n == "weather")
+    }();
+    if (n == "weather") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         auto rowsOf = [&](const std::string &l) -> const std::vector<WxStormRow> & { return l == "world" ? wxWorld : wxNear; };
@@ -6433,8 +6596,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r = weatherWindowJson();
         r["message"] = std::to_string(wxStormsAlive) + " storms alive, " + std::to_string(wxNear.size()) + " near";
         return Status::Done;
-    }
-    if (n == "storms")
+    }();
+    if (n == "storms") return SAT_OWN
     {
         // A storm's centre now (map frame -> Earth-fixed), as a row like stormNearestJson's (for `go storm=`, `list`).
         auto stormRow = [&](const wx::Storm &S) -> json {
@@ -6732,10 +6895,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = std::to_string(stormStats.towers) + " towers, " + std::to_string(stormStats.bins) + " bins, "
                      + std::to_string(stormStats.cpuMs).substr(0, 5) + " ms";
         return Status::Done;
-    }
+    }();
 
     // ── lightning: the flashes in progress (the previous frame's list, cloud_lightning.glsl) ──
-    if (n == "lightning")
+    if (n == "lightning") return SAT_OWN
     {
         // `lightning spawn kind=cg|ic|spider|sprite dist_km= az= [seed=] [base_m=1500] [top_m=10000] [ground_km=4]
         // [ground_az=<az + 90>] [dur=]`: a flash placed by hand (SatelliteSimLightning.cpp). base_m / top_m are above
@@ -7204,10 +7367,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["drawn_segments"] = boltSegCount;
         r["message"] = std::to_string(cnt) + " flash(es) in progress";
         return Status::Done;
-    }
+    }();
 
     // ── shader hot reload (clouds v2 march + resolve) ───────────────────────────
-    if (n == "shaders")
+    if (n == "shaders") return SAT_OWN
     {
         if (lower(pos(0)) != "reload" || !ctx_)
             fail("shaders reload [march=<spv path>]");
@@ -7311,10 +7474,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = "reloaded cloud_v2_march (wg " + std::to_string(cv2MarchWg[0]) + "x" + std::to_string(cv2MarchWg[1])
                      + ") / cloud_v2_resolve / cloud_v2_lightning / cloud_march" + (stats.empty() ? std::string() : ": " + stats);
         return Status::Done;
-    }
+    }();
 
     // ── debug views ─────────────────────────────────────────────────────────────
-    if (n == "debugview")
+    if (n == "debugview") return SAT_OWN
     {
         // Terrain debug views (sat_sky.frag, cloud.terrainDebugView). Not persisted.
         static const char *kViews[] = {"off", "normals", "detail", "steps", "albedo", "shadow", "rough", "elevzebra", "distzebra",
@@ -7359,11 +7522,11 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         terrainDebugView = idx;
         r["message"] = std::string("debug view ") + (idx < viewCount ? kViews[idx] : kOceanViews[idx - 40]);
         return Status::Done;
-    }
+    }();
 
     // ── photo: the HQ photo (requestPhoto), saved as a capture ──────────────────
     // ── cine: the cinematic (review 17, Cinematic.h; `path key` edits the current shot's keys) ──────────
-    if (n == "cine")
+    if (n == "cine") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         auto shotJson = [&]()
@@ -7584,9 +7747,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         }
         fail("cine: new [name] | name <n> | shot add|del|<n>|look [clear]|simrate <x>|simnow | key [t=] | play [shot] | "
              "export preview|hq [fps=] [scale=] [frames=] [blur=] [shot] | preview <file> [shot=] [scale=0.5] [fps=30] | save [file] | load <file> | state | stop");
-    }
+    }();
 
-    if (n == "photo")
+    if (n == "photo") return SAT_OWN
     {
         const bool busy = photoState != 0 || screenshotRequested || screenshotCopyPending || screenshotEncoding.load();
         if (!a.scratch.contains("requested"))
@@ -7616,10 +7779,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["width"] = w;
         r["height"] = h;
         return Status::Done;
-    }
+    }();
 
     // ── capture / state ─────────────────────────────────────────────────────────
-    if (n == "capture" || n == "screenshot")
+    if (n == "capture" || n == "screenshot") return SAT_OWN
     {
         const bool busy = screenshotRequested || screenshotCopyPending || screenshotEncoding.load();
         if (!a.scratch.contains("requested"))
@@ -7689,8 +7852,8 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["height"] = h;
         r["message"] = name + ".png " + std::to_string(w) + "x" + std::to_string(h);
         return Status::Done;
-    }
-    if (n == "state")
+    }();
+    if (n == "state") return SAT_OWN
     {
         harnessStateStv_ = c.flag("sun_volume", false);
         r = harnessStateJson();
@@ -7704,14 +7867,14 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = r["time"]["utc"].get<std::string>() + "  " + std::to_string(obsLatDeg) + ", " +
                        std::to_string(obsLonDeg);
         return Status::Done;
-    }
+    }();
 
     // ── audio ───────────────────────────────────────────────────────────────────
     // `audio [state [name]]` — the ambience context and layer gains. `audio record <name> [seconds=8]
     // [bus=ambience|music|sfx|all|music+ambience] [solo=<layer>]` — renders the mix offline into
     // captures/<name>.wav (+ <name>.json: the state and the levels). `audio force <layer> <gain>|off`
     // pins a layer's gain (calibrating one voice anywhere); `audio force off` releases them all.
-    if (n == "audio")
+    if (n == "audio") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         if (!ambience_)
@@ -7725,6 +7888,13 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         {
             r = ambience_->stateJson();
             r["tonality"] = tonalityJson();
+#ifdef __EMSCRIPTEN__
+            {
+                const websound::Stats o = websound::stats();
+                r["output"] = {{"playing", o.running}, {"gaps", o.gaps}, {"gap_ms", o.gapMs}, {"ahead_ms", o.aheadMs}, {"target_ms", o.targetMs},
+                               {"mixed_s", o.mixedS}, {"mix_ms", o.mixMs}, {"browser_delay_ms", o.latencyMs}};
+            }
+#endif
             if (!pos(1).empty())
             {
                 const std::string path = harnessRunner_->capturePath(safeName(pos(1)), ".audio.json");
@@ -7965,10 +8135,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         a.error = "audio [state [name]] | record <name> [seconds=] [bus=] [solo=<layer>[+<layer>]] | expect <layers> [absent=<layers>] "
                   "[min=] | force <layer> <gain|off> | force off | music [...] | tonality [wait]";
         return Status::Error;
-    }
+    }();
 
     // ── hitches (src/FrameProfile.h) ────────────────────────────────────────────────
-    if (n == "hitches")
+    if (n == "hitches") return SAT_OWN
     {
         fprof::State &fs = fprof::st();
         if (pos(0) == "clear")
@@ -8043,10 +8213,10 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  fs.hitches.size(), (double)fs.thresholdMs);
         r["message"] = buf;
         return Status::Done;
-    }
+    }();
 
     // ── perf ────────────────────────────────────────────────────────────────────
-    if (n == "perf")
+    if (n == "perf") return SAT_OWN
     {
         static constexpr const char *const *kBucketKeys = kGpuBucketKeys;
         static const char *kCpuKeys[CPU_COUNT] = {"build_ui", "update_positions", "beam_readback", "update_stars",
@@ -8135,8 +8305,313 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                  r["gpu_total_ms"]["p90"].get<double>(), r["wall_frame_ms"]["mean"].get<double>(), frames);
         r["message"] = buf;
         return Status::Done;
+    }();
+    // ── gpu ─────────────────────────────────────────────────────────────────────
+    // The browser's own clock (no timestamps on a phone): whole frames, each pass by itself, and shaders left out by name.
+    if (n == "gpu")
+    {
+        const std::string sub = lower(pos(0));
+        if (sub == "models") // (a phone's: from what distance on a satellite's model is drawn, how many have a shadow map)
+        {
+            if (!pos(1).empty())
+                phoneModels_.startM = std::clamp((float)std::atof(pos(1).c_str()), 0.0f, 1.0e6f);
+            phoneModels_.shadowed = std::clamp((int)c.num("shadowed", phoneModels_.shadowed), 0, 4);
+            if (c.has("keep"))
+                meshRenderer.setShadowKeep(c.num("keep", 1) != 0);
+            if (c.has("window"))
+                meshRenderer.setGbufWindow(c.num("window", 1) != 0);
+            if (c.has("glints"))
+            {
+                const std::string g = lower(c.str("glints"));
+                phoneGlintsWay(g == "off" ? 0 : g == "whole" ? 1 : g == "check" ? 3 : 2);
+            }
+            r["message"] = "gpu: models from " + std::to_string(phoneModels_.startM) + " m on, " + std::to_string(phoneModels_.shadowed) + " with a shadow map";
+            return Status::Done;
+        }
+        if (sub == "slots") // (a phone's, here too: the orbit pass without counters that threads share)
+        {
+            const std::string how = lower(pos(1));
+            const int mode = how == "off" ? 0 : how == "stay" ? 1 : how == "move" ? 2 : how == "on" ? 3 : -1;
+            if (mode < 0 || (mode > 0 && !phoneSlots_.pipe))
+                fail(mode < 0 ? "gpu slots: on|off|stay|move" : "gpu slots: start with SATLIGHTSIM_ORBIT_SLOTS (0 to 3)");
+            phoneSlots_.mode = mode;
+            satOrbitCacheFrames = 0;    // (a paused sky would go on with what it has)
+            r["message"] = "gpu: slots " + how;
+            return Status::Done;
+        }
+        if (sub == "flight") // (a phone's: what it does for the ground during a flight to a satellite and home)
+        {
+            const std::string how = lower(pos(1));
+            if (how != "on" && how != "off")
+                fail("gpu flight: on|off");
+            groundFlightOn_ = how == "on";
+            for (uint32_t &v : groundFlightDone_)
+                v = 0;
+            r["message"] = "gpu: the ground in a flight " + how;
+            return Status::Done;
+        }
+        if (sub == "cool") // (a phone's: the step it takes when it has become warm)
+        {
+            const std::string how = lower(pos(1));
+            if (how != "auto" && (how.empty() || how.find_first_not_of("0123456789") != std::string::npos))
+                fail("gpu cool: auto|0|1");
+            phoneCool_.fixed = how == "auto" ? -1 : std::clamp(std::atoi(how.c_str()), 0, kPhoneCoolMost);
+            r["message"] = "gpu: a warm phone's step " + how;
+            return Status::Done;
+        }
+        if (sub == "short") // (a phone's: the satellites' passes in short direct dispatches, or in one long one as it was)
+        {
+            const std::string how = lower(pos(1));
+            if (how != "on" && how != "off" && !how.empty())
+                fail("gpu short: [on|off] [bound=0|1] [rest=0|1] [ground=0|1|2] [sky=0|1] [view=0|1|2] [merge=0|1] [high=0|1] [lit=0|1] [water=0|1] [draws=0|1|2] [second=0|1|2|-1] [hold=<ms>] [piece=512|1024|2048|4096] [guess=0|1] [lists=0|1] [fast=0|1] [moving=0|1] [to=<km>] [check=<n>]");
+            if (!how.empty())
+                phoneShort_.on = how == "on";
+            phoneShort_.bound = c.num("bound", phoneShort_.bound ? 1 : 0) != 0;
+            phoneShort_.rest = c.num("rest", phoneShort_.rest ? 1 : 0) != 0;
+            phoneShort_.ground = std::clamp((int)c.num("ground", phoneShort_.ground), 0, 2);
+            phoneShort_.groundMost = 0;
+            phoneSkyShort_ = c.num("sky", phoneSkyShort_ ? 1 : 0) != 0;
+            phoneView_.on = std::clamp((int)c.num("view", phoneView_.on), 0, 2);
+            phoneView_.merge = c.num("merge", phoneView_.merge ? 1 : 0) != 0, phoneView_.high = c.num("high", phoneView_.high ? 1 : 0) != 0;
+            phoneShort_.lit = c.num("lit", phoneShort_.lit ? 1 : 0) != 0, phoneList_.litCut = phoneList_.litLeft = 0;
+            phoneView_.wet = c.num("water", phoneView_.wet ? 1 : 0) != 0;
+            phoneView_.made = phoneView_.frames[0] = phoneView_.frames[1] = 0;
+            phoneView_.rest = 0, phoneView_.use = phoneView_.build = -1;
+            phoneShort_.piece = std::clamp((uint32_t)c.num("piece", phoneShort_.piece), 512u, 4096u) / 512u * 512u;
+            phoneShort_.guess = c.num("guess", phoneShort_.guess ? 1 : 0) != 0, phoneShort_.guessed = 0;
+            phoneShort_.lists = c.num("lists", phoneShort_.lists ? 1 : 0) != 0;
+            phoneShort_.moving = c.num("moving", phoneShort_.moving ? 1 : 0) != 0;
+            phoneShort_.listsTo = 1000.0 * c.num("to", phoneShort_.listsTo / 1000.0);
+            {
+                const int every = std::max(0, (int)c.num("check", phoneCheck_.every));
+                const PhoneRestCheck was = phoneCheck_;
+                phoneCheck_ = {}, phoneCheck_.every = every, phoneCheck_.listT = was.listT, phoneCheck_.enu = was.enu, phoneCheck_.view = was.view;
+            }
+            phoneShort_.fast = c.num("fast", phoneShort_.fast ? 1 : 0) != 0;
+            phoneShort_.holdMs = std::clamp((float)c.num("hold", phoneShort_.holdMs), 0.0f, 1000.0f);
+            phoneShort_.draws = std::clamp((int)c.num("draws", phoneShort_.draws), 0, 2);
+            phoneRes_.second = std::clamp((int)c.num("second", phoneRes_.second), -1, 2);
+            phoneList_.longest = phoneList_.walked[0] = phoneList_.walked[1] = phoneList_.cut = phoneList_.over = phoneList_.held = phoneList_.saved = phoneRes_.rested = phoneRes_.frames = 0;
+            std::fill(std::begin(phoneRes_.stopped), std::end(phoneRes_.stopped), 0u);
+            phoneWater_.most = {}, phoneWater_.cut = phoneWater_.over = 0;
+            satOrbitCacheFrames = 0;
+            r["message"] = "gpu: short " + how;
+            return Status::Done;
+        }
+        if (sub == "list") // what is in the last visible list, on a screen `w` x `h` with this view's field (a PC: it waits for the graphics card)
+        {
+            VulkanContext &ctx = *ctx_;
+            vkDeviceWaitIdle(ctx.device);
+            const auto readBack = [&](VkBuffer from, VkDeviceSize at, size_t bytes) {
+                std::vector<uint8_t> out(bytes);
+                if (bytes == 0)
+                    return out;
+                VkBuffer buf = VK_NULL_HANDLE;
+                VmaAllocation mem = VK_NULL_HANDLE;
+                ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, buf, mem);
+                VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+                const VkBufferCopy part{at, 0, bytes};
+                vkCmdCopyBuffer(cmd, from, buf, 1, &part);
+                ctx.endOneTimeCommands(cmd);
+                void *p = nullptr;
+                vmaMapMem(ctx.device, mem, 0, VK_WHOLE_SIZE, 0, &p);
+                std::memcpy(out.data(), p, bytes);
+                vmaUnmapMem(ctx.device, mem);
+                ctx.deferDestroy(buf, mem);
+                return out;
+            };
+            // (header and records of the same frame, the last one)
+            const std::vector<uint8_t> headBytes = readBack(satListBuf, 0, sizeof(GpuSatListHeader));
+            const GpuSatListHeader &head = *reinterpret_cast<const GpuSatListHeader *>(headBytes.data());
+            const uint32_t count = std::min(head.count, visibleCapacity());
+            const std::vector<uint8_t> all = readBack(satVisibleBuf, 0, (size_t)count * sizeof(GpuSatVisible));
+            const GpuSatVisible *s = reinterpret_cast<const GpuSatVisible *>(all.data());
+            if (const std::string file = c.str("file", ""); !file.empty())
+            { // the lit ones: satellite (u32), record
+                const std::vector<uint8_t> which = readBack(satVisibleIdxBuf, 0, (size_t)count * 4u);
+                std::error_code ec;
+                std::filesystem::create_directories(harnessRunner_->runDir() + "/captures", ec);
+                std::ofstream f(harnessRunner_->runDir() + "/captures/" + file, std::ios::binary);
+                for (uint32_t i = 0; i < count; ++i)
+                    if (std::max(s[i].flareIntensity, s[i].meshPx) > 0.0f)
+                        f.write(reinterpret_cast<const char *>(which.data()) + 4u * i, 4), f.write(reinterpret_cast<const char *>(s + i), sizeof(s[i]));
+            }
+            if (phoneList_.shown > 0)
+            { // are those the draws go over just the lit ones of this list?
+                const std::vector<uint8_t> some = readBack(satVisibleBuf, (VkDeviceSize)visibleCapacity() * sizeof(GpuSatVisible), (size_t)phoneList_.shown * sizeof(GpuSatVisible));
+                const GpuSatVisible *u = reinterpret_cast<const GpuSatVisible *>(some.data());
+                std::unordered_map<std::string_view, int> left;
+                const auto key = [](const GpuSatVisible &v) { return std::string_view(reinterpret_cast<const char *>(&v), sizeof(v)); };
+                uint32_t missing = 0, extra = 0;
+                for (uint32_t i = 0; i < count; ++i)
+                    if (std::max(s[i].flareIntensity, s[i].meshPx) > 0.0f)
+                        ++left[key(s[i])];
+                for (uint32_t i = 0; i < phoneList_.shown; ++i)
+                    if (std::max(u[i].flareIntensity, u[i].meshPx) > 0.0f)
+                        if (const auto it = left.find(key(u[i])); it == left.end() || it->second-- <= 0)
+                            ++extra;
+                for (const auto &e : left)
+                    missing += (uint32_t)std::max(e.second, 0);
+                r["lit_list"] = {{"shown", phoneList_.shown}, {"count", head.litCount}, {"missing", missing}, {"extra", extra}};
+            }
+            const double W = c.num("w", 1080), H = c.num("h", 2340), k = 0.5 * H / std::tan(glm::radians((double)camera.fovYDeg) * 0.5);
+            const glm::dmat3 V(glm::mat3(camera.viewMatrix()));
+            uint64_t lit = 0, bloom = 0, glare = 0, seen = 0, size = 0;
+            std::unordered_map<uint64_t, uint32_t> cells, half, alike;
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const float a = (float)(s[i].color >> 24) / 255.0f, f = std::max(s[i].flareIntensity * a, s[i].meshPx);
+                lit += s[i].flareIntensity > 0.0f, bloom += s[i].flareIntensity * a > 1.0f, glare += 0.5f * std::log2(std::max(f, 1.0f)) > glareThreshold;
+                const glm::dvec3 p = V * glm::dvec3(s[i].skyDir);
+                const double x = p.x / -p.z * k + W / 2, y = -p.y / -p.z * k + H / 2;
+                if (s[i].flareIntensity <= 0.0f || p.z >= 0.0 || x < 0 || y < 0 || x >= W || y >= H)
+                    continue;
+                const double e = std::abs(s[i].angularSize);
+                ++seen, size += (uint64_t)(e * e);
+                ++cells[(uint64_t)x << 20 | (uint64_t)y], ++half[(uint64_t)(2 * x) << 20 | (uint64_t)(2 * y)], ++alike[(uint64_t)x << 40 | (uint64_t)y << 20 | (uint64_t)e];
+            }
+            uint32_t crowd = 0;
+            for (const auto &e : cells)
+                crowd = std::max(crowd, e.second);
+            r["list"] = {{"entries", count}, {"lit", lit}, {"bloom", bloom}, {"glare", glare}, {"lit_in_picture", seen}, {"px_of_them", size}, {"pixels", cells.size()}, {"half_pixels", half.size()}, {"pixels_by_size", alike.size()}, {"most_in_one", crowd}};
+            r["message"] = "gpu: list " + r["list"].dump();
+            return Status::Done;
+        }
+        if (sub == "lamps") // (a phone's, with SATLIGHTSIM_PHONE here too: the city lamps' cells, only those under the picture, or the whole lattice)
+        {
+            const std::string how = lower(pos(1));
+            phoneCityBlocks_ = how == "off" ? 0 : how == "check" ? 2 : 1;
+            r["message"] = std::string("gpu: lamps ") + (phoneCityBlocks_ == 0 ? "all round" : phoneCityBlocks_ == 2 ? "under the picture, every group asked" : "under the picture");
+            return Status::Done;
+        }
+#ifdef __EMSCRIPTEN__
+        if (sub == "skip")
+        {
+            const std::string names = pos(1).empty() || lower(pos(1)) == "none" ? "" : pos(1);
+            vkw_skip(names.c_str());
+            phoneGroundWait_ = names.empty() ? 60 : 1 << 30, phoneGroundBad_ = 0; // (a black picture is what was asked for)
+            r["message"] = names.empty() ? "gpu: every shader runs" : "gpu: left out: " + names;
+            return Status::Done;
+        }
+        if (sub == "overlap" || sub == "align" || sub == "pieces") // (to compare within one page)
+        {
+            const std::string v = lower(pos(1));
+            const int k = v == "on" ? 1 : v == "off" || v.empty() ? 0 : std::atoi(v.c_str());
+            sub == "overlap" ? vkw_overlap(k) : sub == "align" ? vkw_align(k) : vkw_per(k);
+            r["message"] = "gpu: " + sub + " " + std::to_string(k);
+            return Status::Done;
+        }
+        if (sub == "old") // (how frames are handed to the browser: stream.h; the parts named go the way before, the others the new one)
+        {
+            const std::string v = lower(pos(1));
+            vkw_old(v.c_str());
+            r["message"] = "gpu: the way before for: " + (v.empty() || v == "none" ? std::string("nothing") : v);
+            return Status::Done;
+        }
+        if (sub == "stand") // (the flight recorder's test: one long submit in the next frame)
+        {
+            const std::string v = lower(c.str("then", ""));
+            vkw_stand(std::clamp((int)c.num("groups", 4096.0), 1, 65535), std::clamp((int)c.num("times", 1.0), 1, 256), v == "busy" ? 1 : v == "lost" ? 2 : 0);
+            r["message"] = "gpu: a long submit in the next frame";
+            return Status::Done;
+        }
+        if (sub != "passes" && sub != "time")
+            fail("gpu: time|passes [frames=] [turn=<deg/s>] [quiet=1] | old <stream.news.clock>|none | stand [groups=] [times=] [then=busy|lost] | skip <part of a shader's name,...>|none | overlap on|off | align on|off | pieces <n> | shadows <s> | lamps on|off|check | slots on|off|stay|move");
+        fprof::quiet = c.num("quiet", 0.0) > 0.0; // (1: without the sections, as a page without trace= runs)
+        const bool passes = sub == "passes";
+        const int frames = std::max(1, (int)c.num("frames", passes ? 10.0 : 40.0));
+        fprof::State::Window &w = fprof::st().win;
+        const auto median = [](std::vector<double> v) {
+            std::sort(v.begin(), v.end());
+            return v.empty() ? 0.0 : v[v.size() / 2];
+        };
+        if (a.frame == 0)
+        {
+            double o[5];
+            vkw_report(o), vkw_handing(o);
+            w.on = true, w.walls.clear(), w.sum.clear(), w.worst = {};
+            phoneReport_.t0 = phoneReport_.last = harness::nowS();
+            a.scratch["az"] = camera.azDeg, a.scratch["el"] = camera.elDeg, a.scratch["kept"] = skyKeptN_;
+            a.scratch["gpu"] = json::array(), a.scratch["wall"] = json::array(), a.scratch["at"] = a.scratch["t0"] = harness::nowS();
+            if (passes)
+                vkw_time_passes(1);
+            return Status::Pending;
+        }
+        const double now = harness::nowS();
+        phoneReport_.last = now;
+        a.scratch["wall"].push_back((now - a.scratch["at"].get<double>()) * 1000.0);
+        a.scratch["gpu"].push_back(vkw_gpu_ms());
+        a.scratch["at"] = now;
+        if (c.has("turn")) // (deg/s: a view that turns, where nothing is kept from the frame before)
+            aimCameraAzEl((float)(a.scratch["az"].get<double>() + c.num("turn", 5.0) * (now - a.scratch["t0"].get<double>())), a.scratch["el"].get<float>());
+        // (whole seconds of slow frames: stop early rather than hold the phone)
+        if (a.frame < frames && now - a.scratch["t0"].get<double>() < c.num("maxs", 20.0))
+            return Status::Pending;
+        const std::vector<double> wall = a.scratch["wall"].get<std::vector<double>>(), gpu = a.scratch["gpu"].get<std::vector<double>>();
+        const double k = (double)wall.size();
+        double o[5];
+        vkw_report(o);
+        if (c.has("turn"))
+            aimCameraAzEl(a.scratch["az"].get<float>(), a.scratch["el"].get<float>());
+        const int kept = (int)(skyKeptN_ - a.scratch["kept"].get<uint32_t>());
+        r["frames"] = wall.size(), r["sky_kept"] = kept, r["turn"] = c.num("turn", 0.0);
+        r["render_scale"] = renderScaleNow;
+        r["core_ms"] = phoneCoreMs(), r["gpu_reference_ms"] = vkw_gpu_reference(), r["gpu_memory_ms"] = vkw_gpu_memory_reference(); // (fixed work: a phone lowers its clocks)
+        char buf[256];
+        if (!passes)
+        {
+            const double span = (now - a.scratch["t0"].get<double>()) * 1000.0;
+            r["frame_ms"] = median(wall), r["gpu_ms"] = median(gpu);
+            double hand[3];
+            vkw_handing(hand);
+            r["hand_over_ms"] = hand[0] / k, r["browser_calls_ms"] = hand[1] / k, r["browser_calls"] = hand[2] / k;
+            r["waited_ms"] = o[0] / k, r["own_ms"] = std::max(span - o[1], 0.0) / k;
+            json most = json::object();
+            for (const fprof::Entry &e : fprof::sorted(w.sum))
+                if (most.size() < 16 && e.ms / k > 0.05)
+                    most[e.name] = std::round(100.0 * e.ms / k) / 100.0;
+            r["own_sections_ms"] = most;
+            snprintf(buf, sizeof(buf), "gpu time: frame %.1f ms, GPU %.1f, own work %.1f, core %.2f, reference %.1f, at %.0f%%, %d frames, sky kept in %d", median(wall), median(gpu),
+                     r["own_ms"].get<double>(), r["core_ms"].get<double>(), r["gpu_reference_ms"].get<double>(), renderScaleNow * 100.0f, (int)k, kept);
+        }
+        else
+        {
+            vkw_time_passes(0);
+            struct Row { std::string name; double n, ms, least, worst, mb; };
+            std::vector<Row> rows;
+            double sum = 0.0;
+            std::istringstream in(vkw_pass_times());
+            for (std::string line; std::getline(in, line);)
+            {
+                Row q;
+                const size_t t = line.find('\t');
+                q.name = line.substr(0, t);
+                if (sscanf(line.c_str() + t, "%lf %lf %lf %lf %lf", &q.n, &q.ms, &q.least, &q.worst, &q.mb) != 5)
+                    continue;
+                sum += q.ms * q.n; // (ms: the middle one of a single run's)
+                rows.push_back(q);
+            }
+            std::sort(rows.begin(), rows.end(), [](const Row &x, const Row &y) { return x.ms * x.n > y.ms * y.n; });
+            json list = json::array();
+            for (const Row &q : rows)
+            {
+                list.push_back({{"pass", q.name}, {"ms", q.ms * q.n / k}, {"n", q.n / k}, {"once", q.ms}, {"least", q.least}, {"worst", q.worst}, {"target_mb", q.mb / k}});
+                snprintf(buf, sizeof(buf), "gpu pass %7.2f ms %5.1f x  worst %6.1f  targets %5.1f MB  %.150s", q.ms * q.n / k, q.n / k, q.worst, q.mb / k, q.name.c_str());
+                Log::line(buf);
+            }
+            r["passes"] = list;
+            snprintf(buf, sizeof(buf), "gpu passes: %.1f ms in %d passes (each holds an empty submit's time), %d frames, at %.0f%%", sum / k,
+                     (int)rows.size(), (int)k, renderScaleNow * 100.0f);
+        }
+        w.walls.clear(), w.sum.clear();
+        r["message"] = buf;
+        Log::line(buf);
+        return Status::Done;
+#else
+        fail("gpu: the browser build's (here: perf, knockout)");
+#endif
     }
-    if (n == "sweep")
+    if (n == "sweep") return SAT_OWN
     {
         if (a.frame == 0)
         {
@@ -8154,9 +8629,9 @@ Status SatelliteSim::harnessExec(harness::Active &a)
         r["message"] = "sweep: " + std::to_string(r["knockout_sweep"]["steps"].size()) + " steps, baseline " +
                        std::to_string(r["knockout_sweep"]["baseline"]["total"].get<double>()) + " ms";
         return Status::Done;
-    }
+    }();
 
-    if (n == "satstats")
+    if (n == "satstats") return SAT_OWN
     {
         const std::string sub = lower(pos(0));
         // Apply any configuration flags on every subcommand.
@@ -8222,19 +8697,20 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                 int sm = (m == "night") ? 1 : (m == "24h" ? 2 : ((m == "solstice" || m == "solstices") ? 3 : 0));
                 satStatsStartSweep(sm);
             }
-            a.scratch["start_gen"] = satStatsJson().value("live_gen", (uint64_t)0);
+            const json was = satStatsJson(); // (a round that is under way is of a moment before this command: the next one)
+            a.scratch["start_gen"] = was.value("live_gen", (uint64_t)0) + (was.value("round_under_way", false) ? 1 : 0);
         }
 
         satStatsWant(4);
         const json cur = satStatsJson();
         if (sub == "sweep" && lower(pos(1)) != "live")
         {
-            if (cur["sweep"]["running"].get<bool>() && a.frame < 400)
+            if (cur["sweep"]["running"].get<bool>() && a.frame < (phoneRest() ? 6000 : 400))
                 return Status::Pending;
         }
         else
         {
-            if (cur.value("live_gen", (uint64_t)0) == a.scratch["start_gen"].get<uint64_t>() && a.frame < 60)
+            if (cur.value("live_gen", (uint64_t)0) <= a.scratch["start_gen"].get<uint64_t>() && a.frame < 120)
                 return Status::Pending;
         }
 
@@ -8258,7 +8734,7 @@ Status SatelliteSim::harnessExec(harness::Active &a)
                            std::to_string(r["satstats"]["sweep"].value("total", 0));
         }
         return Status::Done;
-    }
+    }();
 
     fail("unknown command '" + n + "' (try `help`)");
 }

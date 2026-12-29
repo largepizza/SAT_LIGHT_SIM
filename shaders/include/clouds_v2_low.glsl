@@ -1166,11 +1166,19 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
 // The low layer as cv2FieldLow places it, as a 2D column (review 19: the same blend of the cells and the imagery,
 // at this footprint; kept in step BY HAND): its strength e (0 at the edge .. 1 well inside), the share of the
 // pixel the unresolved cells cover (frac, cv2FieldLow's presFar), the type's extinction, base and top.
+#ifdef CV2_FAR_MARGIN   // (a phone's cloud map, phone_cloud_map.comp: the margin itself, for its own edge)
+struct CV2Far { float e; float eRaw; float frac; float sigma; float base; float top; float msBright; float strat; float deep; float covE; float margin; float thick; float conv; float heap; float open; };
+bool gCv2FarOwn = false;   // the coarse levels: the far layer's own edge and share (open: that share, not clamped)
+#else
 struct CV2Far { float e; float eRaw; float frac; float sigma; float base; float top; float msBright; float strat; float deep; float covE; };
+#endif
 CV2Far cv2FarColumn(CV2Pos q, float fpM)
 {
     CV2Far r;
     r.e = 0.0; r.eRaw = -1.0; r.frac = 0.0; r.sigma = 0.0; r.base = 0.0; r.top = 0.0; r.msBright = 1.0; r.strat = 0.0; r.deep = 0.0; r.covE = 0.0;
+#ifdef CV2_FAR_MARGIN
+    r.margin = -4.0; r.thick = 0.0; r.conv = 0.0; r.heap = 0.0; r.open = -6.0;
+#endif
     vec3  wd    = cv2Drift(q.dirE);
     vec3  sP    = cv2Drift(q.seaProjE);
     vec3  flowD = cv2FlowDisp(wd, vec3(0.0));   // as cv2Field evaluates it for every layer (gCv2FlowD)
@@ -1235,7 +1243,11 @@ CV2Far cv2FarColumn(CV2Pos q, float fpM)
                        * smoothstep(0.1, 0.5, ty.look.z);
         float flatK  = ty.alt.z * (1.0 - lowCov);
         float convW  = mix(ty.look.z, 1.0, lowCov) * (1.0 - flatK);
+#ifdef CV2_FAR_MARGIN
+        float subPix = gCv2FarOwn ? smoothstep(1.0, 3.0, lodCell) * ty.look.z : 0.0;   // (the fine levels: one edge, phone_cloud_map.glsl gives a pixel its share)
+#else
         float subPix = smoothstep(1.0, 3.0, lodCell) * ty.look.z;
+#endif
         float tE     = cv2.tune.x;
         float tP     = cv2.tune.x * (1.0 - smoothstep(0.0, 3.0, lodCell));
         float sigM   = 0.03 + 0.2 * smoothstep(0.0, 3.0, lodCell);           // the march's own presFar spread
@@ -1257,6 +1269,22 @@ CV2Far cv2FarColumn(CV2Pos q, float fpM)
             float er  = min(mix(0.45, 0.55, billE) * erK * (1.0 + 0.7 * wz), 0.92) * mix(1.0, cv2.form.z, smoothstep(0.35, 0.85, d));
             if (d > er && d > 0.0) hi = x; else lo = x;
         }
+#ifdef CV2_FAR_MARGIN
+        // For a phone's map (phone_cloud_map.comp): how far the column's widest point lies inside the edge the march draws (in e's
+        // units, without the far layer's coverage bias), and the cloud's height there as cv2LowA has it.
+        {
+            float x  = field - thr0, eG = max(x, min(x + tE, tE + 0.6667 * x)) / 0.55, hG = max(0.2 - abs(eG - capS), 0.0) / 0.2;
+            float eC = clamp(eG, 0.0, 1.0), cH = mix(ce.g, min(cellsC * 1.8, 1.0), deepE);
+            cH = mix(cH, 0.15 + 0.85 * smoothstep(0.05, 0.45, cH), cv2.ciHu2.w);
+            float hVar = 1.0 + cv2.cu.x * (0.5 * clamp((cl16.a - 0.5) * 9.0, -1.0, 1.0) + 0.9 * (cH - 0.55) * (1.0 - deepE))
+                       + cv2.shade.z * (1.8 * smoothstep(-1.0, 1.0, clamp((ce.a - 0.5) * 6.0, -1.0, 1.0) + 0.8 * (cH - 0.55)) - 1.0);
+            r.margin = mix(min(eG, capS) - hG * hG * 0.05, min(eG, 1.0), flatK) - max(hi, 0.0) / 0.55 - cv2.cloudflip.z * cv2ZeroCoverLift(covT);
+            r.thick  = min(max(cv2.flow.w, 0.05) * clamp(max(pow(eB, 0.83), 0.6 * pow(eC, 0.83)) * max(hVar, 0.3), mix(0.25, 0.12, cv2.cu.x), 1.7), 1.0);
+            r.thick  = mix(r.thick, clamp(0.75 + 0.3 * clamp((ce.a - 0.5) * 3.0 + (cl.b - 0.5) * rimAmt * 4.0, -1.0, 1.0), 0.4, 1.0), flatK);
+            r.conv   = 1.0 - flatK;
+            r.heap   = cv2.pucks.x * (1.0 - deepE) * (1.0 - flatK) * smoothstep(0.1, 0.5, max(ty.look.z, lowCov));   // (x 1 - the height's share: cv2LowA's shK)
+        }
+#endif
         xeMin = hi;
         eLift = max(xe0, min(xe0 + tE, tE + 0.6667 * xe0));
     }
@@ -1266,6 +1294,9 @@ CV2Far cv2FarColumn(CV2Pos q, float fpM)
     // while the cells resolve, its 3D lobes (zero mean, ~+-0.05 field units) move the edge both ways (lobeW).
     float lobeW = 0.1 * (1.0 - smoothstep(1.0, 3.0, lodCell));
     r.frac  = clamp((xe0 - xeMin + 0.5 * lobeW) / (1.25 * sigU + lobeW), 0.0, 1.0);
+#ifdef CV2_FAR_MARGIN
+    r.open  = clamp((xe0 - xeMin + 0.5 * lobeW) / (1.25 * sigU + lobeW), -6.0, 6.0);
+#endif
     r.covE  = covT;
     float tropo  = cv2Tropo(wd);
     float lift   = cv2Ground(q.dirE) * mix(0.6, 0.9, ty.look.z);

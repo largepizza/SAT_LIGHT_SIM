@@ -3,6 +3,7 @@
 #include "FrameProfile.h"
 #include "Log.h"
 #include "Paths.h"
+#include "Phone.h"
 
 #include <algorithm>
 #include <array>
@@ -644,6 +645,9 @@ void VulkanContext::createDevice()
     bcCompressionSupported = (available.textureCompressionBC == VK_TRUE);
     if (bcCompressionSupported)
         features.textureCompressionBC = VK_TRUE;
+    astcCompressionSupported = (available.textureCompressionASTC_LDR == VK_TRUE); // (some phones have both)
+    if (astcCompressionSupported)
+        features.textureCompressionASTC_LDR = VK_TRUE;
     wideLinesSupported = (available.wideLines == VK_TRUE); // optional (MoltenVK has none): the orbit lines are 1 px there
     if (wideLinesSupported)
     {
@@ -817,7 +821,11 @@ void VulkanContext::createDevice()
             // that loaded the app died silently at pipeline creation (the driver's work on a near-cap cache) until the
             // file was deleted by hand. pipeline_cache.key beside it holds a hash of every shaders/*.spv (size and
             // bytes); a mismatch (any shader rebuilt) starts the cache over -- one slow launch, as past the size cap.
+#ifdef __EMSCRIPTEN__
+            const std::string keyNow; // (WebGPU has no such cache, and the key reads every shader: 17 MB on a phone's network)
+#else
             const std::string keyNow = pipelineCacheKey();
+#endif
             std::string keyOld;
             {
                 std::ifstream k(pipelineCachePath + ".key");
@@ -874,6 +882,9 @@ std::string VulkanContext::pipelineCacheKey() const
 
 void VulkanContext::savePipelineCache()
 {
+#ifdef __EMSCRIPTEN__
+    return; // (the browser keeps its own)
+#endif
     if (pipelineCache == VK_NULL_HANDLE || pipelineCachePath.empty())
         return;
     {
@@ -1444,13 +1455,9 @@ uint32_t VulkanContext::findMemoryType(uint32_t filter, VkMemoryPropertyFlags pr
 // An allocation's name in VMA's own listing (harness `vram list=`): what it is and who made it.
 static void nameAllocation(VmaAllocator a, VmaAllocation m, const std::string &what, const std::source_location &at)
 {
-#ifndef __EMSCRIPTEN__
     const std::string f = at.file_name();
     const size_t s = f.find_last_of("/\\");
     vmaSetAllocationName(a, m, (f.substr(s == std::string::npos ? 0 : s + 1) + ":" + std::to_string(at.line()) + " " + what).c_str());
-#else
-    (void)a, (void)m, (void)what, (void)at;
-#endif
 }
 
 void VulkanContext::createImageEx(const VkImageCreateInfo &ci, VkImage &img, VmaAllocation &mem, const std::source_location &at)
@@ -1504,10 +1511,35 @@ void VulkanContext::createImage(uint32_t w, uint32_t h, VkFormat fmt, VkImageUsa
     createImageEx(ci, img, mem, at);
 }
 
+void VulkanContext::uploadBuffer(VkBuffer dst, VkDeviceSize off, const void *data, VkDeviceSize bytes)
+{
+    if (bytes == 0)
+        return;
+    const VkDeviceSize piece = std::min<VkDeviceSize>(bytes, 4u << 20);
+    VkBuffer stage = VK_NULL_HANDLE;
+    VmaAllocation mem{};
+    createBuffer(piece, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stage, mem);
+    void *p = nullptr;
+    vmaMapMem(device, mem, 0, piece, 0, &p);
+    for (VkDeviceSize at = 0; at < bytes; at += piece)
+    {
+        const VkDeviceSize n = std::min(piece, bytes - at);
+        std::memcpy(p, static_cast<const uint8_t *>(data) + at, (size_t)n);
+        VkCommandBuffer cmd = beginOneTimeCommands();
+        const VkBufferCopy region{0, off + at, n};
+        vkCmdCopyBuffer(cmd, stage, dst, 1, &region);
+        endOneTimeCommands(cmd);
+    }
+    vmaUnmapMem(device, mem);
+    vkDestroyBuffer(device, stage, nullptr);
+    vmaFreeMem(device, mem, nullptr);
+}
+
 bool VulkanContext::loadSlbcTexture(const char *path, SlbcLoaded &out)
 {
     out = SlbcLoaded{};
-    if (!bcCompressionSupported || !path)
+    if (!(bcCompressionSupported || astcCompressionSupported) || !path)
         return false;
     FILE *f = std::fopen(path, "rb");
     if (!f)
@@ -1525,7 +1557,11 @@ bool VulkanContext::loadSlbcTexture(const char *path, SlbcLoaded &out)
         vkFmt = VK_FORMAT_BC7_SRGB_BLOCK;
     else if (hdr.format == slbc::kBC4_UNORM)
         vkFmt = VK_FORMAT_BC4_UNORM_BLOCK;
-    else
+    else if (hdr.format == slbc::kASTC_UNORM)
+        vkFmt = VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+    else if (hdr.format == slbc::kASTC_SRGB)
+        vkFmt = VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+    if (vkFmt == VK_FORMAT_UNDEFINED || !(hdr.format >= slbc::kASTC_UNORM ? astcCompressionSupported : bcCompressionSupported))
     {
         std::fclose(f);
         return false;
@@ -1881,8 +1917,24 @@ bool VulkanContext::beginFrameSlot()
     for (Readback &r : readbacks_)
         if (r.live && r.user)
             *r.user = r.map[frameSlot];
-    for (StageChunk &c : stage_[frameSlot])
+    // (A phone gives back a chunk that 240 of the slot's frames did not need: it is program memory there.)
+    std::vector<StageChunk> &chunks = stage_[frameSlot];
+    for (size_t i = 0; i < chunks.size();)
+    {
+        StageChunk &c = chunks[i];
+        c.idle = c.used ? 0 : c.idle + 1;
         c.used = 0;
+        if (phone::active() && c.idle > 240)
+        {
+            vmaUnmapMem(device, c.mem);
+            vkDestroyBuffer(device, c.buf, nullptr);
+            vmaFreeMem(device, c.mem);
+            c = chunks.back();
+            chunks.pop_back();
+        }
+        else
+            ++i;
+    }
     pointSlotted();
     frameStatsLast = frameStats;
     frameStats = FrameStats{};
@@ -1918,8 +1970,17 @@ void VulkanContext::beginFrameGpu(VkCommandBuffer cmd)
 void VulkanContext::ensureRing(uint32_t slot, VkDeviceSize bytes)
 {
     Ring &r = ring_[slot];
+#ifdef __EMSCRIPTEN__
+    // The start's first frames fill a ring of ten times what a frame needs later: given back (it is program memory here).
+    const VkDeviceSize least = phone::active() ? 2u << 20 : 8u << 20;
+    r.big = r.cap > least && bytes * 4 < r.cap ? r.big + 1 : 0;
+    if (r.cap >= bytes && r.buf && r.big < 120)
+        return;
+    r.big = 0;
+#else
     if (r.cap >= bytes && r.buf)
         return;
+#endif
     // The slot's last frame has finished (beginFrameSlot waited for it), so its ring can be replaced now.
     FPROF_SCOPE("uploads.ring");
     if (r.buf)
@@ -1928,7 +1989,11 @@ void VulkanContext::ensureRing(uint32_t slot, VkDeviceSize bytes)
         vkDestroyBuffer(device, r.buf, nullptr);
         vmaFreeMem(device, r.mem);
     }
+#ifdef __EMSCRIPTEN__
+    r.cap = std::max<VkDeviceSize>(least, bytes > (16u << 20) ? bytes : bytes + bytes / 2);
+#else
     r.cap = std::max<VkDeviceSize>(8u << 20, bytes + bytes / 2);
+#endif
     createBuffer(r.cap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, r.buf, r.mem);
     void *p = nullptr;
@@ -2119,7 +2184,7 @@ VulkanContext::StagingAlloc VulkanContext::stagingAlloc(VkDeviceSize bytes)
         }
     // A new chunk (earlier ones may already be referenced by this frame's commands, so none is replaced).
     StageChunk c;
-    c.cap = std::max<VkDeviceSize>(4u << 20, bytes);
+    c.cap = std::max<VkDeviceSize>(phone::active() ? 1u << 20 : 4u << 20, bytes);
     createBuffer(c.cap, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, c.buf, c.mem);
     void *p = nullptr;
@@ -2164,6 +2229,8 @@ int VulkanContext::readbackCreate(VkDeviceSize size, void **userPtr, const char 
         if (hostReadMemType_ < UINT32_MAX - 1)
             props |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
         createBuffer(size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, props, r.buf[s], r.mem[s]);
+        if (name)
+            vmaSetAllocationName(allocator, r.mem[s], (std::string("readback ") + name).c_str());
         vmaMapMem(device, r.mem[s], 0, VK_WHOLE_SIZE, 0, &r.map[s]);
         std::memset(r.map[s], 0, (size_t)size);
     }
@@ -2226,6 +2293,8 @@ void VulkanContext::slotted(VkBuffer *bufVar, VmaAllocation *memVar, void **mapV
     for (uint32_t k = 0; k < framesInFlight; ++k)
     {
         createBuffer(size, usage, props, s.buf[k], s.mem[k]);
+        if (name)
+            vmaSetAllocationName(allocator, s.mem[k], (std::string("slotted ") + name).c_str());
         if (mapVar && (props & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
         {
             if (vmaMapMem(device, s.mem[k], 0, VK_WHOLE_SIZE, 0, &s.map[k]) != VK_SUCCESS)

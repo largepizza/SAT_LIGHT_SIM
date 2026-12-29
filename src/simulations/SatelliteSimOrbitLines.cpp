@@ -125,7 +125,9 @@ void SatelliteSim::createOrbitLineResources(VulkanContext &ctx)
     vi.vertexAttributeDescriptionCount = 2;
     vi.pVertexAttributeDescriptions = attrs;
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    ia.topology = VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
+    // A dense screen needs a line several pixels wide, which WebGPU has not: a ribbon of triangles there.
+    orbitLineRibbon_ = pxScale() > 1.01f;
+    ia.topology = orbitLineRibbon_ ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP : VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
 
     VkPipelineViewportStateCreateInfo vps{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     vps.viewportCount = 1;
@@ -220,6 +222,13 @@ void SatelliteSim::recordOrbitLines(VkCommandBuffer cmd, VulkanContext &ctx)
         any = any || (c.orbitLines && c.enabled && !c.rings.empty());
     if (!any)
         return;
+    if (orbitLineRibbon_ != (pxScale() > 1.01f))
+    {
+        ctx.drainFrames();
+        vkDestroyPipeline(ctx.device, orbitLinePipeline, nullptr);
+        orbitLinePipeline = VK_NULL_HANDLE;
+        createOrbitLineResources(ctx);
+    }
 
     const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
     GpuOrbitRing *out = static_cast<GpuOrbitRing *>(orbitRingMap);
@@ -267,6 +276,7 @@ void SatelliteSim::recordOrbitLines(VkCommandBuffer cmd, VulkanContext &ctx)
     const bool fade = obsR > (float)satphot::kEarthRadiusM + 150000.0f;
     pc.misc = glm::vec4((float)kOrbitRingSegments, std::clamp(orbitLineOpacity, 0.0f, 1.0f), fade ? obsR * 0.6f : 0.0f,
                         fade ? obsR * 2.2f : 0.0f);
+    pc.wide = glm::vec4(orbitLineRibbon_ ? 0.5f * std::max(orbitLineWidthPx * pxScale(), 1.0f) : 0.0f, 0.0f, 0.0f, 0.0f);
 
     VkViewport vp{0, 0, w, h, 0, 1};
     VkRect2D sc{{0, 0}, ctx.swapExtent};
@@ -279,7 +289,7 @@ void SatelliteSim::recordOrbitLines(VkCommandBuffer cmd, VulkanContext &ctx)
     vkCmdPushConstants(cmd, orbitLinePipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
     VkDeviceSize off = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &orbitRingBuf, &off);
-    vkCmdDraw(cmd, kOrbitRingSegments + 1, n, 0, 0);
+    vkCmdDraw(cmd, (kOrbitRingSegments + 1) * (orbitLineRibbon_ ? 2 : 1), n, 0, 0);
     orbitRingsDrawn = n;
 }
 

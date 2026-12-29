@@ -206,7 +206,7 @@ bool SatelliteSim::missionsGoToFury(int which, std::string &msg)
     const glm::dvec3 d(kFuryObs[0], kFuryObs[1], kFuryObs[2]);
     setObserverLatLon(glm::degrees(std::asin(glm::clamp(d.z, -1.0, 1.0))), glm::degrees(std::atan2(d.y, d.x)));
     obsHeightOffset = 0.0f;
-    camera.fovYDeg = 80.0f;
+    camera.fovYDeg = viewFov(80.0f);
     aimCameraAzEl(0.0f, which == 0 ? 25.0f : 32.0f);
     // The bookmark's weather (the cloud map's drift is session state: without it the storm night may be overcast).
     cloudDriftRate = kFuryDriftRate;
@@ -271,13 +271,14 @@ bool SatelliteSim::missionsWatch(const std::string &what, std::string &msg)
         return false;
     }
     // The twilight Watch frames the sunlit exhaust: not offered where no plume is drawn (Planetarium, Potato;
-    // 2026-11-22). A twilight launch among the next ones is watched at lift-off there, like any other.
-    if (what == "twilight" && !launchPlumesDrawn())
+    // 2026-11-22). A twilight launch among the next ones is watched at lift-off there, like any other; on a phone the
+    // pinned one is too (2026-12-26: the launch happens, so its button works).
+    if (what == "twilight" && !launchPlumesDrawn() && !phone::active())
     {
         msg = tx(Txt::TipTierNeedPlumes);
         return false;
     }
-    return launchWatchKey(m->key, ((m->twilight || what == "twilight") && launchPlumesDrawn()) ? kWatchTwilightS : kWatchLiftoffS, msg);
+    return launchWatchKey(m->key, (m->twilight || what == "twilight") ? twilightWatchS() : kWatchLiftoffS, msg);
 }
 
 bool SatelliteSim::missionsOngoingAct(int row, bool go, std::string &msg)
@@ -480,10 +481,10 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                                                           .childGap = 4,
                                                           .layoutDirection = CLAY_LEFT_TO_RIGHT}})
                 {
-                    // (the pinned twilight row's Watch is the plume: disabled with its reason where none is drawn)
-                    const char *twWhy = (id == 100 && !launchPlumesDrawn()) ? tx(Txt::TipTierNeedPlumes) : nullptr;
+                    // (the pinned twilight row's Watch is the plume: disabled with its reason where none is drawn; not on a phone, where it goes to the lift-off)
+                    const char *twWhy = (id == 100 && !launchPlumesDrawn() && !phone::active()) ? tx(Txt::TipTierNeedPlumes) : nullptr;
                     if (uiButton(inp, ui, "MsWatch", id, tx(Txt::BtnWatch),
-                                 twWhy ? twWhy : ((m.twilight || id == 100) && launchPlumesDrawn()) ? tx(Txt::TipItsExhaustHighUpLitBy)
+                                 twWhy ? twWhy : ((m.twilight || id == 100) && twilightWatchS() == kWatchTwilightS) ? tx(Txt::TipItsExhaustHighUpLitBy)
                                             : tx(Txt::TipTheRocketLiftingOffFromBeside), false, twWhy == nullptr))
                         watchLaunch = id;
                 }
@@ -545,7 +546,7 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                 CLAY(CLAY_ID("MsTabs"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
                                                     .childGap = 4,
                                                     .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                                    .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                                                    .layoutDirection = phoneNarrow(700.0f) ? CLAY_TOP_TO_BOTTOM : CLAY_LEFT_TO_RIGHT}})
                 {
                     static const char *kTabs[] = {tx(Txt::OptUpcoming), tx(Txt::OptOngoing), tx(Txt::OptKessler),
                                                   tx(Txt::OptMsTabReflectors), tx(Txt::OptMsTabMitigation)};
@@ -554,10 +555,18 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                                                   tx(Txt::TipMsTabKessler),
                                                   tx(Txt::TipMsTabReflectors),
                                                   tx(Txt::TipMsTabMitigation)};
-                    for (int i = 0; i < 5; ++i)
-                        if (uiButton(inp, ui, "MsTab", i, kTabs[i], kTips[i], msTab == i))
+                    if (phoneNarrow(700.0f))
+                    {
+                        // (no Kessler tab there: kesslerEnabled)
+                        static const int kOf[] = {0, 1, 3, 4};
+                        static const char *kOn[] = {kTabs[0], kTabs[1], kTabs[3], kTabs[4]};
+                        if (const int t = phoneGrid(inp, ui, "MsTab", nullptr, kOn, 4, 2, 44.0f, msTab > 2 ? msTab - 1 : msTab); t >= 0)
+                            msTab = kOf[t];
+                    }
+                    else for (int i = 0; i < 5; ++i)
+                        if (!(i == 2 && phone::active()) && uiButton(inp, ui, "MsTab", i, kTabs[i], kTips[i], msTab == i))
                             msTab = i;
-                    CLAY(CLAY_ID("MsTabsGap"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}}) {}
+                    CLAY(CLAY_ID("MsTabsGap"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(0)}}}) {}
                     char u[48];
                     fmtUtcShort(now, u, sizeof(u));
                     text(msStr(tx(Txt::FmtNow), u), Pal::textDim, 11);
@@ -580,6 +589,8 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                                                     .layoutDirection = CLAY_TOP_TO_BOTTOM},
                                          .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()}})
                 {
+                    if (msTab == 2 && phone::active()) // (asked for by a script: no storm there, no tracker)
+                        msTab = 0;
                     if (msTab == 0)
                     {
                         // ── Upcoming ─────────────────────────────────────────────────────────────────
@@ -804,7 +815,7 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
     };
     if (const MissionLaunch *m = launchOf(watchLaunch))
     {
-        launchWatchKey(m->key, ((m->twilight || watchLaunch == 100) && launchPlumesDrawn()) ? kWatchTwilightS : kWatchLiftoffS, msg);
+        launchWatchKey(m->key, (m->twilight || watchLaunch == 100) ? twilightWatchS() : kWatchLiftoffS, msg);
         msStatus = msg;
         msNextWall = msPinWall = -1e300; // rebuilt next frame (Clay still holds this frame's strings)
     }

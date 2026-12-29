@@ -23,7 +23,11 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
 layout(rgba8, set = 0, binding = 0) writeonly uniform image3D outTex;
+#ifdef PHONE_PIECES   // (a phone's: a piece of the volume a dispatch, SatelliteSimPhoneClouds.cpp)
+layout(push_constant) uniform PC { int mode; int seed; ivec2 pad; ivec4 at; } pc;
+#else
 layout(push_constant) uniform PC { int mode; int seed; } pc;
+#endif
 
 uvec3 hashU(uvec3 v)
 {
@@ -279,6 +283,9 @@ void main()
 {
     ivec3 size  = imageSize(outTex);
     ivec3 coord = ivec3(gl_GlobalInvocationID);
+#ifdef PHONE_PIECES
+    coord += pc.at.xyz;
+#endif
     if (any(greaterThanEqual(coord, size))) return;
     vec3 uvw = (vec3(coord) + 0.5) / vec3(size);
 
