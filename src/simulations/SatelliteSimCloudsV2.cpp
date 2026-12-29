@@ -2448,7 +2448,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                     cv2CuTurrets, cv2CuTurretStretch, cv2CuTurretLean, cv2CuTurretSkew,
                     cv2CuBody, cv2CuEdge, cv2CuShowerCells, cv2CuShowerCores, cv2CuBubbles, cv2CuBubbleGain, cv2CuBubbleFine, cv2CuBubbleSize, cv2CuBubbleBase, cv2CuEnvTowers, cv2CuCore, cv2CuBubbleWarp, cv2CuHeadWidth, cv2CuHeaps, cv2CuHeapDepth, cv2HurrSheetSwirl, cv2HurrEyewall, cv2StormMass, stormMoat, stormMoatWidthKm, stormMoatFeather, stormMoatFrequency, stormTowerHeight, stormFullness, stormOverhang, stormPuffiness, cv2ZeroCoverFade,
                     cv2HurrRotation, cv2HurrFlowTurns, cv2HurrFlowBlend,
-                    cv2HurrFill, cv2HurrSmooth, cv2HurrEyeCloud, cv2CuShreds, cv2CuCluster, cv2AsVeil,
+                    cv2HurrFill, cv2HurrSmooth, cv2HurrEyeCloud, cv2CuShreds, cv2CuCluster, cv2AsVeil, cv2NatBases,
                     cv2CirrusFibres, cv2CirrusHooks,
                     cv2AnvilFibres, cv2AnvilFibreAlongKm, cv2AnvilFibreAcrossM, cv2StormBubbles, cv2AnvilErosion,
                     cv2AnvilLidLobes, cv2AnvilUnderLobes,
@@ -2814,7 +2814,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         // cv2BaseShift lowers a base by up to 1.5 x alt.w x "Cloud base regional spread" + 600 m x "condensation level"
         // (sea + rain; clamped to >= 150 m over the ground).
         lo = std::min(lo, cv2Types[i].alt.x - std::max(cv2Types[i].alt.w * 1.5f * std::clamp(cv2BaseRegional, 0.0f, 2.0f), cv2Types[i].alt.w)
-                              - 600.0f * std::clamp(cv2BaseLcl, 0.0f, 2.0f));
+                              - 600.0f * std::clamp(cv2BaseLcl, 0.0f, 2.0f) - 250.0f * std::clamp(cv2NatBases, 0.0f, 1.0f));   // (natural bases: 180 m under rain + the local 68 m)
         hi = std::max(hi, cv2Types[i].alt.x + (cv2Types[i].alt.y - cv2Types[i].alt.x) * 1.35f);
     }
     // (storm-above, 2026-11-05) An overshooting dome stands "Cb overshoot" + 600 m (cv2StormGeom kCv2DomeU) over the anvil's
@@ -3569,7 +3569,10 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                 const float fr = fi - (float)i0;
                 const glm::vec4 alt = glm::mix(cv2Types[i0].alt, cv2Types[i0 + 1].alt, fr);
                 const float lookZ = glm::mix(cv2Types[i0].look.z, cv2Types[i0 + 1].look.z, fr);
-                const float T = alt.x + (alt.y - alt.x) * tr + std::max(1.0f - lookZ, 0.0f) * 3500.0f;
+                // (+ "Natural cloud bases": what cv2NatLevel lifts a cloud by, at most.)
+                const float nat = std::clamp(cv2NatBases, 0.0f, 1.0f)
+                                * (68.0f * lookZ + 450.0f * std::clamp(4.0f * lookZ * (1.0f - lookZ), 0.0f, 1.0f) * (1.0f - sstep(0.55f, 0.8f, g)));
+                const float T = alt.x + (alt.y - alt.x) * tr + std::max(1.0f - lookZ, 0.0f) * 3500.0f + nat;
                 const float wMap = sstep(0.8f, 0.95f, g);
                 m = std::max(m, T * (1.0f - wMap) + wMap * std::max(cuT, 0.0f));
             }
@@ -3635,7 +3638,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
     p.ciHu2 = glm::vec4((float)skyApCols(), std::clamp(cv2CuCore, 0.0f, 1.0f), std::clamp(cv2CuBubbleWarp, 0.0f, 400.0f), std::clamp(cv2CuHeadWidth, 0.0f, 1.0f));
     // Shallow cumulus heaps (2026-11-08, pucks; clouds_v2.glsl cv2LowA).
     p.pucks = glm::vec4(std::clamp(cv2CuHeaps, 0.0f, 1.0f), std::clamp(cv2CuHeapDepth, 0.0f, 2.0f),
-                        std::clamp(cv2CuCluster, 0.0f, 1.0f), 0.0f);   // z (2026-12-29): clustering
+                        std::clamp(cv2CuCluster, 0.0f, 1.0f), std::clamp(cv2NatBases, 0.0f, 1.0f));   // z (2026-12-29): clustering, w: natural bases
     // A hurricane's CDO sheet and eyewall (2026-11-08, hurricane; clouds_v2.glsl cv2CdoShare, cv2LowA "THE EYEWALL").
     p.hurricane = glm::vec4(std::clamp(cv2HurrSheetSwirl, 0.0f, 1.0f), std::clamp(cv2HurrEyewall, 0.0f, 1.0f),
                             std::clamp(cv2HurrFill, 0.0f, 1.0f), std::clamp(cv2HurrSmooth, 0.0f, 1.0f));

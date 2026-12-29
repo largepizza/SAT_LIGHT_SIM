@@ -270,7 +270,7 @@ layout(std140, set = 0, binding = CV2_PARAMS_BINDING) uniform CloudV2Params {
     vec4  wind0;
     vec4  wind1;
     // (2026-11-08, pucks) Shallow cumulus heaps (cv2LowA): x "Shallow cumulus heaps" (0 = the old flat-walled profile),
-    // y "Shallow cumulus depth" (the extra depth at full share: T x (1 + y)); z "Cumulus clustering" (2026-12-29), w unused
+    // y "Shallow cumulus depth" (the extra depth at full share: T x (1 + y)); z "Cumulus clustering", w "Natural cloud bases" (2026-12-29)
     vec4  pucks;
     // (2026-11-08, hurricane) A hurricane's CDO and eyewall (cv2CdoShare, cv2LowA "THE EYEWALL"): x "Hurricane sheet swirl"
     // (the sheet's spiral outline, frays and ripple), y "Hurricane eyewall" (the storm mass's ring round the eye), zw unused
