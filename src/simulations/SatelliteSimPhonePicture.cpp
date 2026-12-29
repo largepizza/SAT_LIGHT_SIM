@@ -348,7 +348,7 @@ bool SatelliteSim::phoneCometRect(VulkanContext &ctx, double t, const glm::dvec3
     if (phoneCullsOff())
         return true;
     const glm::mat3 V(camera.viewMatrix());
-    const float ty = std::tan(glm::radians(camera.fovYDeg) * 0.5f), tx = ty * phoneAspect_;
+    const float ty = std::tan(glm::radians(camera.fovYDeg) * 0.5f), tx = ty * (phone::active() ? phoneAspect_ : (float)ctx.swapExtent.width / (float)ctx.swapExtent.height);
     const double r = glm::length(glm::dvec3(obsECI)), k = std::min((double)kEarthR / r, 1.0);
     const float limb = -(float)std::acos(k);
     glm::vec2 lo(1.0f), hi(-1.0f); // -1 .. 1 across the picture, up
@@ -861,7 +861,7 @@ struct SatViewPC
 };
 static_assert(sizeof(SatViewPC) == 128); // sat_view.comp
 
-uint32_t SatelliteSim::phoneNearWords() const { return phone::active() ? 2 * (kNearCap + 64) + 2 * (kViewCap + 64) : 0; }
+uint32_t SatelliteSim::phoneNearWords() const { return 2 * (kNearCap + 64) + (phone::active() ? 2 * (kViewCap + 64) : 0); }
 
 void SatelliteSim::createPhoneNear(VulkanContext &ctx)
 {
@@ -869,9 +869,10 @@ void SatelliteSim::createPhoneNear(VulkanContext &ctx)
     ctx.createBuffer(80, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.args, p.argsMem);
     p.rb = ctx.readbackCreate(96, (void **)&p.back, "satNear"); // (behind the first 64 bytes the water points' draw: their count; then sat_view.comp's lists)
-    createPhoneSlots(ctx);
+    if (phone::active())
+        createPhoneSlots(ctx);
     const char *s = std::getenv("SATLIGHTSIM_ORBIT_SHORT");
-    phoneShort_.on = !s || std::atoi(s) != 0;
+    phoneShort_.on = phone::active() && (!s || std::atoi(s) != 0); // (short pieces are for a phone's driver; elsewhere one dispatch, the list's length read on the GPU)
     const char *bs = std::getenv("SATLIGHTSIM_ORBIT_BOUND");
     phoneShort_.bound = !bs || std::atoi(bs) != 0;
     const char *rs = std::getenv("SATLIGHTSIM_REST_SHORT");
@@ -1996,9 +1997,12 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
             records(last, own + pool);
     };
     // (from high up most of them are in sight)
-    if (!p.pipe || phoneCullsOff() || activeSatCount < 50000 || rEye > kEarthR + (phoneShort_.moving ? phoneShort_.listsTo : 3.0e6))
+    // (On a PC up to 100 km: 0.6 of 3.0 ms on the ground, nothing measured from 300 km up, where most of what is worked through can be seen.)
+    constexpr double kDesktopTop = 1.0e5;
+    if (!p.pipe || !satNearListOn() || phoneCullsOff() || activeSatCount < 50000 ||
+        rEye > kEarthR + (!phone::active() ? kDesktopTop : phoneShort_.moving ? phoneShort_.listsTo : 3.0e6))
     {
-        p.use = p.build = -1, p.brief = false;
+        p.use = p.build = -1, p.brief = p.stale = false;
         if (uint32_t in = 0, some = 0; pieces && phoneView_.high && p.pipe && !phoneCullsOff() && activeSatCount >= 50000 && phoneViewDispatch(cmd, orbit, kAllSats, activeSatCount, in, some))
         { // (but a third of them in the picture, and most of those in formations that are one point: sat_view.comp)
             c.padMask0 = in;
@@ -2011,8 +2015,16 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
             inPieces(orbit, poolIdx0() + kPoolGpu);
             return true;
         }
-        if (slots == 0)
+        if (slots == 0 && (phone::active() || !satNearList))
             return false;
+        if (slots == 0)
+        { // (the whole roster, and of the other records those that can fly now)
+            c.satCount = activeSatCount;
+            vkCmdPushConstants(cmd, orbitPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
+            vkCmdDispatch(cmd, (activeSatCount + 63) / 64, 1, 1);
+            others();
+            return true;
+        }
         parts[nParts++] = {0u, poolIdx0() + kPoolGpu, orbit.satCount};
         placed();
         return true;
@@ -2110,7 +2122,7 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     ring = (float)std::min(0.04 + 6.0 * (turned + std::abs(w - p.w) + 0.00125 * dt), 1.5);
     p.w = w;
     bool worked = false;
-    if (jumped || (spread && !waiting() && (p.build >= 0 || now > (hurry ? 0.2 : 0.35))))
+    if (jumped || (spread && !waiting() && (p.build >= 0 || p.stale || now > (hurry ? 0.2 : 0.35))))
     {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeLayout, 0, 1, &p.set, 0, nullptr);
@@ -2120,6 +2132,7 @@ bool SatelliteSim::phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, c
     {
         p.build = p.use == 0 ? 1 : 0;
         p.slice = 0;
+        p.stale = false;
         p.list[p.build].window = window, p.list[p.build].reach = reach;
         reset(p.build);
     }

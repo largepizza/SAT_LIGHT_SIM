@@ -4910,6 +4910,8 @@ private:
     float cometTailGain = 1.0f;              // comets.tail_gain: x the tails' physical brightness
     float cometTailGainDisplay = 1.0f;       // comets.display_gain: x what the tail pass shows (exposure-like)
     int cometTailDebug = 0;                  // comets.tail_debug: 1 the detail field's emission time, 2 its weight (no UI)
+    bool cometTailCull = true;               // comets.tail_cull (json only): no tail passes while no tail reaches into the picture
+    bool cometCullOn() const;
     float cometTailDetail = 1.0f;            // comets.tail_detail: the dust tail's zoom detail (bands, striae; 0 = off)
     float cometFieldFloorPx = 0.5f;          // comets.field_floor_px: the detail field's smallest Gaussian (field-atlas px)
     std::vector<comet::Elements> comets_;    // the catalog near now
@@ -6230,6 +6232,7 @@ private:
         } was[16], making;
         uint32_t gen = 0;                // counts what makes the older ones worthless: other satellites, another buffer
         bool brief = false;              // the clock or the eye is too fast for a list that lasts
+        bool stale = false;              // satellites have died or live again (kesslerRecordUploads): the dead of a formation drift from the place they are listed by
         struct Length { uint32_t serial = 0, n = 0; } lengths[8]; // that came back, by serial
         double w = 0;                    // the last frame's up.w
     } phoneNear_;
@@ -6315,6 +6318,10 @@ private:
     void phoneCityWedge(CitySpritePC &c, bool water) const;
     std::vector<std::array<int, 4>> phoneCityBlocks(const CitySpritePC &c, const GpuCloudParams &cp) const;
     uint32_t phoneNearWords() const;
+    bool satNearList = true;         // display.sat_near_list (json only): the orbit pass goes through sat_near.comp's list, not the whole roster
+    bool satNearListOn() const { return phone::active() || satNearList; }
+    bool satRestLow = true;          // display.sat_rest (json only): Low works the satellites out every second frame, up to 1x
+    uint32_t satRests_ = 0, satFresh_ = 0; // frames that kept the last one's satellites, and the others
     void createPhoneNear(VulkanContext &ctx);
     void destroyPhoneNear(VkDevice device);
     bool phoneOrbitDispatch(VkCommandBuffer cmd, VulkanContext &ctx, const SatOrbitPC &orbit);
@@ -7192,7 +7199,9 @@ private:
     // behaviour, for A/B). display.sky_taa_gpu_eye.
     bool skyTaaEyeFromGpuGround = true;
     bool skyTaaUsedThisFrame = false;
-    bool skyTaaColourInPass_ = false;  // .. and the main pass draws it (a phone)
+    bool skyTaaColourInPass_ = false;  // .. and the main pass draws it (skyColourInPass)
+    bool skyGrain = true;              // display.sky_grain (json only): half a step of grain where the resolved picture is rounded to 8 bits
+    bool skyColourInPass() const { return skyTaaRestoreColourPipeline_ && (phone::active() ? !phoneCullsOff() : skyGrain); }
     bool skyTaaHistValid = false;
     int skyTaaHist = 0;
     uint32_t skyTaaFrame = 0;
@@ -9351,7 +9360,9 @@ private:
     VkDescriptorSet flareCompositeDescSet = VK_NULL_HANDLE;
     VkPipelineLayout flareCompositePipeLayout = VK_NULL_HANDLE;
     VkPipeline flareCompositePipeline = VK_NULL_HANDLE;
-    VkPipeline glarePipeline = VK_NULL_HANDLE; // per-satellite glare sprites (glareAccumRenderPass)
+    VkPipeline glarePipeline = VK_NULL_HANDLE; // per-satellite glare sprites (glareAccumRenderPass), as wide as each adds light (glare_phone.*)
+    VkPipeline glareWidePipeline_ = VK_NULL_HANDLE; // .. drawn over their whole radius (a PC's, for comparison)
+    bool glareTight = true;          // photometry.glare_tight (json only): which of the two
     // Mesh-glint glare (2026-09-24): glare_find.comp lists the concentrated glints mesh_bloom.frag put
     // in the flare source's alpha; glare_mesh.vert/.frag draws them like glare.vert's sprites.
     VkBuffer glintBuf = VK_NULL_HANDLE;

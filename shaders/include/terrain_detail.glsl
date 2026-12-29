@@ -1379,7 +1379,7 @@ void tdSurfAt(sampler2D elevTex, sampler2D specTex, vec3 q, vec3 enuX, vec3 enuY
         if (dot(g, g) < 0.03 * 0.03) { h0 = max(h, 0.05); return; }
     }
     h0 = max(h, 0.0);
-    if (h <= 0.0)                    hMip3 = kTdWaterMark;
+    if (h < 0.0)                     hMip3 = kTdWaterMark;   // (below zero, never at it: land the DEM has under its first step is exactly 0, tsGround)
     else if (hMip3 <= kTdWaterMark)  hMip3 = max(0.0, textureLod(elevTex, tdUV(q, enuX, enuY, enuZ), 3.0).r * kElevRange - kElevOffset);
 #endif
 }

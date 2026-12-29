@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// A phone's first draw of the main pass: taa_depth_restore.frag's modes 0 and 2 and the resolved picture in one, instead of a
+// The first draw of the main pass (every machine's since 2026-12-28; `display.sky_grain` false: the blit): taa_depth_restore.frag's modes 0 and 2 and the resolved picture in one, instead of a
 // blit into the screen's image in a pass of its own (on a tiled GPU 8 MB written and read back before anything is drawn).
 #include "dither.glsl"   // (half a step of grain: this draw rounds the picture to 8 bits; by the pixel alone, so a kept frame has the same)
 layout(set = 0, binding = 0) uniform sampler2D skyDepth;

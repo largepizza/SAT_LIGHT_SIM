@@ -2553,6 +2553,7 @@ void SatelliteSim::kesslerRecordUploads(VkCommandBuffer cmd)
             break; // the budget ran out inside this run
     }
     kDirtyRoster.erase(kDirtyRoster.begin(), kDirtyRoster.begin() + (ptrdiff_t)takenRoster);
+    phoneNear_.stale |= takenRoster > 0 && !phone::active();
     kDirtyRosterSorted = kDirtyRoster.size();
     // A record as the GPU reads it, its phases at the CURRENT orbit epoch (as sat_rebake.comp would make them).
     const double T = (double)orbitEpochDay * 86400.0 + orbitEpochSec;

@@ -906,6 +906,10 @@ EXPOSURE AND MOON section since 2026-10-06, key
   recordCompute) rebinds binding 2 when the minimal sky is in use. Cost within noise (RTX 3070 Ti, 1600x900, a quarter
   Moon filling the frame: GPU 7.7-8.1 ms old vs 7.6-7.8 new). Harness `state` -> `moon.libration_lon_deg / _lat_deg /
   pole_pa_deg / sublunar_lat_deg / _lon_deg` (an observer beyond the Moon: `observer alt=6e8` off its axis; `harness_runs/moon/`).
+- **A full Moon shows its seas (2026-12-28, the user's decision; the phone had it first):** the night's exposure burnt a high full Moon to an even
+  white disc. One factor for the whole disc brings its middle grey (0.62 on the map) down to 1.1 before the display's curve
+  (`moonColor *= (1 + lvl^4)^-0.25`, `sat_sky.frag`'s Moon block; `lvl` = phase x eclipse x limb x air x the tonemap's exposure). Nothing at a
+  crescent, by day or in the umbra. Only the disc: moonlight and the glare are as before. Not in photo mode's sensor nor in the reflection probe.
 - **Its light follows the PHASE LAW (review 16):** `moonDirENU.w` is the Moon's light relative to full (Allen:
   V = V0 + 0.026 a + 4e-9 a^4, a = the phase angle; quarter 0.09, a 32% crescent 0.04), read by every moonlit term
   (clouds, ground, sky, halo, star/satellite dimming). It was the lit FRACTION, linear: a crescent lit the clouds and

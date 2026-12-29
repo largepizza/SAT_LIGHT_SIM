@@ -1168,6 +1168,8 @@ void SatelliteSim::recreateFlareTargets(VulkanContext &ctx)
     flareCompositePipeline = VK_NULL_HANDLE;
     vkDestroyPipeline(ctx.device, glarePipeline, nullptr);
     glarePipeline = VK_NULL_HANDLE;
+    vkDestroyPipeline(ctx.device, glareWidePipeline_, nullptr);
+    glareWidePipeline_ = VK_NULL_HANDLE;
     vkDestroyPipeline(ctx.device, glareMeshPipeline, nullptr);
     glareMeshPipeline = VK_NULL_HANDLE;
     destroyFlareResources(ctx.device);
@@ -3394,7 +3396,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // updated earlier in this same recordCompute() call, before this fill.
         cp.dbgDisableMask = debugDisableMask | (phoneGroundStep_ > 0 ? 1u : 0u) // (bit 1: the relief; phoneGroundCheck)
                           | (phoneSeaWaves ? 0u : 268435456u)   // (sat_sky_phone.frag: a phone's sea without its waves)
-                          | (phone::active() ? 134217728u : 0u);        // (sat_sky_minimal.frag: the 8-bit screen's grain)
+                          | (phone::active() || skyGrain ? 134217728u : 0u);        // (sat_sky_minimal.frag: the 8-bit screen's grain)
         cp.showBeamDebugRays = showBeamDebugRays ? 1u : 0u;
         cp.skyGlareVisibility = skyGlareEased;
         cp.beamMaxRangeM = beamMaxRangeM;
@@ -4263,8 +4265,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // satellites get their part occlusion: occViewR / U / F).
     // Reuse last frame's finished GPU buffers when:
     //   (a) time is paused and every input bit is identical (exact bit-for-bit reuse on all tiers), OR
-    //   (b) Low preset at 1x real-time (|simDt| <= 0.05 s) on alternating frames while observer is still
-    //       and no close-range meshes/follow/beams/Kessler/selection are active (50% live orbit+flare cost).
+    //   (b) Low preset at 1x real-time (|simDt| <= 0.05 s) on alternating frames while the observer is still, near the ground and
+    //       not zoomed in, and no close-range meshes / follow / selection are active (50% live orbit+flare cost).
     bool satOrbitReuse = false;
     {
         PhoneRestNote *note = phone::active() && std::abs(simDt) == 0.0f ? &phoneRestNote_ : nullptr;
@@ -4343,10 +4345,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             slowH = hashBytes(slowH, &kFireCount, sizeof(kFireCount));
         slowH = hashBytes(slowH, &kPoolGpu, sizeof(kPoolGpu));
 
-        // (With the clock running the sky's brightness is a little different every frame. On a phone that does not count: what may be seen
+        // (With the clock running the sky's brightness is a little different every frame. That does not count for a rest: what may be seen
         // against it is one frame late then, like the satellites. With it their rest never came, wherever one stood.)
-        if (!phone::active())
-            slowH = hashBytes(slowH, &easedH, sizeof(easedH));
         uint64_t fullH = slowH;
         if (!phone::active())
             fullH = hashBytes(fullH, &easedH, sizeof(easedH));
@@ -4371,6 +4371,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         const bool canReuseBase = activeSatCount > 0 && !followActive && (selectedSatIndex < 0 || phone::active()) &&
                                   (phone::active() ? !meshesMove_ : !meshesDrawnThisFrame && meshLaunchSlots.empty()) &&
                                   ctx.frameIndex > censusWantFrame &&
+                                  (phone::active() || !satNearList || (!phoneNear_.stale && phoneNear_.build < 0)) && // (a list is being made)
                                   ((debugDisableMask & 262144u) == 0u || phone::active()) && phoneViewHolds(orbitPc);
         if (photoLiveNeedsSatSnap()) satOrbitCacheFrames = 0; // Live View needs fresh pre-flare satVisibleBuf even if paused
         // (A phone's draws go over the longest list there can be until lengths of this one are back: not while the clock stands.)
@@ -4401,22 +4402,25 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         const float turnMost = moving ? 0.09f : 0.05f, dtMost = phoneRes_.halves() ? (moving ? 0.25f : 0.12f) : 0.05f;
         // (`gpu short fast=1`: where a satellite goes over a degree a frame, which no eye follows, all of them stay for one more)
         const bool leaps = phone::active() && phoneShort_.fast && std::abs(simDt) * 1.1e-3f > 0.01745f;
-        const bool lowStagger = canReuseBase && (graphicsPreset == GraphicsPreset::Low || phoneRes_.halves() || leaps) && !satOrbitSkippedLast &&
-                                satOrbitCacheFrames >= 2 && cv2BvSites == 0 && std::abs(simDt) > 0.0f &&
+        // Low on a PC: from near the ground, where a satellite 550 km up goes less than half a pixel a frame (zoomed in the rest would be seen as a stutter).
+        const bool lowRests = satRestLow && std::max(obsTerrainH, obsHeightOffset) < 1.0e5f && std::abs(simDt) * 0.014f < 0.5f * satHdr.pixelAngle;
+        const bool lowStagger = canReuseBase && ((graphicsPreset == GraphicsPreset::Low && (lowRests || phone::active())) || phoneRes_.halves() || leaps) && !satOrbitSkippedLast &&
+                                satOrbitCacheFrames >= 2 && (cv2BvSites == 0 || !phone::active()) && std::abs(simDt) > 0.0f && // (a mirror's beam is a frame old then too)
                                 (leaps || std::abs(simDt) <= dtMost) && slowH == satOrbitLastSlowHash &&
                                 eyeStays && turned < turnMost && (!phoneRes_.shows || phoneRes_.second == 2 || leaps) &&
                                 !(skyHold_ && skyKeepMost_ == 1); // (then the sky rests, and the satellites on the frame after: even frames)
         satOrbitReuse = pausedExact || lowStagger;
-        if (phone::active())
+        ++(satOrbitReuse ? satRests_ : satFresh_);
         {
             PhoneRes &r = phoneRes_;
             const bool held = !phoneViewHolds(orbitPc);
             r.now = satOrbitReuse;
-            r.why = satOrbitReuse || satOrbitSkippedLast ? 0u : (uint32_t)(!canReuseBase && !held) | (uint32_t)held << 1 | (uint32_t)(cv2BvSites != 0) << 2 | (uint32_t)(std::abs(simDt) > dtMost) << 3 |
+            r.why = satOrbitReuse || satOrbitSkippedLast ? 0u : (uint32_t)(!canReuseBase && !held) | (uint32_t)held << 1 | (uint32_t)(cv2BvSites != 0 && phone::active()) << 2 | (uint32_t)(std::abs(simDt) > dtMost) << 3 |
                                                      (uint32_t)(slowH != satOrbitLastSlowHash) << 4 | (uint32_t)!eyeStays << 5 | (uint32_t)(turned >= turnMost) << 6 | (uint32_t)r.shows << 7 |
                                                      (uint32_t)(satOrbitCacheFrames < 2) << 8 | (uint32_t)(skyHold_ && skyKeepMost_ == 1) << 9 | (uint32_t)!r.halves() << 10;
             ++r.frames, ++r.lineFrames, r.lineRested += satOrbitReuse;
-            phoneRestSay(note && eyeStays && turned < 1.0e-6f, canReuseBase);
+            if (phone::active())
+                phoneRestSay(note && eyeStays && turned < 1.0e-6f, canReuseBase);
             for (int i = 0; i < 12; ++i)
                 r.stopped[i] += r.why >> i & 1u;
         }
@@ -4496,8 +4500,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         reset.drawInstanceCount = 1;
         reset.selectedPad = parityFrameId; // this dispatch's tag (parityRing): which inputs its readback belongs to
         vkCmdUpdateBuffer(cmd, satListBuf, 0, offsetof(GpuSatListHeader, meshCand), &reset);
-        if (phone::active()) // (where the list's room ends, for the orbit pass; the rest of these words are phoneLit's)
-        {
+        { // (where the list's room ends, for the orbit pass; the rest of these words are phoneLit's)
             const uint32_t room = visibleCapacity();
             vkCmdUpdateBuffer(cmd, satListBuf, offsetof(GpuSatListHeader, litBase), 4, &room);
         }
@@ -5450,7 +5453,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 gpc.gridW = glareGridW;
                 gpc.gridH = glareGridH;
                 const VkDescriptorSet gsets[2] = {descSet, glareMeshDescSet};
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, glarePipeline);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, glareTight || !glareWidePipeline_ ? glarePipeline : glareWidePipeline_);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, glarePipeLayout, 0, 2, gsets, 0,
                                         nullptr);
                 gpc.skyView = phoneListView();
@@ -8490,11 +8493,11 @@ void SatelliteSim::updateFollow(float dt)
         // Review 24: on the observer's line of sight (the ground observer to the satellite), so the arrival keeps the
         // side of the satellite, and its flare, that the observer sees.
         const glm::dvec3 back = followGyro ? -camFwd * 10.0 : followHomeEcef() - P; // (gyroscope: the object ahead)
-        // On a phone, to an object below the observer's horizon: the default place, behind and a little above it. The
+        // To an object below the observer's horizon: the default place, behind and a little above it. The
         // line to the observer ends under it, through the Earth, and the arc comes from above: the eye went round to
         // the other side in the last frame or two (118 deg at 30 frames a second).
         bool hidden = false;
-        if (phone::active() && !followGyro)
+        if (!followGyro)
         {
             const double tc = std::clamp(-glm::dot(P, back) / std::max(glm::dot(back, back), 1e-9), 0.0, 1.0);
             hidden = glm::length(P + tc * back) < (double)kEarthRadius;
@@ -8594,11 +8597,11 @@ void SatelliteSim::updateFollow(float dt)
         else
         {
             followObsEcef = followFlightPos(followFlightFrom, to, u);
-            // On a phone the arc's second half goes by the distance to the object, as the line does, a constant ratio
+            // The arc's second half goes by the distance to the object, as the line does, a constant ratio
             // easing out, and turns to the landing's side over it. The arc itself eases the height above the ground: the
             // last 100 km took ten frames at 30 a second, the last kilometre and the whole turn one.
             constexpr double kJoin = 0.5, kTurned = 0.9;
-            if (phone::active() && followFlight == 1 && x > kJoin)
+            if (followFlight == 1 && x > kJoin)
             {
                 const auto arc = [&](double at) { return followFlightPos(followFlightFrom, to, at * at * (3.0 - 2.0 * at)) - P; };
                 const double lJ = std::log(std::max(glm::length(arc(kJoin)), 1.0)), lB = std::log(std::max(glm::length(to - P), 1.0));
@@ -10699,6 +10702,7 @@ void SatelliteSim::cleanup(VkDevice device)
     vkDestroyDescriptorSetLayout(device, flareBlurDescLayout, nullptr);
     vkDestroyPipeline(device, flareCompositePipeline, nullptr);
     vkDestroyPipeline(device, glarePipeline, nullptr);
+    vkDestroyPipeline(device, glareWidePipeline_, nullptr);
     vkDestroyPipeline(device, glareMeshPipeline, nullptr);
     vkDestroyPipeline(device, glareFindPipeline, nullptr);
     vkDestroyPipeline(device, glareFinalizePipeline, nullptr);
@@ -12495,7 +12499,9 @@ void SatelliteSim::recordFrameReadbacks(VkCommandBuffer cmd, VulkanContext &ctx)
     copy(glowBuf, rbGlow, sizeof(GpuGlowBuf));
     copy(reflectBeamsBuf, rbReflectBeams, sizeof(GpuReflectBeams));
     copy(beamGlowDomeBuf, rbBeamGlowDome, sizeof(float) * kNumBeamGlowSectors);
-    if (phone::active())
+    if (!phone::active())
+        copy(phoneNear_.args, phoneNear_.rb, 64); // (how long the lists are, for the harness)
+    else
     {
         copy(phoneNear_.args, phoneNear_.rb, 64);
         if (phoneNear_.args)
@@ -12975,7 +12981,7 @@ void SatelliteSim::createOrbitDescriptors(VulkanContext &ctx)
 // ─── createOrbitPipeline ──────────────────────────────────────────────────────
 void SatelliteSim::createOrbitPipeline(VulkanContext &ctx)
 {
-    VkShaderModule mod = ctx.loadShader(phone::active() ? "shaders/sat_orbit_near.comp.spv" : "shaders/sat_orbit.comp.spv");
+    VkShaderModule mod = ctx.loadShader("shaders/sat_orbit_near.comp.spv");
 
     VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -12998,8 +13004,7 @@ void SatelliteSim::createOrbitPipeline(VulkanContext &ctx)
         throw std::runtime_error("SatelliteSim: failed to create orbit compute pipeline");
 
     vkDestroyShaderModule(ctx.device, mod, nullptr);
-    if (phone::active())
-        createPhoneNear(ctx);
+    createPhoneNear(ctx);
 }
 
 // ─── createOcclusionDescriptors / createOcclusionPipelines ───────────────────
@@ -17627,7 +17632,7 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
         VkDescriptorSetLayoutBinding rb[2]{};
         for (uint32_t i = 0; i < 2; ++i)
         {
-            rb[i].binding = i; // the resolved depth, and its colour (a phone's, taa_restore_colour.frag)
+            rb[i].binding = i; // the resolved depth, and its colour (taa_restore_colour.frag)
             rb[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             rb[i].descriptorCount = 1;
             rb[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -17760,7 +17765,6 @@ void SatelliteSim::createSkyTaaResources(VulkanContext &ctx)
         ds.depthCompareOp = VK_COMPARE_OP_LESS;
         if (vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &skyTaaRestoreCloudPipeline) != VK_SUCCESS)
             throw std::runtime_error("SatelliteSim: failed to create sky TAA cloud depth restore pipeline");
-        if (phone::active())
         {
             VkShaderModule both = ctx.loadShader("shaders/taa_restore_colour.frag.spv");
             stages[1].module = both;
@@ -18002,8 +18006,8 @@ bool SatelliteSim::recordSkyTaa(VkCommandBuffer cmd, VulkanContext &ctx, uint32_
     ctx.imageBarrier(cmd, skyTaaHistDepthImg[1 - k], VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                      VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    // The resolved colour -> the swapchain (a phone: the main pass's first draw, taa_restore_colour.frag).
-    skyTaaColourInPass_ = skyTaaRestoreColourPipeline_ && !phoneCullsOff();
+    // The resolved colour -> the swapchain: the main pass's first draw, with the grain that hides the 8-bit steps (taa_restore_colour.frag), or a blit.
+    skyTaaColourInPass_ = skyColourInPass();
     if (skyTaaColourInPass_)
         ctx.imageBarrier(cmd, skyTaaHistColorImg[1 - k], VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
                          VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -18802,7 +18806,7 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
         // ── Stage 4: glarePipeline — per-satellite glare sprites (glare.vert/.frag), full
         // resolution, additive into glareAccumImg (the composite adds it). Same compact list and descriptor set as the flare
         // source (flareSourcePipeLayout); point sprites up to the device's maxPointSize.
-        static const bool eight = [] { const char *e = std::getenv("SATLIGHTSIM_PHONE_GLARE"); return phone::active() && !(e && *e == '0'); }();
+        static const bool eight = [] { const char *e = std::getenv("SATLIGHTSIM_PHONE_GLARE"); return !phone::active() || !(e && *e == '0'); }();
         VkShaderModule gv = ctx.loadShader(eight ? "shaders/glare_phone.vert.spv" : "shaders/glare.vert.spv");
         VkShaderModule gf = ctx.loadShader(eight ? "shaders/glare_phone.frag.spv" : "shaders/glare.frag.spv");
         VkPipelineShaderStageCreateInfo gst[2] = {};
@@ -18828,6 +18832,15 @@ void SatelliteSim::createFlarePipelines(VulkanContext &ctx)
             throw std::runtime_error("SatelliteSim: failed to create glare pipeline");
         vkDestroyShaderModule(ctx.device, gv, nullptr);
         vkDestroyShaderModule(ctx.device, gf, nullptr);
+        if (!phone::active())
+        {
+            gst[0].module = gv = ctx.loadShader("shaders/glare.vert.spv");
+            gst[1].module = gf = ctx.loadShader("shaders/glare.frag.spv");
+            if (vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &gci, nullptr, &glareWidePipeline_) != VK_SUCCESS)
+                throw std::runtime_error("SatelliteSim: failed to create the wide glare pipeline");
+            vkDestroyShaderModule(ctx.device, gv, nullptr);
+            vkDestroyShaderModule(ctx.device, gf, nullptr);
+        }
 
         // The mesh glints' glare: same state, its own list (glare_mesh.vert/.frag).
         gv = ctx.loadShader("shaders/glare_mesh_scene.vert.spv"); // with the cluster grid (the viewer has none)

@@ -1493,7 +1493,7 @@ the screen with no point of light in it. Two faults:
     sky. It says so on the screen and in the log ("ground: ..."); `SATLIGHTSIM_GROUND_CHECK=0` turns it off. Every visit logs one line
     "ground under the eye: X m (graphics card), Y m (elevation map)".
 - **Potato after another mode**: Potato makes no haze volume, and below 100% it is drawn by the full sky's shader, which went on
-  reading the last one: from orbit into Potato, a black sky by day. `skyAp.x` is 0 there on a phone (on the desktop the fault remains).
+  reading the last one: from orbit into Potato, a black sky by day. `skyAp.x` is 0 there, on every machine.
 - **Potato holds no streamed ground on a phone** (the owner, 2026-12-25; `groundWanted`), but the eye stands on the real one: `updateEyeGround`
   fetches the heights under it alone (zoom 10, and 13 near the ground or 11 above 500 m; neighbours only near a tile's edge), for the program
   only: 0.1-0.5 MB a place, 128 KB of memory a tile, no picture, nothing for the graphics card. Without them the height came from the 18-km map:

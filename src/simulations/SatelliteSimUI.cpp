@@ -10317,6 +10317,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         flareStreakGain = p.value("flare_streak_gain", flareStreakGain);
         glareGain = p.value("glare_gain", glareGain);
         glareSizePx = p.value("glare_size_px", glareSizePx);
+        glareTight = p.value("glare_tight", glareTight);
         glareThreshold = p.value("glare_threshold", glareThreshold);
         glareFalloff = p.value("glare_falloff", glareFalloff);
         glareSpikes = p.value("glare_spikes", glareSpikes);
@@ -10415,6 +10416,9 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
             skyTaaParallaxFloorM = settingClamp(d.value("sky_taa_parallax_floor_m", skyTaaParallaxFloorM), 0.0f, 100000.0f);
             skyTaaDebug = std::clamp(d.value("sky_taa_debug", skyTaaDebug), 0, 5);
             skyTaaEyeFromGpuGround = d.value("sky_taa_gpu_eye", skyTaaEyeFromGpuGround);
+            skyGrain = d.value("sky_grain", skyGrain);
+            satNearList = d.value("sat_near_list", satNearList);
+            satRestLow = d.value("sat_rest", satRestLow);
             int fpsCapVal = d.value("fps_cap_mode", (int)fpsCapMode);
             fpsCapMode = (fpsCapVal >= 0 && fpsCapVal <= 4) ? (FpsCapMode)fpsCapVal : FpsCapMode::VSync;
             // UC1: default to Custom (NOT a device-seeded preset) when the key is simply absent —
@@ -10769,6 +10773,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cometTailGain = settingClamp(cj.value("tail_gain", cometTailGain), 0.0f, 100.0f);
         cometTailGainDisplay = settingClamp(cj.value("display_gain", cometTailGainDisplay), 0.0f, 100.0f);
         cometParticlesSync = cj.value("particles_sync", cometParticlesSync);
+        cometTailCull = cj.value("tail_cull", cometTailCull);
         cometTailDetail = settingClamp(cj.value("tail_detail", cometTailDetail), 0.0f, 4.0f);
         cometTailDebug = cj.value("tail_debug", cometTailDebug);
         cometFieldFloorPx = settingClamp(cj.value("field_floor_px", cometFieldFloorPx), 0.0f, 2.0f);
@@ -11523,6 +11528,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"flare_streak_gain", flareStreakGain},
         {"glare_gain", glareGain},
         {"glare_size_px", glareSizePx},
+        {"glare_tight", glareTight},
         {"glare_threshold", glareThreshold},
         {"glare_falloff", glareFalloff},
         {"glare_spikes", glareSpikes},
@@ -11585,6 +11591,9 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"sky_taa_parallax_floor_m", skyTaaParallaxFloorM},
         {"sky_taa_debug", skyTaaDebug},
         {"sky_taa_gpu_eye", skyTaaEyeFromGpuGround},
+        {"sky_grain", skyGrain},
+        {"sat_near_list", satNearList},
+        {"sat_rest", satRestLow},
         {"fps_cap_mode", (int)fpsCapMode},
         {"graphics_preset", (int)graphicsPreset},
         {"show_advanced_settings", showAdvancedSettings},
@@ -12242,7 +12251,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
                        {"force_inversion_dz", refrForceInvDz}}; }();
     j["comets"] = {{"enabled", cometsEnabled}, {"minor", cometsMinor}, {"tails", cometTailsEnabled}, {"tail_gain", cometTailGain},
                    {"display_gain", cometTailGainDisplay}, {"particles_sync", cometParticlesSync},
-                   {"tail_detail", cometTailDetail}, {"tail_debug", cometTailDebug}, {"field_floor_px", cometFieldFloorPx}};
+                   {"tail_cull", cometTailCull}, {"tail_detail", cometTailDetail}, {"tail_debug", cometTailDebug}, {"field_floor_px", cometFieldFloorPx}};
     j["moon_bases"] = {{"enabled", moonBaseGlints}, {"tilt_jitter_scale", moonBaseJitter}, {"event_mag_limit", moonBaseMagLimit}};
     j["meteors"] = {{"enabled", meteorsEnabled}, {"rate", meteorRateGain}, {"fireball_rate", meteorFireballGain},
                        {"train_duration", meteorTrainDuration}, {"timelapse", meteorTimelapse},

@@ -393,8 +393,10 @@ void SatelliteSim::cometsBuildTails(double t, const glm::dvec3 &oh)
                 ctx_->mirrorDirty(cometMapped, kHeaderBytes + sizeof(comet::GpuGrain) * kRegionOff[cn.tailSlot],
                                   sizeof(comet::GpuGrain) * n);
             cometUploadBytes += sizeof(comet::GpuGrain) * n;
-            if (phone::active())
+            {
+                FPROF_SCOPE("comets.cells");
                 phoneCometCells(cn.tailSlot, *cn.build, oh);
+            }
             cometGrainN[cn.tailSlot] = n;
             slot->uploadedSlot = cn.tailSlot;
             slot->uploadedT = cn.build->tBuild;
@@ -746,6 +748,8 @@ void SatelliteSim::cometsWriteDescriptors(VulkanContext &ctx)
 }
 
 // The frame's header and the splat pass (recordCompute's end, outside any render pass).
+bool SatelliteSim::cometCullOn() const { return phone::active() || cometTailCull; }
+
 void SatelliteSim::cometsRecordSplat(VkCommandBuffer cmd, VulkanContext &ctx)
 {
     FPROF_SCOPE("cometsRecordSplat");
@@ -760,9 +764,9 @@ void SatelliteSim::cometsRecordSplat(VkCommandBuffer cmd, VulkanContext &ctx)
     const double t = (double)simDayJ2000 * kDay + simSecInDay;
     const double eps = obliquity(t);
     const glm::dvec3 oh = cometObserverHelio(t);
-    if (phone::active() && !phoneCometRect(ctx, t, oh)) // (no tail in the picture: none of the three passes)
+    if (cometCullOn() && !phoneCometRect(ctx, t, oh)) // (no tail in the picture: none of the three passes)
         return;
-    const auto drawn = [&](int s) { return cometGrainN[s] > 0 && (!phone::active() || phoneComets_.seen[s]); };
+    const auto drawn = [&](int s) { return cometGrainN[s] > 0 && (!cometCullOn() || phoneComets_.seen[s]); };
     GpuCometFrame &F = *static_cast<GpuCometFrame *>(cometMapped);
     F = GpuCometFrame{};
     F.skyView = camera.viewMatrix();
@@ -899,7 +903,7 @@ void SatelliteSim::cometsRecordDraw(VkCommandBuffer cmd, VulkanContext &ctx, con
     pc.screen = glm::vec4((float)ctx.swapExtent.width, (float)ctx.swapExtent.height, cometEclipseSun, 0.0f);
     VkViewport vp{0, 0, (float)ctx.swapExtent.width, (float)ctx.swapExtent.height, 0, 1};
     VkRect2D sc{{0, 0}, ctx.swapExtent};
-    if (phone::active())
+    if (cometCullOn())
         sc = phoneComets_.rect; // (past it there is no light: a phone's, whose tile stores the whole screen anyway)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cometPipeline);
     vkCmdSetViewport(cmd, 0, 1, &vp);

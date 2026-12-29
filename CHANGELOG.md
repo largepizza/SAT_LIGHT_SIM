@@ -4,6 +4,12 @@
 
 ### Added
 
+- **A full Moon shows its seas**: at night it was an even white disc. Its light on the land, the clouds and the sea is the same.
+- **No rings in dark skies**: the screen's 256 steps no longer show as bands around the horizon's glow (below 100% render scale, and in Potato).
+- **Faster near the ground**: only the satellites that can stand above your horizon are worked out, and on Low every second frame while you stand still.
+- **Faster under many glints**: a glare is drawn only as far as it adds light, and a comet's tail costs nothing while it is out of the picture.
+- **Go to lands gently on any computer**: the last hundred kilometres to a satellite ease out instead of passing in a few frames, and one below
+  the horizon is reached without a swing round it at the end.
 - **Phones: real waves on the sea** (Planetarium and Full): the desktop's waves, displaced near the eye, in the colour of the desktop's
   sea, with the Sun's glitter on their faces. Lakes and sheltered water are calmer.
 - **Phones: satellites are mirrored in water only**: they stood on the paving of some quays, and were missing from the middle of

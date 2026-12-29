@@ -557,12 +557,13 @@ steep along the crests as across: with the day's halved ones it leaned 32 px in 
 - **Lamps do not twinkle more than the big shader's** (16 consecutive frames at 2 deg/s, the turn undone, a pixel against the mean of its two
   neighbours in time, levels; this shader / the big one at 25%): SF night 3.5 / 3.6, its worst 1% 24 / 20; the night from orbit 0.9 / 1.4.
 - `knockout +phone_city_lamps` (67108864) gives the streets one even light in place of single lamps (`cityOf`): a timing switch, nothing sets it.
-- **The grain of the 8-bit screen** (`include/dither.glsl`, 2026-12-25): on a phone the draw that puts the resolved picture on the screen
+- **The grain of the 8-bit screen** (`include/dither.glsl`, 2026-12-25; every machine since 2026-12-28): the draw that puts the resolved picture on the screen
   (`taa_restore_colour.frag`) adds up to half a step of grain. 16-bit colours rounded to 8 with nothing over the steps showed rings in dark
   skies, one step apart (the big shader's sky as much as this one's: no sky shader has a dither; the table's half floats are ~80 times
   finer than the screen's steps there). It must be that draw: before the resolve the history averages the grain away. It depends on the
-  pixel alone, so a kept frame and a fresh one have the same. Potato on a phone writes 8 bits itself and has it in
-  `sat_sky_minimal.frag` (bit 134217728 of the UBO's mask, set from `phone::active()`). A desktop gets none, on the screen or in captures.
+  pixel alone, so a kept frame and a fresh one have the same. Potato writes 8 bits itself and has it in
+  `sat_sky_minimal.frag` (bit 134217728 of the UBO's mask). On a desktop `display.sky_grain` (settings.json only, on) turns both off: the
+  resolved picture is then blitted (`skyColourInPass()`). At 100% without the upscaler the full sky writes 8 bits with no grain.
   Measured on PNGs at 25% (never on a video: the encoder smooths it away): stretched 14 times the sky shows a fine 4x4
   texture, which is the grain: 0.23-0.28 of a step rms with it, at most 0.02 without, settled, turning, at a fast clock, after a clock
   jump and while the auto exposure eases. The upscaler's jitter does not show through; taking a flat sky's samples alike there gave

@@ -6671,6 +6671,27 @@ void main() {
 #ifdef SKY_SUN_SHADOW
             moonAttn *= hitC;
 #endif
+#if !defined(SKY_LITE) && !defined(SKY_ENV)
+            // The night's exposure burnt a high full Moon to an even white disc (the owner, 2026-12-28: it shows its seas). One factor
+            // for the whole disc brings its middle grey (0.62 on the map) down to 1.1 before the display's curve, as sat_sky_phone.frag's
+            // phoneMoon. Nothing at the quarter, by day or in the umbra; not in photo mode's sensor (below), which has its own exposure.
+#ifdef SKY_SENSOR
+            if ((gSensorFlags & 1) != 0)
+#endif
+            {
+                float seen = 1.0;                                        // the eclipse at the disc's middle
+                if (cloud.moonMisc.z > 0.5) {
+                    vec3  p0 = cloud.moonCenter.xyz;
+                    float d0 = length(p0);
+                    seen = 1.0 - discOverlapFrac(kSunAngR, asin(min(6446.0 / d0, 1.0)), acos(clamp(dot(-p0 / d0, normalize(sunDir * 1.496e8 - p0)), -1.0, 1.0)));
+                }
+                float mDay = clamp((sunDirENU.w + 0.2) / 1.2, 0.0, 1.0);  // (the tonemap block's exposure)
+                if (cloud.moonMisc.y > 0.5) mDay *= clamp(cloud.moonMisc.y - 1.0, 0.0, 1.0);
+                float mExp = mix(EXPOSURE_NIGHT, EXPOSURE_DAY, pow(mDay, 0.4)) * cloud.exposureScale;
+                float lvl  = clamp(mPhase / phiLS, 0.0, 1.5) * seen * limbDark * kMoonBright * 0.62 * dot(moonAttn, vec3(0.2126, 0.7152, 0.0722)) * mExp / 1.1;
+                moonColor *= pow(1.0 + lvl * lvl * lvl * lvl, -0.25);
+            }
+#endif
 #ifdef SKY_SENSOR
             // The disc as radiance (kSensorMoonDiscK, header): the eye's disc is a display value, and / G it was nothing.
             if ((gSensorFlags & 1) == 0) moonColor *= kSensorMoonFlux / (kSensorMoonEyeMean * kMoonAngR * kMoonAngR) * gSensorG;

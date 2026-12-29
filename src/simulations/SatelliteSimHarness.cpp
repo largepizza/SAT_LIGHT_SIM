@@ -719,6 +719,7 @@ SAT_SELDOM json SatelliteSim::harnessStateJson()
                        {"near_list", {phoneNear_.use, phoneNear_.back && phoneNear_.use >= 0 ? phoneNear_.back[phoneNear_.use] : 0u, phoneNear_.made, phoneNear_.atOnce}},
                        // frames with the list's length known, bounded, with the whole roster; lists looked at afterwards, those cut short (0!)
                        {"near_room", {phoneShort_.frames[0], phoneShort_.frames[1], phoneShort_.frames[2], phoneShort_.looked, phoneShort_.missed}},
+                       {"sat_frames", {satFresh_, satRests_}}, // frames the satellites were worked out in, and those that kept the last one's
                        {"near_records", {phoneShort_.records[0], phoneShort_.records[1], phoneShort_.records[2]}}, // besides it: launches, models, Kessler
                        // of that list those that can come into the picture: on, the list the visible one is made from (-1: the near list), satellites
                        // in it; since `gpu short` lists made, frames with one, without; the pass's own test of the picture was on
