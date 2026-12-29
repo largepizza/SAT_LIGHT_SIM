@@ -617,7 +617,21 @@ void SatelliteSim::updateStorms()
         }
     }
     const bool cellsOn = stormModelNow() == 2u;
-    if (t == stormUploadedT)
+    // Which storms are drawn from recordings depends on where the eye is (CellRules::farM): with the time standing still the list
+    // is made again once the eye has moved a third of its margin past the horizon, or risen. Without this a storm travelled to
+    // while paused was not there.
+    bool eyeMoved = false;
+    if (cellsOn && t == stormUploadedT)
+    {
+        wx::CellRules cr;
+        stormCellRules(cr);
+        const double km = std::acos(std::clamp(glm::dot(cr.eye, stormCellEye_), -1.0, 1.0)) * 6371.0;
+        eyeMoved = km > 50.0 || std::fabs(cr.farM - stormCellFar_) > 50e3;
+        if (km > 300.0)   // (the weather cube holds the storms by their strength, which the recordings set)
+            for (double &b : cv2WxBakedT)
+                b = -1e30;
+    }
+    if (t == stormUploadedT && !eyeMoved)
     {
         stormVolCells();   // (the atlas goes on filling, and the eye moves)
         return;            // paused: nothing moved
@@ -649,6 +663,8 @@ void SatelliteSim::updateStorms()
     if (cellsOn)
     {
         stormCellRules(cellRules);
+        stormCellEye_ = cellRules.eye;
+        stormCellFar_ = cellRules.farM;
         stormCatalog->cellsAt(t, stormsNow, cellRules, stormTowers);
     }
     else

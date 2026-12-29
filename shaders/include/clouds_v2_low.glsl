@@ -24,6 +24,7 @@ float gCv2RainCore = 0.0;
 float gCv2BaseLow = -1.0;
 // A storm object's share of the low cloud at the last field read, its anvil plate apart (cv2FieldLow; the march keeps it per sample, cv2FaceOpen).
 float gCv2StormShare = 0.0;
+vec2  gCv2VolSpan  = vec2(0.0, 1.0);   // ... the strongest cell's cv2VolSpan at the sample (cv2VolWalk)
 float gCv2VolBase  = 0.0;   // a recorded storm's own cloud base where stormProx > 0 (cv2VolWalk): the cumulus round it stand on it
 // HOW HIGH THE CORE IS SET (2026-11-22, issue_20261122_154502 "Rain gap below supercells"): up to this far over the
 // cumulonimbus TYPE's base (types[4].alt.x + 0.9 x the ground), which is all the tower search knows. The base a tower is
@@ -844,6 +845,9 @@ vec4 cv2AnvilFibreTex(vec3 wd, float h, float fpM, float acrossK, out float lod)
     vec3  c   = vec3(lon * cv2.storm3a.y, lat * (R_EARTH * aK), h * (2.0 * aK));
     // The fibres meander (two waves along the wind, +-~3 spacings): straight, they read as ruled lines.
     c.y += 1.8 * sin(c.x * 0.79 + 1.3) + 1.1 * sin(c.x * 2.3 + c.y * 0.11);
+    // (Across the wind the read also climbs through the tile, so no two of its repeats meet the same slice: a storm line's plate seen
+    // from below had one gap at the same place in every repeat, a comb of dark gashes.)
+    c.z += 0.618 * c.y;
     lod = cv2Lod(fpM, aK);
     return textureLod(cv2ShapeTex, c + vec3(0.37, 0.61, 0.19), lod);
 }

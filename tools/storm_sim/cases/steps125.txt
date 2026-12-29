@@ -39,11 +39,12 @@ rh 8000 0.5
 rh 12000 0.4
 rh 13000 0.1
 rh 30000 0.1
-heat 17500 20500 7000 7000 220 560 0 6300 600     # x y rx ry(m) sensible latent(W/m2) from until ramp(s): the shared base
+heat 17500 20500 7000 7000 220 560 0 5700 600     # x y rx ry(m) sensible latent(W/m2) from until ramp(s): the shared base
 heat 17000 20000 4000 4000 200 420 2100 3600 400      # then one pulse a row
 heat 19000 22000 4000 4000 200 420 2700 4200 400
 heat 15500 18500 4000 4000 200 420 3300 4800 400
 heat 18500 18500 4000 4000 200 420 3900 5400 400
 heat 15000 21500 4000 4000 200 420 4500 6000 400
-heat 17500 22500 4000 4000 200 420 5100 6600 400
 heat_blotch 1800
+# The end: the cold outflow would lift this humid air into new cumulus out to the rim, for hours; from minute 92 it runs into drier air.
+feed_end 5500 700 3000 0.5     # from(s) time scale(s) below(m) fraction of the sounding's vapour

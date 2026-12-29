@@ -1279,7 +1279,13 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
 - **What the baker leaves out**: detached low bits and the skin of cloud a cold pool draws along the condensation level (`kept`: what an
   updraft feeds stays, as a young storm's small towers do); the app's cumulus field stands there. That choice is made piece by piece and
   flips when two pieces touch, so `kept_share` carries it over minutes (error between keys 30 s either side in the lowest 1.5 km: 284 m
-  before, 31 m after). `close_low` closes the gaps between a coarse simulation's separate legs near the base (2.5 km, none 6.5 km up).
+  before, 31 m after). `close_low` closes the gaps between a coarse simulation's separate legs near the base (`--close`, 2.5 km, none
+  6.5 km up, and not at all until the storm is 5 km deep: young turrets on one base are separate clouds). It grows and shrinks on a level
+  widened past the box: without that the shrinking has nothing to start from there, and a slab stands to the box's side (a straight cut).
+- **Endings and walls**: `--end TRUNK VEIL` ends a recording that stops early (minutes: the trunk dissolves from below, the anvil thins);
+  `--rim M` thins an anvil that ran into the simulation's walls; `--fine DIR` takes the surface from a finer run of the same storm.
+  `bake.py sides` finds straight sides: cloud in the outermost cells of a key's box, or a flat wall square to it (1 km high, 3 km and 8
+  voxels wide, within 40 m of a plane). `bake` ends with it and `pack` starts with it; both exit 1.
 - **Key spacing**: 60 s until 5 min after the last updraft over 5 m/s, then 180 s (cell250_dense, rms at the surface between keys: 30 s
   17 m, 60 s 48 m, 90 s 66 m, 120 s 104 m). The shape is moved by a motion FITTED to the two margins, never by the air's: a turret's cap
   climbs at half its air's speed. `CV2_VOL_STILL` (a define) blends the two margins in place, one read a cell cheaper.
@@ -1292,6 +1298,7 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   (recording, mirror, stretch, age, turned to the shear); the lines and complexes are chains of cells. They fill the tower
   list, so the lightning, the weather bake and the orbit skip follow. `Storm::cellTail` lengthens a storm for its last cells; the
   calibration of the storm count does not see it.
+  In lines every third main cell plays the multicell recording.
   A cell replays: when one is over, the next grows upwind of it, until the catalog storm's own life is nearly over (at "storm life" 5 a
   storm lasts hours; one recording is two). A multicell storm plays the multicell recording whole. Lines use the ordinary recording.
 - **Shader**: `cv2StormGeom` -> `cv2VolWalk` gives the strongest cell's margin, two-sided (`p - v s` in key A, `p + v (1 - s)` in key
@@ -1299,11 +1306,21 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   one surface and one light. The march gets model 2 by specialization constant 4.
 - **Billows** (`cv2VolSkinAt`): the recording holds what is over ~500 m; under it, lobes of 1000 / 500 / 250 m move the margin (so along the
   surface's normal) by 150-300 m, more on rising air and the upwind flank, few on thin ice. The noise rides the AIR's motion in two
-  copies of 120 s each, half a life apart and faded out where they restart: over 240 s the shear of a rising flank drew it into strands.
+  copies of 120 s each, half a life apart and faded out where they restart: over 240 s the shear of a rising flank drew it into strands. Old ice
+  has fibres instead, a fan from upwind of the trunk: a faint relief that only stands out, so it never cuts through a thin sheet.
+- **Fewer reads**: the walk reads the nearer key first and the other one only within 950 m of the surface; the light pass's steps past its
+  second read no billows (`CV2_VOL_CRUDE`).
+- **Paused time**: which storms are drawn from recordings depends on where the eye is (`CellRules::farM`), so `updateStorms` makes the list
+  again when the eye has moved 50 km with the time standing still. The clipmap holds the storms as they were when it was baked: a
+  storm that comes into sight grown, or whose volume arrives in finer voxels at the same moment, sets `stormVolMoved_`, and the clipmap is
+  off until 24 frames after the last such change, then starts a new epoch (`fillCloudsV2Params`).
+- **Hurricanes** (`cv2HighSigma`): the shield swells by up to 900 m over each tower under it (`gCv2VolLift`), and is not cut away round a
+  tower as a cirrus sheet is. From orbit the far layer alone draws the shield; the march draws only the towers.
 - **The base** (`cv2VolSpan`): a storm stands on the condensation level of the country it is in, `cv2BaseShift`'s for a convective cloud,
   once for the whole storm (sea and day on the CPU, `CV2Cell.l.w`; how dry the country is from the map at the storm's axis, `z.z`):
   sample by sample it would step at a coast, and on the cumulonimbus type's fixed base the cumulus field's own cut it flat 1.7 km up.
-  The cumulus round it (`stormProx`, one and a half trunk widths, square) take that base, more cover and up to half the storm's depth.
+  The cumulus round it (`stormProx` squared: out to a trunk radius + the smaller of the cumulus reach and 2.5 radii) take that base, cover
+  toward 0.45 and up to 0.3 of the type's depth more. With 0.7 and 0.5 they closed into one smooth hill round the storm.
 - **Rain** (`cv2LowA`): the core is the recording's own (place, radius, strength; it trails behind on its way down), handed over as a
   broad profile that the streaks cut; it thins toward the ground and has no outline of its own. A shaft that is uniform inside and
   soft over a fraction of its radius is optically thick, so it drew as a white box. Its diffuse light is half a cloud's (`msBright` 0.3).
