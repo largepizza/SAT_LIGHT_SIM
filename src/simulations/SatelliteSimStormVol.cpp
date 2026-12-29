@@ -520,6 +520,23 @@ void SatelliteSim::stormCellRules(wx::CellRules &r) const
     r.farM = hz + 150e3;
 }
 
+// How far from its axis a cell changes anything, recorded metres: its cloud, the cumulus that lead up to its trunk (cv2VolWalk's prox)
+// and its rain, which trails off on its way down. The storm index lists the cell this far: short of it the cumulus end at a bin's
+// straight side.
+float SatelliteSim::stormCellReach(int rec, size_t k, float across) const
+{
+    const StormVol::Rec &R = stormVol_->recs[rec];
+    float r = 0.0f;
+    for (size_t i = k; i < k + 2; ++i)
+    {
+        const StormVol::Frame &F = R.fr[i];
+        const float lz = std::max(F.low[2], 1200.0f);
+        r = std::max({r, F.rmax + 1200.0f, std::hypot(F.low[0], F.low[1]) + lz + std::min(stormCumulusReachKm() * 1000.0f, 2.5f * lz) + 500.0f,
+                      F.hasRain ? std::hypot(F.rain[0], F.rain[1]) + 1.5f * std::max(F.rain[2], 800.0f) + 2000.0f / std::max(across, 0.05f) : 0.0f});
+    }
+    return r;
+}
+
 // A tower's recording at its moment: vigour, reach, the size of its trunk (drawn metres). For the index and everything that
 // reads a tower's strength.
 bool SatelliteSim::stormCellState(const wx::Tower &T, float &vig, float &reachM, float &trunkM) const
@@ -531,7 +548,7 @@ bool SatelliteSim::stormCellState(const wx::Tower &T, float &vig, float &reachM,
     const StormVol::Frame &A = R.fr[k], &B = R.fr[k + 1];
     const float s = std::clamp((T.recT - A.t) / std::max(B.t - A.t, 1.0f), 0.0f, 1.0f);
     vig = A.vig + (B.vig - A.vig) * s;
-    reachM = std::max(A.rmax, B.rmax) * T.across + 1500.0f;
+    reachM = stormCellReach(T.rec, k, T.across) * T.across + 300.0f;
     trunkM = (A.low[2] + (B.low[2] - A.low[2]) * s) * T.across;
     return true;
 }
@@ -553,7 +570,6 @@ void SatelliteSim::stormVolCells()
     const double rEye = kRe + std::max((double)std::max(obsTerrainH, obsHeightOffset), 0.0);
     const glm::dvec3 eye = glm::dvec3(ed.x * std::cos(ph) - ed.y * std::sin(ph), ed.x * std::sin(ph) + ed.y * std::cos(ph), ed.z) * rEye;
     const double pix = 2.0 * std::tan(0.5 * glm::radians((double)camera.fovYDeg)) / std::max(1.0, (double)ctx_->swapExtent.height);
-    const float reachCu = stormCumulusReachKm() * 1000.0f;
     // (Sim seconds a frame: which way the next keys lie, and how soon they are needed.)
     const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
     if (tNow != stormVolLastT_) stormVolStep_ = std::clamp(tNow - stormVolLastT_, -86400.0, 86400.0);
@@ -610,7 +626,7 @@ void SatelliteSim::stormVolCells()
                 const glm::dvec3 ex = glm::normalize(sh - d * glm::dot(sh, d));
                 const float inv = 1.0f / std::max(T.across, 0.05f);
                 const float rlow = A.rlow + (B.rlow - A.rlow) * s, vig = A.vig + (B.vig - A.vig) * s;
-                g.o = glm::vec4(glm::vec3(d), std::max(std::max(A.rmax, B.rmax) + 1200.0f, 0.0f));
+                g.o = glm::vec4(glm::vec3(d), stormCellReach(T.rec, k, T.across));
                 g.e = glm::vec4(glm::vec3(ex), T.mirror ? -inv : inv);
                 g.z = glm::vec4(R.base, (R.tropo - R.base) / std::max(T.up, 0.1f), 0.0f, T.across);
                 g.a = glm::vec4(A.cx, A.cy, 0.5f / A.half, dt);
@@ -622,7 +638,6 @@ void SatelliteSim::stormVolCells()
                 g.n = glm::vec4(bf, rlow, std::clamp(4.0f * vig, 0.0f, 1.0f) * T.share, vig);
                 for (int q = 0; q < 3; ++q) g.l[q] = A.low[q] + (B.low[q] - A.low[q]) * s;
                 g.l.z = std::max(g.l.z, 1200.0f);
-                g.o.w = std::max(g.o.w, std::hypot(g.l.x, g.l.y) + g.l.z + std::min(reachCu, 3.0f * g.l.z) + 500.0f);
                 // Its base: the condensation level of the country it stands in (cv2BaseShift for a convective cloud at half cover,
                 // once for the whole storm: sample by sample it would step at a coast). The dry part x the map's cover, in the shader.
                 {

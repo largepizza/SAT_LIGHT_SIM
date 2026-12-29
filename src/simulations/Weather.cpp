@@ -1186,7 +1186,9 @@ void Catalog::cellsAt(double t, const std::vector<const Storm *> &storms, const 
                         const double back = 2.5 * (tau - start);
                         const double pk = 0.75 + 0.25 * u53(mix64(h ^ 3));
                         put(16 * i + j, (uint32_t)(h >> 32), bE + al * cl + back * glm::dot(glm::dvec3(S->shear), e),
-                            bN + al * sl + back * glm::dot(glm::dvec3(S->shear), n), tau - start, RecClass::Ordinary, pk, (double)r.pace, ts,
+                            bN + al * sl + back * glm::dot(glm::dvec3(S->shear), n), tau - start,
+                            // (Now and then a whole cluster among the single cells: its towers and its longer anvil break the row.)
+                            j == 0 && (h >> 20) % 3u == 0u ? RecClass::Multicell : RecClass::Ordinary, pk, (double)r.pace, ts,
                             j > 0 ? nearK : 1.0);
                     }
                 }

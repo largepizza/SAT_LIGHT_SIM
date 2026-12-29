@@ -394,6 +394,50 @@ def motion(a):
     return k, e0, e1
 
 
+def ending(tmp, keys, base, trunk_s, veil_s):
+    """An end for a recording that stops before its storm does: from the last key on its trunk dissolves from below over trunk_s, the
+    anvil thins and spreads a little until nothing is left after veil_s. Adds the keys (their files as pass 2 and 3 write them)."""
+    n, last = len(keys), keys[-1]
+    A = dict(np.load(os.path.join(tmp, f"k{n - 1:04d}.npz")))
+    m0, thin0 = A["m"].astype(np.float32), A["thin"].astype(np.float32)
+    box = last["box"]
+    z, y, x = axes(box, NX, NZ)
+    ice = float(np.median(A["base"][A["top"] > base + 6000.0])) if (A["top"] > base + 6000.0).any() else base + 6000.0
+    r = np.random.default_rng(11).standard_normal((12, 24, 24)); r = nd.gaussian_filter(r, 1.0); r /= r.std()
+    rag = nd.zoom(r, (NZ / 12, NX / 24, NX / 24), order=1)                                      # (lumps of about a twentieth of the box)
+    ts = [t for t in np.arange(240.0, trunk_s + 1.0, 240.0)] + [t for t in np.arange(trunk_s + 600.0, veil_s + 1.0, 600.0)]
+    def write_motion(k, thinA, ga, gb, dt, topA, botA, topB, botB):
+        """key k -> k + 1: the spreading alone moves it."""
+        mot = np.zeros((MZ, NQ, NQ, 4), np.uint8)
+        c = (np.arange(NQ) + 0.5) / NQ * 2.0 - 1.0
+        v = np.clip(np.rint((c * box[2] * (gb - ga) / dt / V_MAX * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+        for q in (0, MQ):
+            mot[q: q + MQ, ..., 0] = v[None, None, :]; mot[q: q + MQ, ..., 1] = v[None, :, None]; mot[q: q + MQ, ..., 2] = 128
+        mot[MQ: 2 * MQ, ..., 3] = np.clip(np.rint(thinA.reshape(MQ, 2, NQ, 2, NQ, 2).mean((1, 3, 5)) * 255.0), 0, 255).astype(np.uint8)
+        for q, v in enumerate((topA, botA, topB, botB)):
+            mot[2 * MQ:, ..., q] = np.clip(np.rint(v.reshape(NQ, 2, NQ, 2).mean((1, 3)) / H_MAX * 255.0), 0, 255).astype(np.uint8)
+        np.save(os.path.join(tmp, f"v{k:04d}.npy"), mot)
+    tA, gA, thA, mapsA = 0.0, 1.0, thin0, (A["top"], A["base"])
+    for j, t in enumerate(ts):
+        a, b = min(t / trunk_s, 1.0), t / veil_s
+        front = base - 1500.0 + a * (ice + 500.0 - base + 1500.0)                              # where the clear air under it has got to
+        under = np.clip((front - z[:, None, None] + 700.0 * rag) / 1500.0, 0.0, 1.0)
+        m = m0 - 1600.0 * under - 1000.0 * b ** 1.3 * (1.0 + 0.35 * rag)
+        g = 1.0 + 0.18 * b                                                                       # (it goes on spreading as it thins)
+        th = np.maximum(thin0, 0.55 + 0.45 * b)
+        k = n + j
+        np.savez(os.path.join(tmp, f"k{k:04d}.npz"), m=m.astype(np.float16), thin=th.astype(np.float16), top=A["top"], base=A["base"])
+        write_motion(k - 1, 0.5 * (thA + th), gA, g, t - tA, *mapsA, *mapsA)
+        nb = [box[0], box[1], round(box[2] * g, 1), box[3], box[4]]
+        Y, X = np.meshgrid(y, x, indexing="ij"); R = np.sqrt(X * X + Y * Y) * g
+        any_, lo = (m > 0.0).any(0), (m[z < box[3] + 0.6 * (box[4] - box[3])] > 0.0).any(0)
+        zt = z[(m > 0.0).any((1, 2))]
+        keys.append(dict(last, t=last["t"] + t, box=nb, rain=None, low=0.0, top=float(zt[-1]) if len(zt) else last["top"],
+                         rlow=round(float(R[lo].max())) if lo.any() else 0, rmax=round(float(R[any_].max())) if any_.any() else 0))
+        tA, gA, thA = t, g, th
+    np.save(os.path.join(tmp, f"v{len(keys) - 1:04d}.npy"), np.load(os.path.join(tmp, f"v{len(keys) - 2:04d}.npy")))
+
+
 def half(a):
     """The next level: 2 x 2 x 2 means (bytes)."""
     s = a.astype(np.uint16)
@@ -500,6 +544,9 @@ def cmd_bake(o):
                                           keys[k]["org"], (vx, vy)) for k in range(n - 1)]):
             e.append((e0, e1))
         print(f"  motion {time.time() - t0:.0f} s; the two keys carried to the middle differ {np.mean([b for _, b in e]):.0f} m rms at the surface")
+        if o.end:
+            ending(tmp, keys, base, 60.0 * o.end[0], 60.0 * o.end[1])
+            n = len(keys)
         blobs, table, off = [], [], 0
         for k, bl in ex.map(pack_key, [(tmp, k, k == n - 1) for k in range(n)]):
             table.append([[off + sum(map(len, bl[:q])), len(bl[q])] for q in range(6)])
@@ -512,7 +559,7 @@ def cmd_bake(o):
         # Vigour 0..1: what the lightning, the rain and the weather map read as the storm's strength: how high its top stands, held up only
         # while the trunk under it lives.
         z01 = np.clip((q["top"] - base) / max(top_max - base, 1.0), 0.0, 1.0)
-        low = next(r for r in rows if r["i"] == q["i"])["low"]
+        low = q.get("low", next(r for r in rows if r["i"] == q["i"])["low"])
         lk = np.clip(low / max(0.35 * max(r["low"] for r in rows), 1.0), 0.0, 1.0)
         fr.append(dict(t=round(q["t"] - keys[0]["t"], 1), box=q["box"], top=round(q["top"]), rlow=q["rlow"], rmax=q["rmax"],
                        vig=round(float(z01 * lk), 3), rise=round(float(rise), 2), blob=table[k],
@@ -716,6 +763,7 @@ def main():
     p.add_argument("--t-split", type=float); p.add_argument("--t-from", type=float); p.add_argument("--t-to", type=float)
     p.add_argument("--tropo", type=float, help="the level (m) the app stretches to its own tropopause; default the storm's tropopause_m, else its top")
     p.add_argument("--rim", type=float, default=0.0, help="thin the cloud over this far (m) toward the domain's side walls: an anvil that ran into them")
+    p.add_argument("--end", type=float, nargs=2, metavar=("TRUNK", "VEIL"), help="minutes: end the storm after its last frame, the trunk dissolving from below, the anvil thinning")
     p.add_argument("--still", action="store_true", help="the storm does not drift through its box (a formula's)")
     p.add_argument("--jobs", type=int, default=5); p.add_argument("--keep", action="store_true"); p.set_defaults(f=cmd_bake)
     p = sp.add_parser("pack"); p.add_argument("files", nargs="+"); p.add_argument("--out", required=True); p.set_defaults(f=cmd_pack)

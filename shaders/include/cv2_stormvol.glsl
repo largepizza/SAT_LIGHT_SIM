@@ -101,7 +101,7 @@ void cv2VolWalk(uvec2 bin, vec3 wd, vec3 dirE, float h, out float best, out uint
         if (r > c.o.w) continue;
         float rL = c.n.y;
         // (The cumulus leads up to the TRUNK, where its rain falls: rL holds the low anvil too and drifts off with it.)
-        float pr = c.n.z * (1.0 - smoothstep(0.8 * c.l.z, c.l.z + min(cv2.column3.x, 3.0 * c.l.z), length(p.xy - c.l.xy)));
+        float pr = c.n.z * (1.0 - smoothstep(0.8 * c.l.z, c.l.z + min(cv2.column3.x, 2.5 * c.l.z), length(p.xy - c.l.xy)));
         if (pr > prox) { prox = pr; gCv2VolBase = bs.x; }
         // (A broad profile, not a disc: cv2LowA cuts it by the streaks. It trails behind the storm on its way down.)
         if (cv2.rain.x > 0.0 && hb < kCv2RainCoreUpM && c.r.w > 0.0)

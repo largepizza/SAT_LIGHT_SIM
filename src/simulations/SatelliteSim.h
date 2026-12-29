@@ -8499,6 +8499,7 @@ private:
     void stormVolWait(VulkanContext &ctx);
     void stormCellRules(wx::CellRules &r) const;
     bool stormCellState(const wx::Tower &T, float &vig, float &reachM, float &trunkM) const;
+    float stormCellReach(int rec, size_t k, float across) const;
     nlohmann::json stormVolJson() const;
     void buildStormEnvIndex();                   // on a frame the weather bake runs (its storm cloud field)
     // (2026-10-27, weather perf pass 2) The envelope index is built on a worker (stormEnvJob), its own threads, not the

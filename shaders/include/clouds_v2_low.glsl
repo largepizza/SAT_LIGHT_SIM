@@ -298,10 +298,11 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
         // towers (topCap is the Cb top here, + lift below as every target).
         cwT = mix(cwT, cv2.stormsB.x * topCap, stormIn);
         // A RECORDED STORM (storm_model 1) stands among congestus that lead up to its trunk: cover and depth rise with the
-        // square of the nearness, over one and a half trunk widths, to about half the storm's height where they meet it.
+        // square of the nearness. Not closed over and not deep: at a cover of 0.7 and half the storm's height every cell reached
+        // the envelope, and it was one smooth hill round the trunk.
         float leadV = CV2_STORM_V ? stormProx * stormProx * min(ty.look.z * 2.0, 1.0) : 0.0;
-        topMax = mix(topMax, max(topMax, 0.5 * topCap + lift), leadV);
-        covT   = max(covT, mix(covT, 0.7, leadV));
+        topMax = mix(topMax, max(topMax, gCv2VolBase + 0.3 * topCap), leadV);
+        covT   = max(covT, mix(covT, 0.45, leadV));
         if (!CV2_STORM_V) topMax = mix(topMax, cwT + lift, stormProx * min(ty.look.z * 2.0, 1.0));
         // "Storm fullness" (stormsB.y): inside a storm object the field's threshold falls, so the gaps between its cells close
         // and the storm is one mass of towers rather than separate columns with canyons between them.
