@@ -3577,7 +3577,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cp.terrainErosion = glm::vec4(terrainErosionStrength, terrainErosionBranch, terrainNightSkyLight, terrainSkyLight); // (the 2041 supernova lights through the night key, nightKeyENU)
         }
         cp.cloudOpacityScale = cloudOpacityScale;
-        cp.cityLightBlurLod = 0.0f; // unread since 2026-10-06 (the blur under cloud was removed)
+        cp.cityLightDetail = cityLightDetail ? 1.0f : 0.0f;
         cp.cloudWarpStrength = cloudWarpStrength;
         cp.cloudWarpFreq = cloudWarpFreq;
         cp.cloudSurfaceCarve = cloudSurfaceCarve;
@@ -3641,7 +3641,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         }
         cp.auroraLight = glm::vec4(auroraLight, cloudFarKeep());   // w: the far share the march keeps the storms through
         cp.cityGlowTint = glm::vec4(cityGlowTint(), 0.0f);          // the city dome's colour: the place's lamp mix, scattered
-        cp.cityLampTint = glm::vec4(cityLampTint(), 0.0f);          // the direct unscattered lamp mix (cloud bases, rain)
+        cp.cityLampTint = glm::vec4(cityLampTint(), cityLampColour);          // the direct unscattered lamp mix (cloud bases, rain)
         {
             // The eye's night sky in photo mode's colours (sky-bodies.md "The eye's night colours"): one source, the
             // sensor's spectra through the colour lens, daylight balanced (the Sun = white), luminance 1.

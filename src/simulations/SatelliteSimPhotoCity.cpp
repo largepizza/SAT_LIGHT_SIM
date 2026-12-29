@@ -428,6 +428,7 @@ struct SatelliteSim::PhotoState::CitySource final : SourceProvider
         photo::LampMix mix;
         mix.led = P.skyLampLed;
         mix.cool = P.skyLampCool;
+        mix.real = (double)sim.cityLampColour;
         double share[4], lampRgb[4][3];
         photo::cityLampShares(mix, share);
         for (int k = 0; k < 4; ++k) photo::cityLampRgb(k, lampRgb[k]);
