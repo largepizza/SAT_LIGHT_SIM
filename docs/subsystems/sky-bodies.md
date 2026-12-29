@@ -625,13 +625,39 @@ load, after the colour and before the mip chain.
 - Every consumer takes the one function: the Sun table (cloud_v2_sunlut.comp), sat_sky.frag, sky_ap.comp, water_land.comp,
   potato_sky.comp, phone_cloud_lut.comp, eclipse.glsl, nlc_shell.comp, smoke_layer.comp, mesh_deferred_light.comp and the CPU's
   `skyWhiteBalanceDiv`. NOT the photometry (`atmExtinctionMag`, earth_env.glsl): magnitudes do not move (accuracy gate).
-- **Haze by place** (`SatelliteSimAir.cpp`, "Haze by place" `clouds.haze_by_place`, slot 642): `airMieGain()` = "Mie gain" x the haze
-  usual at the eye's place: optical depth by land cover (`BiomeMap`), named hot spots, season, cloud and a spell of days, the mean of a
-  300-km disc, eased over 1 s. The sky, clouds, land, sea and white balance read `airMieGain()`; photometry and the meshes' air
-  (`dp.air`) keep `atmosMieGain`. Half of the measured depth goes in (`kForwardShare`, delta scaling): our extinction loses for good what
-  haze scatters forward, and at the full depth a twilight at 0.8 was black. **Low Sun only**: full from +8 to -6 deg, none above +25 or
-  below -14 (`clouds.haze_by_place_day` 0 = its share there): the daytime sky is the user's choice. Gone by 600 km up.
-  `clouds.haze_fixed_aod` >= 0 sets one depth everywhere (checks); `state` reports `air`.
+- **Measured in the app**, clouds knocked out (`sensorscene probe`, R/G): Sun +35, 30 / 10 deg up 0.56 / 0.60 (reference 0.55 / 0.59);
+  Sun -1.3, 145 deg from the Sun, 5 / 8 / 15 deg up 1.42 / 1.22 / 1.02 (reference 1.66 / 1.28 / 1.00; at setting 0 1.85 / 1.61 / 1.36).
+  `clouds_v2.coverage` 0 leaves a 10-16 % cloud veil: that is not a clear sky to measure on.
+- **Haze by place** (`SatelliteSimAir.cpp`, "Haze by place" `clouds.haze_by_place`, slot 642, **default 0 = off**): `airMieGain()` = "Mie
+  gain" x the haze usual at the eye's place: optical depth by land cover (`BiomeMap`), named hot spots, season, cloud and a spell of
+  days, the mean of a 300-km disc, eased over 1 s. The sky, clouds, land, sea and white balance read `airMieGain()`; photometry and the
+  meshes' air (`dp.air`) keep `atmosMieGain`. Half of the measured depth goes in (`kForwardShare`, delta scaling: our extinction loses
+  for good what haze scatters forward) and it levels off at `kMaxDepth` 0.15. Low Sun only: full from +8 to -6 deg, none above +25 or
+  below -14 (`clouds.haze_by_place_day` 0 = its share there); gone by 600 km up. `clouds.haze_fixed_aod` >= 0 sets one depth everywhere
+  (checks); `state` reports `air`.
+- **Why it is off**: from ~3x the plain haze (Amazon's burning season, Delhi) thin cloud edges get a light teal rim: the sky behind them
+  dims (as the reference does: 0.45 of the clean sky at depth 0.4, Sun -1.5, 10 deg up), the clouds' own light does not follow. In
+  clean air (Montana) the gain is x1.1-1.2.
+- **What it does on screen** (sunward, Sun -1.5, median of a band, off -> on): heavy haze makes the glow just over the horizon redder and
+  much darker, the sky above it greyer. Delhi in November, low glow R/G 1.97 -> 2.86 at a third of the light, higher up 1.34 -> 1.13;
+  Amazon in September 1.64 -> 2.08 at a fifth of the light. Clean places hardly move (Arizona 1.57 -> 1.62, Holland 1.09 -> 1.04). The haze's own
+  coefficients are the same in all three bands, so its reddening is indirect (not traced), and real haze's Angstrom exponent (~1.2) is missing.
+- **Haze amounts against AERONET** (medians by month of level 2.0 daily means, 550 nm from the 500-nm depth and the 440-870 nm Angstrom
+  exponent): ours / theirs over 51 site-months at 21 sites, median 1.03, 16-84 % 0.74-1.39. Missoula Nov 0.047 / 0.040, Tucson Apr
+  0.064 / 0.062, Tahiti Mar 0.065 / 0.072, Alta Floresta Jun 0.069 / 0.069 and Sep 0.37 / 0.44, Kanpur Apr 0.48 / 0.49. About half the
+  measured in Delhi (Nov 0.44 / 0.78), the smoke Augusts of Montana and Idaho, and Moscow. The hot spots of Bengal, eastern China,
+  Sichuan, the Sahel, the Bodele, the Atlantic dust, Taklamakan and the Gulf of Guinea are estimates: no site was compared there.
+- **Citation and terms of use of that data.** AERONET (Aerosol Robotic Network), NASA Goddard Space Flight Center,
+  https://aeronet.gsfc.nasa.gov, version 3 direct-Sun aerosol optical depth, level 2.0, 2005-2019 (years differ by site), accessed
+  2026-12-29. Network paper: Holben et al. 1998, Remote Sensing of Environment 66, 1-16. Compared sites (21): Alta_Floresta,
+  American_Samoa, Bonanza_Creek, Bratts_Lake, Canberra, GSFC, Helgoland, Kanpur, Lille, Manaus_EMBRAPA, Midway_Island, Missoula, Mongu,
+  Moscow_MSU_MO, Munich_University, New_Delhi, Railroad_Valley, Rimrock, Solar_Village, Tahiti, Tucson. Read, not compared: Mauna_Loa,
+  Sede_Boker (all points, not daily means), Thule. No usable values: Banizoumbou, Beijing, Cabauw. Terms
+  (https://aeronet.gsfc.nasa.gov/new_web/data_usage.html): the sites belong to their principal investigators, who are to be consulted
+  before their data are used and informed of the use; the key AERONET papers are cited; for many sites a general acknowledgement is
+  typically sufficient; co-authorship is offered where the data are a principal part of a paper. **No investigator has been contacted.**
+  Acknowledgement: "We thank the PIs and Co-Is and their staff for establishing and maintaining the 21 sites used in this
+  investigation." The repository holds no AERONET files, only rounded values by land cover, region and season tuned against them.
 
 ## Subsystem: Atmospheric Extinction
 

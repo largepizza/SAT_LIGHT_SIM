@@ -10411,7 +10411,8 @@ private:
     float cirrusSelfShadow = 1.0f;
     // "Haze by place" (2026-12-29; clouds.haze_by_place; 0 = the same air everywhere): the air's haze by land cover, region, season,
     // cloud and the day's weather (SatelliteSimAir.cpp). airMieGain(): the Mie gain everything but photometry reads.
-    float hazeByPlace = 1.0f;
+    // OFF: from ~3x today's haze (Amazon's burning season, Delhi) thin cloud edges stand brighter than the dimmed sky behind them.
+    float hazeByPlace = 0.0f;
     float hazeByPlaceDay = 0.0f;  // clouds.haze_by_place_day: its share by day and by night (no slider)
     float hazeFixedAod = -1.0f;   // clouds.haze_fixed_aod: >= 0 = this optical depth over the ground everywhere (checks; no slider)
     float airMieGain() const;

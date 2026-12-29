@@ -7,8 +7,8 @@
 // around the point under the eye (300 km from the ground, wider from orbit), eased over about a second: no seam to see.
 // Photometry (star and satellite magnitudes) keeps the plain setting: its extinction is a fitted one of its own.
 //
-// Amounts: AERONET, version 3 level 2.0, medians of the daily means by month, 550 nm (22 sites, 2005-2018, taken 2026-12-29;
-// docs/subsystems/sky-bodies.md "The colour of a low Sun" has the table, ours beside theirs). They are the column over the SITE;
+// Amounts: AERONET, version 3 level 2.0, medians of the daily means by month, 550 nm (21 sites compared, 2005-2019, taken 2026-12-29;
+// docs/subsystems/sky-bodies.md "The colour of a low Sun" has ours beside theirs, the citation and the terms of use). They are the column over the SITE;
 // taken as the renderer's sea-level column they leave a plateau's air a little too clean, never too thick.
 #include "SatelliteSim.h"
 #include "../FrameProfile.h"
