@@ -1256,11 +1256,12 @@ void main()
     // The distance limit is measured from where the ray enters the shell, not from the eye: from
     // orbit the Earth itself is further than the limit, and the far half of the clouds was cut off.
 #if CV2_STAGE == 1
-    // The ray's kept samples: chunks of four off the pool. lFull: one of them surely runs a full light march (DEEP LIGHT's
+    // The ray's kept samples in chunks of four: its own (the chunk of its number), then more off the pool.
+    // lFull: one of them surely runs a full light march (DEEP LIGHT's
     // condition); eRay: the ray's texel and what it can meet, for the light pass.
     uint  nS = 0u, head = kCv2None, cur = 0u;
     bool  poolOut = false, lFull = false;
-    float wMiss = 0.0;
+    vec2  wTail = vec2(0.0);   // (the pool was full: what the last two samples of the ray's last chunk stand for)
     uint  eRay = uint(q.x) | (uint(q.y) << 13u) | (tCycD < 1e29 ? 1u << 26u : 0u) | (gCv2HurrNear ? 1u << 27u : 0u);
 #endif
 #if CV2_STAGE <= 1
@@ -1582,22 +1583,31 @@ void main()
                 bool faintS = f.sigma * cv2.light.x < CV2_FAINT_OD, rainS = f.rain > 0.0 && f.hf <= 0.0;
                 bool litS   = f.thin <= 0.5 && (!faintS || (cv2.stvKey.w < 0.5 && dot(normalize(eye + rel), sunDir) < 0.05));
                 bool deepS  = litS && !rainS && lFull && T / tE < cv2.hurrperf.x;
-                uint slot   = nS & 3u;
-                if (slot == 0u && !poolOut) {
-                    uint c = atomicAdd(rChunks, 1u);
+                if (nS == 0u) cur = head = rO / kCv2RayW;
+                else if ((nS & 3u) == 0u && !poolOut) {
+                    uint c = atomicAdd(rChunks, 1u) + rONext / kCv2RayW;   // (after the rays' own)
                     poolOut = c >= rCapChunk;
-                    if (!poolOut) {
-                        if (nS == 0u) head = c; else rData[rONext + cur] = c;
-                        cur = c;
+                    if (!poolOut) { rData[rONext + cur] = c; cur = c; }
+                    else [[unroll]] for (uint k = 2u; k < 4u; ++k) {   // (each one's weight to its kind; a kind with none takes its first)
+                        uint oT = rOSmp + (cur * 4u + k) * kCv2SmpW;
+                        wTail += (unpackSnorm4x8(rData[oT + 5u]).z > 0.5 ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) * unpackHalf2x16(rData[oT + 2u]).x * (1.0 / 1024.0);
                     }
                 }
-                if (poolOut) wMiss += w;
-                else {
-                    uint si4 = cur * 4u + slot;
+                // THE POOL IS FULL (a frame that keeps far more than the ones that sized it: the eye fell into a veil,
+                // issue_20261228_211152): the ray's last two samples stand for all that follow, one for the thin ice and one for
+                // the rest (in one, a veil over a deck came out as speckle: some rays all veil, some all deck). Each new
+                // sample takes its kind's place with the share of its weight, so the light is theirs on average.
+                bool keepS = true, iceS = f.thin > 0.5;
+                if (poolOut) {
+                    wTail += iceS ? vec2(w, 0.0) : vec2(0.0, w);
+                    keepS  = cv2StrideU(fract(jitter + 0.3819660), iters) * (iceS ? wTail.x : wTail.y) < w;
+                }
+                if (keepS) {
+                    uint si4 = cur * 4u + (poolOut ? (iceS ? 2u : 3u) : nS & 3u);
                     uint lit = litS ? cv2LitAlloc(si4, eRay, deepS || (rainS && cv2.stvH.z > 0.5)) : kCv2None;
                     lFull = lFull || (lit != kCv2None && !faintS && !rainS && !deepS);
                     cv2SmpWrite(rOSmp + si4 * kCv2SmpW, f, t, T / tE, w, covB, hV, tS, lit, deepS);
-                    ++nS;
+                    if (!poolOut) ++nS;
                 }
                 if (tIce < 0.0 && f.thin > 0.0) tIce = t;
             }
@@ -1646,7 +1656,12 @@ void main()
         rData[rO + 8u]  = cv2TCode2(tq.z, tq.w);
         rData[rO + 9u]  = head;
         rData[rO + 10u] = nS;
-        rData[rO + 11u] = floatBitsToUint(wMiss);
+        if (poolOut) {   // (those two samples' weights)
+            uint o = rOSmp + (cur * 4u + 2u) * kCv2SmpW + 2u;
+            rData[o] = packHalf2x16(vec2(wTail.x * 1024.0, unpackHalf2x16(rData[o]).y));
+            o += kCv2SmpW;
+            rData[o] = packHalf2x16(vec2(wTail.y * 1024.0, unpackHalf2x16(rData[o]).y));
+        }
     }
 #endif
 #endif   // (CV2_STAGE <= 1: the walk)
@@ -2172,12 +2187,6 @@ void main()
         if (iters >= kMaxIters && t < tEnd) remLen += tEnd - t;
 #endif
     }
-#if CV2_STAGE == 3
-    {   // Samples the full pool turned away: the rest of the ray's light stands for them.
-        float wMiss = uintBitsToFloat(rData[rO + 11u]);
-        if (wMiss > 0.0) { float k = wAcc / max(wAcc - wMiss, 0.02 * wAcc); L *= k; ldA *= k; aAcc *= k; }
-    }
-#endif
 
     // What the budget left unmarched (long horizon rays through a broken field) is filled with the
     // path's mean extinction and the cloud's mean colour so far, instead of being left transparent:
