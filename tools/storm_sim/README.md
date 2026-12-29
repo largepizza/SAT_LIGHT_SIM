@@ -51,6 +51,8 @@ Tune at 250 m first (3-5 min): look at `sheet_side.png` beside photographs. Then
 - Towers on separate thin legs: too little shared cloud under them. Humid air to 3 km (`rh`), a weak lid at 3 km and one broad patch under
   all pulses give a field of low cumulus first, and one base later.
 - `smag` 0.18 (the textbook value) leaves smooth pillars at 250 m; 0.07 at 250 m and 0.04 at 125 m let turrets break up without ripples.
+- Humid low air has a price: from about minute 95 the cold outflow lifts it into a ring and a field of new cumulus that never stops. `feed_end`
+  from minute 92 prevents it. Run a recipe to its END at 250 m before paying for 125 m, and use `save_at` before every phase that may need another try.
 - Keep the storm 10 km from the rim: the sponge cuts an anvil that reaches it into a straight edge.
 
 ## Checks
