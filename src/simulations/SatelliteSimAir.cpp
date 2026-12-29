@@ -23,6 +23,7 @@ constexpr double kAodBase = 2.1e-5 * 1.1 * 1200.0;   // the renderer's own colum
 // half of what haze scatters goes on nearly straight, and for a sky, a glow or a horizon it never left the beam. At the full
 // depth a twilight under Delhi's air was black: the renderer's extinction loses that light for good.
 constexpr double kForwardShare = 0.5;
+constexpr double kMaxDepth = 0.2;
 constexpr double kDeg = 3.14159265358979323846 / 180.0;
 
 // Smooth value noise in [-1, 1] over the unit sphere x time.
@@ -124,7 +125,9 @@ void SatelliteSim::updateAirByPlace(double dtReal)
     const double day = 0.65 * airNoise(g.x + 11.0, g.y + 0.37 * tD / 3.0, g.z + tD / 3.0) + 0.35 * airNoise(g.x * 2.3, g.y * 2.3 + tD / 1.3, g.z * 2.3 + 57.0);
     double lg = std::log(sA / sW) + 0.55 * std::clamp(1.8 * day, -1.0, 1.0);
     if (hazeFixedAod >= 0.0f) lg = std::log(std::max((double)hazeFixedAod, 1e-3));
-    lg += std::log(kForwardShare);
+    // Levels off towards kMaxDepth: at 0.4 (Delhi in full) the clouds, lit by the sky with its multiple scattering, stood brighter
+    // than the clear sky behind them, whose own march has less of it.
+    lg = std::log(kMaxDepth * (1.0 - std::exp(-kForwardShare * std::exp(lg) / kMaxDepth)));
     airAodLog_ = jump ? lg : airAodLog_ + (lg - airAodLog_) * (1.0 - std::exp(-std::max(dtReal, 0.0) / 1.0));
     airAt_ = up; airDay_ = tD;
     // The low Sun's hours only: the daytime sky (and the night's) is the look chosen by eye, and stays. Full from Sun +8 deg to -6,
