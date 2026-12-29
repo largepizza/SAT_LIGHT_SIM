@@ -56,6 +56,16 @@ Tune at 250 m first (3-5 min): look at `sheet_side.png` beside photographs. Then
 - Keep the storm 10 km from the rim: the sponge cuts an anvil that reaches it into a straight edge.
 
 ## Checks
-- `cases/closed_box.txt`: water in a box without sponges. `cases/dry_bubble.txt` + `check_bubble.py`: a dry thermal against impulse theory.
+- `cases/closed_box.txt`: water in a box without sponges (error 4e-7 after 70 minutes). `cases/dry_bubble.txt` + `check_bubble.py`: a dry thermal against impulse theory (speed 5.5 m/s, theory 5.4).
 - The log's `div` column (divergence left after the pressure solve, relative) and `water err` (rim and top sponges exchange water, so it is not zero in a storm).
 - `tools/storm_bench/bench.py all <storm> --out DIR`: shape and evolution against numbers from the literature.
+
+## The storms (6 threads, other programs running)
+| case | cells | storm minutes | wall time | usable |
+|---|---|---|---|---|
+| steps125 (125 m; start: a 250 m run to minute 40) | 384x320x144 | 40-180 | 98 min | whole life; east tip touches the rim at minute 170 |
+| steps125 with `n=192,160,72 dx=250 fine=0 coarsen=1 smag=0.07` | 192x160x72 | 0-180 | 8 min | whole life, smaller anvil |
+| multi250 | 320x216x72 | 0-180 | 15 min | to frame 115, then the anvil meets the rim |
+| shear250 | 192x160x72 | 0-140 | 7 min | whole life |
+| superwide250 | 576x384x72 | 0-165 | 57 min | to frame 130, then the plume leaves the box |
+| supercell250 | 480x256x72 | 0-175 | about 60 min | to frame 120; use superwide250 |
