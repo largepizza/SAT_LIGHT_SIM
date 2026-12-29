@@ -1272,7 +1272,7 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   `bake.py bake <storm dir> --out x.stm` (exchange format in the folder's storm.json + qc / qi / qr / u / v / w `.f16`), then
   `bake.py pack a.stm b.stm --out assets/storms/storms.slib`; `info` prints sizes, `check` the error between keys, `synth` a test storm.
   A frame: margin 192 x 192 x 96 R8 (curve m / (|m| + 600), -1000..+1000 m), motion 48 x 48 x 52 RGBA8 (+-32 m/s: 24 slices of the
-  SHAPE's motion with a = how thin and icy, 24 of the AIR's, 4 of top and base maps), each at three levels; delta + zlib (`deflate`: runs alone are
+  SHAPE's motion, 24 of the AIR's with a = how thin and icy, 4 of top and base maps), each at three levels; delta + zlib (`deflate`: runs alone are
   12 % shorter than the usual search; `pack --far 4` also rounds the codes beyond 360 m from the surface, 8 % more). Each frame has
   its own box, so a young tower has 40-m voxels and an old anvil 130-170 m. shear250 (one ordinary cell, 119 min): 97 keys, 43 MB,
   7 min to bake; multi250 (153 min): 128 keys, 67 MB, 12 min. `pack` also writes each frame's trunk (`low`: middle and radius of the cloud
@@ -1323,6 +1323,15 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   Thin ice keeps two thirds of its lobes on the rim and underside of the anvil and 15 % on its top: with 15 % everywhere the rim was porcelain.
   The FORMULA shield (lines, cyclones) has fibres that cut: only at its outline (`sg.cap` 0.5 .. 0.95) do they nearly open it
   (`cv2AnvilFibre`'s `open`); over the plate, from below, they were dark slits.
+- **Old ice as a sheet** (`clouds_v2.storm_ice` 1, 2026-12-29; issue_20261106_171931: "smooth lobes"). The softness marks thin ice in air at
+  rest, and outflow a few minutes old is that already: the arms of a 38-minute storm lost their billows and had nothing in their place.
+  `bake.py age <storm folder> --out <dir>` carries "minutes since this air last rose faster than 4 m/s" along the simulation's wind (an hour a
+  storm, no need to repeat it); `bake.py ice <storm folder> <a.stm> --age <dir> --out <b.stm>` multiplies the mark by smoothstep(5, 20 min) of
+  that age, + 1 min per km from the nearest updraught (seconds; then `pack`). Same bytes, no fetch more. In the shader (`CV2_STORM_ICE`: bit 16 of
+  specialization constant 4, `stormU.x` 3 in the other shaders) the mark thins the column from below by up to 45 % of its depth (`cut`), its
+  density toward the underside and where the column is thin (`fade`), and tears the rim by its fibres (`rim`): the recordings' anvils are wedges
+  several km thick, real ones 0.5-1.5 km far out. The towers' lumps are one leading size with small ones on its crown, uneven over a few km.
+  The look of before needs both the setting at 0 and a library packed without `ice`: at 0 alone the arms keep the file's younger mark.
 - **Fewer reads**: the walk reads the nearer key first and the other one only within 950 m of the surface; the light pass's steps past its
   second read no billows (`CV2_VOL_CRUDE`).
 - **Bins** (`updateStorms`, `stormCellArea`, `KeepCell`): a cell is listed only in the bins that its cloud's box, its trunk with the cumulus
