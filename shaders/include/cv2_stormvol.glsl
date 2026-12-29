@@ -25,7 +25,6 @@ const float kCv2VolZM    = 24.0 / 52.0;                  // a motion's share of 
 const float kCv2VolT     = 120.0;                        // s: the life of one copy of the noise (= kNoiseLife, SatelliteSimStormVol.cpp)
 const float kCv2VolLobe  = 1.0 / 4000.0;                 // the billows under the recording's own (1 / the shape tile, m): 1000, 500, 250 m
 const float kCv2VolLobeA = 900.0;                        // ... and their reach (m of margin per unit of noise x 2: a relief of 150-300 m)
-const float kCv2VolLump  = 1.0 / 5200.0;                 // the same with CV2_STORM_ICE: lumps of 300-800 m, their size and height uneven
 const float kCv2VolUnion = 900.0;                        // neighbouring cells join over this (m)
 
 // OLD ICE AS A SHEET (clouds_v2.storm_ice; 2026-12-29): the anvil thins toward its rim and its underside and is drawn out in fibres, the
@@ -183,8 +182,11 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float ga
     const bool crude = false;
 #endif
     vec4  mo   = cv2VolMotion(sl & 0xFFFFu, u, 1.0);
-    if (!crude) mo = mix(mo, cv2VolMotion(sl >> 16u, cv2VolU(p, c.b, c.az.zw), 1.0), s);   // (steady across a key)
+    vec3  uB   = cv2VolU(p, c.b, c.az.zw);
+    if (!crude || CV2_STORM_ICE) mo = mix(mo, cv2VolMotion(sl >> 16u, uB, 1.0), s);        // (steady across a key)
     vec4  mp   = cv2VolMotion(sl & 0xFFFFu, vec3(u.xy, kCv2VolMap), 0.0);
+    // The sheet's underside stands on the base: the next key's own map, for the baked guess of it differs by up to hundreds of metres.
+    if (CV2_STORM_ICE) mp.zw = cv2VolMotion(sl >> 16u, vec3(uB.xy, kCv2VolMap), 0.0).xy;
     vec2  tb   = mix(mp.xy, mp.zw, s) * kCv2VolHMax;
     gCv2BaseLow = bs.x;   // (the low field's base from here on is the storm's own)
     k.top  = bs.x + (tb.x - c.z.x) / c.z.y * bs.y;
@@ -215,25 +217,21 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float ga
     const mat3 kT = mat3(0.8138, 0.4698, 0.3420, -0.5438, 0.8232, 0.1632, -0.2049, -0.3188, 0.9254);
     pA = kT * pA; pB = kT * pB;
     // (Bent by a slow warp, half a billow: no rows of like cells.)
-    vec3  sA = sin(pA.yzx * (6.2832 / 3300.0) + 6.2832 * oA), sB = sin(pB.yzx * (6.2832 / 3300.0) + 6.2832 * oB);
-    pA += 380.0 * sA; pB += 380.0 * sB;
-    float lobF = CV2_STORM_ICE ? kCv2VolLump : kCv2VolLobe;
-    float lod = cv2Lod(fpM, lobF);
+    pA += 380.0 * sin(pA.yzx * (6.2832 / 3300.0) + 6.2832 * oA); pB += 380.0 * sin(pB.yzx * (6.2832 / 3300.0) + 6.2832 * oB);
+    float lod = cv2Lod(fpM, kCv2VolLobe);
     float fpK = 1.0 - smoothstep(120.0, 500.0, fpM);
     if (fpK > 0.0) {
-        vec4 a = textureLod(cv2ShapeTex, pA * lobF + oA, lod);
-        vec4 b = textureLod(cv2ShapeTex, pB * lobF + oB, lod);
-        vec2 n = vec2(dot(a.gba, vec3(0.6, 0.25, 0.15)), dot(b.gba, vec3(0.6, 0.25, 0.15))) - 0.47;
-        if (CV2_STORM_ICE) {
-            // One size of lump leads, the small ones sit on its crown, and both change over a few kilometres (the warp's own waves).
-            vec2 g = vec2(a.g, b.g), z = smoothstep(-1.6, 1.6, vec2(sA.x + sA.y + sA.z, sB.x + sB.y + sB.z));
-            n = (0.85 * (g - 0.48) + (vec2(a.b, b.b) - 0.48) * (0.7 - 0.4 * z) * smoothstep(0.35, 0.6, g)) * (0.5 + 0.9 * z);
-        }
-        k.lobe = dot(w, n) * fpK * smoothstep(0.0, 350.0, gap);                  // (two cells' noises meet in a smooth fillet)
+        vec4 a = textureLod(cv2ShapeTex, pA * kCv2VolLobe + oA, lod);
+        vec4 b = textureLod(cv2ShapeTex, pB * kCv2VolLobe + oB, lod);
+        k.lobe = dot(w, vec2(dot(a.gba, vec3(0.6, 0.25, 0.15)), dot(b.gba, vec3(0.6, 0.25, 0.15))) - 0.47) * fpK
+               * smoothstep(0.0, 350.0, gap);                                    // (two cells' noises meet in a smooth fillet)
+        // Taller and lower domes over a few kilometres, and shallow creases: deep hollows filled with the shadow of the light steps
+        // that read no billows, grey dents.
+        if (CV2_STORM_ICE) k.lobe *= (1.4 + 0.25 * dot(sin(p.yzx * (6.2832 / 5200.0)), vec3(1.0))) * (k.lobe < 0.0 ? 0.6 : 1.0);
         // Cauliflower where it grows: rising air and the upwind flank stand out half as far again.
         k.lobe *= 0.75 + 0.5 * max(smoothstep(0.53, 0.65, mo.z), smoothstep(0.8, -0.8, (p.x - c.l.x) / c.l.z));
         // Few on old ice from above (a spreading lid is flat); its rim and its underside keep soft pouches (mamma).
-        k.lobe *= CV2_STORM_ICE ? 1.0 - 0.92 * old : max(1.0 - 0.85 * k.thin, mix(0.65, 0.15, smoothstep(0.6, 0.92, k.hf)));
+        k.lobe *= CV2_STORM_ICE ? 1.0 - 0.75 * smoothstep(0.4, 1.0, k.thin) : max(1.0 - 0.85 * k.thin, mix(0.65, 0.15, smoothstep(0.6, 0.92, k.hf)));
     }
     // THE ANVIL'S FIBRES: old ice drawn out along its outflow, a fan from upwind of the trunk (streaks ~10 km long, ~1.5 km apart, and
     // finer ones between): a faint relief and its thickness, no lobes. Fixed in the storm's frame.
@@ -246,11 +244,12 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float ga
         vec4  sF = textureLod(cv2ShapeTex, cF + vec3(0.31, 0.77, 0.13), cv2Lod(fpM, 1.0 / 3600.0));
         if (CV2_STORM_ICE) {
             // Finer ones between; they show as thickness, and tear the rim.
-            vec4  sG = textureLod(cv2ShapeTex, cF * vec3(2.0, 3.0, 2.0) + vec3(0.11, 0.37, 0.63), cv2Lod(fpM, 1.0 / 1200.0));
-            float nF = clamp(2.0 * (sF.a - 0.5) + (sF.g - 0.45) + 1.28 * (sG.a - 0.5) + 0.64 * (sG.g - 0.45), -0.8, 0.8);
-            k.lobe += 0.36 * fib * nF;
-            k.fade *= 1.0 + 1.6 * sheet * nF * fib;
-            k.rim   = 500.0 * sheet * (nF * fib - 0.25) * (1.0 - smoothstep(300.0, 2500.0, colM));
+            vec4  sG = textureLod(cv2ShapeTex, cF * vec3(2.0, 5.0, 2.0) + vec3(0.11, 0.37, 0.63), cv2Lod(fpM, 1.0 / 900.0));
+            float nF = clamp(2.2 * (sF.a - 0.5) + 1.0 * (sF.g - 0.45) + 2.8 * (sG.a - 0.5) + 1.3 * (sG.g - 0.45), -0.8, 0.5)
+                     * smoothstep(5000.0, 18000.0, length(qF));                  // (at the fan's origin the streaks crowd together: a comb)
+            k.lobe += 0.35 * fib * nF;
+            k.fade *= 1.0 + 1.1 * sheet * nF * fib;
+            k.rim   = 700.0 * sheet * (nF * fib - 0.25) * (1.0 - smoothstep(300.0, 2500.0, colM));
             k.thin  = clamp(k.thin - 0.3 * nF * fib, 0.0, 1.0);
         } else {
             float nF = fib * clamp(2.2 * (sF.a - 0.5) + 1.2 * (sF.g - 0.45), -0.7, 0.7);
