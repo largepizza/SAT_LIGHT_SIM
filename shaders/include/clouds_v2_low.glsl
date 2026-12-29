@@ -22,6 +22,7 @@ float gCv2RainCore = 0.0;
 // The low field's own base at the last cv2LowA (m; -1 where it returned before computing it): a storm's margin takes it
 // (cv2FieldLow) so a storm cloud stands on the field's base (2026-11-08, issue_20261108_135011). A recorded storm sets its own.
 float gCv2BaseLow = -1.0;
+bool  gCv2VolCap   = false;            // ... that cell stands under a hurricane's shield (CV2Cell.a.w < 0)
 vec2  gCv2VolSpan  = vec2(0.0, 1.0);   // ... the strongest cell's cv2VolSpan at the sample (cv2VolWalk)
 float gCv2VolBase  = 0.0;   // a recorded storm's own cloud base where stormProx > 0 (cv2VolWalk): the cumulus round it stand on it
 // HOW HIGH THE CORE IS SET (2026-11-22, issue_20261122_154502 "Rain gap below supercells"): up to this far over the
@@ -849,13 +850,16 @@ vec4 cv2AnvilFibreTex(vec3 wd, float h, float fpM, float acrossK, out float lod)
     lod = cv2Lod(fpM, aK);
     return textureLod(cv2ShapeTex, c + vec3(0.37, 0.61, 0.19), lod);
 }
-float cv2AnvilFibre(vec3 wd, float h, float fpM, float edge)
+// (open: 0 inside the plate, 1 at its outline. Only there do gaps go through: over the plate itself, seen from below, they were dark
+// tears in the sheet.)
+float cv2AnvilFibre(vec3 wd, float h, float fpM, float edge, float open)
 {
     float lod;
     vec4  s   = cv2AnvilFibreTex(wd, h, fpM, 1.0, lod);
     float n   = clamp(0.5 + 2.5 * (s.a - 0.5) + 1.2 * (s.g - 0.45), 0.0, 1.0);
     float cut = mix(0.0, 0.42, edge);
-    float k   = mix(0.55, 1.1, smoothstep(cut, cut + 0.45, n)) * smoothstep(cut - 0.05, cut + 0.2, n + 0.25 * (1.0 - edge));
+    float k   = mix(mix(0.8, 0.55, open), 1.1, smoothstep(cut, cut + 0.45, n))
+              * mix(mix(0.75, 0.0, open), 1.0, smoothstep(cut - 0.05, cut + 0.2, n + 0.25 * (1.0 - edge)));
     // Sub-pixel fibres average to their mean (the far field keeps the sheet's opacity).
     return mix(k, mix(0.85, 0.6, edge), smoothstep(1.5, 4.0, lod));
 }
@@ -933,8 +937,8 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         lobeS     = mix(lobeS, 0.0, vol);
         c.lobeKL  = mix(c.lobeKL, lobeS * mix(1.0, lkP, sg.deck) * (1.0 - 0.75 * sg.cap), wS);
 #ifdef CV2_STORMVOL
-        // (The recording holds the storm's own turrets: only the billows under its resolution are added, few on thin ice.)
-        float lobeA = kCv2VolLobeA * min(cv2.stormU.w, 2.0) * (1.0 - 0.85 * thinV) / cv2.stormU.y;
+        // (The recording holds the storm's own turrets: only the billows under its resolution are added, cv2VolSkinAt's.)
+        float lobeA = kCv2VolLobeA * min(cv2.stormU.w, 2.0) / cv2.stormU.y;
         if (CV2_STORM_V) c.lobeKL += lobeA * wV;
 #endif
         c.aBase   = mix(c.aBase, 0.3, wS);
@@ -1171,7 +1175,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
     // (storm3) An anvil plate's ice combed into fibres (cv2AnvilFibre), inside the cloud only (one fetch where the plate
     // has density, not over the band its surface may reach): toward its skin (Ph small) the fibres open into wisps.
     if (lobeRef < 0.0) {
-        d *= mix(1.0, cv2AnvilFibre(wd, q.h, fpM, 1.0 - Ph), -lobeRef);
+        d *= mix(1.0, cv2AnvilFibre(wd, q.h, fpM, 1.0 - Ph, smoothstep(0.3, 0.6, sg.cap)), -lobeRef);
         if (d <= 0.0) return f;
     }
 #endif

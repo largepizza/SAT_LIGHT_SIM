@@ -1275,7 +1275,7 @@ void Catalog::cycloneCellsAt(double t, const CellRules &r, std::vector<Tower> &t
         T.recT = (float)((x - std::floor(x)) * (double)r.recs[k0].life);
         T.recRate = (float)((double)r.recs[k0].life / per);
         T.across = (float)(0.7 + 0.25 * u53(h));
-        T.up = (float)(0.96 + 0.08 * u53(mix64(h ^ 1)));
+        T.up = (float)(1.04 + 0.09 * u53(mix64(h ^ 1)));   // (the shield's own top lies 400-800 m over the tropopause: the caps stand out of it)
         T.mirror = (h & 1u) != 0u;
         T.share = 1.0f;
     }

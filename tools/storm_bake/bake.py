@@ -470,7 +470,31 @@ def squeeze(a):
     d[..., 1:] = a[..., 1:] - a[..., :-1]
     e = d.copy()
     e[..., 1:, :] = d[..., 1:, :] - d[..., :-1, :]
-    return zlib.compress(e.tobytes(), 9)
+    return deflate(e.tobytes())
+
+
+def deflate(b):
+    """zlib, the smaller of two ways to look for repeats: the differences are noise with runs in it, and there runs alone are 12 % shorter."""
+    out = [zlib.compress(b, 9)]
+    for s in (zlib.Z_RLE, zlib.Z_FILTERED):
+        c = zlib.compressobj(9, zlib.DEFLATED, 15, 9, s)
+        out.append(c.compress(b) + c.flush())
+    return min(out, key=len)
+
+
+def far_steps(c, k=48, st=4):
+    """Margin codes beyond k from the surface (48: 360 m) in steps of st (50 .. 140 m there, not 12 .. 35): nothing is drawn from them but the march's stride."""
+    d = c.astype(np.int16) - 128
+    a = np.abs(d)
+    return np.clip(128 + np.sign(d) * np.where(a <= k, a, k + ((a - k + st // 2) // st) * st), 0, 255).astype(np.uint8)
+
+
+def repack(b, l, q, far):
+    """One blob of a baked file, pressed again (and with coarser codes far from the surface)."""
+    if q == 0 and far:
+        n, z = NX >> l, NZ >> l
+        return squeeze(far_steps(unsqueeze(b, (z, n, n)), 48, far))
+    return deflate(zlib.decompress(b))
 
 
 def pack_key(a):
@@ -693,12 +717,19 @@ def trunks(path, h, at0):
 def cmd_pack(o):
     cmd_sides(o)                                                    # (a storm with a straight side does not go in)
     hs, ds = [], []
-    for p in o.files:
-        j, at0 = read(p)
-        with open(p, "rb") as f:
-            for h in j["storms"]:
-                trunks(p, h, at0)
-                f.seek(at0 + h["data"][0]); ds.append(f.read(h["data"][1])); hs.append(h)
+    with ProcessPoolExecutor(o.jobs) as ex:
+        for p in o.files:
+            j, at0 = read(p)
+            with open(p, "rb") as f:
+                for h in j["storms"]:
+                    trunks(p, h, at0)
+                    f.seek(at0 + h["data"][0]); d = f.read(h["data"][1])
+                    got = [[ex.submit(repack, d[a:a + n], q // 2, q % 2, o.far) for q, (a, n) in enumerate(fr["blob"])] for fr in h["frames"]]
+                    out = bytearray()
+                    for fr, g in zip(h["frames"], got):
+                        for q, e in enumerate(g):
+                            b = e.result(); fr["blob"][q] = [len(out), len(b)]; out += b
+                    ds.append(bytes(out)); hs.append(h)
     write(o.out, hs, ds)
     info(o.out)
 
@@ -832,7 +863,8 @@ def main():
     p.add_argument("--still", action="store_true", help="the storm does not drift through its box (a formula's)")
     p.add_argument("--jobs", type=int, default=5); p.add_argument("--keep", action="store_true"); p.set_defaults(f=cmd_bake)
     p = sp.add_parser("sides"); p.add_argument("files", nargs="+"); p.set_defaults(f=cmd_sides)
-    p = sp.add_parser("pack"); p.add_argument("files", nargs="+"); p.add_argument("--out", required=True); p.set_defaults(f=cmd_pack)
+    p = sp.add_parser("pack"); p.add_argument("files", nargs="+"); p.add_argument("--out", required=True); 
+    p.add_argument("--jobs", type=int, default=5); p.add_argument("--far", type=int, default=0, help="coarser margin codes beyond 360 m from the surface, in steps of this many (4: 8 % smaller)"); p.set_defaults(f=cmd_pack)
     p = sp.add_parser("info"); p.add_argument("file"); p.set_defaults(f=lambda o: info(o.file))
     p = sp.add_parser("check"); p.add_argument("storm"); p.add_argument("stm"); p.add_argument("--n", type=int, default=8)
     p.add_argument("--org", type=float, nargs=2, required=True, help="the storm's axis in the source (m), as bake --still printed it"); p.set_defaults(f=cmd_check)

@@ -643,7 +643,7 @@ void SatelliteSim::stormVolCells()
                 g.o = glm::vec4(glm::vec3(d), stormCellReach(T.rec, k, T.across));
                 g.e = glm::vec4(glm::vec3(ex), T.mirror ? -inv : inv);
                 g.z = glm::vec4(R.base, (R.tropo - R.base) / std::max(T.up, 0.1f), 0.0f, T.across);
-                g.a = glm::vec4(A.cx, A.cy, 0.5f / A.half, dt);
+                g.a = glm::vec4(A.cx, A.cy, 0.5f / A.half, T.kind == wx::StormKind::Tropical ? -dt : dt);   // (the sign: under a hurricane's shield)
                 g.az = glm::vec4(A.z0, 1.0f / (A.z1 - A.z0), B.z0, 1.0f / (B.z1 - B.z0));
                 uint32_t bits = code[0] | (code[1] << 16);
                 float bf;

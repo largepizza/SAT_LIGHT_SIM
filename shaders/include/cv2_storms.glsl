@@ -88,7 +88,7 @@ struct CV2Cell {
     vec4 e;    // xyz the recording's x axis (downwind, a map-frame tangent), w its metres per metre here (< 0: mirrored)
     vec4 z;    // x the recording's cloud base (m), y its height from there to its anvil (m; cv2VolSpan lays it on the sky's), z how far dry country lifts its base (m), w metres of margin here per
                //   metre of the recording's (0 = nothing to draw)
-    vec4 a;    // the last key's box: xy its centre, z 1 / its width, w the seconds to the next key
+    vec4 a;    // the last key's box: xy its centre, z 1 / its width, w the seconds to the next key (< 0: a cell under a hurricane's shield)
     vec4 az;   // xy its foot and 1 / its height, zw the next key's
     vec4 b;    // the next key's box as a.xyz, w where between the two now is (0..1)
     vec4 n;    // x the two keys' slots in the atlas (uint bits, cv2VolSlot: the last | the next << 16), y the trunk's radius (m),

@@ -101,6 +101,7 @@ float cv2VolSMax(float a, float b, float k)
 // gCv2VolBase the base they share) and where a mid or high sheet gives way to it (give).
 void cv2VolWalk(uvec2 bin, vec3 wd, vec3 dirE, float h, out float best, out uint idx, out float gap, out float prox, out float give)
 {
+    gCv2VolCap = false;
     best = -1e9; idx = 0xFFFFFFFFu; gap = 1e9; prox = 0.0; give = 0.0;
     for (uint k = 0u; k < bin.y; ++k) {
         uint  i = cv2StormList[bin.x + k];
@@ -128,7 +129,7 @@ void cv2VolWalk(uvec2 bin, vec3 wd, vec3 dirE, float h, out float best, out uint
         uint  sl = floatBitsToUint(c.n.x);
         float s  = c.b.w;
 #if !(defined(CV2_VOL_STILL) || CV2_VOL_STILL_LIGHT && CV2_VOL_LIGHTPASS)
-        vec3  v  = (cv2VolMotion(sl & 0xFFFFu, u, 0.0).xyz * 2.0 - 1.0) * (kCv2VolVMax * c.a.w);
+        vec3  v  = (cv2VolMotion(sl & 0xFFFFu, u, 0.0).xyz * 2.0 - 1.0) * (kCv2VolVMax * abs(c.a.w));
         vec3  uA = cv2VolU(p - v * s, c.a, c.az.xy), uB = cv2VolU(p + v * (1.0 - s), c.b, c.az.zw);
 #else
         vec3  uA = u, uB = cv2VolU(p, c.b, c.az.zw);
@@ -140,7 +141,7 @@ void cv2VolWalk(uvec2 bin, vec3 wd, vec3 dirE, float h, out float best, out uint
         if (abs(m) < 950.0) m = mix(m, cv2VolMargin(bB ? sl & 0xFFFFu : sl >> 16u, bB ? uA : uB), bB ? 1.0 - s : s);
         m = m * c.z.w - c.r2.x;
         give = max(give, smoothstep(-900.0, -200.0, m));
-        if (m > best) { gCv2VolSpan = bs; gap = m - best; best = cv2VolSMax(m, best, kCv2VolUnion); idx = i; }
+        if (m > best) { gCv2VolSpan = bs; gCv2VolCap = c.a.w < 0.0; gap = m - best; best = cv2VolSMax(m, best, kCv2VolUnion); idx = i; }
         else          { gap = min(gap, best - m); best = cv2VolSMax(best, m, kCv2VolUnion); }
     }
 }
@@ -202,6 +203,8 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float ga
                * smoothstep(0.0, 350.0, gap);                                    // (two cells' noises meet in a smooth fillet)
         // Cauliflower where it grows: rising air and the upwind flank stand out half as far again.
         k.lobe *= 0.75 + 0.5 * max(smoothstep(0.53, 0.65, mo.z), smoothstep(0.8, -0.8, (p.x - c.l.x) / c.l.z));
+        // Few on old ice from above (a spreading lid is flat); its rim and its underside keep soft pouches (mamma).
+        k.lobe *= max(1.0 - 0.85 * k.thin, mix(0.65, 0.15, smoothstep(0.6, 0.92, k.hf)));
     }
     // THE ANVIL'S FIBRES: old ice drawn out along its outflow, a fan from upwind of the trunk (streaks ~10 km long, ~1.5 km apart, and
     // finer ones between): a faint relief and its thickness, no lobes. Fixed in the storm's frame.
@@ -213,7 +216,7 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float ga
         cF.y += 0.85 * cF.x + 0.12 * sin(cF.x * 17.0 + 2.0 * cF.y); cF.z += 1.7 * cF.x;
         vec4  sF = textureLod(cv2ShapeTex, cF + vec3(0.31, 0.77, 0.13), cv2Lod(fpM, 1.0 / 3600.0));
         float nF = fib * clamp(2.2 * (sF.a - 0.5) + 1.2 * (sF.g - 0.45), -0.7, 0.7);
-        k.lobe += 0.55 * max(nF, -0.12);                                         // (a relief that stands out: a thin sheet is never cut through)
+        k.lobe += 0.55 * (1.0 - 0.85 * k.thin) * max(nF, -0.12);                                         // (a relief that stands out: a thin sheet is never cut through)
         k.thin  = clamp(k.thin - 0.35 * nF, 0.0, 1.0);
     }
 #ifdef CV2_DETAIL_BINDING

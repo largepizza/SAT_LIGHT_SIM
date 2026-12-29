@@ -1488,7 +1488,9 @@ CV2Field cv2Field(CV2Pos q, float detailAmt, float fpM)
     {
         float fk = (gCv2FarKeep >= 0.0) ? gCv2FarKeep : cloud.auroraLight.w;
         if (fk > 0.0) {
-            float keep = stU ? smoothstep(-3000.0, -1000.0, CV2_STORM_V ? max(sg.m, sg.mV) : sg.m) : 0.0;
+            float keep = stU ? smoothstep(-3000.0, -1000.0, CV2_STORM_V && !gCv2VolCap ? max(sg.m, sg.mV) : sg.m) : 0.0;
+            // (Not a hurricane's towers: from orbit they stand under the shield, which the far layer draws behind whatever the march
+            // keeps, so each tower lay on it as a grey patch.)
             f.sigma *= 1.0 - fk * (1.0 - keep);
 #ifdef CV2_LAYER_HITS
             if (fk >= 0.999 && keep <= 0.0) gCv2LayHit = 0u;
