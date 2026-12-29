@@ -4632,7 +4632,7 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     altocumulus' cloudlet noise it was a field of broken cloudlets from the ground. NO SECOND FETCH here: a read of the shape volume
     stretched along the wind, behind `if (veil > 0)`, cost up to ~0.8 ms with the setting at 0 too.
   - Cost against the shaders without them, all three on (GPU frame, 3-4 interleaved repeats): issue_20261109_184851 shot 5 +0.1 ms,
-    shot 4 0.0, natural cumulus from 9.5 km +0.2, near congestus +0.1. Every ~2 KB of code in `cv2LowA` costs at 0 as well.
+    shot 4 0.0, natural cumulus from 9.5 km +0.2, near congestus +0.1. Code in `cv2LowA` costs with its setting at 0 as well.
   - Judge cover at several sites 100 km and more apart: one site can lie in a clear patch of the imagery term. A laboratory view is a
     `weather` shader variant that stores one type and one coverage over the globe; it does not place altocumulus (`cv2MidSigma`
     has its own regional noise).
