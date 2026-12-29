@@ -626,6 +626,7 @@ UI_TEXT(SldSkyLightModel0Zenith1, "Sky light model (0 zenith / 1 hemisphere + MS
 UI_TEXT(SldSkyLightOnCloudsXPhysical, "Sky light on clouds (x physical)")
 UI_TEXT(SldGroundAlbedoSkyLight, "Ground albedo (sky light)")
 UI_TEXT(SldSkyLightKeepsHue, "Preserve sky light colour")
+UI_TEXT(SldSkyLightThroughCloud, "Sky light through thin cloud")
 UI_TEXT(SldMultiScatterSideEscape, "Multi-scatter side escape")
 UI_TEXT(SldSkyModel0Single1Multi, "Sky model (0 single / 1 multi-scatter + ozone)")
 UI_TEXT(SldGroundLightUnderCloud01, "Ground light under cloud (0/1)")
