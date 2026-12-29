@@ -31,6 +31,7 @@ layout(push_constant) uniform PC {        // == CloudMarchPC (cloud_v2_march.com
 #define CV2_ELEV_BINDING    25
 #define CV2_MORPH_BINDING   20
 #define CV2_STORM_BINDING   26
+#define CV2_STORMVOL_BINDING 35  // and 36: the recorded storms (cv2_stormvol.glsl)
 #include "clouds_v2.glsl"
 layout(std430, set = 0, binding = 8) readonly buffer TerrainFrame { vec4 terrainFrame; };
 #include "flash_volume.glsl"

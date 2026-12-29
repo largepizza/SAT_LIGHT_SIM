@@ -40,6 +40,7 @@ layout(push_constant) uniform PC {        // == CloudMarchPC (cloud_v2_march.com
 #define CV2_MESO_BINDING    5
 #define CV2_ELEV_BINDING    25
 #define CV2_STORM_BINDING   26
+#define CV2_STORMVOL_BINDING 35  // and 36: the recorded storms (cv2_stormvol.glsl)
 #include "clouds_v2.glsl"
 layout(std430, set = 0, binding = 8) buffer TerrainFrame { vec4 terrainFrame; };
 #define BEAM_CLOUD_LIGHTS_BINDING 9

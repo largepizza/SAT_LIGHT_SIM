@@ -1,0 +1,29 @@
+# 250 m: soundings, winds and triggers are chosen here before anything long is run
+out out/tune
+n 192 160 72
+dx 250
+tropopause 12500
+theta_trop 345.5
+qv0 13.2
+mixed_layer 600
+rh_top 0.35
+rh_exp 0.9
+rh_max 0.85
+cap 0.5
+cap_z 2200
+wind 0 0 0
+wind 1000 1.5 0
+wind 6000 5.5 0.5
+wind 12000 12 2
+wind 20000 12 2
+move 3.2 0
+smag 0.18
+smag_heat 1.5
+heat 17000 20000 5000 5000 380 700 0 3900 900
+heat_noise 1.2
+noise 0.05
+edge 5000
+t_end 8400
+out_dt 180
+out_from 1500
+fields none
