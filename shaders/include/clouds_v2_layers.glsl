@@ -135,6 +135,13 @@ float cv2MidSigma(CV2Pos q, float fpM, out float hfMid, out float topMid, out fl
     // altocumulus cloudlets huge too.
     vec4  sh    = textureLod(cv2ShapeTex, cv2.anchorMid.xyz + cv2Drift(q.rSeaE) * cv2.anchorMid.w,
                              cv2Lod(fpM, cv2.anchorMid.w));
+#ifndef SKY_LITE
+    // ALTOSTRATUS VEIL ("Altostratus veil", hurrlook.w; 2026-12-29, c13). An altostratus is one smooth, faintly fibrous sheet, but its
+    // base, top and lens were shaped by the altocumulus' cloudlet noise: from the ground it was a field of broken cloudlets.
+    // On its share that noise falls to a fifth. (Read a second time, stretched along the wind at a third, it was a little more
+    // fibrous, but the fetch cost up to ~0.8 ms in every view, the setting at 0 included.)
+    sh = mix(sh, vec4(0.5, 0.47, 0.47, 0.5), 0.8 * strat * cv2.hurrlook.w);
+#endif
     float bW    = base + kCv2MidWanderM * clamp(2.5 * (sh.a - 0.5), -1.0, 1.0);
     float tW    = base + thick + kCv2MidWanderM * clamp(2.5 * (sh.g - 0.5), -1.0, 1.0);
     float zm    = (q.h - bW) / max(tW - bW, 150.0);
