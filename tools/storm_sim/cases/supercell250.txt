@@ -1,0 +1,27 @@
+# Supercell: strong veering wind (Weisman and Klemp's quarter circle, 30 m/s over 6 km) and high CAPE; one bubble starts it.
+out out/super
+n 320 256 72
+dx 250
+tropopause 12500
+theta_trop 343
+qv0 14
+rh_top 0.3
+rh_exp 1.1
+rh_max 0.9
+wind 0 0 0
+wind 500 3.1 0.4
+wind 1000 5.6 1.8
+wind 1500 7.4 4.3
+wind 2000 8 7
+wind 6000 31 7
+wind 12000 40 7
+wind 20000 40 7
+move 13 3
+smag 0.18
+smag_heat 1.5
+bubble 28000 30000 1500 9000 1500 2.5 0
+noise 0.1
+edge 6000
+t_end 9000
+out_dt 300
+fields none

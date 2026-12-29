@@ -1,33 +1,34 @@
-# Multicell: five patches of heated ground come on 15 min apart; cells of different age merge under one anvil.
-out out/multi
-n 256 192 72
+# Multicell: patches of heated ground come on 10-15 min apart; cells of different age merge under one anvil, then the feed ends.
+out C:/Code/Shader_Fun/qa/waves/20261228/storms/sim/multi250
+n 320 216 72
 dx 250
+coarsen 1
+fine 0
 tropopause 12500
 theta_trop 345
-qv0 13.5
+qv0 13.4
 mixed_layer 600
 rh_top 0.4
 rh_exp 0.9
-rh_max 0.85
+rh_max 0.8
 cap 0.5
 cap_z 2200
 wind 0 0 0
-wind 1000 2.5 0
-wind 6000 9 2
-wind 12000 17 4
-wind 20000 17 4
-move 5.5 0.8
-smag 0.18
-smag_heat 1.5
-heat 24000 24000 4000 4000 420 750 0 2700 600     # x y rx ry(m) sensible latent(W/m2) from until ramp(s)
-heat 18000 20000 4000 4000 420 750 900 3900 600
-heat 16000 29000 3500 3500 420 750 1800 4800 600
-heat 20000 15000 3500 3500 420 750 2700 5700 600
-heat 12000 23000 4000 4000 420 750 3300 6600 600
-heat_noise 1.2
+wind 1000 2 0
+wind 6000 7.5 1.5
+wind 12000 14 3
+wind 20000 14 3
+move 3.8 0.5
+smag 0.07
+smag_heat 1.0
+heat 34000 30000 4000 4000 420 750 0 2700 600     # x y rx ry(m) sensible latent(W/m2) from until ramp(s)
+heat 28000 25000 4000 4000 420 750 900 3600 600
+heat 26000 35000 3500 3500 420 750 1700 4400 600
+heat 29000 18000 3500 3500 420 750 2500 5000 600
+heat 21000 29000 4000 4000 400 750 3000 5400 600
+heat_noise 1.4
 noise 0.1
-edge 5000
-t_end 10200
-out_dt 240
+edge 6000
+t_end 10800
+out_dt 60
 out_from 1500
-fields none

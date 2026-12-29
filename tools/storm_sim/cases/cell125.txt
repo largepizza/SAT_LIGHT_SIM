@@ -19,11 +19,11 @@ wind 6000 5.5 0.5
 wind 12000 12 2
 wind 20000 12 2
 move 3.2 0
-smag 0.14
+smag 0.04
 smag_heat 1.0
-heat 17000 20000 5000 5000 380 700 0 3900 900     # x y rx ry(m) sensible latent(W/m2) from until ramp(s)
-heat_noise 1.2
-noise 0.1
+heat 17000 20000 5000 5000 400 750 0 3900 600     # x y rx ry(m) sensible latent(W/m2) from until ramp(s)
+heat_noise 1.4
+noise 0.2
 edge 5000
 t_end 8400
 out_dt 60

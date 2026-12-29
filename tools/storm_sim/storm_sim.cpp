@@ -94,7 +94,7 @@ struct Sim {
     double precip = 0, evapIn = 0;  // kg over the domain
     double tm[8] = {};
     std::mt19937 rng{1};
-    vector<float> noiseA, noiseB; int noiseN = 0; float noiseT = 0, noisePeriod = 240;
+    vector<float> noiseA, noiseB; int noiseN = 0; float noiseT = 0;
 
     // ------------------------------------------------------------ set-up
     void init() {
@@ -119,8 +119,8 @@ struct Sim {
         rng.seed(unsigned(c.num("seed", 1)));
         baseState();
         for (auto& r : c.rows("heat")) { r.resize(10, 0.f); heat.push_back({r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9]}); }
-        // coarse noise that makes a heated patch gusty: 1 km blotches that change over a few minutes
-        noiseN = std::max(4, int(g.nx * g.dx / 1000)); noiseA = noisePlane(); noiseB = noisePlane();
+        // coarse noise that makes a heated patch gusty: blotches a turret wide that change over a few minutes
+        noiseN = std::max(4, int(g.nx * g.dx / c.num("heat_blotch", 2500))); noiseA = noisePlane(); noiseB = noisePlane();
         start();
         makeB(); fillAll();
         project(u, v, w); velGhost(u, v, w);
@@ -657,8 +657,8 @@ struct Sim {
     // ------------------------------------------------------------ forcing: heated ground, cloud-top cooling, sponges, drag
     void forcing() {
         const int nx = g.nx, ny = g.ny, nz = g.nz; const float h = dt;
-        noiseT += h; if (noiseT > noisePeriod) { noiseT = 0; noiseA.swap(noiseB); noiseB = noisePlane(); }
-        const float mix = noiseT / noisePeriod, hd = c.num("heat_depth", 150), gust = c.num("heat_noise", 0.6f), H0 = c.num("ground_heat", 0), L0 = c.num("ground_vapour", 0), tOff = c.num("ground_until", 1e9f);
+        noiseT += h; if (noiseT > c.num("heat_period", 300)) { noiseT = 0; noiseA.swap(noiseB); noiseB = noisePlane(); }
+        const float mix = noiseT / c.num("heat_period", 300), hd = c.num("heat_depth", 150), gust = c.num("heat_noise", 0.6f), grain = c.num("heat_grain", 1), H0 = c.num("ground_heat", 0), L0 = c.num("ground_vapour", 0), tOff = c.num("ground_until", 1e9f);
         double added = 0;
         const int kh = std::min(nz, int(5 * hd / g.dz) + 1);
         vector<float> prof(kh); float sum = 0; for (int k = 0; k < kh; ++k) { prof[k] = expf(-b.z[k] / hd); sum += prof[k] * g.dz; } for (auto& x : prof) x /= sum;
@@ -674,6 +674,8 @@ struct Sim {
                 if (H == 0 && L == 0) continue;
                 float nn = std::max(0.f, 1 + gust * ((1 - mix) * noise(noiseA, X / (nx * g.dx), Y / (ny * g.dx)) + mix * noise(noiseB, X / (nx * g.dx), Y / (ny * g.dx))));
                 H *= nn; L *= nn;
+                uint32_t hsh = uint32_t(i) * 73856093u ^ uint32_t(j) * 19349663u ^ uint32_t(steps) * 83492791u; hsh ^= hsh >> 13; hsh *= 0x5bd1e995u; hsh ^= hsh >> 15;
+                H *= 1 + grain * (float(hsh & 0xffff) / 32768 - 1);  // cell by cell: trips turbulence in the rising air
                 for (int k = 0; k < kh; ++k) { size_t o = g.at(i, j, k); s[TH].p()[o] += h * H * prof[k] / (b.rho[k] * kCp * b.pi[k]); float d = h * L * prof[k] / (b.rho[k] * kLv); s[QV].p()[o] += d; added += double(d) * b.rho[k]; }
             }
         evapIn += added * double(g.dx) * g.dx * g.dz;
@@ -729,7 +731,7 @@ struct Sim {
         tm[0] += T.lap();
         const float hs[3] = {dt / 3, dt / 2, dt};
         // stages 1 and 2 may use the pressure of the last step (a third of the pressure work); the last stage is always solved
-        const bool lag = lagPressure && steps++ > 3;
+        const bool lag = lagPressure && steps > 3;
         auto press = [&](Field& a, Field& q, Field& e, float h) { if (lag) pushBy(a, q, e, h / dtPhi); else project(a, q, e); };
         momentum(u, v, w, u, v, w, u1, v1, w1, hs[0]); tm[1] += T.lap(); press(u1, v1, w1, hs[0]); tm[2] += T.lap(); velGhost(u1, v1, w1); tm[3] += T.lap();
         momentum(u, v, w, u1, v1, w1, u2, v2, w2, hs[1]); tm[1] += T.lap(); press(u2, v2, w2, hs[1]); tm[2] += T.lap(); velGhost(u2, v2, w2); tm[3] += T.lap();
@@ -745,7 +747,7 @@ struct Sim {
         mixing(false); tm[7] += T.lap();
         micro(); tm[5] += T.lap();
         forcing(); makeB(); velGhost(u, v, w); tm[6] += T.lap();
-        t += dt;
+        t += dt; ++steps;
     }
     // ------------------------------------------------------------ restart files: everything the next step depends on
     bool state(const string& path, bool save, double* extra, int nExtra) {
@@ -797,6 +799,14 @@ struct Sim {
         return true;
     }
     double stopAt = 1e18; float dtPhi = 1, dtFree = 0; int64_t steps = 0; bool lagPressure = true;
+    // Signed water excess, kg/m3: condensate inside cloud, minus the vapour missing to saturation outside. Its zero
+    // crossing is the cloud's edge between the cells, where qc alone jumps from nothing to a lot in one cell.
+    float excess(size_t o, int k) const {
+        float q = s[QC].p()[o] + s[QI].p()[o];
+        if (q > 1e-7f) return b.rho[k] * q;
+        float T = s[TH].p()[o] * b.pi[k], qs = T > 235.f ? qsatW(T, b.p[k]) : qsatI(T, b.p[k]);
+        return b.rho[k] * std::min(0.f, (s[QV].p()[o] - qs) / (1 + kLv * kLv * qs / (kCp * kRv * T * T)));
+    }
     double total(int n) const { double m = 0;
 #pragma omp parallel for reduction(+ : m)
         for (int k = 0; k < g.nz; ++k) { double q = 0; for (int j = 0; j < g.ny; ++j) { const float* a = s[n].p() + g.at(0, j, k); for (int i = 0; i < g.nx; ++i) q += a[i]; } m += q * b.rho[k]; }

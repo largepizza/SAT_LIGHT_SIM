@@ -1,7 +1,7 @@
 // A quick look at the cloud: sun and sky optical depth by sweeps over the grid, then an ordinary ray march.
 // Only for judging shapes; the bench and the app have their own renderers.
 #pragma once
-struct Vol {  // extinction per metre, z fastest to slowest = x, y, z
+struct Vol {  // extinction per metre (below zero outside: how far from cloud), z fastest to slowest = x, y, z
     int nx = 0, ny = 0, nz = 0; float dx = 0, dz = 0; vector<float> e, sun, sky; vector<float> mx; int bx = 0, by = 0, bz = 0;
     size_t at(int i, int j, int k) const { return i + size_t(nx) * (j + size_t(ny) * k); }
     void light(float az, float el) {
@@ -18,13 +18,13 @@ struct Vol {  // extinction per metre, z fastest to slowest = x, y, z
                         if (fx >= 0 && fy >= 0 && fx < nx - 1 && fy < ny - 1) {
                             int a0 = int(fx), b0 = int(fy); float p = fx - a0, r = fy - b0; size_t m = a0 + size_t(nx) * b0;
                             s = (1 - r) * ((1 - p) * u[m] + p * u[m + 1]) + r * ((1 - p) * u[m + nx] + p * u[m + nx + 1]);
-                            s += 0.5f * ds * ((1 - r) * ((1 - p) * ee[m] + p * ee[m + 1]) + r * ((1 - p) * ee[m + nx] + p * ee[m + nx + 1]));
+                            s += 0.5f * ds * std::max(0.f, (1 - r) * ((1 - p) * ee[m] + p * ee[m + 1]) + r * ((1 - p) * ee[m + nx] + p * ee[m + nx + 1]));
                         }
                         // the sky: mean of the cell above and four neighbours two cells off, a cone of light
-                        auto sk = [&](int x, int y) { x = std::clamp(x, 0, nx - 1); y = std::clamp(y, 0, ny - 1); return expf(-0.35f * (q[x + size_t(nx) * y] + dz * ee[x + size_t(nx) * y])); };
+                        auto sk = [&](int x, int y) { x = std::clamp(x, 0, nx - 1); y = std::clamp(y, 0, ny - 1); return expf(-0.35f * (q[x + size_t(nx) * y] + dz * std::max(0.f, ee[x + size_t(nx) * y]))); };
                         a = -logf(std::max(1e-9f, 0.2f * (sk(i, j) + sk(i - 2, j) + sk(i + 2, j) + sk(i, j - 2) + sk(i, j + 2)))) / 0.35f;
                     }
-                    sun[o] = s + 0.5f * ds * e[o]; sky[o] = a;
+                    sun[o] = s + 0.5f * ds * std::max(0.f, e[o]); sky[o] = a;
                 }
         }
         bx = (nx + 7) / 8 + 1; by = (ny + 7) / 8 + 1; bz = (nz + 7) / 8 + 1; mx.assign(size_t(bx) * by * bz, 0.f);
