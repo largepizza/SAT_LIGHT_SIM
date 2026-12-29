@@ -1,0 +1,29 @@
+# Line segment: a heated strip starts it, low-level shear and the storms' own cold outflow keep it going. Periodic along y.
+out E:/storm_data/line250
+n 384 256 72
+dx 250
+tropopause 12500
+theta_trop 345
+qv0 13.7
+mixed_layer 600
+rh_top 0.4
+rh_exp 0.9
+rh_max 0.8
+cap 0.5
+cap_z 2200
+wind 0 0 0
+wind 2500 11 0
+wind 12000 13 1.5
+wind 20000 13 1.5
+move 9.5 0
+smag 0.07
+smag_heat 1
+heat 44000 32000 3500 24000 480 850 0 3000 600     # x y rx ry(m) sensible latent(W/m2) from until ramp(s)
+heat_noise 1.4
+noise 0.1
+edge 6000
+edge_xy 1 0
+t_end 9600
+out_dt 60
+out_from 1500
+

@@ -1,27 +1,32 @@
-# Supercell: strong veering wind (Weisman and Klemp's quarter circle, 30 m/s over 6 km) and high CAPE; one bubble starts it.
-out out/super
-n 320 256 72
+# Supercell: strong veering wind (after Weisman and Klemp's quarter circle) and high CAPE; a broad heated
+# patch that travels with it keeps the feed up for 100 minutes; then it starves and leaves a long plume.
+out E:/storm_data/super250
+n 480 256 72
 dx 250
 tropopause 12500
-theta_trop 343
-qv0 14
-rh_top 0.3
-rh_exp 1.1
-rh_max 0.9
+theta_trop 344
+qv0 13.8
+mixed_layer 500
+rh_top 0.35
+rh_exp 1.0
+rh_max 0.85
+cap 0.5
+cap_z 2200
 wind 0 0 0
 wind 500 3.1 0.4
 wind 1000 5.6 1.8
 wind 1500 7.4 4.3
-wind 2000 8 7
-wind 6000 31 7
-wind 12000 40 7
-wind 20000 40 7
-move 13 3
-smag 0.18
-smag_heat 1.5
-bubble 28000 30000 1500 9000 1500 2.5 0
+wind 2000 8.5 6.5
+wind 6000 25 7
+wind 12000 30 7
+wind 20000 30 7
+move 12 3
+smag 0.07
+smag_heat 1
+heat 27000 30000 7500 7500 480 900 0 6000 600     # x y rx ry(m) sensible latent(W/m2) from until ramp(s)
+heat_noise 1.4
 noise 0.1
 edge 6000
-t_end 9000
-out_dt 300
-fields none
+t_end 9900
+out_dt 60
+out_from 1080
