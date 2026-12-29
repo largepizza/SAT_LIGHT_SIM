@@ -22,6 +22,8 @@ float gCv2RainCore = 0.0;
 // The low field's own base at the last cv2LowA (m; -1 where it returned before computing it): a storm's margin takes it
 // (cv2FieldLow) so a storm cloud stands on the field's base (2026-11-08, issue_20261108_135011). A recorded storm sets its own.
 float gCv2BaseLow = -1.0;
+// A storm object's share of the low cloud at the last field read, its anvil plate apart (cv2FieldLow; the march keeps it per sample, cv2FaceOpen).
+float gCv2StormShare = 0.0;
 vec2  gCv2VolSpan  = vec2(0.0, 1.0);   // ... the strongest cell's cv2VolSpan at the sample (cv2VolWalk)
 float gCv2VolBase  = 0.0;   // a recorded storm's own cloud base where stormProx > 0 (cv2VolWalk): the cumulus round it stand on it
 // HOW HIGH THE CORE IS SET (2026-11-22, issue_20261122_154502 "Rain gap below supercells"): up to this far over the
@@ -94,9 +96,9 @@ CV2Storm cv2StormNone()
 // shaders read the uniform. 0 the old separate density functions, 1 the margin built from towers and shields (cv2StormGeom),
 // 2 the recorded storms' margin in the towers' place (cv2_stormvol.glsl), the shields as in 1.
 #ifdef CV2_DUST_SPEC
-layout(constant_id = 4) const int kCv2StormSpec = 1;
-#define CV2_STORM_U (kCv2StormSpec != 0)
-#define CV2_STORM_V (kCv2StormSpec == 2)
+layout(constant_id = 4) const int kCv2StormSpec = 1;   // + 8: the folds of a storm's shaded flank (cloud_v2_march.comp kFaceFolds)
+#define CV2_STORM_U ((kCv2StormSpec & 7) != 0)
+#define CV2_STORM_V ((kCv2StormSpec & 7) == 2)
 #else
 #define CV2_STORM_U (cv2.stormU.x > 0.5)
 #define CV2_STORM_V (cv2.stormU.x > 1.5)
@@ -159,7 +161,7 @@ float cv2ClumpK(float covT)
 float cv2Clump(float fc, float clK, float clZ) { return clK * (kCv2ClCell * (0.55 - fc) + kCv2ClAmp * clZ); }
 bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormIn, inout CV2Field f, out CV2Carve c)
 {
-    gCv2BaseLow = -1.0;
+    gCv2BaseLow = -1.0; gCv2StormShare = 0.0;
     c.m0 = -1e9; c.hb = 0.0; c.baseAmp = 0.0; c.lobeRef = 0.0; c.bigL = 0.0; c.deep = 0.0; c.lobeKL = 0.0; c.aBase = 1.0;
     c.aRamp = 1.0; c.AshK = 0.0; c.phK = 1.0; c.phP = 0.0; c.subPix = 0.0; c.PhSub = 0.0; c.sigK = 0.0; c.billow = 0.0;
     c.erK = 0.0; c.erBase = 1.0; c.wispE = 0.0; c.rV = 0.0; c.fpFade = 1.0; c.lobeB = 0.0; c.tur = 0.0; c.bub = 0.0; c.thk = 0.0;
@@ -1024,6 +1026,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         f.msBright = mix(cu ? f.msBright : 1.0, cv2.types[3].look.x, wS);
         f.ambient  = mix(cu ? f.ambient : 1.0, cv2.types[3].look.y, wS);
         f.deck     = mix(f.deck, sg.deck, wS);
+        gCv2StormShare = wS * (1.0 - clamp(sg.deck, 0.0, 1.0));
     } else if (!cu) return f;
     float m0 = c.m0, hb = c.hb, baseAmp = c.baseAmp, lobeRef = c.lobeRef, bigL = c.bigL, deep = c.deep, lobeKL = c.lobeKL;
     float aBase = c.aBase, aRamp = c.aRamp, AshK = c.AshK, phK = c.phK, phP = c.phP, subPix = c.subPix, PhSub = c.PhSub;
