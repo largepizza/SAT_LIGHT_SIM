@@ -568,7 +568,7 @@ void SatelliteSim::updateBootSafetyNet()
                                                                                              : GraphicsPreset::Potato;
     applyGraphicsPreset(to);
     snprintf(graphicsAutoNoticeText, sizeof(graphicsAutoNoticeText),
-             "Frames took %.0f ms: switched to %s to keep this computer responsive. Change it in Settings > Display.",
+             "Frame time reached %.0f ms; switched to %s preset to keep the app responsive. Change in Settings > Display.",
              median, kGraphicsPresetNames[(int)graphicsPreset]);
     graphicsAutoNoticeTimer = 12.0f;
     Log::line(std::string("boot safety net: switched to ") + kGraphicsPresetNames[(int)graphicsPreset]);

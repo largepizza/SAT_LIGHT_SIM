@@ -8205,7 +8205,7 @@ bool SatelliteSim::followReturn(std::string *msg)
         if (idx < 0 || idx >= (int)satOrbits.size())
         {
             if (msg)
-                *msg = "Nothing followed yet";
+                *msg = "No previous Go to target";
             return false;
         }
         if (idx >= (int)activeSatCount && idx < (int)poolIdx0())
@@ -8234,7 +8234,7 @@ bool SatelliteSim::followReturn(std::string *msg)
     if (!followActive)
     {
         if (msg)
-            *msg = "That object has no model to go to";
+            *msg = "Object has no 3D model for Go to";
         return false;
     }
     if (msg)
@@ -20375,7 +20375,7 @@ void SatelliteSim::initConstellation()
     loadDefinitions();
     if (rosterSets_.empty()) // (the hardcoded fallback: no set files were read)
     {
-        rosterSets_.push_back({"", "Real sky", "The shipped roster.", 0});
+        rosterSets_.push_back({"", "Real sky", "Default roster.", 0});
         firstSetType_ = satTypes.size();
     }
     // Every type — JSON or hardcoded fallback, legacy or explicit — ends up as rigid attitude
@@ -20875,7 +20875,7 @@ void SatelliteSim::loadDefinitions()
     // the main roster's Kessler world (and its shipped prebake) is the one it is without any set file.
     setDefsPending_.clear();
     rosterSets_.clear();
-    rosterSets_.push_back({"", "Real sky", "The shipped roster: every real and filed constellation.", 0});
+    rosterSets_.push_back({"", "Real sky", "Default roster of real and filed constellations.", 0});
     firstSetType_ = satTypes.size();
     {
         std::error_code ec;

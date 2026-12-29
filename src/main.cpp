@@ -124,7 +124,7 @@ int main(int argc, char **argv)
         std::string msg = std::string(e.what()) +
                            "\n\nMake sure your GPU drivers are up to date and support Vulkan.\n\n"
                            "Details were written to:\n" + Log::path();
-        MessageBoxA(nullptr, msg.c_str(), "Sat Light Sim — failed to start", MB_OK | MB_ICONERROR);
+        MessageBoxA(nullptr, msg.c_str(), "Sat Light Sim - Failed to start", MB_OK | MB_ICONERROR);
 #endif
         return EXIT_FAILURE;
     }

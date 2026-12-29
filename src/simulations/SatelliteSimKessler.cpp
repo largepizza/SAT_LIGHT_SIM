@@ -1272,7 +1272,7 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
     if (selectedSatIndex >= (int)poolIdx0())
         selectedSatIndex = -1;
     if (followActive && followSatIndex >= (int)poolIdx0()) // its piece may not exist in the new history
-        stopFollowHere("The debris you followed is being recomputed: you stay here.");
+        stopFollowHere("Go to ended: followed debris is being recomputed.");
     if (!kesslerEnabled || activeSatCount == 0)
     {
         kWorkerDone = true;

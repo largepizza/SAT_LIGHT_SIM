@@ -8644,7 +8644,7 @@ private:
     const char *tierNeedReason(uint32_t needs) const
     {
         if ((needs & kNeedClouds) && cloudsV2Off())
-            return tx(liteMode ? Txt::LiteCloudsNote : phoneProtoClouds ? Txt::PhCloudsNoWeather : phone::active() ? Txt::PhNoClouds : Txt::TipTierNeedClouds);
+            return tx(liteMode ? Txt::TipTierNeedClouds : phoneProtoClouds ? Txt::PhCloudsNoWeather : phone::active() ? Txt::PhNoClouds : Txt::TipTierNeedClouds);
         if ((needs & kNeedAurora) && (debugDisableMask & 32u) != 0u)
             return tx(Txt::TipTierNeedAurora);
         if ((needs & kNeedEclipse) && potatoSkyOn())

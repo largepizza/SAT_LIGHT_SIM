@@ -1414,7 +1414,7 @@ void SatelliteSim::buildWeatherWindow(const UIInput &inp, UIRenderer &ui)
                                                        .childGap = 8,
                                                        .layoutDirection = CLAY_TOP_TO_BOTTOM}})
                 {
-                    CLAY_TEXT(txc(Txt::NoteWeatherOffTitle),
+                    CLAY_TEXT(txc(liteMode ? Txt::NoteLiteWeatherTitle : Txt::NoteWeatherOffTitle),
                               CLAY_TEXT_CONFIG({.textColor = Pal::textBright, .fontSize = fs(13),
                                                 .wrapMode = CLAY_TEXT_WRAP_WORDS}));
                     CLAY_TEXT(txc(liteMode ? Txt::LiteCloudsNote : phoneProtoClouds ? Txt::PhCloudsNoWeather : phone::active() ? Txt::PhNoClouds : Txt::NoteWeatherOffBody),

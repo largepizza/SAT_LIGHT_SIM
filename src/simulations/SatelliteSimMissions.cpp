@@ -273,7 +273,7 @@ bool SatelliteSim::missionsWatch(const std::string &what, std::string &msg)
     // The twilight Watch frames the sunlit exhaust: not offered where no plume is drawn (Planetarium, Potato;
     // 2026-11-22). A twilight launch among the next ones is watched at lift-off there, like any other; on a phone the
     // pinned one is too (2026-12-26: the launch happens, so its button works).
-    if (what == "twilight" && !launchPlumesDrawn() && !phone::active())
+    if (what == "twilight" && !launchPlumesDrawn() && !phoneSet())
     {
         msg = tx(Txt::TipTierNeedPlumes);
         return false;
@@ -482,7 +482,7 @@ void SatelliteSim::buildMissionsWindow(const UIInput &inp, UIRenderer &ui)
                                                           .layoutDirection = CLAY_LEFT_TO_RIGHT}})
                 {
                     // (the pinned twilight row's Watch is the plume: disabled with its reason where none is drawn; not on a phone, where it goes to the lift-off)
-                    const char *twWhy = (id == 100 && !launchPlumesDrawn() && !phone::active()) ? tx(Txt::TipTierNeedPlumes) : nullptr;
+                    const char *twWhy = (id == 100 && !launchPlumesDrawn() && !phoneSet()) ? tx(Txt::TipTierNeedPlumes) : nullptr;
                     if (uiButton(inp, ui, "MsWatch", id, tx(Txt::BtnWatch),
                                  twWhy ? twWhy : ((m.twilight || id == 100) && twilightWatchS() == kWatchTwilightS) ? tx(Txt::TipItsExhaustHighUpLitBy)
                                             : tx(Txt::TipTheRocketLiftingOffFromBeside), false, twWhy == nullptr))

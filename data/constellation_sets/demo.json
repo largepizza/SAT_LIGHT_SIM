@@ -1,7 +1,7 @@
 {
   "label": "Demonstrators",
   "order": 10,
-  "note": "Bare-bones satellites that each show one part of the lighting model, and two sun-synchronous bands",
+  "note": "Minimal test satellites isolating individual lighting model features, plus two sun-synchronous bands",
   "satellite_types": [
     {
       "name": "Demo: flat mirror",
