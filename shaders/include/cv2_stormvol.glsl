@@ -175,6 +175,18 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float ga
         // Cauliflower where it grows: rising air and the upwind flank stand out half as far again.
         k.lobe *= 0.75 + 0.5 * max(smoothstep(0.53, 0.65, mo.z), smoothstep(0.8, -0.8, (p.x - c.l.x) / c.l.z));
     }
+    // THE ANVIL'S FIBRES: old ice drawn out along its outflow, a fan from upwind of the trunk (streaks ~10 km long, ~1.5 km apart, and
+    // finer ones between): a faint relief and its thickness, no lobes. Fixed in the storm's frame.
+    float fib = smoothstep(0.2, 0.55, k.thin) * (1.0 - smoothstep(300.0, 1200.0, fpM));
+    if (fib > 0.0) {
+        vec2  qF = p.xy - c.l.xy + vec2(9000.0, 0.0);
+        vec3  cF = vec3(length(qF) * (1.0 / 24000.0), atan(qF.y, qF.x) * (16000.0 / 3600.0), p.z * (1.0 / 5200.0));
+        cF.y += 0.10 * sin(cF.x * 17.0 + 2.0 * cF.y);
+        vec4  sF = textureLod(cv2ShapeTex, cF + vec3(0.31, 0.77, 0.13), cv2Lod(fpM, 1.0 / 3600.0));
+        float nF = fib * clamp(2.2 * (sF.a - 0.5) + 1.2 * (sF.g - 0.45), -0.7, 0.7);
+        k.lobe += 0.55 * nF;
+        k.thin  = clamp(k.thin - 0.35 * nF, 0.0, 1.0);
+    }
 #ifdef CV2_DETAIL_BINDING
     if (detailAmt > 0.0) {
         float fD = cv2.anchorDetail.w, lD = cv2Lod(fpM, fD);

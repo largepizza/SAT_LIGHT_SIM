@@ -241,15 +241,19 @@ def close_low(m, z, base, dx, r0=2500.0, depth=6500.0):
 
 def key_frame(a):
     """Pass 2, one key: the margin on its own box, the thinness, the maps (saved beside the work file)."""
-    d, tmp, k, i, box, org, rim = a
+    d, tmp, k, i, box, org, rim, fine = a
     S = Storm(d)
-    tot, qi, raw, edge = fields(S, i)
+    F = Storm(fine) if fine else S                                  # (the cloud itself from a finer run's frames of the same storm)
+    tot, qi, raw, edge = fields(F, i)
     z, y, x = axes(box, NX, NZ)
-    h = ((0.0, S.dz), (0.0, S.dx), (0.0, S.dx))
+    h = ((0.0, F.dz), (0.0, F.dx), (0.0, F.dx)); hS = ((0.0, S.dz), (0.0, S.dx), (0.0, S.dx))
     dv = ((box[4] - box[3]) / NZ, 2 * box[2] / NX, 2 * box[2] / NX)
     # averaged first where the box's voxels are coarser than the source's
-    f = [max(0.0, dv[0] / S.dz - 1.0) * 0.5, max(0.0, dv[1] / S.dx - 1.0) * 0.5, max(0.0, dv[2] / S.dx - 1.0) * 0.5]
+    f = [max(0.0, dv[0] / F.dz - 1.0) * 0.5, max(0.0, dv[1] / F.dx - 1.0) * 0.5, max(0.0, dv[2] / F.dx - 1.0) * 0.5]
     share = kept_share(S, tmp, i)
+    if fine:
+        n = int(round(S.dx / F.dx))
+        share = nd.gaussian_filter(share.repeat(n, 0).repeat(n, 1).repeat(n, 2)[: F.nz, : F.ny, : F.nx], 0.4 * n)
     on = raw & (share > 0.05)
     tot = soft(tot, on)
     # The surface: a level set of the log of the extinction (its gradient does not depend on how dense the cloud is), smoothed by a
@@ -281,7 +285,7 @@ def key_frame(a):
     # Soft: ice that no longer rises. A turret's head stays crisp while its air climbs; the old anvil is fibrous, dense or not.
     if S.has("w"):
         up = nd.gaussian_filter(nd.maximum_filter(S.read("w", i), size=5), 1.0)
-        thin = (0.55 + 0.45 * thin) * (1.0 - np.clip((sample(up, z2, y2 + org[1], x2 + org[0], h) - 2.0) / 4.0, 0.0, 1.0))
+        thin = (0.55 + 0.45 * thin) * (1.0 - np.clip((sample(up, z2, y2 + org[1], x2 + org[0], hS) - 2.0) / 4.0, 0.0, 1.0))
     thin = ice * thin
     # (outside the cloud: the nearest cloud's, so the value does not run to 0 across the surface)
     ins = t2 > THR
@@ -534,7 +538,7 @@ def cmd_bake(o):
         n = len(keys)
         print(f"{S.j['name']}: {S.nt} frames of {S.nx} x {S.ny} x {S.nz}; {n} keys, {keys[0]['t']:.0f} .. {keys[-1]['t']:.0f} s "
               f"(every {o.dt_grow:.0f} s to {split:.0f} s, then {o.dt_late:.0f} s); base {base:.0f} m, top {top_max:.0f} m, track {vx:.1f}, {vy:.1f} m/s")
-        for k, rl, ra in ex.map(key_frame, [(o.storm, tmp, k, q["i"], q["box"], q["org"], o.rim) for k, q in enumerate(keys)]):
+        for k, rl, ra in ex.map(key_frame, [(o.storm, tmp, k, q["i"], q["box"], q["org"], o.rim, o.fine) for k, q in enumerate(keys)]):
             keys[k].update(rlow=round(rl), rmax=round(ra))
         print(f"  axis at the first frame: --org {ax + vx * rows[0]['t']:.0f} {ay + vy * rows[0]['t']:.0f}")
         sys.stdout.flush()
@@ -764,6 +768,7 @@ def main():
     p.add_argument("--tropo", type=float, help="the level (m) the app stretches to its own tropopause; default the storm's tropopause_m, else its top")
     p.add_argument("--rim", type=float, default=0.0, help="thin the cloud over this far (m) toward the domain's side walls: an anvil that ran into them")
     p.add_argument("--end", type=float, nargs=2, metavar=("TRUNK", "VEIL"), help="minutes: end the storm after its last frame, the trunk dissolving from below, the anvil thinning")
+    p.add_argument("--fine", help="a folder with the same storm's qc, qi, ex on a finer grid (same frames, same ground): the margin is drawn from it")
     p.add_argument("--still", action="store_true", help="the storm does not drift through its box (a formula's)")
     p.add_argument("--jobs", type=int, default=5); p.add_argument("--keep", action="store_true"); p.set_defaults(f=cmd_bake)
     p = sp.add_parser("pack"); p.add_argument("files", nargs="+"); p.add_argument("--out", required=True); p.set_defaults(f=cmd_pack)
