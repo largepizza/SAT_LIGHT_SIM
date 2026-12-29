@@ -219,6 +219,7 @@ nlohmann::json SatelliteSim::mitigationLabJson() const
         {"slew_rate_deg_s", mirrorMaxRateDegPerSec},
         {"beam_gain", beamGain},
         {"show_beams", showBeamDebugRays},
+        {"matte_black_booms", reflectMatteBooms},
         {"global_mirrors", rsMirrors},
         {"global_lit_mirrors", rsLit},
         {"global_duty_pct", rsMirrors > 0 ? 100.0 * (double)rsLit / (double)rsMirrors : 0.0},
@@ -977,6 +978,11 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
             if (uiToggleRow(inp, ui, "MitRefBeams", 1, "Volumetric Beam Shafts", beamsOn,
                             "Toggle ground-directed volumetric sunlight shafts in the atmosphere"))
                 showBeamDebugRays = beamsOn;
+        }
+        {
+            bool matte = reflectMatteBooms;
+            if (uiToggleRow(inp, ui, "MitRefBooms", 2, tx(Txt::LblReflectMatteBooms), matte, tx(Txt::TipReflectMatteBooms)))
+                reflectMatteBooms = matte; // applied by recordCompute (applyReflectBoomFinish)
         }
         labSlider(10, "Min Beam Elevation", reflectorMinElevDeg, 0.0f, 60.0f, 1.0f, "%.0f deg",
                   "Minimum local elevation at a target site to acquire a beam. Higher cutoffs reduce grazing horizon glare but shorten passes.");

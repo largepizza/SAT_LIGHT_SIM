@@ -147,6 +147,9 @@ public:
     void cleanup(VkDevice device);
     // Builds every type's render mesh and uploads the shared buffers. Call once the roster is loaded.
     void setTypeModels(VulkanContext &ctx, const std::vector<TypeModel> &types);
+    // A type's materials again, from a model with the same materials in the same order (outside a render pass): the
+    // geometry stays. What this command buffer draws after it has them; frames still in flight keep the old ones.
+    void setTypeMaterials(VkCommandBuffer cmd, int typeIdx, const SatModel &model);
     const TypeMesh *typeMesh(int typeIdx) const
     {
         return (typeIdx >= 0 && typeIdx < (int)typeMeshes.size() && typeMeshes[typeIdx].valid)

@@ -1608,5 +1608,16 @@ engineering workbench:
   (`Baseline (Default)`, `High-Yield Grazing`, `Low-Impact Cutoff`, `Slow Sail Slew`) and live sliders control
   `reflectorMinElevDeg`, `reflectorLockWindowS`, and `mirrorMaxRateDegPerSec` (never modifying the shader calibration
   scalar `beamGain`, whose default is `0.009f`).
+- **Matte black booms (`photometry.reflect_matte_booms`, 2026-12-28, default off):** one switch for every Reflect mirror
+  (`MitRefBooms:2` here, `ConstMatteBooms:<g>` in Settings > Constellations, which the settings search finds). Off =
+  aluminium, the design as drawn. `applyReflectBoomFinish()` compares it every frame and patches in place, as the bus pitch
+  does: the type's model gets its `boom` material from the `black_paint` preset (`satModelMatteBooms`), the lobes are baked
+  again at the same budget, and only their reflectance is written (type, `satLobeBuf`, the mesh renderer's materials by
+  `setTypeMaterials`). Geometry, lobe count and order, occlusion samples, `crossSectionM2` / `mirrorFrac` (the beam and its
+  spot) and the Kessler world's inputs stay, so no roster rebuild and no prebake miss. The filed model and lobes are kept in
+  `modelAsFiled` / `lobesAsFiled` and put back when it is switched off. It is not a `type_mitigated` variant because
+  `constMitigation` is ONE switch for every entry that has one: a Reflect variant would have followed Starmind's, and that
+  swap rebuilds the whole roster (selection and follow lost). Traces and bulk exports made with it say `matte_booms: 1`, and
+  `SatModelTool` replays them with it. No preset of the lab sets it.
 
 ---

@@ -489,6 +489,26 @@ const std::vector<SatMaterial> &satMaterialPresets()
     return withTransmission;
 }
 
+bool satModelMatteBooms(const SatModel &m, SatModel &out)
+{
+    const auto isBoom = [](const SatMaterial &x) { return x.name == "boom"; };
+    if (std::none_of(m.materials.begin(), m.materials.end(), isBoom))
+        return false;
+    const std::vector<SatMaterial> &presets = satMaterialPresets();
+    const auto black = std::find_if(presets.begin(), presets.end(), [](const SatMaterial &x) { return x.name == "black_paint"; });
+    if (black == presets.end())
+        return false;
+    out = m;
+    for (SatMaterial &x : out.materials)
+        if (isBoom(x))
+        {
+            x = *black;
+            x.preset = black->name; // (as the loader fills it: the automatic pattern)
+            x.name = "boom";
+        }
+    return true;
+}
+
 bool satComponentOccludes(const SatModel &m, int ci)
 {
     if (ci < 0 || ci >= (int)m.components.size())

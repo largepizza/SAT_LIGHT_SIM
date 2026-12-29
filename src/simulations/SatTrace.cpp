@@ -286,6 +286,7 @@ bool writeSatTraceCsv(const std::string &path, const SatTraceSetup &s, const std
       << "# type: " << s.typeName << "\n"
       << "# satellite_index: " << s.satelliteIndex << "\n"
       << "# lobe_budget: " << s.lobeBudget << "\n"
+      << (s.matteBooms ? "# matte_booms: 1\n" : "")
       << "# occlusion: " << (s.occlusion ? 1 : 0) << "\n"
       << "# orbit_raan: " << fmtG(o.raan) << "\n"
       << "# orbit_incl: " << fmtG(o.incl) << "\n"
@@ -367,6 +368,7 @@ bool readSatTraceCsv(const std::string &path, SatTraceSetup &s, std::vector<SatT
             else if (key == "type") s.typeName = v;
             else if (key == "satellite_index") s.satelliteIndex = (int)d;
             else if (key == "lobe_budget") s.lobeBudget = (int)d;
+            else if (key == "matte_booms") s.matteBooms = d != 0.0;
             else if (key == "occlusion") s.occlusion = d != 0.0;
             else if (key == "orbit_raan") s.orbit.raan = d;
             else if (key == "orbit_incl") s.orbit.incl = d;

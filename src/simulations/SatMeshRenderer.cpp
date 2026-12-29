@@ -477,7 +477,8 @@ void SatMeshRenderer::setTypeModels(VulkanContext &ctx, const std::vector<TypeMo
         s.valid = false; // (drawn with other models)
     makeDeviceBuffer(ctx, idx.size() * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, idx.data(), indexBuf,
                      indexMem);
-    makeHostBuffer(ctx, mats.size() * sizeof(GpuSatMeshMaterial), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+    makeHostBuffer(ctx, mats.size() * sizeof(GpuSatMeshMaterial),
+                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, // (setTypeMaterials)
                    mats.empty() ? nullptr : mats.data(), materialBuf, materialMem);
     makeHostBuffer(ctx, occs.size() * sizeof(GpuSatMeshOccluder), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                    occs.empty() ? nullptr : occs.data(), occluderBuf, occluderMem);
@@ -486,6 +487,29 @@ void SatMeshRenderer::setTypeModels(VulkanContext &ctx, const std::vector<TypeMo
     occsCpu = std::move(occs);
     compsCpu = std::move(comps);
     writeGeometryDescriptors();
+}
+
+void SatMeshRenderer::setTypeMaterials(VkCommandBuffer cmd, int typeIdx, const SatModel &model)
+{
+    const TypeMesh *tm = typeMesh(typeIdx);
+    if (!tm || model.materials.empty())
+        return;
+    std::vector<GpuSatMeshMaterial> mats;
+    for (const SatMaterial &m : model.materials)
+        mats.push_back(packSatMeshMaterial(m));
+    VkBufferMemoryBarrier b{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.buffer = materialBuf;
+    b.offset = tm->firstMaterial * sizeof(GpuSatMeshMaterial);
+    b.size = mats.size() * sizeof(GpuSatMeshMaterial);
+    const VkPipelineStageFlags readers = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    b.srcAccessMask = 0;
+    b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, readers, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1, &b, 0, nullptr);
+    vkCmdUpdateBuffer(cmd, materialBuf, b.offset, b.size, mats.data());
+    b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, readers, 0, 0, nullptr, 1, &b, 0, nullptr);
 }
 
 // ─── Viewer pass + pipelines ──────────────────────────────────────────────────────────────────────

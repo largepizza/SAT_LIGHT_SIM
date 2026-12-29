@@ -1631,6 +1631,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     applyPendingRosterSet(ctx); // (a roster rebuild: before anything records a roster buffer)
     applyConstMitigation(ctx); // a roster rebuild when the setting changed: before anything records a roster buffer
     applyStarmindBusPitch(ctx); // the live bus pitch: a few floats of the type table
+    applyReflectBoomFinish(cmd, ctx); // the Reflect mirrors' boom finish: a few lobes and one mesh material
     cv2SyncShapeVolume(ctx);   // before anything below binds a set that reads the shape volume
     cv2EnsureCdcBuffer(ctx);   // ... or the clipmap
     skyTaaFrameDt = dt;
@@ -4344,6 +4345,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         slowH = hashBytes(slowH, &starmindBusPitch30Deg, sizeof(starmindBusPitch30Deg));
         slowH = hashBytes(slowH, &starmindArrayTiltSsoDeg, sizeof(starmindArrayTiltSsoDeg));
         slowH = hashBytes(slowH, &starmindArrayTilt30Deg, sizeof(starmindArrayTilt30Deg));
+        slowH = hashBytes(slowH, &reflectMatteBooms, sizeof(reflectMatteBooms));
         if (!phone::active()) // (phoneRestShows looks at each of them; one more or fewer, somewhere, is most of what changed here above the launches)
             slowH = hashBytes(slowH, &kFireCount, sizeof(kFireCount));
         slowH = hashBytes(slowH, &kPoolGpu, sizeof(kPoolGpu));
@@ -9470,6 +9472,7 @@ void SatelliteSim::computeSelectedTrace()
     s.typeName = type.name;
     s.satelliteIndex = selectedSatIndex;
     s.lobeBudget = type.lobeBudget;
+    s.matteBooms = type.modelAsFiled != nullptr;
     s.occlusion = satOcclusionForType(type);
     s.orbit = orbitElemsOf(orb);
     s.obsDirEcef = glm::dvec3(obsDir);
@@ -9731,6 +9734,8 @@ void SatelliteSim::startBulkExport()
                    {"note", "t_j2000 is seconds since J2000 (UTC; the Earth rotation angle is GMST). "
                             "Rows: every instant at the cadence with the Sun in the window and the satellite above the "
                             "elevation limit and fully sunlit; `pass` numbers consecutive runs of such instants."}};
+    if (type.modelAsFiled)
+        job->header.push_back({"matte_booms", "1"}); // (photometry.reflect_matte_booms: not the model file's finish)
     std::string safe;
     for (char c : sourceName)
     {
@@ -13734,6 +13739,80 @@ void SatelliteSim::applyStarmindBusPitch(VulkanContext &ctx)
         char msg[192];
         snprintf(msg, sizeof(msg), "Starmind profile on '%s': pitch %.1f deg (baked %.1f, root %+.1f), array tilt %.1f deg",
                  t.modelId.c_str(), want, p0, d, wantTilt);
+        Log::line(msg);
+    }
+}
+
+// photometry.reflect_matte_booms: the Reflect mirrors' booms matte black (satModelMatteBooms) or as filed. Only that
+// material differs, so the lobes keep their count, order, normals, areas and occlusion samples, and only their
+// reflectance is written: into the type (every CPU evaluator), satLobeBuf and the mesh renderer's materials. No roster
+// rebuild; the beam and its spot read the film (crossSectionM2 / mirrorFrac), the Kessler world the masses and areas:
+// neither moves. Compared every frame like the bus pitch, so a reloaded type table gets it again by itself.
+void SatelliteSim::applyReflectBoomFinish(VkCommandBuffer cmd, VulkanContext &ctx)
+{
+    if (!satTypeMapped || !satLobeMapped)
+        return;
+    for (size_t ti = 0; ti < satTypes.size(); ++ti)
+    {
+        SatelliteType &t = satTypes[ti];
+        if (!t.model || (t.modelAsFiled != nullptr) == reflectMatteBooms || t.modelId.rfind("reflect_orbital", 0) != 0)
+            continue;
+        const auto t0 = std::chrono::steady_clock::now();
+        std::vector<GpuSatLobe> lobes;
+        if (reflectMatteBooms)
+        {
+            auto black = std::make_shared<SatModel>();
+            if (!satModelMatteBooms(*t.model, *black))
+                continue; // (a model of the user's own without a "boom" material)
+            SatLobeBakeStats stats;
+            const std::vector<GpuSatLobe> baked = bakeSatLobes(*black, tessellateSatModel(*black), t.lobeBudget, stats);
+            lobes = t.lobes; // (the occlusion samples and the build dates stay)
+            bool same = baked.size() == lobes.size();
+            for (size_t li = 0; same && li < lobes.size(); ++li)
+            {
+                // (tolerances: the filed lobes may come from the disk cache of another build)
+                same = baked[li].group == lobes[li].group && glm::dot(baked[li].normalT, lobes[li].normalT) > 0.99999f &&
+                       std::abs(baked[li].diffArea - lobes[li].diffArea) <= 1e-3f * lobes[li].diffArea;
+                lobes[li].albedoD = baked[li].albedoD;
+                lobes[li].f0 = baked[li].f0;
+                lobes[li].alpha2Mat = baked[li].alpha2Mat;
+                lobes[li].distribution = baked[li].distribution;
+            }
+            if (!same)
+            {
+                Log::line("matte booms: '" + t.modelId + "' bakes to other lobes with them, left as filed");
+                reflectMatteBooms = false;
+                return;
+            }
+            t.lobesAsFiled = std::move(t.lobes);
+            t.modelAsFiled = std::move(t.model);
+            t.model = std::move(black);
+        }
+        else
+        {
+            lobes = std::move(t.lobesAsFiled);
+            t.lobesAsFiled.clear();
+            t.model = std::move(t.modelAsFiled);
+            t.modelAsFiled = nullptr;
+        }
+        t.lobes = std::move(lobes);
+        const uint32_t first = reinterpret_cast<const GpuSatType *>(static_cast<const char *>(satTypeMapped) +
+                                                                    kSatTypeArrayOffset)[ti].firstLobe;
+        GpuSatLobe *dst = static_cast<GpuSatLobe *>(satLobeMapped) + first;
+        for (size_t li = 0; li < t.lobes.size(); ++li)
+        {
+            dst[li].albedoD = t.lobes[li].albedoD;
+            dst[li].f0 = t.lobes[li].f0;
+            dst[li].alpha2Mat = t.lobes[li].alpha2Mat;
+            dst[li].distribution = t.lobes[li].distribution;
+        }
+        ctx.mirrorDirty(satLobeMapped, sizeof(GpuSatLobe) * first, sizeof(GpuSatLobe) * t.lobes.size());
+        meshRenderer.setTypeMaterials(cmd, (int)ti, *t.model);
+        traceSetup.obsRadiusM = -1.0; // the flare trace of a selected one is stale (traceSetupStale compares it)
+        char msg[160];
+        snprintf(msg, sizeof(msg), "Reflect booms on '%s': %s (%zu lobes, %.2f ms)", t.modelId.c_str(),
+                 reflectMatteBooms ? "matte black" : "aluminium, as filed", t.lobes.size(),
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
         Log::line(msg);
     }
 }
