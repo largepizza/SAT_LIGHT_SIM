@@ -4577,15 +4577,15 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     interleaved reps, other agents on the GPU): cloud_march 10.19 -> 10.87 ms (Amazon from the ground), 7.87 -> 8.34
     (Amazon across at 4 km), 11.19 -> 11.33 (Darwin across, 3 km), 8.22 -> 8.41 (trade across, 3 km), 12.29 -> 12.01
     (congestus across, 7 km); rep half-ranges <= 0.16 ms. The cost is the taller towers' extra volume, not the code.
-- **Layer cloud shapes: shreds, skin, clustering, stratocumulus sheet, altostratus veil** (2026-12-29, wave 20261228 c13; `cv2LowA` /
-  `cv2FieldLow` / `cv2FarColumn` / `cv2MidSigma`). Five settings, each 0 = the shape before it; none acts in SKY_LITE.
+- **Layer cloud shapes: shreds, clustering, stratocumulus sheet, altostratus veil** (2026-12-29, wave 20261228 c13; `cv2LowA` /
+  `cv2FieldLow` / `cv2FarColumn` / `cv2MidSigma`). Four settings, each 0 = the shape before it; none acts in SKY_LITE.
   - `cumulus_shreds` (`hurrlook.y`, 0..2, slot 522): where a cell is weak (`wispE`, strength e < 0.3; at 2, e < 0.8) the erosion is
     the lumps of 340-17 m (shape B + detail R), after a density boost that keeps the cover. The bubbles stand outside their
     cell's dome and the erosion was ~12 %, so a small cloud was a smooth egg. Thresholding the fine detail alone drew 20-40 m
     specks (confetti). A storm's own cloud (`wispE` <= 0) is left alone.
-  - `cumulus_skin_detail` (`hurrlook.z`, 0..2, slot 523): zero-mean detail on the density ramp below a 100 m footprint. Its weight is
-    full from density ~0.12 down: what is seen is the ramp's foot, and weighted by d (1 - d) it hardly showed. Off only on a
-    storm's surface (`deep` ~1), not on congestus (~0.8).
+  - Near clouds stay soft: the ramp (50-150 m) is what is seen, and `hurrlook.z` is free. Two forms of a "skin detail" were taken out
+    again (below a 100 m footprint): a zero-mean term added to d moves the surface by ~7 m and cannot be seen; lumps that cut into
+    the ramp's foot after a density boost change only the outline's texture, at any of three strengths. It needs a steeper margin.
   - `cumulus_clustering` (`pucks.z`, 0..1, slot 524; `cv2ClumpZ`, `cv2Clump`): 45 % of the cells' contrast gives way to the cluster
     Perlin at 1x, 4x and 16x, and between the groups the margin falls away (`lane`). THE LANES ARE THE POINT: e is clamped at 0,
     so the margin of clear sky is ~0 however far the field lies under the threshold, and the bubbles' crests lift it over 0

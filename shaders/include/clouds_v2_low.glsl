@@ -154,7 +154,6 @@ float cv2SheetField(float shC, float rim)     // closed cells: the field a littl
 // "Cumulus clustering" (pucks.z). cv2ClumpZ: where convection gathers, the cluster Perlin at 1x, 4x and 16x (64-256 / 8, 2-16,
 // 0.5-4 km octaves; spread 0.057 each), about N(0, 0.9). cv2Clump, added to a convective field fc: its cells' share shrinks towards
 // their mean and that fractal noise takes its place: groups, large clouds of several domes (the cells keep them: cellsC, capS).
-const float kCv2SkA = 0.22, kCv2SkB = 2.5, kCv2SkG = 0.6;   // cumulus skin detail: the cut's mean, its contrast, the density raised to make up for it
 const float kCv2ClCell = 0.45, kCv2ClAmp = 0.22, kCv2ClLane = 0.35, kCv2ClLaneZ = 0.2;
 float cv2ClumpZ(float a1, float a4, float a16)
 {
@@ -1243,7 +1242,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
 
     if (detailAmt >= 0.0) {
         float df = 0.45;   // the detail's mean (inverted-Worley fBm), when it is not fetched
-        float dL = 0.0;    // its coarse octaves (138-17 m) about the mean: the lumps (shreds and skin, below)
+        float dL = 0.0;    // its coarse octaves (138-17 m) about the mean: the lumps (shreds, below)
 #ifdef CV2_DETAIL_BINDING
         if (detailAmt > 0.0 && wV < 0.999) {
             vec3  dist = (vec3(s.a, s.g, s.b) - vec3(0.5, 0.45, 0.45)) * 0.35;
@@ -1269,8 +1268,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
 #endif
         df = mix(df, detV, wV);
         float wz     = cv2.cu2.y * max(wispE, smoothstep(0.45, 0.62, s.a) * (1.0 - 0.6 * billow));
-        float bite   = mix(df, 1.0 - df, billow);
-        float erode  = min(bite * erK * (1.0 + 0.7 * wz), 0.92);
+        float erode  = min(mix(df, 1.0 - df, billow) * erK * (1.0 + 0.7 * wz), 0.92);
         // Erosion shapes the SURFACE. Deep inside (d high) only form.z of it applies: at full
         // strength it punched holes through the interior, and from inside a cloud the sky showed.
         erode *= mix(1.0, cv2.form.z, smoothstep(0.35, 0.85, d));
@@ -1291,20 +1289,6 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         erode = mix(erode, clamp(0.28 - 3.2 * nL, 0.0, 0.85), rag);
 #endif
         d = clamp((d - erode) / max(1.0 - erode, 1e-3), 0.0, 1.0);
-#ifndef SKY_LITE
-        // CUMULUS SKIN DETAIL ("Cumulus skin detail", hurrlook.z; 2026-12-29, c13): near the eye the density's ramp is
-        // 50-150 m of smooth fog, an out-of-focus surface. The lumps cut into the ramp's foot (what is SEEN), so the surface
-        // moves by tens of metres; the density is raised first, so the cloud keeps its size. (A zero-mean term added to d
-        // moved it by ~7 m: not visible.) No cloud where there was none, no holes inside, bases kept mostly flat; below a
-        // 100 m footprint, not where the shreds already cut.
-        float sk = cv2.hurrlook.z * (1.0 - rag) * (1.0 - wV) * (1.0 - smoothstep(0.9, 1.0, deep)) * (1.0 - smoothstep(15.0, 100.0, fpM));
-        if (sk > 0.0)
-        {
-            float cut = clamp(kCv2SkA - kCv2SkB * (0.3 * (s.b - 0.47) + 0.7 * dL), 0.0, 0.8) * min(sk, 1.5) * (1.0 - smoothstep(0.4, 0.9, d))
-                      * mix(0.35, 1.0, smoothstep(0.0, 400.0, hbE));
-            d = clamp((min(d * (1.0 + kCv2SkG * sk), 1.0) - min(cut, 0.85)) / (1.0 - min(cut, 0.85)), 0.0, 1.0);
-        }
-#endif
         if (d <= 0.0) return f;
     }
 
