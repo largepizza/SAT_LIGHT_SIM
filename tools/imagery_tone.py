@@ -9,10 +9,14 @@ ratio of the two, each averaged over ~40 km of LAND (wider where there is little
 1024 x 512, latitude / longitude. The pictures' zoom 5 (1024 tiles, 8 MB) is fetched into the cache dir once. The result is
 derived from EOxCloudless (EOX IT Services GmbH, contains modified Copernicus Sentinel data 2016), CC BY 4.0.
 
-And assets/textures/imagery_fill.png, for the one place where the mosaic has no picture and is white: Chukotka and Wrangel
-Island about 180 E/W (no_picture below == SatelliteSimGroundImagery.cpp giNoPicture). 64 .. 72 N, 177.5 E .. 177.5 W, sRGB:
-the colour of the pictures' land on either side, across the strip in a straight line, times the day map's local contrast
-(without the day map's own step and seam at 180). It reads zoom 9 there (248 tiles, 4 MB). The tone leaves the strip out.
+And assets/textures/imagery_fill.jpg, for the one place where the mosaic has no picture and is white: Chukotka and Wrangel
+Island about 180 E/W (no_picture below == SatelliteSimGroundImagery.cpp giNoPicture). Real pictures from another mosaic, NASA's
+Global WELD (Landsat 7, 30 m, annual, V031, doi 10.5067/MEaSUREs/GWELD/GWELDYR.031; the years from December 1999 and 2000),
+from GIBS at zoom 10 (60 m a pixel, 320 tiles, 8.5 MB), matched to the toned pictures beside the strip: one power a channel for
+the contrast, and their brightness and tint over ~10 km, carried across the strip in a straight line. Where neither year has a
+picture: that colour times the day map's contrast. Written without the tone, as the mosaic would have it. The sea is a flat
+land colour (the app draws its own sea, and its shore is finer than this one). Layout: two pieces of zoom 10 under each other,
+FILL below. The tone leaves the strip out.
 """
 import sys
 import urllib.request
@@ -21,7 +25,8 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import gaussian_filter, gaussian_filter1d, map_coordinates, minimum_filter
+from scipy.ndimage import (binary_dilation, binary_opening, distance_transform_edt, gaussian_filter, gaussian_filter1d, label, map_coordinates,
+                           median_filter, minimum_filter)
 
 Image.MAX_IMAGE_PIXELS = None
 TEX = Path(__file__).parent.parent / 'assets/textures'
@@ -41,7 +46,7 @@ def fetch(cache, xy, z=5):
 
 def sides(lat):     # the strip without a picture: its west and east side, degrees east of 180
     x, wrangel = lat - 67.0, lat > 70.2
-    return (np.where(wrangel, -2.0, (0.00465 * x + 0.10402) * x - 0.48219),
+    return (np.where(wrangel, -1.42, (0.00465 * x + 0.10402) * x - 0.48219),
             np.where(wrangel, (-0.00222 * x - 0.12404) * x + 0.7761, (-0.00463 * x - 0.0943) * x + 0.70181))
 
 
@@ -50,7 +55,7 @@ def no_picture(lat, d, px):     # 0 .. 1 at d degrees east of 180; px = degrees 
         t = np.clip((x - a) / (b - a), 0, 1)
         return t * t * (3 - 2 * t)
     w, e = sides(lat)
-    return (1 - sm(0, 0.12, np.maximum(w - d, d - e) - 0.015 - 1.5 * px)) * sm(64.2, 64.4, lat) * (1 - sm(71.8, 72.0, lat))
+    return (1 - sm(0, 0.12, np.maximum(w - d, d - e) - 0.015 - 1.5 * px)) * (sm(64.56, 64.62, lat) * (1 - sm(69.1, 69.15, lat)) + sm(70.72, 70.76, lat) * (1 - sm(71.6, 71.65, lat)))
 
 
 cache = Path(sys.argv[1])
@@ -159,5 +164,144 @@ det = lum + (det - lum) * 0.35
 det = 1 + gaussian_filter(det - 1, (0.5, 0.5, 0)) / np.maximum(gaussian_filter(use, 0.6), 0.3)[..., None]
 at = np.meshgrid((top - fl) / T - 0.5, fd / T + 227.5, indexing='ij')
 fill = base * np.stack([map_coordinates(det[..., c], at, order=3) for c in range(3)], -1)
-enc = np.where(fill <= 0.0031308, 12.92 * fill, 1.055 * np.maximum(fill, 1e-9) ** (1 / 2.4) - 0.055)
-Image.fromarray((enc * 255 + 0.5).clip(0, 255).astype(np.uint8)).save(TEX / 'imagery_fill.png', optimize=True)
+soft = fill
+
+# Landsat over it. FILL: first column, first row, rows of zoom 10's pixels, column 0 at 180 (== giFillHole).
+FW, FILL = 1504, ((-656, 60416, 8576), (-1168, 54976, 2160))
+WELD = ('https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/Landsat_WELD_CorrectedReflectance_TrueColor_Global_Annual/default/'
+        '{t}/GoogleMapsCompatible_Level12/10/{y}/{x}.jpeg')
+DEG = 360 / 1024 / 256
+LAKE = lin[[45, 65, 80]]
+
+
+def weld(year, x, y):
+    f = cache / f'weld{year}-{x}-{y}.jpg'
+    if not f.exists():
+        with urllib.request.urlopen(urllib.request.Request(WELD.format(t=f'{year}-12-01', x=x % 1024, y=y), headers={'User-Agent': 'tile-client/1.0'}), timeout=60) as r:
+            f.write_bytes(r.read())
+    return np.asarray(Image.open(f).convert('RGB'))
+
+
+def lat_of(row):
+    return np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * (row + 0.5) / 262144))))
+
+
+parts = []
+for x0, y0, rows in FILL:
+    fl, fd = lat_of(y0 + np.arange(rows)), (x0 + np.arange(FW) + 0.5) * DEG
+    w0, w1 = sides(fl)
+    need = (fd[None] > w0[:, None] - 0.2) & (fd[None] < w1[:, None] + 0.2)
+    pics = {}
+    for year in (1999, 2000):
+        m = np.zeros((rows, FW, 3), np.uint8)
+        for ty in range(y0 // 256, (y0 + rows - 1) // 256 + 1):
+            for tx in range(x0 // 256, (x0 + FW - 1) // 256 + 1):
+                r, c = ty * 256 - y0, tx * 256 - x0
+                sl = (slice(max(r, 0), min(r + 256, rows)), slice(max(c, 0), min(c + 256, FW)))
+                if need[sl].any():
+                    m[sl] = weld(year, tx, ty)[sl[0].start - r:sl[0].stop - r, sl[1].start - c:sl[1].stop - c]
+        pics[year] = m
+    # The first year, the second in its gaps and south of 65.7 N, where scenes of two seasons meet in the first.
+    m, o = pics[1999].astype(np.float32), pics[2000].astype(np.float32)
+    k = np.clip((65.75 - fl) / 0.1, 0, 1)[:, None, None].astype(np.float32)
+    m = m * (1 - k) + o * k
+
+    def gap(a):     # black squares and their orange rims, not a dark lake
+        g = binary_opening(a.max(2) < 10, np.ones((9, 9)))
+        return (gaussian_filter(g.astype(np.float32), 5) > 0.02) | (a[..., 0] > 60) & (a[..., 0] > 2.3 * a[..., 2])
+    g = gap(m)
+    m[g] = o[g]
+    g = gap(m)
+    # The sensor's specks (dots along the scenes' sides, black and white ones on the lakes): the median of 5 x 5 stands in.
+    med = np.stack([median_filter(m[..., c], 5) for c in range(3)], -1)
+    ll, lm = m @ LUM, med @ LUM
+    bad = (ll < 0.6 * lm) & (lm > 25) | (m[..., 0] > 1.25 * m[..., 1] + 12) & (m[..., 0] > 1.15 * med[..., 0])
+    bad |= (ll > 1.3 * lm + 5) & (binary_dilation(bad, np.ones((5, 5))) | (lm < 30))
+    m[bad] = med[bad]
+    # The sea and its ice, large pieces only: the lakes stay.
+    r, b = m[..., 0], m[..., 2]
+    seaK = binary_opening((b > r + 2) | (m.max(2) < 12) | (m.min(2) > 175), np.ones((3, 3)))
+    lb, cnt = label(seaK)
+    seaK = (np.bincount(lb.ravel()) > 40000)[lb] & (lb > 0)
+    lb, cnt = label(~seaK)
+    seaK |= (np.bincount(lb.ravel()) < 3000)[lb]
+    seaK = gaussian_filter(seaK.astype(np.float32), 3) > 0.05
+    l = lin[m.astype(np.uint8)]
+    # Its colour to the shown pictures': both at zoom 9, land beside the strip.
+    half = lambda q: q.reshape(rows // 2, 2, FW // 2, 2, -1).mean((1, 3))
+    l9, good = half(l), half((~(g | seaK) & need).astype(np.float32))[..., 0] > 0.99
+    rr, cc = y0 // 2 - Y0 * 256, x0 // 2 - X0 * 256
+    e9, okk = shown[rr:rr + rows // 2, cc:cc + FW // 2], ok[rr:rr + rows // 2, cc:cc + FW // 2] & good
+    f9, d9 = fl[::2], fd[::2]
+    w9, x9 = w0[::2][:, None], w1[::2][:, None]
+    bands = [okk & (d9[None] > w9 - 0.2) & (d9[None] < w9 - 0.03), okk & (d9[None] > x9 + 0.03) & (d9[None] < x9 + 0.2)]
+
+    def rowmean(a, b):      # along the latitude, ~5 km, wider where there is little; and how much there is
+        q = np.concatenate([np.einsum('ij,ijk->ik', b, a), b.sum(1, keepdims=True)], 1).astype(np.float64)
+        q = sum(kk * gaussian_filter1d(q, sg, axis=0, mode='nearest') for sg, kk in ((40, 1), (160, 0.02), (600, 5e-4)))
+        return q[:, :3] / np.maximum(q[:, 3:], 1e-9), q[:, 3:]
+    al = np.log(np.maximum(l9, 2e-3))
+    ae = np.log(np.maximum(e9, 2e-3))
+    pw = []
+    for c in range(3):
+        va = vb = 0.0
+        for bnd in bands:
+            va += ((ae[..., c] - rowmean(ae, bnd)[0][:, None, c])[bnd] ** 2).sum()
+            vb += ((al[..., c] - rowmean(al, bnd)[0][:, None, c])[bnd] ** 2).sum()
+        pw.append(np.sqrt(va / vb))
+    pw = np.clip(np.array(pw), 0.5, 1.5)
+    q9 = l9 ** pw
+    ratio, amount = [], []
+    for bnd in bands:
+        (em, n0), (lm, _) = rowmean(e9, bnd), rowmean(q9, bnd)
+        ratio.append(np.log(np.maximum(em, 1e-4) / np.maximum(lm, 1e-4)))
+        amount.append(np.minimum(n0 / 8, 1))
+    up = lambda q: np.stack([np.interp(np.arange(rows), np.arange(rows // 2) * 2 + 0.5, q[:, c]) for c in range(q.shape[1])], 1)
+    ratio, amount = [up(q) for q in ratio], [up(q) for q in amount]
+    print('piece', x0, y0, 'power', pw.round(3), 'gain west', np.exp(ratio[0]).mean(0).round(2), 'east', np.exp(ratio[1]).mean(0).round(2), 'gaps %.4f' % (g & need).mean())
+    out = np.zeros((rows, FW, 3), np.uint8)
+    far = np.where(seaK | ~need, np.clip(distance_transform_edt(seaK | ~need) / 24 - 0.5, 0, 1), 0).astype(np.float32)
+    # The tint over ~10 km goes most of the way to that of the sides (the seasons differ by scene): on every eighth pixel.
+    c8 = lambda q: q[:rows // 16 * 8, :].reshape(rows // 16, 8, FW // 16, 8, -1).mean((1, 3))
+    y8, x8 = np.arange(rows // 16) * 16 + 7.5, np.arange(FW // 16) * 16 + 7.5
+    tt = np.clip((np.interp(x8, np.arange(FW), fd)[None] - np.interp(y8, np.arange(rows), w0)[:, None]) / np.interp(y8, np.arange(rows), w1 - w0)[:, None], 0, 1)[..., None]
+    pick = lambda q: np.stack([np.interp(y8, np.arange(rows), q[:, c]) for c in range(q.shape[1])], 1)[:, None]
+    kw, ke = (1 - tt) * pick(amount[0]), tt * pick(amount[1]) + 1e-6
+    side = np.log(np.maximum(np.stack([up(rowmean(e9, bnd)[0]) for bnd in bands]), 1e-4))
+    goal = (kw * pick(side[0]) + ke * pick(side[1])) / (kw + ke)
+    u8 = c8(good.astype(np.float32))
+    here = c8(q9 * good[..., None]) / np.maximum(u8, 1e-6)
+    blurU = gaussian_filter(u8, (10, 10, 0), mode='nearest')
+    here = np.log(np.maximum(gaussian_filter(here * u8, (10, 10, 0), mode='nearest') / np.maximum(blurU, 1e-6), 1e-4)) + (kw * pick(ratio[0]) + ke * pick(ratio[1])) / (kw + ke)
+    off = goal - here
+    off = 0.9 * (off - (off @ LUM)[..., None]) * np.clip(blurU * 10, 0, 1)
+    sy, sx = (72 - fl) / 8 * soft.shape[0] - 0.5, (fd + 2.5) / 5 * soft.shape[1] - 0.5
+    for y in range(0, rows, 512):
+        z = slice(y, min(y + 512, rows))
+        t = np.clip((fd[None] - w0[z, None]) / (w1 - w0)[z, None], 0, 1)[..., None]
+        kw, ke = (1 - t) * amount[0][z, None], t * amount[1][z, None] + 1e-6
+        v2 = l[z] ** pw * np.exp((kw * ratio[0][z, None] + ke * ratio[1][z, None]) / (kw + ke))
+        a8 = np.meshgrid((np.arange(rows)[z] - 7.5) / 16, (np.arange(FW) - 7.5) / 16, indexing='ij')
+        v2 *= np.exp(np.stack([map_coordinates(off[..., c], a8, order=1, mode='nearest') for c in range(3)], -1))
+        at = np.meshgrid(sy[z], sx, indexing='ij')
+        w = np.maximum(np.clip(gaussian_filter(g[z].astype(np.float32), 3) * 2, 0, 1), far[z])[..., None]
+        v2 = v2 * (1 - w) + np.stack([map_coordinates(soft[..., c], at, order=1, mode='nearest') for c in range(3)], -1) * w
+        # Water and deep shadow as dark as the shown pictures have them, not black.
+        k = np.clip((v2 @ LUM) / (LAKE @ LUM), 0, 1)[..., None]
+        v2 = v2 + (LAKE - v2) * (1 - k * k * (3 - 2 * k))
+        # Kept as the pictures come, before the tone: the app tones a tile and its fill alike, by the zoom.
+        ty, tx = np.meshgrid((90 - fl[z]) / 180 * tone.shape[0] - 0.5, fd / 360 * tone.shape[1] + tone.shape[1] - 0.5, indexing='ij')
+        two = np.concatenate([tone, tone], 1).astype(np.float32)
+        t2 = np.stack([map_coordinates(two[..., c], [ty, tx], order=1) / 255 * 8 - 4 for c in range(3)], -1)
+        v2 = np.clip(v2, 0, 0.95) * 2 ** (-0.7 * t2)        # (== shown above, solved for the picture)
+        v2 = (v2 * ((v2 * 2 ** (0.7 * t2)) @ LUM / np.maximum((v2 * 2 ** t2) @ LUM, 1e-6))[..., None]) ** (1 / GAMMA)
+        v2 = np.clip(v2, 0, 1)
+        out[z] = (np.where(v2 <= 0.0031308, 12.92 * v2, 1.055 * np.maximum(v2, 1e-9) ** (1 / 2.4) - 0.055) * 255 + 0.5).astype(np.uint8)
+    # The coast: the land behind it, blurred, over the first pixels of the sea.
+    land = (~seaK & need).astype(np.float32)
+    ws = gaussian_filter(land, 10)
+    rim = seaK & (far < 1) & (ws > 1e-3)
+    for c in range(3):
+        out[..., c][rim] = (gaussian_filter(out[..., c] * land, 10)[rim] / ws[rim] + 0.5).astype(np.uint8)
+    parts.append(out)
+Image.fromarray(np.concatenate(parts)).save(TEX / 'imagery_fill.jpg', quality=88, subsampling=0, optimize=True)

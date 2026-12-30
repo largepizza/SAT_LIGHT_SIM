@@ -172,18 +172,27 @@ double giNoPicture(double lat, double d, double px)
 {
     const double x = lat - 67.0;
     const bool wrangel = lat > 70.2;
-    const double w = wrangel ? -2.0 : (0.00465 * x + 0.10402) * x - 0.48219;
+    const double w = wrangel ? -1.42 : (0.00465 * x + 0.10402) * x - 0.48219;
     const double e = wrangel ? (-0.00222 * x - 0.12404) * x + 0.7761 : (-0.00463 * x - 0.0943) * x + 0.70181;
-    return (1.0 - ease(0.0, 0.12, std::max(w - d, d - e) - 0.015 - 1.5 * px)) * ease(64.2, 64.4, lat) * (1.0 - ease(71.8, 72.0, lat));
+    return (1.0 - ease(0.0, 0.12, std::max(w - d, d - e) - 0.015 - 1.5 * px)) *
+           (ease(64.56, 64.62, lat) * (1.0 - ease(69.1, 69.15, lat)) + ease(70.72, 70.76, lat) * (1.0 - ease(71.6, 71.65, lat)));
 }
-// Tile (z, x, y): px as it came (sRGB), lin as it will be drawn (linear, toned). False: nothing in it can be used, the coarser zoom stands there.
-bool giFillHole(int z, int x, int y, const uint8_t *px, std::vector<float> &lin)
+// Tile (z, x, y) as it came (sRGB), before its tone. False: nothing in it can be used, the coarser zoom stands there.
+bool giFillHole(int z, int x, int y, uint8_t *px)
 {
+    static std::vector<uint8_t> fill[5];    // the strip's pictures and their mips (the decoder's thread only; 64 MB, freed after 200 tiles elsewhere)
+    static int idle = 0;
     const double n = std::exp2((double)z), deg = 360.0 / (n * kTile);
     const double d0 = (double)(2 * x >= (1 << z) ? x - (1 << z) : x) * deg * kTile;     // the tile's west side
     const auto latAt = [&](double py) { return glm::degrees(std::atan(std::sinh(glm::pi<double>() * (1.0 - 2.0 * ((double)y + py / kTile) / n)))); };
     if (d0 > 1.4 || d0 + deg * kTile < -2.9 || latAt(0.0) < 63.8 || latAt(kTile) > 72.0)
+    {
+        if (!fill[0].empty() && ++idle > 200)
+            for (std::vector<uint8_t> &f : fill)
+                std::vector<uint8_t>().swap(f);
         return true;
+    }
+    idle = 0;
     // The column: 1/32 of a tile of zoom 9 from its west side. The ground east of it stands in.
     const int wide = z >= 5 ? 1 << (z - 5) : 0, west = (int)std::lround((-2.8125 - d0) / deg);
     if (wide > 1 && west > -wide && west < kTile && latAt(kTile) < 69.7)
@@ -204,45 +213,65 @@ bool giFillHole(int z, int x, int y, const uint8_t *px, std::vector<float> &lin)
             return false;
         for (int r = 0; any && r < kTile; ++r)
             for (int c = std::max(west - 1, 0); gone[r] && c < std::min(west + wide + 1, kTile); ++c)
-                std::memcpy(&lin[((size_t)r * kTile + c) * 3], &lin[((size_t)r * kTile + std::min(c + wide + 2, kTile - 1)) * 3], 3 * sizeof(float));
+                std::memcpy(px + ((size_t)r * kTile + c) * 3, px + ((size_t)r * kTile + std::min(c + wide + 2, kTile - 1)) * 3, 3);
     }
-    // The strip: assets/textures/imagery_fill.png, 64 .. 72 N, 2.5 degrees each side of 180.
-    static std::vector<uint8_t> fill;   // (the decoder's thread only)
-    static int fw = 0, fh = 0;
-    static bool read = false;
-    if (!read)
-    {
-        read = true;
-        int c = 0;
-        if (unsigned char *t = stbi_load("assets/textures/imagery_fill.png", &fw, &fh, &c, 3))
-        {
-            fill.assign(t, t + (size_t)fw * fh * 3);
-            stbi_image_free(t);
-        }
-        else
-            Log::line("ground imagery: assets/textures/imagery_fill.png is missing");
-    }
-    if (fill.empty())
-        return true;
-    const auto linear = [](float s) { return s <= 0.04045f ? s / 12.92f : std::pow((s + 0.055f) / 1.055f, 2.4f); };
-    for (int r = 0; r < kTile; ++r)
+    // The strip: assets/textures/imagery_fill.jpg, Landsat pictures in the colours of the mosaic (sRGB), zoom 10's own pixels in two pieces
+    // one above the other (== tools/imagery_tone.py FILL): Chukotka, Wrangel Island. A coarser zoom reads the same pixels averaged.
+    struct Piece { int col, row, rows, at; };
+    static constexpr int kW = 1504, kH = 8576 + 2160;
+    static constexpr Piece kPiece[2] = {{-656, 60416, 8576, 0}, {-1168, 54976, 2160, 8576}};
+    static bool missing = false;
+    const int level = std::clamp(10 - z, 0, 4);
+    const double scale = std::exp2((double)(10 - z - level));   // a pixel of the tile in pixels of the level
+    for (int r = 0; r < kTile && !missing; ++r)
     {
         const double lat = latAt(r + 0.5);
-        const float Y = std::clamp((float)((72.0 - lat) / 8.0 * fh - 0.5), 0.0f, (float)(fh - 1));
-        const int y0 = std::min((int)Y, fh - 2);
+        const Piece &pc = kPiece[lat > 70.2];
+        const int W = kW >> level, H = pc.rows >> level;
+        const float Y = std::clamp((float)(((double)y * kTile + r + 0.5) * scale - (pc.row >> level) - 0.5), 0.0f, (float)(H - 1));
+        const int y0 = std::min((int)Y, H - 2);
         for (int c = 0; c < kTile; ++c)
         {
             const double d = d0 + (c + 0.5) * deg;
             const float w = (float)giNoPicture(lat, d, deg);
             if (w <= 0.0f)
                 continue;
-            const float X = std::clamp((float)((d + 2.5) / 5.0 * fw - 0.5), 0.0f, (float)(fw - 1));
-            const int x0 = std::min((int)X, fw - 2);
+            if (fill[0].empty())
+            {
+                int fw = 0, fh = 0, n3 = 0;
+                unsigned char *t = stbi_load("assets/textures/imagery_fill.jpg", &fw, &fh, &n3, 3);
+                missing = !t || fw != kW || fh != kH;
+                if (!missing)
+                    fill[0].assign(t, t + (size_t)kW * kH * 3);
+                stbi_image_free(t);
+                if (missing)
+                {
+                    Log::line("ground imagery: assets/textures/imagery_fill.jpg is missing or of another size");
+                    break;
+                }
+                for (int m = 1; m < 5; ++m)
+                {
+                    const int mw = kW >> m, mh = kH >> m;
+                    fill[m].resize((size_t)mw * mh * 3);
+                    const size_t up = (size_t)mw * 6;
+                    for (int v = 0; v < mh; ++v)
+                        for (int u = 0; u < mw * 3; ++u)
+                        {
+                            const uint8_t *a = &fill[m - 1][(size_t)v * 2 * up + (size_t)(u / 3) * 6 + u % 3];
+                            fill[m][((size_t)v * mw) * 3 + u] = (uint8_t)((a[0] + a[3] + a[up] + a[up + 3] + 2) / 4);
+                        }
+                }
+            }
+            const float X = std::clamp((float)(d / deg * scale - (pc.col >> level) - 0.5), 0.0f, (float)(W - 1));
+            const int x0 = std::min((int)X, W - 2);
             const float fx = X - x0, fy = Y - y0;
-            const uint8_t *a = &fill[((size_t)y0 * fw + x0) * 3], *b = a + (size_t)fw * 3;
-            float *o = &lin[((size_t)r * kTile + c) * 3];
+            const uint8_t *a = &fill[level][((size_t)((pc.at >> level) + y0) * W + x0) * 3], *b = a + (size_t)W * 3;
+            uint8_t *o = px + ((size_t)r * kTile + c) * 3;
             for (int q = 0; q < 3; ++q)
-                o[q] += (linear(((a[q] * (1 - fx) + a[q + 3] * fx) * (1 - fy) + (b[q] * (1 - fx) + b[q + 3] * fx) * fy) / 255.0f) - o[q]) * w;
+            {
+                const float s = (a[q] * (1 - fx) + a[q + 3] * fx) * (1 - fy) + (b[q] * (1 - fx) + b[q + 3] * fx) * fy;
+                o[q] = (uint8_t)((float)o[q] + (s - (float)o[q]) * w + 0.5f);
+            }
         }
     }
     return true;
@@ -386,6 +415,11 @@ void SatelliteSim::giDecode(const TsBytes &in, GiTile &out)
                 gB[j][i][c] = std::exp2(l2 * hue);
             }
     }
+    if (!giFillHole(out.z, out.x, out.y, px))
+    {
+        stbi_image_free(px);
+        return;
+    }
     std::vector<float> lin((size_t)kTile * kTile * 3);
     for (int y = 0; y < kTile; ++y)
     {
@@ -412,10 +446,7 @@ void SatelliteSim::giDecode(const TsBytes &in, GiTile &out)
                 o[c] = std::min(b[c] * k, 0.95f);
         }
     }
-    const bool usable = giFillHole(out.z, out.x, out.y, px, lin);
     stbi_image_free(px);
-    if (!usable)
-        return;
     std::vector<uint8_t> enc((size_t)kTile * kTile * 3);
     for (int m = 0, N = kTile; m < kMips; ++m, N /= 2)
     {
