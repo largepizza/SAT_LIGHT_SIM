@@ -1405,10 +1405,16 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   pass 41.0 -> 15.1. **Open:** by day the underside of a tower is pale (displayed luminance ~160; the recorded storms 94-122; at sunset it
   is dark, 15), whatever the folds; and in rain a soft-edged wedge stands that is gone with `ground_overcast 0` (`cv2VtUpCell`). Both are the light through
   cloud over the sample's own top (`sDn`): a map cell half under a tower was read as thin cloud, which passes the most diffuse sunlight. For
-  this map's samples and its rain it goes by share of cover (`kCgDeckT`): the wedge is gone, a base falls from ~162 to ~120, but takes the
-  blue of the sky light from the ground side (30 % of it reaches any base, `ambLow`; without that term the base is dark grey). No light through
-  the face in a base's lowest 150-900 m (`kCgWall`), and the column over it is never thinner than `kCgColSig`. Tried and dropped: the
-  Sun through the tower (/ (1 + 0.11 tau)): pale again, ~150; base relief 160 m for 70: hardly seen. **Still open:** bases without structure, no rain shaft to be seen.
+  this map's samples and its rain it goes by share of cover (`kCgDeckT`): the wedge is gone, a base falls from ~162 to ~120, but is still lit
+  blue by the sky light from the ground side (30 % of it reached any base, `ambLow`). That share now goes by how open the sky is round the
+  sample: mean diffuse light of the overcast map (`cv2VtAt4`) at four points 2.2 km out, `kCgGap`; 0.3 in the open, `kCgLow` (0.04) under a wide
+  storm, its colour greyer; a little Sun through the tower (`kCgSunK`) lets thin parts be lighter. Only near the base (`kCgWall`, 400-1100 m)
+  and with the Sun over ~6 degrees, so flanks and sunset keep their light. Overhead 103 -> 81, rain at 191228/1 131 -> 97 (model 1: 106).
+  The base folds are 260 m for 70 (`baseAmp`, the wet cumulus base has 450), their ceilings darker than their rims (`kCgFold`). Cost, with a
+  thinner rain that was dropped: -0.6 / -0.8 ms near storms, -0.1 without one; 128 registers. Tried and dropped: more Sun through the tower
+  (/ (1 + 0.11 tau)): pale, ~150; relief 160 m: hardly seen; rain thin between its strongest parts and dense in them: a darker curtain at
+  191228/1, but holes in it with a hard edge, and the veil with the rainbow of 195724 was gone. **Still open:** the base stays bluer than
+  grey (blue minus red ~36 near, ~48 with the air before it, model 1 the same ~48), smooth over kilometres; folds against a sunlit part show angular outlines (shaft16).
 - **The storms are model 1's** (`stormCellsOn`): the same cells at the same places with the same updraft strength
   (`Catalog::cellsAt`, the recordings' timetable), so rain, lightning and forecast do not change with the model; no cell depends on
   the eye (model 1 thins a line's in-between cells out from 700 km). The catalog's own towers (model 0) do not serve: at issue
