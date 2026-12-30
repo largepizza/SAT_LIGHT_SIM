@@ -95,9 +95,6 @@ float srOctaves(float od)
     [[dont_unroll]] for (int k = 0; k < n; ++k) { a *= cv2.light.z; b *= cv2.light.w; ms += b * exp(-od * a); }
     return ms;
 }
-// The Sun's transmittance through the clouds at a point of the reflected ray (rel from the eye): every read of the Sun volume
-// in this pass goes through here.
-float srSunT(vec3 rel, float h) { return cv2StvT(rel, h); }
 // The Reflect-Orbital beams' light toward -rd from cloud f at pW (2026-12-30, issue_20261229_201906): beamGather and
 // beamFinish of cloud_v2_march.comp as its samples without a near march take them, the droplet phase and the ice's optics
 // left out (keep in step). Without it a deck the mirrors lit as bright as day stood black in the water.
@@ -254,7 +251,7 @@ vec4 srMarch(ivec2 pix, float eyeH, vec3 sP, vec3 rd)
             // reflections ~110 against the sky's ~150), so it gives way to the volume as the footprint grows past ~100 m.
             float odC = f.sigma * max(f.topH - p.h, 0.0) / max(muK, 0.05);
             float od  = odC;
-            if (!moonKey && cv2.stvH.z > 0.5) od = max(-log(max(srSunT(rel, p.h), 1e-6)), odC * (1.0 - smoothstep(100.0, 800.0, fp)));
+            if (!moonKey && cv2.stvH.z > 0.5) od = max(-log(max(cv2StvT(rel, p.h), 1e-6)), odC * (1.0 - smoothstep(100.0, 800.0, fp)));
             // Away from the light: the cloud below the sample (its height fraction in its column), at most the march's reach.
             float dzB = clamp(f.hf * max(f.topH - p.h, 0.0) / max(1.0 - f.hf, 0.05), 0.0, 20000.0);
             float tauB = f.sigma * min(cv2.ms.w, dzB / max(muK, 0.2));
@@ -323,7 +320,7 @@ vec4 srMarch(ivec2 pix, float eyeH, vec3 sP, vec3 rd)
     if (cv2.stvH.z > 0.5 && !moonKey) {
         float tc = tFirst > 0.0 ? min(tFirst, 60000.0) : 60000.0;
         vec3  q1 = sP + rd * (0.25 * tc), q2 = sP + rd * (0.75 * tc);
-        shK = 0.5 * (srSunT(q1 - eye, length(q1) - R_EARTH) + srSunT(q2 - eye, length(q2) - R_EARTH));
+        shK = 0.5 * (cv2StvT(q1 - eye, length(q1) - R_EARTH) + cv2StvT(q2 - eye, length(q2) - R_EARTH));
     }
     float ovcK = mix(0.35, 1.0, clamp(shK, 0.0, 1.0));
     float clr  = T + (1.0 - T - B) * mix(1.0, ovcK, 1.0 - T);
