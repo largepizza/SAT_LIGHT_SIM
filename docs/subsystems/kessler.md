@@ -146,7 +146,8 @@ other agents). After the change the fingerprint above is also what Potato shows 
     (13.8 % before), 10 % of the Starminds destroyed at day 87.25 (63.0), 50 % at day 111.75 (79.25). The scripted chain of
     bumps and the flat 60 % had killed several times what the fragments do. By day 60 51 % of the clusters are whole, 44 %
     damaged, 5 % dissolving; by day 100 5 / 41 / 51 % and 3 % gone. SSO against SSO stays the largest family of cluster
-    collisions. These dates are not the app's: the real roster gave day 42.8 and 80.0 with the old engine.
+    collisions. "Destroyed" here = Starminds broken up or gone. The app's dates
+    (event windows, day 42.8 and 80.0 with the old engine) count every satellite that is dead or gone: another quantity.
   - **The full record store is a known limit** (offline, made-up roster). All 5,000,000 slots hold living records from about
     day 100 (day 73 with the old engine). A living record never loses its slot: slots are reused 300 s after their record is
     gone. But a breakup in a full store gets no record at all (maxRec 0): its pieces over 1 m are neither drawn nor hit
