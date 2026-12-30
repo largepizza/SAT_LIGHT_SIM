@@ -225,6 +225,8 @@ void SatelliteSim::stormMapCells()
         if (i < stormTowers.size() && i < stormGpuTowers.size())
         {
             g.n.x = stormTowers[i].body;    // (cgStrength)
+            g.r = stormTowers[i].rain;      // (its place, how hard)
+            g.n.y = stormTowers[i].rainR;
             g.n.w = stormTowers[i].flash;   // (cloud_v2_lightning.comp)
         }
         if (i < kCgLevels)

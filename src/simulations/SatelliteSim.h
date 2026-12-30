@@ -8548,6 +8548,7 @@ private:
     // recording's metres; x, y its axes on the ground, scaled (a dot product of an offset in metres gives the place). at, r: the
     // one disc that holds all of it (map frame, metres). For the bins.
     struct StormCellArea { glm::dvec3 d, x, y; double scale = 1.0; double cx = 0, cy = 0, half = 0; glm::dvec3 disc[4]; int discs = 0; glm::dvec3 at; double r = 0; };
+    glm::vec4 stormCellRain(const wx::Tower &T) const;   // where its rain falls (recorded metres), its radius, how hard
     bool stormCellArea(const wx::Tower &T, StormCellArea &a) const;
     nlohmann::json stormVolJson() const;
     void buildStormEnvIndex();                   // on a frame the weather bake runs (its storm cloud field)

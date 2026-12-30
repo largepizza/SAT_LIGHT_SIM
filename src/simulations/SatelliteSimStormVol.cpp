@@ -566,6 +566,29 @@ bool SatelliteSim::stormCellState(const wx::Tower &T, float &vig, float &reachM,
     return true;
 }
 
+// Where a recorded cell's rain falls: xy its place and z its radius (recorded metres, the recording's frame), w how hard (0..1).
+// Under the trunk's own core. Both storm models rain here.
+glm::vec4 SatelliteSim::stormCellRain(const wx::Tower &T) const
+{
+    if (T.rec < 0 || !stormVolReady() || T.rec >= (int)stormVol_->recs.size()) return glm::vec4(0.0f);
+    const StormVol::Rec &R = stormVol_->recs[T.rec];
+    size_t k = 0;
+    while (k + 2 < R.fr.size() && R.fr[k + 1].t <= T.recT) ++k;
+    const StormVol::Frame &A = R.fr[k], &B = R.fr[k + 1];
+    const float s = std::clamp((T.recT - A.t) / std::max(B.t - A.t, 1.0f), 0.0f, 1.0f);
+    if (A.hasRain || B.hasRain)
+    {
+        const StormVol::Frame &Q = !A.hasRain ? B : A, &W = !B.hasRain ? A : B;
+        float r[4];
+        for (int q = 0; q < 4; ++q) r[q] = Q.rain[q] + (W.rain[q] - Q.rain[q]) * s;
+        const float in = r[3] * (!A.hasRain ? s : !B.hasRain ? 1.0f - s : 1.0f);
+        return glm::vec4(r[0], r[1], std::max(r[2], 800.0f), std::clamp(in / 1.5e-3f, 0.0f, 1.0f) * T.share);
+    }
+    const auto low = [&](int q) { return A.low[q] + (B.low[q] - A.low[q]) * s; };
+    return glm::vec4(low(0), low(1), std::max(0.8f * std::max(low(2), 1200.0f), 800.0f),
+                     glm::smoothstep(0.35f, 0.8f, A.vig + (B.vig - A.vig) * s) * T.share);
+}
+
 bool SatelliteSim::stormCellArea(const wx::Tower &T, StormCellArea &a) const
 {
     if (T.rec < 0 || !stormVolReady() || T.rec >= (int)stormVol_->recs.size()) return false;
@@ -711,17 +734,7 @@ void SatelliteSim::stormVolCells()
                     g.l.w = lcl * (300.0f * day - 350.0f * sea);
                     g.z.z = lcl * 1400.0f * day;
                 }
-                // The rain falls under the trunk's own core.
-                if (A.hasRain || B.hasRain)
-                {
-                    const StormVol::Frame &Q = !A.hasRain ? B : A, &W = !B.hasRain ? A : B;
-                    float r[4];
-                    for (int q = 0; q < 4; ++q) r[q] = Q.rain[q] + (W.rain[q] - Q.rain[q]) * s;
-                    const float in = r[3] * (!A.hasRain ? s : !B.hasRain ? 1.0f - s : 1.0f);
-                    g.r = glm::vec4(r[0], r[1], std::max(r[2], 800.0f), std::clamp(in / 1.5e-3f, 0.0f, 1.0f) * T.share);
-                }
-                else
-                    g.r = glm::vec4(g.l.x, g.l.y, std::max(0.8f * g.l.z, 800.0f), glm::smoothstep(0.35f, 0.8f, vig) * T.share);
+                g.r = stormCellRain(T);
                 // At the end of its recording what is left sinks into the clear; a cell that comes in by nearness grows out of it.
                 const float over = glm::smoothstep(0.85f, 1.0f, T.recT / std::max(R.life, 1.0f));
                 g.r2.x = 1000.0f * std::max(over, 1.0f - T.share) * T.across;

@@ -706,7 +706,13 @@ void SatelliteSim::updateStorms()
         if (recsOn) wx::Catalog::cycloneCellsAt(t, cellRules, stormTowers);
         for (wx::Tower &T : stormTowers)
         {
-            if (!recsOn && T.kind == wx::StormKind::Tropical) { T.body = T.strength; continue; }
+            if (!recsOn && T.kind == wx::StormKind::Tropical)
+            {
+                T.body = T.strength;
+                T.rain = glm::vec4(glm::vec3(T.dir), glm::smoothstep(0.35f, 0.8f, T.strength));
+                T.rainR = 600.0f * stormTowerRadiusKm() * (0.7f + 0.6f * T.size);
+                continue;
+            }
             float vig = 0.0f, reach = 0.0f, trunk = 0.0f;
             if (!stormCellState(T, vig, reach, trunk)) continue;
             if (!recsOn)
@@ -714,6 +720,12 @@ void SatelliteSim::updateStorms()
                 // Its cloud outlives its updraft: it grows with the recording's and sinks over the last half of it.
                 const float life = std::max(cellRules.recs[T.rec].life, 1.0f), grown = std::max(cellRules.recs[T.rec].grown, 1.0f);
                 T.body = T.strength * T.share * glm::smoothstep(0.0f, 1.0f, T.recT / grown) * (1.0f - glm::smoothstep(0.5f, 0.97f, T.recT / life));
+                // Its rain falls where the recorded storm's falls, trailing off downwind of its core on the way down (cv2VolWalk).
+                const glm::vec4 r = stormCellRain(T);
+                const glm::dvec3 d = glm::normalize(T.dir), sh(T.shear), ex = glm::normalize(sh - d * glm::dot(sh, d));
+                const double rx = (r.x - 0.35 * 500.0) * T.across, ry = (T.mirror ? -1.0 : 1.0) * r.y * T.across;
+                T.rain = glm::vec4(glm::vec3(glm::normalize(d * 6371000.0 + ex * rx + glm::cross(d, ex) * ry)), r.w);
+                T.rainR = r.z * T.across;
                 T.rec = -1;
             }
             if (T.kind != wx::StormKind::Tropical) T.strength *= vig * T.share;
@@ -841,7 +853,11 @@ void SatelliteSim::updateStorms()
             reach = 1.02 * std::max((double)rc, (double)tr + cuReach + 500.0) + 500.0;
         // (The congestus storms' map reads a cell as a hill of strength, cloud_v2_stormmap.comp cgStrength: to its foot.)
         else if (cellsOn && tw.kind != wx::StormKind::Tropical)
+        {
             reach = 1.9 * (Rb * (1.0 + 0.9 * tw.size) * (0.7 + 0.3 * tw.role) + 1500.0);
+            if (tw.rain.w > 0.0f)
+                reach = std::max(reach, glm::length(glm::dvec3(glm::vec3(tw.rain)) - d) * 6371000.0 + 1.5 * tw.rainR + 200.0);
+        }
         // The storm's KIND rides in the reach (2026-11-22, the lightning-rate request): the reach is rounded UP to a
         // multiple of 8 m and the kind (wx::StormKind, 0..5) added, so int(c.x) & 7 is the kind and the reach is at most
         // 13 m longer (it only has to cover the tower; the bins below are listed with the same number). Only the

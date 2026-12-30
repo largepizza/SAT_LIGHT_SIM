@@ -74,10 +74,10 @@ vec2 cgClock(float K, float h, out uint n)
     return vec2(x - f, k);
 }
 
-// x: 0 none .. 1 the heart of a storm (its cloud), y the same of its updrafts (its rain); lean: which way its towers lean (the shear's; map frame, unit or shorter).
+// x: 0 none .. 1 the heart of a storm (its cloud), y the rain under it, where the storms' cells rain; lean: which way its towers lean (the shear's; map frame, unit or shorter).
 vec2 cgStrength(vec3 wd, out vec3 lean)
 {
-    float s = 0.0, u = 0.0, wA = 0.0;
+    float s = 0.0, rn = 0.0, wA = 0.0;
     vec3  eW = vec3(-wd.y, wd.x, 0.0) * inversesqrt(max(dot(wd.xy, wd.xy), 1e-6)), nW = cross(wd, eW);
     vec2  l  = vec2(0.6, 0.0) * 0.05;                       // (no tower near: the westerlies)
     uvec2 bin = cv2StormBin(wd);
@@ -88,7 +88,8 @@ vec2 cgStrength(vec3 wd, out vec3 lean)
         float r  = cv2.column.z * mix(1.0, 1.9, T.b.y) * mix(0.7, 1.0, T.b.x) + 1500.0;
         float f  = mix(0.45, 1.0, T.b.x) * exp(-(d * d) / (r * r)) * (1.0 - smoothstep(0.7 * T.c.x, T.c.x, d));
         float g  = smoothstep(0.02, 0.7, cv2Cells[i].n.x) * f;      // (the cloud over it: SatelliteSim::updateStorms)
-        u += smoothstep(0.02, 0.7, T.a.w) * f;
+        vec4  R  = cv2Cells[i].r;
+        if (R.w > 0.0) rn = max(rn, R.w * (1.0 - smoothstep(0.1, 1.5, length(wd - R.xyz) * R_EARTH / max(cv2Cells[i].n.y, 1.0))));
         s += g; l += g * vec2(cos(T.b.w), sin(T.b.w)); wA += g;
     }
     // The weather map's own storms: deep convection under a full cover.
@@ -96,7 +97,7 @@ vec2 cgStrength(vec3 wd, out vec3 lean)
     vec4  w  = textureLod(cv2WeatherTex, wF, CV2_WX_LOD(1.0));
     float cv = clamp((w.r * cv2.look.x - cv2.cover.x) / max(cv2.cover.y - cv2.cover.x, 1e-3), 0.0, 1.0);
     float mp = 0.75 * cgTime.w * smoothstep(0.7, 0.95, w.g) * smoothstep(0.4, 0.9, cv);
-    s += mp; u += mp;
+    s += mp;
     // Uneven over 9-30 km: hearts, notches, ragged ends.
     vec3  q  = wd * (R_EARTH * 6.2831853 / 1000.0);
     float n  = sin(dot(q, vec3(0.043, 0.061, -0.052)) + 1.3 * sin(dot(q, vec3(-0.027, 0.019, 0.031))))
@@ -104,7 +105,8 @@ vec2 cgStrength(vec3 wd, out vec3 lean)
              + 0.7 * sin(dot(q, vec3(0.093, -0.082, 0.041)) + 4.0);
     n = clamp(1.0 + 0.33 * n, 0.2, 2.0);
     lean = (eW * l.x + nW * l.y) / (wA + 0.05);
-    return 1.0 - exp(-1.5 * n * vec2(s, u));
+    s = 1.0 - exp(-1.5 * n * s);
+    return vec2(s, max(rn, smoothstep(0.35, 0.8, n * mp)));
 }
 
 // The storms' base over a place (m above the sea) and how far over it a tower may grow: the condensation level the cumulus round it
@@ -239,10 +241,10 @@ void main()
     float S  = SU.x;
     vec2  bs = cgSpan(wd);
     uint  nP = min(sN, kCgPrims);
-    // This column's own list, and the trunks' nearness (the low mass stands higher round them; their rain).
+    // This column's own list, and the trunks' nearness (the low mass stands higher round them).
     uint  li[144];
     uint  nL = 0u;
-    float core = 0.0, rain = 0.0;
+    float core = 0.0, rain = SU.y;
     for (uint i = 0u; i < nP; ++i) {
         vec4  a = sP[i].a, b = sP[i].b;
         float H = abs(a.w), r = max(b.x, b.y);
@@ -252,7 +254,6 @@ void main()
         if (a.w < 0.0) {
             float d0 = distance(x, a.xy);
             core = max(core, exp(-(d0 * d0) / (3.6 * r * r)));
-            rain = max(rain, smoothstep(2500.0, 6000.0, H) * exp(-(d0 * d0) / (0.8 * r * r)));
         }
         if (d < r + 1300.0 && nL < 144u) li[nL++] = i;
     }
@@ -283,7 +284,7 @@ void main()
     }
     top = max(top, 0.0);
     float w = S > 0.02 || any_ ? max(S, 0.02) : 0.0;
-    imageStore(cgV, ivec3(px, slot), vec4(clamp(top, 0.0, kCgTopM) / kCgTopM, (bs.x - kCgBaseLo) / kCgBaseM, rain * smoothstep(0.35, 0.75, SU.y), w));
+    imageStore(cgV, ivec3(px, slot), vec4(clamp(top, 0.0, kCgTopM) / kCgTopM, (bs.x - kCgBaseLo) / kCgBaseM, rain, w));
     if (nV > 0u) atomicAdd(cgStat[L].x, nV);
     atomicMax(cgStat[L].y, uint(top));
     atomicMax(cgStat[L].z, uint(1000.0 * S));
