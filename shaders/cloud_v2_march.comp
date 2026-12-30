@@ -1404,6 +1404,9 @@ void main()
     // set. (A flag beside it took the march to 255 registers.)
     float Tent = -1.0;
     float dAcc = 0.0, wAcc = 0.0, tHalf = -1.0;
+#if CV2_STAGE == 1
+    float odRn = 0.0;
+#endif
     float ldA = 0.0;    // the light's luminance x depth, summed (the profile's light centroid, cv2Profile)
     float aAcc = 0.0;   // the weighted air transmittance from the eye to each sample (cv2AirOD)
     float tFst = 1e30, tLst = 0.0;   // first / last cloud contact (the opacity profile, cv2Profile)
@@ -1820,6 +1823,9 @@ void main()
 #endif
             wAcc += w;
             dAcc += w * t;
+#if CV2_STAGE == 1
+            odRn += f.sigma * f.rain * stepW;   // (the shading's: cv2SkyThru leaves rain out)
+#endif
             if (w > 1e-5) { tFst = min(tFst, t); tLst = t + stepW; }
             T     = (T * Tstep < stopT) ? 0.0 : T * Tstep;
             if (tHalf < 0.0 && T < 0.5) tHalf = t;
@@ -1845,6 +1851,7 @@ void main()
         rData[rO + 8u]  = cv2TCode2(tq.z, tq.w);
         rData[rO + 9u]  = head;
         rData[rO + 10u] = nS;
+        rData[rO + 11u] = floatBitsToUint(odRn);
         if (poolOut) {   // (those two samples' weights)
             uint o = rOSmp + (cur * 4u + 2u) * kCv2SmpW + 2u;
             rData[o] = packHalf2x16(vec2(wTail.x * 1024.0, unpackHalf2x16(rData[o]).y));
@@ -1879,7 +1886,11 @@ void main()
         // THE SKY'S LIGHT THROUGH A CLOUD (cv2SkyThru), all that is the ray's settled before its samples (few registers may
         // live across them: with sums of its own to mix afterwards the pass went from 128 to 208). thruK: how much of it;
         // tauE, gE: the ray's whole depth and its g; ambK: the depth past the last sample, its drop of g shared by opacity.
-        float trEnd = 1.0, wSum = 0.0, bThru = 1.0;
+        // RAIN IS LEFT OUT (2026-12-30, issues 20261229_200755 / 190258 / 191228). Its drops are lit by a law of their own, and what
+        // is behind a shaft shows through it by e^-depth alone. Taken as thin cloud it let the clouds behind it through at 0.92 / 0.66 / 0.36
+        // for 0.37 / 0.14 / 0.05 (depth 1 / 2 / 3), and gave a shaft in front of dark ground the clear sky's glow. odR: the rain's depth up to
+        // the sample (the walk's sum of the whole ray before them); g is taken over the cloud's own depth, behind the rain's e^-odR.
+        float trEnd = 1.0, wSum = 0.0, bThru = 1.0, odR = 0.0;
         // (wAcc is exactly 0 behind a trace of cloud, its opacity under a float's 6e-8: 0 / 0 below, and the resolve drops a NaN ray's haze.)
         thruK = (nS > 0u && wAcc > 1e-4) ? cv2.grain.w * (1.0 - smoothstep(kSkyThruPix.x, kSkyThruPix.y, dAcc / max(wAcc, 1e-4) * pixAng * cv2.motion.w)) : 0.0;
         if (thruK > 0.0) {
@@ -1906,9 +1917,13 @@ void main()
                 bool  kB = cv2CdcMeanAt(dir * (tLst + 750.0), R_EARTH + eyeH, 1000.0, 0.5, mB);
                 tauE += min((kA ? mA * 250.0 : 6.0) + (kB ? mB * 1000.0 : 6.0), 40.0);
             }
-            gE   = cv2SkyThru(tauE);
-            // (ambF: the unmarched part's fill, below, lifts all of the ray's light by this much.)
-            ambK = max(cv2SkyThru(-log(max(T, 1e-4))) - gE, 0.0) / wAcc;
+            {
+                float oR = uintBitsToFloat(rData[rO + 11u]), eR = exp(-oR);
+                tauE = max(tauE - oR, 0.0);
+                gE   = eR * cv2SkyThru(tauE);
+                // (ambF: the unmarched part's fill, below, lifts all of the ray's light by this much.)
+                ambK = max(eR * cv2SkyThru(max(-log(max(T, 1e-4)) - oR, 0.0)) - gE, 0.0) / wAcc;
+            }
             ambF = wAcc / (wAcc + T * (1.0 - remK));
             // The table is a clear sky and a lit ground. Under a deck neither is behind this cloud: as far as the map has cloud
             // over its last sample's top (looking up) or over the ground (looking down) the ambient stays as it was; and looking
@@ -1951,12 +1966,15 @@ void main()
             float thruS = cv2.grain.w * (1.0 - smoothstep(kSkyThruPix.x, kSkyThruPix.y, t * pixAng * cv2.motion.w));
             // (A new cloud, the transmittance within it starts again: it is seen through the ones passed, scattered and straight.)
             if (sk > 0u && T > trEnd * 1.05)
-                bThru = 1.0 + (cv2SkyBoost(-log(max(1.0 - wSum, 1e-4))) - 1.0) * thruS;
+                bThru = 1.0 + (cv2SkyBoost(max(-log(max(1.0 - wSum, 1e-4)) - odR, 0.0)) - 1.0) * thruS;
             trEnd = T * exp(-s.tS);
             float bNs = wS;
             wS *= bThru;
-            // The ambient's weight: this sample's drop of g in place of its own opacity.
-            float wA = mix(bNs, (cv2SkyThru(-log(max(1.0 - wSum, 1e-4))) - cv2SkyThru(-log(max(1.0 - wSum - bNs, 1e-4))) + bNs * ambK) * ambF, thruK);
+            thruS *= 1.0 - f.rain;
+            // The ambient's weight: this sample's drop of g in place of its own opacity (rain: its opacity), and its share of ambK.
+            float wA = exp(-odR) * (cv2SkyThru(max(-log(max(1.0 - wSum, 1e-4)) - odR, 0.0)) - cv2SkyThru(max(-log(max(1.0 - wSum - bNs, 1e-4)) - odR, 0.0)));
+            wA   = mix(bNs, wA * ambF, thruK * (1.0 - f.rain)) + bNs * (ambK * ambF * thruK);
+            odR += s.tS * f.rain;
             wSum += bNs;
 #else
         // The batch's light: the front (the light marches) first, then the back in ray order.
@@ -2473,7 +2491,7 @@ void main()
                             lampK = max(dot(max(cr - vec3(0.006, 0.006, 0.0132), vec3(0.0)), vec3(0.2126, 0.7152, 0.0722)) - 0.0005, 0.0)
                                   * (1.0 - dayness) * cloud.sensorSkyTint[1].w * 0.6 * cv2.grain.y;
                         vec3 dome = cityK * cloud.cityGlowTint.rgb * (kCityDomeUp * exp(-p.h / H_R) * (0.5 * cv2.amb.y) * f.ambient);
-                        lampS = cloud.cityLampTint.rgb * (lC * lampK * (1.0 - lmpK * upB));
+                        lampS = cloud.cityLampTint.rgb * (lC * lampK * (1.0 - lmpK * (1.0 - f.rain) * upB));
                         ambS += dome * ambVis;
                         behN += dome * upB;
                     }

@@ -2192,6 +2192,16 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   T differences needs that limit. The other ones in the march have it (the unmarched fill, the air split, the fog's place, the
   profile). To look for more: a `shade` variant writing `any(isnan(outRgb))` as the colour with T = 0, shown by `debugview cloudrad`
   (stars, satellites and lamps draw over it). The thin dark outline round low clouds at dusk is NOT this.
+- **Rain is left out of this term (2026-12-30, issues 20261229_200755 / 190258 / 191228; a regression of the day before).** Rain is
+  extinction like cloud, so as thin cloud it passed on what is behind it scattered as well as straight: at rain depth 1 / 2 / 3 the clouds
+  behind a shaft came through at 0.92 / 0.66 / 0.36 where e^-tau is 0.37 / 0.14 / 0.05 (distant clouds shone through rain, scraps of
+  cloud stood out in it), and a shaft in front of dark ground took the clear sky's glow (a tan band cut at the terrain's outline). The walk
+  sums the ray's rain depth (`odRn`, ray word 11: extinction x the field's rain share), the shading takes g over the CLOUD's own depth behind
+  the rain's e^-odR: gE = e^-odR g(tau - odR), so a ray through rain alone adds nothing and a rain sample's ambient weight is its opacity.
+  The hemisphere cap, the streets' share and the lamps' loss at a thin edge skip rain by its share too. With no rain on the ray every
+  number is the old one. Measured (2560x1369): red spread of the far clouds behind rain, 200755, 72 / 67 / 73 -> 33 / 26 / 30 levels;
+  largest red step at the terrain outline, 190258, 43 -> 9 (over 8 px); rain-free views at the noise of two equal runs; 128 registers.
+  Rain depth along neighbouring rays above and below the horizon (200755): 1.3-2.0 against 1.2-1.3, no cut at the horizon.
 - **How deep the cloud is behind the point where the march stops (2026-12-29, issue_20261228_181758 reopened, c14;
   cloud_v2_march.comp `kSkyDepthN` / `cv2CdcMeanPick`, setting `clouds_v2.sky_light_depth` 1, slot 637, UBO `cv2.optics.w`; 0 = the
   guess).** g(tau) above hangs on the ray's whole depth, and the march stops at 1 % transmittance (tau 4.6). One look 1.25 km ahead
