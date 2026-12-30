@@ -2072,7 +2072,7 @@ void main()
                 float tauS = -log(max(cv2StvT(rel + up * hT + keyDir * lL, hS + 0.5 * (cv2.stvH.y - cv2.stvH.x) / float(kCv2StvK - 1)), 1e-30));
                 // A low Sun: the stretch between the light march's end and that point half a knot up (cv2_lowsun.glsl).
                 if (cv2.storms2.z > 0.5 && !moonIsKey && f.thin <= 0.5)
-                    tauS = max(tauS, -log(max(cv2LowSunT(rel, R_EARTH + eyeH, fract(jitter + vec3(0.13, 0.44, 0.80))), 1e-5)));
+                    tauS = max(tauS, -log(max(cv2LowSunT(rel, R_EARTH + eyeH, fract(jitter + (cv2.misc2.z > 0.5 ? cv2.frame.x : visit) * vec3(0.1904658, 0.0423369, -0.0790062) + vec3(0.13, 0.44, 0.80)), lL <= 0.0), 1e-5)));
                 // The share of that shadow that is the sample's OWN cloud (the path to its own top along the Sun) reaches it
                 // DIFFUSED, 1 / (1 + 0.11 tau) as the sky light through cloud above (below), not by Beer's law: deep in a
                 // tower, kilometres under its top, e^-tau left the Sun nothing and the interior took the blue sky light

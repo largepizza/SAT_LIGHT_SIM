@@ -8985,8 +8985,8 @@ private:
     // The list header + list, then cells, S2's sums and sums of squares (cv2_cdc.glsl's cv2CdcData). Only the head is
     // allocated until the clipmap is first switched on (cv2EnsureCdcBuffer): ~100 MB of VRAM for an experiment that is off.
     static constexpr VkDeviceSize kCv2CdcHeadBytes = 16 + (VkDeviceSize)kCv2CdcListCap * 4;
-    static constexpr uint32_t kCv2LowSunCells = 3u * 64u * 64u * 128u;   // the low Sun's cloud shadow (cv2_lowsun.glsl), after the clipmap's sums: 6 MB
-    static constexpr VkDeviceSize kCv2CdcBufBytes = kCv2CdcHeadBytes + (VkDeviceSize)kCv2CdcCells * 12 + (VkDeviceSize)kCv2LowSunCells * 4;
+    static constexpr uint32_t kCv2LowSunCells = 3u * 64u * 64u * 128u;   // the low Sun's cloud shadow (cv2_lowsun.glsl), after the clipmap's sums: 2 words a cell, 12 MB
+    static constexpr VkDeviceSize kCv2CdcBufBytes = kCv2CdcHeadBytes + (VkDeviceSize)kCv2CdcCells * 12 + (VkDeviceSize)kCv2LowSunCells * 8;
     VkPipeline cv2LowSunPipeline = VK_NULL_HANDLE;
     bool     cv2LowSunOn = false;                 // this frame: the pass runs and the shading reads it
     uint32_t cv2LowSunMode = 0;                   // 0 a slice of 32, 1 four (filling), 2 all (HQ photo / export)

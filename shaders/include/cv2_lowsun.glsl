@@ -9,7 +9,9 @@
 // where the clipmap is not). A cell depends on its own place and the Sun, on nothing at the window's edge: an eye that moves only
 // brings new cells in. cv2.storms2.z: 0 = off, else 1 + epoch (0-15) + 16 x this frame's slice (0-31); .w = the least weight
 // of a new bake (< 1) + 0 one slice of 32 a frame / 1 four, while the table fills / 2 all of them (HQ photo and export).
-// A cell: 16 bits transmittance | 6 bits age (visits, 0 = none) | 3 + 3 bits window wrap | 4 bits epoch.
+// A cell: 16 bits transmittance | 6 bits age (visits, 0 = none) | 3 + 3 bits window wrap | 4 bits epoch. And a second word, kCv2LsL *
+// kCv2LsLevelCells on: the transmittance from the point itself, the light march's own 2 x cv2.light.x included, for the samples too
+// faint for a light march (CV2_FAINT_OD). Without it the thin veil in front of a thick cloud was lit through that cloud.
 const int   kCv2LsN = 64, kCv2LsNZ = 128, kCv2LsL = 3;
 const float kCv2LsDZ = 160.0, kCv2LsCell0 = 400.0;
 const int   kCv2LsLevelCells = kCv2LsN * kCv2LsN * kCv2LsNZ;   // x kCv2LsL == SatelliteSim::kCv2LowSunCells
@@ -33,7 +35,7 @@ float cv2LsGap(float mu, float r)
 // trilinear weight, so the history averages to the interpolation, of the values AND of the cells' ages: places no level has a value for
 // give 1, the shadow as it is without the table, and one baked a few times comes in with its age, so a table that fills after a
 // jump of the clock shows no cell's faces. u.x dithers the levels' borders as well.
-float cv2LowSunT(vec3 rel, float eyeR, vec3 u)
+float cv2LowSunT(vec3 rel, float eyeR, vec3 u, bool own)   // own: from the point itself (no light march there)
 {
     vec3  d  = vec3(rel.xy, rel.z + eyeR);
     float dA = dot(d, cv2.layA.xyz), h = length(d) - kCv2CdcR;
@@ -46,9 +48,11 @@ float cv2LowSunT(vec3 rel, float eyeR, vec3 u)
     [[dont_unroll]] for (; lv < kCv2LsL && rem > 0.0; ++lv) {
         ivec3 c  = ivec3(floor(vec3(uv / cv2LsCell(lv), h / kCv2LsDZ) + u - 0.5));
         c.z      = clamp(c.z, 0, kCv2LsNZ - 1);
-        uint  v  = cv2CdcData[cv2LsIndex(c, lv)];
+        int   ci = cv2LsIndex(c, lv);
+        uint  v  = cv2CdcData[ci];
         if ((v & 0xFFC00000u) != cv2LsStamp(c)) continue;
         float w  = rem * min(float((v >> 16u) & 63u) * 0.25, 1.0);
+        if (own) v = cv2CdcData[ci + kCv2LsL * kCv2LsLevelCells];
         T   += w * (float(v & 0xFFFFu) / 65535.0 - 1.0);
         rem -= w;
     }

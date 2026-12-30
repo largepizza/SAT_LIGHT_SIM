@@ -97,7 +97,7 @@ void main()
     mat3  enuToEcef = mat3(enuX, cross(enuZ, enuX), enuZ);
     float eyeH = terrainFrame.x + 2.0;               // == cloud_v2_march.comp's
     vec3  eyeP = vec3(0.0, 0.0, R_EARTH + eyeH), sun = normalize(pc.sunDirENU.xyz);
-    uvec3 rn = pcg3(uvec3(gi, age + 64u * sl, uint(fract(cv2.cdcP0.x * 0.0137) * 65536.0)));
+    uvec3 rn = pcg3(uvec3(gi, age, uint(cv2.frame.x)));
     vec3  u  = vec3(rn & 0xFFFFFFu) / 16777216.0;
     // (u.xy over the cell; its height and the steps' places from the same numbers by golden steps.)
     vec2  q  = (vec2(c.xy) + u.xy) * cell;
@@ -114,8 +114,18 @@ void main()
         od += f.sigma * max(1.0 - 0.8 * f.thin - cv2.mid2.z * max(f.soft, 0.0), 0.0) * dG;
         sG += dG; dG *= 1.7;
     }
-    float T = exp(-od * smoothstep(1000.0, 2000.0, L));   // in with the stretch's length: nothing by day
+    float gK = smoothstep(1000.0, 2000.0, L);   // in with the stretch's length: nothing by day
+    float T = exp(-od * gK);
+    // The light march's own stretch, two reads, for the samples that have no light march.
+    [[dont_unroll]] for (int k = 0; k < 2 && od < 8.0; ++k) {
+        CV2Field f = cv2Field(cv2Pos(P + sun * (cv2.light.x * (float(k) + fract(u.y * 7.0 + u.z + float(k) * 0.6180340))), eyeH, enuToEcef), -1.0, 300.0);
+        od += f.sigma * max(1.0 - 0.8 * f.thin - cv2.mid2.z * max(f.soft, 0.0), 0.0) * cv2.light.x;
+    }
+    float T0 = exp(-od * gK);
     float w = max(1.0 / float(age + 1u), fract(cv2.storms2.w));
     float m = mix(float(v & 0xFFFFu) / 65535.0, T, w);
     cv2CdcData[3 * kCv2CdcTotal + int(gi)] = st | (min(age + 1u, 63u) << 16u) | min(uint(m * 65535.0 + fract(u.y * 13.0)), 65535u);
+    int   i0 = 3 * kCv2CdcTotal + int(kCells + gi);
+    m = mix(float(cv2CdcData[i0]) / 65535.0, T0, w);
+    cv2CdcData[i0] = min(uint(m * 65535.0 + fract(u.x * 13.0)), 65535u);
 }
