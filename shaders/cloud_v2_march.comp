@@ -771,8 +771,9 @@ float cv2SkyCap(float v, float cap)
 // extinction (storms are in it), and past its reach (its levels with light sums, 25 km) through the coarse field. (Turning the direction
 // the sky is read in toward the face's open side, as path-traced cumulus asks, was tried on top: four reads more, not seen in the views.)
 const int kSkyDepthN = 5;
-// The mean light extinction about a point from the clipmap: one of the 8 cells round it, picked by chance (u) with its
-// trilinear weight, so the history averages to the interpolation at an eighth of cv2CdcMeanAt's reads; u.x also dithers the levels' borders
+// The mean light extinction about a point from the clipmap: one of the 27 cells round it, picked by chance (u) with its
+// quadratic B-spline weight (two uniform numbers an axis: the trilinear weights, one an axis, kept a crease along every cell
+// wall), so the history averages to the smooth interpolation at one read; u.x also dithers the levels' borders
 // and the reach's, so neither shows as a line that moves with the eye. False: not known there.
 bool cv2CdcMeanPick(vec3 rel, float eyeR, vec3 u, out float m)
 {
@@ -786,7 +787,7 @@ bool cv2CdcMeanPick(vec3 rel, float eyeR, vec3 u, out float m)
     vec2  du = abs(uv - cv2.cdcA.xy);
     int   lv = int(ceil(log2(max(max(du.x, du.y) / (cv2.cdcA.z * float(kCv2CdcN / 2 - 2)) * (1.0 + 0.4 * u.x), 1.0))));
     if (lv >= min(min(kCv2CdcL, int(cv2.cdcB.w)), int(cv2.cdcC.y))) return false;
-    ivec3 c  = ivec3(floor(vec3(uv / cv2CdcCell(lv), h / kCv2CdcDZ) + u - 0.5));
+    ivec3 c  = ivec3(floor(vec3(uv / cv2CdcCell(lv), h / kCv2CdcDZ) + u + u.yzx - 1.0));
     c.z      = clamp(c.z, 0, kCv2CdcNZ - 1);
     int   ci = cv2CdcIndex(c, lv);
     if ((cv2CdcData[ci] >> 16u) != cv2CdcStamp(c, lv)) return false;
@@ -1886,7 +1887,12 @@ void main()
             if (T < 0.0101 && cv2.optics.w > 0.5) {
                 float od = 0.0, s0 = tLst, ds = 250.0;
                 [[dont_unroll]] for (int i = 0; i < kSkyDepthN && od < 30.0; ++i) {
-                    vec3  u = fract(jitter + 0.37 + float(i) * vec3(0.6180340, 0.7548777, 0.5698403) + vec3(0.0, 0.31, 0.67));
+                    // Three INDEPENDENT numbers a visit (the R3 constants less the jitter's own step). All three were the one jitter
+                    // plus a constant: u.y, which places the read along the ray, then moved in step with the cell picks, and where
+                    // a step crosses about one cell the dither cancelled: always the same cell, straight walls 100 m apart in the
+                    // light passed on, across the smooth body (2026-12-29, issue_20261228_181758 shot 1).
+                    vec3  u = fract(jitter + (cv2.misc2.z > 0.5 ? cv2.frame.x : visit) * vec3(0.1904658, 0.0423369, -0.0790062) + 0.37
+                                    + float(i) * vec3(0.6180340, 0.7548777, 0.5698403) + vec3(0.0, 0.31, 0.67));
                     vec3  q = dir * (s0 + ds * u.y);
                     float m;
                     if (!cv2CdcMeanPick(q, R_EARTH + eyeH, u, m)) m = cv2Field(cv2Pos(q, eyeH, enuToEcef), -1.0, 0.5 * ds).sigma;
