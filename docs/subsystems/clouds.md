@@ -1814,6 +1814,9 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     - The ice cloud reads the volume at its own place (`stvB.w` bit 2, `low_sun_ice` 1). Its own estimate (`cv2HighSelfSun`, below) then
       only takes the share of the light that came from levels with knots by height or from none (`gCv2StvByH`): both on the same light count
       one shadow twice, and past the reach or during a fill it stands in.
+    - **`low_sun_ice` is 0 by default (2026-12-30)**, the ice keeps its own estimate. With 1 the big cirrus of 194728/1 all but vanishes, and the CV2_SUN_REF march agrees only
+      because it shares the assumption: e^-tau over the whole path, all light that meets a crystal lost. With the Sun 0.57 degrees down a ray stays about 166 km inside a 1-km ice
+      layer (vertical depth 0.1 -> 17 along it), but ice scatters mostly forward (g ~0.8: about 3.3). Bright cirrus just after sunset is not shown to be wrong; the user chooses.
     - **After a hop** the whole volume starts anew (as at a start or a jump of the clock: `lightValid`). Level 2 is then baked whole over the
       first two frames (`cv2StvHop`, `stvV.z` integer part 3, 2: 32 more logical workgroups past the lightning zones'; not in the browser),
       with half the reads between knots, and counts at once instead of fading in over 32 frames. It stands in for the finer levels.

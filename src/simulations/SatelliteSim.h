@@ -7885,7 +7885,7 @@ private:
     bool   cv2StvAlong[4] = {};            // the level's knots lie along the ray (a low Sun, cloud_lightning.glsl cv2StvAlong), not by height
     static constexpr float cv2StvAlongB[3] = {125.0f, 250.0f, 500.0f};   // those levels' cells in b, nearly the vertical (m)
     static constexpr float cv2StvAlongKnot = 4.0f;                      // ... and their knots' distance along the ray, in the level's cells
-    float  cv2LowSunHaze = 0.0f, cv2LowSunIce = 1.0f;    // 0 / 1 (clouds_v2.low_sun_haze / low_sun_ice, no UI): the sunlit air / the ice cloud take that whole shadow too
+    float  cv2LowSunHaze = 0.0f, cv2LowSunIce = 0.0f;    // 0 / 1 (clouds_v2.low_sun_haze / low_sun_ice, no UI): the sunlit air / the ice cloud take that whole shadow too
     int    cv2StvHop = 0, cv2StvSinceHop = 1 << 20;   // frames left of level 2's whole bake after a hop; frames since the last one
     double cv2StvHUsed = 0.0;
     bool   cv2StvOnNow = false;
