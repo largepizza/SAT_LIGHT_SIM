@@ -58,7 +58,7 @@ def main():
     ap.add_argument("--tag", required=True, help="variant name, part of the output file name")
     ap.add_argument("--src", help="shader source (overrides the slot's)")
     ap.add_argument("-s", "--sub", action="append", default=[], help="OLD=>NEW (repeatable)")
-    ap.add_argument("-f", "--file", help="file of OLD=>NEW lines (# comments ignored)")
+    ap.add_argument("-f", "--file", help="file of OLD=>NEW lines (# comments without => ignored)")
     ap.add_argument("-D", "--define", action="append", default=[], help="extra -D for glslc")
     ap.add_argument("--all", action="store_true", help="replace every match, not exactly one")
     ap.add_argument("--config", default="Release")
@@ -74,7 +74,8 @@ def main():
     subs = [parse_sub(s) for s in a.sub]
     if a.file:
         with open(a.file, encoding="utf-8") as f:
-            subs += [parse_sub(l.rstrip("\n")) for l in f if l.strip() and not l.lstrip().startswith("#")]
+            subs += [parse_sub(l.rstrip("\n")) for l in f
+                     if l.strip() and not (l.lstrip().startswith("#") and "=>" not in l)]   # "#define A=>#define B" is a substitution
 
     tmp = tempfile.mkdtemp(prefix="shvar_")
     try:
