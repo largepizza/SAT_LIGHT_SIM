@@ -1769,6 +1769,11 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     1/4 the stored shadow kept the bakes' noise for ever: with time PAUSED the ground under an overcast wandered +-2-3
     levels over tens of frames and cumulus shadows shimmered (user: "shadows fade in, then go away"). Ground std under an
     overcast 1.17 -> 0.40; cloud_suite motion: overcast ground 1.29 -> 0.70, under a cumulus base 1.36 -> 0.77; cost 0.
+    **The mean starts over when the clouds change in place (2026-12-30, d04; issue_20261229_194728):** the clock stands and the weather
+    cube is baked again, or a storm's finer volume arrives. `cv2CloudsChanged` (which also bumps the clipmap's epoch, whose cells never
+    expire while paused) sets `cv2StvMeanAge` = 0 and the floor goes 1, 1/2, 1/3 ... per 64 frames. At 1/32 a round the volume kept the
+    light of the clouds that were gone for ~1000 frames: the first view after the start had a gold sea under a storm (red 159), the same
+    view after a trip a dark one (54).
     **Not a light volume for the march (measured 2026-11-04, worktree sun-volume, `harness_runs/sv`, not kept):** a lit
     sample inside level 0's window kept light steps 0-1 on the field and took steps 2-5 and the far sample as this volume's
     optical depth between the end of step 1 (840 m sunward) and the key light's read (ln T(b) - ln T(a), one call site, 128

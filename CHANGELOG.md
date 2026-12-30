@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Storm type** in the Weather settings (Storm objects): Recorded (as before), Towers (storms as groups of growing cumulus towers, no ice
+  shields, about half the cloud time close to a storm line), Simple. The first switch to a type takes up to a minute.
 - **Clouds shade each other at sunrise and sunset**: undersides and flanks behind a storm are dark instead of glowing red, and the sea in their shadow is darker.
   Settings > Clouds: "Low Sun cloud shadows", 0 = as before.
 - **Large storms as towering congestus clouds** (`clouds_v2.storm_model` 2): one body of separate, billowing towers in place of overlapping recordings, at less than half
@@ -152,6 +154,10 @@
 
 ### Fixed
 
+- **Breakers run in towards the shore**, in broken lines and only on coasts open to the swell (`issue_20261229_190028`): no more loops
+  and dark rings in the water near the shore, by day or by night.
+- **The first view after the start, with time paused, is the right one** (`issue_20261229_194728`): no storm clouds in shreds, and no golden
+  sea under a storm that was dark on the next visit.
 - **Sunsets are no longer red all over**: sunlight and the twilight sky were too red, and cirrus now shades itself at a low Sun. New sliders "Sunset colour",
   "Cirrus self-shadow" and "Haze by place" (off).
 - **Pale rims on clouds at dusk**: the sky's light no longer shines through the thick inside of a cloud's edge. "Sky light by cloud depth" at 0 gives the old look.

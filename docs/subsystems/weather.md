@@ -1383,7 +1383,7 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
 ## Congestus storms (`clouds_v2.storm_model` 2, 2026-12-30; `cloud_v2_stormmap.comp`, `cv2_stormmap.glsl`, `SatelliteSimStormMap.cpp`)
 
 Every storm (single cells, lines, complexes, the cloud map's own cumulonimbus, the cells under a hurricane's shield) is ONE surface of
-growing cumulus towers, made by a formula. The recordings (`storm_model` 1) stay available. Why: recorded storms overlap in a line, are
+growing cumulus towers, made by a formula. The recordings (`storm_model` 1) stay available; Settings > Weather > Storm objects > "Storm type" chooses (Recorded 1, Towers 2, Simple 0). Why: recorded storms overlap in a line, are
 read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144), repeat, and light oddly where two meet.
 
 - **The storm map**: six nested levels round the eye, 512 x 512 columns x 64 heights of 240 m each, 150 m a voxel in the finest (half width
@@ -1840,6 +1840,14 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   since 2026-10-25 the bake's own GPU timestamps: bake_ms, bake_faces, bake_ms_per_face; since 2026-10-27 rect_bake,
   rect_bakes, env_job_ms). **In time warp a face in view bakes its fine levels only over the rectangle the eye can see**
   (2026-10-27, `weatherViewRect`; GPU Performance Profiling "Weather perf pass 2").
+  **A bake that read another moment's storm index is done once more (2026-12-30, issue_20261229_194728).** The index is a worker's
+  job; still running 1 ms into the frame's end (`env_late`) the frame's bake reads the one before, an empty one after the start. The
+  clock running, the next tick repairs it; paused there was none, and the first view of a report kept its low clouds in shreds until
+  time ran. `recordScreenshotCopy` compares the bake with the index on the GPU (`stormEnvGpuIs`: under 30 s apart and the same counts of
+  towers, shields and cyclones; the time alone is not enough: on the first frame the catalog has no storms yet, and its empty index
+  carries the same moment); `recordWeatherEvolution` then bakes all six faces when this moment's index is there, paused or after a jump, and does not build the index again, so there is no second late one. If the bake fell on the frame that uploads
+  an older job's index (`stormEnvHoldFrame`, none is built then) it starts the job itself. Not for the plain ticks of a running clock, nor on phones,
+  which have their own repeat. One bake, ~9 ms of GPU, once per late jump.
   **Resolution and tick (2026-10-25, the user: overlooking a hurricane from space, "the square cells update and move in a
   blocky manner", clouds jumping):**
   - **2048 faces, ~5 km** (`kCv2WeatherFace`, 9 mips): the finest level matches the 8K source map. Every OTHER read names
