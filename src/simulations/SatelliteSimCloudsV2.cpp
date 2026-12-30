@@ -2999,8 +2999,14 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             // (harness_runs/suite/ovc_trace). It falls to 1/32 as far as the clouds stand still: their change over one
             // level-0 round (32 frames) taken as ~20 m/s of wind and evolution x the sim time, against the cell.
             const double roundShift = 20.0 * std::abs(dSimT) * 32.0;
-            const float wMin = (float)std::clamp(1.0 / 32.0 + 2.0 * roundShift / cell1, 1.0 / 32.0, 0.25);
-            p.stvV = glm::vec4(v0.x, v0.y, (cv2StvHop > 0 ? 1.0f + (float)cv2StvHop : cv2StvBoost > 0 ? 1.0f : 0.0f) + std::min(wMin, 0.25f), wcB);
+            // The clouds CHANGED IN PLACE (the weather cube baked again after a jump, a storm's finer volume while the clock stands):
+            // the bakes of a round (64 frames) replace what was there, the next ones average with it, 1, 1/2, 1/3 ... A mean at 1/32
+            // held on to the light of the old clouds for a thousand frames (the first view after the start: a gold sea under a
+            // storm, dark on the next visit; 2026-12-30, issue_20261229_194728).
+            const double wAge = std::min(1.0 / (1.0 + cv2StvMeanAge / 64), 0.99);
+            cv2StvMeanAge = std::min(cv2StvMeanAge + 1, 1 << 20);
+            const float wMin = (float)std::max(std::clamp(1.0 / 32.0 + 2.0 * roundShift / cell1, 1.0 / 32.0, 0.25), wAge);
+            p.stvV = glm::vec4(v0.x, v0.y, (cv2StvHop > 0 ? 1.0f + (float)cv2StvHop : cv2StvBoost > 0 ? 1.0f : 0.0f) + wMin, wcB);
             cv2StvOnNow = volOn;
         }
         {
@@ -3171,6 +3177,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                 if (stormVolMoved_)
                 {
                     stormVolMoved_ = false;
+                    if (dSimT == 0.0) cv2StvMeanAge = 0;   // (running, the mean follows by itself)
                     cv2CdcClockHold = true;
                     cv2CdcClockFrames = std::min(cv2CdcClockFrames, 40);
                 }
@@ -4515,6 +4522,8 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     }
     if (stormsStamped && (doAllSix || doContRect || slice == 0))
         buildStormEnvIndex();   // the storms' cloud field: the towers as they are now, where the cube is read for them
+    if (doAllSix && anyInvalid && !rare && frameDt == 0.0)
+        cv2CloudsChanged();   // (a jump of the clock starts the Sun volume over by itself; a fast warp gets here every frame)
     // Pre-start the async storm envelope job at the top of next frame's recordCompute whenever bakes are running
     // every 1-2 frames (fast time warp, or continuous rect updates at 10x+), avoiding main-thread CPU stalls.
     cv2WxLastAllSix = (doAllSix && warpMode) || (doContRect && frameDt >= 0.5 * rectDue);

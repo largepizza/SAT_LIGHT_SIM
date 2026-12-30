@@ -7934,6 +7934,8 @@ private:
     static constexpr float cv2StvAlongKnot = 4.0f;                      // ... and their knots' distance along the ray, in the level's cells
     float  cv2LowSunHaze = 0.0f, cv2LowSunIce = 0.0f;    // 0 / 1 (clouds_v2.low_sun_haze / low_sun_ice, no UI): the sunlit air / the ice cloud take that whole shadow too
     int    cv2StvHop = 0, cv2StvSinceHop = 1 << 20;   // frames left of level 2's whole bake after a hop; frames since the last one
+    int    cv2StvMeanAge = 1 << 20;   // frames since the clouds changed in place (cv2CloudsChanged): the rays' means start over
+    void   cv2CloudsChanged() { cv2StvMeanAge = 0; ++cv2CdcEpoch; }
     double cv2StvHUsed = 0.0;
     bool   cv2StvOnNow = false;
     double cv2StvPrevJumpS = 0.0;                  // last frame's clock step that the time scale did not run (s): a jump is > 4x it
