@@ -9128,7 +9128,12 @@ void main() {
                 float nl   = dot(surfUp, sunDir);
                 float nvM  = max(dot(surfUp, -dir), 1e-3);
                 float wind = 7.0 * clamp(seaState, 0.2, 2.5);
+#ifdef SEA_GLITTER   // "Sun's path from the lost waves" (default 0): the variance the drawn normal really lacks
+                float s2   = (0.003 + 0.00512 * wind) * seaVarK + 2e-5
+                           + mix(0.06 * seaRoughFoot, seaLostVar(seaFootW, max(max(0.5, dist * 0.0008), 0.5 * seaFootW), waveBlend), cloud.seaCycB[0].w);
+#else
                 float s2   = (0.003 + 0.00512 * wind) * seaVarK + 0.06 * seaRoughFoot + 2e-5;
+#endif
                 float c2   = nh * nh;
                 float D    = exp(-(1.0 - c2) / (c2 * s2)) / (PI * s2 * c2 * c2);
                 float F    = 0.02 + 0.98 * pow(1.0 - max(dot(hv, -dir), 0.0), 5.0);

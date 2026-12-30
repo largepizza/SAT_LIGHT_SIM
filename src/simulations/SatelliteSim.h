@@ -12683,6 +12683,7 @@ private:
     void recordWaterPointsDraw(VkCommandBuffer cmd, VulkanContext &ctx);
     // ── The satellites' glitter on rough water (2026-12-30, sea_glitter.comp, sat_sky.frag seaGlitter; terrain.md) ──
     float oceanSeaGlitter = 1.0f;                       // clouds.ocean_sea_glitter: 0 = round images and a smooth lobe instead
+    float oceanSunLostWaves = 0.0f;                     // clouds.ocean_sun_lost_waves: the Sun's path from the same lost waves
     glm::vec3 seaGlitter_{0.0f};                        // this frame's: x the map's side (0 = not run), y its share, z its brightness
     void updateSeaGlitter(const VulkanContext &ctx);
     void recordSeaGlitter(VkCommandBuffer cmd, bool listed);

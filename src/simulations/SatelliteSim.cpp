@@ -3518,6 +3518,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         weatherFillSeaParams(cp, obsDir); // tropical cyclones' winds on the sea (SatelliteSimWeather.cpp)
         updateSeaGlitter(ctx); // the satellites' glitter on water (SatelliteSimWaterPoints.cpp; sea_glitter.glsl)
         cp.seaCycB[0].z = seaGlitter_.z;
+        cp.seaCycB[0].w = std::clamp(oceanSunLostWaves, 0.0f, 1.0f);
         cp.seaCycB[1].z = seaGlitter_.x;
         cp.seaCycB[1].w = seaGlitter_.y;
         cp.surgeInfo.z = oceanSunGlitter; // the Sun's sea glitter gain (surgeInfo.z was unused; sat_sky.frag)
