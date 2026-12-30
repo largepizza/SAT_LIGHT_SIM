@@ -414,7 +414,7 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   (0.85) shield per cyclone to max(1.6 CDO, 0.6 outer) — the orphan-anvil look; at 0.4 it drew grey blotches between the arms.
   ARM CIRRUS (2026-10-23, the user: "wispier"): per arm a chain of 4 thin, aged (0.9) capsule shields along its crest (the
   bake's spiral), 0.75 CDO .. 0.95 outer, a quarter of the arms' spacing wide, strength 0.32 falling 55% outward: frayed ice
-  veils feathering the bands. Up to ~22 shields a cyclone, so a bin entry's count is 5 bits now (`y >> 5`, `& 31`, every
+  veils feathering the bands. Up to ~22 shields a cyclone, so a bin entry's count is 6 bits (`y >> 6`, `& 63`, every
   storm index; kShieldMaxPerBin 31; the march stays at 128 registers).
   **SHAPE (2026-11-03, issue 20261030_205220, `wx::CycloneShape`, Settings > Weather > Storm objects, slots 455-461,
   `clouds_v2.storm_cyc_*`):** "Hurricane main arms" (`arms`, default 2, 0 = by intensity as before; most satellite images
@@ -1390,7 +1390,7 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   38 km) and doubling (1229 km). R8 margin on the recordings' curve m / (|m| + 600), height counted from the storm's base; RGBA16 per
   column: top, base, rain core, strength. 115 MB, made when model 2 is first asked for. It takes the recordings' two bindings
   (`stormVolInfo`; `writeStormVolDescriptors` after a change of model). Level placement: `cv2Cells[0..5]` (.o centre and half width, .e axis
-  and slot); every tower's record keeps `n.x` = its cloud (below) and `n.w` = its flash rate's factor for the lightning pass.
+  and slot); every tower's record keeps `n.x` = its cloud (below), `r` + `n.y` = where its rain falls, how hard and its radius, and `n.w` = its flash rate's factor for the lightning pass.
 - **The march reads it once per sample** (`cv2CongWalk`, called by `cv2StormGeom`; two reads, four where two levels blend): no loop over
   storms. Specialization constant 4: 3 (`CV2_STORM_C`; `CV2_STORM_V` holds too), the uniform `stormU.x`: 4. The margin goes through
   `cv2FieldLow` like a recorded storm's, but the lobes, the erosion and the detail are the cumulus' own. Three things made the towers'
@@ -1405,6 +1405,16 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   195724 the nearest had strength 0.26 at 39 km, which builds no large tower at all; the cells make about 50 within 60 km.
   A cell's `body` is its cloud: it grows with the recording's and sinks over the recording's last half, long after the
   updraft has stopped (19 of the 24 nearest cells there had none left). Cloud follows `body`, rain and flashes the updraft.
+- **Rain falls where model 1's falls**: `stormCellRain` gives the recording's rain core (place, radius, strength) for both models; the map's
+  column takes the strongest core over it. Taken from the lattice's own trunks, rain fell up to kilometres from where the forecast had
+  it. Over every core the low mass is at least 0.13 of the towers' span deep, so no rain falls from a thin sheet. (The map's own storm regions
+  have no cell: they rain with their strength.)
+- **Undersides**: the base has the natural cumulus base's waves (~100 m), and the lobes carve almost nothing in the lowest few hundred
+  metres (`aBase` 0.04, `aRamp` 1000 m). The low mass between towers is thinner than the ~900 m a lobe can carve: carved to its base, the seams
+  between the lumps let the sky through, bright veins on a pale blue underside.
+- **No carving deeper than ~700 m** (cv2FieldLow, the line before "Cumulus core"): a neck between two towers' lumps was cut through, a hole in the tower.
+- **Lumps**: 1.3-5 km (`bigL`) + 1-2.5 km (`CV2_CG_LUMP`), the cumulus' small lobes at weight only on the crowns and edges of those
+  (`CV2_CG_FINE`); everywhere at one weight they covered a sunlit flank in even crumbs.
 - **Strength** (`cgStrength`): a sum of soft hills, one for each cell of the storm index, saturated; + the map's cumulonimbus under a full
   cover ("Storms from the cloud map"). A sum has no strongest storm to pick, so nothing jumps or creases. It packs and raises the towers.
 - **Towers** (`cgLattice`): three sizes on a jittered lattice in SPACE (cells of 7.6, 4.6, 2.6 km; the points within half a cell of the sphere
@@ -1413,11 +1423,14 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   are kept broader than tall (a lone small tower read as a pillar on the base). What starts or ends does so inside the low mass, from
   nothing: no height moves by more than 8 m in 0.2 s (offline copy of the lattice).
 - **Clocks**: every period is a whole share of a day, phase = day x K + s x K / 86400: exact in 32-bit floats at any date.
-- **One surface**: a soft maximum as log2 of a sum of exp2 (130 m). The order of a sum does not matter; with the polynomial maximum the
+- **One surface**: a soft maximum as log2 of a sum of exp2 (190 m; at 130 a gap between a trunk and its turrets went through). The order of a sum does not matter; with the polynomial maximum the
   picture depended on which thread wrote its tower first.
 - **Making it**: one level at a time into the spare slot, 8 rows of 64 tiles a frame (`storm_map_rows`), then swapped in; all six in one frame
   after a step of more than 20 s, a change of settings, a jump of the eye, and once more 14 frames later (the weather cube follows a jump a
   face at a time). Still when paused. Its cost by itself: `storm_map_rows` 0 against 8.
+- **The storm index lists up to 63 cells a bin here** (6 bits in the table, 31 for the recordings, whose every cell is read per sample). A
+  bin is ~39 km. With 31, 1153 entries were dropped at issue 194728: a bin's weakest cells are left out in that bin alone, so the strength
+  steps at the bin's straight border and the towers beyond it are lower or missing.
 - **No anvils**: shields are kept for hurricanes only. Base: `cv2BaseShift`'s rules for the cumulonimbus type, per column.
 - `storms map level=0..5` (harness): the level's tops on 128 x 128 squares and the cells it was made from; `state` ->
   weather.volumes.map.levels: voxels with cloud, highest top, strongest input, the most shapes one tile asked for (440 fit).
