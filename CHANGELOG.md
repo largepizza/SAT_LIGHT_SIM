@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Satellites and mirror beams glitter on the waves of the sea**, in place of round spots. Clouds lit by the beams are mirrored in the water too, and
+  city lights in the water stay in place. Settings > Clouds: "Sea glitter (satellites)", "City lights hold still in water", "Sun glitter from far waves" (off).
+- **True coastlines in the far north** (Greenland, Iceland, Alaska, Scandinavia): the sea and its shores come from OpenStreetMap. No more false land,
+  spikes and cliffs in the water at Nuuk, Reykjavik or Helsinki. Tidal flats, as at Anchorage, are drawn as water.
 - **Cloud undersides are no longer smooth plates**: bases sit at slightly different heights, and decks and rain clouds hang in waves and folds. Strongest on
   thick cloud at sunrise and sunset; midday clouds change little. Settings > Clouds: "Natural cloud bases".
 - **Fibrous storm anvils**: anvils and arms are thin ice sheets with torn edges instead of smooth lobes; rising towers keep their billows.
