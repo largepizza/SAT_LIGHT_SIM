@@ -945,6 +945,9 @@ right after another exited (docs/FREEZES.md). So:
 - For many small batches, start **one** app with `live.py start` and `send` to it; don't loop `run.py`.
 - Batch your checks into one script where you can. Every launch is a risk; plan them.
 
+A crashed or killed app records no exit. The first launcher that finds no app running and no exit since the last launch
+records one and waits the full 30 s from there (2026-12-30: an app had started 1 s after a GPU driver fault).
+
 ## Freeze forensics
 
 `docs/FREEZES.md` holds the freeze history and the tools built for it (`blackbox.py`, `crashes.py`,
