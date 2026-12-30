@@ -1407,7 +1407,7 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   updraft has stopped (19 of the 24 nearest cells there had none left). Cloud follows `body`, rain and flashes the updraft.
 - **Rain falls where model 1's falls**: `stormCellRain` gives the recording's rain core (place, radius, strength) for both models; the map's
   column takes the strongest core over it. Taken from the lattice's own trunks, rain fell up to kilometres from where the forecast had
-  it. Over every core the low mass is at least 0.13 of the towers' span deep, so no rain falls from a thin sheet. (The map's own storm regions
+  it. Over every core the low mass is at least 0.05 of the towers' span deep, so no rain falls from a thin sheet. (The map's own storm regions
   have no cell: they rain with their strength.)
 - **Undersides**: the base has the natural cumulus base's waves (~100 m), and the lobes carve almost nothing in the lowest few hundred
   metres (`aBase` 0.04, `aRamp` 1000 m). The low mass between towers is thinner than the ~900 m a lobe can carve: carved to its base, the seams
