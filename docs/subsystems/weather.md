@@ -661,6 +661,12 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   (847 m against 498 m drawn at 32.3 S 67.5 W: the whole tornado stood 349 m too high); the step when a tile comes is eased over
   ~1 s. The procedural detail (tens of metres) is not in it. A recorded storm's tornado is drawn whichever of its cells live (it
   needed the first). `state` -> `weather.tornado_list[]`: `swirl_km`, `ground_m`, `cell`.
+  **Two hard edges beside it (2026-12-30).** (1) A recorded storm's lobes hang below its column's own base, where `CV2Field.hf` is 0;
+  rain with hf <= 0 is rain ALONE to the march (`CV2_RAIN_LIT`: no light march), so the body there went dark wherever the rain core was
+  over 0, cut off along the core's circle. `cv2FieldLow` keeps hf at 1e-3 at least where a storm's body stands. (2) The storm's measured
+  depth toward the Sun (`cv2StormDiffuse`) travels in the forward peak's slot of the light list; within 5 deg of the Sun both are
+  needed: there it takes the third order's place (-(1 + depth)), which the shading makes again from the first two. Without it the
+  storm's light stepped at the cone's edge, a disc round the Sun.
 - **Biome map + wildfires (2026-10-23, reworked 2026-10-24 from issue 20261023_225322 and again the same day from the
   user's QA; `Biome.h/.cpp`, `Wildfire.h/.cpp`, `SatelliteSimWildfire.cpp`, `shaders/wildfire_ground.comp`,
   `shaders/include/smoke.glsl`; plan `.plans/WEATHER_HAZARDS_PLAN.md`).** `wx::BiomeMap`

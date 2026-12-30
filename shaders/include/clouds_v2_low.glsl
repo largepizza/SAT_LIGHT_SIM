@@ -1408,6 +1408,9 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
 #endif
     f.rain     = sigR / max(f.sigma, 1e-9);
     f.hf       = abs(f.hf);   // (a storm's body below its drawn base: the height fraction carried negated, above)
+    // (A recorded storm's lobes hang below its column's own base too, where that fraction is 0: with any share of rain, however little,
+    // they counted as rain alone and lost their light march: a dark base cut off along the circle where the rain ends.)
+    if (gCv2StormShare > 0.0) f.hf = max(f.hf, 1e-3);
     // "Lobe occlusion" (mid3.z): the sky light by where the sample sits in the lobe noise: the creases between
     // lobes (low) see a narrow cone of sky, the tips (high) most of it; mean ~1. The probe 250 m up and the depth
     // under the column's top cannot tell a crease from a tip.
