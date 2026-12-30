@@ -4,11 +4,14 @@
 // Same descriptor set and push constants as cloud_v2_march.comp; after the density clipmap's bake, before the shading. A thread
 // a cell of this frame's slice (a 32nd of the table, the cells of a slice scattered by a hash, so a round shows no pattern): a
 // cell near cloud (the clipmap's layer mask at five places round it) marches the stretch from the end of the light march
-// toward the Sun, kSteps reads of the coarse field from a random point of the cell, into the cell's running mean.
-// At most kBudget cells a frame read the field; one refused is met again a round later.
+// toward the Sun, kSteps reads of the coarse field from a random point of the cell, into the cell's running mean. (TWELVE: what is
+// averaged is the transmittance, and with six reads on up to 45 km of scattered cumulus a third of the visits missed every cloud and
+// put 1 into the mean of a place in full shadow.) At most kBudget cells a frame march, kProbe where the clipmap knows nothing look for
+// cloud first; one refused is met again a round later. Over still weather (mode 3) a full cell is met every fourth round.
 layout(local_size_x = 256) in;
-const int  kSteps  = 6;
-const uint kBudget = 16384u;
+const int   kSteps  = 12;
+const float kGrow   = 1.15;
+const uint  kBudget = 6144u, kProbe = 16384u;
 
 layout(push_constant) uniform PC {        // == CloudMarchPC (cloud_v2_march.comp)
     mat4  skyView;
@@ -73,6 +76,7 @@ void main()
     uint  st = cv2LsStamp(c), v = cv2CdcData[3 * kCv2CdcTotal + int(gi)];
     uint  age = (v & 0xFFC00000u) == st ? (v >> 16u) & 63u : 0u;
     if (mode == 1u && age >= 6u) return;   // (while it fills: the new cells first)
+    if (mode == 3u && age >= 6u && ((pcg3(uvec3(gi, 3u, 5u)).x ^ (uint(cv2.frame.x) >> 5u)) & 3u) != 0u) return;
 
     // Cloud near the cell, by the clipmap's masks: at the cell's centre and four corners of the box twice its size, on the clipmap
     // level whose cells are about as wide (its own box is twice the cell, too). Unknown there: the field is asked below.
@@ -90,7 +94,8 @@ void main()
     }
     if (known && !any) return;
     atomicAdd(cv2EvalCount[known ? 29 : 30], 1u);   // (harness: cells near cloud / cells the clipmap does not know)
-    if (mode != 2u && atomicAdd(cv2CdcPad[0], 1u) >= kBudget) return;
+    if (mode != 2u && known && atomicAdd(cv2CdcPad[0], 1u) >= kBudget) return;
+    if (mode != 2u && !known && atomicAdd(cv2CdcPad[1], 1u) >= kProbe) return;
 
     vec3  enuZ = normalize(pc.obsECEFDir.xyz);
     vec3  enuX = normalize(cross(vec3(0.0, 0.0, 1.0), enuZ));
@@ -105,14 +110,17 @@ void main()
     vec3  up = normalize(cv2.layA.xyz * kCv2CdcR + cv2.layE.xyz * q.x + cv2.layN.xyz * q.y);
     vec3  P  = up * (R_EARTH + h) - eyeP;
     float mu = dot(up, sun), L = cv2LsGap(mu, R_EARTH + h), od = 0.0;
-    float sG = 2.0 * cv2.light.x, dG = L * 0.7 / (pow(1.7, float(kSteps)) - 1.0);   // steps growing x 1.7, L in all
+    float sG = 2.0 * cv2.light.x, dG = L * (kGrow - 1.0) / (pow(kGrow, float(kSteps)) - 1.0);   // L in all
     bool  hit = known;
     [[dont_unroll]] for (int k = hit ? 0 : -1; k < kSteps && od < 8.0; ++k) {
         float x  = fract(u.x * 7.0 + u.z + float(k) * 0.6180340);
         CV2Field f = cv2Field(cv2Pos(k < 0 ? P : P + sun * (sG + dG * x), eyeH, enuToEcef), -1.0, 300.0);
-        if (k < 0) { if (f.sigma <= 0.0) return; continue; }   // (no clipmap: only where this point has cloud)
+        if (k < 0) {   // (no clipmap: only where this point has cloud)
+            if (f.sigma <= 0.0 || (mode != 2u && atomicAdd(cv2CdcPad[0], 1u) >= kBudget)) return;
+            continue;
+        }
         od += f.sigma * max(1.0 - 0.8 * f.thin - cv2.mid2.z * max(f.soft, 0.0), 0.0) * dG;
-        sG += dG; dG *= 1.7;
+        sG += dG; dG *= kGrow;
     }
     float gK = smoothstep(1000.0, 2000.0, L);   // in with the stretch's length: nothing by day
     float T = exp(-od * gK);

@@ -3223,8 +3223,10 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                 cv2LowSunHqPose = pose;
                 cv2LowSunFrames = std::min(cv2LowSunFrames + 1u, 1000u);
                 cv2LowSunSlice = (cv2LowSunSlice + 1u) & 31u;
-                cv2LowSunMode = hq ? 2u : (cv2LowSunFrames <= 40u || glm::length(eye - cv2PrevEye) > 50.0) ? 1u : 0u;
-                const double dS = 32.0 * std::abs(dSimT);   // a round's sim time (s): 20 m/s of cloud against a cell, the Sun's turn 10 km off
+                // (3: every fourth round for a full cell, while four rounds move the clouds under a quarter of a cell.)
+                const bool calm = 20.0 * 128.0 * std::abs(dSimT) < 100.0;
+                cv2LowSunMode = hq ? 2u : (cv2LowSunFrames <= 160u || glm::length(eye - cv2PrevEye) > 50.0) ? 1u : calm ? 3u : 0u;
+                const double dS = (cv2LowSunMode == 3u ? 128.0 : 32.0) * std::abs(dSimT);   // a round's sim time (s): 20 m/s of cloud against a cell, the Sun's turn 10 km off
                 cv2LowSunFloor = hq ? 1.0f / 64.0f : (float)std::clamp(1.0 / 64.0 + 2.0 * 20.0 * dS / 400.0 + 7.3e-5 * dS * 1.0e4 / 160.0, 1.0 / 64.0, 0.5);
             }
             p.cdcA = glm::vec4((float)ue, (float)ve, (float)cdcCell0, cv2CdcActive ? std::round(cv2CdcSkip) : 0.0f);
@@ -5060,7 +5062,7 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     // The low Sun's cloud shadow (cv2_lowsun.glsl), after the clipmap whose masks it reads.
     if (cv2LowSunOn && cv2LowSunPipeline)
     {
-        vkCmdFillBuffer(cmd, cv2CdcBuf, 4, 4, 0);   // cv2CdcPad[0]: this frame's cells against the budget
+        vkCmdFillBuffer(cmd, cv2CdcBuf, 4, 8, 0);   // cv2CdcPad[0..1]: this frame's cells against the two budgets
         memoryBarrier(cmd, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
                       VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2LowSunPipeline);

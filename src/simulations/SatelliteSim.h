@@ -8989,7 +8989,7 @@ private:
     static constexpr VkDeviceSize kCv2CdcBufBytes = kCv2CdcHeadBytes + (VkDeviceSize)kCv2CdcCells * 12 + (VkDeviceSize)kCv2LowSunCells * 8;
     VkPipeline cv2LowSunPipeline = VK_NULL_HANDLE;
     bool     cv2LowSunOn = false;                 // this frame: the pass runs and the shading reads it
-    uint32_t cv2LowSunMode = 0;                   // 0 a slice of 32, 1 four (filling), 2 all (HQ photo / export)
+    uint32_t cv2LowSunMode = 0;                   // 0 a slice of 32, 1 four (filling), 2 all (HQ photo / export), 3 as 0, full cells every fourth round
     uint32_t cv2LowSunEpoch = 0, cv2LowSunSlice = 0, cv2LowSunFrames = 0;   // frames since the last epoch
     bool     cv2LowSunWas = false, cv2LowSunHqPose = false;
     float    cv2LowSunFloor = 0.03f;              // the least weight of a cell's new bake
