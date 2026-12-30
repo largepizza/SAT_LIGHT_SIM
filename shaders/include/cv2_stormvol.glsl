@@ -106,6 +106,7 @@ float cv2VolSMax(float a, float b, float k)
     return max(a, b) + h * h * k * 0.25;
 }
 
+const float kCv2VolCapR = 1.3, kCv2VolCapM = 2500.0;   // a cap under a hurricane's shield: trunk radii + m from the trunk's axis
 // The strongest cell at a point: its margin (m, as drawn), its index, how far the next one stands behind it.
 // Also the rain core, the lead-in of the cumulus round a storm (prox: 1 at the trunk, 0 one and a half trunk widths from it;
 // gCv2VolBase the base they share) and where a mid or high sheet gives way to it (give).
@@ -150,6 +151,9 @@ void cv2VolWalk(uvec2 bin, vec3 wd, vec3 dirE, float h, out float best, out uint
         bool  bB = s > 0.5;
         float m  = cv2VolMargin(bB ? sl >> 16u : sl & 0xFFFFu, bB ? uB : uA);
         if (abs(m) < 950.0) m = mix(m, cv2VolMargin(bB ? sl & 0xFFFFu : sl >> 16u, bB ? uA : uB), bB ? 1.0 - s : s);
+        // Under a hurricane's shield a cell is its trunk and its cap, a dome over it: the shield is the anvil there. The recording's own anvil
+        // is wider than its box and ended on the box's walls, straight-edged white plates round the eye (issue_20261230_143204).
+        if (c.a.w < 0.0) m = min(m, kCv2VolCapR * c.l.z + kCv2VolCapM - length(vec3(p.xy - c.l.xy, 3.0 * max(hb - 0.8 * bs.y, 0.0))));
         m = m * c.z.w - c.r2.x;
         give = max(give, smoothstep(-900.0, -200.0, m));
         if (m > best) { gCv2VolSpan = bs; gCv2VolCap = c.a.w < 0.0; gap = m - best; best = cv2VolSMax(m, best, kCv2VolUnion); idx = i; }

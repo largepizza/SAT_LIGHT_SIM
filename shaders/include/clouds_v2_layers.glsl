@@ -1574,7 +1574,8 @@ CV2Field cv2Field(CV2Pos q, float detailAmt, float fpM)
 #ifdef CV2_STORMVOL
     // (A cirrus sheet ends at a recorded storm's own ice; a hurricane's shield does not: its towers stand in it, one surface with their
     // caps. Cut away there, each tower stood in a dark hole of its own.)
-    if (CV2_STORM_V) sh *= 1.0 - col.storm * (1.0 - gCv2AnvK);
+    // (Whole from half its share on: at "Storm mass" 0.62 a quarter was still cut away, in the shape of the clipmap's cells.)
+    if (CV2_STORM_V) sh *= 1.0 - col.storm * (1.0 - smoothstep(0.0, 0.5, gCv2AnvK));
 #endif
     hfX = hfH; topX = topHh;
     if (sh > 0.0) cv2Add(f, sh, hfX, topX, 0.0);
