@@ -2070,7 +2070,7 @@ void main()
                 float hT = (f.thin > 0.5) ? (f.topH - p.h) * (1.0 - 0.5 / max(1.0 - f.hf, 0.15)) : 0.0;
                 float lL = ((CV2_FAINT_MODE == 0 && f.sigma * cv2.light.x < CV2_FAINT_OD) || CV2_RAIN_LIT(f, keyVol)) ? 0.0 : 2.0 * cv2.light.x * (1.0 - f.thin);
                 float hS  = p.h + hT + dot(up, keyDir) * lL;
-                // (Ice as before: cv2HighSelfSun already takes its layer and the clouds on the ray's falling half.)
+                // (Without stvB.w bit 2 the ice is read past the ray's falling half: cv2HighSelfSun takes its layer and that half.)
                 vec3  rlS = rel + up * hT + keyDir * lL;
                 if (f.thin > 0.5 && (int(cv2.stvB.w) & 2) == 0) rlS = cv2StvPast(rlS, hS, 0.5 * cv2.stvH.y / float(kCv2StvK - 1));
                 float tauS = -log(max(cv2StvT(rlS, hS + 0.5 * (cv2.stvH.y - cv2.stvH.x) / float(kCv2StvK - 1)), 1e-30));

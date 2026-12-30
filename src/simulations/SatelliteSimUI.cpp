@@ -11158,11 +11158,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2SkyLightThrough = settingClamp(c.value("sky_light_through", cv2SkyLightThrough), 0.0f, 1.0f);
         cv2SunFarShadow = settingClamp(c.value("low_sun_shadow", cv2SunFarShadow), 0.0f, 1.0f);
         cv2LowSunHaze = settingClamp(c.value("low_sun_haze", cv2LowSunHaze), 0.0f, 1.0f);
-        cv2LowSunKnot = settingClamp(c.value("low_sun_knot", cv2LowSunKnot), 1.0f, 16.0f);
-        cv2LowSunDeg = settingClamp(c.value("low_sun_deg", cv2LowSunDeg), 0.0f, 30.0f);
         cv2LowSunIce = settingClamp(c.value("low_sun_ice", cv2LowSunIce), 0.0f, 1.0f);
-        cv2StvAlongB[0] = settingClamp(c.value("low_sun_cell_b0", cv2StvAlongB[0]), 50.0f, 1000.0f);
-        cv2StvAlongB[1] = settingClamp(c.value("low_sun_cell_b1", cv2StvAlongB[1]), 50.0f, 1000.0f);
         cv2SkyLightDepth = settingClamp(c.value("sky_light_depth", cv2SkyLightDepth), 0.0f, 1.0f);
         cv2MsSideEscape    = settingClamp(c.value("ms_side_escape", cv2MsSideEscape), 0.0f, 0.4f);
         cv2SkyMs           = settingClamp(c.value("sky_multiple_scattering", cv2SkyMs), 0.0f, 1.0f);
@@ -12122,10 +12118,6 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"low_sun_shadow", cv2SunFarShadow},
         {"low_sun_haze", cv2LowSunHaze},
         {"low_sun_ice", cv2LowSunIce},
-        {"low_sun_deg", cv2LowSunDeg},
-        {"low_sun_knot", cv2LowSunKnot},
-        {"low_sun_cell_b0", cv2StvAlongB[0]},
-        {"low_sun_cell_b1", cv2StvAlongB[1]},
         {"storm_flank_folds", cv2StormFlankFolds},
         {"storm_ice", cv2StormIce},
         {"ms_side_escape", cv2MsSideEscape},
