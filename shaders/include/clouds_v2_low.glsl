@@ -879,7 +879,7 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
         baseAmp = -natB * min((0.75 + 0.6 * rV) * mix(mix(130.0, 300.0, strat), 450.0, wetB), 0.35 * thickM)
                 // (Not a weak cell's -- "Cumulus shreds" tears those -- nor a cloud's thin rim: it moved the outline inward, and
                 // the cover fell by 9 % on a broken deck.)
-                * mix(1.0, smoothstep(0.05, 0.3, eB), ty.look.z) * smoothstep(0.0, 0.35, e);
+                * mix(1.0, smoothstep(0.05, 0.3, eB), ty.look.z) * smoothstep(0.1, 0.5, e);
     }
 #endif
     c.m0 = m0; c.hb = hb; c.baseAmp = baseAmp; c.lobeRef = lobeRef; c.bigL = bigL; c.deep = deep; c.lobeKL = lobeKL;

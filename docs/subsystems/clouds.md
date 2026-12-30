@@ -4648,12 +4648,16 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   - Tops: `hVar` takes the cell's strength and the ~4 km cluster noise.
   - Relief: raise only (the base height is the cloud's lowest point, as the clipmap's base band assumes), carried as a NEGATIVE
     `baseAmp`: 130 m on a fresh cumulus, 300 m on a deck, 450 m under rain, none on weak cells and none on a cloud's thin
-    rim (e < 0.35), else the outline moves inward: cover -9 % on a broken deck, -10 to -20 % in fair-weather fields, x 0.15-1.35 by region
+    rim (none at e < 0.1, full at 0.5), else the outline moves inward: cover -9 % on a broken deck, -10 to -20 % in fair-weather
+    fields (ramp 0-0.35: still -4 to -8 % on a coast; 0.1-0.5: within 2 %), x 0.15-1.35 by region
     (`rV`, ~4-16 km), at most 0.35 of the cloud's depth: x 1.5 at the noise's crests, 0.5 went through closed decks. Both noises are normalised to their standard deviation (Perlin 0.06: the
     first version's nominal 170 m were 40). A deck takes the Perlin waves only: the Worley lumps hung as round pouches (mammatus).
   - Patchy water (last step of `cv2FieldLow`, `f.sigma *= exp(..)`): lognormal over 200-800 m, spread 0.8 x relief / 250 m, mean
     kept, gone by a 1 km footprint. In f.sigma, so the march, the light march, the clipmap and the shadow volumes all have it. Storms
     have none: their `baseAmp` is positive.
+  - ONE CAPTURE OF A GRAZING-SUN UNDERSIDE PROVES NOTHING ABOUT ORANGE PATCHES: with the same shaders, simulation time and settings
+    a patch of direct sunlight stood on the deck in some captures and not in others (issue_20261228_181758 shot 1; today's build 2 of
+    5, faint in a third). Cause not found. Repeat a capture several times before blaming a term or `light_len_m`.
 - **The blue-noise tile drawn over half-shadowed cloud, and shadows only near the eye (2026-10-12, user issues
   20261012_202341 / _195811; Sun 0.1-0.9 deg, light footprint 0, accumulation 0, history weight 0.02):**
     - **Clear sky returns to exactly clear (2026-12-19, issue_20261219_194209 "Odd temporal artifact on the sun grazing
