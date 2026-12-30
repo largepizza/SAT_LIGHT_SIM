@@ -96,14 +96,17 @@ CV2Storm cv2StormNone()
 // Which storms the shader draws (clouds_v2.storm_model, clouds_v2.storm_unified): the march's is specialization constant 4, so
 // its pipeline holds only the path in use (all behind the uniform: +0.6 ms of code size in views with no storm); the other
 // shaders read the uniform. 0 the old separate density functions, 1 the margin built from towers and shields (cv2StormGeom),
-// 2 the recorded storms' margin in the towers' place (cv2_stormvol.glsl), the shields as in 1.
+// 2 the recorded storms' margin in the towers' place (cv2_stormvol.glsl), the shields as in 1; 3 (the uniform: 4) the congestus
+// storms' map (clouds_v2.storm_model 2, cv2_stormmap.glsl): CV2_STORM_V holds for both, CV2_STORM_C for the map alone.
 #ifdef CV2_DUST_SPEC
 layout(constant_id = 4) const int kCv2StormSpec = 1;   // + 8: the folds of a storm's shaded flank (cloud_v2_march.comp kFaceFolds)
 #define CV2_STORM_U ((kCv2StormSpec & 7) != 0)
-#define CV2_STORM_V ((kCv2StormSpec & 7) == 2)
+#define CV2_STORM_V ((kCv2StormSpec & 7) >= 2)
+#define CV2_STORM_C ((kCv2StormSpec & 7) == 3)
 #else
 #define CV2_STORM_U (cv2.stormU.x > 0.5)
 #define CV2_STORM_V (cv2.stormU.x > 1.5)
+#define CV2_STORM_C (cv2.stormU.x > 3.5)
 #endif
 #if defined(CV2_STORMVOL_BINDING) && defined(CV2_STORM_BINDING) && !defined(SKY_LITE)
 #define CV2_STORMVOL
@@ -1003,15 +1006,16 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         // (2026-11-08: the whole plate's share, sg.deck -- x "Anvil fibres" (plK) it left 1 - 0.47 of the lobes at the user's
         // 0.47 cutting down into a ~700 m plate: a mature anvil from 30 km a holed, grey sheet.)
         c.lobeRef = mix(c.lobeRef, -sg.deck, wS);
-        wV        = wS * vol;
-        c.bigL    = max(c.bigL, wS) * (1.0 - wV);
+        // (wV: the recording's own noise in place of the field's. The congestus storms are carved by the cumulus' lobes and grain.)
+        wV        = CV2_STORM_C ? 0.0 : wS * vol;
+        c.bigL    = CV2_STORM_C ? c.bigL * (1.0 - wS * vol) : max(c.bigL, wS) * (1.0 - wV);
         // THE CUMULUS' MATERIAL (2026-11-06, the user: anvils read as another material next to the billows, meet the cumulus
         // at a seam, miss the bubbles and only scattered like cloud at density ~0.1): a storm is a thick cumulus of this
         // layer, not deep convection with its own surface. The storm gives the SHAPE (its margin: towers, lid, plate, the
         // overshoot's swell); the lobes, bubbles, billow erosion, density and lighting are the congestus type's, read
         // through the same path as every cumulus. (deep 0: the cumulus-scale shape and detail under the storm-scale lobes,
         // bigL, as on a thick cumulus; the core floor, ciHu2.y, keeps the bubbles from holing the plate.)
-        c.deep    = max(c.deep, wS);
+        c.deep    = CV2_STORM_C ? c.deep * (1.0 - wS * vol) : max(c.deep, wS);   // (the map's towers: the cumulus' own detail)
         // An anvil plate's lid is smooth-ish (spreading ice under the tropopause); its underside and edges billow.
         // Over a tower's head (sg.near) the lid is smoother still; toward the plate's outline (sg.cap) it keeps a
         // quarter fewer (an overshooting dome's smooth cap shared sg.cap until 2026-11-06, issue 20261105_201719).
@@ -1026,7 +1030,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
 #ifdef CV2_STORMVOL
         // (The recording holds the storm's own turrets: only the billows under its resolution are added, cv2VolSkinAt's.)
         float lobeA = kCv2VolLobeA * min(cv2.stormU.w, 2.0) / cv2.stormU.y;
-        if (CV2_STORM_V) c.lobeKL += lobeA * wV;
+        if (CV2_STORM_V) c.lobeKL += lobeA * wS * vol;
 #endif
         c.aBase   = mix(c.aBase, 0.3, wS);
         c.aRamp   = mix(c.aRamp, 600.0, wS);
@@ -1055,7 +1059,8 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
 #endif
         c.lobeB   = mix(c.lobeB, lobeS * (1.4 + 0.3 * cv2.storms2.x) * (1.0 + cv2.cu5.x * bubS) + cv2.cu5.x * bubS * 2.0 * cv2.cu5.y * (0.6 + 0.45 * cv2.cu5.z), wS);
 #ifdef CV2_STORMVOL
-        if (CV2_STORM_V) c.lobeB += max(2.0 * lobeA * lobeV, 0.0) * wV;   // (its noise is known already)
+        if (CV2_STORM_C)      c.lobeB += 0.8 * lobeA * wS * vol;                    // (the lobes' reach: 2 x at most ~0.4)
+        else if (CV2_STORM_V) c.lobeB += max(2.0 * lobeA * lobeV, 0.0) * wV;   // (its noise is known already)
 #endif
         c.tur    *= 1.0 - wS;
         c.bub     = mix(c.bub, bubS, wS);

@@ -193,9 +193,9 @@ struct SatelliteSim::StormVol
 bool SatelliteSim::stormVolReady() const { return stormVol_ && stormVol_->live; }
 
 // What the cloud shaders draw storms with (specialization constant 4, cv2.stormU.x): 0 the old density functions, 1 the
-// margin of towers and shields, 2 the recorded storms.
+// margin of towers and shields, 2 the recorded storms, 3 the congestus storms' map (storm_model 2).
 // (Lite and a phone draw their storms from the towers themselves, phone_storms.glsl; the pipelines keep the desktop's choice.)
-uint32_t SatelliteSim::stormModelNow() const { return std::min(stormSpecWanted(), phoneSet() ? 1u : 2u); }
+uint32_t SatelliteSim::stormModelNow() const { return std::min(stormSpecWanted(), phoneSet() ? 1u : 3u); }
 // The cloud pipelines' specialization constant 4: the storm model, + 8 with the folds of a storm's shaded flank, + 16 with the
 // recorded storms' old ice as a sheet (the other shaders: cv2.stormU.x 3 instead of 2).
 bool SatelliteSim::stormIceNow() const { return cv2StormIce > 0.5f && stormModelNow() == 2u; }
@@ -206,23 +206,24 @@ uint32_t SatelliteSim::cloudSpecWanted() const
 uint32_t SatelliteSim::stormSpecWanted() const
 {
     if (cv2StormUnified <= 0.5f) return 0u;
+    if (stormModel > 1.5f && stormObjects && stormMapReady()) return 3u;
     return stormModel > 0.5f && stormObjects && stormVolReady() ? 2u : 1u;
 }
 // The storms' own cumulus and trunk (km): the sliders were set for the old towers ("Tower radius" 20 km, a 12-km cumulus shelf
 // 31 km wide); a recorded storm brings its trunk, and only a field of growing towers leads up to it.
 float SatelliteSim::stormTowerRadiusKm() const
 {
-    return stormModelNow() == 2u ? 6.0f : std::clamp(cv2CbRadiusKm, 1.0f, 20.0f);
+    return stormModelNow() >= 2u ? 6.0f : std::clamp(cv2CbRadiusKm, 1.0f, 20.0f);
 }
 float SatelliteSim::stormCumulusReachKm() const
 {
     const float r = std::clamp(cv2CbCumulusReachKm, 0.0f, 60.0f);
-    return stormModelNow() == 2u ? std::min(r, 12.0f) : r;
+    return stormModelNow() >= 2u ? std::min(r, 12.0f) : r;
 }
 float SatelliteSim::stormCumulusTopKm() const
 {
     const float h = std::clamp(cv2CbCumulusTopKm, 2.0f, 12.0f);
-    return stormModelNow() == 2u ? std::min(h, 4.5f) : h;
+    return stormModelNow() >= 2u ? std::min(h, 4.5f) : h;
 }
 
 void SatelliteSim::createStormVol(VulkanContext &ctx)
@@ -417,6 +418,7 @@ void SatelliteSim::destroyStormVol(VkDevice dev)
 
 VkDescriptorImageInfo SatelliteSim::stormVolInfo(int which) const
 {
+    if (stormSpecWanted() == 3u) return stormMapInfo(which);
     const StormVol &V = *stormVol_;
     return {V.samp, which == 0 ? V.viewM : V.viewV, VK_IMAGE_LAYOUT_GENERAL};
 }
@@ -775,6 +777,7 @@ nlohmann::json SatelliteSim::stormVolJson() const
     nlohmann::json j;
     j["model"] = stormModelNow();
     j["ready"] = stormVolReady();
+    j["map"] = stormMapJson();
     if (!stormVolReady()) return j;
     const StormVol &V = *stormVol_;
     j["recordings"] = V.recs.size();

@@ -1545,7 +1545,8 @@ std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::s
     cv2LastSpv[0] = marchSpv; cv2LastSpv[1] = resolveSpv; cv2LastSpv[2] = lightningSpv; cv2LastSpv[3] = compositeSpv; cv2LastSpv[4] = cdcSpv;
     cv2LastSpv[5] = farSpv;
     vkDeviceWaitIdle(ctx.device);
-    std::string err;
+    std::string err = reloadStormMapShader(ctx, "shaders/cloud_v2_stormmap.comp.spv");
+    writeStormVolDescriptors(ctx);   // (the recordings' atlases or the storm map: storm_model may be what changed)
     auto swap = [&](VkPipeline &p, const char *spv, VkPipelineLayout layout, const uint32_t *wg) {
         try
         {
@@ -1839,6 +1840,7 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     if (cv2BlueNoiseMem) vmaFreeMem(device, cv2BlueNoiseMem, nullptr);
     cv2BlueNoiseBuf = VK_NULL_HANDLE; cv2BlueNoiseMem = VK_NULL_HANDLE;
     destroyStormVol(device);
+    destroyStormMap(device);
     destroyStormBuffer(device);
     if (cv2MarchPipeLayout) vkDestroyPipelineLayout(device, cv2MarchPipeLayout, nullptr);
     if (cv2ResolvePipeLayout) vkDestroyPipelineLayout(device, cv2ResolvePipeLayout, nullptr);
@@ -2825,7 +2827,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
     // eyewall from 160 km, storm B at midday from 30 km). +200 m of margin.
     hi = std::max(hi, cv2Types[4].alt.x + (cv2Types[4].alt.y - cv2Types[4].alt.x) * 1.35f - 250.0f
                           + std::clamp(cv2CbOvershootKm, 0.0f, 3.0f) * 1000.0f + 600.0f + 200.0f
-                          + (stormModelNow() == 2u ? 1400.0f : 0.0f));   // (a recorded storm's own overshoot, cv2StormGeom)
+                          + (stormModelNow() >= 2u ? 1400.0f : 0.0f));   // (a recorded storm's own overshoot, cv2StormGeom)
     // Rain falls to the ground: with it on, the shell reaches sea level.
     // Fog and dust (cv2FogDust); knockout bit 2048 (the old "fog layer" bit, which the Low / Planetarium /
     // Potato presets set) switches them off.
@@ -3078,7 +3080,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             // Storms through the cumulus field (clouds_v2.storm_unified and its shape) change the field the cells hold.
             {
                 static float stormUKeyUsed = -1.0f;
-                const float stormUKey = (float)(stormModelNow() + (stormIceNow() ? 1u : 0u)) * 1.37f + cv2StormUnifiedScaleM * 3.1f
+                const float stormUKey = (stormModelNow() == 3u ? 4.0f : (float)(stormModelNow() + (stormIceNow() ? 1u : 0u))) * 1.37f + cv2StormUnifiedScaleM * 3.1f
                                       + cv2StormUnifiedRampM * 17.3f + cv2StormUnifiedLobes * 1013.0f
                                       + stormMoat * 7.7f + stormMoatWidthKm * 51.1f + stormMoatFeather * 97.3f + stormMoatFrequency * 211.9f
                                       + stormTowerHeight * 401.7f + stormFullness * 811.3f + stormOverhang * 1601.9f + stormPuffiness * 3203.3f;
@@ -3775,7 +3777,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         p.oro1 = glm::vec4(std::clamp(cv2OroMoist, 0.0f, 1.0f), dryK, (float)std::fmod(days * 2.1, 6.2832), (float)std::fmod(days * 1.7, 6.2832));
     }
     // Storms through the cumulus field (cv2StormGeom / cv2FieldLow, clouds_v2.glsl).
-    p.stormU = glm::vec4((float)(stormModelNow() + (stormIceNow() ? 1u : 0u)), std::max(cv2StormUnifiedScaleM, 200.0f),
+    p.stormU = glm::vec4(stormModelNow() == 3u ? 4.0f : (float)(stormModelNow() + (stormIceNow() ? 1u : 0u)), std::max(cv2StormUnifiedScaleM, 200.0f),
                          std::max(cv2StormUnifiedRampM, 20.0f), std::max(cv2StormUnifiedLobes, 0.0f));
     p.cu3 = glm::vec4(std::clamp(cv2CuTurrets, 0.0f, 2.0f), std::clamp(cv2CuTurretStretch, 0.0f, 0.8f),
                       std::clamp(cv2CuTurretLean, 0.0f, 6.0f), std::clamp(cv2CuTurretSkew, 0.0f, 3.0f));
@@ -4812,6 +4814,8 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     VkDescriptorSet marchSetCur = (cv2HistParity == 0u) ? cv2MarchDescSet : cv2MarchDescSetAlt;
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2MarchPipeLayout, 0, 1, &marchSetCur, 0, nullptr);
     vkCmdPushConstants(cmd, cv2MarchPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
+    recordStormMap(cmd);   // the congestus storms (storm_model 2), before anything reads them
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2MarchPipeLayout, 0, 1, &marchSetCur, 0, nullptr);
     // The Sun / sky colour table (bakeSunLut above). The march, below, samples it.
     if (sunLutStale)
         bakeSunLut();

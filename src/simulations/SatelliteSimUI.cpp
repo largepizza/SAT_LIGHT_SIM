@@ -748,6 +748,7 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     // exposure's start turns the viewfinder on, the window may turn it off again, and the render's hold reads it.
     if (ctx_) photoScenePoll(*ctx_);
     // clouds_v2.storm_unified / storm_model / storm_flank_folds / storm_ice are a specialization constant of the cloud pipelines: rebuild them when it changes.
+    if (ctx_ && cv2ResolvePipeline && stormModel > 1.5f && !stormMap_ && !phoneSet()) createStormMap(*ctx_);
     if (ctx_ && cv2ResolvePipeline && cloudSpecWanted() != cv2StormSpecBuilt)
     {
         std::string st;
@@ -8105,6 +8106,9 @@ void SatelliteSim::buildSettingsWeatherTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldStormFullness), &stormFullness, 0.0f, 1.0f, 0.05f, "%.2f", 572},
         {tx(Txt::SldStormOverhang), &stormOverhang, 0.0f, 1.0f, 0.05f, "%.2f", 573},
         {tx(Txt::SldStormPuffiness), &stormPuffiness, 0.0f, 2.0f, 0.05f, "%.2f", 574},
+        {tx(Txt::SldStormTurretPace), &stormTurretPace, 0.1f, 5.0f, 0.1f, "%.1f", 662},     // (storm_model 2)
+        {tx(Txt::SldStormTurretSize), &stormTurretSize, 0.5f, 2.0f, 0.05f, "%.2f", 663},
+        {tx(Txt::SldStormMapRegions), &stormMapRegions, 0.0f, 2.0f, 0.05f, "%.2f", 664},
         // 2026-11-12 (storms, issue_20261112_220642): the cumulus-scale lobes on deep convection. Slot 622.
         {tx(Txt::SldStormBillowLobes), &stormBillowLobes, 0.0f, 4.0f, 0.05f, "%.2f", 622},
         {tx(Txt::SldStormComplexesX), &stormComplexes, 0.0f, 10.0f, 0.05f, "%.2f", 325},
@@ -11042,7 +11046,11 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2CdcMotionLowEpoch = c.value("cdc_motion_low_epoch", cv2CdcMotionLowEpoch);
         cv2CdcMotionLowMaxM = c.value("cdc_motion_low_max_m", cv2CdcMotionLowMaxM);
         cv2StormUnified = c.value("storm_unified", cv2StormUnified);
-        stormModel = c.value("storm_model", stormModel) > 0.5f ? 1.0f : 0.0f;
+        stormModel = std::round(settingClamp(c.value("storm_model", stormModel), 0.0f, 2.0f));
+        stormTurretPace = settingClamp(c.value("storm_turret_pace", stormTurretPace), 0.1f, 5.0f);
+        stormTurretSize = settingClamp(c.value("storm_turret_size", stormTurretSize), 0.5f, 2.0f);
+        stormMapRegions = settingClamp(c.value("storm_map_regions", stormMapRegions), 0.0f, 2.0f);
+        stormMapRows = settingClamp(c.value("storm_map_rows", stormMapRows), 0.0f, 64.0f);
         cv2StormUnifiedScaleM = settingClamp(c.value("storm_unified_scale_m", cv2StormUnifiedScaleM), 200.0f, 50000.0f);
         cv2StormUnifiedRampM = settingClamp(c.value("storm_unified_ramp_m", cv2StormUnifiedRampM), 20.0f, 5000.0f);
         cv2StormUnifiedLobes = settingClamp(c.value("storm_unified_lobes", cv2StormUnifiedLobes), 0.0f, 4.0f);
@@ -12001,6 +12009,10 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"cdc_motion_low_max_m", cv2CdcMotionLowMaxM},
         {"storm_unified", cv2StormUnified},
         {"storm_model", stormModel},
+        {"storm_turret_pace", stormTurretPace},
+        {"storm_turret_size", stormTurretSize},
+        {"storm_map_regions", stormMapRegions},
+        {"storm_map_rows", stormMapRows},
         {"storm_unified_scale_m", cv2StormUnifiedScaleM},
         {"storm_unified_ramp_m", cv2StormUnifiedRampM},
         {"storm_unified_lobes", cv2StormUnifiedLobes},

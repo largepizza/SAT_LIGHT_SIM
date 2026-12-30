@@ -918,6 +918,10 @@ void SatelliteSim::updateStorms()
         if (cellsOn)
             stormShields.erase(std::remove_if(stormShields.begin(), stormShields.end(), [](const wx::Shield &s) {
                 return s.kind != wx::StormKind::Tropical && !wx::isLineSystem(s.kind); }), stormShields.end());
+        // (The congestus storms have no anvil: a hurricane's overcast alone.)
+        else if (stormModelNow() == 3u)
+            stormShields.erase(std::remove_if(stormShields.begin(), stormShields.end(), [](const wx::Shield &s) {
+                return s.kind != wx::StormKind::Tropical; }), stormShields.end());
         const uint32_t nS = (uint32_t)std::min<size_t>(stormShields.size(), kShieldMax);
         auto *sdst = reinterpret_cast<GpuStormShield *>(static_cast<char *>(stormMapped) + kShieldsOffset);
         stormGpuShields.resize(nS);

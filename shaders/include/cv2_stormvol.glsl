@@ -32,7 +32,7 @@ const float kCv2VolUnion = 900.0;                        // neighbouring cells j
 #ifdef CV2_DUST_SPEC
 #define CV2_STORM_ICE ((kCv2StormSpec & 16) != 0)
 #else
-#define CV2_STORM_ICE (cv2.stormU.x > 2.5)
+#define CV2_STORM_ICE (cv2.stormU.x > 2.5 && cv2.stormU.x < 3.5)
 #endif
 
 // The light pass alone may take cheaper reads: its samples stand for hundreds of metres of shadow.
@@ -97,6 +97,8 @@ vec3 cv2VolPoint(CV2Cell c, vec3 wd, float hn)
     return vec3(dot(dh, c.e.xyz) * abs(c.e.w), dot(dh, eY) * c.e.w, c.z.x + hn * c.z.y);
 }
 vec3 cv2VolU(vec3 p, vec4 a, vec2 az) { return vec3((p.xy - a.xy) * a.z + 0.5, (p.z - az.x) * az.y); }
+
+#include "cv2_stormmap.glsl"
 
 float cv2VolSMax(float a, float b, float k)
 {
@@ -169,6 +171,14 @@ struct CV2VolSkin {
 CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float gap, float detailAmt, float fpM)
 {
     CV2VolSkin k;
+    if (CV2_STORM_C) {
+        // (storm_model 2: a cumulus tower, its lobes and its grain the cumulus' own, read by cv2FieldLow.)
+        gCv2BaseLow = gCv2VolSpan.x;
+        k.top  = gCv2VolSpan.x + gCv2VolSpan.y;
+        k.hf   = clamp((h - gCv2VolSpan.x) / max(gCv2VolSpan.y, 300.0), 0.0, 1.0);
+        k.over = 0.0; k.thin = 0.0; k.lobe = 0.0; k.det = 0.45; k.fade = 1.0; k.cut = 1e9; k.rim = 0.0;
+        return k;
+    }
     CV2Cell c  = cv2Cells[idx];
     vec2  bs   = gCv2VolSpan;                                         // (cv2VolSpan of this cell here: cv2VolWalk's)
     vec3  p    = cv2VolPoint(c, wd, (h - bs.x) / bs.y);
