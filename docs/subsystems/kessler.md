@@ -98,10 +98,56 @@ other agents). After the change the fingerprint above is also what Potato shows 
   one period from the scenario's whole seconds, exact at any date; CPU mirror in `orbitElemsOf`, which therefore
   depends on the current sim time for roster satellites), never manoeuvre (engine: passive), and drag sets their
   end (re-entry). The first cut made each dead satellite a pool record: the pool passed 2M records by day 120.
-  **A dead formation member drifts out of its ring** (round 2): no station keeping, so along-track by 0.5 k tau^2
-  (k = +-1..3 x 2^-47 turns/s^2 from the index: ~1-4 km after a day, ~100-400 km after ten), taken mod one turn in
-  exact integer arithmetic (`formationDrift` in sat_orbit.comp with `umulExtended`, `kessler::formationDriftTurns`
-  on the CPU, also in `World::stateOf`; GPU vs CPU ~1 m).
+  A dead one leaves its slot and sinks, whatever its constellation: "Clusters" below (`kessler::RosterLaw`).
+- **Clusters: drift, dissolution, cascades, crossings (2026-12-30, issue_20261229_212049 "How do these starminds get
+  isolated? ... two clusters that intersect each other").** A Starmind cluster is a ring of 10 within 1.5 km (3 km across).
+  The rules, each with its source or marked *assumed*:
+  - **Drift** (`RosterLaw`, 16 B a satellite, a closed form of time: `rosterDriftAt`, GPU `sat_orbit.comp rosterLaw`,
+    five words after the roster's born / gone words, `kLawWord0`). Dead, a satellite moves along its track by `kick` x tau
+    (its semi-major axis is off by a normal error of 3 m, *assumed*: the width of a kept slot; plus the push of what hit
+    it, -(m/M) v^2/(2V) for a grid hit) and by drag (Cd 2.2, mass and area of its type, a tumbling area factor 0.75-1.25
+    *assumed*, one exponential atmosphere at its height, the storm's thicker air as extra drag seconds, `stormDragS`). It
+    runs ahead of its slot, sinks (h falls by -H ln(1 - s/T)) and its plane turns with the lower orbit's J2 rate. Against
+    a Cowell integration (J2 + drag, 20 members, shells 575 / 720 / 985 km, days 1 / 10 / 60): 180 of 180 within 10 %, all
+    but one time under 1.2 %. Median way from the slot after 1 / 10 / 60 days: 90 / 3,800 / 110,900 km at 575 km, 15 / 600 /
+    15,000 at 720, 1.1 / 56 / 1,460 at 985: a low cluster's dead leave within hours, a high one's within weeks. The
+    shader (two-float sums) agrees with the CPU's doubles to 10 m (p99) at day 120; within `nearRadiusM` the CPU's place
+    is drawn.
+  - **The operator** (`World::clusterOps`, once a day; *assumed*, no operator has published its rules). For the storm phase
+    (`stormBlindS`, 3 days) nobody dodges or keeps station. After it a cluster that lost members but has more than half
+    working closes ranks once (evenly round the ring again); with half or fewer, or from 0.1 expected fragment hits a
+    year per member, it spreads to twice its radius once. A move takes half a day. Working members of one cluster never
+    collide with each other: they all fall together.
+  - **Contacts** (`scheduleContacts`, EV_BUMP, origin engine): a dead member on its way out can touch its own mates; the
+    law says when, each is pushed by up to 0.3 m/s and dies with p 1/2. They wait in `contacts` (journaled, in snapshots).
+  - **Impact cascades** (`cascadeHits`): a catastrophic breakup's own fragments (1 cm to 1 m; both sides' streams) are
+    flown for 15 min at the mates within 12 km, in BOTH clusters. A hit disables; one of 40 J/g or more breaks the mate up,
+    whose fragments fly in turn, until nothing more is hit. Mates disabled per breakup, against a brute-force run of every
+    fragment: 5.30 / 5.35 at 0.3 km/s, 3.68 / 3.70 at 1.3, 2.12 / 2.03 at 14.8. (It was a flat 60 % of the ring.)
+  - **Two clusters crossing** (`sampleCrossings`, `crossing`): the cube test put a pair together anywhere in a 20-km cube.
+    Two orbits in different planes meet only at the two nodes, and only when their radii there agree within the two bodies'
+    size; the chance per passage is 2 sqrt(rr^2 - dR^2) / (cos(alpha/2) 2 pi R). Drawn for every dead member against all
+    others; the pair is one that passes there together, moved along its track by the least that makes it exact (`trim`,
+    median 22 km, 90 % under 630; drifted loners up to a third of a turn). The event has the time and the place of the
+    real meeting (miss under 26 m between centres, median 12). `directPairs` adds every further pair of the two rings that
+    touches in the same passage. That is rare (one in the ~5,000 cluster pairs of 60 days): 97 % of the pairs have a loner by then, and the
+    rings of counter-rotating planes seldom line up. The hits that follow in a pair of clusters come from the fragments.
+  - **Order and replay.** `World::stepEvents` is the one way a step's engine events enter the world: crossings solved, all
+    applied in time order, what follows from them (`kEvChain`: mates hit, further pairs; contacts) between them at its own
+    time. Followers are never stored: the pack holds the (a, b) of the first hits only, and sampling, the pack's replay, a
+    rollback's re-run and applying one by one give the same bits (`World::derived`, `keyOf`). A replay loop must call
+    `stepBegin` and then `stepEvents` in EVERY step, also one without events.
+  - **What it did to the history** (synthetic roster, day 0 = the arrival): dead 5.2 % at day 45 (13.8 % before), 10 % of the
+    Starminds destroyed at day 88.5 (42.8), 50 % at day 113 (80.0). The scripted chain of bumps and the flat 60 % had killed
+    several times what the fragments do. By day 60 half the clusters are whole, 45 % damaged, 4 % dissolving; by day 100
+    6 / 44 / 48 % and 2 % gone. SSO against SSO stays the largest family of cluster collisions.
+  - **Drawn.** The projectile of a crossing is there itself, with whoever still flies with it: `kesslerTrimAt` glides the
+    cluster of the event's b (b alone once it is adrift) to its trim over 3 to 24 h before the impact and back after it, a
+    pure function of time and log (`kesslerTrimTick` keeps the crossings of the 50 h round the shown time). No stand-in is
+    drawn then (`KCollVis::real`). Mates hit show a flash, a sunlit puff and the "Debris hit ..." toast at their own times
+    within 100 km, or anywhere for the selected or followed satellite's cluster. The selection's panel says "Cluster damaged:
+    7 of 10 working" and "Flying with 8 mates" / "Drifted out of its cluster 12 days ago" (12 km along the track).
+    Harness: `kessler crossings`, `kessler state` -> `clusters`, `collisions_near` -> `real_projectile`, `miss_m`.
 - **Only what can be seen is a record (round 2, the user: "optimise for what is visible").** Pool records are the
   LARGE pieces, Lc >= 1 m (`WorldSettings::LcRecord`), weight 1 (beyond `maxRecordsPerEvent` 96, tapering as the
   750k pool fills, each stands for several); the largest is 0.15 x the larger object's bounding diameter (<= 25 m:
@@ -126,10 +172,9 @@ other agents). After the change the fingerprint above is also what Potato shows 
 - **Breakups: NASA Standard Breakup Model** (`breakupCollision` / `breakupExplosion`, `BreakupSizes`):
   catastrophic above 40 J/g, N(>Lc) = 0.1 M^0.75 Lc^-1.71 (explosion 6 Lc^-1.6), Lc >= 10 cm, bimodal A/m,
   lognormal dv. A hit that changes nothing visible (no large piece, a surviving projectile, no kill) is not
-  recorded. A catastrophic breakup of a formation member damages each cluster neighbour (p 0.6, `damageCluster`:
-  the cloud sweeps the ring within minutes, slowly, so they die and tumble) - the engine's own breakups only; a
-  player's is flown (`blastChain`, "A player breakup's debris hits its neighbours"). A cratering hit kills a satellite
-  with p 1/2.
+  recorded. A catastrophic breakup's fragments are flown at the clusters it happens in ("Clusters" above), a player's at
+  everything around it (`blastChain`, "A player breakup's debris hits its neighbours"). A cratering hit kills a
+  satellite with p 1/2.
 - **Collisions keep momentum, as two streams, exactly (2026-10-30, issue 20261029_213225; 2026-11-03,
   issue_20261030_180204, kCacheVersion 20; the shipped prebake is still version 18 until it is rebuilt, so the cascade is
   sampled live meanwhile):** a catastrophic pair collision's fragment keeps a share beta = 1 - 0.8 u^1.5 (u hashed per
@@ -163,9 +208,9 @@ other agents). After the change the fingerprint above is also what Potato shows 
   `standin_to_target_m`, target_range_m), `collision_flash`.
   - **Impact timing (2026-11-03, issue_20261030_180204):** the roster's dead / end words are whole seconds, so a target
     hit at te = 2702.14 s was drawn dead (its tumble swung the arrays into the Sun: a white "torn" shape) from 2702.0 s,
-    then gone, and so were the ring neighbours the breakup kills: "they turn into debris before the collision".
-    `kesslerRosterHold` keeps every roster satellite a collision drawn up close kills (its two bodies, and any satellite
-    whose dead or end word is that second within 200 km of the impact) at the words it had until the continuous time
+    then gone: "they turn into debris before the collision".
+    `kesslerRosterHold` keeps the two bodies of a collision drawn up close (every mate its fragments reach has an event of
+    its own) at the words they had until the continuous time
     reaches te, then puts the real words back (never over a word the worker rewrote). Pool pieces are gated by their
     event's time since 2026-10-30 (`kesslerShowGen`). Frame by frame on the report: the target drawn whole at te-0.141
     / -0.050 / -0.010 s (it was dead from te-0.142 s), 4 satellites held, the 11 new records appear at te.
@@ -178,9 +223,8 @@ other agents). After the change the fingerprint above is also what Potato shows 
     deadOp, from `orbitElemsOf` via `satDeadAttitude`), GPU `sat_orbit.comp` (deadAng / deadBack on F0-F3, so the
     occlusion job follows); pool records' forced tumble keeps the free frame. Before, the root's frame was replaced by
     the free tumble frame the instant the word flipped: 60-180 deg in one frame, -13.4 to -20.2 mag on the report.
-    `kesslerRosterHold` holds a satellite the impact only KILLS (dead word that second, end word not: the formation
-    mates `damageCluster` hits at ev.t, up to ~3 km away in a 1.5 km ring) at ceil(te + dist / 300 m/s) (at most
-    +10 s; the pair at dist 0: the next second) and keeps it held until 30 s past that (KRosterHold::tRel), so the tumble
+    `kesslerRosterHold` holds a satellite the impact only KILLS (dead word that second, end word not) at the next
+    whole second and keeps it held until 30 s past that (KRosterHold::tRel), so the tumble
     starts at 0 from a whole second on both sides. A satellite only ended (destroyed) is released at te, as before.
     Reverse play into an impact from past the release re-holds the mates at te: they step back to their law's pose by
     the tumble they had built in under a second (< ~10 deg). `refreshDeadLabels` (each frame) rewrites the followed
@@ -557,7 +601,7 @@ other agents). After the change the fingerprint above is also what Potato shows 
     setting the time back before the breakup afterwards still undoes it. Harness `kessler breakup` leaves the clock.
   - **A player breakup's debris hits its neighbours** (`World::blastChain`, 2026-12-29, issue_20261221_194700). The
     engine samples encounters once per 6 h, so the minutes in which a fresh cloud crosses the satellites around it were
-    never tested: a formation got `damageCluster`'s flat 0.6 whatever the distance (dead and tumbling, no debris),
+    never tested: a formation got a flat 0.6 whatever the distance (dead and tumbling, no debris),
     and nothing outside it was touched. A player's explosion / ASAT strike / catastrophic collision now flies its
     debris against every satellite within `blastReachM` (100 km) for `blastDurS` (30 min), inside its own `apply()`.
     - Small fragments (`blastLcMin` 1 cm .. 1 m; ~12,900 for a 3-t Starmind) as 192 expanding shells, one size and

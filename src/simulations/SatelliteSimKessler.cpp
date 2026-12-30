@@ -6424,7 +6424,7 @@ void SatelliteSim::kesslerTrimTick(double t)
     }
     const double tEnd = t + 26.0 * 3600.0;
     if (kEvents.src)
-        for (const size_t end = std::min(kEvents.size(), kTrimScan + 60000); kTrimScan < end; ++kTrimScan)
+        for (const size_t end = std::min(kEvents.size(), kTrimScan + 300000); kTrimScan < end; ++kTrimScan)
         {
             if (!kEvents.src->spilled(kTrimScan)) // (a crossing is kept whole)
                 continue;

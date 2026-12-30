@@ -1299,7 +1299,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
             for (uint k = 0u; k < ne; ++k) {
                 if (nearSat[k] == i) {
                     vec3 dv = nearRel[k].xyz - relPos;
-                    if (dot(dv, dv) < 400.0) relPos = nearRel[k].xyz;
+                    if (dot(dv, dv) < (isPool ? 400.0 : 10000.0)) relPos = nearRel[k].xyz;
                     break;
                 }
             }
