@@ -2178,6 +2178,13 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   ~58 % direct light) is unchanged.
   Still a colour x a brightness: the moonlit night sky (`skyNgt`), the ground bounce, the beams' ambient, fog and dust, the far
   layer (cv2_far_lit.glsl), the sea's and the mirrors' clouds (cloud_v2_searefl.comp, cloud_refl.comp).
+- **A trace of cloud and this term (2026-12-29, issue_20261228_181758):** it divides by the ray's opacity wAcc = 1 - T, which is
+  EXACTLY 0 where every kept sample is under ~6e-8 of optical depth a step (the outline of the high ice's regime, where the veil goes
+  to 0 with it). The ray was NaN, `cv2Sanitize` in the resolve reads NaN as clear sky, and the fog / dust / haze composited on the
+  same ray went with it: thin blue lines in any hazy sky, also at noon. `thruK` is 0 at wAcc <= 1e-4. A new division by wAcc or
+  T differences needs that limit. The other ones in the march have it (the unmarched fill, the air split, the fog's place, the
+  profile). To look for more: a `shade` variant writing `any(isnan(outRgb))` as the colour with T = 0, shown by `debugview cloudrad`
+  (stars, satellites and lamps draw over it). The thin dark outline round low clouds at dusk is NOT this.
 - **How deep the cloud is behind the point where the march stops (2026-12-29, issue_20261228_181758 reopened, c14;
   cloud_v2_march.comp `kSkyDepthN` / `cv2CdcMeanPick`, setting `clouds_v2.sky_light_depth` 1, slot 637, UBO `cv2.optics.w`; 0 = the
   guess).** g(tau) above hangs on the ray's whole depth, and the march stops at 1 % transmittance (tau 4.6). One look 1.25 km ahead
