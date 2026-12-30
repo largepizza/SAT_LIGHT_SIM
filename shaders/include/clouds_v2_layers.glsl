@@ -95,6 +95,7 @@ float cv2MidSigma(CV2Pos q, float fpM, out float hfMid, out float topMid, out fl
     }
     // (Old storms of the congestus kind leave shelves and patches at mid level too: cv2OutflowAt.)
     float outF   = CV2_STORM_M ? cv2OutflowAt(cv2Drift(q.dirE)) : 0.0;
+    float covS   = covM;
     covM         = max(covM, 0.5 * outF);
     float regime = smoothstep(0.5 - cv2.mid2.w, 0.68 - cv2.mid2.w, clA + 0.15 * (covM - 0.5) + 0.03 * outF) * cv2.misc.w * smoothstep(0.0, 0.35, covM)
                  * mix(1.0, 0.55, cv2.flow.y * smoothstep(0.75, 1.0, cov));
@@ -182,7 +183,9 @@ float cv2MidSigma(CV2Pos q, float fpM, out float hfMid, out float topMid, out fl
     if (uMid >= 0.0)
         haze = mix(haze, 0.55 * smoothstep(0.88 - regime, 1.12 - regime, uMid), cv2.morph.x);
     ac          = mix(ac, haze, smoothstep(400.0, 3000.0, fpM));
-    float as_   = clamp(regime * 1.3, 0.0, 1.0) * mix(0.7, 1.0, sh.a);
+    // (outF adds no veil: the sheet keeps the regime without it.)
+    float rgS   = smoothstep(0.5 - cv2.mid2.w, 0.68 - cv2.mid2.w, clA + 0.15 * (covS - 0.5)) * cv2.misc.w * smoothstep(0.0, 0.35, covS);
+    float as_   = clamp(min(regime, rgS) * 1.3, 0.0, 1.0) * mix(0.7, 1.0, sh.a);
     strat      *= 1.0 - lensC;
     hfMid       = clamp(mix(zm, 0.5 + 0.5 * lensV, lensC), 0.0, 1.0);
     topMid      = mix(tW, base + 0.5 * thick + lensH, lensC);
@@ -437,11 +440,14 @@ float cv2HighSigma(CV2Pos q, float fpM, out float hfH, out float topH)
                  + (cl.a - 0.5) * 0.2;
     // (Round old storms of the congestus kind the layer's own tufts thicken: cv2OutflowAt. Not in a hurricane, whose ice is its own.)
     float outF   = CV2_STORM_M ? cv2OutflowAt(wd) * (1.0 - smoothstep(0.0, 0.2, aS)) : 0.0;
-    float regime = smoothstep(0.51 - widen, 0.57 - widen, 0.5 + rgN + 0.12 * (1.0 - 0.5 * cv2.flow.y) * (sys - 0.45) + 0.06 * outF)
-                 * min(cv2.high.x, 1.0);
+    // (The veil, cs below, keeps the regime without them: thickened at a storm's edge it lay white over the sea.)
+    float rgS    = 0.5 + rgN + 0.12 * (1.0 - 0.5 * cv2.flow.y) * (sys - 0.45);
+    float regime = smoothstep(0.51 - widen, 0.57 - widen, rgS + 0.06 * outF) * min(cv2.high.x, 1.0);
+    rgS          = smoothstep(0.51 - widen, 0.57 - widen, rgS) * min(cv2.high.x, 1.0);
     // (The outline warped by the regime's noise and the cluster Perlin: ragged, never a disc.)
     if (aS > 0.0) aS = cv2.column.y * cv2CdoShare(wF, 0.35 * rgN + 1.5 * (cl.a - 0.5), true);
     regime = max(regime, aS);
+    rgS    = max(rgS, aS);
     if (regime <= 0.0) return 0.0;
     // (The sheet's underside and top lumpy, from the shape volume at twice its period.)
     // (flowmaps, 2026-11-10, issue_20261105_232743 shot 1 "repetitive ... size is not a factor": the lumps' period follows
@@ -530,7 +536,7 @@ float cv2HighSigma(CV2Pos q, float fpM, out float hfH, out float topH)
     // comma of uncinus); lower in the layer the same core, lagged downwind by the fall-streak shear, is its tail.
     float head = smoothstep(0.75, 1.0, fb.y) * smoothstep(0.9, 1.8, fb.z);
     ci += el * head * mix(0.6, 2.4, smoothstep(0.3, 0.85, z)) * mix(0.6, 1.0, fb.x) * cv2.ciHu.y;   // ("Cirrus hooks")
-    float cs   = regime * mix(0.6, 1.0, clamp(fb.z * 0.25 + 0.5, 0.0, 1.0)) * mix(0.6, 1.0, bundle)
+    float cs   = rgS * mix(0.6, 1.0, clamp(fb.z * 0.25 + 0.5, 0.0, 1.0)) * mix(0.6, 1.0, bundle)
                * mix(0.75, 1.1, fb.x);                    // (the veil fibrous too, faintly)
     float cu   = clamp((fb.w - mix(0.75, 0.55, regime)) * 5.0, 0.0, 1.0);
     // Fibres and cloudlets far below a pixel become the haze of their coverage (as the low cells
@@ -558,7 +564,7 @@ float cv2HighSigma(CV2Pos q, float fpM, out float hfH, out float topH)
     topH = zb + thick;
     float aK = smoothstep(0.15, 0.85, aS);   // (the ice thickens toward the core over most of the share: a softer outline)
     gCv2AnvK = aK;
-    return d * mix(mix(mix(0.0008, 0.0003, strat), 0.0016, ccK) * cv2.high2.x * (1.0 + 1.5 * outF * (1.0 - nearK)), 0.012, aK) * mix(1.0, 0.6, far);
+    return d * mix(mix(mix(0.0008, 0.0003, strat), 0.0016, ccK) * cv2.high2.x * (1.0 + 1.5 * outF * (1.0 - nearK) * (1.0 - strat)), 0.012, aK) * mix(1.0, 0.6, far);
 }
 
 // The high layer's regime (0..1) in a direction of the Earth: cv2HighSigma's own, without its fine edge (one octave of its noise,
