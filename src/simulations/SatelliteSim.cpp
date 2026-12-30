@@ -3516,6 +3516,10 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         cp.nightKeyENU = snLightK > 0.0f ? nightKeyLightENU() : glm::vec4(0.0f); // the Moon + the supernova (w 0 = the Moon)
         launchFillPadParams(cp, obsDir); // the launch pads on the ground (SatelliteSimLaunches.cpp)
         weatherFillSeaParams(cp, obsDir); // tropical cyclones' winds on the sea (SatelliteSimWeather.cpp)
+        updateSeaGlitter(ctx); // the satellites' glitter on water (SatelliteSimWaterPoints.cpp; sea_glitter.glsl)
+        cp.seaCycB[0].z = seaGlitter_.z;
+        cp.seaCycB[1].z = seaGlitter_.x;
+        cp.seaCycB[1].w = seaGlitter_.y;
         cp.surgeInfo.z = oceanSunGlitter; // the Sun's sea glitter gain (surgeInfo.z was unused; sat_sky.frag)
         cp.surgeInfo.w = sunAngRTrue * std::clamp(sunSizeScale, 0.25f, 4.0f); // the Sun's drawn radius (rad, "Sun size")
         weatherFillFireParams(cp); // the wildfires' burn scars on the ground (SatelliteSimWildfire.cpp)
@@ -5077,6 +5081,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                  nullptr, 0, nullptr);
             satFlareIdleCleared = true;
         }
+        recordSeaGlitter(cmd, false);
         phoneList_.of = VK_NULL_HANDLE; // (nothing draws the list, and its end is not kept)
         return;
     }
@@ -5468,6 +5473,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // composite never adds an old frame's glare.
         {
             const bool waterPts = flaresNow && recordWaterPoints(cmd, ctx); // sources mirrored in water, into the same sum
+            recordSeaGlitter(cmd, waterPts);
             VkClearValue glareClear{};
             glareClear.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
             VkRenderPassBeginInfo grbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};

@@ -54,6 +54,9 @@ layout(set = 1, binding = 8) uniform sampler2D seaTileTex;
 #endif
 layout(set = 1, binding = 6, rgba16f) uniform readonly image2D landImg;   // the far cloud layer's image (water_land.comp)
 
+#ifndef PHONE_PIECES
+#include "sea_glitter.glsl"
+#endif
 layout(push_constant) uniform PC {
     mat4  skyView;
     float fovYRad, aspect;
@@ -96,6 +99,9 @@ float lakeG;  // the water map's level byte (0 .. 1) of the water nearest the ey
 float waterLevel(float g) {
     return lakeG > 15.5 / 255.0 && abs(g - lakeG) < 2.5 / 255.0 ? terrainFrame.z : max(g * kElevRange - kElevOffset, 0.0);
 }
+#ifndef PHONE_PIECES
+float glitShare = 0.0;          // the glitter's share of the light on rough water (SatelliteSim::seaGlitterShare)
+#endif
 float eyeH;   // the eye over sea level, m: the ground the frame stands on (the coarse DEM is 1.8 km too high at a fjord lake)
 bool project(vec3 d, out vec2 ndc) {
     vec3 c = mat3(pc.skyView) * d;
@@ -284,6 +290,25 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
         }
     }
     float Rw = R_EARTH + eyeH - h;
+    float rest = 1.0;       // what is left of the source for these images
+#ifndef PHONE_PIECES
+    // Rough water mirrors a bright flare as glitter, drawn with the waves (sat_sky.frag seaGlitter): listed for the map of
+    // the sources here, at the rough water's share of it, and these images take the rest.
+    if (!lamp && glitShare > 0.0 && glitBright(mag) > 0.0) {
+        float gk = glitBright(mag);
+        float vs = sourceVisible(l, s.rangeM, d * tHit, eyeH - h, eX, eY, eZ);
+        if (vs > 0.0) {
+            uint g = atomicAdd(wp.pad0, 1u);
+            if (g < kGlitList) {
+                uint at = uint(wp.pts.length()) - 2u * kGlitList + g;
+                wp.pts[at].posPsf = vec4(s.skyDir, pow(10.0, -0.4 * (mag + 12.74)) * gk * vs);   // (full Moons)
+                wp.pts[at].color  = vec4(isSat ? unpackUnorm4x8(s.color).rgb : vec3(1.0), 0.0);
+            }
+        }
+        rest = 1.0 - gk * glitShare * glitRough(s2);
+        if (rest < 0.002) return;
+    }
+#endif
     float sinD = max(cosV, 0.05);
     float fpx  = 0.5 * pc.screenPx.y / tanHalf;
     float sig  = sqrt(0.5 * s2);
@@ -310,7 +335,7 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
     // A light of the city: no more than leave each image a magnitude over the faintest drawn.
     if (lamp) N = clamp(int(pow(10.0, 0.4 * (pointStyle.limitMag - 1.0 - mag)) * fresnelWater(cosI) * share * part * pc.gain), 2, max(N, 2));
     if (lamp) n = float(N);
-    float mBest = mag + 2.5 * log2(n / max(fresnelWater(cosI) * 2.0 * part, 1e-6)) * 0.30103;
+    float mBest = mag + 2.5 * log2(n / max(fresnelWater(cosI) * 2.0 * part * rest, 1e-6)) * 0.30103;
     if (mBest > pointStyle.limitMag) return;                          // (x 2: the area term's reach)
     // Off the frame by more than the column's reach.
     float reach = 4.0 * sig / tanHalf + 0.05;
@@ -393,7 +418,7 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
         }
 #endif
         float air = pow(10.0, -0.4 * atmExtinctionMag(vec3(0.0, 0.0, R_EARTH + eyeH), d, tS, pc.extK));
-        float w = src * sky * (lamp ? min(pc.landK, 1.0) * share * part : 1.0) * air * blend * pc.gain * fresnelWater(cosI) * min(cosI / (cosV * nz), 4.0) * smithG1(cosV, s2)
+        float w = src * sky * (lamp ? min(pc.landK, 1.0) * share * part : 1.0) * air * blend * pc.gain * rest * fresnelWater(cosI) * min(cosI / (cosV * nz), 4.0) * smithG1(cosV, s2)
                 * flash / n * cloudPointVisibilityAt(cloudTargetA, cloudTargetB, uv, tS, 1.0);
         if (w <= 1e-6) continue;
         vec2 psf = pointPsf(mag - 2.5 * log2(w) * 0.30103);
@@ -403,7 +428,11 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
         if (psf.y <= 0.0) continue;
 #endif
         uint slot = atomicAdd(wp.pointCount, 1u);
+#ifdef PHONE_PIECES
         if (slot >= uint(wp.pts.length())) return;
+#else
+        if (slot >= uint(wp.pts.length()) - 2u * kGlitList) return;   // (the tail is the glitter's lists)
+#endif
         vec3 c = mix(vec3(1.0), col, isSat ? 1.0 : clamp(psf.x * 1.5, 0.0, 1.0));
         wp.pts[slot].posPsf = vec4(ndc, psf.y / pointStyle.px.x, psf.x); // (its target is in monitor pixels)
         wp.pts[slot].color  = vec4(c, tS);
@@ -414,6 +443,9 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
 void main() {
     tanHalf = tan(pc.fovYRad * 0.5);
     eyeH = terrainFrame.x + 2.0;
+#ifndef PHONE_PIECES
+    glitShare = uintBitsToFloat(wp.pad1);
+#endif
     vec3 eX, eY, eZ;
     enuBasis(pc.obsECEFDir.xyz, eX, eY, eZ);
     lakeG = textureLod(earthSpecTex, posToUV(R_EARTH * eZ), 0.0).g;

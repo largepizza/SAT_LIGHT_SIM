@@ -3433,6 +3433,79 @@ float seaMapDetail(vec2 posM, float pHeight, float seaTime) {
     return pHeight - seaHeight(posM, seaTime, clamp(int(cloud.oceanDetailOctaves), 1, 8));
 }
 
+#if !defined(SKY_LITE) && !defined(SKY_ENV) && !defined(SKY_SENSOR) && !defined(SKY_NO_CLOUDS) && !defined(SKY_TERRAIN_ONLY)
+#define SEA_GLITTER
+#include "sea_glitter.glsl"
+// The slope variance (both axes) the wave normal drawn here lacks: seaHeight's octaves as the footprint filter (foot, m),
+// the normal's own step (eps, m) and the wave range's fade (blend) leave them. Measured on the function
+// (qa evidence issue_20261229_201906, offline/ref.py): 0.168 x amplitude^2 in all, within 12% at every footprint.
+float seaLostVar(float foot, float eps, float blend)
+{
+    vec3  w = clamp(vec3(17.857, 3.993, 1.190) / max(foot, 1e-3) - 1.0, 0.0, 1.0);   // seaHeight's lodW, octaves 0-2
+    vec3  e = eps * vec3(0.137, 0.654, 1.82);
+    float kept = dot(vec3(0.0625, 0.0543, 0.0262), w * w / (1.0 + e * e)) * (1.0 - blend) * (1.0 - blend);
+    return gSeaAmp * gSeaAmp * max(0.1677 - kept, 0.0) * (1.0 + 0.2 * gSeaChoppy);
+}
+// The satellites' glitter (terrain.md "The satellites' glitter"): eight facets of this pixel's patch of sea, of slopes round
+// the drawn normal n's with the variance s2 it lacks, each mirroring the map of the sources (sea_glitter.comp). The facets
+// stand on the Sun sparkles' lattices (posC the unjittered sea point; footX / footA the pixel across and along the view, m)
+// and lean round with time. pe = the sea point from the eye's foot. x the beams' light for a unit of irradiance, yzw the
+// flares', both in this pass's units.
+vec4 seaGlitter(vec3 dir, vec3 n, vec3 up, vec2 pe, vec2 posC, float footX, float footA, float s2, int N)
+{
+    ivec2 org = glitOrg(imageSize(cloudFarImg), N);
+    vec3  e1  = normalize(vec3(up.z, 0.0, -up.x)), e2 = cross(up, e1);
+    float nu  = max(dot(n, up), 0.05);
+    vec2  s0  = -vec2(dot(n, e1), dot(n, e2)) / nu;
+    float sg2 = max(s2 - 0.5 * kGlitBlur * kGlitBlur, 1e-5);
+    float hl  = length(dir.xy);
+    vec2  hz  = hl > 1e-6 ? dir.xy / hl : vec2(1.0, 0.0);
+    float azS = atan(hz.y, hz.x) / 0.39269908, o0 = floor(azS), frO = azS - o0;
+    vec4  sum = vec4(0.0);
+    [[dont_unroll]] for (int j = 0; j < 4; ++j) {
+        float oj = o0 + float(j & 1), th = oj * 0.39269908;
+        vec2  ax = vec2(cos(th), sin(th));
+        float cd = abs(dot(ax, hz)), sd = sqrt(max(1.0 - cd * cd, 0.0));
+        float lu = log2(max(8.0 * sqrt(footA * footA * cd * cd + footX * footX * sd * sd), 0.03125));   // (2 footprints / 0.25 m)
+        float lv = log2(max(8.0 * sqrt(footA * footA * sd * sd + footX * footX * cd * cd), 0.03125));
+        float fl = 0.5 * (fract(lu) + fract(lv));
+        float ku = floor(lu) + float(j >> 1), kv = floor(lv) + float(j >> 1);
+        ivec2 cid = ivec2(floor(vec2(dot(posC, ax), dot(posC, vec2(-ax.y, ax.x))) / (0.25 * exp2(vec2(ku, kv)))));
+        uint  hh = uint(cid.x) * 0x8da6b343u ^ uint(cid.y) * 0xd8163841u
+                 ^ (uint(ku + 7.0) * 0xcb1ab31fu + uint(kv + 7.0) * 0x165667b1u + uint(int(oj) & 15) * 0x27d4eb2du);
+        hh ^= hh >> 16; hh *= 0x7feb352du; hh ^= hh >> 15; hh *= 0x846ca68bu; hh ^= hh >> 16;
+        uint  h2 = hh * 0x9e3779b9u + 0x632be5abu;
+        h2 ^= h2 >> 15; h2 *= 0x2c1b3c6du; h2 ^= h2 >> 12;
+        vec4  u  = (vec4(float(hh & 0xFFFFu), float(hh >> 16), float(h2 & 0xFFFFu), float(h2 >> 16)) + 0.5) / 65536.0;
+        // Two of the cell's facets: their slope's size (a Beckmann radius, one from each half of its distribution) stays, its
+        // direction turns.
+        float ph = 6.2831853 * u.y + (0.4 + 1.0 * u.z) * (u.w < 0.5 ? -1.0 : 1.0) * mod(pc.waveTime, 6283.1853);
+        vec4  acc = vec4(0.0);
+        for (int k = 0; k < 2; ++k) {
+            float a = ph + 3.1415927 * float(k) + 2.0 * fract(u.w * 2.0);
+            vec2  t = s0 + sqrt(-sg2 * log(1.0 - 0.5 * (float(k) + u.x) * 0.99999)) * vec2(cos(a), sin(a));
+            float ln = sqrt(1.0 + dot(t, t));
+            vec3  f = (up - e1 * t.x - e2 * t.y) / ln;
+            float c = -dot(f, dir);
+            if (c <= 0.0) continue;                          // turned away from the eye
+            vec3  w = dir + f * (2.0 * c);
+            if (dot(w, up) <= 0.0) continue;                 // into the next wave
+            w = normalize(w + vec3(pe * (max(w.z, 0.0) / kGlitSatM), 0.0));
+            w.z = max(w.z, 0.0);
+            float sc = 1.0 - c, sc2 = sc * sc;
+            ivec2 px = clamp(ivec2((glitDisc(w) * 0.5 + 0.5) * float(N)), ivec2(0), ivec2(N - 1));
+            acc += imageLoad(cloudFarImg, org + px) * ((0.02 + 0.98 * sc2 * sc2 * sc) * c * ln);
+        }
+        sum += acc * (((j & 1) == 0 ? 1.0 - frO : frO) * ((j >> 1) == 0 ? 1.0 - fl : fl) * 0.5);
+    }
+    // What of the patch the eye sees: the facets hide each other (Smith, about the drawn normal; 1.2 = this sea's peaked
+    // crests hide more than a Gaussian field of the same variance: the ray-traced reference, 2.5 .. 50 deg within 8%).
+    float nv = max(dot(n, -dir), 0.03), av = nv / sqrt(max(1.2 * s2 * (1.0 - nv * nv), 1e-8));
+    float gv = av < 1.6 ? (3.535 * av + 2.181 * av * av) / (1.0 + 2.276 * av + 2.577 * av * av) : 1.0;
+    return sum * (PI * gv * nu / nv);
+}
+#endif
+
 // Sea state (2026-09-30): the wave amplitude as a multiple of the old fixed sea (~1 on an average day), from
 // the weather cube over ~40 km (storms: cover x convective type, and rain), the westerly belts (the roaring
 // forties/fifties) and a slow regional wind. dE = the point's ECEF direction. Scaled by "Sea state from
@@ -8626,6 +8699,18 @@ void main() {
             // (the field's own slope variance is ~0.12 x its amplitude^2: five octaves, both axes, measured on the function)
             gSeaS2 = (0.003 + 0.00512 * 7.0 * clamp(seaState, 0.2, 2.5)) * seaVarK + 0.12 * gSeaAmp * gSeaAmp;
 #endif
+#ifdef SEA_GLITTER
+            // The satellites' glitter on this water (seaGlitter) against today's points and lobe: none on a mirror (its facets
+            // within ~1.5 deg: water_points.comp draws the images), all of it from ~4 deg. The same weight as the points'.
+            float glitK = 0.0;
+            if (cloud.seaCycB[1].z > 0.5 && cloud.seaCycB[1].w > 0.0) {
+                float s2W = (0.003 + 0.00512 * 7.0 * clamp(seaState, 0.2, 2.5)) * seaVarK + 0.12 * gSeaAmp * gSeaAmp;
+                glitK = cloud.seaCycB[1].w * glitRough(s2W);
+            }
+#define GLIT_REST * (1.0 - glitK)
+#else
+#define GLIT_REST
+#endif
             // ── getSeaColor ────────────────────────────────────────────────────
             // Fresnel: cubic ramp, capped at 0.5 (ShaderToy formula)
             float fresnel = min(pow(clamp(1.0 - dot(waveN, viewDir), 0.0, 1.0), 3.0), 0.5);
@@ -9194,9 +9279,28 @@ void main() {
                     float gVB  = aVB < 1.6 ? (3.535 * aVB + 2.181 * aVB * aVB) / (1.0 + 2.276 * aVB + 2.577 * aVB * aVB) : 1.0;
                     float gLB  = aLB < 1.6 ? (3.535 * aLB + 2.181 * aLB * aLB) / (1.0 + 2.276 * aLB + 2.577 * aLB * aLB) : 1.0;
                     float glB  = PI * FB * DB * gVB * gLB / (4.0 * nvB);
-                    surfColor += bvSeaTint * bvSeaE * min(glB, 25.0);
+                    surfColor += bvSeaTint * bvSeaE * min(glB, 25.0) GLIT_REST;
                 }
             }
+#ifdef SEA_GLITTER
+            // The satellites' glitter (2026-12-30): beams and flares mirrored by the facets of the waves drawn here.
+            if (glitK > 0.0) {
+                int   gN = int(cloud.seaCycB[1].z + 0.5);
+                vec2  gH = imageLoad(cloudFarImg, glitOrg(imageSize(cloudFarImg), gN)).xy;   // what there is: beams, flares
+                if ((gH.x > 0.0 && bvSeaE > 1e-4) || gH.y > 0.0) {
+                    float fX = pixAngle * dist, fA = fX / max(abs(dot(dir, surfUp)), 0.02);
+                    vec2  posC = posM;                       // the unjittered ray's sea point (the Sun's sparkles, above)
+#ifdef SKY_TAA
+                    float c0 = dot(gDirTaa0, surfUp);
+                    if (c0 < -0.004) posC -= (dir * dist - gDirTaa0 * (dist * dot(dir, surfUp) / c0)).xy;
+#endif
+                    float s2G = (0.003 + 0.00512 * 7.0 * clamp(seaState, 0.2, 2.5)) * seaVarK
+                              + seaLostVar(seaFootW, max(max(0.5, dist * 0.0008), 0.5 * seaFootW), waveBlend);
+                    vec4  g   = seaGlitter(dir, waveN, surfUp, dir.xy * dist, posC, fX, fA, s2G, gN);
+                    surfColor += (bvSeaTint * (bvSeaE * g.x) + g.yzw * (1.0 - dayFrac)) * (glitK * cloud.seaCycB[0].z * (1.0 - wland.a));
+                }
+            }
+#endif
             // The engine / floodlight / ship lights mirrored by the sea FROM WHERE THEY ARE (2026-10-20, issue
             // 20261020_181339 "Rocket Ocean Flare"): the Sun glint's Beckmann lobe, but with the light's direction taken
             // from this sea point (a light kilometres away is not at infinity) and its irradiance I / d^2 there (suns; I in
@@ -9359,7 +9463,7 @@ void main() {
                 // 2026-09-30: skipped outright where its result is multiplied by zero (day, or above ~8 km where
                 // altFade is 0): the list is up to 512 entries and each paid two texture fetches per ocean pixel
                 // (6 ms of the sky pass looking down on the sea from orbit). The specular test comes first too.
-                float gW = (1.0 - dayFrac) * altFade * cloud.oceanGlintGain;
+                float gW = (1.0 - dayFrac) * altFade * cloud.oceanGlintGain GLIT_REST;   // (the glitter in their place on rough water)
                 uint fCount = (gW > 1e-5) ? min(oceanGlintBuf.oceanGlintCount, kOceanGlintMax) : 0u;
                 float tanHFg = tan(pc.fovYRad * 0.5);
                 for (uint fi = 0u; fi < fCount; ++fi) {
@@ -9385,7 +9489,7 @@ void main() {
                     float fIntens  = clamp(log2(max(flux, 1.0)) / 10.0, 0.0, 1.0);
                     surfColor += pow(max(0.0, dot(reflect(dir, waveN), fe)), fSpecPow)
                                * fNrm * fIntens * 0.008 * vec3(1.2, 1.1, 1.0) * (1.0 - dayFrac) * altFade
-                               * feCloudOccl * feTerrainOccl * cloud.oceanGlintGain;
+                               * feCloudOccl * feTerrainOccl * cloud.oceanGlintGain GLIT_REST;
                 }
             }
 #endif
