@@ -4,6 +4,9 @@
 
 ### Added
 
+- **Cloud undersides are no longer smooth plates**: bases sit at slightly different heights, and decks and rain clouds hang in waves and folds. Strongest on
+  thick cloud at sunrise and sunset; midday clouds change little. Settings > Clouds: "Natural cloud bases".
+- **Fibrous storm anvils**: anvils and arms are thin ice sheets with torn edges instead of smooth lobes; rising towers keep their billows.
 - **Thunderstorms drawn from simulated storms**: they grow, billow, merge, spread into anvils and die, in one body and one light with the clouds round
   them. Hurricanes have their shield, a clear eye and outflow streaks from orbit too. Near a storm a frame takes about 2 ms longer (RTX 3070 Ti).
 - **Exploding a satellite damages the satellites around it**: its debris hits them with a chance that falls with the square of the distance, tears
@@ -138,6 +141,10 @@
 
 ### Fixed
 
+- **Sunsets are no longer red all over**: sunlight and the twilight sky were too red, and cirrus now shades itself at a low Sun. New sliders "Sunset colour",
+  "Cirrus self-shadow" and "Haze by place" (off).
+- **Pale rims on clouds at dusk**: the sky's light no longer shines through the thick inside of a cloud's edge. "Sky light by cloud depth" at 0 gives the old look.
+- **Thin blue lines in a hazy sky** near cirrus are gone.
 - **No circle round the Sun on clouds**: at sunrise and sunset the clouds within 5 degrees of the Sun were drawn too bright, with a sharp round edge.
 - **No dark squares when falling fast through clouds**, and **no dark strips in HQ photos** of cloudy skies.
 - **City lights, fires and cars no longer shine through** rockets, satellites and ships in front of them, nor do lights mirrored in water.

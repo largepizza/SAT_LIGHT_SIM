@@ -1881,7 +1881,8 @@ void main()
         // live across them: with sums of its own to mix afterwards the pass went from 128 to 208). thruK: how much of it;
         // tauE, gE: the ray's whole depth and its g; ambK: the depth past the last sample, its drop of g shared by opacity.
         float trEnd = 1.0, wSum = 0.0, bThru = 1.0;
-        thruK = nS > 0u ? cv2.grain.w * (1.0 - smoothstep(kSkyThruPix.x, kSkyThruPix.y, dAcc / max(wAcc, 1e-4) * pixAng * cv2.motion.w)) : 0.0;
+        // (wAcc is exactly 0 behind a trace of cloud, its opacity under a float's 6e-8: 0 / 0 below, and the resolve drops a NaN ray's haze.)
+        thruK = (nS > 0u && wAcc > 1e-4) ? cv2.grain.w * (1.0 - smoothstep(kSkyThruPix.x, kSkyThruPix.y, dAcc / max(wAcc, 1e-4) * pixAng * cv2.motion.w)) : 0.0;
         if (thruK > 0.0) {
             float remK = uintBitsToFloat(rData[rO + 5u]) > 0.0 ? uintBitsToFloat(rData[rO + 4u]) : 1.0;   // (the unmarched part, below)
             tauE = -log(max(T * remK, 1e-4));
