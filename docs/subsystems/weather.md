@@ -1421,6 +1421,13 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   195724 the nearest had strength 0.26 at 39 km, which builds no large tower at all; the cells make about 50 within 60 km.
   A cell's `body` is its cloud: it grows with the recording's and sinks over the recording's last half, long after the
   updraft has stopped (19 of the 24 nearest cells there had none left). Cloud follows `body`, rain and flashes the updraft.
+- **Flashes** (`cloud_v2_lightning.comp` `cv2FlashTower`): the cells say how often, as in model 1; the map says where. A flash takes the nearest
+  tower (margin over 0 at 0.42 of the cumulonimbus' height, ~6 km) within 9 km of its cell, 5 km for a storm region's, 20 places on a
+  spiral; none there, no flash. Tested at one drawn place, as for the recordings, 2 to 3 of 10 of the cells' flashes fell into the lanes between
+  the towers, and 3 of 4 of the regions': no anvil stands here, and few columns reach the 0.55 of the height asked there (that test is
+  model 1's alone now). Measured before (2026-12-30): 0.61 flashes a second for 1.21 at 191228/1, 0.55 for 1.74 at 195724/1.
+  `tools/storm_bench/congestus/flashes.py` counts both models from the same cells without the app: model 2 over model 1 0.50-0.53 before, 0.93-1.13
+  now (three places, four boxes of 60 km each; `kCgFlashK` 0.9 as model 1 too loses flashes that find no cloud). The heavy rain's flashes are not touched.
 - **Rain falls where model 1's falls**: `stormCellRain` gives the recording's rain core (place, radius, strength) for both models; the map's
   column takes the strongest core over it. Taken from the lattice's own trunks, rain fell up to kilometres from where the forecast had
   it. (The map's own storm regions have no cell: they rain with their strength.) No rain falls from a column without cloud.
