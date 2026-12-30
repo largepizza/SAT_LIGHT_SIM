@@ -1005,6 +1005,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
     const float vol = 0.0;
 #endif
     float mS = sg.m / cv2.stormU.y;
+    float deckU = f.deck;
     if (mS > -2.0) {
         float lobeS = cv2.stormU.w * cv2.column2.w * cv2.column.z * 0.35 / cv2.stormU.y
                     * mix(1.0, 0.3, smoothstep(300.0, 2000.0, fpM));   // (sub-pixel lobes average away)
@@ -1101,7 +1102,12 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         f.topH     = mix(f.topH, sg.top, wS);
         f.msBright = mix(cu ? f.msBright : 1.0, cv2.types[3].look.x, wS);
         f.ambient  = mix(cu ? f.ambient : 1.0, cv2.types[3].look.y, wS);
-        f.deck     = mix(f.deck, sg.deck, wS);
+        // (f.deck is a WIDE sheet's: the shading takes the path to its top along a low Sun for cloud (cv2KeyOD). A storm's shield has an
+        // edge, and its shadow is the Sun volume's; its share goes by the column, from the trunk's 0 to the anvil's 1 at one step of the
+        // recording's map, down the whole wall: tens of km of cloud that is not there, a dark face with a straight edge turned
+        // to the Sun (issue_20261230_135513). None of it for a storm; the underside's rolling, below, still knows the plate: deckU.)
+        deckU      = mix(f.deck, sg.deck, wS);
+        f.deck    *= 1.0 - wS;
         gCv2StormShare = wS * (1.0 - clamp(sg.deck, 0.0, 1.0));
     } else if (!cu) return f;
     float m0 = c.m0, hb = c.hb, baseAmp = c.baseAmp, lobeRef = c.lobeRef, bigL = c.bigL, deep = c.deep, lobeKL = c.lobeKL;
@@ -1275,7 +1281,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         float nzB = clamp((s.b - 0.47) * 8.0, -2.0, 2.0);
         float nzU = 0.2 + 0.45 * nzP + 0.25 * nzB * smoothstep(-1.0, 1.0, nzP);   // (0.5: round pouches under broken decks)
         // (A deck's underside rolls with the waves alone: with the Worley lumps it hung in round pouches, a mammatus sky.)
-        nzU = mix(nzU, 0.4 + 0.45 * nzP + 0.1 * nzB, clamp(f.deck, 0.0, 1.0));
+        nzU = mix(nzU, 0.4 + 0.45 * nzP + 0.1 * nzB, clamp(deckU, 0.0, 1.0));
         hbE = hb + baseAmp * clamp(nzU, 0.0, 1.5);
     }
 #endif
