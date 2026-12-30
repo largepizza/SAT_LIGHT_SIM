@@ -111,6 +111,24 @@ bool SatelliteSim::wmFix(int k, int x, int y, std::vector<float> &out) const
                 }
         }
     if (!any) return false;
+    if (k == 0)
+    {
+        // Near the eye the land is a pixel wider (8 m at Nuuk): the quays and the roads along them stand on OSM's shoreline and past it.
+        sea.assign((size_t)n * n, 0);       // (land within a pixel along the row)
+        for (int py = 0; py < n; ++py)
+            for (int px = 1; px < n - 1; ++px)
+            {
+                const uint8_t *c3 = &cl[(size_t)py * n + px];
+                sea[(size_t)py * n + px] = (uint8_t)((c3[-1] == 0) | (c3[0] == 0) | (c3[1] == 0));
+            }
+        for (int py = 1; py < n - 1; ++py)
+            for (int px = 1; px < n - 1; ++px)
+            {
+                const uint8_t *l = &sea[(size_t)py * n + px];
+                uint8_t &v = cl[(size_t)py * n + px];
+                v = (uint8_t)(v == 1 && (l[-n] | l[0] | l[n]) ? 0 : v);
+            }
+    }
     h.assign((size_t)n * n, 0.0f);
     for (int dy = -1; dy <= 1; ++dy)
         for (int dx = -1; dx <= 1; ++dx)

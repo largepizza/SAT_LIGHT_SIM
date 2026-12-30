@@ -380,6 +380,9 @@ procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM` where t
   was drawn as land and 12 % of its land as sea. The vector tiles the streets come from have the sea as polygons that agree with the
   photographs on 98 % of the pixels. An elevation tile of zoom 13 .. 10 is put right on the CPU before it is drawn (`wmFix`): below zero under OSM's
   `ocean` / `dock`, above it elsewhere, as deep beside the shore as the land is high, so the interpolated zero stays on the shore.
+  - **Quays.** At zoom 13 the land is one pixel wider than OSM's (8 m at Nuuk): 0.7 km of Nuuk's quay roads and house walls lay on the
+    shoreline or just past it, under water; 60 m are left, a track 3 km north of the town. Against the photograph: water drawn as land
+    2.4 %, land drawn as water 1.0 %.
   - **The cliff.** ArcticDEM's heights are over the ellipsoid, so the shore stood at the geoid's height (Nuuk 28 m, Reykjavik 66, Iqaluit
     -11; Norway's tiles are another survey's and right). The land's low end along the shore, never more than the geoid (EGM96, a table
     of 5 degrees), is taken off and given back over ~400 m. Farther inland the ground keeps the ellipsoid's height: the whole tile let down
