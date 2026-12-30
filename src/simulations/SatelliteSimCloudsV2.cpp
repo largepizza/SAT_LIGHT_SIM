@@ -2967,7 +2967,13 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             p.stvL0 = lat[0]; p.stvL1 = lat[1]; p.stvL2 = lat[2]; p.stvL3 = lat[3];
             auto latS = [&](int lv) { return cv2StvAlong[lv] ? modP(cv2StvLatS[lv], 192.0) : -1.0f; };
             p.stvS = glm::vec4(latS(0), latS(1), latS(2), (float)hMid);
-            p.stvB = glm::vec4(cv2StvAlongB[0], cv2StvAlongB[1], cv2StvAlongB[2], (cv2LowSunHaze > 0.5f ? 1.0f : 0.0f) + (cv2LowSunIce > 0.5f ? 2.0f : 0.0f) + 4.0f * std::round(cv2LowSunKnot));
+            // (The fraction: a level goes over from its reading by height within a fifth of its switch angle, 1 / 0.44 / 0.16 deg.)
+            auto cellB = [&](int lv) {
+                const double el = glm::degrees(std::asin(std::clamp((double)sinK, -1.0, 1.0)));
+                const double fd = cv2LowSunFade > 0.5f ? (onDeg[lv] - el) / (0.2 * std::max(onDeg[lv], 0.01)) : 1.0;
+                return std::floor(cv2StvAlongB[lv]) + (float)std::clamp(fd, 0.0, 0.996);
+            };
+            p.stvB = glm::vec4(cellB(0), cellB(1), cellB(2), (cv2LowSunHaze > 0.5f ? 1.0f : 0.0f) + (cv2LowSunIce > 0.5f ? 2.0f : 0.0f) + 4.0f * std::round(cv2LowSunKnot));
             // The windows' centre (m across the Sun from the eye): the eye, or from above mid-shell the point under it there.
             const double hC = std::min(eyeH, 0.5 * hHi);
             const float wcA = (float)((hC - eyeH) * glm::dot(up, ga)), wcB = (float)((hC - eyeH) * glm::dot(up, gb));
