@@ -7537,6 +7537,7 @@ private:
     // trailing growing towers at 5 min/s; measured again with time really running (the ITCZ report, 32-px tiles off the
     // settled image by > 10 levels): cut off 27%, volume kept 18% at 5 min/s; 29 / 25% at 1 min/s; 5.5 / 2.4% at 1 h/s.
     float cv2SunVolumeMaxStepS = 1.0f;
+    float cv2GridSnap = 1.0f;              // diagnostic (clouds_v2.grid_snap, no UI): the light grids start on an absolute lattice (0 = where the eye's path left them)
     float cv2SunVolumeTimelapse = 1.0f;    // diagnostic (clouds_v2.sun_volume_timelapse, no UI): 0 = the cut-off of 2026-11-08 .. 11-21
                                            // (the volume off while a frame's sim step is past sun_volume_max_step_s): the A/B
     float cv2SunVolumeOn = 1.0f;           // diagnostic (r1022): 0 = no Sun transmittance volume (clouds lit by the light march alone)

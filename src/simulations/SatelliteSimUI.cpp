@@ -11059,6 +11059,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2BeamVolOn = c.value("beam_volume", cv2BeamVolOn);
         cv2SunVolumeMaxStepS = settingClamp(c.value("sun_volume_max_step_s", cv2SunVolumeMaxStepS), 0.01f, 1e6f);
         cv2SunVolumeTimelapse = c.value("sun_volume_timelapse", cv2SunVolumeTimelapse);
+        cv2GridSnap = c.value("grid_snap", cv2GridSnap);
         cv2ReprojWindVertical = settingClamp(c.value("reproj_wind_vertical", cv2ReprojWindVertical), 0.0f, 1.0f);
         cv2CdcLight = c.value("cdc_light", cv2CdcLight);
         cv2CdcLightLevels = c.value("cdc_light_levels", cv2CdcLightLevels);
@@ -12016,6 +12017,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"beam_volume", cv2BeamVolOn},
         {"sun_volume_max_step_s", cv2SunVolumeMaxStepS},
         {"sun_volume_timelapse", cv2SunVolumeTimelapse},
+        {"grid_snap", cv2GridSnap},
         {"reproj_wind_vertical", cv2ReprojWindVertical},
         {"cdc_light", cv2CdcLight},
         {"cdc_light_levels", cv2CdcLightLevels},
