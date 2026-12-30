@@ -1390,11 +1390,17 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   38 km) and doubling (1229 km). R8 margin on the recordings' curve m / (|m| + 600), height counted from the storm's base; RGBA16 per
   column: top, base, rain core, strength. 115 MB, made when model 2 is first asked for. It takes the recordings' two bindings
   (`stormVolInfo`; `writeStormVolDescriptors` after a change of model). Level placement: `cv2Cells[0..5]` (.o centre and half width, .e axis
-  and slot); every record's `n.w` is 1, the flash rate's factor that the lightning pass reads.
+  and slot); every tower's record keeps `n.x` = its cloud (below) and `n.w` = its flash rate's factor for the lightning pass.
 - **The march reads it once per sample** (`cv2CongWalk`, called by `cv2StormGeom`; two reads, four where two levels blend): no loop over
   storms. Specialization constant 4: 3 (`CV2_STORM_C`; `CV2_STORM_V` holds too), the uniform `stormU.x`: 4. The margin goes through
   `cv2FieldLow` like a recorded storm's, but the lobes, the erosion and the detail are the cumulus' own: no fetch of its own.
-- **Strength** (`cgStrength`): a sum of soft hills, one for each tower of the storm index, saturated; + the map's cumulonimbus under a full
+- **The storms are model 1's** (`stormCellsOn`): the same cells at the same places with the same updraft strength
+  (`Catalog::cellsAt`, the recordings' timetable), so rain, lightning and forecast do not change with the model; no cell depends on
+  the eye (model 1 thins a line's in-between cells out from 700 km). The catalog's own towers (model 0) do not serve: at issue
+  195724 the nearest had strength 0.26 at 39 km, which builds no large tower at all; the cells make about 50 within 60 km.
+  A cell's `body` is its cloud: it grows with the recording's and sinks over the recording's last half, long after the
+  updraft has stopped (19 of the 24 nearest cells there had none left). Cloud follows `body`, rain and flashes the updraft.
+- **Strength** (`cgStrength`): a sum of soft hills, one for each cell of the storm index, saturated; + the map's cumulonimbus under a full
   cover ("Storms from the cloud map"). A sum has no strongest storm to pick, so nothing jumps or creases. It packs and raises the towers.
 - **Towers** (`cgLattice`): three sizes on a jittered lattice in SPACE (cells of 7.6, 4.6, 2.6 km; the points within half a cell of the sphere
   count), so there is no map projection, seam or row. Each point holds one tower after another on its own clock (about 50, 28 and 17 min).
@@ -1408,6 +1414,8 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   after a step of more than 20 s, a change of settings, a jump of the eye, and once more 14 frames later (the weather cube follows a jump a
   face at a time). Still when paused. Its cost by itself: `storm_map_rows` 0 against 8.
 - **No anvils**: shields are kept for hurricanes only. Base: `cv2BaseShift`'s rules for the cumulonimbus type, per column.
+- `storms map level=0..5` (harness): the level's tops on 128 x 128 squares and the cells it was made from; `state` ->
+  weather.volumes.map.levels: voxels with cloud, highest top, strongest input, the most shapes one tile asked for (440 fit).
 - Settings: `storm_turret_pace`, `storm_turret_size`, `storm_map_regions` (slider ids 662-664). `state` -> storms.volumes.`map`.
 
 ## Lightning, thunder and weather evolution (from "Subsystem: Clouds v2")

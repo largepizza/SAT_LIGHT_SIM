@@ -25,6 +25,7 @@ constexpr uint32_t kTiles = kCgNX / 8;
 constexpr double kVox0 = 150.0;                                            // m, the finest level's voxel
 struct GpuJobs { glm::vec4 o[kCgLevels], e[kCgLevels]; glm::ivec4 day; glm::vec4 time; };
 static_assert(sizeof(GpuJobs) == 224, "GpuJobs == cloud_v2_stormmap.comp StormMapJobs");
+struct GpuStat { glm::uvec4 s[kCgLevels]; uint32_t pic[kCgLevels][16384]; };   // == StormMapStat
 
 void barrier(VkCommandBuffer cmd, VkAccessFlags sa, VkAccessFlags da, VkPipelineStageFlags ss, VkPipelineStageFlags ds)
 {
@@ -39,7 +40,9 @@ struct SatelliteSim::StormMap
     VmaAllocation memM = VK_NULL_HANDLE, memV = VK_NULL_HANDLE, bufMem = VK_NULL_HANDLE;
     VkImageView viewM = VK_NULL_HANDLE, viewV = VK_NULL_HANDLE;
     VkSampler samp = VK_NULL_HANDLE;
-    VkBuffer buf = VK_NULL_HANDLE;
+    VkBuffer buf = VK_NULL_HANDLE, statBuf = VK_NULL_HANDLE;
+    VmaAllocation statMem = VK_NULL_HANDLE;
+    void *stat = nullptr;            // GpuStat: what the last making of every level wrote
     VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     VkDescriptorSet set = VK_NULL_HANDLE;
@@ -115,14 +118,19 @@ void SatelliteSim::createStormMap(VulkanContext &ctx)
     }
     ctx.createBuffer(sizeof(GpuJobs), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, M.buf, M.bufMem);
-    VkDescriptorSetLayoutBinding b[3] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+    ctx.createBuffer(sizeof(GpuStat), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     M.statBuf, M.statMem);
+    vmaMapMem(dev, M.statMem, 0, sizeof(GpuStat), 0, &M.stat);
+    std::memset(M.stat, 0, sizeof(GpuStat));
+    VkDescriptorSetLayoutBinding b[4] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
                                          {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-                                         {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+                                         {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                         {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 3;
+    li.bindingCount = 4;
     li.pBindings = b;
     vkCreateDescriptorSetLayout(dev, &li, nullptr, &M.setLayout);
-    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}};
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = 1;
     pi.poolSizeCount = 2;
@@ -133,13 +141,14 @@ void SatelliteSim::createStormMap(VulkanContext &ctx)
     ai.descriptorSetCount = 1;
     ai.pSetLayouts = &M.setLayout;
     vkAllocateDescriptorSets(dev, &ai, &M.set);
-    VkDescriptorBufferInfo bi{M.buf, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo bi{M.buf, 0, VK_WHOLE_SIZE}, bs{M.statBuf, 0, VK_WHOLE_SIZE};
     VkDescriptorImageInfo im{VK_NULL_HANDLE, M.viewM, VK_IMAGE_LAYOUT_GENERAL}, iv{VK_NULL_HANDLE, M.viewV, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet w[3] = {
+    VkWriteDescriptorSet w[4] = {
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, M.set, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bi, nullptr},
         {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, M.set, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &im, nullptr, nullptr},
-        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, M.set, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &iv, nullptr, nullptr}};
-    vkUpdateDescriptorSets(dev, 3, w, 0, nullptr);
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, M.set, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &iv, nullptr, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, M.set, 3, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bs, nullptr}};
+    vkUpdateDescriptorSets(dev, 4, w, 0, nullptr);
     VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(CloudMarchPC)};
     VkDescriptorSetLayout lays[2] = {cv2MarchDescLayout, M.setLayout};
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -193,6 +202,9 @@ void SatelliteSim::destroyStormMap(VkDevice dev)
     if (M.setLayout) vkDestroyDescriptorSetLayout(dev, M.setLayout, nullptr);
     if (M.buf) vkDestroyBuffer(dev, M.buf, nullptr);
     if (M.bufMem) vmaFreeMem(dev, M.bufMem, nullptr);
+    if (M.stat) vmaUnmapMem(dev, M.statMem);
+    if (M.statBuf) vkDestroyBuffer(dev, M.statBuf, nullptr);
+    if (M.statMem) vmaFreeMem(dev, M.statMem, nullptr);
     if (M.samp) vkDestroySampler(dev, M.samp, nullptr);
     for (VkImageView v : {M.viewM, M.viewV}) if (v) vkDestroyImageView(dev, v, nullptr);
     for (VkImage i : {M.imgM, M.imgV}) if (i) vkDestroyImage(dev, i, nullptr);
@@ -210,7 +222,11 @@ void SatelliteSim::stormMapCells()
     for (uint32_t i = 0; i < n; ++i)
     {
         GpuStormCell g{};
-        g.n.w = 1.0f;
+        if (i < stormTowers.size() && i < stormGpuTowers.size())
+        {
+            g.n.x = stormTowers[i].body;    // (cgStrength)
+            g.n.w = stormTowers[i].flash;   // (cloud_v2_lightning.comp)
+        }
         if (i < kCgLevels)
         {
             const StormMap::Level &l = M.lev[i];
@@ -262,6 +278,11 @@ void SatelliteSim::recordStormMap(VkCommandBuffer cmd)
         J.o[L] = glm::vec4(glm::vec3(l.c), (float)halfM(L));
         J.e[L] = glm::vec4(glm::vec3(l.e), (float)l.slot);
     };
+    auto clearStat = [&](int L) {   // (a frame in flight may still add to it: a number to look at)
+        auto *S = static_cast<GpuStat *>(M.stat);
+        S->s[L] = glm::uvec4(0u);
+        std::memset(S->pic[L], 0, sizeof S->pic[L]);
+    };
     auto begin = [&]() {
         // (After the last frame's reads of these slots.)
         barrier(cmd, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
@@ -281,6 +302,7 @@ void SatelliteSim::recordStormMap(VkCommandBuffer cmd)
         {
             M.lev[L] = {eye, east, L, t};
             fill(L, M.lev[L]);
+            clearStat(L);
         }
         M.spare = kCgLevels;
         M.job = -1;
@@ -321,6 +343,7 @@ void SatelliteSim::recordStormMap(VkCommandBuffer cmd)
             M.next.slot = M.spare;
             M.next.t = t;
             M.row = 0;
+            clearStat(M.job);
         }
     }
     if (M.job >= 0 && stormMapRows >= 1.0f)
@@ -346,7 +369,34 @@ nlohmann::json SatelliteSim::stormMapJson() const
     j["levels_made"] = M.made;
     j["all_made"] = M.whole;
     for (const auto &l : M.lev) j["age_s"].push_back(std::round((t - l.t) * 100.0) / 100.0);
+    const auto *S = static_cast<const GpuStat *>(M.stat);
+    for (uint32_t L = 0; L < kCgLevels; ++L)
+        j["levels"].push_back({{"voxels", S->s[L].x}, {"top_m", S->s[L].y}, {"strongest", S->s[L].z / 1000.0}, {"shapes", S->s[L].w}});
     j["settled"] = M.valid && M.again == 0 && M.job < 0;
+    return j;
+}
+
+// One level as it was made (harness `storms map level=`): its tops on 128 x 128 squares (m over the base), and the storms' cells over it
+// (km east and north of its centre).
+nlohmann::json SatelliteSim::stormMapPicture(int L) const
+{
+    nlohmann::json j = stormMapJson();
+    if (!stormMapReady()) return j;
+    L = std::clamp(L, 0, (int)kCgLevels - 1);
+    const StormMap::Level &l = stormMap_->lev[L];
+    const double half = 0.5 * kCgNX * kVox0 * (double)(1u << L);
+    j["level"] = L;
+    j["half_km"] = half / 1000.0;
+    const auto *S = static_cast<const GpuStat *>(stormMap_->stat);
+    j["tops_m"] = std::vector<uint32_t>(S->pic[L], S->pic[L] + 16384);
+    const glm::dvec3 ey = glm::cross(l.c, l.e);
+    for (const wx::Tower &T : stormTowers)
+    {
+        const glm::dvec3 d(T.dir);
+        const double x = glm::dot(d, l.e) * kRe, y = glm::dot(d, ey) * kRe;
+        if (glm::dot(d, l.c) < 0.0 || std::max(std::fabs(x), std::fabs(y)) > half) continue;
+        j["cells"].push_back({std::round(x) / 1000.0, std::round(y) / 1000.0, std::round(T.strength * 1000.0) / 1000.0, std::round(T.body * 1000.0) / 1000.0, T.size, T.role});
+    }
     return j;
 }
 

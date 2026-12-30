@@ -205,6 +205,7 @@ struct Tower {
     int        rec = -1;
     float      recT = 0, recRate = 1, across = 1, up = 1, share = 1;
     bool       mirror = false;
+    float      body = 0;        // storm_model 2: how much cloud stands over the cell (its strength is its updraft: rain, lightning)
 };
 
 // The recorded storms a catalog may place (tools/storm_bake; SatelliteSimStormVol.cpp fills it from the library).

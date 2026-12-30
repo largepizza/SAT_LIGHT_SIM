@@ -195,6 +195,7 @@ bool SatelliteSim::stormVolReady() const { return stormVol_ && stormVol_->live; 
 // What the cloud shaders draw storms with (specialization constant 4, cv2.stormU.x): 0 the old density functions, 1 the
 // margin of towers and shields, 2 the recorded storms, 3 the congestus storms' map (storm_model 2).
 // (Lite and a phone draw their storms from the towers themselves, phone_storms.glsl; the pipelines keep the desktop's choice.)
+bool SatelliteSim::stormCellsOn() const { return stormModelNow() >= 2u && stormVolReady(); }
 uint32_t SatelliteSim::stormModelNow() const { return std::min(stormSpecWanted(), phoneSet() ? 1u : 3u); }
 // The cloud pipelines' specialization constant 4: the storm model, + 8 with the folds of a storm's shaded flank, + 16 with the
 // recorded storms' old ice as a sheet (the other shaders: cv2.stormU.x 3 instead of 2).
@@ -529,6 +530,7 @@ void SatelliteSim::stormCellRules(wx::CellRules &r) const
     const double h = std::max((double)std::max(obsTerrainH, obsHeightOffset), 0.0);
     const double hz = kRe * (std::acos(kRe / (kRe + h)) + std::acos(kRe / (kRe + 20000.0)));
     r.farM = hz + 150e3;
+    if (stormModelNow() == 3u) r.nearM = r.farM = 1e9;   // (the congestus storms' map: the same cells wherever the eye is)
 }
 
 // How far from its axis a cell changes anything, recorded metres: its cloud, the cumulus that lead up to its trunk (cv2VolWalk's prox)

@@ -8527,14 +8527,14 @@ private:
     void stormMapCells();
     void recordStormMap(VkCommandBuffer cmd);
     void writeStormVolDescriptors(VulkanContext &ctx);
-    nlohmann::json stormMapJson() const;
+    nlohmann::json stormMapJson() const, stormMapPicture(int level) const;
     double stormVolLastT_ = 0.0, stormVolStep_ = 0.0;
     glm::dvec3 stormCellEye_{0.0};        // the eye (map frame) and the reach the cells' list was made for
     double stormCellFar_ = 0.0;
     bool   stormVolMoved_ = false;        // a storm in sight came into the picture or changed its voxel size otherwise than by time (the clipmap)
     void createStormVol(VulkanContext &ctx);
     void destroyStormVol(VkDevice dev);
-    bool stormVolReady() const;
+    bool stormVolReady() const, stormCellsOn() const;
     uint32_t stormModelNow() const, stormSpecWanted() const, cloudSpecWanted() const; bool stormIceNow() const;
     float stormTowerRadiusKm() const, stormCumulusReachKm() const, stormCumulusTopKm() const;
     VkDescriptorImageInfo stormVolInfo(int which) const;
