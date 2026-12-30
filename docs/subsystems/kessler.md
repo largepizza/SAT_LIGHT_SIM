@@ -142,10 +142,11 @@ other agents). After the change the fingerprint above is also what Potato shows 
     time. Followers are never stored: the pack holds the (a, b) of the first hits only, and sampling, the pack's replay, a
     rollback's re-run and applying one by one give the same bits (`World::derived`, `keyOf`). A replay loop must call
     `stepBegin` and then `stepEvents` in EVERY step, also one without events.
-  - **What it did to the history** (synthetic roster, day 0 = the arrival): dead 5.2 % at day 45 (13.8 % before), 10 % of the
-    Starminds destroyed at day 88.5 (42.8), 50 % at day 113 (80.0). The scripted chain of bumps and the flat 60 % had killed
-    several times what the fragments do. By day 60 half the clusters are whole, 45 % damaged, 4 % dissolving; by day 100
-    6 / 44 / 48 % and 2 % gone. SSO against SSO stays the largest family of cluster collisions.
+  - **What it did to the history** (made-up roster, the same for both engines, day 0 = the arrival): dead 5.8 % at day 45
+    (13.8 % before), 10 % of the Starminds destroyed at day 87.25 (63.0), 50 % at day 111.75 (79.25). The scripted chain of
+    bumps and the flat 60 % had killed several times what the fragments do. By day 60 51 % of the clusters are whole, 44 %
+    damaged, 5 % dissolving; by day 100 5 / 41 / 51 % and 3 % gone. SSO against SSO stays the largest family of cluster
+    collisions. These dates are not the app's: the real roster gave day 42.8 and 80.0 with the old engine.
   - **Drawn.** The projectile of a crossing is there itself, with whoever still flies with it: `kesslerTrimAt` glides the
     cluster of the event's b (b alone once it is adrift) to its trim over 3 to 24 h before the impact and back after it, a
     pure function of time and log (`kesslerTrimTick` keeps the crossings of the 50 h round the shown time). No stand-in is
