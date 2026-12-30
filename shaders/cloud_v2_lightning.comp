@@ -436,7 +436,10 @@ void main()
             fpM = 50.0;
 #else
             const int   nKn  = (lv == 0) ? 2 : (lv == 1) ? 4 : 6;   // reads between two of them (0.5 / 1 / 2.7 km)
-            const int   kTail = 8;                                  // a thread's reads past the last one, 64 a ray
+            // A thread's reads past the last one: 128 / 64 / 32 a ray, each 2-3% of the way on. (64 for level 0 too stood 5-6 km
+            // apart in a deck a grazing ray crosses for tens of km, and found the gaps between its clouds: the sea in a storm's
+            // shadow took 0.28 of the Sun, the exact march 0.001.)
+            const int   kTail = (lv == 0) ? 16 : (lv == 1) ? 8 : 4;
 #endif
             float hLo = cv2.stvH.x, dH = (cv2.stvH.y - cv2.stvH.x) / float(kCv2StvK - 1);
             float Tk[kCv2StvK / int(kCv2StvG)];   // this thread's knots: Tk[j] = knot kHi - j
