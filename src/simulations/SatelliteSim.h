@@ -5481,8 +5481,8 @@ private:
     void kesslerTrackerRecordUpload(VkCommandBuffer cmd);
     void kesslerTrackerDestroy(VkDevice device);
     void kesslerTrackerTables(); // the density tables from the last complete counts walk (kCountsLive)
-    bool kesslerWatchEvent(uint32_t ev, std::string &msg); // just after it (1.5 s), 80 km beside it, a piece tracked
-    int64_t kWatchPieceEv = -1;       // a Watch: select + track a record of this breakup once mirrored
+    bool kesslerWatchEvent(uint32_t ev, std::string &msg); // just after it (3 s), 80 km beside it, a piece selected
+    int64_t kWatchPieceEv = -1;       // a Watch: select a record of this breakup once mirrored
     double kWatchPieceUntil = 0.0;
     uint32_t kWatchPieceScan = 0;     // (the pool scanned in pieces, a frame each)
     double kWatchPieceOffKm = -1.0;   // (harness: the piece's distance from the breakup's recorded place)

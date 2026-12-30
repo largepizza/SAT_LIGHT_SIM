@@ -291,7 +291,7 @@ bool SatelliteSim::kesslerWatchEvent(uint32_t ev, std::string &msg)
     if (trackActive)
         stopTrack();
     // (2026-10-24) Just after it: the objects already broken up, the debris and its dust spreading (it was 8 s before:
-    // an empty sky). A piece of it is selected and tracked once the mirror has it (kesslerWatchPieceTick).
+    // an empty sky). A piece of it is selected once the mirror has it (kesslerWatchPieceTick).
     const double t0 = e.t + 3.0;
     const double days = std::floor(t0 / 86400.0);
     simDayJ2000 = (int64_t)days;
@@ -333,7 +333,7 @@ bool SatelliteSim::kesslerWatchEvent(uint32_t ev, std::string &msg)
     return true;
 }
 
-// A Watch's breakup: select its first record once the mirror shows it, and lock the camera on it. The pool is scanned
+// A Watch's breakup: select its first record once the mirror shows it (no tracking). The pool is scanned
 // in 400k-slot pieces a frame (5M slots at once would be a hitch).
 void SatelliteSim::kesslerWatchPieceTick()
 {
@@ -364,7 +364,7 @@ void SatelliteSim::kesslerWatchPieceTick()
                 el.M += std::sqrt(kessler::kGM / (el.a * el.a * el.a)) * (t - e.t);
                 kWatchPieceOffKm = glm::length(P - kessler::stateFromElems(el).r) / 1000.0;
             }
-            startTrack();
+            // Selected, not tracked (issue_20261230_142953): the camera stays free; the card's Track button locks it.
             kWatchPieceEv = -1;
             return;
         }
