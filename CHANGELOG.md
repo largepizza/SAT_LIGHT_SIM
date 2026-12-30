@@ -152,6 +152,10 @@
 
 ### Fixed
 
+- **Breakers run in towards the shore**, in broken lines and only on coasts open to the swell (`issue_20261229_190028`): no more loops
+  and dark rings in the water near the shore, by day or by night.
+- **The first view after the start, with time paused, is the right one** (`issue_20261229_194728`): no storm clouds in shreds, and no golden
+  sea under a storm that was dark on the next visit.
 - **Sunsets are no longer red all over**: sunlight and the twilight sky were too red, and cirrus now shades itself at a low Sun. New sliders "Sunset colour",
   "Cirrus self-shadow" and "Haze by place" (off).
 - **Pale rims on clouds at dusk**: the sky's light no longer shines through the thick inside of a cloud's edge. "Sky light by cloud depth" at 0 gives the old look.
