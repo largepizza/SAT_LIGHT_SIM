@@ -8310,6 +8310,8 @@ void SatelliteSim::buildSettingsOceanTab(const UIInput &inp, UIRenderer &ui)
         // and a smooth lobe, as before. And the Sun's path with the slopes its waves lack at a distance (0 = as before).
         {tx(Txt::SldSeaGlitterSat), &oceanSeaGlitter, 0.0f, 4.0f, 0.05f, "%.2f", 657},
         {tx(Txt::SldSunLostWaves), &oceanSunLostWaves, 0.0f, 1.0f, 0.05f, "%.2f", 658},
+        // 2026-12-30: 1 = a city light's images in the water stand, over the drawn waves, and flash; 0 = they swing, as before.
+        {tx(Txt::SldLampsStand), &oceanLampsStand, 0.0f, 1.0f, 1.0f, "%.0f", 659},
         // 2026-12-22: the mountains and shores mirrored in lakes and the sea (water_land.comp). 0 = off, no cost.
         {tx(Txt::SldLandRefl), &waterLandRefl, 0.0f, 1.0f, 0.05f, "%.2f", 631},
         {tx(Txt::SldOceanFlareRefl), &oceanGlintGain, 0.0f, 4.0f, 0.05f, "%.2f", 110},
@@ -11396,6 +11398,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         oceanSunGlitter = settingClamp(c.value("ocean_sun_glitter", oceanSunGlitter), 0.0f, 20.0f);
         oceanSeaGlitter = settingClamp(c.value("ocean_sea_glitter", oceanSeaGlitter), 0.0f, 4.0f);
         oceanSunLostWaves = settingClamp(c.value("ocean_sun_lost_waves", oceanSunLostWaves), 0.0f, 1.0f);
+        oceanLampsStand = settingClamp(c.value("ocean_lamps_stand", oceanLampsStand), 0.0f, 1.0f);
         oceanSeaStateGain = c.value("ocean_sea_state", oceanSeaStateGain);
         auroraSheetGain = c.value("aurora_sheets", auroraSheetGain);
         orbitGrade = c.value("orbit_grade", orbitGrade);
@@ -11808,6 +11811,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"ocean_sun_glitter", oceanSunGlitter},
         {"ocean_sea_glitter", oceanSeaGlitter},
         {"ocean_sun_lost_waves", oceanSunLostWaves},
+        {"ocean_lamps_stand", oceanLampsStand},
         {"ocean_sea_state", oceanSeaStateGain},
         {"aurora_sheets", auroraSheetGain},
         {"orbit_grade", orbitGrade},

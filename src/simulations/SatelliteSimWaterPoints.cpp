@@ -373,6 +373,8 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
     uint32_t head[8] = {0, 1, 0, 0, 0, 0, 0, 0};
     if (seaGlitter_.x > 0.5f) // (the shader lists the flares for sea_glitter.comp, and its images give way by this share)
         std::memcpy(&head[6], &seaGlitter_.y, sizeof(float));
+    if (!phone::active()) // (a phone counts in this place)
+        head[7] = oceanLampsStand > 0.5f ? 1u : 0u;
     vkCmdUpdateBuffer(cmd, waterPointsBuf, 0, sizeof(head), head);
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
