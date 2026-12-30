@@ -1399,7 +1399,11 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   core" keeps a cumulus' lobes from cutting deep, which bared the smooth surface under them: off for these storms; (3) only the 0.2-0.8 km
   lobes were read: the 1.3-5 km ones are added (`bigL` 0.7: one more fetch). The folds of the
   shaded flank follow `storm_flank_folds` (user: 0) as in model 1. Forced on, they let twice the light in through the face the eye looks at
-  (`CV2_FACE_SKY` 1.5 for 0.75), which an underside seen at a slant takes as well: pale bases.
+  (`CV2_FACE_SKY` 1.5 for 0.75), which an underside seen at a slant takes as well: pale bases. They also take the shade stage from 128 to 240
+  registers with this map (2026-12-30: folds 0 and 1 in one app), probably what a view with no storm paid for: +0.63 ms GPU with the folds forced
+  on, +0.05 ms (3 pairs: 0.13, 0.13, -0.11) without. Report 195724 from 2 km beside its place, 2560x1369: 50.4 -> 22.8 ms GPU, the cloud
+  pass 41.0 -> 15.1. **Open:** by day the underside of a tower is pale (displayed luminance ~160; the recorded storms 94-122; at sunset it
+  is dark, 15), whatever the folds; and in rain a soft-edged wedge stands that is gone with `ground_overcast 0` (`cv2VtUpCell`).
 - **The storms are model 1's** (`stormCellsOn`): the same cells at the same places with the same updraft strength
   (`Catalog::cellsAt`, the recordings' timetable), so rain, lightning and forecast do not change with the model; no cell depends on
   the eye (model 1 thins a line's in-between cells out from 700 km). The catalog's own towers (model 0) do not serve: at issue
