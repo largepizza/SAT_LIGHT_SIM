@@ -1,5 +1,5 @@
 ---
-pages: [rendering/clouds/lighting.md]
+pages: [rendering/clouds/march.md]
 code: [shaders/cloud_v2_lightning.comp, shaders/include/cloud_lightning.glsl, shaders/cloud_v2_march.comp]
 ---
 ## Now
