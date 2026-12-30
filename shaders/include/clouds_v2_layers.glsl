@@ -1537,7 +1537,9 @@ CV2Field cv2Field(CV2Pos q, float detailAmt, float fpM)
     float hfH = 0.0, topHh = 0.0;
     float sh = 0.0;
 #ifdef CV2_STORMVOL
-    gCv2VolLift = CV2_STORM_V ? col.prox : 0.0;
+    // (Recorded storms only. The storm map's prox is 1 over a whole tower foot and 0 a kilometre from it: every tower under a hurricane
+    // raised a flat round disk in the shield, 500 m high, whose rim a low Sun lit and whose shadow ran for 24 km: issue_20261230_143204.)
+    gCv2VolLift = CV2_STORM_V && !CV2_STORM_M ? col.prox : 0.0;
 #endif
     if ((lm & kCv2LayHigh) != 0u) sh = cv2HighSigma(q, fpM, hfH, topHh);
 #ifdef CV2_LAYER_HITS
