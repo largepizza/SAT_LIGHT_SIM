@@ -25,7 +25,12 @@ extern "C" void web_tile_request(int kind, int id, int z, int x, int y);
 namespace
 {
 constexpr int kTile = 256, kSide = 512, kInFlight = 6, kSerials = 1 << 18;
-constexpr double kWaitS = 2.5;
+// How long a tile waits for its mask and its neighbours before it is drawn as it came, unless the mask's request fails. Until then the next
+// coarser ground stands there: a tile shown early would be a second, wrong ground before the right one.
+constexpr double kWaitS = 10.0;
+// Zoom 9, 8, 7: a pixel is land from this share of land on. By its middle a skerry coast lost its islands (Bergen 10 % of the land at zoom 7),
+// which are narrower than a pixel; with these the land keeps its area within ~1 % of the tile.
+constexpr float kLandShare[3] = {0.3f, 0.25f, 0.18f};
 constexpr double kNorth = 0.2931;       // 59.5 N, as a share of the web-mercator square's height from its top
 constexpr int kZoomOf[4] = {1, 3, 5, 6};        // the elevation's zoom index whose window mask layer j has
 int layerOf(int k) { return k == 6 ? 3 : k / 2; }
@@ -106,7 +111,18 @@ bool SatelliteSim::wmFix(int k, int x, int y, std::vector<float> &out) const
                 for (int px = ax; px < ex; ++px)
                 {
                     uint8_t v = s->all;
-                    if (!s->px.empty())
+                    if (j > 1)
+                    {
+                        int sea = (v & 127) * f * f;
+                        if (!s->px.empty())
+                        {
+                            const uint8_t *p = &s->px[(size_t)(py * f - my * kSide) * kSide + (px * f - mx * kSide)];
+                            v = p[0];
+                            sea = f == 1 ? p[0] & 127 : (p[0] & 127) + (p[1] & 127) + (p[kSide] & 127) + (p[kSide + 1] & 127);
+                        }
+                        v = (float)sea > (1.0f - kLandShare[k - 4]) * (float)(16 * f * f) ? 1 : (v & 128) ? 3 : 0;
+                    }
+                    else if (!s->px.empty())
                     {
                         const uint8_t *p = &s->px[(size_t)(py * f - my * kSide) * kSide + (px * f - mx * kSide)];
                         v = f == 1 ? p[0] : (p[0] == 1) + (p[1] == 1) + (p[kSide] == 1) + (p[kSide + 1] == 1) >= 2 ? 1 : p[0] == 3 ? 3 : 0;
@@ -264,6 +280,8 @@ void SatelliteSim::updateShoreMask(bool on, int kMin, double speed, double nowT,
             if (!s.ready || !inside(k, s.x, s.y) || !wmNorth(k, s.y)) continue;
             const int j = layerOf(k), half = 3 - finer(k), mx = half == 2 ? s.x >> 1 : s.x, my = half == 2 ? s.y >> 1 : s.y;
             const bool mask = on && wmHeld(j, mx, my);
+            const WmSlot &ms = wmSlots[j][wrap(my, kTsTiles) * kTsTiles + wrap(mx, kTsTiles)];
+            const bool lost = (ms.fails > 0 && ms.failX == mx && ms.failY == my) || (ms.none && ms.x == mx && ms.y == my);     // (no mask to wait for)
             uint32_t key = 0;
             bool wait = false;
             if (mask)
@@ -308,7 +326,7 @@ void SatelliteSim::updateShoreMask(bool on, int kMin, double speed, double nowT,
                 ++wmFixed;
                 send(k, si, h.data());
             }
-            else if (!s.sent && (!on || nowT - s.born > kWaitS))
+            else if (!s.sent && (!on || lost || nowT - s.born > kWaitS))
             {
                 static thread_local std::vector<float> h;
                 h.resize(s.h.size());

@@ -388,11 +388,13 @@ procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM` where t
     of 5 degrees), is taken off and given back over ~400 m. Farther inland the ground keeps the ellipsoid's height: the whole tile let down
     would part it from zoom 10 and coarser, which are over the geoid.
   - **Tiles.** Vector tiles of zoom 12 for the elevation's 13 and 12, of 10 for 11 and 10, of 8 for 9 and 8, of 7 for 7, in the elevation's own windows, asked
-    for with the streets off too. A tile waits 2.5 s at most for its mask, is drawn as it came, and put right when the mask is there.
+    for with the streets off too. A tile waits for its mask, 10 s at most and not once the request has failed; until then the next coarser ground stands there, not the wrong one.
     `GpuTerrainClip::mk` says which tiles have it: there the bake takes the tile's own zero for the shore (`tsMasked`).
   - **Zoom 9 and coarser** are what is drawn from about 10 km up (the clipmap's level 8 has 85 m a texel). Their sea floor is kilometres
     coarse: uncorrected, Nuuk's fjords were ground painted with the photograph's blue up to the 5-km map's shore, and 13 % of the picture
     changed between 12 and 6 km. A tile that reaches south of 59.5 N stays as it came, so for zoom 7 the correction begins at 60 N.
+    A pixel there is land from 30, 25 and 18 % of land on (zoom 9, 8, 7), for skerries are narrower than it: by the pixel's middle
+    Bergen lost 10 % of its land at zoom 7; now 5, and the land keeps its area within ~1 % of a tile.
   - `cpuTerrainHeightM` reads the corrected copy (`TsSlot::f`), so the eye, the pads and the picture have one ground.
 - **One place reads the elevation tiles: the clipmap's bake.** The marches, the raster mesh and the sky pass read the clipmap as
   before, so the tiles cost them nothing and need no texture binding of theirs (the sky pass has none to spare).
