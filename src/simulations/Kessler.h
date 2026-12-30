@@ -192,11 +192,49 @@ constexpr uint8_t kRecDead = 1, kRecFragment = 2, kRecFree = 4; // 4: its slot h
 // A dead roster satellite's tumble: an integer period (s) and a phase from its index, so the GPU can take
 // the angle mod one period exactly at any date (sat_orbit.comp deadTumble).
 void deadTumble(uint32_t sat, uint32_t &periodS, double &phase0);
-// A dead formation member's along-track drift (no station keeping, differential drag): turns of argument of
-// latitude after tauSec whole seconds (+ frac) dead. 0.5 k tau^2 with k = +-j x 2^-47 turns/s^2 (j 1..3 from the
-// index: ~1-4 km after a day, ~100-400 km after ten), taken mod one turn in exact integer arithmetic so the GPU
-// (sat_orbit.comp formationDrift) matches at any age.
-double formationDriftTurns(uint32_t sat, uint32_t tauSec, double frac);
+
+// ── What a roster satellite's orbit does over time (2026-12-30, issue_20261229_212049) ───────────────────────────────
+// Sixteen bytes a satellite; its state at any time is a pure function of them and its dead second (rosterLawAt), so time
+// runs either way. The GPU reads the same words (sat_orbit.comp rosterLaw).
+//  - Dead, it has left its slot for good: along track by the small error of its orbit and the push of what hit it (kick,
+//    linear in time), and by drag, which lowers it (it runs ahead of its slot and changes shell).
+//  - Alive, its operator moves it within its ring at most twice: man0 / man1.
+struct RosterLaw
+{
+    uint32_t man0 = 0xFFFFFFFFu; // the engine steps (from the epoch) its two moves begin at: closing ranks (low half),
+                                 // spreading out (high half); 0xFFFF: not made
+    uint32_t man1 = 0;           // its place in the ring after each (x 2 pi / 65536)
+    float kick = 0.0f;           // turns/s ahead of its slot from the second it died
+    uint32_t drag = 0;           // packDrag: the drag law of its fall (0: none)
+};
+static_assert(sizeof(RosterLaw) == 16, "RosterLaw packing (sat_orbit.comp)");
+constexpr double kManStepS = 21600.0;  // man0's unit (WorldSettings::stepS)
+constexpr double kManS = 43200.0;      // a move within the ring takes half a day
+constexpr double kSpreadF = 2.0;       // a ring spread for safety: twice its radius
+// Drag in an exponential atmosphere, from a circular orbit: the height falls by -H ln(1 - x), x = s / T with s the
+// drag seconds since its death, and it runs ahead by q T^2 (x + (1 - x) ln(1 - x)) turns = q s^2 / 2 + ... Packed as two
+// small floats, exact in a GPU float: q / 2 = m 2^-(46 + e) with m bits 0-10, e bits 11-15; T = m' 2^e' s with m' bits 16-26,
+// e' bits 27-31.
+uint32_t packDrag(double halfQ, double T);
+void unpackDrag(uint32_t w, double &halfQ, double &T);
+// The storm's thicker air as extra drag seconds still to come at `sec` seconds after the epoch (E1), and that quantity's
+// own integral over the time to come (E2): s = tau + E1(dead) - E1(now), and the run ahead gets q (tau E1(dead) - E2(dead)
+// + E2(now)). Closed forms of scriptedStormShape's plateau and decay (its first 3 h as their mean).
+void stormDragS(double sec, double &E1, double &E2);
+double dragEndX(double hM); // x at the end of a life that begins at this height
+struct RosterDrift
+{
+    double turns = 0.0; // ahead of its slot
+    double fall = 0.0;  // m below it
+    double node = 0.0;  // rad: its plane's turn against its slot's (the J2 difference of the lower orbit)
+};
+RosterDrift rosterDriftAt(const RosterLaw &w, double R, double n, double incl, double deadSec, double sec);
+// A ring member's place in its formation (formP, formQ) at sec, its operator's moves done as far as they are.
+void rosterRingAt(const RosterLaw &w, double sec, double &P, double &Q);
+// The storm's density gain as the drag law knows it (World::reset; 0: no storm in this world).
+void setStormDragGain(double gain);
+// Both on an orbit's elements: `dead` its dead second (kNever: alive).
+void applyRosterLaw(SatOrbitElems &e, const RosterLaw &w, int32_t dead, double sec);
 
 enum EventKind : uint8_t
 {
@@ -339,6 +377,13 @@ constexpr uint8_t kEvNeedsGridDraw = 1;
 // fragment's hit keeps in sampleDt (unused by a grid hit) how many events back the breakup that threw it is: its
 // direction is the line from there.
 constexpr uint8_t kEvBlast = 2;
+// Event::pad on what follows from an engine breakup inside the clusters it happened in (World::stepEvents): a mate its
+// fragments disabled or broke up (b == kSmallRef; sampleDt: how many events back the breakup is), or a further pair of two
+// crossing clusters (sampleDt: the crossing's trim, as kEvCross). Never stored in a compact log: every replay makes them again.
+constexpr uint8_t kEvChain = 3;
+// Event::pad on a collision between members of two clusters whose planes cross: it happens where the two orbits cross
+// (World::crossing). sampleDt: the trim, turns b's cluster is moved ahead along its track for it.
+constexpr uint8_t kEvCross = 4;
 
 class World;
 // The check over a step's grid hits' (speed, mass) bits, in order (the compact log stores it; replay compares).
@@ -450,6 +495,18 @@ struct ApplyPrep
     State st, sp;
     BreakupSizes sz;
     PoolRec parT, parP; // the pool parents' records as read
+    // What its fragments do to the mates in the clusters around it (cascadeHits), and the mates read for it.
+    struct Mate
+    {
+        uint32_t ref = kNoRef;
+        double t = 0.0;            // when the first fragment lands
+        uint32_t n = 0;            // how many do
+        float v = 0.0f, m = 0.0f;  // the hardest one's speed and mass
+        float dv = 0.0f;           // m/s along track, all of them together
+    };
+    std::vector<Mate> mates;
+    double t = 0.0;                // the event's time (a crossing's: when the two orbits really meet)
+    double trim = 0.0;             // a crossing: the projectile's cluster drawn this far ahead (turns; World::crossing)
     BreakupResult br;
     std::vector<PoolRec> recs; // the large pieces' records (event index set at commit)
     struct Small
@@ -479,7 +536,6 @@ struct WorldSettings
     int maxRecordsPerEvent = 96;  // a breakup's large-piece records at an empty pool, tapering as it fills
     double LcRecord = 1.0;        // fragments from here up are records (visible); smaller ones are the grid
     double dustShare = 0.05;      // of the broken-up mass, fine dust (the drawn cloud)
-    double clusterHitP = 0.6;     // a catastrophic breakup of a formation member damages each neighbour with this
     int kitType[3][3] = {{-1, -1, -1}, {-1, -1, -1}, {-1, -1, -1}}; // debris kit types [kind][S, M, L]
     double kitArea[3][3] = {};    // their mean areas (a large piece's area snaps to its class: flux 1)
     uint32_t poolCapacity = 5000000; // LIVE records (slots recycle; GPU ~116 B each with the visible list: ~580 MB full)
@@ -490,12 +546,20 @@ struct WorldSettings
     double debrisModelArea = 0.03; // the debris type's mean area (fragment flux scale)
     // A player breakup's debris against the satellites around it (World::blastChain). Not in the world hash: only a
     // history with a player breakup in it reads them (the cached / shipped one never does).
-    bool blast = true;           // false: damageCluster's flat clusterHitP, as the engine's own breakups
+    bool blast = true;           // false: a player breakup leaves the satellites around it alone
     double blastLcMin = 0.01;    // the smallest fragment that damages what it hits (m): the usual 1-cm lethal limit
     double blastReachM = 100e3;  // satellites within this of the breakup
     double blastDurS = 1800.0;   // for this long after it (then the density grid's 6-h samples have it)
     double blastBurstP = 0.25;   // a hit on the body (not an array or a radiator) bursts a tank or a battery
     int blastMaxEvents = 128;    // per player breakup, its chain included
+    // Clusters (2026-12-30). The engine's own breakups fly the same fragments at the mates of the clusters they happen in.
+    double stormBlindS = 3.0 * 86400.0; // after the arrival nobody dodges or keeps station: tracking and control are lost
+    double cascadeReachM = 12e3;        // mates within this of the breakup
+    double cascadeDurS = 900.0;         // the fragments' flight
+    // The operators (World::clusterOps). ASSUMPTIONS, all three: no operator has published its rules.
+    double spreadHitsPerYear = 1.0;           // a cluster is spread once each member can expect this many fragment hits a year
+    double operatorReactMinS = 3.0 * 86400.0; // from the reason to the move: each cluster's own time, fixed by its index,
+    double operatorReactMaxS = 30.0 * 86400.0; // between these two
     EngineParams engine;
 };
 
@@ -509,6 +573,7 @@ public:
                                       // never manoeuvres, and drag lowers nothing but its end second
     std::vector<int32_t> rosterEnd;   // end second: destroyed or re-entered (kNever)
     std::vector<int32_t> rosterDecay; // its drag re-entry second once dead (kNever): an end AT it is a re-entry
+    std::vector<RosterLaw> law;       // its drift once dead, its operator's moves while alive
     // The deployment era (2026-10-20): each roster satellite is there from its born second to its gone second (its
     // first launch; a retired benchmark shell). Not there, it is in no collision and the storm cannot kill it.
     // Empty: always there. Set by the sim (rosterLife) before reset().
@@ -575,6 +640,7 @@ public:
         size_t journal = 0, events = 0, pool = 0; // journal: an absolute index (journalOff + position)
         uint64_t recAdded = 0, smallAlive = 0, smallStreamsMade = 0, sampleCount = 0;
         size_t pendingNext = 0;
+        std::vector<int32_t> planeOverS;
     };
     std::vector<Checkpoint> checkpoints;
     size_t journalCap = 1000000; // ~200 MB of entries
@@ -601,6 +667,45 @@ public:
     void retireParticles(double t);
     // A batch of events (one step's engine events) applied in order, their breakups prepared ahead in parallel.
     void applyBatch(const Event *evs, size_t n);
+    // ── Clusters (2026-12-30, issue_20261229_212049) ───────────────────────────────────────────────────────────────────
+    // The start of a step (sampled or replayed alike): once a day the operators look at their clusters (clusterOps).
+    void stepBegin(double t0);
+    // A step's engine events, as keys or whole, in any order: the crossings among them are solved for their time, all are
+    // applied in time order, and what follows from them inside the clusters (fragments reaching mates, further pairs of two
+    // crossing clusters, a dead member touching the next) is applied between them at its own time. The one way engine events
+    // enter the world: sampling, the compact log's replay and a rollback's re-run give the same history.
+    void stepEvents(std::vector<Event> &evs, double t0, double t1);
+    // Two formation members of different clusters whose planes cross (the pairs the ring sampler makes; the cube test leaves
+    // them out).
+    bool crossPair(uint32_t a, uint32_t b) const;
+    // Where and when a and b, of two such clusters, meet nearest to t (in [t0, t1]): b's cluster is moved along its own track by
+    // `trim` turns, the least that does it (the engine draws who collides, not their exact phases). sa, sb: their states there.
+    bool crossing(uint32_t a, uint32_t b, double t0, double t1, double &t, double &trim, State &sa, State &sb) const;
+    // An engine event reduced to what the compact log keeps of it (a crossing's time is solved again).
+    Event keyOf(const Event &e) const;
+    static bool derived(const Event &e) { return e.origin == ORIGIN_ENGINE && (e.pad == kEvChain || e.kind == EV_BUMP); }
+    // ... from a near solution: both orbits' places at the crossing made one above the other. False: no solution.
+    bool refineCrossing(uint32_t a, uint32_t b, double &t, double &trim, State &sa, State &sb) const;
+    SatOrbitElems elemsAt(uint32_t ref, double t) const; // a roster satellite's, its law applied
+    // The state of `ref` with its cluster moved along its track by trim turns.
+    State stateTrim(uint32_t ref, double t, double trim) const;
+    // The members of ref's cluster that exist at t within reach of ref's own place, ref itself left out.
+    void matesNear(uint32_t ref, double t, double reachM, std::vector<uint32_t> &out) const;
+    struct ClusterStats
+    {
+        uint64_t cascades = 0, disabled = 0, shattered = 0, crossings = 0, crossMiss = 0, extraPairs = 0, contacts = 0;
+        uint64_t closed = 0, spread = 0;
+        double ms = 0.0;
+    } clusterStats;
+    // A dead member's contact with a mate of its own ring on its way out (scheduleContacts): to come.
+    struct Contact
+    {
+        double t = 0.0;
+        uint32_t a = kNoRef, b = kNoRef;
+        bool operator>(const Contact &o) const { return t != o.t ? t > o.t : (a != o.a ? a > o.a : b > o.b); }
+    };
+    std::vector<Contact> contacts; // a min-heap
+    std::vector<int32_t> planeOverS; // clusterOps: since when a plane's members expect spreadHitsPerYear (kNever: they do not)
     bool parallelApply = true; // (an A/B: false applies one by one)
     bool prepAhead = true, deferInBatch = true; // (A/Bs of its two parts)
     uint64_t prepHits = 0, prepMisses = 0;
@@ -644,7 +749,8 @@ private:
     double blastHits(size_t evIdx, const std::vector<uint32_t> &slots, const std::vector<uint32_t> &nearRefs, double tEnd,
                      std::vector<BlastHit> &out) const;
     void addTornPieces(BreakupResult &br, uint32_t ref, uint32_t seed) const;
-    void killRoster(uint32_t ref, double t, uint32_t eventIdx);
+    // dv: the push along its track of what hit it (m/s).
+    void killRoster(uint32_t ref, double t, uint32_t eventIdx, double dv = 0.0);
     bool prepInputs(const Event &ev, int maxRec, ApplyPrep &p) const;
     void prepOutputs(const Event &ev, ApplyPrep &p) const;
     void planFragments(const BreakupResult &br, uint32_t refA, uint32_t refB, const State &sa, const State &sb, double t,
@@ -670,7 +776,45 @@ private:
     int kindOf(uint32_t ref, double h) const;
     int struckPart(uint32_t ref, uint32_t seed) const;
     void addStructuralPieces(BreakupResult &br, uint32_t ref, int side, uint32_t seed) const;
-    void damageCluster(uint32_t ref, double t, uint32_t eventIdx, uint32_t seed);
+    // Clusters.
+    struct Plane // one orbital plane of clusters
+    {
+        uint32_t i0 = 0, i1 = 0;
+        double raan = 0.0, incl = 0.0, R = 0.0, n = 0.0;
+        bool sso = false;
+        std::vector<std::pair<float, uint32_t>> byPhase; // its clusters (u0, first member) by phase
+    };
+    std::vector<Plane> planes;           // built by reset() from the roster
+    double crossBound[3] = {0, 0, 0};    // the greatest 1 / cos(half the crossing angle): inclined pair, mixed, SSO pair
+    std::vector<uint16_t> planeOf;       // of each roster satellite (0xFFFF: no cluster)
+    void buildPlanes();
+    struct Chain // what stepEvents still has to do in this step
+    {
+        double t = 0.0;
+        uint32_t a = kNoRef, b = kSmallRef;
+        uint32_t src = 0, seed = 0;
+        float v = 0.0f, m = 0.0f, dv = 0.0f;
+        double trim = 0.0;
+        bool operator>(const Chain &o) const { return t != o.t ? t > o.t : (a != o.a ? a > o.a : b > o.b); }
+    };
+    std::vector<Chain> chain;            // a min-heap, empty between steps
+    double chainEnd = 0.0;               // nothing lands later: the step's end
+    void drainChain(double upTo);
+    void cascadeHits(const Event &ev, ApplyPrep &p) const;
+    struct Direct
+    {
+        uint32_t a, b;
+        double t;
+    };
+    void directPairs(uint32_t a, uint32_t b, double t, double trim, std::vector<Direct> &out) const;
+    bool nodeGeom(uint32_t a, uint32_t b, double t, struct NodeGeom &g) const;
+    void touchContact(const Contact &c);
+    void pushChain(const Chain &c);
+    void scheduleContacts(uint32_t ref, double t);
+    void clusterOps(double t0);
+    std::vector<Event> sampleCrossings(double t0, double t1, uint64_t stepK, double avoidance);
+    double curTrim = 0.0;                // the trim of the mate drainChain is breaking up
+    bool inStep = false;                 // applyBatch drains the chain between its events
     PoolRec recordFromState(const State &st, double t, uint32_t parentRef, const glm::dvec3 &dv) const;
     double deathTime(const PoolRec &r, double t) const;
     // Seconds until (a, e) with ballistic coefficient cdAm decays, from time t. Once the scripted storm is over
@@ -694,6 +838,9 @@ private:
         J_GRID,      // a deposit into the grid (d[], seed b): undone by its negative
         J_BUCKET,    // a deposit into death bucket a
         J_RETIRE,    // death bucket a left the grid (bucket)
+        J_LAW,       // law[a] was (b = man0 | man1 << 32, c = drag, d[0] = kick)
+        J_CON_PUSH,  // (d[0] = t, a, c = b) pushed on the contacts
+        J_CON_POP,   // ... popped from them
     };
     struct JEntry
     {
@@ -758,6 +905,32 @@ private:
             e.a = a;
             e.b = b;
             e.c = c;
+            journal.push_back(std::move(e));
+        }
+    }
+    void jLaw(uint32_t i)
+    {
+        touchRoster(i);
+        if (journalOn)
+        {
+            JEntry e;
+            e.op = J_LAW;
+            e.a = i;
+            e.b = (int64_t)((uint64_t)law[i].man0 | ((uint64_t)law[i].man1 << 32));
+            e.c = law[i].drag;
+            e.d[0] = (double)law[i].kick;
+            journal.push_back(std::move(e));
+        }
+    }
+    void jContact(JOp op, const Contact &q)
+    {
+        if (journalOn)
+        {
+            JEntry e;
+            e.op = op;
+            e.a = q.a;
+            e.c = q.b;
+            e.d[0] = q.t;
             journal.push_back(std::move(e));
         }
     }

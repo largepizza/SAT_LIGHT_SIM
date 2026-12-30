@@ -25,6 +25,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--days", type=float, default=1100.0, help="days past the CME to bake (default 1100: ~3 years)")
+    ap.add_argument("--marks", default="30,45,100,163", help="days at which the live history's fingerprint is taken on the way "
+                    "(results.jsonl of the run folder), to hold a replay of the pack against; \"\" = none")
     ap.add_argument("--exe", help="the app to run (default: run.py's choice, build/Release)")
     ap.add_argument("--out", help="harness run folder (default harness_runs/<stamp>_kessler_prebake)")
     a = ap.parse_args()
@@ -35,10 +37,15 @@ def main():
     # Sim time at the bake's end (held there until the cascade arrives): the engine then takes every core, and the
     # mirror keeps no history ahead of "now" (at the default start it would keep every generation of every slot).
     cme = 1306681200.0  # 2041-05-29 03:00 UTC, J2000 s (SatelliteSimKessler.cpp kFuryArriveT)
+    marks = []
+    for d in sorted(float(x) for x in a.marks.split(",") if x.strip()):
+        if 0.0 < d < a.days - 2.0:
+            marks += [f"time j2000 {cme + d * 86400.0:.0f}", f"kessler wait days={d + 2.0:g} maxs=0", "wait 80", "kessler fingerprint"]
     script = "\n".join([
         "# made by tools/make_kessler_prebake.py",
         "wait 30",
         "time pause",
+        *marks,
         f"time j2000 {cme + a.days * 86400.0:.0f}",
         # maxs=0: the bake is the one wait that legitimately runs past the stall guard (~1 s per simulated day)
         f"kessler wait days={a.days:g} maxs=0",
@@ -73,6 +80,13 @@ def main():
         print("make_kessler_prebake: no savecache result", file=sys.stderr)
         return 1
     written = os.path.abspath(written)
+    with open(os.path.join(out, "results.jsonl")) as f:
+        for line in f:
+            j = json.loads(line)
+            if j["cmd"] == "kessler fingerprint" and j.get("ok"):
+                q = j["result"]
+                print("live day %g: events %s pool %s roster %s laws %s" % (
+                    q["day"], q["event_hash"], q["pool_hash"], q["roster_hash"], q["law_hash"]))
     for old in before:
         if os.path.abspath(old) != written:
             os.remove(old)

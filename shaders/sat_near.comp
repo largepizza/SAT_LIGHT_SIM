@@ -24,7 +24,7 @@ layout(push_constant) uniform PC {
     float deltaT;       // s since the orbits' epoch
     float window;       // s the list holds for
     float limbR;        // the sphere that hides (m)
-    int   deadBefore;   // scenario second: a formation member dead by then drifts from its place (sat_orbit.comp formationDrift)
+    int   deadBefore;   // scenario second: a formation member dead by then has left its place (sat_orbit.comp rosterLaw)
     uint  first, end;   // this dispatch's satellites; the roster's count in the finishing one
     uint  base, cap;    // the list's place and room in `list`; the word before it: 1 = did not fit (sat_orbit takes them all)
     uint  which, finish; // finish: 0, or the list's number (the program waits for it with its length)
