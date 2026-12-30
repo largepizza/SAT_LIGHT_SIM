@@ -22,7 +22,7 @@
 
 #if SAT_TERRAIN_STREAM
 
-namespace launchsim { double shoreDistNearCpu(double latDeg, double lonDeg); double shoreCoveM(const glm::dvec3 &u); }   // (SatelliteSimLaunches.cpp)
+namespace launchsim { double shoreDistNearCpu(double latDeg, double lonDeg, bool &lake); double shoreCoveM(const glm::dvec3 &u); }   // (SatelliteSimLaunches.cpp)
 extern "C" void web_tile_request(int kind, int id, int z, int x, int y);   // kind 0 elevation, 1 ground colour, 2 streets (SatelliteSimGroundImagery.cpp)
 extern "C" int web_tile_id();                       // the oldest arrival's id, -1 = none
 extern "C" int web_tile_size();                     // its size, 0 = it failed
@@ -180,15 +180,17 @@ bool SatelliteSim::terrainStreamHeightM(double latDeg, double lonDeg, float &out
     constexpr int kRef = 3; // zoom 10 (kTsRefK)
     if (g.k >= kRef || !tsHeightFrom(kRef, latDeg, lonDeg, r) || r.k != kRef)
         return true;
-    // (No level byte here, it is 32 MB: the open sea passes for a lake, where zoom 10 is the ground as well.)
-    const float seaM = (float)launchsim::shoreDistNearCpu(latDeg, lonDeg);
+    bool lake = false;
+    const float seaM = (float)launchsim::shoreDistNearCpu(latDeg, lonDeg, lake);
+    if (phone::active())
+        lake = r.lo > 5.0f;     // (its water map here has no levels: what lies well over the sea)
     float shoreM = seaM;
-    if (std::abs(seaM) < 1120.0f && terrainDetailStrength > 0.0f)
+    if (lake && std::abs(seaM) < 1120.0f && terrainDetailStrength > 0.0f)
     {
         const double la = glm::radians(latDeg), lo = glm::radians(lonDeg);
         shoreM += (float)launchsim::shoreCoveM({std::cos(la) * std::cos(lo), std::cos(la) * std::sin(lo), std::sin(la)});
     }
-    float share = glm::smoothstep(-300.0f, 0.0f, shoreM) * (1.0f - glm::smoothstep(0.0225f, 0.03f, r.slope));
+    float share = !lake ? 0.0f : glm::smoothstep(-300.0f, 0.0f, shoreM) * (1.0f - glm::smoothstep(0.0225f, 0.03f, r.slope));
     if (latDeg >= 59.5)
     {
         const bool alaska = std::remainder(lonDeg, 360.0) < -130.0;

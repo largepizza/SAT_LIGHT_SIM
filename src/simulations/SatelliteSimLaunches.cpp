@@ -635,12 +635,14 @@ double shoreCoveM(const glm::dvec3 &u)
 }
 
 // shoreDistCpu for many calls a frame round one place (terrainStreamHeightM): the map's bytes there, kept, 128 x 128 texels (~600 km).
-double shoreDistNearCpu(double latDeg, double lonDeg)
+// lake: the water there is a lake's (terrain_clip_bake.comp: the level's byte is over the sea's 15). A phone does not know.
+double shoreDistNearCpu(double latDeg, double lonDeg, bool &lake)
 {
     constexpr int N = 128;
-    static thread_local std::vector<uint8_t> px;
+    static thread_local std::vector<uint8_t> px, lv;
     static thread_local int W = 0, H = 0, X0 = 0, Y0 = 0;
     static thread_local bool none = false;
+    lake = false;
     if (phone::active())
         return shoreDistCpu(latDeg, lonDeg);     // (keepR8)
     if (none)
@@ -653,35 +655,39 @@ double shoreDistNearCpu(double latDeg, double lonDeg)
     };
     if (W == 0 || !at())
     {
-        FILE *f = std::fopen("assets/textures/earth_water_sdf.r8", "rb");
-        char magic[4];
-        uint32_t hdr[3];
-        none = !f || std::fread(magic, 1, 4, f) != 4 || std::memcmp(magic, "SLR8", 4) != 0 || std::fread(hdr, 4, 3, f) != 3;
-        if (!none)
+        for (std::vector<uint8_t> *to : {&px, &lv})
         {
-            W = (int)hdr[0], H = (int)hdr[1];
-            X0 = (int)std::floor((lonDeg + 180.0) / 360.0 * W) - N / 2;
-            Y0 = std::clamp((int)std::floor((90.0 - latDeg) / 180.0 * H) - N / 2, 0, H - N);
-            px.assign((size_t)N * N, 0);
-            std::vector<uint8_t> row((size_t)W);
-            for (int y = 0; y < N; ++y)
+            FILE *f = std::fopen(to == &px ? "assets/textures/earth_water_sdf.r8" : "assets/textures/earth_water_level.r8", "rb");
+            char magic[4];
+            uint32_t hdr[3];
+            none = none || !f || std::fread(magic, 1, 4, f) != 4 || std::memcmp(magic, "SLR8", 4) != 0 || std::fread(hdr, 4, 3, f) != 3;
+            if (!none)
             {
-                std::fseek(f, (long)(16 + (size_t)(Y0 + y) * W), SEEK_SET);
-                if (std::fread(row.data(), 1, row.size(), f) != row.size())
-                    break;
-                for (int x = 0; x < N; ++x)
-                    px[(size_t)y * N + x] = row[(size_t)(((X0 + x) % W + W) % W)];
+                W = (int)hdr[0], H = (int)hdr[1];
+                X0 = (int)std::floor((lonDeg + 180.0) / 360.0 * W) - N / 2;
+                Y0 = std::clamp((int)std::floor((90.0 - latDeg) / 180.0 * H) - N / 2, 0, H - N);
+                to->assign((size_t)N * N, 0);
+                std::vector<uint8_t> row((size_t)W);
+                for (int y = 0; y < N; ++y)
+                {
+                    std::fseek(f, (long)(16 + (size_t)(Y0 + y) * W), SEEK_SET);
+                    if (std::fread(row.data(), 1, row.size(), f) != row.size())
+                        break;
+                    for (int x = 0; x < N; ++x)
+                        (*to)[(size_t)y * N + x] = row[(size_t)(((X0 + x) % W + W) % W)];
+                }
             }
+            if (f)
+                std::fclose(f);
         }
-        if (f)
-            std::fclose(f);
         if (none || !at())
             return 0.0;
     }
     const int x = (int)(tx - X0), y = (int)(ty - Y0);
     const double fx = tx - X0 - x, fy = ty - Y0 - y;
-    const uint8_t *p = &px[(size_t)y * N + x];
-    const double v = (p[0] * (1 - fx) + p[1] * fx) * (1 - fy) + (p[N] * (1 - fx) + p[N + 1] * fx) * fy;
+    const auto at4 = [&](const uint8_t *p) { return (p[0] * (1 - fx) + p[1] * fx) * (1 - fy) + (p[N] * (1 - fx) + p[N + 1] * fx) * fy; };
+    const double v = at4(&px[(size_t)y * N + x]);
+    lake = at4(&lv[(size_t)y * N + x]) > 15.5;
     return (v / 255.0 - 0.5) * 2.0 * (4.0 * glm::pi<double>() * 6371000.0 / 4096.0);
 }
 
