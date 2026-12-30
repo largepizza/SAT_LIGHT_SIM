@@ -2931,6 +2931,15 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                         ctx_->uploadFill(cv2FlashBuf, kCv2StvOffset + (VkDeviceSize)lv * kCv2StvLevelBytes,
                                          kCv2StvLevelBytes, 0); // at the start of this frame's GPU work
                         cv2StvCellUsed[lv] = (float)cellL;
+                        // A level that starts over stands on an ABSOLUTE lattice (the Earth's centre at a node): its coordinate was
+                        // the sum of all the eye's motion since the app started, so the same view, time and weather had its rays at
+                        // another fraction of a cell in every run and after every trip, and at a grazing Sun orange patches came and
+                        // went with it (2026-12-29, issue_20261228_181758). Running on from here it is integrated as before.
+                        if (cv2GridSnap > 0.5f)
+                        {
+                            cv2StvLatA[lv] = std::fmod((glm::dot(eye, ga) - glm::dot(dEye, ga)) / cellL, 128.0 * 1024.0);
+                            cv2StvLatB[lv] = std::fmod((glm::dot(eye, gb) - glm::dot(dEye, gb)) / cellL, 128.0 * 1024.0);
+                        }
                     }
                     cv2StvLatA[lv] = std::fmod(cv2StvLatA[lv] + glm::dot(dEye, ga) / cellL, 128.0 * 1024.0);
                     cv2StvLatB[lv] = std::fmod(cv2StvLatB[lv] + glm::dot(dEye, gb) / cellL, 128.0 * 1024.0);
@@ -3022,9 +3031,20 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         // anchor (> 1500 km away) starts a new epoch. (It was the layer shadow map's plane, deleted 2026-10-22.)
         const glm::dvec3 eyeD = rotD(up, cD, sD);
         bool cdcNewAnchor = false;
-        if (!cv2CdcAnchorSet || glm::dot(eyeD, cv2CdcAnchor) < std::cos(1500000.0 / R))
+        // (Where everything starts over anyway -- a time set, a report's or a bookmark's view -- the plane is that of the eye's
+        // 5-degree cell, not of wherever the eye was when the last one was made: the same view gives the same cells.)
+        glm::dvec3 cdcSnap = eyeD;
+        if (cv2GridSnap > 0.5f)
         {
-            cv2CdcAnchor = eyeD;
+            const double q = glm::radians(5.0), la = std::round(std::asin(std::clamp(eyeD.z, -1.0, 1.0)) / q) * q;
+            const double qo = glm::radians(360.0) / std::max(std::round(72.0 * std::cos(la)), 1.0);
+            const double lo = std::round(std::atan2(eyeD.y, eyeD.x) / qo) * qo;
+            cdcSnap = glm::dvec3(std::cos(la) * std::cos(lo), std::cos(la) * std::sin(lo), std::sin(la));
+        }
+        if (!cv2CdcAnchorSet || glm::dot(eyeD, cv2CdcAnchor) < std::cos(1500000.0 / R)
+            || (cv2GridSnap > 0.5f && !lightValid && glm::dot(cdcSnap, cv2CdcAnchor) < 1.0 - 1e-12))
+        {
+            cv2CdcAnchor = cdcSnap;
             cv2CdcAnchorSet = true;
             cdcNewAnchor = true;
         }
