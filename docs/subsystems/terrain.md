@@ -388,6 +388,12 @@ procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM` where t
   far out (noise in the sea's data is not an island), -12 m from 6 km inland (a polder is not the sea). Checked round
   Amsterdam: Haarlemmermeer dry, the Wadden islands and the IJsselmeer right.
 - **Lakes** keep the water map's outline, only where the ground is flat (slope under 0.03): its outlines climb banks.
+  A salt lake's fine tiles are not flat (whole metres with 2 m of noise), so over a lake of the map **zoom 10 is the ground where zoom 10 is
+  flat** (`kTsLakeFlat`: whole up to a slope of 0.0225, gone at 0.03: the salt pans reach 0.02; issue_20261229_192233), out to the
+  drawn shore, which the coves (`tdShoreOffset`) move by up to 700 m. Share of Poopo that
+  failed the slope test at zoom 13 / 12 / 11: 38 / 17 / 1 %, a net of ground on the water that changed with the distance; now 0.0 %.
+  Reservoirs and steep shores keep the fine tiles, for zoom 10 is steep there too (zoom 12, Lake Powell 45 -> 41 %, Geneva 11.8 -> 10.6 %,
+  Tahoe, Baikal unchanged): there the test is right, the map's coarse outline lies on the bank.
 - **Octaves**: cells of 128 m and up (what 13-19 m pixels resolve) and the erosion fade out by the tiles' share; 64, 32
   and 16 m stay. Within 24 pixels of a missing tile or the window's edge the share fades to the next coarser zoom, last
   to the DEM.
@@ -402,7 +408,8 @@ procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM` where t
   finer than the clipmap reads at this height, none whose window is crossed faster than ~1.5 tiles a second. A full set is
   252 tiles, ~31 MB in the Alps. An arrival marks its footprint in each level that reads it or falls back to it; at most
   3 M texels are baked a frame.
-- **`cpuTerrainHeightM` reads the same tiles** (16-bit copies), and an eye under 5 km keeps its height above ground when a
+- **`cpuTerrainHeightM` reads the same tiles** (16-bit copies, the same B-spline, lakes and zoom-10 check as `tsSample`; the water map's
+  bytes round the eye by `launchsim::shoreDistNearCpu`), and an eye under 5 km keeps its height above ground when a
   tile changes the ground under it. The GPU's ground under the eye comes from the clipmap (scene_depth's frame pass runs
   the clipmap variant). A held depth (`sceneDepthHoldHash`) includes `tcBakes`.
 - The passes that stand things on the ground (`city_sprites`, `bolt_ground`, `wildfire_ground`) have `_clip` variants
