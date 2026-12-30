@@ -9,7 +9,8 @@ exit here. Standard library only.
 The state is MACHINE-WIDE (not per checkout), so agents working in separate git worktrees share
 one gate: %LOCALAPPDATA%/SatLightSimHarness (override with SATLIGHT_HARNESS_STATE). The running
 count comes from the process list (any SAT_LIGHT_SIM* / SatLightSim* exe, the user's own
-included), so a crashed run never leaves a stale slot behind. SATLIGHT_HARNESS_MAX_APPS sets the
+included), so a crashed run never leaves a stale slot behind. A crash records no exit: the first
+launcher that finds no app and no exit since the last launch records one and waits the full time. SATLIGHT_HARNESS_MAX_APPS sets the
 cap (default 1). Waiting launchers are served in arrival order (a ticket queue, see wait()).
 """
 import os
@@ -157,6 +158,11 @@ def wait(cooldown=COOLDOWN_S):
             elif _try_lock():
                 try:
                     e, l, n = _age(STAMP), _age(LAUNCH_STAMP), running_apps()
+                    if n == 0 and l is not None and (e is None or e > l):
+                        # No app runs, yet no exit was recorded since the last launch: it crashed or was killed, at an
+                        # unknown moment. The spacing counts from now (2026-12-30: an app started 1 s after a driver fault).
+                        _touch(STAMP)
+                        e = 0.0
                     left = max(cooldown - e if e is not None else 0.0, cooldown - l if l is not None else 0.0, 0.0)
                     if left <= 0 and n < MAX_APPS:
                         _touch(LAUNCH_STAMP)
