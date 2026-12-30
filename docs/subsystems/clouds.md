@@ -2192,6 +2192,16 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   T differences needs that limit. The other ones in the march have it (the unmarched fill, the air split, the fog's place, the
   profile). To look for more: a `shade` variant writing `any(isnan(outRgb))` as the colour with T = 0, shown by `debugview cloudrad`
   (stars, satellites and lamps draw over it). The thin dark outline round low clouds at dusk is NOT this.
+- **Rain is left out of this term (2026-12-30, issues 20261229_200755 / 190258 / 191228; a regression of the day before).** Rain is
+  extinction like cloud, so as thin cloud it passed on what is behind it scattered as well as straight: at rain depth 1 / 2 / 3 the clouds
+  behind a shaft came through at 0.92 / 0.66 / 0.36 where e^-tau is 0.37 / 0.14 / 0.05 (distant clouds shone through rain, scraps of
+  cloud stood out in it), and a shaft in front of dark ground took the clear sky's glow (a tan band cut at the terrain's outline). The walk
+  sums the ray's rain depth (`odRn`, ray word 11: extinction x the field's rain share), the shading takes g over the CLOUD's own depth behind
+  the rain's e^-odR: gE = e^-odR g(tau - odR), so a ray through rain alone adds nothing and a rain sample's ambient weight is its opacity.
+  The hemisphere cap, the streets' share and the lamps' loss at a thin edge skip rain by its share too. With no rain on the ray every
+  number is the old one. Measured (2560x1369): red spread of the far clouds behind rain, 200755, 72 / 67 / 73 -> 33 / 26 / 30 levels;
+  largest red step at the terrain outline, 190258, 43 -> 9 (over 8 px); rain-free views at the noise of two equal runs; 128 registers.
+  Rain depth along neighbouring rays above and below the horizon (200755): 1.3-2.0 against 1.2-1.3, no cut at the horizon.
 - **How deep the cloud is behind the point where the march stops (2026-12-29, issue_20261228_181758 reopened, c14;
   cloud_v2_march.comp `kSkyDepthN` / `cv2CdcMeanPick`, setting `clouds_v2.sky_light_depth` 1, slot 637, UBO `cv2.optics.w`; 0 = the
   guess).** g(tau) above hangs on the ray's whole depth, and the march stops at 1 % transmittance (tau 4.6). One look 1.25 km ahead
@@ -3930,6 +3940,13 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     frame scale, crisper cores from ~550 km; 1500 km shipped 21.6 ms vs march 27.5, the terminator's anvils kept (storm
     keep). Far pass ~1.9 ms (was ~2.2). Left: tower shadows cast on the far layer (the march draws grey streaks behind
     towers from ~550 km), cloud-scale relief at a grazing Sun.
+  - **Mid cloud over low cloud never darkens it** (2026-12-30, issue_20261229_192100 "Looks like some other cloud layer is
+    coming up here", 845 km over a hurricane; `cfOver` in `cv2_far_lit.glsl`, used by cloud_v2_far.comp and cloud_refl.comp
+    Part B). Past 400-3000 m a pixel the mid layer's cloudlets are near-binary sheets of tau ~7. Composited over the low layer
+    as Lm + e^-tau Ll they were grey-blue patches in the hurricane's shield (22% of its opaque pixels) and in frontal decks
+    (4%); `mid_amount 0` removes them. e^-tau drops the light a cloud passes down on another one and gets back, so over the
+    low cloud's share of the pixel the pair is now max(Ll, Lm + e^-tau Ll): 0.00% in both. Over clear ground the terms are
+    unchanged. Fading the mid layer by height where the low cloud stands above it cleared the shield but not the fronts (same tops).
   - **The far layer's light is seen through the air in front of it, and its density follows the Sun** (2026-12-08,
     issue_20261208_232440 "Day clouds read as blue": zooming out from 273 km over a tropical Pacific deck, 8 N 149 E,
     Sun 75 deg, the reporter's `far_layer_from_km` 200 / `full_km` 400). **The blue is the far layer, not the air or
