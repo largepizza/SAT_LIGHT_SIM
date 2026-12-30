@@ -1,16 +1,21 @@
-# (STALE since the 2026-12-10 re-date: this collision belongs to the 2037 cascade's prebake. Find one in the rebaked
-#  cascade (860a1d0f8478145e, 2026-12-11) with `missions tab kessler` / `missions watch` and re-time the two `time set` lines.)
-# A Starmind x Starmind collision seen from ~800 m (issue 20261029_213225, 2037-07-15 06:19:50.6 UTC):
-# the projectile's stand-in approaching on its real relative velocity, the flash, the fireball, the debris and dust.
+# A crossing of two Starmind clusters seen from 1.6 km (issue 20261229_212049; first made for 20261029_213225): the projectile
+# with the mates it still has, the flash, the fireball, the debris and dust, three hits on mates 0.5 to 4.5 s later.
 #   python tools/harness/run.py tools/harness/scripts/kessler_collision_closeup.satcmd
-# The issue folder is the user's (user_data/reports); the camera rides the ring neighbour #192977 (sat 264583) and
-# tracks the target #192980 (sat 264586) until it breaks up. `kessler state` -> collisions_near lists the pair.
-report load "C:/Code/Shader_Fun/user_data/reports/issue_20261029_213225" shot=1 trail=off
-follow sat=264583 offset=-600,-500,200
-select sat 264586
-camera track sel
-kessler wait days=0.2
-time set 2037-07-15T06:19:40.611Z
+# The shipped history (0ffa6f34664e54f3, 2026-12-30): sat 386711 (8 mates) meets sat 380033 (4 mates) on 2041-06-01 at
+# 10:14:04.522 UTC (day 3.3), 14.5 km/s. After another bake take a new pair from `kessler crossings hours=24` near day 3 (utc_j2000,
+# a, b) and change the two `time j2000` lines (10 s and 12 s before it) and the satellite. The camera rides behind and above sat 380033.
+# (Re-timed 2026-12-30, not run since.)
+kessler prebake require=1
+kessler wait days=5 maxs=120
+time pause
+time j2000 1306966434.522
+kessler wait days=5 maxs=60
+wait 30
+follow sat=380033 offset=-1500,0,600
+wait 10
+select sat 380033
+wait 5
+camera look sel
 wait 30
 kessler state
 capture coll_m10
@@ -26,7 +31,6 @@ capture coll_m0.1
 time add 0.08
 wait 8
 capture coll_m0.02
-camera track off
 time add 0.07
 wait 8
 kessler state
@@ -53,9 +57,13 @@ time add 45
 wait 8
 capture coll_p60
 # The same 25 s at 1x as a video (fixed step: the video's clock is sim time).
-time set 2037-07-15T06:19:38.611Z
-select sat 264586
-camera track sel
+time j2000 1306966432.522
+wait 30
+follow sat=380033 offset=-1500,0,600
+wait 10
+select sat 380033
+wait 5
+camera look sel
 wait 30
 video start collision_closeup
 time play

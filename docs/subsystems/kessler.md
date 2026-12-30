@@ -53,7 +53,8 @@ other agents). After the change the fingerprint above is also what Potato shows 
   kill term is modelled** (an honest estimate is 0.04-0.08% of Starmind against the CME's 1.5%). `kFuryArriveT` is in
   `worldHash`, so the epoch alone made every shipped prebake stale (`kCacheVersion` 22 unchanged). Rebaked 2026-12-11:
   `data/kessler/suns_fury_860a1d0f8478145e.pak` (43.6 MB, 1100 days, 30.1 M events, 13 min wall with
-  `tools/make_kessler_prebake.py`, whose `cme` constant follows the epoch). **The new default history**: the first
+  `tools/make_kessler_prebake.py`, whose `cme` constant follows the epoch). **The history until 2026-12-30** (today's: "The shipped
+  pack" below): the first
   collision 2041-05-29 03:21:32 (21.5 min after the arrival), 10% destroyed 2041-07-10 21:28:49 (day 42.8), 50%
   2041-08-17 02:03:46 (day 80.0), 69.6% on 2041-10-15 (day 139), 70.3% 2042-01-13, 71.2% 2042-10-15, 71.9% 2044-05-15
   (it levels off as before; the 2037 history reached 10% on day 57 and 50% between days 71 and 139). Other numbers
@@ -147,12 +148,19 @@ other agents). After the change the fingerprint above is also what Potato shows 
     bumps and the flat 60 % had killed several times what the fragments do. By day 60 51 % of the clusters are whole, 44 %
     damaged, 5 % dissolving; by day 100 5 / 41 / 51 % and 3 % gone. SSO against SSO stays the largest family of cluster
     collisions. "Destroyed" here = Starminds broken up or gone. The app's dates
-    (event windows, day 42.8 and 80.0 with the old engine) count every satellite that is dead or gone: another quantity.
+    (event windows, day 42.8 and 80.0 with the old engine) count every satellite that is dead or gone: another quantity ("The shipped pack" below).
   - **The shipped pack** (baked 2026-12-30, `kCacheVersion` 23): `data/kessler/suns_fury_0ffa6f34664e54f3.pak`, 43.3 MB, 1100 days,
     30.1 M engine events, 18.7 min with other builds running. Two live computations (this bake and a run at the user's
-    settings) have the same fingerprints at days 30, 45 and 100. Live fingerprint of day 163, to hold a replay against: events
-    e1fd0cdfe4eaf3a1, pool 103cd9d147d4e87d, roster f91391c5adf60539, laws 1a078d677bce15e0. The dates of the 2026-12-11 history
-    above (10 % on day 42.8, 50 % on day 80.0) are the old engine's.
+    settings) have the same fingerprints at days 30, 45 and 100, and the replayed pack has the bake's at days 30, 45, 100 and 163 (events
+    e1fd0cdfe4eaf3a1, pool 103cd9d147d4e87d, roster f91391c5adf60539, laws 1a078d677bce15e0).
+  - **Today's default history, the app's own dates** (event windows; dead or gone, of the satellites there at the arrival; the
+    2026-12-11 history in brackets): first collision 2041-05-29 03:01:15, 75 s after the arrival (03:21:32), 10 % 2041-08-14
+    00:08:35, day 76.9 (day 42.8), 50 % 2041-10-01 00:04:32, day 124.9 (day 80.0). The share on day 139 58.3 % (69.6), on day 163
+    62.8 % (68.4), on day 1100 66.2 % (69.8, both read alike). Dead and gone together, the whole roster: 1,188,789 on day 1100
+    (1,192,313): the same end, reached later.
+  - **Frame times against the build before** (2560x1369, the user's settings, one launch each, median of three, ms, old / new).
+    The report's view, day 43, at 1x: GPU 15.6 / 14.9, Kessler CPU 1.2 / 1.0. Day 100 at 1x: GPU 16.4 / 17.9, frame 17.0 / 18.6, Kessler
+    CPU 8.6 / 7.0, the orbit pass 6.1 / 8.2. On day 100 364,122 satellites are dead or gone, where it was 996,410.
   - **The full record store is a known limit** (offline, made-up roster). All 5,000,000 slots hold living records from about
     day 100 (day 73 with the old engine). A living record never loses its slot: slots are reused 300 s after their record is
     gone. But a breakup in a full store gets no record at all (maxRec 0): its pieces over 1 m are neither drawn nor hit
