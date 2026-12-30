@@ -524,9 +524,27 @@ bool SatelliteSim::weatherWatchTornadoOf(const wx::Storm &stIn, int mode, std::s
         sp.headDriftM = (float)(std::clamp((double)cv2CbHeadDriftKm, 0.0, 30.0) * 1000.0);
         stormCatalog->shieldsAt(tw, nearS, sp, sh3);
         const double rTow = std::clamp((double)cv2CbRadiusKm, 1.0, 20.0) * 1000.0;
+        // (Recorded storms: where their cells' rain falls, not the catalog's towers.)
+        std::vector<glm::dvec4> cellRain;
+        if (stormCellsOn())
+        {
+            wx::CellRules cr;
+            stormCellRules(cr);
+            cr.farM = cr.nearM = 1e9;
+            stormCatalog->cellsAt(tw, nearS, cr, tw3);
+            for (const wx::Tower &T3 : tw3)
+                if (const glm::vec4 q = stormCellRain(T3); q.w > 0.0f)
+                    cellRain.push_back(glm::dvec4(stormCellPoint(T3, q.x, q.y) * (0.9 * (double)q.z * (double)T3.across), (double)q.w));
+            tw3.clear();
+        }
         auto wet = [&](const glm::dvec3 &E) {
             const glm::dvec3 P = toMap(E);
             double w = 0.0;
+            for (const glm::dvec4 &q : cellRain)
+            {
+                const double r = glm::length(glm::dvec3(q)), d = std::acos(std::clamp(glm::dot(P, glm::dvec3(q) / r), -1.0, 1.0)) * kRe;
+                w += q.w * std::exp(-(d * d) / (r * r));
+            }
             for (const wx::Tower &T3 : tw3)
             {
                 const double d = std::acos(std::clamp(glm::dot(P, T3.dir), -1.0, 1.0)) * kRe;

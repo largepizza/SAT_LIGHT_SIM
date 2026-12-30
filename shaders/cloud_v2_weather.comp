@@ -220,6 +220,16 @@ vec4 stormStampTowers(vec3 d)
                    * smoothstep(0.9 * Rf, Rf, dhL) * (1.0 - smoothstep(Rf + moW - fW, Rf + moW, dhL)) * (1.0 - smoothstep(0.9 * E, E, dhL));
         o.w = max(o.w, ring * s1 * mix(1.0, smoothstep(1.0, 1.5, qe), dom));
     }
+    // UNDER A SUPERCELL'S SWIRL its tornado hangs (SatelliteSim::stormMeso, the vortex records after the cyclones'): no rain of the map's
+    // there, nor of the forward flank's stamp of this or a neighbouring cell. (The patch above is the old towers' rear flank.)
+    for (uint i = cv2CycHead.x; i < min(cv2CycHead.y, kCv2CycloneMax); ++i) {
+        float dM = length(d - cv2Cyclones[i].b.xyz) * R_EARTH_W;
+        if (dM < 6000.0) {
+            float k = min(cv2Cyclones[i].a.w * 2.0, 1.0) * (1.0 - smoothstep(3000.0, 6000.0, dM));
+            gRainFree = max(gRainFree, k);
+            o.z *= 1.0 - k;
+        }
+    }
     // Line systems (squall lines, MCSs, 2026-10-23): the shield's TRAILING STRATIFORM region, a raining deck behind the
     // convective line (with the weaker "transition zone" 15-45 km behind it), and clear air ahead of the line (the
     // subsiding air in front of the gust front). From the shields' own (flowed) copy: cv2ShieldEnvBin.

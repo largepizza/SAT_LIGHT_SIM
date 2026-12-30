@@ -1236,7 +1236,10 @@ SAT_SELDOM json SatelliteSim::harnessStateJson()
                 const double lon = glm::degrees(std::atan2(T.earthDir.y, T.earthDir.x));
                 const glm::dvec3 up = glm::normalize(glm::dvec3(obsDir));
                 const double distKm = std::acos(std::clamp(glm::dot(up, T.earthDir), -1.0, 1.0)) * 6371.0;
-                tl.push_back({{"storm", T.stormId}, {"lat", lat}, {"lon", lon}, {"dist_km", distKm}, {"spout", T.spout},
+                // (swirl_km: to the middle of the nearest mesocyclone's flow map; ground_m: what its foot stands on)
+                double swirlKm = 1e9;
+                for (const FlowVortex &v : cv2FlowVortices) swirlKm = std::min(swirlKm, std::acos(std::clamp(glm::dot(v.earth, T.earthDir), -1.0, 1.0)) * 6371.0);
+                tl.push_back({{"storm", T.stormId}, {"swirl_km", swirlKm > 1e8 ? -1.0 : swirlKm}, {"ground_m", T.groundM}, {"cell", T.cell}, {"lat", lat}, {"lon", lon}, {"dist_km", distKm}, {"spout", T.spout},
                               {"radius_m", T.r0}, {"base_agl_m", T.baseAglM}, {"base_probed", T.baseProbed},
                               {"tau_above", T.tauAbove}, {"light_k", T.lightK}, {"present", T.present},
                               {"placement", T.placement == 1 ? "inner" : "outer"},

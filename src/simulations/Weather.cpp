@@ -1210,13 +1210,19 @@ void Catalog::cellsAt(double t, const std::vector<const Storm *> &storms, const 
     FPROF_SCOPE("wx.cellsAt");
     out.clear();
     if (r.recs.empty()) return;
-    const double ls = std::max(0.05, (double)impl_->set.lifeScale);
+    for (const Storm *S : storms) stormCells(*S, t, r, (double)impl_->set.lifeScale, r.mix && standsAlone(*S), out);
+    impl_->st.towersAlive = (int)out.size();
+}
+
+void Catalog::stormCells(const Storm &storm, double t, const CellRules &r, double lifeScale, bool alone, std::vector<Tower> &out) {
+    if (r.recs.empty()) return;
+    const double ls = std::max(0.05, lifeScale);
     double lifeMax = 0.0;
     for (const Recording &q : r.recs) lifeMax = std::max(lifeMax, (double)q.life * 1.12 * (double)r.pace);
     double ordMax = 0.0;
     for (const Recording &q : r.recs) if (q.cls == RecClass::Ordinary) ordMax = std::max(ordMax, (double)q.life);
-    for (const Storm *S : storms) {
-        const bool alone = r.mix && standsAlone(*S);
+    {
+        const Storm *S = &storm;
         const glm::dvec3 c = S->centreAt(t);
         glm::dvec3 e, n;
         eastNorth(c, e, n);
@@ -1227,7 +1233,10 @@ void Catalog::cellsAt(double t, const std::vector<const Storm *> &storms, const 
         auto put = [&](int i, uint32_t seed, double offE, double offN, double age, RecClass want, double peak, double pace,
                        const TowerSpec &ts, double share, bool lone = false) {
             Tower T;
-            if (!playCell(r, want, seed, age, peak, pace, T, lone ? kLoneSlow : 1.12)) return;
+            // (A supercell's cells stand and turn alike whether it is alone or not: its tornado's place is found without knowing,
+            // SatelliteSim::stormMeso.)
+            const bool super = S->kind == StormKind::Supercell;
+            if (!playCell(r, want, seed, age, peak, pace, T, lone || super ? kLoneSlow : 1.12)) return;
             T.lone = lone;
             const glm::dvec3 o = e * offE + n * offN;
             const double d = glm::length(o);
@@ -1236,7 +1245,7 @@ void Catalog::cellsAt(double t, const std::vector<const Storm *> &storms, const 
             sh -= T.dir * glm::dot(sh, T.dir);
             const double sl = glm::length(sh);
             T.shear = glm::vec3((sl > 1e-12) ? sh / sl : e);
-            if (lone) {      // (its own turn off the wind, for its life: neighbours with the same recording at the same moment)
+            if (lone && !super) {      // (its own turn off the wind, for its life: neighbours with the same recording at the same moment)
                 const double q = loneTurn(*S);
                 T.shear = glm::vec3(glm::dvec3(T.shear) * std::cos(q) + glm::cross(T.dir, glm::dvec3(T.shear)) * std::sin(q));
             }
@@ -1292,7 +1301,7 @@ void Catalog::cellsAt(double t, const std::vector<const Storm *> &storms, const 
                     }
                 }
             }
-            continue;
+            return;
         }
         // One recording of the whole cluster, where there is one. A storm that lives longer than it (hours at a long "Storm
         // life") starts it again upwind as the last trunk dies, under what is left of its anvil. A supercell plays the same while the
@@ -1318,7 +1327,7 @@ void Catalog::cellsAt(double t, const std::vector<const Storm *> &storms, const 
                         // (At most one recording at a place: every other cell, which starts as the last recording ends.)
                         RecClass::Multicell, t0.peak, (double)r.pace, t0, 1.0, alone && q % 2 == 0);
                 }
-                continue;
+                return;
             }
         }
         int iRec = 0;                                    // (a lone storm's recording: its strongest tower's cells, one at a time)
@@ -1363,7 +1372,6 @@ void Catalog::cellsAt(double t, const std::vector<const Storm *> &storms, const 
             }
         }
     }
-    impl_->st.towersAlive = (int)out.size();
 }
 
 void Catalog::cycloneCellsAt(double t, const CellRules &r, std::vector<Tower> &towers) {
