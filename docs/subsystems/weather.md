@@ -1393,7 +1393,12 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   and slot); every tower's record keeps `n.x` = its cloud (below) and `n.w` = its flash rate's factor for the lightning pass.
 - **The march reads it once per sample** (`cv2CongWalk`, called by `cv2StormGeom`; two reads, four where two levels blend): no loop over
   storms. Specialization constant 4: 3 (`CV2_STORM_C`; `CV2_STORM_V` holds too), the uniform `stormU.x`: 4. The margin goes through
-  `cv2FieldLow` like a recorded storm's, but the lobes, the erosion and the detail are the cumulus' own: no fetch of its own.
+  `cv2FieldLow` like a recorded storm's, but the lobes, the erosion and the detail are the cumulus' own. Three things made the towers'
+  sides smooth walls, each checked in the app: (1) the stored top was the surface's, so beside a tower the read was skipped and every bulge
+  ended at the columns' edge, a straight wall with pleats: the top is stored where the lobes' reach (`kCgReach`, 1200 m) ends; (2) "Cumulus
+  core" keeps a cumulus' lobes from cutting deep, which bared the smooth surface under them: off for these storms; (3) only the 0.2-0.8 km
+  lobes were read: the 1.3-5 km ones are added (`bigL` 0.7: one more fetch). `cloudSpecWanted` always turns the folds of the
+  shaded flank on for this model: without them a side away from the Sun is one flat colour.
 - **The storms are model 1's** (`stormCellsOn`): the same cells at the same places with the same updraft strength
   (`Catalog::cellsAt`, the recordings' timetable), so rain, lightning and forecast do not change with the model; no cell depends on
   the eye (model 1 thins a line's in-between cells out from 700 km). The catalog's own towers (model 0) do not serve: at issue
@@ -1403,8 +1408,8 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
 - **Strength** (`cgStrength`): a sum of soft hills, one for each cell of the storm index, saturated; + the map's cumulonimbus under a full
   cover ("Storms from the cloud map"). A sum has no strongest storm to pick, so nothing jumps or creases. It packs and raises the towers.
 - **Towers** (`cgLattice`): three sizes on a jittered lattice in SPACE (cells of 7.6, 4.6, 2.6 km; the points within half a cell of the sphere
-  count), so there is no map projection, seam or row. Each point holds one tower after another on its own clock (about 50, 28 and 17 min).
-  Large ones carry eight shoulders that step down outward and sixteen turrets that swell and sink on clocks of their own; the smaller sizes
+  count), so there is no map projection, seam or row. A large tower's trunk is thinner than the pile of its turrets: they make the outline. Each point holds one tower after another on its own clock (about 50, 28 and 17 min).
+  Large ones carry eight shoulders that step down outward and 24 turrets that swell and sink on clocks of their own; the smaller sizes
   are kept broader than tall (a lone small tower read as a pillar on the base). What starts or ends does so inside the low mass, from
   nothing: no height moves by more than 8 m in 0.2 s (offline copy of the lattice).
 - **Clocks**: every period is a whole share of a day, phase = day x K + s x K / 86400: exact in 32-bit floats at any date.

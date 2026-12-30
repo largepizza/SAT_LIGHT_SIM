@@ -841,7 +841,7 @@ void SatelliteSim::updateStorms()
             reach = 1.02 * std::max((double)rc, (double)tr + cuReach + 500.0) + 500.0;
         // (The congestus storms' map reads a cell as a hill of strength, cloud_v2_stormmap.comp cgStrength: to its foot.)
         else if (cellsOn && tw.kind != wx::StormKind::Tropical)
-            reach = 2.2 * (Rb * (1.0 + 0.9 * tw.size) * (0.7 + 0.3 * tw.role) + 1500.0);
+            reach = 1.9 * (Rb * (1.0 + 0.9 * tw.size) * (0.7 + 0.3 * tw.role) + 1500.0);
         // The storm's KIND rides in the reach (2026-11-22, the lightning-rate request): the reach is rounded UP to a
         // multiple of 8 m and the kind (wx::StormKind, 0..5) added, so int(c.x) & 7 is the kind and the reach is at most
         // 13 m longer (it only has to cover the tower; the bins below are listed with the same number). Only the
