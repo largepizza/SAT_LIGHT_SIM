@@ -1428,6 +1428,9 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   model 1's alone now). Measured before (2026-12-30): 0.61 flashes a second for 1.21 at 191228/1, 0.55 for 1.74 at 195724/1.
   `tools/storm_bench/congestus/flashes.py` counts both models from the same cells without the app: model 2 over model 1 0.50-0.53 before, 0.93-1.13
   now (three places, four boxes of 60 km each; `kCgFlashK` 0.9 as model 1 too loses flashes that find no cloud). The heavy rain's flashes are not touched.
+  Measured in the app after it (`lightning stats` at 10x, 327-565 flashes a run, the same sim time for both): model 2 over model 1 0.58 at
+  195724/1 and 0.72 at 191228/1. Within 10 km of a storm cell 0.86 and 1.15; the rest is model 1's flashes 10 to 60 km out, in the ice shields
+  the congestus storms do not have. Do not raise `kCgFlashK` for it: that puts the shields' flashes into the towers.
 - **Rain falls where model 1's falls**: `stormCellRain` gives the recording's rain core (place, radius, strength) for both models; the map's
   column takes the strongest core over it. Taken from the lattice's own trunks, rain fell up to kilometres from where the forecast had
   it. (The map's own storm regions have no cell: they rain with their strength.) No rain falls from a column without cloud.
