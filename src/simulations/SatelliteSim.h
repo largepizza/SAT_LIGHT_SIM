@@ -2962,6 +2962,7 @@ private:
     // The selected satellite's orbit exactly as uploadSatOrbits() bakes it (floats promoted, SSO
     // RAAN anchored at sim start) — what the parity readout and the trace evaluate.
     SatOrbitElems orbitElemsOf(const SatOrbit &orb) const;
+    SatOrbitElems orbitElemsAt(const SatOrbit &orb, double t) const; // ... a roster satellite's drift as of t (a dead one's orbit changes)
     SatOrbitElems rosterElemsOf(const SatOrbit &orb) const; // the plain roster orbit (no Kessler state)
     // The ground-site mirror aim as sat_orbit.comp sees it (the loaded reflector targets + the lock
     // window / slew / elevation settings), for the CPU evaluator: satGroundSiteIdeal().
@@ -3662,6 +3663,45 @@ private:
     std::vector<kessler::PoolRec> kPool;  // the main thread's mirror of the world's pool
     std::vector<int32_t> kRosterWords;    // ... of each roster satellite's dead and end seconds (2 per satellite)
     std::vector<int32_t> kRosterDecay;    // ... and its drag re-entry second (an end AT it is a re-entry)
+    // ... and what its orbit does over time (kessler::RosterLaw: dead, it drifts from its slot and sinks; alive, its operator
+    // moves it within its cluster). Empty on a phone.
+    std::vector<kessler::RosterLaw> kRosterLaw;
+    // Two clusters whose planes cross collide where their orbits meet (kessler::World::crossing): the engine draws who, and the
+    // cluster of the event's b (b alone, when it has drifted out of it) flies `trim` turns ahead of its orbit's phase
+    // there. Shown, it glides there over hours and back after (kesslerTrimAt): a pure function of the time and the log.
+    struct KTrimKnot
+    {
+        double te;  // the collision (J2000 s)
+        float trim; // turns
+    };
+    std::unordered_map<uint32_t, std::vector<KTrimKnot>> kTrimKnots; // by satellite, in time order
+    std::unordered_map<uint32_t, float> kTrimSent;                   // the turns the GPU has (kesslerLawWords)
+    const void *kTrimSrc = nullptr;
+    uint64_t kTrimRev = 0;
+    size_t kTrimScan = 0;                           // the log's events up to here are in
+    double kTrimFrom = 1e300, kTrimSweepT = -1e300; // ... those from this time on; the last sweep of old ones
+    void kesslerTrimTick(double t);
+    double kesslerTrimAt(uint32_t sat, double t) const;
+    // A satellite's cluster at a time (kesslerClusterInfo; "with it" is within kClusterReachM).
+    static constexpr double kClusterReachM = 12e3; // (kessler::WorldSettings::cascadeReachM)
+    struct KClusterInfo
+    {
+        int size = 0, working = 0, deadWith = 0, adrift = 0, gone = 0;
+        int mates = 0;        // near this satellite, working or dead
+        bool left = false;    // it has drifted out of its cluster
+        double leftT = 0.0;   // when (J2000 s)
+        double awayM = 0.0;   // how far from its place (along the track)
+        int state = 0;        // 0 whole, 1 damaged, 2 dissolving (half or fewer working), 3 gone (none)
+    };
+    bool kesslerClusterInfo(uint32_t sat, double t, KClusterInfo &o) const;
+    double kesslerSlotOffM(uint32_t sat, double t) const; // a dead one's way from its place, along the track
+    char selClusterLine[2][96] = {};                      // the selected satellite's, for its panel
+    void kesslerClusterLines(double t);
+    double kClusterLinesT = -1e300;
+    int kClusterLinesSat = -1;
+    void kesslerRosterLaw(ptrdiff_t idx, double t, SatOrbitElems &e) const;
+    void kesslerLawWords(uint32_t sat, uint32_t *w) const; // its kLawWords in kesslerBuf
+    static constexpr uint32_t kLawWords = 5;
     // Re-entries by the hour of their second (since the epoch): satellite indices (roster, or activeSatCount + record).
     // Entries are checked against the current death when used (a later collision may have ended the object first).
     std::unordered_map<int32_t, std::vector<std::pair<uint32_t, int32_t>>> kReentries; // (satellite, its re-entry second)
@@ -4077,6 +4117,11 @@ private:
         uint64_t key = 0;
         size_t ev = 0;             // index in kEvents
         bool grid = false;         // a grid hit: the projectile is a small fragment (no record: prj UINT32_MAX)
+        // (2026-12-30) Two clusters crossing: the projectile is there itself, on its own orbit, with whoever still flies
+        // with it (kesslerTrimAt); no stand-in is drawn.
+        bool real = false;
+        bool chain = false;        // follows from another collision inside a cluster (kessler::kEvChain)
+        double missM = 0.0;        // a pair's distance at te as drawn
     };
     std::vector<KCollVis> kCollVis;
     // (2026-11-03) A pair collision's two bodies as the world builds the breakup (the target is the one at the event's
@@ -5255,7 +5300,7 @@ private:
     uint32_t kPoolCap = phone::active() ? 64 : 16384; // records the GPU buffers hold (a phone: none ever comes)
     // Satellite indices: [0, activeSatCount) the roster, then kLaunchCap launch records (trains raising, retirees
     // deorbiting: SatelliteSimLaunches.cpp), then the Kessler pool from poolIdx0(). kesslerBuf's words: the roster's
-    // dead / end seconds, the launch records from kLaunchWord0, the pool from kPoolWord0 (sat_orbit.comp LAUNCH_CAP).
+    // dead / end seconds, their laws from kLawWord0 (none on a phone), the launch records from kLaunchWord0, the pool from kPoolWord0 (sat_orbit.comp LAUNCH_CAP).
     static constexpr uint32_t kLaunchCap = 131072;
     uint32_t poolIdx0() const { return activeSatCount + kLaunchCap; }
     uint32_t launchSlotsShared() const;
@@ -5264,6 +5309,7 @@ private:
     static constexpr uint32_t kLitRoom = 262144;
     uint32_t visibleRecords() const; // satVisibleBuf's: visibleCapacity() and that
     uint32_t visibleCapacity() const { return std::max<uint32_t>(activeSatCount, 1u) + kLaunchCap + kPoolCap + kCitySpriteMax; }
+    uint32_t kLawWord0 = 0;               // first word of the roster's laws (kLawWords each)
     uint32_t kLaunchWord0 = 0;            // first launch-record word
     uint32_t kesslerBufGen = 0;           // bumped whenever kesslerBuf is (re)created (the launch records are re-sent)
     uint32_t kPoolWord0 = 0;              // first pool word (after the roster's dead / end seconds)
@@ -5305,6 +5351,7 @@ private:
     double kBlastPrevT = 1e300; // the last frame's time
     void kesslerBlastCollect(); // from the world, its worker stopped
     void kesslerBlastTell(double tNow);
+    void kesslerHitToast(const KBlastSeen &last, int n);
     int kesslerBlastCount(double tRoot, double tNow) const; // satellites
     bool kForceRebuildOnce = false; // harness `kessler breakup ... rebuild=1`: the old full replay (for comparison)
     void kesslerSyncProcess(int32_t nowSec, double tNow, double budgetMs); // works through the queue of the worker's output

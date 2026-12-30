@@ -9239,6 +9239,7 @@ void SatelliteSim::refreshDeadLabels()
 {
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
     const int32_t sec = (int32_t)std::clamp(std::floor(t - kesslerEpoch()), -2147483000.0, 2147483000.0);
+    kesslerClusterLines(t);
     auto deadNow = [&](int idx) {
         return 2ull * (size_t)idx + 1 < kRosterWords.size() && sec >= kRosterWords[2ull * (size_t)idx];
     };
@@ -9365,16 +9366,21 @@ void SatelliteSim::formatSelectedSatInfo()
 
 SatOrbitElems SatelliteSim::orbitElemsOf(const SatOrbit &orb) const
 {
+    return orbitElemsAt(orb, (double)simDayJ2000 * 86400.0 + simSecInDay);
+}
+
+SatOrbitElems SatelliteSim::orbitElemsAt(const SatOrbit &orb, double t) const
+{
     if (orb.poolSlot() >= 0 && (size_t)orb.poolSlot() < kPool.size())
         return kessler::poolOrbitElems(kPool[(size_t)orb.poolSlot()], (uint32_t)orb.poolSlot());
     if (orb.launchSlot() >= 0)
         return launchOrbitElems((uint32_t)orb.launchSlot());
     SatOrbitElems e = rosterElemsOf(orb);
+    kesslerRosterLaw(&orb - satOrbits.data(), t, e);
     // Kessler: a roster satellite dead at the current sim time tumbles (sat_orbit.comp's deadTumble).
     const ptrdiff_t idx = &orb - satOrbits.data();
     if (idx >= 0 && idx < (ptrdiff_t)activeSatCount && 2ull * (size_t)idx + 1 < kRosterWords.size())
     {
-        const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
         const int32_t sec = (int32_t)std::clamp(std::floor(t - kesslerEpoch()), -2147483000.0, 2147483000.0);
         if (sec >= kRosterWords[2 * (size_t)idx])
         {
@@ -9392,18 +9398,20 @@ SatOrbitElems SatelliteSim::orbitElemsOf(const SatOrbit &orb) const
             e.deadT0 = kesslerEpoch() + (double)dS;
             const int64_t m = (((int64_t)dS % (int64_t)P) + (int64_t)P) % (int64_t)P;
             e.deadDelta = std::fmod(ph0 + glm::two_pi<double>() * (double)m / (double)P, glm::two_pi<double>());
-            // A dead formation member drifts along-track (sat_orbit.comp formationDrift).
-            if (orb.formation)
-            {
-                const double tau = t - kesslerEpoch() - (double)kRosterWords[2 * (size_t)idx];
-                const double whole = std::floor(std::max(tau, 0.0));
-                e.u0 += glm::two_pi<double>() *
-                        kessler::formationDriftTurns((uint32_t)idx, (uint32_t)std::min(whole, 4294967295.0),
-                                                     std::max(tau, 0.0) - whole);
-            }
         }
     }
     return e;
+}
+
+// What a roster satellite's orbit has become by t (sat_orbit.comp rosterLaw): a dead one has drifted from its slot and sunk,
+// a cluster's working ones may have been moved by their operator, or stand ahead for a collision that is shown.
+void SatelliteSim::kesslerRosterLaw(ptrdiff_t idx, double t, SatOrbitElems &e) const
+{
+    if (idx < 0 || idx >= (ptrdiff_t)kRosterLaw.size() || 2ull * (size_t)idx + 1 >= kRosterWords.size())
+        return;
+    kessler::applyRosterLaw(e, kRosterLaw[(size_t)idx], kRosterWords[2 * (size_t)idx], t - kesslerEpoch());
+    if (!kTrimKnots.empty())
+        e.u0 += glm::two_pi<double>() * kesslerTrimAt((uint32_t)idx, t);
 }
 
 SatOrbitElems SatelliteSim::rosterElemsOf(const SatOrbit &orb) const

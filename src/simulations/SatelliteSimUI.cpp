@@ -2185,6 +2185,13 @@ void SatelliteSim::buildSelectedSatPanel(const UIInput &inp, UIRenderer &ui)
                 Clay_String lineStr{false, (int32_t)strlen(infoLines[1]), infoLines[1]};
                 CLAY_TEXT(lineStr, CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(12)}));
             }
+            // Its cluster under the Sun's Fury: how many still work, and whether it still flies with them.
+            for (int li = 0; li < 2; ++li)
+                if (selClusterLine[li][0])
+                {
+                    Clay_String lineStr{false, (int32_t)strlen(selClusterLine[li]), selClusterLine[li]};
+                    CLAY_TEXT(lineStr, CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_NONE}));
+                }
             // Magnitude only. The range/phase line moved to the info window's OBSERVER box, and the
             // GPU-parity Δmag readout was dropped entirely (2026-09-24) — it was a development
             // instrument in a panel the player reads, and the check still logs a mismatch.

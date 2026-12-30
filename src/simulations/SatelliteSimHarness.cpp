@@ -3785,12 +3785,12 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
                 // parent a (roster) at the event time
                 if (!(e.a & 0x80000000u) && e.a < activeSatCount)
                 {
-                    const glm::dvec3 P = satOrbitStateAt(orbitElemsOf(satOrbits[e.a]), e.t).posEci;
+                    const glm::dvec3 P = satOrbitStateAt(orbitElemsAt(satOrbits[e.a], e.t), e.t).posEci;
                     o["parent_a_km_at_t"] = glm::length(P - B) / 1000.0;
                 }
                 if (!(e.b & 0x80000000u) && e.b < activeSatCount)
                 {
-                    const glm::dvec3 P = satOrbitStateAt(orbitElemsOf(satOrbits[e.b]), e.t).posEci;
+                    const glm::dvec3 P = satOrbitStateAt(orbitElemsAt(satOrbits[e.b], e.t), e.t).posEci;
                     o["parent_b_km_at_t"] = glm::length(P - B) / 1000.0;
                 }
                 const glm::dvec3 Dn = two(e, tNow);
@@ -3897,9 +3897,10 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
                     {
                         // the raw ECI difference of the parents' velocities at the engine's sample time (the projectile
                         // is elsewhere: informative only; vrel above is vrelL carried by the target's frame to the impact)
-                        const double ts = e.t - (double)e.sampleDt;
-                        const glm::dvec3 vr = satOrbitStateAt(orbitElemsOf(satOrbits[cv.prj]), ts).velEci -
-                                              satOrbitStateAt(orbitElemsOf(satOrbits[cv.tgt]), ts).velEci;
+                        // (two crossing clusters: both are there at the impact itself)
+                        const double ts = cv.real ? e.t : e.t - (double)e.sampleDt;
+                        const glm::dvec3 vr = satOrbitStateAt(orbitElemsAt(satOrbits[cv.prj], ts), ts).velEci -
+                                              satOrbitStateAt(orbitElemsAt(satOrbits[cv.tgt], ts), ts).velEci;
                         if (glm::length(vr) > 1e-6)
                             ax["vrel_raw_vs_vrel_deg"] = glm::degrees(std::acos(std::min(std::abs(glm::dot(glm::normalize(vr), uV)), 1.0)));
                     }
@@ -4175,6 +4176,24 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
                 hr = mix(hr, &e, 4);
                 ++nr;
             }
+            // What each one's orbit does (kessler::RosterLaw), as far as it has begun by now.
+            uint64_t hl = 1469598103934665603ull;
+            for (uint32_t i = 0; i < (uint32_t)kRosterLaw.size(); ++i)
+            {
+                kessler::RosterLaw w = kRosterLaw[i];
+                const uint32_t now = (uint32_t)std::clamp((double)sec / kessler::kManStepS, 0.0, 65534.0);
+                if ((w.man0 & 0xFFFFu) > now)
+                    w.man0 |= 0xFFFFu, w.man1 &= 0xFFFF0000u;
+                if ((w.man0 >> 16) > now)
+                    w.man0 |= 0xFFFF0000u, w.man1 &= 0xFFFFu;
+                const bool dead = kRosterWords[2ull * i] <= sec;
+                if (w.man0 == 0xFFFFFFFFu && !dead)
+                    continue;
+                if (!dead)
+                    w.kick = 0.0f;
+                hl = mix(hl, &i, 4);
+                hl = mix(hl, &w, sizeof(w));
+            }
             for (size_t i = 0; i < kEvents.size(); ++i)
             {
                 const kessler::Event &e = kEvents[i];
@@ -4192,6 +4211,8 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
             r["pool_hash"] = b;
             snprintf(b, sizeof(b), "%016llx", (unsigned long long)hr);
             r["roster_hash"] = b;
+            snprintf(b, sizeof(b), "%016llx", (unsigned long long)hl);
+            r["law_hash"] = b;
             snprintf(b, sizeof(b), "%016llx", (unsigned long long)he);
             r["event_hash"] = b;
             r["pool_records"] = np;
