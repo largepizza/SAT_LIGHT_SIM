@@ -303,7 +303,8 @@ layout(std140, set = 0, binding = CV2_PARAMS_BINDING) uniform CloudV2Params {
     vec4  hurrperf;
     // (2026-11-11, hurrlook) x "Hurricane eye cloud" (cv2LowA: the low cloud on the eye's floor; 1 = as before, 0 = clear); y "Cumulus shreds", z the strength under which a cell is weak, w "Altostratus veil" (2026-12-29, cv2FieldLow)
     vec4  hurrlook;
-    // (2026-11-12, storms) x "Storm billow lobes" (cv2FieldLow: the cumulus-scale lobes' weight on deep convection), yzw unused
+    // (2026-11-12, storms) x "Storm billow lobes" (cv2FieldLow: the cumulus-scale lobes' weight on deep convection), y the heavy rain's flashes, z / w the low Sun's
+    // cloud shadow (cv2_lowsun.glsl: 0 = off, else 1 + epoch + 16 x slice / least weight + mode)
     vec4  storms2;
     // (2026-11-14, cloudflip) x "zero_cover_fade", y the threshold's and z the margin's lift at zero coverage (cv2ZeroCoverLift), w unused
     vec4  cloudflip;
