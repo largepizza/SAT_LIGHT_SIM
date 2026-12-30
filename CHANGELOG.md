@@ -145,6 +145,7 @@
   "Cirrus self-shadow" and "Haze by place" (off).
 - **Pale rims on clouds at dusk**: the sky's light no longer shines through the thick inside of a cloud's edge. "Sky light by cloud depth" at 0 gives the old look.
 - **Thin blue lines in a hazy sky** near cirrus are gone.
+- **No grey-blue patches on hurricanes and weather fronts** seen from orbit: a cloud above another cloud no longer darkens it.
 - **No circle round the Sun on clouds**: at sunrise and sunset the clouds within 5 degrees of the Sun were drawn too bright, with a sharp round edge.
 - **No dark squares when falling fast through clouds**, and **no dark strips in HQ photos** of cloudy skies.
 - **City lights, fires and cars no longer shine through** rockets, satellites and ships in front of them, nor do lights mirrored in water.
