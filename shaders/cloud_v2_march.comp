@@ -795,8 +795,10 @@ bool cv2CdcMeanPick(vec3 rel, float eyeR, vec3 u, out float m)
     return true;
 }
 // The sky (and the ground under it) about direction d as a cloud at height h passes it on after tau of optical depth.
-vec3 cv2SkyBehind(vec3 d, vec3 up, vec3 sunDir, float h, float tau)
+vec3 cv2SkyBehind(vec3 d, vec3 rel, float eyeR, vec3 sunDir, float tau, mat3 enuToEcef)   // rel: the cloud's point, from the eye
 {
+    vec3  pW = rel + vec3(0.0, 0.0, eyeR), up = normalize(pW);
+    float h  = length(pW) - R_EARTH;
     float z  = dot(d, up), sunUp = dot(up, sunDir);
     vec3  dH = d - up * z, sH = sunDir - up * sunUp;
     float a  = acos(clamp(dot(dH, sH) / max(sqrt(dot(dH, dH) * dot(sH, sH)), 1e-6), -1.0, 1.0)) * (1.0 / PI);
@@ -814,7 +816,34 @@ vec3 cv2SkyBehind(vec3 d, vec3 up, vec3 sunDir, float h, float tau)
     // (The table is the sky at kCv2SkyDirH; above it the sky overhead darkens as the upper hemisphere's mean does.)
     vec2 uh = cv2SunLutUV(sunUp, h), u2 = cv2SunLutUV(sunUp, kCv2SkyDirH);
     vec3 k  = textureLod(cv2SunLutTex, vec3(uh, 2.0), 0.0).rgb / max(textureLod(cv2SunLutTex, vec3(u2, 2.0), 0.0).rgb, vec3(1e-9));
-    return S * mix(vec3(1.0), min(k, vec3(4.0)), smoothstep(-0.3, 0.3, z));
+    float skyw = smoothstep(-0.3, 0.3, z);
+    S *= mix(vec3(1.0), min(k, vec3(4.0)), skyw);
+    // THE HIGH ICE OVER THE CLOUD (with "Sky light by cloud depth", cv2.optics.w): the table is a clear sky, and cirrus lit by the
+    // setting Sun warms what is behind an edge. The layer's MEAN here and now (its regime, no streaks: the light comes from a wide
+    // cone) takes its share of the sky and gives the light the drawn ice has: the Sun through the layer's own shadow
+    // (cv2HighSelfSun) and the clouds' (cv2StvT), and the sky's. Measured against 12 views of the drawn sky at Sun +0.3 deg
+    // (issue_20261228_181758 shot 1), narrow / wide cone: R/B 0.75 / 0.99 drawn, 0.52 / 0.79 without this, 0.69 / 0.94 with it.
+    if (cv2.optics.w > 0.0 && cv2.high.x > 0.0 && skyw > 0.0) {
+        vec3  dirE  = normalize(enuToEcef * up);
+        float r     = cv2HighRegime(dirE).r;
+        float thick = mix(500.0, 1600.0, r);
+        float hI    = 0.74 * mix(cv2.types[4].alt.x, cv2.types[4].alt.y, cv2Tropo(cv2Drift(dirE))) + 0.5 * thick;
+        // (its mean extinction as cv2HighSelfSun's, the forward peak left in the beam as the march's; the slant of patches, not of a sheet)
+        float tauI  = 0.55 * 0.6 * 0.45 * 0.00065 * cv2.high2.x * r * thick / mix(0.75, clamp(z, 0.5, 1.0), m);
+        float aI    = (1.0 - exp(-tauI)) * skyw * (1.0 - smoothstep(-3000.0, 0.0, h - hI)) * cv2.optics.w;
+        if (aI > 1e-4) {
+            uh = cv2SunLutUV(sunUp, hI);
+            float hz = -sqrt(max(1.0 - (R_EARTH / (R_EARTH + hI)) * (R_EARTH / (R_EARTH + hI)), 0.0));
+            vec3  key = textureLod(cv2SunLutTex, vec3(uh, 0.0), 0.0).rgb * cv2.look2.y * smoothstep(hz - 0.004, hz + 0.004, sunUp)
+                      * (cv2HG(dot(d, sunDir), 0.3 * mix(kCv2SkyGWid, kCv2SkyGNar, m)) + msOctaves(0.0));   // (the drawn ice's light)
+            if (sunUp < 0.3 && cloud.airLook.y > 0.0)
+                key *= cv2HighSelfSun(dirE, enuToEcef * sunDir, sunUp, thick, hI + 0.5 * thick, cloud.airLook.y);
+            if (cv2.stvH.z > 0.5) key *= cv2StvT(rel + up * (hI - h), hI);   // (the clouds toward the Sun, as the drawn ice reads them)
+            vec3  sky = 0.5 * cv2.amb.y * textureLod(cv2SunLutTex, vec3(uh, 2.0), 0.0).rgb;   // (as the drawn ice's ambient)
+            S = mix(S, key + sky, aI);
+        }
+    }
+    return S;
 }
 #endif
 
@@ -2497,7 +2526,8 @@ void main()
         float tN = dAcc / wAcc;
         vec3  pN = eye + dir * tN;
         L += (thruK * (gE - T)) * exp(-cv2AirOD(eye, dir, eyeH, tN, BETA_R, BETA_M))
-             * cv2SkyBehind(dir, normalize(pN), sunDir, length(pN) - R_EARTH, tauE);
+             * cv2SkyBehind(dir, dir * tN, R_EARTH + eyeH, sunDir, tauE, enuToEcef)
+             * (cloud.moonMisc.y > 0.5 ? eclipseSkyLight(pN * 1e-3, sunDir, length(pN) - R_EARTH) : vec3(1.0));
     }
 #endif
 
