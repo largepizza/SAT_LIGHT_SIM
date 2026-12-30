@@ -2148,6 +2148,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         cometsUpdate(); // the comets near now: heads, tails (SatelliteSimComets.cpp)
     }
     // Ambient sound: the context (camera position, Sun, ground beams, shells) is this frame's.
+    updateAirByPlace(dt);
     updateAmbience(dt);
     fprof::mark("rc.seg4_dome_stars_ambience");
     // Unlike formatSelectedSatInfo() (called only when the selection changes, since a satellite's
@@ -3597,7 +3598,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         cp.atmosTermStrength = atmosTermStrength;
         cp.atmosTermWidth = atmosTermWidth;
         cp.atmosRayleighGain = atmosRayleighGain;
-        cp.atmosMieGain = atmosMieGain;
+        cp.atmosMieGain = airMieGain();
+        cp.airLook = glm::vec4(sunsetColour, cirrusSelfShadow, 0.0f, 0.0f);
         {
             // Aurora activity this frame (pure function of sim time) and the oval it implies.
             const double tSw = (double)simDayJ2000 * 86400.0 + simSecInDay;
@@ -6540,7 +6542,7 @@ glm::vec3 SatelliteSim::skyWhiteBalanceDiv() const
         return glm::vec3(1.0f);
     const bool lite = (debugDisableMask & 524288u) != 0u; // SKY_LITE: no ozone, no limit along the Sun's colour
     const glm::dvec3 betaR0(5.8e-6, 13.5e-6, 33.1e-6);    // common.glsl BETA_R_BASE
-    const double kHR = 7994.0, kHM = 1200.0, betaM = 2.1e-5 * (double)atmosMieGain;
+    const double kHR = 7994.0, kHM = 1200.0, betaM = 2.1e-5 * (double)airMieGain();
     const double cW = (double)sunDirENU.z;
     const double obsH = std::max((followActive ? followRadiusM : (double)obsEyeRadiusM()) - satphot::kEarthRadiusM, 0.0);
     const double refH = cv2WbAtEye > 0.5f ? obsH : glm::mix(2000.0, obsH, glm::smoothstep(60000.0, 200000.0, obsH));
@@ -6561,7 +6563,7 @@ glm::vec3 SatelliteSim::skyWhiteBalanceDiv() const
             return std::max(-b + q, 0.0) - std::max(-b - q, 0.0);
         };
         const double L = chord(satphot::kEarthRadiusM + 35000.0) - chord(satphot::kEarthRadiusM + 15000.0);
-        tau += glm::dvec3(0.019, 0.027, 0.0016) * (std::max(L, 0.0) / 20000.0);
+        tau += glm::mix(glm::dvec3(0.019, 0.027, 0.0016), glm::dvec3(0.039, 0.027, 0.0), (double)sunsetColour) * (std::max(L, 0.0) / 20000.0); // ozone.glsl atmOzoneBand
     }
     const glm::dvec3 sunW = glm::exp(-tau);
     glm::dvec3 wb = sunW / std::max(glm::dot(sunW, glm::dvec3(0.2126, 0.7152, 0.0722)), 1e-4);
@@ -7623,6 +7625,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             const float mDay = glm::clamp((sunDirENU.w + 0.2f) / 1.2f, 0.0f, 1.0f);
             dp.misc.x = 1.0f - glm::smoothstep(0.0f, 0.25f, mDay);
             dp.misc.y = (debugDisableMask & 524288u) ? 1.0f : 0.0f;
+            dp.misc.z = sunsetColour;
         }
         // The air in front of a mesh: the optical depth of a sea-level vertical column (BETA x H; common.glsl).
         dp.air = glm::vec4(glm::vec3(5.8e-6f, 13.5e-6f, 33.1e-6f) * atmosRayleighGain * 7994.0f,
@@ -7660,7 +7663,7 @@ void SatelliteSim::recordMeshScene(VkCommandBuffer cmd, VulkanContext &ctx, floa
             // The haze near clouds toward the Sun: the sky looks the weather up 80 km that way (0.25 .. 1.6 x the
             // setting); here its clear-to-broken mean.
             const float hazeK = lite ? 0.0f : std::max(cv2HazeAloft, 0.0f) * 0.5f;
-            const float betaM = 2.1e-5f * atmosMieGain;
+            const float betaM = 2.1e-5f * airMieGain();
             dp.lensB = glm::vec4(hazeK * betaM,
                                  tabOn ? hazeK * betaM * 2500.0f * std::exp(-std::max(obsR - kEarthRadius, 0.0f) / 2500.0f)
                                        : 0.0f,

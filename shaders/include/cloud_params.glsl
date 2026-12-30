@@ -586,4 +586,8 @@ layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     vec4  eyeCamX;
     vec4  eyeCamY;
     vec4  eyeCamZ;
+    // -- airLook (12592 -> 12608, 2026-12-29; SatelliteSim.h GpuCloudParams::airLook): x "Sunset colour" (0 = ozone's old
+    // red coefficient, 1 = a display's red; ozone.glsl atmOzoneBand); yzw see the C++ side.
+    vec4  airLook;
 } cloud;
+#define CLOUD_PARAMS_GLSL

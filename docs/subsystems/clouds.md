@@ -220,6 +220,14 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
 - **High layer from orbit**: its regime follows the map's coverage over ~150 km (weather mip 4) — cirrus
   lives with the weather systems — and its streaks come in bundles (the volume read 4x coarser; the CPU keeps
   the along-wind period count a multiple of 4). On noise alone it covered the globe in even splotches.
+- **Cirrus shadows itself (2026-12-29, issue_20261228_181758; "Cirrus self-shadow" `clouds.cirrus_self_shadow`, slot 641):**
+  `cv2HighSelfSun` (clouds_v2_layers.glsl) x the Sun on thin ice, below Sun elevation sin 0.3, in the march's key light, and in the far
+  layer and the water's reflection (`gCfIceSun`). Without it a streak's far end was as orange as its Sun end. It is the path through
+  the layer on the round Earth (half-thickness d: 80 km at 0 deg, 25 at +1; below the horizon the path sinks out, passes R(1 - cos e)
+  lower and crosses the layer again 2R sin|e| on), times the layer's MEAN extinction from `cv2HighRegime` at the near and the far
+  crossing (3 texture reads each), never the sample's own density along it: that was speckle (the setting of 2026-10-14, removed with the
+  old shadow maps on 2026-10-22). Depth x 0.4 (g ~ 0.77), less the 0.2 the Sun transmittance volume holds. The low cloud under the
+  sinking half of the path shuts it by its cover where its tops reach the path's lowest point; the rising half is in the volume.
 - **Fibrous cirrus (2026-11-05, the user: "about there, but ... gooey"; ref qa/waves/20261105/refs/cirrus_uncinus.png):**
   `cv2IceFibres(p, lodR)` is self-contained (an anvil's fray or a cyclone's outflow can call it): p = the shape volume's
   coordinates, x along the fibres (stretched by the caller), y across, z up; every factor it applies to x is an integer
@@ -1793,6 +1801,13 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     340 m / sin(elevation) along a ray, ~19 km at 1 degree, T linear across it: light bleeds that far into a tower's
     shadow), read where the light march ends and multiplied by the forward lobe toward the Sun. Not the time rate (the
     note "The Sun volume stays on in time-lapse"). A fix needs knots along the ray, or a second read, at a low Sun.
+    *Measured 2026-12-29 (c14, `harness_runs/c14/r5` in worktree cloud-edge-light, nothing kept):* the read half a knot up skips
+    170 m / sin(Sun elevation) of the ray, 10-45 km under 1 degree. Cloud there casts no shadow: orange patches on decks and flanks
+    that the brute-force march has dark. Filling that stretch in the shading pass, error to brute force in cloud pixels (levels;
+    issue_20261228_181758 shot 1 / shot 4's place facing the sunset / above it / shot 3): today 6.1 / 5.2 / 7.9 / 33.0; five or six reads
+    of the clipmap's light mean, 80 m up, 6.2 / 5.7 / 7.2 / 10.3, +0.05..+0.3 ms, but a sunlit top greys (a 320 m cell holds the
+    cloud's own top); six reads of the coarse field 5.9 / 3.9 / 4.8 / 14.5 and right in every view, +1.5..+2.8 ms. So the field reads
+    belong in a bake with knots along the ray.
   - **The volume at night holds the night key (2026-11-23, nightvol; `clouds_v2.night_volume`, default 1).** With the Sun
     below -5.7 deg at the eye the volume was off. It is now baked along the NIGHT key: the brighter of the Moon and the
     2037 supernova, each by its light x its horizon gate as `nightKeyLightENU` picks its own direction (the same rule since 2026-12-11), never a merged direction
@@ -2146,7 +2161,7 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   Rules, each from an artefact seen: g is taken over the WHOLE ray and each sample's ambient counts by the drop of g across it
   (a product per cloud made a layered deck at a low angle transparent, with hard edges); what is lit behind a thin
   cloud is boosted by g / e^-tau, let go past tau 3 (without it: dark outlines in front of a deck); past the 1% cut the
-  depth still ahead is read from the clipmap; under a deck (the map's cover above the last sample's top, or below) the old
+  depth still ahead is read on (next block); under a deck (the map's cover above the last sample's top, or below) the old
   ambient stands, the table being a clear sky, and so it does along a thick deck near the level (a pale glow stood over the
   horizon) and looking down by night (the lamps' way through is their own term's); all of it fades out where a pixel is
   120-350 m wide on the cloud, so orbit keeps its look; a hemisphere's share is capped at 1.1 / 1.5 of what arrives
@@ -2163,6 +2178,43 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   ~58 % direct light) is unchanged.
   Still a colour x a brightness: the moonlit night sky (`skyNgt`), the ground bounce, the beams' ambient, fog and dust, the far
   layer (cv2_far_lit.glsl), the sea's and the mirrors' clouds (cloud_v2_searefl.comp, cloud_refl.comp).
+- **A trace of cloud and this term (2026-12-29, issue_20261228_181758):** it divides by the ray's opacity wAcc = 1 - T, which is
+  EXACTLY 0 where every kept sample is under ~6e-8 of optical depth a step (the outline of the high ice's regime, where the veil goes
+  to 0 with it). The ray was NaN, `cv2Sanitize` in the resolve reads NaN as clear sky, and the fog / dust / haze composited on the
+  same ray went with it: thin blue lines in any hazy sky, also at noon. `thruK` is 0 at wAcc <= 1e-4. A new division by wAcc or
+  T differences needs that limit. The other ones in the march have it (the unmarched fill, the air split, the fog's place, the
+  profile). To look for more: a `shade` variant writing `any(isnan(outRgb))` as the colour with T = 0, shown by `debugview cloudrad`
+  (stars, satellites and lamps draw over it). The thin dark outline round low clouds at dusk is NOT this.
+- **How deep the cloud is behind the point where the march stops (2026-12-29, issue_20261228_181758 reopened, c14;
+  cloud_v2_march.comp `kSkyDepthN` / `cv2CdcMeanPick`, setting `clouds_v2.sky_light_depth` 1, slot 637, UBO `cv2.optics.w`; 0 = the
+  guess).** g(tau) above hangs on the ray's whole depth, and the march stops at 1 % transmittance (tau 4.6). One look 1.25 km ahead
+  came to a third to a half of the depth traced on through the field, so a broad band inside every outline of an opaque cloud passed
+  on 3-5 x the light it should: a pale grey rim, lighter than the body AND than the sky. The rest of the ray is now read in five
+  steps of 250 m x 2^i (7.75 km, stopping at tau 30), each one cell of the clipmap's light mean picked by chance with its quadratic
+  B-spline weight (so the history averages to the interpolation; the pick also dithers the level borders), and where the clipmap holds none
+  (past ~25 km, or while it fills) one read of the coarse field. A change of the field's extinction reaches it by itself, storms too.
+  Error of g against the traced depth (mean / rms): shot 4 +0.111 / 0.177 -> -0.004 / 0.066, shot 1 +0.190 / 0.250 -> -0.005 / 0.083,
+  facing the sunset +0.155 / 0.245 -> -0.027 / 0.120. What stays along an edge against blue sky is a line one to a few pixels wide
+  at tau 1-15: the sky behind, really passed on; it is gone by tau 25-35.
+  *The read's three random numbers must be independent.* Until the same evening they were one jitter plus constants. One of them also
+  places the read along the ray, so it moved in step with the cell picks: where a step crosses about one 100 m cell the dither cancelled,
+  every visit read the same cell, and the light passed on jumped at the cell walls (straight, soft-edged panels inside the body of shot 1,
+  parallel walls in a picture of the depth; gone with field reads instead of clipmap reads, and with the setting at 0). Now each advances by
+  its own R3 constant a visit, and the pick covers 27 cells (two uniform numbers an axis) instead of 8, which takes the crease of the
+  trilinear weights at every wall. Coarser cells for the farther steps were as smooth but passed on more light at shot 4's rims.
+  **The high ice is in what lies behind** (2026-12-29, `cv2SkyBehind`; same setting, no control of its own). The table of the sky by
+  direction is a CLEAR sky; at a low Sun lit cirrus warms it a lot, so the thin edges stood in a sky too blue: a light-blue band
+  round a grey body. The high layer's mean at that place and time (`cv2HighRegime`: its regime, tau ~0.05 x 1 / slant 0.75-1)
+  covers its share and gives the drawn ice's light (Sun x phase + octaves, `cv2HighSelfSun`, `cv2StvT`; the upper sky). Measured by
+  putting 12 views of the drawn sky together at Sun +0.3 deg (shot 1), weighted as the phase does, HG 0.85 / HG 0.4: R/B 0.75 / 0.99
+  drawn, 0.52 / 0.79 table, 0.69 / 0.94 with the ice; radiance x1.21 / x1.23 drawn, x1.22 / x1.18 with it. (The table itself agrees with the
+  drawn sky without cirrus: 0.52 / 0.51, 5 % in radiance.) Free (+-0.1 ms), 128 registers. Clear sky and noon unchanged. NOT in it: the
+  low clouds beside this one (with them the same mean is R/B 1.06 and 20 % darker), and the ambient on the body still sees a clear sky.
+  The direct Sun is not missing at such an edge: the clouds toward it take it (brute force: 1 % of the edge's light; without any shadow the
+  edge would be 2.5 x as bright at R/B 4.1).
+  **Not kept:** turning the direction the sky is read in toward the side the face is open to (the clipmap's gradient, four reads).
+  Path-traced cumulus asks for it (rms 0.25 -> 0.16), the views did not show it, and it cost +0.15 ms.
+  **The brown body** of the same report was the air's (ozone in the upper sky's light, setting `clouds.sunset_colour`), not this term's.
 - **The light on a storm's shaded flank (2026-12-29, c05 part B; cloud_v2_march.comp `cv2FaceOpen`, `faceOut`, `CV2_FACE_SKY`;
   setting `clouds_v2.storm_flank_folds` 0 / 1, default 0, slot 636).** The ambient lets the sky reach a sample down through the
   cloud over it alone (`ambVis`), up to 10 km of it in a storm, and the bounce dies with height squared: a trunk was as dark and
@@ -4636,6 +4688,28 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   - Judge cover at several sites 100 km and more apart: one site can lie in a clear patch of the imagery term. A laboratory view is a
     `weather` shader variant that stores one type and one coverage over the globe; it does not place altocumulus (`cv2MidSigma`
     has its own regional noise).
+- **Natural cloud bases: level, relief and patchy water by condition** (2026-12-29, c16; `natural_bases`, `pucks.w`, 0..1, slot 547,
+  0 = one smooth level per region; not in SKY_LITE). The user: clouds are "just noise on a flat layer". What made them read so,
+  measured: under a closed deck the base's spread within 1 km was 15 m, and the underside's brightness varied by 0.7-1.4 % of its
+  mean at the scales where deck photos have 1.3-9 %. "Base roughness" and "Cumulus height variation" are one value for the globe and
+  move neither. THE BRIGHTNESS COMES FROM OPTICAL DEPTH, not from the relief: the relief alone (up to 350 m) left the plates smooth.
+  - Level (`cv2NatLevel`, shared by `cv2LowA` and `cv2FarColumn`): +-68 m over 1-8 km on convective types (neighbours share it; base
+    AND top move), 180 m lower under rain (base alone). The CPU's bounds (`shell.x`, `lowTopB`) carry these numbers BY HAND.
+    Taken out: a second level ~450 m up in patches where a deck and cumulus overlap. It drew grey, hard-edged patches in closed decks
+    from 120 km (knockouts: this term alone makes them; why the lifted cloud goes grey was not found).
+  - Tops: `hVar` takes the cell's strength and the ~4 km cluster noise.
+  - Relief: raise only (the base height is the cloud's lowest point, as the clipmap's base band assumes), carried as a NEGATIVE
+    `baseAmp`: 130 m on a fresh cumulus, 300 m on a deck, 450 m under rain, none on weak cells and none on a cloud's thin
+    rim (none at e < 0.1, full at 0.5), else the outline moves inward: cover -9 % on a broken deck, -10 to -20 % in fair-weather
+    fields (ramp 0-0.35: still -4 to -8 % on a coast; 0.1-0.5: within 2 %), x 0.15-1.35 by region
+    (`rV`, ~4-16 km), at most 0.35 of the cloud's depth: x 1.5 at the noise's crests, 0.5 went through closed decks. Both noises are normalised to their standard deviation (Perlin 0.06: the
+    first version's nominal 170 m were 40). A deck takes the Perlin waves only: the Worley lumps hung as round pouches (mammatus).
+  - Patchy water (last step of `cv2FieldLow`, `f.sigma *= exp(..)`): lognormal over 200-800 m, spread 0.8 x relief / 250 m, mean
+    kept, gone by a 1 km footprint. In f.sigma, so the march, the light march, the clipmap and the shadow volumes all have it. Storms
+    have none: their `baseAmp` is positive.
+  - ONE CAPTURE OF A GRAZING-SUN UNDERSIDE PROVES NOTHING ABOUT ORANGE PATCHES: with the same shaders, simulation time and settings
+    a patch of direct sunlight stood on the deck in some captures and not in others (issue_20261228_181758 shot 1; today's build 2 of
+    5, faint in a third). Cause not found. Repeat a capture several times before blaming a term or `light_len_m`.
 - **The blue-noise tile drawn over half-shadowed cloud, and shadows only near the eye (2026-10-12, user issues
   20261012_202341 / _195811; Sun 0.1-0.9 deg, light footprint 0, accumulation 0, history weight 0.02):**
     - **Clear sky returns to exactly clear (2026-12-19, issue_20261219_194209 "Odd temporal artifact on the sun grazing

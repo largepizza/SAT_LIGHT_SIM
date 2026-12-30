@@ -2440,8 +2440,10 @@ struct GpuCloudParams
     glm::vec4 eyeCamX;
     glm::vec4 eyeCamY;
     glm::vec4 eyeCamZ;
+    // -- airLook (12592 -> 12608, 2026-12-29): x "Sunset colour" (sunsetColour; ozone.glsl atmOzoneBand), y "Cirrus self-shadow", zw unused.
+    glm::vec4 airLook;
 };
-static_assert(sizeof(GpuCloudParams) == 12592, "GpuCloudParams layout mismatch");
+static_assert(sizeof(GpuCloudParams) == 12608, "GpuCloudParams layout mismatch");
 // sat_sky_minimal.frag declares only these four at their offsets (its SPIR-V budget): keep its CloudParamsSun in step.
 static_assert(offsetof(GpuCloudParams, skyScreenH) == 528, "sat_sky_minimal.frag CloudParamsSun.skyScreenH offset");
 static_assert(offsetof(GpuCloudParams, taaJitter) == 768, "sat_sky_minimal.frag CloudParamsSun.taaJitter offset");
@@ -7567,6 +7569,7 @@ private:
     float cv2CbFineLobes = 0.5f;          // "Cb tower fine lobes": the same on the towers
     float cv2CuWisps = 0.21f;              // "Cumulus wisps": erosion concentrated at the cloud's edge (frayed edges, solid cores) (was 0.5, 2026-11-10 bake)
     float cv2CuShreds = 1.0f;             // "Cumulus shreds" (slot 522, 2026-12-29): small and dissolving cumulus torn by the detail noise; 0 = smooth puffs as before
+    float cv2NatBases = 1.0f;             // "Natural cloud bases" (slot 547, 2026-12-29, c16): base height, relief and tops by the cloud's condition; 0 = one level per region, as before
     float cv2CuCluster = 1.0f;            // "Cumulus clustering" (slot 524, 2026-12-29): cumulus gathered in groups of unlike sizes; 0 = the even field as before
     float cv2AsVeil = 1.0f;               // "Altostratus veil" (slot 531): altostratus as one smooth, faintly fibrous sheet; 0 = cut by the altocumulus' cloudlets as before
     // Cumulus turrets (2026-11-04, issue 20261104_181014 "General Cloud Shapes"): a 3D field of towers at 0.36-2.9 km (the storm
@@ -7645,7 +7648,9 @@ private:
     // sky's colour (cloud scattering is grey), and the diffuse field escapes a lobed cloud's sides before its shaded face.
     float cv2SkyLightHue = 0.7f;          // 0..1: 1 = the sky's light keeps its hue through cloud (0 = greyed with depth, as before) (was 1.0, 2026-11-10 bake)
     float cv2StormFlankFolds = 0.0f;      // 0 / 1: a storm's shaded side keeps its folds: more light, less of it between the lobes (up to +0.5 ms with a storm near)
+    float cv2StormIce = 1.0f;             // 0 / 1: a recorded storm's old ice is a sheet that thins toward rim and underside, in fibres; its towers' lumps vary (0 = 2026-12-29's morning)
     float cv2SkyLightThrough = 1.0f;      // 0..1: thin cloud passes on the sky behind it (cv2SkyThru); 0 = the ambient alone at every edge, as before 2026-12-29
+    float cv2SkyLightDepth = 1.0f;        // 0..1: that light through the cloud's own depth, read ahead of the ray; 0 = through a guessed depth (kSkyDepthN)
     float cv2MsSideEscape = 0.33f;        // the diffuse field's side escape, e^(-k t) (0.11: fitted to lobed clouds lit from the side; 0.05 = the 2026-10-26 fit, the A/B) (was 0.31, 2026-11-15 bake)
     float cv2SkyMs = 1.0f;                // the SKY PASS's multiple scattering (sat_sky.frag, sky_ap.comp; 0 = single + the shadowed-air term)
     float cv2GroundOvercast = 1.0f;       // the ground's light under cloud (cloud_v2_lightning.comp's cv2Vt map; needs cv2SkyMs)
@@ -8513,7 +8518,7 @@ private:
     void createStormVol(VulkanContext &ctx);
     void destroyStormVol(VkDevice dev);
     bool stormVolReady() const;
-    uint32_t stormModelNow() const, stormSpecWanted() const, cloudSpecWanted() const;
+    uint32_t stormModelNow() const, stormSpecWanted() const, cloudSpecWanted() const; bool stormIceNow() const;
     float stormTowerRadiusKm() const, stormCumulusReachKm() const, stormCumulusTopKm() const;
     VkDescriptorImageInfo stormVolInfo(int which) const;
     void stormVolStream(VulkanContext &ctx, VkCommandBuffer cmd, bool block);
@@ -8966,7 +8971,7 @@ private:
     VkImageView cv2SunLutView = VK_NULL_HANDLE;
     static constexpr uint32_t kCv2SunLutLayers = 29;                         // == cv2_sunlut.glsl
     static constexpr uint32_t kCv2SunLutW = 256, kCv2SunLutH = 76;   // == cv2_sunlut.glsl
-    float cv2SunLutKey[5] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f};             // the gains it was baked with (+ photo's G)
+    float cv2SunLutKey[6] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f};             // the gains it was baked with (+ photo's G)
     VkBuffer cv2FlashBuf = VK_NULL_HANDLE;
     // The cloud density clipmap (2026-10-21, EXPERIMENT, include/cv2_cdc.glsl): device-local, march set binding 23,
     // baked by cloud_v2_cdc.comp. 8 levels x 128 x 128 x 64 uints.
@@ -10401,6 +10406,24 @@ private:
     float atmosTermWidth = 0.071f;
     float atmosRayleighGain = 0.98f;
     float atmosMieGain = 1.0f;
+    // "Sunset colour" (2026-12-29; clouds.sunset_colour): ozone's red coefficient where a display's red is (0 = the old one,
+    // near 680 nm: sunlight 1.3-1.45x too red at a low Sun). Sky, clouds, land and sea alike (ozone.glsl atmOzoneBand).
+    float sunsetColour = 1.0f;
+    // "Cirrus self-shadow" (2026-12-29; clouds.cirrus_self_shadow; 0 = off): the high ice in its own shadow over a low Sun's long
+    // path through the layer (clouds_v2_layers.glsl cv2HighSelfSun).
+    float cirrusSelfShadow = 1.0f;
+    // "Haze by place" (2026-12-29; clouds.haze_by_place; 0 = the same air everywhere): the air's haze by land cover, region, season,
+    // cloud and the day's weather (SatelliteSimAir.cpp). airMieGain(): the Mie gain everything but photometry reads.
+    // OFF: from ~3x today's haze (Amazon's burning season, Delhi) thin cloud edges stand brighter than the dimmed sky behind them.
+    float hazeByPlace = 0.0f;
+    float hazeByPlaceDay = 0.0f;  // clouds.haze_by_place_day: its share by day and by night (no slider)
+    float hazeFixedAod = -1.0f;   // clouds.haze_fixed_aod: >= 0 = this optical depth over the ground everywhere (checks; no slider)
+    float airMieGain() const;
+    double aerosolOpticalDepthAt(double latDeg, double lonDeg, double doy) const;
+    void updateAirByPlace(double dtReal);
+    float airMieMul_ = 1.0f, airAodPlace_ = 0.0f, airAodToday_ = 0.0f;
+    double airAodLog_ = 1e9, airDay_ = 0.0;
+    glm::dvec3 airAt_{0.0, 0.0, 1.0};
     // C11 ground fog layer — real per-sample volumetric march in cloud_march.comp's fogMarchCS.
     // (Originally also reused beamCloudLighting() for beam godrays through fog; that reuse was
     // removed with the function itself 2026-08-09 — fog no longer carries a beam term.) Retuned
@@ -12396,7 +12419,7 @@ private:
     bool draggingPhoto[56] = {};
     // One slot count for all four per-slider arrays (and cloudBufs in buildCloudSliderRows), so they
     // cannot drift apart again. 112-151: the clouds v2 sliders (2026-09-27).
-    static constexpr int kCloudSliderSlots = 637;   // 636 (2026-12-29): folds in a storm's shade; 635 (2026-12-29): sky light through thin cloud; 634 (2026-12-22): real streets (Terrain); 633 (2026-12-22): streamed ground colour, 632: streamed elevation (Terrain); 631 (2026-12-22): land reflections (sea); 630 (2026-11-23): lightning rate: heavy rain (Weather > Lightning); was 630; 629 (2026-11-22): cloud-to-ground share (Weather > Lightning); was 629; 628 (2026-11-22): lightning glow colour; was 628; 531 FREE (2026-11-18: "Fractus" removed, issue_20261118_210125; not renumbered); 627 (2026-11-18): Sun size (x real) (Sky tab); was 627; 626 (2026-11-16): mouse sensitivity (Controls); was 626; 625 (2026-11-14): auto-level up to (km) (Controls); was 625; 624 (2026-11-14): Starship orbital vent (Launches); was 624; 616-623 (2026-11-12 wave, reserved per cluster): 616-619 ocean reflections, 620-621 model glare, 622-623 storm shape; was 616; 608-615 (2026-11-11 wave, reserved per cluster): 608-611 hurricane look, 612-613 smalls, 614-615 hurricane perf; was 608; 560-607 (2026-11-10 wave, reserved per cluster): 560-567 flowmaps, 568-575 storms, 576-579 horizon, 580-583 grain, 584-591 optics, 592-595 smalls, 596-599 rainperf, 600-607 hurricane shape; was 560; 549-550 (2026-11-08, pucks): shallow cumulus heaps / depth; 544-548 (2026-11-08): single-storm anvils, storm complex spacing, cirrus flow window, (547 free: the retired CDO plate), storm mass; 522-524 free (the CDO plate's top sliders, retired 2026-11-08); 553-555 (2026-11-05): cumulus core, bubble warp, head width; 552 (2026-11-05, envelope): cumulus tower spread (552-559 reserved); 544-551 (2026-11-05, storm-above): reserved, none used; 536-538 (2026-11-05, light3): AgX range, white balance from cloud sunlight, auto exposure target; 528-535 (2026-11-05, vertical): cloud base LCL / cell / regional spread, fractus, mid wisps, orographic amount / wind / direction; 496-498 (2026-11-05, shape2): bubble hierarchy / size / base; 504-511 (2026-11-05, storm3): anvil fibres, storm bubbles, anvil erosion; 512-513 (2026-11-05, light2): white balance reference / hold; 520-524 (2026-11-05, cirrus-hurr): cirrus fibres / hooks, hurricane top smoothing / streaks / density; 496-527: the 2026-11-05 night wave; 494-495 (2026-11-04): cumulus bubbles;   // 440-441 (2026-11-03): turbulence cell size / speed; 450-452: anvil formation / decay time, tower growth time; 455-461: hurricane shape; was 435;   // 428-434 (2026-10-30): the second stage's jellyfish (streaks, nucleus, staging cloud); was 428;   // 400-427 (2026-10-28): the settings round-up (Sky tab, Weather fires / haboobs, ocean motion filter, plume dispersal, TAA weights); was 357;   // 355-356 (2026-10-27): Moon relief / shadows; 354 (2026-10-27): the Sun's sea glitter; 353 (2026-10-26): the ground's light under cloud; 352 (2026-10-26): the sky's multiple scattering; 349-351 (2026-10-26): the tonemap; 346-348 (2026-10-26): the sky's light on the clouds; 342-345 (2026-10-26): delta-Eddington multiple scattering; 341: terrain shadows at half res; 339-340 (2026-10-25): smooth tiles; 330-334 (2026-10-23): rain / snow motion (fall, surface wind, storm outflow,
+    static constexpr int kCloudSliderSlots = 647;   // 646 (2026-12-29): old storm ice as a sheet; 640-645 (2026-12-29): sunset air: 640 sunset colour, 641 cirrus self-shadow, 642 haze by place; 637-639 (2026-12-29): cloud colour: 637 sky light by cloud depth;   // 636 (2026-12-29): folds in a storm's shade; 635 (2026-12-29): sky light through thin cloud; 634 (2026-12-22): real streets (Terrain); 633 (2026-12-22): streamed ground colour, 632: streamed elevation (Terrain); 631 (2026-12-22): land reflections (sea); 630 (2026-11-23): lightning rate: heavy rain (Weather > Lightning); was 630; 629 (2026-11-22): cloud-to-ground share (Weather > Lightning); was 629; 628 (2026-11-22): lightning glow colour; was 628; 531 FREE (2026-11-18: "Fractus" removed, issue_20261118_210125; not renumbered); 627 (2026-11-18): Sun size (x real) (Sky tab); was 627; 626 (2026-11-16): mouse sensitivity (Controls); was 626; 625 (2026-11-14): auto-level up to (km) (Controls); was 625; 624 (2026-11-14): Starship orbital vent (Launches); was 624; 616-623 (2026-11-12 wave, reserved per cluster): 616-619 ocean reflections, 620-621 model glare, 622-623 storm shape; was 616; 608-615 (2026-11-11 wave, reserved per cluster): 608-611 hurricane look, 612-613 smalls, 614-615 hurricane perf; was 608; 560-607 (2026-11-10 wave, reserved per cluster): 560-567 flowmaps, 568-575 storms, 576-579 horizon, 580-583 grain, 584-591 optics, 592-595 smalls, 596-599 rainperf, 600-607 hurricane shape; was 560; 549-550 (2026-11-08, pucks): shallow cumulus heaps / depth; 544-548 (2026-11-08): single-storm anvils, storm complex spacing, cirrus flow window, (547 free: the retired CDO plate), storm mass; 522-524 free (the CDO plate's top sliders, retired 2026-11-08); 553-555 (2026-11-05): cumulus core, bubble warp, head width; 552 (2026-11-05, envelope): cumulus tower spread (552-559 reserved); 544-551 (2026-11-05, storm-above): reserved, none used; 536-538 (2026-11-05, light3): AgX range, white balance from cloud sunlight, auto exposure target; 528-535 (2026-11-05, vertical): cloud base LCL / cell / regional spread, fractus, mid wisps, orographic amount / wind / direction; 496-498 (2026-11-05, shape2): bubble hierarchy / size / base; 504-511 (2026-11-05, storm3): anvil fibres, storm bubbles, anvil erosion; 512-513 (2026-11-05, light2): white balance reference / hold; 520-524 (2026-11-05, cirrus-hurr): cirrus fibres / hooks, hurricane top smoothing / streaks / density; 496-527: the 2026-11-05 night wave; 494-495 (2026-11-04): cumulus bubbles;   // 440-441 (2026-11-03): turbulence cell size / speed; 450-452: anvil formation / decay time, tower growth time; 455-461: hurricane shape; was 435;   // 428-434 (2026-10-30): the second stage's jellyfish (streaks, nucleus, staging cloud); was 428;   // 400-427 (2026-10-28): the settings round-up (Sky tab, Weather fires / haboobs, ocean motion filter, plume dispersal, TAA weights); was 357;   // 355-356 (2026-10-27): Moon relief / shadows; 354 (2026-10-27): the Sun's sea glitter; 353 (2026-10-26): the ground's light under cloud; 352 (2026-10-26): the sky's multiple scattering; 349-351 (2026-10-26): the tonemap; 346-348 (2026-10-26): the sky's light on the clouds; 342-345 (2026-10-26): delta-Eddington multiple scattering; 341: terrain shadows at half res; 339-340 (2026-10-25): smooth tiles; 330-334 (2026-10-23): rain / snow motion (fall, surface wind, storm outflow,
     // gust fronts, drop persistence); 326: "Tropical cyclones (x)"; 325: "Storm complexes"; 321-324 (2026-10-23): storm
     // objects (frequency, life, cloud field, moat);
     // was 321: 313-320 (2026-10-21, merged 10-22): the exhaust sliders (Launches);

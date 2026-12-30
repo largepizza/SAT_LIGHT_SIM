@@ -12,6 +12,7 @@
 // Positions are Earth-centred metres, directions unit vectors, in any one frame.
 #ifndef ATMOSPHERE_GLSL
 #define ATMOSPHERE_GLSL
+#include "ozone.glsl"   // atmOzoneBeta: the bands
 
 const float ATM_R     = 6371000.0;
 const float ATM_H_RAY = 8000.0;   // molecular scale height, m
@@ -83,7 +84,7 @@ vec3 atmRayleighTint(float colRay, float k)
 }
 
 // Ozone (the Chappuis band) along a ray from p along d (2026-10-26): a uniform layer from 15 to 35 km holding the
-// vertical optical depth 0.019 / 0.027 / 0.0016 (680 / 550 / 440 nm, ~300 DU), crossed for the ray's exact length in
+// vertical optical depth of ozone.glsl atmOzoneBand (~300 DU), crossed for the ray's exact length in
 // it (the difference of two forward chords, cancellation-free as raySphere). It was a thin shell at 25 km x the secant
 // of the crossing, clamped at 30: infinite at the tangent, so for points above 25 km (the sky's samples) the ozone
 // jumped from 0 to ~1.6 optical depths where their Sun ray grazed the shell: a hard-edged ghost in the twilight sky.
@@ -95,9 +96,10 @@ float atmForwardChord(vec3 p, vec3 d, float rS)
     float q = sqrt(disc);
     return max(-b + q, 0.0) - max(-b - q, 0.0);
 }
-vec3 atmOzoneTau(vec3 p, vec3 d)
+float atmOzonePath(vec3 p, vec3 d)   // in vertical columns
 {
     float L = atmForwardChord(p, d, R_EARTH + 35000.0) - atmForwardChord(p, d, R_EARTH + 15000.0);
-    return vec3(0.019, 0.027, 0.0016) * (max(L, 0.0) / 20000.0);
+    return max(L, 0.0) / 20000.0;
 }
+vec3 atmOzoneTau(vec3 p, vec3 d) { return atmOzoneBeta() * atmOzonePath(p, d); }   // (the bands: common.glsl)
 #endif

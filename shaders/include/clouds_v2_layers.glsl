@@ -554,6 +554,54 @@ float cv2HighSigma(CV2Pos q, float fpM, out float hfH, out float topH)
     return d * mix(mix(mix(0.0008, 0.0003, strat), 0.0016, ccK) * cv2.high2.x, 0.012, aK) * mix(1.0, 0.6, far);
 }
 
+// The high layer's regime (0..1) in a direction of the Earth: cv2HighSigma's own, without its fine edge (one octave of its noise,
+// the weather around at mip 4). r: the regime x min(amount, 1); g: the low / mid cloud's cover there; b: its type.
+vec3 cv2HighRegime(vec3 dirE)
+{
+    vec3  wd    = cv2Drift(dirE);
+    vec3  flowL = cv2FlowDisp(wd, vec3(0.0));
+    vec3  wdH   = normalize(wd + flowL * (cv2.high2.z / R_EARTH));
+    vec4  wb    = textureLod(cv2WeatherTex, cv2FlowWeatherDir(wd, flowL), CV2_WX_LOD(4.0));
+    float cov   = clamp((wb.r * cv2.look.x - cv2.cover.x) / max(cv2.cover.y - cv2.cover.x, 1e-3), 0.0, 1.0);
+    vec3  rgc   = wdH * (R_EARTH * cv2.high2.y);
+    float rgN   = (textureLod(cv2MesoTex, rgc + vec3(0.23, 0.71, 0.37), 0.0).a - 0.5) * 0.75
+                + (textureLod(cv2MesoTex, rgc * 3.1 + vec3(0.61, 0.13, 0.89), 0.0).a - 0.5) * 0.45;
+    float widen = 0.06 * max(cv2.high.x - 1.0, 0.0);
+    return vec3(smoothstep(0.51 - widen, 0.57 - widen, 0.5 + rgN + 0.12 * (1.0 - 0.5 * cv2.flow.y) * (cov - 0.45)) * min(cv2.high.x, 1.0),
+                cov, wb.g);
+}
+
+// CIRRUS SHADOWS ITSELF (issue_20261228_181758): the share of the Sun that reaches the middle of the high layer at a point of it,
+// past the layer's own ice and the cloud under it, over the long path of a low Sun. (The Sun transmittance volume holds the
+// clouds from the path's lowest point on toward the Sun, the ice at 0.2 of its depth; this is the rest: `k` x.)
+// Geometry, on the round Earth, with a = (R sin e)^2 and the layer's half depth d: a Sun above the horizon leaves the layer
+// after sqrt(a + 2Rd) - R sin e (80 km at 0 deg, 25 km at +1, 6 km at +5). A Sun below it: the path sinks out of the layer, passes
+// its lowest point R(1 - cos e) further down (1 km at -1 deg, 9 km at -3), and crosses the whole layer again 2R sin|e| away (222 km at -1).
+// The ice on it is the layer's MEAN there (the regime, two reads: here and at the far crossing), never the sample's own density:
+// tens of km of tufts and gaps average out, and the sample's own drawn along them was speckle (review of 2026-10-14).
+// Its depth is delta-scaled (g ~ 0.77, f = g^2: 0.4 of it): the ice's narrow forward peak stays in the beam.
+float cv2HighSelfSun(vec3 dirE, vec3 sunE, float upK, float thick, float topH, float k)
+{
+    const float kScale = 0.4, kVol = 0.2;                          // (the ice's scaled depth; the volume's share of it)
+    float d    = 0.5 * thick, rm = R_EARTH + topH - d;
+    float b    = rm * upK, a = b * b;
+    float sTop = sqrt(a + 2.0 * rm * d);                           // to the layer's top, from the path's lowest point
+    vec3  r0   = cv2HighRegime(normalize(dirE + sunE * (min(sTop - b, 60000.0) * 0.4 / rm)));
+    // The regime's mean extinction (cv2HighSigma's: the profile's mean 0.6 x the veil's / the fibres' mean cover).
+    float sg   = cv2.high2.x * 0.6 * 0.45 * 0.00065;
+    if (upK >= 0.0) return exp(-k * (kScale - kVol) * sg * r0.r * (sTop - b));
+    float sBas = sqrt(max(a - 2.0 * rm * d, 0.0));                 // to its base (0: the path never leaves it)
+    vec3  r1   = cv2HighRegime(normalize(dirE + sunE * (-2.0 * b / rm)));
+    float od   = kScale * sg * r0.r * (-b - sBas) + (kScale - kVol) * sg * r1.r * (sTop - sBas);
+    // The low and middle cloud on the falling half of the path: its cover where the path is lowest, if its tops reach that high.
+    vec3  rM   = cv2HighRegime(normalize(dirE + sunE * (-0.7 * b / rm)));
+    float hMin = topH - d - rm * (1.0 - sqrt(max(1.0 - upK * upK, 0.0)));
+    float tops = mix(2000.0, 9000.0, smoothstep(0.3, 0.9, rM.b));
+    float shut = rM.g * (1.0 - smoothstep(0.7 * tops, 1.2 * tops + 300.0, hMin));
+    return mix(1.0, exp(-od) * (1.0 - shut), k);
+}
+
+
 #ifndef CV2_NO_STORM_FIELD
 // ── The cumulonimbus anvil ───────────────────────────────────────────────────────────────────────
 // Deep convection's outflow spreads under the tropopause into a flat, smooth-topped ice shield tens
