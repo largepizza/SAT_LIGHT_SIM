@@ -8,6 +8,9 @@
   Settings > Clouds: "Low Sun cloud shadows", 0 = as before.
 - **Large storms as towering congestus clouds** (`clouds_v2.storm_model` 2): one body of separate, billowing towers in place of overlapping recordings, at less than half
   the frame time close to a storm.
+- **Kessler: satellite clusters drift apart, dissolve and cascade by their own orbits.** What hits a cluster is the real satellite with the company it still has, fragments hit
+  the neighbours one by one, and the info panel tells the state of a satellite's cluster. The scenario's history is computed anew: the first collision comes 75 seconds after
+  the storm's arrival, a tenth of the satellites is destroyed by 2041-08-14 (was 07-10) and half by 2041-10-01 (was 08-17).
 - **Satellites and mirror beams glitter on the waves of the sea**, in place of round spots. Clouds lit by the beams are mirrored in the water too, and
   city lights in the water stay in place. Settings > Clouds: "Sea glitter (satellites)", "City lights hold still in water", "Sun glitter from far waves" (off).
 - **True coastlines in the far north** (Greenland, Iceland, Alaska, Scandinavia): the sea and its shores come from OpenStreetMap. No more false land,
