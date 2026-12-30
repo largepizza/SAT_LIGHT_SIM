@@ -1086,7 +1086,7 @@ SAT_SELDOM json SatelliteSim::harnessStateJson()
                    {"boost", cv2StvBoost}, {"terrain_frame_x", terrainFrameMapped ? terrainFrameMapped[0] : -1.0f},
                    {"terrain_sun_map", cv2TshOnNow}, {"land_near", tshLandNear_}};
         if (pp)
-            sv["ubo"] = {v4(pp->stvL0), v4(pp->stvL1), v4(pp->stvL2), v4(pp->stvL3), v4(pp->stvH), v4(pp->stvV)};
+            sv["ubo"] = {v4(pp->stvL0), v4(pp->stvL1), v4(pp->stvL2), v4(pp->stvL3), v4(pp->stvH), v4(pp->stvV), v4(pp->stvS)};
         // Its contents per level (2026-10-23): the share of stamped values and their mean transmittance, overall and in
         // the lower / upper half of the knots (one bulk copy out of the uncached mapped buffer).
         // Only on request (`state sun_volume=1`, 2026-10-25): the copy reads ~12 MB of device-local memory across the bus
@@ -1105,7 +1105,7 @@ SAT_SELDOM json SatelliteSim::harnessStateJson()
                 for (size_t i = 0; i < perLv; ++i)
                 {
                     const uint32_t b = buf[lv * perLv + i];
-                    if ((b & 0xFFE00000u) != 0x3F800000u)
+                    if ((b >> 23) != 0x7Fu)
                         continue;
                     const double T = (double)(b & 1023u) / 1023.0;
                     sum += T; ++n;
@@ -1127,7 +1127,7 @@ SAT_SELDOM json SatelliteSim::harnessStateJson()
                                          "rain_map", "flash_probes", "eye_marches", "spare14", "cdc_skipped",
                                          "cdc_baked", "cdc_refused", "cdc_missed", "cdc_missed_od_x1e4",
                                          "miss_l0", "miss_l1", "miss_l2", "miss_l3", "miss_l4", "miss_l5", "miss_l6", "miss_l7",
-                                         "miss_dense", "lowsun_near", "lowsun_unknown"};
+                                         "miss_dense", "spare29", "spare30"};
         json ej;
         uint64_t total = 0;
         for (int i = 0; i < 31; ++i) {

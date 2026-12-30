@@ -1270,6 +1270,9 @@ struct GpuCloudV2Params
     // unit; the Sun by day, else the brighter of the Moon and the 2041 supernova), w 1 = the volume is on for the NIGHT key
     // (stvH.z stays the Sun's flag: every Sun consumer keeps reading only that).
     glm::vec4 stvKey;
+    // (2026-12-30) The volume at a low Sun (cloud_lightning.glsl cv2StvAlong): xyz the eye on level 0 / 1 / 2's knots along
+    // the ray (mod 192; < 0: knots by height), w the height (m) of the windows' centre over the eye.
+    glm::vec4 stvS;
 };
 static_assert(offsetof(GpuCloudV2Params, prevObs) == 64, "GpuCloudV2Params layout");
 static_assert(offsetof(GpuCloudV2Params, frame) == 160, "GpuCloudV2Params layout");
@@ -1307,7 +1310,7 @@ static_assert(offsetof(GpuCloudV2Params, amb) == 1760, "sat_sky.frag SKY_REFL: C
 static_assert(offsetof(GpuCloudV2Params, beam) == 688, "sat_sky.frag SKY_REFL: CloudsV2Refl's layout(offset = 688) of beam");
 static_assert(offsetof(GpuCloudV2Params, gnd) == 288 + 48 * kCloudV2Types + 1264, "GpuCloudV2Params layout");
 static_assert(offsetof(GpuCloudV2Params, micro) == 288 + 48 * kCloudV2Types + 1280, "GpuCloudV2Params layout");
-static_assert(sizeof(GpuCloudV2Params) == 288 + 48 * kCloudV2Types + 1888, "GpuCloudV2Params layout");   // +16: stvKey; +16: cloudflip; +16: storms2; +16: hurrlook; +16: hurrperf; +32: storms (stormsA, stormsB); +64: flowmaps (flowP, flowA, flowB, flowC); +16: grain; +16: optics; +16: hurricane; +16: pucks; +32: wind0, wind1; +32: cellA, cellB; +32: cirrus-hurr (ciHu, ciHu2); +32: storm3 (storm3a, storm3b); +64: vertical (vert, vert2, oro0, oro1); +80: shapeB
+static_assert(sizeof(GpuCloudV2Params) == 288 + 48 * kCloudV2Types + 1904, "GpuCloudV2Params layout");   // +16: stvS; +16: stvKey; +16: cloudflip; +16: storms2; +16: hurrlook; +16: hurrperf; +32: storms (stormsA, stormsB); +64: flowmaps (flowP, flowA, flowB, flowC); +16: grain; +16: optics; +16: hurricane; +16: pucks; +32: wind0, wind1; +32: cellA, cellB; +32: cirrus-hurr (ciHu, ciHu2); +32: storm3 (storm3a, storm3b); +64: vertical (vert, vert2, oro0, oro1); +80: shapeB
 static_assert(offsetof(GpuCloudV2Params, cu3) == 288 + 48 * kCloudV2Types + 1312, "GpuCloudV2Params layout");
 
 // ── Reflect-Orbital beam->cloud light sources (host-visible) ─────────────────────────────────
@@ -7651,7 +7654,7 @@ private:
     float cv2StormFlankFolds = 0.0f;      // 0 / 1: a storm's shaded side keeps its folds: more light, less of it between the lobes (up to +0.5 ms with a storm near)
     float cv2StormIce = 1.0f;             // 0 / 1: a recorded storm's old ice is a sheet that thins toward rim and underside, in fibres; its towers' lumps vary (0 = 2026-12-29's morning)
     float cv2SkyLightThrough = 1.0f;      // 0..1: thin cloud passes on the sky behind it (cv2SkyThru); 0 = the ambient alone at every edge, as before 2026-12-29
-    float cv2SunFarShadow = 1.0f;         // 0..1 (> 0.5 on): clouds 2-60 km toward a low Sun cast their shadow on clouds (cv2_lowsun.glsl); 0 = none on that stretch
+    float cv2SunFarShadow = 1.0f;         // 0 / 1: clouds toward a low Sun cast their whole shadow (cloud_lightning.glsl cv2StvAlong); 0 = none over the 2-140 km in front of a point
     float cv2SkyLightDepth = 1.0f;        // 0..1: that light through the cloud's own depth, read ahead of the ray; 0 = through a guessed depth (kSkyDepthN)
     float cv2MsSideEscape = 0.33f;        // the diffuse field's side escape, e^(-k t) (0.11: fitted to lobed clouds lit from the side; 0.05 = the 2026-10-26 fit, the A/B) (was 0.31, 2026-11-15 bake)
     float cv2SkyMs = 1.0f;                // the SKY PASS's multiple scattering (sat_sky.frag, sky_ap.comp; 0 = single + the shadowed-air term)
@@ -7875,9 +7878,10 @@ private:
     float cv2AnvilPuff = 0.47f;          // "Anvil puffiness" (2026-10-22): relief kept on the heads, x(1 + 1.5 it) head lobes, softer edge; 0 = before (was 0.45, 2026-11-10 bake) (was 0.36, 2026-11-25 bake)
     // S3 (2026-10-22): the Sun transmittance volume (cloud_lightning.glsl cv2Stv), the clouds' one Sun shadow. It replaced the
     // fine grid, the shaft rings, the cascade and the layer map (deleted 2026-10-22).
-    double cv2StvLatA[4] = {}, cv2StvLatB[4] = {};   // the eye on each level's lattice (cells)
+    double cv2StvLatA[4] = {}, cv2StvLatB[4] = {}, cv2StvLatS[4] = {};   // the eye on each level's lattice (cells), S its knots along the ray
     int    cv2StvFrames[4] = {};
     float  cv2StvCellUsed[4] = {};
+    bool   cv2StvAlong[4] = {};            // the level's knots lie along the ray (a low Sun, cloud_lightning.glsl cv2StvAlong), not by height
     double cv2StvHUsed = 0.0;
     bool   cv2StvOnNow = false;
     double cv2StvPrevJumpS = 0.0;                  // last frame's clock step that the time scale did not run (s): a jump is > 4x it
@@ -8985,17 +8989,7 @@ private:
     // The list header + list, then cells, S2's sums and sums of squares (cv2_cdc.glsl's cv2CdcData). Only the head is
     // allocated until the clipmap is first switched on (cv2EnsureCdcBuffer): ~100 MB of VRAM for an experiment that is off.
     static constexpr VkDeviceSize kCv2CdcHeadBytes = 16 + (VkDeviceSize)kCv2CdcListCap * 4;
-    static constexpr uint32_t kCv2LowSunCells = 3u * 64u * 64u * 128u;   // the low Sun's cloud shadow (cv2_lowsun.glsl), after the clipmap's sums: 2 words a cell, 12 MB
-    static constexpr VkDeviceSize kCv2CdcBufBytes = kCv2CdcHeadBytes + (VkDeviceSize)kCv2CdcCells * 12 + (VkDeviceSize)kCv2LowSunCells * 8;
-    VkPipeline cv2LowSunPipeline = VK_NULL_HANDLE;
-    bool     cv2LowSunOn = false;                 // this frame: the pass runs and the shading reads it
-    uint32_t cv2LowSunMode = 0;                   // 0 a slice of 32, 1 four (filling), 2 all (HQ photo / export), 3 as 0, full cells every fourth round
-    uint32_t cv2LowSunEpoch = 0, cv2LowSunSlice = 0, cv2LowSunFrames = 0;   // frames since the last epoch
-    bool     cv2LowSunWas = false, cv2LowSunHqPose = false;
-    float    cv2LowSunFloor = 0.03f;              // the least weight of a cell's new bake
-    int      cv2LowSunShapeFrame = 0;
-    double   cv2LowSunHqT = -1e30;
-    glm::dvec3 cv2LowSunHqEye{0.0};
+    static constexpr VkDeviceSize kCv2CdcBufBytes = kCv2CdcHeadBytes + (VkDeviceSize)kCv2CdcCells * 12;
     bool cv2CdcBufFull = false;
     void cv2EnsureCdcBuffer(VulkanContext &ctx);
     VkPipeline cv2CdcBakePipeline = VK_NULL_HANDLE;   // pass 1 (cv2CdcPipeline is pass 0, the check)
