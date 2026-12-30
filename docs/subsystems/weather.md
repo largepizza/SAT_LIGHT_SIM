@@ -1388,7 +1388,7 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
 
 - **The storm map**: six nested levels round the eye, 512 x 512 columns x 64 heights of 240 m each, 150 m a voxel in the finest (half width
   38 km) and doubling (1229 km). R8 margin on the recordings' curve m / (|m| + 600), height counted from the storm's base; RGBA16 per
-  column: top, base, rain core, strength. 115 MB, made when model 2 is first asked for. It takes the recordings' two bindings
+  column: top, base, rain core, nearness of a large tower's foot. 115 MB, made when model 2 is first asked for. It takes the recordings' two bindings
   (`stormVolInfo`; `writeStormVolDescriptors` after a change of model). Level placement: `cv2Cells[0..5]` (.o centre and half width, .e axis
   and slot); every tower's record keeps `n.x` = its cloud (below), `r` + `n.y` = where its rain falls, how hard and its radius, and `n.w` = its flash rate's factor for the lightning pass.
 - **The march reads it once per sample** (`cv2CongWalk`, called by `cv2StormGeom`; two reads, four where two levels blend): no loop over
@@ -1397,8 +1397,9 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   sides smooth walls, each checked in the app: (1) the stored top was the surface's, so beside a tower the read was skipped and every bulge
   ended at the columns' edge, a straight wall with pleats: the top is stored where the lobes' reach (`kCgReach`, 1200 m) ends; (2) "Cumulus
   core" keeps a cumulus' lobes from cutting deep, which bared the smooth surface under them: off for these storms; (3) only the 0.2-0.8 km
-  lobes were read: the 1.3-5 km ones are added (`bigL` 0.7: one more fetch). `cloudSpecWanted` always turns the folds of the
-  shaded flank on for this model: without them a side away from the Sun is one flat colour.
+  lobes were read: the 1.3-5 km ones are added (`bigL` 0.7: one more fetch). The folds of the
+  shaded flank follow `storm_flank_folds` (user: 0) as in model 1. Forced on, they let twice the light in through the face the eye looks at
+  (`CV2_FACE_SKY` 1.5 for 0.75), which an underside seen at a slant takes as well: pale bases.
 - **The storms are model 1's** (`stormCellsOn`): the same cells at the same places with the same updraft strength
   (`Catalog::cellsAt`, the recordings' timetable), so rain, lightning and forecast do not change with the model; no cell depends on
   the eye (model 1 thins a line's in-between cells out from 700 km). The catalog's own towers (model 0) do not serve: at issue
@@ -1407,14 +1408,20 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   updraft has stopped (19 of the 24 nearest cells there had none left). Cloud follows `body`, rain and flashes the updraft.
 - **Rain falls where model 1's falls**: `stormCellRain` gives the recording's rain core (place, radius, strength) for both models; the map's
   column takes the strongest core over it. Taken from the lattice's own trunks, rain fell up to kilometres from where the forecast had
-  it. Over every core the low mass is at least 0.05 of the towers' span deep, so no rain falls from a thin sheet. (The map's own storm regions
-  have no cell: they rain with their strength.)
+  it. (The map's own storm regions have no cell: they rain with their strength.) No rain falls from a column without cloud.
+- **Low cloud between the towers only where a cell rains** (0.06 of the span, ragged, gone at the edge of the rain), and the two small
+  sizes of tower stand in groups (`cgGroup`) with clear lanes between. A layer under the whole storm covered 91-97 % of a line at 1 km,
+  the small towers another ~35 % each: from below one even ceiling. `tools/storm_bench/congestus/cover.cpp` bakes the map on the CPU for the cells that
+  `cells.cpp` lists (the app's own list 24 of 24; tops correlate 0.9999 with `storms map`). Share of cloud within 9 km of a live
+  cell at 1 / 2 / 4 / 8 km, issue 195724: 97 / 77 / 32 / 13 % before, 61 / 49 / 31 / 13 % now, recorded storms 7 / 8 / 29 / 61 % (their anvils).
+- **The cumulus round a storm** (`stormProx`, up to 45 % cover and 0.3 of the span tall) rise only within 1.2 km of a large tower's foot (the
+  column's fourth number), as they do round a recorded trunk; by the strength they filled every gap.
 - **Undersides**: the base has the natural cumulus base's waves (~100 m), and the lobes carve almost nothing in the lowest few hundred
-  metres (`aBase` 0.04, `aRamp` 1000 m). The low mass between towers is thinner than the ~900 m a lobe can carve: carved to its base, the seams
+  metres (`aBase` 0.04, `aRamp` 1000 m). The low mass is thinner than the ~900 m a lobe can carve: carved to its base, the seams
   between the lumps let the sky through, bright veins on a pale blue underside.
 - **No carving deeper than ~700 m** (cv2FieldLow, the line before "Cumulus core"): a neck between two towers' lumps was cut through, a hole in the tower.
 - **Lumps**: 1.3-5 km (`bigL`) + 1-2.5 km (`CV2_CG_LUMP`), the cumulus' small lobes at weight only on the crowns and edges of those
-  (`CV2_CG_FINE`); everywhere at one weight they covered a sunlit flank in even crumbs.
+  (`CV2_CG_FINE`) and near the top of their column (`f.hf`), so not down a steep wall; everywhere at one weight they covered a sunlit flank in even crumbs.
 - **Strength** (`cgStrength`): a sum of soft hills, one for each cell of the storm index, saturated; + the map's cumulonimbus under a full
   cover ("Storms from the cloud map"). A sum has no strongest storm to pick, so nothing jumps or creases. It packs and raises the towers.
 - **Towers** (`cgLattice`): three sizes on a jittered lattice in SPACE (cells of 7.6, 4.6, 2.6 km; the points within half a cell of the sphere
