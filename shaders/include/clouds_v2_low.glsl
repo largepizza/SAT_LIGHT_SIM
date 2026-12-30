@@ -26,6 +26,10 @@ float gCv2HurrMass = 0.0;              // the hurricane's deep mass at the low f
 bool  gCv2VolCap   = false;            // ... that cell stands under a hurricane's shield (CV2Cell.a.w < 0)
 // A storm object's share of the low cloud at the last field read, its anvil plate apart (cv2FieldLow; the march keeps it per sample, cv2FaceOpen).
 float gCv2StormShare = 0.0;
+#ifndef CV2_CG_LUMP
+#define CV2_CG_LUMP 0.9    // the congestus storms' lumps of 1-2.5 km, and the small ones on their crowns (cv2FieldLow)
+#define CV2_CG_FINE 0.45
+#endif
 vec2  gCv2VolSpan  = vec2(0.0, 1.0);   // ... the strongest cell's cv2VolSpan at the sample (cv2VolWalk)
 float gCv2VolBase  = 0.0;   // a recorded storm's own cloud base where stormProx > 0 (cv2VolWalk): the cumulus round it stand on it
 // HOW HIGH THE CORE IS SET (2026-11-22, issue_20261122_154502 "Rain gap below supercells"): up to this far over the
@@ -1175,8 +1179,14 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         lobes = mix(lobes, 2.5 * lobS + mix(cv2.cu.w, cv2.storms2.x, deep * (1.0 - smoothstep(25.0, 100.0, fpM))) * lobes
                                       * (0.35 + 1.3 * clamp(lobS + 0.12, 0.0, 0.5)), bigL);
 #ifdef CV2_STORMVOL
-        // (The congestus storms: the cumulus' own lobes at full weight on the big ones, and more carved than added: the reach.)
-        if (CV2_STORM_C) lobes += gCv2StormShare * (0.55 * (s.g * 0.6 + s.b * 0.25 + s.a * 0.15 - 0.47) - 0.12);
+        // (The congestus storms: lumps of 1-2.5 km (s2.b), and the cumulus' own lobes on the big lumps' crowns and edges only: all
+        // over a sunlit flank they were even crumbs. More carved than added: the reach.)
+        if (CV2_STORM_C) {
+            float lob2 = s2.b - 0.47;
+            lobes += gCv2StormShare * (CV2_CG_LUMP * lob2 + (0.12 + CV2_CG_FINE * smoothstep(-0.05, 0.2, lobS + 0.5 * lob2)) * (s.g * 0.6 + s.b * 0.25 + s.a * 0.15 - 0.47) - 0.12);
+            float over = max(lobes - 0.25, 0.0);
+            lobes -= gCv2StormShare * (over - over / (1.0 + 3.3 * over));   // (within the reach, 0.55)
+        }
 #endif
         turL  = tur * 2.5 * lobS;
 #ifndef SKY_LITE

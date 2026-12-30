@@ -177,7 +177,8 @@ void cgLattice(uint cls, float s, vec2 R, vec2 p, float K, float thr, int nTur, 
         // (At both ends of its life it is inside the low mass: it neither appears nor goes.)
         float ends = smoothstep(0.0, 0.08, ph) * (1.0 - smoothstep(0.92, 1.0, ph));
         r *= mix(0.25, 1.0, ends); top *= mix(0.2, 1.0, ends);
-        vec2  le = vec2(dot(ln, ex), dot(ln, ey)) * 0.2;
+        // (Downwind, each by its own amount and a little its own way: all by one angle, they stood like a field of grain.)
+        vec2  le = vec2(dot(ln, ex), dot(ln, ey)) * mix(0.05, 0.22, h2.w) + 0.07 * vec2(cos(6.2831853 * h1.w), sin(6.2831853 * h1.w));
         x -= le * 0.5 * top;
         float r1 = 0.62 * r, H = max(top - r1, 50.0);
         // (The trunk is the pile's core: its turrets make the outline, bulge over bulge, or it stood as a smooth straight wall.)
