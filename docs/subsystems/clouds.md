@@ -600,6 +600,14 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   ridges' shadow; that view's capture floor is 2.6-4.3 levels with snow falling). A debug variant that tints the
   shadowed share red (harness_runs/terrshadow/find.satcmd, `v_tdbg`) shows where it acts. The Moon is not shadowed by
   terrain (the map is the Sun's and is off at night).
+  **The map's lines over level ground (2026-12-30, issue_20261230_135350 "Shadow banding").** A point reads the four lines round it. A line
+  UNDER it meets level ground sooner, on the Sun's side, by its depth x the cotangent of the Sun's elevation: 2 km for the 250-m cells at
+  7 deg. The slack of a cell + 30 m took that ground for a hill, and the air and cloud near level ground carried stripes square to
+  the Sun, one per cell. `cv2TshDown` gives the lines under the point that slack (`mB`); the lines over it need none. The price: right
+  behind a ridge no higher than a cell the shadow starts late, by at most that length.
+  The lines' phase is the eye's own motion since the last jump of over 200 km (`tshLatA_` / `tshLatB_`), as the Sun volume's is. It was the eye's
+  place measured from the Earth's centre, across the Sun: that turns with the Sun, 45 m a frame at 10x and 30 fps, half a cell between two
+  pictures 17 frames apart, and the stripes flickered.
   **City light from below (2026-11-23, step 4 of the lighting audit; issue_20261123_192207 "City cloud ambient light":
   "looks very basic and not like it includes mie, phase"):** the night term in cloud_v2_march.comp ("CITY LIGHT FROM
   BELOW") was a flat (cr / lum) x cityBrightness x 0.004 on the lower 45% of every column. Now the city's light enters
@@ -2268,6 +2276,15 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   **Not kept:** turning the direction the sky is read in toward the side the face is open to (the clipmap's gradient, four reads).
   Path-traced cumulus asks for it (rms 0.25 -> 0.16), the views did not show it, and it cost +0.15 ms.
   **The brown body** of the same report was the air's (ozone in the upper sky's light, setting `clouds.sunset_colour`), not this term's.
+- **A storm's cloud carries no `f.deck` (2026-12-30, issue_20261230_135513: a straight edge down a storm's wall, dark on its sunlit side).** `cv2KeyOD`
+  adds the path to the cloud's top along the light, x sigma x `f.deck`, for sheets wide enough that a grazing Sun crosses their whole width.
+  A recorded storm's share of it was `cv2VolSkinAt`'s `over`, the height of its COLUMN's base: 0 in the trunk, 1 one step of the recording's map
+  further, at every height. So the wall itself changed over at a straight line, and on one side of it a face in the Sun had tens of km
+  of invented cloud before it. `cv2FieldLow` now takes the storm's share out of `f.deck` (the walk packs it, so light and shading agree); the
+  underside's rolling reads the plate's share from `deckU`. The shield's shadow on itself is the light march's and the Sun volume's.
+  Checked against the exact Sun march (`-DCV2_SUN_REF`): 135513 shots 1 and 2 agree by eye. How it was found: each factor of the key light painted alone,
+  all smooth across the edge but the optical depth. Ordinary decks keep the rule (194728, 195144, 190258: slightly redder rims without it,
+  nearer the exact march; a follow-up). By moonlight without the night volume a shield's underside has only its 2-km light march.
 - **The light on a storm's shaded flank (2026-12-29, c05 part B; cloud_v2_march.comp `cv2FaceOpen`, `faceOut`, `CV2_FACE_SKY`;
   setting `clouds_v2.storm_flank_folds` 0 / 1, default 0, slot 636).** The ambient lets the sky reach a sample down through the
   cloud over it alone (`ambVis`), up to 10 km of it in a storm, and the bounce dies with height squared: a trunk was as dark and

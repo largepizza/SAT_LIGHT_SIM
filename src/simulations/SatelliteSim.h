@@ -10058,6 +10058,8 @@ private:
                          double aheadM, float minM) const;
     glm::dvec3 tshLandCheckSun_{0.0};
     glm::dvec3 tshPrevUp_{0.0};
+    glm::dvec3 tshPrevEye_{0.0};
+    double tshLatA_ = 0.0, tshLatB_ = 0.0; // the eye across the Sun (m), by its own motion since the last jump
     bool tshLandNear_ = true;                 // landWithin around the eye, re-checked past ~25 km of motion
     glm::dvec3 tshLandCheckUp_{0.0};
     float oceanFraction(double latRad, double lonRad, double radiusM, int rings) const;

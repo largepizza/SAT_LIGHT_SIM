@@ -469,6 +469,15 @@ float cv2StvTFine(vec3 rl, float h)
 // ── The terrain Sun-horizon map: the terrain's shadow at rl (from the eye, observer ENU). 1 = lit. Not for the ground
 // itself (sat_sky.frag's terrainSunShadow draws that sharply): a point within about a cell of a sunlit slope may read a
 // neighbouring line's entry, so the shadow starts a cell + 30 m past the entry and softens over another cell.
+// And a line UNDER the point meets level ground sooner, on the Sun's side of it, by that depth x the cotangent of the Sun's elevation (2 km
+// for a 250-m cell at 7 deg): without that slack (mB below) level ground lay in the shadow of its own next line, in stripes square to the Sun,
+// one per cell, on the air near it; and they flickered as the Sun moved (issue_20261230_135350). dn: the slack per metre of b.
+float cv2TshDown(vec3 rl, vec3 ga, vec3 gb)
+{
+    vec3  u  = normalize(vec3(rl.xy, rl.z + R_EARTH));
+    float mu = max(dot(u, cross(ga, gb)), 0.03);
+    return -dot(gb, u) / mu;
+}
 vec4 cv2TshLat(int lv) { return (lv == 0) ? cv2.tsh0 : (lv == 1) ? cv2.tsh1 : (lv == 2) ? cv2.tsh2 : cv2.tsh3; }
 float cv2TerrSunT(vec3 rl)
 {
@@ -476,6 +485,7 @@ float cv2TerrSunT(vec3 rl)
     vec3  ga = vec3(cv2SunProf[2], cv2SunProf[3], cv2SunProf[4]);
     vec3  gb = vec3(cv2SunProf[5], cv2SunProf[6], cv2SunProf[7]);
     float sP = dot(rl, cross(ga, gb));                       // along the Sun (ga x gb = S)
+    float dn = cv2TshDown(rl, ga, gb);
     vec2  ab = vec2(dot(rl, ga), dot(rl, gb));
     float acc = 0.0, keep = 1.0;
     [[dont_unroll]] for (int lv = 3; lv >= 0; --lv) {
@@ -492,7 +502,8 @@ float cv2TerrSunT(vec3 rl)
             ivec2 sc = clamp(ivec2(g0.x + (c & 1), g0.y + (c >> 1)), ivec2(0), ivec2(kCv2TshN - 1));
             float se = cv2TerrSun[(lv * kCv2TshN + sc.y) * kCv2TshN + sc.x];
             float bw = ((c & 1) != 0 ? gf.x : 1.0 - gf.x) * ((c >> 1) != 0 ? gf.y : 1.0 - gf.y);
-            float x  = clamp((sP - se + m + la.z) / la.z, 0.0, 1.0);   // (smoothstep with se = -1e30 has equal edges)
+            float mB = max(dn * (float(c >> 1) - gf.y), 0.0) * la.z;
+            float x  = clamp((sP - se + m + mB + la.z) / la.z, 0.0, 1.0);   // (smoothstep with se = -1e30 has equal edges)
             T += bw * x * x * (3.0 - 2.0 * x);
         }
         acc  = acc * (1.0 - w) + T * w;
@@ -507,6 +518,7 @@ float cv2TerrSunTFine(vec3 rl)
     vec3  ga = vec3(cv2SunProf[2], cv2SunProf[3], cv2SunProf[4]);
     vec3  gb = vec3(cv2SunProf[5], cv2SunProf[6], cv2SunProf[7]);
     float sP = dot(rl, cross(ga, gb));                       // along the Sun (ga x gb = S)
+    float dn = cv2TshDown(rl, ga, gb);
     vec2  ab = vec2(dot(rl, ga), dot(rl, gb));
     float acc = 0.0, rem = 1.0;
     [[dont_unroll]] for (int lv = 0; lv < 4; ++lv) {
@@ -523,7 +535,8 @@ float cv2TerrSunTFine(vec3 rl)
             ivec2 sc = clamp(ivec2(g0.x + (c & 1), g0.y + (c >> 1)), ivec2(0), ivec2(kCv2TshN - 1));
             float se = cv2TerrSun[(lv * kCv2TshN + sc.y) * kCv2TshN + sc.x];
             float bw = ((c & 1) != 0 ? gf.x : 1.0 - gf.x) * ((c >> 1) != 0 ? gf.y : 1.0 - gf.y);
-            float x  = clamp((sP - se + m + la.z) / la.z, 0.0, 1.0);   // (smoothstep with se = -1e30 has equal edges)
+            float mB = max(dn * (float(c >> 1) - gf.y), 0.0) * la.z;
+            float x  = clamp((sP - se + m + mB + la.z) / la.z, 0.0, 1.0);   // (smoothstep with se = -1e30 has equal edges)
             T += bw * x * x * (3.0 - 2.0 * x);
         }
         acc += rem * T * w;

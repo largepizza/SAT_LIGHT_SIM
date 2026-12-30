@@ -3045,7 +3045,22 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             }
             const bool tshOn = cv2TerrainGodrays > 0.5f && cv2TshPipeline && !cloudsV2Off() && cloudFarBlend() < 0.999f
                                && sinE > -0.05 && eyeH < 60000.0 && (debugDisableMask & 1u) == 0u && tshLandNear_;
-            const double eA = glm::dot(eye, ga), eB = glm::dot(eye, gb);
+            // The lines' phase follows the eye's own motion alone. Taken from the eye's place itself, measured from the Earth's centre,
+            // they turned with the Sun about that centre: at a clock of 10x they slid over the ground at 45 m a frame, and what they
+            // draw at one cell's size flickered (2026-12-30, issue_20261230_135350).
+            const glm::dvec3 dTsh = eye - tshPrevEye_;
+            tshPrevEye_ = eye;
+            if (glm::length(dTsh) > 200000.0)
+            {
+                tshLatA_ = glm::dot(eye, ga);
+                tshLatB_ = glm::dot(eye, gb);
+            }
+            else
+            {
+                tshLatA_ += glm::dot(dTsh, ga);
+                tshLatB_ += glm::dot(dTsh, gb);
+            }
+            const double eA = tshLatA_, eB = tshLatB_;
             glm::vec4 t[4];
             for (int lv = 0; lv < 4; ++lv)
             {
