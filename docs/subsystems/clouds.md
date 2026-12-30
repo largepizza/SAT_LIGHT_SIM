@@ -2199,6 +2199,9 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   low clouds beside this one (with them the same mean is R/B 1.06 and 20 % darker), and the ambient on the body still sees a clear sky.
   The direct Sun is not missing at such an edge: the clouds toward it take it (brute force: 1 % of the edge's light; without any shadow the
   edge would be 2.5 x as bright at R/B 4.1).
+  **Not kept:** the low clouds beside the edge, from the map's cover at the same place (share 1 - (1 - cover)^(cot e), their light a part of
+  the hemispheres' and the Sun's). One version tried: the edge became neutral (R/B 0.78 -> 0.90) but not darker (147 -> 148 levels) and noon
+  edges rose 1-3 levels. Its light of a neighbour was twice what the clouds of that view have (0.040 against 0.018-0.020, a missing 1/2).
   **Not kept:** turning the direction the sky is read in toward the side the face is open to (the clipmap's gradient, four reads).
   Path-traced cumulus asks for it (rms 0.25 -> 0.16), the views did not show it, and it cost +0.15 ms.
   **The brown body** of the same report was the air's (ozone in the upper sky's light, setting `clouds.sunset_colour`), not this term's.
