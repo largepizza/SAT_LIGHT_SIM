@@ -1008,7 +1008,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         c.lobeRef = mix(c.lobeRef, -sg.deck, wS);
         // (wV: the recording's own noise in place of the field's. The congestus storms are carved by the cumulus' lobes and grain.)
         wV        = CV2_STORM_C ? 0.0 : wS * vol;
-        c.bigL    = CV2_STORM_C ? c.bigL * (1.0 - wS * vol) : max(c.bigL, wS) * (1.0 - wV);
+        c.bigL    = CV2_STORM_C ? mix(c.bigL, 0.7, wS * vol) : max(c.bigL, wS) * (1.0 - wV);   // (the map's towers: bulges of 1.3-5 km at every height)
         // THE CUMULUS' MATERIAL (2026-11-06, the user: anvils read as another material next to the billows, meet the cumulus
         // at a seam, miss the bubbles and only scattered like cloud at density ~0.1): a storm is a thick cumulus of this
         // layer, not deep convection with its own surface. The storm gives the SHAPE (its margin: towers, lid, plate, the
@@ -1059,7 +1059,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
 #endif
         c.lobeB   = mix(c.lobeB, lobeS * (1.4 + 0.3 * cv2.storms2.x) * (1.0 + cv2.cu5.x * bubS) + cv2.cu5.x * bubS * 2.0 * cv2.cu5.y * (0.6 + 0.45 * cv2.cu5.z), wS);
 #ifdef CV2_STORMVOL
-        if (CV2_STORM_C)      c.lobeB += 0.8 * lobeA * wS * vol;                    // (the lobes' reach: 2 x at most ~0.4)
+        if (CV2_STORM_C)      c.lobeB += 1.1 * lobeA * wS * vol;                    // (the lobes' reach: 2 x at most ~0.55)
         else if (CV2_STORM_V) c.lobeB += max(2.0 * lobeA * lobeV, 0.0) * wV;   // (its noise is known already)
 #endif
         c.tur    *= 1.0 - wS;
@@ -1171,6 +1171,10 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         // take the unfaded weight.)
         lobes = mix(lobes, 2.5 * lobS + mix(cv2.cu.w, cv2.storms2.x, deep * (1.0 - smoothstep(25.0, 100.0, fpM))) * lobes
                                       * (0.35 + 1.3 * clamp(lobS + 0.12, 0.0, 0.5)), bigL);
+#ifdef CV2_STORMVOL
+        // (The congestus storms: the cumulus' own lobes at full weight on the big ones, and more carved than added: the reach.)
+        if (CV2_STORM_C) lobes += gCv2StormShare * (0.55 * (s.g * 0.6 + s.b * 0.25 + s.a * 0.15 - 0.47) - 0.12);
+#endif
         turL  = tur * 2.5 * lobS;
 #ifndef SKY_LITE
         // CUMULUS BUBBLES (cu5, 2026-11-04, the structure round of issue 20261104_181014): a cumulus is a cluster of thermal
@@ -1269,7 +1273,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
     // reach through a big mass. (A hard floor, max(m, envelope - D), bared the envelope's smooth inner shell wherever the
     // bubbles cut past D: paper cut-outs and gumdrops, harness 2026-11-05.) The positive side (towers) is untouched; cumulus
     // only (deep convection keeps its own surface).
-    if (cv2.ciHu2.y > 0.0) m = mix(m, max(m, mEnv), min(cv2.ciHu2.y, 1.0) * (1.0 - deep) * smoothstep(0.0, 0.25, mEnv));
+    if (cv2.ciHu2.y > 0.0) m = mix(m, max(m, mEnv), min(cv2.ciHu2.y, 1.0) * (1.0 - (CV2_STORM_C ? max(deep, gCv2StormShare) : deep)) * smoothstep(0.0, 0.25, mEnv));
 #endif
     float Ph    = clamp(m * phK + phP, 0.0, 1.0) * smoothstep(0.0, 60.0, hbE);
     Ph = mix(Ph, PhSub, subPix);

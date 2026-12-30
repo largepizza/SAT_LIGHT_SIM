@@ -14,6 +14,7 @@
 // (= SatelliteSimStormMap.cpp kCg*)
 const int   kCgNX = 512, kCgNZ = 64, kCgLevels = 6, kCgSlots = 7;
 const float kCgDz = 240.0, kCgZ0 = -480.0;       // m a slice; the lowest slice's floor under the base
+const float kCgReach = 1200.0;                   // how far (m) from the surface the lobes may stand (cv2FieldLow's lobeB)
 const float kCgTopM = 16000.0;                   // m at a stored top of 1
 const float kCgBaseLo = -500.0, kCgBaseM = 9000.0;   // the stored base: from, range (m above the sea)
 
@@ -36,8 +37,8 @@ void cv2CongWalk(vec3 wd, float h, float fpM, out float m, out vec2 bt, out floa
         float hb = h - (kCgBaseLo + i.y * kCgBaseM), tp = i.x * kCgTopM;
         float mL = -4000.0;
         if (i.w > 0.0) {
-            mL = tp - hb - 1500.0;                       // (over its top by more than the surface's reach: no read)
-            if (mL > -2500.0) {
+            mL = tp - hb;                                // (over its top by more than the surface's reach: no read)
+            if (mL > -kCgReach - 200.0) {
                 float s = clamp((hb - kCgZ0) * (1.0 / kCgDz), 0.5, float(kCgNZ) - 0.5);
                 float t = clamp(textureLod(cv2VolM, vec3(p, (e.w * float(kCgNZ) + s) * (1.0 / float(kCgNZ * kCgSlots))), 0.0).r * 2.0 - 1.0, -0.87, 0.87);
                 mL = kCv2VolKM * t / (1.0 - abs(t));
