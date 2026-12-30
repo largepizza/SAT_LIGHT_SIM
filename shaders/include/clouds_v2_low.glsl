@@ -1276,6 +1276,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
     // reach through a big mass. (A hard floor, max(m, envelope - D), bared the envelope's smooth inner shell wherever the
     // bubbles cut past D: paper cut-outs and gumdrops, harness 2026-11-05.) The positive side (towers) is untouched; cumulus
     // only (deep convection keeps its own surface).
+    if (CV2_STORM_C) m = max(m, 1.5 * (mEnv - 0.18) - 4.0 * (1.0 - gCv2StormShare));   // (no carving goes deeper than ~700 m: none through a tower)
     if (cv2.ciHu2.y > 0.0) m = mix(m, max(m, mEnv), min(cv2.ciHu2.y, 1.0) * (1.0 - (CV2_STORM_C ? max(deep, gCv2StormShare) : deep)) * smoothstep(0.0, 0.25, mEnv));
 #endif
     float Ph    = clamp(m * phK + phP, 0.0, 1.0) * smoothstep(0.0, 60.0, hbE);

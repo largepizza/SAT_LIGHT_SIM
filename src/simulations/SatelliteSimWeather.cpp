@@ -336,7 +336,7 @@ StormIndexStats fillStormIndex(const std::vector<E> &ents, std::vector<glm::uvec
         const uint32_t c = std::min(counts[sl], maxPerBin);
         st.truncated += counts[sl] - c;
         if (start + c > listSize) { table[sl] = glm::uvec2(0u); st.lost += c; continue; }
-        table[sl].y = (start << 5u) | 0u;   // count filled below (5 bits: cv2_storms.glsl's bins decode y >> 5, y & 31)
+        table[sl].y = (start << 6u) | 0u;   // count filled below (6 bits: cv2_storms.glsl's bins decode y >> 6, y & 63)
         start += c;
     }
     if (hostList.size() < start) hostList.resize(start);
@@ -344,9 +344,9 @@ StormIndexStats fillStormIndex(const std::vector<E> &ents, std::vector<glm::uvec
     {
         const uint32_t sl = slotOf(e.key);
         if (sl == 0xFFFFFFFFu || table[sl].x != e.key) continue;
-        const uint32_t c = table[sl].y & 31u;
+        const uint32_t c = table[sl].y & 63u;
         if (c >= maxPerBin) continue;
-        hostList[(table[sl].y >> 5u) + c] = e.tower;
+        hostList[(table[sl].y >> 6u) + c] = e.tower;
         table[sl].y += 1u;
         ++st.entries;
     }
@@ -923,7 +923,7 @@ void SatelliteSim::updateStorms()
     split("storms.towerBins");
     auto *list = reinterpret_cast<uint32_t *>(static_cast<char *>(stormMapped) + kStormListOffset);
     const StormIndexStats ix = fillStormIndex(stormEntries, stormTable, stormTableUsed, stormCounts, kStormTableSize,
-                                              kStormListSize, cellsOn ? 31u : kStormMaxPerBin, list,
+                                              kStormListSize, cellsOn ? (recsOn ? 31u : 63u) : kStormMaxPerBin, list,
                                               reinterpret_cast<glm::uvec2 *>(static_cast<char *>(stormMapped) + kStormTableOffset));
     const uint32_t bins = ix.bins, entries = ix.entries, truncated = ix.truncated, lost = ix.lost, start = ix.used;
     head[0] = nT;

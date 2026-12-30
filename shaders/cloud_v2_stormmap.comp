@@ -181,7 +181,7 @@ void cgLattice(uint cls, float s, vec2 R, vec2 p, float K, float thr, int nTur, 
         x -= le * 0.5 * top;
         float r1 = 0.62 * r, H = max(top - r1, 50.0);
         // (The trunk is the pile's core: its turrets make the outline, bulge over bulge, or it stood as a smooth straight wall.)
-        if (cls == 0u) cgAdd(vec4(x, 0.0, -H), vec4(1.02 * r, 0.85 * r1, le), tileR, tileC);
+        if (cls == 0u) cgAdd(vec4(x, 0.0, -H), vec4(1.05 * r, r1, le), tileR, tileC);
         else cgAdd(vec4(x, 0.0, H), vec4(1.12 * r, r1, le), tileR, tileC);
         for (int b = 0; b < nSat; ++b) {                              // shoulders, lower the further out
             vec4  q0 = rnd(uvec4(uc, sd + 0x20000000u + uint(b) * 0x01000000u));
@@ -214,7 +214,7 @@ void cgLattice(uint cls, float s, vec2 R, vec2 p, float K, float thr, int nTur, 
     }
 }
 
-const float kCgSoft = 130.0;   // m: surfaces join over about twice this
+const float kCgSoft = 190.0;   // m: surfaces join over about twice this (at 130 a gap between a trunk and its turrets went through the tower)
 
 void main()
 {
