@@ -7887,7 +7887,7 @@ private:
     float  cv2StvAlongBUsed[3] = {};
     float  cv2LowSunKnot = 4.0f;             // the knots' distance along the ray in the level's cells
     float  cv2LowSunDeg = 0.0f;              // level 0's angle, levels 1 / 2 at a quarter / a sixteenth of its sine; 0 = where the two storages' knots are equally far apart (diagnostic clouds_v2.low_sun_deg)
-    float  cv2LowSunHaze = 0.0f, cv2LowSunIce = 0.0f;    // 0 / 1 (clouds_v2.low_sun_haze / low_sun_ice, no UI): the sunlit air / the ice cloud take that whole shadow too
+    float  cv2LowSunHaze = 0.0f, cv2LowSunIce = 1.0f;    // 0 / 1 (clouds_v2.low_sun_haze / low_sun_ice, no UI): the sunlit air / the ice cloud take that whole shadow too
     double cv2StvHUsed = 0.0;
     bool   cv2StvOnNow = false;
     double cv2StvPrevJumpS = 0.0;                  // last frame's clock step that the time scale did not run (s): a jump is > 4x it

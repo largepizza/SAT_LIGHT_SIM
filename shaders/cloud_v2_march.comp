@@ -2028,7 +2028,8 @@ void main()
                 // higher Sun clears the ridges for cloud; ungated the lookup cost +0.6 ms at noon over the Alps).
                 if (sunUp < 0.34) keyCol *= cv2TerrSunT(rel);
                 // Cirrus in its own shadow at a low Sun (cv2HighSelfSun; cloud.airLook.y, "Cirrus self-shadow").
-                if (cloud.airLook.y > 0.0 && f.thin > 0.5 && sunUp < 0.3)
+                // Not while the Sun volume stores that same shadow along the ray (stvB.w bit 2): it would count twice.
+                if (cloud.airLook.y > 0.0 && f.thin > 0.5 && sunUp < 0.3 && ((int(cv2.stvB.w) & 2) == 0 || !cv2StvAlong(0)))
                     keyCol *= cv2HighSelfSun(p.dirE, enuToEcef * sunDir, sunUp, (f.topH - p.h) / max(1.0 - f.hf, 0.1), f.topH, cloud.airLook.y);
 #ifdef CV2_SUN_REF
                 // REFERENCE (S3 validation, compiled by hand with -DCV2_SUN_REF): the Sun's transmittance beyond where the
