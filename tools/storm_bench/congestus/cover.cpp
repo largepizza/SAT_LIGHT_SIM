@@ -16,7 +16,7 @@
 using glm::vec2; using glm::vec3; using glm::vec4; using glm::dvec3; using glm::uvec4;
 using nlohmann::json;
 constexpr float kRe = 6371000.0f;
-static std::map<std::string, float> V{{"soft", 190}, {"trA", 1.05f}, {"trB", 1.0f}, {"lean", 1}, {"cap", 63}, {"mass", 2}, {"rainfill", 1}, {"radius", 1}, {"base", 450}, {"span", 14330}, {"only", 0},
+static std::map<std::string, float> V{{"soft", 190}, {"trA", 1.2f}, {"trB", 1.0f}, {"lean", 1}, {"cap", 63}, {"mass", 2}, {"rainfill", 1}, {"radius", 1}, {"base", 450}, {"span", 14330}, {"only", 0},
                                       {"m0", 0.03f}, {"m1", 0.05f}, {"m2", 0.17f}, {"cut", 1.5f}, {"any", 0.2f}, {"gain", 1.5f}, {"c0", 1}, {"c1", 1}, {"c2", 1}, {"thr", 0}, {"rm", 0.05f}, {"gA", 0}, {"gB", 0.5f}, {"wob", 0}, {"rlo", 0.3f}, {"rhi", 0.7f}};
 struct Cell { vec3 d, sh; float body, role, size, reach, peak; vec4 rain; float rainR; };
 static std::vector<Cell> cells;
@@ -97,19 +97,26 @@ static void lattice(uint32_t cls, float s, vec2 R, vec2 p, float K, float thr, i
             const float w = (float)(std::sin(k(.031, -.058, .049) + 1.2 * std::sin(k(.024, .029, -.021))) + std::sin(k(-.067, -.034, .057) + 1.2 * std::sin(k(-.019, .037, .026)) + 1.0));
             a *= ss(V["gA"], V["gA"] + V["gB"], w);
         }
-        if (a <= 0.02f) continue;
+        if (a <= (cls ? 0.02f : 3e-4f)) continue;
         float r = glm::mix(R.x, R.y, std::pow(h2.y, 1.3f)) * (0.6f + 0.4f * a), pk = span * glm::mix(p.x, p.y, h2.z) * (0.38f + 0.62f * ss(0.4f, 0.95f, st));
-        if (cls) pk = std::min(pk, (cls == 1 ? 1.7f : 1.25f) * r);
+        if (cls) pk = std::min(pk, (cls == 1 ? 1.4f : 1.25f) * r);
+        else {   // kCgWide, kCgAspect, kCgCrown
+            r = glm::mix(r, std::max(r, pk / 3.8f), 0.75f);
+            float q = pk / (4.8f * r); q *= q;
+            pk /= std::sqrt(std::sqrt(1 + q * q));
+            const float lim = std::min(13200.0f, span - 300) * glm::mix(0.86f, 1.0f, h1.w), cr = pk + 0.6f * r - 0.8f * lim;
+            if (cr > 0) pk = lim - 0.2f * lim * std::exp(-cr / (0.2f * lim)) - 0.6f * r;
+        }
         float g = 1 - std::min(ph / 0.55f, 1.0f); g = 1 - g * g;
-        const float die = ss(0.75f, 1, ph), ends = ss(0, 0.08f, ph) * (1 - ss(0.92f, 1, ph));
+        const float die = ss(0.75f, 1, ph), ends = ss(0, 0.08f, ph) * (1 - ss(0.92f, 1, ph)) * (cls ? ss(0.08f, 0.19f, std::sqrt(a / 3)) : ss(0, 0.12f, std::sqrt(a / 3))), gone = 700 * (1 - ss(0, 0.25f, ends));
         float top = pk * (0.25f + 0.75f * g) * (1 - 0.22f * die);
         r *= (0.55f + 0.45f * std::min(ph / 0.35f, 1.0f)) * (1 - 0.55f * die);
         r *= glm::mix(0.25f, 1.0f, ends); top *= glm::mix(0.2f, 1.0f, ends);
         const vec2 ld(glm::dot(ln, ex), glm::dot(ln, ey));
         const vec2 le = V["lean"] > 0 ? ld * glm::mix(0.05f, 0.22f, h2.w) + 0.07f * vec2(std::cos(6.2831853f * h1.w), std::sin(6.2831853f * h1.w)) : ld * 0.2f;
         x -= le * 0.5f * top;
-        const float r1 = 0.62f * r, H = std::max(top - r1, 50.0f);
-        const auto add = [&](vec4 A, vec4 B) { P.push_back({A, B}); };
+        const float r1 = (cls ? 0.62f : 0.42f) * r, H = std::max(top - r1, 50.0f);
+        const auto add = [&](vec4 A, vec4 B) { P.push_back({A, {B.x - gone, B.y - gone, B.z, B.w}}); };
         if (cls == 0) add({x, 0, -H}, {V["trA"] * r, V["trB"] * r1, le}); else add({x, 0, H}, {1.12f * r, r1, le});
         for (int b = 0; b < nSat; ++b) {
             const vec4 q0 = rnd(uvec4(uc, sd + 0x20000000u + (uint32_t)b * 0x01000000u));
@@ -117,7 +124,7 @@ static void lattice(uint32_t cls, float s, vec2 R, vec2 p, float K, float thr, i
             const vec2 cb = clk(ck.y * glm::mix(1.6f, 2.9f, q0.x), q0.y, m);
             const vec4 q = rnd(uvec4(uc + m * 7919u, sd + 0x40000000u + (uint32_t)b * 0x01000000u));
             const float lf = ss(0, 0.45f, cb.x) * (1 - ss(0.65f, 1, cb.x)), an = 6.2831853f * (b * 0.375f + 0.17f * q.x), ds = r * (0.65f + 1.15f * q.y);
-            const float tb = top * (0.84f - 0.55f * q.y + 0.14f * (q.w - 0.5f)) * lf, rb = r * (0.38f + 0.3f * q.z) * (0.2f + 0.8f * lf);
+            const float tb = top * (0.84f - 0.55f * q.y + 0.14f * (q.w - 0.5f)) * lf, rb = r * (cls ? 0.38f + 0.3f * q.z : 0.45f + 0.35f * q.z) * (0.2f + 0.8f * lf);
             if (rb < 150) continue;
             add({x + ds * vec2(std::cos(an), std::sin(an)), 0, std::max(tb - 0.7f * rb, 50.0f)}, {1.15f * rb, 0.7f * rb, le});
         }
@@ -129,7 +136,7 @@ static void lattice(uint32_t cls, float s, vec2 R, vec2 p, float K, float thr, i
             const float u = 0.12f + 0.86f * ((b + 0.25f + 0.5f * q.x) / nTur), rb = r * (cls == 0 ? 0.36f + 0.42f * q.z * q.z : 0.30f + 0.38f * q.z) * (1.15f - 0.35f * u);
             if (rb < 150) continue;
             const float lf = ss(0, 0.35f, cb.x) * (1 - ss(0.7f, 1, cb.x)), an = 2.4f * b + 2 * q.y;
-            float of = r * (1.12f - 0.5f * u) * (0.55f + 0.45f * lf) - 0.15f * rb, zc = u * top + 0.6f * rb * (cb.x - 0.3f) * lf;
+            float of = r * (cls ? 1.12f - 0.5f * u : 1.3f - 0.75f * u) * (0.55f + 0.45f * lf) - 0.15f * rb, zc = u * top + 0.6f * rb * (cb.x - 0.3f) * lf;
             if (u > 0.9f) { of *= 0.25f; zc = top - 0.35f * rb + 0.7f * rb * lf; }
             const float rr = rb * (0.4f + 0.6f * lf) * glm::mix(0.3f, 1.0f, ends);
             add({x + le * zc + of * vec2(std::cos(an), std::sin(an)), zc, 0}, {rr, rr, 0, 0});
@@ -172,7 +179,7 @@ int main(int argc, char **argv)
         for (uint32_t k : ks) if ((float)bins[k].size() < V["cap"]) bins[k].push_back(i); else ++cut;
     }
     if (V["c0"] > 0) lattice(0, 7600, {2300, 3700}, {0.62f, 1}, 28.8f, 0.38f + V["thr"], 24, 8, half);
-    if (V["c1"] > 0) lattice(1, 4600, {1250, 2100}, {0.18f, 0.45f}, 50.8f, 0.30f + V["thr"], 11, 3, half);
+    if (V["c1"] > 0) lattice(1, 4600, {1350, 2500}, {0.18f, 0.45f}, 50.8f, 0.30f + V["thr"], 11, 3, half);
     if (vox < 500) if (V["c2"] > 0) lattice(2, 2600, {650, 1150}, {0.06f, 0.18f}, 86.4f, 0.26f + V["thr"], vox < 200 ? 7 : 0, 0, half);
     std::vector<float> M(512 * 512 * 64, -4000.0f), W(512 * 512 * 4);
     std::atomic<int> row{0};
