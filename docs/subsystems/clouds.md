@@ -2183,12 +2183,18 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   guess).** g(tau) above hangs on the ray's whole depth, and the march stops at 1 % transmittance (tau 4.6). One look 1.25 km ahead
   came to a third to a half of the depth traced on through the field, so a broad band inside every outline of an opaque cloud passed
   on 3-5 x the light it should: a pale grey rim, lighter than the body AND than the sky. The rest of the ray is now read in five
-  steps of 250 m x 2^i (7.75 km, stopping at tau 30), each one cell of the clipmap's light mean picked by chance with its trilinear
-  weight (so the history averages to the interpolation; the pick also dithers the level borders), and where the clipmap holds none
+  steps of 250 m x 2^i (7.75 km, stopping at tau 30), each one cell of the clipmap's light mean picked by chance with its quadratic
+  B-spline weight (so the history averages to the interpolation; the pick also dithers the level borders), and where the clipmap holds none
   (past ~25 km, or while it fills) one read of the coarse field. A change of the field's extinction reaches it by itself, storms too.
   Error of g against the traced depth (mean / rms): shot 4 +0.111 / 0.177 -> -0.004 / 0.066, shot 1 +0.190 / 0.250 -> -0.005 / 0.083,
   facing the sunset +0.155 / 0.245 -> -0.027 / 0.120. What stays along an edge against blue sky is a line one to a few pixels wide
   at tau 1-15: the sky behind, really passed on; it is gone by tau 25-35.
+  *The read's three random numbers must be independent.* Until the same evening they were one jitter plus constants. One of them also
+  places the read along the ray, so it moved in step with the cell picks: where a step crosses about one 100 m cell the dither cancelled,
+  every visit read the same cell, and the light passed on jumped at the cell walls (straight, soft-edged panels inside the body of shot 1,
+  parallel walls in a picture of the depth; gone with field reads instead of clipmap reads, and with the setting at 0). Now each advances by
+  its own R3 constant a visit, and the pick covers 27 cells (two uniform numbers an axis) instead of 8, which takes the crease of the
+  trilinear weights at every wall. Coarser cells for the farther steps were as smooth but passed on more light at shot 4's rims.
   **The high ice is in what lies behind** (2026-12-29, `cv2SkyBehind`; same setting, no control of its own). The table of the sky by
   direction is a CLEAR sky; at a low Sun lit cirrus warms it a lot, so the thin edges stood in a sky too blue: a light-blue band
   round a grey body. The high layer's mean at that place and time (`cv2HighRegime`: its regime, tau ~0.05 x 1 / slant 0.75-1)
