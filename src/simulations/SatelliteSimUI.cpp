@@ -8306,6 +8306,12 @@ void SatelliteSim::buildSettingsOceanTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldSeaWarpDetail), &oceanWarpDetail, 0.0f, 3.0f, 0.05f, "%.2f", 250},
         // 2026-10-27 (issue 20261027_001448): x the Sun's glint on the waves, its path and its sparkles.
         {tx(Txt::SldSeaGlitterSun), &oceanSunGlitter, 0.0f, 20.0f, 0.1f, "%.1f", 354},
+        // 2026-12-30: the satellites' flares and beams mirrored by the waves that are drawn (sea_glitter.comp). 0 = round images
+        // and a smooth lobe, as before. And the Sun's path with the slopes its waves lack at a distance (0 = as before).
+        {tx(Txt::SldSeaGlitterSat), &oceanSeaGlitter, 0.0f, 4.0f, 0.05f, "%.2f", 657},
+        {tx(Txt::SldSunLostWaves), &oceanSunLostWaves, 0.0f, 1.0f, 0.05f, "%.2f", 658},
+        // 2026-12-30: 1 = a city light's images in the water stand, over the drawn waves, and flash; 0 = they swing, as before.
+        {tx(Txt::SldLampsStand), &oceanLampsStand, 0.0f, 1.0f, 1.0f, "%.0f", 659},
         // 2026-12-22: the mountains and shores mirrored in lakes and the sea (water_land.comp). 0 = off, no cost.
         {tx(Txt::SldLandRefl), &waterLandRefl, 0.0f, 1.0f, 0.05f, "%.2f", 631},
         {tx(Txt::SldOceanFlareRefl), &oceanGlintGain, 0.0f, 4.0f, 0.05f, "%.2f", 110},
@@ -11391,6 +11397,9 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         // airglow/zodiacal/ocean-MW block below.
         oceanGlintGain = c.value("ocean_glint_gain", oceanGlintGain);
         oceanSunGlitter = settingClamp(c.value("ocean_sun_glitter", oceanSunGlitter), 0.0f, 20.0f);
+        oceanSeaGlitter = settingClamp(c.value("ocean_sea_glitter", oceanSeaGlitter), 0.0f, 4.0f);
+        oceanSunLostWaves = settingClamp(c.value("ocean_sun_lost_waves", oceanSunLostWaves), 0.0f, 1.0f);
+        oceanLampsStand = settingClamp(c.value("ocean_lamps_stand", oceanLampsStand), 0.0f, 1.0f);
         oceanSeaStateGain = c.value("ocean_sea_state", oceanSeaStateGain);
         auroraSheetGain = c.value("aurora_sheets", auroraSheetGain);
         orbitGrade = c.value("orbit_grade", orbitGrade);
@@ -11802,6 +11811,9 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"ocean_mw_refl_gain", oceanMwReflGain},
         {"ocean_glint_gain", oceanGlintGain},
         {"ocean_sun_glitter", oceanSunGlitter},
+        {"ocean_sea_glitter", oceanSeaGlitter},
+        {"ocean_sun_lost_waves", oceanSunLostWaves},
+        {"ocean_lamps_stand", oceanLampsStand},
         {"ocean_sea_state", oceanSeaStateGain},
         {"aurora_sheets", auroraSheetGain},
         {"orbit_grade", orbitGrade},

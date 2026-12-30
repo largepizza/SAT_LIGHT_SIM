@@ -12714,6 +12714,18 @@ private:
     void destroyWaterPoints(VkDevice device);
     bool recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx);
     void recordWaterPointsDraw(VkCommandBuffer cmd, VulkanContext &ctx);
+    // ── The satellites' glitter on rough water (2026-12-30, sea_glitter.comp, sat_sky.frag seaGlitter; terrain.md) ──
+    float oceanSeaGlitter = 1.0f;                       // clouds.ocean_sea_glitter: 0 = round images and a smooth lobe instead
+    float oceanSunLostWaves = 0.0f;                     // clouds.ocean_sun_lost_waves: the Sun's path from the same lost waves
+    float oceanLampsStand = 1.0f;                       // clouds.ocean_lamps_stand: city lights' images in water stand and flash (0 = swing)
+    glm::vec3 seaGlitter_{0.0f};                        // this frame's: x the map's side (0 = not run), y its share, z its brightness
+    void updateSeaGlitter(const VulkanContext &ctx);
+    void recordSeaGlitter(VkCommandBuffer cmd, bool listed);
+    VkDescriptorSetLayout seaGlitterLayout = VK_NULL_HANDLE;
+    VkDescriptorPool seaGlitterPool = VK_NULL_HANDLE;
+    VkDescriptorSet seaGlitterSet = VK_NULL_HANDLE;     // waterPointsBuf alone (set 1; set 0 is the cloud march's)
+    VkPipelineLayout seaGlitterPipeLayout = VK_NULL_HANDLE;
+    VkPipeline seaGlitterPipes[2] = {};                 // the beams' list, the map
     // ── The land mirrored in water (2026-12-22, SatelliteSimWaterLand.cpp, water_land.comp; terrain.md) ──
     float waterLandRefl = 1.0f;                         // clouds.ocean_land_reflection ("Land reflections"): 0 off .. 1
     float waterLandNow_ = 0.0f;                         // this frame's strength (CloudV2Params.ciHu.z), 0 = not run

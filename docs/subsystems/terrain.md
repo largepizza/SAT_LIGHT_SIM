@@ -1595,8 +1595,11 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   at slope sd 0.12 and 160 at 0.25 (60 fps, 45 px a degree; now 1.4 and 2.7), and N jumped from 1, a still mirror image, to 2.
   In the app, 30 m over a rough sea, desktop, frames 0.12 s apart: 0.3% of the old images stood within 1.5 px of one in the next frame, 92% now;
   30 m over the bay on a phone's picture, 0.4 s apart: 2% and 45% (in that time the satellites themselves move).
-  A city's lamps keep the swing: their images jump as well, but standing ones lose the streaks' length and softness, which are the sum of the
-  swinging ones (held side by side); photo mode's images never moved (an exposure draws the column). The images
+  A city's lamps stand and flash the same way on the desktop since 2026-12-30 (issue_20261229_201906: "crazy city lights, bouncing on the
+  farther waves"), each at its own place from the whole distribution (no first image at the flat mirror's point): "City lights hold still in
+  water" (`clouds.ocean_lamps_stand`, slider 659, default 1). 0 = the swing, which a phone keeps: held side by side (2026-12-27) the streaks are longer and
+  softer with it, being the sum of the swinging images, and the images jump.
+  Photo mode's images never moved (an exposure draws the column). The images
   share the source's light x Fresnel (n = 1.333) x Smith masking x the facet's projected area, so calm water shows a near
   image and rough water a long, dim, broken column. Each image is a `pointPsf` point: a source whose images fall below the
   limiting magnitude costs its first test only. An image is drawn only where the frame's own surface along its ray is water
@@ -1606,11 +1609,50 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   0.6 at most: a DEM texel is ~2.7 km and holds the mountains' mean beside a lake; clouds are then not tested). Drawn into the glare sprites' float sum: a faint image is under one step of the 8-bit frame.
   With the land marched, the terrain test is each facet's own water texel's skyline instead (`overSkyline`, on screen and off).
 - **Fades**: night only (from sunset to -6 deg); single glints blend away with height (1 / (1 + (h / 800 m)^2): a pixel then
-  holds many facets) and the pass is off from 40 km up (fading from 20 km). Mirror flares keep the per-pixel glint below
-  (`OceanGlintBuf`), which is their broad sheen; the images are its core.
+  holds many facets) and the pass is off from 40 km up (fading from 20 km). On rough water a flare brighter than mag -4 .. -5 is
+  no point at all: "The satellites' glitter" below. On calm water it keeps its images and the per-pixel glint (`OceanGlintBuf`).
 - **Cost** (1920x1009, the lake at night, interleaved, 60 frames x 3-4): the points +0.12 ms (flare bucket +0.05, compute +0.07;
   the whole frame's spread is 1.5 ms); the mirrored sky's shading 15.25 against 15.21 ms on the untiled sky pass, no difference.
 - Not done: launches and fires as points on the water (the sea's shading has the engine lights and the glow).
+
+### The satellites' glitter (2026-12-30, issue_20261229_201906) — `sea_glitter.comp`, `include/sea_glitter.glsl`, `sat_sky.frag` seaGlitter
+
+"Sea glitter (satellites)" (`clouds.ocean_sea_glitter`, slider 657, default 1; 0 = round images and the beams' smooth lobe as before,
+over 1 = brighter than computed). The flares were 1-16 round points a source, placed by a slope formula that knows nothing of the drawn
+waves, each capped by `pointPsf` at the same ~22 px near and far: discs lying on the sea.
+
+- **A map of the sources, read through each pixel's own waves.** `water_points.comp` lists the flares (its cloud and terrain tests;
+  in the tail of its buffer), `sea_glitter.comp` pass 0 adds the Reflect-Orbital beams and pass 1 sums both lists into an equal-area map of the sky,
+  256 x 256 texels, each source a Gaussian of 0.05 rad (`kGlitBlur`). A sea pixel takes 8 facet slopes round its drawn normal, mirrors
+  the view ray in each and reads the map there: x Fresnel x the facets' projected area x Smith masking (its variance x 1.2). No loop over sources in the sky pass.
+- **The beams' map holds directions, not amounts.** A texel's x is their radiance for a unit of irradiance; how much light there is at a
+  sea point is `bvGroundLight`'s, footprints and cloud shadows included. A beam's weight in the map is its irradiance x what the clouds
+  leave of it over the eye's foot, toward its satellite. A listed flare whose beam covers the eye is that beam and is dropped from the flares.
+- **The facets lie on the Sun sparkles' lattice** (world-fixed, 2 pixel footprints a cell, two levels and two orientations blended,
+  read at the unjittered sea point) and lean round at 0.4-1.4 rad/s, so the light rides the waves and changes 8-14 % of its mean in 50 ms.
+- **`seaLostVar(foot, eps, blend)`: the slope variance the drawn normal lacks**, from the footprint filter as applied ("Sea wave sharpness"
+  included): 0.168 x amplitude^2 in all, less what the kept octaves show. Measured on the height function: lost 0.056 at a 1-m footprint, 0.111 at 4 m, 0.167
+  from 16 m. The Sun's glint gives back 0 / 0.01 / 0.03 there (`0.06 * seaRoughFoot`); "Sun glitter from far waves"
+  (`clouds.ocean_sun_lost_waves`, slider 658, default 0) gives it the same function, which widens and dims the Sun's far path.
+- **Calm water keeps the points.** The weight is `glitRough`: 0 up to 1.5 deg of slope sd, 1 from 4 deg; the images, the lobe and
+  the `OceanGlintBuf` glints take 1 - weight, so the two always add up to one. Night and height as the points' (off from 40 km).
+- **Where the map lies**: the far cloud layer's image (sky set 29), the top-right corner, right of the sea's cloud reflection and over the
+  mirrored land's grid. A frame under 1088 x 456 has 128 x 128, under 576 x 230 none (the points, as before); none while the far layer runs, on phones,
+  in Planetarium, and in photo mode, which draws its own images. The map's texel (0, 0) says whether there are beams and flares: without either a pixel reads that alone.
+- **Against a ray-traced sea** (the wave function itself, 100 pixels x 80 rays, 120 sources): the mean light at 50 / 30 / 12 / 5 / 2.5 deg
+  below the horizon is within -8 .. +6 % at wave sharpness 1 and 0.1. The scripts are in the QA wave's evidence (`offline/ref.py`, `port.py`).
+- Units: 1 full Moon's irradiance (a flare of mag -12.74) lights the sea as `cloud.moonGain` does the land at full phase. The drawn Moon's own glint is a Phong
+  lobe with its own gain, 0.11 / 0.50 / 1.27 of that at 20 / 40 / 60 deg of elevation: not the reference.
+- **Flares go by the beams' display scale once beams and flares light this water with more than one full Moon** (`sea_glitter.comp`, `bvSiteScale` of the sum, 1 at one Moon). A beam's light is drawn
+  through that scale, on the clouds, the ground and here: 139 mirrors of ~31 full Moons each come out near 1/250 of what `moonGain` gives a flare. A mirror whose
+  beam is in no box (beams knocked out, a beam sweeping over the eye on its way to a site) is a flare in this list, and without it lit the whole sea white.
+  With the flares' own sum alone a mirror ramped up in 0.2 s and vanished in the frame its beam was listed (shot 1: the sea's mean 42 -> 44.5 -> 42.8).
+- **Clouds before a flare**: on the frame, the composite's (as the points'); off it, what they leave of the beam nearest to it in direction (its ray map,
+  full weight within 8 deg, none from 15). With no beam near, such a flare is not tested. Without this a mirror behind the camera and behind cloud flashed over the near waves.
+
+**The sea's clouds are lit by the beams too** (`cloud_v2_searefl.comp` srBeam): the march's beam term without its near march, the droplet phase and
+the ice optics. The pass runs after the beam light volume's bake with `clouds_v2.pass_overlap` 0 as well. Without the term a deck the mirrors lit
+as bright as day stood black in the water.
 
 ### City lights mirrored in water (2026-12-22) — `city_sprites.comp`, `water_points.comp`, `SatelliteSimPhotoCity.cpp`
 
@@ -1633,6 +1675,8 @@ No setting of its own: it runs with "Land reflections" and `clouds.ocean_point_r
 - **Few enough to draw**: a light under effectFlare 1.2 (mag ~0.5) enters the list with a chance that goes with its light and
   carries the drawn share for the rest, by its own number, so the same ones show every frame. Then up to 24 images a light,
   no more than leave each a magnitude over the faintest drawn (at least 2), seeded by the light's world cell. No height blend.
+- **At sea the eye stands over the drawn waves** (`water_points.comp`, as `sat_sky.frag`'s seaLift: 0.8 of the highest crest + 1 m), the lamps
+  as far below it as they are: from the shore at 0 m the images were laid out for an eye 2 m over a flat sea. With the standing images only (`ocean_lamps_stand`).
 - **Seen from above, ripples.** In calm water's own slopes (rms ~0.01) a low lamp's light turns to the eye close to the lamp, on
   the land by it. A lamp's facets have an rms slope of at least 0.5 x the sine of the view's depression, at most 0.1 (a 3 m/s
   breeze's): little changes near the horizon, and from above the streaks reach out from the shore. A choice for the look: the water's shading keeps its calm.

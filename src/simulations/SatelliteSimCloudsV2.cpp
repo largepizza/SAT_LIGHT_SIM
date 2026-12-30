@@ -4853,8 +4853,12 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
                 memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
         }
+    };
+    auto recordSea = [&]()
+    {
         // The sea's cloud reflection (2026-11-15): quarter-res, into two regions of the far layer's image (it never runs with
-        // the far layer: cv2SeaReflMode), read by sat_sky.frag (imageLoad) this frame.
+        // the far layer: cv2SeaReflMode), read by sat_sky.frag (imageLoad) this frame. After the beam light volume's bake, which
+        // lights the clouds it mirrors.
         if (seaRefl)
         {
             if (!beside)
@@ -4935,12 +4939,13 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
         recordFar();
         recordLand();
     }
-    cv2PassStampTo(cmd, 1);   // Sun LUT + far layer + the sea's cloud and land reflections
+    cv2PassStampTo(cmd, 1);   // Sun LUT + far layer + the sea's land reflection
     // At full blend the layer is the clouds: no march, no resolve (cloud_march.comp fades their output out by
     // farBlend, so the stale resolved image is never seen). The history restarts on the way back down.
     // (Unless the march keeps the storms, cloudFarKeep: then it runs for the towers and shields alone.)
     if (!cloudsV2MarchRuns())
     {
+        recordSea();   // (beside is false without the march)
         cv2PassStampTo(cmd, 12);
         cv2HistoryValid = false;
         cv2ScreenResetOnly = false;   // the Sun shadow grids are not baked meanwhile
@@ -4995,8 +5000,11 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
     if (!beside)
+    {
+        recordSea();
         recordHorizon();
-    cv2PassStampTo(cmd, 3);   // the terrain Sun-horizon map
+    }
+    cv2PassStampTo(cmd, 3);   // the beam light volume, the sea's cloud reflection, the terrain Sun-horizon map
     if (!beside)
         recordFroxels();
     cv2PassStampTo(cmd, 4);   // the god rays' froxels
@@ -5060,7 +5068,7 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     const uint32_t mgx = (gw + cv2MarchWg[0] - 1) / cv2MarchWg[0], mgy = (gh + cv2MarchWg[1] - 1) / cv2MarchWg[1];
     auto besideSlot = [&](int slot)
     {
-        if (slot == 0) { recordFar(); recordLight(); }
+        if (slot == 0) { recordFar(); recordSea(); recordLight(); }
         else if (slot == 1) { recordSeaMips(); recordHorizon(); recordFlashVolumes(cmd, ctx); }
         else
         {
