@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,16 @@ static std::array<float, 4> rainOf(const json &fr, const wx::Tower &T)
     const float v = A["vig"].get<float>() + (B["vig"].get<float>() - A["vig"].get<float>()) * s;
     return {low(0), low(1), std::max(0.8f * std::max(low(2), 1200.0f), 800.0f), glm::smoothstep(0.35f, 0.8f, v) * T.share};
 }
+
+// SatelliteSim::stormCellState: how much of its strength a cell has at its moment.
+static float vigOf(const json &fr, const wx::Tower &T)
+{
+    size_t k = 0;
+    while (k + 2 < fr.size() && fr[k + 1]["t"].get<float>() <= T.recT) ++k;
+    const float a = fr[k]["t"], b = fr[k + 1]["t"], v = fr[k]["vig"], w = fr[k + 1]["vig"];
+    return v + (w - v) * std::clamp((T.recT - a) / std::max(b - a, 1.0f), 0.0f, 1.0f);
+}
+static float actOf(float s) { return glm::smoothstep(0.35f, 0.75f, s); }
 
 int main(int argc, char **argv)
 {
@@ -134,12 +145,23 @@ int main(int argc, char **argv)
     std::vector<wx::Tower> tw;
     cat.stormsAt(t, st);
     cat.cellsAt(t, st, cr, tw);
+    // How often a cell flashes, x its kind's rate (updateStorms: the cells of a storm share what its towers would make).
+    std::map<uint64_t, glm::vec2> fl;
+    for (const wx::Tower &T : tw)
+        if (T.role >= 1.0f) fl[T.stormId].y += actOf(T.strength * vigOf(frames[T.rec], T) * T.share);
+    for (const wx::Storm *S : st)
+        for (int k = 0; k < (int)S->towerCount; ++k)
+        {
+            float a = 0, age = 0, life = 0, shift = 0;
+            uint32_t sd = 0;
+            if (S->towers[k].role >= 1.0f && fl.count(S->id) && wx::Catalog::towerCycleAt(S->towers[k], t - S->t0, a, age, life, sd, shift)) fl[S->id].x += actOf(a);
+        }
     json out = {{"eye", {cr.eye.x, cr.eye.y, cr.eye.z}}, {"day", std::atoi(argv[2])}, {"sec", std::atof(argv[3])}, {"storms", st.size()}, {"cells", json::array()}};
     for (const wx::Tower &T : tw)
         if (std::acos(std::clamp(glm::dot(T.dir, cr.eye), -1.0, 1.0)) * kRe < rad)
         {
             const std::array<float, 4> r = rainOf(frames[T.rec], T);
-            out["cells"].push_back({{"rain", r}, {"dir", {T.dir.x, T.dir.y, T.dir.z}}, {"shear", {T.shear.x, T.shear.y, T.shear.z}}, {"peak", T.strength}, {"role", T.role}, {"size", T.size}, {"rec", T.rec}, {"t", T.recT},
+            out["cells"].push_back({{"rain", r}, {"vig", vigOf(frames[T.rec], T)}, {"flash", std::clamp(fl[T.stormId].x / std::max(fl[T.stormId].y, 0.05f), 0.0f, 4.0f)}, {"dir", {T.dir.x, T.dir.y, T.dir.z}}, {"shear", {T.shear.x, T.shear.y, T.shear.z}}, {"peak", T.strength}, {"role", T.role}, {"size", T.size}, {"rec", T.rec}, {"t", T.recT},
                                     {"across", T.across}, {"up", T.up}, {"mirror", T.mirror}, {"share", T.share}, {"grown", kinds[T.rec].grown}, {"life", kinds[T.rec].life}, {"storm", std::to_string(T.stormId)}, {"kind", (int)T.kind}});
         }
     std::printf("%s\n", out.dump().c_str());
