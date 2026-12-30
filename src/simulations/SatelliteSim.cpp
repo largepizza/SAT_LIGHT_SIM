@@ -11576,6 +11576,10 @@ void SatelliteSim::recordScreenshotCopy(VkCommandBuffer cmd, VulkanContext &ctx,
     }
     else
         finishStormEnvIndex();
+    // The weather bake of this frame reads the index the GPU has now: its own, or (late) the one before (recordWeatherEvolution).
+    if (cv2WxEnvCheck && stormEnvGpuIs(cv2WxEnvWantT, cv2WxStormSig))
+        cv2WxEnvWantT = -1e300;
+    cv2WxEnvCheck = false;
     FPROF_SCOPE("recordScreenshotCopy");
     // ── The exposure meter (every frame): the frame as displayed WITHOUT the UI. Taken here (after the UI) only on a
     // frame whose meter the pre-UI hook did not take (the HQ photo's, which draw no UI). ──
