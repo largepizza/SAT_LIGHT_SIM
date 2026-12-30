@@ -7885,9 +7885,8 @@ private:
     bool   cv2StvAlong[4] = {};            // the level's knots lie along the ray (a low Sun, cloud_lightning.glsl cv2StvAlong), not by height
     float  cv2StvAlongB[3] = {125.0f, 250.0f, 500.0f};   // those levels' cells in b, nearly the vertical (m; diagnostic clouds_v2.low_sun_cells_b)
     float  cv2StvAlongBUsed[3] = {};
-    float  cv2LowSunFade = 1.0f;             // 0 = a level goes over at once at its angle (diagnostic clouds_v2.low_sun_fade)
     float  cv2LowSunKnot = 4.0f;             // the knots' distance along the ray in the level's cells
-    float  cv2LowSunDeg = 5.0f;              // level 0's; levels 1 / 2 at 0.44 / 0.16 of it (diagnostic clouds_v2.low_sun_deg)
+    float  cv2LowSunDeg = 0.0f;              // level 0's angle, levels 1 / 2 at a quarter / a sixteenth of its sine; 0 = where the two storages' knots are equally far apart (diagnostic clouds_v2.low_sun_deg)
     float  cv2LowSunHaze = 0.0f, cv2LowSunIce = 0.0f;    // 0 / 1 (clouds_v2.low_sun_haze / low_sun_ice, no UI): the sunlit air / the ice cloud take that whole shadow too
     double cv2StvHUsed = 0.0;
     bool   cv2StvOnNow = false;

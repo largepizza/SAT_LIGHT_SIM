@@ -2917,11 +2917,14 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             const double hHi = (double)hi + 1000.0;
             const glm::dvec3 dEye = rotD(eye, cDD, sDD) - cv2PrevEye;
             glm::vec4 lat[4];
-            // KNOTS ALONG THE RAY at a low light (2026-12-30, cloud_lightning.glsl cv2StvAlong): level 0 below 5 deg, 1 below 2.2, 2
-            // below 0.8, where the stretch a point's read skips with knots by height (170 m up the ray) passes the level's own
-            // knots (1 / 4 / 16 km). On and off half a degree apart; a level that changes over starts anew and the next one out
+            // KNOTS ALONG THE RAY at a low light (2026-12-30, cloud_lightning.glsl cv2StvAlong): level 0 below ~22 deg, 1 below
+            // 5.5, 2 below 1.4: where the knots by height lie as far apart along the ray as these (1 / 4 / 16 km), so both
+            // store the same shadow and the change does not show. On and off half a degree apart; a level that changes over starts anew and the next one out
             // stands in, so no two change at once.
-            const double onDeg[3] = {(double)cv2LowSunDeg, 0.44 * cv2LowSunDeg, 0.16 * cv2LowSunDeg};
+            const double onS = cv2LowSunDeg > 0.0f ? std::sin(glm::radians((double)cv2LowSunDeg))
+                                                   : hHi / 47.0 / (std::round(cv2LowSunKnot) * cell1);
+            const double onDeg[3] = {glm::degrees(std::asin(std::min(onS, 1.0))), glm::degrees(std::asin(std::min(onS * 0.25, 1.0))),
+                                     glm::degrees(std::asin(std::min(onS * 0.0625, 1.0)))};
             const double hMid = 0.5 * hHi - eyeH;
             for (int lv = 0; lv < 4; ++lv)
             {
@@ -2967,13 +2970,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             p.stvL0 = lat[0]; p.stvL1 = lat[1]; p.stvL2 = lat[2]; p.stvL3 = lat[3];
             auto latS = [&](int lv) { return cv2StvAlong[lv] ? modP(cv2StvLatS[lv], 192.0) : -1.0f; };
             p.stvS = glm::vec4(latS(0), latS(1), latS(2), (float)hMid);
-            // (The fraction: a level goes over from its reading by height within a fifth of its switch angle, 1 / 0.44 / 0.16 deg.)
-            auto cellB = [&](int lv) {
-                const double el = glm::degrees(std::asin(std::clamp((double)sinK, -1.0, 1.0)));
-                const double fd = cv2LowSunFade > 0.5f ? (onDeg[lv] - el) / (0.2 * std::max(onDeg[lv], 0.01)) : 1.0;
-                return std::floor(cv2StvAlongB[lv]) + (float)std::clamp(fd, 0.0, 0.996);
-            };
-            p.stvB = glm::vec4(cellB(0), cellB(1), cellB(2), (cv2LowSunHaze > 0.5f ? 1.0f : 0.0f) + (cv2LowSunIce > 0.5f ? 2.0f : 0.0f) + 4.0f * std::round(cv2LowSunKnot));
+            p.stvB = glm::vec4(cv2StvAlongB[0], cv2StvAlongB[1], cv2StvAlongB[2], (cv2LowSunHaze > 0.5f ? 1.0f : 0.0f) + (cv2LowSunIce > 0.5f ? 2.0f : 0.0f) + 4.0f * std::round(cv2LowSunKnot));
             // The windows' centre (m across the Sun from the eye): the eye, or from above mid-shell the point under it there.
             const double hC = std::min(eyeH, 0.5 * hHi);
             const float wcA = (float)((hC - eyeH) * glm::dot(up, ga)), wcB = (float)((hC - eyeH) * glm::dot(up, gb));

@@ -354,22 +354,21 @@ vec4 cv2StvLat(int lv) { return (lv == 0) ? cv2.stvL0 : (lv == 1) ? cv2.stvL1 : 
 // ── A LOW SUN: knots ALONG the ray (2026-12-30, issue_20261229_194728 "Storms do not shade", 20261229_195144, 20261228_181758).
 // Knots by height lie ~340 m apart in height, along a grazing ray 30-140 km, and a point is read half a knot up: the clouds
 // on that stretch cast no shadow (red undersides and a gold sea in the shadow of a storm). And only the sunward side of a ray has
-// knots: with the Sun under the horizon at a point, the ray first goes DOWN from it. So below ~5 / 2.2 / 0.8 deg of Sun
+// knots: with the Sun under the horizon at a point, the ray first goes DOWN from it. So below ~22 / 5.5 / 1.4 deg of Sun
 // (SatelliteSimCloudsV2.cpp, with a hysteresis) levels 0 / 1 / 2 have their knots at even distances along the ray, 4 cells apart (1 / 4
 // / 16 km), kCv2StvK of them about the window's centre, riding with the clouds and toroidal like the rays (slot = knot mod K, its wrap
 // mod 4 in the stamp). A point reads half a knot TOWARD THE SUN (its light march covers that), whatever height the caller gives.
 // Past a level's knots the next level out stands in, as past its rays. Across the Sun b is then nearly the vertical, where the
 // clouds are 17 km deep whatever the level: its cells are cv2.stvB.xyz (m), not 4x a level. Level 0's window sits round the eye or the
 // low clouds (their flat bases need its finest cells), the others' round the middle of the shell.
-// cv2.stvB.xyz's fraction: how far the level has gone over from the reading by height (cv2StvLevelT).
 // cv2.stvS: xyz the eye on level 0 / 1 / 2's knots (mod 4 K; < 0: that level's knots are by height), w the height (m) of
 // mid-shell over the eye.
 bool  cv2StvAlong(int lv) { return lv < 3 && cv2.stvS[lv] >= 0.0; }
 float cv2StvKnotM(int lv) { return float(int(cv2.stvB.w) >> 2) * cv2StvLat(lv).z; }
-vec2  cv2StvCell(int lv) { float c = cv2StvLat(lv).z; return vec2(c, cv2StvAlong(lv) ? floor(cv2.stvB[lv]) : c); }
+vec2  cv2StvCell(int lv) { float c = cv2StvLat(lv).z; return vec2(c, cv2StvAlong(lv) ? cv2.stvB[lv] : c); }
 float cv2StvMid(int lv)   // the window's centre over the eye (m)
 {
-    float hE = 0.5 * cv2.stvH.y - cv2.stvS.w, w = 48.0 * floor(cv2.stvB.x);
+    float hE = 0.5 * cv2.stvH.y - cv2.stvS.w, w = 48.0 * cv2.stvB.x;
     return (lv > 0 || w > 0.5 * cv2.stvH.y) ? cv2.stvS.w : clamp(hE, w, cv2.stvH.y - w) - hE;
 }
 // The point on rl's ray where the volume was read before (knots by height): past the ray's lowest point and `lift` m up. What must
@@ -401,17 +400,9 @@ vec2 cv2StvLevelT(vec3 rl, float h, int lv)
     float kk = clamp((h - cv2.stvH.x) / max(cv2.stvH.y - cv2.stvH.x, 1.0) * float(kCv2StvK - 1), 0.0, float(kCv2StvK - 1) - 1e-3);
     if (al) {
         vec3  gs = cross(ga, gb);   // toward the Sun
-        float sk = dot(rl, gs), fd = fract(cv2.stvB[lv]);
-        // Just under its switch angle a level reads where it did by height: at h on the ray's sunward side (sh m off; h over
-        // the point's own height hP). From there the point comes in to half a knot as the Sun goes down (fd 0 .. 0.996), so
-        // the switch shows no jump.
-        if (fd < 0.99) {
-            float rE = R_EARTH + 0.5 * cv2.stvH.y - cv2.stvS.w, pS = sk + rE * gs.z, hP = length(rl + vec3(0.0, 0.0, rE)) - R_EARTH;
-            sk += (sqrt(max(pS * pS + 2.0 * R_EARTH * (h - hP), 0.0)) - pS) * (1.0 - fd);
-        } else fd = 1.0;
-        sk /= cv2StvKnotM(lv);
+        float sk = dot(rl, gs) / cv2StvKnotM(lv);
         w *= 1.0 - smoothstep(18.0, 22.0, abs(sk - cv2StvMid(lv) * gs.z / cv2StvKnotM(lv)));
-        kk = sk + cv2.stvS[lv] + 0.5 * fd;
+        kk = sk + cv2.stvS[lv] + 0.5;
     }
     if (w <= 0.0) return vec2(1.0, 0.0);
     vec2  gg = ce + la.xy + 4096.0;

@@ -508,8 +508,8 @@ void main()
                             tX += st;
                         }
                         CV2Pos q = cv2Pos(o + sunENU * sM, eyeH, enuToEcef);
-                        // (Along the ray: the Earth in the way, and nothing to look for behind an opaque cloud.)
-                        if (al && q.h < -300.0) { od += 1e4; break; }
+                        // (Along the ray: nothing to look for behind an opaque cloud. The Earth is not in the way here: every reader
+                        // has its own limb, and a sea point's straight line to a refracted Sun runs 300 m under the sea.)
                         if (al && od > 12.0) break;
                         if (st > 1.0 && q.h > -300.0 && q.h < cv2.shell.y + 2500.0) {
                             CV2_CNT(13);
