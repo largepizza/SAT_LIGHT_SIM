@@ -879,6 +879,7 @@ void World::reset()
     rosterDecay.assign(roster.size(), kNever);
     law.assign(roster.size(), RosterLaw{});
     contacts.clear();
+    planeOverS.clear();
     chain.clear();
     clusterStats = {};
     setStormDragGain(s.stormDensityGain * scriptedStormShape(s.epoch + 0.3 * 86400.0));
@@ -925,7 +926,8 @@ void World::checkpoint(double t, size_t pendingNext)
     c.smallStreamsMade = smallStreamsMade;
     c.sampleCount = sampleCount;
     c.pendingNext = pendingNext;
-    checkpoints.push_back(c);
+    c.planeOverS = planeOverS;
+    checkpoints.push_back(std::move(c));
     if (journal.size() > journalCap)
         dropJournal(); // too much since the oldest kept one: no rollback until the next checkpoint
 }
@@ -984,6 +986,7 @@ size_t World::rollback(int k)
 {
     const Checkpoint c = checkpoints[(size_t)k];
     const size_t stop = c.journal - journalOff;
+    planeOverS = c.planeOverS;
     // The release heap is a multiset (its pop order is fixed by (sec, slot), whatever its layout): what was pushed
     // since goes, what was popped comes back, then it is re-heaped once.
     std::vector<Release> pushed, popped;
@@ -2699,7 +2702,7 @@ void World::applyBatch(const Event *evs, size_t n)
 //     a mate the hit breaks up throws its own.
 //  3. Two clusters whose planes cross meet where their orbits do (crossing), when both are there; every pair of their
 //     members that touches is a collision (directPairs).
-//  4. The survivors' operator closes ranks once, and spreads the cluster once it has lost half or its shell is unsafe.
+//  4. The survivors' operator closes ranks once, and spreads the cluster once where the debris has grown (clusterOps).
 static double wrapPi(double x) { return x - kTwoPi * std::floor(x / kTwoPi + 0.5); }
 
 static glm::dvec3 orbitNormal(double raan, double incl)
@@ -3321,9 +3324,13 @@ void World::stepEvents(std::vector<Event> &evs, double t0, double t1)
 }
 
 // ── The operator ─────────────────────────────────────────────────────────────────────────────────────────────────────
-// Once a day, from when control is back. Assumptions (no operator has published its rules): a cluster that lost members and
-// still has more than half closes ranks once (its survivors evenly around the ring again); with half or fewer working, or
-// once a member can expect spreadHitsPerYear fragment hits a year, it is spread to twice its size, once.
+// Once a day, from when control is back. Assumptions (no operator has published its rules):
+//  - a cluster that lost members closes ranks once: its survivors evenly around the ring again;
+//  - a cluster is spread to twice its size, once, when each member can expect spreadHitsPerYear fragment hits a year where it
+//    flies: the density grid along its own plane, so by height and inclination. Not while that has dropped below the limit
+//    again, and a damaged one only after it has closed ranks;
+//  - neither happens at once: each cluster has its own reaction time, operatorReactMinS .. operatorReactMaxS from its index.
+// What is remembered between days is the clusters' laws and planeOverS (in checkpoints and snapshots).
 void World::stepBegin(double t0)
 {
     const int64_t k = stepIndex(t0), perDay = std::max<int64_t>(1, (int64_t)std::llround(86400.0 / s.stepS));
@@ -3335,6 +3342,7 @@ void World::clusterOps(double t0)
 {
     const int32_t sec = secOf(t0);
     const uint32_t step = (uint32_t)std::llround((t0 - s.epoch) / kManStepS);
+    const int32_t blind = (int32_t)std::llround(s.stormBlindS), kMoved = (int32_t)std::ceil(kManS / kManStepS);
     std::vector<uint8_t> unsafe(planes.size(), 0);
     if (grid.total() > 0.0)
         parallelChunks(planes.size(), [&](size_t a, size_t b) {
@@ -3355,6 +3363,9 @@ void World::clusterOps(double t0)
                 unsafe[k] = r * kPi * rr * rr * 365.25 * 86400.0 > s.spreadHitsPerYear ? 1 : 0;
             }
         }, 8);
+    planeOverS.resize(planes.size(), kNever);
+    for (size_t k = 0; k < planes.size(); ++k)
+        planeOverS[k] = !unsafe[k] ? kNever : std::min(planeOverS[k], sec);
     struct Slot
     {
         double ang;
@@ -3367,9 +3378,12 @@ void World::clusterOps(double t0)
             Slot live[64];
             int nl = 0;
             bool closed = false, spread = false;
+            int32_t lost = kNever, closedAt = 0; // the first loss; the step of the closing move
             for (uint32_t i = i0; i < i1 && nl < 64; ++i)
             {
-                closed |= (law[i].man0 & 0xFFFFu) != 0xFFFFu;
+                if ((law[i].man0 & 0xFFFFu) != 0xFFFFu)
+                    closed = true, closedAt = std::max(closedAt, (int32_t)(law[i].man0 & 0xFFFFu));
+                lost = std::min(lost, std::min(rosterDead[i], rosterEnd[i]));
                 spread |= (law[i].man0 >> 16) != 0xFFFFu;
                 if (sec < rosterDead[i] && sec < rosterEnd[i] && rosterPresent(i, sec))
                     live[nl++].i = i;
@@ -3377,8 +3391,10 @@ void World::clusterOps(double t0)
             const int size = (int)(i1 - i0);
             if (spread || nl < 2)
                 continue;
-            const bool wide = unsafe[pi] || (double)nl <= s.closeRanksShare * size;
-            if (!wide && (closed || nl == size))
+            const int32_t react = (int32_t)(s.operatorReactMinS + (s.operatorReactMaxS - s.operatorReactMinS) * hash01(i0, 0, 97));
+            const bool wide = planeOverS[pi] != kNever && sec - planeOverS[pi] >= react &&
+                              (nl == size || (closed && (int32_t)step - closedAt >= kMoved));
+            if (!wide && (closed || lost > sec || sec - std::max(lost, blind) < react))
                 continue;
             for (int q = 0; q < nl; ++q)
             {
@@ -4077,7 +4093,7 @@ struct SnapR
     }
 };
 constexpr uint32_t kSnapWorldMagic = 0x57534B53u; // "SKSW"
-constexpr uint32_t kSnapWorldVersion = 2; // (2: the clusters' laws and contacts)
+constexpr uint32_t kSnapWorldVersion = 3; // (2: the clusters' laws and contacts; 3: planeOverS)
 } // namespace
 
 bool EventLog::save(std::vector<uint8_t> &out) const
@@ -4168,6 +4184,7 @@ bool World::saveState(std::vector<uint8_t> &out) const
     w.vec(rosterDecay);
     w.vec(law);
     w.vec(contacts);
+    w.vec(planeOverS);
     w.vec(pool);
     w.vec(poolGen);
     w.vec(poolFree);
@@ -4219,6 +4236,7 @@ bool World::loadState(std::FILE *f, std::string &why)
     r.vec(rosterDecay, nRoster);
     r.vec(law, nRoster);
     r.vec(contacts);
+    r.vec(planeOverS);
     r.vec(pool, poolCap);
     r.vec(poolGen, poolCap);
     r.vec(poolFree, poolCap);

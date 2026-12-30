@@ -556,8 +556,10 @@ struct WorldSettings
     double stormBlindS = 3.0 * 86400.0; // after the arrival nobody dodges or keeps station: tracking and control are lost
     double cascadeReachM = 12e3;        // mates within this of the breakup
     double cascadeDurS = 900.0;         // the fragments' flight
-    double closeRanksShare = 0.5;       // a cluster with more than this of its members working closes ranks; with less it spreads
-    double spreadHitsPerYear = 0.1;     // ... or once each of its members can expect this many fragment hits a year
+    // The operators (World::clusterOps). ASSUMPTIONS, all three: no operator has published its rules.
+    double spreadHitsPerYear = 1.0;           // a cluster is spread once each member can expect this many fragment hits a year
+    double operatorReactMinS = 3.0 * 86400.0; // from the reason to the move: each cluster's own time, fixed by its index,
+    double operatorReactMaxS = 30.0 * 86400.0; // between these two
     EngineParams engine;
 };
 
@@ -638,6 +640,7 @@ public:
         size_t journal = 0, events = 0, pool = 0; // journal: an absolute index (journalOff + position)
         uint64_t recAdded = 0, smallAlive = 0, smallStreamsMade = 0, sampleCount = 0;
         size_t pendingNext = 0;
+        std::vector<int32_t> planeOverS;
     };
     std::vector<Checkpoint> checkpoints;
     size_t journalCap = 1000000; // ~200 MB of entries
@@ -702,6 +705,7 @@ public:
         bool operator>(const Contact &o) const { return t != o.t ? t > o.t : (a != o.a ? a > o.a : b > o.b); }
     };
     std::vector<Contact> contacts; // a min-heap
+    std::vector<int32_t> planeOverS; // clusterOps: since when a plane's members expect spreadHitsPerYear (kNever: they do not)
     bool parallelApply = true; // (an A/B: false applies one by one)
     bool prepAhead = true, deferInBatch = true; // (A/Bs of its two parts)
     uint64_t prepHits = 0, prepMisses = 0;

@@ -896,8 +896,9 @@ static uint64_t worldHash(const kessler::World &w, size_t baseTypes, uint64_t *p
     h = fnvv(h, w.s.stormBlindS);
     h = fnvv(h, w.s.cascadeReachM);
     h = fnvv(h, w.s.cascadeDurS);
-    h = fnvv(h, w.s.closeRanksShare);
     h = fnvv(h, w.s.spreadHitsPerYear);
+    h = fnvv(h, w.s.operatorReactMinS);
+    h = fnvv(h, w.s.operatorReactMaxS);
     h = fnv(h, w.s.kitType, sizeof(w.s.kitType));
     h = fnv(h, w.s.kitArea, sizeof(w.s.kitArea));
     h = fnvv(h, kFuryArriveT);

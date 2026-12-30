@@ -114,10 +114,15 @@ other agents). After the change the fingerprint above is also what Potato shows 
     shader (two-float sums) agrees with the CPU's doubles to 10 m (p99) at day 120; within `nearRadiusM` the CPU's place
     is drawn.
   - **The operator** (`World::clusterOps`, once a day; *assumed*, no operator has published its rules). For the storm phase
-    (`stormBlindS`, 3 days) nobody dodges or keeps station. After it a cluster that lost members but has more than half
-    working closes ranks once (evenly round the ring again); with half or fewer, or from 0.1 expected fragment hits a
-    year per member, it spreads to twice its radius once. A move takes half a day. Working members of one cluster never
-    collide with each other: they all fall together.
+    (`stormBlindS`, 3 days) nobody dodges or keeps station. After it a cluster that lost members closes ranks once (its
+    survivors evenly round the ring again), and a cluster is spread to twice its radius once, when each member can expect
+    `spreadHitsPerYear` (1) fragment hits a year. That is read from the density grid along the cluster's own plane, so it
+    follows the debris by height and inclination; a rate that drops below the limit again starts the wait anew
+    (`planeOverS`, kept in checkpoints and snapshots). Neither move comes at once: each cluster waits its own time, 3 to 30
+    days from its index (`operatorReactMinS`, `operatorReactMaxS`), and a damaged one closes ranks before it spreads. The
+    limit and both times are assumptions. A move takes half a day. Working members of one cluster never collide with each
+    other: they all fall together. Share of the clusters that has closed ranks / is spread (offline roster): day 10 2.7 / 0.3 %, day 30
+    23 / 32 %, day 60 32 / 94 %; at most 21 % spread within one week.
   - **Contacts** (`scheduleContacts`, EV_BUMP, origin engine): a dead member on its way out can touch its own mates; the
     law says when, each is pushed by up to 0.3 m/s and dies with p 1/2. They wait in `contacts` (journaled, in snapshots).
   - **Impact cascades** (`cascadeHits`): a catastrophic breakup's own fragments (1 cm to 1 m; both sides' streams) are
