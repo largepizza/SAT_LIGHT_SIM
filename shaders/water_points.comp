@@ -306,7 +306,9 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
             if (g < kGlitList) {
                 uint at = uint(wp.pts.length()) - 2u * kGlitList + g;
                 wp.pts[at].posPsf = vec4(s.skyDir, pow(10.0, -0.4 * (mag + 12.74)) * gk * vs);   // (full Moons)
-                wp.pts[at].color  = vec4(isSat ? unpackUnorm4x8(s.color).rgb : vec3(1.0), 0.0);
+                vec2 at2;
+                bool seen = project(l, at2) && all(lessThan(abs(at2), vec2(0.995)));   // (sourceVisible read the clouds before it)
+                wp.pts[at].color  = vec4(isSat ? unpackUnorm4x8(s.color).rgb : vec3(1.0), seen ? 0.0 : 1.0);
             }
         }
         rest = 1.0 - gk * glitShare * glitRough(s2);

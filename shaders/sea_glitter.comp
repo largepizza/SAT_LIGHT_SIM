@@ -64,10 +64,12 @@ void main()
             vec3  t  = normalize(d.xyz * (max(R - 30.0, 100.0) * (1.0 / 0.0046505)) - rel);
             vec3  dE = normalize(ax * t.x + ay * t.y + az * t.z);
             // (0.02: the order of the sources stays when all are behind cloud here and a gap lights the water further off)
-            float w = g.w * (0.02 + 0.98 * beamThrough(b, perp * min(1.0, 0.95 * R / max(off, 1.0)), d.xyz, R, g.z + 200.0));
-            w *= 1.0 / (1.0 + out1 * out1 * out1 * out1);           // (a site far away lights none of this water)
-            if (bvSites[s].o.w < 0.5 || dE.z <= 0.01 || !(w > 0.0)) w = 0.0;
-            wp.pts[tail + kGlitList + b] = WaterPoint(vec4(dE, w), vec4(off < kBvDiskCut * R ? 1.0 : 0.0, 0.0, 0.0, 0.0));
+            float thr = beamThrough(b, perp * min(1.0, 0.95 * R / max(off, 1.0)), d.xyz, R, g.z + 200.0);
+            float w = g.w * (0.02 + 0.98 * thr);
+            float near = 1.0 / (1.0 + out1 * out1 * out1 * out1);   // (a site far away lights none of this water)
+            w *= near;
+            if (bvSites[s].o.w < 0.5 || dE.z <= 0.01 || !(w > 0.0)) w = near = 0.0;
+            wp.pts[tail + kGlitList + b] = WaterPoint(vec4(dE, w), vec4(off < kBvDiskCut * R ? 1.0 : 0.0, thr, g.w * near, 0.0));
             sum += w;
         }
         sSum[me] = sum;
@@ -79,16 +81,23 @@ void main()
             for (int k = 0; k < 64; ++k) all += sSum[k];
             wp.beamCount = nB;
             wp.beamSum = floatBitsToUint(all);
+            float suns = 0.0;                                       // the beams about the eye without their clouds
+            for (uint b = 0u; b < nB; ++b) suns += wp.pts[tail + kGlitList + b].color.z;
+            if (nB > 0u) wp.pts[tail + kGlitList].color.w = suns;
         }
         uint nF = min(wp.flareCount, kGlitList);
         for (uint i = me; i < nF; i += 64u) {
             vec3 dF = wp.pts[tail + i].posPsf.xyz;
             bool beam = false;
+            float cn = 0.0, tn = 1.0;                                // the clouds before a flare off the frame: as on the nearest beam's path
             for (uint b = 0u; b < nB && !beam; ++b) {
                 WaterPoint q = wp.pts[tail + kGlitList + b];
-                beam = q.color.x > 0.5 && dot(q.posPsf.xyz, dF) > 0.99995;   // (0.6 deg)
+                float c = dot(q.posPsf.xyz, dF);
+                beam = q.color.x > 0.5 && c > 0.99995;               // (0.6 deg)
+                if (c > cn && q.posPsf.w > 0.0) { cn = c; tn = q.color.y; }
             }
             if (beam) wp.pts[tail + i].posPsf.w = 0.0;
+            else if (wp.pts[tail + i].color.w > 0.5) wp.pts[tail + i].posPsf.w *= mix(1.0, tn, smoothstep(0.966, 0.991, cn));   // (all of it within 8 deg, none from 15)
         }
         return;
     }
@@ -118,9 +127,10 @@ void main()
         float x = (1.0 - dot(q.xyz, D)) * inv;
         if (x < 10.0) F += wp.pts[tail + i].color.rgb * (q.w * exp(-x));
     }
-    // Past one full Moon together: the eye's display scale of the beams' light (bvSiteScale), so a beam's satellite that is in no
-    // box (beams knocked out, a site too far down the list) lights this sea as its beam would, not 250 times as much.
-    if (moons > 1.0) F *= bvSiteScale(moons * kBvEyeKnee) / bvSiteScale(kBvEyeKnee);   // (kBvEyeKnee: one full Moon, in Suns)
+    // Past one full Moon, beams and flares together: the eye's display scale of the beams' light (bvSiteScale), so a mirror whose
+    // beam is in no box (still turning to its site, beams knocked out) lights this sea as it does once it is, not 250 times as much.
+    float suns = moons * kBvEyeKnee + (nB > 0u ? wp.pts[tail + kGlitList].color.w : 0.0);   // (kBvEyeKnee: one full Moon, in Suns)
+    if (suns > kBvEyeKnee) F *= bvSiteScale(suns) / bvSiteScale(kBvEyeKnee);
     float all = uintBitsToFloat(wp.beamSum);
     imageStore(outMap, glitOrg(imageSize(outMap), N) + p,
                vec4(all > 0.0 ? B * norm / all : 0.0, min(F * (norm * cloud.moonGain), vec3(60000.0))));
