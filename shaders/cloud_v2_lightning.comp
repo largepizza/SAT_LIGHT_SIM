@@ -611,7 +611,7 @@ void main()
             if (cv2StormHead.x > 0u) {
                 [[dont_unroll]] for (uint h = li; h < kCv2StormTableSize; h += 256u) {
                     uvec2 e = cv2StormTable[h];
-                    if (e.x == 0u || (e.y & 31u) == 0u) continue;
+                    if (e.x == 0u || (e.y & 63u) == 0u) continue;
                     uint k = e.x - 1u, face = k / (kCv2StormBinsPerFace * kCv2StormBinsPerFace);
                     if (face > 5u) continue;
                     int bn = int(kCv2StormBinsPerFace), bx = int(k % kCv2StormBinsPerFace), by = int((k / kCv2StormBinsPerFace) % kCv2StormBinsPerFace);

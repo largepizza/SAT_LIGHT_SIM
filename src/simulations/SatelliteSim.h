@@ -8511,14 +8511,30 @@ private:
     // The recorded storms (SatelliteSimStormVol.cpp): the library, its atlases and the cells drawn from them.
     struct StormVol;
     std::shared_ptr<StormVol> stormVol_;   // (shared: its type is that file's)
-    float stormModel = 1.0f;                     // clouds_v2.storm_model: 1 recorded storms, 0 the towers' and shields' own shapes
+    float stormModel = 1.0f;                     // clouds_v2.storm_model: 1 recorded storms, 0 the towers' and shields' own shapes, 2 congestus storms
+    // The congestus storms (storm_model 2; SatelliteSimStormMap.cpp): one surface of cumulus towers in a map round the eye.
+    struct StormMap;
+    std::shared_ptr<StormMap> stormMap_;
+    float stormTurretPace = 1.0f;                // clouds_v2.storm_turret_pace: x how fast towers and turrets grow and sink
+    float stormTurretSize = 1.0f;                // clouds_v2.storm_turret_size: x their width
+    float stormMapRegions = 1.0f;                // clouds_v2.storm_map_regions: how strongly the cloud map's own cumulonimbus grows towers
+    float stormMapRows = 8.0f;                   // clouds_v2.storm_map_rows: rows of 64 tiles made a frame (0: the map stands still, an A/B of its cost)
+    void createStormMap(VulkanContext &ctx);
+    void destroyStormMap(VkDevice dev);
+    std::string reloadStormMapShader(VulkanContext &ctx, const std::string &spv);
+    bool stormMapReady() const;
+    VkDescriptorImageInfo stormMapInfo(int which) const;
+    void stormMapCells();
+    void recordStormMap(VkCommandBuffer cmd);
+    void writeStormVolDescriptors(VulkanContext &ctx);
+    nlohmann::json stormMapJson() const, stormMapPicture(int level) const;
     double stormVolLastT_ = 0.0, stormVolStep_ = 0.0;
     glm::dvec3 stormCellEye_{0.0};        // the eye (map frame) and the reach the cells' list was made for
     double stormCellFar_ = 0.0;
     bool   stormVolMoved_ = false;        // a storm in sight came into the picture or changed its voxel size otherwise than by time (the clipmap)
     void createStormVol(VulkanContext &ctx);
     void destroyStormVol(VkDevice dev);
-    bool stormVolReady() const;
+    bool stormVolReady() const, stormCellsOn() const;
     uint32_t stormModelNow() const, stormSpecWanted() const, cloudSpecWanted() const; bool stormIceNow() const;
     float stormTowerRadiusKm() const, stormCumulusReachKm() const, stormCumulusTopKm() const;
     VkDescriptorImageInfo stormVolInfo(int which) const;
@@ -8532,6 +8548,7 @@ private:
     // recording's metres; x, y its axes on the ground, scaled (a dot product of an offset in metres gives the place). at, r: the
     // one disc that holds all of it (map frame, metres). For the bins.
     struct StormCellArea { glm::dvec3 d, x, y; double scale = 1.0; double cx = 0, cy = 0, half = 0; glm::dvec3 disc[4]; int discs = 0; glm::dvec3 at; double r = 0; };
+    glm::vec4 stormCellRain(const wx::Tower &T) const;   // where its rain falls (recorded metres), its radius, how hard
     bool stormCellArea(const wx::Tower &T, StormCellArea &a) const;
     nlohmann::json stormVolJson() const;
     void buildStormEnvIndex();                   // on a frame the weather bake runs (its storm cloud field)

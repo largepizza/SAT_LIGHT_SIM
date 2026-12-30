@@ -226,7 +226,7 @@ const char *kHelp =
     "observer lat= lon= [agl=|alt=] | observer place=<name>; beams [list|vol] | beams go [rank=] [dist_km=] [bearing=] [agl=|alt=] [look=site|up|none]; snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]; report list [dir] | report info <issue dir> | report load <issue dir> [shot=1] [settings=on|off] [clamp=on] [trail=on|off] | report shot [note] [new=1] [title=] [bar=1] | report mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | report export [issue]; drift [default] [phase=] [rate=]; intro [state|play [at=<s>] [bench=1] [first=1]|skip|notice off]; camera [az= el= fov= roll=] | camera look|track <sun|moon|sel|planet name|off>; "
     "select sat <i> | select const <name> [n=<k>] | select planet <name> | select star <name> | select moon | select none; trace [refine=0|1] [at=<t>] [sweep=<s>] [step=0.02] [above=-5] [export=1]; follow [off] [offset=x,y,z]; track [on|off]; viewer [aim=free|observer|toward|sun] [light=live|studio] [glare=on|off] [shadows=on|off] [dist=<radii>]; "
     "lobex [open|close] [sat=<i>|selected] [colour=lobe|mag|shadow] [sun=|earth=|occ=|auto=on|off] [range=<b>,<f>] [lobe=<n>|none] [pointer=<lon>,<lat>|off] [grid|sunmark|you|earthmark|glints|trail=on|off] [tint=on|off] [look=you|sun|<lon>,<lat>]; "
-    "satstats [state|open|close|sweep <night|24h|solstice|live>|pin [clear]|export <csv|json>] [mag=<v>] [elev=0|10|20|30] [mode=phys|sky] [group=const|cat] [inst=rubin|wide|deep|allsky] [tab=counts|time|dist] [metric=counts|trails|nsb] [xaxis=time|sun]; "
+    "storms map [level=0-5]; satstats [state|open|close|sweep <night|24h|solstice|live>|pin [clear]|export <csv|json>] [mag=<v>] [elev=0|10|20|30] [mode=phys|sky] [group=const|cat] [inst=rubin|wide|deep|allsky] [tab=counts|time|dist] [metric=counts|trails|nsb] [xaxis=time|sun]; "
     "const <name|all> on|off [highlight=on|off] | const list; roster list | sets | set <id>|main | remove <name> | add <name>; orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <a> | next <name> align|extreme; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
     "exposure [auto|hold|fast]; "
     "preset <name> (on a phone also Full); vram [replace=0|1] [margin_mb=] [rebuild=1] [list=<n>] [hog=<MB>]; knockout <none|mask|+key|-key ...> | knockout list; capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]; photo <name> [scale=1-4] [frames=N]; "
@@ -6612,6 +6612,12 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
     }();
     if (n == "storms") return SAT_OWN
     {
+        // `storms map [level=0..5]`: the congestus storms' map (storm_model 2) as it was made, and the cells it was made from.
+        if (lower(pos(0)) == "map")
+        {
+            r["map"] = stormMapPicture((int)c.num("level", 2.0));
+            return Status::Done;
+        }
         // A storm's centre now (map frame -> Earth-fixed), as a row like stormNearestJson's (for `go storm=`, `list`).
         auto stormRow = [&](const wx::Storm &S) -> json {
             const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;

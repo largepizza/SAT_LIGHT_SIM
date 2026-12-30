@@ -185,7 +185,7 @@ uvec2 cv2StormBin(vec3 wd)
     uint h   = cv2StormHash(key) & (kCv2StormTableSize - 1u);
     [[dont_unroll]] for (int p = 0; p < 32; ++p) {
         uvec2 e = cv2StormTable[h];
-        if (e.x == key) return uvec2(e.y >> 5u, e.y & 31u);
+        if (e.x == key) return uvec2(e.y >> 6u, e.y & 63u);
         if (e.x == 0u) break;
         h = (h + 1u) & (kCv2StormTableSize - 1u);
     }
@@ -283,7 +283,7 @@ bool cv2StormsNear(vec3 wd)
     uint h   = cv2StormHash(key) & (kCv2ShieldTableSize - 1u);
     [[dont_unroll]] for (int p = 0; p < 32; ++p) {
         uvec2 e = cv2ShieldTable[h];
-        if (e.x == key) return (e.y & 31u) > 0u;
+        if (e.x == key) return (e.y & 63u) > 0u;
         if (e.x == 0u) break;
         h = (h + 1u) & (kCv2ShieldTableSize - 1u);
     }
@@ -302,7 +302,7 @@ float cv2ShieldAtR(vec3 wd, out float thickK, out float ageK, out float uOut, ou
     uvec2 bin = uvec2(0u);
     [[dont_unroll]] for (int p = 0; p < 32; ++p) {
         uvec2 e = cv2ShieldTable[h];
-        if (e.x == key) { bin = uvec2(e.y >> 5u, e.y & 31u); break; }
+        if (e.x == key) { bin = uvec2(e.y >> 6u, e.y & 63u); break; }
         if (e.x == 0u) break;
         h = (h + 1u) & (kCv2ShieldTableSize - 1u);
     }
@@ -372,7 +372,7 @@ uvec2 cv2ShieldEnvBin(vec3 wd)
     uint h   = cv2StormHash(key) & (kCv2ShieldTableSize - 1u);
     [[dont_unroll]] for (int p = 0; p < 32; ++p) {
         uvec2 e = cv2ShieldEnvTable[h];
-        if (e.x == key) return uvec2(e.y >> 5u, e.y & 31u);
+        if (e.x == key) return uvec2(e.y >> 6u, e.y & 63u);
         if (e.x == 0u) break;
         h = (h + 1u) & (kCv2ShieldTableSize - 1u);
     }
@@ -387,7 +387,7 @@ uvec2 cv2StormEnvBin(vec3 wd)
     uint h   = cv2StormHash(key) & (kCv2StormEnvTableSize - 1u);
     [[dont_unroll]] for (int p = 0; p < 32; ++p) {
         uvec2 e = cv2StormEnvTable[h];
-        if (e.x == key) return uvec2(e.y >> 5u, e.y & 31u);
+        if (e.x == key) return uvec2(e.y >> 6u, e.y & 63u);
         if (e.x == 0u) break;
         h = (h + 1u) & (kCv2StormEnvTableSize - 1u);
     }

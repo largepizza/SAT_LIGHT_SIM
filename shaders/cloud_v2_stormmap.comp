@@ -1,0 +1,308 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// ── Clouds v2: the congestus storms' map (clouds_v2.storm_model 2; include/cv2_stormmap.glsl, SatelliteSimStormMap.cpp) ──
+// One workgroup bakes a tile of 8 x 8 columns of one level. A pure function of the place and the sim time:
+//
+//   STRENGTH (cgStrength): the towers of the storm index, each a soft hill, added and saturated -- a sum, so nothing is picked and
+//   nothing jumps -- and the weather map's own cumulonimbus. A storm is strong at its heart and falls off to its edge; a line is the
+//   sum of its cells. The strength packs the towers and raises them.
+//   TOWERS: three sizes of jittered lattice in space (a point in every cell; the ones on the sphere count), each point one growing and
+//   dying tower after another on its own clock. The large ones carry shoulders that step down round them and turrets that swell and
+//   sink on their flanks, each on a clock of its own; the small ones stay low and broad, so none stands on the base like a pillar.
+//   ONE SURFACE: the soft maximum of all of them (a sum of exponentials: the order does not matter), with the low mass between.
+//
+// Clocks: every period is a whole share of a day, so a phase is day x K + seconds x K / 86400 without loss of precision.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform PC {        // == CloudMarchPC (cloud_v2_march.comp)
+    mat4  skyView;
+    float fovYRad;
+    float aspect;
+    float waveTime;
+    float obsEffH;
+    vec4  sunDirENU;
+    vec4  moonDirENU;
+    vec4  obsECEFDir;
+} pc;
+
+#define CLOUD_PARAMS_BINDING 0
+#include "cloud_params.glsl"
+#include "common.glsl"
+#define CV2_PARAMS_BINDING  1
+#define CV2_WEATHER_BINDING 2
+#define CV2_SHAPE_BINDING   3
+#define CV2_MESO_BINDING    5
+#define CV2_ELEV_BINDING    25
+#define CV2_MORPH_BINDING   20
+#define CV2_STORM_BINDING   26
+#include "clouds_v2.glsl"
+#include "cv2_stormmap.glsl"
+
+layout(std430, set = 1, binding = 0) readonly buffer StormMapJobs {
+    vec4  cgO[kCgLevels];     // each level's centre (map frame), half its width (m)
+    vec4  cgE[kCgLevels];     // its x axis, the slot to write
+    ivec4 cgDay;              // x the sim day
+    vec4  cgTime;             // x the second of it; y "Storm turret pace"; z "Storm turret size"; w "Map storms"
+};
+layout(set = 1, binding = 1, r8)     uniform writeonly image3D cgM;
+layout(set = 1, binding = 2, rgba16) uniform writeonly image3D cgV;
+// What each level holds (harness `storms map`): x voxels with cloud, y the highest top (m over its base), z the strongest hill x 1000,
+// w the most shapes a tile asked for; then its tops, 128 x 128 (m).
+layout(std430, set = 1, binding = 3) buffer StormMapStat { uvec4 cgStat[kCgLevels]; uint cgPic[kCgLevels * 16384]; };
+
+struct Prim { vec4 a, b; };   // a: xy the foot (m on the level's plane), z its height over the base, w how tall its axis (< 0: a large tower's trunk);
+                              // b: x, y the radii at the foot and at the top, zw the lean (m a metre up)
+const uint kCgPrims = 440u;
+shared Prim sP[kCgPrims];
+shared uint sN;
+
+uvec4 pcg4(uvec4 v)
+{
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
+    v ^= v >> 16u;
+    v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
+    return v;
+}
+vec4 rnd(uvec4 k) { return vec4(pcg4(k) >> 8u) * (1.0 / 16777216.0); }
+
+// A clock of K periods a day: x its phase 0..1, y which round it is.
+vec2 cgClock(float K, float h, out uint n)
+{
+    float k = floor(K + 0.5), x = cgTime.x * (k / 86400.0) + h, f = floor(x);
+    n = uint(cgDay.x) * uint(k) + uint(f);
+    return vec2(x - f, k);
+}
+
+// x: 0 none .. 1 the heart of a storm (its cloud), y the rain under it, where the storms' cells rain; lean: which way its towers lean (the shear's; map frame, unit or shorter).
+vec2 cgStrength(vec3 wd, out vec3 lean)
+{
+    float s = 0.0, rn = 0.0, wA = 0.0;
+    vec3  eW = vec3(-wd.y, wd.x, 0.0) * inversesqrt(max(dot(wd.xy, wd.xy), 1e-6)), nW = cross(wd, eW);
+    vec2  l  = vec2(0.6, 0.0) * 0.05;                       // (no tower near: the westerlies)
+    uvec2 bin = cv2StormBin(wd);
+    for (uint k = 0u; k < bin.y; ++k) {
+        uint  i  = cv2StormList[bin.x + k];
+        CV2Tower T = cv2Towers[i];
+        float d  = length(wd - T.a.xyz) * R_EARTH;
+        float r  = cv2.column.z * mix(1.0, 1.9, T.b.y) * mix(0.7, 1.0, T.b.x) + 1500.0;
+        float f  = mix(0.45, 1.0, T.b.x) * exp(-(d * d) / (r * r)) * (1.0 - smoothstep(0.7 * T.c.x, T.c.x, d));
+        float g  = smoothstep(0.02, 0.7, cv2Cells[i].n.x) * f;      // (the cloud over it: SatelliteSim::updateStorms)
+        vec4  R  = cv2Cells[i].r;
+        if (R.w > 0.0) rn = max(rn, R.w * (1.0 - smoothstep(0.1, 1.5, length(wd - R.xyz) * R_EARTH / max(cv2Cells[i].n.y, 1.0))));
+        s += g; l += g * vec2(cos(T.b.w), sin(T.b.w)); wA += g;
+    }
+    // The weather map's own storms: deep convection under a full cover.
+    vec3  wF = normalize(wd + cv2FlowDisp(wd, vec3(0.0)) * (1.0 / R_EARTH));
+    vec4  w  = textureLod(cv2WeatherTex, wF, CV2_WX_LOD(1.0));
+    float cv = clamp((w.r * cv2.look.x - cv2.cover.x) / max(cv2.cover.y - cv2.cover.x, 1e-3), 0.0, 1.0);
+    float mp = 0.75 * cgTime.w * smoothstep(0.7, 0.95, w.g) * smoothstep(0.4, 0.9, cv);
+    s += mp;
+    // Uneven over 9-30 km: hearts, notches, ragged ends.
+    vec3  q  = wd * (R_EARTH * 6.2831853 / 1000.0);
+    float n  = sin(dot(q, vec3(0.043, 0.061, -0.052)) + 1.3 * sin(dot(q, vec3(-0.027, 0.019, 0.031))))
+             + sin(dot(q, vec3(-0.071, 0.038, 0.066)) + 1.1 * sin(dot(q, vec3(0.022, 0.035, -0.017))) + 2.0)
+             + 0.7 * sin(dot(q, vec3(0.093, -0.082, 0.041)) + 4.0);
+    n = clamp(1.0 + 0.33 * n, 0.2, 2.0);
+    lean = (eW * l.x + nW * l.y) / (wA + 0.05);
+    s = 1.0 - exp(-1.5 * n * s);
+    return vec2(s, max(rn, smoothstep(0.35, 0.8, n * mp)));
+}
+
+// The small towers stand in groups with clear lanes between them (0 a lane .. 1 a group), 12-30 km across.
+float cgGroup(vec3 wd)
+{
+    vec3 q = wd * (R_EARTH * 6.2831853 / 1000.0);
+    float w = sin(dot(q, vec3(0.031, -0.058, 0.049)) + 1.2 * sin(dot(q, vec3(0.024, 0.029, -0.021))))
+            + sin(dot(q, vec3(-0.067, -0.034, 0.057)) + 1.2 * sin(dot(q, vec3(-0.019, 0.037, 0.026))) + 1.0);
+    return smoothstep(0.8, 1.3, w);
+}
+
+// The storms' base over a place (m above the sea) and how far over it a tower may grow: the condensation level the cumulus round it
+// stand on (cv2BaseShift's rules for the cumulonimbus type), smooth over kilometres.
+vec2 cgSpan(vec3 wd)
+{
+    vec3  dE = vec3(wd.x * cv2.cover.z + wd.y * cv2.cover.w, -wd.x * cv2.cover.w + wd.y * cv2.cover.z, wd.z);
+    vec3  wF = normalize(wd + cv2FlowDisp(wd, vec3(0.0)) * (1.0 / R_EARTH));
+    vec4  w  = textureLod(cv2WeatherTex, wF, CV2_WX_LOD(2.0));
+    float cv = clamp((w.r * cv2.look.x - cv2.cover.x) / max(cv2.cover.y - cv2.cover.x, 1e-3), 0.0, 1.0);
+    float gF = cv2Ground(dE);
+    vec3  q  = wd * (R_EARTH * 6.2831853 / 1000.0);
+    float clA = 0.5 + 0.057 * 0.5 * (sin(dot(q, vec3(0.031, -0.024, 0.037))) + sin(dot(q, vec3(-0.018, 0.041, 0.023)) + 1.0));
+    vec2  sh = cv2BaseShift(cv2.types[4], clA, w, cv, cv, gF, dE);
+    float b  = max(cv2.types[4].alt.x + gF * 0.9 + sh.x + sh.y, gF + 450.0);
+    float t  = cv2.types[4].alt.x + (cv2.types[4].alt.y - cv2.types[4].alt.x) * cv2Tropo(wd) - 250.0;
+    return vec2(b, clamp(t - b, 4000.0, 15000.0));
+}
+
+void cgAdd(vec4 a, vec4 b, float tileR, vec2 tileC)
+{
+    vec2  mid = a.xy + b.zw * (0.5 * abs(a.w));
+    float r   = max(b.x, b.y) + 0.5 * abs(a.w) * length(b.zw) + 1300.0;
+    if (distance(mid, tileC) > tileR + r) return;
+    uint i = atomicAdd(sN, 1u);
+    if (i < kCgPrims) sP[i] = Prim(a, b);
+}
+
+// One size of tower: cell s, radii R, heights p (shares of the span), K periods a day, the strength it starts at.
+void cgLattice(uint cls, float s, vec2 R, vec2 p, float K, float thr, int nTur, int nSat, float reach, int L,
+               vec3 C, vec3 ex, vec3 ey, float tileR, vec2 tileC, float vox)
+{
+    vec3  P0 = C * R_EARTH + ex * tileC.x + ey * tileC.y;
+    P0 *= R_EARTH / length(P0);
+    float rt = tileR + reach;
+    ivec3 lo = ivec3(floor((P0 - rt) / s)), sz = ivec3(floor((P0 + rt) / s)) - lo + 1;
+    int   nC = sz.x * sz.y * sz.z;
+    for (int c = int(gl_LocalInvocationIndex); c < nC; c += 64) {
+        ivec3 ic = lo + ivec3(c % sz.x, (c / sz.x) % sz.y, c / (sz.x * sz.y));
+        if (abs(length((vec3(ic) + 0.5) * s) - R_EARTH) > 1.37 * s) continue;
+        uvec3 uc = uvec3(ic);
+        vec4  h0 = rnd(uvec4(uc, cls));
+        uint  n;
+        vec2  ck = cgClock(K * cgTime.y * mix(0.8, 1.25, h0.x), h0.y, n);
+        float ph = ck.x;
+        uint  sd = cls + 16u * (n + 1u);
+        vec4  h1 = rnd(uvec4(uc, sd));
+        vec3  P  = (vec3(ic) + h1.xyz) * s;
+        float rad = length(P);
+        if (abs(rad - R_EARTH) > 0.5 * s) continue;
+        vec3  wd = P / rad;
+        vec3  dP = (wd - C) * R_EARTH;
+        vec2  x  = vec2(dot(dP, ex), dot(dP, ey));
+        if (distance(x, tileC) > rt) continue;
+        vec3  ln;
+        float st = cgStrength(wd, ln).x;
+        vec4  h2 = rnd(uvec4(uc, sd + 0x10000000u));
+        float a  = smoothstep(thr, thr + 0.45, st + 0.25 * (h2.x - 0.5));
+        if (cls > 0u) a *= cgGroup(wd);
+        if (a <= 0.02) continue;
+        float span = cgSpan(wd).y;
+        float r  = mix(R.x, R.y, pow(h2.y, 1.3)) * cgTime.z * (0.6 + 0.4 * a);
+        float pk = span * mix(p.x, p.y, h2.z) * (0.38 + 0.62 * smoothstep(0.4, 0.95, st));
+        if (cls > 0u) pk = min(pk, (cls == 1u ? 1.7 : 1.25) * r);     // (small towers are broad for their height)
+        float g  = 1.0 - min(ph / 0.55, 1.0); g = 1.0 - g * g;        // (up fast, then slower; at the end it sinks and narrows)
+        float die = smoothstep(0.75, 1.0, ph);
+        float top = pk * (0.25 + 0.75 * g) * (1.0 - 0.22 * die);
+        r *= (0.55 + 0.45 * min(ph / 0.35, 1.0)) * (1.0 - 0.55 * die);
+        // (At both ends of its life it is inside the low mass: it neither appears nor goes.)
+        float ends = smoothstep(0.0, 0.08, ph) * (1.0 - smoothstep(0.92, 1.0, ph));
+        r *= mix(0.25, 1.0, ends); top *= mix(0.2, 1.0, ends);
+        // (Downwind, each by its own amount and a little its own way: all by one angle, they stood like a field of grain.)
+        vec2  le = vec2(dot(ln, ex), dot(ln, ey)) * mix(0.05, 0.22, h2.w) + 0.07 * vec2(cos(6.2831853 * h1.w), sin(6.2831853 * h1.w));
+        x -= le * 0.5 * top;
+        float r1 = 0.62 * r, H = max(top - r1, 50.0);
+        // (The trunk is the pile's core: its turrets make the outline, bulge over bulge, or it stood as a smooth straight wall.)
+        if (cls == 0u) cgAdd(vec4(x, 0.0, -H), vec4(1.05 * r, r1, le), tileR, tileC);
+        else cgAdd(vec4(x, 0.0, H), vec4(1.12 * r, r1, le), tileR, tileC);
+        for (int b = 0; b < nSat; ++b) {                              // shoulders, lower the further out
+            vec4  q0 = rnd(uvec4(uc, sd + 0x20000000u + uint(b) * 0x01000000u));
+            uint  m;
+            vec2  cb = cgClock(ck.y * mix(1.6, 2.9, q0.x), q0.y, m);
+            vec4  q  = rnd(uvec4(uc + m * 7919u, sd + 0x40000000u + uint(b) * 0x01000000u));
+            float lf = smoothstep(0.0, 0.45, cb.x) * (1.0 - smoothstep(0.65, 1.0, cb.x));
+            float an = 6.2831853 * (float(b) * 0.375 + 0.17 * q.x), ds = r * (0.65 + 1.15 * q.y);
+            float tb = top * (0.84 - 0.55 * q.y + 0.14 * (q.w - 0.5)) * lf;   // (from and back into the low mass)
+            float rb = r * (0.38 + 0.3 * q.z) * (0.2 + 0.8 * lf);
+            if (rb < vox) continue;
+            cgAdd(vec4(x + ds * vec2(cos(an), sin(an)), 0.0, max(tb - 0.7 * rb, 50.0)), vec4(1.15 * rb, 0.7 * rb, le), tileR, tileC);
+        }
+        for (int b = 0; b < nTur; ++b) {                              // turrets on its flanks and its head
+            vec4  q0 = rnd(uvec4(uc, sd + 0x50000000u + uint(b) * 0x01000000u));
+            uint  m;
+            vec2  cb = cgClock(ck.y * mix(3.1, 5.7, q0.x), q0.y, m);
+            vec4  q  = rnd(uvec4(uc + m * 7919u, sd + 0x80000000u + uint(b) * 0x01000000u));
+            float u  = 0.12 + 0.86 * ((float(b) + 0.25 + 0.5 * q.x) / float(nTur));
+            float rb = r * (cls == 0u ? 0.36 + 0.42 * q.z * q.z : 0.30 + 0.38 * q.z) * (1.15 - 0.35 * u);
+            if (rb < vox) continue;
+            float lf = smoothstep(0.0, 0.35, cb.x) * (1.0 - smoothstep(0.7, 1.0, cb.x));
+            float an = 2.4 * float(b) + 2.0 * q.y;
+            float of = r * (1.12 - 0.5 * u) * (0.55 + 0.45 * lf) - 0.15 * rb;
+            float zc = u * top + 0.6 * rb * (cb.x - 0.3) * lf;
+            if (u > 0.9) { of *= 0.25; zc = top - 0.35 * rb + 0.7 * rb * lf; }
+            float rr = rb * (0.4 + 0.6 * lf) * mix(0.3, 1.0, ends);
+            cgAdd(vec4(x + le * zc + of * vec2(cos(an), sin(an)), zc, 0.0), vec4(rr, rr, 0.0, 0.0), tileR, tileC);
+        }
+    }
+}
+
+const float kCgSoft = 190.0;   // m: surfaces join over about twice this (at 130 a gap between a trunk and its turrets went through the tower)
+
+void main()
+{
+    int   L  = int(gl_WorkGroupID.z);
+    vec3  C  = cgO[L].xyz, ex = cgE[L].xyz, ey = cross(C, ex);
+    float half_ = cgO[L].w, vox = 2.0 * half_ / float(kCgNX);
+    int   slot = int(cgE[L].w);
+    ivec2 px  = ivec2(gl_GlobalInvocationID.xy);
+    vec2  x   = (vec2(px) + 0.5) * vox - half_;
+    vec2  tC  = (vec2(gl_WorkGroupID.xy) * 8.0 + 4.0) * vox - half_;
+    float tR  = 5.7 * vox;
+    if (gl_LocalInvocationIndex == 0u) sN = 0u;
+    barrier();
+    // (The finer sizes only where a voxel can hold them.)
+    cgLattice(0u, 7600.0, vec2(2300.0, 3700.0), vec2(0.62, 1.0), 28.8, 0.38, L < 3 ? 24 : 0, L < 4 ? 8 : 0, 10500.0, L, C, ex, ey, tR, tC, vox);
+    if (L < 5) cgLattice(1u, 4600.0, vec2(1250.0, 2100.0), vec2(0.18, 0.45), 50.8, 0.30, L < 2 ? 11 : 0, L < 3 ? 3 : 0, 6000.0, L, C, ex, ey, tR, tC, vox);
+    if (L < 3) cgLattice(2u, 2600.0, vec2(650.0, 1150.0), vec2(0.06, 0.18), 86.4, 0.26, L < 1 ? 7 : 0, 0, 2800.0, L, C, ex, ey, tR, tC, vox);
+    memoryBarrierShared();
+    barrier();
+
+    vec3  wd = C * sqrt(max(1.0 - dot(x, x) / (R_EARTH * R_EARTH), 0.0)) + (ex * x.x + ey * x.y) / R_EARTH;
+    vec3  ln;
+    vec2  SU = cgStrength(wd, ln);
+    float S  = SU.x;
+    vec2  bs = cgSpan(wd);
+    uint  nP = min(sN, kCgPrims);
+    // This column's own list, and how near a large tower's foot is (the ordinary cumulus rise round it: cv2LowA's stormProx).
+    uint  li[144];
+    uint  nL = 0u;
+    float rain = SU.y, foot = 0.0;
+    for (uint i = 0u; i < nP; ++i) {
+        vec4  a = sP[i].a, b = sP[i].b;
+        float H = abs(a.w), r = max(b.x, b.y);
+        vec2  v = b.zw * H;
+        float t = clamp(dot(x - a.xy, v) / max(dot(v, v), 1.0), 0.0, 1.0);
+        float d = distance(x, a.xy + v * t);
+        if (a.w < 0.0) foot = max(foot, 1.0 - smoothstep(0.0, 1200.0, distance(x, a.xy) - r));
+        if (d < r + 1300.0 && nL < 144u) li[nL++] = i;
+    }
+    // Low cloud between the towers only where a cell rains, with a ragged edge inside its rain. (A layer under the whole storm, as
+    // until 2026-12-30, covered 91-97 % of a line a kilometre up: one even ceiling from below. tools/storm_bench/congestus/cover.py)
+    vec3  q  = wd * (R_EARTH * 6.2831853 / 1000.0);
+    float rag = sin(dot(q, vec3(0.17, 0.11, -0.14)) + 1.3 * sin(dot(q, vec3(-0.09, 0.12, 0.08))))
+              + 0.7 * sin(dot(q, vec3(-0.21, 0.24, 0.19)) + 1.2 * sin(dot(q, vec3(0.13, -0.1, 0.11))));
+    float fill = smoothstep(0.35, 0.75, rain + 0.16 * rag * smoothstep(0.0, 0.3, rain));
+    float mass = 0.06 * bs.y * fill, under = mix(4000.0, 150.0, smoothstep(0.0, 0.3, fill));
+    bool  any_ = nL > 0u || fill > 0.0;
+    float top = -1.0, mU = -4000.0;
+    uint  nV = 0u;
+    [[dont_unroll]] for (int k = kCgNZ - 1; k >= 0; --k) {
+        float M = -4000.0;
+        if (any_) {
+            float z = kCgZ0 + (float(k) + 0.5) * kCgDz;
+            float e = exp2(((mass - z) * 0.75 - under) * (1.0 / kCgSoft));
+            [[dont_unroll]] for (uint i = 0u; i < nL; ++i) {
+                vec4  a = sP[li[i]].a, b = sP[li[i]].b;
+                float H = abs(a.w), q = clamp(z - a.z, 0.0, H);
+                float r = mix(b.x, b.y, q / max(H, 1.0));
+                float d = length(vec3(x - a.xy - b.zw * q, max(z - a.z, H > 0.0 ? 0.0 : z - a.z) - q));
+                e += exp2(min(r - d, 8000.0) * (1.0 / kCgSoft));
+            }
+            M = clamp(kCgSoft * log2(max(e, 1e-9)), -4000.0, 4000.0);
+        }
+        // (The column's top is counted where the surface's reach ends, not the surface: beside a tower the reach stands as high as the
+        // tower, and the bulges its lobes push out there were cut off along the columns, straight walls with pleats.)
+        if (top < 0.0 && M > -kCgReach) top = max(kCgZ0 + (float(k) + 0.5 + clamp((M + kCgReach) / max(M - mU, 1.0), 0.0, 1.0)) * kCgDz - kCgReach, 0.0);
+        mU = M;
+        nV += M > 0.0 ? 1u : 0u;
+        imageStore(cgM, ivec3(px, slot * kCgNZ + k), vec4(0.5 + 0.5 * M / (abs(M) + 600.0)));
+    }
+    top = max(top, 0.0);
+    float w = S > 0.02 || any_ ? max(0.45 * foot * smoothstep(0.2, 0.6, S), 0.02) : 0.0;
+    rain *= smoothstep(100.0, 700.0, top);      // (none from the clear lanes)
+    imageStore(cgV, ivec3(px, slot), vec4(clamp(top, 0.0, kCgTopM) / kCgTopM, (bs.x - kCgBaseLo) / kCgBaseM, rain, w));
+    if (nV > 0u) atomicAdd(cgStat[L].x, nV);
+    atomicMax(cgStat[L].y, uint(top));
+    atomicMax(cgStat[L].z, uint(1000.0 * S));
+    if (gl_LocalInvocationIndex == 0u) atomicMax(cgStat[L].w, sN);
+    atomicMax(cgPic[L * 16384 + (px.y / 4) * 128 + px.x / 4], uint(top));
+}

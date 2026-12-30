@@ -193,9 +193,10 @@ struct SatelliteSim::StormVol
 bool SatelliteSim::stormVolReady() const { return stormVol_ && stormVol_->live; }
 
 // What the cloud shaders draw storms with (specialization constant 4, cv2.stormU.x): 0 the old density functions, 1 the
-// margin of towers and shields, 2 the recorded storms.
+// margin of towers and shields, 2 the recorded storms, 3 the congestus storms' map (storm_model 2).
 // (Lite and a phone draw their storms from the towers themselves, phone_storms.glsl; the pipelines keep the desktop's choice.)
-uint32_t SatelliteSim::stormModelNow() const { return std::min(stormSpecWanted(), phoneSet() ? 1u : 2u); }
+bool SatelliteSim::stormCellsOn() const { return stormModelNow() >= 2u && stormVolReady(); }
+uint32_t SatelliteSim::stormModelNow() const { return std::min(stormSpecWanted(), phoneSet() ? 1u : 3u); }
 // The cloud pipelines' specialization constant 4: the storm model, + 8 with the folds of a storm's shaded flank, + 16 with the
 // recorded storms' old ice as a sheet (the other shaders: cv2.stormU.x 3 instead of 2).
 bool SatelliteSim::stormIceNow() const { return cv2StormIce > 0.5f && stormModelNow() == 2u; }
@@ -206,23 +207,24 @@ uint32_t SatelliteSim::cloudSpecWanted() const
 uint32_t SatelliteSim::stormSpecWanted() const
 {
     if (cv2StormUnified <= 0.5f) return 0u;
+    if (stormModel > 1.5f && stormObjects && stormMapReady()) return 3u;
     return stormModel > 0.5f && stormObjects && stormVolReady() ? 2u : 1u;
 }
 // The storms' own cumulus and trunk (km): the sliders were set for the old towers ("Tower radius" 20 km, a 12-km cumulus shelf
 // 31 km wide); a recorded storm brings its trunk, and only a field of growing towers leads up to it.
 float SatelliteSim::stormTowerRadiusKm() const
 {
-    return stormModelNow() == 2u ? 6.0f : std::clamp(cv2CbRadiusKm, 1.0f, 20.0f);
+    return stormModelNow() >= 2u ? 6.0f : std::clamp(cv2CbRadiusKm, 1.0f, 20.0f);
 }
 float SatelliteSim::stormCumulusReachKm() const
 {
     const float r = std::clamp(cv2CbCumulusReachKm, 0.0f, 60.0f);
-    return stormModelNow() == 2u ? std::min(r, 12.0f) : r;
+    return stormModelNow() >= 2u ? std::min(r, 12.0f) : r;
 }
 float SatelliteSim::stormCumulusTopKm() const
 {
     const float h = std::clamp(cv2CbCumulusTopKm, 2.0f, 12.0f);
-    return stormModelNow() == 2u ? std::min(h, 4.5f) : h;
+    return stormModelNow() >= 2u ? std::min(h, 4.5f) : h;
 }
 
 void SatelliteSim::createStormVol(VulkanContext &ctx)
@@ -417,6 +419,7 @@ void SatelliteSim::destroyStormVol(VkDevice dev)
 
 VkDescriptorImageInfo SatelliteSim::stormVolInfo(int which) const
 {
+    if (stormSpecWanted() == 3u) return stormMapInfo(which);
     const StormVol &V = *stormVol_;
     return {V.samp, which == 0 ? V.viewM : V.viewV, VK_IMAGE_LAYOUT_GENERAL};
 }
@@ -527,6 +530,7 @@ void SatelliteSim::stormCellRules(wx::CellRules &r) const
     const double h = std::max((double)std::max(obsTerrainH, obsHeightOffset), 0.0);
     const double hz = kRe * (std::acos(kRe / (kRe + h)) + std::acos(kRe / (kRe + 20000.0)));
     r.farM = hz + 150e3;
+    if (stormModelNow() == 3u) r.nearM = r.farM = 1e9;   // (the congestus storms' map: the same cells wherever the eye is)
 }
 
 // How far from its axis a cell changes anything, recorded metres: its cloud, the cumulus that lead up to its trunk (cv2VolWalk's prox)
@@ -560,6 +564,29 @@ bool SatelliteSim::stormCellState(const wx::Tower &T, float &vig, float &reachM,
     reachM = stormCellReach(T.rec, k, T.across) * T.across + 300.0f;
     trunkM = (A.low[2] + (B.low[2] - A.low[2]) * s) * T.across;
     return true;
+}
+
+// Where a recorded cell's rain falls: xy its place and z its radius (recorded metres, the recording's frame), w how hard (0..1).
+// Under the trunk's own core. Both storm models rain here.
+glm::vec4 SatelliteSim::stormCellRain(const wx::Tower &T) const
+{
+    if (T.rec < 0 || !stormVolReady() || T.rec >= (int)stormVol_->recs.size()) return glm::vec4(0.0f);
+    const StormVol::Rec &R = stormVol_->recs[T.rec];
+    size_t k = 0;
+    while (k + 2 < R.fr.size() && R.fr[k + 1].t <= T.recT) ++k;
+    const StormVol::Frame &A = R.fr[k], &B = R.fr[k + 1];
+    const float s = std::clamp((T.recT - A.t) / std::max(B.t - A.t, 1.0f), 0.0f, 1.0f);
+    if (A.hasRain || B.hasRain)
+    {
+        const StormVol::Frame &Q = !A.hasRain ? B : A, &W = !B.hasRain ? A : B;
+        float r[4];
+        for (int q = 0; q < 4; ++q) r[q] = Q.rain[q] + (W.rain[q] - Q.rain[q]) * s;
+        const float in = r[3] * (!A.hasRain ? s : !B.hasRain ? 1.0f - s : 1.0f);
+        return glm::vec4(r[0], r[1], std::max(r[2], 800.0f), std::clamp(in / 1.5e-3f, 0.0f, 1.0f) * T.share);
+    }
+    const auto low = [&](int q) { return A.low[q] + (B.low[q] - A.low[q]) * s; };
+    return glm::vec4(low(0), low(1), std::max(0.8f * std::max(low(2), 1200.0f), 800.0f),
+                     glm::smoothstep(0.35f, 0.8f, A.vig + (B.vig - A.vig) * s) * T.share);
 }
 
 bool SatelliteSim::stormCellArea(const wx::Tower &T, StormCellArea &a) const
@@ -707,17 +734,7 @@ void SatelliteSim::stormVolCells()
                     g.l.w = lcl * (300.0f * day - 350.0f * sea);
                     g.z.z = lcl * 1400.0f * day;
                 }
-                // The rain falls under the trunk's own core.
-                if (A.hasRain || B.hasRain)
-                {
-                    const StormVol::Frame &Q = !A.hasRain ? B : A, &W = !B.hasRain ? A : B;
-                    float r[4];
-                    for (int q = 0; q < 4; ++q) r[q] = Q.rain[q] + (W.rain[q] - Q.rain[q]) * s;
-                    const float in = r[3] * (!A.hasRain ? s : !B.hasRain ? 1.0f - s : 1.0f);
-                    g.r = glm::vec4(r[0], r[1], std::max(r[2], 800.0f), std::clamp(in / 1.5e-3f, 0.0f, 1.0f) * T.share);
-                }
-                else
-                    g.r = glm::vec4(g.l.x, g.l.y, std::max(0.8f * g.l.z, 800.0f), glm::smoothstep(0.35f, 0.8f, vig) * T.share);
+                g.r = stormCellRain(T);
                 // At the end of its recording what is left sinks into the clear; a cell that comes in by nearness grows out of it.
                 const float over = glm::smoothstep(0.85f, 1.0f, T.recT / std::max(R.life, 1.0f));
                 g.r2.x = 1000.0f * std::max(over, 1.0f - T.share) * T.across;
@@ -775,6 +792,7 @@ nlohmann::json SatelliteSim::stormVolJson() const
     nlohmann::json j;
     j["model"] = stormModelNow();
     j["ready"] = stormVolReady();
+    j["map"] = stormMapJson();
     if (!stormVolReady()) return j;
     const StormVol &V = *stormVol_;
     j["recordings"] = V.recs.size();
