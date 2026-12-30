@@ -8256,6 +8256,15 @@ void SatelliteSim::buildSettingsWeatherTab(const UIInput &inp, UIRenderer &ui)
                  graphicsPreset = GraphicsPreset::Custom;
                  wxRowsWall = -1e300;
              }
+             // (clouds_v2.storm_model. A phone draws its storms its own way, phone_storms.glsl.)
+             static const char *kKinds[3] = {tx(Txt::OptStormRecorded), tx(Txt::OptStormTowers), tx(Txt::OptStormSimple)};
+             static const int kModel[3] = {1, 2, 0};
+             int cur = 0;
+             for (int i = 0; i < 3; ++i)
+                 if (kModel[i] == (int)std::lround(stormModel)) cur = i;
+             if (!phone::active())
+                 if (const int c = uiChoiceRow(inp, ui, "StormType", 0, tx(Txt::LblStormType), kKinds, 3, cur, tx(Txt::TipStormType)); c >= 0)
+                     stormModel = (float)kModel[c];
          }},
         CLOUD_SEC(tx(Txt::SecStormsCumulonimbus), secStorms),
         {tx(Txt::SecWildfiresHaboobs), secFire, (int)(sizeof(secFire) / sizeof(secFire[0])),
