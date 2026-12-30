@@ -147,6 +147,12 @@ other agents). After the change the fingerprint above is also what Potato shows 
     bumps and the flat 60 % had killed several times what the fragments do. By day 60 51 % of the clusters are whole, 44 %
     damaged, 5 % dissolving; by day 100 5 / 41 / 51 % and 3 % gone. SSO against SSO stays the largest family of cluster
     collisions. These dates are not the app's: the real roster gave day 42.8 and 80.0 with the old engine.
+  - **The full record store is a known limit** (offline, made-up roster). All 5,000,000 slots hold living records from about
+    day 100 (day 73 with the old engine). A living record never loses its slot: slots are reused 300 s after their record is
+    gone. But a breakup in a full store gets no record at all (maxRec 0): its pieces over 1 m are neither drawn nor hit
+    anything, only its small fragments (the density field) go on. Slots are freed in `addRecord` only, which is then never
+    called, so the store stays shut. Freeing them in `stepBegin` as well replays exactly, but at day 125 86 % of the
+    breakups still find no slot, while the log is 78 % longer by day 160: left out, the pack would grow several times.
   - **Drawn.** The projectile of a crossing is there itself, with whoever still flies with it: `kesslerTrimAt` glides the
     cluster of the event's b (b alone once it is adrift) to its trim over 3 to 24 h before the impact and back after it, a
     pure function of time and log (`kesslerTrimTick` keeps the crossings of the 50 h round the shown time). No stand-in is
