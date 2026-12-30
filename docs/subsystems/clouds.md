@@ -1808,6 +1808,13 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     of the clipmap's light mean, 80 m up, 6.2 / 5.7 / 7.2 / 10.3, +0.05..+0.3 ms, but a sunlit top greys (a 320 m cell holds the
     cloud's own top); six reads of the coarse field 5.9 / 3.9 / 4.8 / 14.5 and right in every view, +1.5..+2.8 ms. So the field reads
     belong in a bake with knots along the ray.
+    **The same view gives the same shadow (2026-12-29, c14, issue_20261228_181758).** The rays' lattice coordinate is integrated from the
+    eye's motion, and it used to start at the last value: the rays stood at another fraction of a cell in every run and after every trip.
+    Under a grazing Sun the orange patches came and went with it: shot 1 from 6 anchors differed in 1.0-6.1 % of the pixels (red less blue by
+    > 12 levels), two captures at one anchor in 0.03 %. A level that starts over now stands on an absolute lattice (the Earth's
+    centre at a node, `SatelliteSimCloudsV2.cpp`, diagnostic key `clouds_v2.grid_snap`): 0.0-0.6 %. And a slot's mean is a true mean
+    until its floor, 1, 1/2, 1/3 ... 1/32 (5 bits of count where the unused third stamp field was): it went from 1/3 to 1/32 at once and
+    held on to its first three jittered bakes for hundreds of frames, so refills differed.
   - **The volume at night holds the night key (2026-11-23, nightvol; `clouds_v2.night_volume`, default 1).** With the Sun
     below -5.7 deg at the eye the volume was off. It is now baked along the NIGHT key: the brighter of the Moon and the
     2037 supernova, each by its light x its horizon gate as `nightKeyLightENU` picks its own direction (the same rule since 2026-12-11), never a merged direction

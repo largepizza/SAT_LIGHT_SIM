@@ -330,22 +330,22 @@ float cv2SunGridLen(vec3 s, float shellTop)
 // The volume's values carry a STAMP (from the shaft rings it replaced, 2026-10-13/14): the lattice is toroidal (128 x 128
 // rays), so as the eye moves a slot at the window's trailing edge becomes a cell at its leading edge. The CPU integrates the
 // eye's lattice coordinate modulo 1024 cells (8 wraps of the window) and a value records WHICH wrap of its slot it was baked
-// for (3 bits per axis; the third field, from the rings' knots, is 0): a slot that changed hands reads as invalid until it is
-// baked again. A value is a float in [1, 2): 10 bits of transmittance, 9 of stamp and 2 of the slot's bake count (its running
-// mean: 1, 1/2, 1/3, then 1/4 a bake). 0 (cleared) reads as invalid.
-uint cv2ShaftStampOf(int ia, int ib, int ik)      // absolute cell (mod 1024) / knot (mod 256)
+// for (3 bits per axis): a slot that changed hands reads as invalid until it is baked again. A value is a float in [1, 2):
+// 10 bits of transmittance, 6 of stamp and 5 of the slot's bake count (its running mean: 1, 1/2, 1/3 ... down to cv2.stvV.z's
+// floor, 1/32 over still clouds). 0 (cleared) reads as invalid.
+uint cv2ShaftStampOf(int ia, int ib)      // absolute cell (mod 1024)
 {
-    return uint((ia >> 7) & 7) | (uint((ib >> 7) & 7) << 3u) | (uint((ik >> 5) & 7) << 6u);
+    return uint((ia >> 7) & 7) | (uint((ib >> 7) & 7) << 3u);
 }
 bool cv2ShaftStampOk(uint bits, uint want)
 {
-    return (bits & 0xFFE00000u) == 0x3F800000u && ((bits >> 10u) & 511u) == want;
+    return (bits & 0xFFE00000u) == 0x3F800000u && ((bits >> 10u) & 63u) == want;
 }
 float cv2ShaftT(uint bits) { return float(bits & 1023u) * (1.0 / 1023.0); }
-uint  cv2ShaftCount(uint bits) { return (bits >> 19u) & 3u; }
+uint  cv2ShaftCount(uint bits) { return (bits >> 16u) & 31u; }   // bakes in the mean less one, stops at 31
 float cv2ShaftPack(float T, uint stamp, uint cnt)
 {
-    return uintBitsToFloat(0x3F800000u | (min(cnt, 3u) << 19u) | (stamp << 10u) | uint(clamp(T, 0.0, 1.0) * 1023.0 + 0.5));
+    return uintBitsToFloat(0x3F800000u | (min(cnt, 31u) << 16u) | (stamp << 10u) | uint(clamp(T, 0.0, 1.0) * 1023.0 + 0.5));
 }
 #ifdef CV2_SUN_CASC_FN
 // ── The Sun transmittance volume (S3) ──
@@ -376,7 +376,7 @@ vec2 cv2StvLevelT(vec3 rl, float h, int lv)
         ivec2 sc = ivec2(g0.x + (c & 1), g0.y + (c >> 1));
         int ri = ((lb + (sc.y & (kCv2StvN - 1)) * kCv2StvN + (sc.x & (kCv2StvN - 1))) * kCv2StvK) + k0;
         uint b0 = floatBitsToUint(cv2Stv[ri]), b1 = floatBitsToUint(cv2Stv[ri + 1]);
-        uint st = cv2ShaftStampOf(sc.x, sc.y, 0);
+        uint st = cv2ShaftStampOf(sc.x, sc.y);
         float bw = ((c & 1) != 0 ? gf.x : 1.0 - gf.x) * ((c >> 1) != 0 ? gf.y : 1.0 - gf.y);
         bw *= (cv2ShaftStampOk(b0, st) && cv2ShaftStampOk(b1, st)) ? 1.0 : 0.0;
         Tb += mix(cv2ShaftT(b0), cv2ShaftT(b1), kf) * bw;
