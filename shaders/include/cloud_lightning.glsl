@@ -436,15 +436,19 @@ vec2 cv2StvLevelT(vec3 rl, float h, int lv)
 // once the finer levels cover the point (rem < 1e-5: the rest can move T by less than that). Coarsest first it read all
 // four levels (32 reads of the flash buffer) for every lit sample, the thin ice's too: -2 ms of cloud march under an
 // anvil at 12 km, issue 20261023_230322.)
+// gCv2StvByH: the share of that light that came from levels with knots by height, or from none (1 = all of it).
+float gCv2StvByH = 1.0;
 float cv2StvT(vec3 rl, float h)
 {
-    float acc = 0.0, rem = 1.0;
+    float acc = 0.0, rem = 1.0, byH = 0.0;
     [[dont_unroll]] for (int lv = 0; lv < kCv2StvL; ++lv) {
         vec2 s = cv2StvLevelT(rl, h, lv);
         acc += rem * s.x * s.y;
+        byH += cv2StvAlong(lv) ? 0.0 : rem * s.x * s.y;
         rem *= 1.0 - s.y;
         if (rem < 1e-5) break;
     }
+    gCv2StvByH = (byH + rem) / max(acc + rem, 1e-20);
     return acc + rem;
 }
 // The same value, from the finest level out, stopping once the finer levels cover the point (within 1e-3): a point

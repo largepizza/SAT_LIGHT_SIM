@@ -2988,7 +2988,16 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             // level-0 round (32 frames) taken as ~20 m/s of wind and evolution x the sim time, against the cell.
             const double roundShift = 20.0 * std::abs(dSimT) * 32.0;
             const float wMin = (float)std::clamp(1.0 / 32.0 + 2.0 * roundShift / cell1, 1.0 / 32.0, 0.25);
-            p.stvV = glm::vec4(v0.x, v0.y, (cv2StvBoost > 0 ? 1.0f : 0.0f) + std::min(wMin, 0.25f), wcB);
+            // A HOP (over a level-2 knot, 16 km, in one frame) at a low Sun: that level is baked whole over two frames (z + 1, + 2; lightning
+            // workgroups past the zones'). Not again within 64 frames: faster than that for long (a warp), its rounds do.
+            cv2StvHop = std::max(cv2StvHop - 1, 0);
+            ++cv2StvSinceHop;
+            if (cv2StvBoost == 128 && kCv2LtParts == 1 && cv2StvAlong[2] && cv2StvFrames[2] > 1 && cv2StvSinceHop > 64 && glm::length(dEye) > 16.0 * cv2StvAlongKnot * cell1)
+            {
+                cv2StvHop = 2;
+                cv2StvSinceHop = 0;
+            }
+            p.stvV = glm::vec4(v0.x, v0.y, (cv2StvHop > 0 ? 1.0f + (float)cv2StvHop : cv2StvBoost > 0 ? 1.0f : 0.0f) + std::min(wMin, 0.25f), wcB);
             cv2StvOnNow = volOn;
         }
         {
@@ -4904,7 +4913,8 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
             for (int i = 0; i < kCv2LtParts; ++i)
             {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2LightningPipelines[(i + 1) % kCv2LtParts]);
-                vkCmdDispatch(cmd, kCv2LtParts == 1 ? kWgs[0] + kWgs[1] + kWgs[2] + kWgs[3] + kWgs[4] : kWgs[i], 1, 1);
+                // (+ after a hop level 2 of the volume, half of it a frame: cv2StvHop)
+                vkCmdDispatch(cmd, kCv2LtParts == 1 ? kWgs[0] + kWgs[1] + kWgs[2] + kWgs[3] + kWgs[4] + (cv2StvHop > 0 ? 32 * kCv2StvG : 0) : kWgs[i], 1, 1);
             }
             // The rain particles (main pass, vertex stage) read the rain map and the light at the eye it just wrote.
             if (!beside)
