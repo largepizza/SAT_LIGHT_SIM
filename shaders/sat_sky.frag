@@ -2048,10 +2048,25 @@ float shoreSignedDist(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, vec2 uv, out vec2
     if (jS >= kTcLevels) return 1e9;
     float best = 1e9;
     [[dont_unroll]] for (int i = 0; i < 24; ++i) {
-        float r = 150.0 / float(1 << (2 * (i >> 3)));                     // 150, 37.5, 9.4 m
-        float a = 0.7853982 * (float(i & 7) + 0.33 * float(i >> 3));
-        float hN = tcHeightAt(jS, dS + r * vec2(cos(a), sin(a)));
-        if ((hN > 0.0) != (hS > 0.0)) best = min(best, r * clamp(abs(hS) / max(abs(hS) + abs(hN), 1e-3), 0.1, 1.0));
+        int   ring = 2 - (i >> 3);                                        // 9.4, 37.5, 150 m
+        if ((i & 7) == 0 && hS <= 0.0 && best < 1e8) break;               // (in the sea: a nearer ring has met the shore)
+        float r = 150.0 / float(1 << (2 * ring));
+        float a = 0.7853982 * (float(i & 7) + 0.33 * float(ring));
+        vec2  b = vec2(cos(a), sin(a));
+        float hN = tcHeightAt(jS, dS + r * b);
+        if ((hN > 0.0) == (hS > 0.0)) continue;
+        if (hS > 0.0) { best = min(best, r * clamp(hS / max(hS + abs(hN), 1e-3), 0.1, 1.0)); continue; }
+        // From the sea the shore is looked for along the bearing (halved to 5 m or less, then interpolated). Not by the two heights at its
+        // ends: the sea is a metre deep and the land tens of metres high, so half of the sea within reach read 15 m whatever its distance
+        // (31 to 116 m at Nuuk), and the breakers there were the contours of the noise that bunches them: loops and crosses in open water
+        // (issue_20261229_190028).
+        float r0 = 0.0, r1 = r, h0 = hS;
+        [[dont_unroll]] for (int k = 0; k < 5; ++k) {
+            float rm = 0.5 * (r0 + r1), hm = tcHeightAt(jS, dS + rm * b);
+            if (hm > 0.0) { r1 = rm; hN = hm; }
+            else          { r0 = rm; h0 = hm; }
+        }
+        best = min(best, mix(r0, r1, clamp(h0 / min(h0 - hN, -1e-3), 0.0, 1.0)));
     }
     return best > 1e8 ? 1e9 : (hS > 0.0 ? -best : best);
 #else
@@ -9377,7 +9392,13 @@ void main() {
                 float surf  = pow(wave, 8.0) * (1.0 - smoothstep(10.0, 90.0, dShore)) * smoothstep(0.0, 3.0, dShore);
                 surf = max(surf, 1.0 - smoothstep(0.0, 4.0, dShore));                 // the swash
                 surf *= clamp(0.4 + 0.6 * seaState, 0.0, 1.5) * (1.0 - smoothstep(4.0, 30.0, footS));
-                surfColor = mix(surfColor, 0.7 * sunLitS, clamp(surf * 0.8, 0.0, 1.0));
+                // At night no darker than the water: its light there (a city's on the clouds, the beams') is in the mirrored sky and not in
+                // sunLitS, and foam without it drew the breakers and the swash as black lines (issue_20261229_190028).
+                vec3  surfL = 0.7 * sunLitS;
+#ifndef SKY_LITE   // (its size budget)
+                surfL = mix(max(surfL, surfColor), surfL, dayFrac);
+#endif
+                surfColor = mix(surfColor, surfL, clamp(surf * 0.8, 0.0, 1.0));
                 // Waterline coverage: half the pixel is wet sand where the line crosses it.
                 float cov = 0.5 * (1.0 - smoothstep(0.0, footS, dShore));
                 vec3  wetSand = vec3(0.21, 0.18, 0.13) * sunLitS;
@@ -9422,6 +9443,9 @@ void main() {
                                      + vec3(0.92, 0.95, 1.0) * NK_TINT * max(dot(waveN, moonDirF), 0.0)
                                        * smoothstep(-0.03, 0.02, dot(surfUp, moonDirF)) * NK(nkS).w
                                        * cloud.moonGain);
+#endif
+#ifndef SKY_LITE
+                foamL = mix(max(foamL, surfColor), foamL, dayFrac);        // (as the surf's, above)
 #endif
                 surfColor = mix(surfColor, foamL, foam);
             }

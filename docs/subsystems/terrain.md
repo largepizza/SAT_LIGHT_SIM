@@ -1379,6 +1379,10 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
 - **Shore** (`shoreSignedDist`, the height function's own waterline): waves shoal to 0.4 over 150 m, breaker
   lines roll in, and the waterline is anti-aliased half from each side (the sea toward wet sand, the beach
   toward a dark water albedo) over a pixel footprint.
+  On streamed ground the distance is looked for along eight bearings at 9, 38 and 150 m; from the sea the crossing is found ON the
+  bearing (five halvings), never from the two heights at its ends: the sea is a metre deep and the land tens of metres high, so
+  half of the sea within reach read 15 m (31-116 m in truth, Nuuk) and the breaker term drew the contours of its own noise, loops
+  and crosses in open water. Found by matching the picture against that term: 21 sigma, chance 12 (issue_20261229_190028).
 - **The wave trace steps to the FIRST crossing** (5 coarse steps, then 6 secant) — the secant alone converged on
   back faces behind crests. **Below-horizon reflections** (a steep facet mirrors the next wave, not the sky) take
   0.2 x the horizon's light (`reflWaterK`). **The sky-reflection march uses u^2 spacing**: 6 uniform samples over
@@ -1511,6 +1515,8 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   surface and narrowed as the waves were filtered flat — no glitter path (snap 9). **Foam, surf and wet sand are
   diffusers**: the Sun on the facet + the terrain's sky irradiance (`skyAmbientTerrain` x 0.4 x "Terrain sky light")
   + the Moon; they took the MIRRORED sky (reflColor) — whitewater showed a reflected image ("mercury").
+  At night foam and surf are never darker than the water they lie on: the light of a city on the clouds, or of the beams, is in the
+  mirrored sky only, and without it the breakers were black lines.
   **Under an overcast** the reflection's clear-march share (the air in front of reflected clouds, and the sky off
   screen) is x `ovcK` = mix(0.35, 1, the sea point's cloud shadow) where the reflection has cloud or is off screen;
   the on/off-screen fade spans 30% past the edge (8% drew dark wedges in the sea's lower corners under a sunset-lit
