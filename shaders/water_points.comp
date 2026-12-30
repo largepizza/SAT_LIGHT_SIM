@@ -100,6 +100,7 @@ float waterLevel(float g) {
     return lakeG > 15.5 / 255.0 && abs(g - lakeG) < 2.5 / 255.0 ? terrainFrame.z : max(g * kElevRange - kElevOffset, 0.0);
 }
 #ifndef PHONE_PIECES
+const float kSeaHeight = 2.0;   // == sat_sky.frag
 float glitShare = 0.0;          // the glitter's share of the light on rough water (SatelliteSim::seaGlitterShare)
 #endif
 float eyeH;   // the eye over sea level, m: the ground the frame stands on (the coarse DEM is 1.8 km too high at a fjord lake)
@@ -308,6 +309,12 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
         rest = 1.0 - gk * glitShare * glitRough(s2);
         if (rest < 0.002) return;
     }
+    // At sea a city light's images stand on the water that is drawn: its waves lift the eye (sat_sky.frag seaLift).
+    if (lamp && w0.g <= 15.5 / 255.0) {
+        float lift = max(0.0, 1.6 * kSeaHeight * seaAt * 1.269 + 1.0 - h);   // (0.8 of the highest crest, three octaves)
+        h += lift; P.z -= lift;
+        if (lift > 0.0 && !facetLamp(P, 0.0, 0.0, h, d, l, cosI, cosV, tHit, share)) return;
+    }
 #endif
     float sinD = max(cosV, 0.05);
     float fpx  = 0.5 * pc.screenPx.y / tanHalf;
@@ -357,6 +364,9 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
     vec2  seaFrom = vec2(pc.aspect, float(pc.nStars >> 12) * 0.0204360), toward = normalize(s.skyDir.xy + vec2(1e-6, 0.0));
 #endif
     float spread = 1.0 - 1.0 / n, z0a = 0.0, z0b = 0.0;
+#ifndef PHONE_PIECES
+    if (lamp) { spread = 1.0; z0a = rnd(); z0b = rnd(); }   // each image has its place and flashes there, as the satellites'
+#endif
     if (!lamp) {
         vec2 f = normalize(s.skyDir.xy + vec2(1e-6, 0.0)), w = waveTilt(d.xy * tHit, pc.waveTime);
         lean = vec2(dot(w, f), dot(w, vec2(-f.y, f.x))) * 0.05 * sig / (n * (1.0 + tHit * tHit / 225.0));
@@ -367,12 +377,15 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
         float ra = sqrt(-2.0 * log(rnd())), rb = sqrt(-2.0 * log(rnd()));
         float wa = 0.9 + 2.2 * rnd(), wb = 0.9 + 2.2 * rnd(), pa = 6.2831853 * rnd(), pb = 6.2831853 * rnd();
         float a, b, flash;
+#ifdef PHONE_PIECES
         if (lamp) {
             a = sig * ra * cos(wa * pc.waveTime + pa);
             b = sig * rb * cos(wb * pc.waveTime + pb);
             flash = 1.0 + 0.6 * sin((wa + wb) * pc.waveTime + pa);   // a glint's flash (mean 1)
-        } else {
-            vec2 z = k == 0 ? vec2(0.0) : clamp(vec2(invTailN(fract(z0a + 0.618034 * float(k))), invTailN(fract(z0b + 0.754878 * float(k)))), -2.0, 2.0);
+        } else
+#endif
+        {
+            vec2 z = k == 0 && !lamp ? vec2(0.0) : clamp(vec2(invTailN(fract(z0a + 0.618034 * float(k))), invTailN(fract(z0b + 0.754878 * float(k)))), -2.0, 2.0);
             vec2 m = sqrt(1.0 - kLean) * (cos(vec2(wa, wb) * pc.waveTime + vec2(pa, pb)) + cos(vec2(wb, wa) * 0.61 * pc.waveTime + vec2(ra, rb) * 9.0));
             a = sig * spread * z.x + lean.x;
             b = sig * spread * z.y + lean.y;

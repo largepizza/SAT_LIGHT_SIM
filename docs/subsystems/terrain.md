@@ -1572,8 +1572,9 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   at slope sd 0.12 and 160 at 0.25 (60 fps, 45 px a degree; now 1.4 and 2.7), and N jumped from 1, a still mirror image, to 2.
   In the app, 30 m over a rough sea, desktop, frames 0.12 s apart: 0.3% of the old images stood within 1.5 px of one in the next frame, 92% now;
   30 m over the bay on a phone's picture, 0.4 s apart: 2% and 45% (in that time the satellites themselves move).
-  A city's lamps keep the swing: their images jump as well, but standing ones lose the streaks' length and softness, which are the sum of the
-  swinging ones (held side by side); photo mode's images never moved (an exposure draws the column). The images
+  A city's lamps stand and flash the same way on the desktop since 2026-12-30 (issue_20261229_201906: "crazy city lights, bouncing on the
+  farther waves"), each at its own place from the whole distribution (no first image at the flat mirror's point); a phone's keep the swing.
+  Photo mode's images never moved (an exposure draws the column). The images
   share the source's light x Fresnel (n = 1.333) x Smith masking x the facet's projected area, so calm water shows a near
   image and rough water a long, dim, broken column. Each image is a `pointPsf` point: a source whose images fall below the
   limiting magnitude costs its first test only. An image is drawn only where the frame's own surface along its ray is water
@@ -1644,6 +1645,8 @@ No setting of its own: it runs with "Land reflections" and `clouds.ocean_point_r
 - **Few enough to draw**: a light under effectFlare 1.2 (mag ~0.5) enters the list with a chance that goes with its light and
   carries the drawn share for the rest, by its own number, so the same ones show every frame. Then up to 24 images a light,
   no more than leave each a magnitude over the faintest drawn (at least 2), seeded by the light's world cell. No height blend.
+- **At sea the eye stands over the drawn waves** (`water_points.comp`, as `sat_sky.frag`'s seaLift: 0.8 of the highest crest + 1 m), the lamps
+  as far below it as they are: from the shore at 0 m the images were laid out for an eye 2 m over a flat sea.
 - **Seen from above, ripples.** In calm water's own slopes (rms ~0.01) a low lamp's light turns to the eye close to the lamp, on
   the land by it. A lamp's facets have an rms slope of at least 0.5 x the sine of the view's depression, at most 0.1 (a 3 m/s
   breeze's): little changes near the horizon, and from above the streaks reach out from the shore. A choice for the look: the water's shading keeps its calm.
