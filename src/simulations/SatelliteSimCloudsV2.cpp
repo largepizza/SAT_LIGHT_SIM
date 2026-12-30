@@ -2917,6 +2917,8 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             const double hHi = (double)hi + 1000.0;
             const glm::dvec3 dEye = rotD(eye, cDD, sDD) - cv2PrevEye;
             glm::vec4 lat[4];
+            cv2StvHop = std::max(cv2StvHop - 1, 0);
+            ++cv2StvSinceHop;
             // KNOTS ALONG THE RAY at a low light (2026-12-30, cloud_lightning.glsl cv2StvAlong): level 0 below ~22 deg, 1 below
             // 5.5, 2 below 1.4: where the knots by height lie as far apart along the ray as these (1 / 4 / 16 km), so both
             // store the same shadow and the change does not show. On and off half a degree apart; a level that changes over starts anew and the next one out
@@ -2961,7 +2963,15 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                     ++cv2StvFrames[lv];
                 }
                 // In over its first round (level 0: 32 frames, the others 64).
-                const float fill = volOn ? std::clamp((float)cv2StvFrames[lv] / (lv == 0 ? 16.0f : 32.0f), 0.0f, 1.0f) : 0.0f;
+                float fill = volOn ? std::clamp((float)cv2StvFrames[lv] / (lv == 0 ? 16.0f : 32.0f), 0.0f, 1.0f) : 0.0f;
+                // After a HOP or a start (levels 0 and 2 begin on one frame) at a low Sun level 2 is baked whole over two frames
+                // (stvV.z's integer part 3, 2; lightning workgroups past the zones') and counts at once: it stands in for the finer ones.
+                if (lv == 2 && along && kCv2LtParts == 1 && cv2StvFrames[0] == 1 && cv2StvFrames[2] == 1 && cv2StvSinceHop > 8)
+                {
+                    cv2StvHop = 2;
+                    cv2StvSinceHop = 0;
+                }
+                if (lv == 2 && cv2StvFrames[2] > 0 && cv2StvFrames[2] == cv2StvSinceHop + 1) fill = 1.0f;
                 lat[lv] = glm::vec4(modP(cv2StvLatA[lv], 1024.0), modP(cv2StvLatB[lv], 1024.0), (float)cellL, fill);
             }
             if (volOn) cv2StvHUsed = hHi;
@@ -2988,15 +2998,6 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             // level-0 round (32 frames) taken as ~20 m/s of wind and evolution x the sim time, against the cell.
             const double roundShift = 20.0 * std::abs(dSimT) * 32.0;
             const float wMin = (float)std::clamp(1.0 / 32.0 + 2.0 * roundShift / cell1, 1.0 / 32.0, 0.25);
-            // A HOP (over a level-2 knot, 16 km, in one frame) at a low Sun: that level is baked whole over two frames (z + 1, + 2; lightning
-            // workgroups past the zones'). Not again within 64 frames: faster than that for long (a warp), its rounds do.
-            cv2StvHop = std::max(cv2StvHop - 1, 0);
-            ++cv2StvSinceHop;
-            if (cv2StvBoost == 128 && kCv2LtParts == 1 && cv2StvAlong[2] && cv2StvFrames[2] > 1 && cv2StvSinceHop > 64 && glm::length(dEye) > 16.0 * cv2StvAlongKnot * cell1)
-            {
-                cv2StvHop = 2;
-                cv2StvSinceHop = 0;
-            }
             p.stvV = glm::vec4(v0.x, v0.y, (cv2StvHop > 0 ? 1.0f + (float)cv2StvHop : cv2StvBoost > 0 ? 1.0f : 0.0f) + std::min(wMin, 0.25f), wcB);
             cv2StvOnNow = volOn;
         }
