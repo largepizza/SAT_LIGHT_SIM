@@ -2031,6 +2031,7 @@ vec3 cityDayAlbedo(CityLayout L, float foot, float grey) {
 #if !defined(SKY_LITE) && !defined(SKY_ENV)
 float gShoreSurgeShift = 0.0;   // how far the last shoreSignedDist's shore was moved inland by a storm surge (m)
 #endif
+float gSurfOpen = 1.0;          // 0 .. 1: how squarely the swell runs onto the shore last found from the sea (shoreSignedDist)
 float shoreSignedDist(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, vec2 uv, out vec2 wm) {
 #if defined(TD_CLIPMAP) && defined(TD_STREAM)
     // The streamed coast is not the water map's (tdSurfAt): the distance to it from the ground round the point, eight
@@ -2047,28 +2048,74 @@ float shoreSignedDist(vec3 q, vec3 enuX, vec3 enuY, vec3 enuZ, vec2 uv, out vec2
     int   jS   = tcLevelAt(dS + mix(vec2(-150.0), vec2(150.0), greaterThan(dS, vec2(0.0))), 1.0, fadeS);
     if (jS >= kTcLevels) return 1e9;
     float best = 1e9;
+    uint  met  = 0u;                                                      // the samples on the other side
     [[dont_unroll]] for (int i = 0; i < 24; ++i) {
-        int   ring = 2 - (i >> 3);                                        // 9.4, 37.5, 150 m
-        if ((i & 7) == 0 && hS <= 0.0 && best < 1e8) break;               // (in the sea: a nearer ring has met the shore)
-        float r = 150.0 / float(1 << (2 * ring));
-        float a = 0.7853982 * (float(i & 7) + 0.33 * float(ring));
-        vec2  b = vec2(cos(a), sin(a));
-        float hN = tcHeightAt(jS, dS + r * b);
+        float r = 150.0 / float(1 << (2 * (i >> 3)));                     // 150, 37.5, 9.4 m
+        float a = 0.7853982 * (float(i & 7) + 0.33 * float(i >> 3));
+        float hN = tcHeightAt(jS, dS + r * vec2(cos(a), sin(a)));
         if ((hN > 0.0) == (hS > 0.0)) continue;
-        if (hS > 0.0) { best = min(best, r * clamp(hS / max(hS + abs(hN), 1e-3), 0.1, 1.0)); continue; }
-        // From the sea the shore is looked for along the bearing (halved to 5 m or less, then interpolated). Not by the two heights at its
-        // ends: the sea is a metre deep and the land tens of metres high, so half of the sea within reach read 15 m whatever its distance
-        // (31 to 116 m at Nuuk), and the breakers there were the contours of the noise that bunches them: loops and crosses in open water
-        // (issue_20261229_190028).
-        float r0 = 0.0, r1 = r, h0 = hS;
-        [[dont_unroll]] for (int k = 0; k < 5; ++k) {
+        met |= 1u << i;
+        if (hS > 0.0) best = min(best, r * clamp(hS / max(hS + abs(hN), 1e-3), 0.1, 1.0));
+    }
+    if (hS > 0.0) return best > 1e8 ? 1e9 : -best;
+    if (met == 0u) return 1e9;
+    // THE SEA'S SIDE. Where the swell comes from: the open side of the water map over ~30 km, and the belt's wind (the westerlies, the trades).
+    gSurfOpen = 0.0;
+    vec3  upE = normalize(q.x * enuX + q.y * enuY + (R_EARTH + q.z) * enuZ);
+    vec3  eaE = normalize(vec3(-upE.y, upE.x, 0.0) + vec3(1e-7, 0.0, 0.0)), noE = cross(upE, eaE);
+    float cL  = max(sqrt(1.0 - upE.z * upE.z), 0.05), aL = abs(upE.z);
+    vec2  du  = vec2(15000.0 / (2.0 * PI * R_EARTH * cL), 0.0), dv = vec2(0.0, 15000.0 / (PI * R_EARTH));
+    vec2  g   = vec2(textureLod(earthSpecTex, uv + du, 2.5).r - textureLod(earthSpecTex, uv - du, 2.5).r,
+                     textureLod(earthSpecTex, uv - dv, 2.5).r - textureLod(earthSpecTex, uv + dv, 2.5).r);
+    g = 1.3 * g / max(length(g), 0.12);
+    g.x += 0.5 * (1.0 - smoothstep(0.35, 0.45, aL) - smoothstep(0.42, 0.6, aL) * (1.0 - smoothstep(0.87, 0.94, aL)));
+    vec3  fE  = g.x * eaE + g.y * noE;
+    vec2  fr  = vec2(dot(fE, tcAxE.xyz), dot(fE, tcAxN.xyz));
+    fr /= max(length(fr), 1e-3);
+    // The shore on the nearest ring that meets it, looked for along the bearing (halved, then interpolated). Not by the two heights at its
+    // ends: the sea is a metre deep and the land tens of metres high, so half of the sea within reach read 15 m whatever its distance
+    // (31 to 116 m at Nuuk), and the breakers there were the contours of their own noise: loops and crosses in open water
+    // (issue_20261229_190028).
+    int   ring = (met & 0xFF0000u) != 0u ? 2 : (met & 0xFF00u) != 0u ? 1 : 0;
+    uint  hits = (met >> uint(8 * ring)) & 255u, all8 = (met | (met >> 8) | (met >> 16)) & 255u;
+    bool  narrow = ((all8 >> 4) & all8 & 15u) != 0u;                      // land on opposite bearings: no swell gets in
+    float r8 = 150.0 / float(1 << (2 * ring));
+    vec2  toS = vec2(0.0);
+    [[dont_unroll]] for (int i = 0; i < 8; ++i) {
+        if ((hits >> i & 1u) == 0u) continue;
+        float a = 0.7853982 * (float(i) + 0.33 * float(ring));
+        vec2  b = vec2(cos(a), sin(a));
+        float r0 = 0.0, r1 = r8, h0 = hS, h1 = 1e3;
+        // (To 0.6, 2.3 and 5 m; 9 m on the far ring where no breaker can stand: the waves' damping alone reads it.)
+        int   nH = ring > 0 ? 4 : narrow || dot(b, fr) > 0.3 ? 4 : 5;
+        [[dont_unroll]] for (int k = 0; k < nH; ++k) {
             float rm = 0.5 * (r0 + r1), hm = tcHeightAt(jS, dS + rm * b);
-            if (hm > 0.0) { r1 = rm; hN = hm; }
+            if (hm > 0.0) { r1 = rm; h1 = hm; }
             else          { r0 = rm; h0 = hm; }
         }
-        best = min(best, mix(r0, r1, clamp(h0 / min(h0 - hN, -1e-3), 0.0, 1.0)));
+        if (h1 > 999.0) h1 = tcHeightAt(jS, dS + r8 * b);
+        float d = mix(r0, r1, clamp(h0 / min(h0 - h1, -1e-3), 0.0, 1.0));
+        best = min(best, d);
+        d = max(d, 2.0);
+        toS += b / (d * d * d);
     }
-    return best > 1e8 ? 1e9 : (hS > 0.0 ? -best : best);
+    // How squarely the swell runs onto it, and whether land upwind takes it away (four points out to 5 km, the direction wandering
+    // over ~250 m so that a shelter has no straight edge).
+    float open = narrow || best > 100.0 ? 0.0 : smoothstep(0.05, 0.55, -dot(toS, fr) / max(length(toS), 1e-12));
+    if (open > 0.0) {
+        vec3  rel = cloud.terrainAnchorRel.xyz + offS.x * enuX + offS.y * enuY + offS.z * enuZ;
+        float an  = 0.35 * tdNoised(rel / 256.0, ivec3(cloud.terrainAnchorCell.xyz) * 8 + ivec3(577, 91, 233)).x;
+        vec2  fw  = fr * cos(an) + vec2(-fr.y, fr.x) * sin(an);
+        const vec2 kReach[4] = vec2[4](vec2(300.0, 1.0), vec2(800.0, 0.95), vec2(2000.0, 0.8), vec2(5000.0, 0.5));
+        [[dont_unroll]] for (int k = 0; k < 4 && open > 0.0; ++k) {
+            vec2  pf = dS + kReach[k].x * fw;
+            float fdF;
+            int   jF = tcLevelAt(pf, 0.05 * kReach[k].x, fdF);
+            if (jF < kTcLevels && tcHeightAt(jF, pf) > 0.0) open *= 1.0 - kReach[k].y;
+        }
+    }
+    gSurfOpen = open;
+    return best;
 #else
     if (tdExactNear(q)) {
         ivec2 wsz = textureSize(earthSpecTex, 0);
@@ -3362,6 +3409,28 @@ float seaNoise(vec2 p) {
         mix(seaHash(i + vec2(0.0, 1.0)), seaHash(i + vec2(1.0, 1.0)), u.x),
         u.y);
 }
+
+#ifndef SKY_LITE
+// The swell breaking on a shore: d = metres to it, open = gSurfOpen, foot = the pixel along the view (m); the share of foam. Each wave (its number
+// n goes with it) runs in at ~3 m/s, whitens as it nears the shore and in pieces of 30-150 m, other ones for every wave; the sea state says
+// how far out (30-75 m) and how wide. Everything drawn hangs on d, posM and n: no line can stand where the shore is not near.
+float seaBreakers(vec2 posM, float d, float open, float foot, float seaState) {
+    float sw = smoothstep(0.6, 2.6, seaState), W = 30.0 + 46.0 * sw, L = 24.0 + 8.0 * sw;
+    if (open <= 0.0 || d >= 1.25 * W) return 0.0;
+    float p  = (d + 9.0 * seaNoise(posM * 0.013)) / L + pc.waveTime * 0.125, n = floor(p);
+    float r1 = seaHash(vec2(n, 17.0)), r2 = seaHash(vec2(n, 41.0));
+    float u  = (p - n - 0.35 - 0.3 * r1) * L;                              // metres behind the front (seaward)
+    float piece = seaNoise(posM * 0.016 + floor(vec2(r1 * 97.0, r2 * 89.0)))
+                + 0.45 * seaNoise(posM * 0.05 + floor(vec2(r2 * 61.0, r1 * 71.0)));
+    float dW  = d / W, thr = -0.05 - 0.4 * sw + 0.8 * dW * dW + 0.5 * (r2 - 0.5);
+    float on  = smoothstep(thr, thr + 0.35, piece);
+    if (on <= 0.0) return 0.0;
+    float wl  = 1.6 + 2.2 * sw, a = 0.5 * foot;
+    float front = smoothstep(-1.0 - a, 0.3 * a, u) * (1.0 - smoothstep(wl, 2.2 * wl + a, u)) * (1.8 * wl / (1.8 * wl + 0.6 * foot));
+    float trail = 0.4 * smoothstep(0.0, 2.0, u) * exp(-max(u, 0.0) / (4.0 + 5.0 * sw)) * (0.5 + 0.5 * seaNoise(posM * 0.3));
+    return clamp(front + trail, 0.0, 1.0) * on * open * (1.0 - smoothstep(0.75 * W, 1.25 * W, d)) * smoothstep(0.0, 3.0, d);
+}
+#endif
 
 // Review 23: 2-component value noise whose lattice repeats every `period` cells (period divides kSeaCells x the caller's scale,
 // so the field stays periodic) — for the large-scale warp below.
@@ -9386,10 +9455,11 @@ void main() {
                 vec3  sunLitS = sunSpecTint * directSun * max(dot(surfUp, sunDir), 0.0)
                               + skyAmbientTerrain * (0.4 * cloud.terrainErosion.w) * skyAmbGate;
 #endif
-                // Breakers: lines parallel to the shore rolling in, bunched by a slow noise along the coast.
-                float along = seaNoise(posM * 0.02) * 6.0;
-                float wave  = 0.5 + 0.5 * sin(dShore * 0.3 - seaTime * 0.9 + along);
-                float surf  = pow(wave, 8.0) * (1.0 - smoothstep(10.0, 90.0, dShore)) * smoothstep(0.0, 3.0, dShore);
+#ifndef SKY_LITE
+                float surf = footS < 30.0 ? seaBreakers(posM, dShore, gSurfOpen, footS, seaState) : 0.0;
+#else
+                float surf = 0.0;
+#endif
                 surf = max(surf, 1.0 - smoothstep(0.0, 4.0, dShore));                 // the swash
                 surf *= clamp(0.4 + 0.6 * seaState, 0.0, 1.5) * (1.0 - smoothstep(4.0, 30.0, footS));
                 // At night no darker than the water: its light there (a city's on the clouds, the beams') is in the mirrored sky and not in

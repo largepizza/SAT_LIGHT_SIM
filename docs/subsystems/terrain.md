@@ -1383,6 +1383,11 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   bearing (five halvings), never from the two heights at its ends: the sea is a metre deep and the land tens of metres high, so
   half of the sea within reach read 15 m (31-116 m in truth, Nuuk) and the breaker term drew the contours of its own noise, loops
   and crosses in open water. Found by matching the picture against that term: 21 sigma, chance 12 (issue_20261229_190028).
+- **Breakers** (`seaBreakers`) stand only where the swell runs onto the shore (`gSurfOpen`, from `shoreSignedDist`). The drawn wave field has
+  no direction of its own, so the swell comes from the open side of the water map over ~30 km plus the belt's wind (westerlies, trades). None on
+  a lee shore, none with land on opposite bearings within 150 m, less behind land up to 5 km upwind. Each wave has a number that travels
+  in with it at ~3 m/s (until 2026-12-30 the lines ran out to sea) and whitens in its own pieces of 30-150 m; the sea state sets how far
+  out (30-75 m) and how wide. As a plain function of the distance they were closed rings round every island, a contour map.
 - **The wave trace steps to the FIRST crossing** (5 coarse steps, then 6 secant) — the secant alone converged on
   back faces behind crests. **Below-horizon reflections** (a steep facet mirrors the next wave, not the sky) take
   0.2 x the horizon's light (`reflWaterK`). **The sky-reflection march uses u^2 spacing**: 6 uniform samples over
