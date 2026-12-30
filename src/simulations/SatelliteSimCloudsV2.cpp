@@ -4177,7 +4177,7 @@ void SatelliteSim::recordHazeWeather(VkCommandBuffer cmd)
     phoneWxPrevT_ = t;
     const uint64_t h = weatherBakeHash();
     // (paused: the storms of a jump's moment arrive some frames after it)
-    const uint64_t sig = ((uint64_t)stormStats.towers << 40) ^ ((uint64_t)stormStats.shields << 20) ^ (uint64_t)stormStats.cyclones;
+    const uint64_t sig = stormEnvSig();
     if (h == phoneWxHash_ && std::abs(t - phoneWxT_) < std::max(120.0, 8.0 * dt) && !(dt == 0.0 && sig != phoneWxSig_))
         return;
     phoneWxHash_ = h, phoneWxT_ = t, phoneWxSig_ = sig;
@@ -4239,7 +4239,7 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
     // With time held (paused, `wait settle`), nothing comes due: a cube baked on the frame of a jump, before the storm
     // catalog had that moment's storms up, kept a hurricane without its arms until time ran again. Re-bake every face when
     // the storms uploaded change while sim time stands still.
-    const uint64_t sig = ((uint64_t)stormStats.towers << 40) ^ ((uint64_t)stormStats.shields << 20) ^ (uint64_t)stormStats.cyclones;
+    const uint64_t sig = stormEnvSig();
     if (t == cv2WxPrevT && sig != cv2WxStormSig)
         for (double &b : cv2WxBakedT)
             b = -1e30;
@@ -4283,6 +4283,25 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
         phoneWx_.young = late ? 0 : 200;
         for (double &b : cv2WxBakedT)
             b = -1e30;
+    }
+    // THE INDEX CAME LATE (2026-12-30): a bake whose storm index was still being built (stormEnvLate) read the one before, an empty
+    // one after the start: storms without the cloud round them. While the clock runs the next bake follows; paused there was none, and
+    // the first view of a report stood in shreds. So once more when the GPU has the index of this moment, paused or after a jump, and
+    // only then (it is not built again: no second late one). Not for an index of the same storms under 30 s off (every tick at 1x), nor
+    // the plain ticks of a running clock, however fast.
+    bool envAgain = false;
+    if (!rare && stormsStamped && cv2WxEnvWantT > -1e299)
+    {
+        if (frameDt != 0.0 && !cv2WxEnvInvalid)
+            cv2WxEnvWantT = -1e300;
+        else if (stormEnvGpuIs(t, sig))
+        {
+            envAgain = true, cv2WxEnvWantT = -1e300;
+            for (double &f : cv2WxBakedT)
+                f = -1e30;
+        }
+        else if (frameDt == 0.0 && !stormEnvJob.valid() && !stormEnvHoldFrame)
+            startStormEnvJob();   // (the bake fell on the frame that uploaded the late index: none was built for it)
     }
     bool anyInvalid = false;
     for (double b : cv2WxBakedT)
@@ -4520,9 +4539,13 @@ void SatelliteSim::recordWeatherEvolution(VkCommandBuffer cmd)
         cv2WxLastAllSix = false;
         return;
     }
-    if (stormsStamped && (doAllSix || doContRect || slice == 0))
+    if (stormsStamped && (doAllSix || doContRect || slice == 0) && !envAgain)
+    {
         buildStormEnvIndex();   // the storms' cloud field: the towers as they are now, where the cube is read for them
-    if (doAllSix && anyInvalid && !rare && frameDt == 0.0)
+        cv2WxEnvWantT = rare ? -1e300 : t;
+        cv2WxEnvInvalid = anyInvalid, cv2WxEnvCheck = true;
+    }
+    if (doAllSix && anyInvalid && !rare && (envAgain || frameDt == 0.0))
         cv2CloudsChanged();   // (a jump of the clock starts the Sun volume over by itself; a fast warp gets here every frame)
     // Pre-start the async storm envelope job at the top of next frame's recordCompute whenever bakes are running
     // every 1-2 frames (fast time warp, or continuous rect updates at 10x+), avoiding main-thread CPU stalls.

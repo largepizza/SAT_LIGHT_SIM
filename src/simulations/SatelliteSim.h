@@ -8628,6 +8628,13 @@ private:
     static constexpr float kStormEnvJoinWaitMs = 1.0f;   // the most the frame waits for the job at its end
     uint64_t stormEnvLateCount = 0;   // (harness state weather.cube.env_late)
     double stormEnvJobT = -1e300;
+    uint64_t stormEnvSig() const { return ((uint64_t)stormStats.towers << 40) ^ ((uint64_t)stormStats.shields << 20) ^ (uint64_t)stormStats.cyclones; }
+    double stormEnvGpuT = -1e300;      // the sim time of the index the GPU's copy holds ...
+    uint64_t stormEnvJobSig = 0, stormEnvGpuSig = 0; // ... and the storms it was built from (the first frame's catalog has none yet)
+    bool   stormEnvGpuIs(double t, uint64_t sig) const { return std::fabs(t - stormEnvGpuT) <= 30.0 && sig == stormEnvGpuSig; }
+    double cv2WxEnvWantT = -1e300;     // the sim time of the last bake with the storms' stamp that read another index than its own (-1e300: none)
+    bool   cv2WxEnvInvalid = false;    // ... which baked every face anew (a jump, the first view)
+    bool   cv2WxEnvCheck = false;      // such a bake is in this frame: which index it reads is known at the frame's end
     float stormEnvJobMs = 0.0f;     // the last envelope index's own time (harness state weather.cube.env_job_ms)   // the sim time the job in flight was started for
     bool cv2WxLastAllSix = false;
     bool stormsUpdatedEarly = false;   // updateStorms ran at the top of this frame's recordCompute (time warp)
