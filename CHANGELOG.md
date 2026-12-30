@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Storm type** in the Weather settings (Storm objects): Recorded (as before), Towers (storms as groups of growing cumulus towers, no ice
+  shields, about half the cloud time close to a storm line), Simple. The first switch to a type takes up to a minute.
 - **Clouds shade each other at sunrise and sunset**: undersides and flanks behind a storm are dark instead of glowing red, and the sea in their shadow is darker.
   Settings > Clouds: "Low Sun cloud shadows", 0 = as before.
 - **Large storms as towering congestus clouds** (`clouds_v2.storm_model` 2): one body of separate, billowing towers in place of overlapping recordings, at less than half
