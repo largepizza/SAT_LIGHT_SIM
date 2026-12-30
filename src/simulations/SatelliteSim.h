@@ -7934,6 +7934,8 @@ private:
     static constexpr float cv2StvAlongKnot = 4.0f;                      // ... and their knots' distance along the ray, in the level's cells
     float  cv2LowSunHaze = 0.0f, cv2LowSunIce = 0.0f;    // 0 / 1 (clouds_v2.low_sun_haze / low_sun_ice, no UI): the sunlit air / the ice cloud take that whole shadow too
     int    cv2StvHop = 0, cv2StvSinceHop = 1 << 20;   // frames left of level 2's whole bake after a hop; frames since the last one
+    int    cv2StvMeanAge = 1 << 20;   // frames since the clouds changed in place (cv2CloudsChanged): the rays' means start over
+    void   cv2CloudsChanged() { cv2StvMeanAge = 0; ++cv2CdcEpoch; }
     double cv2StvHUsed = 0.0;
     bool   cv2StvOnNow = false;
     double cv2StvPrevJumpS = 0.0;                  // last frame's clock step that the time scale did not run (s): a jump is > 4x it
@@ -8626,6 +8628,13 @@ private:
     static constexpr float kStormEnvJoinWaitMs = 1.0f;   // the most the frame waits for the job at its end
     uint64_t stormEnvLateCount = 0;   // (harness state weather.cube.env_late)
     double stormEnvJobT = -1e300;
+    uint64_t stormEnvSig() const { return ((uint64_t)stormStats.towers << 40) ^ ((uint64_t)stormStats.shields << 20) ^ (uint64_t)stormStats.cyclones; }
+    double stormEnvGpuT = -1e300;      // the sim time of the index the GPU's copy holds ...
+    uint64_t stormEnvJobSig = 0, stormEnvGpuSig = 0; // ... and the storms it was built from (the first frame's catalog has none yet)
+    bool   stormEnvGpuIs(double t, uint64_t sig) const { return std::fabs(t - stormEnvGpuT) <= 30.0 && sig == stormEnvGpuSig; }
+    double cv2WxEnvWantT = -1e300;     // the sim time of the last bake with the storms' stamp that read another index than its own (-1e300: none)
+    bool   cv2WxEnvInvalid = false;    // ... which baked every face anew (a jump, the first view)
+    bool   cv2WxEnvCheck = false;      // such a bake is in this frame: which index it reads is known at the frame's end
     float stormEnvJobMs = 0.0f;     // the last envelope index's own time (harness state weather.cube.env_job_ms)   // the sim time the job in flight was started for
     bool cv2WxLastAllSix = false;
     bool stormsUpdatedEarly = false;   // updateStorms ran at the top of this frame's recordCompute (time warp)

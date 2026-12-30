@@ -1165,6 +1165,7 @@ void SatelliteSim::buildStormEnvIndex()
     else
     {
         const StormEnvDirty d = buildStormEnvIndexWork(false);
+        stormEnvJobT = tNow, stormEnvJobSig = stormEnvSig();
         stormEnvJob = std::async(std::launch::deferred, [d] { return d; });
         finishStormEnvIndex();
     }
@@ -1177,7 +1178,7 @@ void SatelliteSim::startStormEnvJob()
     finishStormEnvIndex();
     if (stormEnvHoldFrame)
         return;
-    stormEnvJobT = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    stormEnvJobT = (double)simDayJ2000 * 86400.0 + simSecInDay, stormEnvJobSig = stormEnvSig();
     stormEnvJob = std::async(std::launch::async, [this] { phone::Working work(phone::Work::Weather); return buildStormEnvIndexWork(true); });
 }
 
@@ -1189,6 +1190,7 @@ void SatelliteSim::finishStormEnvIndex()
     const StormEnvDirty d = stormEnvJob.get();
     if (!stormMapped)
         return;
+    stormEnvGpuT = stormEnvJobT, stormEnvGpuSig = stormEnvJobSig;
     ctx_->mirrorDirty(stormMapped, kStormEnvTowersOffset, 48ull * d.n);
     ctx_->mirrorDirty(stormMapped, kStormEnvTableOffset, 8ull * kStormEnvTableSize);
     ctx_->mirrorDirty(stormMapped, kStormEnvListOffset, 4ull * d.listUsed);
