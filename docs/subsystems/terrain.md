@@ -462,6 +462,13 @@ tiles of 256 px, zoom 14-6, fetched like the elevation (same `SAT_TERRAIN_STREAM
 - **City lights** have a map of their own, "Real streets" below.
 - Land only: the sea and the lakes are the app's. In Planetarium since 2026-12-23 (render-pipeline.md "Planetarium is Low without the clouds");
   not in the environment probes or the mirrors.
+- **Where the mosaic has no picture it is white** (255 in every zoom): a strip of 1-1.5 degrees about 180 E/W through Chukotka (64.8-69 N) and
+  Wrangel Island, and pieces of a column of 1.9 km at 177.21 E (issue_20261230_134324). `giFillHole` gives them a colour before the mips are made:
+  the strip from `assets/textures/imagery_fill.png` (546 x 342, `tools/imagery_tone.py`: the pictures' colour on both sides carried across, times the
+  day map's local contrast, 5 km), blended over ~5 km; the column from the ground east of it, and its tiles of zoom 13 and 14, white all over,
+  are given up (the coarser zoom stands there). By PLACE (`giNoPicture` == the tool's `no_picture`), not by whiteness: Greenland's ice is as white
+  and as flat, and the outline holds in every zoom, so there is no pale rim where a coarse pixel is part hole. The tone map leaves the strip out of
+  its average: before, it darkened ~40 km of good pictures beside it. No other hole on land at zoom 5 but specks (clouds in south-west China, snow).
 - Known limits: the pictures have their own sunlight and shadows (mid-morning) baked in; south-west China and parts of the
   tropics are hazy or cloudy in the 2016 mosaic.
 
