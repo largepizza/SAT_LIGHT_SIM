@@ -3058,7 +3058,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             // Storms through the cumulus field (clouds_v2.storm_unified and its shape) change the field the cells hold.
             {
                 static float stormUKeyUsed = -1.0f;
-                const float stormUKey = (float)stormModelNow() * 1.37f + cv2StormUnifiedScaleM * 3.1f
+                const float stormUKey = (float)(stormModelNow() + (stormIceNow() ? 1u : 0u)) * 1.37f + cv2StormUnifiedScaleM * 3.1f
                                       + cv2StormUnifiedRampM * 17.3f + cv2StormUnifiedLobes * 1013.0f
                                       + stormMoat * 7.7f + stormMoatWidthKm * 51.1f + stormMoatFeather * 97.3f + stormMoatFrequency * 211.9f
                                       + stormTowerHeight * 401.7f + stormFullness * 811.3f + stormOverhang * 1601.9f + stormPuffiness * 3203.3f;
@@ -3753,7 +3753,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         p.oro1 = glm::vec4(std::clamp(cv2OroMoist, 0.0f, 1.0f), dryK, (float)std::fmod(days * 2.1, 6.2832), (float)std::fmod(days * 1.7, 6.2832));
     }
     // Storms through the cumulus field (cv2StormGeom / cv2FieldLow, clouds_v2.glsl).
-    p.stormU = glm::vec4((float)stormModelNow(), std::max(cv2StormUnifiedScaleM, 200.0f),
+    p.stormU = glm::vec4((float)(stormModelNow() + (stormIceNow() ? 1u : 0u)), std::max(cv2StormUnifiedScaleM, 200.0f),
                          std::max(cv2StormUnifiedRampM, 20.0f), std::max(cv2StormUnifiedLobes, 0.0f));
     p.cu3 = glm::vec4(std::clamp(cv2CuTurrets, 0.0f, 2.0f), std::clamp(cv2CuTurretStretch, 0.0f, 0.8f),
                       std::clamp(cv2CuTurretLean, 0.0f, 6.0f), std::clamp(cv2CuTurretSkew, 0.0f, 3.0f));

@@ -5,6 +5,8 @@
     python tools/storm_bake/bake.py pack  <a.stm> <b.stm> ... --out assets/storms/storms.slib       # the library
     python tools/storm_bake/bake.py sides <a.stm> ...                                               # straight sides? (bake and pack ask too)
     python tools/storm_bake/bake.py refit <a.stm> --out <b.stm>                                     # the motion again where clear air was lifted
+    python tools/storm_bake/bake.py age   <storm folder> --out <folder>                             # minutes since each cloud's air last rose (an hour)
+    python tools/storm_bake/bake.py ice   <storm folder> <a.stm> --age <folder> --out <b.stm>       # the softness by that age (a minute); then pack
     python tools/storm_bake/bake.py info  <file.stm | storms.slib>                                  # sizes, life table
     python tools/storm_bake/bake.py check <storm folder> <a.stm | storms.slib --name n>             # every key: clear air that reads as cloud?
     python tools/storm_bake/bake.py synth <storm folder>                                            # a small test storm (no simulator)
@@ -14,7 +16,7 @@ fine voxels), at three levels (full, half, quarter):
   margin  1 byte: the signed distance to the cloud's surface in metres (> 0 inside), clamped, finest near 0 (enc_margin)
   motion  RGBA8 at a quarter of the margin's grid, twice (m/s): how the SHAPE moves until the NEXT key (fitted so that frame k moved
           forward and frame k + 1 moved back agree half way: a turret's cap climbs at half its air's speed), and how the AIR moves
-          (the simulation's; it carries the billows' noise) with the cloud's SOFTNESS (0 crisp billows .. 1 thin, fibrous old ice)
+          (the simulation's; it carries the billows' noise) with the cloud's SOFTNESS (alpha: 0 crisp billows .. 1 thin, fibrous old ice)
   map     four more slices (the same) of the motion texture per level: the column's top and base at this key and at the next
 Frame times, boxes, tops, rain core and vigour are in the JSON header. Coordinates: x downwind, z up from the ground, the storm's own
 (moving) low-level axis at x = y = 0. The app reads all of it as a pure function of the storm's age (SatelliteSimStormVol.cpp).
@@ -937,41 +939,46 @@ def half_way(a):
     return float(np.sqrt(((mA - mB)[on] ** 2).mean())) if on.any() else 0.0
 
 
-def cmd_air(o):
-    """Every key of a storm, baked or in the library, against the simulation: clear air there that reads as cloud, or as near it, here."""
-    S = Storm(o.storm)
-    j, at0 = read(o.stm)
-    at_ = next((n for n, h in enumerate(j["storms"]) if o.name in (None, h["name"])), None)
-    if at_ is None:
-        sys.exit("check: no storm of that name in the file")
-    h = j["storms"][at_]
+def laid_on(ex, d, path, at_, until=None):
+    """Where every key of a storm stands in its simulation: the source frame's number and the storm's axis there (x, y, m), and the last key
+    that is the source's own. The axis moves in a straight line: the line most keys agree on."""
+    S = Storm(d)
+    j, at0 = read(path); h = j["storms"][at_]; fr = h["frames"]
     first = next(i for i in range(S.nt) if kept(fields(S, i)[2], S, S.read("w", i) if S.has("w") else None).any())
-    with open(o.stm, "rb") as f:
+    with open(path, "rb") as f:
         cs = []
-        for q in h["frames"]:
+        for q in fr:
             f.seek(at0 + h["data"][0] + q["blob"][0][0]); cs.append(unsqueeze(f.read(q["blob"][0][1]), (NZ, NX, NX)))
-    fr = h["frames"]
     # (the keys `ending` added hold the last real key's shape, thinning on a box that spreads: laid on that key's frame and box)
-    end = min(S.dt * (S.nt - 1 - first), 60.0 * o.until if o.until else 1e9)
+    end = min(S.dt * (S.nt - 1 - first), 60.0 * until if until else 1e9)
     last = max(k for k, q in enumerate(fr) if q["t"] <= end + 1.0)
     kk = [min(k, last) for k in range(len(fr))]
     ii = [first + int(round(fr[k]["t"] / S.dt)) for k in kk]
+    g = np.array(list(ex.map(on_ground, [(d, i, c, fr[k]["box"]) for i, c, k in zip(ii, cs, kk)])))
+    t = np.array([S.dt * (i - first) for i in ii]); w = np.sqrt(g[:, 2]) * (np.arange(len(fr)) <= last)
+    best = -1.0
+    for p, q in ((p, q) for p in range(len(t)) for q in range(p + 1, len(t)) if t[q] - t[p] > 900.0):
+        v = (g[q, :2] - g[p, :2]) / (t[q] - t[p])
+        n = float((w * (np.hypot(*(g[:, :2] - g[p, :2] - v * (t - t[p])[:, None]).T) < 500.0)).sum())
+        if n > best and np.hypot(*v) < 40.0:
+            best, fit = n, [(v[c], g[p, c] - v[c] * t[p]) for c in (0, 1)]
+    off = np.hypot(g[:, 0] - np.polyval(fit[0], t), g[:, 1] - np.polyval(fit[1], t))
+    fit = [np.polyfit(t, g[:, c], 1, w=w * (off < 600.0) + 1e-9) for c in (0, 1)]
+    off = np.hypot(g[:, 0] - np.polyval(fit[0], t), g[:, 1] - np.polyval(fit[1], t))
+    print(f"{h['name']}: laid on the source within {np.median(off):.0f} m (median; {int((off < 600.0).sum())} of {len(off)} keys agree), track {fit[0][0]:.1f}, {fit[1][0]:.1f} m/s")
+    return h, cs, kk, ii, last, [(float(np.polyval(fit[0], v)), float(np.polyval(fit[1], v))) for v in t]
+
+
+def cmd_air(o):
+    """Every key of a storm, baked or in the library, against the simulation: clear air there that reads as cloud, or as near it, here."""
+    j, _ = read(o.stm)
+    at_ = next((n for n, h in enumerate(j["storms"]) if o.name in (None, h["name"])), None)
+    if at_ is None:
+        sys.exit("check: no storm of that name in the file")
     bad = 0
     with ProcessPoolExecutor(o.jobs) as ex:
-        g = np.array(list(ex.map(on_ground, [(o.storm, i, c, fr[k]["box"]) for i, c, k in zip(ii, cs, kk)])))
-        # (the axis moves in a straight line: the line most keys agree on)
-        t = np.array([S.dt * (i - first) for i in ii]); w = np.sqrt(g[:, 2]) * (np.arange(len(fr)) <= last)
-        best = -1.0
-        for p, q in ((p, q) for p in range(len(t)) for q in range(p + 1, len(t)) if t[q] - t[p] > 900.0):
-            v = (g[q, :2] - g[p, :2]) / (t[q] - t[p])
-            n = float((w * (np.hypot(*(g[:, :2] - g[p, :2] - v * (t - t[p])[:, None]).T) < 500.0)).sum())
-            if n > best and np.hypot(*v) < 40.0:
-                best, fit = n, [(v[c], g[p, c] - v[c] * t[p]) for c in (0, 1)]
-        off = np.hypot(g[:, 0] - np.polyval(fit[0], t), g[:, 1] - np.polyval(fit[1], t))
-        fit = [np.polyfit(t, g[:, c], 1, w=w * (off < 600.0) + 1e-9) for c in (0, 1)]
-        off = np.hypot(g[:, 0] - np.polyval(fit[0], t), g[:, 1] - np.polyval(fit[1], t))
-        print(f"{h['name']}: laid on the source within {np.median(off):.0f} m (median; {int((off < 600.0).sum())} of {len(off)} keys agree), track {fit[0][0]:.1f}, {fit[1][0]:.1f} m/s")
-        orgs = [(float(np.polyval(fit[0], v)), float(np.polyval(fit[1], v))) for v in t]
+        h, cs, kk, ii, last, orgs = laid_on(ex, o.storm, o.stm, at_, o.until)
+        fr = h["frames"]
         for q, a in zip(fr, ex.map(air_key, [(o.storm, i, c, fr[k]["box"], org) for i, c, k, org in zip(ii, cs, kk, orgs)])):
             ng = a[1] > 0.002 or a[2] > 0.002
             bad += ng
@@ -984,6 +991,77 @@ def cmd_air(o):
           + ", ".join(f"{e[k]:.0f} at {fr[k]['t'] / 60:.0f} min" for k in np.argsort(e)[:-4:-1]) + (f"; {len(torn)} TORN (over 300 m)" if torn else ""))
     if bad or torn:
         sys.exit(1)
+
+
+UP = 4.0                            # m/s: air that rises faster makes turrets
+
+
+def cmd_age(o):
+    """Minutes since the air of each cloudy cell last rose faster than UP, one file a source frame: carried by the simulation's own wind,
+    weighted by the cloud's water. The air's place a quarter of a step back at a time; new cloud begins at 0. An hour for 156 frames."""
+    S = Storm(o.storm); os.makedirs(o.out, exist_ok=True)
+    mv = S.j.get("move", [0, 0]); ns = 4; h = S.dt / ns
+    K = np.stack(np.meshgrid(np.arange(S.nz), np.arange(S.ny), np.arange(S.nx), indexing="ij")).astype(np.float32)
+    M = A = pv = None
+    for i in range(S.nt):
+        q = np.minimum(SIG_W * S.read("qc", i) + SIG_I * S.read("qi", i), 0.02); w = S.read("w", i)
+        v = np.stack([w / S.dz, (S.read("v", i) - mv[1]) / S.dx, (S.read("u", i) - mv[0]) / S.dx]).astype(np.float32)
+        if M is None:
+            A = np.zeros_like(q)
+        else:
+            for s in range(ns):
+                f = (s + 0.5) / ns; P = K - (pv * (1 - f) + v * f) * h
+                m = nd.map_coordinates(M, P, order=1, mode="nearest")
+                A = nd.map_coordinates(M * A, P, order=1, mode="nearest") / np.maximum(m, 1e-9)
+                A = np.where(m > 1e-7, A + h / 60.0, 0.0); M = m
+        pv = v; M = q; A = np.where(w > UP, 0.0, A) * (q > 1e-5)
+        a = np.clip(A, 0, 250)
+        if (q > THR / 2).any():     # (clear air holds the nearest cloud's, so that nothing fades at the surface)
+            a = a[tuple(nd.distance_transform_edt(q <= THR / 2, return_distances=False, return_indices=True))]
+        np.save(os.path.join(o.out, f"a{i:04d}.npy"), np.rint(a).astype(np.uint8))
+
+
+ICE_AGE = (5.0, 20.0)               # minutes: outflow ice keeps its billows until the first and has lost them by the second (photo series: 10 to 15)
+ICE_FAR = 1.0                       # minutes of age a kilometre from the nearest updraught counts for
+
+
+def ice_key(a):
+    """One key's softness by the ice's age, its three motion blobs pressed again."""
+    d, ages, i, late, box, org, b = a
+    S = Storm(d)
+    g = nd.gaussian_filter(np.load(os.path.join(ages, f"a{i:04d}.npy")).astype(np.float32), 0.7) + late
+    up = (S.read("w", i)[int(2000.0 / S.dz):] > UP).any(0)
+    far = nd.distance_transform_edt(~up, sampling=S.dx).astype(np.float32) / 1000.0 if up.any() else np.full(up.shape, 30.0, np.float32)
+    g += ICE_FAR * np.minimum(far, 30.0)[None]
+    z, y, x = axes(box, NQ, MQ)
+    f = np.clip((sample(g, z, y + org[1], x + org[0], ((0.0, S.dz), (0.0, S.dx), (0.0, S.dx))) - ICE_AGE[0]) / (ICE_AGE[1] - ICE_AGE[0]), 0.0, 1.0)
+    v = unsqueeze(b, (MZ, NQ, NQ, 4)).copy(); nz = 2 * MQ
+    v[MQ:nz, ..., 3] = np.rint(v[MQ:nz, ..., 3] * (f * f * (3.0 - 2.0 * f)))
+    out = []
+    for l in range(3):
+        out.append(squeeze(v))
+        if l < 2:
+            v, nz = half_motion(v, nz), nz // 2
+    return out
+
+
+def cmd_ice(o):
+    """Young ice stays crisp: a baked storm's softness (the air's slices' alpha: thin ice in air at rest) x how long ago that air last rose."""
+    j, at0 = read(o.src); h = j["storms"][0]
+    with ProcessPoolExecutor(o.jobs) as ex:
+        _, _, kk, ii, last, orgs = laid_on(ex, o.storm, o.src, 0, o.until)
+        with open(o.src, "rb") as f:
+            f.seek(at0 + h["data"][0]); d = f.read(h["data"][1])
+        fr = h["frames"]
+        jobs = [(o.storm, o.age, i, (q["t"] - fr[k]["t"]) / 60.0, fr[k]["box"], org, d[q["blob"][1][0]:sum(q["blob"][1])]) for q, i, k, org in zip(fr, ii, kk, orgs)]
+        out = bytearray()
+        for q, v in zip(fr, ex.map(ice_key, jobs)):
+            for l in range(3):
+                for n, b in ((2 * l, d[q["blob"][2 * l][0]:sum(q["blob"][2 * l])]), (2 * l + 1, v[l])):
+                    q["blob"][n] = [len(out), len(b)]; out += b
+    h["ice"] = [*ICE_AGE, ICE_FAR]
+    write(o.out, [h], [bytes(out)])
+    print(f"{h['name']}: softness by age in {len(fr)} keys, {len(d) / 1e6:.1f} -> {len(out) / 1e6:.1f} MB")
 
 
 def cmd_check(o):
@@ -1076,6 +1154,9 @@ def main():
     p.add_argument("--jobs", type=int, default=5)
     p.add_argument("--org", type=float, nargs=2, help="instead: the error of playback between keys; the storm's axis in the source (m), as bake --still printed it"); p.set_defaults(f=cmd_check)
     p = sp.add_parser("refit"); p.add_argument("src"); p.add_argument("--out", required=True); p.add_argument("--jobs", type=int, default=5); p.set_defaults(f=cmd_refit)
+    p = sp.add_parser("age"); p.add_argument("storm"); p.add_argument("--out", required=True); p.set_defaults(f=cmd_age)
+    p = sp.add_parser("ice"); p.add_argument("storm"); p.add_argument("src"); p.add_argument("--age", required=True); p.add_argument("--out", required=True)
+    p.add_argument("--until", type=float, help="as for check"); p.add_argument("--jobs", type=int, default=5); p.set_defaults(f=cmd_ice)
     p = sp.add_parser("synth"); p.add_argument("storm"); p.set_defaults(f=cmd_synth)
     o = ap.parse_args()
     o.f(o)

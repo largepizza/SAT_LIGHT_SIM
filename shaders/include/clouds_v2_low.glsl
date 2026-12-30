@@ -936,6 +936,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         sg.sig  = mix(sg.sig, exp(-2.4 * k.thin * k.thin), vol);
         sg.cap *= 1.0 - vol;
         lobeV = k.lobe; detV = k.det; thinV = k.thin * vol;
+        if (CV2_STORM_ICE) { sg.sig *= mix(1.0, k.fade, vol); sg.m = mix(sg.m, min(sg.m + k.rim, k.cut), vol); }   // (the anvil's sheet: cv2VolSkinAt)
     }
 #else
     const float vol = 0.0;
