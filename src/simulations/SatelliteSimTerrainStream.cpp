@@ -22,6 +22,7 @@
 
 #if SAT_TERRAIN_STREAM
 
+namespace launchsim { double shoreDistNearCpu(double latDeg, double lonDeg); double shoreCoveM(const glm::dvec3 &u); }   // (SatelliteSimLaunches.cpp)
 extern "C" void web_tile_request(int kind, int id, int z, int x, int y);   // kind 0 elevation, 1 ground colour, 2 streets (SatelliteSimGroundImagery.cpp)
 extern "C" int web_tile_id();                       // the oldest arrival's id, -1 = none
 extern "C" int web_tile_size();                     // its size, 0 = it failed
@@ -166,28 +167,40 @@ const SatelliteSim::TsSlot *SatelliteSim::tsHeld(int k, int x, int y) const
     return s.ready && s.x == x && s.y == y ? &s : nullptr;
 }
 
-// The tiles' height at a point (bilinear), from the finest zoom held there; false = none. North of 59.5 N a fine height
-// that zoom 10 cannot hold is zoom 10's (terrain_stream.glsl tsSample: ArcticDEM over water).
+// The tiles' height at a point, from the finest zoom held there, as terrain_stream.glsl's tsSample has it for the clipmap; false =
+// none. North of 59.5 N a fine height that zoom 10 cannot hold is zoom 10's (ArcticDEM over water), and so is a lake's.
 bool SatelliteSim::terrainStreamHeightM(double latDeg, double lonDeg, float &out) const
 {
     if (!terrainStreamActive() || std::abs(latDeg) > 85.0)
         return false;
-    int zoom = 0;
-    float lo = 0.0f, hi = 0.0f, h10 = 0.0f, lo10 = 0.0f, hi10 = 0.0f;
-    if (!tsHeightFrom(0, latDeg, lonDeg, out, zoom, lo, hi))
+    TsGround g, r;
+    if (!tsHeightFrom(0, latDeg, lonDeg, g))
         return false;
+    out = g.h;
     constexpr int kRef = 3; // zoom 10 (kTsRefK)
-    if (latDeg < 59.5 || zoom >= kRef || !tsHeightFrom(kRef, latDeg, lonDeg, h10, zoom, lo10, hi10) || zoom != kRef)
+    if (g.k >= kRef || !tsHeightFrom(kRef, latDeg, lonDeg, r) || r.k != kRef)
         return true;
-    const double lonW = std::remainder(lonDeg, 360.0);
-    if (!(lonW < -130.0) && hi10 >= 1.5f)
-        return true;
-    const float lim = (hi10 < 1.5f ? 2.0f : 10.0f) + 0.5f * (hi10 - lo10);
-    out = glm::mix(out, h10, glm::smoothstep(lim, 2.0f * lim, std::max(out - hi10, lo10 - out)));
+    // (No level byte here, it is 32 MB: the open sea passes for a lake, where zoom 10 is the ground as well.)
+    const float seaM = (float)launchsim::shoreDistNearCpu(latDeg, lonDeg);
+    float shoreM = seaM;
+    if (std::abs(seaM) < 1120.0f && terrainDetailStrength > 0.0f)
+    {
+        const double la = glm::radians(latDeg), lo = glm::radians(lonDeg);
+        shoreM += (float)launchsim::shoreCoveM({std::cos(la) * std::cos(lo), std::cos(la) * std::sin(lo), std::sin(la)});
+    }
+    float share = glm::smoothstep(-300.0f, 0.0f, shoreM) * (1.0f - glm::smoothstep(0.0225f, 0.03f, r.slope));
+    if (latDeg >= 59.5)
+    {
+        const bool alaska = std::remainder(lonDeg, 360.0) < -130.0;
+        const float judge = alaska ? 1.0f : r.hi < 1.5f ? glm::smoothstep(0.0f, 500.0f, seaM) : 0.0f;
+        const float lim = (r.hi < 1.5f ? 2.0f : 10.0f) + 0.5f * (r.hi - r.lo);
+        share = std::max(share, judge * glm::smoothstep(lim, 2.0f * lim, std::max(g.h - r.hi, r.lo - g.h)));
+    }
+    out = glm::mix(g.h, r.h, share);
     return true;
 }
-// The same from zoom index k0 on as the tiles have it; zoom = the index read, lo / hi = its four pixels' range.
-bool SatelliteSim::tsHeightFrom(int k0, double latDeg, double lonDeg, float &out, int &zoom, float &lo, float &hi) const
+// The same from zoom index k0 on as the tiles have it (tsCubic: the B-spline of 16 pixels).
+bool SatelliteSim::tsHeightFrom(int k0, double latDeg, double lonDeg, TsGround &out) const
 {
     const double lon = glm::radians(lonDeg) + glm::pi<double>(), psi = std::asinh(std::tan(glm::radians(latDeg)));
     for (int k = k0; k < kTsZooms; ++k)
@@ -199,24 +212,37 @@ bool SatelliteSim::tsHeightFrom(int k0, double latDeg, double lonDeg, float &out
         const double mid = ((double)tsWinX[k] + 0.5 * kTsTiles) * kTile;
         X -= std::round((X - mid) / n) * n;
         const int x = (int)std::floor(X), y = (int)std::floor(Y);
-        const float fx = (float)(X - x), fy = (float)(Y - y);
-        float v[4];
+        float wx[4], wy[4], dx[4], dy[4];
+        const auto weights = [](float f, float *w, float *d) {
+            const float o = 1.0f - f, f2 = f * f, f3 = f2 * f;
+            w[0] = o * o * o / 6.0f, w[1] = (3.0f * f3 - 6.0f * f2 + 4.0f) / 6.0f, w[2] = (-3.0f * f3 + 3.0f * f2 + 3.0f * f + 1.0f) / 6.0f, w[3] = f3 / 6.0f;
+            d[0] = -0.5f * o * o, d[1] = 1.5f * f2 - 2.0f * f, d[2] = -1.5f * f2 + f + 0.5f, d[3] = 0.5f * f2;
+        };
+        weights((float)(X - x), wx, dx);
+        weights((float)(Y - y), wy, dy);
+        TsGround g;
+        g.lo = 1e9f, g.hi = -1e9f;
+        g.k = k;
+        float gx = 0.0f, gy = 0.0f;
         bool ok = true;
-        for (int i = 0; i < 4 && ok; ++i)
+        for (int i = 0; i < 16 && ok; ++i)
         {
-            const int px = x + (i & 1), py = y + (i >> 1);
+            const int px = x - 1 + (i & 3), py = y - 1 + (i >> 2);
             const int tx = (int)std::floor((double)px / kTile), ty = (int)std::floor((double)py / kTile);
             const TsSlot *s = tsHeld(k, tx, ty);
             ok = s != nullptr;
-            if (ok)
-                v[i] = s->h[(size_t)(py - ty * kTile) * kTile + (size_t)(px - tx * kTile)] * kTsCpuM - 500.0f;
+            if (!ok)
+                break;
+            const float v = s->h[(size_t)(py - ty * kTile) * kTile + (size_t)(px - tx * kTile)] * kTsCpuM - 500.0f;
+            g.h += v * wx[i & 3] * wy[i >> 2];
+            gx += v * dx[i & 3] * wy[i >> 2];
+            gy += v * wx[i & 3] * dy[i >> 2];
+            g.lo = std::min(g.lo, v), g.hi = std::max(g.hi, v);
         }
         if (!ok)
             continue;
-        out = (v[0] * (1.0f - fx) + v[1] * fx) * (1.0f - fy) + (v[2] * (1.0f - fx) + v[3] * fx) * fy;
-        zoom = k;
-        lo = std::min({v[0], v[1], v[2], v[3]});
-        hi = std::max({v[0], v[1], v[2], v[3]});
+        g.slope = std::sqrt(gx * gx + gy * gy) * (float)(K / (6371000.0 * std::max(std::cos(glm::radians(latDeg)), 0.02)));
+        out = g;
         return true;
     }
     return false;

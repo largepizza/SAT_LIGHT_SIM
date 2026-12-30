@@ -9203,7 +9203,8 @@ private:
     void keepEyeOverGround(float was, float now);
     bool tsGroundNew_ = false; // the ground was brought in and no tile is under the eye yet: its height is over the global map's
     bool terrainStreamHeightM(double latDeg, double lonDeg, float &out) const;
-    bool tsHeightFrom(int k0, double latDeg, double lonDeg, float &out, int &zoom, float &lo, float &hi) const;
+    struct TsGround { float h = 0.0f, slope = 0.0f, lo = 0.0f, hi = 0.0f; int k = 0; };   // (slope m/m, lo / hi: its 16 pixels' range, k: the zoom index read)
+    bool tsHeightFrom(int k0, double latDeg, double lonDeg, TsGround &out) const;
     // A tile server that does not answer (docs/subsystems/terrain.md "When a tile fails"): what fails together counts once, then one
     // request asks whether it is back, after 3 s, 6, 12, ... 60, or what Retry-After says. Times in seconds of glfwGetTime.
     struct TilePatience
