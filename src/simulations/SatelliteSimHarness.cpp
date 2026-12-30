@@ -6699,6 +6699,12 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
             r["map"] = stormMapPicture((int)c.num("level", 2.0));
             return Status::Done;
         }
+        // `storms lone [km=2000]`: the recorded cells of the mixed storms (storm_model 3), and how many pairs that near each other look alike.
+        if (lower(pos(0)) == "lone")
+        {
+            r["lone"] = stormLoneJson(c.num("km", 2000.0));
+            return Status::Done;
+        }
         // A storm's centre now (map frame -> Earth-fixed), as a row like stormNearestJson's (for `go storm=`, `list`).
         auto stormRow = [&](const wx::Storm &S) -> json {
             const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;

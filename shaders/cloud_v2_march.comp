@@ -110,6 +110,21 @@ layout(set = 0, binding = 30) uniform sampler3D bvLightTex;   // the beam light 
 #define CV2_RAY_BINDING 34
 #include "cv2_rays.glsl"
 #endif
+// A kept sample's storm share, 7 bits: of the mixed storms (storm_model 3) 4 of it and 3 of gCv2CgK, whose the cloud (or the rain) is.
+float cv2StormPack()
+{
+    return CV2_STORM_X ? (floor(clamp(gCv2StormShare, 0.0, 1.0) * 15.0 + 0.5) * 8.0 + floor(clamp(gCv2CgK, 0.0, 1.0) * 7.0 + 0.5)) * (1.0 / 127.0) : gCv2StormShare;
+}
+float cv2StormUnpack(float x, out float cgQ)
+{
+    cgQ = CV2_STORM_C ? 1.0 : 0.0;
+    if (CV2_STORM_X) {
+        float n = floor(x * 127.0 + 0.5), s = floor(n * 0.125);
+        cgQ = (n - 8.0 * s) * (1.0 / 7.0);
+        x   = s * (1.0 / 15.0);
+    }
+    return x;
+}
 // A high sheet's light from below (the ground bounce, 2026-10-24): the share of the UNSHADOWED Sun it takes, and the
 // albedo below it (cloud tops), from ~4 to 9 km up. (Macros: a variant is compiled with -D to A/B them.)
 #ifndef CV2_BOUNCE_OPEN
@@ -1816,7 +1831,7 @@ void main()
                     uint si4 = cur * 4u + (poolOut ? (iceS ? 2u : 3u) : nS & 3u);
                     uint lit = litS ? cv2LitAlloc(si4, eRay, deepS || (rainS && cv2.stvH.z > 0.5)) : kCv2None;
                     lFull = lFull || (lit != kCv2None && !faintS && !rainS && !deepS);
-                    cv2SmpWrite(rOSmp + si4 * kCv2SmpW, f, t, T / tE, w, covB, hV, tS, lit, deepS, gCv2StormShare);
+                    cv2SmpWrite(rOSmp + si4 * kCv2SmpW, f, t, T / tE, w, covB, hV, tS, lit, deepS, cv2StormPack());
                     if (!poolOut) ++nS;
                 }
                 if (tIce < 0.0 && f.thin > 0.0) tIce = t;
@@ -1980,7 +1995,7 @@ void main()
         [[dont_unroll]] for (uint sk = 0u; sk < nS; ++sk) {
             if (sk > 0u && (sk & 3u) == 0u) cur = rData[rONext + cur];
             CV2Smp s = cv2SmpRead(rOSmp + (cur * 4u + (sk & 3u)) * kCv2SmpW);
-            float t = s.t, T = s.Tr, covB = s.cov, wS = s.w, hVs = s.hV, stS = s.storm;   // (as below)
+            float t = s.t, T = s.Tr, covB = s.cov, wS = s.w, hVs = s.hV, cgQ, stS = cv2StormUnpack(s.storm, cgQ), stC = stS * cgQ;   // (as below; cgQ, stC: the congestus storms' share)
             CV2Field f = s.f;
             float thruS = cv2.grain.w * (1.0 - smoothstep(kSkyThruPix.x, kSkyThruPix.y, t * pixAng * cv2.motion.w));
             // (A new cloud, the transmittance within it starts again: it is seen through the ones passed, scattered and straight.)
@@ -2004,7 +2019,7 @@ void main()
             CV2Field f = bF[bj];
             float covB = bCov[bj], wS = bW[bj], hVs = bH[bj], bNs = wS, wA = wS;
             const float thruS = 0.0;   // (the sky's light through a cloud needs the whole ray first: the staged march's)
-            const float faceOut = 0.0, stS = 0.0;
+            const float faceOut = 0.0, stS = 0.0, stC = 0.0, cgQ = 1.0;
             float mOcc = kFaceOccFar, tOcc = -1e9;
 #endif
             vec3  rel = dir * t;
@@ -2309,9 +2324,9 @@ void main()
             // from the sky-lit tops by a hard line (worst near sunset, when the key light is gone from
             // the bases and the twilight boost lifts only the tops).
             float ambVis = 1.0, ambLow = 0.0, ambHue = 1.0, tauUp = 0.0;
-            float cgBase = 0.0, wallK = CV2_STORM_C ? mix(1.0, smoothstep(kCgWall.x, kCgWall.y, f.hf * max(f.topH - p.h, 0.0) / max(1.0 - f.hf, 0.05)), stS) : 1.0;
+            float cgBase = 0.0, wallK = CV2_STORM_M ? mix(1.0, smoothstep(kCgWall.x, kCgWall.y, f.hf * max(f.topH - p.h, 0.0) / max(1.0 - f.hf, 0.05)), stC) : 1.0;
             if (!thin) {
-                tauUp = max(sigUp * 250.0, 0.6 * (CV2_STORM_C ? max(f.sigma, kCgColSig * stS) : f.sigma) * max(f.topH - p.h, 0.0));
+                tauUp = max(sigUp * 250.0, 0.6 * (CV2_STORM_M ? max(f.sigma, kCgColSig * stC) : f.sigma) * max(f.topH - p.h, 0.0));
                 // Sky light that has diffused down through thick cloud arrives mixed with everything else that
                 // entered the cloud (the Sun on its top and sides, which this term does not carry): white, not the
                 // zenith's blue. Its hue is kept by the share that got through unscattered-ish (the diffuse
@@ -2331,8 +2346,8 @@ void main()
                 // ambient (the lobe occlusion) drew sky-coloured blobs on it (user record 41).
                 float lowK = 0.3;
 #if CV2_STAGE == 3
-                if (CV2_STORM_C) {
-                    cgBase = stS * (1.0 - wallK) * smoothstep(0.1, 0.35, dot(up, sunDir)) * cv2.gnd.x;
+                if (CV2_STORM_M) {
+                    cgBase = stC * (1.0 - wallK) * smoothstep(0.1, 0.35, dot(up, sunDir)) * cv2.gnd.x;
                     if (cgBase > 0.0) {
                         if (abs(t - cgT) > 600.0) {
                             vec3 pC = vec3(rel.xy, rel.z + R_EARTH + eyeH);
@@ -2407,8 +2422,8 @@ void main()
                     if (tauD > 0.01) {
                         float tdD = 1.0 / (1.0 + 0.11 * tauD), muK = max(dot(up, sunDir), 0.0);
                         float dnK = max(min((0.5 + 0.75 * muK) * tdD, 1.0) - exp(-tauD / max(muK, 0.05)), 0.0);
-                        if (CV2_STORM_C)
-                            dnK = mix(dnK, (0.5 + 0.75 * muK) * min(tdD, kCgDeckT) * min((1.0 - tdD) / (1.0 - kCgDeckT), 1.0), max(stS, min(4.0 * f.rain, 1.0)));
+                        if (CV2_STORM_M)
+                            dnK = mix(dnK, (0.5 + 0.75 * muK) * min(tdD, kCgDeckT) * min((1.0 - tdD) / (1.0 - kCgDeckT), 1.0), max(stC, min(4.0 * f.rain, 1.0) * cgQ));
                         vec3  sDn = 2.0 * muK * dnK * sunCol;
                         // A solar eclipse: the Moon's shadow on that sunlight too (2026-11-25, the release sweep's eclipse cell:
                         // under a rain overcast at totality this term, the only sunlit one left ungated, lit the deck like
@@ -2558,7 +2573,7 @@ void main()
             }
             ambS += bounceS;
 #if CV2_STAGE == 3
-            if (CV2_STORM_C && cgBase > 0.0) {
+            if (CV2_STORM_M && cgBase > 0.0) {
                 float muC = max(dot(up, sunDir), 0.0), hC = f.hf * max(f.topH - p.h, 0.0) / max(1.0 - f.hf, 0.05);
                 ambS += sunCol * (sunVis * cv2.look2.y * cgBase * kCgSunK * muC * (0.5 + 0.75 * muC) / (1.0 + 0.11 * tauUp));
                 ambS *= mix(1.0, mix(kCgFold.x, kCgFold.y, smoothstep(0.0, kCgFold.z, hC)), cgBase * (1.0 - f.rain));

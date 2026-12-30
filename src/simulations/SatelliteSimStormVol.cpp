@@ -193,21 +193,32 @@ struct SatelliteSim::StormVol
 bool SatelliteSim::stormVolReady() const { return stormVol_ && stormVol_->live; }
 
 // What the cloud shaders draw storms with (specialization constant 4, cv2.stormU.x): 0 the old density functions, 1 the
-// margin of towers and shields, 2 the recorded storms, 3 the congestus storms' map (storm_model 2).
+// margin of towers and shields, 2 the recorded storms, 3 the congestus storms' map (storm_model 2), 4 both
+// (storm_model 3).
 // (Lite and a phone draw their storms from the towers themselves, phone_storms.glsl; the pipelines keep the desktop's choice.)
 bool SatelliteSim::stormCellsOn() const { return stormModelNow() >= 2u && stormVolReady(); }
-uint32_t SatelliteSim::stormModelNow() const { return std::min(stormSpecWanted(), phoneSet() ? 1u : 3u); }
+uint32_t SatelliteSim::stormModelNow() const { return std::min(stormSpecWanted(), phoneSet() ? 1u : 4u); }
+bool SatelliteSim::stormRecsOn() const { const uint32_t m = stormModelNow(); return m == 2u || m == 4u; }
+bool SatelliteSim::stormMapOn() const { return stormModelNow() >= 3u; }
+bool SatelliteSim::stormMixOn() const { return stormModelNow() == 4u; }
+float SatelliteSim::stormModelU() const
+{
+    const uint32_t m = stormModelNow();
+    return (float)(m >= 3u ? m + 1u : m) + (stormIceNow() ? 1.0f : 0.0f);
+}
 // The cloud pipelines' specialization constant 4: the storm model, + 8 with the folds of a storm's shaded flank, + 16 with the
 // recorded storms' old ice as a sheet (the other shaders: cv2.stormU.x 3 instead of 2).
-bool SatelliteSim::stormIceNow() const { return cv2StormIce > 0.5f && stormModelNow() == 2u; }
+bool SatelliteSim::stormIceNow() const { return cv2StormIce > 0.5f && stormRecsOn(); }
 uint32_t SatelliteSim::cloudSpecWanted() const
 {
-    return stormSpecWanted() | (cv2StormFlankFolds > 0.5f ? 8u : 0u) | (cv2StormIce > 0.5f && stormSpecWanted() == 2u ? 16u : 0u);
+    const uint32_t m = stormSpecWanted();
+    return m | (cv2StormFlankFolds > 0.5f ? 8u : 0u) | (cv2StormIce > 0.5f && (m == 2u || m == 4u) ? 16u : 0u);
 }
 uint32_t SatelliteSim::stormSpecWanted() const
 {
     if (cv2StormUnified <= 0.5f) return 0u;
-    if (stormModel > 1.5f && stormObjects && stormMapReady()) return 3u;
+    // (Mixed without the recordings: the congestus storms alone; without the map: the recorded storms alone.)
+    if (stormModel > 1.5f && stormObjects && stormMapReady()) return stormModel > 2.5f && stormVolReady() ? 4u : 3u;
     return stormModel > 0.5f && stormObjects && stormVolReady() ? 2u : 1u;
 }
 // The storms' own cumulus and trunk (km): the sliders were set for the old towers ("Tower radius" 20 km, a 12-km cumulus shelf
@@ -419,7 +430,8 @@ void SatelliteSim::destroyStormVol(VkDevice dev)
 
 VkDescriptorImageInfo SatelliteSim::stormVolInfo(int which) const
 {
-    if (stormSpecWanted() == 3u) return stormMapInfo(which);
+    if (which >= 2 && stormMapReady()) return stormMapInfo(which - 2);   // (2, 3: the congestus storms' map; without it anything readable)
+    which &= 1;
     const StormVol &V = *stormVol_;
     return {V.samp, which == 0 ? V.viewM : V.viewV, VK_IMAGE_LAYOUT_GENERAL};
 }
@@ -530,7 +542,8 @@ void SatelliteSim::stormCellRules(wx::CellRules &r) const
     const double h = std::max((double)std::max(obsTerrainH, obsHeightOffset), 0.0);
     const double hz = kRe * (std::acos(kRe / (kRe + h)) + std::acos(kRe / (kRe + 20000.0)));
     r.farM = hz + 150e3;
-    if (stormModelNow() == 3u) r.nearM = r.farM = 1e9;   // (the congestus storms' map: the same cells wherever the eye is)
+    r.mix = stormMixOn();
+    if (stormMapOn()) r.nearM = r.farM = 1e9;   // (the congestus storms' map: the same cells wherever the eye is)
 }
 
 // How far from its axis a cell changes anything, recorded metres: its cloud, the cumulus that lead up to its trunk (cv2VolWalk's prox)
@@ -631,7 +644,7 @@ void SatelliteSim::stormVolCells()
     if (!stormMapped) return;
     auto *dst = reinterpret_cast<GpuStormCell *>(static_cast<char *>(stormMapped) + kStormCellsOffset);
     const uint32_t nT = (uint32_t)std::min<size_t>(stormGpuTowers.size(), kStormMaxTowers);
-    if (stormModelNow() != 2u) return;
+    if (!stormRecsOn()) return;
     FPROF_SCOPE("stormVolCells");
     StormVol &V = *stormVol_;
     V.want.clear();
@@ -655,7 +668,8 @@ void SatelliteSim::stormVolCells()
     {
         GpuStormCell g{};
         const wx::Tower &T = stormTowers[i];
-        if (T.rec >= 0 && T.rec < (int)V.recs.size())
+        if (T.rec < 0) { if (stormMixOn()) stormMapCell(T, g); }   // (mixed storms: one of the map's)
+        else if (T.rec < (int)V.recs.size())
         {
             const StormVol::Rec &R = V.recs[T.rec];
             size_t k = 0;
@@ -773,7 +787,7 @@ void SatelliteSim::stormVolCells()
 // Holds the frame until every volume it wants is there (an export's frame, HQ photos): cells, copy, cells again.
 void SatelliteSim::stormVolWait(VulkanContext &ctx)
 {
-    if (stormModelNow() != 2u) return;
+    if (!stormRecsOn()) return;
     StormVol &V = *stormVol_;
     for (int i = 0; i < 40 && (V.missing > 0 || V.quarters < V.frames.size()); ++i)
     {
@@ -822,7 +836,40 @@ nlohmann::json SatelliteSim::stormVolJson() const
         const double az = std::atan2(glm::dot(glm::dvec3(T.dir), ea), glm::dot(glm::dvec3(T.dir), no)) * 57.29578;
         j["near"].push_back({{"storm", std::to_string(T.stormId)}, {"kind", (int)T.kind}, {"km", std::round(nr[i].first * 10.0) / 10.0},
                              {"az", std::round(az < 0 ? az + 360 : az)}, {"rec", T.rec}, {"min", std::round(T.recT / 6.0f) / 10.0f},
-                             {"age_min", std::round(T.age / 6.0f) / 10.0f}, {"strength", std::round(T.strength * 100.0f) / 100.0f}});
+                             {"age_min", std::round(T.age / 6.0f) / 10.0f}, {"lone", T.lone}, {"strength", std::round(T.strength * 100.0f) / 100.0f}});
     }
+    return j;
+}
+
+// The mixed storms' recorded cells, all of them (harness `storms lone`): where, which recording at which moment, how turned; and how many pairs within
+// `km` of each other show the same one within ten minutes, mirrored alike and turned alike to 15 degrees.
+nlohmann::json SatelliteSim::stormLoneJson(double km) const
+{
+    nlohmann::json j;
+    const double ph = cloudDriftPhase();
+    struct C { const wx::Tower *T; double turn; };
+    std::vector<C> c;
+    for (const wx::Tower &T : stormTowers)
+    {
+        if (T.rec < 0 || T.kind == wx::StormKind::Tropical) continue;
+        const glm::dvec3 d = glm::normalize(T.dir), e = glm::normalize(glm::cross(glm::dvec3(0, 0, 1), d)), sh(T.shear);
+        c.push_back({&T, std::atan2(glm::dot(sh, glm::cross(d, e)), glm::dot(sh, e)) * 57.29578});
+        const glm::dvec3 de(d.x * std::cos(ph) + d.y * std::sin(ph), -d.x * std::sin(ph) + d.y * std::cos(ph), d.z);
+        const auto r1 = [](double x) { return std::round(x * 100.0) / 100.0; };
+        j["cells"].push_back({{"lat", r1(std::asin(de.z) * 57.29578)}, {"lon", r1(std::atan2(de.y, de.x) * 57.29578)}, {"rec", T.rec}, {"kind", (int)T.kind}, {"min", r1(T.recT / 60.0)},
+                              {"mirror", T.mirror}, {"turn", std::round(c.back().turn)}, {"across", r1(T.across)}, {"storm", std::to_string(T.stormId)}});
+    }
+    int same = 0, pairs = 0;
+    for (size_t a = 0; a < c.size(); ++a)
+        for (size_t b = a + 1; b < c.size(); ++b)
+        {
+            if (std::acos(std::clamp(glm::dot(glm::normalize(c[a].T->dir), glm::normalize(c[b].T->dir)), -1.0, 1.0)) * kRe / 1000.0 > km) continue;
+            ++pairs;
+            same += c[a].T->rec == c[b].T->rec && std::fabs(c[a].T->recT - c[b].T->recT) < 600.0f && c[a].T->mirror == c[b].T->mirror
+                 && std::fabs(std::remainder(c[a].turn - c[b].turn, 360.0)) < 15.0;
+        }
+    j["count"] = c.size();
+    j["pairs"] = pairs;
+    j["pairs_alike"] = same;
     return j;
 }

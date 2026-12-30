@@ -576,6 +576,7 @@ void SatelliteSim::updateStorms()
             wx::CellRules cr;
             stormCellRules(cr);
             for (const wx::Recording &q : cr.recs) s.cellLifeS = std::max(s.cellLifeS, 1.12f * cr.pace * q.life);
+            if (cr.mix) s.loneLookS = (float)wx::Catalog::kMaxLifeS;
         }
         s.lifeScale = std::max(stormLifeScale, 0.05f);
         s.anvilFormS = std::clamp(stormAnvilFormMin, 1.0f, 240.0f) * 60.0f;
@@ -588,6 +589,7 @@ void SatelliteSim::updateStorms()
         stormCatalog->configure(env, s, stormClim.get(), key);
         wxScoutEnv = env;          // (the Weather window's forward search runs a second catalog configured alike)
         wxScoutSettings = s;
+        wxScoutSettings.loneLookS = 0.0f;   // (it asks for no cells)
         stormEnvKey = key;
         stormUploadedT = -1e300;
     }
@@ -635,8 +637,8 @@ void SatelliteSim::updateStorms()
     }
     // cellsOn: the storms' cells come from the recordings' timetable (Catalog::cellsAt): where they stand, how strong they are now.
     // The recordings and the congestus storms share it, so a storm stands, rains and flashes at the same places in both.
-    // recsOn: they are also drawn from the recordings.
-    const bool cellsOn = stormCellsOn(), recsOn = stormModelNow() == 2u;
+    // recsOn: they are also drawn from the recordings. mixOn: the lone storms are (Tower::lone), the others by the congestus storms' map.
+    const bool cellsOn = stormCellsOn(), recsOn = stormModelNow() == 2u, mixOn = stormMixOn();
     // Which storms are drawn from recordings depends on where the eye is (CellRules::farM): with the time standing still the list
     // is made again once the eye has moved a third of its margin past the horizon, or risen. Without this a storm travelled to
     // while paused was not there.
@@ -715,7 +717,7 @@ void SatelliteSim::updateStorms()
             }
             float vig = 0.0f, reach = 0.0f, trunk = 0.0f;
             if (!stormCellState(T, vig, reach, trunk)) continue;
-            if (!recsOn)
+            if (!recsOn && !(mixOn && T.lone))
             {
                 // Its cloud outlives its updraft: it grows with the recording's and sinks over the last half of it.
                 const float life = std::max(cellRules.recs[T.rec].life, 1.0f), grown = std::max(cellRules.recs[T.rec].grown, 1.0f);
@@ -759,12 +761,15 @@ void SatelliteSim::updateStorms()
     // (A recorded cell past its strength still spreads an anvil: it ranks as a weak tower, not as nothing.)
     const auto rank = [](const wx::Tower &a) { return a.rec >= 0 ? std::max(a.strength, 0.25f + 0.1f * a.share) : std::max(a.strength, 0.5f * a.body); };
     std::sort(stormTowers.begin(), stormTowers.end(), [&](const wx::Tower &a, const wx::Tower &b) {
+        if (mixOn && (a.rec >= 0) != (b.rec >= 0)) return a.rec >= 0;   // (cv2VolWalk reads a bin's list up to the last recorded one)
         const float ra = rank(a), rb = rank(b);
         if (ra != rb) return ra > rb;
         return a.strength != b.strength ? a.strength > b.strength
                                         : (a.stormId != b.stormId ? a.stormId < b.stormId : a.towerIndex < b.towerIndex);
     });
-    const uint32_t nT = (uint32_t)std::min<size_t>(stormTowers.size(), kStormMaxTowers);
+    // (The congestus storms' map keeps its levels in the last cells' records: SatelliteSim::stormMapCells.)
+    const uint32_t nT = (uint32_t)std::min<size_t>(stormTowers.size(), kStormMaxTowers - (stormMapOn() ? 6u : 0u));
+    stormRecCells_ = mixOn ? (uint32_t)std::count_if(stormTowers.begin(), stormTowers.begin() + nT, [](const wx::Tower &a) { return a.rec >= 0; }) : 0u;
     split("storms.sort");
     {
         const StormStats prev = stormStats;
@@ -849,7 +854,7 @@ void SatelliteSim::updateStorms()
                 reach = std::max(reach, 1.06 * (1.15 * Rc + std::max(cuReach, 0.5 * Rc) + std::clamp((double)stormMoatWidthKm, 0.0, 60.0) * 1000.0)
                                         + 1000.0);
         }
-        if (float vig, rc, tr; recsOn && stormCellState(tw, vig, rc, tr))
+        if (float vig, rc, tr; (recsOn || mixOn) && stormCellState(tw, vig, rc, tr))
             reach = 1.02 * std::max((double)rc, (double)tr + cuReach + 500.0) + 500.0;
         // (The congestus storms' map reads a cell as a hill of strength, cloud_v2_stormmap.comp cgStrength: to its foot.)
         else if (cellsOn && tw.kind != wx::StormKind::Tropical)
@@ -907,12 +912,13 @@ void SatelliteSim::updateStorms()
             g.c.w = (float)(std::min(driftK, 3.99) + 4.0 * std::round((1.0 - kCycWallCap) * 1000.0));
         }
         dst[i] = g;
-        if (cellsOn && !recsOn && std::max(tw.strength, tw.body) <= 0.004f) return;   // (over, or not begun)
+        const bool drawn = tw.rec >= 0 && (recsOn || mixOn);
+        if (cellsOn && !recsOn && !drawn && std::max(tw.strength, tw.body) <= 0.004f) return;   // (over, or not begun)
         if (recsOn ? tw.rec < 0 : hideK >= 0.98f) return;   // (recorded storms: a tower past the horizon is not drawn)
         // A recorded cell's anvil stands downwind of its axis: a disc round the axis held up to four times the area its cloud covers,
         // and every sample in a bin walks all of the bin's cells. Kept to where its cloud, trunk and rain stand: 544 bins and 1709
         // entries for 778 and 2557 over lines of storms from orbit (the march 0.1-0.2 ms less, the same picture).
-        if (StormCellArea ar; tight && recsOn && stormCellArea(tw, ar))
+        if (StormCellArea ar; tight && drawn && stormCellArea(tw, ar))
             listStormBins(ar.at, ar.r + 300.0, i, towerBinsN, ents,
                           KeepCell{d, ar.x, ar.y, ar.cx, ar.cy, ar.half, ar.disc, ar.discs, kReW / ar.scale});
         else if (tight)
@@ -929,7 +935,7 @@ void SatelliteSim::updateStorms()
     head[0] = nT;
     head[1] = bins;
     head[2] = start;
-    head[3] = (uint32_t)cv2Frame;
+    head[3] = stormRecCells_;
     // (Frames in flight: what changed reaches the GPU at the start of the frame's work.)
     ctx_->mirrorDirty(stormMapped, 0, kStormTowersOffset + 48ull * nT);
     ctx_->mirrorDirty(stormMapped, kStormTableOffset, 8ull * kStormTableSize);
@@ -953,7 +959,7 @@ void SatelliteSim::updateStorms()
             stormShields.erase(std::remove_if(stormShields.begin(), stormShields.end(), [](const wx::Shield &s) {
                 return s.kind != wx::StormKind::Tropical && !wx::isLineSystem(s.kind); }), stormShields.end());
         // (The congestus storms have no anvil: a hurricane's overcast alone.)
-        else if (stormModelNow() == 3u)
+        else if (stormMapOn())
             stormShields.erase(std::remove_if(stormShields.begin(), stormShields.end(), [](const wx::Shield &s) {
                 return s.kind != wx::StormKind::Tropical; }), stormShields.end());
         const uint32_t nS = (uint32_t)std::min<size_t>(stormShields.size(), kShieldMax);

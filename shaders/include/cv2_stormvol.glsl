@@ -32,7 +32,7 @@ const float kCv2VolUnion = 900.0;                        // neighbouring cells j
 #ifdef CV2_DUST_SPEC
 #define CV2_STORM_ICE ((kCv2StormSpec & 16) != 0)
 #else
-#define CV2_STORM_ICE (cv2.stormU.x > 2.5 && cv2.stormU.x < 3.5)
+#define CV2_STORM_ICE ((cv2.stormU.x > 2.5 && cv2.stormU.x < 3.5) || cv2.stormU.x > 5.5)
 #endif
 
 // The light pass alone may take cheaper reads: its samples stand for hundreds of metres of shadow.
@@ -115,6 +115,7 @@ void cv2VolWalk(uvec2 bin, vec3 wd, vec3 dirE, float h, out float best, out uint
     best = -1e9; idx = 0xFFFFFFFFu; gap = 1e9; prox = 0.0; give = 0.0;
     for (uint k = 0u; k < bin.y; ++k) {
         uint  i = cv2StormList[bin.x + k];
+        if (CV2_STORM_X && i >= cv2StormHead.w) break;                 // (the recorded cells are the list's first: updateStorms)
         // (A sample outside costs this one test: two of the cell's ten vectors, no texture.)
         vec4  co = cv2Cells[i].o;
         float cz = cv2Cells[i].z.w;                                    // (0: nothing resident yet, or a tower without a recording)
@@ -171,7 +172,7 @@ struct CV2VolSkin {
 CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float gap, float detailAmt, float fpM)
 {
     CV2VolSkin k;
-    if (CV2_STORM_C) {
+    if (CV2_STORM_C || (CV2_STORM_X && (gCv2CgK >= 1.0 || idx == 0xFFFFFFFFu))) {
         // (storm_model 2: a cumulus tower, its lobes and its grain the cumulus' own, read by cv2FieldLow.)
         gCv2BaseLow = gCv2VolSpan.x;
         k.top  = gCv2VolSpan.x + gCv2VolSpan.y;
@@ -180,7 +181,7 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float ga
         return k;
     }
     CV2Cell c  = cv2Cells[idx];
-    vec2  bs   = gCv2VolSpan;                                         // (cv2VolSpan of this cell here: cv2VolWalk's)
+    vec2  bs   = CV2_STORM_X ? cv2VolSpan(c, wd, dirE) : gCv2VolSpan;  // (cv2VolSpan of this cell here: cv2VolWalk's; mixed, that holds the map's)
     vec3  p    = cv2VolPoint(c, wd, (h - bs.x) / bs.y);
     uint  sl   = floatBitsToUint(c.n.x);
     float s    = c.b.w;

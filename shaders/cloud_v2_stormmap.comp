@@ -81,8 +81,16 @@ vec2 cgStrength(vec3 wd, out vec3 lean)
     vec3  eW = vec3(-wd.y, wd.x, 0.0) * inversesqrt(max(dot(wd.xy, wd.xy), 1e-6)), nW = cross(wd, eW);
     vec2  l  = vec2(0.6, 0.0) * 0.05;                       // (no tower near: the westerlies)
     uvec2 bin = cv2StormBin(wd);
+    float lone = 1.0;                                       // (0 inside a lone storm's recording: the weather map grows no towers of its own there)
     for (uint k = 0u; k < bin.y; ++k) {
         uint  i  = cv2StormList[bin.x + k];
+        if (i < cv2StormHead.w) {                           // (storm_model 3: drawn from its recording, cv2_stormvol.glsl)
+            vec4 o = cv2Cells[i].o, e = cv2Cells[i].e, a = cv2Cells[i].a;
+            vec3 dh = (wd - o.xyz) * R_EARTH;
+            vec2 u  = abs((vec2(dot(dh, e.xyz) * abs(e.w), dot(dh, cross(o.xyz, e.xyz)) * e.w) - a.xy) * a.z);
+            if (cv2Cells[i].z.w > 0.0) lone = min(lone, smoothstep(0.4, 0.5, max(u.x, u.y)));
+            continue;
+        }
         CV2Tower T = cv2Towers[i];
         float d  = length(wd - T.a.xyz) * R_EARTH;
         float r  = cv2.column.z * mix(1.0, 1.9, T.b.y) * mix(0.7, 1.0, T.b.x) + 1500.0;
@@ -96,7 +104,7 @@ vec2 cgStrength(vec3 wd, out vec3 lean)
     vec3  wF = normalize(wd + cv2FlowDisp(wd, vec3(0.0)) * (1.0 / R_EARTH));
     vec4  w  = textureLod(cv2WeatherTex, wF, CV2_WX_LOD(1.0));
     float cv = clamp((w.r * cv2.look.x - cv2.cover.x) / max(cv2.cover.y - cv2.cover.x, 1e-3), 0.0, 1.0);
-    float mp = 0.75 * cgTime.w * smoothstep(0.7, 0.95, w.g) * smoothstep(0.4, 0.9, cv);
+    float mp = 0.75 * lone * cgTime.w * smoothstep(0.7, 0.95, w.g) * smoothstep(0.4, 0.9, cv);
     s += mp;
     // Uneven over 9-30 km: hearts, notches, ragged ends.
     vec3  q  = wd * (R_EARTH * 6.2831853 / 1000.0);

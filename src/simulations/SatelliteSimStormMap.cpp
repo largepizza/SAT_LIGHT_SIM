@@ -68,9 +68,28 @@ VkDescriptorImageInfo SatelliteSim::stormMapInfo(int which) const
 }
 
 // Made when storm_model 2 is first asked for (115 MB). Leaves live false where the device cannot write the two formats: model 1 draws.
+// Not where the video memory is short of it, or the driver refuses: the recorded storms draw.
 void SatelliteSim::createStormMap(VulkanContext &ctx)
 {
     if (stormMap_ || !cv2MarchDescLayout) return;
+    const VulkanContext::DeviceLocalBudget vb = ctx.deviceLocalBudget();
+    if (vb.budget > 0 && vb.usage + (180ull << 20) > vb.budget)
+    {
+        stormMap_ = std::make_shared<StormMap>();
+        Log::line("congestus storms: off (" + std::to_string((vb.budget - std::min(vb.usage, vb.budget)) >> 20) + " MB of video memory left, 180 needed)");
+        return;
+    }
+    try { createStormMapImages(ctx); }
+    catch (const std::exception &e)
+    {
+        destroyStormMap(ctx.device);
+        stormMap_ = std::make_shared<StormMap>();
+        Log::line(std::string("congestus storms: off (") + e.what() + ")");
+    }
+}
+
+void SatelliteSim::createStormMapImages(VulkanContext &ctx)
+{
     stormMap_ = std::make_shared<StormMap>();
     StormMap &M = *stormMap_;
     const VkDevice dev = ctx.device;
@@ -212,38 +231,44 @@ void SatelliteSim::destroyStormMap(VkDevice dev)
     stormMap_.reset();
 }
 
-// Where the levels stand, into the cells' records (the march reads them as cv2Cells[level]; the flashes read n.w of every tower's).
+// Where the levels stand, into the cells' records (the march reads them as cv2Cells[kCgLevelAt + level]; the flashes read n.w of every tower's).
+// (The levels' records are the last of the buffer: updateStorms keeps the towers out of them.)
+void SatelliteSim::stormMapCell(const wx::Tower &T, GpuStormCell &g) const
+{
+    g.n.x = T.body;    // (cgStrength)
+    g.r = T.rain;      // (its place, how hard)
+    g.n.y = T.rainR;
+    g.n.w = T.flash;   // (cloud_v2_lightning.comp)
+}
 void SatelliteSim::stormMapCells()
 {
-    if (!stormMapped || stormModelNow() != 3u) return;
+    if (!stormMapped || !stormMapOn()) return;
     const StormMap &M = *stormMap_;
     auto *dst = reinterpret_cast<GpuStormCell *>(static_cast<char *>(stormMapped) + kStormCellsOffset);
-    const uint32_t n = std::max(kCgLevels, (uint32_t)std::min<size_t>(stormGpuTowers.size(), kStormMaxTowers));
+    const uint32_t n = stormMixOn() ? 0u : (uint32_t)std::min<size_t>(stormGpuTowers.size(), kStormMaxTowers - kCgLevels);   // (mixed: stormVolCells writes them)
     for (uint32_t i = 0; i < n; ++i)
     {
         GpuStormCell g{};
-        if (i < stormTowers.size() && i < stormGpuTowers.size())
-        {
-            g.n.x = stormTowers[i].body;    // (cgStrength)
-            g.r = stormTowers[i].rain;      // (its place, how hard)
-            g.n.y = stormTowers[i].rainR;
-            g.n.w = stormTowers[i].flash;   // (cloud_v2_lightning.comp)
-        }
-        if (i < kCgLevels)
-        {
-            const StormMap::Level &l = M.lev[i];
-            g.o = glm::vec4(glm::vec3(l.c), (float)(0.5 * kCgNX * kVox0 * (double)(1u << i)));
-            g.e = glm::vec4(glm::vec3(l.e), (float)l.slot);
-        }
+        if (i < stormTowers.size()) stormMapCell(stormTowers[i], g);
         dst[i] = g;
     }
-    ctx_->mirrorDirty(stormMapped, kStormCellsOffset, sizeof(GpuStormCell) * (VkDeviceSize)n);
+    if (n > 0) ctx_->mirrorDirty(stormMapped, kStormCellsOffset, sizeof(GpuStormCell) * (VkDeviceSize)n);
+    constexpr uint32_t kAt = kStormMaxTowers - kCgLevels;
+    for (uint32_t i = 0; i < kCgLevels; ++i)
+    {
+        GpuStormCell g{};
+        const StormMap::Level &l = M.lev[i];
+        g.o = glm::vec4(glm::vec3(l.c), (float)(0.5 * kCgNX * kVox0 * (double)(1u << i)));
+        g.e = glm::vec4(glm::vec3(l.e), (float)l.slot);
+        dst[kAt + i] = g;
+    }
+    ctx_->mirrorDirty(stormMapped, kStormCellsOffset + sizeof(GpuStormCell) * (VkDeviceSize)kAt, sizeof(GpuStormCell) * (VkDeviceSize)kCgLevels);
 }
 
 // Inside recordCloudsV2, before anything reads the storms; the march's set 0 and push constants are bound.
 void SatelliteSim::recordStormMap(VkCommandBuffer cmd)
 {
-    if (stormModelNow() != 3u) { if (stormMap_) stormMap_->valid = false; return; }
+    if (!stormMapOn()) { if (stormMap_) stormMap_->valid = false; return; }
     FPROF_SCOPE("recordStormMap");
     StormMap &M = *stormMap_;
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
@@ -402,14 +427,14 @@ nlohmann::json SatelliteSim::stormMapPicture(int L) const
     return j;
 }
 
-// The two storm bindings of every set that reads them: the recordings' atlases or the storm map (stormVolInfo), after a change of model.
+// The four storm bindings of every set that reads them (stormVolInfo: the recordings' atlases, the storm map), after a change of model.
 void SatelliteSim::writeStormVolDescriptors(VulkanContext &ctx)
 {
-    VkDescriptorImageInfo im[2] = {stormVolInfo(0), stormVolInfo(1)};
+    VkDescriptorImageInfo im[4] = {stormVolInfo(0), stormVolInfo(1), stormVolInfo(2), stormVolInfo(3)};
     std::vector<VkWriteDescriptorSet> w;
     auto add = [&](VkDescriptorSet s, uint32_t first) {
         if (!s) return;
-        for (uint32_t k = 0; k < 2; ++k)
+        for (uint32_t k = 0; k < 4; ++k)
             w.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s, first + k, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &im[k], nullptr, nullptr});
     };
     add(cv2MarchDescSet, 35);

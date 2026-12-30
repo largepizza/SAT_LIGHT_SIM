@@ -799,7 +799,9 @@ void main()
                 cellH = hv.x ^ (hv.y * 0x9E3779B9u) ^ (hv.z * 0x85EBCA6Bu);
             }
 #ifdef CV2_STORMVOL
-            if (CV2_STORM_C && !rainS) pSlot *= kCgFlashK;
+            // (The mixed storms: a lone storm's recorded cells, the first of the list, flash as the recorded storms do.)
+            bool cgSt = (CV2_STORM_C || (CV2_STORM_X && (!tower || uint(idx) >= cv2StormHead.w))) && !rainS;
+            if (cgSt) pSlot *= kCgFlashK;
 #endif
             for (int ds = 0; ds <= 1; ++ds) {
                 float sl = sNow - float(ds);
@@ -903,7 +905,11 @@ void main()
                     // none, and the stroke comes from the tower as before, so the rate and the share stay as they were.
                     bool  anvil = false;
                     // (The congestus storms have none.)
-                    if (cg && tower && !CV2_STORM_C) {
+#ifdef CV2_STORMVOL
+                    if (cg && tower && !cgSt) {
+#else
+                    if (cg && tower) {
+#endif
                         uvec3 ah = cv2Pcg3(ph ^ uvec3(0x3C6EF372u, 0xA54FF53Au, 0x1F83D9ABu));
                         if (float(ah.x & 0xFFFFu) / 65535.0 < kCv2KindAnvilCg[fKd]) {
                             vec3  eL = normalize(cross(vec3(0.0, 0.0, 1.0), fUp) + vec3(1e-7, 0.0, 0.0));
@@ -916,7 +922,7 @@ void main()
                     }
                     bool  cgT = false;       // (a congestus storm's tower stands here, tall enough for a flash)
 #ifdef CV2_STORMVOL
-                    if (CV2_STORM_C && !rainS) {
+                    if (cgSt) {
                         float gT = cv2Ground(cv2UndriftL(oD0));
                         float hT = cv2.types[4].alt.x + (cv2.types[4].alt.y - cv2.types[4].alt.x) * cv2Tropo(oD0);
                         oD0 = cv2FlashTower(oD0, t1, t2, tower ? kCgFlashRt : kCgFlashRr, gT + kCgFlashH * (hT - gT), ph.x ^ (ph.y >> 7u), cgT);
