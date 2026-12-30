@@ -1138,11 +1138,13 @@ double segDist(const glm::dvec3 &a0, const glm::dvec3 &a1, const glm::dvec3 &b0,
         for (int j = 0; j < 7; ++j) d = std::min(d, glm::length(glm::mix(a0, a1, i / 6.0) - glm::mix(b0, b1, j / 6.0)));
     return d * 6371000.0;
 }
+// A lone recording's turn from the wind (rad), the storm's own: neighbours in one wind that play the same recording look apart.
+double loneTurn(const Storm &S) { return (u53(mix64(S.id ^ 0x7A3Bull)) - 0.5) * 1.57; }
 glm::dvec3 downwind(const Storm &S, const glm::dvec3 &c, double len) {
     glm::dvec3 sh(S.shear);
     sh -= c * glm::dot(sh, c);
-    const double l = glm::length(sh);
-    return l > 1e-9 ? moveAlong(c, sh / l, len) : c;
+    const double l = glm::length(sh), q = loneTurn(S);
+    return l > 1e-9 ? moveAlong(c, (sh * std::cos(q) + glm::cross(c, sh) * std::sin(q)) / l, len) : c;
 }
 } // namespace
 
@@ -1235,7 +1237,7 @@ void Catalog::cellsAt(double t, const std::vector<const Storm *> &storms, const 
             const double sl = glm::length(sh);
             T.shear = glm::vec3((sl > 1e-12) ? sh / sl : e);
             if (lone) {      // (its own turn off the wind, for its life: neighbours with the same recording at the same moment)
-                const double q = (u53(mix64(S->id ^ 0x7A3Bull)) - 0.5) * 0.7;
+                const double q = loneTurn(*S);
                 T.shear = glm::vec3(glm::dvec3(T.shear) * std::cos(q) + glm::cross(T.dir, glm::dvec3(T.shear)) * std::sin(q));
             }
             T.strength = (float)peak;

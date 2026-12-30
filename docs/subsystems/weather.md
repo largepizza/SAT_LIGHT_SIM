@@ -1383,13 +1383,13 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
 ## Congestus storms (`clouds_v2.storm_model` 2, 2026-12-30; `cloud_v2_stormmap.comp`, `cv2_stormmap.glsl`, `SatelliteSimStormMap.cpp`)
 
 Every storm (single cells, lines, complexes, the cloud map's own cumulonimbus, the cells under a hurricane's shield) is ONE surface of
-growing cumulus towers, made by a formula. The recordings (`storm_model` 1) stay available; Settings > Weather > Storm objects > "Storm type" chooses (Recorded 1, Towers 2, Simple 0). Why: recorded storms overlap in a line, are
+growing cumulus towers, made by a formula. The recordings (`storm_model` 1) stay available; Settings > Weather > Storm objects > "Storm type" chooses (Recorded 1, Mixed 3, Towers 2, Simple 0). Why: recorded storms overlap in a line, are
 read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144), repeat, and light oddly where two meet.
 
 - **The storm map**: six nested levels round the eye, 512 x 512 columns x 64 heights of 240 m each, 150 m a voxel in the finest (half width
   38 km) and doubling (1229 km). R8 margin on the recordings' curve m / (|m| + 600), height counted from the storm's base; RGBA16 per
-  column: top, base, rain core, nearness of a large tower's foot. 115 MB, made when model 2 is first asked for. It takes the recordings' two bindings
-  (`stormVolInfo`; `writeStormVolDescriptors` after a change of model). Level placement: `cv2Cells[0..5]` (.o centre and half width, .e axis
+  column: top, base, rain core, nearness of a large tower's foot. 115 MB, made when model 2 or 3 is first asked for. It has bindings of its own, 37 and 38 (13 and 14 in the beams' march), beside the recordings' 35 and 36
+  (`stormVolInfo(0..3)`, `writeStormVolDescriptors`). Level placement: the last six records, `cv2Cells[kCgLevelAt..]` (.o centre and half width, .e axis
   and slot); every tower's record keeps `n.x` = its cloud (below), `r` + `n.y` = where its rain falls, how hard and its radius, and `n.w` = its flash rate's factor for the lightning pass.
 - **The march reads it once per sample** (`cv2CongWalk`, called by `cv2StormGeom`; two reads, four where two levels blend): no loop over
   storms. Specialization constant 4: 3 (`CV2_STORM_C`; `CV2_STORM_V` holds too), the uniform `stormU.x`: 4. The margin goes through
@@ -1467,6 +1467,28 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
 - `storms map level=0..5` (harness): the level's tops on 128 x 128 squares and the cells it was made from; `state` ->
   weather.volumes.map.levels: voxels with cloud, highest top, strongest input, the most shapes one tile asked for (440 fit).
 - Settings: `storm_turret_pace`, `storm_turret_size`, `storm_map_regions` (slider ids 662-664). `state` -> storms.volumes.`map`.
+
+## Mixed storms (`clouds_v2.storm_model` 3, 2026-12-30; `Weather.cpp` `standsAlone`, `clouds_v2_layers.glsl` `cv2StormGeom`)
+
+A storm that stands alone is one recording with its ice shield (model 1's picture); lines, complexes, the cloud map's storm regions and the cells
+under a hurricane are congestus towers (model 2's). At most one recording is read at any sample.
+
+- **The kind is the catalog's, for life** (`Catalog::standsAlone`, `Tower::lone`): recordable, and no older recordable storm, older line or
+  cyclone whose cloud would meet its own at any time of the life they share. The older storm wins, so no storm's kind changes when another is
+  born. Nothing of the eye, the distance, the time scale or loading enters. `Settings::loneLookS` lets the catalog look far enough back.
+  Of 135-240 single storms standing at a time 65-78 % are recordings; the weak ones and those beside an older storm are towers.
+- **One recording per storm**: a cluster's follow-up cells, and an air-mass storm's further towers, stay congestus towers until the running
+  recording has ended (`kLoneSlow` 1.08 bounds how much slower than its nominal pace a recording may run). A recorded cell's direction is turned by the storm's seed, up to 45 degrees
+  (`loneTurn`; `standsAlone` tests the turned cloud): three recordings serve 100-160 storms, and one wind turns all of a region alike.
+- **Shader** (`CV2_STORM_X`, specialization 4 = 4; `stormU.x` 5, 6 with the recorded ice): `cv2VolWalk` over the recorded cells, which come first in
+  the tower list (`cv2StormHead.w` = how many), then `cv2CongWalk`; a smooth union (`cv2VolSMax`, 900 m) where they meet. `gCv2CgK` = 1 in the
+  towers, 0 in the recording, a blend over 800 m of margin between: `CV2_CG_SEL(towers', recording's)` picks each constant of the detail and the light.
+  The sample's seven storm bits carry 4 bits of storm share and 3 of `gCv2CgK`. The map's compute pass leaves out the recorded cells and
+  builds no tower of the cloud map inside a recorded storm's box.
+- **Memory**: the recordings' atlas is made at start in every model, the map adds 115 MB, so the mix costs what model 2 does. With less than 180 MB of
+  the card's budget left, or if the map cannot be made, model 1 draws; without the recordings model 2 does.
+- glslang turns `!CV2_STORM_X` and `||` between these macros into spec-constant operations that spirv-opt rejects ("has not been defined"): compare the number.
+- `storms lone [km=2000]` (harness): the recorded storms near the eye with recording, age, mirror and turn, and the pairs that look alike.
 
 ## Lightning, thunder and weather evolution (from "Subsystem: Clouds v2")
 
