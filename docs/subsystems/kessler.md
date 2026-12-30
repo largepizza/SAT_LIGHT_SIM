@@ -148,6 +148,11 @@ other agents). After the change the fingerprint above is also what Potato shows 
     damaged, 5 % dissolving; by day 100 5 / 41 / 51 % and 3 % gone. SSO against SSO stays the largest family of cluster
     collisions. "Destroyed" here = Starminds broken up or gone. The app's dates
     (event windows, day 42.8 and 80.0 with the old engine) count every satellite that is dead or gone: another quantity.
+  - **The shipped pack** (baked 2026-12-30, `kCacheVersion` 23): `data/kessler/suns_fury_0ffa6f34664e54f3.pak`, 43.3 MB, 1100 days,
+    30.1 M engine events, 18.7 min with other builds running. Two live computations (this bake and a run at the user's
+    settings) have the same fingerprints at days 30, 45 and 100. Live fingerprint of day 163, to hold a replay against: events
+    e1fd0cdfe4eaf3a1, pool 103cd9d147d4e87d, roster f91391c5adf60539, laws 1a078d677bce15e0. The dates of the 2026-12-11 history
+    above (10 % on day 42.8, 50 % on day 80.0) are the old engine's.
   - **The full record store is a known limit** (offline, made-up roster). All 5,000,000 slots hold living records from about
     day 100 (day 73 with the old engine). A living record never loses its slot: slots are reused 300 s after their record is
     gone. But a breakup in a full store gets no record at all (maxRec 0): its pieces over 1 m are neither drawn nor hit
