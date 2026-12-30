@@ -1814,12 +1814,25 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     - The ice cloud reads the volume at its own place (`stvB.w` bit 2, `low_sun_ice` 1). Its own estimate (`cv2HighSelfSun`, below) then
       only takes the share of the light that came from levels with knots by height or from none (`gCv2StvByH`): both on the same light count
       one shadow twice, and past the reach or during a fill it stands in.
-    - **After a hop** (more than a level-2 knot, 16 km, in one frame, not again within 64) level 2 is baked whole over two frames
-      (`cv2StvHop`, `stvV.z` integer part 2-3, 32 more logical workgroups past the lightning zones'), with half the reads between knots. It
-      stands in for the finer levels, and it was the last to come back: a sunset's cirrus was orange for more than a second.
+    - **After a hop** the whole volume starts anew (as at a start or a jump of the clock: `lightValid`). Level 2 is then baked whole over the
+      first two frames (`cv2StvHop`, `stvV.z` integer part 3, 2: 32 more logical workgroups past the lightning zones'; not in the browser),
+      with half the reads between knots, and counts at once instead of fading in over 32 frames. It stands in for the finer levels.
+      Without that a sunset's cirrus was orange for more than a second. After a 100-km hop the worst 32-px block is off by 36 / 31 / 11 / 9 / 8
+      levels every 12 frames (knots by height 15 / 9 / 5 / 4 / 4).
     - The sunlit AIR is not changed (`low_sun_haze` 0, a test switch): with the whole shadow the sky of 194728 falls by 35-44 levels, and there
       is no reference that says whether that is right.
-@@NUM@@
+    - **Measured** against the march with `-DCV2_SUN_REF`, compiled WITHOUT `cv2HighSelfSun` (it marches the ice itself; with it the reference counts the
+      ice twice): false red (red less blue above the reference, in cloud) removed 97 % / 94 % / 68 % in 194728 shot 1 and 195144 shots 1 and 2, 70 % at a
+      golden cumulus (181758's place facing the Sun); gold kept 93-98 %. Clear-sky cirrus of 194728/1 0.6 levels off (31.9 before).
+      The sea's share of the Sun against an exact march from the sea: 195144/1 0.002 (0.001; 0.34-0.38 before); 194728/1 0.65
+      (0.42; 0.82 before): OPEN there.
+      GPU time, 2560x1369, 194728/1, 6 interleaved rounds: +0.37 ms (standard error 0.09), of which leaving out the stretch under the sea
+      ~0.1 (not significant); noon +0.16 ms in the cloud passes.
+    - Open: the water's reflection (`cloud_refl.comp`, `cloud_v2_searefl.comp`, `cv2_far_lit.glsl`) and the ice over a cloud's edge
+      (`cloud_v2_march.comp`, "THE HIGH ICE OVER THE CLOUD") still take the ice's shadow from both. Sun-facing flanks of 195144/2 keep a third
+      of their false red.
+    - When comparing pictures: after `shaders reload` the SEA needs several seconds to settle (191 -> 151 -> 146 levels of red at one place over ~10 s, time
+      paused). A sea picture taken sooner is too bright; the clouds settle in about 2 s.
     **The same view gives the same shadow (2026-12-29, c14, issue_20261228_181758).** The rays' lattice coordinate is integrated from the
     eye's motion, and it used to start at the last value: the rays stood at another fraction of a cell in every run and after every trip.
     Under a grazing Sun the orange patches came and went with it: shot 1 from 6 anchors differed in 1.0-6.1 % of the pixels (red less blue by
