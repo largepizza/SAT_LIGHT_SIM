@@ -450,7 +450,7 @@ void main()
             float wSr = 1.0 / float(nSr);
             vec3  E   = vec3(0.0, 0.0, R_EARTH + eyeH);
             [[dont_unroll]] for (int sr = 0; sr < nSr; ++sr) {
-                vec2  gp = (gc + fract(jo + vec2(wSr * float(sr), fract(0.6180340 * float(sr) + 0.5 * float(sr & 1)))) - 0.5) * cell * vec2(1.0, al ? 0.5 : 1.0);
+                vec2  gp = (gc + (fract(jo + vec2(wSr * float(sr), fract(0.6180340 * float(sr) + 0.5 * float(sr & 1)))) - 0.5) * vec2(1.0, al ? 0.5 : 1.0)) * cell;
                 vec3  o  = ga * gp.x + gb * gp.y;            // the ray's point in the plane through the eye across the Sun
                 // The line o + s S; its closest point to the Earth's centre at sC, at radius cL (height hc). The sunward
                 // branch reaches height h at s = sC + sqrt((R + h)^2 - cL^2) (written cancellation-free).

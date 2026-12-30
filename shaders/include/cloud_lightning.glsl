@@ -364,7 +364,7 @@ vec4 cv2StvLat(int lv) { return (lv == 0) ? cv2.stvL0 : (lv == 1) ? cv2.stvL1 : 
 // cv2.stvS: xyz the eye on level 0 / 1 / 2's knots (mod 4 K; < 0: that level's knots are by height), w the height (m) of
 // mid-shell over the eye.
 bool  cv2StvAlong(int lv) { return lv < 3 && cv2.stvS[lv] >= 0.0; }
-float cv2StvKnotM(int lv) { return 4.0 * cv2StvLat(lv).z; }
+float cv2StvKnotM(int lv) { return float(int(cv2.stvB.w) >> 2) * cv2StvLat(lv).z; }
 vec2  cv2StvCell(int lv) { float c = cv2StvLat(lv).z; return vec2(c, cv2StvAlong(lv) ? cv2.stvB[lv] : c); }
 float cv2StvMid(int lv)   // the window's centre over the eye (m)
 {

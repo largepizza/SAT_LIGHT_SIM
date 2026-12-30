@@ -1086,7 +1086,7 @@ SAT_SELDOM json SatelliteSim::harnessStateJson()
                    {"boost", cv2StvBoost}, {"terrain_frame_x", terrainFrameMapped ? terrainFrameMapped[0] : -1.0f},
                    {"terrain_sun_map", cv2TshOnNow}, {"land_near", tshLandNear_}};
         if (pp)
-            sv["ubo"] = {v4(pp->stvL0), v4(pp->stvL1), v4(pp->stvL2), v4(pp->stvL3), v4(pp->stvH), v4(pp->stvV), v4(pp->stvS)};
+            sv["ubo"] = {v4(pp->stvL0), v4(pp->stvL1), v4(pp->stvL2), v4(pp->stvL3), v4(pp->stvH), v4(pp->stvV), v4(pp->stvS), v4(pp->stvB)};
         // Its contents per level (2026-10-23): the share of stamped values and their mean transmittance, overall and in
         // the lower / upper half of the knots (one bulk copy out of the uncached mapped buffer).
         // Only on request (`state sun_volume=1`, 2026-10-25): the copy reads ~12 MB of device-local memory across the bus
