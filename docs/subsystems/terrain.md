@@ -424,7 +424,8 @@ procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM` where t
   252 tiles, ~31 MB in the Alps. An arrival marks its footprint in each level that reads it or falls back to it; at most
   3 M texels are baked a frame.
 - **`cpuTerrainHeightM` reads the same tiles** (16-bit copies, the same B-spline, lakes and zoom-10 check as `tsSample`; the water map's
-  bytes round the eye by `launchsim::shoreDistNearCpu`), and an eye under 5 km keeps its height above ground when a
+  distance and level bytes round the eye by `launchsim::shoreDistNearCpu`: the rule for lakes is for lakes only, a hill of Nuuk that the 5-km
+  map has in the sea came out 52 m too low without the level), and an eye under 5 km keeps its height above ground when a
   tile changes the ground under it. The GPU's ground under the eye comes from the clipmap (scene_depth's frame pass runs
   the clipmap variant). A held depth (`sceneDepthHoldHash`) includes `tcBakes`.
 - The passes that stand things on the ground (`city_sprites`, `bolt_ground`, `wildfire_ground`) have `_clip` variants
