@@ -3930,6 +3930,13 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     frame scale, crisper cores from ~550 km; 1500 km shipped 21.6 ms vs march 27.5, the terminator's anvils kept (storm
     keep). Far pass ~1.9 ms (was ~2.2). Left: tower shadows cast on the far layer (the march draws grey streaks behind
     towers from ~550 km), cloud-scale relief at a grazing Sun.
+  - **Mid cloud over low cloud never darkens it** (2026-12-30, issue_20261229_192100 "Looks like some other cloud layer is
+    coming up here", 845 km over a hurricane; `cfOver` in `cv2_far_lit.glsl`, used by cloud_v2_far.comp and cloud_refl.comp
+    Part B). Past 400-3000 m a pixel the mid layer's cloudlets are near-binary sheets of tau ~7. Composited over the low layer
+    as Lm + e^-tau Ll they were grey-blue patches in the hurricane's shield (22% of its opaque pixels) and in frontal decks
+    (4%); `mid_amount 0` removes them. e^-tau drops the light a cloud passes down on another one and gets back, so over the
+    low cloud's share of the pixel the pair is now max(Ll, Lm + e^-tau Ll): 0.00% in both. Over clear ground the terms are
+    unchanged. Fading the mid layer by height where the low cloud stands above it cleared the shield but not the fronts (same tops).
   - **The far layer's light is seen through the air in front of it, and its density follows the Sun** (2026-12-08,
     issue_20261208_232440 "Day clouds read as blue": zooming out from 273 km over a tropical Pacific deck, 8 N 149 E,
     Sun 75 deg, the reporter's `far_layer_from_km` 200 / `full_km` 400). **The blue is the far layer, not the air or
