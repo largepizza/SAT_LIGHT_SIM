@@ -4190,7 +4190,7 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
                 if (w.man0 == 0xFFFFFFFFu && !dead)
                     continue;
                 if (!dead)
-                    w.kick = 0.0f;
+                    w.kick = 0.0f, w.drag = 0; // (set for a death still to come)
                 hl = mix(hl, &i, 4);
                 hl = mix(hl, &w, sizeof(w));
             }
