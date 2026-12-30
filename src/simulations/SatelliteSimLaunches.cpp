@@ -611,6 +611,86 @@ double shoreDistCpu(double latDeg, double lonDeg)
     return v < 0.0 ? 0.0 : (v / 255.0 - 0.5) * 2.0 * kShoreSdfMaxM;
 }
 
+// The coves and headlands at the unit ECEF direction u (terrain_detail.glsl tdShoreOffset: one octave of its value noise on the
+// 1024-m lattice of the sea-level sphere; tdRand, tdNoised): metres to add to the distance.
+double shoreCoveM(const glm::dvec3 &u)
+{
+    auto rnd = [](int x, int y, int z) {
+        uint32_t h = (uint32_t)x * 0x8da6b343u ^ (uint32_t)y * 0xd8163841u ^ (uint32_t)z * 0xcb1ab31fu;
+        h ^= h >> 16;
+        h *= 0x7feb352du;
+        h ^= h >> 15;
+        h *= 0x846ca68bu;
+        h ^= h >> 16;
+        return (double)(h >> 8) * (2.0 / 16777215.0) - 1.0;
+    };
+    const glm::dvec3 q = u * (6371000.0 / 1024.0), fl = glm::floor(q), w = q - fl;
+    const glm::dvec3 s = w * w * w * (w * (w * 6.0 - 15.0) + 10.0);
+    const int x = (int)fl.x + 7919, y = (int)fl.y + 104729, z = (int)fl.z + 1299709;
+    double v[2];
+    for (int j = 0; j < 2; ++j)
+        v[j] = glm::mix(glm::mix(rnd(x, y, z + j), rnd(x + 1, y, z + j), s.x),
+                        glm::mix(rnd(x, y + 1, z + j), rnd(x + 1, y + 1, z + j), s.x), s.y);
+    return glm::mix(v[0], v[1], s.z) * 700.0;
+}
+
+// shoreDistCpu for many calls a frame round one place (terrainStreamHeightM): the map's bytes there, kept, 128 x 128 texels (~600 km).
+// lake: the water there is a lake's (terrain_clip_bake.comp: the level's byte is over the sea's 15). A phone does not know.
+double shoreDistNearCpu(double latDeg, double lonDeg, bool &lake)
+{
+    constexpr int N = 128;
+    static thread_local std::vector<uint8_t> px, lv;
+    static thread_local int W = 0, H = 0, X0 = 0, Y0 = 0;
+    static thread_local bool none = false;
+    lake = false;
+    if (phone::active())
+        return shoreDistCpu(latDeg, lonDeg);     // (keepR8)
+    if (none)
+        return 0.0;
+    double tx = 0.0, ty = 0.0;
+    const auto at = [&] {
+        tx = (lonDeg + 180.0) / 360.0 * W - 0.5, ty = (90.0 - latDeg) / 180.0 * H - 0.5;
+        tx -= std::round((tx - (X0 + N / 2)) / W) * W;
+        return !px.empty() && tx >= X0 && tx < X0 + N - 1 && ty >= Y0 && ty < Y0 + N - 1;
+    };
+    if (W == 0 || !at())
+    {
+        for (std::vector<uint8_t> *to : {&px, &lv})
+        {
+            FILE *f = std::fopen(to == &px ? "assets/textures/earth_water_sdf.r8" : "assets/textures/earth_water_level.r8", "rb");
+            char magic[4];
+            uint32_t hdr[3];
+            none = none || !f || std::fread(magic, 1, 4, f) != 4 || std::memcmp(magic, "SLR8", 4) != 0 || std::fread(hdr, 4, 3, f) != 3;
+            if (!none)
+            {
+                W = (int)hdr[0], H = (int)hdr[1];
+                X0 = (int)std::floor((lonDeg + 180.0) / 360.0 * W) - N / 2;
+                Y0 = std::clamp((int)std::floor((90.0 - latDeg) / 180.0 * H) - N / 2, 0, H - N);
+                to->assign((size_t)N * N, 0);
+                std::vector<uint8_t> row((size_t)W);
+                for (int y = 0; y < N; ++y)
+                {
+                    std::fseek(f, (long)(16 + (size_t)(Y0 + y) * W), SEEK_SET);
+                    if (std::fread(row.data(), 1, row.size(), f) != row.size())
+                        break;
+                    for (int x = 0; x < N; ++x)
+                        (*to)[(size_t)y * N + x] = row[(size_t)(((X0 + x) % W + W) % W)];
+                }
+            }
+            if (f)
+                std::fclose(f);
+        }
+        if (none || !at())
+            return 0.0;
+    }
+    const int x = (int)(tx - X0), y = (int)(ty - Y0);
+    const double fx = tx - X0 - x, fy = ty - Y0 - y;
+    const auto at4 = [&](const uint8_t *p) { return (p[0] * (1 - fx) + p[1] * fx) * (1 - fy) + (p[N] * (1 - fx) + p[N + 1] * fx) * fy; };
+    const double v = at4(&px[(size_t)y * N + x]);
+    lake = at4(&lv[(size_t)y * N + x]) > 15.5;
+    return (v / 255.0 - 0.5) * 2.0 * (4.0 * glm::pi<double>() * 6371000.0 / 4096.0);
+}
+
 // A coast patch around coastal launch sites (2026-10-20, data/launch_coasts.json baked by tools/make_pad_coasts.py;
 // terrain_detail.glsl tdCoastPatch): a kCoastGridN^2 grid of the shore's signed distance (bytes, > 127.5 water) over
 // [-R, R]^2 metres east / north of its centre, rows south to north.
@@ -6976,8 +7056,7 @@ static void applyBuildJob(SatelliteSim &sim, SatelliteSim::LaunchState &L, doubl
 };
 
 // Metres inland of the sea's (or a lake's) edge as the terrain draws it: the distance above plus the coves
-// (terrain_detail.glsl tdShoreOffset: one octave of its value noise on the 1024-m lattice of the sea-level sphere;
-// tdRand, tdNoised). The offset is faded out where the shader cuts it (1.6 x 700 m), so this has no step.
+// (launchsim::shoreCoveM). The offset is faded out where the shader cuts it (1.6 x 700 m), so this has no step.
 double SatelliteSim::shoreInlandM(double latDeg, double lonDeg) const
 {
     double k = 0.0;
@@ -6991,25 +7070,7 @@ double SatelliteSim::shoreInlandM(double latDeg, double lonDeg) const
     }
     const double fadeK = 1.0 - glm::smoothstep(900.0, 1120.0, std::abs(d));
     if (fadeK > 0.0 && terrainDetailStrength > 0.0f)
-    {
-        auto rnd = [](int x, int y, int z) {
-            uint32_t h = (uint32_t)x * 0x8da6b343u ^ (uint32_t)y * 0xd8163841u ^ (uint32_t)z * 0xcb1ab31fu;
-            h ^= h >> 16;
-            h *= 0x7feb352du;
-            h ^= h >> 15;
-            h *= 0x846ca68bu;
-            h ^= h >> 16;
-            return (double)(h >> 8) * (2.0 / 16777215.0) - 1.0;
-        };
-        const glm::dvec3 q = u * (6371000.0 / 1024.0), fl = glm::floor(q), w = q - fl;
-        const glm::dvec3 s = w * w * w * (w * (w * 6.0 - 15.0) + 10.0);
-        const int x = (int)fl.x + 7919, y = (int)fl.y + 104729, z = (int)fl.z + 1299709;
-        double v[2];
-        for (int j = 0; j < 2; ++j)
-            v[j] = glm::mix(glm::mix(rnd(x, y, z + j), rnd(x + 1, y, z + j), s.x),
-                            glm::mix(rnd(x, y + 1, z + j), rnd(x + 1, y + 1, z + j), s.x), s.y);
-        d += glm::mix(v[0], v[1], s.z) * 700.0 * (1.0 - 0.7 * k) * fadeK;
-    }
+        d += launchsim::shoreCoveM(u) * (1.0 - 0.7 * k) * fadeK;
     return -d; // (the field is > 0 in water)
 }
 

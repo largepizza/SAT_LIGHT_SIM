@@ -57,7 +57,9 @@ void main() {
     // The whole ground (terrain_clip.glsl's TD_STREAM note). w = the tiles' share.
     vec2  wm  = textureLod(earthSpecTex, tdUV(q, enuX, enuY, enuZ), 0.0).rg;
     float dW  = (wm.r - 0.5) * 2.0 * kShoreSdfMaxM;            // metres into the map's water
-    TsHit ts = tsSample(eE, pc.obsECEFDir.xyz, tcTexel(j), dW);
+    // The map's lake, whole at the shore that is drawn: the coves move it by up to 700 m.
+    float lakeK = wm.g > 15.5 / 255.0 ? smoothstep(-300.0, 0.0, dW + tdShoreOffset(q, enuX, enuY, enuZ, wm)) : 0.0;
+    TsHit ts = tsSample(eE, pc.obsECEFDir.xyz, tcTexel(j), dW, lakeK);
     float w  = ts.w * TD_PAD_LAST;                             // (a launch pad's graded ground stays the pad's)
     vec3  up = tdUpECEF(q, enuX, enuY, enuZ);
     // (The map's lakes are flat: the raw DEM's texels hold the banks' slope over them, and tdSurfAt tells a lake by its slope.)
@@ -91,6 +93,7 @@ void main() {
     if (w > 0.5) {
         float thr = dW > 0.0 ? mix(0.3, 6.0, smoothstep(1500.0, 8000.0, dW)) : mix(0.3, -12.0, smoothstep(0.0, 6000.0, -dW));
         bool  seaNear = wm.g > 14.5 / 255.0 && wm.g < 15.5 / 255.0 && wm.r > 0.0;
+        if (ts.m > 0.5) { thr = 0.3; seaNear = true; }      // (the real shore: the map has no say)
         if (seaNear && ts.h < thr) h = clamp(ts.h - thr, -5.0, -0.02);
         else                       h = max(h, 0.05);
     } else {

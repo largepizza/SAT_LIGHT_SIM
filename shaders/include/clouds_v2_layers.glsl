@@ -1208,7 +1208,20 @@ CV2Storm cv2StormGeom(CV2Pos q, float fpM)
     bool  inAnvil = q.h > lid - cv2.anvil2.x * 1.2 - 600.0 - cv2.anvil2.y;
     float best = -1e9, bestTop = 0.0, bestZeta = 0.0, bestFull = 0.0;
     float near = 0.0, prox = 0.0, storm = 0.0, inner = 0.0;
+#ifdef CV2_STORMVOL
+    uvec2 bin   = CV2_STORM_C ? uvec2(0u) : cv2StormBin(wd);
+    // THE CONGESTUS STORMS (storm_model 2): one read of their map, however many storms stand here.
+    if (CV2_STORM_C) {
+        float rn;
+        cv2CongWalk(wd, q.h, fpM, g.mV, gCv2VolSpan, rn, prox, storm);
+        gCv2VolBase = gCv2VolSpan.x;
+        gCv2VolCap  = false;
+        g.idx = 0u;
+        if (cv2.rain.x > 0.0 && q.h - gCv2VolSpan.x < kCv2RainCoreUpM) gCv2RainCore = rn;
+    } else
+#else
     uvec2 bin   = cv2StormBin(wd);
+#endif
 #ifdef CV2_STORMVOL
     // THE RECORDED STORMS (storm_model 1): the strongest cell's margin; its cloud is read after the low field's own
     // (cv2FieldLow). A mid or high sheet gives way where the storm itself is (give), not over a circle round it.

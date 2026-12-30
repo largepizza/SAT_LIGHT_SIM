@@ -578,6 +578,101 @@ void SatelliteSim::stDecode(const TsBytes &in, StTile &out)
     }
 }
 
+// On the decoder's thread: a vector tile to the sea and the rivers in it, a value a pixel at its centre (WmSlot::px).
+void SatelliteSim::wmDecode(const TsBytes &in, WmTile &out)
+{
+    out.id = in.id;
+    out.ok = false;
+    if (!in.data || in.len < 1) return;
+    out.none = in.len == 1;
+    // Zoom 8 and 7 (mask layers 2 and 3): drawn 4 x finer, and a pixel says how much of it is sea.
+    const bool share = (in.id & 1023) / 64 >= 2;
+    const int side = share ? kWmSide * 4 : kWmSide;
+    static thread_local std::vector<uint8_t> px;
+    px.assign(out.none ? 0 : (size_t)side * side, 0);
+    static thread_local std::vector<std::vector<float>> cross;
+    cross.resize((size_t)side);
+    Pb q{in.data, in.data + in.len}, L{nullptr, nullptr}, sub{nullptr, nullptr};
+    int f = 0;
+    uint64_t v = 0;
+    while (!out.none && q.next(f, L, v))
+    {
+        if (f != 3) continue;
+        std::vector<Pb> feat, keys, vals;
+        std::string_view name;
+        uint64_t extent = 4096;
+        for (Pb p = L; p.next(f, sub, v);)
+        {
+            if (f == 1) name = sub.text();
+            else if (f == 2) feat.push_back(sub);
+            else if (f == 3) keys.push_back(sub);
+            else if (f == 4) vals.push_back(sub);
+            else if (f == 5) extent = v;
+        }
+        if (name != "water" || !extent) continue;
+        const auto value = [&](size_t i) {
+            Pb p = i < vals.size() ? vals[i] : Pb{nullptr, nullptr}, s{nullptr, nullptr};
+            return p.p && p.next(f, s, v) && f == 1 ? s.text() : std::string_view();
+        };
+        for (const Pb &ft : feat)
+        {
+            Pb tags{nullptr, nullptr}, geom{nullptr, nullptr};
+            for (Pb p = ft; p.next(f, sub, v);)
+                if (f == 2) tags = sub;
+                else if (f == 4) geom = sub;
+            uint8_t c = 0;
+            while (tags.p < tags.e && !tags.bad)
+            {
+                const uint64_t k = tags.num(), w = tags.num();
+                if (k >= keys.size() || keys[(size_t)k].text() != "class") continue;
+                const std::string_view t = value((size_t)w);
+                c = t == "ocean" || t == "dock" ? 1 : t == "river" ? 3 : 0;
+            }
+            if (!c || !geom.p) continue;        // (lakes and ponds: the ground's business)
+            for (auto &r : cross) r.clear();
+            paths(geom, (float)side / (float)extent, [&](const std::vector<Pt> &p) {
+                for (size_t i = 0; i + 1 < p.size(); ++i)
+                {
+                    Pt a = p[i], b = p[i + 1];
+                    if (a.y == b.y) continue;
+                    if (a.y > b.y) std::swap(a, b);
+                    const int y0 = std::max((int)std::ceil(a.y - 0.5f), 0), y1 = std::min((int)std::ceil(b.y - 0.5f), side);
+                    for (int y = y0; y < y1; ++y) cross[(size_t)y].push_back(a.x + (b.x - a.x) * (((float)y + 0.5f - a.y) / (b.y - a.y)));
+                }
+            });
+            for (int y = 0; y < side; ++y)
+            {
+                std::vector<float> &r = cross[(size_t)y];
+                std::sort(r.begin(), r.end());
+                for (size_t i = 0; i + 1 < r.size(); i += 2)
+                    for (int x = std::max((int)std::ceil(r[i] - 0.5f), 0), e = std::min((int)std::ceil(r[i + 1] - 0.5f), side); x < e; ++x)
+                        if (uint8_t &p = px[(size_t)y * side + x]; p != 1) p = c;
+            }
+        }
+    }
+    if (q.bad) return;
+    out.ok = true;
+    if (!share || px.empty())
+        out.px = px;
+    else
+    {
+        out.px.assign((size_t)kWmSide * kWmSide, 0);
+        for (int y = 0; y < kWmSide; ++y)
+            for (int x = 0; x < kWmSide; ++x)
+            {
+                int sea = 0, river = 0;
+                for (int j = 0; j < 4; ++j)
+                {
+                    const uint8_t *p = &px[(size_t)(4 * y + j) * side + 4 * x];
+                    for (int i = 0; i < 4; ++i) sea += p[i] == 1, river += p[i] == 3;
+                }
+                out.px[(size_t)y * kWmSide + x] = (uint8_t)(sea | (river > 8 ? 128 : 0));
+            }
+    }
+    if (!out.px.empty() && std::all_of(out.px.begin(), out.px.end(), [&](uint8_t p) { return p == out.px[0]; }))
+        out.all = out.px[0], out.px = {};
+}
+
 void SatelliteSim::createStreets(VulkanContext &ctx)
 {
     auto make = [&](VkFormat f, uint32_t side, uint32_t mips, uint32_t layers, VkImage &img, VmaAllocation &mem, VkImageView &view) {

@@ -226,7 +226,7 @@ const char *kHelp =
     "observer lat= lon= [agl=|alt=] | observer place=<name>; beams [list|vol] | beams go [rank=] [dist_km=] [bearing=] [agl=|alt=] [look=site|up|none]; snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]; report list [dir] | report info <issue dir> | report load <issue dir> [shot=1] [settings=on|off] [clamp=on] [trail=on|off] | report shot [note] [new=1] [title=] [bar=1] | report mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | report export [issue]; drift [default] [phase=] [rate=]; intro [state|play [at=<s>] [bench=1] [first=1]|skip|notice off]; camera [az= el= fov= roll=] | camera look|track <sun|moon|sel|planet name|off>; "
     "select sat <i> | select const <name> [n=<k>] | select planet <name> | select star <name> | select moon | select none; trace [refine=0|1] [at=<t>] [sweep=<s>] [step=0.02] [above=-5] [export=1]; follow [off] [offset=x,y,z]; track [on|off]; viewer [aim=free|observer|toward|sun] [light=live|studio] [glare=on|off] [shadows=on|off] [dist=<radii>]; "
     "lobex [open|close] [sat=<i>|selected] [colour=lobe|mag|shadow] [sun=|earth=|occ=|auto=on|off] [range=<b>,<f>] [lobe=<n>|none] [pointer=<lon>,<lat>|off] [grid|sunmark|you|earthmark|glints|trail=on|off] [tint=on|off] [look=you|sun|<lon>,<lat>]; "
-    "satstats [state|open|close|sweep <night|24h|solstice|live>|pin [clear]|export <csv|json>] [mag=<v>] [elev=0|10|20|30] [mode=phys|sky] [group=const|cat] [inst=rubin|wide|deep|allsky] [tab=counts|time|dist] [metric=counts|trails|nsb] [xaxis=time|sun]; "
+    "storms map [level=0-5]; satstats [state|open|close|sweep <night|24h|solstice|live>|pin [clear]|export <csv|json>] [mag=<v>] [elev=0|10|20|30] [mode=phys|sky] [group=const|cat] [inst=rubin|wide|deep|allsky] [tab=counts|time|dist] [metric=counts|trails|nsb] [xaxis=time|sun]; "
     "const <name|all> on|off [highlight=on|off] | const list; roster list | sets | set <id>|main | remove <name> | add <name>; orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <a> | next <name> align|extreme; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
     "exposure [auto|hold|fast]; "
     "preset <name> (on a phone also Full); vram [replace=0|1] [margin_mb=] [rebuild=1] [list=<n>] [hog=<MB>]; knockout <none|mask|+key|-key ...> | knockout list; capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]; photo <name> [scale=1-4] [frames=N]; "
@@ -236,7 +236,7 @@ const char *kHelp =
     "window <W>x<H>; path clear|key <t> ...|goto <t>|play [fps=] [record=] [frames=] [video=]; video start [name] [fps=] [scale=] [ui=on] [forced=on] [sound=all|ambience|off]|stop|state; overlay text|label|clear ...; "
     "audio [state [name]] | audio record <name> [seconds=] [bus=] [solo=<layer>[+<layer>]] | audio expect <layers> [absent=] | "
     "audio force <layer> <gain|off> | audio music [next|prev|pause|play|end] | audio tonality [wait]; "
-    "kessler [state] | wait days=<d> [done] [maxs=] (fails at once when live computation cannot finish in budget; prebake_hit, world_hash, eta_s) | breakup | collide | poscheck [n=] [ev=] [pair=1 vmax=] [kind=explosion] (axes: vrel, pieces, dust) | savecache [out=] ...; "
+    "kessler [state] | wait days=<d> [done] [maxs=] (fails at once when live computation cannot finish in budget; prebake_hit, world_hash, eta_s) | breakup | collide | poscheck [n=] [ev=] [pair=1 vmax=] [kind=explosion] (axes: vrel, pieces, dust) | crossings [hours=24] [n=] [mates=] | savecache [out=] ...; "
     "sensor target find <text>|goto <text> [force=1]|state (photo mode's target lookup: deep-sky objects, nebula fields, named stars, planets, Moon, Sun, comets); "
     "limit [cmd=<s>] (the stall guard: a command still pending past its budget fails; maxs=<s> on any command = its budget, 0 = none; "
     "default 120 s, own defaults: photo/video stop 600, path play/bulkexport/sweep 1800, cine play/export 3600, perf 30+0.5/frame); log <text>; quit";
@@ -1086,7 +1086,7 @@ SAT_SELDOM json SatelliteSim::harnessStateJson()
                    {"boost", cv2StvBoost}, {"terrain_frame_x", terrainFrameMapped ? terrainFrameMapped[0] : -1.0f},
                    {"terrain_sun_map", cv2TshOnNow}, {"land_near", tshLandNear_}};
         if (pp)
-            sv["ubo"] = {v4(pp->stvL0), v4(pp->stvL1), v4(pp->stvL2), v4(pp->stvL3), v4(pp->stvH), v4(pp->stvV)};
+            sv["ubo"] = {v4(pp->stvL0), v4(pp->stvL1), v4(pp->stvL2), v4(pp->stvL3), v4(pp->stvH), v4(pp->stvV), v4(pp->stvS), v4(pp->stvB)};
         // Its contents per level (2026-10-23): the share of stamped values and their mean transmittance, overall and in
         // the lower / upper half of the knots (one bulk copy out of the uncached mapped buffer).
         // Only on request (`state sun_volume=1`, 2026-10-25): the copy reads ~12 MB of device-local memory across the bus
@@ -1105,7 +1105,7 @@ SAT_SELDOM json SatelliteSim::harnessStateJson()
                 for (size_t i = 0; i < perLv; ++i)
                 {
                     const uint32_t b = buf[lv * perLv + i];
-                    if ((b & 0xFFE00000u) != 0x3F800000u)
+                    if ((b >> 23) != 0x7Fu)
                         continue;
                     const double T = (double)(b & 1023u) / 1023.0;
                     sum += T; ++n;
@@ -3785,12 +3785,12 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
                 // parent a (roster) at the event time
                 if (!(e.a & 0x80000000u) && e.a < activeSatCount)
                 {
-                    const glm::dvec3 P = satOrbitStateAt(orbitElemsOf(satOrbits[e.a]), e.t).posEci;
+                    const glm::dvec3 P = satOrbitStateAt(orbitElemsAt(satOrbits[e.a], e.t), e.t).posEci;
                     o["parent_a_km_at_t"] = glm::length(P - B) / 1000.0;
                 }
                 if (!(e.b & 0x80000000u) && e.b < activeSatCount)
                 {
-                    const glm::dvec3 P = satOrbitStateAt(orbitElemsOf(satOrbits[e.b]), e.t).posEci;
+                    const glm::dvec3 P = satOrbitStateAt(orbitElemsAt(satOrbits[e.b], e.t), e.t).posEci;
                     o["parent_b_km_at_t"] = glm::length(P - B) / 1000.0;
                 }
                 const glm::dvec3 Dn = two(e, tNow);
@@ -3897,9 +3897,10 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
                     {
                         // the raw ECI difference of the parents' velocities at the engine's sample time (the projectile
                         // is elsewhere: informative only; vrel above is vrelL carried by the target's frame to the impact)
-                        const double ts = e.t - (double)e.sampleDt;
-                        const glm::dvec3 vr = satOrbitStateAt(orbitElemsOf(satOrbits[cv.prj]), ts).velEci -
-                                              satOrbitStateAt(orbitElemsOf(satOrbits[cv.tgt]), ts).velEci;
+                        // (two crossing clusters: both are there at the impact itself)
+                        const double ts = cv.real ? e.t : e.t - (double)e.sampleDt;
+                        const glm::dvec3 vr = satOrbitStateAt(orbitElemsAt(satOrbits[cv.prj], ts), ts).velEci -
+                                              satOrbitStateAt(orbitElemsAt(satOrbits[cv.tgt], ts), ts).velEci;
                         if (glm::length(vr) > 1e-6)
                             ax["vrel_raw_vs_vrel_deg"] = glm::degrees(std::acos(std::min(std::abs(glm::dot(glm::normalize(vr), uV)), 1.0)));
                     }
@@ -4175,6 +4176,24 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
                 hr = mix(hr, &e, 4);
                 ++nr;
             }
+            // What each one's orbit does (kessler::RosterLaw), as far as it has begun by now.
+            uint64_t hl = 1469598103934665603ull;
+            for (uint32_t i = 0; i < (uint32_t)kRosterLaw.size(); ++i)
+            {
+                kessler::RosterLaw w = kRosterLaw[i];
+                const uint32_t now = (uint32_t)std::clamp((double)sec / kessler::kManStepS, 0.0, 65534.0);
+                if ((w.man0 & 0xFFFFu) > now)
+                    w.man0 |= 0xFFFFu, w.man1 &= 0xFFFF0000u;
+                if ((w.man0 >> 16) > now)
+                    w.man0 |= 0xFFFF0000u, w.man1 &= 0xFFFFu;
+                const bool dead = kRosterWords[2ull * i] <= sec;
+                if (w.man0 == 0xFFFFFFFFu && !dead)
+                    continue;
+                if (!dead)
+                    w.kick = 0.0f, w.drag = 0; // (set for a death still to come)
+                hl = mix(hl, &i, 4);
+                hl = mix(hl, &w, sizeof(w));
+            }
             for (size_t i = 0; i < kEvents.size(); ++i)
             {
                 const kessler::Event &e = kEvents[i];
@@ -4192,6 +4211,8 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
             r["pool_hash"] = b;
             snprintf(b, sizeof(b), "%016llx", (unsigned long long)hr);
             r["roster_hash"] = b;
+            snprintf(b, sizeof(b), "%016llx", (unsigned long long)hl);
+            r["law_hash"] = b;
             snprintf(b, sizeof(b), "%016llx", (unsigned long long)he);
             r["event_hash"] = b;
             r["pool_records"] = np;
@@ -4231,10 +4252,70 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
                                                  (shipped.empty() ? std::string("none") : shipped) + ")";
             return Status::Done;
         }
+        else if (sub == "crossings")
+        {
+            // kessler crossings [hours=24] [n=20] [mates=0] (2026-12-30): the collisions of two clusters whose planes cross in
+            // the next hours, as they will be drawn: how far the two orbits miss at the impact, how far one cluster is moved
+            // along its track for it, who still flies with each of the two (mates= at least that many with either), and the
+            // mates the fragments reach.
+            const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
+            const double tEnd = t + std::min(c.num("hours", 24.0), 25.0) * 3600.0;
+            const size_t nMax = (size_t)c.num("n", 20.0);
+            const int mates = (int)c.num("mates", 0.0);
+            nlohmann::json arr = nlohmann::json::array();
+            size_t all = 0;
+            double worst = 0.0;
+            for (size_t k = kEvents.lowerBound(t - 6.0 * 3600.0, [](const kessler::Event &e, double x) { return e.t < x; }); k < kEvents.size(); ++k)
+            {
+                if (!kEvents.src->spilled(k))
+                    continue;
+                const kessler::Event &e = kEvents.src->spill(k);
+                if (e.t > tEnd + 6.0 * 3600.0)
+                    break;
+                if (e.pad != kessler::kEvCross || e.t <= t || e.t > tEnd)
+                    continue;
+                KClusterInfo ca, cb;
+                KCollVis cv;
+                if (!kesslerClusterInfo(e.a, e.t - 1.0, ca) || !kesslerClusterInfo(e.b, e.t - 1.0, cb) || !kesslerCollPair(k, e, cv))
+                    continue;
+                ++all;
+                worst = std::max(worst, cv.missM);
+                if (std::max(ca.mates, cb.mates) < mates || arr.size() >= nMax)
+                    continue;
+                nlohmann::json hits = nlohmann::json::array();
+                int further = 0;
+                for (size_t q = k + 1; q < kEvents.size() && q < k + 20000; ++q)
+                {
+                    if (!kEvents.src->spilled(q))
+                        continue;
+                    const kessler::Event &h = kEvents.src->spill(q);
+                    if (h.pad != kessler::kEvChain || h.t > e.t + 1000.0 || h.t < e.t - 130.0)
+                        continue;
+                    const auto same = [&](uint32_t x, uint32_t y) {
+                        if (x >= activeSatCount || y >= activeSatCount || satOrbits[x].constIdx != satOrbits[y].constIdx)
+                            return false;
+                        const ConstellationConfig &cc = constellations[satOrbits[x].constIdx];
+                        const uint32_t C = (uint32_t)std::max(cc.clusterSize, 1);
+                        return (x - cc.orbitStart) / C == (y - cc.orbitStart) / C;
+                    };
+                    if (h.b != kessler::kSmallRef)
+                        further += same(h.a, e.a) && same(h.b, e.b);
+                    else if (same(h.a, e.a) || same(h.a, e.b))
+                        hits.push_back({{"sat", h.a}, {"after_s", h.t - e.t}, {"vrel_mps", h.vRel}, {"broke_up", (bool)h.catastrophic}});
+                }
+                arr.push_back({{"ev", k}, {"in_s", e.t - t}, {"utc_j2000", e.t}, {"a", e.a}, {"b", e.b}, {"miss_m", cv.missM},
+                               {"vrel_mps", cv.vrel}, {"moved_km", (double)e.sampleDt * glm::two_pi<double>() * satOrbits[e.b].R_sat / 1000.0},
+                               {"a_mates", ca.mates}, {"b_mates", cb.mates}, {"a_left", ca.left}, {"b_left", cb.left},
+                               {"alt_km", (glm::length(cv.pos) - 6371000.0) / 1000.0}, {"further_pairs", further}, {"mates_hit", hits}});
+            }
+            r["crossings"] = arr;
+            r["count"] = all;
+            r["miss_max_m"] = worst;
+        }
         else if (sub == "mem")
             r["mem"] = kesslerMemJson();
         else if (!sub.empty() && sub != "state")
-            fail("kessler: state | breakup <sat> [kind=explosion|asat] | collide <a> <b> | wait [days=] [done] [maxs=] | select [k=] | fingerprint | prebake [require=1] | savecache [out=] | mem");
+            fail("kessler: state | breakup <sat> [kind=explosion|asat] | collide <a> <b> | wait [days=] [done] [maxs=] | select [k=] | fingerprint | crossings [hours=24] [n=20] [mates=] | prebake [require=1] | savecache [out=] | mem");
         r["kessler"] = kesslerStateJson();
         const nlohmann::json &kj = r["kessler"];
         char msg[200];
@@ -6612,6 +6693,12 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
     }();
     if (n == "storms") return SAT_OWN
     {
+        // `storms map [level=0..5]`: the congestus storms' map (storm_model 2) as it was made, and the cells it was made from.
+        if (lower(pos(0)) == "map")
+        {
+            r["map"] = stormMapPicture((int)c.num("level", 2.0));
+            return Status::Done;
+        }
         // A storm's centre now (map frame -> Earth-fixed), as a row like stormNearestJson's (for `go storm=`, `list`).
         auto stormRow = [&](const wx::Storm &S) -> json {
             const double tNow = (double)simDayJ2000 * 86400.0 + simSecInDay;

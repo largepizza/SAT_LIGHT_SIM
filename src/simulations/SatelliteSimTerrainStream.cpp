@@ -22,6 +22,7 @@
 
 #if SAT_TERRAIN_STREAM
 
+namespace launchsim { double shoreDistNearCpu(double latDeg, double lonDeg, bool &lake); double shoreCoveM(const glm::dvec3 &u); }   // (SatelliteSimLaunches.cpp)
 extern "C" void web_tile_request(int kind, int id, int z, int x, int y);   // kind 0 elevation, 1 ground colour, 2 streets (SatelliteSimGroundImagery.cpp)
 extern "C" int web_tile_id();                       // the oldest arrival's id, -1 = none
 extern "C" int web_tile_size();                     // its size, 0 = it failed
@@ -71,6 +72,9 @@ void SatelliteSim::createTerrainStream(VulkanContext &ctx)
     for (auto &z : tsSlots)
         for (TsSlot &s : z)
             s = TsSlot{};
+    for (auto &z : wmSlots)
+        for (WmSlot &s : z)
+            s = WmSlot{};
     createGroundImagery(ctx);
     createStreets(ctx);
 }
@@ -117,6 +121,16 @@ void SatelliteSim::tsDecodeLoop()
             tsIn.pop_front();
         }
         phone::Working work(phone::Work::Tiles);
+        if (in.id >= kWmIdBase)
+        {
+            WmTile w;
+            w.wait = in.len > 0 ? -1 : in.wait;
+            wmDecode(in, w);
+            std::free(in.data);
+            std::lock_guard<std::mutex> lk(tsMutex);
+            wmOut.push_back(std::move(w));
+            continue;
+        }
         if (stIsStreets(in.id))
         {
             StTile t;
@@ -166,28 +180,44 @@ const SatelliteSim::TsSlot *SatelliteSim::tsHeld(int k, int x, int y) const
     return s.ready && s.x == x && s.y == y ? &s : nullptr;
 }
 
-// The tiles' height at a point (bilinear), from the finest zoom held there; false = none. North of 59.5 N a fine height
-// that zoom 10 cannot hold is zoom 10's (terrain_stream.glsl tsSample: ArcticDEM over water).
+// The tiles' height at a point, from the finest zoom held there, as terrain_stream.glsl's tsSample has it for the clipmap; false =
+// none. North of 59.5 N a fine height that zoom 10 cannot hold is zoom 10's (ArcticDEM over water), and so is a lake's.
 bool SatelliteSim::terrainStreamHeightM(double latDeg, double lonDeg, float &out) const
 {
     if (!terrainStreamActive() || std::abs(latDeg) > 85.0)
         return false;
-    int zoom = 0;
-    float lo = 0.0f, hi = 0.0f, h10 = 0.0f, lo10 = 0.0f, hi10 = 0.0f;
-    if (!tsHeightFrom(0, latDeg, lonDeg, out, zoom, lo, hi))
+    TsGround g, r;
+    if (!tsHeightFrom(0, latDeg, lonDeg, g))
         return false;
+    out = g.h;
     constexpr int kRef = 3; // zoom 10 (kTsRefK)
-    if (latDeg < 59.5 || zoom >= kRef || !tsHeightFrom(kRef, latDeg, lonDeg, h10, zoom, lo10, hi10) || zoom != kRef)
+    if (g.masked) g.h = std::max(g.h, -5.0f), out = g.h;    // (as deep as the bake has the sea)
+    if (g.k >= kRef || !tsHeightFrom(kRef, latDeg, lonDeg, r) || r.k != kRef)
         return true;
-    const double lonW = std::remainder(lonDeg, 360.0);
-    if (!(lonW < -130.0) && hi10 >= 1.5f)
-        return true;
-    const float lim = (hi10 < 1.5f ? 2.0f : 10.0f) + 0.5f * (hi10 - lo10);
-    out = glm::mix(out, h10, glm::smoothstep(lim, 2.0f * lim, std::max(out - hi10, lo10 - out)));
+    bool lake = false;
+    const float seaM = (float)launchsim::shoreDistNearCpu(latDeg, lonDeg, lake);
+    if (phone::active())
+        lake = r.lo > 5.0f;     // (its water map here has no levels: what lies well over the sea)
+    float shoreM = seaM;
+    if (lake && std::abs(seaM) < 1120.0f && terrainDetailStrength > 0.0f)
+    {
+        const double la = glm::radians(latDeg), lo = glm::radians(lonDeg);
+        shoreM += (float)launchsim::shoreCoveM({std::cos(la) * std::cos(lo), std::cos(la) * std::sin(lo), std::sin(la)});
+    }
+    float share = !lake ? 0.0f : glm::smoothstep(-300.0f, 0.0f, shoreM) * (1.0f - glm::smoothstep(0.0225f, 0.03f, r.slope));
+    const bool alaska = std::remainder(lonDeg, 360.0) < -130.0;
+    if (latDeg >= 59.5 && (!g.masked || (alaska && r.hi >= 1.5f && g.h > 0.3f)))
+    {
+        const float judge = alaska ? 1.0f : r.hi < 1.5f ? glm::smoothstep(0.0f, 500.0f, seaM) : 0.0f;
+        const float lim = (r.hi < 1.5f ? 2.0f : 10.0f) + 0.5f * (r.hi - r.lo);
+        share = std::max(share, judge * glm::smoothstep(lim, 2.0f * lim, std::max(g.h - r.hi, r.lo - g.h)));
+    }
+    out = glm::mix(g.h, r.h, share);
+    if (g.masked && g.h > 0.3f) out = std::max(out, 0.6f);
     return true;
 }
-// The same from zoom index k0 on as the tiles have it; zoom = the index read, lo / hi = its four pixels' range.
-bool SatelliteSim::tsHeightFrom(int k0, double latDeg, double lonDeg, float &out, int &zoom, float &lo, float &hi) const
+// The same from zoom index k0 on as the tiles have it (tsCubic: the B-spline of 16 pixels).
+bool SatelliteSim::tsHeightFrom(int k0, double latDeg, double lonDeg, TsGround &out) const
 {
     const double lon = glm::radians(lonDeg) + glm::pi<double>(), psi = std::asinh(std::tan(glm::radians(latDeg)));
     for (int k = k0; k < kTsZooms; ++k)
@@ -199,24 +229,39 @@ bool SatelliteSim::tsHeightFrom(int k0, double latDeg, double lonDeg, float &out
         const double mid = ((double)tsWinX[k] + 0.5 * kTsTiles) * kTile;
         X -= std::round((X - mid) / n) * n;
         const int x = (int)std::floor(X), y = (int)std::floor(Y);
-        const float fx = (float)(X - x), fy = (float)(Y - y);
-        float v[4];
+        float wx[4], wy[4], dx[4], dy[4];
+        const auto weights = [](float f, float *w, float *d) {
+            const float o = 1.0f - f, f2 = f * f, f3 = f2 * f;
+            w[0] = o * o * o / 6.0f, w[1] = (3.0f * f3 - 6.0f * f2 + 4.0f) / 6.0f, w[2] = (-3.0f * f3 + 3.0f * f2 + 3.0f * f + 1.0f) / 6.0f, w[3] = f3 / 6.0f;
+            d[0] = -0.5f * o * o, d[1] = 1.5f * f2 - 2.0f * f, d[2] = -1.5f * f2 + f + 0.5f, d[3] = 0.5f * f2;
+        };
+        weights((float)(X - x), wx, dx);
+        weights((float)(Y - y), wy, dy);
+        TsGround g;
+        g.lo = 1e9f, g.hi = -1e9f;
+        g.k = k;
+        float gx = 0.0f, gy = 0.0f;
         bool ok = true;
-        for (int i = 0; i < 4 && ok; ++i)
+        for (int i = 0; i < 16 && ok; ++i)
         {
-            const int px = x + (i & 1), py = y + (i >> 1);
+            const int px = x - 1 + (i & 3), py = y - 1 + (i >> 2);
             const int tx = (int)std::floor((double)px / kTile), ty = (int)std::floor((double)py / kTile);
             const TsSlot *s = tsHeld(k, tx, ty);
-            ok = s != nullptr;
-            if (ok)
-                v[i] = s->h[(size_t)(py - ty * kTile) * kTile + (size_t)(px - tx * kTile)] * kTsCpuM - 500.0f;
+            ok = s != nullptr && s->sent;
+            if (!ok)
+                break;
+            const float v = s->at((size_t)(py - ty * kTile) * kTile + (size_t)(px - tx * kTile));
+            if (i == 5)
+                g.masked = s->masked;
+            g.h += v * wx[i & 3] * wy[i >> 2];
+            gx += v * dx[i & 3] * wy[i >> 2];
+            gy += v * wx[i & 3] * dy[i >> 2];
+            g.lo = std::min(g.lo, v), g.hi = std::max(g.hi, v);
         }
         if (!ok)
             continue;
-        out = (v[0] * (1.0f - fx) + v[1] * fx) * (1.0f - fy) + (v[2] * (1.0f - fx) + v[3] * fx) * fy;
-        zoom = k;
-        lo = std::min({v[0], v[1], v[2], v[3]});
-        hi = std::max({v[0], v[1], v[2], v[3]});
+        g.slope = std::sqrt(gx * gx + gy * gy) * (float)(K / (6371000.0 * std::max(std::cos(glm::radians(latDeg)), 0.02)));
+        out = g;
         return true;
     }
     return false;
@@ -236,7 +281,7 @@ glm::dvec2 SatelliteSim::tsEyeTile(int k) const
 void SatelliteSim::updateEyeGround(const glm::dvec3 &up)
 {
     // What was asked for while the ground was held still arrives, and goes.
-    auto gone = [&](int id) { --(stIsStreets(id) ? stLoading : giIsImagery(id) ? giLoading : tsLoading); };
+    auto gone = [&](int id) { --(id >= kWmIdBase ? wmLoading : stIsStreets(id) ? stLoading : giIsImagery(id) ? giLoading : tsLoading); };
     for (TsBytes b; (b.id = web_tile_id()) >= 0;)
     {
         b.len = web_tile_size();
@@ -263,7 +308,8 @@ void SatelliteSim::updateEyeGround(const glm::dvec3 &up)
         got.swap(tsOut);
         for (const GiTile &t : giOut) gone(t.id);
         for (const StTile &t : stOut) gone(t.id);
-        giOut.clear(), stOut.clear();
+        for (const WmTile &t : wmOut) gone(t.id);
+        giOut.clear(), stOut.clear(), wmOut.clear();
     }
 
     glm::dvec2 at[kTsZooms];
@@ -343,9 +389,11 @@ void SatelliteSim::tsTake(TsSlot &s, const TsTile &t)
     s.y = s.wantY;
     s.ready = true;
     ++tsLoaded;
-    s.h.resize(t.h.size());
-    for (size_t i = 0; i < t.h.size(); ++i)
-        s.h[i] = (uint16_t)std::clamp((t.h[i] + 500.0f) / kTsCpuM + 0.5f, 0.0f, 65535.0f);
+    TsSlot::pack(t.h.data(), t.h.size(), s.h, s.base, s.step);
+    s.f.clear();
+    s.sent = true, s.masked = false;
+    s.key = 0;
+    s.born = glfwGetTime();
 }
 
 // The ground under the observer changed with a tile (the DEM is tens of metres off in mountains), or the tiles went: a low
@@ -369,6 +417,37 @@ void SatelliteSim::keepEyeOverGround(float was, float now)
     if (held)
         harnessEyeOff_ = obsHeightOffset;
     obsTerrainH = cpuTerrainHeightM(obsLatDeg, obsLonDeg);
+}
+
+void SatelliteSim::tsDirty(int k, const TsSlot &s, double m0)
+{
+    const double R = 6371000.0;
+    // What a tile changes in the clipmap: its footprint and the 24-pixel blend round it, in the anchor's plane, for every
+    // level that reads this zoom or falls back to it.
+    glm::dvec2 lo(1e30), hi(-1e30);
+    const double K = tsPixelsPerRad(k);
+    for (int i = 0; i <= 4; ++i)
+        for (int j = 0; j <= 4; ++j)
+        {
+            const double X = ((double)s.x * kTile - 24.0 + (kTile + 48.0) * i / 4.0) / K - glm::pi<double>();
+            const double P = glm::pi<double>() - ((double)s.y * kTile - 24.0 + (kTile + 48.0) * j / 4.0) / K;
+            const double sl = std::tanh(P), cl = 1.0 / std::cosh(P);
+            const glm::dvec3 d(cl * std::cos(X), cl * std::sin(X), sl);
+            const glm::dvec2 q(R * glm::dot(d, tcAxE), R * glm::dot(d, tcAxN));
+            lo = glm::min(lo, q);
+            hi = glm::max(hi, q);
+        }
+    for (int l = 0; l < kTcLevels; ++l)
+    {
+        const double texel = kTcLod0 * std::exp2((double)l) / 3.0;
+        if (tsZoomFor(texel, m0) > k)
+            continue;
+        TcDirty &dr = tcDirty[l];
+        const int64_t x0 = (int64_t)std::floor(lo.x / texel) - 2, y0 = (int64_t)std::floor(lo.y / texel) - 2;
+        const int64_t x1 = (int64_t)std::ceil(hi.x / texel) + 2, y1 = (int64_t)std::ceil(hi.y / texel) + 2;
+        dr = dr.any ? TcDirty{true, std::min(dr.x0, x0), std::min(dr.y0, y0), std::max(dr.x1, x1), std::max(dr.y1, y1)}
+                    : TcDirty{true, x0, y0, x1, y1};
+    }
 }
 
 // Once a frame from recordTerrainClip, before the bake: the windows, the tiles that arrived (uploaded, and the clipmap's
@@ -414,6 +493,8 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
             b.y = s.wantY;   // (a slot that has asked for another tile since drops this one: any tone does)
             giBytesGot += (size_t)b.len;
         }
+        else if (b.id >= kWmIdBase)
+            stBytesGot += (size_t)b.len;
         else if (stIsStreets(b.id))
         {
             const int j = (b.id & 1023) / 64;
@@ -453,12 +534,44 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
     }
     const double nowT = glfwGetTime();
     float groundWas = 0.0f, groundNow = 0.0f;
-    const bool hadGround = !got.empty() && on && !ahead;
+    if ((shoreMask > 0.5f) != wmWas_)
+    {
+        // (switched: the northern tiles anew, as they are to be)
+        wmWas_ = !wmWas_;
+        for (int k = 0; k < kWmZooms; ++k)
+            for (TsSlot &s : tsSlots[k])
+                if (s.ready && wmNorth(k, s.y)) s = TsSlot{};
+    }
+    const bool shore = on && wmWas_ && !ahead && lat > glm::radians(57.0);
+    const bool hadGround = (!got.empty() || shore) && on && !ahead;
     // (Before its first tile here, the ground as drawn: the CPU's has no relief below the DEM's texel, 1.7 km off on the
     // Jungfraujoch.)
     if (hadGround && !terrainStreamHeightM(obsLatDeg, obsLonDeg, groundWas))
         groundWas = terrainFrameMapped && !tsGroundNew_ && (debugDisableMask & 1024u) == 0 ? terrainFrameMapped[1] : cpuTerrainHeightM(obsLatDeg, obsLonDeg);
-    bool open = false;
+    groundWas = std::max(groundWas, 0.0f);      // (an eye over the sea stands on its surface, not on its floor)
+    bool open = false, changed = !got.empty();
+    // Slot si of zoom index k to the texture as h has it (null: what is there stays), and its part of the clipmap baked anew.
+    const auto send = [&](int k, int si, const float *h) {
+        const TsSlot &s = tsSlots[k][si];
+        changed = true;
+        tsDirty(k, s, u.px[0].w);
+        if (!h)
+            return;
+        if (!open)
+            tsBarrier(cmd, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        open = true;
+        const size_t bytes = (size_t)kTile * kTile * 4;
+        const VulkanContext::StagingAlloc a = ctx.stagingAlloc(bytes);
+        std::memcpy(a.ptr, h, bytes);
+        VkBufferImageCopy c{};
+        c.bufferOffset = a.off;
+        c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, (uint32_t)k, 1};
+        c.imageOffset = {(si % kTsTiles) * kTile, (si / kTsTiles) * kTile, 0};
+        c.imageExtent = {(uint32_t)kTile, (uint32_t)kTile, 1};
+        vkCmdCopyBufferToImage(cmd, a.buf, tsImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+        if (++phoneShort_.groundUploads % 6 == 0)
+            phoneGroundCut(cmd);
+    };
     for (TsTile &t : got)
     {
         --tsLoading;
@@ -477,71 +590,37 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
         if (gone)
             continue;
         tsTake(s, t);
-        if (!open)
-            tsBarrier(cmd, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        open = true;
-        const VulkanContext::StagingAlloc a = ctx.stagingAlloc(t.h.size() * 4);
-        std::memcpy(a.ptr, t.h.data(), t.h.size() * 4);
-        VkBufferImageCopy c{};
-        c.bufferOffset = a.off;
-        c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, (uint32_t)k, 1};
-        c.imageOffset = {(si % kTsTiles) * kTile, (si / kTsTiles) * kTile, 0};
-        c.imageExtent = {(uint32_t)kTile, (uint32_t)kTile, 1};
-        vkCmdCopyBufferToImage(cmd, a.buf, tsImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-        if (++phoneShort_.groundUploads % 6 == 0)
-            phoneGroundCut(cmd);
-
-        // What it changes in the clipmap: its footprint and the 24-pixel blend round it, in the anchor's plane, for every
-        // level that reads this zoom or falls back to it.
-        glm::dvec2 lo(1e30), hi(-1e30);
-        const double K = tsPixelsPerRad(k);
-        for (int i = 0; i <= 4; ++i)
-            for (int j = 0; j <= 4; ++j)
-            {
-                const double X = ((double)s.x * kTile - 24.0 + (kTile + 48.0) * i / 4.0) / K - glm::pi<double>();
-                const double P = glm::pi<double>() - ((double)s.y * kTile - 24.0 + (kTile + 48.0) * j / 4.0) / K;
-                const double sl = std::tanh(P), cl = 1.0 / std::cosh(P);
-                const glm::dvec3 d(cl * std::cos(X), cl * std::sin(X), sl);
-                const glm::dvec2 q(R * glm::dot(d, tcAxE), R * glm::dot(d, tcAxN));
-                lo = glm::min(lo, q);
-                hi = glm::max(hi, q);
-            }
-        for (int l = 0; l < kTcLevels; ++l)
-        {
-            const double texel = kTcLod0 * std::exp2((double)l) / 3.0;
-            if (tsZoomFor(texel, u.px[0].w) > k)
-                continue;
-            TcDirty &dr = tcDirty[l];
-            const int64_t x0 = (int64_t)std::floor(lo.x / texel) - 2, y0 = (int64_t)std::floor(lo.y / texel) - 2;
-            const int64_t x1 = (int64_t)std::ceil(hi.x / texel) + 2, y1 = (int64_t)std::ceil(hi.y / texel) + 2;
-            dr = dr.any ? TcDirty{true, std::min(dr.x0, x0), std::min(dr.y0, y0), std::max(dr.x1, x1), std::max(dr.y1, y1)}
-                        : TcDirty{true, x0, y0, x1, y1};
-        }
+        if (shore && wmNorth(k, s.y))
+            s.sent = false;     // (updateShoreMask sends it, with its shore)
+        else
+            send(k, si, t.h.data());
     }
+    const double finestTexel = kTcLod0 * std::exp2((double)finest) / 3.0;
+    const int kMin = tsZoomFor(finestTexel, u.px[0].w);
+    const double dt = std::clamp(nowT - tsLastT, 1e-3, 1.0);
+    const double speed = groundFlight_ == GroundFlight::Leaving ? 1e9 : tsLastValid ? glm::length(up - tsLastUp) * R / dt : 0.0;   // (a flight away asks for nothing)
+    updateShoreMask(shore, kMin, speed, nowT, more, send);     // (2 ms a tile, 5 at zoom 10)
     if (open)
         tsBarrier(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
-    if (hadGround)
+    if (hadGround && changed)
     {
         const bool under = terrainStreamHeightM(obsLatDeg, obsLonDeg, groundNow);
+        groundNow = std::max(groundNow, 0.0f);
         keepEyeOverGround(groundWas, under ? groundNow : groundWas);
         tsGroundNew_ = tsGroundNew_ && !under;
     }
 
     // The windows' tiles that are here, and the next to ask for: near before far, coarse a little before fine, nothing
     // finer than the clipmap reads at this height, nothing whose window is crossed faster than it could load.
-    const double dt = std::clamp(nowT - tsLastT, 1e-3, 1.0);
-    const double speed = groundFlight_ == GroundFlight::Leaving ? 1e9 : tsLastValid ? glm::length(up - tsLastUp) * R / dt : 0.0;   // (a flight away asks for nothing)
     tsLastT = nowT;
     tsLastUp = up;
     tsLastValid = true;
-    const double finestTexel = kTcLod0 * std::exp2((double)finest) / 3.0;
-    const int kMin = tsZoomFor(finestTexel, u.px[0].w);
     tsMissing = 0;
     struct Cand { double key; int k, x, y; };
     std::vector<Cand> want;
     for (int k = 0; k < kTsZooms; ++k)
     {
-        uint64_t mask = 0;
+        uint64_t mask = 0, real = 0;     // (here; with the real shore)
         const int n = 1 << (kTsZoomMax - k);
         const bool ask = on && k >= kMin && speed < 1.5 * kTile * (double)u.px[k].w;
         for (int j = 0; j < kTsTiles; ++j)
@@ -550,9 +629,11 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
                 const int x = tsWinX[k] + i, y = tsWinY[k] + j;
                 if (y < 0 || y >= n * kTsSouth)
                     continue;
-                if (on && tsHeld(k, x, y))
+                if (const TsSlot *h = on ? tsHeld(k, x, y) : nullptr)
                 {
-                    mask |= 1ull << (j * kTsTiles + i);
+                    mask |= (uint64_t)h->sent << (j * kTsTiles + i);
+                    real |= (uint64_t)(h->sent && h->masked) << (j * kTsTiles + i);
+                    tsMissing += h->sent ? 0 : 1;
                     continue;
                 }
                 const int si = wrap(y, kTsTiles) * kTsTiles + wrap(x, kTsTiles);
@@ -566,6 +647,7 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
                 want.push_back({std::sqrt(dx * dx + dy * dy) + 0.8 * (kTsZooms - 1 - k), k, x, y});
             }
         u.win[k] = glm::ivec4(wrap(tsWinX[k], kTsTiles), wrap(tsWinY[k], kTsTiles), (int)(mask & 0x3ffff), (int)(mask >> 18));
+        u.mk[k] = glm::ivec4(0, 0, (int)(real & 0x3ffff), (int)(real >> 18));
     }
     const int room = kInFlight * more - tsLoading;
     if (room > 0 && !want.empty())
@@ -587,7 +669,8 @@ nlohmann::json SatelliteSim::terrainStreamState() const
     int dirty = 0;
     for (const TcDirty &d : tcDirty)
         dirty += d.any ? 1 : 0;
-    return {{"active", terrainStreamActive()}, {"held", tcGroundHeld_}, {"loaded", tsLoaded}, {"loading", tsLoading}, {"missing", tsMissing}, {"failed", tsFailed},
+    return {{"active", terrainStreamActive()}, {"held", tcGroundHeld_}, {"loaded", tsLoaded}, {"loading", tsLoading + wmLoading}, {"missing", tsMissing + wmMissing}, {"failed", tsFailed},
+            {"shore", {{"loaded", wmLoaded}, {"failed", wmFailed}, {"missing", wmMissing}, {"fixed", wmFixed}}},
             {"mb", (double)tsBytesGot / 1048576.0}, {"levels_to_bake", dirty}, {"imagery", groundImageryState()}, {"streets", streetsState()}};
 }
 

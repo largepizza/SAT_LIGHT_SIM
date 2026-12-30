@@ -748,6 +748,7 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     // exposure's start turns the viewfinder on, the window may turn it off again, and the render's hold reads it.
     if (ctx_) photoScenePoll(*ctx_);
     // clouds_v2.storm_unified / storm_model / storm_flank_folds / storm_ice are a specialization constant of the cloud pipelines: rebuild them when it changes.
+    if (ctx_ && cv2ResolvePipeline && stormModel > 1.5f && !stormMap_ && !phoneSet()) createStormMap(*ctx_);
     if (ctx_ && cv2ResolvePipeline && cloudSpecWanted() != cv2StormSpecBuilt)
     {
         std::string st;
@@ -2185,6 +2186,13 @@ void SatelliteSim::buildSelectedSatPanel(const UIInput &inp, UIRenderer &ui)
                 Clay_String lineStr{false, (int32_t)strlen(infoLines[1]), infoLines[1]};
                 CLAY_TEXT(lineStr, CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(12)}));
             }
+            // Its cluster under the Sun's Fury: how many still work, and whether it still flies with them.
+            for (int li = 0; li < 2; ++li)
+                if (selClusterLine[li][0])
+                {
+                    Clay_String lineStr{false, (int32_t)strlen(selClusterLine[li]), selClusterLine[li]};
+                    CLAY_TEXT(lineStr, CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_NONE}));
+                }
             // Magnitude only. The range/phase line moved to the info window's OBSERVER box, and the
             // GPU-parity Δmag readout was dropped entirely (2026-09-24) — it was a development
             // instrument in a panel the player reads, and the check still logs a mismatch.
@@ -7931,6 +7939,7 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldSkyLightKeepsHue), &cv2SkyLightHue, 0.0f, 1.0f, 0.05f, "%.2f", 473},
         {tx(Txt::SldSkyLightThroughCloud), &cv2SkyLightThrough, 0.0f, 1.0f, 0.05f, "%.2f", 635},
         {tx(Txt::SldSkyLightDepth), &cv2SkyLightDepth, 0.0f, 1.0f, 0.05f, "%.2f", 637},
+        {tx(Txt::SldSunFarShadow), &cv2SunFarShadow, 0.0f, 1.0f, 1.0f, "%.0f", 638},
         {tx(Txt::SldStormFlankFolds), &cv2StormFlankFolds, 0.0f, 1.0f, 1.0f, "%.0f", 636},
         {tx(Txt::SldStormIce), &cv2StormIce, 0.0f, 1.0f, 1.0f, "%.0f", 646},
         {tx(Txt::SldMultiScatterSideEscape), &cv2MsSideEscape, 0.0f, 0.4f, 0.01f, "%.2f", 474},
@@ -8105,6 +8114,9 @@ void SatelliteSim::buildSettingsWeatherTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldStormFullness), &stormFullness, 0.0f, 1.0f, 0.05f, "%.2f", 572},
         {tx(Txt::SldStormOverhang), &stormOverhang, 0.0f, 1.0f, 0.05f, "%.2f", 573},
         {tx(Txt::SldStormPuffiness), &stormPuffiness, 0.0f, 2.0f, 0.05f, "%.2f", 574},
+        {tx(Txt::SldStormTurretPace), &stormTurretPace, 0.1f, 5.0f, 0.1f, "%.1f", 662},     // (storm_model 2)
+        {tx(Txt::SldStormTurretSize), &stormTurretSize, 0.5f, 2.0f, 0.05f, "%.2f", 663},
+        {tx(Txt::SldStormMapRegions), &stormMapRegions, 0.0f, 2.0f, 0.05f, "%.2f", 664},
         // 2026-11-12 (storms, issue_20261112_220642): the cumulus-scale lobes on deep convection. Slot 622.
         {tx(Txt::SldStormBillowLobes), &stormBillowLobes, 0.0f, 4.0f, 0.05f, "%.2f", 622},
         {tx(Txt::SldStormComplexesX), &stormComplexes, 0.0f, 10.0f, 0.05f, "%.2f", 325},
@@ -8306,6 +8318,12 @@ void SatelliteSim::buildSettingsOceanTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldSeaWarpDetail), &oceanWarpDetail, 0.0f, 3.0f, 0.05f, "%.2f", 250},
         // 2026-10-27 (issue 20261027_001448): x the Sun's glint on the waves, its path and its sparkles.
         {tx(Txt::SldSeaGlitterSun), &oceanSunGlitter, 0.0f, 20.0f, 0.1f, "%.1f", 354},
+        // 2026-12-30: the satellites' flares and beams mirrored by the waves that are drawn (sea_glitter.comp). 0 = round images
+        // and a smooth lobe, as before. And the Sun's path with the slopes its waves lack at a distance (0 = as before).
+        {tx(Txt::SldSeaGlitterSat), &oceanSeaGlitter, 0.0f, 4.0f, 0.05f, "%.2f", 657},
+        {tx(Txt::SldSunLostWaves), &oceanSunLostWaves, 0.0f, 1.0f, 0.05f, "%.2f", 658},
+        // 2026-12-30: 1 = a city light's images in the water stand, over the drawn waves, and flash; 0 = they swing, as before.
+        {tx(Txt::SldLampsStand), &oceanLampsStand, 0.0f, 1.0f, 1.0f, "%.0f", 659},
         // 2026-12-22: the mountains and shores mirrored in lakes and the sea (water_land.comp). 0 = off, no cost.
         {tx(Txt::SldLandRefl), &waterLandRefl, 0.0f, 1.0f, 0.05f, "%.2f", 631},
         {tx(Txt::SldOceanFlareRefl), &oceanGlintGain, 0.0f, 4.0f, 0.05f, "%.2f", 110},
@@ -11042,7 +11060,11 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2CdcMotionLowEpoch = c.value("cdc_motion_low_epoch", cv2CdcMotionLowEpoch);
         cv2CdcMotionLowMaxM = c.value("cdc_motion_low_max_m", cv2CdcMotionLowMaxM);
         cv2StormUnified = c.value("storm_unified", cv2StormUnified);
-        stormModel = c.value("storm_model", stormModel) > 0.5f ? 1.0f : 0.0f;
+        stormModel = std::round(settingClamp(c.value("storm_model", stormModel), 0.0f, 2.0f));
+        stormTurretPace = settingClamp(c.value("storm_turret_pace", stormTurretPace), 0.1f, 5.0f);
+        stormTurretSize = settingClamp(c.value("storm_turret_size", stormTurretSize), 0.5f, 2.0f);
+        stormMapRegions = settingClamp(c.value("storm_map_regions", stormMapRegions), 0.0f, 2.0f);
+        stormMapRows = settingClamp(c.value("storm_map_rows", stormMapRows), 0.0f, 64.0f);
         cv2StormUnifiedScaleM = settingClamp(c.value("storm_unified_scale_m", cv2StormUnifiedScaleM), 200.0f, 50000.0f);
         cv2StormUnifiedRampM = settingClamp(c.value("storm_unified_ramp_m", cv2StormUnifiedRampM), 20.0f, 5000.0f);
         cv2StormUnifiedLobes = settingClamp(c.value("storm_unified_lobes", cv2StormUnifiedLobes), 0.0f, 4.0f);
@@ -11059,6 +11081,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2BeamVolOn = c.value("beam_volume", cv2BeamVolOn);
         cv2SunVolumeMaxStepS = settingClamp(c.value("sun_volume_max_step_s", cv2SunVolumeMaxStepS), 0.01f, 1e6f);
         cv2SunVolumeTimelapse = c.value("sun_volume_timelapse", cv2SunVolumeTimelapse);
+        cv2GridSnap = c.value("grid_snap", cv2GridSnap);
         cv2ReprojWindVertical = settingClamp(c.value("reproj_wind_vertical", cv2ReprojWindVertical), 0.0f, 1.0f);
         cv2CdcLight = c.value("cdc_light", cv2CdcLight);
         cv2CdcLightLevels = c.value("cdc_light_levels", cv2CdcLightLevels);
@@ -11154,6 +11177,9 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2StormFlankFolds = settingClamp(c.value("storm_flank_folds", cv2StormFlankFolds), 0.0f, 1.0f);
         cv2StormIce = settingClamp(c.value("storm_ice", cv2StormIce), 0.0f, 1.0f);
         cv2SkyLightThrough = settingClamp(c.value("sky_light_through", cv2SkyLightThrough), 0.0f, 1.0f);
+        cv2SunFarShadow = settingClamp(c.value("low_sun_shadow", cv2SunFarShadow), 0.0f, 1.0f);
+        cv2LowSunHaze = settingClamp(c.value("low_sun_haze", cv2LowSunHaze), 0.0f, 1.0f);
+        cv2LowSunIce = settingClamp(c.value("low_sun_ice", cv2LowSunIce), 0.0f, 1.0f);
         cv2SkyLightDepth = settingClamp(c.value("sky_light_depth", cv2SkyLightDepth), 0.0f, 1.0f);
         cv2MsSideEscape    = settingClamp(c.value("ms_side_escape", cv2MsSideEscape), 0.0f, 0.4f);
         cv2SkyMs           = settingClamp(c.value("sky_multiple_scattering", cv2SkyMs), 0.0f, 1.0f);
@@ -11349,6 +11375,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         terrainShadowHalfRes = settingClamp(c.value("terrain_shadow_half_res", terrainShadowHalfRes), 0.0f, 1.0f);
         terrainClipmap = settingClamp(c.value("terrain_clipmap", terrainClipmap), 0.0f, 1.0f);
         terrainStream = settingClamp(c.value("terrain_stream", terrainStream), 0.0f, 1.0f);
+        shoreMask = settingClamp(c.value("shore_mask", shoreMask), 0.0f, 1.0f);
         groundImagery = settingClamp(c.value("ground_imagery", groundImagery), 0.0f, 1.0f);
         groundStreets = settingClamp(c.value("ground_streets", groundStreets), 0.0f, 1.0f);
         // (numbers from before there was a switch: 0 = off, all else on)
@@ -11389,6 +11416,9 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         // airglow/zodiacal/ocean-MW block below.
         oceanGlintGain = c.value("ocean_glint_gain", oceanGlintGain);
         oceanSunGlitter = settingClamp(c.value("ocean_sun_glitter", oceanSunGlitter), 0.0f, 20.0f);
+        oceanSeaGlitter = settingClamp(c.value("ocean_sea_glitter", oceanSeaGlitter), 0.0f, 4.0f);
+        oceanSunLostWaves = settingClamp(c.value("ocean_sun_lost_waves", oceanSunLostWaves), 0.0f, 1.0f);
+        oceanLampsStand = settingClamp(c.value("ocean_lamps_stand", oceanLampsStand), 0.0f, 1.0f);
         oceanSeaStateGain = c.value("ocean_sea_state", oceanSeaStateGain);
         auroraSheetGain = c.value("aurora_sheets", auroraSheetGain);
         orbitGrade = c.value("orbit_grade", orbitGrade);
@@ -11754,6 +11784,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"terrain_shadow_half_res", terrainShadowHalfRes},
         {"terrain_clipmap", terrainClipmap},
         {"terrain_stream", terrainStream},
+        {"shore_mask", shoreMask},
         {"ground_imagery", groundImagery},
         {"ground_streets", groundStreets},
         {"city_road_lamps", cityRoadLamps},
@@ -11799,6 +11830,9 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"ocean_mw_refl_gain", oceanMwReflGain},
         {"ocean_glint_gain", oceanGlintGain},
         {"ocean_sun_glitter", oceanSunGlitter},
+        {"ocean_sea_glitter", oceanSeaGlitter},
+        {"ocean_sun_lost_waves", oceanSunLostWaves},
+        {"ocean_lamps_stand", oceanLampsStand},
         {"ocean_sea_state", oceanSeaStateGain},
         {"aurora_sheets", auroraSheetGain},
         {"orbit_grade", orbitGrade},
@@ -12000,6 +12034,10 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"cdc_motion_low_max_m", cv2CdcMotionLowMaxM},
         {"storm_unified", cv2StormUnified},
         {"storm_model", stormModel},
+        {"storm_turret_pace", stormTurretPace},
+        {"storm_turret_size", stormTurretSize},
+        {"storm_map_regions", stormMapRegions},
+        {"storm_map_rows", stormMapRows},
         {"storm_unified_scale_m", cv2StormUnifiedScaleM},
         {"storm_unified_ramp_m", cv2StormUnifiedRampM},
         {"storm_unified_lobes", cv2StormUnifiedLobes},
@@ -12016,6 +12054,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"beam_volume", cv2BeamVolOn},
         {"sun_volume_max_step_s", cv2SunVolumeMaxStepS},
         {"sun_volume_timelapse", cv2SunVolumeTimelapse},
+        {"grid_snap", cv2GridSnap},
         {"reproj_wind_vertical", cv2ReprojWindVertical},
         {"cdc_light", cv2CdcLight},
         {"cdc_light_levels", cv2CdcLightLevels},
@@ -12109,6 +12148,9 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"sky_light_hue", cv2SkyLightHue},
         {"sky_light_through", cv2SkyLightThrough},
         {"sky_light_depth", cv2SkyLightDepth},
+        {"low_sun_shadow", cv2SunFarShadow},
+        {"low_sun_haze", cv2LowSunHaze},
+        {"low_sun_ice", cv2LowSunIce},
         {"storm_flank_folds", cv2StormFlankFolds},
         {"storm_ice", cv2StormIce},
         {"ms_side_escape", cv2MsSideEscape},

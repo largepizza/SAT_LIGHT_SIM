@@ -1545,7 +1545,8 @@ std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::s
     cv2LastSpv[0] = marchSpv; cv2LastSpv[1] = resolveSpv; cv2LastSpv[2] = lightningSpv; cv2LastSpv[3] = compositeSpv; cv2LastSpv[4] = cdcSpv;
     cv2LastSpv[5] = farSpv;
     vkDeviceWaitIdle(ctx.device);
-    std::string err;
+    std::string err = reloadStormMapShader(ctx, "shaders/cloud_v2_stormmap.comp.spv");
+    writeStormVolDescriptors(ctx);   // (the recordings' atlases or the storm map: storm_model may be what changed)
     auto swap = [&](VkPipeline &p, const char *spv, VkPipelineLayout layout, const uint32_t *wg) {
         try
         {
@@ -1839,6 +1840,7 @@ void SatelliteSim::destroyCloudsV2(VkDevice device)
     if (cv2BlueNoiseMem) vmaFreeMem(device, cv2BlueNoiseMem, nullptr);
     cv2BlueNoiseBuf = VK_NULL_HANDLE; cv2BlueNoiseMem = VK_NULL_HANDLE;
     destroyStormVol(device);
+    destroyStormMap(device);
     destroyStormBuffer(device);
     if (cv2MarchPipeLayout) vkDestroyPipelineLayout(device, cv2MarchPipeLayout, nullptr);
     if (cv2ResolvePipeLayout) vkDestroyPipelineLayout(device, cv2ResolvePipeLayout, nullptr);
@@ -2825,7 +2827,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
     // eyewall from 160 km, storm B at midday from 30 km). +200 m of margin.
     hi = std::max(hi, cv2Types[4].alt.x + (cv2Types[4].alt.y - cv2Types[4].alt.x) * 1.35f - 250.0f
                           + std::clamp(cv2CbOvershootKm, 0.0f, 3.0f) * 1000.0f + 600.0f + 200.0f
-                          + (stormModelNow() == 2u ? 1400.0f : 0.0f));   // (a recorded storm's own overshoot, cv2StormGeom)
+                          + (stormModelNow() >= 2u ? 1400.0f : 0.0f));   // (a recorded storm's own overshoot, cv2StormGeom)
     // Rain falls to the ground: with it on, the shell reaches sea level.
     // Fog and dust (cv2FogDust); knockout bit 2048 (the old "fog layer" bit, which the Low / Planetarium /
     // Potato presets set) switches them off.
@@ -2917,9 +2919,24 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             const double hHi = (double)hi + 1000.0;
             const glm::dvec3 dEye = rotD(eye, cDD, sDD) - cv2PrevEye;
             glm::vec4 lat[4];
+            cv2StvHop = std::max(cv2StvHop - 1, 0);
+            ++cv2StvSinceHop;
+            // KNOTS ALONG THE RAY at a low light (2026-12-30, cloud_lightning.glsl cv2StvAlong): level 0 below ~22 deg, 1 below
+            // 5.5, 2 below 1.4: where the knots by height lie as far apart along the ray as these (1 / 4 / 16 km), so both
+            // store the same shadow and the change does not show. On and off half a degree apart; a level that changes over starts anew and the next one out
+            // stands in, so no two change at once.
+            const double onS = hHi / 47.0 / (cv2StvAlongKnot * cell1);
+            const double onDeg[3] = {glm::degrees(std::asin(std::min(onS, 1.0))), glm::degrees(std::asin(std::min(onS * 0.25, 1.0))),
+                                     glm::degrees(std::asin(std::min(onS * 0.0625, 1.0)))};
+            const double hMid = 0.5 * hHi - eyeH;
             for (int lv = 0; lv < 4; ++lv)
             {
                 const double cellL = cell1 * std::pow(4.0, lv);
+                const bool along = lv < 3 && cv2SunFarShadow > 0.5f && sinK < std::sin(glm::radians(onDeg[lv] + (cv2StvAlong[lv] ? 0.5 : 0.0)));
+                if (along != cv2StvAlong[lv])
+                    cv2StvFrames[lv] = 0;
+                cv2StvAlong[lv] = along;
+                const double cellB = along ? (double)cv2StvAlongB[lv] : cellL, knotL = cv2StvAlongKnot * cellL;
                 if (cv2StvCellUsed[lv] != (float)cellL || std::abs(hHi - cv2StvHUsed) > 0.01 * hHi)
                     cv2StvFrames[lv] = 0;
                 if (!volOn || !lightValid)
@@ -2931,17 +2948,39 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                         ctx_->uploadFill(cv2FlashBuf, kCv2StvOffset + (VkDeviceSize)lv * kCv2StvLevelBytes,
                                          kCv2StvLevelBytes, 0); // at the start of this frame's GPU work
                         cv2StvCellUsed[lv] = (float)cellL;
+                        // A level that starts over stands on an ABSOLUTE lattice (the Earth's centre at a node): its coordinate was
+                        // the sum of all the eye's motion since the app started, so the same view, time and weather had its rays at
+                        // another fraction of a cell in every run and after every trip, and at a grazing Sun orange patches came and
+                        // went with it (2026-12-29, issue_20261228_181758). Running on from here it is integrated as before.
+                        if (cv2GridSnap > 0.5f)
+                        {
+                            cv2StvLatA[lv] = std::fmod((glm::dot(eye, ga) - glm::dot(dEye, ga)) / cellL, 128.0 * 1024.0);
+                            cv2StvLatB[lv] = std::fmod((glm::dot(eye, gb) - glm::dot(dEye, gb)) / cellB, 128.0 * 1024.0);
+                            cv2StvLatS[lv] = std::fmod((glm::dot(eye, kd) - glm::dot(dEye, kd)) / knotL, 192.0 * 1024.0);
+                        }
                     }
                     cv2StvLatA[lv] = std::fmod(cv2StvLatA[lv] + glm::dot(dEye, ga) / cellL, 128.0 * 1024.0);
-                    cv2StvLatB[lv] = std::fmod(cv2StvLatB[lv] + glm::dot(dEye, gb) / cellL, 128.0 * 1024.0);
+                    cv2StvLatB[lv] = std::fmod(cv2StvLatB[lv] + glm::dot(dEye, gb) / cellB, 128.0 * 1024.0);
+                    cv2StvLatS[lv] = std::fmod(cv2StvLatS[lv] + glm::dot(dEye, kd) / knotL, 192.0 * 1024.0);
                     ++cv2StvFrames[lv];
                 }
                 // In over its first round (level 0: 32 frames, the others 64).
-                const float fill = volOn ? std::clamp((float)cv2StvFrames[lv] / (lv == 0 ? 16.0f : 32.0f), 0.0f, 1.0f) : 0.0f;
+                float fill = volOn ? std::clamp((float)cv2StvFrames[lv] / (lv == 0 ? 16.0f : 32.0f), 0.0f, 1.0f) : 0.0f;
+                // After a HOP or a start (levels 0 and 2 begin on one frame) at a low Sun level 2 is baked whole over two frames
+                // (stvV.z's integer part 3, 2; lightning workgroups past the zones') and counts at once: it stands in for the finer ones.
+                if (lv == 2 && along && kCv2LtParts == 1 && cv2StvFrames[0] == 1 && cv2StvFrames[2] == 1 && cv2StvSinceHop > 8)
+                {
+                    cv2StvHop = 2;
+                    cv2StvSinceHop = 0;
+                }
+                if (lv == 2 && cv2StvFrames[2] > 0 && cv2StvFrames[2] == cv2StvSinceHop + 1) fill = 1.0f;
                 lat[lv] = glm::vec4(modP(cv2StvLatA[lv], 1024.0), modP(cv2StvLatB[lv], 1024.0), (float)cellL, fill);
             }
             if (volOn) cv2StvHUsed = hHi;
             p.stvL0 = lat[0]; p.stvL1 = lat[1]; p.stvL2 = lat[2]; p.stvL3 = lat[3];
+            auto latS = [&](int lv) { return cv2StvAlong[lv] ? modP(cv2StvLatS[lv], 192.0) : -1.0f; };
+            p.stvS = glm::vec4(latS(0), latS(1), latS(2), (float)hMid);
+            p.stvB = glm::vec4(cv2StvAlongB[0], cv2StvAlongB[1], cv2StvAlongB[2], (cv2LowSunHaze > 0.5f ? 1.0f : 0.0f) + (cv2LowSunIce > 0.5f ? 2.0f : 0.0f) + 4.0f * cv2StvAlongKnot);
             // The windows' centre (m across the Sun from the eye): the eye, or from above mid-shell the point under it there.
             const double hC = std::min(eyeH, 0.5 * hHi);
             const float wcA = (float)((hC - eyeH) * glm::dot(up, ga)), wcB = (float)((hC - eyeH) * glm::dot(up, gb));
@@ -2950,7 +2989,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             // z: levels 0-1 baked twice (lightning workgroups 10-17) while they catch up: moving over half a level-0 cell a
             // frame, the 128 frames after, and the first 64 frames of a fill.
             // Phase 5A: skip the 64 extra catch-up workgroups on Low preset to halve lightning/STV cost.
-            const glm::vec2 v0((float)(glm::dot(dEye, ga) / cell1), (float)(glm::dot(dEye, gb) / cell1));
+            const glm::vec2 v0((float)(glm::dot(dEye, ga) / cell1), (float)(glm::dot(dEye, gb) / (cv2StvAlong[0] ? (double)cv2StvAlongB[0] : cell1)));
             const bool allowStvBoost = (graphicsPreset != GraphicsPreset::Low);
             cv2StvBoost = (volOn && allowStvBoost && (glm::length(v0) > 0.5f || cv2StvFrames[0] < 64 || cv2StvFrames[1] < 64))
                               ? 128 : std::max(cv2StvBoost - 1, 0);
@@ -2961,7 +3000,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             // level-0 round (32 frames) taken as ~20 m/s of wind and evolution x the sim time, against the cell.
             const double roundShift = 20.0 * std::abs(dSimT) * 32.0;
             const float wMin = (float)std::clamp(1.0 / 32.0 + 2.0 * roundShift / cell1, 1.0 / 32.0, 0.25);
-            p.stvV = glm::vec4(v0.x, v0.y, (cv2StvBoost > 0 ? 1.0f : 0.0f) + std::min(wMin, 0.25f), wcB);
+            p.stvV = glm::vec4(v0.x, v0.y, (cv2StvHop > 0 ? 1.0f + (float)cv2StvHop : cv2StvBoost > 0 ? 1.0f : 0.0f) + std::min(wMin, 0.25f), wcB);
             cv2StvOnNow = volOn;
         }
         {
@@ -3022,9 +3061,20 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         // anchor (> 1500 km away) starts a new epoch. (It was the layer shadow map's plane, deleted 2026-10-22.)
         const glm::dvec3 eyeD = rotD(up, cD, sD);
         bool cdcNewAnchor = false;
-        if (!cv2CdcAnchorSet || glm::dot(eyeD, cv2CdcAnchor) < std::cos(1500000.0 / R))
+        // (Where everything starts over anyway -- a time set, a report's or a bookmark's view -- the plane is that of the eye's
+        // 5-degree cell, not of wherever the eye was when the last one was made: the same view gives the same cells.)
+        glm::dvec3 cdcSnap = eyeD;
+        if (cv2GridSnap > 0.5f)
         {
-            cv2CdcAnchor = eyeD;
+            const double q = glm::radians(5.0), la = std::round(std::asin(std::clamp(eyeD.z, -1.0, 1.0)) / q) * q;
+            const double qo = glm::radians(360.0) / std::max(std::round(72.0 * std::cos(la)), 1.0);
+            const double lo = std::round(std::atan2(eyeD.y, eyeD.x) / qo) * qo;
+            cdcSnap = glm::dvec3(std::cos(la) * std::cos(lo), std::cos(la) * std::sin(lo), std::sin(la));
+        }
+        if (!cv2CdcAnchorSet || glm::dot(eyeD, cv2CdcAnchor) < std::cos(1500000.0 / R)
+            || (cv2GridSnap > 0.5f && !lightValid && glm::dot(cdcSnap, cv2CdcAnchor) < 1.0 - 1e-12))
+        {
+            cv2CdcAnchor = cdcSnap;
             cv2CdcAnchorSet = true;
             cdcNewAnchor = true;
         }
@@ -3058,7 +3108,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             // Storms through the cumulus field (clouds_v2.storm_unified and its shape) change the field the cells hold.
             {
                 static float stormUKeyUsed = -1.0f;
-                const float stormUKey = (float)(stormModelNow() + (stormIceNow() ? 1u : 0u)) * 1.37f + cv2StormUnifiedScaleM * 3.1f
+                const float stormUKey = (stormModelNow() == 3u ? 4.0f : (float)(stormModelNow() + (stormIceNow() ? 1u : 0u))) * 1.37f + cv2StormUnifiedScaleM * 3.1f
                                       + cv2StormUnifiedRampM * 17.3f + cv2StormUnifiedLobes * 1013.0f
                                       + stormMoat * 7.7f + stormMoatWidthKm * 51.1f + stormMoatFeather * 97.3f + stormMoatFrequency * 211.9f
                                       + stormTowerHeight * 401.7f + stormFullness * 811.3f + stormOverhang * 1601.9f + stormPuffiness * 3203.3f;
@@ -3755,7 +3805,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         p.oro1 = glm::vec4(std::clamp(cv2OroMoist, 0.0f, 1.0f), dryK, (float)std::fmod(days * 2.1, 6.2832), (float)std::fmod(days * 1.7, 6.2832));
     }
     // Storms through the cumulus field (cv2StormGeom / cv2FieldLow, clouds_v2.glsl).
-    p.stormU = glm::vec4((float)(stormModelNow() + (stormIceNow() ? 1u : 0u)), std::max(cv2StormUnifiedScaleM, 200.0f),
+    p.stormU = glm::vec4(stormModelNow() == 3u ? 4.0f : (float)(stormModelNow() + (stormIceNow() ? 1u : 0u)), std::max(cv2StormUnifiedScaleM, 200.0f),
                          std::max(cv2StormUnifiedRampM, 20.0f), std::max(cv2StormUnifiedLobes, 0.0f));
     p.cu3 = glm::vec4(std::clamp(cv2CuTurrets, 0.0f, 2.0f), std::clamp(cv2CuTurretStretch, 0.0f, 0.8f),
                       std::clamp(cv2CuTurretLean, 0.0f, 6.0f), std::clamp(cv2CuTurretSkew, 0.0f, 3.0f));
@@ -4792,6 +4842,8 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     VkDescriptorSet marchSetCur = (cv2HistParity == 0u) ? cv2MarchDescSet : cv2MarchDescSetAlt;
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2MarchPipeLayout, 0, 1, &marchSetCur, 0, nullptr);
     vkCmdPushConstants(cmd, cv2MarchPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
+    recordStormMap(cmd);   // the congestus storms (storm_model 2), before anything reads them
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2MarchPipeLayout, 0, 1, &marchSetCur, 0, nullptr);
     // The Sun / sky colour table (bakeSunLut above). The march, below, samples it.
     if (sunLutStale)
         bakeSunLut();
@@ -4833,8 +4885,12 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
                 memoryBarrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
         }
+    };
+    auto recordSea = [&]()
+    {
         // The sea's cloud reflection (2026-11-15): quarter-res, into two regions of the far layer's image (it never runs with
-        // the far layer: cv2SeaReflMode), read by sat_sky.frag (imageLoad) this frame.
+        // the far layer: cv2SeaReflMode), read by sat_sky.frag (imageLoad) this frame. After the beam light volume's bake, which
+        // lights the clouds it mirrors.
         if (seaRefl)
         {
             if (!beside)
@@ -4866,7 +4922,8 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
             for (int i = 0; i < kCv2LtParts; ++i)
             {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2LightningPipelines[(i + 1) % kCv2LtParts]);
-                vkCmdDispatch(cmd, kCv2LtParts == 1 ? kWgs[0] + kWgs[1] + kWgs[2] + kWgs[3] + kWgs[4] : kWgs[i], 1, 1);
+                // (+ after a hop level 2 of the volume, half of it a frame: cv2StvHop)
+                vkCmdDispatch(cmd, kCv2LtParts == 1 ? kWgs[0] + kWgs[1] + kWgs[2] + kWgs[3] + kWgs[4] + (cv2StvHop > 0 ? 32 * kCv2StvG : 0) : kWgs[i], 1, 1);
             }
             // The rain particles (main pass, vertex stage) read the rain map and the light at the eye it just wrote.
             if (!beside)
@@ -4915,12 +4972,13 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
         recordFar();
         recordLand();
     }
-    cv2PassStampTo(cmd, 1);   // Sun LUT + far layer + the sea's cloud and land reflections
+    cv2PassStampTo(cmd, 1);   // Sun LUT + far layer + the sea's land reflection
     // At full blend the layer is the clouds: no march, no resolve (cloud_march.comp fades their output out by
     // farBlend, so the stale resolved image is never seen). The history restarts on the way back down.
     // (Unless the march keeps the storms, cloudFarKeep: then it runs for the towers and shields alone.)
     if (!cloudsV2MarchRuns())
     {
+        recordSea();   // (beside is false without the march)
         cv2PassStampTo(cmd, 12);
         cv2HistoryValid = false;
         cv2ScreenResetOnly = false;   // the Sun shadow grids are not baked meanwhile
@@ -4975,8 +5033,11 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
     if (!beside)
+    {
+        recordSea();
         recordHorizon();
-    cv2PassStampTo(cmd, 3);   // the terrain Sun-horizon map
+    }
+    cv2PassStampTo(cmd, 3);   // the beam light volume, the sea's cloud reflection, the terrain Sun-horizon map
     if (!beside)
         recordFroxels();
     cv2PassStampTo(cmd, 4);   // the god rays' froxels
@@ -5040,7 +5101,7 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
     const uint32_t mgx = (gw + cv2MarchWg[0] - 1) / cv2MarchWg[0], mgy = (gh + cv2MarchWg[1] - 1) / cv2MarchWg[1];
     auto besideSlot = [&](int slot)
     {
-        if (slot == 0) { recordFar(); recordLight(); }
+        if (slot == 0) { recordFar(); recordSea(); recordLight(); }
         else if (slot == 1) { recordSeaMips(); recordHorizon(); recordFlashVolumes(cmd, ctx); }
         else
         {

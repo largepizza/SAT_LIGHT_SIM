@@ -597,18 +597,152 @@ void deadTumble(uint32_t sat, uint32_t &periodS, double &phase0)
     phase0 = kTwoPi * (double)(float)((hashU32(h) >> 8) * (1.0 / 16777216.0));
 }
 
-double formationDriftTurns(uint32_t sat, uint32_t tauSec, double frac)
+// ── A roster satellite's orbit over time (Kessler.h RosterLaw) ─────────────────────────────────────────────────────────
+static std::atomic<double> gStormDragGain{0.0};
+void setStormDragGain(double gain) { gStormDragGain = gain; }
+
+void stormDragS(double sec, double &E1, double &E2)
 {
-    // sat_orbit.comp formationDrift: the same hash, the same integer arithmetic.
-    const uint32_t h = hashU32(sat * 0x51ED27F1u + 0x3C6EF372u);
-    const uint64_t j = 1u + (h % 3u);
-    const double sign = (h & 0x100u) ? -1.0 : 1.0;
-    const uint64_t t2 = (uint64_t)tauSec * (uint64_t)tauSec;
-    const uint64_t m = (t2 * j) & ((1ull << 48) - 1ull);
-    double turns = (double)m * (1.0 / 281474976710656.0);
-    turns += (double)j * (2.0 * (double)tauSec * frac + frac * frac) * (1.0 / 281474976710656.0);
-    return sign * turns;
+    E1 = E2 = 0.0;
+    const double gain = gStormDragGain.load(std::memory_order_relaxed);
+    if (gain <= 0.0)
+        return;
+    // scriptedStormShape: up over 0.12 days (mean 0.659), 1 to 0.55 days, then exp(-(d - 0.55) / 0.85).
+    constexpr double D = 86400.0, d1 = 0.12, d2 = 0.55, tc = 0.85, m0 = 0.659;
+    constexpr double a1 = tc + (d2 - d1), a2 = tc * tc + tc * (d2 - d1) + 0.5 * (d2 - d1) * (d2 - d1);
+    const double d = sec / D;
+    double i1, i2;
+    if (d >= d2)
+    {
+        const double e = std::exp(-(d - d2) / tc);
+        i1 = tc * e;
+        i2 = tc * tc * e;
+    }
+    else if (d >= d1)
+    {
+        const double L = d2 - d;
+        i1 = tc + L;
+        i2 = tc * tc + tc * L + 0.5 * L * L;
+    }
+    else
+    {
+        const double L = d1 - std::max(d, 0.0);
+        i1 = a1 + m0 * L;
+        i2 = a2 + a1 * L + 0.5 * m0 * L * L;
+        if (d < 0.0)
+            i2 += -d * i1;
+    }
+    E1 = gain * i1 * D;
+    E2 = gain * i2 * D * D;
 }
+
+uint32_t packDrag(double halfQ, double T)
+{
+    if (!(halfQ > 0.0) || !(T > 0.0))
+        return 0;
+    int e = 0;
+    const double mq = std::frexp(halfQ, &e); // halfQ = mq 2^e, mq in [0.5, 1): m = mq 2^11, 2^(e - 11) = 2^-(46 + x)
+    uint32_t m = (uint32_t)std::lround(mq * 2048.0);
+    int x = -(e - 11) - 46;
+    if (m == 2048u)
+    {
+        m = 1024u;
+        --x;
+    }
+    if (x > 31)
+        return 0; // (under a metre in ten years)
+    x = std::max(x, 0);
+    const double mt = std::frexp(std::clamp(T, 1024.0, 4.0e12), &e);
+    uint32_t mm = (uint32_t)std::lround(mt * 2048.0);
+    int y = e - 11;
+    if (mm == 2048u)
+    {
+        mm = 1024u;
+        ++y;
+    }
+    return m | ((uint32_t)x << 11) | (mm << 16) | ((uint32_t)std::clamp(y, 0, 31) << 27);
+}
+
+void unpackDrag(uint32_t w, double &halfQ, double &T)
+{
+    halfQ = std::ldexp((double)(w & 0x7FFu), -(46 + (int)((w >> 11) & 31u)));
+    T = std::ldexp((double)((w >> 16) & 0x7FFu), (int)(w >> 27));
+}
+
+// x at the end of a life that begins at height h (its re-entry at 120 km): the share of the law's T the whole fall takes in
+// the model atmosphere, every 25 km from 200 km. With it the law's way along the track keeps within 1.2 % of the
+// integration over the first three quarters of the life.
+double dragEndX(double hM)
+{
+    static const float kEnd[] = {0.835f, 0.832f, 0.913f, 0.862f, 0.914f, 0.874f, 0.912f, 0.947f, 0.968f, 0.936f, 0.950f,
+                                 0.949f, 0.963f, 0.952f, 0.963f, 0.975f, 0.983f, 0.935f, 0.940f, 0.955f, 0.969f, 0.887f,
+                                 0.888f, 0.908f, 0.930f, 0.812f, 0.801f, 0.820f, 0.848f, 0.746f, 0.730f, 0.741f, 0.764f,
+                                 0.680f, 0.658f, 0.662f, 0.678f, 0.698f, 0.721f, 0.742f, 0.765f};
+    const double y = std::clamp((hM * 1e-3 - 200.0) / 25.0, 0.0, 39.999);
+    const int k = (int)y;
+    return (double)kEnd[k] + (y - k) * ((double)kEnd[k + 1] - (double)kEnd[k]);
+}
+
+RosterDrift rosterDriftAt(const RosterLaw &w, double R, double n, double incl, double deadSec, double sec)
+{
+    RosterDrift d;
+    const double tau = sec - deadSec;
+    if (!(tau > 0.0))
+        return d;
+    d.turns = (double)w.kick * tau;
+    if (w.drag != 0)
+    {
+        double hq, T, E1d, E2d, E1n, E2n;
+        unpackDrag(w.drag, hq, T);
+        stormDragS(deadSec, E1d, E2d);
+        stormDragS(sec, E1n, E2n);
+        const double xe = dragEndX(R - kRMean);
+        const double q = 2.0 * hq, x = std::min((tau + E1d - E1n) / T, xe), l = std::log1p(-x);
+        d.turns += hq * tau * tau + q * (tau * E1d - E2d + E2n) + q * T * T * (x + (1.0 - x) * l - 0.5 * x * x);
+        // (the plunge at the end of the life, to 120 km: the air thickens faster than the law's one scale height)
+        const double p = std::pow(x / xe, 12.0);
+        d.fall = (1.0 - p) * q * T * (kTwoPi * R / (1.5 * n)) * -l + p * std::max(R - kRMean - 120000.0, 0.0);
+    }
+    // A lower orbit's plane turns faster: 7/2 da / a of the J2 rate, against 3/2 da / a of the mean motion along the track.
+    d.node = kTwoPi * d.turns * (7.0 / 3.0) * (-1.5 * kJ2 * (kReq / R) * (kReq / R) * std::cos(incl));
+    return d;
+}
+
+void rosterRingAt(const RosterLaw &w, double sec, double &P, double &Q)
+{
+    if (w.man0 == 0xFFFFFFFFu)
+        return;
+    auto done = [&](uint32_t step) {
+        if (step == 0xFFFFu)
+            return 0.0;
+        const double x = std::clamp((sec - (double)step * kManStepS) / kManS, 0.0, 1.0);
+        return x * x * (3.0 - 2.0 * x);
+    };
+    const double p1 = done(w.man0 & 0xFFFFu), p2 = done(w.man0 >> 16);
+    const double a1 = (double)(int16_t)(w.man1 & 0xFFFFu) * (kTwoPi / 65536.0), a2 = (double)(int16_t)(w.man1 >> 16) * (kTwoPi / 65536.0);
+    double a = a1 * p1;
+    a += (a2 - a) * p2;
+    const double f = 1.0 + (kSpreadF - 1.0) * p2, c = f * std::cos(a), s = f * std::sin(a);
+    const double p = P * c - Q * s, q = P * s + Q * c;
+    P = p;
+    Q = q;
+}
+
+void applyRosterLaw(SatOrbitElems &e, const RosterLaw &w, int32_t dead, double sec)
+{
+    const bool gone = dead != kNever && sec > (double)dead;
+    if (e.formation && w.man0 != 0xFFFFFFFFu)
+        rosterRingAt(w, gone ? (double)dead : sec, e.formP, e.formQ);
+    if (!gone)
+        return;
+    const RosterDrift d = rosterDriftAt(w, e.rSatM, e.meanMot, e.incl, (double)dead, sec);
+    e.u0 += kTwoPi * d.turns;
+    e.rSatM -= d.fall;
+    e.raan += d.node;
+}
+
+constexpr double kCrossMinCos = 0.9999;  // planes less than 0.8 deg apart: neighbours, the cube test's
+constexpr double kCrossMinHalf = 0.02;   // (two orbits almost head-on meet over a long stretch, not at a point)
 
 // ── The small fragments' density grid ─────────────────────────────────────────────────────────────
 void DebrisGrid::clear()
@@ -743,6 +877,13 @@ void World::reset()
     rosterDead.assign(roster.size(), kNever);
     rosterEnd.assign(roster.size(), kNever);
     rosterDecay.assign(roster.size(), kNever);
+    law.assign(roster.size(), RosterLaw{});
+    contacts.clear();
+    planeOverS.clear();
+    chain.clear();
+    clusterStats = {};
+    setStormDragGain(s.stormDensityGain * scriptedStormShape(s.epoch + 0.3 * 86400.0));
+    buildPlanes();
     pool.clear();
     events.clear();
     events.setParams(s.epoch, s.stepS, s.LcMin, s.LcRecord);
@@ -785,7 +926,8 @@ void World::checkpoint(double t, size_t pendingNext)
     c.smallStreamsMade = smallStreamsMade;
     c.sampleCount = sampleCount;
     c.pendingNext = pendingNext;
-    checkpoints.push_back(c);
+    c.planeOverS = planeOverS;
+    checkpoints.push_back(std::move(c));
     if (journal.size() > journalCap)
         dropJournal(); // too much since the oldest kept one: no rollback until the next checkpoint
 }
@@ -844,9 +986,11 @@ size_t World::rollback(int k)
 {
     const Checkpoint c = checkpoints[(size_t)k];
     const size_t stop = c.journal - journalOff;
+    planeOverS = c.planeOverS;
     // The release heap is a multiset (its pop order is fixed by (sec, slot), whatever its layout): what was pushed
     // since goes, what was popped comes back, then it is re-heaped once.
     std::vector<Release> pushed, popped;
+    std::vector<Contact> cPushed, cPopped; // (the contacts likewise)
     while (journal.size() > stop)
     {
         JEntry &e = journal.back();
@@ -879,6 +1023,18 @@ size_t World::rollback(int k)
             break;
         case J_HEAP_POP:
             popped.push_back({(int32_t)e.b, e.a, e.c});
+            break;
+        case J_LAW:
+            law[e.a].man0 = (uint32_t)(uint64_t)e.b;
+            law[e.a].man1 = (uint32_t)((uint64_t)e.b >> 32);
+            law[e.a].drag = e.c;
+            law[e.a].kick = (float)e.d[0];
+            break;
+        case J_CON_PUSH:
+            cPushed.push_back({e.d[0], e.a, e.c});
+            break;
+        case J_CON_POP:
+            cPopped.push_back({e.d[0], e.a, e.c});
             break;
         case J_GRID:
             grid.depositInto(grid.cnt, grid.massG, e.d[0], e.d[1], e.d[2], e.d[3], e.d[4], e.d[5], (uint64_t)e.b, -1);
@@ -926,6 +1082,26 @@ size_t World::rollback(int k)
         }
         releaseHeap.swap(kept);
         std::make_heap(releaseHeap.begin(), releaseHeap.end(), std::greater<>());
+    }
+    if (!cPushed.empty() || !cPopped.empty())
+    {
+        contacts.insert(contacts.end(), cPopped.begin(), cPopped.end());
+        auto less = [](const Contact &x, const Contact &y) { return y > x; };
+        std::sort(contacts.begin(), contacts.end(), less);
+        std::sort(cPushed.begin(), cPushed.end(), less);
+        std::vector<Contact> kept;
+        size_t q = 0;
+        for (const Contact &x : contacts)
+        {
+            while (q < cPushed.size() && less(cPushed[q], x))
+                ++q;
+            if (q < cPushed.size() && !less(x, cPushed[q]))
+                ++q;
+            else
+                kept.push_back(x);
+        }
+        contacts.swap(kept);
+        std::make_heap(contacts.begin(), contacts.end(), std::greater<>());
     }
     events.resize(c.events);
     pool.resize(c.pool);
@@ -989,16 +1165,8 @@ State World::stateOf(uint32_t ref, double t) const
     else
     {
         SatOrbitElems e = rosterOrbitElems(roster[ref], s.raanAnchorT);
-        // A dead formation member drifts along-track (sat_orbit.comp formationDrift).
-        if (roster[ref].formation && ref < rosterDead.size() && rosterDead[ref] != kNever)
-        {
-            const double tau = t - s.epoch - (double)rosterDead[ref];
-            if (tau > 0.0)
-            {
-                const double whole = std::floor(tau);
-                e.u0 += kTwoPi * formationDriftTurns(ref, (uint32_t)std::min(whole, 4294967295.0), tau - whole);
-            }
-        }
+        if (ref < law.size())
+            applyRosterLaw(e, law[ref], rosterDead[ref], t - s.epoch); // (sat_orbit.comp rosterLaw)
         st = satOrbitStateAt(e, t);
     }
     return {st.posEci, st.velEci};
@@ -1218,7 +1386,7 @@ PoolRec World::recordFromState(const State &st, double t, uint32_t parentRef, co
     return r;
 }
 
-void World::killRoster(uint32_t ref, double t, uint32_t eventIdx)
+void World::killRoster(uint32_t ref, double t, uint32_t eventIdx, double dv)
 {
     (void)eventIdx;
     if ((ref & kPoolBit) || !alive(ref, t) || dead(ref, t))
@@ -1229,8 +1397,9 @@ void World::killRoster(uint32_t ref, double t, uint32_t eventIdx)
     jSimple(J_RDEAD, ref, rosterDead[ref]);
     rosterDead[ref] = sec;
     // No longer flying against drag: it re-enters when its (circular) orbit decays.
-    const double cdAm = 2.2 * ty.areaM2 / std::max(ty.massKg, 1.0);
-    const double td = t + lifetime(t, (double)o.R, 0.0, cdAm);
+    // (tumbling, its area to the wind is its own, 0.75 .. 1.25 of the mean: an assumption)
+    const double R = o.R, cdAm = 2.2 * ty.areaM2 / std::max(ty.massKg, 1.0) * (0.75 + 0.5 * hash01(0x7D4A6ull, ref, 71));
+    const double td = t + lifetime(t, R, 0.0, cdAm);
     if (td < s.epoch + s.horizonS * 1.5)
     {
         jSimple(J_RDECAY, ref, rosterDecay[ref]);
@@ -1238,6 +1407,29 @@ void World::killRoster(uint32_t ref, double t, uint32_t eventIdx)
         rosterDecay[ref] = std::max(sec, secOf(td));
         rosterEnd[ref] = std::min(rosterEnd[ref], rosterDecay[ref]);
     }
+    // The way it leaves its slot (RosterLaw): the error of its orbit when its control ended (3 m of semi-major axis, one
+    // sigma: about what station keeping holds; an assumption), what the hit gave it along the track, and drag, the law
+    // fitted to come down when the integration above does.
+    jLaw(ref);
+    RosterLaw &w = law[ref];
+    const double da = 3.0 * hashNormal(0x7D4A6ull, ref, 72);
+    w.kick = (float)((-1.5 * da / R * (double)o.n - 3.0 * dv / R) / kTwoPi);
+    w.drag = 0;
+    const double h = R - kRMean, rho = atmosDensity(h), c0 = rho * cdAm * std::sqrt(kGM * R); // m/s of height
+    if (c0 > 0.0)
+    {
+        const double H = 2000.0 / std::max(std::log(atmosDensity(h - 1000.0) / std::max(atmosDensity(h + 1000.0), 1e-300)), 1e-3);
+        double T = H / c0;
+        if (td < s.epoch + s.horizonS * 1.5)
+        {
+            double a1, b1, a2, b2;
+            stormDragS(t - s.epoch, a1, b1);
+            stormDragS(td - s.epoch, a2, b2);
+            T = std::max(td - t + a1 - a2, 1.0) / dragEndX(h);
+        }
+        w.drag = packDrag(0.5 * 1.5 * (double)o.n * c0 / (kTwoPi * R), T);
+    }
+    scheduleContacts(ref, t);
     rosterChanged.push_back(ref);
 }
 
@@ -1689,21 +1881,6 @@ void World::retireParticles(double t)
     }
 }
 
-// A formation member broke up: the cloud sweeps through its cluster within minutes. Each neighbour is hit with
-// clusterHitP: slow fragments (the cloud's own spread, ~100 m/s), so damaged and tumbling, not shattered.
-void World::damageCluster(uint32_t ref, double t, uint32_t eventIdx, uint32_t seed)
-{
-    if ((ref & kPoolBit) || ref >= roster.size())
-        return;
-    const RosterObj &o = roster[ref];
-    if (!o.formation || o.clusterSize < 2)
-        return;
-    const uint32_t first = ref - o.clusterSlot;
-    for (uint32_t m = first; m < first + o.clusterSize && m < roster.size(); ++m)
-        if (m != ref && hash01(seed, m, 51) < s.clusterHitP)
-            killRoster(m, t, eventIdx);
-}
-
 void endObject(World &w, uint32_t ref, double t, bool keepWeighted)
 {
     if (ref == kNoRef || ref == kSmallRef)
@@ -1749,6 +1926,13 @@ bool World::prepInputs(const Event &ev, int maxRec, ApplyPrep &p) const
     p = ApplyPrep{};
     p.kind = ev.kind;
     p.maxRec = maxRec;
+    p.t = ev.t;
+    const bool cross = ev.kind == EV_COLLISION && ev.origin == ORIGIN_ENGINE && ev.b != kSmallRef &&
+                       (ev.pad == kEvCross || ev.pad == kEvChain);
+    if (cross)
+        p.trim = (double)ev.sampleDt;
+    else if (ev.pad == kEvChain && ev.origin == ORIGIN_ENGINE)
+        p.trim = curTrim;
     if (ev.kind == EV_COLLISION)
     {
         const bool fromGrid = ev.b == kSmallRef;
@@ -1758,11 +1942,26 @@ bool World::prepInputs(const Event &ev, int maxRec, ApplyPrep &p) const
         uint32_t tgt = ev.a, prj = ev.b;
         double mT, mP, v;
         State st, sp;
+        if (cross && ev.pad == kEvCross)
+        {
+            // Disabled earlier in this step, one of them is already on its way out of its slot: their orbits meet a moment
+            // before or after, or (fallen below the other's) no longer.
+            const int32_t s0 = secOf(stepStart(ev.t));
+            auto moved = [&](uint32_t r) { return rosterDead[r] >= s0 && rosterDead[r] != kNever; };
+            if (moved(ev.a) || moved(ev.b))
+            {
+                State a, b;
+                if (!refineCrossing(ev.a, ev.b, p.t, p.trim, a, b) || std::abs(p.t - ev.t) > 60.0 ||
+                    glm::length(a.r - b.r) > types[roster[ev.a].type].radiusM + types[roster[ev.b].type].radiusM + 1.0)
+                    return false;
+            }
+        }
+        auto stateHere = [&](uint32_t ref) { return stateTrim(ref, p.t, ref == ev.b || fromGrid ? p.trim : 0.0); };
         if (fromGrid)
         {
             mT = massOf(*this, tgt);
             mP = std::max((double)ev.mProj, 1e-3);
-            st = stateOf(tgt, ev.t);
+            st = stateHere(tgt);
             sp = st;
             v = ev.vRel;
             if (mP > mT)
@@ -1776,8 +1975,10 @@ bool World::prepInputs(const Event &ev, int maxRec, ApplyPrep &p) const
                 std::swap(tgt, prj);
             mT = massOf(*this, tgt);
             mP = massOf(*this, prj);
-            st = stateOf(tgt, ev.t);
-            if (ev.sampleDt != 0.0f)
+            st = stateHere(tgt);
+            if (cross)
+                sp = stateHere(prj);
+            else if (ev.sampleDt != 0.0f)
             {
                 // The engine found the pair together at the step's sample time ts and spread the event's time through
                 // the step (no bursts). At ev.t the two are anywhere on their orbits (350-13000 km apart measured,
@@ -1853,11 +2054,13 @@ bool sameApplyInputs(const ApplyPrep &a, const ApplyPrep &b)
     return a.ok && b.ok && a.kind == b.kind && a.fromGrid == b.fromGrid && a.tgt == b.tgt && a.prj == b.prj &&
            a.rec == b.rec && a.maxRec == b.maxRec && std::memcmp(&a.mT, &b.mT, 8) == 0 &&
            std::memcmp(&a.mP, &b.mP, 8) == 0 && std::memcmp(&a.v, &b.v, 8) == 0 && sameState(a.st, b.st) &&
-           sameState(a.sp, b.sp) && sameSizes(a.sz, b.sz) && sameRec(a.parT, b.parT) && sameRec(a.parP, b.parP);
+           std::memcmp(&a.t, &b.t, 8) == 0 && std::memcmp(&a.trim, &b.trim, 8) == 0 && sameState(a.sp, b.sp) && sameSizes(a.sz, b.sz) && sameRec(a.parT, b.parT) && sameRec(a.parP, b.parP);
 }
 
-void World::prepOutputs(const Event &ev, ApplyPrep &p) const
+void World::prepOutputs(const Event &evIn, ApplyPrep &p) const
 {
+    Event ev = evIn;
+    ev.t = p.t;
     if (p.kind == EV_COLLISION)
     {
         p.br = breakupCollision(p.mT, p.mP, p.v, p.sz, ev.seed);
@@ -1880,6 +2083,7 @@ void World::prepOutputs(const Event &ev, ApplyPrep &p) const
         planFragments(p.br, p.tgt, kNoRef, p.st, p.st, ev.t, ev.seed, p);
     }
     planSmall(p.br, p.st, ev.t, ev.seed, p);
+    cascadeHits(ev, p);
     p.outs = true;
 }
 
@@ -1952,8 +2156,23 @@ bool World::applyOne(Event ev, std::vector<uint32_t> *slots)
             ++prepMisses;
         }
     }
-    // What a player's breakup does to the satellites around it is flown (blastChain), not damageCluster's flat share.
-    const bool ownBlast = s.blast && ev.origin == ORIGIN_USER;
+    if (prep)
+    {
+        ev.t = prep->t;
+        if (ev.pad == kEvCross)
+            ev.sampleDt = (float)prep->trim;
+        // (its mates as they are now: one touched since the preparation is flown at again)
+        if (prep == preAhead && prep->br.catastrophic && ev.origin != ORIGIN_USER)
+        {
+            bool touched = false;
+            for (uint32_t r : {prep->tgt, prep->prj})
+                if (!(r & kPoolBit) && r < roster.size() && roster[r].formation)
+                    for (uint32_t m = r - roster[r].clusterSlot, k = 0; k < roster[r].clusterSize && m + k < roster.size(); ++k)
+                        touched |= touchedSince(m + k, prep->epoch);
+            if (touched)
+                cascadeHits(ev, *prep);
+        }
+    }
     switch (ev.kind)
     {
     case EV_KILL:
@@ -1962,11 +2181,13 @@ bool World::applyOne(Event ev, std::vector<uint32_t> *slots)
         killRoster(ev.a, ev.t, idx);
         break;
     case EV_BUMP:
-        // a: the dead member drifting in; b: its neighbour, killed when the seed said so (catastrophic).
+        // a: the dead member on its way out; b: its neighbour, disabled when the seed said so (catastrophic) and pushed by
+        // up to 0.3 m/s along the track.
         if (!alive(ev.b, ev.t) || dead(ev.b, ev.t))
             return false;
+        setWhere(stateOf(ev.b, ev.t));
         if (ev.catastrophic)
-            killRoster(ev.b, ev.t, idx);
+            killRoster(ev.b, ev.t, idx, 0.6 * (hash01(ev.seed, 5, 83) - 0.5));
         break;
     case EV_COLLISION:
     {
@@ -2003,18 +2224,21 @@ bool World::applyOne(Event ev, std::vector<uint32_t> *slots)
             commitSmall(p, ev.seed, ev);
             profSmall += profClock() - q1;
         }
-        if (!fromGrid)
+        // The push along the track (of the target): the small fragment's momentum, coming at the angle its speed says
+        // (as fast as the target itself, so -v^2 / 2V of its speed is along the track), or the two bodies' own.
+        const double vt = std::max(glm::length(p.st.v), 1.0);
+        const double push = fromGrid ? -(p.mP / p.mT) * p.v * p.v / (2.0 * vt)
+                                     : p.mP / (p.mT + p.mP) * glm::dot(p.sp.v - p.st.v, p.st.v) / vt;
+        // Two satellites that do not break each other up (under ~280 m/s: neighbouring planes) both stay whole, each
+        // disabled or not.
+        if (!fromGrid && (br.catastrophic || (prj & kPoolBit)))
             endObject(*this, prj, ev.t, true);
+        else if (!fromGrid && hash01(ev.seed, 7, 42) < 0.5)
+            killRoster(prj, ev.t, idx, -push * p.mT / std::max(p.mP, 1e-3));
         if (br.catastrophic)
-        {
             endObject(*this, tgt, ev.t, true);
-            if (!ownBlast)
-                damageCluster(tgt, ev.t, idx, ev.seed);
-            if (!fromGrid && !ownBlast)
-                damageCluster(prj, ev.t, idx, ev.seed ^ 0x5A5Au);
-        }
         else if (kills)
-            killRoster(tgt, ev.t, idx); // damaged: the target dies and tumbles (its fragments came off it)
+            killRoster(tgt, ev.t, idx, push); // damaged: the target dies and tumbles (its fragments came off it)
         break;
     }
     case EV_EXPLOSION:
@@ -2034,8 +2258,6 @@ bool World::applyOne(Event ev, std::vector<uint32_t> *slots)
             profSmall += profClock() - q1;
         }
         endObject(*this, ev.a, ev.t, false);
-        if (!ownBlast)
-            damageCluster(ev.a, ev.t, idx, ev.seed);
         break;
     }
     default:
@@ -2043,6 +2265,46 @@ bool World::applyOne(Event ev, std::vector<uint32_t> *slots)
     }
     ev.nRec = (uint32_t)(recAdded - added0);
     events.push_back(ev);
+    if (inStep && prep && ev.origin == ORIGIN_ENGINE)
+    {
+        // What follows in the clusters, each at its own time (drainChain). (A step's last second takes what would land after.)
+        if (!prep->mates.empty())
+            ++clusterStats.cascades;
+        for (const ApplyPrep::Mate &m : prep->mates)
+        {
+            Chain c;
+            c.t = std::max(std::min(m.t, chainEnd - 1e-3), ev.t);
+            c.a = m.ref;
+            c.src = idx;
+            c.seed = (uint32_t)mix64(((uint64_t)ev.seed << 32) ^ (uint64_t)m.ref ^ 0xC4A1Full);
+            c.v = m.v;
+            c.m = m.m;
+            c.dv = m.dv;
+            // (a mate of the projectile's cluster, or of one broken up in it, is where that cluster was moved to)
+            const uint32_t side = ev.b != kSmallRef ? ev.b : ev.a;
+            const bool ofB = !(side & kPoolBit) && side < roster.size() &&
+                             side - roster[side].clusterSlot == m.ref - roster[m.ref].clusterSlot;
+            c.trim = ofB ? prep->trim : 0.0;
+            pushChain(c);
+        }
+        if (ev.pad == kEvCross)
+        {
+            ++clusterStats.crossings;
+            std::vector<Direct> more;
+            directPairs(ev.a, ev.b, ev.t, prep->trim, more);
+            for (const Direct &q : more)
+            {
+                Chain c;
+                c.t = std::max(std::min(q.t, chainEnd - 1e-3), ev.t);
+                c.a = q.a;
+                c.b = q.b;
+                c.src = idx;
+                c.seed = (uint32_t)mix64(((uint64_t)q.a << 32) ^ (uint64_t)q.b ^ (uint64_t)ev.seed);
+                c.trim = prep->trim;
+                pushChain(c);
+            }
+        }
+    }
     return true;
 }
 
@@ -2378,7 +2640,11 @@ void World::applyBatch(const Event *evs, size_t n)
     if (n < kParMin || !parallelApply)
     {
         for (size_t k = 0; k < n; ++k)
+        {
+            if (inStep)
+                drainChain(evs[k].t);
             apply(evs[k]);
+        }
         return;
     }
     ensureLifeTable();
@@ -2418,6 +2684,8 @@ void World::applyBatch(const Event *evs, size_t n)
                 preps[q] = ApplyPrep{};
             prepped = prepFrom(k);
         }
+        if (inStep)
+            drainChain(evs[k].t); // (what earlier breakups of the step do to their clusters by then)
         preAhead = &preps[k];
         apply(evs[k]);
         preAhead = nullptr;
@@ -2425,6 +2693,1042 @@ void World::applyBatch(const Event *evs, size_t n)
     }
     deferDeposits = false;
     flushDeposits();
+}
+
+// ══ Clusters (2026-12-30, issue_20261229_212049) ══════════════════════════════════════════════════════════════════════
+// How the Starmind clusters come apart. docs/subsystems/kessler.md "Clusters": the rules, their sources and measurements.
+//  1. A dead member leaves its slot by its own orbit (RosterLaw): the error of its orbit, the push of what hit it, drag.
+//  2. A breakup's fragments are flown at the mates of the clusters it happens in (cascadeHits), each hit at its own second;
+//     a mate the hit breaks up throws its own.
+//  3. Two clusters whose planes cross meet where their orbits do (crossing), when both are there; every pair of their
+//     members that touches is a collision (directPairs).
+//  4. The survivors' operator closes ranks once, and spreads the cluster once where the debris has grown (clusterOps).
+static double wrapPi(double x) { return x - kTwoPi * std::floor(x / kTwoPi + 0.5); }
+
+static glm::dvec3 orbitNormal(double raan, double incl)
+{
+    const double si = std::sin(incl);
+    return {si * std::sin(raan), -si * std::cos(raan), std::cos(incl)};
+}
+
+SatOrbitElems World::elemsAt(uint32_t ref, double t) const
+{
+    SatOrbitElems e = rosterOrbitElems(roster[ref], s.raanAnchorT);
+    applyRosterLaw(e, law[ref], rosterDead[ref], t - s.epoch);
+    return e;
+}
+
+State World::stateTrim(uint32_t ref, double t, double trim) const
+{
+    if ((ref & kPoolBit) || trim == 0.0)
+        return stateOf(ref, t);
+    SatOrbitElems e = elemsAt(ref, t);
+    e.u0 += kTwoPi * trim;
+    const SatOrbitState st = satOrbitStateAt(e, t);
+    return {st.posEci, st.velEci};
+}
+
+void World::buildPlanes()
+{
+    planes.clear();
+    planeOf.assign(roster.size(), 0xFFFFu);
+    for (uint32_t i = 0; i < (uint32_t)roster.size(); ++i)
+    {
+        const RosterObj &o = roster[i];
+        if (!o.formation || o.clusterSize < 2)
+            continue;
+        // (a plane's clusters follow each other in the roster: one mean motion, their nodes within the jitter)
+        if (planes.empty() || planes.back().i1 != i || planes.back().n != (double)o.n || planes.back().sso != o.sso ||
+            std::abs(wrapPi(planes.back().raan - (double)o.raan)) > 0.01)
+        {
+            if (planes.size() >= 0xFFFEu)
+                break;
+            Plane p;
+            p.i0 = i;
+            p.raan = o.raan;
+            p.incl = o.incl;
+            p.R = o.R;
+            p.n = o.n;
+            p.sso = o.sso;
+            planes.push_back(p);
+        }
+        Plane &p = planes.back();
+        p.i1 = i + 1;
+        if (o.clusterSlot == 0)
+            p.byPhase.push_back({(float)wrap2Pi((double)o.u0), i});
+        planeOf[i] = (uint16_t)(planes.size() - 1);
+    }
+    for (Plane &p : planes)
+        std::sort(p.byPhase.begin(), p.byPhase.end());
+    for (double &b : crossBound)
+        b = 0.0;
+    for (const Plane &a : planes)
+    {
+        const glm::dvec3 ha = orbitNormal(a.raan, a.incl);
+        for (const Plane &b : planes)
+        {
+            const double c = glm::dot(ha, orbitNormal(b.raan, b.incl));
+            if (c > kCrossMinCos)
+                continue;
+            double &x = crossBound[(a.sso ? 1 : 0) + (b.sso ? 1 : 0)];
+            x = std::max(x, 1.1 / std::max(std::sqrt(0.5 * (1.0 + c)), kCrossMinHalf));
+        }
+    }
+}
+
+bool World::crossPair(uint32_t a, uint32_t b) const
+{
+    if (((a | b) & kPoolBit) || a >= planeOf.size() || b >= planeOf.size() || planeOf[a] == 0xFFFFu || planeOf[b] == 0xFFFFu ||
+        planeOf[a] == planeOf[b])
+        return false;
+    const RosterObj &x = roster[a], &y = roster[b];
+    if (x.sso != y.sso)
+        return true;
+    // (both precess with the Sun or neither does: the angle between their planes stays)
+    return glm::dot(orbitNormal(x.raan, x.incl), orbitNormal(y.raan, y.incl)) < kCrossMinCos;
+}
+
+// The two places where two orbits' planes cross: each orbit's argument of latitude and radius there.
+struct NodeGeom
+{
+    double argA[2], argB[2], dR[2]; // dR: b's radius less a's
+    double cosHalf;                 // of half the angle between their ways
+};
+bool World::nodeGeom(uint32_t a, uint32_t b, double t, NodeGeom &g) const
+{
+    const SatOrbitElems ea = elemsAt(a, t), eb = elemsAt(b, t);
+    auto node = [&](const SatOrbitElems &e) {
+        return e.sso ? e.raan + satphot::kSSOPrecRate * (t - e.raanAnchorT) : e.raan;
+    };
+    const double Oa = node(ea), Ob = node(eb);
+    const glm::dvec3 ha = orbitNormal(Oa, ea.incl), hb = orbitNormal(Ob, eb.incl);
+    glm::dvec3 L = glm::cross(ha, hb);
+    const double sl = glm::length(L);
+    if (sl < 1e-4)
+        return false;
+    L /= sl;
+    g.cosHalf = std::max(std::sqrt(std::max(0.5 * (1.0 + glm::dot(ha, hb)), 0.0)), kCrossMinHalf);
+    auto arg = [&](double O, const glm::dvec3 &h) {
+        const glm::dvec3 N(std::cos(O), std::sin(O), 0.0);
+        return std::atan2(glm::dot(L, glm::cross(h, N)), glm::dot(L, N));
+    };
+    const double ua = arg(Oa, ha), ub = arg(Ob, hb);
+    auto radius = [](const SatOrbitElems &e, double u) { return e.rSatM + e.formP * std::cos(u) - e.formQ * std::sin(u); };
+    for (int k = 0; k < 2; ++k)
+    {
+        g.argA[k] = ua + k * kPi;
+        g.argB[k] = ub + k * kPi;
+        g.dR[k] = radius(eb, g.argB[k]) - radius(ea, g.argA[k]);
+    }
+    return true;
+}
+
+bool World::refineCrossing(uint32_t a, uint32_t b, double &t, double &trim, State &sa, State &sb) const
+{
+    for (int it = 0; it < 12; ++it)
+    {
+        sa = stateOf(a, t);
+        sb = stateTrim(b, t, trim);
+        const glm::dvec3 d = sb.r - sa.r, rh = glm::normalize(sa.r);
+        const double along = glm::dot(d, rh);
+        if (glm::length(d - along * rh) < 0.5)
+            return true;
+        // d + (vb - va) dt + vb ds = 0 across the vertical: the time moves by dt, b ahead on its track by ds seconds.
+        const glm::dvec3 c1 = sb.v - sa.v, c2 = sb.v;
+        const double det = glm::dot(rh, glm::cross(c1, c2));
+        if (std::abs(det) < 1.0)
+            return false;
+        const double dt = -glm::dot(rh, glm::cross(d, c2)) / det, ds = -glm::dot(rh, glm::cross(c1, d)) / det;
+        t += dt;
+        trim = (double)(float)(trim + ds * (double)roster[b].n / kTwoPi);
+    }
+    return glm::length(sb.r - sa.r) < 60.0;
+}
+
+bool World::crossing(uint32_t a, uint32_t b, double t0, double t1, double &t, double &trim, State &sa, State &sb) const
+{
+    const double ts = 0.5 * (t0 + t1), margin = std::min(60.0, 0.1 * (t1 - t0));
+    NodeGeom g;
+    if (!nodeGeom(a, b, ts, g))
+        return false;
+    const SatOrbitElems ea = elemsAt(a, ts), eb = elemsAt(b, ts);
+    const double na = roster[a].n, nb = roster[b].n;
+    const double ua = std::fmod(ea.u0 + na * ts, kTwoPi), ub = std::fmod(eb.u0 + nb * ts, kTwoPi);
+    // Of the two nodes only where the radii meet, if they do at one.
+    const double rr = types[roster[a].type].radiusM + types[roster[b].type].radiusM;
+    const bool in0 = std::abs(g.dR[0]) < rr, in1 = std::abs(g.dR[1]) < rr;
+    double best = 1e9;
+    for (int k = 0; k < 2; ++k)
+    {
+        if ((in0 || in1) && !(k == 0 ? in0 : in1))
+            continue;
+        const double d0 = wrapPi(g.argA[k] - ua);
+        for (int m = -32; m <= 32; ++m)
+        {
+            const double dt = (d0 + m * kTwoPi) / na, tt = ts + dt;
+            if (tt < t0 + margin || tt > t1 - margin)
+                continue;
+            const double x = wrapPi(g.argB[k] - ub - nb * dt) / kTwoPi;
+            if (std::abs(x) < std::abs(best))
+            {
+                best = x;
+                t = tt;
+            }
+        }
+    }
+    if (best > 1.0)
+        return false;
+    trim = (double)(float)best;
+    return refineCrossing(a, b, t, trim, sa, sb) && t > t0 && t < t1;
+}
+
+// Every pair of the two clusters a and b belong to that touches as they pass through each other, each at its own time.
+void World::directPairs(uint32_t a, uint32_t b, double t, double trim, std::vector<Direct> &out) const
+{
+    out.clear();
+    std::vector<uint32_t> ma, mb;
+    matesNear(a, t, s.cascadeReachM, ma);
+    matesNear(b, t, s.cascadeReachM, mb);
+    ma.push_back(a);
+    mb.push_back(b);
+    std::vector<State> sb(mb.size());
+    for (size_t j = 0; j < mb.size(); ++j)
+        sb[j] = stateTrim(mb[j], t, trim);
+    for (uint32_t i : ma)
+    {
+        const State si = stateOf(i, t);
+        for (size_t j = 0; j < mb.size(); ++j)
+        {
+            if (i == a && mb[j] == b)
+                continue;
+            const glm::dvec3 d = sb[j].r - si.r, w = sb[j].v - si.v;
+            const double ww = std::max(glm::dot(w, w), 1e-6), dt = -glm::dot(d, w) / ww;
+            if (std::abs(dt) > 60.0)
+                continue;
+            if (glm::length(d + w * dt) < types[roster[i].type].radiusM + types[roster[mb[j]].type].radiusM)
+                out.push_back({i, mb[j], t + dt});
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const Direct &x, const Direct &y) {
+        return x.t != y.t ? x.t < y.t : (x.a != y.a ? x.a < y.a : x.b < y.b);
+    });
+}
+
+Event World::keyOf(const Event &e) const
+{
+    if (e.origin != ORIGIN_ENGINE || e.pad != kEvCross)
+        return e;
+    const double t0 = stepStart(e.t);
+    Event k = engineEventOf(t0, t0 + s.stepS, (uint64_t)stepIndex(t0), e.a, e.b);
+    return k;
+}
+
+void World::matesNear(uint32_t ref, double t, double reachM, std::vector<uint32_t> &out) const
+{
+    out.clear();
+    if ((ref & kPoolBit) || ref >= roster.size())
+        return;
+    const RosterObj &o = roster[ref];
+    if (!o.formation || o.clusterSize < 2)
+        return;
+    const uint32_t first = ref - o.clusterSlot;
+    const glm::dvec3 c = stateOf(ref, t).r;
+    for (uint32_t m = first; m < first + o.clusterSize && m < (uint32_t)roster.size(); ++m)
+        if (m != ref && alive(m, t) && rosterPresent(m, secOf(t)) && glm::length(stateOf(m, t).r - c) < reachM)
+            out.push_back(m);
+}
+
+// ── A breakup's fragments against the mates of the clusters it happens in ────────────────────────────────────────────
+// The breakup model's fragments of 1 cm (the lethal limit) to 1 m as kCascadeShells shells of one speed each, holding equal
+// numbers; each side's share of them flies on its parent's way less (1 - beta) of the way to the centre of mass, beta the
+// law of planFragments (kCascadeBeta nodes). The mean number of hits on a mate is blastHits' (a shell expanding past a
+// moving satellite); the number drawn is Poisson's. A mate that is hit is disabled; a single hit over 40 J per gram of it
+// breaks it up.
+static constexpr int kCascadeShells = 48, kCascadeBeta = 8, kCascadeDraws = 6144;
+struct CascadeTable
+{
+    double nPerMass = 0.0;            // fragments a kg^0.75 of broken-up mass gives (an explosion: per scale)
+    double mMean = 0.0;
+    double u[kCascadeShells] = {};
+    std::vector<float> m;             // the fragments' masses, by speed
+    // Of shell k, the fragments of at least `kg`: how many (of kCascadeDraws / kCascadeShells).
+    int heavier(int k, double kg) const
+    {
+        constexpr int per = kCascadeDraws / kCascadeShells;
+        const auto a = m.begin() + k * per, b = a + per;
+        return kg > (double)*(b - 1) ? 0 : (int)(b - std::lower_bound(a, b, (float)kg));
+    }
+    explicit CascadeTable(bool collision)
+    {
+        const double b = collision ? 1.71 : 1.6, lo = 0.01, hi = 1.0;
+        const double pa = std::pow(lo, -b), pc = std::pow(hi, -b);
+        nPerMass = (collision ? 0.1 : 6.0) * (pa - pc);
+        std::vector<std::pair<double, float>> f((size_t)kCascadeDraws);
+        for (int k = 0; k < kCascadeDraws; ++k)
+        {
+            const double q = ((double)k + 0.5) / kCascadeDraws;
+            const Fragment x = makeFragment(std::pow(pa - q * (pa - pc), -1.0 / b), collision, 0.0, 0xCA5CADEull, (uint64_t)k);
+            f[(size_t)k] = {glm::length(x.dv), (float)x.massKg};
+            mMean += x.massKg / kCascadeDraws;
+        }
+        std::sort(f.begin(), f.end());
+        constexpr int per = kCascadeDraws / kCascadeShells;
+        m.resize(f.size());
+        for (int k = 0; k < kCascadeDraws; ++k)
+        {
+            u[k / per] += f[(size_t)k].first / per;
+            m[(size_t)k] = f[(size_t)k].second;
+        }
+        for (int k = 0; k < kCascadeShells; ++k)
+            std::sort(m.begin() + k * per, m.begin() + (k + 1) * per); // (the share of a shell over a mass: heavier)
+    }
+};
+static const CascadeTable &cascadeTable(bool collision)
+{
+    static const CascadeTable c(true), x(false);
+    return collision ? c : x;
+}
+
+void World::cascadeHits(const Event &ev, ApplyPrep &p) const
+{
+    p.mates.clear();
+    if (!p.br.catastrophic || ev.origin == ORIGIN_USER)
+        return;
+    std::vector<uint32_t> mates;
+    const bool collision = ev.kind != EV_EXPLOSION;
+    const bool pair = ev.kind == EV_COLLISION && !p.fromGrid;
+    const CascadeTable &tab = cascadeTable(collision);
+    const double M = p.mT + (pair || p.fromGrid ? p.mP : ev.kind == EV_ASAT ? 20.0 : 0.0);
+    const double nTot = std::min(tab.nPerMass * (collision ? std::pow(M, 0.75) : explosionScale(p.mT)), M / tab.mMean);
+    struct Centre
+    {
+        glm::dvec3 v;
+        double n;
+    };
+    Centre ct[2 * kCascadeBeta];
+    int nc = 0;
+    if (pair)
+    {
+        const glm::dvec3 vCom = (p.mT * p.st.v + p.mP * p.sp.v) / M;
+        for (int side = 0; side < 2; ++side)
+        {
+            const glm::dvec3 v = side ? p.sp.v : p.st.v;
+            const double share = nTot * (side ? p.mP : p.mT) / M;
+            for (int k = 0; k < kCascadeBeta; ++k)
+            {
+                const double e0 = (double)(k * k) / (kCascadeBeta * kCascadeBeta),
+                             e1 = (double)((k + 1) * (k + 1)) / (kCascadeBeta * kCascadeBeta);
+                const double um = 0.5 * (e0 + e1), beta = 1.0 - 0.8 * um * std::sqrt(um);
+                ct[nc++] = {v + (1.0 - beta) * (vCom - v), share * (e1 - e0)};
+            }
+        }
+    }
+    else
+        ct[nc++] = {p.st.v, nTot};
+    struct Meet
+    {
+        double lam, t, v, along;
+        int k;
+    };
+    thread_local std::vector<Meet> meet;
+    const double durS = s.cascadeDurS;
+    for (int side = 0; side < (pair ? 2 : 1); ++side)
+    {
+        const uint32_t ref = side ? p.prj : p.tgt;
+        const double trim = ref == ev.b || ev.pad == kEvChain ? p.trim : 0.0;
+        matesNear(ref, ev.t, s.cascadeReachM, mates);
+        const State &so = side ? p.sp : p.st;
+        for (uint32_t m : mates)
+        {
+            if (m == p.tgt || m == p.prj)
+                continue;
+            const State st = stateTrim(m, ev.t, trim);
+            const TypeInfo &ty = types[roster[m].type];
+            const double A = kPi * ty.radiusM * ty.radiusM;
+            const glm::dvec3 d = st.r - so.r, that = glm::normalize(st.v);
+            const double dd = glm::dot(d, d);
+            meet.clear();
+            double lam = 0.0;
+            for (int c = 0; c < nc; ++c)
+            {
+                glm::dvec3 w = st.v - ct[c].v;
+                // (a mate flying along is turned by the orbit as the fragments are: at rest, blastHits)
+                if (glm::dot(w, w) < 9.0 * kGM / (glm::length(st.r) * glm::dot(st.r, st.r)) * dd)
+                    w = glm::dvec3(0.0);
+                const double dw = glm::dot(d, w), ww = glm::dot(w, w);
+                for (int k = 0; k < kCascadeShells; ++k)
+                {
+                    const double u = tab.u[k], qa = u * u - ww, disc = dw * dw + qa * dd;
+                    if (disc < 0.0 || std::abs(qa) < 1e-9)
+                        continue;
+                    const double sq = std::sqrt(disc);
+                    for (double t : {(dw + sq) / qa, (dw - sq) / qa})
+                    {
+                        if (!(t > 0.0) || t > durS)
+                            continue;
+                        const glm::dvec3 at = d + w * t;
+                        const double rho2 = std::max(glm::dot(at, at), A / kPi);
+                        const glm::dvec3 rh = at / std::sqrt(rho2), vr = u * rh - w;
+                        const double v = glm::length(vr);
+                        const double slant = std::min(v / std::max(std::abs(glm::dot(vr, rh)), 1e-6), 50.0);
+                        const double l = ct[c].n / kCascadeShells * std::min(A / (4.0 * kPi * rho2), 1.0) * slant;
+                        lam += l;
+                        meet.push_back({l, t, v, glm::dot(vr, that), k});
+                    }
+                }
+            }
+            const uint64_t hs = mix64(((uint64_t)ev.seed << 32) ^ (uint64_t)m ^ 0xCA5C0ull);
+            const double mt = types[roster[m].type].massKg;
+            ApplyPrep::Mate q;
+            double first = 1e30, hard = -1.0, dv = 0.0, acc = 0.0, run = 0.0;
+            size_t j = 0;
+            constexpr int per = kCascadeDraws / kCascadeShells;
+            // The hits that would break it up, in their own right (in line with the other side's stream a mate takes hundreds
+            // of hits, more than are drawn one by one).
+            double lamS = 0.0;
+            for (const Meet &h : meet)
+                lamS += h.lam * tab.heavier(h.k, 80000.0 * mt / (h.v * h.v)) / per;
+            const bool breaks = lamS > 0.0 && hash01(hs, 0, 94) < 1.0 - std::exp(-lamS);
+            if (breaks)
+            {
+                double pick = hash01(hs, 1, 94) * lamS;
+                for (const Meet &h : meet)
+                {
+                    const int c = tab.heavier(h.k, 80000.0 * mt / (h.v * h.v));
+                    if (c == 0)
+                        continue;
+                    pick -= h.lam * c / per;
+                    q.n = 1;
+                    first = h.t;
+                    q.v = (float)h.v;
+                    q.m = std::nextafter(tab.m[(size_t)((h.k + 1) * per - 1 - std::min((int)(hash01(hs, 2, 94) * c), c - 1))], 1e9f);
+                    hard = 40000.0 * mt;
+                    if (pick < 0.0)
+                        break;
+                }
+            }
+            for (uint32_t k = 0; !breaks && k < 64 && !meet.empty(); ++k)
+            {
+                acc += -std::log(std::max(1.0 - hash01(hs, k, 92), 1e-300));
+                if (acc >= lam)
+                    break;
+                while (j + 1 < meet.size() && run + meet[j].lam < acc)
+                    run += meet[j++].lam;
+                const Meet &h = meet[j];
+                const double mass = tab.m[(size_t)(h.k * per + std::min((int)(hash01(hs, k, 93) * per), per - 1))];
+                ++q.n;
+                first = std::min(first, h.t);
+                dv += mass * h.along / mt;
+                if (0.5 * mass * h.v * h.v > hard)
+                {
+                    hard = 0.5 * mass * h.v * h.v;
+                    q.v = (float)h.v;
+                    q.m = (float)mass;
+                }
+            }
+            if (q.n == 0 || (dead(m, ev.t) && hard < 40000.0 * mt))
+                continue;
+            q.ref = m;
+            // (at a whole second from the epoch, the dead words' unit, after the breakup's own)
+            q.t = s.epoch + (double)secOf(ev.t + first) + 1.0 + 1e-3;
+            q.dv = (float)dv;
+            p.mates.push_back(q);
+        }
+    }
+}
+
+void World::pushChain(const Chain &c)
+{
+    chain.push_back(c);
+    std::push_heap(chain.begin(), chain.end(), std::greater<>());
+}
+
+// ── A dead member's way out of its ring ──────────────────────────────────────────────────────────────────────────────
+// It leaves along the track by a few metres to kilometres an orbit. Each mate is once an orbit straight ahead of its slot and
+// once straight behind, 2 |dPQ| away: they touch if it is there then (within their radii) and has not yet fallen below the
+// ring. Low shells: it is out of reach within hours. High ones: tens of metres an orbit, it rubs along its neighbours.
+void World::scheduleContacts(uint32_t ref, double t)
+{
+    const RosterObj &o = roster[ref];
+    if (!o.formation || o.clusterSize < 2 || t < s.epoch)
+        return;
+    const uint32_t first = ref - o.clusterSlot;
+    struct Near
+    {
+        uint32_t m;
+        double dist, u, rr;
+    };
+    Near mates[64];
+    int nm = 0;
+    double reachD = 0.0;
+    const double sec = t - s.epoch;
+    double P0 = o.formP, Q0 = o.formQ;
+    rosterRingAt(law[ref], sec, P0, Q0);
+    for (uint32_t m = first; m < first + o.clusterSize && m < (uint32_t)roster.size() && nm < 64; ++m)
+    {
+        if (m == ref || !alive(m, t) || dead(m, t))
+            continue;
+        double P = roster[m].formP, Q = roster[m].formQ;
+        rosterRingAt(law[m], sec, P, Q);
+        const double dP = P - P0, dQ = Q - Q0;
+        mates[nm] = {m, 2.0 * std::sqrt(dP * dP + dQ * dQ), std::atan2(dP, dQ), types[o.type].radiusM + types[roster[m].type].radiusM};
+        reachD = std::max(reachD, mates[nm++].dist);
+    }
+    if (nm == 0)
+        return;
+    const double n = o.n, per = kTwoPi / n, dSec = (double)rosterDead[ref];
+    const double ut = std::fmod((double)o.u0 + n * t, kTwoPi);
+    auto at = [&](double tt) { return rosterDriftAt(law[ref], o.R, n, o.incl, dSec, tt - s.epoch); };
+    double s0 = 0.0;
+    for (int k = 0; k < 1000 && nm > 0; ++k)
+    {
+        const double ta = t + k * per;
+        const RosterDrift d1 = at(ta + per);
+        const double s1 = kTwoPi * o.R * d1.turns;
+        const double lo = std::min(std::abs(s0), std::abs(s1)), hi = std::max(std::abs(s0), std::abs(s1));
+        for (int q = 0; q < nm; ++q)
+        {
+            const Near &m = mates[q];
+            if (m.dist < lo - m.rr || m.dist > hi + m.rr)
+                continue;
+            // (its mate straight ahead at u + pi, straight behind at u: the drift's side)
+            double du = m.u + (s1 > 0.0 ? kPi : 0.0) - ut;
+            du -= kTwoPi * std::floor(du / kTwoPi);
+            const double tc = ta + du / n;
+            const RosterDrift dc = at(tc);
+            const double e = m.dist - std::abs(kTwoPi * o.R * dc.turns);
+            if (0.75 * dc.fall * dc.fall + e * e > m.rr * m.rr)
+                continue;
+            const Contact c{tc, ref, m.m};
+            contacts.push_back(c);
+            std::push_heap(contacts.begin(), contacts.end(), std::greater<>());
+            jContact(J_CON_PUSH, c);
+            mates[q--] = mates[--nm];
+        }
+        if (0.866 * d1.fall > 30.0 || std::abs(s1) > reachD + 60.0 || ta + per > t + 60.0 * 86400.0)
+            break;
+        s0 = s1;
+    }
+}
+
+void World::touchContact(const Contact &c)
+{
+    if (!alive(c.a, c.t) || !alive(c.b, c.t) || dead(c.b, c.t) || !dead(c.a, c.t))
+        return;
+    const State sa = stateOf(c.a, c.t), sb = stateOf(c.b, c.t);
+    if (glm::length(sa.r - sb.r) > 3.0 * types[roster[c.a].type].radiusM + 3.0 * types[roster[c.b].type].radiusM)
+        return; // (its mate has been moved since)
+    const uint64_t h = mix64(((uint64_t)c.a << 32) ^ c.b ^ 0xB0B0ull);
+    // Once its operator is back it steps aside for a dead neighbour as it does for anything tracked.
+    if (c.t >= s.epoch + s.stormBlindS && hash01(h, 0, 83) < s.engine.avoidance)
+        return;
+    Event ev;
+    ev.kind = EV_BUMP;
+    ev.origin = ORIGIN_ENGINE;
+    ev.t = c.t;
+    ev.a = c.a;
+    ev.b = c.b;
+    ev.seed = (uint32_t)h;
+    ev.catastrophic = hash01(h, 1, 83) < 0.5 ? 1 : 0;
+    ++clusterStats.contacts;
+    applyOne(ev);
+}
+
+// ── A step's engine events ───────────────────────────────────────────────────────────────────────────────────────────
+void World::drainChain(double upTo)
+{
+    for (;;)
+    {
+        const bool c = !chain.empty() && chain.front().t <= upTo;
+        const bool k = !contacts.empty() && contacts.front().t <= upTo;
+        if (!c && !k)
+            return;
+        if (k && (!c || contacts.front().t < chain.front().t))
+        {
+            const Contact q = contacts.front();
+            std::pop_heap(contacts.begin(), contacts.end(), std::greater<>());
+            contacts.pop_back();
+            jContact(J_CON_POP, q);
+            touchContact(q);
+            continue;
+        }
+        const Chain q = chain.front();
+        std::pop_heap(chain.begin(), chain.end(), std::greater<>());
+        chain.pop_back();
+        Event ev;
+        ev.t = q.t;
+        ev.kind = EV_COLLISION;
+        ev.origin = ORIGIN_ENGINE;
+        ev.pad = kEvChain;
+        ev.a = q.a;
+        ev.b = q.b;
+        ev.seed = q.seed;
+        if (q.b != kSmallRef)
+        {
+            ev.sampleDt = (float)q.trim;
+            clusterStats.extraPairs += applyOne(ev) ? 1 : 0;
+            continue;
+        }
+        if (!alive(q.a, q.t))
+            continue;
+        ev.vRel = q.v;
+        ev.mProj = q.m;
+        ev.sampleDt = (float)(events.size() - (size_t)q.src);
+        curTrim = q.trim;
+        if (0.5 * (double)q.m * (double)q.v * (double)q.v >= 40000.0 * types[roster[q.a].type].massKg)
+            clusterStats.shattered += applyOne(ev) ? 1 : 0;
+        else if (!dead(q.a, q.t))
+        {
+            const State st = stateTrim(q.a, q.t, q.trim);
+            for (int x = 0; x < 3; ++x)
+            {
+                ev.pos[x] = (float)st.r[x];
+                ev.vel[x] = (float)st.v[x];
+            }
+            killRoster(q.a, q.t, (uint32_t)events.size(), q.dv);
+            events.push_back(ev);
+            ++clusterStats.disabled;
+        }
+        curTrim = 0.0;
+    }
+}
+
+void World::stepEvents(std::vector<Event> &evs, double t0, double t1)
+{
+    // The crossings' places (independent reads of the world as the step found it).
+    parallelChunks(evs.size(), [&](size_t a, size_t b) {
+        for (size_t k = a; k < b; ++k)
+        {
+            Event &ev = evs[k];
+            if (ev.kind != EV_COLLISION || ev.origin != ORIGIN_ENGINE || !crossPair(ev.a, ev.b))
+                continue;
+            double t = 0.0, trim = 0.0;
+            State sa, sb;
+            if (crossing(ev.a, ev.b, t0, t1, t, trim, sa, sb))
+            {
+                ev.t = t;
+                ev.sampleDt = (float)trim;
+                ev.pad = kEvCross;
+            }
+        }
+    }, 64);
+    std::sort(evs.begin(), evs.end(), [](const Event &x, const Event &y) {
+        return x.t != y.t ? x.t < y.t : (x.a != y.a ? x.a < y.a : x.b < y.b);
+    });
+    chainEnd = t1;
+    inStep = true;
+    applyBatch(evs.data(), evs.size());
+    drainChain(t1);
+    inStep = false;
+    chain.clear();
+}
+
+// ── The operator ─────────────────────────────────────────────────────────────────────────────────────────────────────
+// Once a day, from when control is back. Assumptions (no operator has published its rules):
+//  - a cluster that lost members closes ranks once: its survivors evenly around the ring again;
+//  - a cluster is spread to twice its size, once, when each member can expect spreadHitsPerYear fragment hits a year where it
+//    flies: the density grid along its own plane, so by height and inclination. Not while that has dropped below the limit
+//    again, and a damaged one only after it has closed ranks;
+//  - neither happens at once: each cluster has its own reaction time, operatorReactMinS .. operatorReactMaxS from its index.
+// What is remembered between days is the clusters' laws and planeOverS (in checkpoints and snapshots).
+void World::stepBegin(double t0)
+{
+    const int64_t k = stepIndex(t0), perDay = std::max<int64_t>(1, (int64_t)std::llround(86400.0 / s.stepS));
+    if (k >= 0 && k % perDay == 0 && t0 >= s.epoch + s.stormBlindS && !planes.empty() && (double)k * s.stepS / kManStepS < 65000.0)
+        clusterOps(t0);
+}
+
+void World::clusterOps(double t0)
+{
+    const int32_t sec = secOf(t0);
+    const uint32_t step = (uint32_t)std::llround((t0 - s.epoch) / kManStepS);
+    const int32_t blind = (int32_t)std::llround(s.stormBlindS), kMoved = (int32_t)std::ceil(kManS / kManStepS);
+    std::vector<uint8_t> unsafe(planes.size(), 0);
+    if (grid.total() > 0.0)
+        parallelChunks(planes.size(), [&](size_t a, size_t b) {
+            for (size_t k = a; k < b; ++k)
+            {
+                const Plane &p = planes[k];
+                double r = 0.0;
+                for (int q = 0; q < 8; ++q)
+                {
+                    SatOrbitElems e = rosterOrbitElems(roster[p.i0], s.raanAnchorT);
+                    e.formation = false;
+                    e.u0 += q * kTwoPi / 8.0;
+                    const SatOrbitState st = satOrbitStateAt(e, t0);
+                    double v = 0.0, m = 0.0;
+                    r += grid.rate(st.posEci, st.velEci, 0.5, v, m) / 8.0;
+                }
+                const double rr = types[roster[p.i0].type].radiusM + 0.15;
+                unsafe[k] = r * kPi * rr * rr * 365.25 * 86400.0 > s.spreadHitsPerYear ? 1 : 0;
+            }
+        }, 8);
+    planeOverS.resize(planes.size(), kNever);
+    for (size_t k = 0; k < planes.size(); ++k)
+        planeOverS[k] = !unsafe[k] ? kNever : std::min(planeOverS[k], sec);
+    struct Slot
+    {
+        double ang;
+        uint32_t i;
+    };
+    for (size_t pi = 0; pi < planes.size(); ++pi)
+        for (const auto &cl : planes[pi].byPhase)
+        {
+            const uint32_t i0 = cl.second, i1 = std::min<uint32_t>(i0 + roster[i0].clusterSize, (uint32_t)roster.size());
+            Slot live[64];
+            int nl = 0;
+            bool closed = false, spread = false;
+            int32_t lost = kNever, closedAt = 0; // the first loss; the step of the closing move
+            for (uint32_t i = i0; i < i1 && nl < 64; ++i)
+            {
+                if ((law[i].man0 & 0xFFFFu) != 0xFFFFu)
+                    closed = true, closedAt = std::max(closedAt, (int32_t)(law[i].man0 & 0xFFFFu));
+                lost = std::min(lost, std::min(rosterDead[i], rosterEnd[i]));
+                spread |= (law[i].man0 >> 16) != 0xFFFFu;
+                if (sec < rosterDead[i] && sec < rosterEnd[i] && rosterPresent(i, sec))
+                    live[nl++].i = i;
+            }
+            const int size = (int)(i1 - i0);
+            if (spread || nl < 2)
+                continue;
+            const int32_t react = (int32_t)(s.operatorReactMinS + (s.operatorReactMaxS - s.operatorReactMinS) * hash01(i0, 0, 97));
+            const bool wide = planeOverS[pi] != kNever && sec - planeOverS[pi] >= react &&
+                              (nl == size || (closed && (int32_t)step - closedAt >= kMoved));
+            if (!wide && (closed || lost > sec || sec - std::max(lost, blind) < react))
+                continue;
+            for (int q = 0; q < nl; ++q)
+            {
+                double P = roster[live[q].i].formP, Q = roster[live[q].i].formQ;
+                rosterRingAt(law[live[q].i], (double)sec, P, Q);
+                live[q].ang = std::atan2(Q, P);
+            }
+            std::sort(live, live + nl, [](const Slot &x, const Slot &y) { return x.ang != y.ang ? x.ang < y.ang : x.i < y.i; });
+            // The evenly spaced ring nearest to where they are.
+            double off = 0.0;
+            for (int q = 0; q < nl; ++q)
+                off += (live[q].ang - q * kTwoPi / nl) / nl;
+            for (int q = 0; q < nl; ++q)
+            {
+                const uint32_t i = live[q].i;
+                const double own = std::atan2((double)roster[i].formQ, (double)roster[i].formP);
+                const uint32_t d = (uint32_t)(int32_t)std::lround(wrapPi(off + q * kTwoPi / nl - own) * (65536.0 / kTwoPi)) & 0xFFFFu;
+                jLaw(i);
+                if (wide)
+                {
+                    law[i].man0 = (law[i].man0 & 0xFFFFu) | (step << 16);
+                    law[i].man1 = (law[i].man1 & 0xFFFFu) | (d << 16);
+                }
+                else
+                {
+                    law[i].man0 = (law[i].man0 & 0xFFFF0000u) | step;
+                    law[i].man1 = (law[i].man1 & 0xFFFF0000u) | d;
+                }
+                rosterChanged.push_back(i);
+            }
+            ++(wide ? clusterStats.spread : clusterStats.closed);
+        }
+}
+
+// ── Which clusters meet ──────────────────────────────────────────────────────────────────────────────────────────────
+// Members of clusters on crossing planes (the cube test leaves them to this): two orbits meet only at the two nodes of their
+// planes, and only where their radii there are within the two satellites' own, so a pair collides with
+//   p = 2 sqrt(rr^2 - dR^2) / (cos(alpha / 2) 2 pi R) per node passage (alpha: the angle between their ways),
+// the chance that b is there when a passes, its phase being any. Drawn by null collisions: a dead member meets
+// Poisson(p_max x those within reach of its height) candidates, each kept with p / p_max. The pair drawn is then one of the
+// same two planes and the same kind (working, dead in its cluster, dead adrift) that really passes there together this step.
+std::vector<Event> World::sampleCrossings(double t0, double t1, uint64_t stepK, double avoidance)
+{
+    std::vector<Event> out;
+    const double ts = 0.5 * (t0 + t1), dt = t1 - t0;
+    const int32_t sec = secOf(ts);
+    constexpr double kBin = 250.0, kR0 = kRMean + 100e3;
+    constexpr int kBins = 6000;
+    struct Obj
+    {
+        double phase; // argument of latitude at ts
+        float R;
+        uint32_t ref;
+        uint16_t plane;
+        uint8_t kind; // 0 working, 1 dead with its cluster, 2 dead adrift
+    };
+    // (the dead: their phases; the working only need their shell)
+    std::vector<Obj> dead_, act;
+    bool wide = false;
+    double rMax = 0.0;
+    for (const Plane &p : planes)
+    {
+        rMax = std::max(rMax, types[roster[p.i0].type].radiusM);
+        for (uint32_t i = p.i0; i < p.i1; ++i)
+        {
+            if (sec >= rosterEnd[i] || !rosterPresent(i, sec))
+                continue;
+            wide |= (law[i].man0 >> 16) != 0xFFFFu;
+            Obj o{0.0, roster[i].R, i, planeOf[i], 0};
+            if (sec >= rosterDead[i])
+                dead_.push_back(o);
+            else if (avoidance < 1.0)
+                act.push_back(o);
+        }
+    }
+    if (dead_.empty())
+        return out;
+    parallelChunks(dead_.size(), [&](size_t a, size_t b) {
+        for (size_t k = a; k < b; ++k)
+        {
+            Obj &o = dead_[k];
+            const RosterObj &q = roster[o.ref];
+            const RosterDrift d = rosterDriftAt(law[o.ref], q.R, q.n, q.incl, rosterDead[o.ref], ts - s.epoch);
+            o.R = (float)((double)q.R - d.fall);
+            o.phase = std::fmod((double)q.u0 + (double)q.n * ts, kTwoPi) + kTwoPi * d.turns;
+            o.phase -= kTwoPi * std::floor(o.phase / kTwoPi);
+            o.kind = std::abs(d.turns) * kTwoPi * q.R > s.cascadeReachM ? 2 : 1;
+        }
+    });
+    // By height, each class apart.
+    struct Shells
+    {
+        std::vector<uint32_t> start, ref;
+    };
+    auto shells = [&](const std::vector<Obj> &v, bool sso) {
+        Shells h;
+        h.start.assign((size_t)kBins + 1, 0);
+        auto bin = [&](const Obj &o) { return (size_t)std::clamp((int)(((double)o.R - kR0) / kBin), 0, kBins - 1); };
+        for (const Obj &o : v)
+            if (planes[o.plane].sso == sso)
+                ++h.start[bin(o) + 1];
+        for (size_t k = 0; k < (size_t)kBins; ++k)
+            h.start[k + 1] += h.start[k];
+        h.ref.resize(h.start[(size_t)kBins]);
+        std::vector<uint32_t> at(h.start.begin(), h.start.end() - 1);
+        for (size_t k = 0; k < v.size(); ++k)
+            if (planes[v[k].plane].sso == sso)
+                h.ref[at[bin(v[k])]++] = (uint32_t)k;
+        return h;
+    };
+    const Shells D[2] = {shells(dead_, false), shells(dead_, true)}, W[2] = {shells(act, false), shells(act, true)};
+    const double reach = (wide ? 3000.0 : 1500.0) + 2.0 * rMax, rrMax = 2.0 * rMax;
+    const uint64_t seed = mix64(0xC1055ull ^ stepK);
+    struct Hit
+    {
+        uint32_t ia, b; // dead_ index; the other's reference
+        uint8_t kb;
+        uint32_t k;
+    };
+    std::vector<Hit> hits;
+    std::mutex mx;
+    parallelChunks(dead_.size(), [&](size_t a0, size_t b0) {
+        std::vector<Hit> mine;
+        for (size_t ia = a0; ia < b0; ++ia)
+        {
+            const Obj &A = dead_[ia];
+            const int ca = planes[A.plane].sso ? 1 : 0;
+            const int lo = std::clamp((int)(((double)A.R - reach - kR0) / kBin), 0, kBins - 1),
+                      hi = std::clamp((int)(((double)A.R + reach - kR0) / kBin), 0, kBins - 1);
+            const double n = roster[A.ref].n;
+            for (int cb = 0; cb < 2; ++cb)
+            {
+                const double bound = crossBound[ca + cb];
+                if (bound <= 0.0)
+                    continue;
+                const uint32_t d0 = D[cb].start[(size_t)lo], d1 = D[cb].start[(size_t)hi + 1], w0 = W[cb].start[(size_t)lo],
+                               w1 = W[cb].start[(size_t)hi + 1];
+                const double wd = 0.5 * (double)(d1 - d0), ww = (1.0 - avoidance) * (double)(w1 - w0);
+                const double pMax = 2.0 * (n * dt / kTwoPi) * 2.0 * rrMax * bound / (kTwoPi * (double)A.R);
+                const double lam = pMax * (wd + ww) * s.engine.rateMultiplier;
+                const uint64_t hs = mix64(seed ^ ((uint64_t)A.ref << 8) ^ (uint64_t)cb);
+                double acc = 0.0;
+                for (uint32_t k = 0; k < 4096; ++k)
+                {
+                    acc += -std::log(std::max(1.0 - hash01(hs, k, 101), 1e-300));
+                    if (acc >= lam)
+                        break;
+                    const double pick = hash01(hs, k, 102) * (wd + ww);
+                    Hit h;
+                    h.ia = (uint32_t)ia;
+                    h.k = k + 4096u * (uint32_t)cb;
+                    if (pick < wd)
+                    {
+                        const Obj &B = dead_[D[cb].ref[std::min(d0 + (uint32_t)(2.0 * pick), d1 - 1)]];
+                        h.b = B.ref;
+                        h.kb = B.kind;
+                    }
+                    else
+                    {
+                        const uint32_t q = w0 + (uint32_t)((pick - wd) / std::max(1.0 - avoidance, 1e-12));
+                        h.b = act[W[cb].ref[std::min(q, w1 - 1)]].ref;
+                        h.kb = 0;
+                    }
+                    NodeGeom g;
+                    if (h.b == A.ref || !crossPair(A.ref, h.b) || !nodeGeom(A.ref, h.b, ts, g))
+                        continue;
+                    const double rr = types[roster[A.ref].type].radiusM + types[roster[h.b].type].radiusM;
+                    double p = 0.0;
+                    for (int q = 0; q < 2; ++q)
+                        if (std::abs(g.dR[q]) < rr)
+                            p += (n * dt / kTwoPi) * 2.0 * std::sqrt(rr * rr - g.dR[q] * g.dR[q]) / (g.cosHalf * kTwoPi * (double)A.R);
+                    if (hash01(hs, k, 103) < p / pMax)
+                        mine.push_back(h);
+                }
+            }
+        }
+        if (!mine.empty())
+        {
+            std::lock_guard<std::mutex> lk(mx);
+            hits.insert(hits.end(), mine.begin(), mine.end());
+        }
+    }, 2000);
+    if (hits.empty())
+        return out;
+    std::sort(hits.begin(), hits.end(), [](const Hit &x, const Hit &y) { return x.ia != y.ia ? x.ia < y.ia : x.k < y.k; });
+    // Each plane's dead, by phase.
+    std::vector<uint32_t> dStart(planes.size() + 1, 0);
+    for (const Obj &o : dead_)
+        ++dStart[(size_t)o.plane + 1];
+    for (size_t k = 0; k < planes.size(); ++k)
+        dStart[k + 1] += dStart[k];
+    std::vector<uint32_t> dRef(dead_.size());
+    {
+        std::vector<uint32_t> at(dStart.begin(), dStart.end() - 1);
+        for (size_t k = 0; k < dead_.size(); ++k)
+            dRef[at[dead_[k].plane]++] = (uint32_t)k;
+        parallelChunks(planes.size(), [&](size_t a, size_t b) {
+            for (size_t k = a; k < b; ++k)
+                std::sort(dRef.begin() + dStart[k], dRef.begin() + dStart[k + 1], [&](uint32_t x, uint32_t y) {
+                    return dead_[x].phase != dead_[y].phase ? dead_[x].phase < dead_[y].phase : x < y;
+                });
+        }, 4);
+    }
+    std::vector<Event> res(hits.size());
+    std::vector<uint8_t> ok(hits.size(), 0);
+    parallelChunks(hits.size(), [&](size_t a0, size_t b0) {
+        std::vector<Direct> dir;
+        for (size_t hi = a0; hi < b0; ++hi)
+        {
+            const Hit &h = hits[hi];
+            const Obj &A = dead_[h.ia];
+            const uint64_t hs = mix64(seed ^ ((uint64_t)A.ref << 32) ^ h.b ^ 0x5Aull);
+            const uint16_t pa = A.plane, pb = planeOf[h.b];
+            uint32_t bestA = A.ref, bestB = h.b;
+            double best = 1e9;
+            const uint32_t na = dStart[(size_t)pa + 1] - dStart[pa];
+            // Whether j meets a at node k, and how reachD off its phase is there when a passes (the nearest passage).
+            auto tryPair = [&](uint32_t a, double phA, uint32_t b, double phB) {
+                NodeGeom g;
+                if (!crossPair(a, b) || !nodeGeom(a, b, ts, g))
+                    return;
+                const double rr = types[roster[a].type].radiusM + types[roster[b].type].radiusM;
+                const double n1 = roster[a].n, n2 = roster[b].n;
+                for (int k = 0; k < 2; ++k)
+                {
+                    if (std::abs(g.dR[k]) >= rr)
+                        continue;
+                    const double d0 = wrapPi(g.argA[k] - phA);
+                    for (int m = -8; m <= 8; ++m)
+                    {
+                        const double x = (d0 + m * kTwoPi) / n1;
+                        if (std::abs(x) > 0.5 * dt - 61.0)
+                            continue;
+                        const double tr = std::abs(wrapPi(g.argB[k] - phB - n2 * x));
+                        if (tr < best)
+                        {
+                            best = tr;
+                            bestA = a;
+                            bestB = b;
+                        }
+                    }
+                }
+            };
+            auto phaseOf = [&](uint32_t ref) {
+                const SatOrbitElems e = elemsAt(ref, ts);
+                return std::fmod(e.u0 + (double)roster[ref].n * ts, kTwoPi);
+            };
+            tryPair(A.ref, A.phase, h.b, phaseOf(h.b));
+            for (uint32_t q = 0; q < 24; ++q)
+            {
+                const Obj &a = q == 0 ? A : dead_[dRef[dStart[pa] + std::min((uint32_t)(hash01(hs, q, 104) * na), na - 1)]];
+                if (a.kind != A.kind)
+                    continue;
+                NodeGeom g;
+                if (!nodeGeom(a.ref, h.b, ts, g))
+                    continue;
+                const double n1 = roster[a.ref].n, n2 = roster[h.b].n;
+                for (int k = 0; k < 2; ++k)
+                    for (int m = -8; m <= 8; ++m)
+                    {
+                        const double x = (wrapPi(g.argA[k] - a.phase) + m * kTwoPi) / n1;
+                        if (std::abs(x) > 0.5 * dt - 61.0)
+                            continue;
+                        double want = g.argB[k] - n2 * x; // the phase at ts of who is there then
+                        want -= kTwoPi * std::floor(want / kTwoPi);
+                        if (h.kb == 0)
+                        {
+                            const auto &bp = planes[pb].byPhase;
+                            double u = want - std::fmod(n2 * ts, kTwoPi);
+                            u -= kTwoPi * std::floor(u / kTwoPi);
+                            const size_t c0 = (size_t)(std::lower_bound(bp.begin(), bp.end(), std::make_pair((float)u, 0u)) - bp.begin());
+                            for (size_t c = c0 + bp.size() - 2; c < c0 + bp.size() + 2; ++c)
+                            {
+                                const uint32_t f = bp[c % bp.size()].second;
+                                for (uint32_t j = f; j < f + roster[f].clusterSize && j < planes[pb].i1; ++j)
+                                    if (sec < rosterDead[j] && sec < rosterEnd[j] && rosterPresent(j, sec))
+                                        tryPair(a.ref, a.phase, j, std::fmod((double)roster[j].u0 + n2 * ts, kTwoPi));
+                            }
+                        }
+                        else
+                        {
+                            const uint32_t s0 = dStart[pb], s1 = dStart[(size_t)pb + 1], nb = s1 - s0;
+                            if (nb == 0)
+                                continue;
+                            const uint32_t c0 = (uint32_t)(std::lower_bound(dRef.begin() + s0, dRef.begin() + s1, want,
+                                                                            [&](uint32_t y, double v) { return dead_[y].phase < v; }) -
+                                                           (dRef.begin() + s0));
+                            const uint32_t span = std::min<uint32_t>(nb, 24);
+                            for (uint32_t c = 0; c < span; ++c)
+                            {
+                                const Obj &B = dead_[dRef[s0 + (c0 + nb + c - span / 2) % nb]];
+                                if (B.kind == h.kb)
+                                    tryPair(a.ref, a.phase, B.ref, B.phase);
+                            }
+                        }
+                    }
+            }
+            // (b is the one moved along its track to be there: the one adrift, if one of them still has its cluster)
+            if (A.kind == 2 && h.kb != 2)
+                std::swap(bestA, bestB);
+            double t = 0.0, trim = 0.0;
+            State sa, sb;
+            const double rr = types[roster[bestA].type].radiusM + types[roster[bestB].type].radiusM;
+            if (!crossing(bestA, bestB, t0, t1, t, trim, sa, sb) || glm::length(sb.r - sa.r) > rr)
+                continue;
+            // An encounter of several touching pairs is drawn once for each of them: kept once.
+            directPairs(bestA, bestB, t, trim, dir);
+            std::vector<uint32_t> used{bestA, bestB};
+            int touching = 1;
+            for (const Direct &q : dir)
+                if (std::find(used.begin(), used.end(), q.a) == used.end() && std::find(used.begin(), used.end(), q.b) == used.end())
+                {
+                    ++touching;
+                    used.push_back(q.a);
+                    used.push_back(q.b);
+                }
+            if (touching > 1 && hash01(hs, 0, 105) >= 1.0 / touching)
+                continue;
+            res[hi] = engineEventOf(t0, t1, stepK, bestA, bestB);
+            ok[hi] = 1;
+        }
+    }, 8);
+    std::map<std::pair<uint32_t, uint32_t>, bool> seen;
+    for (size_t k = 0; k < hits.size(); ++k)
+    {
+        if (!ok[k])
+            continue;
+        const auto key = std::make_pair(std::min(res[k].a, res[k].b), std::max(res[k].a, res[k].b));
+        if (seen.emplace(key, true).second)
+            out.push_back(res[k]);
+        else
+            ++clusterStats.crossMiss;
+    }
+    return out;
 }
 
 // ── The engine's draws as pure functions (2026-10-28): shared by the sampling loop and by the replay of the compact
@@ -2789,7 +4093,7 @@ struct SnapR
     }
 };
 constexpr uint32_t kSnapWorldMagic = 0x57534B53u; // "SKSW"
-constexpr uint32_t kSnapWorldVersion = 1;
+constexpr uint32_t kSnapWorldVersion = 3; // (2: the clusters' laws and contacts; 3: planeOverS)
 } // namespace
 
 bool EventLog::save(std::vector<uint8_t> &out) const
@@ -2878,6 +4182,9 @@ bool World::saveState(std::vector<uint8_t> &out) const
     w.vec(rosterDead);
     w.vec(rosterEnd);
     w.vec(rosterDecay);
+    w.vec(law);
+    w.vec(contacts);
+    w.vec(planeOverS);
     w.vec(pool);
     w.vec(poolGen);
     w.vec(poolFree);
@@ -2927,6 +4234,9 @@ bool World::loadState(std::FILE *f, std::string &why)
     r.vec(rosterDead, nRoster);
     r.vec(rosterEnd, nRoster);
     r.vec(rosterDecay, nRoster);
+    r.vec(law, nRoster);
+    r.vec(contacts);
+    r.vec(planeOverS);
     r.vec(pool, poolCap);
     r.vec(poolGen, poolCap);
     r.vec(poolFree, poolCap);
@@ -2944,7 +4254,7 @@ bool World::loadState(std::FILE *f, std::string &why)
         r.vec(bk.cnt);
         r.vec(bk.massG);
     }
-    if (!r.ok || rosterDead.size() != nRoster || rosterEnd.size() != nRoster || rosterDecay.size() != nRoster ||
+    if (!r.ok || rosterDead.size() != nRoster || rosterEnd.size() != nRoster || rosterDecay.size() != nRoster || law.size() != nRoster ||
         poolGen.size() != pool.size())
     {
         why = "truncated or inconsistent";
@@ -3003,6 +4313,8 @@ void World::simulate(double tEnd, std::vector<Event> &pending, size_t &pendingNe
         if (t0 == stepStart(t0) && wantCheckpoints && t0 >= checkpointFrom)
             checkpoint(t0, pendingNext);
         capJournal();
+        if (t0 == stepStart(t0))
+            stepBegin(t0);
         // A step applies its scripted events, then the engine's, then the player's (sortPending's order: a replay of
         // the step from its engine events gives the same history as sampling it).
         while (pendingNext < pending.size() && pending[pendingNext].t <= t1 && pending[pendingNext].origin != ORIGIN_USER)
@@ -3018,6 +4330,8 @@ void World::simulate(double tEnd, std::vector<Event> &pending, size_t &pendingNe
             EngineParams ep = s.engine;
             if (preStorm)
                 ep.avoidance = 1.0;
+            else if (ts < s.epoch + s.stormBlindS)
+                ep.avoidance = 0.0; // the storm phase: tracking and control are lost, nobody dodges
             auto clk = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
             double c0 = clk();
             retireParticles(ts);
@@ -3094,7 +4408,16 @@ void World::simulate(double tEnd, std::vector<Event> &pending, size_t &pendingNe
             evs.reserve(col.size());
             // (engineEventOf: the key, seed, time in the step and sampleDt; the compact event log rebuilds them from it)
             for (const EngineCollision &c : col)
+            {
+                // (members of crossing clusters meet where their orbits do, sampleCrossings; a cluster's own by contact)
+                if (!((c.a | c.b) & kPoolBit) && planeOf[c.a] != 0xFFFFu &&
+                    (crossPair(c.a, c.b) || (roster[c.b].formation && c.a - roster[c.a].clusterSlot == c.b - roster[c.b].clusterSlot)))
+                    continue;
                 evs.push_back(engineEventOf(t0, t1, stepK, c.a, c.b));
+            }
+            if (!planes.empty())
+                for (const Event &e : sampleCrossings(t0, t1, stepK, ep.avoidance))
+                    evs.push_back(e);
             for (size_t k = 0; k < refs.size(); ++k)
                 if (hitV[k] > 0.0f)
                 {
@@ -3103,10 +4426,7 @@ void World::simulate(double tEnd, std::vector<Event> &pending, size_t &pendingNe
                     ev.mProj = hitM[k];
                     evs.push_back(ev);
                 }
-            std::sort(evs.begin(), evs.end(), [](const Event &x, const Event &y) {
-                return x.t != y.t ? x.t < y.t : (x.a != y.a ? x.a < y.a : x.b < y.b);
-            });
-            applyBatch(evs.data(), evs.size());
+            stepEvents(evs, t0, t1);
             profApply += clk() - c3;
             ++sampleCount;
         }
@@ -3177,34 +4497,6 @@ std::vector<Event> stormSeedEvents(const World &w, double arriveT, uint64_t seed
                                          : arriveT + 86400.0 * (1.0 + 20.0 * h2); // latent failures
         ev.seed = (uint32_t)(hash01(seed, i, 4) * 4294967295.0);
         out.push_back(ev);
-        // A dead formation member drifts (no longer flying against differential drag) into the next
-        // member: lognormal, median 4 days. Each bump kills with probability 1/2, and a killed member
-        // drifts on in turn.
-        if (o.formation && o.clusterSize > 1)
-        {
-            uint32_t from = i;
-            double t = ev.t;
-            for (int k = 1; k < o.clusterSize; ++k)
-            {
-                const RosterObj &f = w.roster[from];
-                const uint32_t next = from - f.clusterSlot + (uint32_t)((f.clusterSlot + 1) % f.clusterSize);
-                if (next >= w.roster.size())
-                    break;
-                t += 86400.0 * std::exp(std::log(4.0) + 0.7 * hashNormal(seed, (uint64_t)from * 64 + k, 5));
-                Event b;
-                b.kind = EV_BUMP;
-                b.origin = ORIGIN_SEED;
-                b.a = from;
-                b.b = next;
-                b.t = t;
-                b.seed = (uint32_t)(hash01(seed, (uint64_t)from * 64 + k, 6) * 4294967295.0);
-                b.catastrophic = hash01(seed, (uint64_t)from * 64 + k, 7) < 0.5 ? 1 : 0;
-                out.push_back(b);
-                if (!b.catastrophic)
-                    break;
-                from = next;
-            }
-        }
     }
     std::stable_sort(out.begin(), out.end(), [](const Event &a, const Event &b) { return a.t < b.t; });
     return out;
@@ -3379,8 +4671,7 @@ bool packEngineEvents(const World &w, const EventLog &events, std::vector<uint8_
                 break;
             }
             const Event r = engineEventOf(t0, t1, (uint64_t)K, e.a, e.b);
-            ok = sameBits(&r.t, &e.t, 8) && r.seed == e.seed && sameBits(&r.sampleDt, &e.sampleDt, 4) &&
-                 (k == 0 || canonLess(run[k - 1], e));
+            ok = sameBits(&r.t, &e.t, 8) && r.seed == e.seed && sameBits(&r.sampleDt, &e.sampleDt, 4);
             if (ok && e.b == kSmallRef)
             {
                 const float m = gridProjectileMass(w.s, gseed, e.a);
@@ -3444,7 +4735,9 @@ bool packEngineEvents(const World &w, const EventLog &events, std::vector<uint8_
         const EventLog::Core &c = events.core(i);
         if (((c.kc >> 3) & 3u) != ORIGIN_ENGINE)
             continue;
-        const Event e = events[i];
+        if ((c.fl & EventLog::kSpill) && World::derived(events.spill(i)))
+            continue; // (what followed inside the clusters: every replay makes it again)
+        const Event e = w.keyOf(events[i]);
         if (e.t >= tBefore)
             continue;
         const int64_t K = w.stepIndex(w.stepStart(e.t));
@@ -3577,7 +4870,7 @@ void World::memReport(std::vector<std::pair<std::string, double>> &out) const
 {
     auto vb = [](const auto &v) { return (double)v.capacity() * sizeof(v[0]); };
     out.push_back({"world.roster", vb(roster) + vb(types)});
-    out.push_back({"world.roster_seconds", vb(rosterDead) + vb(rosterEnd) + vb(rosterDecay) + vb(rosterBorn) + vb(rosterGone)});
+    out.push_back({"world.roster_seconds", vb(rosterDead) + vb(rosterEnd) + vb(rosterDecay) + vb(law) + vb(contacts) + vb(rosterBorn) + vb(rosterGone)});
     out.push_back({"world.pool", vb(pool)});
     out.push_back({"world.pool_gen_free_heap", vb(poolGen) + vb(poolFree) + vb(releaseHeap)});
     out.push_back({"world.events", (double)events.bytes()});

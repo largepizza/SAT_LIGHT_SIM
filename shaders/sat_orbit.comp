@@ -967,27 +967,143 @@ vec3 poolTumbleAxis(uint j)
     return vec3(r * cos(ph), r * sin(ph), z);
 }
 
-// A dead formation member's along-track drift in turns (CPU mirror kessler::formationDriftTurns): 0.5 k tau^2 with
-// k = +-j 2^-47 turns/s^2, j 1..3 from the index, mod one turn in exact integer arithmetic (tau whole seconds dead,
-// f the second's fraction).
-float formationDrift(uint sat, uint tau, float f)
-{
-    uint h = hashU(sat * 0x51ED27F1u + 0x3C6EF372u);
-    uint j = 1u + (h % 3u);
-    float sgn = (h & 0x100u) != 0u ? -1.0 : 1.0;
-    uint hi, lo, h2, l2;
-    umulExtended(tau, tau, hi, lo);
-    umulExtended(lo, j, h2, l2);
-    uint top = (hi * j + h2) & 0xFFFFu;
-    float turns = float(top) * (1.0 / 65536.0) + float(l2) * (1.0 / 281474976710656.0);
-    turns += float(j) * (2.0 * float(tau) * f + f * f) * (1.0 / 281474976710656.0);
-    return sgn * fract(turns);
-}
-
 // Launch records (2026-10-18, SatelliteSimLaunches.cpp): the LAUNCH_CAP indices before poolBase, their words before
 // poolWord0 — trains raising and retirees deorbiting, Keplerian records the CPU rewrites as they move (born / death
 // say only whether a record is live: born = death = 0 hides it). Keep in step with SatelliteSim::kLaunchCap.
 const uint LAUNCH_CAP = 131072u;
+
+// ── A roster satellite's orbit over time (2026-12-30, issue_20261229_212049; CPU mirror kessler::applyRosterLaw) ─────
+// Five words a satellite after its born / gone seconds (kessler::RosterLaw, then the turns its cluster is moved ahead for a
+// crossing that is being shown; absent on a phone: rosterLawAt says so). Dead, it has left its slot: along its track by a
+// constant rate and by drag, which lowers it too; alive, its operator may have moved it within its ring.
+// Tens of turns after months, wanted to a metre (~2e-8 turn): sums and products of two floats (Dekker, Knuth).
+vec2 dfAdd(vec2 a, vec2 b)
+{
+    precise float s = a.x + b.x;
+    precise float v = s - a.x;
+    precise float e = (a.x - (s - v)) + (b.x - v) + a.y + b.y;
+    precise float r = s + e;
+    precise float q = e - (r - s);
+    return vec2(r, q);
+}
+vec2 dfMul(vec2 a, vec2 b)
+{
+    precise float p = a.x * b.x;
+    precise float ca = 4097.0 * a.x;
+    precise float ah = ca - (ca - a.x);
+    precise float al = a.x - ah;
+    precise float cb = 4097.0 * b.x;
+    precise float bh = cb - (cb - b.x);
+    precise float bl = b.x - bh;
+    precise float e = ((ah * bh - p) + ah * bl + al * bh) + al * bl + a.x * b.y + a.y * b.x;
+    precise float r = p + e;
+    precise float q = e - (r - p);
+    return vec2(r, q);
+}
+vec2 dfDiv(vec2 a, vec2 b)
+{
+    precise float q0 = a.x / b.x;
+    vec2 r = dfAdd(a, -dfMul(b, vec2(q0, 0.0)));
+    precise float q1 = (r.x + r.y) / b.x;
+    return dfAdd(vec2(q0, 0.0), vec2(q1, 0.0));
+}
+vec2 dfLog(vec2 y) // ln y, y in (0, 1]
+{
+    int k = 0;
+    while (y.x < 0.70710678 && k < 40) { y *= 2.0; ++k; }
+    vec2 z = dfDiv(dfAdd(y, vec2(-1.0, 0.0)), dfAdd(y, vec2(1.0, 0.0)));
+    vec2 z2 = dfMul(z, z);
+    float t = z2.x, tail = z.x * t * t * (0.2 + t * (1.0 / 7.0 + t * (1.0 / 9.0 + t * (1.0 / 11.0 + t / 13.0))));
+    vec2 l = dfAdd(z, dfAdd(dfMul(dfMul(z, z2), vec2(0.33333334, -9.934108e-9)), vec2(tail, 0.0)));
+    return dfAdd(2.0 * l, dfMul(vec2(float(-k), 0.0), vec2(0.6931472, -1.9046542e-9)));
+}
+// kessler::stormDragS (the gain is the scenario's: WorldSettings::stormDensityGain), sec after the scenario's epoch.
+vec2 stormDragS(float sec)
+{
+    const float D = 86400.0, d1 = 0.12, d2 = 0.55, tc = 0.85, m0 = 0.659, a1 = tc + (d2 - d1),
+                a2 = tc * tc + tc * (d2 - d1) + 0.5 * (d2 - d1) * (d2 - d1), gain = 7.0;
+    float d = sec / D, i1, i2;
+    if (d >= d2) {
+        float e = exp(-(d - d2) / tc);
+        i1 = tc * e;
+        i2 = tc * tc * e;
+    } else if (d >= d1) {
+        float L = d2 - d;
+        i1 = tc + L;
+        i2 = tc * tc + tc * L + 0.5 * L * L;
+    } else {
+        float L = d1 - max(d, 0.0);
+        i1 = a1 + m0 * L;
+        i2 = a2 + a1 * L + 0.5 * m0 * L * L;
+        if (d < 0.0) i2 -= d * i1;
+    }
+    return vec2(gain * i1 * D, gain * i2 * D * D);
+}
+// kessler::dragEndX
+const float kDragEnd[41] = float[41](0.835, 0.832, 0.913, 0.862, 0.914, 0.874, 0.912, 0.947, 0.968, 0.936, 0.950, 0.949,
+    0.963, 0.952, 0.963, 0.975, 0.983, 0.935, 0.940, 0.955, 0.969, 0.887, 0.888, 0.908, 0.930, 0.812, 0.801, 0.820, 0.848,
+    0.746, 0.730, 0.741, 0.764, 0.680, 0.658, 0.662, 0.678, 0.698, 0.721, 0.742, 0.765);
+uint rosterLawAt(uint i) // the satellite's first law word (0: none)
+{
+    uint nR = poolBase - LAUNCH_CAP, w0 = (4u * nR + 3u) & ~3u;
+    return poolWord0 - 16u * LAUNCH_CAP >= w0 + 5u * nR ? w0 + 5u * i : 0u;
+}
+// The orbit's elements at the scenario second nowS + fr. Returns what to add to its argument of latitude (rad).
+float rosterLaw(uint i, inout SatOrbit orb, bool dead, int nowS, float fr)
+{
+    uint w = rosterLawAt(i);
+    if (w == 0u) return 0.0;
+    uint man0 = kw[w];
+    float trim = uintBitsToFloat(kw[w + 4u]);
+    int deadS = int(kw[2u * i]);
+    if (man0 != 0xFFFFFFFFu && (orb.constIdx & FORMATION_BIT) != 0u) {
+        float at = dead ? float(deadS) : float(nowS) + fr;   // (a move takes 43200 s: a float second will do)
+        uint s1 = man0 & 0xFFFFu, s2 = man0 >> 16;
+        float p1 = s1 == 0xFFFFu ? 0.0 : smoothstep(0.0, 1.0, (at - float(s1) * 21600.0) / 43200.0);
+        float p2 = s2 == 0xFFFFu ? 0.0 : smoothstep(0.0, 1.0, (at - float(s2) * 21600.0) / 43200.0);
+        uint man1 = kw[w + 1u];
+        float a1 = float(int(man1 << 16) >> 16) * (TWO_PI / 65536.0), a2 = float(int(man1) >> 16) * (TWO_PI / 65536.0);
+        float a = mix(a1 * p1, a2, p2), f = 1.0 + p2, c = f * cos(a), s = f * sin(a);
+        float P = orb.tumbleAxisX, Q = orb.tumbleAxisY;
+        orb.tumbleAxisX = P * c - Q * s;
+        orb.tumbleAxisY = P * s + Q * c;
+    }
+    if (!dead) return TWO_PI * trim;
+    uint ts = uint(nowS - deadS);
+    vec2 tau = dfAdd(vec2(float(ts & 0xFFFFF000u), 0.0), vec2(float(ts & 0xFFFu), fr));
+    vec2 turns = dfMul(vec2(uintBitsToFloat(kw[w + 2u]), 0.0), tau);
+    uint dw = kw[w + 3u];
+    float fall = 0.0;
+    if (dw != 0u) {
+        // m 2^-(46 + e), m' 2^e' (kessler::unpackDrag)
+        float hq = float(dw & 0x7FFu) * uintBitsToFloat((127u - 46u - ((dw >> 11) & 31u)) << 23);
+        float T = float((dw >> 16) & 0x7FFu) * uintBitsToFloat((127u + (dw >> 27)) << 23);
+        vec2 eD = stormDragS(float(deadS)), eN = stormDragS(float(nowS) + fr);
+        float h = orb.R_sat - R_EARTH, y = clamp((h * 1e-3 - 200.0) / 25.0, 0.0, 39.999);
+        int k = int(y);
+        float xe = mix(kDragEnd[k], kDragEnd[k + 1], y - float(k));
+        vec2 x = dfDiv(dfAdd(tau, vec2(eD.x - eN.x, 0.0)), vec2(T, 0.0));
+        if (x.x >= xe) x = vec2(xe, 0.0);
+        vec2 y1 = dfAdd(vec2(1.0, 0.0), -x), l = dfLog(y1);
+        // hq tau^2 + q (tau E1(dead) - E2(dead) + E2(now)) + q T^2 (x + (1 - x) ln(1 - x) - x^2 / 2)
+        vec2 g = dfAdd(dfAdd(x, dfMul(y1, l)), -0.5 * dfMul(x, x));
+        vec2 b = dfAdd(dfMul(tau, dfAdd(0.5 * tau, vec2(eD.x, 0.0))), vec2(eN.y - eD.y, 0.0));
+        b = dfAdd(b, dfMul(dfMul(vec2(T, 0.0), vec2(T, 0.0)), g));
+        turns = dfAdd(turns, dfMul(vec2(2.0 * hq, 0.0), b));
+        float p = pow(x.x / xe, 12.0);
+        fall = (1.0 - p) * 2.0 * hq * T * (TWO_PI * orb.R_sat / (1.5 * orb.meanMot)) * -l.x + p * max(h - 120000.0, 0.0);
+    }
+    float rr = 6378137.0 / orb.R_sat;
+    float node = TWO_PI * turns.x * (7.0 / 3.0) * (-1.5 * 1.08262668e-3 * rr * rr * orb.cosI);
+    orb.raan += node;
+    float cn = cos(node), sn = sin(node), cR = orb.cosRaan;
+    orb.cosRaan = cR * cn - orb.sinRaan * sn;
+    orb.sinRaan = orb.sinRaan * cn + cR * sn;
+    orb.R_sat -= fall;
+    precise float whole = floor(turns.x);
+    precise float part = (turns.x - whole) + turns.y;
+    return TWO_PI * (part + trim);
+}
 
 bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
 {
@@ -1090,8 +1206,8 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
     // ── Orbital phase (epoch-delta trick + a two-float product, see orbitPhase) ─
     // orb.u0 = fmod(original_u0 + meanMot*epochT0, 2π), so phase = u0 + meanMot*deltaT.
     float u    = orbitPhase(orb.u0, orb.meanMot, pc.deltaT, EVAL_DELTA_T_LO);
-    if (deadNow && (orb.constIdx & FORMATION_BIT) != 0u)
-        u += TWO_PI * formationDrift(i, uint(EVAL_SCEN_NOW_S - int(kw[2u * i])), fract(pc.deltaT));
+    // (a dead one has left its slot, a working one's operator may have moved it: orb's plane, height and ring place follow)
+    u += rosterLaw(i, orb, deadNow, EVAL_SCEN_NOW_S, fract(fract(pc.deltaT) + EVAL_DELTA_T_LO));
     float cosU = cos(u);
     float sinU = sin(u);
 
@@ -1183,7 +1299,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
             for (uint k = 0u; k < ne; ++k) {
                 if (nearSat[k] == i) {
                     vec3 dv = nearRel[k].xyz - relPos;
-                    if (dot(dv, dv) < 400.0) relPos = nearRel[k].xyz;
+                    if (dot(dv, dv) < (isPool ? 400.0 : 10000.0)) relPos = nearRel[k].xyz;
                     break;
                 }
             }

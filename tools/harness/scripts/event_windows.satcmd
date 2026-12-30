@@ -22,8 +22,9 @@
 # RE-DATED 2026-12-10 with the story (comet perihelion + 6 h = 2041-05-01 03:25:59.7, Earth pass / storm 2041-05-29
 # 02:30, the Fury 03:00): the perihelion steps start AFTER the 2041-04-30 11:52 eclipse (15.5 h before the comet's
 # moment, so the fast-rate starts are 13:00 that day), the Fury step starts at 02:40 (after the comet's two windows).
-# The cascade (prebake 860a1d0f8478145e, baked 2026-12-11): first collision 2041-05-29 03:21:32, 10% destroyed
-# 2041-07-10 21:28:49 (day 42.8), 50% 2041-08-17 02:03:46 (day 80.0). Passes whole on these dates (2026-12-11).
+# The cascade (prebake 0ffa6f34664e54f3, baked 2026-12-30): first collision 2041-05-29 03:01:15, 10% destroyed
+# 2041-08-14 00:08:35 (day 76.9), 50% 2041-10-01 00:04:32 (day 124.9). Sections 7 and 10 were re-timed to these dates
+# on 2026-12-30 and not run since (the last whole pass, 2026-12-11, was on the history before).
 time set 2041-03-22T00:00:00Z
 time pause
 observer lat=-31 lon=24 agl=2
@@ -491,6 +492,9 @@ events ack soft=1
 time scale 1w
 wait 40
 events ack soft=1
+time scale 1w
+wait 40
+events ack soft=1
 events state
 events list
 time pause
@@ -520,19 +524,19 @@ wait 20
 events state
 
 # -- 10 the shares at fast rates: the clock back to the share's own second (2026-11-18) --
-# 1 mo/s from 2041-07-04 (day 36): 10% (07-10 21:28:49) opens with the clock at its second (the walk lags ~7 frames
+# 1 mo/s from 2041-08-07 (day 70): 10% (08-14 00:08:35) opens with the clock at its second (the walk lags ~7 frames
 # = ~10 days; it used to open there). Then 1 yr/s on from there (the baseline: 10%): the walk is still
 # running when the clock meets the next moment's window (the partial lunar eclipse of 2041-11-08 since the re-date;
 # Betelgeuse, 12-25, on the 2037 dates): that window first; the walk that ends under that window keeps its
 # baseline (it used to take 68% as the new baseline: the 50% window never opened), so after it the next walk finds 50%
-# passed and the clock goes back to its second (08-17 02:03:46); then at 1 mo/s through 11-08 again (60 frames = 90
-# days, to 11-15): the lunar eclipse is not shown again.
+# passed and the clock goes back to its second (10-01 00:04:32); then at 1 mo/s through 11-08 again (40 frames = 60
+# days, to 11-30, short of Betelgeuse on 12-25): the lunar eclipse is not shown again.
 time pause
-time set 2041-07-04T00:00:00Z
+time set 2041-08-07T00:00:00Z
 # (back from 2040: the cascade is replayed from the prebake, from the next frame on, and the clock is held at its
 # frontier: wait until it is past 10%)
 wait 5 maxs=0
-kessler wait days=70
+kessler wait days=105
 time scale 1mo
 time play
 wait 40 maxs=0
@@ -566,7 +570,7 @@ expect state.events.time_scale 1x
 events state
 kessler wait days=200
 time scale 1mo
-wait 60 maxs=0
+wait 40 maxs=0
 expect state.events.open false
 events state
 events ack soft=1

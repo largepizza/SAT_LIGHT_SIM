@@ -583,6 +583,8 @@ void main()
                     float  tau  = farTau(c, cfDensityScale(dot(up, sunDir)));
                     vec3   Lf   = vec3(0.0);
                     float  Tf   = 1.0;
+                    vec3   Ls   = vec3(0.0);
+                    float  fr   = 0.0;
                     if (tau > 1e-3) {
                         vec3  tx  = normalize(cross(up, abs(up.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
                         vec3  ty2 = cross(up, tx);
@@ -595,12 +597,12 @@ void main()
                         float hTop = c.base + span * mix(max(0.25, pow(c.e, 0.83)), mix(0.5, 1.0, c.e), c.strat);
                         float muS  = dot(up, sunDir);
                         float relief = muS > 1e-3 ? clamp(mix(1.0, dot(n, sunDir) / muS, 0.5 * smoothstep(0.1, 0.5, c.e)), 0.4, 1.5) : 1.0;
-                        float fr   = clamp(c.frac, 0.0, 1.0);
+                        fr         = clamp(c.frac, 0.0, 1.0);
                         float tanZ = sqrt(max(1.0 - mu * mu, 0.0)) / mu;
                         fr   = 1.0 - pow(1.0 - fr, 1.0 + min(cv2.farTune.x * tanZ, 12.0));
                         float thick = span * mix(max(0.3, pow(c.e, 0.83)), mix(0.5, 1.0, c.e), c.strat);
                         float Ts;
-                        vec3  Ls = cfSlabLit(up, dir, hTop, thick, tau, mu, relief, c.msBright, 0.0, sunDir, moonDir,
+                        Ls = cfSlabLit(up, dir, hTop, thick, tau, mu, relief, c.msBright, 0.0, sunDir, moonDir,
                                              pc.moonDirENU.w, p.dirE, Ts);
                         Lf = fr * Ls;
                         Tf = 1.0 - fr * (1.0 - Ts);
@@ -608,7 +610,7 @@ void main()
                     if (tauM > 1e-3) {
                         float Tm;
                         vec3  Lm = cfSlabLit(up, dir, mB + mT, mT, tauM, mu, 1.0, 1.0, 0.0, sunDir, moonDir, pc.moonDirENU.w, p.dirE, Tm);
-                        Lf = Lm + Tm * Lf;
+                        Lf = cfOver(Lm, Tm, Ls, fr);
                         Tf *= Tm;
                     }
                     if (tauH > 1e-3) {

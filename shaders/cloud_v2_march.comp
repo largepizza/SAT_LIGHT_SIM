@@ -759,6 +759,24 @@ float cv2FaceOpen(CV2Field f, float h, float T, float storm)
     return (1.0 - smoothstep(10.0, 14.0, tE)) / (1.0 + 0.11 * tE)
          * max(smoothstep(kFaceDeep.x, kFaceDeep.y, (f.topH - h) / max(1.0 - f.hf, 0.05)), storm);
 }
+// THE BASE OF A CONGESTUS STORM (clouds_v2.storm_model 2 alone, by the storm's share of the sample; issue_20261229_191228: pale, even
+// undersides by day). A base looks at the ground the storm shades, not at half the sky: none of the light through "the face the eye looks
+// at" in the lowest kCgWall.x m, all of it from kCgWall.y m up. The column over a sample is a tower's inside, whatever the thin edge
+// the eye meets first: never thinner than kCgColSig (1/m).
+const vec2  kCgWall   = vec2(400.0, 1100.0);
+const float kCgColSig = 0.04;
+// The light that comes down through cloud over the sample's own top (the ground-overcast map, cells of 1 km and more): a cell half under
+// a tower is a gap beside a deep cloud, not a cloud of 1/2 the light. As thin cloud (tau ~5, the most diffuse sunlight there is) it lit the rain and the
+// bases beside every gap white within ~200 m: the wedge of issue_20261229_191228. Mixed instead: a share of cloud passing kCgDeckT.
+const float kCgDeckT  = 0.1;
+// By day the ground under a storm lies in its shadow, and what comes back up to the base comes from the sides, near a gap or the
+// storm's edge: the share of it that reaches the base whatever stands over it (0.3 for any other cloud) goes from kCgLow under a wide storm to
+// 0.3 where the sky is open (the ground-overcast map's mean over ~5 km), its colour from near grey to the sky's. The Sun through the tower
+// (kCgSunK, / its depth) is what makes a shallow part lighter than a deep one. A fold's ceiling sees less of the horizon than its rim: kCgFold.
+// All of it the base's alone (wallK), none with the Sun under ~6 degrees: there the light on a base comes in from the side.
+const float kCgLow  = 0.04, kCgSunK = 0.15;
+const vec2  kCgGap  = vec2(0.15, 0.9);         // the map's mean diffuse transmission there: a storm's .. an open sky's
+const vec3  kCgFold = vec3(1.25, 0.5, 300.0);   // x the lowest point .. x this far up (m)
 float cv2SkyCap(float v, float cap)
 {
     float x = v / cap; x *= x;
@@ -1404,6 +1422,9 @@ void main()
     // set. (A flag beside it took the march to 255 registers.)
     float Tent = -1.0;
     float dAcc = 0.0, wAcc = 0.0, tHalf = -1.0;
+#if CV2_STAGE == 1
+    float odRn = 0.0;
+#endif
     float ldA = 0.0;    // the light's luminance x depth, summed (the profile's light centroid, cv2Profile)
     float aAcc = 0.0;   // the weighted air transmittance from the eye to each sample (cv2AirOD)
     float tFst = 1e30, tLst = 0.0;   // first / last cloud contact (the opacity profile, cv2Profile)
@@ -1820,6 +1841,9 @@ void main()
 #endif
             wAcc += w;
             dAcc += w * t;
+#if CV2_STAGE == 1
+            odRn += f.sigma * f.rain * stepW;   // (the shading's: cv2SkyThru leaves rain out)
+#endif
             if (w > 1e-5) { tFst = min(tFst, t); tLst = t + stepW; }
             T     = (T * Tstep < stopT) ? 0.0 : T * Tstep;
             if (tHalf < 0.0 && T < 0.5) tHalf = t;
@@ -1845,6 +1869,7 @@ void main()
         rData[rO + 8u]  = cv2TCode2(tq.z, tq.w);
         rData[rO + 9u]  = head;
         rData[rO + 10u] = nS;
+        rData[rO + 11u] = floatBitsToUint(odRn);
         if (poolOut) {   // (those two samples' weights)
             uint o = rOSmp + (cur * 4u + 2u) * kCv2SmpW + 2u;
             rData[o] = packHalf2x16(vec2(wTail.x * 1024.0, unpackHalf2x16(rData[o]).y));
@@ -1879,7 +1904,11 @@ void main()
         // THE SKY'S LIGHT THROUGH A CLOUD (cv2SkyThru), all that is the ray's settled before its samples (few registers may
         // live across them: with sums of its own to mix afterwards the pass went from 128 to 208). thruK: how much of it;
         // tauE, gE: the ray's whole depth and its g; ambK: the depth past the last sample, its drop of g shared by opacity.
-        float trEnd = 1.0, wSum = 0.0, bThru = 1.0;
+        // RAIN IS LEFT OUT (2026-12-30, issues 20261229_200755 / 190258 / 191228). Its drops are lit by a law of their own, and what
+        // is behind a shaft shows through it by e^-depth alone. Taken as thin cloud it let the clouds behind it through at 0.92 / 0.66 / 0.36
+        // for 0.37 / 0.14 / 0.05 (depth 1 / 2 / 3), and gave a shaft in front of dark ground the clear sky's glow. odR: the rain's depth up to
+        // the sample (the walk's sum of the whole ray before them); g is taken over the cloud's own depth, behind the rain's e^-odR.
+        float trEnd = 1.0, wSum = 0.0, bThru = 1.0, odR = 0.0;
         // (wAcc is exactly 0 behind a trace of cloud, its opacity under a float's 6e-8: 0 / 0 below, and the resolve drops a NaN ray's haze.)
         thruK = (nS > 0u && wAcc > 1e-4) ? cv2.grain.w * (1.0 - smoothstep(kSkyThruPix.x, kSkyThruPix.y, dAcc / max(wAcc, 1e-4) * pixAng * cv2.motion.w)) : 0.0;
         if (thruK > 0.0) {
@@ -1906,9 +1935,13 @@ void main()
                 bool  kB = cv2CdcMeanAt(dir * (tLst + 750.0), R_EARTH + eyeH, 1000.0, 0.5, mB);
                 tauE += min((kA ? mA * 250.0 : 6.0) + (kB ? mB * 1000.0 : 6.0), 40.0);
             }
-            gE   = cv2SkyThru(tauE);
-            // (ambF: the unmarched part's fill, below, lifts all of the ray's light by this much.)
-            ambK = max(cv2SkyThru(-log(max(T, 1e-4))) - gE, 0.0) / wAcc;
+            {
+                float oR = uintBitsToFloat(rData[rO + 11u]), eR = exp(-oR);
+                tauE = max(tauE - oR, 0.0);
+                gE   = eR * cv2SkyThru(tauE);
+                // (ambF: the unmarched part's fill, below, lifts all of the ray's light by this much.)
+                ambK = max(eR * cv2SkyThru(max(-log(max(T, 1e-4)) - oR, 0.0)) - gE, 0.0) / wAcc;
+            }
             ambF = wAcc / (wAcc + T * (1.0 - remK));
             // The table is a clear sky and a lit ground. Under a deck neither is behind this cloud: as far as the map has cloud
             // over its last sample's top (looking up) or over the ground (looking down) the ambient stays as it was; and looking
@@ -1934,6 +1967,7 @@ void main()
         // How far cloud stands out over the face this ray meets (m; cv2FaceOpen): the map's cloud above the face's height, 3 and
         // 11 km out from it toward the eye.
         float faceOut = 0.0, mOcc = kFaceOccFar, tOcc = -1e9;
+        float cgOpen = 1.0, cgT = -1e9;   // (the sky's openness round a storm's base, and where on the ray it was read)
         if (cv2.gnd.x > 0.5 && nS > 0u) {
             float tV = dAcc / max(wAcc, 1e-4), hV0 = length(eye + dir * tV) - R_EARTH;
             vec3  oV = normalize(vec3(dir.xy, 1e-6));
@@ -1951,12 +1985,15 @@ void main()
             float thruS = cv2.grain.w * (1.0 - smoothstep(kSkyThruPix.x, kSkyThruPix.y, t * pixAng * cv2.motion.w));
             // (A new cloud, the transmittance within it starts again: it is seen through the ones passed, scattered and straight.)
             if (sk > 0u && T > trEnd * 1.05)
-                bThru = 1.0 + (cv2SkyBoost(-log(max(1.0 - wSum, 1e-4))) - 1.0) * thruS;
+                bThru = 1.0 + (cv2SkyBoost(max(-log(max(1.0 - wSum, 1e-4)) - odR, 0.0)) - 1.0) * thruS;
             trEnd = T * exp(-s.tS);
             float bNs = wS;
             wS *= bThru;
-            // The ambient's weight: this sample's drop of g in place of its own opacity.
-            float wA = mix(bNs, (cv2SkyThru(-log(max(1.0 - wSum, 1e-4))) - cv2SkyThru(-log(max(1.0 - wSum - bNs, 1e-4))) + bNs * ambK) * ambF, thruK);
+            thruS *= 1.0 - f.rain;
+            // The ambient's weight: this sample's drop of g in place of its own opacity (rain: its opacity), and its share of ambK.
+            float wA = exp(-odR) * (cv2SkyThru(max(-log(max(1.0 - wSum, 1e-4)) - odR, 0.0)) - cv2SkyThru(max(-log(max(1.0 - wSum - bNs, 1e-4)) - odR, 0.0)));
+            wA   = mix(bNs, wA * ambF, thruK * (1.0 - f.rain)) + bNs * (ambK * ambF * thruK);
+            odR += s.tS * f.rain;
             wSum += bNs;
 #else
         // The batch's light: the front (the light marches) first, then the back in ray order.
@@ -2027,9 +2064,6 @@ void main()
                 // cloud in a ridge's shadow at a low Sun was lit as if the mountains were not there. Below 20 deg of Sun only (a
                 // higher Sun clears the ridges for cloud; ungated the lookup cost +0.6 ms at noon over the Alps).
                 if (sunUp < 0.34) keyCol *= cv2TerrSunT(rel);
-                // Cirrus in its own shadow at a low Sun (cv2HighSelfSun; cloud.airLook.y, "Cirrus self-shadow").
-                if (cloud.airLook.y > 0.0 && f.thin > 0.5 && sunUp < 0.3)
-                    keyCol *= cv2HighSelfSun(p.dirE, enuToEcef * sunDir, sunUp, (f.topH - p.h) / max(1.0 - f.hf, 0.1), f.topH, cloud.airLook.y);
 #ifdef CV2_SUN_REF
                 // REFERENCE (S3 validation, compiled by hand with -DCV2_SUN_REF): the Sun's transmittance beyond where the
                 // light march ends, marched through the field to the shell's top in fine growing steps (100 m + 1% of
@@ -2059,6 +2093,7 @@ void main()
             // The volume holds the Sun's light by day and, with the Sun down at the eye, the night key's (2026-11-23,
             // nightvol; cv2.stvKey.w): its shadow applies to whichever key light this sample took, if the volume holds it.
             bool keyVol = (moonIsKey ? cv2.stvKey.w : cv2.stvH.z) > 0.5;
+            float iceOwn = 1.0;
 #ifndef CV2_SUN_REF
             // The Sun's shadow beyond the light march (S3, 2026-10-22): the Sun transmittance volume (cv2Stv, baked by
             // cloud_v2_lightning.comp), read where this sample's light march ENDS (~2 x cv2.light.x sunward) and half a
@@ -2069,7 +2104,10 @@ void main()
                 float hT = (f.thin > 0.5) ? (f.topH - p.h) * (1.0 - 0.5 / max(1.0 - f.hf, 0.15)) : 0.0;
                 float lL = ((CV2_FAINT_MODE == 0 && f.sigma * cv2.light.x < CV2_FAINT_OD) || CV2_RAIN_LIT(f, keyVol)) ? 0.0 : 2.0 * cv2.light.x * (1.0 - f.thin);
                 float hS  = p.h + hT + dot(up, keyDir) * lL;
-                float tauS = -log(max(cv2StvT(rel + up * hT + keyDir * lL, hS + 0.5 * (cv2.stvH.y - cv2.stvH.x) / float(kCv2StvK - 1)), 1e-30));
+                // (Without stvB.w bit 2 the ice is read past the ray's falling half: cv2HighSelfSun takes its layer and that half.)
+                vec3  rlS = rel + up * hT + keyDir * lL;
+                if (f.thin > 0.5 && (int(cv2.stvB.w) & 2) == 0) rlS = cv2StvPast(rlS, hS, 0.5 * cv2.stvH.y / float(kCv2StvK - 1));
+                float tauS = -log(max(cv2StvT(rlS, hS + 0.5 * (cv2.stvH.y - cv2.stvH.x) / float(kCv2StvK - 1)), 1e-30));
                 // The share of that shadow that is the sample's OWN cloud (the path to its own top along the Sun) reaches it
                 // DIFFUSED, 1 / (1 + 0.11 tau) as the sky light through cloud above (below), not by Beer's law: deep in a
                 // tower, kilometres under its top, e^-tau left the Sun nothing and the interior took the blue sky light
@@ -2096,8 +2134,14 @@ void main()
                 float fMu = min(mu0 * (2.0 + 3.0 * mu0) * 0.375, 1.0);
                 float eO  = exp(-tOwn);
                 keyCol *= exp(tOwn - tauS) * (eO + (1.0 / (1.0 + 0.11 * tOwn) - eO) * fMu);
+                if ((int(cv2.stvB.w) & 2) != 0) iceOwn = gCv2StvByH;
             }
 #endif
+            // Cirrus in its own shadow at a low Sun (cv2HighSelfSun; cloud.airLook.y, "Cirrus self-shadow"): on the share of its
+            // light (iceOwn) that the Sun volume's levels with knots along the ray do not give. They hold this shadow themselves
+            // (twice was too dark); it stands in for them past their reach and while they fill.
+            if (cloud.airLook.y > 0.0 && f.thin > 0.5 && sunUp < 0.3 && !moonIsKey && iceOwn > 0.004 && dot(keyCol, keyCol) > 0.0)
+                keyCol *= 1.0 - iceOwn * (1.0 - cv2HighSelfSun(p.dirE, enuToEcef * sunDir, sunUp, (f.topH - p.h) / max(1.0 - f.hf, 0.1), f.topH, cloud.airLook.y));
             // The high layer is optically thin ice: a light march through it buys nothing, and it
             // spans the whole sky, so every sample there paid seven field evaluations. Its
             // self-shadow is its own density over a few hundred metres; its sky light is unoccluded.
@@ -2265,8 +2309,9 @@ void main()
             // from the sky-lit tops by a hard line (worst near sunset, when the key light is gone from
             // the bases and the twilight boost lifts only the tops).
             float ambVis = 1.0, ambLow = 0.0, ambHue = 1.0, tauUp = 0.0;
+            float cgBase = 0.0, wallK = CV2_STORM_C ? mix(1.0, smoothstep(kCgWall.x, kCgWall.y, f.hf * max(f.topH - p.h, 0.0) / max(1.0 - f.hf, 0.05)), stS) : 1.0;
             if (!thin) {
-                tauUp = max(sigUp * 250.0, 0.6 * f.sigma * max(f.topH - p.h, 0.0));
+                tauUp = max(sigUp * 250.0, 0.6 * (CV2_STORM_C ? max(f.sigma, kCgColSig * stS) : f.sigma) * max(f.topH - p.h, 0.0));
                 // Sky light that has diffused down through thick cloud arrives mixed with everything else that
                 // entered the cloud (the Sun on its top and sides, which this term does not carry): white, not the
                 // zenith's blue. Its hue is kept by the share that got through unscattered-ish (the diffuse
@@ -2284,7 +2329,26 @@ void main()
                 // column's diffuse transmission. Unshaded and in the zenith's colour (until 2026-10-12), the base
                 // of an overcast glowed as blue and nearly as bright as clear sky, and any modulation of the
                 // ambient (the lobe occlusion) drew sky-coloured blobs on it (user record 41).
-                ambLow = 0.35 * (1.0 - f.hf) * (0.3 + 0.7 / (1.0 + 0.11 * tauUp));
+                float lowK = 0.3;
+#if CV2_STAGE == 3
+                if (CV2_STORM_C) {
+                    cgBase = stS * (1.0 - wallK) * smoothstep(0.1, 0.35, dot(up, sunDir)) * cv2.gnd.x;
+                    if (cgBase > 0.0) {
+                        if (abs(t - cgT) > 600.0) {
+                            vec3 pC = vec3(rel.xy, rel.z + R_EARTH + eyeH);
+                            cgOpen = 0.0; cgT = t;
+                            [[dont_unroll]] for (int k = 0; k < 4; ++k) {
+                                vec2 oC = (k < 2 ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) * ((k & 1) == 0 ? 2200.0 : -2200.0);
+                                cgOpen += 0.25 * cv2VtAt4(enuToEcef * (pC + vec3(oC, 0.0))).x;
+                            }
+                            cgOpen = smoothstep(kCgGap.x, kCgGap.y, cgOpen);
+                        }
+                        lowK   = mix(0.3, mix(kCgLow, 0.3, cgOpen), cgBase);
+                        ambHue = mix(ambHue, 0.3, cgBase * (1.0 - cgOpen));
+                    }
+                }
+#endif
+                ambLow = 0.35 * (1.0 - f.hf) * (lowK + (1.0 - lowK) / (1.0 + 0.11 * tauUp));
             }
             // The night sky: the moonlit sky's share of the moon, for the cloud's shaded side.
             // Twilight (cv2.atmo.y): with the Sun low or just set at the sample, the zenith alone badly
@@ -2342,7 +2406,10 @@ void main()
                     float tauD = max((1.0 / max(tdM, 1e-3) - 1.0) / 0.11, 0.0);
                     if (tauD > 0.01) {
                         float tdD = 1.0 / (1.0 + 0.11 * tauD), muK = max(dot(up, sunDir), 0.0);
-                        vec3  sDn = 2.0 * muK * max(min((0.5 + 0.75 * muK) * tdD, 1.0) - exp(-tauD / max(muK, 0.05)), 0.0) * sunCol;
+                        float dnK = max(min((0.5 + 0.75 * muK) * tdD, 1.0) - exp(-tauD / max(muK, 0.05)), 0.0);
+                        if (CV2_STORM_C)
+                            dnK = mix(dnK, (0.5 + 0.75 * muK) * min(tdD, kCgDeckT) * min((1.0 - tdD) / (1.0 - kCgDeckT), 1.0), max(stS, min(4.0 * f.rain, 1.0)));
+                        vec3  sDn = 2.0 * muK * dnK * sunCol;
                         // A solar eclipse: the Moon's shadow on that sunlight too (2026-11-25, the release sweep's eclipse cell:
                         // under a rain overcast at totality this term, the only sunlit one left ungated, lit the deck like
                         // daylight over black ground; 197 -> ~100 levels). Exactly 1 outside the penumbra.
@@ -2360,7 +2427,7 @@ void main()
                 if (!thin) {
                     float gF = max(cv2.amb.y * f.ambient, 1e-3), dF = dot(up, dir);
                     float dz = max(f.topH - kAnvilThick - p.h, 300.0);
-                    float oF = CV2_FACE_SKY * 0.5 / gF * cv2FaceOpen(f, p.h, T, stS)
+                    float oF = CV2_FACE_SKY * 0.5 / gF * cv2FaceOpen(f, p.h, T, stS) * wallK
                              * mix(1.0, exp(-f.sigma * 150.0), 0.3);   // (denser is darker, as in ambVis)
                     // The lobes around it: the clipmap's cloud 0.5 km out from here, toward the eye and up. One read per
                     // 150 m of the ray and only where it still shows; past the clipmap's reach, its average share.
@@ -2473,7 +2540,7 @@ void main()
                             lampK = max(dot(max(cr - vec3(0.006, 0.006, 0.0132), vec3(0.0)), vec3(0.2126, 0.7152, 0.0722)) - 0.0005, 0.0)
                                   * (1.0 - dayness) * cloud.sensorSkyTint[1].w * 0.6 * cv2.grain.y;
                         vec3 dome = cityK * cloud.cityGlowTint.rgb * (kCityDomeUp * exp(-p.h / H_R) * (0.5 * cv2.amb.y) * f.ambient);
-                        lampS = cloud.cityLampTint.rgb * (lC * lampK * (1.0 - lmpK * upB));
+                        lampS = cloud.cityLampTint.rgb * (lC * lampK * (1.0 - lmpK * (1.0 - f.rain) * upB));
                         ambS += dome * ambVis;
                         behN += dome * upB;
                     }
@@ -2487,9 +2554,16 @@ void main()
             if (!thin && !moonIsKey && cloud.moonMisc.y < 0.5) {
                 float dF = dot(up, dir);
                 bounceS = max(bounceS, sunCol * (sunVis * cv2.look2.y * cv2.look2.x * max(dot(up, sunDir), 0.0) * (CV2_FACE_SKY / 2.2) * kBounceOpen * kBounceAlbHigh
-                                                 * (1.0 - dF * dF) * cv2FaceOpen(f, p.h, T, stS)));
+                                                 * (1.0 - dF * dF) * cv2FaceOpen(f, p.h, T, stS) * wallK));
             }
             ambS += bounceS;
+#if CV2_STAGE == 3
+            if (CV2_STORM_C && cgBase > 0.0) {
+                float muC = max(dot(up, sunDir), 0.0), hC = f.hf * max(f.topH - p.h, 0.0) / max(1.0 - f.hf, 0.05);
+                ambS += sunCol * (sunVis * cv2.look2.y * cgBase * kCgSunK * muC * (0.5 + 0.75 * muC) / (1.0 + 0.11 * tauUp));
+                ambS *= mix(1.0, mix(kCgFold.x, kCgFold.y, smoothstep(0.0, kCgFold.z, hC)), cgBase * (1.0 - f.rain));
+            }
+#endif
             // The air between the eye and THIS sample (2026-11-08, issue_20261108_172203): see cv2AirOD.
             vec3  odA = cv2AirOD(eye, dir, eyeH, t, BETA_R, BETA_M);
             vec3  dLs = (wS * (keyS + nightS + lampS) + wA * ambS + (behK * bNs) * behN) * exp(-odA);

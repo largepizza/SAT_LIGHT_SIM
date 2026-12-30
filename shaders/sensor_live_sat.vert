@@ -123,7 +123,18 @@ void main()
     uint satIdx = visIdx[gl_InstanceIndex];
     if (u.enuY.w > 1e-6 && satIdx < uint(u.extra.w))
     {
-        vec3 sat1 = satEciAt(orbits[satIdx], u.enuX.w + u.enuY.w);
+        SatOrbit orb = orbits[satIdx];
+        vec3 sat1 = satEciAt(orb, u.enuX.w + u.enuY.w);
+        // A satellite that is not in its slot (dead and drifted, sat_orbit.comp rosterLaw): on from where it is seen, about
+        // its orbit's axis.
+        vec3 sat0 = u.obsEci.xyz + d0 * rec.rangeM;
+        if (distance(sat0, satEciAt(orb, u.enuX.w)) > 5000.0 + 0.02 * rec.rangeM)
+        {
+            float r = orb.alignTerminator > 0.5 ? mod(orb.raan + SSO_PREC_RATE * u.enuX.w, TWO_PI) : atan(orb.sinRaan, orb.cosRaan);
+            vec3  h = vec3(orb.sinI * sin(r), -orb.sinI * cos(r), orb.cosI);
+            float a = orb.meanMot * u.enuY.w;
+            sat1 = sat0 * cos(a) + cross(h, sat0) * sin(a) + h * (dot(h, sat0) * (1.0 - cos(a)));
+        }
         float dAng = u.extra.x;
         float cE = cos(dAng), sE = sin(dAng);
         vec3 obs1 = vec3(cE * u.obsEci.x - sE * u.obsEci.y, sE * u.obsEci.x + cE * u.obsEci.y, u.obsEci.z);

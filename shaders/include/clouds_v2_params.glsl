@@ -310,6 +310,11 @@ layout(std140, set = 0, binding = CV2_PARAMS_BINDING) uniform CloudV2Params {
     // (2026-11-23, nightvol) the transmittance volume's light: xyz its direction (Earth-fixed; the Sun by day, else the night
     // key: the brighter of the Moon and the supernova), w 1 = on for the night key (stvH.z stays the Sun's flag)
     vec4  stvKey;
+    // (2026-12-30) the volume at a low Sun: xyz the eye on level 0 / 1 / 2's knots along the ray (mod 192; < 0: knots by height),
+    // w the height (m) of the windows' centre over the eye (cloud_lightning.glsl cv2StvAlong)
+    vec4  stvS;
+    // xyz those levels' cells across the rays in b (m), w what takes the clouds' whole shadow besides the clouds: 1 the air, + 2 the ice cloud
+    vec4  stvB;
 } cv2;
 #include "wind_field.glsl"
 

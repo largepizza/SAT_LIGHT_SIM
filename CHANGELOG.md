@@ -4,6 +4,17 @@
 
 ### Added
 
+- **Clouds shade each other at sunrise and sunset**: undersides and flanks behind a storm are dark instead of glowing red, and the sea in their shadow is darker.
+  Settings > Clouds: "Low Sun cloud shadows", 0 = as before.
+- **Large storms as towering congestus clouds** (`clouds_v2.storm_model` 2): one body of separate, billowing towers in place of overlapping recordings, at less than half
+  the frame time close to a storm.
+- **Kessler: satellite clusters drift apart, dissolve and cascade by their own orbits.** What hits a cluster is the real satellite with the company it still has, fragments hit
+  the neighbours one by one, and the info panel tells the state of a satellite's cluster. The scenario's history is computed anew: the first collision comes 75 seconds after
+  the storm's arrival, a tenth of the satellites is destroyed by 2041-08-14 (was 07-10) and half by 2041-10-01 (was 08-17).
+- **Satellites and mirror beams glitter on the waves of the sea**, in place of round spots. Clouds lit by the beams are mirrored in the water too, and
+  city lights in the water stay in place. Settings > Clouds: "Sea glitter (satellites)", "City lights hold still in water", "Sun glitter from far waves" (off).
+- **True coastlines in the far north** (Greenland, Iceland, Alaska, Scandinavia): the sea and its shores come from OpenStreetMap. No more false land,
+  spikes and cliffs in the water at Nuuk, Reykjavik or Helsinki. Tidal flats, as at Anchorage, are drawn as water.
 - **Cloud undersides are no longer smooth plates**: bases sit at slightly different heights, and decks and rain clouds hang in waves and folds. Strongest on
   thick cloud at sunrise and sunset; midday clouds change little. Settings > Clouds: "Natural cloud bases".
 - **Fibrous storm anvils**: anvils and arms are thin ice sheets with torn edges instead of smooth lobes; rising towers keep their billows.
@@ -145,6 +156,7 @@
   "Cirrus self-shadow" and "Haze by place" (off).
 - **Pale rims on clouds at dusk**: the sky's light no longer shines through the thick inside of a cloud's edge. "Sky light by cloud depth" at 0 gives the old look.
 - **Thin blue lines in a hazy sky** near cirrus are gone.
+- **No grey-blue patches on hurricanes and weather fronts** seen from orbit: a cloud above another cloud no longer darkens it.
 - **No circle round the Sun on clouds**: at sunrise and sunset the clouds within 5 degrees of the Sun were drawn too bright, with a sharp round edge.
 - **No dark squares when falling fast through clouds**, and **no dark strips in HQ photos** of cloudy skies.
 - **City lights, fires and cars no longer shine through** rockets, satellites and ships in front of them, nor do lights mirrored in water.

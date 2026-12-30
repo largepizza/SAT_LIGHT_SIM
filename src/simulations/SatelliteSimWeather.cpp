@@ -336,7 +336,7 @@ StormIndexStats fillStormIndex(const std::vector<E> &ents, std::vector<glm::uvec
         const uint32_t c = std::min(counts[sl], maxPerBin);
         st.truncated += counts[sl] - c;
         if (start + c > listSize) { table[sl] = glm::uvec2(0u); st.lost += c; continue; }
-        table[sl].y = (start << 5u) | 0u;   // count filled below (5 bits: cv2_storms.glsl's bins decode y >> 5, y & 31)
+        table[sl].y = (start << 6u) | 0u;   // count filled below (6 bits: cv2_storms.glsl's bins decode y >> 6, y & 63)
         start += c;
     }
     if (hostList.size() < start) hostList.resize(start);
@@ -344,9 +344,9 @@ StormIndexStats fillStormIndex(const std::vector<E> &ents, std::vector<glm::uvec
     {
         const uint32_t sl = slotOf(e.key);
         if (sl == 0xFFFFFFFFu || table[sl].x != e.key) continue;
-        const uint32_t c = table[sl].y & 31u;
+        const uint32_t c = table[sl].y & 63u;
         if (c >= maxPerBin) continue;
-        hostList[(table[sl].y >> 5u) + c] = e.tower;
+        hostList[(table[sl].y >> 6u) + c] = e.tower;
         table[sl].y += 1u;
         ++st.entries;
     }
@@ -571,7 +571,7 @@ void SatelliteSim::updateStorms()
         wx::Settings s;
         s.frequency = stormObjects ? std::max(stormFrequency, 0.0f) : 0.0f;
         s.towerRadiusM = stormTowerRadiusKm() * 1000.0f;
-        if (stormModelNow() == 2u)
+        if (stormCellsOn())
         {
             wx::CellRules cr;
             stormCellRules(cr);
@@ -633,12 +633,15 @@ void SatelliteSim::updateStorms()
             stormUploadedT = -1e300;
         }
     }
-    const bool cellsOn = stormModelNow() == 2u;
+    // cellsOn: the storms' cells come from the recordings' timetable (Catalog::cellsAt): where they stand, how strong they are now.
+    // The recordings and the congestus storms share it, so a storm stands, rains and flashes at the same places in both.
+    // recsOn: they are also drawn from the recordings.
+    const bool cellsOn = stormCellsOn(), recsOn = stormModelNow() == 2u;
     // Which storms are drawn from recordings depends on where the eye is (CellRules::farM): with the time standing still the list
     // is made again once the eye has moved a third of its margin past the horizon, or risen. Without this a storm travelled to
     // while paused was not there.
     bool eyeMoved = false;
-    if (cellsOn && t == stormUploadedT)
+    if (recsOn && t == stormUploadedT)
     {
         wx::CellRules cr;
         stormCellRules(cr);
@@ -685,7 +688,10 @@ void SatelliteSim::updateStorms()
         stormCatalog->cellsAt(t, stormsNow, cellRules, stormTowers);
     }
     else
+    {
         stormCatalog->towersAt(t, stormsNow, stormTowers);
+        for (wx::Tower &T : stormTowers) T.body = T.strength * T.heightCap;
+    }
     stormOrganisedNow.clear();
     for (const wx::Storm *S : stormsNow)
         if (S->kind != wx::StormKind::AirMass && S->kind != wx::StormKind::Tropical)
@@ -697,11 +703,31 @@ void SatelliteSim::updateStorms()
     stormCatalog->cycloneTowersAt(t, stormCyclonesNow, stormTowers);
     if (cellsOn)
     {
-        wx::Catalog::cycloneCellsAt(t, cellRules, stormTowers);
+        if (recsOn) wx::Catalog::cycloneCellsAt(t, cellRules, stormTowers);
         for (wx::Tower &T : stormTowers)
         {
+            if (!recsOn && T.kind == wx::StormKind::Tropical)
+            {
+                T.body = T.strength;
+                T.rain = glm::vec4(glm::vec3(T.dir), glm::smoothstep(0.35f, 0.8f, T.strength));
+                T.rainR = 600.0f * stormTowerRadiusKm() * (0.7f + 0.6f * T.size);
+                continue;
+            }
             float vig = 0.0f, reach = 0.0f, trunk = 0.0f;
             if (!stormCellState(T, vig, reach, trunk)) continue;
+            if (!recsOn)
+            {
+                // Its cloud outlives its updraft: it grows with the recording's and sinks over the last half of it.
+                const float life = std::max(cellRules.recs[T.rec].life, 1.0f), grown = std::max(cellRules.recs[T.rec].grown, 1.0f);
+                T.body = T.strength * T.share * glm::smoothstep(0.0f, 1.0f, T.recT / grown) * (1.0f - glm::smoothstep(0.5f, 0.97f, T.recT / life));
+                // Its rain falls where the recorded storm's falls, trailing off downwind of its core on the way down (cv2VolWalk).
+                const glm::vec4 r = stormCellRain(T);
+                const glm::dvec3 d = glm::normalize(T.dir), sh(T.shear), ex = glm::normalize(sh - d * glm::dot(sh, d));
+                const double rx = (r.x - 0.35 * 500.0) * T.across, ry = (T.mirror ? -1.0 : 1.0) * r.y * T.across;
+                T.rain = glm::vec4(glm::vec3(glm::normalize(d * 6371000.0 + ex * rx + glm::cross(d, ex) * ry)), r.w);
+                T.rainR = r.z * T.across;
+                T.rec = -1;
+            }
             if (T.kind != wx::StormKind::Tropical) T.strength *= vig * T.share;
             T.heightCap = 1.0f;
         }
@@ -731,7 +757,7 @@ void SatelliteSim::updateStorms()
 
     // Strongest first: past the buffer's capacity the weakest go, and a crowded bin keeps its strongest.
     // (A recorded cell past its strength still spreads an anvil: it ranks as a weak tower, not as nothing.)
-    const auto rank = [](const wx::Tower &a) { return a.rec >= 0 ? std::max(a.strength, 0.25f + 0.1f * a.share) : a.strength; };
+    const auto rank = [](const wx::Tower &a) { return a.rec >= 0 ? std::max(a.strength, 0.25f + 0.1f * a.share) : std::max(a.strength, 0.5f * a.body); };
     std::sort(stormTowers.begin(), stormTowers.end(), [&](const wx::Tower &a, const wx::Tower &b) {
         const float ra = rank(a), rb = rank(b);
         if (ra != rb) return ra > rb;
@@ -823,8 +849,15 @@ void SatelliteSim::updateStorms()
                 reach = std::max(reach, 1.06 * (1.15 * Rc + std::max(cuReach, 0.5 * Rc) + std::clamp((double)stormMoatWidthKm, 0.0, 60.0) * 1000.0)
                                         + 1000.0);
         }
-        if (float vig, rc, tr; cellsOn && stormCellState(tw, vig, rc, tr))
+        if (float vig, rc, tr; recsOn && stormCellState(tw, vig, rc, tr))
             reach = 1.02 * std::max((double)rc, (double)tr + cuReach + 500.0) + 500.0;
+        // (The congestus storms' map reads a cell as a hill of strength, cloud_v2_stormmap.comp cgStrength: to its foot.)
+        else if (cellsOn && tw.kind != wx::StormKind::Tropical)
+        {
+            reach = 1.9 * (Rb * (1.0 + 0.9 * tw.size) * (0.7 + 0.3 * tw.role) + 1500.0);
+            if (tw.rain.w > 0.0f)
+                reach = std::max(reach, glm::length(glm::dvec3(glm::vec3(tw.rain)) - d) * 6371000.0 + 1.5 * tw.rainR + 200.0);
+        }
         // The storm's KIND rides in the reach (2026-11-22, the lightning-rate request): the reach is rounded UP to a
         // multiple of 8 m and the kind (wx::StormKind, 0..5) added, so int(c.x) & 7 is the kind and the reach is at most
         // 13 m longer (it only has to cover the tower; the bins below are listed with the same number). Only the
@@ -874,11 +907,12 @@ void SatelliteSim::updateStorms()
             g.c.w = (float)(std::min(driftK, 3.99) + 4.0 * std::round((1.0 - kCycWallCap) * 1000.0));
         }
         dst[i] = g;
-        if (cellsOn ? tw.rec < 0 : hideK >= 0.98f) return;   // (recorded storms: a tower past the horizon is not drawn)
+        if (cellsOn && !recsOn && std::max(tw.strength, tw.body) <= 0.004f) return;   // (over, or not begun)
+        if (recsOn ? tw.rec < 0 : hideK >= 0.98f) return;   // (recorded storms: a tower past the horizon is not drawn)
         // A recorded cell's anvil stands downwind of its axis: a disc round the axis held up to four times the area its cloud covers,
         // and every sample in a bin walks all of the bin's cells. Kept to where its cloud, trunk and rain stand: 544 bins and 1709
         // entries for 778 and 2557 over lines of storms from orbit (the march 0.1-0.2 ms less, the same picture).
-        if (StormCellArea ar; tight && cellsOn && stormCellArea(tw, ar))
+        if (StormCellArea ar; tight && recsOn && stormCellArea(tw, ar))
             listStormBins(ar.at, ar.r + 300.0, i, towerBinsN, ents,
                           KeepCell{d, ar.x, ar.y, ar.cx, ar.cy, ar.half, ar.disc, ar.discs, kReW / ar.scale});
         else if (tight)
@@ -889,7 +923,7 @@ void SatelliteSim::updateStorms()
     split("storms.towerBins");
     auto *list = reinterpret_cast<uint32_t *>(static_cast<char *>(stormMapped) + kStormListOffset);
     const StormIndexStats ix = fillStormIndex(stormEntries, stormTable, stormTableUsed, stormCounts, kStormTableSize,
-                                              kStormListSize, cellsOn ? 31u : kStormMaxPerBin, list,
+                                              kStormListSize, cellsOn ? (recsOn ? 31u : 63u) : kStormMaxPerBin, list,
                                               reinterpret_cast<glm::uvec2 *>(static_cast<char *>(stormMapped) + kStormTableOffset));
     const uint32_t bins = ix.bins, entries = ix.entries, truncated = ix.truncated, lost = ix.lost, start = ix.used;
     head[0] = nT;
@@ -915,9 +949,13 @@ void SatelliteSim::updateStorms()
             return a.strength != b.strength ? a.strength > b.strength : a.stormId < b.stormId;
         });
         // (A recorded cell carries its own anvil: a shared shield is left to the line systems and the hurricanes.)
-        if (cellsOn)
+        if (recsOn)
             stormShields.erase(std::remove_if(stormShields.begin(), stormShields.end(), [](const wx::Shield &s) {
                 return s.kind != wx::StormKind::Tropical && !wx::isLineSystem(s.kind); }), stormShields.end());
+        // (The congestus storms have no anvil: a hurricane's overcast alone.)
+        else if (stormModelNow() == 3u)
+            stormShields.erase(std::remove_if(stormShields.begin(), stormShields.end(), [](const wx::Shield &s) {
+                return s.kind != wx::StormKind::Tropical; }), stormShields.end());
         const uint32_t nS = (uint32_t)std::min<size_t>(stormShields.size(), kShieldMax);
         auto *sdst = reinterpret_cast<GpuStormShield *>(static_cast<char *>(stormMapped) + kShieldsOffset);
         stormGpuShields.resize(nS);

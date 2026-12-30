@@ -98,12 +98,15 @@ const float kCv2RainLtB0 = 0.08;
 // most of the GPU idle (2026-10-23, perf). The dispatch is 5 + 13 x kCv2StvG (SatelliteSimCloudsV2.cpp: keep in step).
 const uint kCv2StvG = 8u;
 shared float sStvOd[256];
+shared float sStvOt[256];   // (knots along the ray: a thread's share of the stretch past the last knot)
 // The heavy rain's lightning ZONES (2026-11-23, wave c32): kCv2RzG workgroups after the cloud over the ground's 4 build a
 // kCv2RzF-th of the globe's zone map a frame (16 regions x their 16 storm bins a workgroup), so the whole map in kCv2RzF
 // frames. The dispatch is 5 + 13 x kCv2StvG + 4 + kCv2RzG (SatelliteSimCloudsV2.cpp: keep in step).
 // Render rework Phase 5A: 24 x 64 = 1536 slices (same 24,576 globe regions, 1.0 s full-globe sweep instead of 0.26 s),
 // cutting rain-zone compute 4x across all tiers.
 const uint kCv2RzG = 24u, kCv2RzF = 64u, kCv2RzWg0 = 5u + 13u * kCv2StvG + 4u;
+// After a hop 32 x kCv2StvG more, past the zones': level 2 of the volume (not in the browser, where each job has its own numbers).
+const uint kCv2StvHop0 = kCv2RzWg0 + kCv2RzG;
 shared uint sZoneReg[16];
 
 // One call of cv2Field is ~11,000 operations once a compiler has written every function out where it is called, and the
@@ -159,6 +162,30 @@ const float kCv2KindArea[8] = float[8](0.15, 0.3, 1.0, 1.0, 1.0, 0.3, 0.15, 0.15
 // flank / anvil of a supercell, the trailing stratiform region of a line or an MCS, where real ones also strike and
 // the rain core does not hide them): air-mass, multicell, supercell, squall line, MCS, tropical.
 const float kCv2KindAnvilCg[8] = float[8](0.15, 0.25, 0.45, 0.4, 0.4, 0.0, 0.0, 0.0);
+
+#ifdef CV2_STORMVOL
+// THE CONGESTUS STORMS (storm_model 2): the cells say how often a storm flashes, as in model 1, but its towers stand where their own
+// lattice puts them (cv2_stormmap.glsl), with clear lanes between and no anvil over them. Tested at one drawn place, a flash was lost
+// wherever that was a lane. So it takes the nearest tower within R of the place (20 places on a spiral) that has cloud at the height
+// h where the charge gathers: found false, none stands there. A tower's inside is taken before its rim.
+const float kCgFlashH = 0.42;                    // h: of the cumulonimbus' height (~6 km, -10 C in the tropics)
+const float kCgFlashRt = 9000.0, kCgFlashRr = 5000.0;   // m: R for a cell's own flashes, for a storm region's
+const float kCgFlashK = 0.9;                     // the share of the rate kept: of model 1's flashes too some find no cloud at their place
+vec3 cv2FlashTower(vec3 d, vec3 t1, vec3 t2, float R, float h, uint seed, out bool found)
+{
+    float a0 = float(seed & 0xFFFFu) * (6.2831853 / 65535.0), best = 0.0;
+    vec3  o = d;
+    [[dont_unroll]] for (int i = 0; i < 20 && best < 400.0; ++i) {
+        float r = R * sqrt(float(i) / 20.0), a = a0 + 2.399963 * float(i), m, rn, px, gv;
+        vec2  bt;
+        vec3  p = normalize(d + (t1 * cos(a) + t2 * sin(a)) * (r / R_EARTH));
+        cv2CongWalk(p, h, 400.0, m, bt, rn, px, gv);
+        if (m > best) { best = m; o = p; }
+    }
+    found = best > 0.0;
+    return o;
+}
+#endif
 
 // The heavy rain's deep-column gate (wave c31) at one column d of the drifted sphere, with the map's rain rb there: the
 // packed zone (cv2RainZone: the run's cloud base, its top, the rain) or 0. The raining COLUMN (cloud + its rain falling
@@ -218,7 +245,7 @@ void main()
     // first column that passes the deep gate (cv2RainZoneProbe); a bin outside the reach or without one holds 0. A 16th of
     // the globe a frame (the whole map in kCv2RzF frames): no frame builds more. The flash workgroup (0, below) draws its
     // rain candidates only in zone bins, at the rate per ZONE area, and tests one sample of each.
-    if (wgI >= kCv2RzWg0) {
+    if (wgI >= kCv2RzWg0 && wgI < kCv2StvHop0) {
         uint slice = (uint(cv2.frame.x) % kCv2RzF) * kCv2RzG + (wgI - kCv2RzWg0);
         uint reg   = slice * 16u + li / 16u;     // (6 x 64 x 64 regions = kCv2RzF x kCv2RzG x 16)
         uint sub   = li & 15u;
@@ -271,7 +298,7 @@ void main()
     // steps crowded low ((k / 20)^1.6: ~380 m under 3 km), the field read at an eighth of the cell (>= 100 m); each column's
     // transmissions averaged, then a running mean over visits (1, 1/2, 1/3, then 0.15; a cell restarts when it enters the
     // window, the whole level when it is re-anchored or stale). The sky pass's ground light reads it (sat_sky.frag, cv2.gnd.x).
-    if (wgI >= 5u + 13u * kCv2StvG) {
+    if (wgI >= 5u + 13u * kCv2StvG && wgI < kCv2StvHop0) {
         if (cv2.gnd.x < 0.5) return;
         uint  cell = (wgI - (5u + 13u * kCv2StvG)) * 256u + li;
         int   lv   = int(uint(cv2.frame.x) % uint(kCv2VtL));
@@ -380,24 +407,33 @@ void main()
             if (cv2.stvH.z < 0.5 && cv2.stvKey.w < 0.5) return;
             // The logical bake workgroup (5..17) and ray (0..255) this thread works on, and its share of the ray's knots.
             uint wgL = 5u + (wgI - 5u) / kCv2StvG;
-            uint liR = ((wgI - 5u) % kCv2StvG) * (256u / kCv2StvG) + li / kCv2StvG;
+            if (wgI >= kCv2StvHop0) wgL = 18u + (wgI - kCv2StvHop0) / kCv2StvG;
+            uint liR = ((wgI >= kCv2StvHop0 ? wgI - kCv2StvHop0 : wgI - 5u) % kCv2StvG) * (256u / kCv2StvG) + li / kCv2StvG;
             uint gK  = li % kCv2StvG;
             const int  kPer = kCv2StvK / int(kCv2StvG);
             int  kHi = kCv2StvK - 1 - int(gK) * kPer;   // its knots kHi .. kHi - kPer + 1 (from the top down)
             // Workgroups 10-17: levels 0 (10-13) and 1 (14-17) four times more while they catch up (cv2.stvV.z: after a fast
             // move or a refill), all of a level in 16 frames: after a 45-km hop their slots had all changed hands and took a
             // round (32 / 64 frames) to come back, slower than the rings and the cascade (harness_runs/s3/hop).
-            bool  boost = wgL >= 10u;
+            // Workgroups 18-49, on the two frames after a hop only (stvV.z's integer part 2, 3): half of level 2 each, with fewer
+            // reads. It stands in for the finer ones, and it was the last to come back: a sunset's cirrus was lit through until
+            // its round of 64 frames was over (2026-12-30).
+            bool  boost = wgL >= 10u && wgL < 18u, hop = wgL >= 18u;
             if (boost && cv2.stvV.z < 1.0) return;   // z = boost (1 or 0) + the running mean's floor (< 1)
-            int   lv    = boost ? int((wgL - 10u) >> 2u) : (wgL <= 6u) ? 0 : int(wgL - 6u);
+            int   lv    = hop ? 2 : boost ? int((wgL - 10u) >> 2u) : (wgL <= 6u) ? 0 : int(wgL - 6u);
             int   wg    = boost ? int(wgL - 10u) & 3 : int(wgL) - 5;   // 0 / 1 for level 0
             vec4  la    = cv2StvLat(lv);
             float cellM = la.z;
             if (la.w <= 0.0 && la.z <= 0.0) return;
-            vec2  vel   = cv2.stvV.xy * (cv2.stvL0.z / cellM);
-            vec2  wc0   = vec2(cv2.stvH.w, cv2.stvV.w) / cellM;
+            vec3  ga, gb;
+            cv2SunGridAxes(sunENU, ga, gb);
+            // Knots along the ray at a low Sun (cv2StvAlong): b's cells and the window's centre are its own.
+            const bool al = cv2StvAlong(lv);
+            vec2  cell  = cv2StvCell(lv);
+            vec2  vel   = cv2.stvV.xy * cv2StvCell(0) / cell;
+            vec2  wc0   = vec2(cv2.stvH.w, al ? cv2StvMid(lv) * gb.z : cv2.stvV.w) / cell;
             float sp    = max(abs(vel.x), abs(vel.y));
-            bool  lead  = !boost && ((lv == 0) ? (sp > 0.02 && wg == 1) : (sp > 0.5));
+            bool  lead  = !boost && !hop && ((lv == 0) ? (sp > 0.02 && wg == 1) : (sp > 0.5));
             int   r;
             if (lead) {
                 int   ax  = (abs(vel.x) >= abs(vel.y)) ? 0 : 1;
@@ -406,6 +442,8 @@ void main()
                 int   sAx = int(floor(((ax == 0) ? la.x + wc0.x : la.y + wc0.y) + sg * (55.0 - float(jj)) + 4096.0)) & (kCv2StvN - 1);
                 int   row = int(liR & 127u);
                 r = (ax == 0) ? row * kCv2StvN + sAx : sAx * kCv2StvN + row;
+            } else if (hop) {
+                r = int((wgL - 18u) * 2u + (uint(cv2.stvV.z) & 1u)) * 256 + int(liR);
             } else if (boost) {
                 r = int(((uint(cv2.frame.x) * 4u + uint(wg) + 32u) & 63u) * 256u + liR);
             } else if (lv == 0) {
@@ -414,16 +452,27 @@ void main()
             } else {
                 r = int(((uint(cv2.frame.x) + uint(lv) * 21u) & 63u) * 256u + liR);
             }
-            vec3  ga, gb;
-            cv2SunGridAxes(sunENU, ga, gb);
-            vec2  wc = vec2(cv2.stvH.w, cv2.stvV.w) / cellM;   // the window's centre from the eye (cells)
+            vec2  wc = wc0;   // the window's centre from the eye (cells)
             vec2  gc = vec2(float(r % kCv2StvN), float(r / kCv2StvN)) - (la.xy + wc);
             gc -= float(kCv2StvN) * round(gc / float(kCv2StvN));
             gc += wc;
             ivec2 ia  = ivec2(round(la.xy + gc)) + 4096;     // the slot's absolute cell (mod 1024)
             // The field read FINE whatever the level's cells (a coarse read of the thresholded field loses a cloud's optical
             // depth: the storm's shadow came out light and patchy against a brute-force reference, harness_runs/s3/ref1).
-            float fpM = max(150.0, 0.25 * cellM);
+            float fpM = max(150.0, 0.25 * (al ? cell.y : cellM));
+            // The knots along the ray: absolute numbers kTop (sunward) .. kTop - K + 1, at (k - lat) * dS from the eye's plane.
+            const float dS = cv2StvKnotM(lv), latS = al ? cv2.stvS[lv] : 0.0;
+            const int   kTop = int(floor(latS + cv2StvMid(lv) * sunENU.z / dS)) + kCv2StvK / 2;
+#ifdef CV2_STV_REF   // (a check, compiled by hand: does it change with four times the reads?)
+            const int   nKn  = (lv == 0) ? 8 : (lv == 1) ? 16 : 24, kTail = 32;
+            fpM = 50.0;
+#else
+            const int   nKn  = hop ? 3 : (lv == 0) ? 2 : (lv == 1) ? 4 : 6;   // reads between two of them (0.5 / 1 / 2.7 km)
+            // A thread's reads past the last one: 128 / 64 / 32 a ray, each 2-3% of the way on. (64 for level 0 too stood 5-6 km
+            // apart in a deck a grazing ray crosses for tens of km, and found the gaps between its clouds: the sea in a storm's
+            // shadow took 0.28 of the Sun, the exact march 0.001.)
+            const int   kTail = (lv == 0) ? 16 : (lv == 1) ? 8 : 4;
+#endif
             float hLo = cv2.stvH.x, dH = (cv2.stvH.y - cv2.stvH.x) / float(kCv2StvK - 1);
             float Tk[kCv2StvK / int(kCv2StvG)];   // this thread's knots: Tk[j] = knot kHi - j
             for (int j = 0; j < kPer; ++j) Tk[j] = 0.0;
@@ -432,11 +481,12 @@ void main()
             vec2  jo = fract(vec2(jh.xy & 0xFFFFu) / 65536.0 + jn * vec2(0.7548777, 0.5698403));
             float jp = fract(float(jh.z & 0xFFFFu) / 65536.0 + jn * 0.6180340);
             // Phase 6: 1 sub-ray per STV ray on Low preset (temporally averaged over 32/64 frames via wMean).
-            int   nSr = lead ? 4 : (cv2.grain.z > 0.5 ? 1 : 2);
+            // One along the ray at a low Sun too, but while it catches up (2026-12-30: same picture, -0.5 ms at 2560x1369).
+            int   nSr = lead ? 4 : (cv2.grain.z > 0.5 || (al && !boost)) ? 1 : 2;
             float wSr = 1.0 / float(nSr);
             vec3  E   = vec3(0.0, 0.0, R_EARTH + eyeH);
             [[dont_unroll]] for (int sr = 0; sr < nSr; ++sr) {
-                vec2  gp = (gc + fract(jo + vec2(wSr * float(sr), fract(0.6180340 * float(sr) + 0.5 * float(sr & 1)))) - 0.5) * cellM;
+                vec2  gp = (gc + (fract(jo + vec2(wSr * float(sr), fract(0.6180340 * float(sr) + 0.5 * float(sr & 1)))) - 0.5) * vec2(1.0, al ? 0.5 : 1.0)) * cell;
                 vec3  o  = ga * gp.x + gb * gp.y;            // the ray's point in the plane through the eye across the Sun
                 // The line o + s S; its closest point to the Earth's centre at sC, at radius cL (height hc). The sunward
                 // branch reaches height h at s = sC + sqrt((R + h)^2 - cL^2) (written cancellation-free).
@@ -447,64 +497,110 @@ void main()
                 float odK[kCv2StvK / int(kCv2StvG)];
                 // The knot above this thread's first one: where its first interval starts.
                 float sPrev = 0.0;
-                if (kHi < kCv2StvK - 1) {
+                if (!al && kHi < kCv2StvK - 1) {
                     float rk = R_EARTH + max(hLo + float(kHi + 1) * dH, cL - R_EARTH + 1.0);
                     sPrev = sC + sqrt(max((rk - cL) * (rk + cL), 0.0));
                 }
-                [[dont_unroll]] for (int j = 0; j < kPer; ++j) {
+                // Along the ray: from the last knot on to where the ray leaves the shell (0-450 km), every thread takes an
+                // eighth of kTail x 8 steps that grow with the distance (kGr each), so no thread waits for a long tail.
+                // Without the stretch under the sea (gA, gLen: a sunset's ray from the sea runs 60 km down and as far up again;
+                // of level 0's 128 reads 79 fell on it and 20, 5 km apart, on the low clouds behind it).
+                float sTop = 0.0, tA = 24.0 * dS, tL = 0.0, tG = 1.0, tX = 0.0, odT = 0.0, gA = 0.0, gLen = 0.0;
+                if (al) {
+                    float rE = R_EARTH + cv2.stvH.y;
+                    sTop = (float(kTop) - latS) * dS;
+                    float gH = sqrt(max((R_EARTH - cL) * (R_EARTH + cL), 0.0));
+                    gA   = max(sC - gH, sTop);
+                    gLen = max(sC + gH, sTop) - gA;
+                    tL   = max(sC + sqrt(max((rE - cL) * (rE + cL), 0.0)) - sTop - gLen, 0.0);
+                    tG   = pow(1.0 + tL / tA, 1.0 / float(kTail * int(kCv2StvG)));
+                    tX   = tA * pow(tG, float(int(gK) * kTail));   // (tA + the way from the last knot, at this thread's first step)
+                    sPrev = sTop - (float(int(gK) * kPer) - 1.0) * dS;
+                }
+                [[dont_unroll]] for (int j = al ? -1 : 0; j < kPer; ++j) {
                     int   k  = kHi - j;
-                    float rk = R_EARTH + max(hLo + float(k) * dH, cL - R_EARTH + 1.0);
-                    float sk = sC + sqrt(max((rk - cL) * (rk + cL), 0.0));
-                    if (k < kCv2StvK - 1) {
-                        float len = sPrev - sk;
-                        // Steps: about two cells, growing with the distance from the eye (1.2%: a far blocker's shadow is no
-                        // sharper than the Sun's disc makes it), at most 4 an interval. (Against a brute-force reference,
-                        // harness_runs/s3/ref1-3: finer steps and reads cost up to +1.6 ms in a storm and matched no better.)
-                        float tgt = max(max(2.0 * cellM, 600.0), 0.012 * abs(0.5 * (sPrev + sk)));
-                        int   n   = clamp(int(ceil(len / tgt)), 1, 4);
-                        float st  = len / float(n);
-                        [[dont_unroll]] for (int m = 0; m < n; ++m) {
-                            float sM = sk + st * (float(m) + fract(jp + wSr * float(sr) + 0.6180340 * float(k * 4 + m)));
-                            CV2Pos q = cv2Pos(o + sunENU * sM, eyeH, enuToEcef);
-                            if (st > 1.0 && q.h > -300.0 && q.h < cv2.shell.y + 2500.0) {
-                                CV2_CNT(13);
-                                CV2Field gf = cv2Field(q, 0.0, fpM);
-                                // Rain at its full extinction (wave 20261122 c20, issue_20261122_214014; it was 15%, from review
-                                // 8's ground shadow, whose coarse reads smeared the curtains over the map's whole rain area). Rain
-                                // is ~0.4 /km at 1 mm/h, ~1.6 at 10 (Marshall-Palmer drops, Q_ext 2): a low Sun's path through
-                                // tens of km of curtains is dark. Measured along the Sun from a storm base at sunrise, the 4-km read
-                                // of the rain carries less optical depth than the fine one (10 vs 13): no coarse overcount here.
-                                od += gf.sigma * max(1.0 - 0.8 * gf.thin - cv2.mid2.z * max(gf.soft, 0.0), 0.0) * st;
-                            }
+                    float sk = 0.0, st = 0.0;
+                    int   n  = 0;
+                    if (j < 0) {
+                        n  = tL > 0.0 ? kTail : 0;
+                    } else if (al) {
+                        sk = sPrev - dS;
+                        n  = k < kCv2StvK - 1 ? nKn : 0;
+                        st = dS / float(nKn);
+                    } else {
+                        float rk = R_EARTH + max(hLo + float(k) * dH, cL - R_EARTH + 1.0);
+                        sk = sC + sqrt(max((rk - cL) * (rk + cL), 0.0));
+                        if (k < kCv2StvK - 1) {
+                            float len = sPrev - sk;
+                            // Steps: about two cells, growing with the distance from the eye (1.2%: a far blocker's shadow is no
+                            // sharper than the Sun's disc makes it), at most 4 an interval. (Against a brute-force reference,
+                            // harness_runs/s3/ref1-3: finer steps and reads cost up to +1.6 ms in a storm and matched no better.)
+                            float tgt = max(max(2.0 * cellM, 600.0), 0.012 * abs(0.5 * (sPrev + sk)));
+                            n  = clamp(int(ceil(len / tgt)), 1, 4);
+                            st = len / float(n);
                         }
                     }
-                    odK[j] = od;
-                    sPrev = sk;
+                    [[dont_unroll]] for (int m = 0; m < n; ++m) {
+                        float jm = fract(jp + wSr * float(sr) + 0.6180340 * float(k * 4 + m));
+                        float sM = sk + st * (float(m) + jm);
+                        if (j < 0) {
+                            st  = tX * (tG - 1.0);
+                            sM  = sTop + tX - tA + st * jm;
+                            if (sM > gA) sM += gLen;
+                            tX += st;
+                        }
+                        CV2Pos q = cv2Pos(o + sunENU * sM, eyeH, enuToEcef);
+                        // (Along the ray: nothing to look for behind an opaque cloud. The Earth is not in the way here: every reader
+                        // has its own limb, and a sea point's straight line to a refracted Sun runs 300 m under the sea.)
+                        if (al && od > 12.0) break;
+                        if (st > 1.0 && q.h > -300.0 && q.h < cv2.shell.y + 2500.0) {
+                            CV2_CNT(13);
+                            CV2Field gf = cv2Field(q, 0.0, fpM);
+                            // Rain at its full extinction (wave 20261122 c20, issue_20261122_214014; it was 15%, from review
+                            // 8's ground shadow, whose coarse reads smeared the curtains over the map's whole rain area). Rain
+                            // is ~0.4 /km at 1 mm/h, ~1.6 at 10 (Marshall-Palmer drops, Q_ext 2): a low Sun's path through
+                            // tens of km of curtains is dark. Measured along the Sun from a storm base at sunrise, the 4-km read
+                            // of the rain carries less optical depth than the fine one (10 vs 13): no coarse overcount here.
+                            od += gf.sigma * max(1.0 - 0.8 * gf.thin - cv2.mid2.z * max(gf.soft, 0.0), 0.0) * st;
+                        }
+                    }
+                    if (j < 0) { odT = od; od = 0.0; }
+                    else { odK[j] = od; sPrev = sk; }
                 }
-                // The prefix: the optical depth of the knots above this thread's (the ray's lower-numbered threads).
+                // The prefix: the optical depth of the knots above this thread's (the ray's lower-numbered threads), and
+                // past the last knot (all of them).
                 // (lead / nSr are uniform in the workgroup: every thread reaches both barriers.)
                 sStvOd[li] = od;
+                sStvOt[li] = odT;
                 barrier();
                 float odAbove = 0.0;
-                for (uint g2 = 0u; g2 < gK; ++g2) odAbove += sStvOd[li - gK + g2];
+                for (uint g2 = 0u; g2 < kCv2StvG; ++g2) odAbove += sStvOt[li - gK + g2] + (g2 < gK ? sStvOd[li - gK + g2] : 0.0);
                 barrier();
                 for (int j = 0; j < kPer; ++j) Tk[j] += wSr * exp(-(odAbove + odK[j]));
             }
             if (r < kCv2StvN * kCv2StvN) {
                 float wMean = cv2.stvV.z - floor(cv2.stvV.z);
                 int  rb   = ((lv * kCv2StvN * kCv2StvN) + r) * kCv2StvK;
-                uint want = cv2ShaftStampOf(ia.x, ia.y, 0);
+                uint want = cv2ShaftStampOf(ia.x, ia.y);
                 for (int j = 0; j < kPer; ++j) {
                     int   k    = kHi - j;
+                    uint  wk   = want;
+                    if (al) {
+                        int ka = kTop - int(gK) * kPer - j + kCv2StvKOff;
+                        wk |= cv2StvKnotStamp(ka);
+                        k   = ka % kCv2StvK;
+                    }
                     uint  bits = floatBitsToUint(cv2Stv[rb + k]);
-                    bool  ok   = cv2ShaftStampOk(bits, want);
+                    bool  ok   = cv2ShaftStampOk(bits, wk);
                     uint  c    = cv2ShaftCount(bits);
-                    float T    = ok ? mix(cv2ShaftT(bits), Tk[j], c < 2u ? 1.0 / float(c + 2u) : wMean) : Tk[j];
+                    // A true mean until the floor (2026-12-29): weights of 1, 1/2, 1/3 and then 1/32 at once held on to the first
+                    // three jittered bakes for hundreds of frames, and after every refill the patches of a grazing Sun differed.
+                    float T    = ok ? mix(cv2ShaftT(bits), Tk[j], max(1.0 / float(c + 2u), wMean)) : Tk[j];
                     // Rounded to the 10-bit value stochastically: a running mean at 1/32 a bake moves less than half a
                     // step for most bakes, and plain rounding would leave it stuck up to 16 steps off its mean.
                     float dq = float(cv2Pcg3(uvec3(uint(r), uint(k) + 31u * uint(lv), uint(cv2.frame.x))).x & 0xFFFFu) / 65536.0;
                     T = (floor(clamp(T, 0.0, 1.0) * 1023.0 + dq) + 0.25) / 1023.0;
-                    cv2Stv[rb + k] = cv2ShaftPack(T, want, ok ? c + 1u : 0u);
+                    cv2Stv[rb + k] = cv2ShaftPack(T, wk, ok ? c + 1u : 0u);
                 }
             }
             return;
@@ -609,7 +705,7 @@ void main()
             if (cv2StormHead.x > 0u) {
                 [[dont_unroll]] for (uint h = li; h < kCv2StormTableSize; h += 256u) {
                     uvec2 e = cv2StormTable[h];
-                    if (e.x == 0u || (e.y & 31u) == 0u) continue;
+                    if (e.x == 0u || (e.y & 63u) == 0u) continue;
                     uint k = e.x - 1u, face = k / (kCv2StormBinsPerFace * kCv2StormBinsPerFace);
                     if (face > 5u) continue;
                     int bn = int(kCv2StormBinsPerFace), bx = int(k % kCv2StormBinsPerFace), by = int((k / kCv2StormBinsPerFace) % kCv2StormBinsPerFace);
@@ -702,6 +798,9 @@ void main()
                 uvec3 hv = cv2Pcg3(uvec3(uvec2(ri) + 8192u, uint(f) + (rainS ? 211u : 101u)));
                 cellH = hv.x ^ (hv.y * 0x9E3779B9u) ^ (hv.z * 0x85EBCA6Bu);
             }
+#ifdef CV2_STORMVOL
+            if (CV2_STORM_C && !rainS) pSlot *= kCgFlashK;
+#endif
             for (int ds = 0; ds <= 1; ++ds) {
                 float sl = sNow - float(ds);
                 for (int m = 0; m < nM; ++m) {
@@ -803,7 +902,8 @@ void main()
                     // does not stand between. The column there is probed as a storm region's (one deep run of cloud);
                     // none, and the stroke comes from the tower as before, so the rate and the share stay as they were.
                     bool  anvil = false;
-                    if (cg && tower) {
+                    // (The congestus storms have none.)
+                    if (cg && tower && !CV2_STORM_C) {
                         uvec3 ah = cv2Pcg3(ph ^ uvec3(0x3C6EF372u, 0xA54FF53Au, 0x1F83D9ABu));
                         if (float(ah.x & 0xFFFFu) / 65535.0 < kCv2KindAnvilCg[fKd]) {
                             vec3  eL = normalize(cross(vec3(0.0, 0.0, 1.0), fUp) + vec3(1e-7, 0.0, 0.0));
@@ -814,6 +914,16 @@ void main()
                             anvil = true;
                         }
                     }
+                    bool  cgT = false;       // (a congestus storm's tower stands here, tall enough for a flash)
+#ifdef CV2_STORMVOL
+                    if (CV2_STORM_C && !rainS) {
+                        float gT = cv2Ground(cv2UndriftL(oD0));
+                        float hT = cv2.types[4].alt.x + (cv2.types[4].alt.y - cv2.types[4].alt.x) * cv2Tropo(oD0);
+                        oD0 = cv2FlashTower(oD0, t1, t2, tower ? kCgFlashRt : kCgFlashRr, gT + kCgFlashH * (hT - gT), ph.x ^ (ph.y >> 7u), cgT);
+                        if (!cgT) continue;
+                        oD = oD0;
+                    }
+#endif
                     vec3  oE = vec3(0.0);
                     float gnd = 0.0, hHi = 0.0, base = -1.0, topC = -1.0;
                     bool  okC = false;
@@ -863,7 +973,7 @@ void main()
                         // test, cloud alone and 0.55, none passed: 0 of ~33 live candidates over the rain of a 3780-km view.)
                         if (!tower || anvil) {
                             base = runB;
-                            if (topC < gnd + 0.55 * (hHi - 1500.0 - gnd)) continue;
+                            if (!cgT && topC < gnd + 0.55 * (hHi - 1500.0 - gnd)) continue;
                         }
                         // (An anvil plate is 1-3 km deep: one or two of the 16 ~1-km samples.)
                         if (base < 0.0 || topC - base < (anvil ? 0.0 : 1500.0)) continue;
