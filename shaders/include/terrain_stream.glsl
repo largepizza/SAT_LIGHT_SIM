@@ -30,7 +30,6 @@ bool tsValid(int k, ivec2 t) {
 
 // The tile has the sea's real shore (SatelliteSimShoreMask.cpp): below 0 is the sea and above it the land, and nothing else is to say.
 bool tsMasked(int k, vec2 p) {
-    if (k > 3) return false;
     ivec2 t = clamp(ivec2(floor(p / 256.0)), ivec2(0), ivec2(kTsTiles - 1));
     int   b = t.y * kTsTiles + t.x;
     return (((b < 18 ? tsMk[k].z >> b : tsMk[k].w >> (b - 18)) & 1) != 0);

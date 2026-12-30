@@ -2,11 +2,13 @@
 // know the sea there: zoom 11 and up are ArcticDEM, stereo pairs that match nothing over water (Nuuk's harbour: half of it over 55 m, spikes of
 // 600), and heights over the ellipsoid, so real land ends in a cliff of the geoid's height (28 m at Nuuk, 66 at Reykjavik, -11 at Iqaluit, 0
 // in Norway, whose tiles are another survey's). OpenStreetMap's water, in the vector tiles the streets come from, agrees with the pictures on
-// 98 % of Nuuk's pixels. So an elevation tile of zoom 13 .. 10 is put right here, on the CPU, before it is drawn: under OSM's ocean it is below
+// 98 % of Nuuk's pixels. So an elevation tile is put right here, on the CPU, before it is drawn: under OSM's ocean it is below
 // zero, elsewhere above it, and the cliff is let down to the shore (wmFix). The bake, the marches, the mesh and cpuTerrainHeightM read
 // the result like any tile; GpuTerrainClip::mk tells the bake which tiles have it, for there it makes no guess of its own about sea or land.
 //
-// The masks are vector tiles of zoom 12 (for the elevation's 13 and 12) and 10 (for 11 and 10), in the elevation's windows of those zooms,
+// Zoom 9 and coarser too: their sea floor is kilometres coarse, and Nuuk's fjords were ground from 12 km up (they are drawn from there on).
+//
+// The masks are vector tiles of zoom 12 (for the elevation's 13 and 12), 10 (for 11 and 10), 8 (for 9 and 8) and 7, in the elevation's windows of those zooms,
 // asked for whether the streets are drawn or not. The decoder's thread draws them (wmDecode, SatelliteSimStreets.cpp). A tile waits for its
 // mask kWaitS at most and is then drawn as it came (terrain_stream.glsl's tsBadShare); the mask puts it right when it arrives.
 #include "SatelliteSim.h"
@@ -25,8 +27,10 @@ namespace
 constexpr int kTile = 256, kSide = 512, kInFlight = 6, kSerials = 1 << 18;
 constexpr double kWaitS = 2.5;
 constexpr double kNorth = 0.2931;       // 59.5 N, as a share of the web-mercator square's height from its top
-constexpr int kZoomOf[2] = {1, 3};      // the elevation's zoom index whose window mask layer 0 / 1 has
-constexpr int kMargin[4] = {64, 32, 16, 8}, kCell[4] = {4, 4, 2, 1};   // per zoom index: pixels read round the tile, pixels a cell
+constexpr int kZoomOf[4] = {1, 3, 5, 6};        // the elevation's zoom index whose window mask layer j has
+int layerOf(int k) { return k == 6 ? 3 : k / 2; }
+int finer(int k) { return k == 6 ? 2 : 1 + k % 2; }     // mask pixels a pixel of zoom index k
+constexpr int kMargin[7] = {64, 32, 16, 8, 8, 8, 8}, kCell[7] = {4, 4, 2, 1, 2, 2, 2};   // per zoom index: pixels read round the tile, pixels a cell
 constexpr float kSeaM = 0.7f, kLandM = 1.3f;    // the least depth and height beside a shore: even about the bake's threshold (0.3 m)
 int wrap(int a, int n) { return ((a % n) + n) % n; }
 
@@ -73,7 +77,8 @@ void box(std::vector<float> &a, std::vector<float> &t, int g, int r)
 }
 }
 
-bool SatelliteSim::wmNorth(int k, int y) const { return k < kWmZooms && (double)y < kNorth * (double)(1 << (kTsZoomMax - k)); }
+// (A tile of zoom 9 and coarser that reaches south of the line stays as it is: at zoom 7 that is a degree.)
+bool SatelliteSim::wmNorth(int k, int y) const { return (double)(k > 3 ? y + 1 : y) < kNorth * (double)(1 << (kTsZoomMax - k)); }
 
 const SatelliteSim::WmSlot *SatelliteSim::wmHeld(int j, int x, int y) const
 {
@@ -84,7 +89,7 @@ const SatelliteSim::WmSlot *SatelliteSim::wmHeld(int j, int x, int y) const
 // Elevation tile (x, y) of zoom index k with the real shore, from what is held of it, its neighbours and their masks. False: no sea near it.
 bool SatelliteSim::wmFix(int k, int x, int y, std::vector<float> &out) const
 {
-    const int M = kMargin[k], c = kCell[k], n = kTile + 2 * M, g = n / c, j = k / 2, f = 1 + k % 2;
+    const int M = kMargin[k], c = kCell[k], n = kTile + 2 * M, g = n / c, j = layerOf(k), f = finer(k);
     static thread_local std::vector<float> h, a, b, t, d, off;
     static thread_local std::vector<uint8_t> cl, sea;   // cl: 0 land, 1 sea, 3 river, 255 not known
     cl.assign((size_t)n * n, 255);
@@ -170,7 +175,7 @@ bool SatelliteSim::wmFix(int k, int x, int y, std::vector<float> &out) const
                 a[(size_t)cy * g + cx] += w * hc, b[(size_t)cy * g + cx] += w;
             }
         }
-    const int r = k == 0 ? 4 : 2;
+    const int r = k == 0 ? 4 : k < 4 ? 2 : 1;
     for (int pass = 0; pass < 3; ++pass) box(a, t, g, r), box(b, t, g, r);
     // The distance to the sea, in cells (two sweeps).
     const auto reach = [&](int cx, int cy, int dx, int dy, float w) {
@@ -257,7 +262,7 @@ void SatelliteSim::updateShoreMask(bool on, int kMin, double speed, double nowT,
         {
             TsSlot &s = tsSlots[k][si];
             if (!s.ready || !inside(k, s.x, s.y) || !wmNorth(k, s.y)) continue;
-            const int j = k / 2, half = 1 + (k + 1) % 2, mx = half == 2 ? s.x >> 1 : s.x, my = half == 2 ? s.y >> 1 : s.y;
+            const int j = layerOf(k), half = 3 - finer(k), mx = half == 2 ? s.x >> 1 : s.x, my = half == 2 ? s.y >> 1 : s.y;
             const bool mask = on && wmHeld(j, mx, my);
             uint32_t key = 0;
             bool wait = false;
@@ -312,11 +317,11 @@ void SatelliteSim::updateShoreMask(bool on, int kMin, double speed, double nowT,
                 send(k, si, h.data());
             }
         }
-    // What to ask for: near before far, the coarse layer first.
+    // What to ask for: near before far, zoom 10 first, then 12, then what is only read far off or from high up.
     struct Cand { double key; int j, x, y; };
     std::vector<Cand> want;
     wmMissing = 0;
-    for (int j = 0; on && j < 2; ++j)
+    for (int j = 0; on && j < 4; ++j)
     {
         const int k = kZoomOf[j];
         if (kMin > k || speed > 1.5 * kTile * (6371000.0 * std::cos(glm::radians(60.0)) / tsPixelsPerRad(k))) continue;    // (crossed faster than they come)
@@ -329,7 +334,7 @@ void SatelliteSim::updateShoreMask(bool on, int kMin, double speed, double nowT,
             ++wmMissing;
             if ((s.want >= 0 && s.wantX == x && s.wantY == y) || s.waits(x, y, nowT)) continue;
             const double dx = i % kTsTiles + 0.5 - 0.5 * kTsTiles, dy = i / kTsTiles + 0.5 - 0.5 * kTsTiles;
-            want.push_back({std::sqrt(dx * dx + dy * dy) + 1.0 - j, j, x, y});
+            want.push_back({std::sqrt(dx * dx + dy * dy) + (j == 1 ? 0.0 : j == 0 ? 1.0 : (double)j), j, x, y});
         }
     }
     const int room = stPatience.room(nowT, kInFlight - wmLoading);

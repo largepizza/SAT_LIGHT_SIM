@@ -191,7 +191,7 @@ bool SatelliteSim::terrainStreamHeightM(double latDeg, double lonDeg, float &out
         return false;
     out = g.h;
     constexpr int kRef = 3; // zoom 10 (kTsRefK)
-    if (g.k <= kRef && g.masked) g.h = std::max(g.h, -5.0f), out = g.h;    // (as deep as the bake has the sea)
+    if (g.masked) g.h = std::max(g.h, -5.0f), out = g.h;    // (as deep as the bake has the sea)
     if (g.k >= kRef || !tsHeightFrom(kRef, latDeg, lonDeg, r) || r.k != kRef)
         return true;
     bool lake = false;
@@ -647,8 +647,7 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
                 want.push_back({std::sqrt(dx * dx + dy * dy) + 0.8 * (kTsZooms - 1 - k), k, x, y});
             }
         u.win[k] = glm::ivec4(wrap(tsWinX[k], kTsTiles), wrap(tsWinY[k], kTsTiles), (int)(mask & 0x3ffff), (int)(mask >> 18));
-        if (k < kWmZooms)
-            u.mk[k] = glm::ivec4(0, 0, (int)(real & 0x3ffff), (int)(real >> 18));
+        u.mk[k] = glm::ivec4(0, 0, (int)(real & 0x3ffff), (int)(real >> 18));
     }
     const int room = kInFlight * more - tsLoading;
     if (room > 0 && !want.empty())

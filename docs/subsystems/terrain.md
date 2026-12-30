@@ -378,7 +378,7 @@ procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM` where t
 - **North of 59.5 N the sea and its shore are OpenStreetMap's** (`SatelliteSimShoreMask.cpp`, `clouds.shore_mask` 1; issue_20261229_190028).
   The elevation tiles do not know the sea there: half of Nuuk's harbour stood over 55 m, with spikes of 600, so 28 % of its water
   was drawn as land and 12 % of its land as sea. The vector tiles the streets come from have the sea as polygons that agree with the
-  photographs on 98 % of the pixels. An elevation tile of zoom 13 .. 10 is put right on the CPU before it is drawn (`wmFix`): below zero under OSM's
+  photographs on 98 % of the pixels. An elevation tile of any zoom is put right on the CPU before it is drawn (`wmFix`): below zero under OSM's
   `ocean` / `dock`, above it elsewhere, as deep beside the shore as the land is high, so the interpolated zero stays on the shore.
   - **Quays.** At zoom 13 the land is one pixel wider than OSM's (8 m at Nuuk): 0.7 km of Nuuk's quay roads and house walls lay on the
     shoreline or just past it, under water; 60 m are left, a track 3 km north of the town. Against the photograph: water drawn as land
@@ -387,10 +387,12 @@ procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM` where t
     -11; Norway's tiles are another survey's and right). The land's low end along the shore, never more than the geoid (EGM96, a table
     of 5 degrees), is taken off and given back over ~400 m. Farther inland the ground keeps the ellipsoid's height: the whole tile let down
     would part it from zoom 10 and coarser, which are over the geoid.
-  - **Tiles.** Vector tiles of zoom 12 for the elevation's 13 and 12, of zoom 10 for 11 and 10, in the elevation's own windows, asked
+  - **Tiles.** Vector tiles of zoom 12 for the elevation's 13 and 12, of 10 for 11 and 10, of 8 for 9 and 8, of 7 for 7, in the elevation's own windows, asked
     for with the streets off too. A tile waits 2.5 s at most for its mask, is drawn as it came, and put right when the mask is there.
-    `GpuTerrainClip::mk` says which tiles have it: there the bake takes the tile's own zero for the shore (`tsMasked`). Zoom 9 and coarser
-    have no mask and need none, they are over the geoid with a sea at 0.
+    `GpuTerrainClip::mk` says which tiles have it: there the bake takes the tile's own zero for the shore (`tsMasked`).
+  - **Zoom 9 and coarser** are what is drawn from about 10 km up (the clipmap's level 8 has 85 m a texel). Their sea floor is kilometres
+    coarse: uncorrected, Nuuk's fjords were ground painted with the photograph's blue up to the 5-km map's shore, and 13 % of the picture
+    changed between 12 and 6 km. A tile that reaches south of 59.5 N stays as it came, so for zoom 7 the correction begins at 60 N.
   - `cpuTerrainHeightM` reads the corrected copy (`TsSlot::f`), so the eye, the pads and the picture have one ground.
 - **One place reads the elevation tiles: the clipmap's bake.** The marches, the raster mesh and the sky pass read the clipmap as
   before, so the tiles cost them nothing and need no texture binding of theirs (the sky pass has none to spare).

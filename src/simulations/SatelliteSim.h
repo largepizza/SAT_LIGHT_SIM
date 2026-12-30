@@ -9099,7 +9099,7 @@ private:
         glm::ivec4 giWin[9];
         glm::ivec4 stWin[5]; // ground_streets.glsl's
         glm::vec4 stPar;
-        glm::ivec4 mk[4];    // terrain_stream.glsl's tsMk
+        glm::ivec4 mk[7];    // terrain_stream.glsl's tsMk
 #endif
     };
     struct TerrainClipBakePC
@@ -9318,11 +9318,11 @@ private:
     float stNightLight(double X, double Y);
     void stSolveGain(int j, float cosLat);
     void createStreets(VulkanContext &ctx);
-    // The sea's real shore in the north (SatelliteSimShoreMask.cpp): vector tiles of zoom 12 and 10 for the elevation's 13 .. 10.
-    static constexpr int kWmZooms = 4, kWmSide = 512, kWmIdBase = 7 << 28;
+    // The sea's real shore in the north (SatelliteSimShoreMask.cpp): vector tiles of zoom 12, 10, 8 and 7 for the elevation's 13 .. 7.
+    static constexpr int kWmZooms = kTsZooms, kWmSide = 512, kWmIdBase = 7 << 28;
     struct WmSlot : GiSlot { bool none = false; uint8_t all = 0; std::vector<uint8_t> px; };     // (px: kWmSide^2 of 0 land, 1 sea, 3 river; empty: all of them `all`; none: the server has no such tile)
     struct WmTile { int id = -1, wait = -1; bool ok = false, none = false; uint8_t all = 0; std::vector<uint8_t> px; };
-    WmSlot wmSlots[2][kTsTiles * kTsTiles];
+    WmSlot wmSlots[4][kTsTiles * kTsTiles];
     std::deque<WmTile> wmOut;            // (under tsMutex)
     int wmLoading = 0, wmLoaded = 0, wmFailed = 0, wmMissing = 0, wmFixed = 0;
     bool wmWas_ = true;

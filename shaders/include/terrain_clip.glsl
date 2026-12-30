@@ -62,7 +62,7 @@ layout(std140, set = TD_CLIP_SET, binding = TD_CLIP_UBO_BINDING) uniform TdClip 
     ivec4 stWin[5];               // the streets (ground_streets.glsl): zw = the light's tiles that have arrived, windows giWin[2 j]'s;
                                   // [4]: xy = the near window's first tile in giWin[0]'s, z = its tiles (4 x 4)
     vec4  stPar;                  // x = streets on, y = their lamps in rows (SatelliteSim::cityRoadLamps)
-    ivec4 tsMk[4];                // per zoom 13 .. 10: zw = its tiles that have the sea's real shore (terrain_stream.glsl)
+    ivec4 tsMk[7];                // per zoom: zw = its tiles that have the sea's real shore (terrain_stream.glsl)
 #endif
 };
 
