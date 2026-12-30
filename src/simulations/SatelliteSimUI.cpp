@@ -747,7 +747,7 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     // ... and the scene renders an exposure waits for (SatelliteSimPhotoSceneHook.cpp). After the window's tick: an
     // exposure's start turns the viewfinder on, the window may turn it off again, and the render's hold reads it.
     if (ctx_) photoScenePoll(*ctx_);
-    // clouds_v2.storm_unified / storm_model / storm_flank_folds are a specialization constant of the cloud pipelines: rebuild them when it changes.
+    // clouds_v2.storm_unified / storm_model / storm_flank_folds / storm_ice are a specialization constant of the cloud pipelines: rebuild them when it changes.
     if (ctx_ && cv2ResolvePipeline && cloudSpecWanted() != cv2StormSpecBuilt)
     {
         std::string st;
@@ -7933,6 +7933,7 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldSkyLightDepth), &cv2SkyLightDepth, 0.0f, 1.0f, 0.05f, "%.2f", 637},
         {tx(Txt::SldSunFarShadow), &cv2SunFarShadow, 0.0f, 1.0f, 1.0f, "%.0f", 638},
         {tx(Txt::SldStormFlankFolds), &cv2StormFlankFolds, 0.0f, 1.0f, 1.0f, "%.0f", 636},
+        {tx(Txt::SldStormIce), &cv2StormIce, 0.0f, 1.0f, 1.0f, "%.0f", 646},
         {tx(Txt::SldMultiScatterSideEscape), &cv2MsSideEscape, 0.0f, 0.4f, 0.01f, "%.2f", 474},
         {tx(Txt::SldSkyModel0Single1Multi), &cv2SkyMs, 0.0f, 1.0f, 1.0f, "%.0f", 352},
         {tx(Txt::SldGroundLightUnderCloud01), &cv2GroundOvercast, 0.0f, 1.0f, 1.0f, "%.0f", 353},
@@ -11153,6 +11154,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2SkyGroundAlbedo = settingClamp(c.value("sky_ground_albedo", cv2SkyGroundAlbedo), 0.0f, 1.0f);
         cv2SkyLightHue     = settingClamp(c.value("sky_light_hue", cv2SkyLightHue), 0.0f, 1.0f);
         cv2StormFlankFolds = settingClamp(c.value("storm_flank_folds", cv2StormFlankFolds), 0.0f, 1.0f);
+        cv2StormIce = settingClamp(c.value("storm_ice", cv2StormIce), 0.0f, 1.0f);
         cv2SkyLightThrough = settingClamp(c.value("sky_light_through", cv2SkyLightThrough), 0.0f, 1.0f);
         cv2SunFarShadow = settingClamp(c.value("low_sun_shadow", cv2SunFarShadow), 0.0f, 1.0f);
         cv2SkyLightDepth = settingClamp(c.value("sky_light_depth", cv2SkyLightDepth), 0.0f, 1.0f);
@@ -12113,6 +12115,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"sky_light_depth", cv2SkyLightDepth},
         {"low_sun_shadow", cv2SunFarShadow},
         {"storm_flank_folds", cv2StormFlankFolds},
+        {"storm_ice", cv2StormIce},
         {"ms_side_escape", cv2MsSideEscape},
         {"sky_multiple_scattering", cv2SkyMs},
         {"ground_overcast", cv2GroundOvercast},

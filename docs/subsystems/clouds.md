@@ -1808,6 +1808,13 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     of the clipmap's light mean, 80 m up, 6.2 / 5.7 / 7.2 / 10.3, +0.05..+0.3 ms, but a sunlit top greys (a 320 m cell holds the
     cloud's own top); six reads of the coarse field 5.9 / 3.9 / 4.8 / 14.5 and right in every view, +1.5..+2.8 ms. So the field reads
     belong in a bake with knots along the ray.
+    **The same view gives the same shadow (2026-12-29, c14, issue_20261228_181758).** The rays' lattice coordinate is integrated from the
+    eye's motion, and it used to start at the last value: the rays stood at another fraction of a cell in every run and after every trip.
+    Under a grazing Sun the orange patches came and went with it: shot 1 from 6 anchors differed in 1.0-6.1 % of the pixels (red less blue by
+    > 12 levels), two captures at one anchor in 0.03 %. A level that starts over now stands on an absolute lattice (the Earth's
+    centre at a node, `SatelliteSimCloudsV2.cpp`, diagnostic key `clouds_v2.grid_snap`): 0.0-0.6 %. And a slot's mean is a true mean
+    until its floor, 1, 1/2, 1/3 ... 1/32 (5 bits of count where the unused third stamp field was): it went from 1/3 to 1/32 at once and
+    held on to its first three jittered bakes for hundreds of frames, so refills differed.
   - **The volume at night holds the night key (2026-11-23, nightvol; `clouds_v2.night_volume`, default 1).** With the Sun
     below -5.7 deg at the eye the volume was off. It is now baked along the NIGHT key: the brighter of the Moon and the
     2037 supernova, each by its light x its horizon gate as `nightKeyLightENU` picks its own direction (the same rule since 2026-12-11), never a merged direction
@@ -2183,12 +2190,18 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   guess).** g(tau) above hangs on the ray's whole depth, and the march stops at 1 % transmittance (tau 4.6). One look 1.25 km ahead
   came to a third to a half of the depth traced on through the field, so a broad band inside every outline of an opaque cloud passed
   on 3-5 x the light it should: a pale grey rim, lighter than the body AND than the sky. The rest of the ray is now read in five
-  steps of 250 m x 2^i (7.75 km, stopping at tau 30), each one cell of the clipmap's light mean picked by chance with its trilinear
-  weight (so the history averages to the interpolation; the pick also dithers the level borders), and where the clipmap holds none
+  steps of 250 m x 2^i (7.75 km, stopping at tau 30), each one cell of the clipmap's light mean picked by chance with its quadratic
+  B-spline weight (so the history averages to the interpolation; the pick also dithers the level borders), and where the clipmap holds none
   (past ~25 km, or while it fills) one read of the coarse field. A change of the field's extinction reaches it by itself, storms too.
   Error of g against the traced depth (mean / rms): shot 4 +0.111 / 0.177 -> -0.004 / 0.066, shot 1 +0.190 / 0.250 -> -0.005 / 0.083,
   facing the sunset +0.155 / 0.245 -> -0.027 / 0.120. What stays along an edge against blue sky is a line one to a few pixels wide
   at tau 1-15: the sky behind, really passed on; it is gone by tau 25-35.
+  *The read's three random numbers must be independent.* Until the same evening they were one jitter plus constants. One of them also
+  places the read along the ray, so it moved in step with the cell picks: where a step crosses about one 100 m cell the dither cancelled,
+  every visit read the same cell, and the light passed on jumped at the cell walls (straight, soft-edged panels inside the body of shot 1,
+  parallel walls in a picture of the depth; gone with field reads instead of clipmap reads, and with the setting at 0). Now each advances by
+  its own R3 constant a visit, and the pick covers 27 cells (two uniform numbers an axis) instead of 8, which takes the crease of the
+  trilinear weights at every wall. Coarser cells for the farther steps were as smooth but passed on more light at shot 4's rims.
   **The high ice is in what lies behind** (2026-12-29, `cv2SkyBehind`; same setting, no control of its own). The table of the sky by
   direction is a CLEAR sky; at a low Sun lit cirrus warms it a lot, so the thin edges stood in a sky too blue: a light-blue band
   round a grey body. The high layer's mean at that place and time (`cv2HighRegime`: its regime, tau ~0.05 x 1 / slant 0.75-1)
@@ -4690,12 +4703,16 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   - Tops: `hVar` takes the cell's strength and the ~4 km cluster noise.
   - Relief: raise only (the base height is the cloud's lowest point, as the clipmap's base band assumes), carried as a NEGATIVE
     `baseAmp`: 130 m on a fresh cumulus, 300 m on a deck, 450 m under rain, none on weak cells and none on a cloud's thin
-    rim (e < 0.35), else the outline moves inward: cover -9 % on a broken deck, -10 to -20 % in fair-weather fields, x 0.15-1.35 by region
+    rim (none at e < 0.1, full at 0.5), else the outline moves inward: cover -9 % on a broken deck, -10 to -20 % in fair-weather
+    fields (ramp 0-0.35: still -4 to -8 % on a coast; 0.1-0.5: within 2 %), x 0.15-1.35 by region
     (`rV`, ~4-16 km), at most 0.35 of the cloud's depth: x 1.5 at the noise's crests, 0.5 went through closed decks. Both noises are normalised to their standard deviation (Perlin 0.06: the
     first version's nominal 170 m were 40). A deck takes the Perlin waves only: the Worley lumps hung as round pouches (mammatus).
   - Patchy water (last step of `cv2FieldLow`, `f.sigma *= exp(..)`): lognormal over 200-800 m, spread 0.8 x relief / 250 m, mean
     kept, gone by a 1 km footprint. In f.sigma, so the march, the light march, the clipmap and the shadow volumes all have it. Storms
     have none: their `baseAmp` is positive.
+  - ONE CAPTURE OF A GRAZING-SUN UNDERSIDE PROVES NOTHING ABOUT ORANGE PATCHES: with the same shaders, simulation time and settings
+    a patch of direct sunlight stood on the deck in some captures and not in others (issue_20261228_181758 shot 1; today's build 2 of
+    5, faint in a third). Cause not found. Repeat a capture several times before blaming a term or `light_len_m`.
 - **The blue-noise tile drawn over half-shadowed cloud, and shadows only near the eye (2026-10-12, user issues
   20261012_202341 / _195811; Sun 0.1-0.9 deg, light footprint 0, accumulation 0, history weight 0.02):**
     - **Clear sky returns to exactly clear (2026-12-19, issue_20261219_194209 "Odd temporal artifact on the sun grazing
