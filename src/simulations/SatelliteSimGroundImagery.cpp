@@ -13,7 +13,7 @@
 // ~40 km of land (tools/imagery_tone.py). Its brightness is taken whole; its tint whole at zoom 6 (where the day map takes
 // over) and half from zoom 11 on: the day map's deserts are pinker than any desert.
 //
-// The mosaic has no picture, only white, in one place: a strip about 180 E/W through Chukotka and Wrangel Island, and a column of 1.9 km in
+// The mosaic has no picture, only white, in two places: a strip about 180 E/W through Chukotka, Wrangel Island and Fiji, and a column of 1.9 km in
 // pieces at 177.21 E (issue_20261230_134324). giFillHole gives both a colour before the tile's mips are made. By place, not by whiteness: ice
 // caps are as white and as flat, and a hole known by its outline is filled alike at every zoom, with no pale rim where it was averaged.
 #include "SatelliteSim.h"
@@ -170,6 +170,9 @@ double ease(double a, double b, double x)
 // The sides are straight lines on the ground, fitted to zoom 9 (within 0.02 degrees); the ~5 km beside them are the blend.
 double giNoPicture(double lat, double d, double px)
 {
+    if (lat < 0.0)  // Fiji: Taveuni and the islands round it
+        return (1.0 - ease(0.0, 0.04, std::max(-0.104 - 0.0107 * (lat + 15.65) - d, d - 0.201 - 0.0122 * (lat + 15.65)) - 0.005 - 1.5 * px)) *
+               ease(-19.35, -19.3, lat) * (1.0 - ease(-15.75, -15.7, lat));
     const double x = lat - 67.0;
     const bool wrangel = lat > 70.2;
     const double w = wrangel ? -1.42 : (0.00465 * x + 0.10402) * x - 0.48219;
@@ -180,12 +183,13 @@ double giNoPicture(double lat, double d, double px)
 // Tile (z, x, y) as it came (sRGB), before its tone. False: nothing in it can be used, the coarser zoom stands there.
 bool giFillHole(int z, int x, int y, uint8_t *px)
 {
-    static std::vector<uint8_t> fill[5];    // the strip's pictures and their mips (the decoder's thread only; 64 MB, freed after 200 tiles elsewhere)
+    static std::vector<uint8_t> fill[5];    // the strip's pictures and their mips (the decoder's thread only; 82 MB, freed after 200 tiles elsewhere)
     static int idle = 0;
     const double n = std::exp2((double)z), deg = 360.0 / (n * kTile);
     const double d0 = (double)(2 * x >= (1 << z) ? x - (1 << z) : x) * deg * kTile;     // the tile's west side
     const auto latAt = [&](double py) { return glm::degrees(std::atan(std::sinh(glm::pi<double>() * (1.0 - 2.0 * ((double)y + py / kTile) / n)))); };
-    if (d0 > 1.4 || d0 + deg * kTile < -2.9 || latAt(0.0) < 63.8 || latAt(kTile) > 72.0)
+    const bool fiji = d0 < 0.4 && d0 + deg * kTile > -0.3 && latAt(0.0) > -19.4 && latAt(kTile) < -15.6;
+    if (!fiji && (d0 > 1.4 || d0 + deg * kTile < -2.9 || latAt(0.0) < 63.8 || latAt(kTile) > 72.0))
     {
         if (!fill[0].empty() && ++idle > 200)
             for (std::vector<uint8_t> &f : fill)
@@ -195,7 +199,7 @@ bool giFillHole(int z, int x, int y, uint8_t *px)
     idle = 0;
     // The column: 1/32 of a tile of zoom 9 from its west side. The ground east of it stands in.
     const int wide = z >= 5 ? 1 << (z - 5) : 0, west = (int)std::lround((-2.8125 - d0) / deg);
-    if (wide > 1 && west > -wide && west < kTile && latAt(kTile) < 69.7)
+    if (wide > 1 && west > -wide && west < kTile && !fiji && latAt(kTile) < 69.7)
     {
         std::vector<uint8_t> gone((size_t)kTile, 0);
         const int mid = std::clamp(west + wide / 2, 0, kTile - 1);
@@ -215,18 +219,18 @@ bool giFillHole(int z, int x, int y, uint8_t *px)
             for (int c = std::max(west - 1, 0); gone[r] && c < std::min(west + wide + 1, kTile); ++c)
                 std::memcpy(px + ((size_t)r * kTile + c) * 3, px + ((size_t)r * kTile + std::min(c + wide + 2, kTile - 1)) * 3, 3);
     }
-    // The strip: assets/textures/imagery_fill.jpg, Landsat pictures in the colours of the mosaic (sRGB), zoom 10's own pixels in two pieces
-    // one above the other (== tools/imagery_tone.py FILL): Chukotka, Wrangel Island. A coarser zoom reads the same pixels averaged.
+    // The strip: assets/textures/imagery_fill.jpg, Landsat pictures in the colours of the mosaic (sRGB), zoom 10's own pixels in three pieces
+    // one above the other (== tools/imagery_tone.py FILL): Chukotka, Wrangel Island, Fiji. A coarser zoom reads the same pixels averaged.
     struct Piece { int col, row, rows, at; };
-    static constexpr int kW = 1504, kH = 8576 + 2160;
-    static constexpr Piece kPiece[2] = {{-656, 60416, 8576, 0}, {-1168, 54976, 2160, 8576}};
+    static constexpr int kW = 1504, kH = 8576 + 2160 + 2816;
+    static constexpr Piece kPiece[3] = {{-656, 60416, 8576, 0}, {-1168, 54976, 2160, 8576}, {-656, 142592, 2816, 10736}};
     static bool missing = false;
     const int level = std::clamp(10 - z, 0, 4);
     const double scale = std::exp2((double)(10 - z - level));   // a pixel of the tile in pixels of the level
     for (int r = 0; r < kTile && !missing; ++r)
     {
         const double lat = latAt(r + 0.5);
-        const Piece &pc = kPiece[lat > 70.2];
+        const Piece &pc = kPiece[lat < 0.0 ? 2 : lat > 70.2 ? 1 : 0];
         const int W = kW >> level, H = pc.rows >> level;
         const float Y = std::clamp((float)(((double)y * kTile + r + 0.5) * scale - (pc.row >> level) - 0.5), 0.0f, (float)(H - 1));
         const int y0 = std::min((int)Y, H - 2);

@@ -9,14 +9,14 @@ ratio of the two, each averaged over ~40 km of LAND (wider where there is little
 1024 x 512, latitude / longitude. The pictures' zoom 5 (1024 tiles, 8 MB) is fetched into the cache dir once. The result is
 derived from EOxCloudless (EOX IT Services GmbH, contains modified Copernicus Sentinel data 2016), CC BY 4.0.
 
-And assets/textures/imagery_fill.jpg, for the one place where the mosaic has no picture and is white: Chukotka and Wrangel
-Island about 180 E/W (no_picture below == SatelliteSimGroundImagery.cpp giNoPicture). Real pictures from another mosaic, NASA's
+And assets/textures/imagery_fill.jpg, for the places where the mosaic has no picture and is white: Chukotka, Wrangel
+Island and Fiji about 180 E/W (no_picture below == SatelliteSimGroundImagery.cpp giNoPicture). Real pictures from another mosaic, NASA's
 Global WELD (Landsat 7, 30 m, annual, V031, doi 10.5067/MEaSUREs/GWELD/GWELDYR.031; the years from December 1999 and 2000),
-from GIBS at zoom 10 (60 m a pixel, 320 tiles, 8.5 MB), matched to the toned pictures beside the strip: one power a channel for
+from GIBS at zoom 10 (60 m a pixel, 146 in Fiji), matched to the toned pictures beside the strip: one power a channel for
 the contrast, and their brightness and tint over ~10 km, carried across the strip in a straight line. Where neither year has a
 picture: that colour times the day map's contrast. Written without the tone, as the mosaic would have it. The sea is a flat
-land colour (the app draws its own sea, and its shore is finer than this one). Layout: two pieces of zoom 10 under each other,
-FILL below. The tone leaves the strip out.
+land colour (the app draws its own sea, and its shore is finer than this one). Layout: three pieces of zoom 10 under each other,
+FILL and FIJI below. The tone leaves the strip out.
 """
 import sys
 import urllib.request
@@ -167,7 +167,7 @@ fill = base * np.stack([map_coordinates(det[..., c], at, order=3) for c in range
 soft = fill
 
 # Landsat over it. FILL: first column, first row, rows of zoom 10's pixels, column 0 at 180 (== giFillHole).
-FW, FILL = 1504, ((-656, 60416, 8576), (-1168, 54976, 2160))
+FW, FILL, FIJI = 1504, ((-656, 60416, 8576), (-1168, 54976, 2160)), (-656, 142592, 2816)
 WELD = ('https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/Landsat_WELD_CorrectedReflectance_TrueColor_Global_Annual/default/'
         '{t}/GoogleMapsCompatible_Level12/10/{y}/{x}.jpeg')
 DEG = 360 / 1024 / 256
@@ -304,4 +304,30 @@ for x0, y0, rows in FILL:
     for c in range(3):
         out[..., c][rim] = (gaussian_filter(out[..., c] * land, 10)[rim] / ws[rim] + 0.5).astype(np.uint8)
     parts.append(out)
+# Fiji (Taveuni, Rabi, the end of Vanua Levu): the darker of the two years, which is the one without a cloud; the pictures' own colours at once,
+# by one power and one gain a channel from the land 0.13 .. 0.6 degrees beside the gap.
+x0, y0, rows = FIJI
+grid = [(tx, ty) for ty in range(y0 // 256, (y0 + rows) // 256) for tx in range(-3, 4)]
+join = lambda get: np.concatenate([np.concatenate([get(tx, ty) for tx in range(-3, 4)], 1) for ty in range(y0 // 256, (y0 + rows) // 256)], 0)
+with ThreadPoolExecutor(4) as ex:
+    eox = dict(zip(grid, ex.map(lambda p: fetch(cache, p, 10), grid)))
+m, e = np.minimum(join(lambda tx, ty: weld(1999, tx, ty)), join(lambda tx, ty: weld(2000, tx, ty))), join(lambda tx, ty: eox[(tx, ty)])
+fd = (np.arange(-768, 1024) + 0.5) * DEG
+isle = lambda q: (q[..., 1].astype(int) > q[..., 2].astype(int) + 8) & (q.max(2) < 160)
+land = binary_opening(isle(m), np.ones((3, 3)))
+k = land & isle(e) & ((fd < -0.13) & (fd > -0.6) | (fd > 0.23) & (fd < 0.6))[None]
+al, ae = np.log(np.maximum(lin[m], 2e-3)), np.log(np.maximum(lin[e], 2e-3))
+pw = np.clip(ae[k].std(0) / al[k].std(0), 0.5, 1.5)
+v2 = np.clip(np.exp((al - al[k].mean(0)) * pw + ae[k].mean(0)), 0, 1)
+print('Fiji power', pw.round(3), 'land beside', int(k.sum()), 'colour', np.exp(ae[k].mean(0)).round(3))
+lf = land.astype(np.float32)
+ws = gaussian_filter(lf, 6)
+rim = ~land & (ws > 2e-2)
+for c in range(3):
+    v2[..., c][rim] = gaussian_filter(v2[..., c] * lf, 6)[rim] / ws[rim]
+v2[~land & ~rim] = lin[[24, 42, 76]]      # (the mosaic's own sea)
+v2 = np.where(v2 <= 0.0031308, 12.92 * v2, 1.055 * np.maximum(v2, 1e-9) ** (1 / 2.4) - 0.055) * 255 + 0.5
+out = np.zeros((rows, FW, 3), np.uint8)
+out[:, 400:912] = v2[:, 400 + x0 + 768:912 + x0 + 768].astype(np.uint8)       # (-0.35 .. 0.35 degrees)
+parts.append(out)
 Image.fromarray(np.concatenate(parts)).save(TEX / 'imagery_fill.jpg', quality=88, subsampling=0, optimize=True)

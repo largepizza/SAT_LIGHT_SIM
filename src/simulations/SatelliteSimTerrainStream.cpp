@@ -353,13 +353,14 @@ void SatelliteSim::updateEyeGround(const glm::dvec3 &up)
     tsLastT = nowT, tsLastUp = up, tsLastValid = true;
     if (!terrainStreamActive() || std::abs(obsLatDeg) >= 85.0f || followActive || agl > 8000.0f || tilesAs > 1.0)
         return;
-    for (const int k : {3, agl < 500.0f ? 0 : 2})        // zoom 10, then 13 (15 m a pixel at 37 degrees), or 11 from 500 m up
+    for (const int q : {3, agl < 500.0f ? 0 : 2})        // zoom 10, then 13 (15 m a pixel at 37 degrees), or 11 from 500 m up
     {
+        const int k = tsBroken(q, (int)std::floor(at[q].x)) ? 4 : q;
         const int n = 1 << (kTsZoomMax - k);
         for (int j = (int)std::floor(at[k].y - 0.15); j <= (int)std::floor(at[k].y + 0.15); ++j)
             for (int i = (int)std::floor(at[k].x - 0.15); i <= (int)std::floor(at[k].x + 0.15); ++i)
             {
-                if (j < 0 || j >= n * kTsSouth || tsHeld(k, i, j))
+                if (j < 0 || j >= n * kTsSouth || tsBroken(k, i) || tsHeld(k, i, j))
                     continue;
                 ++tsMissing;
                 const int si = wrap(j, kTsTiles) * kTsTiles + wrap(i, kTsTiles);
@@ -627,7 +628,7 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
             for (int i = 0; i < kTsTiles; ++i)
             {
                 const int x = tsWinX[k] + i, y = tsWinY[k] + j;
-                if (y < 0 || y >= n * kTsSouth)
+                if (y < 0 || y >= n * kTsSouth || tsBroken(k, x))
                     continue;
                 if (const TsSlot *h = on ? tsHeld(k, x, y) : nullptr)
                 {

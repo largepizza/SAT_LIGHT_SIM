@@ -288,7 +288,7 @@ void SatelliteSim::updateShoreMask(bool on, int kMin, double speed, double nowT,
                 for (int q = 0; q < 9; ++q)
                 {
                     const int x = s.x + q % 3 - 1, y = s.y + q / 3 - 1, qx = half == 2 ? x >> 1 : x, qy = half == 2 ? y >> 1 : y;
-                    if (!inside(k, x, y)) continue;
+                    if (!inside(k, x, y) || tsBroken(k, x)) continue;
                     const TsSlot &e = tsSlots[k][wrap(y, kTsTiles) * kTsTiles + wrap(x, kTsTiles)];
                     if (e.ready && e.x == x && e.y == y) key |= 1u << q;
                     else wait = true;
