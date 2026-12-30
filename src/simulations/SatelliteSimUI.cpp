@@ -7932,6 +7932,7 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldSkyLightKeepsHue), &cv2SkyLightHue, 0.0f, 1.0f, 0.05f, "%.2f", 473},
         {tx(Txt::SldSkyLightThroughCloud), &cv2SkyLightThrough, 0.0f, 1.0f, 0.05f, "%.2f", 635},
         {tx(Txt::SldSkyLightDepth), &cv2SkyLightDepth, 0.0f, 1.0f, 0.05f, "%.2f", 637},
+        {tx(Txt::SldSunFarShadow), &cv2SunFarShadow, 0.0f, 1.0f, 1.0f, "%.0f", 638},
         {tx(Txt::SldStormFlankFolds), &cv2StormFlankFolds, 0.0f, 1.0f, 1.0f, "%.0f", 636},
         {tx(Txt::SldStormIce), &cv2StormIce, 0.0f, 1.0f, 1.0f, "%.0f", 646},
         {tx(Txt::SldMultiScatterSideEscape), &cv2MsSideEscape, 0.0f, 0.4f, 0.01f, "%.2f", 474},
@@ -11169,6 +11170,9 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2StormFlankFolds = settingClamp(c.value("storm_flank_folds", cv2StormFlankFolds), 0.0f, 1.0f);
         cv2StormIce = settingClamp(c.value("storm_ice", cv2StormIce), 0.0f, 1.0f);
         cv2SkyLightThrough = settingClamp(c.value("sky_light_through", cv2SkyLightThrough), 0.0f, 1.0f);
+        cv2SunFarShadow = settingClamp(c.value("low_sun_shadow", cv2SunFarShadow), 0.0f, 1.0f);
+        cv2LowSunHaze = settingClamp(c.value("low_sun_haze", cv2LowSunHaze), 0.0f, 1.0f);
+        cv2LowSunIce = settingClamp(c.value("low_sun_ice", cv2LowSunIce), 0.0f, 1.0f);
         cv2SkyLightDepth = settingClamp(c.value("sky_light_depth", cv2SkyLightDepth), 0.0f, 1.0f);
         cv2MsSideEscape    = settingClamp(c.value("ms_side_escape", cv2MsSideEscape), 0.0f, 0.4f);
         cv2SkyMs           = settingClamp(c.value("sky_multiple_scattering", cv2SkyMs), 0.0f, 1.0f);
@@ -12137,6 +12141,9 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"sky_light_hue", cv2SkyLightHue},
         {"sky_light_through", cv2SkyLightThrough},
         {"sky_light_depth", cv2SkyLightDepth},
+        {"low_sun_shadow", cv2SunFarShadow},
+        {"low_sun_haze", cv2LowSunHaze},
+        {"low_sun_ice", cv2LowSunIce},
         {"storm_flank_folds", cv2StormFlankFolds},
         {"storm_ice", cv2StormIce},
         {"ms_side_escape", cv2MsSideEscape},

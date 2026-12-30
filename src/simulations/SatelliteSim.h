@@ -1270,6 +1270,10 @@ struct GpuCloudV2Params
     // unit; the Sun by day, else the brighter of the Moon and the 2041 supernova), w 1 = the volume is on for the NIGHT key
     // (stvH.z stays the Sun's flag: every Sun consumer keeps reading only that).
     glm::vec4 stvKey;
+    // (2026-12-30) The volume at a low Sun (cloud_lightning.glsl cv2StvAlong): xyz the eye on level 0 / 1 / 2's knots along
+    // the ray (mod 192; < 0: knots by height), w the height (m) of the windows' centre over the eye.
+    glm::vec4 stvS;
+    glm::vec4 stvB;                     // xyz those levels' cells in b (m), w 1 = the air takes the whole shadow, + 2 = the ice cloud
 };
 static_assert(offsetof(GpuCloudV2Params, prevObs) == 64, "GpuCloudV2Params layout");
 static_assert(offsetof(GpuCloudV2Params, frame) == 160, "GpuCloudV2Params layout");
@@ -1307,7 +1311,7 @@ static_assert(offsetof(GpuCloudV2Params, amb) == 1760, "sat_sky.frag SKY_REFL: C
 static_assert(offsetof(GpuCloudV2Params, beam) == 688, "sat_sky.frag SKY_REFL: CloudsV2Refl's layout(offset = 688) of beam");
 static_assert(offsetof(GpuCloudV2Params, gnd) == 288 + 48 * kCloudV2Types + 1264, "GpuCloudV2Params layout");
 static_assert(offsetof(GpuCloudV2Params, micro) == 288 + 48 * kCloudV2Types + 1280, "GpuCloudV2Params layout");
-static_assert(sizeof(GpuCloudV2Params) == 288 + 48 * kCloudV2Types + 1888, "GpuCloudV2Params layout");   // +16: stvKey; +16: cloudflip; +16: storms2; +16: hurrlook; +16: hurrperf; +32: storms (stormsA, stormsB); +64: flowmaps (flowP, flowA, flowB, flowC); +16: grain; +16: optics; +16: hurricane; +16: pucks; +32: wind0, wind1; +32: cellA, cellB; +32: cirrus-hurr (ciHu, ciHu2); +32: storm3 (storm3a, storm3b); +64: vertical (vert, vert2, oro0, oro1); +80: shapeB
+static_assert(sizeof(GpuCloudV2Params) == 288 + 48 * kCloudV2Types + 1920, "GpuCloudV2Params layout");   // +32: stvS, stvB; +16: stvKey; +16: cloudflip; +16: storms2; +16: hurrlook; +16: hurrperf; +32: storms (stormsA, stormsB); +64: flowmaps (flowP, flowA, flowB, flowC); +16: grain; +16: optics; +16: hurricane; +16: pucks; +32: wind0, wind1; +32: cellA, cellB; +32: cirrus-hurr (ciHu, ciHu2); +32: storm3 (storm3a, storm3b); +64: vertical (vert, vert2, oro0, oro1); +80: shapeB
 static_assert(offsetof(GpuCloudV2Params, cu3) == 288 + 48 * kCloudV2Types + 1312, "GpuCloudV2Params layout");
 
 // ── Reflect-Orbital beam->cloud light sources (host-visible) ─────────────────────────────────
@@ -7651,6 +7655,7 @@ private:
     float cv2StormFlankFolds = 0.0f;      // 0 / 1: a storm's shaded side keeps its folds: more light, less of it between the lobes (up to +0.5 ms with a storm near)
     float cv2StormIce = 1.0f;             // 0 / 1: a recorded storm's old ice is a sheet that thins toward rim and underside, in fibres; its towers' lumps vary (0 = 2026-12-29's morning)
     float cv2SkyLightThrough = 1.0f;      // 0..1: thin cloud passes on the sky behind it (cv2SkyThru); 0 = the ambient alone at every edge, as before 2026-12-29
+    float cv2SunFarShadow = 1.0f;         // 0 / 1: clouds toward a low Sun cast their whole shadow (cloud_lightning.glsl cv2StvAlong); 0 = none over the 2-140 km in front of a point
     float cv2SkyLightDepth = 1.0f;        // 0..1: that light through the cloud's own depth, read ahead of the ray; 0 = through a guessed depth (kSkyDepthN)
     float cv2MsSideEscape = 0.33f;        // the diffuse field's side escape, e^(-k t) (0.11: fitted to lobed clouds lit from the side; 0.05 = the 2026-10-26 fit, the A/B) (was 0.31, 2026-11-15 bake)
     float cv2SkyMs = 1.0f;                // the SKY PASS's multiple scattering (sat_sky.frag, sky_ap.comp; 0 = single + the shadowed-air term)
@@ -7874,9 +7879,14 @@ private:
     float cv2AnvilPuff = 0.47f;          // "Anvil puffiness" (2026-10-22): relief kept on the heads, x(1 + 1.5 it) head lobes, softer edge; 0 = before (was 0.45, 2026-11-10 bake) (was 0.36, 2026-11-25 bake)
     // S3 (2026-10-22): the Sun transmittance volume (cloud_lightning.glsl cv2Stv), the clouds' one Sun shadow. It replaced the
     // fine grid, the shaft rings, the cascade and the layer map (deleted 2026-10-22).
-    double cv2StvLatA[4] = {}, cv2StvLatB[4] = {};   // the eye on each level's lattice (cells)
+    double cv2StvLatA[4] = {}, cv2StvLatB[4] = {}, cv2StvLatS[4] = {};   // the eye on each level's lattice (cells), S its knots along the ray
     int    cv2StvFrames[4] = {};
     float  cv2StvCellUsed[4] = {};
+    bool   cv2StvAlong[4] = {};            // the level's knots lie along the ray (a low Sun, cloud_lightning.glsl cv2StvAlong), not by height
+    static constexpr float cv2StvAlongB[3] = {125.0f, 250.0f, 500.0f};   // those levels' cells in b, nearly the vertical (m)
+    static constexpr float cv2StvAlongKnot = 4.0f;                      // ... and their knots' distance along the ray, in the level's cells
+    float  cv2LowSunHaze = 0.0f, cv2LowSunIce = 1.0f;    // 0 / 1 (clouds_v2.low_sun_haze / low_sun_ice, no UI): the sunlit air / the ice cloud take that whole shadow too
+    int    cv2StvHop = 0, cv2StvSinceHop = 1 << 20;   // frames left of level 2's whole bake after a hop; frames since the last one
     double cv2StvHUsed = 0.0;
     bool   cv2StvOnNow = false;
     double cv2StvPrevJumpS = 0.0;                  // last frame's clock step that the time scale did not run (s): a jump is > 4x it

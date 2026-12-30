@@ -2064,9 +2064,6 @@ void main()
                 // cloud in a ridge's shadow at a low Sun was lit as if the mountains were not there. Below 20 deg of Sun only (a
                 // higher Sun clears the ridges for cloud; ungated the lookup cost +0.6 ms at noon over the Alps).
                 if (sunUp < 0.34) keyCol *= cv2TerrSunT(rel);
-                // Cirrus in its own shadow at a low Sun (cv2HighSelfSun; cloud.airLook.y, "Cirrus self-shadow").
-                if (cloud.airLook.y > 0.0 && f.thin > 0.5 && sunUp < 0.3)
-                    keyCol *= cv2HighSelfSun(p.dirE, enuToEcef * sunDir, sunUp, (f.topH - p.h) / max(1.0 - f.hf, 0.1), f.topH, cloud.airLook.y);
 #ifdef CV2_SUN_REF
                 // REFERENCE (S3 validation, compiled by hand with -DCV2_SUN_REF): the Sun's transmittance beyond where the
                 // light march ends, marched through the field to the shell's top in fine growing steps (100 m + 1% of
@@ -2096,6 +2093,7 @@ void main()
             // The volume holds the Sun's light by day and, with the Sun down at the eye, the night key's (2026-11-23,
             // nightvol; cv2.stvKey.w): its shadow applies to whichever key light this sample took, if the volume holds it.
             bool keyVol = (moonIsKey ? cv2.stvKey.w : cv2.stvH.z) > 0.5;
+            float iceOwn = 1.0;
 #ifndef CV2_SUN_REF
             // The Sun's shadow beyond the light march (S3, 2026-10-22): the Sun transmittance volume (cv2Stv, baked by
             // cloud_v2_lightning.comp), read where this sample's light march ENDS (~2 x cv2.light.x sunward) and half a
@@ -2106,7 +2104,10 @@ void main()
                 float hT = (f.thin > 0.5) ? (f.topH - p.h) * (1.0 - 0.5 / max(1.0 - f.hf, 0.15)) : 0.0;
                 float lL = ((CV2_FAINT_MODE == 0 && f.sigma * cv2.light.x < CV2_FAINT_OD) || CV2_RAIN_LIT(f, keyVol)) ? 0.0 : 2.0 * cv2.light.x * (1.0 - f.thin);
                 float hS  = p.h + hT + dot(up, keyDir) * lL;
-                float tauS = -log(max(cv2StvT(rel + up * hT + keyDir * lL, hS + 0.5 * (cv2.stvH.y - cv2.stvH.x) / float(kCv2StvK - 1)), 1e-30));
+                // (Without stvB.w bit 2 the ice is read past the ray's falling half: cv2HighSelfSun takes its layer and that half.)
+                vec3  rlS = rel + up * hT + keyDir * lL;
+                if (f.thin > 0.5 && (int(cv2.stvB.w) & 2) == 0) rlS = cv2StvPast(rlS, hS, 0.5 * cv2.stvH.y / float(kCv2StvK - 1));
+                float tauS = -log(max(cv2StvT(rlS, hS + 0.5 * (cv2.stvH.y - cv2.stvH.x) / float(kCv2StvK - 1)), 1e-30));
                 // The share of that shadow that is the sample's OWN cloud (the path to its own top along the Sun) reaches it
                 // DIFFUSED, 1 / (1 + 0.11 tau) as the sky light through cloud above (below), not by Beer's law: deep in a
                 // tower, kilometres under its top, e^-tau left the Sun nothing and the interior took the blue sky light
@@ -2133,8 +2134,14 @@ void main()
                 float fMu = min(mu0 * (2.0 + 3.0 * mu0) * 0.375, 1.0);
                 float eO  = exp(-tOwn);
                 keyCol *= exp(tOwn - tauS) * (eO + (1.0 / (1.0 + 0.11 * tOwn) - eO) * fMu);
+                if ((int(cv2.stvB.w) & 2) != 0) iceOwn = gCv2StvByH;
             }
 #endif
+            // Cirrus in its own shadow at a low Sun (cv2HighSelfSun; cloud.airLook.y, "Cirrus self-shadow"): on the share of its
+            // light (iceOwn) that the Sun volume's levels with knots along the ray do not give. They hold this shadow themselves
+            // (twice was too dark); it stands in for them past their reach and while they fill.
+            if (cloud.airLook.y > 0.0 && f.thin > 0.5 && sunUp < 0.3 && !moonIsKey && iceOwn > 0.004 && dot(keyCol, keyCol) > 0.0)
+                keyCol *= 1.0 - iceOwn * (1.0 - cv2HighSelfSun(p.dirE, enuToEcef * sunDir, sunUp, (f.topH - p.h) / max(1.0 - f.hf, 0.1), f.topH, cloud.airLook.y));
             // The high layer is optically thin ice: a light march through it buys nothing, and it
             // spans the whole sky, so every sample there paid seven field evaluations. Its
             // self-shadow is its own density over a few hundred metres; its sky light is unoccluded.

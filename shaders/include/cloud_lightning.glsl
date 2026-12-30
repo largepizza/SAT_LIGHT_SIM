@@ -53,6 +53,7 @@ const int   kCv2FroxZ = 64;
 // with the clouds and toroidal like the rings; each ray holds the Sun's transmittance BEYOND its point at kCv2StvK
 // HEIGHTS (cv2.stvH.xy, evenly) on its sunward side, so a level covers every point within its reach across the Sun at
 // any distance along it. [((level * N + J mod N) * N + I mod N) * K + k], packed as the rings' values (wrap stamp only).
+// At a LOW Sun levels 0-2 have their knots ALONG the ray instead (2026-12-30, cv2StvAlong).
 const int   kCv2StvL = 4;
 const int   kCv2StvN = 128;
 const int   kCv2StvK = 48;
@@ -330,8 +331,8 @@ float cv2SunGridLen(vec3 s, float shellTop)
 // The volume's values carry a STAMP (from the shaft rings it replaced, 2026-10-13/14): the lattice is toroidal (128 x 128
 // rays), so as the eye moves a slot at the window's trailing edge becomes a cell at its leading edge. The CPU integrates the
 // eye's lattice coordinate modulo 1024 cells (8 wraps of the window) and a value records WHICH wrap of its slot it was baked
-// for (3 bits per axis): a slot that changed hands reads as invalid until it is baked again. A value is a float in [1, 2):
-// 10 bits of transmittance, 6 of stamp and 5 of the slot's bake count (its running mean: 1, 1/2, 1/3 ... down to cv2.stvV.z's
+// for (3 bits per axis, and 2 for a knot along the ray): a slot that changed hands reads as invalid until it is baked again. A
+// value is a float in [1, 2): 10 bits of transmittance, 6 + 2 (bits 21-22) of stamp and 5 of the slot's bake count (its running mean: 1, 1/2, 1/3 ... down to cv2.stvV.z's
 // floor, 1/32 over still clouds). 0 (cleared) reads as invalid.
 uint cv2ShaftStampOf(int ia, int ib)      // absolute cell (mod 1024)
 {
@@ -339,17 +340,48 @@ uint cv2ShaftStampOf(int ia, int ib)      // absolute cell (mod 1024)
 }
 bool cv2ShaftStampOk(uint bits, uint want)
 {
-    return (bits & 0xFFE00000u) == 0x3F800000u && ((bits >> 10u) & 63u) == want;
+    return (bits >> 23u) == 0x7Fu && (((bits >> 10u) & 63u) | ((bits >> 15u) & 192u)) == want;
 }
 float cv2ShaftT(uint bits) { return float(bits & 1023u) * (1.0 / 1023.0); }
 uint  cv2ShaftCount(uint bits) { return (bits >> 16u) & 31u; }   // bakes in the mean less one, stops at 31
 float cv2ShaftPack(float T, uint stamp, uint cnt)
 {
-    return uintBitsToFloat(0x3F800000u | (min(cnt, 31u) << 16u) | (stamp << 10u) | uint(clamp(T, 0.0, 1.0) * 1023.0 + 0.5));
+    return uintBitsToFloat(0x3F800000u | ((stamp & 192u) << 15u) | (min(cnt, 31u) << 16u) | ((stamp & 63u) << 10u) | uint(clamp(T, 0.0, 1.0) * 1023.0 + 0.5));
 }
 #ifdef CV2_SUN_CASC_FN
 // ── The Sun transmittance volume (S3) ──
 vec4 cv2StvLat(int lv) { return (lv == 0) ? cv2.stvL0 : (lv == 1) ? cv2.stvL1 : (lv == 2) ? cv2.stvL2 : cv2.stvL3; }
+// ── A LOW SUN: knots ALONG the ray (2026-12-30, issue_20261229_194728 "Storms do not shade", 20261229_195144, 20261228_181758).
+// Knots by height lie ~340 m apart in height, along a grazing ray 30-140 km, and a point is read half a knot up: the clouds
+// on that stretch cast no shadow (red undersides and a gold sea in the shadow of a storm). And only the sunward side of a ray has
+// knots: with the Sun under the horizon at a point, the ray first goes DOWN from it. So below ~22 / 5.5 / 1.4 deg of Sun
+// (SatelliteSimCloudsV2.cpp, with a hysteresis) levels 0 / 1 / 2 have their knots at even distances along the ray, 4 cells apart (1 / 4
+// / 16 km), kCv2StvK of them about the window's centre, riding with the clouds and toroidal like the rays (slot = knot mod K, its wrap
+// mod 4 in the stamp). A point reads half a knot TOWARD THE SUN (its light march covers that), whatever height the caller gives.
+// Past a level's knots the next level out stands in, as past its rays. Across the Sun b is then nearly the vertical, where the
+// clouds are 17 km deep whatever the level: its cells are cv2.stvB.xyz (m), not 4x a level. Level 0's window sits round the eye or the
+// low clouds (their flat bases need its finest cells), the others' round the middle of the shell.
+// cv2.stvS: xyz the eye on level 0 / 1 / 2's knots (mod 4 K; < 0: that level's knots are by height), w the height (m) of
+// mid-shell over the eye.
+bool  cv2StvAlong(int lv) { return lv < 3 && cv2.stvS[lv] >= 0.0; }
+float cv2StvKnotM(int lv) { return float(int(cv2.stvB.w) >> 2) * cv2StvLat(lv).z; }
+vec2  cv2StvCell(int lv) { float c = cv2StvLat(lv).z; return vec2(c, cv2StvAlong(lv) ? cv2.stvB[lv] : c); }
+float cv2StvMid(int lv)   // the window's centre over the eye (m)
+{
+    float hE = 0.5 * cv2.stvH.y - cv2.stvS.w, w = 48.0 * cv2.stvB.x;
+    return (lv > 0 || w > 0.5 * cv2.stvH.y) ? cv2.stvS.w : clamp(hE, w, cv2.stvH.y - w) - hE;
+}
+// The point on rl's ray where the volume was read before (knots by height): past the ray's lowest point and `lift` m up. What must
+// not take the clouds on that stretch reads the volume there (cv2.stvB.w: 1 = the air takes them, + 2 = the ice cloud).
+vec3 cv2StvPast(vec3 rl, float h, float lift)
+{
+    if (!cv2StvAlong(0)) return rl;
+    vec3  gs = cross(vec3(cv2SunProf[2], cv2SunProf[3], cv2SunProf[4]), vec3(cv2SunProf[5], cv2SunProf[6], cv2SunProf[7]));
+    float r  = R_EARTH + h, mu = (dot(rl.xy, gs.xy) + gs.z * sqrt(max(r * r - dot(rl.xy, rl.xy), 0.0))) / r;
+    return rl + gs * ((sqrt(mu * mu + 2.0 * lift / r) - mu) * r);
+}
+const int kCv2StvKOff = kCv2StvK * 4 * 1024;   // (keeps a knot's number positive; a whole number of its wraps)
+uint  cv2StvKnotStamp(int k) { return (uint(k / kCv2StvK) & 3u) << 6u; }
 // A level's value at a point rl (from the eye, observer ENU) at height h: x the transmittance, y the level's weight there
 // (0 outside its reach, while it fills, or where its slots changed hands since their bake).
 vec2 cv2StvLevelT(vec3 rl, float h, int lv)
@@ -358,27 +390,41 @@ vec2 cv2StvLevelT(vec3 rl, float h, int lv)
     if (la.w <= 0.0) return vec2(1.0, 0.0);
     vec3  ga = vec3(cv2SunProf[2], cv2SunProf[3], cv2SunProf[4]);
     vec3  gb = vec3(cv2SunProf[5], cv2SunProf[6], cv2SunProf[7]);
-    vec2  ce = vec2(dot(rl, ga), dot(rl, gb)) / la.z;
+    bool  al = cv2StvAlong(lv);
+    vec2  cell = cv2StvCell(lv);
+    vec2  ce = vec2(dot(rl, ga), dot(rl, gb)) / cell;
     // The window's centre: the eye, or from above mid-shell the point under it at mid-shell (cv2.stvH.w / stvV.w, m), as
     // the cascade's: centred on the eye in orbit, the clouds below sat hundreds of km off across a low Sun.
-    vec2  cc = ce - vec2(cv2.stvH.w, cv2.stvV.w) / la.z;
+    vec2  cc = ce - vec2(cv2.stvH.w, al ? cv2StvMid(lv) * gb.z : cv2.stvV.w) / cell;
     float w  = (1.0 - smoothstep(48.0, 56.0, max(abs(cc.x), abs(cc.y)))) * la.w;
+    float kk = clamp((h - cv2.stvH.x) / max(cv2.stvH.y - cv2.stvH.x, 1.0) * float(kCv2StvK - 1), 0.0, float(kCv2StvK - 1) - 1e-3);
+    if (al) {
+        vec3  gs = cross(ga, gb);   // toward the Sun
+        float sk = dot(rl, gs) / cv2StvKnotM(lv);
+        w *= 1.0 - smoothstep(18.0, 22.0, abs(sk - cv2StvMid(lv) * gs.z / cv2StvKnotM(lv)));
+        kk = sk + cv2.stvS[lv] + 0.5;
+    }
     if (w <= 0.0) return vec2(1.0, 0.0);
     vec2  gg = ce + la.xy + 4096.0;
-    ivec2 g0 = ivec2(gg);
+    ivec2 g0 = ivec2(floor(gg));
     vec2  gf = gg - vec2(g0);
-    float kk = clamp((h - cv2.stvH.x) / max(cv2.stvH.y - cv2.stvH.x, 1.0) * float(kCv2StvK - 1), 0.0, float(kCv2StvK - 1) - 1e-3);
-    int   k0 = int(kk);
+    int   k0 = int(floor(kk)), k1 = k0 + 1;
     float kf = kk - float(k0);
+    uint  s0 = 0u, s1 = 0u;
+    if (al) {
+        k0 += kCv2StvKOff; k1 += kCv2StvKOff;
+        s0 = cv2StvKnotStamp(k0); s1 = cv2StvKnotStamp(k1);
+        k0 %= kCv2StvK; k1 %= kCv2StvK;
+    }
     float Tb = 0.0, wv = 0.0;
     int   lb = lv * kCv2StvN * kCv2StvN;
     [[dont_unroll]] for (int c = 0; c < 4; ++c) {
         ivec2 sc = ivec2(g0.x + (c & 1), g0.y + (c >> 1));
-        int ri = ((lb + (sc.y & (kCv2StvN - 1)) * kCv2StvN + (sc.x & (kCv2StvN - 1))) * kCv2StvK) + k0;
-        uint b0 = floatBitsToUint(cv2Stv[ri]), b1 = floatBitsToUint(cv2Stv[ri + 1]);
+        int ri = ((lb + (sc.y & (kCv2StvN - 1)) * kCv2StvN + (sc.x & (kCv2StvN - 1))) * kCv2StvK);
+        uint b0 = floatBitsToUint(cv2Stv[ri + k0]), b1 = floatBitsToUint(cv2Stv[ri + k1]);
         uint st = cv2ShaftStampOf(sc.x, sc.y);
         float bw = ((c & 1) != 0 ? gf.x : 1.0 - gf.x) * ((c >> 1) != 0 ? gf.y : 1.0 - gf.y);
-        bw *= (cv2ShaftStampOk(b0, st) && cv2ShaftStampOk(b1, st)) ? 1.0 : 0.0;
+        bw *= (cv2ShaftStampOk(b0, st | s0) && cv2ShaftStampOk(b1, st | s1)) ? 1.0 : 0.0;
         Tb += mix(cv2ShaftT(b0), cv2ShaftT(b1), kf) * bw;
         wv += bw;
     }
@@ -390,15 +436,19 @@ vec2 cv2StvLevelT(vec3 rl, float h, int lv)
 // once the finer levels cover the point (rem < 1e-5: the rest can move T by less than that). Coarsest first it read all
 // four levels (32 reads of the flash buffer) for every lit sample, the thin ice's too: -2 ms of cloud march under an
 // anvil at 12 km, issue 20261023_230322.)
+// gCv2StvByH: the share of that light that came from levels with knots by height, or from none (1 = all of it).
+float gCv2StvByH = 1.0;
 float cv2StvT(vec3 rl, float h)
 {
-    float acc = 0.0, rem = 1.0;
+    float acc = 0.0, rem = 1.0, byH = 0.0;
     [[dont_unroll]] for (int lv = 0; lv < kCv2StvL; ++lv) {
         vec2 s = cv2StvLevelT(rl, h, lv);
         acc += rem * s.x * s.y;
+        byH += cv2StvAlong(lv) ? 0.0 : rem * s.x * s.y;
         rem *= 1.0 - s.y;
         if (rem < 1e-5) break;
     }
+    gCv2StvByH = (byH + rem) / max(acc + rem, 1e-20);
     return acc + rem;
 }
 // The same value, from the finest level out, stopping once the finer levels cover the point (within 1e-3): a point
@@ -406,6 +456,7 @@ float cv2StvT(vec3 rl, float h)
 // path); the cloud march takes cv2StvT (the same order, to 1e-5: the key light's shadow is not god rays).
 float cv2StvTFine(vec3 rl, float h)
 {
+    if ((int(cv2.stvB.w) & 1) == 0) rl = cv2StvPast(rl, h, 0.5 * cv2.stvH.y / float(kCv2StvK - 1));
     float acc = 0.0, rem = 1.0;
     [[dont_unroll]] for (int lv = 0; lv < kCv2StvL; ++lv) {
         vec2 s = cv2StvLevelT(rl, h, lv);
