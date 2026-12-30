@@ -105,6 +105,7 @@ void main()
     const float inv = 1.0 / (kGlitBlur * kGlitBlur), norm = inv / (2.0 * PI);
     float B = 0.0;
     vec3  F = vec3(0.0);
+    float moons = 0.0;
     uint  nB = min(wp.beamCount, kGlitList), nF = min(wp.flareCount, kGlitList);
     [[dont_unroll]] for (uint b = 0u; b < nB; ++b) {
         vec4  q = wp.pts[tail + kGlitList + b].posPsf;
@@ -113,9 +114,13 @@ void main()
     }
     [[dont_unroll]] for (uint i = 0u; i < nF; ++i) {
         vec4  q = wp.pts[tail + i].posPsf;
+        moons += q.w;
         float x = (1.0 - dot(q.xyz, D)) * inv;
         if (x < 10.0) F += wp.pts[tail + i].color.rgb * (q.w * exp(-x));
     }
+    // Past one full Moon together: the eye's display scale of the beams' light (bvSiteScale), so a beam's satellite that is in no
+    // box (beams knocked out, a site too far down the list) lights this sea as its beam would, not 250 times as much.
+    if (moons > 1.0) F *= bvSiteScale(moons * kBvEyeKnee) / bvSiteScale(kBvEyeKnee);   // (kBvEyeKnee: one full Moon, in Suns)
     float all = uintBitsToFloat(wp.beamSum);
     imageStore(outMap, glitOrg(imageSize(outMap), N) + p,
                vec4(all > 0.0 ? B * norm / all : 0.0, min(F * (norm * cloud.moonGain), vec3(60000.0))));

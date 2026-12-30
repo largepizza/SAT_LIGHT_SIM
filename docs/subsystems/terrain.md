@@ -1620,6 +1620,9 @@ waves, each capped by `pointPsf` at the same ~22 px near and far: discs lying on
   below the horizon is within -8 .. +6 % at wave sharpness 1 and 0.1. The scripts are in the QA wave's evidence (`offline/ref.py`, `port.py`).
 - Units: 1 full Moon's irradiance (a flare of mag -12.74) lights the sea as `cloud.moonGain` does the land at full phase. The drawn Moon's own glint is a Phong
   lobe with its own gain, 0.11 / 0.50 / 1.27 of that at 20 / 40 / 60 deg of elevation: not the reference.
+- **Flares past one full Moon together go by the beams' display scale** (`sea_glitter.comp`, `bvSiteScale`, 1 at one Moon). A beam's light is drawn
+  through that scale, on the clouds, the ground and here: 139 mirrors of ~31 full Moons each come out near 1/250 of what `moonGain` gives a flare. A mirror whose
+  beam is in no box (beams knocked out, a beam sweeping over the eye on its way to a site) is a flare in this list, and without it lit the whole sea white.
 - A flare off the frame is not tested against the clouds (as the points).
 
 **The sea's clouds are lit by the beams too** (`cloud_v2_searefl.comp` srBeam): the march's beam term without its near march, the droplet phase and
