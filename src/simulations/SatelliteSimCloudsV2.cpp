@@ -2921,17 +2921,17 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             // below 0.8, where the stretch a point's read skips with knots by height (170 m up the ray) passes the level's own
             // knots (1 / 4 / 16 km). On and off half a degree apart; a level that changes over starts anew and the next one out
             // stands in, so no two change at once.
-            static const double kAlongOn[3] = {0.0872, 0.0384, 0.0140}, kAlongOff[3] = {0.0958, 0.0471, 0.0209};
-            static const double kAlongB[3] = {250.0, 300.0, 500.0};   // == cv2StvCell
+            const double onDeg[3] = {(double)cv2LowSunDeg, 0.44 * cv2LowSunDeg, 0.16 * cv2LowSunDeg};
             const double hMid = 0.5 * hHi - eyeH;
             for (int lv = 0; lv < 4; ++lv)
             {
                 const double cellL = cell1 * std::pow(4.0, lv);
-                const bool along = lv < 3 && cv2SunFarShadow > 0.5f && sinK < (cv2StvAlong[lv] ? kAlongOff[lv] : kAlongOn[lv]);
-                if (along != cv2StvAlong[lv])
+                const bool along = lv < 3 && cv2SunFarShadow > 0.5f && sinK < std::sin(glm::radians(onDeg[lv] + (cv2StvAlong[lv] ? 0.5 : 0.0)));
+                if (along != cv2StvAlong[lv] || (along && cv2StvAlongB[lv] != cv2StvAlongBUsed[lv]))
                     cv2StvFrames[lv] = 0;
                 cv2StvAlong[lv] = along;
-                const double cellB = along ? kAlongB[lv] : cellL, knotL = 4.0 * cellL;
+                if (lv < 3) cv2StvAlongBUsed[lv] = cv2StvAlongB[lv];
+                const double cellB = along ? (double)cv2StvAlongB[lv] : cellL, knotL = 4.0 * cellL;
                 if (cv2StvCellUsed[lv] != (float)cellL || std::abs(hHi - cv2StvHUsed) > 0.01 * hHi)
                     cv2StvFrames[lv] = 0;
                 if (!volOn || !lightValid)
@@ -2967,6 +2967,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             p.stvL0 = lat[0]; p.stvL1 = lat[1]; p.stvL2 = lat[2]; p.stvL3 = lat[3];
             auto latS = [&](int lv) { return cv2StvAlong[lv] ? modP(cv2StvLatS[lv], 192.0) : -1.0f; };
             p.stvS = glm::vec4(latS(0), latS(1), latS(2), (float)hMid);
+            p.stvB = glm::vec4(cv2StvAlongB[0], cv2StvAlongB[1], cv2StvAlongB[2], (cv2LowSunHaze > 0.5f ? 1.0f : 0.0f) + (cv2LowSunIce > 0.5f ? 2.0f : 0.0f));
             // The windows' centre (m across the Sun from the eye): the eye, or from above mid-shell the point under it there.
             const double hC = std::min(eyeH, 0.5 * hHi);
             const float wcA = (float)((hC - eyeH) * glm::dot(up, ga)), wcB = (float)((hC - eyeH) * glm::dot(up, gb));
@@ -2975,7 +2976,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             // z: levels 0-1 baked twice (lightning workgroups 10-17) while they catch up: moving over half a level-0 cell a
             // frame, the 128 frames after, and the first 64 frames of a fill.
             // Phase 5A: skip the 64 extra catch-up workgroups on Low preset to halve lightning/STV cost.
-            const glm::vec2 v0((float)(glm::dot(dEye, ga) / cell1), (float)(glm::dot(dEye, gb) / (cv2StvAlong[0] ? kAlongB[0] : cell1)));
+            const glm::vec2 v0((float)(glm::dot(dEye, ga) / cell1), (float)(glm::dot(dEye, gb) / (cv2StvAlong[0] ? (double)cv2StvAlongB[0] : cell1)));
             const bool allowStvBoost = (graphicsPreset != GraphicsPreset::Low);
             cv2StvBoost = (volOn && allowStvBoost && (glm::length(v0) > 0.5f || cv2StvFrames[0] < 64 || cv2StvFrames[1] < 64))
                               ? 128 : std::max(cv2StvBoost - 1, 0);

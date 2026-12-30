@@ -359,12 +359,27 @@ vec4 cv2StvLat(int lv) { return (lv == 0) ? cv2.stvL0 : (lv == 1) ? cv2.stvL1 : 
 // / 16 km), kCv2StvK of them about the window's centre, riding with the clouds and toroidal like the rays (slot = knot mod K, its wrap
 // mod 4 in the stamp). A point reads half a knot TOWARD THE SUN (its light march covers that), whatever height the caller gives.
 // Past a level's knots the next level out stands in, as past its rays. Across the Sun b is then nearly the vertical, where the
-// clouds are 17 km deep whatever the level: its cells are 250 / 300 / 500 m, not 4x a level.
-// cv2.stvS: xyz the eye on level 0 / 1 / 2's knots (mod 4 K; < 0: that level's knots are by height), w the height (m) of the
-// windows' centre (mid-shell) over the eye.
+// clouds are 17 km deep whatever the level: its cells are cv2.stvB.xyz (m), not 4x a level. Level 0's window sits round the eye or the
+// low clouds (their flat bases need its finest cells), the others' round the middle of the shell.
+// cv2.stvS: xyz the eye on level 0 / 1 / 2's knots (mod 4 K; < 0: that level's knots are by height), w the height (m) of
+// mid-shell over the eye.
 bool  cv2StvAlong(int lv) { return lv < 3 && cv2.stvS[lv] >= 0.0; }
 float cv2StvKnotM(int lv) { return 4.0 * cv2StvLat(lv).z; }
-vec2  cv2StvCell(int lv) { float c = cv2StvLat(lv).z; return vec2(c, !cv2StvAlong(lv) ? c : (lv == 0) ? 250.0 : (lv == 1) ? 300.0 : 500.0); }
+vec2  cv2StvCell(int lv) { float c = cv2StvLat(lv).z; return vec2(c, cv2StvAlong(lv) ? cv2.stvB[lv] : c); }
+float cv2StvMid(int lv)   // the window's centre over the eye (m)
+{
+    float hE = 0.5 * cv2.stvH.y - cv2.stvS.w, w = 48.0 * cv2.stvB.x;
+    return (lv > 0 || w > 0.5 * cv2.stvH.y) ? cv2.stvS.w : clamp(hE, w, cv2.stvH.y - w) - hE;
+}
+// The point on rl's ray where the volume was read before (knots by height): past the ray's lowest point and `lift` m up. What must
+// not take the clouds on that stretch reads the volume there (cv2.stvB.w: 1 = the air takes them, + 2 = the ice cloud).
+vec3 cv2StvPast(vec3 rl, float h, float lift)
+{
+    if (!cv2StvAlong(0)) return rl;
+    vec3  gs = cross(vec3(cv2SunProf[2], cv2SunProf[3], cv2SunProf[4]), vec3(cv2SunProf[5], cv2SunProf[6], cv2SunProf[7]));
+    float r  = R_EARTH + h, mu = (dot(rl.xy, gs.xy) + gs.z * sqrt(max(r * r - dot(rl.xy, rl.xy), 0.0))) / r;
+    return rl + gs * ((sqrt(mu * mu + 2.0 * lift / r) - mu) * r);
+}
 const int kCv2StvKOff = kCv2StvK * 4 * 1024;   // (keeps a knot's number positive; a whole number of its wraps)
 uint  cv2StvKnotStamp(int k) { return (uint(k / kCv2StvK) & 3u) << 6u; }
 // A level's value at a point rl (from the eye, observer ENU) at height h: x the transmittance, y the level's weight there
@@ -380,13 +395,13 @@ vec2 cv2StvLevelT(vec3 rl, float h, int lv)
     vec2  ce = vec2(dot(rl, ga), dot(rl, gb)) / cell;
     // The window's centre: the eye, or from above mid-shell the point under it at mid-shell (cv2.stvH.w / stvV.w, m), as
     // the cascade's: centred on the eye in orbit, the clouds below sat hundreds of km off across a low Sun.
-    vec2  cc = ce - vec2(cv2.stvH.w, al ? cv2.stvS.w * gb.z : cv2.stvV.w) / cell;
+    vec2  cc = ce - vec2(cv2.stvH.w, al ? cv2StvMid(lv) * gb.z : cv2.stvV.w) / cell;
     float w  = (1.0 - smoothstep(48.0, 56.0, max(abs(cc.x), abs(cc.y)))) * la.w;
     float kk = clamp((h - cv2.stvH.x) / max(cv2.stvH.y - cv2.stvH.x, 1.0) * float(kCv2StvK - 1), 0.0, float(kCv2StvK - 1) - 1e-3);
     if (al) {
         vec3  gs = cross(ga, gb);   // toward the Sun
         float sk = dot(rl, gs) / cv2StvKnotM(lv);
-        w *= 1.0 - smoothstep(18.0, 22.0, abs(sk - cv2.stvS.w * gs.z / cv2StvKnotM(lv)));
+        w *= 1.0 - smoothstep(18.0, 22.0, abs(sk - cv2StvMid(lv) * gs.z / cv2StvKnotM(lv)));
         kk = sk + cv2.stvS[lv] + 0.5;
     }
     if (w <= 0.0) return vec2(1.0, 0.0);
@@ -437,6 +452,7 @@ float cv2StvT(vec3 rl, float h)
 // path); the cloud march takes cv2StvT (the same order, to 1e-5: the key light's shadow is not god rays).
 float cv2StvTFine(vec3 rl, float h)
 {
+    if ((int(cv2.stvB.w) & 1) == 0) rl = cv2StvPast(rl, h, 0.5 * cv2.stvH.y / float(kCv2StvK - 1));
     float acc = 0.0, rem = 1.0;
     [[dont_unroll]] for (int lv = 0; lv < kCv2StvL; ++lv) {
         vec2 s = cv2StvLevelT(rl, h, lv);

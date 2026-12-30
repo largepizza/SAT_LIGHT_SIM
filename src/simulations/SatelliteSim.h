@@ -1273,6 +1273,7 @@ struct GpuCloudV2Params
     // (2026-12-30) The volume at a low Sun (cloud_lightning.glsl cv2StvAlong): xyz the eye on level 0 / 1 / 2's knots along
     // the ray (mod 192; < 0: knots by height), w the height (m) of the windows' centre over the eye.
     glm::vec4 stvS;
+    glm::vec4 stvB;                     // xyz those levels' cells in b (m), w 1 = the air takes the whole shadow, + 2 = the ice cloud
 };
 static_assert(offsetof(GpuCloudV2Params, prevObs) == 64, "GpuCloudV2Params layout");
 static_assert(offsetof(GpuCloudV2Params, frame) == 160, "GpuCloudV2Params layout");
@@ -1310,7 +1311,7 @@ static_assert(offsetof(GpuCloudV2Params, amb) == 1760, "sat_sky.frag SKY_REFL: C
 static_assert(offsetof(GpuCloudV2Params, beam) == 688, "sat_sky.frag SKY_REFL: CloudsV2Refl's layout(offset = 688) of beam");
 static_assert(offsetof(GpuCloudV2Params, gnd) == 288 + 48 * kCloudV2Types + 1264, "GpuCloudV2Params layout");
 static_assert(offsetof(GpuCloudV2Params, micro) == 288 + 48 * kCloudV2Types + 1280, "GpuCloudV2Params layout");
-static_assert(sizeof(GpuCloudV2Params) == 288 + 48 * kCloudV2Types + 1904, "GpuCloudV2Params layout");   // +16: stvS; +16: stvKey; +16: cloudflip; +16: storms2; +16: hurrlook; +16: hurrperf; +32: storms (stormsA, stormsB); +64: flowmaps (flowP, flowA, flowB, flowC); +16: grain; +16: optics; +16: hurricane; +16: pucks; +32: wind0, wind1; +32: cellA, cellB; +32: cirrus-hurr (ciHu, ciHu2); +32: storm3 (storm3a, storm3b); +64: vertical (vert, vert2, oro0, oro1); +80: shapeB
+static_assert(sizeof(GpuCloudV2Params) == 288 + 48 * kCloudV2Types + 1920, "GpuCloudV2Params layout");   // +32: stvS, stvB; +16: stvKey; +16: cloudflip; +16: storms2; +16: hurrlook; +16: hurrperf; +32: storms (stormsA, stormsB); +64: flowmaps (flowP, flowA, flowB, flowC); +16: grain; +16: optics; +16: hurricane; +16: pucks; +32: wind0, wind1; +32: cellA, cellB; +32: cirrus-hurr (ciHu, ciHu2); +32: storm3 (storm3a, storm3b); +64: vertical (vert, vert2, oro0, oro1); +80: shapeB
 static_assert(offsetof(GpuCloudV2Params, cu3) == 288 + 48 * kCloudV2Types + 1312, "GpuCloudV2Params layout");
 
 // ── Reflect-Orbital beam->cloud light sources (host-visible) ─────────────────────────────────
@@ -7882,6 +7883,10 @@ private:
     int    cv2StvFrames[4] = {};
     float  cv2StvCellUsed[4] = {};
     bool   cv2StvAlong[4] = {};            // the level's knots lie along the ray (a low Sun, cloud_lightning.glsl cv2StvAlong), not by height
+    float  cv2StvAlongB[3] = {125.0f, 250.0f, 500.0f};   // those levels' cells in b, nearly the vertical (m; diagnostic clouds_v2.low_sun_cells_b)
+    float  cv2StvAlongBUsed[3] = {};
+    float  cv2LowSunDeg = 5.0f;              // level 0's; levels 1 / 2 at 0.44 / 0.16 of it (diagnostic clouds_v2.low_sun_deg)
+    float  cv2LowSunHaze = 0.0f, cv2LowSunIce = 0.0f;    // 0 / 1 (clouds_v2.low_sun_haze / low_sun_ice, no UI): the sunlit air / the ice cloud take that whole shadow too
     double cv2StvHUsed = 0.0;
     bool   cv2StvOnNow = false;
     double cv2StvPrevJumpS = 0.0;                  // last frame's clock step that the time scale did not run (s): a jump is > 4x it

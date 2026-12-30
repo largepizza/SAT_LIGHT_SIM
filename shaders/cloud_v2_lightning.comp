@@ -401,7 +401,7 @@ void main()
             const bool al = cv2StvAlong(lv);
             vec2  cell  = cv2StvCell(lv);
             vec2  vel   = cv2.stvV.xy * cv2StvCell(0) / cell;
-            vec2  wc0   = vec2(cv2.stvH.w, al ? cv2.stvS.w * gb.z : cv2.stvV.w) / cell;
+            vec2  wc0   = vec2(cv2.stvH.w, al ? cv2StvMid(lv) * gb.z : cv2.stvV.w) / cell;
             float sp    = max(abs(vel.x), abs(vel.y));
             bool  lead  = !boost && ((lv == 0) ? (sp > 0.02 && wg == 1) : (sp > 0.5));
             int   r;
@@ -430,7 +430,7 @@ void main()
             float fpM = max(150.0, 0.25 * (al ? cell.y : cellM));
             // The knots along the ray: absolute numbers kTop (sunward) .. kTop - K + 1, at (k - lat) * dS from the eye's plane.
             const float dS = cv2StvKnotM(lv), latS = al ? cv2.stvS[lv] : 0.0;
-            const int   kTop = int(floor(latS + cv2.stvS.w * sunENU.z / dS)) + kCv2StvK / 2;
+            const int   kTop = int(floor(latS + cv2StvMid(lv) * sunENU.z / dS)) + kCv2StvK / 2;
 #ifdef CV2_STV_REF   // (a check, compiled by hand: does it change with four times the reads?)
             const int   nKn  = (lv == 0) ? 8 : (lv == 1) ? 16 : 24, kTail = 32;
             fpM = 50.0;
@@ -450,7 +450,7 @@ void main()
             float wSr = 1.0 / float(nSr);
             vec3  E   = vec3(0.0, 0.0, R_EARTH + eyeH);
             [[dont_unroll]] for (int sr = 0; sr < nSr; ++sr) {
-                vec2  gp = (gc + fract(jo + vec2(wSr * float(sr), fract(0.6180340 * float(sr) + 0.5 * float(sr & 1)))) - 0.5) * cell;
+                vec2  gp = (gc + fract(jo + vec2(wSr * float(sr), fract(0.6180340 * float(sr) + 0.5 * float(sr & 1)))) - 0.5) * cell * vec2(1.0, al ? 0.5 : 1.0);
                 vec3  o  = ga * gp.x + gb * gp.y;            // the ray's point in the plane through the eye across the Sun
                 // The line o + s S; its closest point to the Earth's centre at sC, at radius cL (height hc). The sunward
                 // branch reaches height h at s = sC + sqrt((R + h)^2 - cL^2) (written cancellation-free).

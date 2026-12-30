@@ -2069,7 +2069,10 @@ void main()
                 float hT = (f.thin > 0.5) ? (f.topH - p.h) * (1.0 - 0.5 / max(1.0 - f.hf, 0.15)) : 0.0;
                 float lL = ((CV2_FAINT_MODE == 0 && f.sigma * cv2.light.x < CV2_FAINT_OD) || CV2_RAIN_LIT(f, keyVol)) ? 0.0 : 2.0 * cv2.light.x * (1.0 - f.thin);
                 float hS  = p.h + hT + dot(up, keyDir) * lL;
-                float tauS = -log(max(cv2StvT(rel + up * hT + keyDir * lL, hS + 0.5 * (cv2.stvH.y - cv2.stvH.x) / float(kCv2StvK - 1)), 1e-30));
+                // (Ice as before: cv2HighSelfSun already takes its layer and the clouds on the ray's falling half.)
+                vec3  rlS = rel + up * hT + keyDir * lL;
+                if (f.thin > 0.5 && (int(cv2.stvB.w) & 2) == 0) rlS = cv2StvPast(rlS, hS, 0.5 * cv2.stvH.y / float(kCv2StvK - 1));
+                float tauS = -log(max(cv2StvT(rlS, hS + 0.5 * (cv2.stvH.y - cv2.stvH.x) / float(kCv2StvK - 1)), 1e-30));
                 // The share of that shadow that is the sample's OWN cloud (the path to its own top along the Sun) reaches it
                 // DIFFUSED, 1 / (1 + 0.11 tau) as the sky light through cloud above (below), not by Beer's law: deep in a
                 // tower, kilometres under its top, e^-tau left the Sun nothing and the interior took the blue sky light
