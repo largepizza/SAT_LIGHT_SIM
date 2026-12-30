@@ -48,25 +48,28 @@ float geoidM(double latDeg, double lonDeg)
     const double fy = y - j, fx = x - std::floor(x);
     return (float)((kGeoid[j][i] * (1 - fx) + kGeoid[j][i1] * fx) * (1 - fy) + (kGeoid[j + 1][i] * (1 - fx) + kGeoid[j + 1][i1] * fx) * fy);
 }
-// The mean of (2 r + 1)^2 cells, the border's repeated.
+// The mean of (2 r + 1)^2 cells, the border's repeated (plain sums, not running ones: the weights span ten orders of magnitude).
 void box(std::vector<float> &a, std::vector<float> &t, int g, int r)
 {
-    t.resize(a.size());
+    t.assign(a.size(), 0.0f);
     const float w = 1.0f / (float)(2 * r + 1);
-    for (int pass = 0; pass < 2; ++pass)        // (along the rows, turned: twice is both ways)
+    std::array<float, kTile + 2 * 16 + 16> row{};
+    for (int y = 0; y < g; ++y)
     {
-        for (int y = 0; y < g; ++y)
-        {
-            const float *p = &a[(size_t)y * g];
-            for (int x = 0; x < g; ++x)
-            {
-                float s = 0.0f;
-                for (int d = -r; d <= r; ++d) s += p[std::clamp(x + d, 0, g - 1)];
-                t[(size_t)x * g + y] = s * w;
-            }
-        }
-        a.swap(t);
+        const float *p = &a[(size_t)y * g];
+        float *q = &t[(size_t)y * g];
+        for (int x = -r; x < g + r; ++x) row[(size_t)(x + r)] = p[std::clamp(x, 0, g - 1)] * w;
+        for (int d = 0; d <= 2 * r; ++d)
+            for (int x = 0; x < g; ++x) q[x] += row[(size_t)(x + d)];
     }
+    std::fill(a.begin(), a.end(), 0.0f);
+    for (int y = 0; y < g; ++y)
+        for (int d = -r; d <= r; ++d)
+        {
+            const float *p = &t[(size_t)std::clamp(y + d, 0, g - 1) * g];
+            float *q = &a[(size_t)y * g];
+            for (int x = 0; x < g; ++x) q[x] += p[x] * w;
+        }
 }
 }
 

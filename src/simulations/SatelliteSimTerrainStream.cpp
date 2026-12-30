@@ -597,7 +597,7 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
     const int kMin = tsZoomFor(finestTexel, u.px[0].w);
     const double dt = std::clamp(nowT - tsLastT, 1e-3, 1.0);
     const double speed = groundFlight_ == GroundFlight::Leaving ? 1e9 : tsLastValid ? glm::length(up - tsLastUp) * R / dt : 0.0;   // (a flight away asks for nothing)
-    updateShoreMask(shore, kMin, speed, nowT, (phone::active() ? 1 : 2) * more, send);
+    updateShoreMask(shore, kMin, speed, nowT, more, send);     // (2 ms a tile, 5 at zoom 10)
     if (open)
         tsBarrier(cmd, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
     if (hadGround && changed)
