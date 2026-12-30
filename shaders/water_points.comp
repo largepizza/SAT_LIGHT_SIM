@@ -241,7 +241,9 @@ float phoneBound(float w, vec2 psf, vec2 ndc) {
 }
 #endif
 
+#ifndef PHONE_PIECES
 bool noNumber(float x) { return (floatBitsToUint(x) & 0x7F800000u) == 0x7F800000u; }   // NaN or infinite (in integers: see none() above)
+#endif
 const vec2 kLampFade = vec2(300.0, 1000.0);   // m over the water (== kLampFadeLoM / HiM, SatelliteSimPhotoMirror.cpp; cityMirrorWanted)
 // The slope (east, north) of the long waves under the water point p (m, about the eye's foot): what tilts the whole mirror a
 // near image stands in, the same for all sources beside each other. rms 1. (To be the drawn sea's own field, where one is marched.)
