@@ -565,8 +565,11 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
             // A recorded storm's rain: its core is a broad profile the streaks cut, more of them toward the ground, where it
             // evaporates and thins; no outline of its own.
             float cut = clamp(1.6 * core + 1.1 * (mix(shaft, 0.45, subR) - 0.5) - 0.2 * (1.0 - low) - 0.1, 0.0, 1.0);
+            // (The congestus storms' core is a broad field, over 0.4 for tens of km: as one even veil it hid their bases and drew no
+            // curtain. Thin between the strongest parts, dense in them.)
+            if (CV2_STORM_C) cut = clamp(1.6 * smoothstep(0.35, 1.0, core) + 1.1 * (mix(shaft, 0.45, subR) - 0.5) - 0.2 * (1.0 - low) - 0.1, 0.0, 1.0);
             shaft = mix(mix(shaft, 0.45, subR), cut, smoothstep(0.0, 0.2, core)) * mix(0.45, 1.0, low);
-            dens  = 1.0;
+            dens  = CV2_STORM_C ? mix(0.3, 1.8, smoothstep(0.55, 0.95, core)) : 1.0;
         } else {
             shaft = mix(shaft, max(shaft, 0.75), core);
             shaft = mix(shaft, 0.45, subR);   // sub-pixel curtains: their mean
@@ -1003,10 +1006,10 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         // every storm cell the cloud hung hundreds of metres below the base around it, a bulge poking down into its rain.
         // The field's own base here when cv2LowA reached it; the type's where it returned before.
         c.hb      = mix(c.hb, q.h - (gCv2BaseLow > 0.0 ? gCv2BaseLow : cv2.types[4].alt.x + cv2Ground(q.dirE) * 0.9), wS);
-        // (The congestus storms stand on a base like the cumulus' own natural one, waves of ~100 m, and the lobes carve nothing out of
+        // (The congestus storms stand on a base like the cumulus' own natural one under rain, folds of up to ~400 m, and the lobes carve nothing out of
         // the lowest few hundred metres: carved from below, the seams between the lumps let the sky's light through the low cloud
         // between the towers, bright veins on a pale blue underside.)
-        c.baseAmp = mix(c.baseAmp, mix(200.0, CV2_STORM_C ? -70.0 : 200.0, vol), wS);
+        c.baseAmp = mix(c.baseAmp, mix(200.0, CV2_STORM_C ? -260.0 : 200.0, vol), wS);
         // (lobeRef < 0 carries the plate's share past the fetch: its lobes only BULGE (cv2FieldLow, after m), the lid's
         // gentle domes and the underside's pouches; cutting into a sheet a few hundred metres thick they holed it through,
         // the "swiss cheese". A negative lobeRef is inert where it is read, max(lobeRef - hb, 0).)
