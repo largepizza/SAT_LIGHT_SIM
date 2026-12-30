@@ -999,7 +999,10 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         // every storm cell the cloud hung hundreds of metres below the base around it, a bulge poking down into its rain.
         // The field's own base here when cv2LowA reached it; the type's where it returned before.
         c.hb      = mix(c.hb, q.h - (gCv2BaseLow > 0.0 ? gCv2BaseLow : cv2.types[4].alt.x + cv2Ground(q.dirE) * 0.9), wS);
-        c.baseAmp = mix(c.baseAmp, 200.0, wS);
+        // (The congestus storms stand on a base like the cumulus' own natural one, waves of ~100 m, and the lobes carve nothing out of
+        // the lowest few hundred metres: carved from below, the seams between the lumps let the sky's light through the low cloud
+        // between the towers, bright veins on a pale blue underside.)
+        c.baseAmp = mix(c.baseAmp, mix(200.0, CV2_STORM_C ? -70.0 : 200.0, vol), wS);
         // (lobeRef < 0 carries the plate's share past the fetch: its lobes only BULGE (cv2FieldLow, after m), the lid's
         // gentle domes and the underside's pouches; cutting into a sheet a few hundred metres thick they holed it through,
         // the "swiss cheese". A negative lobeRef is inert where it is read, max(lobeRef - hb, 0).)
@@ -1032,8 +1035,8 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         float lobeA = kCv2VolLobeA * min(cv2.stormU.w, 2.0) / cv2.stormU.y;
         if (CV2_STORM_V) c.lobeKL += lobeA * wS * vol;
 #endif
-        c.aBase   = mix(c.aBase, 0.3, wS);
-        c.aRamp   = mix(c.aRamp, 600.0, wS);
+        c.aBase   = mix(c.aBase, mix(0.3, CV2_STORM_C ? 0.04 : 0.3, vol), wS);
+        c.aRamp   = mix(c.aRamp, mix(600.0, CV2_STORM_C ? 1000.0 : 600.0, vol), wS);
         c.AshK    = mix(c.AshK, 0.0, wS);
         // The surface ramps in over stormU.z metres whatever the storm's size (a tower is km wide, its skin is not).
         // (Never sharper than ~1.5 footprints: a cut-out edge a pixel cannot resolve stipples from afar.)

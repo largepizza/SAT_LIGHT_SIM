@@ -257,15 +257,17 @@ void main()
         }
         if (d < r + 1300.0 && nL < 144u) li[nL++] = i;
     }
-    float mass = (0.03 + 0.05 * smoothstep(0.35, 0.95, S) + 0.17 * core * smoothstep(0.2, 0.7, S)) * bs.y * smoothstep(0.22, 0.6, S);
-    bool  any_ = nL > 0u || S > 0.2;
+    // (Deep enough under a strong storm to be dark from below, and always over its rain.)
+    float mass = (0.035 + 0.085 * smoothstep(0.35, 0.95, S) + 0.17 * core * smoothstep(0.2, 0.7, S)) * bs.y * smoothstep(0.22, 0.6, S);
+    mass = max(mass, 0.13 * bs.y * smoothstep(0.02, 0.4, rain));
+    bool  any_ = nL > 0u || S > 0.2 || rain > 0.02;
     float top = -1.0, mU = -4000.0;
     uint  nV = 0u;
     [[dont_unroll]] for (int k = kCgNZ - 1; k >= 0; --k) {
         float M = -4000.0;
         if (any_) {
             float z = kCgZ0 + (float(k) + 0.5) * kCgDz;
-            float e = exp2(((mass - z) * 0.75 - (S > 0.2 ? 150.0 : 4000.0)) * (1.0 / kCgSoft));
+            float e = exp2(((mass - z) * 0.75 - (S > 0.2 || rain > 0.02 ? 150.0 : 4000.0)) * (1.0 / kCgSoft));
             [[dont_unroll]] for (uint i = 0u; i < nL; ++i) {
                 vec4  a = sP[li[i]].a, b = sP[li[i]].b;
                 float H = abs(a.w), q = clamp(z - a.z, 0.0, H);
