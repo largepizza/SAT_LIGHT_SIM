@@ -4678,6 +4678,24 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   - Judge cover at several sites 100 km and more apart: one site can lie in a clear patch of the imagery term. A laboratory view is a
     `weather` shader variant that stores one type and one coverage over the globe; it does not place altocumulus (`cv2MidSigma`
     has its own regional noise).
+- **Natural cloud bases: level, relief and patchy water by condition** (2026-12-29, c16; `natural_bases`, `pucks.w`, 0..1, slot 547,
+  0 = one smooth level per region; not in SKY_LITE). The user: clouds are "just noise on a flat layer". What made them read so,
+  measured: under a closed deck the base's spread within 1 km was 15 m, and the underside's brightness varied by 0.7-1.4 % of its
+  mean at the scales where deck photos have 1.3-9 %. "Base roughness" and "Cumulus height variation" are one value for the globe and
+  move neither. THE BRIGHTNESS COMES FROM OPTICAL DEPTH, not from the relief: the relief alone (up to 350 m) left the plates smooth.
+  - Level (`cv2NatLevel`, shared by `cv2LowA` and `cv2FarColumn`): +-68 m over 1-8 km on convective types (neighbours share it; base
+    AND top move), 180 m lower under rain (base alone). The CPU's bounds (`shell.x`, `lowTopB`) carry these numbers BY HAND.
+    Taken out: a second level ~450 m up in patches where a deck and cumulus overlap. It drew grey, hard-edged patches in closed decks
+    from 120 km (knockouts: this term alone makes them; why the lifted cloud goes grey was not found).
+  - Tops: `hVar` takes the cell's strength and the ~4 km cluster noise.
+  - Relief: raise only (the base height is the cloud's lowest point, as the clipmap's base band assumes), carried as a NEGATIVE
+    `baseAmp`: 130 m on a fresh cumulus, 300 m on a deck, 450 m under rain, none on weak cells and none on a cloud's thin
+    rim (e < 0.35), else the outline moves inward: cover -9 % on a broken deck, -10 to -20 % in fair-weather fields, x 0.15-1.35 by region
+    (`rV`, ~4-16 km), at most 0.35 of the cloud's depth: x 1.5 at the noise's crests, 0.5 went through closed decks. Both noises are normalised to their standard deviation (Perlin 0.06: the
+    first version's nominal 170 m were 40). A deck takes the Perlin waves only: the Worley lumps hung as round pouches (mammatus).
+  - Patchy water (last step of `cv2FieldLow`, `f.sigma *= exp(..)`): lognormal over 200-800 m, spread 0.8 x relief / 250 m, mean
+    kept, gone by a 1 km footprint. In f.sigma, so the march, the light march, the clipmap and the shadow volumes all have it. Storms
+    have none: their `baseAmp` is positive.
 - **The blue-noise tile drawn over half-shadowed cloud, and shadows only near the eye (2026-10-12, user issues
   20261012_202341 / _195811; Sun 0.1-0.9 deg, light footprint 0, accumulation 0, history weight 0.02):**
     - **Clear sky returns to exactly clear (2026-12-19, issue_20261219_194209 "Odd temporal artifact on the sun grazing
