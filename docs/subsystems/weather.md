@@ -1383,7 +1383,7 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
 ## Congestus storms (`clouds_v2.storm_model` 2, 2026-12-30; `cloud_v2_stormmap.comp`, `cv2_stormmap.glsl`, `SatelliteSimStormMap.cpp`)
 
 Every storm (single cells, lines, complexes, the cloud map's own cumulonimbus, the cells under a hurricane's shield) is ONE surface of
-growing cumulus towers, made by a formula. The recordings (`storm_model` 1) stay available. Why: recorded storms overlap in a line, are
+growing cumulus towers, made by a formula. The recordings (`storm_model` 1) stay available; Settings > Weather > Storm objects > "Storm type" chooses (Recorded 1, Towers 2, Simple 0). Why: recorded storms overlap in a line, are
 read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144), repeat, and light oddly where two meet.
 
 - **The storm map**: six nested levels round the eye, 512 x 512 columns x 64 heights of 240 m each, 150 m a voxel in the finest (half width
