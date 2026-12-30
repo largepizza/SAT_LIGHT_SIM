@@ -109,6 +109,15 @@ vec2 cgStrength(vec3 wd, out vec3 lean)
     return vec2(s, max(rn, smoothstep(0.35, 0.8, n * mp)));
 }
 
+// The small towers stand in groups with clear lanes between them (0 a lane .. 1 a group), 12-30 km across.
+float cgGroup(vec3 wd)
+{
+    vec3 q = wd * (R_EARTH * 6.2831853 / 1000.0);
+    float w = sin(dot(q, vec3(0.031, -0.058, 0.049)) + 1.2 * sin(dot(q, vec3(0.024, 0.029, -0.021))))
+            + sin(dot(q, vec3(-0.067, -0.034, 0.057)) + 1.2 * sin(dot(q, vec3(-0.019, 0.037, 0.026))) + 1.0);
+    return smoothstep(0.8, 1.3, w);
+}
+
 // The storms' base over a place (m above the sea) and how far over it a tower may grow: the condensation level the cumulus round it
 // stand on (cv2BaseShift's rules for the cumulonimbus type), smooth over kilometres.
 vec2 cgSpan(vec3 wd)
@@ -165,6 +174,7 @@ void cgLattice(uint cls, float s, vec2 R, vec2 p, float K, float thr, int nTur, 
         float st = cgStrength(wd, ln).x;
         vec4  h2 = rnd(uvec4(uc, sd + 0x10000000u));
         float a  = smoothstep(thr, thr + 0.45, st + 0.25 * (h2.x - 0.5));
+        if (cls > 0u) a *= cgGroup(wd);
         if (a <= 0.02) continue;
         float span = cgSpan(wd).y;
         float r  = mix(R.x, R.y, pow(h2.y, 1.3)) * cgTime.z * (0.6 + 0.4 * a);
@@ -242,33 +252,34 @@ void main()
     float S  = SU.x;
     vec2  bs = cgSpan(wd);
     uint  nP = min(sN, kCgPrims);
-    // This column's own list, and the trunks' nearness (the low mass stands higher round them).
+    // This column's own list, and how near a large tower's foot is (the ordinary cumulus rise round it: cv2LowA's stormProx).
     uint  li[144];
     uint  nL = 0u;
-    float core = 0.0, rain = SU.y;
+    float rain = SU.y, foot = 0.0;
     for (uint i = 0u; i < nP; ++i) {
         vec4  a = sP[i].a, b = sP[i].b;
         float H = abs(a.w), r = max(b.x, b.y);
         vec2  v = b.zw * H;
         float t = clamp(dot(x - a.xy, v) / max(dot(v, v), 1.0), 0.0, 1.0);
         float d = distance(x, a.xy + v * t);
-        if (a.w < 0.0) {
-            float d0 = distance(x, a.xy);
-            core = max(core, exp(-(d0 * d0) / (3.6 * r * r)));
-        }
+        if (a.w < 0.0) foot = max(foot, 1.0 - smoothstep(0.0, 1200.0, distance(x, a.xy) - r));
         if (d < r + 1300.0 && nL < 144u) li[nL++] = i;
     }
-    // (Deep enough under a strong storm to be dark from below, and always over its rain.)
-    float mass = (0.035 + 0.045 * smoothstep(0.35, 0.95, S) + 0.12 * core * smoothstep(0.2, 0.7, S)) * bs.y * smoothstep(0.22, 0.6, S);
-    mass = max(mass, 0.05 * bs.y * smoothstep(0.02, 0.4, rain));
-    bool  any_ = nL > 0u || S > 0.2 || rain > 0.02;
+    // Low cloud between the towers only where a cell rains, with a ragged edge inside its rain. (A layer under the whole storm, as
+    // until 2026-12-30, covered 91-97 % of a line a kilometre up: one even ceiling from below. tools/storm_bench/congestus/cover.py)
+    vec3  q  = wd * (R_EARTH * 6.2831853 / 1000.0);
+    float rag = sin(dot(q, vec3(0.17, 0.11, -0.14)) + 1.3 * sin(dot(q, vec3(-0.09, 0.12, 0.08))))
+              + 0.7 * sin(dot(q, vec3(-0.21, 0.24, 0.19)) + 1.2 * sin(dot(q, vec3(0.13, -0.1, 0.11))));
+    float fill = smoothstep(0.35, 0.75, rain + 0.16 * rag * smoothstep(0.0, 0.3, rain));
+    float mass = 0.06 * bs.y * fill, under = mix(4000.0, 150.0, smoothstep(0.0, 0.3, fill));
+    bool  any_ = nL > 0u || fill > 0.0;
     float top = -1.0, mU = -4000.0;
     uint  nV = 0u;
     [[dont_unroll]] for (int k = kCgNZ - 1; k >= 0; --k) {
         float M = -4000.0;
         if (any_) {
             float z = kCgZ0 + (float(k) + 0.5) * kCgDz;
-            float e = exp2(((mass - z) * 0.75 - (S > 0.2 || rain > 0.02 ? 150.0 : 4000.0)) * (1.0 / kCgSoft));
+            float e = exp2(((mass - z) * 0.75 - under) * (1.0 / kCgSoft));
             [[dont_unroll]] for (uint i = 0u; i < nL; ++i) {
                 vec4  a = sP[li[i]].a, b = sP[li[i]].b;
                 float H = abs(a.w), q = clamp(z - a.z, 0.0, H);
@@ -286,7 +297,8 @@ void main()
         imageStore(cgM, ivec3(px, slot * kCgNZ + k), vec4(0.5 + 0.5 * M / (abs(M) + 600.0)));
     }
     top = max(top, 0.0);
-    float w = S > 0.02 || any_ ? max(S, 0.02) : 0.0;
+    float w = S > 0.02 || any_ ? max(0.45 * foot * smoothstep(0.2, 0.6, S), 0.02) : 0.0;
+    rain *= smoothstep(100.0, 700.0, top);      // (none from the clear lanes)
     imageStore(cgV, ivec3(px, slot), vec4(clamp(top, 0.0, kCgTopM) / kCgTopM, (bs.x - kCgBaseLo) / kCgBaseM, rain, w));
     if (nV > 0u) atomicAdd(cgStat[L].x, nV);
     atomicMax(cgStat[L].y, uint(top));

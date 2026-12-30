@@ -5,7 +5,7 @@
 //
 // Two images, in the recorded storms' bindings (they are never drawn together):
 //   the margin (R8, metres to the surface on cv2_stormvol.glsl's curve): kCgSlots slots of kCgNX x kCgNX columns x kCgNZ heights over
-//   the storm's base; the column's own numbers (RGBA16): x its top over the base, y the base, z the rain core, w the strength.
+//   the storm's base; the column's own numbers (RGBA16): x its top over the base, y the base, z the rain core, w how near a large tower's foot is (0 no storm).
 // Which slot holds which level, and where it stands: cv2Cells[level].o (centre, map frame; half its width, m), .e (its x axis; the
 // slot, < 0 none). A level is baked into the spare slot and then swapped in (SatelliteSimStormMap.cpp), so nothing half done is read.
 #ifndef CV2_STORMMAP_GLSL

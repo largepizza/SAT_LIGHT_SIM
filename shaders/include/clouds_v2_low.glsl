@@ -1179,11 +1179,12 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         lobes = mix(lobes, 2.5 * lobS + mix(cv2.cu.w, cv2.storms2.x, deep * (1.0 - smoothstep(25.0, 100.0, fpM))) * lobes
                                       * (0.35 + 1.3 * clamp(lobS + 0.12, 0.0, 0.5)), bigL);
 #ifdef CV2_STORMVOL
-        // (The congestus storms: lumps of 1-2.5 km (s2.b), and the cumulus' own lobes on the big lumps' crowns and edges only: all
-        // over a sunlit flank they were even crumbs. More carved than added: the reach.)
+        // (The congestus storms: lumps of 1-2.5 km (s2.b), and the cumulus' own lobes on the big lumps' crowns and edges only,
+        // and only near the top of their column (f.hf: a steep wall has its top far above it, a crown or a shoulder close): all over a
+        // sunlit flank, down to the base, they were even crumbs. More carved than added: the reach.)
         if (CV2_STORM_C) {
             float lob2 = s2.b - 0.47;
-            lobes += gCv2StormShare * (CV2_CG_LUMP * lob2 + (0.12 + CV2_CG_FINE * smoothstep(-0.05, 0.2, lobS + 0.5 * lob2)) * (s.g * 0.6 + s.b * 0.25 + s.a * 0.15 - 0.47) - 0.12);
+            lobes += gCv2StormShare * (CV2_CG_LUMP * lob2 + (0.06 + CV2_CG_FINE * smoothstep(-0.05, 0.2, lobS + 0.5 * lob2) * smoothstep(0.35, 0.85, abs(f.hf))) * (s.g * 0.6 + s.b * 0.25 + s.a * 0.15 - 0.47) - 0.12);
             float over = max(lobes - 0.25, 0.0);
             lobes -= gCv2StormShare * (over - over / (1.0 + 3.3 * over));   // (within the reach, 0.55)
         }

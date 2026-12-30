@@ -202,7 +202,7 @@ uint32_t SatelliteSim::stormModelNow() const { return std::min(stormSpecWanted()
 bool SatelliteSim::stormIceNow() const { return cv2StormIce > 0.5f && stormModelNow() == 2u; }
 uint32_t SatelliteSim::cloudSpecWanted() const
 {
-    return stormSpecWanted() | (cv2StormFlankFolds > 0.5f || stormSpecWanted() == 3u ? 8u : 0u) | (cv2StormIce > 0.5f && stormSpecWanted() == 2u ? 16u : 0u);
+    return stormSpecWanted() | (cv2StormFlankFolds > 0.5f ? 8u : 0u) | (cv2StormIce > 0.5f && stormSpecWanted() == 2u ? 16u : 0u);
 }
 uint32_t SatelliteSim::stormSpecWanted() const
 {
