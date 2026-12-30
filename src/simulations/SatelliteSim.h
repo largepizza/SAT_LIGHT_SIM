@@ -9099,6 +9099,7 @@ private:
         glm::ivec4 giWin[9];
         glm::ivec4 stWin[5]; // ground_streets.glsl's
         glm::vec4 stPar;
+        glm::ivec4 mk[4];    // terrain_stream.glsl's tsMk
 #endif
     };
     struct TerrainClipBakePC
@@ -9137,6 +9138,8 @@ private:
     // Public elevation tiles round the observer, baked into the clipmap in place of the DEM and its procedural detail.
     // Compiled in where there is a tile source (SAT_TERRAIN_STREAM: the browser build, Windows). "clouds.terrain_stream" 1.
     float terrainStream = 1.0f;
+    // North of 59.5 N the sea and its shore are OpenStreetMap's (SatelliteSimShoreMask.cpp). "clouds.shore_mask" 1.
+    float shoreMask = 1.0f;
     bool terrainStreamActive() const { return SAT_TERRAIN_STREAM && terrainClipActive() && terrainStream > 0.5f; }
     nlohmann::json terrainStreamState() const;
     // ── Streamed ground colour (SatelliteSimGroundImagery.cpp, shaders/include/ground_imagery.glsl) ──
@@ -9156,14 +9159,29 @@ private:
     bool streetsActive() const { return SAT_TERRAIN_STREAM && terrainClipActive() && groundStreets > 0.5f; }
 #if SAT_TERRAIN_STREAM
     static constexpr int kTsZooms = 7, kTsTiles = 6, kTsZoomMax = 13;
-    static constexpr float kTsCpuM = 1.0f / 6.5f;   // the CPU copy's step (m): 16 bits from -500 m
     struct TsSlot
     {
         int x = INT32_MIN, y = INT32_MIN;      // the tile held
         int want = -1, wantX = 0, wantY = 0;   // the request in flight
         bool ready = false;
         double retryAt = 0.0;
-        std::vector<uint16_t> h;               // for cpuTerrainHeightM
+        std::vector<uint16_t> h;               // its heights as they came, 65535 steps from base (m)
+        float base = 0.0f, step = 1.0f;
+        std::vector<uint16_t> f;               // the same with the real shore, where it has one (wmFix)
+        float fBase = 0.0f, fStep = 1.0f;
+        bool sent = false;                     // it is in tsImg (a northern tile waits for its mask first)
+        bool masked = false;                   // it has the real shore, or no sea near it
+        uint32_t key = 0;                      // the neighbours and masks that went into it
+        double born = 0.0;
+        float raw(size_t i) const { return base + step * (float)h[i]; }
+        float at(size_t i) const { return f.empty() ? raw(i) : fBase + fStep * (float)f[i]; }     // (for cpuTerrainHeightM)
+        static void pack(const float *m, size_t n, std::vector<uint16_t> &to, float &b, float &s)
+        {
+            const auto [lo, hi] = std::minmax_element(m, m + n);
+            b = *lo, s = std::max((*hi - *lo) / 65535.0f, 1e-4f);
+            to.resize(n);
+            for (size_t i = 0; i < n; ++i) to[i] = (uint16_t)std::min((m[i] - b) / s + 0.5f, 65535.0f);
+        }
     };
     struct TsBytes { int id = -1, len = 0, z = 0, x = 0, y = 0, wait = 0; unsigned char *data = nullptr; };   // (len 0: it failed; wait: the server's Retry-After)
     struct TsTile { int id = -1; std::vector<float> h; };
@@ -9171,6 +9189,7 @@ private:
     struct TcDirty { bool any = false; int64_t x0 = 0, y0 = 0, x1 = 0, y1 = 0; };   // absolute plane cells
     TsSlot tsSlots[kTsZooms][kTsTiles * kTsTiles];
     TcDirty tcDirty[kTcLevels];
+    void tsDirty(int k, const TsSlot &s, double m0);
     int tcDirtyNext = 0;
     TcDirty tcPhoneBake_;                // what a phone has left to bake of tcPhoneLevel_
     int tcPhoneLevel_ = 0;
@@ -9203,7 +9222,7 @@ private:
     void keepEyeOverGround(float was, float now);
     bool tsGroundNew_ = false; // the ground was brought in and no tile is under the eye yet: its height is over the global map's
     bool terrainStreamHeightM(double latDeg, double lonDeg, float &out) const;
-    struct TsGround { float h = 0.0f, slope = 0.0f, lo = 0.0f, hi = 0.0f; int k = 0; };   // (slope m/m, lo / hi: its 16 pixels' range, k: the zoom index read)
+    struct TsGround { float h = 0.0f, slope = 0.0f, lo = 0.0f, hi = 0.0f; int k = 0; bool masked = false; };   // (slope m/m, lo / hi: its 16 pixels' range, k: the zoom index read)
     bool tsHeightFrom(int k0, double latDeg, double lonDeg, TsGround &out) const;
     // A tile server that does not answer (docs/subsystems/terrain.md "When a tile fails"): what fails together counts once, then one
     // request asks whether it is back, after 3 s, 6, 12, ... 60, or what Retry-After says. Times in seconds of glfwGetTime.
@@ -9299,6 +9318,19 @@ private:
     float stNightLight(double X, double Y);
     void stSolveGain(int j, float cosLat);
     void createStreets(VulkanContext &ctx);
+    // The sea's real shore in the north (SatelliteSimShoreMask.cpp): vector tiles of zoom 12 and 10 for the elevation's 13 .. 10.
+    static constexpr int kWmZooms = 4, kWmSide = 512, kWmIdBase = 7 << 28;
+    struct WmSlot : GiSlot { bool none = false; uint8_t all = 0; std::vector<uint8_t> px; };     // (px: kWmSide^2 of 0 land, 1 sea, 3 river; empty: all of them `all`; none: the server has no such tile)
+    struct WmTile { int id = -1, wait = -1; bool ok = false, none = false; uint8_t all = 0; std::vector<uint8_t> px; };
+    WmSlot wmSlots[2][kTsTiles * kTsTiles];
+    std::deque<WmTile> wmOut;            // (under tsMutex)
+    int wmLoading = 0, wmLoaded = 0, wmFailed = 0, wmMissing = 0, wmFixed = 0;
+    bool wmWas_ = true;
+    static void wmDecode(const TsBytes &in, WmTile &out);
+    bool wmNorth(int k, int y) const;
+    const WmSlot *wmHeld(int j, int x, int y) const;
+    bool wmFix(int k, int x, int y, std::vector<float> &out) const;
+    void updateShoreMask(bool on, int kMin, double speed, double nowT, int most, const std::function<void(int, int, const float *)> &send);
     void destroyStreets(VulkanContext &ctx);
     void updateStreets(VkCommandBuffer cmd, VulkanContext &ctx, const glm::dvec3 &up, double speed, GpuTerrainClip &u);
     nlohmann::json streetsState() const;

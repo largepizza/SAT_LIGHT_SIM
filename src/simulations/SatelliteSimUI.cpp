@@ -11350,6 +11350,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         terrainShadowHalfRes = settingClamp(c.value("terrain_shadow_half_res", terrainShadowHalfRes), 0.0f, 1.0f);
         terrainClipmap = settingClamp(c.value("terrain_clipmap", terrainClipmap), 0.0f, 1.0f);
         terrainStream = settingClamp(c.value("terrain_stream", terrainStream), 0.0f, 1.0f);
+        shoreMask = settingClamp(c.value("shore_mask", shoreMask), 0.0f, 1.0f);
         groundImagery = settingClamp(c.value("ground_imagery", groundImagery), 0.0f, 1.0f);
         groundStreets = settingClamp(c.value("ground_streets", groundStreets), 0.0f, 1.0f);
         // (numbers from before there was a switch: 0 = off, all else on)
@@ -11755,6 +11756,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"terrain_shadow_half_res", terrainShadowHalfRes},
         {"terrain_clipmap", terrainClipmap},
         {"terrain_stream", terrainStream},
+        {"shore_mask", shoreMask},
         {"ground_imagery", groundImagery},
         {"ground_streets", groundStreets},
         {"city_road_lamps", cityRoadLamps},

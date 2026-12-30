@@ -373,10 +373,22 @@ procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM` where t
   and up are ArcticDEM there, stereo pairs, which match nothing over water (Anchorage's Knik Arm: 495 m rocks, -1,551 m pits,
   under the reflector beams' best-known site). A height outside zoom 10's 4 x 4 pixels by more than 2 m (flat sea) or 10 m, plus half
   their range, gives way to zoom 10's. Only Alaska's zoom 10 is good enough to judge the land too; elsewhere only where it and the
-  water map both have the sea. Tromso, Geiranger and the Matanuska valley: under 0.01 % of the ground changed. Not
-  corrected (measured against zoom 10, 2026-12-22): fine tiles that stand too high as a whole, probably heights over the ellipsoid
-  and not the geoid (Iceland ~79 m, the Faroes ~52 m, Lapland ~30 m, Nuuk ~165 m with a 500 m spread). So Reykjavik's shore is a
-  cliff with spires, and South Greenland shows a wall where two surveys meet. Bergen, Lerwick, Magadan and Alaska agree within 4 m.
+  water map both have the sea. Tromso, Geiranger and the Matanuska valley: under 0.01 % of the ground changed. This is the guess for a tile
+  that has no mask (below).
+- **North of 59.5 N the sea and its shore are OpenStreetMap's** (`SatelliteSimShoreMask.cpp`, `clouds.shore_mask` 1; issue_20261229_190028).
+  The elevation tiles do not know the sea there: half of Nuuk's harbour stood over 55 m, with spikes of 600, so 28 % of its water
+  was drawn as land and 12 % of its land as sea. The vector tiles the streets come from have the sea as polygons that agree with the
+  photographs on 98 % of the pixels. An elevation tile of zoom 13 .. 10 is put right on the CPU before it is drawn (`wmFix`): below zero under OSM's
+  `ocean` / `dock`, above it elsewhere, as deep beside the shore as the land is high, so the interpolated zero stays on the shore.
+  - **The cliff.** ArcticDEM's heights are over the ellipsoid, so the shore stood at the geoid's height (Nuuk 28 m, Reykjavik 66, Iqaluit
+    -11; Norway's tiles are another survey's and right). The land's low end along the shore, never more than the geoid (EGM96, a table
+    of 5 degrees), is taken off and given back over ~400 m. Farther inland the ground keeps the ellipsoid's height: the whole tile let down
+    would part it from zoom 10 and coarser, which are over the geoid.
+  - **Tiles.** Vector tiles of zoom 12 for the elevation's 13 and 12, of zoom 10 for 11 and 10, in the elevation's own windows, asked
+    for with the streets off too. A tile waits 2.5 s at most for its mask, is drawn as it came, and put right when the mask is there.
+    `GpuTerrainClip::mk` says which tiles have it: there the bake takes the tile's own zero for the shore (`tsMasked`). Zoom 9 and coarser
+    have no mask and need none, they are over the geoid with a sea at 0.
+  - `cpuTerrainHeightM` reads the corrected copy (`TsSlot::f`), so the eye, the pads and the picture have one ground.
 - **One place reads the elevation tiles: the clipmap's bake.** The marches, the raster mesh and the sky pass read the clipmap as
   before, so the tiles cost them nothing and need no texture binding of theirs (the sky pass has none to spare).
 - **A holds the GROUND, not the detail** (the difference from the desktop's clipmap): DEM, tiles, octaves and erosion in

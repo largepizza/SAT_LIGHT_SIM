@@ -20,11 +20,20 @@ struct TsHit {
     float h;   // the tiles' height (m, below 0 under water)
     vec3  g;   // its slope (ECEF, tangent, m/m)
     float w;   // 0 .. 1: how much of it there is
+    float m;   // 0 .. 1: how much of that has the real shore (tsMasked)
 };
 
 bool tsValid(int k, ivec2 t) {
     int b = t.y * kTsTiles + t.x;
     return (((b < 18 ? tsWin[k].z >> b : tsWin[k].w >> (b - 18)) & 1) != 0);
+}
+
+// The tile has the sea's real shore (SatelliteSimShoreMask.cpp): below 0 is the sea and above it the land, and nothing else is to say.
+bool tsMasked(int k, vec2 p) {
+    if (k > 3) return false;
+    ivec2 t = clamp(ivec2(floor(p / 256.0)), ivec2(0), ivec2(kTsTiles - 1));
+    int   b = t.y * kTsTiles + t.x;
+    return (((b < 18 ? tsMk[k].z >> b : tsMk[k].w >> (b - 18)) & 1) != 0);
 }
 
 // 1 inside the arrived tiles, 0 within 3 pixels of the window's border or of a tile that has not arrived.
@@ -90,7 +99,7 @@ float tsBadShare(float h, vec2 lohi) {
 }
 TsHit tsSample(vec3 e, vec3 uo, float texel, float seaM, float lakeK) {
     TsHit r;
-    r.h = 0.0; r.g = vec3(0.0); r.w = 0.0;
+    r.h = 0.0; r.g = vec3(0.0); r.w = 0.0; r.m = 0.0;
     vec3  O    = uo * R_EARTH;
     float dLon = atan(O.x * e.y - O.y * e.x, O.x * (O.x + e.x) + O.y * (O.y + e.y));
     float ds   = e.z / R_EARTH, s1 = clamp(uo.z + ds, -0.9999, 0.9999);
@@ -104,7 +113,7 @@ TsHit tsSample(vec3 e, vec3 uo, float texel, float seaM, float lakeK) {
     float rem   = 1.0;
     vec3  ref   = vec3(0.0);
     vec2  refMM = vec2(0.0), mm;
-    float refW  = 0.0;
+    float refW  = 0.0, refWM = 0.0;                                              // (refWM: on a tile with the real shore)
     bool  arctic = s1 > 0.8616;                                                  // (59.5 N)
     if ((arctic || lakeK > 0.0) && k0 < kTsRefK) {
         vec2 p = tsPx[kTsRefK].xy + vec2(dLon, -dPsi) * tsPx[kTsRefK].z;
@@ -113,7 +122,9 @@ TsHit tsSample(vec3 e, vec3 uo, float texel, float seaM, float lakeK) {
         lakeK *= refW * (1.0 - smoothstep(kTsLakeFlat.x, kTsLakeFlat.y, length(ref.yz) * tsPx[kTsRefK].z / cosR));
         if (!arctic)
             refW = 0.0;
-        else if (!(up.y < 0.0 && up.x < -0.643 * length(up.xy)))                // (Alaska: west of 130 W)
+        else if (up.y < 0.0 && up.x < -0.643 * length(up.xy))                   // (Alaska: west of 130 W)
+            refWM = refMM.y < 1.5 ? 0.0 : refW;
+        else
             refW *= refMM.y < 1.5 ? smoothstep(0.0, 500.0, seaM) : 0.0;
     }
     for (int k = k0; k < kTsZooms && rem > 0.002; ++k) {
@@ -121,15 +132,19 @@ TsHit tsSample(vec3 e, vec3 uo, float texel, float seaM, float lakeK) {
         float w = tsWeight(k, p);
         if (w <= 0.0) continue;
         vec3  c = tsCubic(k, p, mm);
-        if (k < kTsRefK && max(refW, lakeK) > 0.0)
-            c = mix(c, vec3(ref.x, ref.yz * (tsPx[kTsRefK].z / tsPx[k].z)), max(refW > 0.0 ? refW * tsBadShare(c.x, refMM) : 0.0, lakeK));
+        bool  real = tsMasked(k, p), land = real && c.x > 0.3;
+        float rW   = real ? (land ? refWM : 0.0) : refW;
+        if (k < kTsRefK && max(rW, lakeK) > 0.0)
+            c = mix(c, vec3(ref.x, ref.yz * (tsPx[kTsRefK].z / tsPx[k].z)), max(rW > 0.0 ? rW * tsBadShare(c.x, refMM) : 0.0, lakeK));
+        if (land) c.x = max(c.x, 0.6);
         float a = rem * w, s = tsPx[k].z / cosR;
         r.h += a * c.x;
         r.g += (a * s) * (c.y * east - c.z * north);
+        r.m += real ? a : 0.0;
         rem *= 1.0 - w;
     }
     r.w = 1.0 - rem;
-    if (r.w > 0.0) { r.h /= r.w; r.g /= r.w; }
+    if (r.w > 0.0) { r.h /= r.w; r.g /= r.w; r.m /= r.w; }
     return r;
 }
 #endif

@@ -93,6 +93,7 @@ void main() {
     if (w > 0.5) {
         float thr = dW > 0.0 ? mix(0.3, 6.0, smoothstep(1500.0, 8000.0, dW)) : mix(0.3, -12.0, smoothstep(0.0, 6000.0, -dW));
         bool  seaNear = wm.g > 14.5 / 255.0 && wm.g < 15.5 / 255.0 && wm.r > 0.0;
+        if (ts.m > 0.5) { thr = 0.3; seaNear = true; }      // (the real shore: the map has no say)
         if (seaNear && ts.h < thr) h = clamp(ts.h - thr, -5.0, -0.02);
         else                       h = max(h, 0.05);
     } else {
