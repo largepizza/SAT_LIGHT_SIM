@@ -146,7 +146,20 @@ void cv2HurrAt(vec3 wdF, float ceA, float clA, out float hR, out float hW, out f
 // "Cumulus clustering" (pucks.z). cv2ClumpZ: where convection gathers, the cluster Perlin at 1x, 4x and 16x (64-256 / 8, 2-16,
 // 0.5-4 km octaves; spread 0.057 each), about N(0, 0.9). cv2Clump, added to a convective field fc: its cells' share shrinks towards
 // their mean and that fractal noise takes its place: groups, large clouds of several domes (the cells keep them: cellsC, capS).
+#ifndef CV2_NATB
+#define CV2_NATB cv2.pucks.w
+#endif
 const float kCv2ClCell = 0.45, kCv2ClAmp = 0.22, kCv2ClLane = 0.35, kCv2ClLaneZ = 0.2;
+#ifndef SKY_LITE
+// NATURAL BASES, the level (2026-12-29, c16; cv2LowA and cv2FarColumn): x = metres the cloud stands higher, base and top (the
+// cell volume's Perlin, 1-8 km: neighbours share a level, a field tilts and steps by some tens of metres), y = metres its base
+// alone sinks (rain cools and moistens the air under it). (Two levels 450 m apart where a deck and cumulus overlap: taken out,
+// grey hard-edged patches in closed decks from 120 km.)
+vec2 cv2NatLevel(float conv, float ceA, float rain)
+{
+    return vec2(45.0 * clamp((ceA - 0.5) * 8.8, -1.5, 1.5) * conv, 180.0 * clamp(rain * 3.0, 0.0, 1.0));
+}
+#endif
 float cv2ClumpZ(float a1, float a4, float a16)
 {
     return clamp((0.4 * (a1 - 0.5) + 0.65 * (a4 - 0.5) + 0.65 * (a16 - 0.5)) * (1.0 / 0.057), -2.5, 2.5);
@@ -389,6 +402,14 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     vec2  bSh     = cv2BaseShift(ty, cl.a, w, cov, covF, gF, q.dirE);
     topMax       += cv2BaseTopShift(bSh);
     float base    = ty.alt.x + lift + bSh.x + bSh.y + cv2.vert.y * (0.55 - ce.g) * ty.look.z * (1.0 - 0.7 * min(cv2.pucks.z, 1.0)) - strat * 150.0 * deckVar;
+#ifndef SKY_LITE
+    // NATURAL BASES ("Natural cloud bases", pucks.w; 2026-12-29, c16): the level follows the air (cv2NatLevel); the relief and the
+    // patchy water come below and in cv2FieldLow. (A higher cloud, not a thinner one; the rain's sinking base thickens it.)
+    float natB    = CV2_NATB * (1.0 - sK);
+    vec2  natL    = natB * cv2NatLevel(ty.look.z, ce.a, w.b);
+    topMax       += natL.x;
+    base         += natL.x - natL.y;
+#endif
     if (CV2_STORM_V && stormProx > 0.0) base = mix(base, gCv2VolBase + 0.5 * cv2.vert.y * (0.55 - ce.g), smoothstep(0.0, 0.5, stormProx));
     base          = clamp(base, lift + 150.0, max(topMax - 400.0, lift + 150.0));
     gCv2BaseLow   = base;
@@ -620,6 +641,9 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // towers, the same with the fixed mip: not a footprint artefact. The cap is a constant, so at k = 0 a cell whose hVar
     // already took it past 1 (cu.x) now rises up to 1.7 x flow.w as well.)
     hVar += cv2.shade.z * (1.8 * smoothstep(-1.0, 1.0, clamp((ce.a - 0.5) * 6.0, -1.0, 1.0) + 0.8 * (cells - 0.55)) - 1.0);
+    // (Natural bases, above: the tops follow each cloud's own strength and neighbourhood too, on convective types.)
+    hVar += natB * ty.look.z * (0.55 * (cellsH - 0.5) + 0.3 * clamp((cl16.a - 0.5) * 9.0, -1.0, 1.0)) * (1.0 - deep)
+          * smoothstep(0.05, 0.3, eB);   // (not a weak cell's: lowered, the small clouds in the lanes were gone)
     hVar += sK * (0.55 * clamp((cellsB - 0.5) * 3.0 + (cl4.a - 0.5) * 9.0, -1.0, 1.0) - 0.1);
     const float kCv2TopCap = 1.7;
 #else
@@ -843,6 +867,21 @@ bool cv2LowA(CV2Pos q, float detailAmt, float fpM, float stormProx, float stormI
     // imagery's ~320 km term emptied whole regions of their fair-weather cumulus.
     m0 -= lane;
 #endif
+#ifndef SKY_LITE
+    // Natural bases: the base's relief in metres, raise only (the base above is the cloud's lowest point; carried negative,
+    // cv2FieldLow, which takes the strength of the patchy water from it too): small on a fresh fair-weather cumulus, larger on a
+    // deck, most where it rains -- and calm or busy by region (rV, ~4-16 km): one strength everywhere
+    // was an even mottle over every underside.
+    if (natB > 0.0) {
+        float wetB = clamp(w.b * 3.0, 0.0, 1.0);
+        // (At most 0.35 of the depth, x the 1.5 of cv2FieldLow's noise: past that the relief drilled holes through closed decks,
+        // grey patches from above.)
+        baseAmp = -natB * min((0.75 + 0.6 * rV) * mix(mix(130.0, 300.0, strat), 450.0, wetB), 0.35 * thickM)
+                // (Not a weak cell's -- "Cumulus shreds" tears those -- nor a cloud's thin rim: it moved the outline inward, and
+                // the cover fell by 9 % on a broken deck.)
+                * mix(1.0, smoothstep(0.05, 0.3, eB), ty.look.z) * smoothstep(0.1, 0.5, e);
+    }
+#endif
     c.m0 = m0; c.hb = hb; c.baseAmp = baseAmp; c.lobeRef = lobeRef; c.bigL = bigL; c.deep = deep; c.lobeKL = lobeKL;
     c.aBase = aBase; c.aRamp = aRamp; c.AshK = AshK; c.phK = phK; c.phP = phP; c.subPix = subPix; c.PhSub = PhSub;
     c.sigK = sigK; c.billow = billow; c.erK = erK; c.erBase = erBase; c.wispE = wispE; c.rV = rV; c.fpFade = fpFade;
@@ -1044,7 +1083,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
     {
         // Before the shape fetch, bounded as if the base bumps lifted this point all the way (the
         // gBase and the lobe damping only fall with height): the lobes add at most ~0.6 x 1.25 lobeK.
-        float hbMax = hb + 2.2 * baseAmp;
+        float hbMax = hb + 2.2 * max(baseAmp, 0.0);
         float gB    = 0.3 * (1.0 - smoothstep(0.0, 350.0, hbMax));
         if (m0 - gB * gB / 0.3 + c.lobeB <= 0.0 && subPix <= 0.0) return f;
     }
@@ -1187,6 +1226,19 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
     // Inverted Worley at 4/8/16 cells (G: 1.75 km, 875 m, 440 m lobes for the 7 km period) and
     // 8/16/32 (B), with a little Perlin (A) so the lobes are not all spheres. ~zero mean.
     float hbE   = hb + baseAmp * lobes * 4.0;          // height above the bumped base
+#ifndef SKY_LITE
+    // (Natural bases: raised by 0 .. 1.5 |baseAmp|. Both noises in standard deviations: the ~700 m waves, and lumps of 100-400 m
+    // that stand only where the waves are high -- a third of a base stays on its level, and the sizes are uneven.)
+    float nzP = 0.0;
+    if (baseAmp < 0.0) {
+        nzP = clamp((s.a - 0.5) * 16.0, -2.0, 2.0);
+        float nzB = clamp((s.b - 0.47) * 8.0, -2.0, 2.0);
+        float nzU = 0.2 + 0.45 * nzP + 0.25 * nzB * smoothstep(-1.0, 1.0, nzP);   // (0.5: round pouches under broken decks)
+        // (A deck's underside rolls with the waves alone: with the Worley lumps it hung in round pouches, a mammatus sky.)
+        nzU = mix(nzU, 0.4 + 0.45 * nzP + 0.1 * nzB, clamp(f.deck, 0.0, 1.0));
+        hbE = hb + baseAmp * clamp(nzU, 0.0, 1.5);
+    }
+#endif
     if (hbE <= 0.0 && subPix <= 0.0) return f;
     // (Over 80 m, 2026-11-08, issue_20261108_135011 shots 3-4 "pie-crust ends ... convex downwards bottom": over 350 m the
     // extra strength curled every cumulus' underside up toward its edge; a cumulus base is flat to a crisp edge.)
@@ -1299,6 +1351,14 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
     // (cloud-bottoms, 2026-11-04). Optically thick, a lobe shadows the next and the creases go dark. Not on a storm's
     // own surface (deep). (Here, not in cv2LowA's sigK: there it put the march at 248 registers.)
     f.sigma    = d * sigK * (1.0 + cv2.cu4.x * 2.0 * (1.0 - deep) * pow(max(hb, 0.0) * 0.001, 0.6667)) + sigR;
+#ifndef SKY_LITE
+    // (Natural bases: a cloud's water is patchy, lognormal over 200-800 m; its thin places let the light through to the base.)
+    // Its spread follows the relief's strength (0.8 at 250 m); the mean is kept, and a footprint that cannot see it gets none.
+    if (baseAmp < 0.0) {
+        float nzV = min(baseAmp * (-0.8 / 250.0), 1.0) * (1.0 - smoothstep(200.0, 1000.0, fpM));
+        f.sigma *= exp(nzV * (0.8 * clamp((s.g - 0.45) * 7.0, -2.0, 2.0) + 0.6 * nzP - 0.5 * nzV));
+    }
+#endif
     f.rain     = sigR / max(f.sigma, 1e-9);
     f.hf       = abs(f.hf);   // (a storm's body below its drawn base: the height fraction carried negated, above)
     // "Lobe occlusion" (mid3.z): the sky light by where the sample sits in the lobe noise: the creases between
@@ -1460,7 +1520,12 @@ CV2Far cv2FarColumn(CV2Pos q, float fpM)
     float topMax = ty.alt.x + (ty.alt.y - ty.alt.x) * tropo + w.b * strat * 3500.0;
     vec2  bSh    = cv2BaseShift(ty, cl.a, w, cov, covF, cv2Ground(q.dirE), q.dirE);   // as cv2LowA (vertical, 2026-11-05)
     r.top   = topMax + lift + cv2BaseTopShift(bSh);
-    r.base  = clamp(ty.alt.x + lift + bSh.x + bSh.y, lift + 150.0, max(r.top - 400.0, lift + 150.0));
+    vec2  natL = vec2(0.0);
+#ifndef SKY_LITE
+    natL    = CV2_NATB * (1.0 - cv2.column.y * smoothstep(0.7, 0.95, w.g)) * cv2NatLevel(ty.look.z, ce.a, w.b);
+    r.top  += natL.x;
+#endif
+    r.base  = clamp(ty.alt.x + lift + bSh.x + bSh.y + natL.x - natL.y, lift + 150.0, max(r.top - 400.0, lift + 150.0));
     r.sigma = ty.shape.x * cv2.look.y;
     r.msBright = ty.look.x;
     r.strat = strat;

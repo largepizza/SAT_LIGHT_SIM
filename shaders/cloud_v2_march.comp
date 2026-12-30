@@ -2899,6 +2899,72 @@ void main()
         dbg = 1;
     }
 #endif
+#ifdef CV2_SHAPE_PROBE
+    // MEASUREMENT (compiled by hand, -DCV2_SHAPE_PROBE=1..4; 2026-12-29, c16): the low layer's shape where this ray's
+    // transmittance crossed 0.5, read as CV2_SUN_PROBE's (`debugview 48`, log2(1 + x) / 12 unless noted; x < 48 is 0.5).
+    //   1 (3: at a 2 m footprint, the field itself): the density ramp ACROSS the surface, along the field's own normal:
+    //      r the 10-90 % width (m), g the depth from the first density to optical depth 1 (m), b 0.5 + 0.45 normal.up
+    //   2: the column through that point: r the base / 4000 m, g the top / 10000 m (linear), b the optical depth
+    //   4: r the mean free path at the ramp's plateau (m), g the 0-10 % foot (m), b 0.5 + 0.45 |normal.view|
+    {
+        vec3 c = vec3(0.0);
+        if (tHalf > 0.0) {
+            vec3  rel = dir * tHalf, upP = normalize(eye + rel);
+            float fpP = tHalf * pixAng * cv2.motion.w, dtl = 1.0 - smoothstep(cv2.shell.w, cv2.shell.w * 4.0, tHalf);
+            gCv2LayMask = kCv2LayLow | kCv2LayCol;
+#if CV2_SHAPE_PROBE == 2
+            float b0 = -1.0, t0 = 0.0, tau = 0.0, hP = length(eye + rel) - R_EARTH;
+            [[dont_unroll]] for (int i = 0; i < 400; ++i) {
+                float h = 25.0 * (float(i) + 0.5);
+                CV2Field fP = cv2Field(cv2Pos(rel + upP * (h - hP), eyeH, enuToEcef), dtl, fpP);
+                float sg = fP.sigma * (1.0 - clamp(fP.rain, 0.0, 1.0));
+                if (sg > 0.002) { if (b0 < 0.0) b0 = h; t0 = h; }
+                tau += sg * 25.0;
+            }
+            if (b0 >= 0.0) c = vec3(b0 / 4000.0, t0 / 10000.0, log2(1.0 + tau) / 12.0);
+#else
+#if CV2_SHAPE_PROBE == 3
+            fpP = 2.0; dtl = 1.0;
+#endif
+            vec3 eX = normalize(cross(upP, abs(upP.x) < 0.5 ? vec3(1, 0, 0) : vec3(0, 1, 0))), eY = cross(upP, eX), nP = vec3(0.0);
+            [[dont_unroll]] for (int i = 0; i < 18; ++i) {
+                vec3  a = (i % 3 == 0) ? eX : (i % 3 == 1) ? eY : upP;
+                float r = ((i / 3) % 2 == 0 ? 1.0 : -1.0) * (20.0 + 30.0 * float(i / 6));
+                nP -= a * sign(r) * cv2Field(cv2Pos(rel + a * r, eyeH, enuToEcef), dtl, fpP).sigma;
+            }
+            if (dot(nP, nP) > 1e-12) {
+                nP = normalize(nP);
+                float pk = 0.0;
+                [[dont_unroll]] for (int i = 0; i < 24; ++i) pk = max(pk, cv2Field(cv2Pos(rel - nP * (12.5 * float(i)), eyeH, enuToEcef), dtl, fpP).sigma);
+                float s0 = -1.0, s10 = -1.0, s90 = -1.0, s1 = -1.0, tau = 0.0;
+                const float dS = 3.0;
+                [[dont_unroll]] for (int i = 0; i < 260 && s90 < 0.0; ++i) {
+                    float sP = dS * float(i), sg = cv2Field(cv2Pos(rel + nP * (400.0 - sP), eyeH, enuToEcef), dtl, fpP).sigma;
+                    if (sg <= 1e-5) { s0 = -1.0; s10 = -1.0; s1 = -1.0; tau = 0.0; continue; }
+                    if (s0 < 0.0) s0 = sP;
+                    if (s10 < 0.0 && sg >= 0.1 * pk) s10 = sP;
+                    tau += sg * dS;
+                    if (s1 < 0.0 && tau >= 1.0) s1 = sP;
+                    if (sg >= 0.9 * pk) s90 = sP;
+                }
+                if (s90 >= 0.0) {
+                    if (s1 < 0.0) s1 = s90 + (1.0 - min(tau, 1.0)) / max(pk, 1e-6);
+#if CV2_SHAPE_PROBE == 4
+                    c = vec3(log2(1.0 + 1.0 / max(pk, 1e-6)) / 12.0, log2(1.0 + s10 - s0) / 12.0, 0.5 + 0.45 * abs(dot(nP, dir)));
+#else
+                    c = vec3(log2(1.0 + s90 - s10 + dS) / 12.0, log2(1.0 + s1 - s0) / 12.0, 0.5 + 0.45 * dot(nP, upP));
+#endif
+                }
+            }
+#endif
+            gCv2LayMask = 0xFFFFu;
+        }
+        c = clamp(c, 0.0, 0.95);
+        if (pix.x < 48) c = vec3(0.5);
+        outRgb = c / (20.0 * (1.0 - c));
+        dbg = 1;
+    }
+#endif
 #endif
     float Tout = (dbg != 0) ? 0.0 : T * godT;
 

@@ -7866,6 +7866,7 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldCbTowerFineLobes), &cv2CbFineLobes, 0.0f, 2.0f, 0.05f, "%.2f", 293},
         {tx(Txt::SldCumulusWisps), &cv2CuWisps, 0.0f, 1.0f, 0.05f, "%.2f", 294},
         {tx(Txt::SldCumulusShreds), &cv2CuShreds, 0.0f, 2.0f, 0.05f, "%.2f", 522},
+        {tx(Txt::SldNaturalBases), &cv2NatBases, 0.0f, 1.0f, 0.05f, "%.2f", 547},
         {tx(Txt::SldCumulusClustering), &cv2CuCluster, 0.0f, 1.0f, 0.05f, "%.2f", 524},
         // Cumulus turrets (2026-11-04, issue 20261104_181014): slots 476-479.
         {tx(Txt::SldCumulusTurrets), &cv2CuTurrets, 0.0f, 2.0f, 0.05f, "%.2f", 476},
@@ -11096,6 +11097,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2CbFineLobes = c.value("cb_fine_lobes", cv2CbFineLobes);
         cv2CuWisps = c.value("cumulus_wisps", cv2CuWisps);
         cv2CuShreds = c.value("cumulus_shreds", cv2CuShreds);
+        cv2NatBases = c.value("natural_bases", cv2NatBases);
         cv2CuCluster = c.value("cumulus_clustering", cv2CuCluster);
         cv2AsVeil = c.value("altostratus_veil", cv2AsVeil);
         cv2CuTurrets = c.value("cumulus_turrets", cv2CuTurrets);
@@ -12052,6 +12054,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"cb_fine_lobes", cv2CbFineLobes},
         {"cumulus_wisps", cv2CuWisps},
         {"cumulus_shreds", cv2CuShreds},
+        {"natural_bases", cv2NatBases},
         {"cumulus_clustering", cv2CuCluster},
         {"altostratus_veil", cv2AsVeil},
         {"cumulus_turrets", cv2CuTurrets},
