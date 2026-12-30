@@ -1801,6 +1801,13 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     340 m / sin(elevation) along a ray, ~19 km at 1 degree, T linear across it: light bleeds that far into a tower's
     shadow), read where the light march ends and multiplied by the forward lobe toward the Sun. Not the time rate (the
     note "The Sun volume stays on in time-lapse"). A fix needs knots along the ray, or a second read, at a low Sun.
+    *Measured 2026-12-29 (c14, `harness_runs/c14/r5` in worktree cloud-edge-light, nothing kept):* the read half a knot up skips
+    170 m / sin(Sun elevation) of the ray, 10-45 km under 1 degree. Cloud there casts no shadow: orange patches on decks and flanks
+    that the brute-force march has dark. Filling that stretch in the shading pass, error to brute force in cloud pixels (levels;
+    issue_20261228_181758 shot 1 / shot 4's place facing the sunset / above it / shot 3): today 6.1 / 5.2 / 7.9 / 33.0; five or six reads
+    of the clipmap's light mean, 80 m up, 6.2 / 5.7 / 7.2 / 10.3, +0.05..+0.3 ms, but a sunlit top greys (a 320 m cell holds the
+    cloud's own top); six reads of the coarse field 5.9 / 3.9 / 4.8 / 14.5 and right in every view, +1.5..+2.8 ms. So the field reads
+    belong in a bake with knots along the ray.
   - **The volume at night holds the night key (2026-11-23, nightvol; `clouds_v2.night_volume`, default 1).** With the Sun
     below -5.7 deg at the eye the volume was off. It is now baked along the NIGHT key: the brighter of the Moon and the
     2037 supernova, each by its light x its horizon gate as `nightKeyLightENU` picks its own direction (the same rule since 2026-12-11), never a merged direction
@@ -2182,6 +2189,16 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   Error of g against the traced depth (mean / rms): shot 4 +0.111 / 0.177 -> -0.004 / 0.066, shot 1 +0.190 / 0.250 -> -0.005 / 0.083,
   facing the sunset +0.155 / 0.245 -> -0.027 / 0.120. What stays along an edge against blue sky is a line one to a few pixels wide
   at tau 1-15: the sky behind, really passed on; it is gone by tau 25-35.
+  **The high ice is in what lies behind** (2026-12-29, `cv2SkyBehind`; same setting, no control of its own). The table of the sky by
+  direction is a CLEAR sky; at a low Sun lit cirrus warms it a lot, so the thin edges stood in a sky too blue: a light-blue band
+  round a grey body. The high layer's mean at that place and time (`cv2HighRegime`: its regime, tau ~0.05 x 1 / slant 0.75-1)
+  covers its share and gives the drawn ice's light (Sun x phase + octaves, `cv2HighSelfSun`, `cv2StvT`; the upper sky). Measured by
+  putting 12 views of the drawn sky together at Sun +0.3 deg (shot 1), weighted as the phase does, HG 0.85 / HG 0.4: R/B 0.75 / 0.99
+  drawn, 0.52 / 0.79 table, 0.69 / 0.94 with the ice; radiance x1.21 / x1.23 drawn, x1.22 / x1.18 with it. (The table itself agrees with the
+  drawn sky without cirrus: 0.52 / 0.51, 5 % in radiance.) Free (+-0.1 ms), 128 registers. Clear sky and noon unchanged. NOT in it: the
+  low clouds beside this one (with them the same mean is R/B 1.06 and 20 % darker), and the ambient on the body still sees a clear sky.
+  The direct Sun is not missing at such an edge: the clouds toward it take it (brute force: 1 % of the edge's light; without any shadow the
+  edge would be 2.5 x as bright at R/B 4.1).
   **Not kept:** turning the direction the sky is read in toward the side the face is open to (the clipmap's gradient, four reads).
   Path-traced cumulus asks for it (rms 0.25 -> 0.16), the views did not show it, and it cost +0.15 ms.
   **The brown body** of the same report was the air's (ozone in the upper sky's light, setting `clouds.sunset_colour`), not this term's.
