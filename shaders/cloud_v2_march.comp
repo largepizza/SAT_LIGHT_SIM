@@ -125,6 +125,25 @@ float cv2StormUnpack(float x, out float cgQ)
     }
     return x;
 }
+// THE SUN THROUGH A STORM (2026-12-30, the user: "bright highs and all of the lows being the same bluish", no light bounce). A storm's
+// shaded side got no sunlight at all: past the light march its own body shadows it by Beer's law (cv2StvT), so nothing was left for the diffuse
+// field to carry, and the light through the face the eye looks at (cv2FaceOpen) is one level for the whole side. Traced (cylinders of
+// 3 and 5 km radius, Sun 20-55 deg, sigma 0.04): the sunlight that comes out of a face after diffusing round through the cloud goes by the
+// optical depth toward the Sun alone, 6 S^1.5 / (1 + 2.4 S^1.5) with S = 1 / (1 + 0.11 tau), in units of the key light: 0.8 of it at
+// tau 20, 0.2 at 75, 0.05 at 215, 0.03 at 375 (25% off at the median). So tops and edges glow, the deep side stays the sky's.
+// CV2_STORM_DIFF: its strength (0 = off, the old look; -D for an A/B). CV2_STORM_FOLD: how much of the light through the face goes by how
+// open the point is on the side away from the Sun (the march away from the light, read already): a fold is darker than a lobe.
+#ifndef CV2_STORM_DIFF
+#define CV2_STORM_DIFF 1.0
+#endif
+#ifndef CV2_STORM_FOLD
+#define CV2_STORM_FOLD 0.6
+#endif
+float cv2StormDiffuse(float tau)
+{
+    float S = 1.0 / (1.0 + 0.11 * tau), q = S * sqrt(S);
+    return CV2_STORM_DIFF * 6.0 * q / (1.0 + 2.4 * q);
+}
 // A high sheet's light from below (the ground bounce, 2026-10-24): the share of the UNSHADOWED Sun it takes, and the
 // albedo below it (cloud tops), from ~4 to 9 km up. (Macros: a variant is compiled with -D to A/B them.)
 #ifndef CV2_BOUNCE_OPEN
@@ -1421,6 +1440,23 @@ void main()
         if (gFwM > 0 && cv2KeyOD(f, odL, false, p.h, dot(up, keyDir)) == odL)
             qP = cv2FwdOrders(odL, s.tS, cv2DropletPhase(cosSun, cv2MicroReff(f.hf, f.topH, p.h), cv2MicroIce(p.h), 1e9).g, cosSun);
 #endif
+        // The storm's own depth toward the Sun BEYOND the light march (cv2StormDiffuse), 2 .. 19 x its half length, from the clipmap's mean
+        // extinction: the Sun volume's 10 bits of transmittance end at tau 7. A read past the clipmap's reach counts for
+        // nothing; none known: no result, and the shading takes the column's. Kept in the forward peak's slot, which only samples
+        // within 5 deg of the Sun use, behind a -1.
+        float cgQ;
+        if (CV2_STORM_DIFF > 0.0 && !moonIsKey && !rainL && !deepL && cv2StormUnpack(s.storm, cgQ) > 0.0 && qP.x <= 0.0 && cv2.cdcC.x > 0.5) {
+            float tF = 0.0, sF = 2.0 * cv2.light.x, jF = cv2LightJitter(pix, visit);
+            bool  seen = false;
+            [[dont_unroll]] for (int k = 0; k < 4; ++k) {
+                float dl = 0.75 * sF, m;
+                vec3  q  = rel + keyDir * (sF + dl * fract(jF + 0.6180340 * float(k)));
+                if (length(vec3(q.xy, q.z + R_EARTH + eyeH)) - R_EARTH > cv2.shell.y + 2500.0) { seen = true; break; }   // (over every cloud)
+                if (cv2CdcMeanAt(q, R_EARTH + eyeH, dl, fract(jF + 0.7548777 * float(k)), m)) { tF += m * dl; seen = true; }
+                sF += dl;
+            }
+            if (seen) qP = vec4(-1.0, min(tF, 60000.0), 0.0, 0.0);
+        }
         rData[eO + 2u] = packHalf2x16(vec2(min(odL, 65000.0), sigUp * 1024.0));
         rData[eO + 3u] = packHalf2x16(vec2(min(odB, 65000.0), min(odBk, 65000.0)));
         rData[eO + 4u] = packHalf2x16(qP.xy);
@@ -1476,6 +1512,9 @@ void main()
 #endif
     // (the sky's light through a cloud, cv2SkyThru: what the shading pass settles of it before the ray's samples)
     float thruK = 0.0, tauE = 0.0, gE = 0.0, ambK = 0.0, ambF = 1.0, behK = 0.0, lmpK = 0.0;
+#if CV2_STAGE == 3
+    float lFar = -1.0;             // the last lit storm sample's depth toward the Sun beyond its light march (cv2StormDiffuse)
+#endif
     float lOdL = -1.0, lH = 0.0;   // DEEP LIGHT (below): the last lit sample's light optical depth and height
     float tIce = -1.0;   // the batch's first ice sample (the ray's crystal habit is read there, before the lighting loop)
     // The distance limit is measured from where the ray enters the shell, not from the eye: from
@@ -2109,6 +2148,9 @@ void main()
             // nightvol; cv2.stvKey.w): its shadow applies to whichever key light this sample took, if the volume holds it.
             bool keyVol = (moonIsKey ? cv2.stvKey.w : cv2.stvH.z) > 0.5;
             float iceOwn = 1.0;
+#if CV2_STAGE == 3
+            float tauVol = 0.0;   // the optical depth toward the key light beyond the light march, by the Sun volume (ends at ~7, then 69)
+#endif
 #ifndef CV2_SUN_REF
             // The Sun's shadow beyond the light march (S3, 2026-10-22): the Sun transmittance volume (cv2Stv, baked by
             // cloud_v2_lightning.comp), read where this sample's light march ENDS (~2 x cv2.light.x sunward) and half a
@@ -2149,6 +2191,9 @@ void main()
                 float fMu = min(mu0 * (2.0 + 3.0 * mu0) * 0.375, 1.0);
                 float eO  = exp(-tOwn);
                 keyCol *= exp(tOwn - tauS) * (eO + (1.0 / (1.0 + 0.11 * tOwn) - eO) * fMu);
+#if CV2_STAGE == 3
+                tauVol = tauS;
+#endif
                 if ((int(cv2.stvB.w) & 2) != 0) iceOwn = gCv2StvByH;
             }
 #endif
@@ -2205,12 +2250,20 @@ void main()
             // The light pass's results (the walk marked the deep ones).
             bool deepL = s.deep && lOdL >= 0.0 && !rainL && !faint;
             vec4 qPl = vec4(0.0);
+            float foldK = 1.0;
             if (!skipL) {
                 if (s.lit != kCv2None) {
                     uint eO = rOLit + s.lit * kCv2LitW;
                     vec2 r0 = unpackHalf2x16(rData[eO + 2u]), r1 = unpackHalf2x16(rData[eO + 3u]);
                     odL = r0.x; sigUp = r0.y * (1.0 / 1024.0); odB = r1.x; odBk = r1.y;
                     qPl = vec4(unpackHalf2x16(rData[eO + 4u]), unpackHalf2x16(rData[eO + 5u]));
+                    if (!deepL) lFar = qPl.x < 0.0 ? qPl.y : -1.0;
+                    // A FOLD of a storm's shaded side (CV2_STORM_FOLD): the depth on the side away from the Sun, where that side is
+                    // open; ~1 at a tau of 8, 1.3 on a lobe's crown, 0.6 deep between two. In shade alone: on the lit side
+                    // the reads go into the cloud. The reads end at a 225-m footprint and at T 0.1: faded out before them.
+                    if (CV2_STORM_FOLD > 0.0 && !rainL && !faint && !moonIsKey)
+                        foldK = mix(1.0, min(1.9 / (1.0 + 0.11 * odBk), 1.5),
+                                    CV2_STORM_FOLD * stS * smoothstep(1.0, 5.0, tauVol) * (1.0 - smoothstep(150.0, 220.0, fp)) * smoothstep(0.1, 0.25, T));
                 } else odL = f.sigma * cv2.light.x;   // (the light list was full)
             }
 #else
@@ -2312,6 +2365,17 @@ void main()
                         ? (skipL ? 0.0 : cv2.ms.z * cv2DiffuseField(od, odBk, hVs, cosK, cv2.ms.y, 1.0)) : pMS * msOctaves(od);
                 keyS = keyCol * powder * (pSSv * eKey + pSilv * exp(-0.3 * od) + msK * f.msBright);
             }
+
+#if CV2_STAGE == 3
+            // The Sun through the storm (cv2StormDiffuse), where it is more than what the light march left: by day, a storm's own cloud.
+            // Unknown past the clipmap (~25 km) and near the Sun: the column over the sample along the light, and the Sun volume's.
+            // (Congestus bases keep theirs, kCgSunK: x wallK below.)
+            float stSunK = 0.0;
+            if (CV2_STORM_DIFF > 0.0 && stS > 0.0 && !thin && !moonIsKey && !rainL && cloud.moonMisc.y < 0.5) {
+                float tFar = lFar >= 0.0 ? lFar : tauVol + f.sigma * max(max(f.topH - p.h, 0.0) / max(dot(up, sunDir), 0.35) - 2.0 * cv2.light.x, 0.0);
+                stSunK = stS * (1.0 - f.rain) * cv2StormDiffuse(odL + tFar);
+            }
+#endif
 
             // ── Sky light from above, through the cloud above the sample, plus light from below. ──
             // Through the cloud: DIFFUSE transmission of its optical depth (two-stream, conservative
@@ -2444,6 +2508,9 @@ void main()
                     float dz = max(f.topH - kAnvilThick - p.h, 300.0);
                     float oF = CV2_FACE_SKY * 0.5 / gF * cv2FaceOpen(f, p.h, T, stS) * wallK
                              * mix(1.0, exp(-f.sigma * 150.0), 0.3);   // (denser is darker, as in ambVis)
+#if CV2_STAGE == 3
+                    oF *= foldK;
+#endif
                     // The lobes around it: the clipmap's cloud 0.5 km out from here, toward the eye and up. One read per
                     // 150 m of the ray and only where it still shows; past the clipmap's reach, its average share.
                     if (kFaceFolds && oF > 1e-3 && T > 0.1 && abs(t - tOcc) > 150.0) {
@@ -2573,6 +2640,7 @@ void main()
             }
             ambS += bounceS;
 #if CV2_STAGE == 3
+            if (stSunK > 0.0) keyS = max(keyS, sunCol * (sunVis * cv2.look2.y * stSunK * wallK));
             if (CV2_STORM_M && cgBase > 0.0) {
                 float muC = max(dot(up, sunDir), 0.0), hC = f.hf * max(f.topH - p.h, 0.0) / max(1.0 - f.hf, 0.05);
                 ambS += sunCol * (sunVis * cv2.look2.y * cgBase * kCgSunK * muC * (0.5 + 0.75 * muC) / (1.0 + 0.11 * tauUp));
