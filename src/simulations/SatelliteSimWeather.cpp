@@ -960,7 +960,7 @@ void SatelliteSim::updateStorms()
             stormShields.erase(std::remove_if(stormShields.begin(), stormShields.end(), [](const wx::Shield &s) {
                 return s.kind != wx::StormKind::Tropical && !wx::isLineSystem(s.kind); }), stormShields.end());
         // (The congestus storms have no anvil: a hurricane's overcast alone. What the others leave in the high air goes to the shaders
-        // after the shields, strength -1 - s: cv2OutflowAt thickens the cirrus and the mid layer there. A recorded lone storm has its own ice.)
+        // after the shields, strength -1 - s: cv2OutflowAt thickens the cirrus there. A recorded lone storm has its own ice.)
         std::vector<wx::Shield> outflow;
         if (stormMapOn() && !recsOn)
         {
@@ -970,6 +970,7 @@ void SatelliteSim::updateStorms()
                     if (stormCatalog->standsAlone(*S)) lone.insert(S->id);
             for (const wx::Shield &s : stormShields)
                 if (s.kind != wx::StormKind::Tropical && s.strength > 0.0f && !lone.count(s.stormId)) outflow.push_back(s);
+            std::stable_sort(outflow.begin(), outflow.end(), [](const wx::Shield &a, const wx::Shield &b) { return a.strength > b.strength; });   // (cv2OutflowAt stops once full)
         }
         if (!recsOn && stormMapOn())
             stormShields.erase(std::remove_if(stormShields.begin(), stormShields.end(), [](const wx::Shield &s) {

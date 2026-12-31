@@ -93,12 +93,7 @@ float cv2MidSigma(CV2Pos q, float fpM, out float hfMid, out float topMid, out fl
         clA = 0.5 + (textureLod(cv2MesoTex, rgm + vec3(0.47, 0.19, 0.83), cv2Lod(fpM, cv2.mid3.x)).a - 0.5) * 0.85
             + (clA - 0.5) * 0.4;
     }
-    // (Old storms of the congestus kind leave shelves and patches at mid level too: cv2OutflowAt, torn by the cluster Perlin at 8-64 km.
-    // Between the patches the layer is the map's own, to the last term: a thin sheet turned into cloudlets there is nine times as dense.)
-    float outF   = CV2_STORM_M ? smoothstep(0.0, 1.2, (cl.a - 0.5) * 17.5) : 0.0;
-    if (outF > 0.0) outF *= cv2OutflowAt(cv2Drift(q.dirE));
-    covM         = max(covM, 0.5 * outF);
-    float regime = smoothstep(0.5 - cv2.mid2.w, 0.68 - cv2.mid2.w, clA + 0.15 * (covM - 0.5) + 0.03 * outF) * cv2.misc.w * smoothstep(0.0, 0.35, covM)
+    float regime = smoothstep(0.5 - cv2.mid2.w, 0.68 - cv2.mid2.w, clA + 0.15 * (covM - 0.5)) * cv2.misc.w * smoothstep(0.0, 0.35, covM)
                  * mix(1.0, 0.55, cv2.flow.y * smoothstep(0.75, 1.0, cov));
     // The baked Perlin is 0.50 +- 0.057: read raw, the base spanned ~300 m, and the layer was one flat
     // sheet at ~4.5 km around the planet — seen edge-on from near its height, a dead-straight line
@@ -135,7 +130,7 @@ float cv2MidSigma(CV2Pos q, float fpM, out float hfMid, out float topMid, out fl
     // height (8-64 km) it was flat over the tens of km a view along it crosses, and seen edge-on from near its height
     // its top and base lined up into a straight translucent strip across a storm.
     if (q.h <= base - kCv2MidWanderM || q.h >= base + thick + kCv2MidWanderM) return 0.0;
-    float strat = (1.0 - smoothstep(0.3, 0.55, w.g)) * (1.0 - outF);   // stratiform below -> As (outF: patches round old storms)
+    float strat = 1.0 - smoothstep(0.3, 0.55, w.g);                 // stratiform below -> As
     // Its own period (anchorMid): on the cumulus shape period, enlarging the cumulus lobes made the
     // altocumulus cloudlets huge too.
     vec4  sh    = textureLod(cv2ShapeTex, cv2.anchorMid.xyz + cv2Drift(q.rSeaE) * cv2.anchorMid.w,
@@ -438,11 +433,16 @@ float cv2HighSigma(CV2Pos q, float fpM, out float hfH, out float topH)
                  + (textureLod(cv2MesoTex, rgc * 3.1 + vec3(0.61, 0.13, 0.89), 0.0).a - 0.5) * 0.45
                  + (cl.a - 0.5) * 0.2;
     // (Round old storms of the congestus kind the layer's own tufts thicken: cv2OutflowAt. Not in a hurricane, whose ice is its own.)
-    float outF   = CV2_STORM_M ? cv2OutflowAt(wd) * (1.0 - smoothstep(0.0, 0.2, aS)) : 0.0;
     // (rgS: the regime without them. Between the wisps the layer is the map's own, to the last term: below, at the bundles.)
-    float rgS    = 0.5 + rgN + 0.12 * (1.0 - 0.5 * cv2.flow.y) * (sys - 0.45);
-    float regime = smoothstep(0.51 - widen, 0.57 - widen, rgS + 0.06 * outF) * min(cv2.high.x, 1.0);
-    rgS          = smoothstep(0.51 - widen, 0.57 - widen, rgS) * min(cv2.high.x, 1.0);
+    float rgR    = 0.5 + rgN + 0.12 * (1.0 - 0.5 * cv2.flow.y) * (sys - 0.45);
+    float rgS    = smoothstep(0.51 - widen, 0.57 - widen, rgR) * min(cv2.high.x, 1.0);
+    float outF   = 0.0;
+    if (CV2_STORM_M) {   // (the clusters are asked last: inside the layer's own 500-1600 m, zb and thick below, and where the noise lets a wisp stand)
+        float zW = (q.h - base0 - (cl.r - 0.5) * 1200.0) / mix(500.0, 1600.0, rgS);
+        if (zW > 0.0 && zW < 1.0 && rgR > 0.45 - widen && aS < 0.2)
+            outF = cv2OutflowAt(wd) * (1.0 - smoothstep(0.0, 0.2, aS));
+    }
+    float regime = outF > 0.0 ? smoothstep(0.51 - widen, 0.57 - widen, rgR + 0.06 * outF) * min(cv2.high.x, 1.0) : rgS;
     // (The outline warped by the regime's noise and the cluster Perlin: ragged, never a disc.)
     if (aS > 0.0) aS = cv2.column.y * cv2CdoShare(wF, 0.35 * rgN + 1.5 * (cl.a - 0.5), true);
     regime = max(regime, aS);
