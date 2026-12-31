@@ -2133,7 +2133,8 @@ void SatelliteSim::kesslerSyncProcess(int32_t nowSec, double tNow, double budget
                         // a cascade passes that (it fills it to its cap). Grown a slot at a time, satOrbits (the 1.4M
                         // roster in front of the pool) was reallocated and copied again and again, 50+ ms each time,
                         // while a fast warp filled the pool.
-                        if (satOrbits.capacity() < poolIdx0() + j + 1)
+                        // (kPool's own room: satOrbits makes the pool's entries on read, its capacity never counts them.)
+                        if (kPool.capacity() < j + 1)
                         {
                             const size_t cap = std::max<size_t>(
                                 j + 1, j + 1 <= 131072   ? 131072
