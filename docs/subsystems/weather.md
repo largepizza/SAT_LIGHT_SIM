@@ -1484,11 +1484,13 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   fades with sqrt(a / 3) (the strength over the threshold, linear) between 0 and 0.12, so it stands in full from `a` = 0.05 and is gone at 0; the
   smaller sizes between 0.08 and 0.19. The largest change is 480 m in 10 s, a tower sinking at its own end. A fade from 0.16 down shrank the lone
   towers of weak storms to 10-40 %. Every radius also loses up to 700 m (`gone`), so the last of it is thinner than nothing.
-- **High and mid cloud round old storms** (`cv2OutflowAt`, cv2_storms.glsl): the shield capsules of storms that are not drawn as recordings go to the
+- **High cloud round old storms** (`cv2OutflowAt`, cv2_storms.glsl): the shield capsules of storms that are not drawn as recordings go to the
   shaders behind the real shields with `a.w` = -1 - strength; the walks over the shields stop there. Where they lie wisps come on top of the
-  map's own layers: bundles of cirrus fibres (the bundle noise over 0.45-0.58) and altocumulus patches (the cluster Perlin's upper half). Between
-  them both layers are the map's own to the last term. A thin veil (0.0003 a metre, altostratus 0.004) turned into fibres or cloudlets (0.002,
-  0.035) over the whole outflow made a pale sheet over the sea. Nothing in a hurricane, whose ice is its own.
+  map's own cirrus: bundles of fibres (the bundle noise over 0.45-0.58), between them the layer is the map's own to the last term. A thin veil
+  (0.0003 a metre) turned into fibres (0.002) over the whole outflow made a pale sheet over the sea. The clusters are asked last: only inside the
+  layer's own 500-1600 m and where the regime's noise lets a wisp stand; the capsules are sent strongest first and the walk stops once full. Cost over a cluster of 100-130
+  towers (report 140141 shot 8, 2560x1369, 3 pairs against the old towers): GPU total +0.47 ms, march +0.70; asked for every sample +0.96, +1.05.
+  The towers' own shape costs nothing measurable. Nothing in a hurricane, whose ice is its own.
 - **The crown is not lit as a base**: `wallK` (cloud_v2_march.comp) measures the height over the base from the sample's share of the column, which
   fails in the column's top 5 %; there the share itself decides. Without it a dark line ran round the tallest towers at ~14 km.
 - **Lumps**: 1.3-5 km (`bigL`) + 1-2.5 km (`CV2_CG_LUMP`), the cumulus' small lobes at weight only on the crowns and edges of those

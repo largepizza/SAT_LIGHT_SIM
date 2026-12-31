@@ -358,7 +358,7 @@ float cv2ShieldAtR(vec3 wd, out float thickK, out float ageK, out float uOut, ou
     return bestS;
 }
 // The high air a cluster of congestus storms has left (storm_model 2 and 3; issue_20261230_140141: "more mid/high interaction"): 0 .. 1 where the
-// cirrus and altocumulus of the map's own layers thicken. Its storms' shield capsules, spread downwind and outliving their towers, sent as
+// cirrus of the map's own layer thickens. Its storms' shield capsules, spread downwind and outliving their towers, sent as
 // a.w = -1 - strength (after the real shields in every bin: the walks above stop there). Soft hills: no outline of theirs is ever seen.
 float cv2OutflowAt(vec3 wd)
 {
@@ -380,6 +380,7 @@ float cv2OutflowAt(vec3 wd)
         float t  = clamp(dot(wd - s.a.xyz, ab) / max(dot(ab, ab), 1e-14), 0.0, 1.0);
         float u  = length(wd - (s.a.xyz + ab * t)) * (6371000.0 / max(mix(s.c.x, s.b.w, t), 1.0));
         o *= 1.0 - smoothstep(0.0, 0.6, -1.0 - s.a.w) * (1.0 - smoothstep(0.3, 1.55, u));
+        if (o < 0.02) return 1.0;   // (full: the strongest are listed first, a cluster's other storms add nothing)
     }
 #endif
     return 1.0 - o;
