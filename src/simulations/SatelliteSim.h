@@ -8570,7 +8570,7 @@ private:
     // The recorded storms (SatelliteSimStormVol.cpp): the library, its atlases and the cells drawn from them.
     struct StormVol;
     std::shared_ptr<StormVol> stormVol_;   // (shared: its type is that file's)
-    float stormModel = 1.0f;                     // clouds_v2.storm_model: 1 recorded storms, 0 the towers' and shields' own shapes, 2 congestus storms
+    float stormModel = 1.0f;                     // clouds_v2.storm_model: 1 recorded storms, 0 the towers' and shields' own shapes, 2 congestus storms, 3 mixed (lone storms recorded, the others congestus)
     // The congestus storms (storm_model 2; SatelliteSimStormMap.cpp): one surface of cumulus towers in a map round the eye.
     struct StormMap;
     std::shared_ptr<StormMap> stormMap_;
@@ -8578,15 +8578,16 @@ private:
     float stormTurretSize = 1.0f;                // clouds_v2.storm_turret_size: x their width
     float stormMapRegions = 1.0f;                // clouds_v2.storm_map_regions: how strongly the cloud map's own cumulonimbus grows towers
     float stormMapRows = 8.0f;                   // clouds_v2.storm_map_rows: rows of 64 tiles made a frame (0: the map stands still, an A/B of its cost)
-    void createStormMap(VulkanContext &ctx);
+    void createStormMap(VulkanContext &ctx), createStormMapImages(VulkanContext &ctx);
     void destroyStormMap(VkDevice dev);
     std::string reloadStormMapShader(VulkanContext &ctx, const std::string &spv);
     bool stormMapReady() const;
     VkDescriptorImageInfo stormMapInfo(int which) const;
     void stormMapCells();
+    void stormMapCell(const wx::Tower &T, GpuStormCell &g) const;
     void recordStormMap(VkCommandBuffer cmd);
     void writeStormVolDescriptors(VulkanContext &ctx);
-    nlohmann::json stormMapJson() const, stormMapPicture(int level) const;
+    nlohmann::json stormMapJson() const, stormMapPicture(int level) const, stormLoneJson(double km) const;
     double stormVolLastT_ = 0.0, stormVolStep_ = 0.0;
     glm::dvec3 stormCellEye_{0.0};        // the eye (map frame) and the reach the cells' list was made for
     double stormCellFar_ = 0.0;
@@ -8594,6 +8595,9 @@ private:
     void createStormVol(VulkanContext &ctx);
     void destroyStormVol(VkDevice dev);
     bool stormVolReady() const, stormCellsOn() const;
+    bool stormRecsOn() const, stormMapOn() const, stormMixOn() const;   // recorded storms are drawn / the congestus storms' map is / both
+    uint32_t stormRecCells_ = 0;          // storm_model 3: the recorded cells, the first of stormTowers
+    float stormModelU() const;            // cv2.stormU.x
     uint32_t stormModelNow() const, stormSpecWanted() const, cloudSpecWanted() const; bool stormIceNow() const;
     float stormTowerRadiusKm() const, stormCumulusReachKm() const, stormCumulusTopKm() const;
     VkDescriptorImageInfo stormVolInfo(int which) const;

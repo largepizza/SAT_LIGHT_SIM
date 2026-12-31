@@ -101,7 +101,7 @@ struct CV2Cell {
 
 #ifdef CV2_STORM_BINDING
 layout(std430, set = 0, binding = CV2_STORM_BINDING) readonly buffer CV2StormBuf {
-    uvec4    cv2StormHead;                          // x towers, y table entries used, z list entries used, w frame
+    uvec4    cv2StormHead;                          // x towers, y table entries used, z list entries used, w the recorded cells at the list's head (storm_model 3)
     CV2Tower cv2Towers[kCv2StormMaxTowers];
     uvec2    cv2StormTable[kCv2StormTableSize];     // x key (0 = empty), y (list start << 4) | count
     uint     cv2StormList[kCv2StormListSize];       // tower indices

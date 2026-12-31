@@ -81,8 +81,16 @@ vec2 cgStrength(vec3 wd, out vec3 lean)
     vec3  eW = vec3(-wd.y, wd.x, 0.0) * inversesqrt(max(dot(wd.xy, wd.xy), 1e-6)), nW = cross(wd, eW);
     vec2  l  = vec2(0.6, 0.0) * 0.05;                       // (no tower near: the westerlies)
     uvec2 bin = cv2StormBin(wd);
+    float lone = 1.0;                                       // (0 inside a lone storm's recording: the weather map grows no towers of its own there)
     for (uint k = 0u; k < bin.y; ++k) {
         uint  i  = cv2StormList[bin.x + k];
+        if (i < cv2StormHead.w) {                           // (storm_model 3: drawn from its recording, cv2_stormvol.glsl)
+            vec4 o = cv2Cells[i].o, e = cv2Cells[i].e, a = cv2Cells[i].a;
+            vec3 dh = (wd - o.xyz) * R_EARTH;
+            vec2 u  = abs((vec2(dot(dh, e.xyz) * abs(e.w), dot(dh, cross(o.xyz, e.xyz)) * e.w) - a.xy) * a.z);
+            if (cv2Cells[i].z.w > 0.0) lone = min(lone, smoothstep(0.4, 0.5, max(u.x, u.y)));
+            continue;
+        }
         CV2Tower T = cv2Towers[i];
         float d  = length(wd - T.a.xyz) * R_EARTH;
         float r  = cv2.column.z * mix(1.0, 1.9, T.b.y) * mix(0.7, 1.0, T.b.x) + 1500.0;
@@ -96,7 +104,7 @@ vec2 cgStrength(vec3 wd, out vec3 lean)
     vec3  wF = normalize(wd + cv2FlowDisp(wd, vec3(0.0)) * (1.0 / R_EARTH));
     vec4  w  = textureLod(cv2WeatherTex, wF, CV2_WX_LOD(1.0));
     float cv = clamp((w.r * cv2.look.x - cv2.cover.x) / max(cv2.cover.y - cv2.cover.x, 1e-3), 0.0, 1.0);
-    float mp = 0.75 * cgTime.w * smoothstep(0.7, 0.95, w.g) * smoothstep(0.4, 0.9, cv);
+    float mp = 0.75 * lone * cgTime.w * smoothstep(0.7, 0.95, w.g) * smoothstep(0.4, 0.9, cv);
     s += mp;
     // Uneven over 9-30 km: hearts, notches, ragged ends.
     vec3  q  = wd * (R_EARTH * 6.2831853 / 1000.0);
@@ -186,14 +194,17 @@ void cgLattice(uint cls, float s, vec2 R, vec2 p, float K, float thr, int nTur, 
         r *= (0.55 + 0.45 * min(ph / 0.35, 1.0)) * (1.0 - 0.55 * die);
         // (At both ends of its life it is inside the low mass: it neither appears nor goes.)
         float ends = smoothstep(0.0, 0.08, ph) * (1.0 - smoothstep(0.92, 1.0, ph));
+        // (Nor where the storm under it weakens: gone at a = 0.02 with 0.6 of its width and 0.4 of its height, it went out in one frame.)
+        ends *= smoothstep(0.02, 0.16, a);
+        float gone = 700.0 * (1.0 - smoothstep(0.0, 0.25, ends));     // (m off every radius: from nothing and to nothing)
         r *= mix(0.25, 1.0, ends); top *= mix(0.2, 1.0, ends);
         // (Downwind, each by its own amount and a little its own way: all by one angle, they stood like a field of grain.)
         vec2  le = vec2(dot(ln, ex), dot(ln, ey)) * mix(0.05, 0.22, h2.w) + 0.07 * vec2(cos(6.2831853 * h1.w), sin(6.2831853 * h1.w));
         x -= le * 0.5 * top;
         float r1 = 0.62 * r, H = max(top - r1, 50.0);
         // (The trunk is the pile's core: its turrets make the outline, bulge over bulge, or it stood as a smooth straight wall.)
-        if (cls == 0u) cgAdd(vec4(x, 0.0, -H), vec4(1.05 * r, r1, le), tileR, tileC);
-        else cgAdd(vec4(x, 0.0, H), vec4(1.12 * r, r1, le), tileR, tileC);
+        if (cls == 0u) cgAdd(vec4(x, 0.0, -H), vec4(1.05 * r - gone, r1 - gone, le), tileR, tileC);
+        else cgAdd(vec4(x, 0.0, H), vec4(1.12 * r - gone, r1 - gone, le), tileR, tileC);
         for (int b = 0; b < nSat; ++b) {                              // shoulders, lower the further out
             vec4  q0 = rnd(uvec4(uc, sd + 0x20000000u + uint(b) * 0x01000000u));
             uint  m;
@@ -204,7 +215,7 @@ void cgLattice(uint cls, float s, vec2 R, vec2 p, float K, float thr, int nTur, 
             float tb = top * (0.84 - 0.55 * q.y + 0.14 * (q.w - 0.5)) * lf;   // (from and back into the low mass)
             float rb = r * (0.38 + 0.3 * q.z) * (0.2 + 0.8 * lf);
             if (rb < vox) continue;
-            cgAdd(vec4(x + ds * vec2(cos(an), sin(an)), 0.0, max(tb - 0.7 * rb, 50.0)), vec4(1.15 * rb, 0.7 * rb, le), tileR, tileC);
+            cgAdd(vec4(x + ds * vec2(cos(an), sin(an)), 0.0, max(tb - 0.7 * rb, 50.0)), vec4(1.15 * rb - gone, 0.7 * rb - gone, le), tileR, tileC);
         }
         for (int b = 0; b < nTur; ++b) {                              // turrets on its flanks and its head
             vec4  q0 = rnd(uvec4(uc, sd + 0x50000000u + uint(b) * 0x01000000u));
@@ -220,7 +231,7 @@ void cgLattice(uint cls, float s, vec2 R, vec2 p, float K, float thr, int nTur, 
             float zc = u * top + 0.6 * rb * (cb.x - 0.3) * lf;
             if (u > 0.9) { of *= 0.25; zc = top - 0.35 * rb + 0.7 * rb * lf; }
             float rr = rb * (0.4 + 0.6 * lf) * mix(0.3, 1.0, ends);
-            cgAdd(vec4(x + le * zc + of * vec2(cos(an), sin(an)), zc, 0.0), vec4(rr, rr, 0.0, 0.0), tileR, tileC);
+            cgAdd(vec4(x + le * zc + of * vec2(cos(an), sin(an)), zc, 0.0), vec4(rr - gone, rr - gone, 0.0, 0.0), tileR, tileC);
         }
     }
 }

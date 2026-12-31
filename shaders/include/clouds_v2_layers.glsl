@@ -1219,6 +1219,23 @@ CV2Storm cv2StormGeom(CV2Pos q, float fpM)
         g.idx = 0u;
         if (cv2.rain.x > 0.0 && q.h - gCv2VolSpan.x < kCv2RainCoreUpM) gCv2RainCore = rn;
     } else
+    // THE MIXED STORMS (storm_model 3): a lone storm's recording (at most one stands at a place: Catalog::cellsAt) and the map's towers. Where
+    // they meet they are one cloud: a smooth union, the material going over from one to the other across it.
+    if (CV2_STORM_X) {
+        float mR = -1e9, pR = 0.0, gR = 0.0, mC, rn, pC, gC;
+        if (bin.y > 0u) cv2VolWalk(bin, wd, q.dirE, q.h, mR, g.idx, g.gap, pR, gR);
+        float bR = gCv2VolBase, rR = gCv2RainCore;
+        cv2CongWalk(wd, q.h, fpM, mC, gCv2VolSpan, rn, pC, gC);
+        gCv2VolBase = pR > 0.0 ? mix(gCv2VolSpan.x, bR, pR / (pR + pC)) : gCv2VolSpan.x;
+        gCv2VolCap  = false;
+        if (cv2.rain.x <= 0.0 || q.h - gCv2VolSpan.x >= kCv2RainCoreUpM) rn = 0.0;
+        gCv2RainCore = max(rR, rn);
+        gCv2CgK = mR > -1150.0 ? clamp(0.5 + (mC - mR) / 800.0, 0.0, 1.0) : (rR > rn ? 0.0 : 1.0);
+        g.mV  = mR > -1150.0 ? cv2VolSMax(mR, mC, kCv2VolUnion) : mC;
+        prox  = max(pR, pC);
+        storm = max(gR, gC);
+        if (mR <= -1150.0) g.idx = 0xFFFFFFFFu;   // (no recording to read here: cv2VolSkinAt)
+    } else
 #else
     uvec2 bin   = cv2StormBin(wd);
 #endif
@@ -1443,6 +1460,7 @@ CV2Field cv2Field(CV2Pos q, float detailAmt, float fpM)
     gCv2HurrMass = 0.0;
     uint lm = gCv2LayMask;
     gCv2StormShare = 0.0;   // (a read that skips the low cloud)
+    gCv2CgK = 1.0;
     gCv2FlowSet = false;
     gCv2FlowD   = cv2FlowDisp(cv2Drift(q.dirE), vec3(0.0));
     gCv2FlowSet = true;

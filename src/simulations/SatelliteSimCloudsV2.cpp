@@ -747,7 +747,7 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
     cv2MarchDescLayout = makeSetLayout(dev, {UBO, UBO, TEX, TEX, TEX, TEX, TEX, TEX, SSBO, SSBO, IMG, IMG, SSBO, IMG, TEX, SSBO,
                                              TEX, IMG, IMG, SSBO, TEX, IMG, SSBO, SSBO, TEX, TEX, SSBO, TEX, TEX,
                                              IMG, TEX, SSBO, IMG, TEX,     // 29-33: the beam light volume (2026-11-24)
-                                             SSBO, TEX, TEX});                       // 34: the staged march's rays (2026-12-22); 35, 36: the recorded storms (cv2_stormvol.glsl)
+                                             SSBO, TEX, TEX, TEX, TEX});             // 34: the staged march's rays (2026-12-22); 35, 36: the recorded storms (cv2_stormvol.glsl)
     // cloud_v2_resolve.comp: 0 CloudV2Params, 1 new color, 2 new depth, 3 history, 4 out color, 5 out depth,
     // 6/7 the full-rate tiles' color/depth, 8 the tile list
     // 9 / 10 the sample ages (out, history)
@@ -755,7 +755,7 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
     cv2ResolveDescLayout = makeSetLayout(dev, {UBO, TEX, TEX, TEX, IMG, IMG, TEX, TEX, SSBO, IMG, TEX, TEX});
     {
         // Two sets each for march and resolve (parity 0 / 1 ping-pong: zero per-frame history copies).
-        VkDescriptorPoolSize ps[4] = {{UBO, 6}, {TEX, 50}, {SSBO, 22}, {IMG, 24}};
+        VkDescriptorPoolSize ps[4] = {{UBO, 6}, {TEX, 54}, {SSBO, 22}, {IMG, 24}};
         VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
         pi.maxSets = 4;
         pi.poolSizeCount = 4;
@@ -845,8 +845,8 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
         VkDescriptorImageInfo bvSR{cv2ClampSampler, cv2BvDummyView, VK_IMAGE_LAYOUT_GENERAL};
         VkDescriptorBufferInfo rays{cv2RayBuf ? cv2RayBuf : cv2BvDummyBuf, 0, VK_WHOLE_SIZE};
         std::vector<VkWriteDescriptorSet> w;
-        w.reserve(62);
-        VkDescriptorImageInfo volM = stormVolInfo(0), volV = stormVolInfo(1);
+        w.reserve(66);
+        VkDescriptorImageInfo volM = stormVolInfo(0), volV = stormVolInfo(1), cgM = stormVolInfo(2), cgV = stormVolInfo(3);
         for (VkDescriptorSet ms : {cv2MarchDescSet, cv2MarchDescSetAlt})
         {
             w.push_back(imageWrite(ms, 32, IMG, &bvSW));
@@ -862,6 +862,8 @@ void SatelliteSim::createCloudsV2(VulkanContext &ctx)
             w.push_back(bufferWrite(ms, 26, SSBO, &storms));
             w.push_back(imageWrite(ms, 35, TEX, &volM));
             w.push_back(imageWrite(ms, 36, TEX, &volV));
+            w.push_back(imageWrite(ms, 37, TEX, &cgM));
+            w.push_back(imageWrite(ms, 38, TEX, &cgV));
             w.push_back(imageWrite(ms, 24, TEX, &mieI));
             w.push_back(imageWrite(ms, 28, TEX, &iceI));
             w.push_back(imageWrite(ms, 13, IMG, &lvOut));
@@ -1974,9 +1976,11 @@ void SatelliteSim::writeCloudsV2ConsumerDescriptors(VulkanContext &ctx)
     w.push_back(imageWrite(beamSelfMarchDescSet, 8, TEX, &meso));
     w.push_back(imageWrite(beamSelfMarchDescSet, 9, TEX, &morph));
     w.push_back(bufferWrite(beamSelfMarchDescSet, 10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &storms));
-    VkDescriptorImageInfo volM = stormVolInfo(0), volV = stormVolInfo(1);
+    VkDescriptorImageInfo volM = stormVolInfo(0), volV = stormVolInfo(1), cgM = stormVolInfo(2), cgV = stormVolInfo(3);
     w.push_back(imageWrite(beamSelfMarchDescSet, 11, TEX, &volM));
     w.push_back(imageWrite(beamSelfMarchDescSet, 12, TEX, &volV));
+    w.push_back(imageWrite(beamSelfMarchDescSet, 13, TEX, &cgM));
+    w.push_back(imageWrite(beamSelfMarchDescSet, 14, TEX, &cgV));
     frameSafeUpdateDescriptorSets(ctx.device, (uint32_t)w.size(), w.data(), 0, nullptr);
     writeCloudReflDescriptors(ctx);
 }
@@ -1991,7 +1995,7 @@ void SatelliteSim::initCloudReflLayout(VulkanContext &ctx)
     const std::pair<uint32_t, VkDescriptorType> spec[] = {
         {0, UBO}, {1, UBO}, {2, TEX}, {3, TEX}, {4, TEX}, {5, TEX}, {7, TEX}, {8, SSBO},
         {9, SSBO}, {10, IMG}, {11, IMG}, {12, SSBO}, {14, TEX}, {20, TEX}, {22, SSBO},
-        {23, SSBO}, {24, TEX}, {25, TEX}, {26, SSBO}, {29, TEX}, {30, TEX}, {35, TEX}, {36, TEX}};   // (24: the droplets' Mie table, cv2_far_lit.glsl)
+        {23, SSBO}, {24, TEX}, {25, TEX}, {26, SSBO}, {29, TEX}, {30, TEX}, {35, TEX}, {36, TEX}, {37, TEX}, {38, TEX}};   // (24: the droplets' Mie table, cv2_far_lit.glsl)
     std::vector<VkDescriptorSetLayoutBinding> b;
     b.reserve(std::size(spec));
     for (auto [idx, ty] : spec)
@@ -2001,7 +2005,7 @@ void SatelliteSim::initCloudReflLayout(VulkanContext &ctx)
     li.pBindings = b.data();
     vkCreateDescriptorSetLayout(dev, &li, nullptr, &cloudReflDescLayout);
 
-    VkDescriptorPoolSize ps[4] = {{UBO, 2}, {TEX, 13}, {SSBO, 6}, {IMG, 2}};
+    VkDescriptorPoolSize ps[4] = {{UBO, 2}, {TEX, 15}, {SSBO, 6}, {IMG, 2}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.maxSets = 1;
     pi.poolSizeCount = 4;
@@ -2079,9 +2083,11 @@ void SatelliteSim::writeCloudReflDescriptors(VulkanContext &ctx)
     w.push_back(imageWrite(cloudReflDescSet, 24, TEX, &dropMie));
     w.push_back(imageWrite(cloudReflDescSet, 25, TEX, &elev));
     w.push_back(bufferWrite(cloudReflDescSet, 26, SSBO, &storms));
-    VkDescriptorImageInfo volM = stormVolInfo(0), volV = stormVolInfo(1);
+    VkDescriptorImageInfo volM = stormVolInfo(0), volV = stormVolInfo(1), cgM = stormVolInfo(2), cgV = stormVolInfo(3);
     w.push_back(imageWrite(cloudReflDescSet, 35, TEX, &volM));
     w.push_back(imageWrite(cloudReflDescSet, 36, TEX, &volV));
+    w.push_back(imageWrite(cloudReflDescSet, 37, TEX, &cgM));
+    w.push_back(imageWrite(cloudReflDescSet, 38, TEX, &cgV));
     w.push_back(imageWrite(cloudReflDescSet, 29, TEX, &pMie));
     w.push_back(imageWrite(cloudReflDescSet, 30, TEX, &bvLight));
     VkDescriptorImageInfo reflGInfo{}, reflCloudInfo{};
@@ -3114,7 +3120,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
             // Storms through the cumulus field (clouds_v2.storm_unified and its shape) change the field the cells hold.
             {
                 static float stormUKeyUsed = -1.0f;
-                const float stormUKey = (stormModelNow() == 3u ? 4.0f : (float)(stormModelNow() + (stormIceNow() ? 1u : 0u))) * 1.37f + cv2StormUnifiedScaleM * 3.1f
+                const float stormUKey = stormModelU() * 1.37f + cv2StormUnifiedScaleM * 3.1f
                                       + cv2StormUnifiedRampM * 17.3f + cv2StormUnifiedLobes * 1013.0f
                                       + stormMoat * 7.7f + stormMoatWidthKm * 51.1f + stormMoatFeather * 97.3f + stormMoatFrequency * 211.9f
                                       + stormTowerHeight * 401.7f + stormFullness * 811.3f + stormOverhang * 1601.9f + stormPuffiness * 3203.3f;
@@ -3812,7 +3818,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
         p.oro1 = glm::vec4(std::clamp(cv2OroMoist, 0.0f, 1.0f), dryK, (float)std::fmod(days * 2.1, 6.2832), (float)std::fmod(days * 1.7, 6.2832));
     }
     // Storms through the cumulus field (cv2StormGeom / cv2FieldLow, clouds_v2.glsl).
-    p.stormU = glm::vec4(stormModelNow() == 3u ? 4.0f : (float)(stormModelNow() + (stormIceNow() ? 1u : 0u)), std::max(cv2StormUnifiedScaleM, 200.0f),
+    p.stormU = glm::vec4(stormModelU(), std::max(cv2StormUnifiedScaleM, 200.0f),
                          std::max(cv2StormUnifiedRampM, 20.0f), std::max(cv2StormUnifiedLobes, 0.0f));
     p.cu3 = glm::vec4(std::clamp(cv2CuTurrets, 0.0f, 2.0f), std::clamp(cv2CuTurretStretch, 0.0f, 0.8f),
                       std::clamp(cv2CuTurretLean, 0.0f, 6.0f), std::clamp(cv2CuTurretSkew, 0.0f, 3.0f));

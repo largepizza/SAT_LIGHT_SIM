@@ -8257,13 +8257,13 @@ void SatelliteSim::buildSettingsWeatherTab(const UIInput &inp, UIRenderer &ui)
                  wxRowsWall = -1e300;
              }
              // (clouds_v2.storm_model. A phone draws its storms its own way, phone_storms.glsl.)
-             static const char *kKinds[3] = {tx(Txt::OptStormRecorded), tx(Txt::OptStormTowers), tx(Txt::OptStormSimple)};
-             static const int kModel[3] = {1, 2, 0};
+             static const char *kKinds[4] = {tx(Txt::OptStormRecorded), tx(Txt::OptStormMixed), tx(Txt::OptStormTowers), tx(Txt::OptStormSimple)};
+             static const int kModel[4] = {1, 3, 2, 0};
              int cur = 0;
-             for (int i = 0; i < 3; ++i)
+             for (int i = 0; i < 4; ++i)
                  if (kModel[i] == (int)std::lround(stormModel)) cur = i;
              if (!phone::active())
-                 if (const int c = uiChoiceRow(inp, ui, "StormType", 0, tx(Txt::LblStormType), kKinds, 3, cur, tx(Txt::TipStormType)); c >= 0)
+                 if (const int c = uiChoiceRow(inp, ui, "StormType", 0, tx(Txt::LblStormType), kKinds, 4, cur, tx(Txt::TipStormType)); c >= 0)
                      stormModel = (float)kModel[c];
          }},
         CLOUD_SEC(tx(Txt::SecStormsCumulonimbus), secStorms),
@@ -11069,7 +11069,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2CdcMotionLowEpoch = c.value("cdc_motion_low_epoch", cv2CdcMotionLowEpoch);
         cv2CdcMotionLowMaxM = c.value("cdc_motion_low_max_m", cv2CdcMotionLowMaxM);
         cv2StormUnified = c.value("storm_unified", cv2StormUnified);
-        stormModel = std::round(settingClamp(c.value("storm_model", stormModel), 0.0f, 2.0f));
+        stormModel = std::round(settingClamp(c.value("storm_model", stormModel), 0.0f, 3.0f));
         stormTurretPace = settingClamp(c.value("storm_turret_pace", stormTurretPace), 0.1f, 5.0f);
         stormTurretSize = settingClamp(c.value("storm_turret_size", stormTurretSize), 0.5f, 2.0f);
         stormMapRegions = settingClamp(c.value("storm_map_regions", stormMapRegions), 0.0f, 2.0f);
