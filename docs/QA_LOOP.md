@@ -35,7 +35,7 @@ The loop adds only what those lack: a **cluster record**, **criteria**, a **ledg
 
 Stages 1–5 are one session. Stage 6 is parallel (bounded). Stage 7 is serial and must be one agent.
 
-## State: `qa/` (gitignored) and `.worktrees/`
+## State: `qa/` (gitignored) and `E:/Shader_Fun_worktrees/`
 
 ```
 qa/
@@ -70,7 +70,7 @@ qa/
         "`tstab` on the reported moving shot shows no new ghosting (distance not worse than before)."
       ],
       "state": "planned",
-      "owner": "clouds-a", "branch": "qa/20261030/anvil-pop", "worktree": ".worktrees/anvil-pop",
+      "owner": "clouds-a", "branch": "qa/20261030/anvil-pop", "worktree": "E:/Shader_Fun_worktrees/anvil-pop",
       "verification": {"gates": ["check_cloud_params", "report_replay", "tstab"], "evidence": [], "result": null},
       "resolution_draft": null
     }

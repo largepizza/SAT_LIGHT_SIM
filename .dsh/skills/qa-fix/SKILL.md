@@ -11,8 +11,8 @@ Inputs: `qa/waves/<date>/briefs/<cluster>.md` and its `plan.json` entry. Read `A
 ## 1. Worktree
 
 ```bash
-git worktree add .worktrees/<slug> -b qa/<date>/<slug> perf-frames
-cd .worktrees/<slug>
+git worktree add E:/Shader_Fun_worktrees/<slug> -b qa/<date>/<slug> perf-frames
+cd E:/Shader_Fun_worktrees/<slug>
 cmake -B build -S .
 cmake --build build --config Release --target SatLightSim
 ```

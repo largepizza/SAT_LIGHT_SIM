@@ -172,7 +172,7 @@ worktrees, merge, pitch back — is `docs/QA_LOOP.md`, with the executable proce
 ## 8. Working in a worktree
 
 ```bash
-git worktree add .worktrees/<slug> -b qa/<YYYYMMDD>/<slug> perf-frames
+git worktree add E:/Shader_Fun_worktrees/<slug> -b qa/<YYYYMMDD>/<slug> perf-frames
 ```
 
 - **Branch from the branch the user is on** (`git rev-parse --abbrev-ref HEAD`; at the time of writing
