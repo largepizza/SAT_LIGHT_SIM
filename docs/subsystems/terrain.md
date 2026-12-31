@@ -367,6 +367,9 @@ procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM` where t
 `%LOCALAPPDATA%/SatLightSim/tile_cache`, 1 GB at most, shared with harness runs; CMake option `SAT_TERRAIN_STREAM`).
 `clouds.terrain_stream` 1 = on. Without the define the shaders and the clipmap do what they did.
 
+- **Nothing finer than zoom 9 within 0.7 degrees of 180 E/W** (`tsBroken`; issue_20261230_134324): the tiles do not fit each other there. The mean
+  step at a tile's edge is 50-290 m at zoom 11-13 (0.1-3 m ten degrees west), dark lines every 4 km; zoom 10 has a straight cliff of ~26 m through
+  Chukotka and lacks Taveuni east of 180. Zoom 9 is whole (110 m a pixel in Chukotka, 290 m in Fiji) but for a small step at 180 itself.
 - **Not south of 60 S** (`kTsSouth`): the tiles hold a coarse sea-floor model there (no Hut Point at McMurdo, the ice
   shelves under the sea), so none is asked for and the global map stands in, as for any missing tile.
 - **North of 59.5 N the fine tiles are checked against zoom 10** (`tsBadShare`; the CPU's `terrainStreamHeightM` the same): zoom 11
@@ -462,6 +465,21 @@ tiles of 256 px, zoom 14-6, fetched like the elevation (same `SAT_TERRAIN_STREAM
 - **City lights** have a map of their own, "Real streets" below.
 - Land only: the sea and the lakes are the app's. In Planetarium since 2026-12-23 (render-pipeline.md "Planetarium is Low without the clouds");
   not in the environment probes or the mirrors.
+- **Where the mosaic has no picture it is white** (255 in every zoom): a strip of 1-1.5 degrees about 180 E/W through Chukotka (64.8-69 N) and
+  Wrangel Island, one of 0.3 degrees through Fiji (Taveuni, Rabi, the end of Vanua Levu), and pieces of a column of 1.9 km at 177.21 E (issue_20261230_134324). `giFillHole` fills them in the decoded tile, before its tone:
+  the strip from `assets/textures/imagery_fill.jpg` (2.8 MB), blended over ~5 km (Fiji 4); the column from the ground east of it, and its tiles of zoom 13 and 14, white all over,
+  are given up (the coarser zoom stands there). By PLACE (`giNoPicture` == the tool's `no_picture`), not by whiteness: Greenland's ice is as white
+  and as flat, and the outline holds in every zoom, so there is no pale rim where a coarse pixel is part hole. The tone map leaves the strip out of
+  its average: before, it darkened ~40 km of good pictures beside it. Looked for at zoom 5 only,
+  where Fiji's hole was a speck: another small one is possible.
+- **The fill's pictures** (`imagery_fill.jpg`, `tools/imagery_tone.py`): Landsat 7, NASA's Global WELD annual mosaic V031, zoom 10 of GIBS (60 m a pixel at 67 N),
+  December 1999 - November 2000, the year after in its gaps and south of 65.7 N; 1504 x 13552, Chukotka over Wrangel Island over Fiji (the darker of the two years there, the one without a cloud,
+  matched by one power and one gain a channel). Matched to the mosaic as the app
+  shows it at zoom 9 on the land 0.03-0.2 degrees beside the strip: contrast by a power per channel, brightness and tint by latitude, carried across in a straight
+  line, the tint again over ~25 km. Kept WITHOUT the tone, in the mosaic's own colours: a tile and its fill are toned alike, and the tint's share changes with the
+  zoom (a fill kept toned stepped at the edges from zoom 11 on). The sensor's specks and the lakes' black are taken out; what neither year has (0.1 %) is the
+  neighbours' colour times the day map's contrast; the sea is a flat land colour, the app draws its own. Coarser zooms read averaged pixels (mips made on
+  first use, 82 MB, freed after 200 tiles elsewhere). Finer than 60 m the strip is soft where its neighbours are sharp (10 m).
 - Known limits: the pictures have their own sunlight and shadows (mid-morning) baked in; south-west China and parts of the
   tropics are hazy or cloudy in the 2016 mosaic.
 

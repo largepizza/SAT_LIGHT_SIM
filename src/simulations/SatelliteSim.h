@@ -9297,6 +9297,13 @@ private:
     bool tsQuit = false;
     double tsPixelsPerRad(int k) const;
     const TsSlot *tsHeld(int k, int x, int y) const;
+    // Within 0.7 degrees of 180 E/W the tiles of zoom 10 and up do not fit each other (steps of 50 .. 290 m at their edges from zoom 11 on; zoom
+    // 10 has a straight cliff through Chukotka and no Taveuni east of 180). None is used: zoom 9 is whole there. x: a tile's number, any turn of the globe.
+    static bool tsBroken(int k, int x)
+    {
+        const int z = kTsZoomMax - k, n = 1 << z, i = ((x % n) + n) % n;
+        return z >= 10 && (i < 2 << (z - 10) || i >= n - (2 << (z - 10)));
+    }
     void tsDecodeLoop();
     void tsBarrier(VkCommandBuffer cmd, VkImageLayout from, VkImageLayout to);
     void createTerrainStream(VulkanContext &ctx);
