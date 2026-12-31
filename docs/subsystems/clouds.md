@@ -3785,8 +3785,13 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   (an offset left below it, 0 after the intro, had to be climbed out of invisibly).
 - **The distance's history is the colour's (2026-12-30, issue_20261230_144834 "Pixelation around cloud edges").** `nd.x` in
   `cloud_v2_resolve.comp` is the mean of the history's distance (`outAge.y`, read at the colour's own reprojection) and this
-  frame's, each by its share of the colour's opacity, moving or still. INVARIANT: colour and distance of a pixel are made of the
-  same samples at the same weights. Until then the distance had a history only in a still view (review 12): in a zoom (no
+  frame's, each by its share of the colour's opacity, in a view without parallax: still, zoom, turn. In flight it is this frame's
+  alone, by the code from before (`histK`: 1 up to 1 px of move a frame, 0 from 2 px; the move is the eye's whole one past the
+  clouds, `length(obsDelta)`, at the nearest cloud, 50 km at most: `motionPx` is 0 at the point the eye flies toward). WHY NOT
+  IN FLIGHT: with a history at every speed, a storm at 10 km/s was smeared outwards in a fan with dark holes (issue_20261229_210055's
+  place, error against the settled picture 2.40 -> 6.03 levels). The clouds' own drift at 1x (about 1.4 m a frame at 30 fps) moves
+  a point 10 km off by up to 0.7 px in a 15 deg zoom, so a limit as low as the colour's (`uK`, 0.05-0.15 px) would switch the repair off.
+  Until 2026-12-30 the distance had a history only in a still view (review 12): in a zoom (no
   parallax, so the colour keeps its history) it was the few new samples' alone, and the sky pass gave a near cloud's edge pixels
   the far cloud's haze and the reverse: 2-6 px blocks, light and dark, along every edge. Distances are averaged by RATIO (log):
   in km a 5 % share at 150 km moved a cloud at 10 km to 17; by ratio 11.5, close to the mean of the haze itself. The four history
@@ -3794,7 +3799,7 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   picked other texels than `fract()` weighted, and in a still view the distance slipped a row a frame (vertical streaks, 6.3 % of
   the report's area). The report's own zoom replayed (`path play` along its trail): specks on 2.5-4.0 % of the area before,
   0.00-0.03 % after; settled 0.04 % -> 0.00 %; 128 registers. A replay that loads the report's last pose shows none of it: its
-  record says "still", since a zoom moves no eye.
+  record says "still", since a zoom moves no eye. (Those numbers are of the version with the history at every speed.)
 - **Review 13 (2026-09-30):** **opaque cloud texels store the MEAN distance** (cloud_march.comp `occKm`; the
   half-opacity point only when there is no mean). The sky pass splits the air at that distance, and opaque
   texels used max(tHalf, mean) while translucent ones used the mean: tens of km apart along a grazing
