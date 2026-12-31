@@ -1644,6 +1644,7 @@ UI_TEXT(NoteRecommendedForThisComputer, "Recommended for this computer")
 UI_TEXT(NoteAskOnEveryStartup, "Ask on every startup")
 UI_TEXT(NoteStart, "Start")
 UI_TEXT(FmtWebHoldMode, "Compiling the shaders for %s, about %d s left. %s until then.")
+UI_TEXT(FmtWebStormHold, "Compiling the shaders for this storm type, about %d s left.")
 
 // ── SatelliteSimUI.cpp ──
 UI_TEXT(ValTab, "Tab")

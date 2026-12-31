@@ -8582,6 +8582,13 @@ private:
     float stormTurretSize = 1.0f;                // clouds_v2.storm_turret_size: x their width
     float stormMapRegions = 1.0f;                // clouds_v2.storm_map_regions: how strongly the cloud map's own cumulonimbus grows towers
     float stormMapRows = 8.0f;                   // clouds_v2.storm_map_rows: rows of 64 tiles made a frame (0: the map stands still, an A/B of its cost)
+    float stormModelDrawn() const      // storm_model; in the browser the one before it until its shaders are there (webStormHold)
+    {
+#ifdef __EMSCRIPTEN__
+        if (webStormKept_ >= 0.0f) return webStormKept_;
+#endif
+        return stormModel;
+    }
     void createStormMap(VulkanContext &ctx), createStormMapImages(VulkanContext &ctx);
     void destroyStormMap(VkDevice dev);
     std::string reloadStormMapShader(VulkanContext &ctx, const std::string &spv);
@@ -12719,6 +12726,8 @@ private:
         uint32_t mask = 0;
         bool follows = false;
     } webHold;
+    bool webStormHold();
+    float webStormKept_ = -1.0f;       // the storm type that is drawn while the shaders of the one picked compile; -1: no wait
 #endif
     void updateBootSafetyNet();
     bool hovRootFollowMusic = false;

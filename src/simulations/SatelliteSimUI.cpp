@@ -748,7 +748,10 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     // exposure's start turns the viewfinder on, the window may turn it off again, and the render's hold reads it.
     if (ctx_) photoScenePoll(*ctx_);
     // clouds_v2.storm_unified / storm_model / storm_flank_folds / storm_ice are a specialization constant of the cloud pipelines: rebuild them when it changes.
-    if (ctx_ && cv2ResolvePipeline && stormModel > 1.5f && !stormMap_ && !phoneSet()) createStormMap(*ctx_);
+#ifdef __EMSCRIPTEN__
+    webStormHold();
+#endif
+    if (ctx_ && cv2ResolvePipeline && stormModelDrawn() > 1.5f && !stormMap_ && !phoneSet()) createStormMap(*ctx_);
     if (ctx_ && cv2ResolvePipeline && cloudSpecWanted() != cv2StormSpecBuilt)
     {
         std::string st;

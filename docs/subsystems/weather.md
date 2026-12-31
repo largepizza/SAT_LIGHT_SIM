@@ -1291,8 +1291,9 @@ lists its sections and topics with line numbers. New notes go next to the sectio
 
 A storm's shape is a RECORDING: a simulated (or computed) storm baked to key frames of a signed margin (metres to the cloud's
 surface, positive inside) and the motion between them. `storm_model` 0 draws the towers' and shields' own formula shapes
-("Storm OBJECTS" above; clouds.md "Storms through the cumulus field"). Without a library file, on a phone, in the browser and
-under Lite the old model draws whatever the setting says (`stormSpecWanted` / `stormModelNow`).
+("Storm OBJECTS" above; clouds.md "Storms through the cumulus field"). Without a library file, on a phone and under Lite the
+old model draws whatever the setting says (`stormSpecWanted` / `stormModelNow`). The browser has the recordings without their finest level
+(web/README.md, "Recorded storms").
 
 - **Library**: `assets/storms/storms.slib` (gitignored, generated; `SATLIGHTSIM_STORM_LIBRARY` overrides the path).
   `bake.py bake <storm dir> --out x.stm` (exchange format in the folder's storm.json + qc / qi / qr / u / v / w `.f16`), then

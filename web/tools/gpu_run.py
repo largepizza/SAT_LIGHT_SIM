@@ -19,6 +19,9 @@ import launchgate as gate  # noqa: E402
 
 
 def main():
+    if {"-h", "--help"} & set(sys.argv[1:]):
+        print(__doc__)
+        return 0
     ticket, said, ran, done = gate._take_ticket(), None, False, threading.Event()
     try:
         while True:

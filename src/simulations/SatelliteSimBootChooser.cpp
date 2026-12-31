@@ -71,6 +71,8 @@ EM_JS(void, web_started, (), { Module.vkwStarted = true; Diag.step('the sky is u
 // The rounds each mode waits for: Potato's (every mode's), Planetarium's, the clouds' and the weather's. Nothing waits for
 // the last round: something else stands in for its shaders until they are there.
 constexpr int kWarmPotato = 1, kWarmPlanetarium = 3, kWarmFull = 7, kWarmBehind = 8, kWarmAll = 15;
+// The storm types besides the default (clouds_v2.storm_model), a computer's: the towers' map, Towers, Mixed, Simple.
+constexpr int kWarmStormMap = 16, kWarmTowers = 32, kWarmMixed = 64, kWarmSimple = 128;
 constexpr int kWarmPhone = 16; // the clouds' of a phone; the next three bits the other switches' (PhoneKind)
 static int warmOf(int bootMode) { return bootMode == 0 ? kWarmFull : bootMode == 1 ? kWarmPlanetarium : kWarmPotato; }
 EM_JS(void, web_was_potato, (int is), { try { is ? localStorage.setItem('potato', '1') : localStorage.removeItem('potato'); } catch { /* no storage */ } });
@@ -510,6 +512,31 @@ void SatelliteSim::webHoldMode(VulkanContext &ctx)
     bootSafetyWarm = 0;
     bootSafetyMs.clear();
     Log::line(std::string("web: running ") + kGraphicsPresetNames[(int)graphicsPreset]);
+}
+
+// Another storm type picked: the cloud shaders for it are three compiles of several seconds, made only when it is asked for.
+// The type before it is drawn until they are there.
+bool SatelliteSim::webStormHold()
+{
+    static float drawn = 1.0f;         // (the default's are in the clouds' round)
+    const int rounds = stormModel > 2.5f ? kWarmStormMap | kWarmMixed : stormModel > 1.5f ? kWarmStormMap | kWarmTowers
+                     : stormModel > 0.5f ? 0 : kWarmSimple;
+    double left = 0.0;
+    if (rounds && stormModel != drawn && webAsPlayed() && !phone::active() && !potatoSkyOn() && cv2ResolvePipeline)
+    {
+        vkwWarmSoon(rounds);
+        if (vkwPipelinesLeft(rounds, &left) > 0)
+        {
+            webStormKept_ = drawn;
+            snprintf(graphicsAutoNoticeText, sizeof(graphicsAutoNoticeText), tx(Txt::FmtWebStormHold), secondsShown(left));
+            graphicsAutoNoticeTimer = std::max(graphicsAutoNoticeTimer, 2.0f);
+            return true;
+        }
+    }
+    if (webStormKept_ >= 0.0f) graphicsAutoNoticeTimer = 0.0f;
+    webStormKept_ = -1.0f;
+    drawn = stormModel;
+    return false;
 }
 #endif
 

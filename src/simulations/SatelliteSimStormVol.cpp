@@ -277,8 +277,9 @@ uint32_t SatelliteSim::stormSpecWanted() const
 {
     if (cv2StormUnified <= 0.5f) return 0u;
     // (Mixed without the recordings: the congestus storms alone; without the map: the recorded storms alone.)
-    if (stormModel > 1.5f && stormObjects && stormMapReady()) return stormModel > 2.5f && stormVolReady() ? 4u : 3u;
-    return stormModel > 0.5f && stormObjects && stormVolReady() ? 2u : 1u;
+    const float model = stormModelDrawn();
+    if (model > 1.5f && stormObjects && stormMapReady()) return model > 2.5f && stormVolReady() ? 4u : 3u;
+    return model > 0.5f && stormObjects && stormVolReady() ? 2u : 1u;
 }
 // The storms' own cumulus and trunk (km): the sliders were set for the old towers ("Tower radius" 20 km, a 12-km cumulus shelf
 // 31 km wide); a recorded storm brings its trunk, and only a field of growing towers leads up to it.

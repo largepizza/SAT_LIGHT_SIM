@@ -48,6 +48,27 @@ the folder says so to Cloudflare Pages and Netlify. All but `again.html`, which 
 that adds them and loads itself once more (`page/isolate.js`; `BARE=1` with `serve.js` tries it). https is needed either way.
 A visitor downloads only the files the app opens.
 
+## Keeping up with the desktop
+
+```bash
+python web/tools/check.py                 # after any change under shaders/ or a new Vulkan call; also --desktop <shader dir>
+```
+
+A minute and a half from scratch, seconds when few shaders changed; no Emscripten, C++ build or graphics card. It converts every shader and variant,
+counts the bindings of each stage, looks for Vulkan calls and image formats `web/vkwgpu` does not have, compiles all shaders in a
+headless Chrome and compares the buffer layouts with a desktop build's. It does not run the app. The desktop build does not call it.
+
+A desktop change reaches the browser with the next `build.py` and `pack.py`, C++, GLSL, settings and data files alike. What needs a hand:
+
+- **A shader edited where the converter edits it**: `HOIST` and `PATCH` in `tools/build_shaders.py` name text, and the conversion
+  stops with `web hoist no longer matches`. `barrier()` after an early return is the usual reason for a new `HOIST` entry.
+- **A new Vulkan call, image format or storage format** (`vkwgpu/`, `STORED`), **a buffer or sampler too many** (`SHARES_SAMPLER`, `joinBuffers`).
+- **A new or changed pipeline**: `page/warm.json`, renewed from a traced run (`tools/warm_list.py`, "Pipelines" below). Without it the
+  frame that first uses the pipeline waits for its compile.
+- **A large new file**: the pack is close to itch.io's 500 MB. `tools/files.py` (`UNUSED`) and `pack.py` say what is left out. A file
+  that is generated and not in git (`assets/storms/storms.slib`) has to be in the tree that is built.
+- **A file read in pieces on a worker**: every read of an open file is a call to the page's thread. Read it whole, or ship its head apart (`.head`).
+
 ## Test
 
 | Tool | Use |
@@ -56,6 +77,8 @@ A visitor downloads only the files the app opens.
 | `run.js --free`, then `tools/input.js <out> "move x y; click x y; key Tab; shot a"` | The app as a visitor sees it, with real mouse and keyboard events. |
 | `run.js --phone [WxH@density]` (with `--free` or `--live`), then `tools/input.js <out> "tap x y; drag x0 y0 x1 y1; pinch cx cy d0 d1; rotate 90; tilt 0 90 0"` | The app as a phone's Chrome opens it: screen, fingers, turning, attitude sensor (`tools/phone.js`; the list of finger actions heads `input.js`). The graphics card and the memory limits stay the PC's. |
 | `tools/compare.py <web captures> <desktop captures> a=b ... -o sheet.png` | Web and desktop side by side, with the mean difference. Match `moon.sky_exposure` of the two states first: `set clouds_v2.auto_exposure 0`, `set clouds_v2.exposure_ev X`. |
+| `tools/check.py` | Everything that can be checked without a build: "Keeping up with the desktop" above. |
+| `web/build/test_files/<name>/` | Files for test runs only (`pack.py` leaves them out), made by hand: with a desktop issue report's `report.json` in it, `report load "test_files/issue_<id>" shot=1` sets its view. |
 | `tools/check_layouts.py <web shaders> <desktop shaders>` | Every buffer member's offset, type and stride against the desktop's SPIR-V. `sat_orbit`'s `beamGlowDome` is the one intended difference. |
 | `tools/film.js <out> <seconds> [step] "<actions>"` | Films a visit (pictures by time) and clicks, types, takes shots and evaluates at given seconds; started beside `gpu_run.py --free`. |
 | `tools/gpu_run.py <script> --out <dir>` | A run on the real graphics card. It waits its turn in the desktop harness's launch queue and holds it while the browser is open. `--timers` gives `perf` GPU times per pass. |
@@ -104,6 +127,10 @@ What WebGPU lacks, and what stands in for it:
   map's sampler (`SHARES_SAMPLER` in `build_shaders.py`); the runtime checks that the app gave them the same settings.
 - **No storage in some formats**: the GLSL's format is kept where WebGPU has it (`fix_formats`); an RG16F storage image is
   held as RGBA16F.
+- **R8 and RGBA16 storage images** (the storm map): R8 with the device feature `texture-formats-tier1`, which the software adapter does not have
+  (Towers and Mixed draw recorded storms there); RGBA16 is held as RGBA16F.
+- **`vkCmdDispatchBase`**: the base goes into the draw numbers' block, for shaders the converter lists (`DISPATCH_BASE`, record `//!base`).
+- **A global handed to an `out` parameter** goes through a local (`private_arguments`): WGSL tells the two kinds of pointer apart.
 - **Depth written by a pass without a depth image** (`sat_sky_taa.frag` in its stencil passes): the output is renamed to an
   unused colour one.
 - **GPU timers**: only with Chrome's developer features (test browsers): `perf` reads 0 elsewhere.
@@ -118,6 +145,12 @@ What WebGPU lacks, and what stands in for it:
   Kessler log (44 MB) waits until the Fury is 60 days away; its first bytes are a file of their own (`.head`, `files.py`).
   The soundtrack's analysis is shipped (`web/music_analysis`: copies of the app's `user_data/music_analysis/*.json` with
   the track's CRC-32 as `track_crc`), so that no track is fetched before it plays.
+- **Recorded storms** (`assets/storms/storms.slib`, 109 MB; docs/subsystems/weather.md, "Storm volumes"): `tools/storm_library.py` ships them without
+  their finest level (19.5 MB; cells of about 260 m instead of 130 for a storm of middling size, under the same fine billows: storms nearer than some 170 km have softer outlines than on the desktop, at 900 lines) and
+  their list apart (`.head`, opened at start). The rest is fetched when the first recorded storm is near: never in Planetarium, on a phone or
+  with Storm type Towers. The atlas on the graphics card is half the desktop's, 100 MB.
+- **Storm types**: the default's cloud shaders are in the third round of `warm.json`; Towers, Mixed and Simple have rounds of their own (5 to 8), compiled when the type is
+  picked. The type before it is drawn until they are there (`webStormHold`).
 - **Sound** (`src/WebSound.h`, `vkwgpu/sound.cpp`, `page/sound.js`): a thread mixes it ahead (100 ms, a phone 200; more where that runs dry) into
   a ring in the program's memory, and an AudioWorklet, the browser's own audio thread, plays that. miniaudio's device was a ScriptProcessorNode,
   whose callback runs on the page's thread and holds 43 ms: every longer frame was a gap. The files are read whole into memory by a worker before
@@ -145,15 +178,15 @@ What WebGPU lacks, and what stands in for it:
 - **Objects freed on worker threads**: the browser's are the main thread's, so the next submit frees them (`runLater`).
   A buffer is made at its first use, which is on the main thread; nothing else may be made on a worker.
 - **Mapped memory**: a CPU copy, compared and sent before each submit; what shaders write into it is read back after.
-- **Pipelines** are compiled ahead of the app from `page/warm.json`: four rounds of lines `name milliseconds state`, longest
+- **Pipelines** are compiled ahead of the app from `page/warm.json`: rounds of lines `name milliseconds state`, longest
   first (1 Potato's, which every mode uses; 2 what Planetarium adds: the big sky, the terrain, the models, photo mode; 3 the
-  clouds and the weather; 4 what something else stands in for until it is there). `vkwWarm(rounds, most)` adds rounds, a bit
+  clouds and the weather; 4 what something else stands in for until it is there; 5 to 8 the storm types that are not the default). `vkwWarm(rounds, most)` adds rounds, a bit
   each. The first two start with the device, before the app has read its settings (`startEarly`), or the first alone where the
   last visit ended in Potato. A pipeline the app then creates takes the finished one
   (`takeSpare`, `vkwgpu/resources.cpp`); one the list does not name is built at its first use, and the page says so.
   `tools/warm_list.py <traced run> [--write]` checks the list against a run (`first use: <name>`) and renews it: run it after a
   tour whenever a shader or a pipeline's state changes. It names the constants where the app makes several
-  (`cloud_v2_walk.comp[2=0,4=1]`).
+  (`cloud_v2_walk.comp[2=0,4=18]`).
 - **Half as many compiles at once as the machine has threads** (`vkwPrewarm`, `boot.js`; `?prewarm=N`, 0: at first use, a
   software adapter's default). More take turns on the same memory: on 8 cores / 16 threads the first visit's wait was 26.2 s
   with 5, 22.6 with 6, 22.5 with 7, 22.6 with 8, 23.1 with 9 and 41.7 s with 14 (2026-12-23).
