@@ -387,7 +387,14 @@ struct SatelliteSim::KesslerWorker
         outFrontier = w.frontier;
     }
 
+#ifdef __EMSCRIPTEN__
+    // A page has 4 GB, address space and all: a 30-day chunk of the cascade's worst months is 4.7M changes, held twice while handed over.
+    static constexpr size_t kBacklogCap = 400000;
+    static constexpr double kReplayChunkS = 3.0 * 86400.0;
+#else
     static constexpr size_t kBacklogCap = 3000000; // pool changes (~112 B each)
+    static constexpr double kReplayChunkS = 30.0 * 86400.0;
+#endif
     std::filesystem::path prebakePath; // a compact log to replay (the cache, or the shipped prebake): opened by run()
     // Snapshots (above): the default history only (snapOn); the archive appended at publish, a snapshot written when the
     // frontier reaches snapWant (set by the main thread while the player waits for a catch-up).
@@ -580,7 +587,7 @@ struct SatelliteSim::KesslerWorker
                 }
             }
             const bool sampling = w.frontier >= replayUntil;
-            const double chunk = sampling ? 86400.0 : 30.0 * 86400.0;
+            const double chunk = sampling ? 86400.0 : kReplayChunkS;
             double to = std::min({w.frontier + chunk, tEnd, std::max(want, w.frontier + w.s.stepS)});
             // Chunks end on the step grid: the steps, and so the history, do not depend on when the worker paused.
             to = std::min(w.s.epoch + std::ceil((to - w.s.epoch) / w.s.stepS - 1e-9) * w.s.stepS, tEnd);
@@ -1143,6 +1150,11 @@ void SatelliteSim::kesslerShutdown()
     kWorker.reset();
 }
 
+#ifdef __EMSCRIPTEN__
+static constexpr bool kPoolGrowsInSteps = true;
+#else
+static constexpr bool kPoolGrowsInSteps = false;
+#endif
 const VkDeviceSize SatelliteSim::kStageBytes = phone::active() ? 2ull << 20 : 16ull << 20;
 
 // The cache written now (harness `kessler savecache`; the prebake). Returns the ms it took, or < 0 (why in `where`).
@@ -1264,8 +1276,8 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
     // (2026-10-20) Room for the whole pool now, during the load: as a cascade fills it, growing satOrbits (with the 1.4M
     // roster in front of the pool) and kPool meant copying hundreds of MB, 50+ ms frames. Address space only: the
     // pages are touched as the pool fills.
-    // (A phone's program pays for it: memory.grow is real there, 600 MB of it, and killed the tab. It grows in steps.)
-    if (kesslerEnabled && activeSatCount > 0 && !phone::active())
+    // (A browser's program pays for it: memory.grow is real there, 600 MB of it, and killed a phone's tab. It grows in steps.)
+    if (kesslerEnabled && activeSatCount > 0 && !kPoolGrowsInSteps && !phone::active())
     {
         const size_t cap = kessler::WorldSettings{}.poolCapacity;
         satOrbits.reserve(poolIdx0() + cap);
@@ -2125,7 +2137,7 @@ void SatelliteSim::kesslerSyncProcess(int32_t nowSec, double tNow, double budget
                         {
                             const size_t cap = std::max<size_t>(
                                 j + 1, j + 1 <= 131072   ? 131072
-                                       : phone::active() ? std::min<size_t>(2 * (j + 1), kessler::WorldSettings{}.poolCapacity)
+                                       : kPoolGrowsInSteps || phone::active() ? std::min<size_t>(j + 1 + (j + 1) / 2, kessler::WorldSettings{}.poolCapacity)
                                                          : (size_t)kessler::WorldSettings{}.poolCapacity);
                             satOrbits.reserve(poolIdx0() + cap);
                             kPool.reserve(cap);

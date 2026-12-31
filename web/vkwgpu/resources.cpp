@@ -642,9 +642,9 @@ std::string pipelineName(VkPipeline p)
     auto name = [](const Module *m, const std::map<uint32_t, uint32_t> &spec) {
         if (!m) return std::string("-");
         std::string s = m->name, c;
-        for (auto [id, isF] : m->overrides)
-            if (auto it = spec.find(id); it != spec.end())
-                c += (c.empty() ? "" : ",") + std::to_string(id) + "=" + std::to_string((int32_t)it->second);
+        for (auto [id, v] : spec)       // (by number: warm.json's names must not follow the order of a shader's includes)
+            if (std::any_of(m->overrides.begin(), m->overrides.end(), [&](const auto &o) { return o.first == id; }))
+                c += (c.empty() ? "" : ",") + std::to_string(id) + "=" + std::to_string((int32_t)v);
         return c.empty() ? s : s + "[" + c + "]";
     };
     if (p->compute) return name(p->cs.get(), p->csSpec);
@@ -1723,7 +1723,8 @@ VkResult vkCreateSampler(VkDevice, const VkSamplerCreateInfo *ci, const VkAlloca
     auto *s = new VkSampler_T;
     s->smp = wgpuDeviceCreateSampler(dev(), &d);
     s->linear = d.magFilter == WGPUFilterMode_Linear, s->repeat = d.addressModeU == WGPUAddressMode_Repeat;
-    for (int v : {(int)d.addressModeU, (int)d.addressModeV, (int)d.addressModeW, (int)d.magFilter, (int)d.minFilter, (int)d.mipmapFilter, (int)d.maxAnisotropy, (int)d.compare})
+    for (int v : {(int)d.addressModeU, (int)d.addressModeV, (int)d.addressModeW, (int)d.magFilter, (int)d.minFilter,
+                  d.lodMaxClamp > 0 ? (int)d.mipmapFilter : 0 /* one level: it says nothing */, (int)d.maxAnisotropy, (int)d.compare})
         s->state = s->state * 31 + (uint64_t)v;
     *o = s;
     return VK_SUCCESS;
