@@ -1360,6 +1360,8 @@ under Lite the old model draws whatever the setting says (`stormSpecWanted` / `s
   tower as a cirrus sheet is. A cyclone's cells carry a negative `CV2Cell.a.w` (the shader reads its size, the sign says "tropical",
   `gCv2VolCap`); their height is measured from the recording's highest top, not its tropopause (a recording that never overshot ended
   under the shield), and stands 8 to 16 % over the local tropopause (`cycloneCellsAt`), 0.3-1.5 km out of the shield.
+  A recorded cell under the shield is its trunk and a domed cap (`kCv2VolCapR`, `kCv2VolCapM` in `cv2VolWalk`): its own anvil is wider than the
+  recording's box and stood round the eye as plates with straight edges. The shield is whole over a tower from half its share on.
 - **Hurricanes from orbit** (`cloud_v2_far.comp`, `CV2_FAR_SHEET`): the far layer samples the cirrus band (12-13 km) and did not read the
   cyclones, so with either storm model a hurricane from 400 km up was its low cells alone: white grain, a hard edge, a ragged eye. It now
   asks `cv2HighSigma` where the sheet stands and samples there, clears the low cells in the eye, lights the sheet as deep cloud (as thin
@@ -1467,7 +1469,8 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   recordings' alone). `prox` here is 1 over a whole tower foot and 0 about 1.2 km from it, so each tower raised a flat round disk of up to 500 m,
   and a Sun at 1.2 degrees drew its rim white and its shadow 24 km long. The towers' greatest height is lower there by up to 1.3 km
   (`cgLidDrop`: full to 1.1 CDO radii, gone at 1.5; none without "Storm mass"), so that lobes and tops stay under the sheet, whose underside is ~330 m under
-  the tropopause: 250 m under it, as elsewhere, some tops came through as ragged lumps.
+  the tropopause. Ragged golden scraps in the shield 29-51 km from the eye are NOT these towers: they stay the same when the map's highest
+  top goes from 13.6 to 12.3 km.
 - **No anvils**: shields are kept for hurricanes only. Base: `cv2BaseShift`'s rules for the cumulonimbus type, per column.
 - `storms map level=0..5` (harness): the level's tops on 128 x 128 squares and the cells it was made from; `state` ->
   weather.volumes.map.levels: voxels with cloud, highest top, strongest input, the most shapes one tile asked for (440 fit).
