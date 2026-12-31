@@ -1996,7 +1996,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     CpuTimer kesslerTimer(cpuAccumMs[CPU_KESSLER]);
     kesslerSync(ctx);
     kesslerCountsTick();
-    kesslerWatchPieceTick(); // a Kessler-tab Watch: lock on a piece of the breakup once mirrored
+    kesslerWatchPieceTick(); // a Kessler-tab Watch: select a piece of the breakup once mirrored
     {
         // Time may not run far past what the worker has simulated: it holds there (the banner). It is never moved
         // back (a restart pulls the frontier back to the world's start; a jump may land past it). Since 2026-10-19 it
@@ -12519,6 +12519,8 @@ void SatelliteSim::onKey(GLFWwindow *w, int key, int action)
     // (a player stuck in a badly scaled/positioned window must always be able to fix it).
     if (key == GLFW_KEY_F11)
     {
+        if (harness::active())
+            return; // (a run stays in its window: fullscreen is the primary monitor, where someone works)
         bool isFs = glfwGetWindowMonitor(win) != nullptr;
         if (!isFs)
         {
@@ -15018,7 +15020,7 @@ void SatelliteSim::createSceneDepthPipeline(VulkanContext &ctx)
 // set — see that shader's header, still applicable, for why this isn't built on any shared grid).
 void SatelliteSim::createBeamSelfMarchDescriptors(VulkanContext &ctx)
 {
-    VkDescriptorSetLayoutBinding bindings[13] = {};
+    VkDescriptorSetLayoutBinding bindings[15] = {};
     bindings[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     bindings[1] = {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     bindings[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
@@ -15033,16 +15035,17 @@ void SatelliteSim::createBeamSelfMarchDescriptors(VulkanContext &ctx)
     bindings[9] = {9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};   // morphology (review 19)
     bindings[10] = {10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};       // storm objects' towers
     bindings[11] = {11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};   // the recorded storms
-    bindings[12] = {12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    for (uint32_t b = 12; b <= 14; ++b)
+        bindings[b] = {b, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};   // (13, 14: the congestus storms' map)
 
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 13;
+    li.bindingCount = 15;
     li.pBindings = bindings;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &beamSelfMarchDescLayout);
 
     VkDescriptorPoolSize ps[3] = {
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2},
-        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 9},
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 11},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.poolSizeCount = 3;

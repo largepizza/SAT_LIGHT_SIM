@@ -103,7 +103,7 @@ std::string usage()
            "  --live <dir>        poll <dir>/inbox/*.satcmd, answer in <dir>/outbox/\n"
            "  --out <dir>         run folder (default harness_runs/<timestamp>)\n"
            "  --window WxH        fixed window size (default 1600x900 under the harness)\n"
-           "  --monitor N         monitor to open on (0 = primary; default: a secondary monitor if there is one)\n"
+           "  --monitor N         monitor to open on, behind the other windows (0 = primary; default: a secondary one)\n"
            "  --settings <file>   start from this settings.json (default: built-in defaults)\n"
            "  --user-data         use the normal user data dir instead of the run folder\n"
            "  --fixed-dt <s>      frame time fed to the sim (default 1/60; 0 = real time)\n"

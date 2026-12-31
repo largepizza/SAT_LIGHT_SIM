@@ -26,6 +26,9 @@ float gCv2HurrMass = 0.0;              // the hurricane's deep mass at the low f
 bool  gCv2VolCap   = false;            // ... that cell stands under a hurricane's shield (CV2Cell.a.w < 0)
 // A storm object's share of the low cloud at the last field read, its anvil plate apart (cv2FieldLow; the march keeps it per sample, cv2FaceOpen).
 float gCv2StormShare = 0.0;
+// The mixed storms (clouds_v2.storm_model 3): 1 where the congestus storms' map is the cloud, 0 where a lone storm's recording is, between the
+// two where they meet (cv2StormGeom).
+float gCv2CgK = 1.0;
 #ifndef CV2_CG_LUMP
 #define CV2_CG_LUMP 0.9    // the congestus storms' lumps of 1-2.5 km, and the small ones on their crowns (cv2FieldLow)
 #define CV2_CG_FINE 0.45
@@ -101,17 +104,24 @@ CV2Storm cv2StormNone()
 // its pipeline holds only the path in use (all behind the uniform: +0.6 ms of code size in views with no storm); the other
 // shaders read the uniform. 0 the old separate density functions, 1 the margin built from towers and shields (cv2StormGeom),
 // 2 the recorded storms' margin in the towers' place (cv2_stormvol.glsl), the shields as in 1; 3 (the uniform: 4) the congestus
-// storms' map (clouds_v2.storm_model 2, cv2_stormmap.glsl): CV2_STORM_V holds for both, CV2_STORM_C for the map alone.
+// storms' map (clouds_v2.storm_model 2, cv2_stormmap.glsl): CV2_STORM_V holds for both, CV2_STORM_C for the map alone; 4 (the uniform: 5, 6 with
+// the ice sheet) lone storms recorded, the others in the map (storm_model 3): CV2_STORM_X, and CV2_STORM_M wherever the map is read.
 #ifdef CV2_DUST_SPEC
 layout(constant_id = 4) const int kCv2StormSpec = 1;   // + 8: the folds of a storm's shaded flank (cloud_v2_march.comp kFaceFolds)
 #define CV2_STORM_U ((kCv2StormSpec & 7) != 0)
 #define CV2_STORM_V ((kCv2StormSpec & 7) >= 2)
 #define CV2_STORM_C ((kCv2StormSpec & 7) == 3)
+#define CV2_STORM_X ((kCv2StormSpec & 7) == 4)
+#define CV2_STORM_M ((kCv2StormSpec & 7) >= 3)
 #else
 #define CV2_STORM_U (cv2.stormU.x > 0.5)
 #define CV2_STORM_V (cv2.stormU.x > 1.5)
-#define CV2_STORM_C (cv2.stormU.x > 3.5)
+#define CV2_STORM_C (cv2.stormU.x > 3.5 && cv2.stormU.x < 4.5)
+#define CV2_STORM_X (cv2.stormU.x > 4.5)
+#define CV2_STORM_M (cv2.stormU.x > 3.5)
 #endif
+// What the map's towers (a) and the recordings (b) have different.
+#define CV2_CG_SEL(a, b) (CV2_STORM_X ? mix(b, a, gCv2CgK) : CV2_STORM_C ? (a) : (b))
 #if defined(CV2_STORMVOL_BINDING) && defined(CV2_STORM_BINDING) && !defined(SKY_LITE)
 #define CV2_STORMVOL
 #include "cv2_stormvol.glsl"
@@ -973,6 +983,13 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
     if (CV2_STORM_V && sg.mV > -1150.0) {
         vec3  wdV  = cv2Drift(q.dirE);
         CV2VolSkin k = cv2VolSkinAt(sg.idx, wdV, q.dirE, q.h, sg.mV, sg.gap, detailAmt, fpM);
+        // (The mixed storms: the recording's cloud toward the map's towers', where one meets the other.)
+        if (CV2_STORM_X && gCv2CgK > 0.0 && gCv2CgK < 1.0) {
+            k.top  = mix(k.top, gCv2VolSpan.x + gCv2VolSpan.y, gCv2CgK);
+            k.hf   = mix(k.hf, clamp((q.h - gCv2VolSpan.x) / max(gCv2VolSpan.y, 300.0), 0.0, 1.0), gCv2CgK);
+            gCv2BaseLow = mix(gCv2BaseLow, gCv2VolSpan.x, gCv2CgK);
+            k.over *= 1.0 - gCv2CgK; k.thin *= 1.0 - gCv2CgK;
+        }
         vol   = clamp(0.5 + (sg.mV - sg.m) / 800.0, 0.0, 1.0);
         float hU = max(400.0 - abs(sg.mV - sg.m), 0.0) / 400.0;
         sg.m    = max(sg.mV, sg.m) + hU * hU * 100.0;
@@ -982,12 +999,13 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         sg.sig  = mix(sg.sig, exp(-2.4 * k.thin * k.thin), vol);
         sg.cap *= 1.0 - vol;
         lobeV = k.lobe; detV = k.det; thinV = k.thin * vol;
-        if (CV2_STORM_ICE) { sg.sig *= mix(1.0, k.fade, vol); sg.m = mix(sg.m, min(sg.m + k.rim, k.cut), vol); }   // (the anvil's sheet: cv2VolSkinAt)
+        if (CV2_STORM_ICE) { float vR = vol * CV2_CG_SEL(0.0, 1.0); sg.sig *= mix(1.0, k.fade, vR); sg.m = mix(sg.m, min(sg.m + k.rim, k.cut), vR); }   // (the anvil's sheet: cv2VolSkinAt)
     }
 #else
     const float vol = 0.0;
 #endif
     float mS = sg.m / cv2.stormU.y;
+    float deckU = f.deck;
     if (mS > -2.0) {
         float lobeS = cv2.stormU.w * cv2.column2.w * cv2.column.z * 0.35 / cv2.stormU.y
                     * mix(1.0, 0.3, smoothstep(300.0, 2000.0, fpM));   // (sub-pixel lobes average away)
@@ -1006,7 +1024,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         // (The congestus storms stand on a base like the cumulus' own natural one under rain, folds of up to ~400 m, and the lobes carve nothing out of
         // the lowest few hundred metres: carved from below, the seams between the lumps let the sky's light through the low cloud
         // between the towers, bright veins on a pale blue underside.)
-        c.baseAmp = mix(c.baseAmp, mix(200.0, CV2_STORM_C ? -260.0 : 200.0, vol), wS);
+        c.baseAmp = mix(c.baseAmp, mix(200.0, CV2_CG_SEL(-260.0, 200.0), vol), wS);
         // (lobeRef < 0 carries the plate's share past the fetch: its lobes only BULGE (cv2FieldLow, after m), the lid's
         // gentle domes and the underside's pouches; cutting into a sheet a few hundred metres thick they holed it through,
         // the "swiss cheese". A negative lobeRef is inert where it is read, max(lobeRef - hb, 0).)
@@ -1014,15 +1032,15 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         // 0.47 cutting down into a ~700 m plate: a mature anvil from 30 km a holed, grey sheet.)
         c.lobeRef = mix(c.lobeRef, -sg.deck, wS);
         // (wV: the recording's own noise in place of the field's. The congestus storms are carved by the cumulus' lobes and grain.)
-        wV        = CV2_STORM_C ? 0.0 : wS * vol;
-        c.bigL    = CV2_STORM_C ? mix(c.bigL, 0.7, wS * vol) : max(c.bigL, wS) * (1.0 - wV);   // (the map's towers: bulges of 1.3-5 km at every height)
+        wV        = wS * vol * CV2_CG_SEL(0.0, 1.0);
+        c.bigL    = CV2_CG_SEL(mix(c.bigL, 0.7, wS * vol), max(c.bigL, wS) * (1.0 - wS * vol));   // (the map's towers: bulges of 1.3-5 km at every height)
         // THE CUMULUS' MATERIAL (2026-11-06, the user: anvils read as another material next to the billows, meet the cumulus
         // at a seam, miss the bubbles and only scattered like cloud at density ~0.1): a storm is a thick cumulus of this
         // layer, not deep convection with its own surface. The storm gives the SHAPE (its margin: towers, lid, plate, the
         // overshoot's swell); the lobes, bubbles, billow erosion, density and lighting are the congestus type's, read
         // through the same path as every cumulus. (deep 0: the cumulus-scale shape and detail under the storm-scale lobes,
         // bigL, as on a thick cumulus; the core floor, ciHu2.y, keeps the bubbles from holing the plate.)
-        c.deep    = CV2_STORM_C ? c.deep * (1.0 - wS * vol) : max(c.deep, wS);   // (the map's towers: the cumulus' own detail)
+        c.deep    = CV2_CG_SEL(c.deep * (1.0 - wS * vol), max(c.deep, wS));   // (the map's towers: the cumulus' own detail)
         // An anvil plate's lid is smooth-ish (spreading ice under the tropopause); its underside and edges billow.
         // Over a tower's head (sg.near) the lid is smoother still; toward the plate's outline (sg.cap) it keeps a
         // quarter fewer (an overshooting dome's smooth cap shared sg.cap until 2026-11-06, issue 20261105_201719).
@@ -1039,8 +1057,8 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         float lobeA = kCv2VolLobeA * min(cv2.stormU.w, 2.0) / cv2.stormU.y;
         if (CV2_STORM_V) c.lobeKL += lobeA * wS * vol;
 #endif
-        c.aBase   = mix(c.aBase, mix(0.3, CV2_STORM_C ? 0.04 : 0.3, vol), wS);
-        c.aRamp   = mix(c.aRamp, mix(600.0, CV2_STORM_C ? 1000.0 : 600.0, vol), wS);
+        c.aBase   = mix(c.aBase, mix(0.3, CV2_CG_SEL(0.04, 0.3), vol), wS);
+        c.aRamp   = mix(c.aRamp, mix(600.0, CV2_CG_SEL(1000.0, 600.0), vol), wS);
         c.AshK    = mix(c.AshK, 0.0, wS);
         // The surface ramps in over stormU.z metres whatever the storm's size (a tower is km wide, its skin is not).
         // (Never sharper than ~1.5 footprints: a cut-out edge a pixel cannot resolve stipples from afar.)
@@ -1066,8 +1084,8 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
 #endif
         c.lobeB   = mix(c.lobeB, lobeS * (1.4 + 0.3 * cv2.storms2.x) * (1.0 + cv2.cu5.x * bubS) + cv2.cu5.x * bubS * 2.0 * cv2.cu5.y * (0.6 + 0.45 * cv2.cu5.z), wS);
 #ifdef CV2_STORMVOL
-        if (CV2_STORM_C)      c.lobeB += 1.1 * lobeA * wS * vol;                    // (the lobes' reach: 2 x at most ~0.55)
-        else if (CV2_STORM_V) c.lobeB += max(2.0 * lobeA * lobeV, 0.0) * wV;   // (its noise is known already)
+        if (CV2_STORM_M) c.lobeB += 1.1 * lobeA * wS * vol * CV2_CG_SEL(1.0, 0.0);                    // (the lobes' reach: 2 x at most ~0.55)
+        if (CV2_STORM_V && !CV2_STORM_C) c.lobeB += max(2.0 * lobeA * lobeV, 0.0) * wV;   // (its noise is known already)
 #endif
         c.tur    *= 1.0 - wS;
         c.bub     = mix(c.bub, bubS, wS);
@@ -1084,7 +1102,12 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         f.topH     = mix(f.topH, sg.top, wS);
         f.msBright = mix(cu ? f.msBright : 1.0, cv2.types[3].look.x, wS);
         f.ambient  = mix(cu ? f.ambient : 1.0, cv2.types[3].look.y, wS);
-        f.deck     = mix(f.deck, sg.deck, wS);
+        // (f.deck is a WIDE sheet's: the shading takes the path to its top along a low Sun for cloud (cv2KeyOD). A storm's shield has an
+        // edge, and its shadow is the Sun volume's; its share goes by the column, from the trunk's 0 to the anvil's 1 at one step of the
+        // recording's map, down the whole wall: tens of km of cloud that is not there, a dark face with a straight edge turned
+        // to the Sun (issue_20261230_135513). None of it for a storm; the underside's rolling, below, still knows the plate: deckU.)
+        deckU      = mix(f.deck, sg.deck, wS);
+        f.deck    *= 1.0 - wS;
         gCv2StormShare = wS * (1.0 - clamp(sg.deck, 0.0, 1.0));
     } else if (!cu) return f;
     float m0 = c.m0, hb = c.hb, baseAmp = c.baseAmp, lobeRef = c.lobeRef, bigL = c.bigL, deep = c.deep, lobeKL = c.lobeKL;
@@ -1182,11 +1205,11 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         // (The congestus storms: lumps of 1-2.5 km (s2.b), and the cumulus' own lobes on the big lumps' crowns and edges only,
         // and only near the top of their column (f.hf: a steep wall has its top far above it, a crown or a shoulder close): all over a
         // sunlit flank, down to the base, they were even crumbs. More carved than added: the reach.)
-        if (CV2_STORM_C) {
-            float lob2 = s2.b - 0.47;
-            lobes += gCv2StormShare * (CV2_CG_LUMP * lob2 + (0.06 + CV2_CG_FINE * smoothstep(-0.05, 0.2, lobS + 0.5 * lob2) * smoothstep(0.35, 0.85, abs(f.hf))) * (s.g * 0.6 + s.b * 0.25 + s.a * 0.15 - 0.47) - 0.12);
+        if (CV2_STORM_M) {
+            float lob2 = s2.b - 0.47, cgS = gCv2StormShare * CV2_CG_SEL(1.0, 0.0);
+            lobes += cgS * (CV2_CG_LUMP * lob2 + (0.06 + CV2_CG_FINE * smoothstep(-0.05, 0.2, lobS + 0.5 * lob2) * smoothstep(0.35, 0.85, abs(f.hf))) * (s.g * 0.6 + s.b * 0.25 + s.a * 0.15 - 0.47) - 0.12);
             float over = max(lobes - 0.25, 0.0);
-            lobes -= gCv2StormShare * (over - over / (1.0 + 3.3 * over));   // (within the reach, 0.55)
+            lobes -= cgS * (over - over / (1.0 + 3.3 * over));   // (within the reach, 0.55)
         }
 #endif
         turL  = tur * 2.5 * lobS;
@@ -1258,7 +1281,7 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
         float nzB = clamp((s.b - 0.47) * 8.0, -2.0, 2.0);
         float nzU = 0.2 + 0.45 * nzP + 0.25 * nzB * smoothstep(-1.0, 1.0, nzP);   // (0.5: round pouches under broken decks)
         // (A deck's underside rolls with the waves alone: with the Worley lumps it hung in round pouches, a mammatus sky.)
-        nzU = mix(nzU, 0.4 + 0.45 * nzP + 0.1 * nzB, clamp(f.deck, 0.0, 1.0));
+        nzU = mix(nzU, 0.4 + 0.45 * nzP + 0.1 * nzB, clamp(deckU, 0.0, 1.0));
         hbE = hb + baseAmp * clamp(nzU, 0.0, 1.5);
     }
 #endif
@@ -1287,8 +1310,9 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
     // reach through a big mass. (A hard floor, max(m, envelope - D), bared the envelope's smooth inner shell wherever the
     // bubbles cut past D: paper cut-outs and gumdrops, harness 2026-11-05.) The positive side (towers) is untouched; cumulus
     // only (deep convection keeps its own surface).
-    if (CV2_STORM_C) m = max(m, 1.5 * (mEnv - 0.18) - 4.0 * (1.0 - gCv2StormShare));   // (no carving goes deeper than ~700 m: none through a tower)
-    if (cv2.ciHu2.y > 0.0) m = mix(m, max(m, mEnv), min(cv2.ciHu2.y, 1.0) * (1.0 - (CV2_STORM_C ? max(deep, gCv2StormShare) : deep)) * smoothstep(0.0, 0.25, mEnv));
+    // (Its floor lumpy like the skin: a wide cut bared a smooth piece of the envelope, a white lens or a saucer beside a tower; issue_20261230_140141.)
+    if (CV2_STORM_M) m = max(m, 1.5 * (mEnv - 0.18 + 0.45 * (s.g * 0.6 + s.b * 0.25 + s.a * 0.15 - 0.47)) - 4.0 * (1.0 - gCv2StormShare * CV2_CG_SEL(1.0, 0.0)));   // (no carving goes deeper than ~700 m: none through a tower)
+    if (cv2.ciHu2.y > 0.0) m = mix(m, max(m, mEnv), min(cv2.ciHu2.y, 1.0) * (1.0 - (CV2_STORM_M ? max(deep, gCv2StormShare * CV2_CG_SEL(1.0, 0.0)) : deep)) * smoothstep(0.0, 0.25, mEnv));
 #endif
     float Ph    = clamp(m * phK + phP, 0.0, 1.0) * smoothstep(0.0, 60.0, hbE);
     Ph = mix(Ph, PhSub, subPix);
@@ -1385,6 +1409,9 @@ CV2Field cv2FieldLow(CV2Pos q, float detailAmt, float fpM, float stormProx, CV2S
 #endif
     f.rain     = sigR / max(f.sigma, 1e-9);
     f.hf       = abs(f.hf);   // (a storm's body below its drawn base: the height fraction carried negated, above)
+    // (A recorded storm's lobes hang below its column's own base too, where that fraction is 0: with any share of rain, however little,
+    // they counted as rain alone and lost their light march: a dark base cut off along the circle where the rain ends.)
+    if (gCv2StormShare > 0.0) f.hf = max(f.hf, 1e-3);
     // "Lobe occlusion" (mid3.z): the sky light by where the sample sits in the lobe noise: the creases between
     // lobes (low) see a narrow cone of sky, the tips (high) most of it; mean ~1. The probe 250 m up and the depth
     // under the column's top cannot tell a crease from a tip.

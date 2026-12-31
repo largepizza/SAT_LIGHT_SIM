@@ -5,7 +5,9 @@
 ### Added
 
 - **Storm type** in the Weather settings (Storm objects): Recorded (as before), Towers (storms as groups of growing cumulus towers, no ice
-  shields, about half the cloud time close to a storm line), Simple. The first switch to a type takes up to a minute.
+  shields, about half the cloud time close to a storm line), Simple, Mixed (single large storms with their ice shield, lines and clusters as
+  towers). The first switch to a type takes up to two minutes.
+- **Wisps of high cloud round clusters of towers**, and broader tall towers (Storm type Towers and Mixed).
 - **Clouds shade each other at sunrise and sunset**: undersides and flanks behind a storm are dark instead of glowing red, and the sea in their shadow is darker.
   Settings > Clouds: "Low Sun cloud shadows", 0 = as before.
 - **Large storms as towering congestus clouds** (`clouds_v2.storm_model` 2): one body of separate, billowing towers in place of overlapping recordings, at less than half
@@ -154,6 +156,17 @@
 
 ### Fixed
 
+- **Storm clouds lit by the Sun are no longer dark blue** (`issue_20261230_135513`), and their shaded folds differ from each other. The low clouds
+  under a storm are grey-blue in place of navy (`issue_20261230_135023`).
+- **No stripes of shadow in the air over level ground** (`issue_20261230_135350`), and no pale wedges beside rain (`issue_20261229_191228`).
+- **Towers have no flat tops and no dark line near the top** (`issue_20261230_140141`), and none appears or vanishes at once in time-lapse.
+- **Tornadoes stand on the ground, under the rotating part of their own storm** (`issue_20261230_134647`, `issue_20261230_134804`).
+- **Hurricanes**: the shield no longer breaks up into round disks, and storms round the eye show no plates with straight edges (`issue_20261230_143204`).
+- **Chukotka, Wrangel Island and Fiji**: no pale strip along the date line where the satellite pictures have a gap, and no straight cliffs in the
+  ground beside it (`issue_20261230_134324`).
+- **No small light and dark blocks along cloud edges while zooming or turning** (`issue_20261230_144834`).
+- **Exporting an issue report leaves the game in front** (`issue_20261230_135253`): "Open folder" is the button for the folder. Watching a breakup
+  leaves the camera free (`issue_20261230_142953`).
 - **Breakers run in towards the shore**, in broken lines and only on coasts open to the swell (`issue_20261229_190028`): no more loops
   and dark rings in the water near the shore, by day or by night.
 - **The first view after the start, with time paused, is the right one** (`issue_20261229_194728`): no storm clouds in shreds, and no golden

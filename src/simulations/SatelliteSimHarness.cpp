@@ -226,7 +226,7 @@ const char *kHelp =
     "observer lat= lon= [agl=|alt=] | observer place=<name>; beams [list|vol] | beams go [rank=] [dist_km=] [bearing=] [agl=|alt=] [look=site|up|none]; snapshot <profile_log.jsonl> [index=-1] [settings=on|off] [clamp=on] [drift=intro|default]; report list [dir] | report info <issue dir> | report load <issue dir> [shot=1] [settings=on|off] [clamp=on] [trail=on|off] | report shot [note] [new=1] [title=] [bar=1] | report mark [issue] shot= [pin=x,y|off] [rect=x,y,w,h|off] | report export [issue]; drift [default] [phase=] [rate=]; intro [state|play [at=<s>] [bench=1] [first=1]|skip|notice off]; camera [az= el= fov= roll=] | camera look|track <sun|moon|sel|planet name|off>; "
     "select sat <i> | select const <name> [n=<k>] | select planet <name> | select star <name> | select moon | select none; trace [refine=0|1] [at=<t>] [sweep=<s>] [step=0.02] [above=-5] [export=1]; follow [off] [offset=x,y,z]; track [on|off]; viewer [aim=free|observer|toward|sun] [light=live|studio] [glare=on|off] [shadows=on|off] [dist=<radii>]; "
     "lobex [open|close] [sat=<i>|selected] [colour=lobe|mag|shadow] [sun=|earth=|occ=|auto=on|off] [range=<b>,<f>] [lobe=<n>|none] [pointer=<lon>,<lat>|off] [grid|sunmark|you|earthmark|glints|trail=on|off] [tint=on|off] [look=you|sun|<lon>,<lat>]; "
-    "storms map [level=0-5]; satstats [state|open|close|sweep <night|24h|solstice|live>|pin [clear]|export <csv|json>] [mag=<v>] [elev=0|10|20|30] [mode=phys|sky] [group=const|cat] [inst=rubin|wide|deep|allsky] [tab=counts|time|dist] [metric=counts|trails|nsb] [xaxis=time|sun]; "
+    "storms map [level=0-5] | lone [km=2000]; satstats [state|open|close|sweep <night|24h|solstice|live>|pin [clear]|export <csv|json>] [mag=<v>] [elev=0|10|20|30] [mode=phys|sky] [group=const|cat] [inst=rubin|wide|deep|allsky] [tab=counts|time|dist] [metric=counts|trails|nsb] [xaxis=time|sun]; "
     "const <name|all> on|off [highlight=on|off] | const list; roster list | sets | set <id>|main | remove <name> | add <name>; orbits [state] | <name>|all on|off | terminator|equator on|off | alt <km> | width <px> | opacity <a> | next <name> align|extreme; set <section.key> <value>; get [section[.key]]; expect <key|cine.path> <value> [tol=]; "
     "exposure [auto|hold|fast]; "
     "preset <name> (on a phone also Full); vram [replace=0|1] [margin_mb=] [rebuild=1] [list=<n>] [hog=<MB>]; knockout <none|mask|+key|-key ...> | knockout list; capture <name> [ui=on] [crop=x,y,w,h] [scale=s] [wait=1]; photo <name> [scale=1-4] [frames=N]; "
@@ -1236,7 +1236,10 @@ SAT_SELDOM json SatelliteSim::harnessStateJson()
                 const double lon = glm::degrees(std::atan2(T.earthDir.y, T.earthDir.x));
                 const glm::dvec3 up = glm::normalize(glm::dvec3(obsDir));
                 const double distKm = std::acos(std::clamp(glm::dot(up, T.earthDir), -1.0, 1.0)) * 6371.0;
-                tl.push_back({{"storm", T.stormId}, {"lat", lat}, {"lon", lon}, {"dist_km", distKm}, {"spout", T.spout},
+                // (swirl_km: to the middle of the nearest mesocyclone's flow map; ground_m: what its foot stands on)
+                double swirlKm = 1e9;
+                for (const FlowVortex &v : cv2FlowVortices) swirlKm = std::min(swirlKm, std::acos(std::clamp(glm::dot(v.earth, T.earthDir), -1.0, 1.0)) * 6371.0);
+                tl.push_back({{"storm", T.stormId}, {"swirl_km", swirlKm > 1e8 ? -1.0 : swirlKm}, {"ground_m", T.groundM}, {"cell", T.cell}, {"lat", lat}, {"lon", lon}, {"dist_km", distKm}, {"spout", T.spout},
                               {"radius_m", T.r0}, {"base_agl_m", T.baseAglM}, {"base_probed", T.baseProbed},
                               {"tau_above", T.tauAbove}, {"light_k", T.lightK}, {"present", T.present},
                               {"placement", T.placement == 1 ? "inner" : "outer"},
@@ -5732,6 +5735,7 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
             a.scratch["w"] = w;
             a.scratch["h"] = h;
             glfwSetWindowSize(win, w, h);
+            harness::placeWindow(win); // (a larger one would grow onto the next monitor)
             return Status::Pending;
         }
         const int w = a.scratch["w"], h = a.scratch["h"];
@@ -6697,6 +6701,12 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
         if (lower(pos(0)) == "map")
         {
             r["map"] = stormMapPicture((int)c.num("level", 2.0));
+            return Status::Done;
+        }
+        // `storms lone [km=2000]`: the recorded cells of the mixed storms (storm_model 3), and how many pairs that near each other look alike.
+        if (lower(pos(0)) == "lone")
+        {
+            r["lone"] = stormLoneJson(c.num("km", 2000.0));
             return Status::Done;
         }
         // A storm's centre now (map frame -> Earth-fixed), as a row like stormNearestJson's (for `go storm=`, `list`).

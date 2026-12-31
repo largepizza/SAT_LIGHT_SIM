@@ -32,7 +32,7 @@ const float kCv2VolUnion = 900.0;                        // neighbouring cells j
 #ifdef CV2_DUST_SPEC
 #define CV2_STORM_ICE ((kCv2StormSpec & 16) != 0)
 #else
-#define CV2_STORM_ICE (cv2.stormU.x > 2.5 && cv2.stormU.x < 3.5)
+#define CV2_STORM_ICE ((cv2.stormU.x > 2.5 && cv2.stormU.x < 3.5) || cv2.stormU.x > 5.5)
 #endif
 
 // The light pass alone may take cheaper reads: its samples stand for hundreds of metres of shadow.
@@ -106,6 +106,7 @@ float cv2VolSMax(float a, float b, float k)
     return max(a, b) + h * h * k * 0.25;
 }
 
+const float kCv2VolCapR = 1.3, kCv2VolCapM = 2500.0;   // a cap under a hurricane's shield: trunk radii + m from the trunk's axis
 // The strongest cell at a point: its margin (m, as drawn), its index, how far the next one stands behind it.
 // Also the rain core, the lead-in of the cumulus round a storm (prox: 1 at the trunk, 0 one and a half trunk widths from it;
 // gCv2VolBase the base they share) and where a mid or high sheet gives way to it (give).
@@ -115,6 +116,7 @@ void cv2VolWalk(uvec2 bin, vec3 wd, vec3 dirE, float h, out float best, out uint
     best = -1e9; idx = 0xFFFFFFFFu; gap = 1e9; prox = 0.0; give = 0.0;
     for (uint k = 0u; k < bin.y; ++k) {
         uint  i = cv2StormList[bin.x + k];
+        if (CV2_STORM_X && i >= cv2StormHead.w) break;                 // (the recorded cells are the list's first: updateStorms)
         // (A sample outside costs this one test: two of the cell's ten vectors, no texture.)
         vec4  co = cv2Cells[i].o;
         float cz = cv2Cells[i].z.w;                                    // (0: nothing resident yet, or a tower without a recording)
@@ -149,6 +151,9 @@ void cv2VolWalk(uvec2 bin, vec3 wd, vec3 dirE, float h, out float best, out uint
         bool  bB = s > 0.5;
         float m  = cv2VolMargin(bB ? sl >> 16u : sl & 0xFFFFu, bB ? uB : uA);
         if (abs(m) < 950.0) m = mix(m, cv2VolMargin(bB ? sl & 0xFFFFu : sl >> 16u, bB ? uA : uB), bB ? 1.0 - s : s);
+        // Under a hurricane's shield a cell is its trunk and its cap, a dome over it: the shield is the anvil there. The recording's own anvil
+        // is wider than its box and ended on the box's walls, straight-edged white plates round the eye (issue_20261230_143204).
+        if (c.a.w < 0.0) m = min(m, kCv2VolCapR * c.l.z + kCv2VolCapM - length(vec3(p.xy - c.l.xy, 3.0 * max(hb - 0.8 * bs.y, 0.0))));
         m = m * c.z.w - c.r2.x;
         give = max(give, smoothstep(-900.0, -200.0, m));
         if (m > best) { gCv2VolSpan = bs; gCv2VolCap = c.a.w < 0.0; gap = m - best; best = cv2VolSMax(m, best, kCv2VolUnion); idx = i; }
@@ -171,7 +176,7 @@ struct CV2VolSkin {
 CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float gap, float detailAmt, float fpM)
 {
     CV2VolSkin k;
-    if (CV2_STORM_C) {
+    if (CV2_STORM_C || (CV2_STORM_X && (gCv2CgK >= 1.0 || idx == 0xFFFFFFFFu))) {
         // (storm_model 2: a cumulus tower, its lobes and its grain the cumulus' own, read by cv2FieldLow.)
         gCv2BaseLow = gCv2VolSpan.x;
         k.top  = gCv2VolSpan.x + gCv2VolSpan.y;
@@ -180,7 +185,7 @@ CV2VolSkin cv2VolSkinAt(uint idx, vec3 wd, vec3 dirE, float h, float m, float ga
         return k;
     }
     CV2Cell c  = cv2Cells[idx];
-    vec2  bs   = gCv2VolSpan;                                         // (cv2VolSpan of this cell here: cv2VolWalk's)
+    vec2  bs   = CV2_STORM_X ? cv2VolSpan(c, wd, dirE) : gCv2VolSpan;  // (cv2VolSpan of this cell here: cv2VolWalk's; mixed, that holds the map's)
     vec3  p    = cv2VolPoint(c, wd, (h - bs.x) / bs.y);
     uint  sl   = floatBitsToUint(c.n.x);
     float s    = c.b.w;

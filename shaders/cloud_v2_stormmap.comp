@@ -81,8 +81,16 @@ vec2 cgStrength(vec3 wd, out vec3 lean)
     vec3  eW = vec3(-wd.y, wd.x, 0.0) * inversesqrt(max(dot(wd.xy, wd.xy), 1e-6)), nW = cross(wd, eW);
     vec2  l  = vec2(0.6, 0.0) * 0.05;                       // (no tower near: the westerlies)
     uvec2 bin = cv2StormBin(wd);
+    float lone = 1.0;                                       // (0 inside a lone storm's recording: the weather map grows no towers of its own there)
     for (uint k = 0u; k < bin.y; ++k) {
         uint  i  = cv2StormList[bin.x + k];
+        if (i < cv2StormHead.w) {                           // (storm_model 3: drawn from its recording, cv2_stormvol.glsl)
+            vec4 o = cv2Cells[i].o, e = cv2Cells[i].e, a = cv2Cells[i].a;
+            vec3 dh = (wd - o.xyz) * R_EARTH;
+            vec2 u  = abs((vec2(dot(dh, e.xyz) * abs(e.w), dot(dh, cross(o.xyz, e.xyz)) * e.w) - a.xy) * a.z);
+            if (cv2Cells[i].z.w > 0.0) lone = min(lone, smoothstep(0.4, 0.5, max(u.x, u.y)));
+            continue;
+        }
         CV2Tower T = cv2Towers[i];
         float d  = length(wd - T.a.xyz) * R_EARTH;
         float r  = cv2.column.z * mix(1.0, 1.9, T.b.y) * mix(0.7, 1.0, T.b.x) + 1500.0;
@@ -96,7 +104,7 @@ vec2 cgStrength(vec3 wd, out vec3 lean)
     vec3  wF = normalize(wd + cv2FlowDisp(wd, vec3(0.0)) * (1.0 / R_EARTH));
     vec4  w  = textureLod(cv2WeatherTex, wF, CV2_WX_LOD(1.0));
     float cv = clamp((w.r * cv2.look.x - cv2.cover.x) / max(cv2.cover.y - cv2.cover.x, 1e-3), 0.0, 1.0);
-    float mp = 0.75 * cgTime.w * smoothstep(0.7, 0.95, w.g) * smoothstep(0.4, 0.9, cv);
+    float mp = 0.75 * lone * cgTime.w * smoothstep(0.7, 0.95, w.g) * smoothstep(0.4, 0.9, cv);
     s += mp;
     // Uneven over 9-30 km: hearts, notches, ragged ends.
     vec3  q  = wd * (R_EARTH * 6.2831853 / 1000.0);
@@ -118,6 +126,19 @@ float cgGroup(vec3 wd)
     return smoothstep(0.8, 1.3, w);
 }
 
+// Under a hurricane's ice sheet the towers end below it (m off their greatest height): the sheet's underside is ~330 m under the
+// tropopause, and the lobes push a tower's surface out by up to 1.2 km. With the towers of every other storm, 250 m under it, some came
+// through the sheet as ragged lumps (issue_20261230_143204). wF: the flowed map direction, as the sheet's own share (cv2CdoShare).
+float cgLidDrop(vec3 wF)
+{
+    float a = 0.0;
+    for (uint i = 0u; i < min(cv2CycHead.x, kCv2CycloneMax); ++i) {
+        CV2Cyclone cy = cv2Cyclones[i];
+        a = max(a, (1.0 - smoothstep(1.1, 1.5, length(wF - cy.b.xyz) * R_EARTH / max(cy.c.y, 1000.0))) * smoothstep(0.1, 0.35, cy.a.w));
+    }
+    return 1300.0 * a * smoothstep(0.0, 0.3, cv2.column.y);   // (no sheet without "Storm mass")
+}
+
 // The storms' base over a place (m above the sea) and how far over it a tower may grow: the condensation level the cumulus round it
 // stand on (cv2BaseShift's rules for the cumulonimbus type), smooth over kilometres.
 vec2 cgSpan(vec3 wd)
@@ -132,7 +153,7 @@ vec2 cgSpan(vec3 wd)
     vec2  sh = cv2BaseShift(cv2.types[4], clA, w, cv, cv, gF, dE);
     float b  = max(cv2.types[4].alt.x + gF * 0.9 + sh.x + sh.y, gF + 450.0);
     float t  = cv2.types[4].alt.x + (cv2.types[4].alt.y - cv2.types[4].alt.x) * cv2Tropo(wd) - 250.0;
-    return vec2(b, clamp(t - b, 4000.0, 15000.0));
+    return vec2(b, clamp(t - cgLidDrop(wF) - b, 4000.0, 15000.0));
 }
 
 void cgAdd(vec4 a, vec4 b, float tileR, vec2 tileC)
@@ -144,6 +165,7 @@ void cgAdd(vec4 a, vec4 b, float tileR, vec2 tileC)
     if (i < kCgPrims) sP[i] = Prim(a, b);
 }
 
+const float kCgAspect = 4.8, kCgWide = 3.8, kCgCrown = 13200.0;
 // One size of tower: cell s, radii R, heights p (shares of the span), K periods a day, the strength it starts at.
 void cgLattice(uint cls, float s, vec2 R, vec2 p, float K, float thr, int nTur, int nSat, float reach, int L,
                vec3 C, vec3 ex, vec3 ey, float tileR, vec2 tileC, float vox)
@@ -175,25 +197,41 @@ void cgLattice(uint cls, float s, vec2 R, vec2 p, float K, float thr, int nTur, 
         vec4  h2 = rnd(uvec4(uc, sd + 0x10000000u));
         float a  = smoothstep(thr, thr + 0.45, st + 0.25 * (h2.x - 0.5));
         if (cls > 0u) a *= cgGroup(wd);
-        if (a <= 0.02) continue;
+        if (a <= (cls == 0u ? 3e-4 : 0.02)) continue;
         float span = cgSpan(wd).y;
         float r  = mix(R.x, R.y, pow(h2.y, 1.3)) * cgTime.z * (0.6 + 0.4 * a);
         float pk = span * mix(p.x, p.y, h2.z) * (0.38 + 0.62 * smoothstep(0.4, 0.95, st));
-        if (cls > 0u) pk = min(pk, (cls == 1u ? 1.7 : 1.25) * r);     // (small towers are broad for their height)
+        if (cls > 0u) pk = min(pk, (cls == 1u ? 1.4 : 1.25) * r);     // (small towers are broad for their height)
+        else {
+            // A tower too thin for its height grows wider (issue_20261230_140141: pillars of 1:4), the small and middle ones stay as
+            // they are ("please keep these"); none is more than about kCgAspect of its radius. And a crown, its bulges with it, comes
+            // in softly under kCgCrown over the base, each under its own: the map ends 14.9 km up, and a head that reached it was
+            // cut flat, a coin on a tower. (One hard limit: every tall tower of a storm at one height.)
+            r = mix(r, max(r, pk / kCgWide), 0.75);
+            float q = pk / (kCgAspect * r); q *= q;
+            pk *= inversesqrt(sqrt(1.0 + q * q));
+            float lim = min(kCgCrown, span - 300.0) * mix(0.86, 1.0, h1.w), cr = pk + 0.6 * r - 0.8 * lim;   // (span: lower under a hurricane's sheet)
+            if (cr > 0.0) pk = lim - 0.2 * lim * exp(-cr / (0.2 * lim)) - 0.6 * r;
+        }
         float g  = 1.0 - min(ph / 0.55, 1.0); g = 1.0 - g * g;        // (up fast, then slower; at the end it sinks and narrows)
         float die = smoothstep(0.75, 1.0, ph);
         float top = pk * (0.25 + 0.75 * g) * (1.0 - 0.22 * die);
         r *= (0.55 + 0.45 * min(ph / 0.35, 1.0)) * (1.0 - 0.55 * die);
         // (At both ends of its life it is inside the low mass: it neither appears nor goes.)
         float ends = smoothstep(0.0, 0.08, ph) * (1.0 - smoothstep(0.92, 1.0, ph));
+        // (Nor where the storm under it weakens: gone at a = 0.02 with 0.6 of its width and 0.4 of its height, it went out in one frame.
+        // sqrt(a / 3): the storm's strength over the threshold, in 0.45. A big tower of a weak storm stands in full from a = 0.05 and
+        // is gone at 0, not at 0.02: sunk from 0.16 down, the lone small towers the user likes were gone, issue_20261230_140141 shot 6.)
+        ends *= cls == 0u ? smoothstep(0.0, 0.12, sqrt(a / 3.0)) : smoothstep(0.08, 0.19, sqrt(a / 3.0));
+        float gone = 700.0 * (1.0 - smoothstep(0.0, 0.25, ends));     // (m off every radius: from nothing and to nothing)
         r *= mix(0.25, 1.0, ends); top *= mix(0.2, 1.0, ends);
         // (Downwind, each by its own amount and a little its own way: all by one angle, they stood like a field of grain.)
         vec2  le = vec2(dot(ln, ex), dot(ln, ey)) * mix(0.05, 0.22, h2.w) + 0.07 * vec2(cos(6.2831853 * h1.w), sin(6.2831853 * h1.w));
         x -= le * 0.5 * top;
-        float r1 = 0.62 * r, H = max(top - r1, 50.0);
+        float r1 = (cls == 0u ? 0.42 : 0.62) * r, H = max(top - r1, 50.0);
         // (The trunk is the pile's core: its turrets make the outline, bulge over bulge, or it stood as a smooth straight wall.)
-        if (cls == 0u) cgAdd(vec4(x, 0.0, -H), vec4(1.05 * r, r1, le), tileR, tileC);
-        else cgAdd(vec4(x, 0.0, H), vec4(1.12 * r, r1, le), tileR, tileC);
+        if (cls == 0u) cgAdd(vec4(x, 0.0, -H), vec4(1.2 * r - gone, r1 - gone, le), tileR, tileC);
+        else cgAdd(vec4(x, 0.0, H), vec4(1.12 * r - gone, r1 - gone, le), tileR, tileC);
         for (int b = 0; b < nSat; ++b) {                              // shoulders, lower the further out
             vec4  q0 = rnd(uvec4(uc, sd + 0x20000000u + uint(b) * 0x01000000u));
             uint  m;
@@ -202,9 +240,9 @@ void cgLattice(uint cls, float s, vec2 R, vec2 p, float K, float thr, int nTur, 
             float lf = smoothstep(0.0, 0.45, cb.x) * (1.0 - smoothstep(0.65, 1.0, cb.x));
             float an = 6.2831853 * (float(b) * 0.375 + 0.17 * q.x), ds = r * (0.65 + 1.15 * q.y);
             float tb = top * (0.84 - 0.55 * q.y + 0.14 * (q.w - 0.5)) * lf;   // (from and back into the low mass)
-            float rb = r * (0.38 + 0.3 * q.z) * (0.2 + 0.8 * lf);
+            float rb = r * (cls == 0u ? 0.45 + 0.35 * q.z : 0.38 + 0.3 * q.z) * (0.2 + 0.8 * lf);
             if (rb < vox) continue;
-            cgAdd(vec4(x + ds * vec2(cos(an), sin(an)), 0.0, max(tb - 0.7 * rb, 50.0)), vec4(1.15 * rb, 0.7 * rb, le), tileR, tileC);
+            cgAdd(vec4(x + ds * vec2(cos(an), sin(an)), 0.0, max(tb - 0.7 * rb, 50.0)), vec4(1.15 * rb - gone, 0.7 * rb - gone, le), tileR, tileC);
         }
         for (int b = 0; b < nTur; ++b) {                              // turrets on its flanks and its head
             vec4  q0 = rnd(uvec4(uc, sd + 0x50000000u + uint(b) * 0x01000000u));
@@ -216,11 +254,11 @@ void cgLattice(uint cls, float s, vec2 R, vec2 p, float K, float thr, int nTur, 
             if (rb < vox) continue;
             float lf = smoothstep(0.0, 0.35, cb.x) * (1.0 - smoothstep(0.7, 1.0, cb.x));
             float an = 2.4 * float(b) + 2.0 * q.y;
-            float of = r * (1.12 - 0.5 * u) * (0.55 + 0.45 * lf) - 0.15 * rb;
+            float of = r * (cls == 0u ? 1.3 - 0.75 * u : 1.12 - 0.5 * u) * (0.55 + 0.45 * lf) - 0.15 * rb;
             float zc = u * top + 0.6 * rb * (cb.x - 0.3) * lf;
             if (u > 0.9) { of *= 0.25; zc = top - 0.35 * rb + 0.7 * rb * lf; }
             float rr = rb * (0.4 + 0.6 * lf) * mix(0.3, 1.0, ends);
-            cgAdd(vec4(x + le * zc + of * vec2(cos(an), sin(an)), zc, 0.0), vec4(rr, rr, 0.0, 0.0), tileR, tileC);
+            cgAdd(vec4(x + le * zc + of * vec2(cos(an), sin(an)), zc, 0.0), vec4(rr - gone, rr - gone, 0.0, 0.0), tileR, tileC);
         }
     }
 }
@@ -240,8 +278,8 @@ void main()
     if (gl_LocalInvocationIndex == 0u) sN = 0u;
     barrier();
     // (The finer sizes only where a voxel can hold them.)
-    cgLattice(0u, 7600.0, vec2(2300.0, 3700.0), vec2(0.62, 1.0), 28.8, 0.38, L < 3 ? 24 : 0, L < 4 ? 8 : 0, 10500.0, L, C, ex, ey, tR, tC, vox);
-    if (L < 5) cgLattice(1u, 4600.0, vec2(1250.0, 2100.0), vec2(0.18, 0.45), 50.8, 0.30, L < 2 ? 11 : 0, L < 3 ? 3 : 0, 6000.0, L, C, ex, ey, tR, tC, vox);
+    cgLattice(0u, 7600.0, vec2(2300.0, 3700.0), vec2(0.62, 1.0), 28.8, 0.38, L < 3 ? 24 : 0, L < 4 ? 8 : 0, 12300.0, L, C, ex, ey, tR, tC, vox);
+    if (L < 5) cgLattice(1u, 4600.0, vec2(1350.0, 2500.0), vec2(0.18, 0.45), 50.8, 0.30, L < 2 ? 11 : 0, L < 3 ? 3 : 0, 6800.0, L, C, ex, ey, tR, tC, vox);
     if (L < 3) cgLattice(2u, 2600.0, vec2(650.0, 1150.0), vec2(0.06, 0.18), 86.4, 0.26, L < 1 ? 7 : 0, 0, 2800.0, L, C, ex, ey, tR, tC, vox);
     memoryBarrierShared();
     barrier();

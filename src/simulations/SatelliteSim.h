@@ -5481,8 +5481,8 @@ private:
     void kesslerTrackerRecordUpload(VkCommandBuffer cmd);
     void kesslerTrackerDestroy(VkDevice device);
     void kesslerTrackerTables(); // the density tables from the last complete counts walk (kCountsLive)
-    bool kesslerWatchEvent(uint32_t ev, std::string &msg); // just after it (1.5 s), 80 km beside it, a piece tracked
-    int64_t kWatchPieceEv = -1;       // a Watch: select + track a record of this breakup once mirrored
+    bool kesslerWatchEvent(uint32_t ev, std::string &msg); // just after it (3 s), 80 km beside it, a piece selected
+    int64_t kWatchPieceEv = -1;       // a Watch: select a record of this breakup once mirrored
     double kWatchPieceUntil = 0.0;
     uint32_t kWatchPieceScan = 0;     // (the pool scanned in pieces, a frame each)
     double kWatchPieceOffKm = -1.0;   // (harness: the piece's distance from the breakup's recorded place)
@@ -8170,6 +8170,7 @@ private:
         bool active = false, spout = false, sea = false;
         double t0 = 0.0, t1 = 0.0;          // J2000 s
         uint32_t seed = 0;
+        uint32_t cell = 0;                  // the recorded cell whose trunk it stands under (its seed; 0: an old tower)
         uint64_t stormId = 0;
         float r0 = 100.0f;                  // its width at the ground (m, radius)
         glm::dvec3 mapDir{0, 0, 1}, earthDir{0, 0, 1};
@@ -8180,6 +8181,7 @@ private:
         glm::dvec3 upwindMap{1, 0, 0};      // map-frame tangent away from the forward flank (the inflow side)
         // Drawn (weatherFillTornadoes, 2026-10-23): the DRAWN cloud's base over it (the GPU probe, eased; else the Cb
         // type's base), the optical depth of the cloud above, and the light on the funnel relative to clear sky.
+        float groundM = 0.0f;               // the ground its foot stands on (m above the sea)
         float baseAglM = 0.0f, tauAbove = 0.0f, lightK = 1.0f;
         bool  baseProbed = false;
         // (2026-10-27, issue 20261027_212628) 0..1: whether a real storm base stands over it (the probe found cloud within
@@ -8210,7 +8212,9 @@ private:
     std::unordered_map<uint64_t, TornadoProbe> tornadoProbes;
     // Each funnel's ground (2026-10-25): the full DEM under it (launchsim::demElevCpu), xyz = the Earth-fixed direction it
     // was read at, w = metres above sea level; re-read once the funnel has moved ~500 m. (weatherFillTornadoes)
-    std::unordered_map<uint64_t, glm::dvec4> tornadoGround;
+    // (2026-12-30: the streamed tiles' height where one is there, else the DEM. The step when a tile arrives is eased.)
+    struct TornadoGround { glm::dvec3 dir{0.0}; double demM = 0.0, stepM = 0.0, lastM = 0.0, wall = 0.0; int from = -1; };
+    std::unordered_map<uint64_t, TornadoGround> tornadoGround;
     bool tornadoOf(const wx::Storm &S, double t, TornadoNow &out) const;   // its tornado (if any) and where at t
 
     // ── The Weather window's FEATURED events (2026-10-23, SatelliteSimWeatherFeatured.cpp) ─────────────────────
@@ -8570,7 +8574,7 @@ private:
     // The recorded storms (SatelliteSimStormVol.cpp): the library, its atlases and the cells drawn from them.
     struct StormVol;
     std::shared_ptr<StormVol> stormVol_;   // (shared: its type is that file's)
-    float stormModel = 1.0f;                     // clouds_v2.storm_model: 1 recorded storms, 0 the towers' and shields' own shapes, 2 congestus storms
+    float stormModel = 1.0f;                     // clouds_v2.storm_model: 1 recorded storms, 0 the towers' and shields' own shapes, 2 congestus storms, 3 mixed (lone storms recorded, the others congestus)
     // The congestus storms (storm_model 2; SatelliteSimStormMap.cpp): one surface of cumulus towers in a map round the eye.
     struct StormMap;
     std::shared_ptr<StormMap> stormMap_;
@@ -8578,15 +8582,16 @@ private:
     float stormTurretSize = 1.0f;                // clouds_v2.storm_turret_size: x their width
     float stormMapRegions = 1.0f;                // clouds_v2.storm_map_regions: how strongly the cloud map's own cumulonimbus grows towers
     float stormMapRows = 8.0f;                   // clouds_v2.storm_map_rows: rows of 64 tiles made a frame (0: the map stands still, an A/B of its cost)
-    void createStormMap(VulkanContext &ctx);
+    void createStormMap(VulkanContext &ctx), createStormMapImages(VulkanContext &ctx);
     void destroyStormMap(VkDevice dev);
     std::string reloadStormMapShader(VulkanContext &ctx, const std::string &spv);
     bool stormMapReady() const;
     VkDescriptorImageInfo stormMapInfo(int which) const;
     void stormMapCells();
+    void stormMapCell(const wx::Tower &T, GpuStormCell &g) const;
     void recordStormMap(VkCommandBuffer cmd);
     void writeStormVolDescriptors(VulkanContext &ctx);
-    nlohmann::json stormMapJson() const, stormMapPicture(int level) const;
+    nlohmann::json stormMapJson() const, stormMapPicture(int level) const, stormLoneJson(double km) const;
     double stormVolLastT_ = 0.0, stormVolStep_ = 0.0;
     glm::dvec3 stormCellEye_{0.0};        // the eye (map frame) and the reach the cells' list was made for
     double stormCellFar_ = 0.0;
@@ -8594,6 +8599,12 @@ private:
     void createStormVol(VulkanContext &ctx);
     void destroyStormVol(VkDevice dev);
     bool stormVolReady() const, stormCellsOn() const;
+    bool stormRecsOn() const, stormMapOn() const, stormMixOn() const;   // recorded storms are drawn / the congestus storms' map is / both
+    // The supercells' swirls of this frame's towers (updateStorms): where, how much of the trunk stands, the cell's seed, size, strength.
+    struct StormSwirl { glm::dvec3 dir; float up, size, strength; uint32_t seed; };
+    std::vector<StormSwirl> stormSwirls_;
+    uint32_t stormRecCells_ = 0;          // storm_model 3: the recorded cells, the first of stormTowers
+    float stormModelU() const;            // cv2.stormU.x
     uint32_t stormModelNow() const, stormSpecWanted() const, cloudSpecWanted() const; bool stormIceNow() const;
     float stormTowerRadiusKm() const, stormCumulusReachKm() const, stormCumulusTopKm() const;
     VkDescriptorImageInfo stormVolInfo(int which) const;
@@ -8602,11 +8613,19 @@ private:
     void stormVolWait(VulkanContext &ctx);
     void stormCellRules(wx::CellRules &r) const;
     bool stormCellState(const wx::Tower &T, float &vig, float &reachM, float &trunkM) const;
-    float stormCellReach(int rec, size_t k, float across) const;
+    float stormCellReach(const wx::Tower &T, size_t k) const;
     // Where anything of a recorded cell stands: its cloud's box and two discs (the trunk with its cumulus, the rain), in the
     // recording's metres; x, y its axes on the ground, scaled (a dot product of an offset in metres gives the place). at, r: the
     // one disc that holds all of it (map frame, metres). For the bins.
     struct StormCellArea { glm::dvec3 d, x, y; double scale = 1.0; double cx = 0, cy = 0, half = 0; glm::dvec3 disc[4]; int discs = 0; glm::dvec3 at; double r = 0; };
+    // Where a supercell's tornado, wall cloud and swirl stand (map frame): under one trunk of the cell drawn, followed all its life;
+    // up: how much of that trunk stands over it (0..1). The old towers: on their rear flank.
+    glm::dvec3 stormMeso(const wx::Tower &T, float &up) const;
+    glm::dvec3 stormFlank(const glm::dvec3 &axis, const glm::dvec3 &shear, float size, double k) const;   // k tower radii out
+    glm::dvec2 stormTrunkAt(const wx::Tower &T, float &up) const;   // the same in the recording's own metres
+    void stormTrunkSpan(const wx::Tower &T, double &r0, double &r1) const;     // the recording's seconds from when to when it stands whole
+    glm::dvec3 stormTrunkPlace(const wx::Tower &T, double k) const;            // k of the low trunk's radius upwind of its middle (a waterspout)
+    glm::dvec3 stormCellPoint(const wx::Tower &T, double x, double y) const;   // a place in a recording -> the map frame
     glm::vec4 stormCellRain(const wx::Tower &T) const;   // where its rain falls (recorded metres), its radius, how hard
     bool stormCellArea(const wx::Tower &T, StormCellArea &a) const;
     nlohmann::json stormVolJson() const;
@@ -9293,6 +9312,13 @@ private:
     bool tsQuit = false;
     double tsPixelsPerRad(int k) const;
     const TsSlot *tsHeld(int k, int x, int y) const;
+    // Within 0.7 degrees of 180 E/W the tiles of zoom 10 and up do not fit each other (steps of 50 .. 290 m at their edges from zoom 11 on; zoom
+    // 10 has a straight cliff through Chukotka and no Taveuni east of 180). None is used: zoom 9 is whole there. x: a tile's number, any turn of the globe.
+    static bool tsBroken(int k, int x)
+    {
+        const int z = kTsZoomMax - k, n = 1 << z, i = ((x % n) + n) % n;
+        return z >= 10 && (i < 2 << (z - 10) || i >= n - (2 << (z - 10)));
+    }
     void tsDecodeLoop();
     void tsBarrier(VkCommandBuffer cmd, VkImageLayout from, VkImageLayout to);
     void createTerrainStream(VulkanContext &ctx);
@@ -10054,6 +10080,8 @@ private:
                          double aheadM, float minM) const;
     glm::dvec3 tshLandCheckSun_{0.0};
     glm::dvec3 tshPrevUp_{0.0};
+    glm::dvec3 tshPrevEye_{0.0};
+    double tshLatA_ = 0.0, tshLatB_ = 0.0; // the eye across the Sun (m), by its own motion since the last jump
     bool tshLandNear_ = true;                 // landWithin around the eye, re-checked past ~25 km of motion
     glm::dvec3 tshLandCheckUp_{0.0};
     float oceanFraction(double latRad, double lonRad, double radiusM, int rings) const;

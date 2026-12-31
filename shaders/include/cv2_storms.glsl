@@ -101,7 +101,7 @@ struct CV2Cell {
 
 #ifdef CV2_STORM_BINDING
 layout(std430, set = 0, binding = CV2_STORM_BINDING) readonly buffer CV2StormBuf {
-    uvec4    cv2StormHead;                          // x towers, y table entries used, z list entries used, w frame
+    uvec4    cv2StormHead;                          // x towers, y table entries used, z list entries used, w the recorded cells at the list's head (storm_model 3)
     CV2Tower cv2Towers[kCv2StormMaxTowers];
     uvec2    cv2StormTable[kCv2StormTableSize];     // x key (0 = empty), y (list start << 4) | count
     uint     cv2StormList[kCv2StormListSize];       // tower indices
@@ -283,7 +283,7 @@ bool cv2StormsNear(vec3 wd)
     uint h   = cv2StormHash(key) & (kCv2ShieldTableSize - 1u);
     [[dont_unroll]] for (int p = 0; p < 32; ++p) {
         uvec2 e = cv2ShieldTable[h];
-        if (e.x == key) return (e.y & 63u) > 0u;
+        if (e.x == key) return (e.y & 63u) > 0u && cv2Shields[cv2ShieldList[e.y >> 6u]].a.w > 0.0;   // (< 0: cv2OutflowAt's alone, listed last)
         if (e.x == 0u) break;
         h = (h + 1u) & (kCv2ShieldTableSize - 1u);
     }
@@ -356,6 +356,34 @@ float cv2ShieldAtR(vec3 wd, out float thickK, out float ageK, out float uOut, ou
     }
 #endif
     return bestS;
+}
+// The high air a cluster of congestus storms has left (storm_model 2 and 3; issue_20261230_140141: "more mid/high interaction"): 0 .. 1 where the
+// cirrus of the map's own layer thickens. Its storms' shield capsules, spread downwind and outliving their towers, sent as
+// a.w = -1 - strength (after the real shields in every bin: the walks above stop there). Soft hills: no outline of theirs is ever seen.
+float cv2OutflowAt(vec3 wd)
+{
+    float o = 1.0;
+#ifdef CV2_STORM_BINDING
+    if (cv2ShieldHead.x == 0u) return 0.0;
+    uint  key = cv2StormBinKeyN(wd, cv2ShieldHead.y), h = cv2StormHash(key) & (kCv2ShieldTableSize - 1u);
+    uvec2 bin = uvec2(0u);
+    [[dont_unroll]] for (int p = 0; p < 32; ++p) {
+        uvec2 e = cv2ShieldTable[h];
+        if (e.x == key) { bin = uvec2(e.y >> 6u, e.y & 63u); break; }
+        if (e.x == 0u) break;
+        h = (h + 1u) & (kCv2ShieldTableSize - 1u);
+    }
+    [[dont_unroll]] for (uint k = 0u; k < bin.y; ++k) {
+        CV2Shield s = cv2Shields[cv2ShieldList[bin.x + k]];
+        if (s.a.w >= 0.0) continue;
+        vec3  ab = s.b.xyz - s.a.xyz;
+        float t  = clamp(dot(wd - s.a.xyz, ab) / max(dot(ab, ab), 1e-14), 0.0, 1.0);
+        float u  = length(wd - (s.a.xyz + ab * t)) * (6371000.0 / max(mix(s.c.x, s.b.w, t), 1.0));
+        o *= 1.0 - smoothstep(0.0, 0.6, -1.0 - s.a.w) * (1.0 - smoothstep(0.3, 1.55, u));
+        if (o < 0.02) return 1.0;   // (full: the strongest are listed first, a cluster's other storms add nothing)
+    }
+#endif
+    return 1.0 - o;
 }
 float cv2ShieldAt(vec3 wd, out float thickK, out float ageK, out float uOut)
 {

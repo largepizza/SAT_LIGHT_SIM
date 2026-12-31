@@ -205,6 +205,7 @@ struct Tower {
     int        rec = -1;
     float      recT = 0, recRate = 1, across = 1, up = 1, share = 1;
     bool       mirror = false;
+    bool       lone = false;    // storm_model 3: a storm that stands alone, drawn from its recording (the others are the storm map's)
     glm::vec4  rain{0};         // storm_model 2: where its rain falls (map-frame unit vector) and how hard (0..1); its radius (m) in rainR
     float      rainR = 0;
     float      body = 0;        // storm_model 2: how much cloud stands over the cell (its strength is its updraft: rain, lightning)
@@ -223,6 +224,7 @@ struct CellRules {
     float pace = 1.0f;          // x every recording's length (0.6 .. 1.6)
     glm::dvec3 eye{0, 0, 1};    // the eye's place (map frame, unit): a line's cells between its slots only come near it
     double nearM = 700e3, farM = 4000e3;   // whole within near (thinned out over 1.3 x), none of them (rec < 0) past far
+    bool mix = false;           // storm_model 3: say which cells are drawn from their recording (Tower::lone; Settings::loneLookS)
 };
 constexpr float kFlareOn = 0.42f;
 constexpr double kFullAt = 0.4151964523;   // 1 - 0.2^(1/3): where Tower::heightCap's climb passes 0.8 ('full' starts)   // = cv2ColumnSigma's full = smoothstep(0.8, 1.0, smoothstep(0.02, 0.6, str)) > 0
@@ -279,6 +281,8 @@ struct Settings {
 
     // Recorded storms (cellsAt): a cell may live this long after its tower's birth; a storm stays in the list until then.
     float cellLifeS = 0.0f;
+    // Which storms stand alone (CellRules::mix) is settled at their birth: the storms this much older than the oldest one alive are kept.
+    float loneLookS = 0.0f;
 };
 
 class Catalog {
@@ -302,6 +306,11 @@ public:
     // merge, a supercell as one long recording or as strong cells following one another on the same place. Tower::strength is
     // the cell's peak 0..1 (the caller multiplies the recording's vigour in). Then the cyclones' towers, already in out.
     void cellsAt(double t, const std::vector<const Storm *> &storms, const CellRules &r, std::vector<Tower> &out);
+    // One storm's of them (alone: standsAlone, storm_model 3), a pure function: for a storm of any catalog, on any thread.
+    static void stormCells(const Storm &S, double t, const CellRules &r, double lifeScale, bool alone, std::vector<Tower> &out);
+    // Whether a storm is one that stands alone, for its whole life: a grown single cell, a cluster or a supercell which at its birth no
+    // older such storm, line system or tropical cyclone stands so near (or will, while both live) that their clouds would meet.
+    bool standsAlone(const Storm &S);
     static void cycloneCellsAt(double t, const CellRules &r, std::vector<Tower> &towers);
     // Tropical cyclones alive at t (their seasons built and cached by year), strongest first; and their towers (the
     // eyewall and inner rainbands) and their central dense overcast (a shield with an eye) APPENDED to the lists.

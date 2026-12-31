@@ -576,6 +576,7 @@ void SatelliteSim::updateStorms()
             wx::CellRules cr;
             stormCellRules(cr);
             for (const wx::Recording &q : cr.recs) s.cellLifeS = std::max(s.cellLifeS, 1.12f * cr.pace * q.life);
+            if (cr.mix) s.loneLookS = (float)wx::Catalog::kMaxLifeS;
         }
         s.lifeScale = std::max(stormLifeScale, 0.05f);
         s.anvilFormS = std::clamp(stormAnvilFormMin, 1.0f, 240.0f) * 60.0f;
@@ -588,6 +589,7 @@ void SatelliteSim::updateStorms()
         stormCatalog->configure(env, s, stormClim.get(), key);
         wxScoutEnv = env;          // (the Weather window's forward search runs a second catalog configured alike)
         wxScoutSettings = s;
+        wxScoutSettings.loneLookS = 0.0f;   // (it asks for no cells)
         stormEnvKey = key;
         stormUploadedT = -1e300;
     }
@@ -635,8 +637,8 @@ void SatelliteSim::updateStorms()
     }
     // cellsOn: the storms' cells come from the recordings' timetable (Catalog::cellsAt): where they stand, how strong they are now.
     // The recordings and the congestus storms share it, so a storm stands, rains and flashes at the same places in both.
-    // recsOn: they are also drawn from the recordings.
-    const bool cellsOn = stormCellsOn(), recsOn = stormModelNow() == 2u;
+    // recsOn: they are also drawn from the recordings. mixOn: the lone storms are (Tower::lone), the others by the congestus storms' map.
+    const bool cellsOn = stormCellsOn(), recsOn = stormModelNow() == 2u, mixOn = stormMixOn();
     // Which storms are drawn from recordings depends on where the eye is (CellRules::farM): with the time standing still the list
     // is made again once the eye has moved a third of its margin past the horizon, or risen. Without this a storm travelled to
     // while paused was not there.
@@ -692,6 +694,7 @@ void SatelliteSim::updateStorms()
         stormCatalog->towersAt(t, stormsNow, stormTowers);
         for (wx::Tower &T : stormTowers) T.body = T.strength * T.heightCap;
     }
+    stormSwirls_.clear();
     stormOrganisedNow.clear();
     for (const wx::Storm *S : stormsNow)
         if (S->kind != wx::StormKind::AirMass && S->kind != wx::StormKind::Tropical)
@@ -715,7 +718,15 @@ void SatelliteSim::updateStorms()
             }
             float vig = 0.0f, reach = 0.0f, trunk = 0.0f;
             if (!stormCellState(T, vig, reach, trunk)) continue;
-            if (!recsOn)
+            // A supercell's swirl, under the trunk its tornado stands under. Where the congestus storms' map draws the cell, its tower
+            // stands there too.
+            if (T.kind == wx::StormKind::Supercell)
+            {
+                float up = 0.0f;
+                const glm::dvec3 m = stormMeso(T, up);
+                stormSwirls_.push_back({m, up, T.size, T.strength * vig * T.share, T.seed});
+            }
+            if (!recsOn && !(mixOn && T.lone))
             {
                 // Its cloud outlives its updraft: it grows with the recording's and sinks over the last half of it.
                 const float life = std::max(cellRules.recs[T.rec].life, 1.0f), grown = std::max(cellRules.recs[T.rec].grown, 1.0f);
@@ -726,6 +737,8 @@ void SatelliteSim::updateStorms()
                 const double rx = (r.x - 0.35 * 500.0) * T.across, ry = (T.mirror ? -1.0 : 1.0) * r.y * T.across;
                 T.rain = glm::vec4(glm::vec3(glm::normalize(d * 6371000.0 + ex * rx + glm::cross(d, ex) * ry)), r.w);
                 T.rainR = r.z * T.across;
+                if (mixOn && T.kind == wx::StormKind::AirMass) T.body *= 0.8f;   // (a weak storm by itself beside the recorded ones: a moderate tower)
+                if (T.kind == wx::StormKind::Supercell) T.dir = stormSwirls_.back().dir;
                 T.rec = -1;
             }
             if (T.kind != wx::StormKind::Tropical) T.strength *= vig * T.share;
@@ -759,12 +772,15 @@ void SatelliteSim::updateStorms()
     // (A recorded cell past its strength still spreads an anvil: it ranks as a weak tower, not as nothing.)
     const auto rank = [](const wx::Tower &a) { return a.rec >= 0 ? std::max(a.strength, 0.25f + 0.1f * a.share) : std::max(a.strength, 0.5f * a.body); };
     std::sort(stormTowers.begin(), stormTowers.end(), [&](const wx::Tower &a, const wx::Tower &b) {
+        if (mixOn && (a.rec >= 0) != (b.rec >= 0)) return a.rec >= 0;   // (cv2VolWalk reads a bin's list up to the last recorded one)
         const float ra = rank(a), rb = rank(b);
         if (ra != rb) return ra > rb;
         return a.strength != b.strength ? a.strength > b.strength
                                         : (a.stormId != b.stormId ? a.stormId < b.stormId : a.towerIndex < b.towerIndex);
     });
-    const uint32_t nT = (uint32_t)std::min<size_t>(stormTowers.size(), kStormMaxTowers);
+    // (The congestus storms' map keeps its levels in the last cells' records: SatelliteSim::stormMapCells.)
+    const uint32_t nT = (uint32_t)std::min<size_t>(stormTowers.size(), kStormMaxTowers - (stormMapOn() ? 6u : 0u));
+    stormRecCells_ = mixOn ? (uint32_t)std::count_if(stormTowers.begin(), stormTowers.begin() + nT, [](const wx::Tower &a) { return a.rec >= 0; }) : 0u;
     split("storms.sort");
     {
         const StormStats prev = stormStats;
@@ -849,7 +865,7 @@ void SatelliteSim::updateStorms()
                 reach = std::max(reach, 1.06 * (1.15 * Rc + std::max(cuReach, 0.5 * Rc) + std::clamp((double)stormMoatWidthKm, 0.0, 60.0) * 1000.0)
                                         + 1000.0);
         }
-        if (float vig, rc, tr; recsOn && stormCellState(tw, vig, rc, tr))
+        if (float vig, rc, tr; (recsOn || mixOn) && stormCellState(tw, vig, rc, tr))
             reach = 1.02 * std::max((double)rc, (double)tr + cuReach + 500.0) + 500.0;
         // (The congestus storms' map reads a cell as a hill of strength, cloud_v2_stormmap.comp cgStrength: to its foot.)
         else if (cellsOn && tw.kind != wx::StormKind::Tropical)
@@ -907,12 +923,13 @@ void SatelliteSim::updateStorms()
             g.c.w = (float)(std::min(driftK, 3.99) + 4.0 * std::round((1.0 - kCycWallCap) * 1000.0));
         }
         dst[i] = g;
-        if (cellsOn && !recsOn && std::max(tw.strength, tw.body) <= 0.004f) return;   // (over, or not begun)
+        const bool drawn = tw.rec >= 0 && (recsOn || mixOn);
+        if (cellsOn && !recsOn && !drawn && std::max(tw.strength, tw.body) <= 0.004f) return;   // (over, or not begun)
         if (recsOn ? tw.rec < 0 : hideK >= 0.98f) return;   // (recorded storms: a tower past the horizon is not drawn)
         // A recorded cell's anvil stands downwind of its axis: a disc round the axis held up to four times the area its cloud covers,
         // and every sample in a bin walks all of the bin's cells. Kept to where its cloud, trunk and rain stand: 544 bins and 1709
         // entries for 778 and 2557 over lines of storms from orbit (the march 0.1-0.2 ms less, the same picture).
-        if (StormCellArea ar; tight && recsOn && stormCellArea(tw, ar))
+        if (StormCellArea ar; tight && drawn && stormCellArea(tw, ar))
             listStormBins(ar.at, ar.r + 300.0, i, towerBinsN, ents,
                           KeepCell{d, ar.x, ar.y, ar.cx, ar.cy, ar.half, ar.disc, ar.discs, kReW / ar.scale});
         else if (tight)
@@ -929,7 +946,7 @@ void SatelliteSim::updateStorms()
     head[0] = nT;
     head[1] = bins;
     head[2] = start;
-    head[3] = (uint32_t)cv2Frame;
+    head[3] = stormRecCells_;
     // (Frames in flight: what changed reaches the GPU at the start of the frame's work.)
     ctx_->mirrorDirty(stormMapped, 0, kStormTowersOffset + 48ull * nT);
     ctx_->mirrorDirty(stormMapped, kStormTableOffset, 8ull * kStormTableSize);
@@ -952,10 +969,24 @@ void SatelliteSim::updateStorms()
         if (recsOn)
             stormShields.erase(std::remove_if(stormShields.begin(), stormShields.end(), [](const wx::Shield &s) {
                 return s.kind != wx::StormKind::Tropical && !wx::isLineSystem(s.kind); }), stormShields.end());
-        // (The congestus storms have no anvil: a hurricane's overcast alone.)
-        else if (stormModelNow() == 3u)
+        // (The congestus storms have no anvil: a hurricane's overcast alone. What the others leave in the high air goes to the shaders
+        // after the shields, strength -1 - s: cv2OutflowAt thickens the cirrus there. A recorded lone storm has its own ice.)
+        std::vector<wx::Shield> outflow;
+        if (stormMapOn() && !recsOn)
+        {
+            std::unordered_set<uint64_t> lone;
+            if (mixOn)
+                for (const wx::Storm *S : stormsNow)
+                    if (stormCatalog->standsAlone(*S)) lone.insert(S->id);
+            for (const wx::Shield &s : stormShields)
+                if (s.kind != wx::StormKind::Tropical && s.strength > 0.0f && !lone.count(s.stormId)) outflow.push_back(s);
+            std::stable_sort(outflow.begin(), outflow.end(), [](const wx::Shield &a, const wx::Shield &b) { return a.strength > b.strength; });   // (cv2OutflowAt stops once full)
+        }
+        if (!recsOn && stormMapOn())
             stormShields.erase(std::remove_if(stormShields.begin(), stormShields.end(), [](const wx::Shield &s) {
                 return s.kind != wx::StormKind::Tropical; }), stormShields.end());
+        const size_t nReal = stormShields.size();
+        stormShields.insert(stormShields.end(), outflow.begin(), outflow.end());
         const uint32_t nS = (uint32_t)std::min<size_t>(stormShields.size(), kShieldMax);
         auto *sdst = reinterpret_cast<GpuStormShield *>(static_cast<char *>(stormMapped) + kShieldsOffset);
         stormGpuShields.resize(nS);
@@ -981,6 +1012,12 @@ void SatelliteSim::updateStorms()
                 g.c.w = s.spiral.w;
                 g.d = glm::vec4(s.spiral.x, s.spiral.y, s.spiral.z, -std::max(s.eyeR, 1.0f));
             }
+            if (i >= nReal)   // (no rain, no line, no plate of its own)
+            {
+                g.a.w = -1.0f - s.strength;
+                g.c.w = 0.0f;
+                g.d.w = 0.0f;
+            }
             sdst[i] = g;
             stormGpuShields[i] = g;
             const glm::dvec3 mid = glm::normalize(s.a + s.b);
@@ -1002,7 +1039,8 @@ void SatelliteSim::updateStorms()
         shead[1] = stormObjects ? shieldBinsN : 0u;   // (non-zero = on: the bins per face side, cv2ShieldAt)
         shead[2] = sx.bins;
         shead[3] = sx.used;
-        stormStats.shields = (int)nS;
+        stormShields.resize(nReal);
+        stormStats.shields = (int)nReal;
         // The cyclones' records for the bake (centre where the low cloud reads the cube; the bands turn slowly).
         const uint32_t nC = (uint32_t)std::min<size_t>(stormCyclonesNow.size(), kCycloneMax);
         auto *cdst = reinterpret_cast<GpuStormCyclone *>(static_cast<char *>(stormMapped) + kCyclonesOffset);
@@ -1046,6 +1084,7 @@ void SatelliteSim::updateStorms()
             cv2FlowVortices.push_back({c.earth, c.map, c.motionEarth, c.rmw, c.vmax, c.outerR, c.c->hemi});
         }
         // THE MESOCYCLONES (2026-11-10, flowmaps, the user: "would be great for tornados"): each supercell's dominant tower
+        // (where its tornado stands: stormMeso)
         // as a record after the cyclones (cv2CycHead.y counts both; the hurricane consumers read .x): the same flow map
         // on a 2-3 km RMW at 20-35 m/s (~1 turn in 6-10 min, cyclonic in the north), reach 5 RMW, no storm lock (the
         // tower object carries the storm's motion), the nearest to the eye in the records left.
@@ -1055,15 +1094,23 @@ void SatelliteSim::updateStorms()
             const double dr = cloudDriftPhase();
             const glm::dvec3 eE = glm::normalize(glm::dvec3(obsDir));
             const glm::dvec3 eyeMap(eE.x * std::cos(dr) - eE.y * std::sin(dr), eE.x * std::sin(dr) + eE.y * std::cos(dr), eE.z);
-            std::vector<std::pair<double, const wx::Tower *>> cands;
-            for (const wx::Tower &T : stormTowers)
-                if (T.kind == wx::StormKind::Supercell && T.role >= 0.99f && T.strength > 0.1f)
+            if (!cellsOn)
+                for (const wx::Tower &T : stormTowers)
+                    if (T.kind == wx::StormKind::Supercell && T.role >= 0.99f)
+                    {
+                        float up = 1.0f;
+                        const glm::dvec3 m = stormMeso(T, up);
+                        stormSwirls_.push_back({m, up, T.size, T.strength, T.seed});
+                    }
+            std::vector<std::pair<double, const StormSwirl *>> cands;
+            for (const StormSwirl &T : stormSwirls_)
+                if (T.strength > 0.1f && T.up > 0.01f)
                     cands.push_back({std::acos(std::clamp(glm::dot(T.dir, eyeMap), -1.0, 1.0)), &T});
             std::sort(cands.begin(), cands.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
             for (const auto &cd : cands)
             {
                 if (nAll >= kCycloneMax) break;
-                const wx::Tower &T = *cd.second;
+                const StormSwirl &T = *cd.second;
                 const float rmw = 2500.0f * (0.7f + 0.6f * std::clamp(T.size, 0.0f, 1.0f));
                 const float vmax = 20.0f + 15.0f * std::clamp(T.strength, 0.0f, 1.0f);
                 const float hemi = T.dir.z >= 0.0 ? 1.0f : -1.0f;
@@ -1072,14 +1119,14 @@ void SatelliteSim::updateStorms()
                 double &phase = cycFlowPhase[T.seed];
                 phase = std::fmod(phase + flowDt / P + 1024.0, 1024.0);
                 GpuStormCyclone g;
-                g.a = glm::vec4(glm::vec3(T.dir), T.strength);
-                g.b = glm::vec4(glm::vec3(T.dir), hemi);
+                g.a = glm::vec4(glm::vec3(T.dir), T.up);
+                g.b = glm::vec4(glm::vec3(stormFlowedDir(T.dir, t)), hemi);   // (where the weather bake reads its cube for it)
                 g.c = glm::vec4(0.0f, 0.0f, 5.0f * rmw, 0.0f);
-                g.d = glm::vec4(rmw, vmax, 0.0f, 0.0f);
+                g.d = glm::vec4(rmw, vmax * T.up, 0.0f, 0.0f);   // (it winds up as the trunk comes, and down as it goes)
                 g.e = glm::vec4((float)phase, (float)P, 0.0f, 0.0f);
                 cdst[nAll++] = g;
                 const glm::dvec3 earthDir(T.dir.x * std::cos(dr) + T.dir.y * std::sin(dr), -T.dir.x * std::sin(dr) + T.dir.y * std::cos(dr), T.dir.z);
-                cv2FlowVortices.push_back({earthDir, T.dir, glm::dvec3(0.0), rmw, vmax, 5.0f * rmw, hemi});
+                cv2FlowVortices.push_back({earthDir, T.dir, glm::dvec3(0.0), rmw, vmax * T.up, 5.0f * rmw, hemi});
             }
         }
         if (cycFlowPhase.size() > 64) cycFlowPhase.clear();   // (seasons' worth of dead storms: start the clocks over)
@@ -1396,6 +1443,56 @@ bool SatelliteSim::tornadoOf(const wx::Storm &S, double t, TornadoNow &out) cons
     const double dur = (super ? 300.0 + 1200.0 * tnU(tnMix(h ^ 1)) : 240.0 + 600.0 * tnU(tnMix(h ^ 1)));
     if (w1 - w0 < dur) return false;
     out.t0 = S.t0 + w0 + (w1 - w0 - dur) * tnU(tnMix(h ^ 2));
+    // Under recorded storms (storm_model 1 to 3) it stands under a cell that is drawn (stormMeso), not at the catalog's tower: the
+    // cells drift downwind of that, 15 km in 100 min. One cell and one trunk for its whole life: where the trunk does not last as
+    // long, the tornado comes earlier or later.
+    const bool cells = stormCellsOn();
+    std::vector<wx::Tower> cv;
+    wx::CellRules cr;
+    wx::Tower host;
+    if (cells)
+    {
+        stormCellRules(cr);
+        cr.farM = cr.nearM = 1e9;
+        const double ls = std::max(stormLifeScale, 0.05f);
+        const auto cellsAt = [&](double at) { cv.clear(); wx::Catalog::stormCells(S, at, cr, ls, false, cv); };
+        double best = 1e300, shift = 0.0;
+        for (double at = out.t0 - (super ? 9000.0 : 0.0); at <= out.t0 + (super ? 9000.0 : 0.0); at += 1800.0)
+        {
+            cellsAt(at);
+            for (const wx::Tower &T : cv)
+            {
+                float up = 0.0f, vig = 0.0f, reach = 0.0f, trunk = 0.0f;
+                if (!stormCellState(T, vig, reach, trunk)) continue;
+                if (!super)
+                {
+                    if (-(double)vig < best) { best = -(double)vig; host = T; }
+                    continue;
+                }
+                // (The minutes of the recording with the trunk fully there, in sky time.)
+                double r0 = 0.0, r1 = 0.0;
+                stormTrunkSpan(T, r0, r1);
+                const double born = at - (double)T.age, a = born + r0 / T.recRate, b = born + r1 / T.recRate - dur;
+                if (b < a) continue;
+                const double t0 = std::clamp(out.t0, a, b);
+                if (t0 < S.t0 + w0 || t0 + dur > S.t0 + w1 || std::abs(t0 - out.t0) >= best) continue;
+                best = std::abs(t0 - out.t0);
+                shift = t0 - out.t0;
+                host = T;
+            }
+        }
+        if (best > 1e299) return false;
+        out.t0 += shift;
+        const uint32_t seed = host.seed;
+        // Where it is at t (before and after: where it touched down, where it lifted). A spout: held at its place under the cell.
+        const auto find = [&](double at) {
+            cellsAt(at);
+            for (const wx::Tower &T : cv) if (T.seed == seed) { host = T; return true; }
+            return false;
+        };
+        if (!find(std::clamp(t, out.t0 - 600.0, out.t0 + dur + 600.0)) && !find(out.t0)) return false;
+        out.cell = seed;
+    }
     out.t1 = out.t0 + dur;
     if (!out.spout)
     {
@@ -1427,6 +1524,24 @@ bool SatelliteSim::tornadoOf(const wx::Storm &S, double t, TornadoNow &out) cons
     const glm::dvec3 o = e * (double)ts.offE + n * (double)ts.offN;
     const double ol = glm::length(o);
     const glm::dvec3 axis = ol > 0.0 ? tnMove(c, o / ol, ol) : c;
+    if (cells)
+    {
+        float up = 0.0f;
+        const glm::dvec3 d = glm::normalize(host.dir);
+        if (out.spout)   // (at the upwind edge of its trunk, out of the rain; the second place further in)
+        {
+            const glm::dvec3 p = stormTrunkPlace(host, 0.8), q = stormTrunkPlace(host, 0.45);
+            out.mapDir = p;
+            out.mapDirIn = q;
+        }
+        else out.mapDir = out.mapDirIn = stormMeso(host, up);
+        out.towerKm = (float)(glm::length(out.mapDir - d) * kReW / 1000.0);
+        out.towerKmIn = (float)(glm::length(out.mapDirIn - d) * kReW / 1000.0);
+        out.rcKm = stormTowerRadiusKm() * (0.7f + 0.6f * host.size);
+        out.upwindMap = -glm::normalize(glm::dvec3(host.shear) - d * glm::dot(glm::dvec3(host.shear), d));
+        out.active = t >= out.t0 && t < out.t1;
+        return true;
+    }
     glm::dvec3 sh = glm::dvec3(S.shear) - axis * glm::dot(glm::dvec3(S.shear), axis);
     sh = glm::length(sh) > 1e-12 ? glm::normalize(sh) : e;
     const glm::dvec3 perp = glm::cross(axis, sh) * (axis.z >= 0.0 ? -1.0 : 1.0);
@@ -1484,7 +1599,8 @@ void SatelliteSim::weatherFillTornadoes(GpuDustCloud *out, uint32_t &n)
     std::vector<uint64_t> seen;
     for (const wx::Tower &tw : stormTowers)
     {
-        if (tw.towerIndex != 0 || tw.kind == wx::StormKind::Tropical) continue;
+        // (A recorded storm's cells count up: with the first over, a storm had no cell 0 and its tornado was listed but not drawn.)
+        if ((tw.towerIndex != 0 && !stormCellsOn()) || tw.kind == wx::StormKind::Tropical) continue;
         const glm::dvec3 d = glm::normalize(tw.dir);
         const glm::dvec3 ed(d.x * cph + d.y * sph, -d.x * sph + d.y * cph, d.z);
         if (glm::dot(ed, up) < std::cos(200000.0 / kReW)) continue;
@@ -1518,19 +1634,38 @@ void SatelliteSim::weatherFillTornadoes(GpuDustCloud *out, uint32_t &n)
     // (2026-11-08) Each tornado has two places (tornadoOf: the outer rain-free base, the inner one under the tower's own
     // base); both are probed (the four columns cover two tornadoes' pairs; more rotate through them a frame at a time).
     //
-    // The ground under a place: the FULL DEM (the drawn ground is it + the procedural detail, tens of metres). It was the
-    // CPU's 18-km DEM copy (cpuTerrainHeightM): in issue 20261025_184550's view 105 m under the drawn ground, so the
-    // funnel's foot and half the debris cloud were buried, and the debris' top ended at the eye's height: the funnel
-    // read as cut off along the horizon.
+    // The ground under a place: what is DRAWN there, the streamed tiles' height (issue_20261230_134647: the DEM alone stood 349 m over
+    // the plain drawn at 32.3 S 67.5 W, and the whole tornado with it), and the full DEM only while no tile is there. Not the CPU's
+    // 18-km DEM copy (in issue 20261025_184550's view 105 m under the drawn ground: the foot buried, the debris cut off along the
+    // horizon). When the tile arrives the step between the two is eased out over ~1 s. (The procedural detail on top, tens of metres,
+    // is the GPU's alone; the debris cloud covers it.)
     if (tornadoGround.size() > 64) tornadoGround.clear();
+    const double groundWall = presentClockS();
     auto groundAt = [&](const TornadoNow &T, int cand) -> double {
-        if (T.sea) return 0.0;
         const glm::dvec3 &dir = cand ? T.earthDirIn : T.earthDir;
-        glm::dvec4 &G = tornadoGround[T.stormId ^ (cand ? 0x5bd1e9955bd1e995ull : 0ull)];
-        if (G.w <= 0.0 || glm::dot(glm::dvec3(G), dir) < std::cos(500.0 / kReW))
-            G = glm::dvec4(dir, std::max(1.0, launchsim::demElevCpu(
-                    glm::degrees(std::asin(std::clamp(dir.z, -1.0, 1.0))), glm::degrees(std::atan2(dir.y, dir.x)))));
-        return G.w;
+        TornadoGround &G = tornadoGround[T.stormId ^ (cand ? 0x5bd1e9955bd1e995ull : 0ull)];
+        const double lat = glm::degrees(std::asin(std::clamp(dir.z, -1.0, 1.0))), lon = glm::degrees(std::atan2(dir.y, dir.x));
+        float tileM = 0.0f;
+        bool tile = false;
+#if SAT_TERRAIN_STREAM
+        tile = terrainStreamHeightM(lat, lon, tileM);
+#endif
+        double h = 0.0;
+        if (tile) h = std::max(0.0, (double)tileM);
+        else if (!T.sea)
+        {
+            if (G.demM <= 0.0 || glm::dot(G.dir, dir) < std::cos(500.0 / kReW))
+            {
+                G.dir = dir;
+                G.demM = std::max(1.0, launchsim::demElevCpu(lat, lon));
+            }
+            h = G.demM;
+        }
+        if (G.from >= 0 && G.from != (int)tile) G.stepM = G.lastM - h;
+        else G.stepM *= std::exp(-std::clamp(groundWall - G.wall, 0.0, 1.0) / 0.35);
+        G.from = (int)tile;
+        G.wall = groundWall;
+        return G.lastM = h + G.stepM;
     };
     // (2026-10-27, issue 20261027_212628 "Tornado formation under absolutely zero cloud cover") A tornado hangs from a
     // storm's base or not at all. The probe found NO cloud over the column (a supercell 16 km off, the map clear over
@@ -1626,6 +1761,7 @@ void SatelliteSim::weatherFillTornadoes(GpuDustCloud *out, uint32_t &n)
     for (TornadoNow &T : tornadoesNow)
     {
         const double ground = groundAt(T, T.placement);
+        T.groundM = (float)ground;
         // The funnel's top: the drawn base over it (the probe), else the Cb type's.
         double Hb = std::max(800.0, (double)cv2Types[4].alt.x) * (T.spout ? 0.8 : 1.0);
         double tauAbove = 0.0;

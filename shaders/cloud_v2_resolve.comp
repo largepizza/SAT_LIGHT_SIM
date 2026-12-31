@@ -492,6 +492,12 @@ void main()
     // 5-px stripes along the orbital horizon even after settling. Bilinearly interpolating (op * d, op)
     // at this pixel's continuous coordinate posS removes the block staircase while staying smooth in motion.
     float ndS = nd.x;
+    // THE DISTANCE'S HISTORY IS FOR VIEWS WITHOUT PARALLAX (2026-12-30, issue_20261230_144834): 1 in a still view, a zoom or
+    // a turn, 0 in flight, where the distance is this frame's as it always was. Its measure is the eye's WHOLE move past the
+    // clouds in pixels at the nearest cloud, not motionPx, which is 0 at the point the eye flies toward. (See DISTANCE below.)
+    float moveM = max(length(cv2.obsDelta.xyz), cv2.motion.x) / (2.0 * tanHalf / float(halfSize.y));
+    float capH  = min(max(50000.0, 2.0 * pc.obsEffH), onSurf ? min(dNear, tSurf) : dNear);   // (the ground bounds it, as capD below)
+    float histK = 1.0 - smoothstep(1.0, 2.0, moveM / max(nd.x > 0.0 ? min(nd.x, capH) : capH, 1.0));
     if (!(full || tFull || halfR)) {
         if (cls) {
             if (dClsWs > 1e-5) ndS = dClsW / dClsWs;
@@ -500,7 +506,7 @@ void main()
             vec2  pD = clamp(posS, vec2(0.0), vec2(qs - 1));
             ivec2 i0 = min(ivec2(floor(pD)), max(qs - 2, ivec2(0)));
             vec2  fD = clamp(pD - vec2(i0), vec2(0.0), vec2(1.0));
-            float dwB = 0.0, dwsB = 0.0;
+            float dwB = 0.0, dwL = 0.0, dwsB = 0.0;
             [[unroll]] for (int k = 0; k < 4; ++k) {
                 ivec2 o  = ivec2(k & 1, k >> 1);
                 ivec2 q  = min(i0 + o, qs - 1);
@@ -509,10 +515,11 @@ void main()
                     float wB = (o.x == 1 ? fD.x : 1.0 - fD.x) * (o.y == 1 ? fD.y : 1.0 - fD.y);
                     float op = max(1.0 - texelFetch(newColorTex, q, 0).a, 0.01);
                     dwB  += wB * op * dq;
+                    dwL  += wB * op * log(dq);
                     dwsB += wB * op;
                 }
             }
-            if (dwsB > 1e-5) ndS = dwB / dwsB;
+            if (dwsB > 1e-5) ndS = mix(dwB / dwsB, exp(dwL / dwsB), histK);   // (by ratio with a history, in metres without)
             else if (nd.x > 0.0 && dWs > 1e-3) ndS = dW / dWs;
         }
     } else if (nd.x > 0.0 && dWs > 1e-3) {
@@ -561,6 +568,7 @@ void main()
     vec4 outC;
     float ageOut = isNew ? 1.0 : 0.5;
     float motionPx = 1e9;
+    float dHL = 0.0, dHW = 0.0, dFW = 0.0;   // the distance's history (log m), its share and this frame's (see DISTANCE below)
     // The texel's whole move since last frame, rotation included (motionPx below is PARALLAX only).
     float shiftPx = valid ? length((uvPrev - (vec2(c) + 0.5) / vec2(halfSize)) * vec2(halfSize)) : 1e9;
     if (valid) {
@@ -824,6 +832,27 @@ void main()
             if (lF > lCap) fresh.rgb *= lCap / lF;
         }
         outC = mix(hc, fresh, w);
+        // DISTANCE (2026-12-30, issue_20261230_144834 "Pixelation around cloud edges"): the pixel's distance is the mean of what its
+        // COLOUR is made of, the history at this same reprojection and this frame's estimate, each by its share of the colour's
+        // opacity, and by ratio (log): in km a 5 % share of something 150 km off moved a cloud at 10 km to 17. The distance had a
+        // history in a still view alone. In a zoom or a turn the colour kept its own and the distance was this frame's few samples':
+        // along an edge, blocks of the near cloud with the far one's haze, and of the far one with none.
+        // Only where nothing has parallax (histK): the colour's history is clamped to the new samples in flight, the distance's
+        // is not, so at 10 km/s stale distances smeared a storm outwards in a fan with dark holes.
+        if (histK > 0.0) {
+            // (The four texels are picked at their common corner: at a pixel's centre, a still view's case, the sampler's rounding
+            // chose another four than fract() weighted, and the distance slipped a row a frame.)
+            vec2  pq = uvPrev * vec2(halfSize) - 0.5, b0 = floor(pq), fq = pq - b0;
+            vec4  g4 = textureGather(histAgeTex, (b0 + 1.0) / vec2(textureSize(histAgeTex, 0)), 1);
+            vec4  wq = vec4((1.0 - fq.x) * fq.y, fq.x * fq.y, fq.x * (1.0 - fq.y), (1.0 - fq.x) * (1.0 - fq.y)) * vec4(greaterThan(g4, vec4(1.0)));
+            float ws = wq.x + wq.y + wq.z + wq.w;
+            if (ws > 1e-3) {
+                dHL = dot(wq, log(max(g4, vec4(1.0)))) / ws;
+                if (ndR > 0.0) dHL += log(ndR / max(length(cam), 1.0));   // (the eye's own move along the ray)
+                dHW = (1.0 - w) * (1.0 - hc.a);
+            }
+            dFW = w * (1.0 - fresh.a);
+        }
         // Clear sky returns to exactly clear (2026-12-19, issue_20261219_194209). A turn or a zoom has no parallax, so its
         // history is not clamped (uK), and each resample stores 1.0 a half-float step (0.0005) short; the still weight
         // moves it back by less than a step, so it never returned. A transmittance 0.5-2 % short of 1 is nothing to see
@@ -840,6 +869,7 @@ void main()
     // reads into a growing block (black squares at the Earth's limb, user snapshot 2026-10-04): no cloud.
     if (any(isnan(outC)) || any(isinf(outC))) outC = vec4(0.0, 0.0, 0.0, 1.0);
     imageStore(outColor, c, outC);
+    // (Since 2026-12-30 x has the history above, at the colour's reprojection and weights, where histK is 1; this one where it is 0.)
     // Review 12: the DISTANCE gets a history too, in a still view: it was this frame's sample's (a sparse
     // block takes its one sample's distance, and the sample moves through the block every frame), and the sky
     // pass splits the air in front of the cloud at it — from orbit, where that air is a large share near the
@@ -885,12 +915,17 @@ void main()
             nd.y = (oN >= thr * oW) ? (oN > 0.0 ? oD / oN : hd.y) : -1.0;
         }
     }
-    if (stillD) {
-        float wD = 0.1;
-        if (hd.x > 0.0 && nd.x > 0.0) nd.x = mix(hd.x, nd.x, wD);
-        else if (hd.x > 0.0 && outC.a < 0.999) nd.x = hd.x;
-        if (hd.y > 0.0 && nd.y > 0.0) nd.y = mix(hd.y, nd.y, wD);
+    float dNo = nd.x, dHi = nd.x;   // without parallax's history (histK 0) and with it (1)
+    if (stillD && hd.x > 0.0) dNo = nd.x > 0.0 ? mix(hd.x, nd.x, 0.1) : (outC.a < 0.999 ? hd.x : nd.x);
+    if (dHW > 0.0) {
+        if (nd.x <= 0.0) dFW = 0.0;
+        if (dHW + dFW > 1e-5 && (nd.x > 0.0 || outC.a < 0.999)) dHi = exp((dHW * dHL + dFW * log(max(nd.x, 1.0))) / (dHW + dFW));
     }
+    if (histK <= 0.0) nd.x = dNo;
+    else if (histK >= 1.0) nd.x = dHi;
+    else if (dNo > 0.0 && dHi > 0.0) nd.x = exp(mix(log(dNo), log(dHi), histK));
+    else nd.x = histK > 0.5 ? dHi : dNo;
+    if (stillD && hd.y > 0.0 && nd.y > 0.0) nd.y = mix(hd.y, nd.y, 0.1);
     imageStore(outDepth, c, vec4(nd, 0.0, 0.0));
     imageStore(outAge, c, vec4(ageOut, max(nd.x, 0.0), 0.0, 0.0));
 }

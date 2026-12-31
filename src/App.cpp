@@ -202,8 +202,8 @@ void App::initWindow()
         glfwWindowHint(GLFW_FOCUS_ON_SHOW, GLFW_FALSE);
     }
     // (2026-11-15, the user: harness runs must not open on the primary monitor, where they work meanwhile) Under the
-    // harness the window is created hidden, moved onto a secondary monitor (--monitor N; default the first
-    // non-primary one, the primary when it is the only one) and only then shown: it never flashes on the primary.
+    // harness the window is created hidden, and harness::placeWindow moves it onto a secondary monitor (--monitor N)
+    // before it shows it, behind the other windows: it never flashes on the primary.
     if (harness::active())
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
     // macOS: render at logical (point) resolution, not the 2x Retina backing size. On the
@@ -214,24 +214,7 @@ void App::initWindow()
     window = glfwCreateWindow(fixedWindow ? harness::options().winW : WIN_W,
                               fixedWindow ? harness::options().winH : WIN_H, sim->name(), nullptr, nullptr);
     if (harness::active() && window)
-    {
-        int nMon = 0;
-        GLFWmonitor **mons = glfwGetMonitors(&nMon); // [0] is the primary
-        int pick = harness::options().monitor;
-        if (pick < 0 || pick >= nMon)
-            pick = nMon > 1 ? 1 : 0;
-        if (mons && nMon > 0)
-        {
-            int wx = 0, wy = 0, ww = 0, wh = 0;
-            glfwGetMonitorWorkarea(mons[pick], &wx, &wy, &ww, &wh);
-            glfwSetWindowPos(window, wx + 40, wy + 40);
-            std::printf("[harness] window on monitor %d of %d (%s) at %d,%d\n", pick, nMon,
-                        pick == 0 ? "primary" : "secondary", wx + 40, wy + 40);
-        }
-        if (!fixedWindow)
-            glfwMaximizeWindow(window); // (maximized on the monitor it was moved to)
-        glfwShowWindow(window);
-    }
+        harness::placeWindow(window, /*maximize=*/!fixedWindow);
 #if !defined(_WIN32) && !defined(__APPLE__)
     // The app icon on Linux (X11). Windows takes it from the exe's GLFW_ICON resource (resources/windows/app.rc);
     // Wayland has no window icons (the compositor uses the desktop entry) and macOS uses the bundle's, so neither

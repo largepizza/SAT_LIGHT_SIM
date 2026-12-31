@@ -1329,12 +1329,10 @@ void SatelliteSim::buildReportsWindow(const UIInput &inp, UIRenderer &ui)
         reportFlushEdit();
     if (refresh)
         reportsDirty_ = true;
+    // (The export only says where the zip went, reportStatus_: opening its folder took the user out of fullscreen,
+    // issue_20261230_135253. "Open folder" is the button for that.)
     if (!exportId.empty())
-    {
-        const std::string zip = reportExportZip(exportId);
-        if (!zip.empty())
-            folder = fs::path(zip).parent_path().string();
-    }
+        reportExportZip(exportId);
     if (!folder.empty())
     {
         std::error_code ec;
