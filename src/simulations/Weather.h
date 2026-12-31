@@ -306,6 +306,8 @@ public:
     // merge, a supercell as one long recording or as strong cells following one another on the same place. Tower::strength is
     // the cell's peak 0..1 (the caller multiplies the recording's vigour in). Then the cyclones' towers, already in out.
     void cellsAt(double t, const std::vector<const Storm *> &storms, const CellRules &r, std::vector<Tower> &out);
+    // One storm's of them (alone: standsAlone, storm_model 3), a pure function: for a storm of any catalog, on any thread.
+    static void stormCells(const Storm &S, double t, const CellRules &r, double lifeScale, bool alone, std::vector<Tower> &out);
     // Whether a storm is one that stands alone, for its whole life: a grown single cell, a cluster or a supercell which at its birth no
     // older such storm, line system or tropical cyclone stands so near (or will, while both live) that their clouds would meet.
     bool standsAlone(const Storm &S);

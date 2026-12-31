@@ -232,7 +232,8 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   against the reach + the segment's span), and the displacement is evaluated at every main step of the march (not held for 1 km of the ray: see "Held for 1 km" below). SUPERCELLS: each
   supercell's dominant tower is appended to the cyclone records as a MESOCYCLONE (`cv2CycHead.y` counts both; the
   hurricane consumers read `.x`): the same vortex on a 2-3 km RMW at 20-35 m/s (~a turn in 6-10 min), reach 5 RMW, no
-  storm lock, the nearest to the eye in the records left; the wall cloud and the base turn under the updraft.
+  storm lock, the nearest to the eye in the records left; the wall cloud and the base turn under the updraft. Its centre
+  is the tornado's place (`stormMeso`; "One place for swirl and tornado" below), and it winds up and down with the trunk there.
   ROUND-2 NUMBERS (A B interleaved alone on the GPU, 3 x 60 frames, no pre-waits): no vortex in reach ~0 (650 km orbit
   with a cyclone inside the view's cap 28.06 -> 28.03 ms; a storm-free ground view 14.38 -> 14.34); the tornado view of
   issue_20261108_173628 (a supercell 5 km off) 28.30 -> 29.10 (+0.8); the hurricane views are unchanged by all of it --
@@ -641,6 +642,31 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   rear-flank rain-free base (cloud_v2_weather.comp) was tried and changed nothing there (reverted). Three other
   tornadoes found by `storms tornado` (2037-01-16 .. 19) have bases 1.0-2.4 km up (tau above 530-1020) and draw as
   before. Harness `state` -> `weather.tornado_list[].present`.
+  **One place for swirl and tornado (2026-12-30, issue_20261230_134647, issue_20261230_134804: "nowhere near the funnel swirl",
+  "eats a huge chunk out of the main cloud above it", "Tornados float").** `SatelliteSim::stormMeso` gives the place under a
+  supercell's updraft; everything that belongs there asks it: the mesocyclone's flow map (`updateStorms`, `stormSwirls_`), the
+  funnel, wall cloud and debris (`tornadoOf`), the rain kept off it (`rainOffTrunk` in `stormCellRain`, the reach and the bins),
+  and the weather bake's rain-free patch (the vortex records after the cyclones'). The funnel used to stand 7.5 km from the
+  CATALOG tower's axis while the drawn cell had drifted 2.5 m/s x its age downwind: 20.6 and 20.9 km apart in the reports.
+  With recorded storms (storm_model 1 to 3) the place is under ONE TRUNK of the cluster's recording a supercell plays, from a
+  table (`kMulti250`, SatelliteSimStormVol.cpp: minute, x, y): from minute ~45 that recording is two trunks and its axis, where
+  the swirl stood, is clear air 7-9 km wide: the reported "chunk" is that gap, not a hole made by the swirl. The southern trunk is
+  the only one with a base over the whole time (minutes 10-86; within 1 km of the path at most 1.65 km of the column is clear, at
+  minutes 42-55 and 70-73; the lowest 1.35 km is 47-100 % cloud); the path moves at most 374 m a recorded minute, ~5 m/s. A rebaked
+  or new recording needs a new table (without one the place is the cell's axis). A tornado keeps one cell for its whole life and is
+  moved in time until minutes 16-80 of a cell hold it. No swirl outside minutes 10-86 of a cell. Where the congestus storms' map
+  draws the cell (storm_model 2, and 3's storms that do not stand alone), its tower is moved to the place. storm_model 0: the funnel
+  keeps its two places, the swirl stands between them (0.95 Rc). A waterspout: the upwind edge of its cell's trunk.
+  The foot stands on the DRAWN ground: the streamed tile's height (`terrainStreamHeightM`), the DEM only while no tile is there
+  (847 m against 498 m drawn at 32.3 S 67.5 W: the whole tornado stood 349 m too high); the step when a tile comes is eased over
+  ~1 s. The procedural detail (tens of metres) is not in it. A recorded storm's tornado is drawn whichever of its cells live (it
+  needed the first). `state` -> `weather.tornado_list[]`: `swirl_km`, `ground_m`, `cell`.
+  **Two hard edges beside it (2026-12-30).** (1) A recorded storm's lobes hang below its column's own base, where `CV2Field.hf` is 0;
+  rain with hf <= 0 is rain ALONE to the march (`CV2_RAIN_LIT`: no light march), so the body there went dark wherever the rain core was
+  over 0, cut off along the core's circle. `cv2FieldLow` keeps hf at 1e-3 at least where a storm's body stands. (2) The storm's measured
+  depth toward the Sun (`cv2StormDiffuse`) travels in the forward peak's slot of the light list; within 5 deg of the Sun both are
+  needed: there it takes the third order's place (-(1 + depth)), which the shading makes again from the first two. Without it the
+  storm's light stepped at the cone's edge, a disc round the Sun.
 - **Biome map + wildfires (2026-10-23, reworked 2026-10-24 from issue 20261023_225322 and again the same day from the
   user's QA; `Biome.h/.cpp`, `Wildfire.h/.cpp`, `SatelliteSimWildfire.cpp`, `shaders/wildfire_ground.comp`,
   `shaders/include/smoke.glsl`; plan `.plans/WEATHER_HAZARDS_PLAN.md`).** `wx::BiomeMap`
