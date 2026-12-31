@@ -7,6 +7,9 @@
 - **Storm type** in the Weather settings (Storm objects): Recorded (as before), Towers (storms as groups of growing cumulus towers, no ice
   shields, about half the cloud time close to a storm line), Simple, Mixed (single large storms with their ice shield, lines and clusters as
   towers). The first switch to a type takes up to two minutes.
+- **The browser version has this month's storms, sea and coasts too** (Chrome and Edge on a computer): recorded storms, Towers and Mixed, low Sun shadows, sea
+  glitter, northern shores, the new Kessler history. A storm type other than Recorded compiles for some seconds behind the picture. Recorded storms are
+  softer than in the Windows version: their finest detail would not fit into the download.
 - **Wisps of high cloud round clusters of towers**, and broader tall towers (Storm type Towers and Mixed).
 - **Clouds shade each other at sunrise and sunset**: undersides and flanks behind a storm are dark instead of glowing red, and the sea in their shadow is darker.
   Settings > Clouds: "Low Sun cloud shadows", 0 = as before.

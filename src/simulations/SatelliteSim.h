@@ -10559,8 +10559,8 @@ private:
     float atmosRayleighGain = 0.98f;
     float atmosMieGain = 1.0f;
     // "Sunset colour" (2026-12-29; clouds.sunset_colour): ozone's red coefficient where a display's red is (0 = the old one,
-    // near 680 nm: sunlight 1.3-1.45x too red at a low Sun). Sky, clouds, land and sea alike (ozone.glsl atmOzoneBand).
-    float sunsetColour = 1.0f;
+    // near 680 nm: sunlight 1.3-1.45x too red at a low Sun). Sky, clouds, land and sea alike (ozone.glsl atmOzoneBand). A phone keeps the old one.
+    float sunsetColour = phone::active() ? 0.0f : 1.0f;
     // "Cirrus self-shadow" (2026-12-29; clouds.cirrus_self_shadow; 0 = off): the high ice in its own shadow over a low Sun's long
     // path through the layer (clouds_v2_layers.glsl cv2HighSelfSun).
     float cirrusSelfShadow = 1.0f;
