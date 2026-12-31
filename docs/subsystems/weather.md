@@ -1480,6 +1480,11 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
 - **The storm index lists up to 63 cells a bin here** (6 bits in the table, 31 for the recordings, whose every cell is read per sample). A
   bin is ~39 km. With 31, 1153 entries were dropped at issue 194728: a bin's weakest cells are left out in that bin alone, so the strength
   steps at the bin's straight border and the towers beyond it are lower or missing.
+- **Under a hurricane's ice sheet** (2026-12-30, issue_20261230_143204): the sheet does not swell over the map's towers (`gCv2VolLift` is the
+  recordings' alone). `prox` here is 1 over a whole tower foot and 0 about 1.2 km from it, so each tower raised a flat round disk of up to 500 m,
+  and a Sun at 1.2 degrees drew its rim white and its shadow 24 km long. The towers' greatest height is lower there by up to 1.3 km
+  (`cgLidDrop`: full to 1.1 CDO radii, gone at 1.5; none without "Storm mass"), so that lobes and tops stay under the sheet, whose underside is ~330 m under
+  the tropopause: 250 m under it, as elsewhere, some tops came through as ragged lumps.
 - **No anvils**: shields are kept for hurricanes only. Base: `cv2BaseShift`'s rules for the cumulonimbus type, per column.
 - `storms map level=0..5` (harness): the level's tops on 128 x 128 squares and the cells it was made from; `state` ->
   weather.volumes.map.levels: voxels with cloud, highest top, strongest input, the most shapes one tile asked for (440 fit).
