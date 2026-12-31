@@ -139,6 +139,13 @@ float cv2StormUnpack(float x, out float cgQ)
 #ifndef CV2_STORM_FOLD
 #define CV2_STORM_FOLD 0.6
 #endif
+// The sky light under a deep cloud, of the open sky's (the deck under a storm).
+#ifndef CV2_DECK_SIDE
+#define CV2_DECK_SIDE 0.45
+#endif
+#ifndef CV2_DECK_GREY
+#define CV2_DECK_GREY 0.85
+#endif
 float cv2StormDiffuse(float tau)
 {
     float S = 1.0 / (1.0 + 0.11 * tau), q = S * sqrt(S);
@@ -2485,7 +2492,9 @@ void main()
                     // an anvil the cores of the cumulus below (tauUp past the map's tau) lost the deck entirely and took the
                     // clear sky's blue light, while their thin edges took the deck's diffuse sunlight: dark blue cores with
                     // bright white veins, inverted shading, over the anvil's whole shadow.
-                    float tdM = cv2VtUpH(cv2VtUpCell(enuToEcef * vec3(rel.xy, rel.z + R_EARTH + eyeH)), max(f.topH, p.h));
+                    // RAIN has no cloud of its own above it: its topH is its column's, which steps where a storm recording's columns
+                    // end, and with it the deck: straight-edged pale wedges in the rain (issue_20261229_191228). It reads at its own height.
+                    float tdM = cv2VtUpH(cv2VtUpCell(enuToEcef * vec3(rel.xy, rel.z + R_EARTH + eyeH)), mix(max(f.topH, p.h), p.h, f.rain));
                     float tauD = max((1.0 / max(tdM, 1e-3) - 1.0) / 0.11, 0.0);
                     if (tauD > 0.01) {
                         float tdD = 1.0 / (1.0 + 0.11 * tauD), muK = max(dot(up, sunDir), 0.0);
@@ -2497,8 +2506,14 @@ void main()
                         // under a rain overcast at totality this term, the only sunlit one left ungated, lit the deck like
                         // daylight over black ground; 197 -> ~100 levels). Exactly 1 outside the penumbra.
                         if (cloud.moonMisc.y > 0.5) sDn *= eclipseSunVis((eye + rel) * 1e-3, sunDir, 0.0);
-                        hU = hU * tdD + sDn;
-                        hD = hD * tdD + cv2.amb.z * sDn;
+                        // Under a DEEP cloud what comes down is no longer what filters through it but the light of its own base, which
+                        // looks out to the side (cv2FaceOpen): CV2_DECK_SIDE of the open sky's, and greyer than it (a base is lit by the ground
+                        // too). Without it the low deck under a storm lay navy under a pale base, two rules for one shade:
+                        // issue_20261230_135023. Not for rain, nor the storm's own cloud.
+                        float tdS = max(CV2_DECK_SIDE * smoothstep(10.0, 40.0, tauD) * (1.0 - f.rain) * (1.0 - stS) - tdD, 0.0);
+                        const vec3 kLu = vec3(0.2126, 0.7152, 0.0722);
+                        hU = hU * tdD + sDn + tdS * mix(hU, vec3(dot(hU, kLu)), CV2_DECK_GREY);
+                        hD = hD * tdD + cv2.amb.z * sDn + tdS * mix(hD, vec3(dot(hD, kLu)), CV2_DECK_GREY);
                     }
                 }
                 float lU = dot(hU, vec3(0.2126, 0.7152, 0.0722)), lD = dot(hD, vec3(0.2126, 0.7152, 0.0722));

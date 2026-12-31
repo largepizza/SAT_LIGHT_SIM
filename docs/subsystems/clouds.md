@@ -2285,6 +2285,18 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   Checked against the exact Sun march (`-DCV2_SUN_REF`): 135513 shots 1 and 2 agree by eye. How it was found: each factor of the key light painted alone,
   all smooth across the edge but the optical depth. Ordinary decks keep the rule (194728, 195144, 190258: slightly redder rims without it,
   nearer the exact march; a follow-up). By moonlight without the night volume a shield's underside has only its 2-km light march.
+- **Low deck and rain under a storm (2026-12-30; the "Cloud ABOVE the sample" block of cloud_v2_march.comp).** Two rules of the deck-above term:
+  - `CV2_DECK_SIDE` 0.45 (issue_20261230_135023): under cloud deeper than tau 10-40 the sky light has a floor, 0.45 of the open sky's, `CV2_DECK_GREY` 0.85 of
+    the way to grey: the light of the storm's own base, which looks out to the side. Without it the deck lay navy under a pale base. Not for
+    rain nor for the storm's cloud. More than 0.3 without the grey draws bright blue veins along thin edges; with it none.
+    From one paused moment the base is 3.1 x as bright as the deck in shot 1 (0.3 / 0.6: 4.1) and 2.8 x in shot 2 (2.9): the deck is still dark.
+  - Rain reads the cloud above it at its OWN height, not at `f.topH` (issue_20261229_191228): rain's topH is its column's, which steps where the
+    recording's columns end, and the map's transmission with it: straight-edged pale wedges in the rain. cloud_refl.comp and
+    cloud_v2_searefl.comp still read at `max(topH, h)`.
+  - **Open: rectangles on a sheet at a grazing Sun (issue_20261230_143204).** They are the Sun volume's level windows and cells: rows are 125 / 250 / 500 m
+    apart, and the coarser levels let more Sun through a grazing sheet than level 0. Tried: moving the coarser read by 0.1 / 0.25 (no change), and
+    reading coarser rows lower by half the extra row height (nearer the exact march, blocks still there). It needs finer rows in the outer levels.
+    So neither a lateral offset between the levels nor a constant height offset per level is the cause; do not try them again.
 - **The light on a storm's shaded flank (2026-12-29, c05 part B; cloud_v2_march.comp `cv2FaceOpen`, `faceOut`, `CV2_FACE_SKY`;
   setting `clouds_v2.storm_flank_folds` 0 / 1, default 0, slot 636).** The ambient lets the sky reach a sample down through the
   cloud over it alone (`ambVis`), up to 10 km of it in a storm, and the bounce dies with height squared: a trunk was as dark and
