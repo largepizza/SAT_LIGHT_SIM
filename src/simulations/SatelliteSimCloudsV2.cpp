@@ -1656,6 +1656,8 @@ std::string SatelliteSim::reloadCloudsV2Shaders(VulkanContext &ctx, const std::s
     // The composite's too (2026-10-21: its plume / dust pass is timed with composite= variants).
     if (const std::string cs = pipelineStatsLine(ctx, cloudMarchPipeline); !cs.empty())
         stats += "; composite: " + cs;
+    if (const std::string rs = pipelineStatsLine(ctx, cv2ResolvePipeline); !rs.empty())
+        stats += "; resolve: " + rs;
     static const char *kStage[3] = {"walk", "light", "shade"};
     const int sd = dustGpuOn ? 1 : 0;
     const VkPipeline sp[3] = {cv2WalkPipelines[sd][0], cv2LightPipelines[sd], cv2ShadePipelines[sd][0]};

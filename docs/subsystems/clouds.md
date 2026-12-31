@@ -3754,6 +3754,18 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   continue to a 150-m footprint (was 10) with their share fading 4-150 m (the street lines stopped in a ring).
   Intro: vantage 300 m SSW (the eroded ridge filled the right of frame); Q/E starts from the ground
   (an offset left below it, 0 after the intro, had to be climbed out of invisibly).
+- **The distance's history is the colour's (2026-12-30, issue_20261230_144834 "Pixelation around cloud edges").** `nd.x` in
+  `cloud_v2_resolve.comp` is the mean of the history's distance (`outAge.y`, read at the colour's own reprojection) and this
+  frame's, each by its share of the colour's opacity, moving or still. INVARIANT: colour and distance of a pixel are made of the
+  same samples at the same weights. Until then the distance had a history only in a still view (review 12): in a zoom (no
+  parallax, so the colour keeps its history) it was the few new samples' alone, and the sky pass gave a near cloud's edge pixels
+  the far cloud's haze and the reverse: 2-6 px blocks, light and dark, along every edge. Distances are averaged by RATIO (log):
+  in km a 5 % share at 150 km moved a cloud at 10 km to 17; by ratio 11.5, close to the mean of the haze itself. The four history
+  texels are gathered at their common corner (`(floor(p) + 1) / size`): gathered at the pixel's centre, the sampler's rounding
+  picked other texels than `fract()` weighted, and in a still view the distance slipped a row a frame (vertical streaks, 6.3 % of
+  the report's area). The report's own zoom replayed (`path play` along its trail): specks on 2.5-4.0 % of the area before,
+  0.00-0.03 % after; settled 0.04 % -> 0.00 %; 128 registers. A replay that loads the report's last pose shows none of it: its
+  record says "still", since a zoom moves no eye.
 - **Review 13 (2026-09-30):** **opaque cloud texels store the MEAN distance** (cloud_march.comp `occKm`; the
   half-opacity point only when there is no mean). The sky pass splits the air at that distance, and opaque
   texels used max(tHalf, mean) while translucent ones used the mean: tens of km apart along a grazing
