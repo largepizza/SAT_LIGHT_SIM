@@ -1,0 +1,39 @@
+# Starcloud from the ground at 35 N, Sun at -9 deg: five arcs low in the east at dusk, in the west before dawn (the ring's
+# sunlit side faces the observer there), with and without it, and its frame cost facing them (res.py --ab).
+preset High
+time set 2040-12-08T02:06:22Z
+time pause
+observer lat=35 lon=-100 agl=2
+time sun -9 setting
+camera az=94 el=25 fov=95
+wait 60
+wait settle
+capture s30_dusk
+const "Starcloud" off
+wait settle
+capture s31_dusk_without
+const "Starcloud" on
+time sun -9 rising
+camera az=270 el=25 fov=95
+wait 60
+wait settle
+capture s32_dawn
+const "Starcloud" on
+wait 150
+perf name=sky_on_r1 frames=120
+const "Starcloud" off
+wait 150
+perf name=sky_off_r1 frames=120
+const "Starcloud" on
+wait 150
+perf name=sky_on_r2 frames=120
+const "Starcloud" off
+wait 150
+perf name=sky_off_r2 frames=120
+const "Starcloud" on
+wait 150
+perf name=sky_on_r3 frames=120
+const "Starcloud" off
+wait 150
+perf name=sky_off_r3 frames=120
+const "Starcloud" on

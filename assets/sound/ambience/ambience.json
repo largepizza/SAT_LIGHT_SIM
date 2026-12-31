@@ -49,7 +49,7 @@
   },
   "shell_groups": {
     "comms": { "match": ["starlink*", "oneweb", "amazon_leo", "guowang"], "hearing_m": 500000 },
-    "datacenter": { "match": ["spacex_ai_sat"], "hearing_m": 50000 }
+    "datacenter": { "match": ["spacex_ai_sat", "starcloud3"], "hearing_m": 50000 }
   },
   "layers": [
     {

@@ -127,6 +127,11 @@
             "name": "SpaceX Starmind AI1 (mitigated, 30 deg)",
             "model": "spacex_ai_sat_mitigated_30",
             "mass_kg": 3000
+        },
+        {
+            "name": "Starcloud-3",
+            "model": "starcloud3",
+            "mass_kg": 2000
         }
     ],
     "constellations": [
@@ -541,6 +546,53 @@
                 "weather": "GEO weather satellite",
                 "spinner": "GEO spin-stabilised weather satellite"
             }
+        },
+        {
+            "name": "Starcloud",
+            "note": "FCC DA 26-1400 (2026-12-31), ICFS SAT-LOA-20260202-00073: five shells of one plane and up to 17,600 evenly spaced satellites each (one every ~2.5 km), dawn-dusk, nominal 06:00 crossing. Altitudes: the nominal ones of the May 2026 supplement. Keep this entry last: the entries after it would draw other random numbers.",
+            "category": "Orbital data centers",
+            "type": "Starcloud-3",
+            "enabled": true,
+            "distribution": "Shells",
+            "ltan_h": 6,
+            "cluster_phase_jitter": 0.02,
+            "groups": [
+                {
+                    "alt_min_km": 620.0,
+                    "sun_synchronous": true,
+                    "shells": 1,
+                    "planes_per_shell": 1,
+                    "per_plane": 17600
+                },
+                {
+                    "alt_min_km": 660.0,
+                    "sun_synchronous": true,
+                    "shells": 1,
+                    "planes_per_shell": 1,
+                    "per_plane": 17600
+                },
+                {
+                    "alt_min_km": 710.0,
+                    "sun_synchronous": true,
+                    "shells": 1,
+                    "planes_per_shell": 1,
+                    "per_plane": 17600
+                },
+                {
+                    "alt_min_km": 740.0,
+                    "sun_synchronous": true,
+                    "shells": 1,
+                    "planes_per_shell": 1,
+                    "per_plane": 17600
+                },
+                {
+                    "alt_min_km": 830.0,
+                    "sun_synchronous": true,
+                    "shells": 1,
+                    "planes_per_shell": 1,
+                    "per_plane": 17600
+                }
+            ]
         }
     ]
 }

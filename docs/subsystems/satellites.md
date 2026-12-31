@@ -1388,6 +1388,18 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   Starlinks rely on its clamp). Every station joint over three orbits: `scripts/station_joints.satcmd` (all <= 2.3 deg
   per 20 s except Haven-2's / BAS's `arrays_x` track joints, 7 deg, where the Sun passes near that axis — a fast
   turn, not a flip). The photometric lobes are unchanged (a joint mode changes only the pose).
+- **Starcloud-3** (2026-12-31; `tools/make_starcloud_model.py` -> `starcloud3.json`, `--check`): ONE rigid group, a flat
+  plate 6 x 220 m. Filed (response of 2026-09-16): the footprint, two 5.0 x 107.0 m silicon blankets of 535 kg, edge-on
+  to the velocity, 2,000 kg (its debris logs). Said by the company: 200 kW, a flat body "about six by six" m, 50 a
+  Starship two to a layer, which only a ~6.0 x 2.7 m body allows. Chosen by the user: OSR radiators as 1 m strips beside
+  the blankets (coplanar), the span vertical. The strips are on opposite edges of the two wings, so that sunlight does
+  not turn the satellite about its span, the one axis gravity leaves free. Radiator area 214 m2 (what is left of the
+  footprint) against ~227 m2 needed for 200 kW at 60 C. **Open:** the filed area-to-mass ratio (0.651 m2/kg) is twice a
+  flat plate's; radiators across the arrays would explain it. No Sun tracking (none is filed). The Sun side is
+  `anti_orbit_normal`, right for a 06:00 node only. **From the ground** (35 N, December, Sun at -9 deg): magnitude 1.8 at
+  best at dusk (east, 22 deg up) and 1.3 before dawn (west, 34 deg up), 2.5 km apart, so the rings read as five unbroken
+  arcs. The brightness is the cells' diffuse reflection off ~1,070 m2, an assumed material: no filed figure exists.
+  `tools/harness/scripts/starcloud_sky.satcmd`; it must look AT the ring (dusk east, dawn west), not at the Sun's side.
 - **Reflect Orbital quad sail (2026-11-04, the published deployed configuration; `tools/make_reflector_model.py`
   writes `reflect_orbital.json`).** An 18 x 18 m square of four triangular aluminised-film quadrants (`"type":
   "polygon"`, below) on two crossed telescoping booms along the diagonals (body X and Y, 26 m tip to tip, three

@@ -1000,6 +1000,7 @@ struct SatelliteSim::LaunchState
         int64_t k = 0;
         double tA = 0.0, tL = -1.0, az = 0.0, ec = 0.0;
         int site = -1, veh = -1;
+        bool last = false; // (Program::manifestLast)
     };
     struct Manifest
     {
@@ -2696,12 +2697,15 @@ static std::shared_ptr<const SatelliteSim::LaunchState::Manifest> manifestOf(con
                 q.e.b = b;
                 q.e.tA = tA;
                 q.e.veh = veh;
+                q.e.last = pg.manifestLast;
                 q.incl = glm::degrees(pl.inclRad);
                 q.h = h01(q.e.key, 9, 9);
                 todo.push_back(q);
             });
         }
         std::sort(todo.begin(), todo.end(), [](const Todo &a, const Todo &b) {
+            if (a.e.last != b.e.last)
+                return b.e.last;
             const bool sa = a.incl > 40.0, sb = b.incl > 40.0;
             return sa != sb ? sa : a.h != b.h ? a.h < b.h : a.e.key < b.e.key;
         });
@@ -2725,12 +2729,15 @@ static std::shared_ptr<const SatelliteSim::LaunchState::Manifest> manifestOf(con
                         M->rest.push_back({lo.tL, lo.site});
                 }
         }
-        if (day & 1)
-            for (int64_t nd : {day - 1, day + 1})
-                for (const SatelliteSim::LaunchState::ManifestLaunch &e : manifestOf(sim, L, nd)->e)
-                    if (e.tL > d0 - kPadTurnS && e.tL < d1 + kPadTurnS)
-                        obst.push_back({e.tL, e.site, airOf(L, e.site), L.cat.sites[(size_t)e.site].range});
-        std::sort(obst.begin(), obst.end(), [](const LiftObst &a, const LiftObst &b) { return a.t != b.t ? a.t < b.t : a.site < b.site; });
+        const auto neighbours = [&](bool last) {
+            if (day & 1)
+                for (int64_t nd : {day - 1, day + 1})
+                    for (const SatelliteSim::LaunchState::ManifestLaunch &e : manifestOf(sim, L, nd)->e)
+                        if (e.last == last && e.tL > d0 - kPadTurnS && e.tL < d1 + kPadTurnS)
+                            obst.push_back({e.tL, e.site, airOf(L, e.site), L.cat.sites[(size_t)e.site].range});
+            std::sort(obst.begin(), obst.end(), [](const LiftObst &a, const LiftObst &b) { return a.t != b.t ? a.t < b.t : a.site < b.site; });
+        };
+        neighbours(false);
 
         std::vector<const launch::Corridor *> cs[2];
         std::vector<int> load(L.cat.ranges.size(), 0); // the day's launches so far, by range
@@ -2741,10 +2748,16 @@ static std::shared_ptr<const SatelliteSim::LaunchState::Manifest> manifestOf(con
                 if (L.cat.sites[(size_t)st].range >= 0 && onlineAt(L, L.cat.sites[(size_t)st].onlineForVehicle(L.cat.vehicles[v].id), d0))
                     ++padsOn[v][(size_t)L.cat.sites[(size_t)st].range];
         // Two rounds: the first sets each launch down among those before it, the second moves it with all the others known.
-        for (size_t qi = 0; qi < 2 * todo.size(); ++qi)
+        // The programs that go last (Program::manifestLast) take their two rounds after the others' two.
+        const size_t nFirst = (size_t)std::count_if(todo.begin(), todo.end(), [](const Todo &q) { return !q.e.last; });
+        for (size_t qj = 0; qj < 2 * todo.size(); ++qj)
         {
-            Todo &q = todo[qi % todo.size()];
-            if (qi >= todo.size()) // (taken off the board while it chooses again)
+            const bool last = qj >= 2 * nFirst;
+            if (qj == 2 * nFirst)
+                neighbours(true);
+            const size_t qi = last ? qj - 2 * nFirst : qj, nq = last ? todo.size() - nFirst : nFirst;
+            Todo &q = todo[(last ? nFirst : 0) + qi % nq];
+            if (qi >= nq) // (taken off the board while it chooses again)
             {
                 if (q.range < 0)
                     continue;
@@ -2759,7 +2772,7 @@ static std::shared_ptr<const SatelliteSim::LaunchState::Manifest> manifestOf(con
             const LPlane &pl = L.planes[(size_t)q.e.plane];
             const launch::Vehicle &vh = L.cat.vehicles[(size_t)q.e.veh];
             const int payload = payloadOf(sim, L, pl);
-            if (qi < todo.size())
+            if (qi < nq)
             {
                 // Its moments: where the plane is within reach of a range's corridors.
                 // The plane's normal through the day (it turns ~a degree a day at most).
@@ -4764,7 +4777,9 @@ static bool stackSlot(const launch::Vehicle &vh, const launch::Stack &st, size_t
         R = glm::dmat3(glm::dvec3(0, 1, 0), glm::dvec3(1, 0, 0), glm::dvec3(0, 0, -1));
         if (st.layout == launch::Stack::Pez)
         {
-            slot = glm::dvec3(0.0, 0.0, vh.doorM);
+            // Two to a layer (Starcloud): side by side across the ship, along the satellite's Y = the ship's X.
+            const double s = st.perTier == 2 ? (i % 2 ? -1.0 : 1.0) : 0.0;
+            slot = glm::dvec3(s * st.offsetM, 0.0, vh.doorM);
             exitDir = glm::dvec3(0.0, 1.0, 0.0);
         }
         else
