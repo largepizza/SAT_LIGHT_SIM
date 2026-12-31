@@ -93,7 +93,11 @@ float cv2MidSigma(CV2Pos q, float fpM, out float hfMid, out float topMid, out fl
         clA = 0.5 + (textureLod(cv2MesoTex, rgm + vec3(0.47, 0.19, 0.83), cv2Lod(fpM, cv2.mid3.x)).a - 0.5) * 0.85
             + (clA - 0.5) * 0.4;
     }
-    float regime = smoothstep(0.5 - cv2.mid2.w, 0.68 - cv2.mid2.w, clA + 0.15 * (covM - 0.5)) * cv2.misc.w * smoothstep(0.0, 0.35, covM)
+    // (Old storms of the congestus kind leave shelves and patches at mid level too: cv2OutflowAt.)
+    float outF   = CV2_STORM_M ? cv2OutflowAt(cv2Drift(q.dirE)) : 0.0;
+    float covS   = covM;
+    covM         = max(covM, 0.5 * outF);
+    float regime = smoothstep(0.5 - cv2.mid2.w, 0.68 - cv2.mid2.w, clA + 0.15 * (covM - 0.5) + 0.03 * outF) * cv2.misc.w * smoothstep(0.0, 0.35, covM)
                  * mix(1.0, 0.55, cv2.flow.y * smoothstep(0.75, 1.0, cov));
     // The baked Perlin is 0.50 +- 0.057: read raw, the base spanned ~300 m, and the layer was one flat
     // sheet at ~4.5 km around the planet — seen edge-on from near its height, a dead-straight line
@@ -130,7 +134,7 @@ float cv2MidSigma(CV2Pos q, float fpM, out float hfMid, out float topMid, out fl
     // height (8-64 km) it was flat over the tens of km a view along it crosses, and seen edge-on from near its height
     // its top and base lined up into a straight translucent strip across a storm.
     if (q.h <= base - kCv2MidWanderM || q.h >= base + thick + kCv2MidWanderM) return 0.0;
-    float strat = 1.0 - smoothstep(0.3, 0.55, w.g);                 // stratiform below -> As
+    float strat = (1.0 - smoothstep(0.3, 0.55, w.g)) * (1.0 - outF);   // stratiform below -> As (outF: patches and shelves round old storms, no veil)
     // Its own period (anchorMid): on the cumulus shape period, enlarging the cumulus lobes made the
     // altocumulus cloudlets huge too.
     vec4  sh    = textureLod(cv2ShapeTex, cv2.anchorMid.xyz + cv2Drift(q.rSeaE) * cv2.anchorMid.w,
@@ -179,7 +183,9 @@ float cv2MidSigma(CV2Pos q, float fpM, out float hfMid, out float topMid, out fl
     if (uMid >= 0.0)
         haze = mix(haze, 0.55 * smoothstep(0.88 - regime, 1.12 - regime, uMid), cv2.morph.x);
     ac          = mix(ac, haze, smoothstep(400.0, 3000.0, fpM));
-    float as_   = clamp(regime * 1.3, 0.0, 1.0) * mix(0.7, 1.0, sh.a);
+    // (outF adds no veil: the sheet keeps the regime without it.)
+    float rgS   = smoothstep(0.5 - cv2.mid2.w, 0.68 - cv2.mid2.w, clA + 0.15 * (covS - 0.5)) * cv2.misc.w * smoothstep(0.0, 0.35, covS);
+    float as_   = clamp(min(regime, rgS) * 1.3, 0.0, 1.0) * mix(0.7, 1.0, sh.a);
     strat      *= 1.0 - lensC;
     hfMid       = clamp(mix(zm, 0.5 + 0.5 * lensV, lensC), 0.0, 1.0);
     topMid      = mix(tW, base + 0.5 * thick + lensH, lensC);
@@ -432,11 +438,16 @@ float cv2HighSigma(CV2Pos q, float fpM, out float hfH, out float topH)
     float rgN    = (textureLod(cv2MesoTex, rgc + vec3(0.23, 0.71, 0.37), 0.0).a - 0.5) * 0.75
                  + (textureLod(cv2MesoTex, rgc * 3.1 + vec3(0.61, 0.13, 0.89), 0.0).a - 0.5) * 0.45
                  + (cl.a - 0.5) * 0.2;
-    float regime = smoothstep(0.51 - widen, 0.57 - widen, 0.5 + rgN + 0.12 * (1.0 - 0.5 * cv2.flow.y) * (sys - 0.45))
-                 * min(cv2.high.x, 1.0);
+    // (Round old storms of the congestus kind the layer's own tufts thicken: cv2OutflowAt. Not in a hurricane, whose ice is its own.)
+    float outF   = CV2_STORM_M ? cv2OutflowAt(wd) * (1.0 - smoothstep(0.0, 0.2, aS)) : 0.0;
+    // (The veil, cs below, keeps the regime without them: thickened at a storm's edge it lay white over the sea.)
+    float rgS    = 0.5 + rgN + 0.12 * (1.0 - 0.5 * cv2.flow.y) * (sys - 0.45);
+    float regime = smoothstep(0.51 - widen, 0.57 - widen, rgS + 0.06 * outF) * min(cv2.high.x, 1.0);
+    rgS          = smoothstep(0.51 - widen, 0.57 - widen, rgS) * min(cv2.high.x, 1.0);
     // (The outline warped by the regime's noise and the cluster Perlin: ragged, never a disc.)
     if (aS > 0.0) aS = cv2.column.y * cv2CdoShare(wF, 0.35 * rgN + 1.5 * (cl.a - 0.5), true);
     regime = max(regime, aS);
+    rgS    = max(rgS, aS);
     if (regime <= 0.0) return 0.0;
     // (The sheet's underside and top lumpy, from the shape volume at twice its period.)
     // (flowmaps, 2026-11-10, issue_20261105_232743 shot 1 "repetitive ... size is not a factor": the lumps' period follows
@@ -507,7 +518,9 @@ float cv2HighSigma(CV2Pos q, float fpM, out float hfH, out float topH)
     bundle *= mix(1.0, smoothstep(-1.2, 0.6, (cl.a - 0.5) / 0.057), min(cv2.tune.w * 2.0, 1.0));
     cc.y += (sb.g - 0.45) * 0.5;                          // streaks crowd together and fan apart (1.2 until 2026-11-05: marbling)
     ccO.y += (sb.g - 0.45) * 0.5;
+    bundle = max(bundle, 0.8 * outF * smoothstep(0.36, 0.52, sb.a));   // (more of the bundles, never an even sheet)
     float strat = max(1.0 - smoothstep(0.3, 0.55, wc.g), smoothstep(0.2, 0.6, aS));   // (the sheet: a veil, fibrous at its edge)
+    strat      *= 1.0 - outF;                         // (torn wisps there, blue between them: the veil, thickened, was a grey sky with a halo)
     float ccK   = smoothstep(0.5, 0.7, cl.g) * (1.0 - strat) * 0.8;
 
     // Fibrous ice (cv2IceFibres, 2026-11-05): tufts with clear sky round them, filaments inside, hooked by the
@@ -516,14 +529,14 @@ float cv2HighSigma(CV2Pos q, float fpM, out float hfH, out float topH)
     // marbled, "gooey" (the user, 2026-11-05).
     vec4  fb   = cv2IceFibres(cc, lodR);
     if (flW > 0.01) fb = mix(fb, cv2IceFibres(ccO, lodR), flW);
-    float lo   = mix(0.6, 0.12, regime);
+    float lo   = mix(0.6, mix(0.12, 0.3, outF), regime);
     float el   = smoothstep(lo, lo + 0.2, fb.y) * mix(0.25, 1.0, bundle);
     float ci   = el * max(mix(0.9, mix(0.04, 2.2, fb.x), cv2.ciHu.x), 0.0);   // ("Cirrus fibres": 0 = even tufts)
     // Heads: the generating cells, where an element's tuft is strongest, are a denser, less fibrous core (the bright
     // comma of uncinus); lower in the layer the same core, lagged downwind by the fall-streak shear, is its tail.
     float head = smoothstep(0.75, 1.0, fb.y) * smoothstep(0.9, 1.8, fb.z);
     ci += el * head * mix(0.6, 2.4, smoothstep(0.3, 0.85, z)) * mix(0.6, 1.0, fb.x) * cv2.ciHu.y;   // ("Cirrus hooks")
-    float cs   = regime * mix(0.6, 1.0, clamp(fb.z * 0.25 + 0.5, 0.0, 1.0)) * mix(0.6, 1.0, bundle)
+    float cs   = rgS * mix(0.6, 1.0, clamp(fb.z * 0.25 + 0.5, 0.0, 1.0)) * mix(0.6, 1.0, bundle)
                * mix(0.75, 1.1, fb.x);                    // (the veil fibrous too, faintly)
     float cu   = clamp((fb.w - mix(0.75, 0.55, regime)) * 5.0, 0.0, 1.0);
     // Fibres and cloudlets far below a pixel become the haze of their coverage (as the low cells
@@ -541,7 +554,7 @@ float cv2HighSigma(CV2Pos q, float fpM, out float hfH, out float topH)
     // the eye; an observer in cirrus sees a soft haze. The footprint is the VIEW's (the light march passes
     // it too), so this is near the eye only.
     float nearK = 1.0 - smoothstep(4.0, 20.0, fpM);
-    ci = mix(ci, regime * 0.4 * mix(0.6, 1.0, bundle), nearK);
+    ci = mix(ci, regime * 0.4 * mix(0.6, 1.0, bundle) * (1.0 - 0.6 * outF), nearK);
     cu = mix(cu, regime * 0.25, nearK);
     float prof = smoothstep(0.0, 0.25, z) * (1.0 - smoothstep(0.55, 1.0, z));
     prof = mix(prof, smoothstep(0.0, 0.35, z + 0.9 * lmp) * (1.0 - smoothstep(0.8, 1.0, z + 0.4 * lmp)), aS);
@@ -551,7 +564,7 @@ float cv2HighSigma(CV2Pos q, float fpM, out float hfH, out float topH)
     topH = zb + thick;
     float aK = smoothstep(0.15, 0.85, aS);   // (the ice thickens toward the core over most of the share: a softer outline)
     gCv2AnvK = aK;
-    return d * mix(mix(mix(0.0008, 0.0003, strat), 0.0016, ccK) * cv2.high2.x, 0.012, aK) * mix(1.0, 0.6, far);
+    return d * mix(mix(mix(0.0008, 0.0003, strat), 0.0016, ccK) * cv2.high2.x * (1.0 + 1.5 * outF * (1.0 - nearK) * (1.0 - strat)), 0.012, aK) * mix(1.0, 0.6, far);
 }
 
 // The high layer's regime (0..1) in a direction of the Earth: cv2HighSigma's own, without its fine edge (one octave of its noise,

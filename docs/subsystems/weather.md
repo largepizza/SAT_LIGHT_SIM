@@ -1444,7 +1444,24 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
 - **Undersides**: the base has the natural cumulus base's waves (~100 m), and the lobes carve almost nothing in the lowest few hundred
   metres (`aBase` 0.04, `aRamp` 1000 m). The low mass is thinner than the ~900 m a lobe can carve: carved to its base, the seams
   between the lumps let the sky through, bright veins on a pale blue underside.
-- **No carving deeper than ~700 m** (cv2FieldLow, the line before "Cumulus core"): a neck between two towers' lumps was cut through, a hole in the tower.
+- **No carving deeper than ~700 m** (cv2FieldLow, the line before "Cumulus core"): a neck between two towers' lumps was cut through, a hole in the tower. That floor carries the
+  cumulus lobes (0.45 of them): smooth, it bared a piece of the envelope wherever a cut reached it, a white lens or a smooth dome beside a tower.
+- **Heights and widths** (`cgLattice`, large towers; issue_20261230_140141). Height is 0.62-1 of the span; a tower thinner than height / 3.8
+  (`kCgWide`) grows wider by 3/4 of the difference, and none is taller than about 4.8 radii (`kCgAspect`, soft). The small and middle ones keep
+  their size: the user wants them so. A crown with its bulges comes in softly under `kCgCrown` 13.2 km over the base, or 300 m under the span,
+  times 0.86-1 for each tower: the map ends 14.9 km up, and a head that reached the end was cut to a flat coin. One hard limit put every tall
+  tower of a storm at one height. The foot is 1.2 radii wide, the head 0.42, the shoulders 0.45-0.8.
+- **No tower goes out in one frame.** Two things end a tower: its own clock, and the storm's strength `a` over the size's threshold. Dropped at
+  `a` = 0.02 it still had 0.6 of its width: towers of up to 5.4 km came or went in one step (offline, one hour in 10 s steps). A large tower
+  fades with sqrt(a / 3) (the strength over the threshold, linear) between 0 and 0.12, so it stands in full from `a` = 0.05 and is gone at 0; the
+  smaller sizes between 0.08 and 0.19. The largest change is 480 m in 10 s, a tower sinking at its own end. A fade from 0.16 down shrank the lone
+  towers of weak storms to 10-40 %. Every radius also loses up to 700 m (`gone`), so the last of it is thinner than nothing.
+- **High and mid cloud round old storms** (`cv2OutflowAt`, cv2_storms.glsl): the shield capsules of storms that are not drawn as recordings go to the
+  shaders behind the real shields with `a.w` = -1 - strength; the walks over the shields stop there. Where they lie the cirrus' tufts and the
+  altocumulus' patches thicken, with clear sky between. The even veils (cirrostratus, altostratus: the map's stratiform share) give way there and never get
+  thicker: thickened, they made a grey sky with a halo and a white sea. Nothing in a hurricane, whose ice is its own.
+- **The crown is not lit as a base**: `wallK` (cloud_v2_march.comp) measures the height over the base from the sample's share of the column, which
+  fails in the column's top 5 %; there the share itself decides. Without it a dark line ran round the tallest towers at ~14 km.
 - **Lumps**: 1.3-5 km (`bigL`) + 1-2.5 km (`CV2_CG_LUMP`), the cumulus' small lobes at weight only on the crowns and edges of those
   (`CV2_CG_FINE`) and near the top of their column (`f.hf`), so not down a steep wall; everywhere at one weight they covered a sunlit flank in even crumbs.
 - **Strength** (`cgStrength`): a sum of soft hills, one for each cell of the storm index, saturated; + the map's cumulonimbus under a full
@@ -1485,6 +1502,8 @@ under a hurricane are congestus towers (model 2's). At most one recording is rea
   towers, 0 in the recording, a blend over 800 m of margin between: `CV2_CG_SEL(towers', recording's)` picks each constant of the detail and the light.
   The sample's seven storm bits carry 4 bits of storm share and 3 of `gCv2CgK`. The map's compute pass leaves out the recorded cells and
   builds no tower of the cloud map inside a recorded storm's box.
+- **A weak single storm is a moderate tower**: an air-mass cell's cloud (`body`) counts 0.8 beside the recorded ones.
+- **The first switch to model 3** compiles its cloud pipelines: up to ~130 s on a machine that builds something at the same time; later switches 1-2 s.
 - **Memory**: the recordings' atlas is made at start in every model, the map adds 115 MB, so the mix costs what model 2 does. With less than 180 MB of
   the card's budget left, or if the map cannot be made, model 1 draws; without the recordings model 2 does.
 - glslang turns `!CV2_STORM_X` and `||` between these macros into spec-constant operations that spirv-opt rejects ("has not been defined"): compare the number.

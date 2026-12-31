@@ -728,6 +728,7 @@ void SatelliteSim::updateStorms()
                 const double rx = (r.x - 0.35 * 500.0) * T.across, ry = (T.mirror ? -1.0 : 1.0) * r.y * T.across;
                 T.rain = glm::vec4(glm::vec3(glm::normalize(d * 6371000.0 + ex * rx + glm::cross(d, ex) * ry)), r.w);
                 T.rainR = r.z * T.across;
+                if (mixOn && T.kind == wx::StormKind::AirMass) T.body *= 0.8f;   // (a weak storm by itself beside the recorded ones: a moderate tower)
                 T.rec = -1;
             }
             if (T.kind != wx::StormKind::Tropical) T.strength *= vig * T.share;
@@ -958,10 +959,23 @@ void SatelliteSim::updateStorms()
         if (recsOn)
             stormShields.erase(std::remove_if(stormShields.begin(), stormShields.end(), [](const wx::Shield &s) {
                 return s.kind != wx::StormKind::Tropical && !wx::isLineSystem(s.kind); }), stormShields.end());
-        // (The congestus storms have no anvil: a hurricane's overcast alone.)
-        else if (stormMapOn())
+        // (The congestus storms have no anvil: a hurricane's overcast alone. What the others leave in the high air goes to the shaders
+        // after the shields, strength -1 - s: cv2OutflowAt thickens the cirrus and the mid layer there. A recorded lone storm has its own ice.)
+        std::vector<wx::Shield> outflow;
+        if (stormMapOn() && !recsOn)
+        {
+            std::unordered_set<uint64_t> lone;
+            if (mixOn)
+                for (const wx::Storm *S : stormsNow)
+                    if (stormCatalog->standsAlone(*S)) lone.insert(S->id);
+            for (const wx::Shield &s : stormShields)
+                if (s.kind != wx::StormKind::Tropical && s.strength > 0.0f && !lone.count(s.stormId)) outflow.push_back(s);
+        }
+        if (!recsOn && stormMapOn())
             stormShields.erase(std::remove_if(stormShields.begin(), stormShields.end(), [](const wx::Shield &s) {
                 return s.kind != wx::StormKind::Tropical; }), stormShields.end());
+        const size_t nReal = stormShields.size();
+        stormShields.insert(stormShields.end(), outflow.begin(), outflow.end());
         const uint32_t nS = (uint32_t)std::min<size_t>(stormShields.size(), kShieldMax);
         auto *sdst = reinterpret_cast<GpuStormShield *>(static_cast<char *>(stormMapped) + kShieldsOffset);
         stormGpuShields.resize(nS);
@@ -987,6 +1001,12 @@ void SatelliteSim::updateStorms()
                 g.c.w = s.spiral.w;
                 g.d = glm::vec4(s.spiral.x, s.spiral.y, s.spiral.z, -std::max(s.eyeR, 1.0f));
             }
+            if (i >= nReal)   // (no rain, no line, no plate of its own)
+            {
+                g.a.w = -1.0f - s.strength;
+                g.c.w = 0.0f;
+                g.d.w = 0.0f;
+            }
             sdst[i] = g;
             stormGpuShields[i] = g;
             const glm::dvec3 mid = glm::normalize(s.a + s.b);
@@ -1008,7 +1028,8 @@ void SatelliteSim::updateStorms()
         shead[1] = stormObjects ? shieldBinsN : 0u;   // (non-zero = on: the bins per face side, cv2ShieldAt)
         shead[2] = sx.bins;
         shead[3] = sx.used;
-        stormStats.shields = (int)nS;
+        stormShields.resize(nReal);
+        stormStats.shields = (int)nReal;
         // The cyclones' records for the bake (centre where the low cloud reads the cube; the bands turn slowly).
         const uint32_t nC = (uint32_t)std::min<size_t>(stormCyclonesNow.size(), kCycloneMax);
         auto *cdst = reinterpret_cast<GpuStormCyclone *>(static_cast<char *>(stormMapped) + kCyclonesOffset);
