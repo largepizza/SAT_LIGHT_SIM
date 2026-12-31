@@ -522,8 +522,13 @@ bool SatelliteSim::webStormHold()
     const int rounds = stormModel > 2.5f ? kWarmStormMap | kWarmMixed : stormModel > 1.5f ? kWarmStormMap | kWarmTowers
                      : stormModel > 0.5f ? 0 : kWarmSimple;
     double left = 0.0;
-    if (rounds && stormModel != drawn && webAsPlayed() && !phone::active() && !potatoSkyOn() && cv2ResolvePipeline)
+    if (rounds && stormModel != drawn && webAsPlayed() && !phone::active() && !potatoSkyOn())
     {
+        if (!cv2ResolvePipeline)       // (no clouds yet: they start with the type whose shaders are there)
+        {
+            webStormKept_ = drawn;
+            return false;
+        }
         vkwWarmSoon(rounds);
         if (vkwPipelinesLeft(rounds, &left) > 0)
         {

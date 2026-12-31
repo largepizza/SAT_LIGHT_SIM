@@ -133,6 +133,11 @@ static double kesslerWorkingSetMB()
 namespace
 {
 constexpr uint32_t kSnapMagic = 0x4E534B53u; // "SKSN"
+#ifdef __EMSCRIPTEN__
+constexpr bool kSnapsKept = false; // (343 MB at day 60: a page would put them into the visitor's browser storage and read them back at every start)
+#else
+constexpr bool kSnapsKept = true;
+#endif
 constexpr uint32_t kSnapVersion = 1;
 constexpr uint32_t kArchMagic = 0x52414B53u; // "SKAR"
 constexpr uint32_t kArchVersion = 1;
@@ -1321,7 +1326,7 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
     // The world's build, its cache read and (a breakup before the CME) its first step: a pure function of these
     // inputs. On the main thread (async false), or (2026-10-21, a player breakup with no rollback point: ~220 ms) on a
     // thread of its own while sim time holds; kesslerRestartPoll installs the worker when it is done.
-    auto job = [this, mainSet = kesslerWorldSet_.empty(), baseTypes = firstSetType_, userEvents, keepEngineBefore, keptEngine = std::move(keptEngine), keptPak = std::move(keptPak), snapPath = snapRestore, snapOk = kesslerSnapshots, snapDir = kesslerSnapDir(), pool0 = poolIdx0(), nRoster = activeSatCount, keptFrontier, startT, syncUntil,
+    auto job = [this, mainSet = kesslerWorldSet_.empty(), baseTypes = firstSetType_, userEvents, keepEngineBefore, keptEngine = std::move(keptEngine), keptPak = std::move(keptPak), snapPath = snapRestore, snapOk = kesslerSnapshots && kSnapsKept, snapDir = kesslerSnapDir(), pool0 = poolIdx0(), nRoster = activeSatCount, keptFrontier, startT, syncUntil,
                 raanAnchorT, tNow]() mutable -> RestartOut {
         RestartOut out;
         std::unique_ptr<KesslerWorker, KesslerWorkerDelete> wk(new KesslerWorker());
@@ -1815,7 +1820,7 @@ std::filesystem::path SatelliteSim::kesslerSnapDir() const
 
 bool SatelliteSim::kesslerSnapEligible() const
 {
-    return kesslerSnapshots && kesslerEnabled && kUserEvents.empty() && kWorldStart == kFuryArriveT && kHash != 0;
+    return kesslerSnapshots && kSnapsKept && kesslerEnabled && kUserEvents.empty() && kWorldStart == kFuryArriveT && kHash != 0;
 }
 
 std::filesystem::path SatelliteSim::kesslerBestSnapshot(double lo, double hi) const

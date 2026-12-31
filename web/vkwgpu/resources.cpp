@@ -2080,12 +2080,11 @@ static std::shared_ptr<Module> moduleFile(const std::string &n)
     g_moduleFiles[n] = m;
     return m;
 }
-// "cloud_v2_walk.comp[2=0,4=1]": the shader and its constants.
-static std::shared_ptr<Module> moduleOf(std::string n, std::map<uint32_t, uint32_t> &spec, bool &all)
+// "cloud_v2_walk.comp[2=0,4=1]": the shader and its constants (none named: the app sets none, pipelineName).
+static std::shared_ptr<Module> moduleOf(const std::string &n, std::map<uint32_t, uint32_t> &spec)
 {
     const size_t b = n.find('[');
-    all = b == std::string::npos;
-    if (!all)
+    if (b != std::string::npos)
         for (const char *t = n.c_str() + b; *t == '[' || *t == ',';)
         {
             char *e = nullptr;
@@ -2094,9 +2093,7 @@ static std::shared_ptr<Module> moduleOf(std::string n, std::map<uint32_t, uint32
             spec[id] = (uint32_t)strtol(e + 1, &e, 10);
             t = e;
         }
-    auto m = moduleFile(n.substr(0, b));
-    if (m && all && !m->overrides.empty()) return nullptr;      // (which constants? the app's own pipeline has them)
-    return m;
+    return moduleFile(n.substr(0, b));
 }
 // One line of warm.json, made without the app, into the queue. False: past the round's end.
 static bool warmLine(int r, int i)
@@ -2112,12 +2109,11 @@ static bool warmLine(int r, int i)
     const std::string n = name;
     const size_t plus = n.find('+');
     auto *p = new VkPipeline_T;
-    bool all = false;
-    if (plus == std::string::npos) p->compute = true, p->cs = moduleOf(n, p->csSpec, all);
+    if (plus == std::string::npos) p->compute = true, p->cs = moduleOf(n, p->csSpec);
     else if (got == 3)
     {
-        p->vs = moduleOf(n.substr(0, plus), p->vsSpec, all);
-        if (n.substr(plus + 1) != "-" && !(p->fs = moduleOf(n.substr(plus + 1), p->fsSpec, all))) p->vs = nullptr;
+        p->vs = moduleOf(n.substr(0, plus), p->vsSpec);
+        if (n.substr(plus + 1) != "-" && !(p->fs = moduleOf(n.substr(plus + 1), p->fsSpec))) p->vs = nullptr;
         if (p->vs && !readState(p, state)) logf(2, "warm.json: the state of %s does not read", name), p->vs = nullptr;
     }
     if (!p->cs && !p->vs) { delete p; return true; }
