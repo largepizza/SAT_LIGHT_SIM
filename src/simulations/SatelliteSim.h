@@ -2734,6 +2734,8 @@ struct LBatch; // SatelliteSimLaunches.cpp
 
 class SatelliteSim : public Simulation
 {
+    // Looks that came after 2026-12-28 are the computer's: a phone starts with the ones it had (the user is content with it, 2026-12-31; web/MOBILE.md, "What stays as it was").
+    static inline const float kNewLook = phone::active() ? 0.0f : 1.0f;
 public:
     const char *name() const override { return "SAT LIGHT SIM"; }
 
@@ -7620,10 +7622,10 @@ private:
     float cv2CuFineLobes = 0.33f;          // "Storm cumulus fine lobes": the cumulus-scale lobes kept on deep convection's storm-scale ones (was 0.28, 2026-12-22 bake)
     float cv2CbFineLobes = 0.5f;          // "Cb tower fine lobes": the same on the towers
     float cv2CuWisps = 0.21f;              // "Cumulus wisps": erosion concentrated at the cloud's edge (frayed edges, solid cores) (was 0.5, 2026-11-10 bake)
-    float cv2CuShreds = 1.0f;             // "Cumulus shreds" (slot 522, 2026-12-29): small and dissolving cumulus torn by the detail noise; 0 = smooth puffs as before
-    float cv2NatBases = 1.0f;             // "Natural cloud bases" (slot 547, 2026-12-29, c16): base height, relief and tops by the cloud's condition; 0 = one level per region, as before
-    float cv2CuCluster = 1.0f;            // "Cumulus clustering" (slot 524, 2026-12-29): cumulus gathered in groups of unlike sizes; 0 = the even field as before
-    float cv2AsVeil = 1.0f;               // "Altostratus veil" (slot 531): altostratus as one smooth, faintly fibrous sheet; 0 = cut by the altocumulus' cloudlets as before
+    float cv2CuShreds = kNewLook;             // "Cumulus shreds" (slot 522, 2026-12-29): small and dissolving cumulus torn by the detail noise; 0 = smooth puffs as before
+    float cv2NatBases = kNewLook;             // "Natural cloud bases" (slot 547, 2026-12-29, c16): base height, relief and tops by the cloud's condition; 0 = one level per region, as before
+    float cv2CuCluster = kNewLook;            // "Cumulus clustering" (slot 524, 2026-12-29): cumulus gathered in groups of unlike sizes; 0 = the even field as before
+    float cv2AsVeil = kNewLook;               // "Altostratus veil" (slot 531): altostratus as one smooth, faintly fibrous sheet; 0 = cut by the altocumulus' cloudlets as before
     // Cumulus turrets (2026-11-04, issue 20261104_181014 "General Cloud Shapes"): a 3D field of towers at 0.36-2.9 km (the storm
     // shape volume read 2x, as thick cumulus' big lobes) on every convective cloud thicker than ~250 m, stretched upward and
     // leaned with the cells, skewed so few turrets rise high: the cell's dome becomes a cluster of towers of varied height.
@@ -10559,11 +10561,11 @@ private:
     float atmosRayleighGain = 0.98f;
     float atmosMieGain = 1.0f;
     // "Sunset colour" (2026-12-29; clouds.sunset_colour): ozone's red coefficient where a display's red is (0 = the old one,
-    // near 680 nm: sunlight 1.3-1.45x too red at a low Sun). Sky, clouds, land and sea alike (ozone.glsl atmOzoneBand). A phone keeps the old one.
-    float sunsetColour = phone::active() ? 0.0f : 1.0f;
+    // near 680 nm: sunlight 1.3-1.45x too red at a low Sun). Sky, clouds, land and sea alike (ozone.glsl atmOzoneBand).
+    float sunsetColour = kNewLook;
     // "Cirrus self-shadow" (2026-12-29; clouds.cirrus_self_shadow; 0 = off): the high ice in its own shadow over a low Sun's long
     // path through the layer (clouds_v2_layers.glsl cv2HighSelfSun).
-    float cirrusSelfShadow = 1.0f;
+    float cirrusSelfShadow = kNewLook;
     // "Haze by place" (2026-12-29; clouds.haze_by_place; 0 = the same air everywhere): the air's haze by land cover, region, season,
     // cloud and the day's weather (SatelliteSimAir.cpp). airMieGain(): the Mie gain everything but photometry reads.
     // OFF: from ~3x today's haze (Amazon's burning season, Delhi) thin cloud edges stand brighter than the dimmed sky behind them.

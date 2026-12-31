@@ -12,6 +12,15 @@ The browser build (README.md) with a phone's screen, fingers and memory. Branch 
 - Points of light as visible as on a desktop monitor.
 - Portrait and landscape (a page cannot turn an iPhone's screen).
 
+### What stays as it was
+
+The owner is content with the phone version (2026-12-31): looks that the computers got after 2026-12-28 stay off there. `SatelliteSim::kNewLook` is 0 on a phone and the default of
+those settings: sunset colour, cumulus clustering, cumulus shreds, natural cloud bases, altostratus veil, cirrus self-shadow. They are in includes that the phone's
+sky and cloud shaders share, so **a new look in `clouds_v2_low.glsl`, `clouds_v2_layers.glsl` or `ozone.glsl` needs a setting with that default**. The storm types
+(`clouds_v2.storm_model`) stop at `stormModelNow()`, the sea's glitter at `PHONE_PIECES`. What does come along: true shores in the far north
+(`clouds.shore_mask`) and new satellites. To compare two builds: `run.js --phone 360x780@1`, `time set` in the script, `gpu skip sat_orbit_near,sat_near,sat_view` (four
+seconds of each frame on the software adapter), and 300 frames before a picture with clouds.
+
 ## Who fills in what
 
 `src/Phone.h` is the contract. The desktop build with `SATLIGHTSIM_PHONE=2.75` in the environment and a window of
