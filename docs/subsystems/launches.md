@@ -36,7 +36,7 @@ launches follow per-program cadences (no real manifest).
   (2026-10-19; SpaceX's Aug 2026 plan: five complexes of two pads south of Pecan Island, Vermilion Parish, first launch
   ~2029) is ten Starship sites `louisiana_a1` .. `e2`, azimuth 95-200 over the Gulf (east, the 53/30-deg descending
   azimuths, sun-synchronous south); it now takes most Starship launches. Any change to the sites or vehicles reshuffles
-  the schedule: re-check the default launch bookmark (it pins a sim time).
+  the schedule: re-check the default launch bookmark (it pins a sim time). (A new program can avoid it: `manifest_last`.)
 - **The phasing** (`buildBatch`, `memberState`): a member waits in the parking orbit, then its radius ramps linearly to
   the slot's; the phase lag to its slot is the closed-form integral of the mean motion over that ramp
   (`launch::rampPhase`), and the wait is solved so the climb ends exactly on the slot (an unsolvable remainder `eps` is
@@ -192,6 +192,20 @@ launches follow per-program cadences (no real manifest).
     so a fit needs smaller BUSES, which moves their benchmarks (mallama2020b_oneweb, mallama2026_amazon_leo):
     re-calibrate when that is done. (Per-vehicle payloads — Atlas V 27, Ariane 64 ~35, Falcon 9 24 — would need a
     payload per vehicle, which the plane's batch size does not support.)
+  - **Starcloud, 50 a Starship, two to a layer** (2026-12-31; `per_tier` 2 on a `pez` stack: `offset_m` puts the pair
+    side by side across the ship, the plan in make_rocket_models.py checks the PAIR's corner and doubles the capacity).
+    Stowed 6.0 x 2.7 x 0.79 m, a pair 6.0 x 5.46 m: corner 4.056 m of the bay's 4.1, 25 layers x 0.85 m = 21.25 of
+    22.04 m: exactly the 50 its CTO gives. The bodies still leave one at a time. **Release 75 s apart at 1.0 m/s, wings
+    out 1.5 h later**: a 220 m satellite needs room, and 49 x 75 = 3,675 s stays under the ~3,800 s at which a train's
+    loops cross (Reflect Orbital, above). While two members are within 230 m of height (wings could overlap), they stay
+    >= 124 m apart along the track, against 5 m of wing width (calculated for the free flight of the first 8 h). `batch_gap_days` 5.18 = the 5-year life / a ring's 352 batches (an even
+    refresh, 352 launches a year). Deployment 2028-07 (the company: "first launch 2028") .. 2040-12-30 (the grant's
+    100% milestone), `midpoint` 0.75: 8% at the end of 2033, 26% / 76% at the grant's 10% (2035) / 50% (2038) dates.
+    Only the dates are sourced; the ramp between them is a guess. **`"manifest_last": true`** (`Program::manifestLast`):
+    its launches take their two rounds of the day's manifest after everybody else's two, and an odd day's other launches
+    do not see a neighbour day's. Without it Starcloud's 1.2 launches a day moved about half of all Starship launches (a
+    48 h list: 42 of 93 and 42 of 78 unchanged) and the "Twilight Starship Launch" bookmark lost its rocket; with it 171
+    of 171 are unchanged. Give the flag to any program added to the finished schedule.
   - **Cost**: Starmind's launch rate x5 makes ~5300 live batches (1300 before); launch CPU 1.0 -> 2.1 ms a frame at the
     Starship bookmark (2.4 before `L.livePtr` and the 8-frame full freeing pass); 1.24-1.28 ms after the 2026-10-20 CPU
     pass (see "CPU bucket `launches`"). Guowang's model (realism pass:

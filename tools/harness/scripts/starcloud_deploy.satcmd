@@ -1,0 +1,65 @@
+# A Starcloud deployment from Starship (50 a ship, two to a layer): the door, the train, the first member stowed, its
+# packs swinging off its back and the 107 m wings running out (1.5 h +-15% after its release).
+preset High
+time set 2040-12-08T02:06:22Z
+time pause
+wait 5
+# --- a deployment
+time set 2040-12-08T02:06:22Z
+wait 60
+launch deploy filter=Starcloud
+wait 5
+launch select kind=upper
+follow offset=-60,90,40
+follow aim=sat
+time pause
+time add 100
+wait 60
+wait settle
+capture d0100_door
+# (launch select takes the nearest train of any constellation: hide the others while it picks)
+const all off
+const "Starcloud" on
+wait 5
+launch select kind=train member=0
+const all on
+time add 900
+follow toward=sun dist=40 side=30 lift=20
+follow aim=sat
+wait 60
+wait settle
+capture d1000_stowed
+state d1000
+time add 3500
+wait 60
+wait settle
+capture d4500
+state d4500
+time add 600
+wait 60
+wait settle
+capture d5100
+time add 400
+wait 60
+wait settle
+capture d5500
+state d5500
+follow toward=sun dist=230 side=30 lift=10
+follow aim=sat
+time add 300
+wait 60
+wait settle
+capture d5800
+time add 300
+wait 60
+wait settle
+capture d6100
+time add 400
+wait 60
+wait settle
+capture d6500
+time add 700
+wait 60
+wait settle
+capture d7200
+state d7200

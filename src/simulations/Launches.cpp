@@ -298,6 +298,7 @@ bool Catalog::load(const std::string &path, std::string &err)
                 pg.deorbitDays[1] = p["deorbit_days"][1].get<double>();
             }
             pg.batchGapDays = p.value("batch_gap_days", pg.batchGapDays);
+            pg.manifestLast = p.value("manifest_last", pg.manifestLast);
             if (p.contains("payload_mass_kg"))
                 pg.payloadMassKg = p["payload_mass_kg"].get<double>();
             else if (p.contains("sat_mass_kg"))
