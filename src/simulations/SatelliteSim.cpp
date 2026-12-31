@@ -6042,7 +6042,7 @@ std::string SatelliteSim::constCategoryOf(const ConstellationConfig &c) const
         return "Benchmarks";
     if (has("junk") || has("debris"))
         return "Debris";
-    if (has("starmind"))
+    if (has("starmind") || has("starcloud"))
         return "Orbital data centers";
     if (has("reflect"))
         return "Reflectors";
@@ -21932,8 +21932,9 @@ void SatelliteSim::buildOrbits()
         else if (c.distribution == OrbitDistribution::Shells)
         {
             // Dusk terminator node (LTAN 18:00): 90 deg east of the mean Sun in right ascension, anchored
-            // at sim start like the Disk's below (see there for why).
-            const float raanDusk = orbitAnchorDuskRaan;
+            // at sim start like the Disk's below (see there for why). "ltan_h" moves an SSO shell's first plane
+            // off it (Starcloud's single planes: 6, the dawn node); 18, the default, adds exactly nothing.
+            const float raanFirst = orbitAnchorDuskRaan + glm::radians((c.ltanH - 18.0f) * 15.0f);
             int ssoPlane = 0; // counts the entry's SSO planes for the node spread
             uint32_t clusterSerial = 0; // keys the per-cluster jitter
             for (const ShellGroup &g : c.groups)
@@ -21946,9 +21947,9 @@ void SatelliteSim::buildOrbits()
                     float shellPhase0 = 0.0f; // walker_phasing: the start of this shell's first plane
                     for (int p = 0; p < g.planes; ++p)
                     {
-                        // SSO: planes spread evenly from the dusk node (2 = dusk + dawn, the X-ring).
+                        // SSO: planes spread evenly from the entry's node (from dusk, 2 = dusk + dawn, the X-ring).
                         // Walker: evenly spread, each shell staggered by 1/shells of the plane gap.
-                        float raan = g.sso ? raanDusk + (float)p / g.planes * glm::two_pi<float>()
+                        float raan = g.sso ? raanFirst + (float)p / g.planes * glm::two_pi<float>()
                                            : ((float)p + (float)k / g.shells) / g.planes * glm::two_pi<float>();
                         if (g.sso && c.raanSpreadRad > 0.0f)
                         {

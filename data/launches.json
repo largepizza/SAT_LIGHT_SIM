@@ -284,7 +284,11 @@
      "payload_mass_kg": 9000, "life_years": 1.0, "payload": 1, "park_km": 200, "raise_days": [2.0, 3.0],
      "crew": {"spacecraft": "Dream Chaser", "cargo": true, "model": "capsule_dreamchaser", "return": "runway", "heat_shield_m": 9.65, "heat_shield_r_m": 1.5, "belly_half_len_m": 4.5,
               "runway": {"lat": 28.6150, "lon": -80.6945, "heading_deg": 150.0, "length_m": 4572.0, "elev_m": 3.0},
-              "ports": "berth_harmony", "alternate_with": "HTV-X resupply", "berth": true, "grapple": [1.55, 2.2], "capture_m": 11.0, "stay_days": [45, 75]}}
+              "ports": "berth_harmony", "alternate_with": "HTV-X resupply", "berth": true, "grapple": [1.55, 2.2], "capture_m": 11.0, "stay_days": [45, 75]}},
+    {"name": "Starcloud", "match": ["Starcloud"], "vehicles": ["starship"],
+     "deployment": {"start": "2028-07-01", "complete": "2040-12-30", "present_2026": 0, "midpoint": 0.75},
+     "sat_mass_kg": 2000, "life_years": 5, "payload": 50, "park_km": 350, "raise_days": [25, 50], "deorbit_days": [20, 50], "batch_gap_days": 5.18, "manifest_last": true,
+     "stack": {"layout": "pez", "per_tier": 2, "pitch_m": 0.85, "offset_m": 1.38, "member_center": [0.0, 0.0, -0.145], "deploy_interval_s": 75, "sep_speed_mps": 1.0}}
   ],
   "station_arms": [
     {"match": ["International Space Station"], "model": "canadarm2", "base": [2.0, 0.0, 7.15], "base_normal": [0, 0, 1],

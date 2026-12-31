@@ -128,10 +128,10 @@ struct Stack
 {
     enum Layout : int { None = 0, Pez = 1, Flat = 2, Column = 3 };
     int layout = None;
-    int perTier = 1;            // flat: 1 or 2 side by side; column: around the column
+    int perTier = 1;            // flat, pez: 1 or 2 side by side; column: around the column
     bool sideX = false;         // flat, 2 a tier: side by side along the satellite's X (else its Y)
     double pitchM = 1.0;        // tier to tier along the stage
-    double offsetM = 0.0;       // flat: each centre's offset from the axis; column: the centres' radius
+    double offsetM = 0.0;       // flat, pez: each centre's offset from the axis; column: the centres' radius
     double baseM = 0.3;         // the lowest tier's bottom above the payload adapter
     double columnRadiusM = 0.0; // column: the dispenser's
     glm::dvec3 center{0.0};     // the stowed satellite's centre (body frame): placed at the slot
@@ -186,6 +186,9 @@ struct Program
     double raiseDays[2] = {20.0, 35.0};   // deployment to arrival in the slot
     double deorbitDays[2] = {20.0, 60.0}; // the retiree: arrival of its replacement to re-entry
     double batchGapDays = 2.0;       // launches into one plane, apart
+    // Placed on the day's manifest after every other program's launches, which do not see its own ("manifest_last"): a
+    // program added to a finished schedule moves nothing in it (the opening and two bookmarks are framed on launches).
+    bool manifestLast = false;
     // Crew rotation (2026-10-19, the Missions window): a crewed program flies people to a station (a constellation of
     // one) every life_years (NOT scaled by the design-life setting). No train, no retiree: raise_days is the time from
     // lift-off to docking. Since 2026-10-20 the spacecraft itself flies the rendezvous and docks (below).

@@ -17,7 +17,13 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   shells (each shell's planes staggered); SSO groups take each shell's J2 inclination and spread their planes
   from the dusk node (LTAN 18:00), so 2 planes per shell = the 18:00 + 06:00 **X-ring** crossing at the
   equator. One entry rather than one per group (a roster entry is one Show / Highlight bit; see List below for the
-  limit, now 256).
+  limit, now 256). `ltan_h` (default 18) moves the first plane's node: Starcloud's single planes use 6.
+  - **Starcloud** (2026-12-31, FCC DA 26-1400; the last entry, so nothing before it moves): five groups of ONE plane
+    and 17,600 satellites at 620 / 660 / 710 / 740 / 830 km (the May 2026 supplement's nominal altitudes), node 06:00
+    (application narrative: "nominal 06:00 crossing time"; the September response: "dawn-dusk", and willing to turn it
+    round), evenly spaced: 2.50-2.57 km, +-2% scatter (`cluster_phase_jitter`; the filing says "approximately
+    equally"). `computeSSOInclination` lands inside every filed inclination range. The 710 and 740 km rings lie in
+    Starmind's 707-744 km band, whose 18:00 planes run the other way.
 - **List** (2026-10-20, issue 20261020_190331 "GEO Satellites") — named MEMBERS, each its own satellite
   (`ConstMember`: name, operator, class, purpose, its own type), inline `members` or a `members_file` next to the
   exe; a member's type is its `type`, else `class_types[class]`, else the entry's. A member with `lon_deg` (no

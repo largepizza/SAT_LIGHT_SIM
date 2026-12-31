@@ -249,8 +249,8 @@ struct ConstMember
 // with `planes` planes of `perPlane` satellites. Non-SSO groups are Walker shells (RAAN evenly
 // spread, each shell's planes staggered by 1/shells of a plane gap), the inclination running
 // linearly from inclMin to inclMax across the shells. SSO groups take each shell's J2
-// sun-synchronous inclination and put their planes about the dusk terminator node (LTAN 18:00):
-// two planes = the 18:00 + 06:00 "X-ring".
+// sun-synchronous inclination and put their planes about the entry's node (ltanH, default the dusk node,
+// LTAN 18:00): two planes = the 18:00 + 06:00 "X-ring".
 struct ShellGroup
 {
     float altMinM = 0.0f, altMaxM = 0.0f;
@@ -415,8 +415,8 @@ struct ConstellationConfig
     // the others wait in constellationDefs and cost nothing per frame (rosterSet()).
     std::string set;
     bool everySet = false; // the "Collision debris" pseudo-constellation: in the roster whatever the set
-    // Disk + alignTerminator: the plane's local time of the ascending node, hours ("ltan_h"; 18 = the dusk node,
-    // 6 = the dawn node). Its node is the dusk anchor + (ltanH - 18) x 15 deg.
+    // Disk + alignTerminator, and an SSO shell's first plane: the plane's local time of the ascending node, hours
+    // ("ltan_h"; 18 = the dusk node, 6 = the dawn node). Its node is the dusk anchor + (ltanH - 18) x 15 deg.
     float ltanH = 18.0f;
     // Orbit lines (2026-11-30, SatelliteSimOrbitLines.cpp): the entry's planes (filled by buildOrbits), whether
     // their rings are drawn ("orbit_lines" in the file, the ORB pill, settings.json) and the colour

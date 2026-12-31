@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Starcloud's 88,000 orbital data centers**, authorised by the FCC on 31 December 2026: five rings along the day-night line, one satellite every 2.5 km. Each is a
+  flat plate 220 m from tip to tip, with its solar wings and mirror radiators upright and facing the Sun. They fly 50 to a Starship from 2028 to 2040 and unfold 1.5 hours after release. At dusk and before dawn the rings show as five bright arcs. The radiators' size and place are an estimate.
 - **Storm type** in the Weather settings (Storm objects): Recorded (as before), Towers (storms as groups of growing cumulus towers, no ice
   shields, about half the cloud time close to a storm line), Simple, Mixed (single large storms with their ice shield, lines and clusters as
   towers). The first switch to a type takes up to two minutes.
