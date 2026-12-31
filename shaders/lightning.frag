@@ -83,32 +83,32 @@ float boltCloudShade(float od, float N, float cosB, float r, float op, float tau
 // THE CLOUDS IN FRONT OF THE STORM (2026-12-31, issue_20261229_210055: "the bright outline around foreground clouds").
 // The composite holds ONE distance per pixel, the opacity-weighted mean along the ray. On the soft edge of a cloud with the
 // storm behind it that is a point in the clear air between the two, outside the front cloud's shadow: lit as if nothing stood
-// before it, it drew a bright line round every front cloud. The composite's own distances a few texels round the pixel (past
+// before it, it drew a bright line round every front cloud. The composite's own distances ~7 texels round the pixel (past
 // the soft edge on both sides) are the two clouds' places: x the nearest, y the farthest, z the far one's share, the one that
 // gives the pixel's mean D. The light is worked out at both and mixed by the share, so it runs from the one cloud's light to
 // the other's and is never brighter than both. w: how much of the ring stands at D itself (one cloud, with others about): the
 // light at D counts there. (The march's opacity profile knows both clouds on one ray, but it is one ray per block and
 // frame: its share flickered and speckled every edge; these distances went through the resolve.)
-const int   kBoltRingN = 12;
-const float kBoltRingR = 7.0;    // cloud texels
+// Four gathers, 16 texels, without a loop: +0.55 ms while a flash burns (2560x1369); 12 single reads in a loop +0.85, looked up only where
+// a flash reaches +2.4 (the shader's size counts, not the reads).
+// (x the nearest, y the farthest of four texels' distances, z how many stand at D, w how many count)
+vec4 boltPlace4(vec2 uv, vec4 a, float D, vec4 acc)
+{
+    vec4 t  = abs(a) * 1000.0;
+    vec4 ok = step(t, vec4(5.0e6)) * step(textureGather(cloudTargetB, uv, 1), vec4(0.9));
+    vec4 lo = mix(vec4(D), t, ok), nr = ok * smoothstep(vec4(0.02), vec4(0.01), abs(t - D) / D);
+    return vec4(min(acc.x, min(min(lo.x, lo.y), min(lo.z, lo.w))), max(acc.y, max(max(lo.x, lo.y), max(lo.z, lo.w))),
+                acc.z + dot(nr, vec4(1.0)), acc.w + dot(ok, vec4(1.0)));
+}
 vec4 boltPlaces(vec2 uv, float D)
 {
-    ivec2 sz = textureSize(cloudTargetA, 0);
-    vec2  p  = uv * vec2(sz);
-    float lo = D, hi = D, own = 0.0, n = 0.0;
-    for (int i = 0; i < kBoltRingN; ++i) {
-        float a = 6.2831853 * float(i) / 8.0;
-        vec2  o = i < 8 ? kBoltRingR * vec2(cos(a), sin(a)) : 0.45 * kBoltRingR * vec2(cos(2.0 * a + 0.39), sin(2.0 * a + 0.39));
-        ivec2 q = clamp(ivec2(p + o), ivec2(0), sz - 1);
-        float g = texelFetch(cloudTargetA, q, 0).a;
-        if (abs(g) >= 5000.0 || cloudAlphaIsEmit(g) || texelFetch(cloudTargetB, q, 0).g > 0.9) continue;
-        float t = abs(g) * 1000.0;
-        lo = min(lo, t);
-        hi = max(hi, t);
-        own += smoothstep(0.02, 0.01, abs(t - D) / D);
-        n   += 1.0;
-    }
-    return vec4(lo, hi, clamp((D - lo) / max(hi - lo, 1.0), 0.0, 1.0), smoothstep(0.55, 0.8, own / max(n, 1.0)));
+    vec2 p = 1.0 / vec2(textureSize(cloudTargetA, 0)), u;
+    vec4 c = vec4(D, D, 0.0, 0.0);
+    u = uv + p * vec2( 6.5,  2.5); c = boltPlace4(u, textureGather(cloudTargetA, u, 3), D, c);
+    u = uv + p * vec2(-2.5,  6.5); c = boltPlace4(u, textureGather(cloudTargetA, u, 3), D, c);
+    u = uv + p * vec2(-6.5, -2.5); c = boltPlace4(u, textureGather(cloudTargetA, u, 3), D, c);
+    u = uv + p * vec2( 2.5, -6.5); c = boltPlace4(u, textureGather(cloudTargetA, u, 3), D, c);
+    return vec4(c.xy, clamp((D - c.x) / max(c.y - c.x, 1.0), 0.0, 1.0), smoothstep(0.55, 0.8, c.z / max(c.w, 1.0)));
 }
 // The cloud point C (ENU about the eye) seen along dir with opacity op; wD = the diffuse light's share of that opacity
 // (the march's hV, 1 - e^-(1 - f) x over the view's depth x into the cloud, summed over the opacity).

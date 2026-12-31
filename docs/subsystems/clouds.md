@@ -2299,8 +2299,9 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
     recording's columns end, and the map's transmission with it: straight-edged pale wedges in the rain. cloud_refl.comp and
     cloud_v2_searefl.comp still read at `max(topH, h)`.
   - **A straight edge across a sheet at a grazing Sun (2026-12-31, issue_20261230_143204; `cv2StvLevelT`).** The Sun volume's levels disagree at a grazing Sun:
-    their rows are 125 / 250 / 500 m apart, and a coarser level lets more Sun through the sheet. Each level hands over to the next across most of its
-    window (cells 20 to 56 of 64, knots 6 to 22), not over its last eighth, where the difference was a straight dark edge.
+    their rows are 125 / 250 / 500 m apart, and a coarser level lets more Sun through the sheet. With the light under ~2-4.5 deg each level hands over to
+    the next across most of its window (cells 20 to 56 of 64, knots 6 to 22), not over its last eighth (48 to 56, 18 to 22), where the difference was a
+    straight dark edge. Not at a higher Sun: at 14 deg (140141 shot 3) a cloud in a storm's shadow turned white on one side.
     Single cells still show faintly at a Sun of 1.2 deg. Without effect: moving the coarser read by 0.1 / 0.25, a constant height offset per level.
 - **The light on a storm's shaded flank (2026-12-29, c05 part B; cloud_v2_march.comp `cv2FaceOpen`, `faceOut`, `CV2_FACE_SKY`;
   setting `clouds_v2.storm_flank_folds` 0 / 1, default 0, slot 636).** The ambient lets the sky reach a sample down through the
@@ -3652,11 +3653,11 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   ridge) still takes the sky's light; the cloud in front of the ground within a texel of a ridge loses its light.
 - **A flash on the clouds in front of the storm (2026-12-31, issue_20261229_210055; lightning.frag `boltPlaces`).** The composite holds one distance a
   pixel, the opacity-weighted mean. On a front cloud's soft edge that is a point in the clear air before the storm, outside every shadow: lit as such it drew a
-  bright line round each front cloud. The flash's light is worked out at the nearest and the farthest distance on a ring of 7 cloud texels (8 reads, 4 more at
-  0.45 of it) and mixed by the share that gives the pixel's mean, so it is never brighter than both clouds. Where 0.55-0.8 of the ring stands at the
+  bright line round each front cloud. The flash's light is worked out at the nearest and the farthest distance about 7 cloud texels round the pixel (four gathers) and
+  mixed by the share that gives the pixel's mean, so it is never brighter than both clouds. Where 0.55-0.8 of the ring stands at the
   pixel's own distance that place counts. Tried and worse: the march's opacity profile (one ray a block and frame: speckled edges), weighted means of the ring
-  (bright outlines return), snapping small shares to the pixel's own distance (hairlines), 16 + 4 reads (contours round small holes). Left: faint thin
-  contours beside some edges. `fvOdMean` reads four depths for a flash.
+  (bright outlines return), snapping small shares to the pixel's own distance (hairlines), 16 + 4 reads (contours round small holes). The places without the pixel's
+  own: an offset contour. Cost +0.55 ms while a flash burns (12 single reads in a loop +0.85). Left: faint thin contours beside some edges. `fvOdMean` reads four depths for a flash.
 - **Key light**: the Sun, or at night the Moon through the same light march (`misc.y` x `moonGain`);
   sky ambient is occluded by the cloud above and by the sample's own density (detail on shaded sides).
   **The aurora's light (2026-11-25, issue_20261124_232008; rebalanced + sky/sea added 2026-12-16,
