@@ -97,7 +97,7 @@ VERT_TAIL = "\n#undef main\nvoid main() { webVertMain(); gl_Position.y = -gl_Pos
 # spoils that for the code after it: those blocks become functions. Text that no longer matches stops the build.
 HOIST = {
     "cloud_v2_lightning.comp": [(f"if (wgI {c}) {{", "uint li, uint wgI", "li, wgI")
-                                for c in (">= kCv2RzWg0", ">= 5u + 13u * kCv2StvG", "> 4u", "> 0u")],
+                                for c in (">= kCv2RzWg0 && wgI < kCv2StvHop0", ">= 5u + 13u * kCv2StvG && wgI < kCv2StvHop0", "> 4u", "> 0u")],
     "cloud_v2_beamvol.comp": [(f"if (kMode == {m}u) {{", "mat3 enuToEcef, float eyeH, uvec3 webWg", "enuToEcef, eyeH, webWg") for m in (4, 3, 0, 1)],
 }
 WG_LOAD = """shared uint webWgX, webWgY, webWgZ;
@@ -148,6 +148,8 @@ PATCH = {
         ("    ReflectBeam  beams[BEAM_MAX_ACTIVE];\n};",
          f"    ReflectBeam  beams[BEAM_MAX_ACTIVE];\n    uint webDomePad[{(DOME_AT - 16 - 2048 * 80) // 4}];\n    uint beamGlowDome[16];\n}};"),
         ("layout(set = 0, binding = 4) buffer BeamGlowDomeBuf {\n    uint beamGlowDome[NUM_BEAM_GLOW_SECTORS];\n};", "")],
+    # an atlas of half the height: the browser's recorded storms have no full frames (SatelliteSimStormVol.cpp kCellsZ, storm_library.py)
+    "cv2_stormvol.glsl": [("const vec3  kCv2VolSlots = vec3(20.0, 20.0, 8.0);", "const vec3  kCv2VolSlots = vec3(20.0, 20.0, 4.0);")],
     # the site is the same for the whole 4 x 4 x 4 group: said through the group's id
     "cloud_v2_beamvol.comp": [("uint  s = uint(c.z) / per;", "uint  s = gl_WorkGroupID.z * 4u / per;")],
     "sat_occlusion_heavy.comp": [
@@ -163,6 +165,10 @@ PATCH = {
         ("probeCubes[i]", "probeCubes_##i")],
 }
 
+
+# Shaders the app starts at a workgroup other than 0 (vkCmdDispatchBase): WebGPU always counts from 0, so the runtime hands the
+# base over in the draw block (`//!base`; it says so in its log if such a dispatch meets a shader that is not named here).
+DISPATCH_BASE = {"cloud_v2_stormmap.comp"}
 
 # Storage images a shader only reads, bound as plain textures: a stage has 4 storage images, 8 on most desktops.
 AS_TEXTURE = {"mesh_deferred_light.comp": ["reflG"]}
@@ -232,6 +238,10 @@ def prep(text, name):
     elif ext == ".comp":
         if "gl_NumWorkGroups" in whole:
             head += DRAW_BLOCK + "#define gl_NumWorkGroups (webDraw.xyz)\n"
+        if os.path.basename(name) in DISPATCH_BASE:
+            head += DRAW_BLOCK + ("uvec3 webGroup() { return gl_WorkGroupID + uvec3(webViewport.xyz); }\n"
+                                  "uvec3 webThread() { return webGroup() * gl_WorkGroupSize + gl_LocalInvocationID; }\n"
+                                  "#define gl_WorkGroupID webGroup()\n#define gl_GlobalInvocationID webThread()\n")
         m = re.search(r"layout\(local_size_x = (\d+), local_size_y = (\d+), local_size_z = (\d+)\) in;", text)
         x, y, z = (int(v) for v in m.groups()) if m else (1, 1, 1)
         if x * y * z > 256:     # past WebGPU's 256 threads: the same group in slices of z, one after another
@@ -358,7 +368,28 @@ def fix_atomics(t):
                 out.append(t[i:m.start()] + "atomicLoad(&(" + acc + "))")
                 i = end
         t = "".join(out) + t[i:]
-    return t
+    # A vector of atomics is an array of them (the same bytes in a storage buffer; Slang writes their components as [i]).
+    return re.sub(r"\bvec([24])<(atomic<[iu]32>)>", r"array<\2, i32(\1)>", t)
+
+
+def private_arguments(t):
+    """A global handed to an `out` parameter: WGSL's parameters point at a function's own variables, so a local stands in."""
+    glob = dict(re.findall(r"^var<private> (\w+) : ([^;=]+);", t, re.M))
+    out, n = [], 0
+    for line in t.split("\n"):
+        used = [v for v in re.findall(r"(?<!atomicLoad\()&\((\w+)\)", line) if v in glob]
+        if used:
+            pre, post_ = [], []
+            for v in dict.fromkeys(used):
+                pre.append(f"var webArg{n} : {glob[v]} = {v};")
+                line = line.replace(f"&({v})", f"&(webArg{n})")
+                post_.append(f"{v} = webArg{n};")
+                n += 1
+            if not line.rstrip().endswith(";") or line.lstrip().startswith("return"):
+                raise ValueError(f"a global as an argument, in a line this cannot take apart: {line.strip()[:80]}")
+            line = " ".join(pre + [line.strip()] + post_)
+        out.append(line)
+    return "\n".join(out)
 
 
 def fix_locations(t, stage, source):
@@ -405,9 +436,11 @@ def negations(t):
 
 
 # Storage formats, GLSL to WGSL. Core WebGPU cannot store to rg16float: those images are kept as rgba16float
-# (web/vkwgpu/resources.cpp, vmaCreateImage).
+# (web/vkwgpu/resources.cpp, vmaCreateImage). rgba16 (unorm) is held as rgba16float too (formatInfo). r8unorm needs the device
+# feature texture-formats-tier1; without it formatInfo says the format takes no storage, and the app does without the pass.
 STORED = {"rgba8": "rgba8unorm", "rgba16f": "rgba16float", "rgba32f": "rgba32float", "r32f": "r32float", "rg32f": "rg32float",
-          "r32ui": "r32uint", "rg32ui": "rg32uint", "rgba32ui": "rgba32uint", "rg16f": "rgba16float"}
+          "r32ui": "r32uint", "rg32ui": "rg32uint", "rgba32ui": "rgba32uint", "rg16f": "rgba16float",
+          "r8": "r8unorm", "rgba16": "rgba16float"}
 
 
 def fix_formats(t, name, source):
@@ -532,7 +565,7 @@ def post(t, stage, points, name="", source=""):
         t = fix_locations(t, stage, source)
     if stage == "fragment":
         t = level_zero(t)
-    t = fix_atomics(t)
+    t = private_arguments(fix_atomics(t))
     # Slang puts a combined sampler's texture at N and its sampler at N + 1: move the sampler out of the way
     tex = {(g, v): int(b) for b, g, v in re.findall(r"@binding\((\d+)\) @group\((\d+)\) var (\w+)_texture_\d+ :", t)}
     t = re.sub(r"@binding\((\d+)\) @group\((\d+)\) var ((\w+)_sampler_\d+ : sampler)",
@@ -621,6 +654,8 @@ def post(t, stage, points, name="", source=""):
             plain = len(re.findall(r"\btexture(?:Load|Dimensions|NumLayers|NumLevels)\(\(*" + var + r"\b", t))
             kind = f"texture {m.group(1)} {m.group(2) or 'depth'} {'load' if uses == plain else 'filter'}"
         recs.append(f"//!b {g} {b} {kind} {var}" + " ".join([""] + shared.get(var, [])))
+    if name in DISPATCH_BASE:
+        recs.append("//!base")
     if "webDomePad" in t:
         recs.append(f"//!b 0 4 join 3 {DOME_AT}")
     head = f"//!name {name}\n" + "".join(r + "\n" for r in sorted(recs))

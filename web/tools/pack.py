@@ -20,7 +20,7 @@ from concurrent.futures import ProcessPoolExecutor
 
 PART = 20 << 20
 HERE = os.path.dirname(os.path.abspath(__file__))
-LOCAL_ONLY = ("test_noise/",)
+LOCAL_ONLY = ("test_noise/", "test_files/")
 # The maps are there as BC (the app's own), as ASTC one level smaller (phone.astc/: web/tools/phone_maps.py, with its encoder
 # installed) and as small pictures (phone/*.jpg, 4 MB) for a device with neither. Left out where all three are: the full
 # pictures (31 MB), and the phone's BC files (17 MB): a phone without ASTC takes the app's own.
@@ -69,6 +69,11 @@ def main():
     if "model_bake_cache.bin" not in sources:
         print("pack: STOPPED: the build has no baked satellite models: every first start would spend 16 s making them. Copy model_bake_cache.bin from\n"
               "      beside a desktop build's exe (it is written at that build's first start) into", build, "\n      then web/tools/build.py --only files. --test packs without it.")
+        if "--test" not in sys.argv:
+            return 1
+    if "assets/storms/storms.slib" not in sources:
+        print("pack: STOPPED: the build has no recorded storms: the storms' older, simpler shapes would draw. Put storms.slib (made by tools/storm_bake, not in git)\n"
+              "      into assets/storms, then web/tools/build.py --only files. --test packs without it.")
         if "--test" not in sys.argv:
             return 1
     if not os.path.exists(os.path.join(HERE, "..", "fonts", "ui.ttf")):

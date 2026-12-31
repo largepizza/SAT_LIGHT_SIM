@@ -23,6 +23,7 @@
 #include <fstream>
 #include <mutex>
 #include <nlohmann/json.hpp>
+#include <sstream>
 #include <thread>
 #include <tuple>
 #include <unordered_map>
@@ -33,11 +34,19 @@ namespace
 {
 constexpr double kRe = 6371000.0;   // (= common.glsl's R_EARTH as the storm code uses it)
 // The atlas: 5 x 5 x 2 cells; a cell holds one full frame, 8 half ones or 64 quarter ones.
-constexpr uint32_t kCellsX = 5, kCellsY = 5, kCellsZ = 2, kCells = kCellsX * kCellsY * kCellsZ;
+#ifdef __EMSCRIPTEN__
+constexpr uint32_t kCellsX = 5, kCellsY = 5, kCellsZ = 1, kCells = kCellsX * kCellsY * kCellsZ;   // (no full frames there: web/README.md "Recorded storms")
+#else
+constexpr uint32_t kCellsX = 5, kCellsY = 5, kCellsZ = 2, kCells = kCellsX * kCellsY * kCellsZ;   // = cv2_stormvol.glsl kCv2VolSlots
+#endif
 constexpr uint32_t kNX = 192, kNZ = 96, kVX = 48, kVZ = 52;   // = bake.py NX, NZ, NQ, MZ
 constexpr uint32_t kL1Cells = 16;                             // 128 half frames
 constexpr double kNoiseLife = 120.0;                          // s, = kCv2VolT (cv2_stormvol.glsl)
+#ifdef __EMSCRIPTEN__
+constexpr VkDeviceSize kStageBytes = 5ull << 20;              // (a full frame fits, should a library have them)
+#else
 constexpr VkDeviceSize kStageBytes = 12ull << 20;             // copied a frame at most (three full frames)
+#endif
 
 uint32_t mBytes(int l) { return (kNX >> l) * (kNX >> l) * (kNZ >> l); }
 uint32_t vBytes(int l) { return (kVX >> l) * (kVX >> l) * (kVZ >> l) * 4; }
@@ -125,6 +134,7 @@ struct SatelliteSim::StormVol
     std::vector<Slot> slots[2];
     std::vector<int32_t> at[3];           // frame -> its slot at a level, -1 not there (level 2: itself, once it has come)
     uint32_t restCells = 0;               // the cells the quarter frames take, at the front
+    int finest = 0;                       // the finest level the library holds (1 in the browser, whose copy leaves the full frames out)
     uint64_t tick = 1;
     uint32_t quarters = 0;                // of them there now
 
@@ -150,7 +160,18 @@ struct SatelliteSim::StormVol
 
     void work()
     {
+#ifdef __EMSCRIPTEN__
+        // Whole and once: it is fetched when it is opened, and each read of an open file would be a call to the page's thread.
+        std::istringstream f([&] {
+            std::ifstream g(path, std::ios::binary | std::ios::ate);
+            std::string s(g.good() ? (size_t)g.tellg() : 0u, '\0');
+            g.seekg(0);
+            g.read(s.data(), (std::streamsize)s.size());
+            return s;
+        }(), std::ios::binary);
+#else
         std::ifstream f(path, std::ios::binary);
+#endif
         std::vector<char> raw;
         std::vector<uint8_t> pl;
         for (;;)
@@ -281,11 +302,8 @@ void SatelliteSim::createStormVol(VulkanContext &ctx)
     stormVol_ = std::make_shared<StormVol>();
     StormVol &V = *stormVol_;
     const VkDevice dev = ctx.device;
-    // The library. Without it (or on a phone, in the browser) the atlases are one texel and the old model draws.
+    // The library. Without it (or on a phone) the atlases are one texel and the old model draws.
     std::string why;
-#ifdef __EMSCRIPTEN__
-    why = "browser";
-#else
     V.path = "assets/storms/storms.slib";
     if (const char *e = std::getenv("SATLIGHTSIM_STORM_LIBRARY")) V.path = e;
     if (phone::active()) why = "phone";
@@ -294,7 +312,12 @@ void SatelliteSim::createStormVol(VulkanContext &ctx)
     if (why.empty() && pr.limits.maxImageDimension3D < kNX * kCellsX) why = "3D textures too small on this device";
     if (why.empty())
     {
+#ifdef __EMSCRIPTEN__
+        // Its list of storms is a file of its own (web/tools/storm_library.py): the volumes (19 MB) are fetched when a storm is to be drawn.
+        std::ifstream f(V.path + ".head", std::ios::binary);
+#else
         std::ifstream f(V.path, std::ios::binary);
+#endif
         char mg[4] = {};
         uint32_t ver = 0, n = 0;
         f.read(mg, 4); f.read((char *)&ver, 4); f.read((char *)&n, 4);
@@ -360,10 +383,10 @@ void SatelliteSim::createStormVol(VulkanContext &ctx)
             for (const auto &R : V.recs)
                 for (const auto &F : R.fr) V.frames.push_back(&F);
             V.restCells = ((uint32_t)V.frames.size() + 63u) / 64u;
-            if (why.empty() && (V.frames.empty() || V.restCells + kL1Cells + 6u > kCells)) why = V.path + ": no storms, or too many frames";
+            V.finest = !V.frames.empty() && V.frames[0]->len[0] == 0u ? 1 : 0;
+            if (why.empty() && (V.frames.empty() || V.restCells + kL1Cells + (V.finest == 0 ? 6u : 0u) > kCells)) why = V.path + ": no storms, or too many frames";
         }
     }
-#endif
     const bool on = why.empty();
     auto make = [&](uint32_t w, uint32_t h, uint32_t d, VkFormat fmt, VkImage &img, VmaAllocation &mem, VkImageView &view) {
         VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -431,7 +454,9 @@ void SatelliteSim::createStormVol(VulkanContext &ctx)
     for (int l = 0; l < 3; ++l) { V.at[l].assign(V.frames.size(), -1); V.asked[l].assign(V.frames.size(), 0); }
     for (uint32_t i = 0; i < V.frames.size(); ++i) { V.todo.push_back({i, 2}); V.asked[2][i] = 1; }
     V.live = true;
+#ifndef __EMSCRIPTEN__   // (there with the first frame that has clouds: Planetarium does not fetch the volumes)
     V.th = std::thread([&V] { V.work(); });
+#endif
     uint64_t bytes = 0;
     for (const auto *F : V.frames) for (uint32_t n : F->len) bytes += n;
     char line[256];
@@ -482,6 +507,10 @@ void SatelliteSim::stormVolStream(VulkanContext &ctx, VkCommandBuffer cmd, bool 
     if (!stormVolReady()) return;
     FPROF_SCOPE("stormVolStream");
     StormVol &V = *stormVol_;
+#ifdef __EMSCRIPTEN__
+    if (!stormRecsOn()) return;     // (nor do the congestus storms alone)
+    if (!V.th.joinable()) V.th = std::thread([&V] { V.work(); });
+#endif
     ++V.tick;
     // The list of last frame's cells (stormVolCells): first the quarter frames still to come, then what is wanted.
     {
@@ -797,7 +826,7 @@ void SatelliteSim::stormVolCells()
             const double dist = std::max(glm::length(d * (kRe + 6000.0) - eye) - (double)A.half * T.across, 2000.0);
             const double vox = 2.0 * A.half * T.across / kNX;
             const double px = vox / (dist * pix);   // pixels a full-level voxel covers
-            const int lv = px > 0.6 ? 0 : px > 0.3 ? 1 : 2;
+            const int lv = std::max(px > 0.6 ? 0 : px > 0.3 ? 1 : 2, V.finest);
             if (px > 0.12)
                 for (int l = 1; l >= lv; --l)
                 {

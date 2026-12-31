@@ -51,6 +51,7 @@ def main():
         subprocess.run([sys.executable, os.path.join(WEB, "tools", "build_shaders.py"), "--out", os.path.join(build, "shaders")], check=True)
     if a.only in (None, "files", "shaders"):
         subprocess.run([sys.executable, os.path.join(WEB, "tools", "phone_maps.py"), build], check=True)
+        subprocess.run([sys.executable, os.path.join(WEB, "tools", "storm_library.py"), build], check=True)
         subprocess.run([sys.executable, os.path.join(WEB, "tools", "files.py"), build], check=True)
     return 0
 

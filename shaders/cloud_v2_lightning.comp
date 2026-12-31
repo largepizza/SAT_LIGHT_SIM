@@ -105,7 +105,7 @@ shared float sStvOt[256];   // (knots along the ray: a thread's share of the str
 // Render rework Phase 5A: 24 x 64 = 1536 slices (same 24,576 globe regions, 1.0 s full-globe sweep instead of 0.26 s),
 // cutting rain-zone compute 4x across all tiers.
 const uint kCv2RzG = 24u, kCv2RzF = 64u, kCv2RzWg0 = 5u + 13u * kCv2StvG + 4u;
-// After a hop 32 x kCv2StvG more, past the zones': level 2 of the volume (not in the browser, where each job has its own numbers).
+// After a hop 32 x kCv2StvG more, past the zones': level 2 of the volume.
 const uint kCv2StvHop0 = kCv2RzWg0 + kCv2RzG;
 shared uint sZoneReg[16];
 
@@ -237,6 +237,9 @@ void main()
 {
     uint li = gl_LocalInvocationIndex;
     uint wgI = gl_WorkGroupID.x + kLtWg0;
+#if CV2_LT_PART == 2
+    if (wgI >= 5u + 13u * kCv2StvG) wgI += kCv2StvHop0 - (5u + 13u * kCv2StvG);   // (the hop's follow its own at once)
+#endif
 #if CV2_LT(4)
     // The heavy rain's LIGHTNING ZONES (2026-11-23, wave c32; the last kCv2RzG workgroups): c31's source drew its candidates
     // over all the map's rain and probed each one's column, and nearly all failed (the map's rain is mostly a ~1-km deck):

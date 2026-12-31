@@ -2976,7 +2976,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                 float fill = volOn ? std::clamp((float)cv2StvFrames[lv] / (lv == 0 ? 16.0f : 32.0f), 0.0f, 1.0f) : 0.0f;
                 // After a HOP or a start (levels 0 and 2 begin on one frame) at a low Sun level 2 is baked whole over two frames
                 // (stvV.z's integer part 3, 2; lightning workgroups past the zones') and counts at once: it stands in for the finer ones.
-                if (lv == 2 && along && kCv2LtParts == 1 && cv2StvFrames[0] == 1 && cv2StvFrames[2] == 1 && cv2StvSinceHop > 8)
+                if (lv == 2 && along && cv2StvFrames[0] == 1 && cv2StvFrames[2] == 1 && cv2StvSinceHop > 8)
                 {
                     cv2StvHop = 2;
                     cv2StvSinceHop = 0;
@@ -4978,7 +4978,8 @@ void SatelliteSim::recordCloudsV2(VkCommandBuffer cmd, VulkanContext &ctx, const
             {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cv2LightningPipelines[(i + 1) % kCv2LtParts]);
                 // (+ after a hop level 2 of the volume, half of it a frame: cv2StvHop)
-                vkCmdDispatch(cmd, kCv2LtParts == 1 ? kWgs[0] + kWgs[1] + kWgs[2] + kWgs[3] + kWgs[4] + (cv2StvHop > 0 ? 32 * kCv2StvG : 0) : kWgs[i], 1, 1);
+                const uint32_t hopWgs = cv2StvHop > 0 ? 32 * kCv2StvG : 0;
+                vkCmdDispatch(cmd, kCv2LtParts == 1 ? kWgs[0] + kWgs[1] + kWgs[2] + kWgs[3] + kWgs[4] + hopWgs : kWgs[i] + (i == 1 ? hopWgs : 0), 1, 1);
             }
             // The rain particles (main pass, vertex stage) read the rain map and the light at the eye it just wrote.
             if (!beside)

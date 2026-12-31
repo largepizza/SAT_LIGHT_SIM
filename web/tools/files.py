@@ -23,6 +23,7 @@ T = "assets/textures/"
 UNUSED = {T + "terrain_materials.rgba8": T + "terrain_materials.bc7", T + "earth_elevation.png": T + "earth_elevation_1.r8",
           T + "8k_earth_specular_map.png": T + "earth_water_sdf.r8", T + "8k_earth_specular_map.r8": T + "earth_water_sdf.r8",
           T + "city_day_detail.png": T + "city_day_detail.bc7", T + "city_night_detail.png": T + "city_night_detail.bc7"}
+STORMS = "assets/storms/storms.slib"
 
 
 def main():
@@ -63,9 +64,12 @@ def main():
         with open(p, "rb") as f, open(head, "wb") as g:
             g.write(f.read(64))
         src[k + ".head"] = head
-    noise = os.path.join(build, "test_noise")      # web/tools/bake_noise.py: for tests on the software adapter
-    for f in sorted(os.listdir(noise)) if os.path.isdir(noise) else []:
-        src["test_noise/" + f] = os.path.join(noise, f)
+    # For tests, never packed: test_noise (web/tools/bake_noise.py, the software adapter) and test_files, whatever a harness script
+    # reads (a report's folder with its report.json: `report load "test_files/issue_..." shot=1`).
+    for folder in ("test_noise", "test_files"):
+        for d, _, fs in os.walk(os.path.join(build, folder)):
+            for f in sorted(fs):
+                src[os.path.relpath(os.path.join(d, f), build).replace("\\", "/")] = os.path.join(d, f)
     for k in [k for k in src if k.startswith("music_analysis/")]:      # made for another version of the track: leave it out
         track = src.get("assets/sound/music/" + os.path.basename(k).replace(".analysis.json", ".mp3"))
         with open(src[k]) as f:
@@ -84,6 +88,11 @@ def main():
             for f in fs:
                 if not f.endswith(".part"):
                     src[folder + "/" + os.path.relpath(os.path.join(d, f), base).replace("\\", "/")] = os.path.join(d, f)
+    # The recorded storms, without their finest level (web/tools/storm_library.py), and their list by itself.
+    src.pop(STORMS, None)
+    small = os.path.join(build, "storms", "storms.slib")
+    if os.path.exists(small):
+        src[STORMS], src[STORMS + ".head"] = small, small + ".head"
     sizes = {k: os.path.getsize(v) for k, v in sorted(src.items())}
     with open(os.path.join(build, "files.json"), "w", newline="\n") as f:
         json.dump(sizes, f, separators=(",", ":"))

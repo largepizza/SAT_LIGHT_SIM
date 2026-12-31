@@ -44,7 +44,7 @@ struct Module    // shared by the VkShaderModule and the pipelines made from it
     std::vector<Binding> bindings;
     std::vector<uint32_t> outputs;
     std::vector<std::pair<uint32_t, bool>> overrides;   // @id numbers present in the text
-    bool points = false, usesPush = false, usesDraw = false;
+    bool points = false, usesPush = false, usesDraw = false, usesBase = false;
     bool keep = false;                                  // its text is not the file's (takeReloads): never dropped
     std::atomic<bool> open{false};                      // the app still has the VkShaderModule: more pipelines may come from it
     WGPUShaderModule mod = nullptr, flat = nullptr;

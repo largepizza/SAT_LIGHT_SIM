@@ -97,7 +97,13 @@ def check(name):
         if m is None and len(want) >= 1 and not any(p in want for p in lv):      # Slang drops a block whose only member is an array
             first = os.path.commonprefix([p for p in want]).split('.')[1] if want else ''
             lv = {('.' + first + p): v for p, v in lv.items()}
+        if want and all(re.search(r'\._m\d+$', p) for p in want):
+            by = {v[0]: v for v in lv.values()}       # a stripped shader, without the members it does not use: by offset
+            lv, want = {k: by.get(v[0], (-1, 'nothing', ())) for k, v in want.items()}, want
         for p, (o, ty, st) in lv.items():
+            v = re.match(r'(vec([24]))<(\w+)>$', want[p][1]) if p in want else None
+            if v and (ty, tuple(st[-1:])) == (v[3], (4,)): ty, st = want[p][1], st[:-1]      # a vector of atomics is an array of them
+            if p not in want and p + '_' in want: p += '_'      # (spirv-cross renames GLSL's keywords)
             if p not in want:
                 if not p.startswith('.web') and '_pad' not in p: bad.append(f'{gr}.{bi} {ref[0]}{p}: no such member on the desktop')
                 continue

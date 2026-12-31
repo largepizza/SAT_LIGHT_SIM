@@ -698,10 +698,13 @@ struct Encoder
         return G.group;
     }
     // draw block: the viewport (points are sized in pixels) and the draw's or dispatch's own numbers
-    uint32_t drawSlot(const Module *m, uint32_t x, uint32_t y, uint32_t z)
+    // (a dispatch has no viewport: its first workgroup stands there, vkCmdDispatchBase)
+    uint32_t drawSlot(const Module *m, uint32_t x, uint32_t y, uint32_t z, const int32_t *base = nullptr)
     {
         if (!m || !m->usesDraw) return 0;
         struct { float v[4]; uint32_t d[4]; } u = {{vp.x, vp.y, vp.width, vp.height}, {x, y, z, 0}};
+        if (m->usesBase)
+            for (int k = 0; k < 4; ++k) u.v[k] = base && k < 3 ? (float)base[k] : 0.0f;
         return pushSlot(&u, sizeof u);
     }
 
@@ -746,7 +749,7 @@ struct Encoder
         }
         return false;
     }
-    bool beginDispatch(uint32_t x, uint32_t y, uint32_t z, VkBuffer ind, uint64_t indOff)
+    bool beginDispatch(uint32_t x, uint32_t y, uint32_t z, VkBuffer ind, uint64_t indOff, const int32_t *base = nullptr)
     {
         VkPipeline p = pipe[1];
         if (p && (softBake(p) || (!g_skip.empty() && skipped(p)))) return false;
@@ -755,7 +758,9 @@ struct Encoder
         for (uint32_t g = 0; g < std::min(p->layout->groupCount, 3u); ++g)
             if (!(gs[g] = group(1, g, p->layout->groups[g]))) return false;
         if (pushDirty && p->layout->push) pushOff = pushSlot(push, 128), pushDirty = false;
-        uint32_t d = drawSlot(p->cs.get(), x, y, z);
+        uint32_t d = drawSlot(p->cs.get(), x, y, z, base);
+        if (base && (base[0] || base[1] || base[2]) && !p->cs->usesBase)
+            logf(2, "%s is dispatched from a workgroup other than 0: name it in DISPATCH_BASE (build_shaders.py)", p->cs->name.c_str());
         if (ind && p->cs->usesDraw)
         {
             endCompute();
@@ -1257,7 +1262,7 @@ struct Encoder
                 break;
             case Op::Dispatch:
                 if (apart) flush();
-                if (d.i[0] && d.i[1] && d.i[2] && beginDispatch((uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2], nullptr, 0))
+                if (d.i[0] && d.i[1] && d.i[2] && beginDispatch((uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2], nullptr, 0, d.i + 3))
                 {
                     put(S_Dispatch, (uint32_t)d.i[0], (uint32_t)d.i[1], (uint32_t)d.i[2]);
                     wroteCounts();
@@ -1613,6 +1618,12 @@ void vkCmdDraw(VkCommandBuffer c, uint32_t v, uint32_t i, uint32_t fv, uint32_t 
 void vkCmdDrawIndexed(VkCommandBuffer c, uint32_t n, uint32_t i, uint32_t f, int32_t vo, uint32_t fi) { Cmd &d = c->add(Op::DrawIndexed); d.i[0] = (int)n, d.i[1] = (int)i, d.i[2] = (int)f, d.i[3] = vo, d.i[4] = (int)fi; ++c->draws; }
 void vkCmdDrawIndirect(VkCommandBuffer c, VkBuffer b, VkDeviceSize o, uint32_t n, uint32_t stride) { Cmd &d = c->add(Op::DrawIndirect); d.a = b, d.u[0] = o, d.n = n, d.i[0] = (int)stride; ++c->draws, c->points += n; }
 void vkCmdDispatch(VkCommandBuffer c, uint32_t x, uint32_t y, uint32_t z) { Cmd &d = c->add(Op::Dispatch); d.i[0] = (int)x, d.i[1] = (int)y, d.i[2] = (int)z; ++c->draws; }
+void vkCmdDispatchBase(VkCommandBuffer c, uint32_t bx, uint32_t by, uint32_t bz, uint32_t x, uint32_t y, uint32_t z)
+{
+    vkCmdDispatch(c, x, y, z);
+    int32_t *i = c->cmds.back().i;
+    i[3] = (int)bx, i[4] = (int)by, i[5] = (int)bz;
+}
 // Not Vulkan's: the direct dispatches between vkwApart(c, 1) and (c, 0) get a submit each (SatelliteSim::phonePieces)
 extern "C" void vkwApart(VkCommandBuffer c, int on) { c->add(Op::Apart).n = on != 0; }
 // What was recorded so far is one submit, what comes next another; inside a render pass too (its targets are kept over it)

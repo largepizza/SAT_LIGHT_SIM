@@ -114,6 +114,8 @@ FormatInfo formatInfo(VkFormat f)
     case VK_FORMAT_R16_SFLOAT: return mk(WGPUTextureFormat_R16Float, 2, true, caps.tier1);
     case VK_FORMAT_R16G16_SFLOAT: return mk(WGPUTextureFormat_RG16Float, 4, true, caps.tier1);
     case VK_FORMAT_R16G16B16A16_SFLOAT: return mk(WGPUTextureFormat_RGBA16Float, 8, true, true);
+    // (kept as half floats: 1/2048 at a value of 1. Only images that shaders write have it: no 16-bit whole numbers are ever sent.)
+    case VK_FORMAT_R16G16B16A16_UNORM: return mk(WGPUTextureFormat_RGBA16Float, 8, true, true);
     case VK_FORMAT_R32_SFLOAT: return mk(WGPUTextureFormat_R32Float, 4, true, true, caps.float32Filterable);
     case VK_FORMAT_R32G32_SFLOAT: return mk(WGPUTextureFormat_RG32Float, 8, true, true, caps.float32Filterable);
     case VK_FORMAT_R32G32B32A32_SFLOAT: return mk(WGPUTextureFormat_RGBA32Float, 16, true, true, caps.float32Filterable);
@@ -421,6 +423,7 @@ static std::shared_ptr<Module> parseModule(const char *text, size_t n)
         if (w.empty()) continue;
         if (w[0] == "name" && w.size() > 1) m->name = w[1];
         else if (w[0] == "points") m->points = true;
+        else if (w[0] == "base") m->usesBase = true;
         else if (w[0] == "out") for (size_t k = 1; k < w.size(); ++k) m->outputs.push_back((uint32_t)atoi(w[k].c_str()));
         else if (w[0] == "b" && w.size() > 3)
         {
