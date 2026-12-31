@@ -141,7 +141,7 @@ float cv2StormUnpack(float x, out float cgQ)
 #endif
 // The sky light under a deep cloud, of the open sky's (the deck under a storm).
 #ifndef CV2_DECK_SIDE
-#define CV2_DECK_SIDE 0.45
+#define CV2_DECK_SIDE 0.85
 #endif
 #ifndef CV2_DECK_GREY
 #define CV2_DECK_GREY 0.85
@@ -771,7 +771,7 @@ float cv2SkyThru(float tau)
 }
 // What is lit behind a thin cloud reaches the eye scattered as well as straight: g / e^-tau, let go past kSkyThruFr (few of
 // the samples behind thicker cloud are kept, and each would stand for too much).
-const float kSkyThruFr = 3.0;
+const float kSkyThruFr = 6.0;
 float cv2SkyBoost(float tau) { float x = tau / kSkyThruFr; return 1.0 + (cv2SkyThru(tau) * exp(tau) - 1.0) * exp(-x * x); }
 // The most of a hemisphere's light an ambient sample gives (upper, lower): the user's sky gain (x ~2.7) stands for the light
 // deep in a cloud, which 1 / (1 + 0.11 tau) undercounts; at a cloud's face it gave more light than arrives. A smooth
@@ -830,6 +830,8 @@ float cv2SkyCap(float v, float cap)
 // extinction (storms are in it), and past its reach (its levels with light sums, 25 km) through the coarse field. (Turning the direction
 // the sky is read in toward the face's open side, as path-traced cumulus asks, was tried on top: four reads more, not seen in the views.)
 const int kSkyDepthN = 5;
+const int   kSkyFarN = 4;          // the farther look, 7.75 .. 72 km (main, below)
+const float kSkyFarM = 6000.0;
 // The mean light extinction about a point from the clipmap: one of the 27 cells round it, picked by chance (u) with its
 // quadratic B-spline weight (two uniform numbers an axis: the trilinear weights, one an axis, kept a crease along every cell
 // wall), so the history averages to the smooth interpolation at one read; u.x also dithers the levels' borders
@@ -1880,6 +1882,11 @@ void main()
                     uint si4 = cur * 4u + (poolOut ? (iceS ? 2u : 3u) : nS & 3u);
                     uint lit = litS ? cv2LitAlloc(si4, eRay, deepS || (rainS && cv2.stvH.z > 0.5)) : kCv2None;
                     lFull = lFull || (lit != kCv2None && !faintS && !rainS && !deepS);
+                    // (A hurricane's towers at a low Sun: its sheet stands between them and the Sun for a hundred kilometres and more, past the
+                    // ~25 km cv2StormDiffuse knows and deeper than the Sun volume can tell. Through a thin place of the sheet each
+                    // tower's top shone as a golden scrap: issue_20261230_143204. Whole from 20 deg on, where 25 km reach the sheet. The Sun at the eye: at the sample it cost 210 registers.)
+                    if (gCv2StormShare > 0.0 && gCv2HurrMass > 0.0)
+                        gCv2StormShare *= 1.0 - min(1.5 * gCv2HurrMass, 1.0) * (1.0 - smoothstep(0.1, 0.35, sunDir.z));
                     cv2SmpWrite(rOSmp + si4 * kCv2SmpW, f, t, T / tE, w, covB, hV, tS, lit, deepS, cv2StormPack());
                     if (!poolOut) ++nS;
                 }
@@ -1991,6 +1998,16 @@ void main()
                     float m;
                     if (!cv2CdcMeanPick(q, R_EARTH + eyeH, u, m)) m = cv2Field(cv2Pos(q, eyeH, enuToEcef), -1.0, 0.5 * ds).sigma;
                     od += m * ds; s0 += ds; ds *= 2.0;
+                }
+                // Farther on, to 72 km: the map's cloud over the ray's height (kSkyFarN reads, its depth over a stretch as over kSkyFarM of
+                // height). A storm 10-50 km behind this cloud is what lies behind it, not the sky: with the clear sky's glow the body stood
+                // pale before the storm, and its thin edge, where the march itself reaches the storm, as a dark outline round it
+                // (2026-12-31, issues 20261230_140141 shot 3, 20261229_194728). Smooth: single random reads of the field there missed half of it.
+                ds = 7000.0;
+                [[dont_unroll]] for (int i = 0; i < kSkyFarN && od < 30.0; ++i) {
+                    vec3  q  = dir * (s0 + ds * fract(jitter + (cv2.misc2.z > 0.5 ? cv2.frame.x : visit) * 0.5698403 + float(i) * 0.6180340));
+                    float tu = cv2VtUpH(cv2VtUpCell(enuToEcef * vec3(q.xy, q.z + R_EARTH + eyeH)), length(eye + q) - R_EARTH);
+                    od += (1.0 / max(tu, 1e-3) - 1.0) * (1.0 / 0.11) * ds * (1.0 / kSkyFarM); s0 += ds; ds *= 1.6;
                 }
                 tauE += od;
             } else if (T < 0.0101) {

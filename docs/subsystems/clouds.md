@@ -2254,6 +2254,11 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   Error of g against the traced depth (mean / rms): shot 4 +0.111 / 0.177 -> -0.004 / 0.066, shot 1 +0.190 / 0.250 -> -0.005 / 0.083,
   facing the sunset +0.155 / 0.245 -> -0.027 / 0.120. What stays along an edge against blue sky is a line one to a few pixels wide
   at tau 1-15: the sky behind, really passed on; it is gone by tau 25-35.
+  **And on to 72 km (2026-12-31, issue_20261230_140141 shot 3, issue_20261229_194728; `kSkyFarN`, `kSkyFarM`).** A cloud before a storm 10-50 km behind it took the
+  clear sky's glow through its body (the look ended at 7.75 km), while on its thin edge the march itself reached the dark storm: a dark outline round a pale
+  cloud. Four more stretches (7 km x 1.6^i) read the coarse map's transmission over the ray's height, its depth over a stretch as over 6 km of height.
+  `kSkyThruFr` 6. The dip along the edge (140141/3): 23.2 -> 4.1 levels. Single random reads of the field in place of the map missed half the storm;
+  letting the look count for more (m3) drew thin bright lines round far decks.
   *The read's three random numbers must be independent.* Until the same evening they were one jitter plus constants. One of them also
   places the read along the ray, so it moved in step with the cell picks: where a step crosses about one 100 m cell the dither cancelled,
   every visit read the same cell, and the light passed on jumped at the cell walls (straight, soft-edged panels inside the body of shot 1,
@@ -2286,17 +2291,18 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   all smooth across the edge but the optical depth. Ordinary decks keep the rule (194728, 195144, 190258: slightly redder rims without it,
   nearer the exact march; a follow-up). By moonlight without the night volume a shield's underside has only its 2-km light march.
 - **Low deck and rain under a storm (2026-12-30; the "Cloud ABOVE the sample" block of cloud_v2_march.comp).** Two rules of the deck-above term:
-  - `CV2_DECK_SIDE` 0.45 (issue_20261230_135023): under cloud deeper than tau 10-40 the sky light has a floor, 0.45 of the open sky's, `CV2_DECK_GREY` 0.85 of
+  - `CV2_DECK_SIDE` 0.85 (issue_20261230_135023): under cloud deeper than tau 10-40 the sky light has a floor, 0.85 of the open sky's, `CV2_DECK_GREY` 0.85 of
     the way to grey: the light of the storm's own base, which looks out to the side. Without it the deck lay navy under a pale base. Not for
     rain nor for the storm's cloud. More than 0.3 without the grey draws bright blue veins along thin edges; with it none.
-    From one paused moment the base is 3.1 x as bright as the deck in shot 1 (0.3 / 0.6: 4.1) and 2.8 x in shot 2 (2.9): the deck is still dark.
+    From one paused moment the storm's base is x times as bright as the deck, shots 1 / 2: 2.97 / 3.05 at 0.45, 1.73 / 2.35 at 0.75, 1.32 / 1.97 at 1.0.
   - Rain reads the cloud above it at its OWN height, not at `f.topH` (issue_20261229_191228): rain's topH is its column's, which steps where the
     recording's columns end, and the map's transmission with it: straight-edged pale wedges in the rain. cloud_refl.comp and
     cloud_v2_searefl.comp still read at `max(topH, h)`.
-  - **Open: rectangles on a sheet at a grazing Sun (issue_20261230_143204).** They are the Sun volume's level windows and cells: rows are 125 / 250 / 500 m
-    apart, and the coarser levels let more Sun through a grazing sheet than level 0. Tried: moving the coarser read by 0.1 / 0.25 (no change), and
-    reading coarser rows lower by half the extra row height (nearer the exact march, blocks still there). It needs finer rows in the outer levels.
-    So neither a lateral offset between the levels nor a constant height offset per level is the cause; do not try them again.
+  - **A straight edge across a sheet at a grazing Sun (2026-12-31, issue_20261230_143204; `cv2StvLevelT`).** The Sun volume's levels disagree at a grazing Sun:
+    their rows are 125 / 250 / 500 m apart, and a coarser level lets more Sun through the sheet. With the light under ~2-4.5 deg each level hands over to
+    the next across most of its window (cells 20 to 56 of 64, knots 6 to 22), not over its last eighth (48 to 56, 18 to 22), where the difference was a
+    straight dark edge. Not at a higher Sun: at 14 deg (140141 shot 3) a cloud in a storm's shadow turned white on one side.
+    Single cells still show faintly at a Sun of 1.2 deg. Without effect: moving the coarser read by 0.1 / 0.25, a constant height offset per level.
 - **The light on a storm's shaded flank (2026-12-29, c05 part B; cloud_v2_march.comp `cv2FaceOpen`, `faceOut`, `CV2_FACE_SKY`;
   setting `clouds_v2.storm_flank_folds` 0 / 1, default 0, slot 636).** The ambient lets the sky reach a sample down through the
   cloud over it alone (`ambVis`), up to 10 km of it in a storm, and the bounce dies with height squared: a trunk was as dark and
@@ -3645,6 +3651,13 @@ only as the stand-in when the volumetric march is knocked out (see HIGH LAYER be
   interleaved reps, `shaders reload bolt=`: the main-pass overlays bucket 0.59 -> 0.67 ms, GPU total 29.39 -> 29.61
   (+-0.7). Limits: a ground pixel farther than 1.1 x the ground its texels hit (a far slope just under a near
   ridge) still takes the sky's light; the cloud in front of the ground within a texel of a ridge loses its light.
+- **A flash on the clouds in front of the storm (2026-12-31, issue_20261229_210055; lightning.frag `boltPlaces`).** The composite holds one distance a
+  pixel, the opacity-weighted mean. On a front cloud's soft edge that is a point in the clear air before the storm, outside every shadow: lit as such it drew a
+  bright line round each front cloud. The flash's light is worked out at the nearest and the farthest distance about 7 cloud texels round the pixel (four gathers) and
+  mixed by the share that gives the pixel's mean, so it is never brighter than both clouds. Where 0.55-0.8 of the ring stands at the
+  pixel's own distance that place counts. Tried and worse: the march's opacity profile (one ray a block and frame: speckled edges), weighted means of the ring
+  (bright outlines return), snapping small shares to the pixel's own distance (hairlines), 16 + 4 reads (contours round small holes). The places without the pixel's
+  own: an offset contour. Cost +0.55 ms while a flash burns (12 single reads in a loop +0.85). Left: faint thin contours beside some edges. `fvOdMean` reads four depths for a flash.
 - **Key light**: the Sun, or at night the Moon through the same light march (`misc.y` x `moonGain`);
   sky ambient is occluded by the cloud above and by the sample's own density (detail on shaded sides).
   **The aurora's light (2026-11-25, issue_20261124_232008; rebalanced + sky/sea added 2026-12-16,

@@ -396,12 +396,16 @@ vec2 cv2StvLevelT(vec3 rl, float h, int lv)
     // The window's centre: the eye, or from above mid-shell the point under it at mid-shell (cv2.stvH.w / stvV.w, m), as
     // the cascade's: centred on the eye in orbit, the clouds below sat hundreds of km off across a low Sun.
     vec2  cc = ce - vec2(cv2.stvH.w, al ? cv2StvMid(lv) * gb.z : cv2.stvV.w) / cell;
-    float w  = (1.0 - smoothstep(48.0, 56.0, max(abs(cc.x), abs(cc.y)))) * la.w;
+    // (Handed to the coarser level over its last eighth; over most of its reach with the light within ~3 deg of the horizon: there the two levels'
+    // different shadows met in a straight edge across a hurricane's sheet, issue_20261230_143204. Not higher: the coarser level lets more Sun
+    // through, and at 14 deg a cloud in a storm's shadow turned white.)
+    float gz = 1.0 - smoothstep(0.03, 0.08, ga.x * gb.y - ga.y * gb.x);   // (the light's height: cross(ga, gb).z)
+    float w  = (1.0 - smoothstep(48.0 - 28.0 * gz, 56.0, max(abs(cc.x), abs(cc.y)))) * la.w;
     float kk = clamp((h - cv2.stvH.x) / max(cv2.stvH.y - cv2.stvH.x, 1.0) * float(kCv2StvK - 1), 0.0, float(kCv2StvK - 1) - 1e-3);
     if (al) {
         vec3  gs = cross(ga, gb);   // toward the Sun
         float sk = dot(rl, gs) / cv2StvKnotM(lv);
-        w *= 1.0 - smoothstep(18.0, 22.0, abs(sk - cv2StvMid(lv) * gs.z / cv2StvKnotM(lv)));
+        w *= 1.0 - smoothstep(18.0 - 12.0 * gz, 22.0, abs(sk - cv2StvMid(lv) * gs.z / cv2StvKnotM(lv)));
         kk = sk + cv2.stvS[lv] + 0.5;
     }
     if (w <= 0.0) return vec2(1.0, 0.0);

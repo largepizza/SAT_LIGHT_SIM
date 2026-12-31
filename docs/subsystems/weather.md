@@ -1516,8 +1516,12 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   recordings' alone). `prox` here is 1 over a whole tower foot and 0 about 1.2 km from it, so each tower raised a flat round disk of up to 500 m,
   and a Sun at 1.2 degrees drew its rim white and its shadow 24 km long. The towers' greatest height is lower there by up to 1.3 km
   (`cgLidDrop`: full to 1.1 CDO radii, gone at 1.5; none without "Storm mass"), so that lobes and tops stay under the sheet, whose underside is ~330 m under
-  the tropopause. Ragged golden scraps in the shield 29-51 km from the eye are NOT these towers: they stay the same when the map's highest
-  top goes from 13.6 to 12.3 km.
+  the tropopause.
+- **A hurricane's towers at a low Sun** (2026-12-31, issue_20261230_143204; cloud_v2_march.comp, before `cv2StormPack`): their share of the storm's own
+  sunlight (`cv2StormDiffuse`) goes by `gCv2HurrMass`, wholly below a Sun of 6 deg, not at all from 20 deg. That light knows ~25 km toward the Sun, and at 1.2 deg the sheet
+  is 200 km of cloud beyond that: through thin places of the sheet every tower's top shone as a golden scrap (types 2 and 3) or a white disc (type 1).
+  Clipping the towers at 11 or 13 km does not help: the tops seen are lower. The Sun volume's depth does not either (it ends at tau 7). What is left are small, faint
+  golden ripples of the sheet itself, there without any tower. The Sun's height is the eye's: taken at the sample the walk went from 128 to 210 registers.
 - **No anvils**: shields are kept for hurricanes only. Base: `cv2BaseShift`'s rules for the cumulonimbus type, per column.
 - `storms map level=0..5` (harness): the level's tops on 128 x 128 squares and the cells it was made from; `state` ->
   weather.volumes.map.levels: voxels with cloud, highest top, strongest input, the most shapes one tile asked for (440 fit).

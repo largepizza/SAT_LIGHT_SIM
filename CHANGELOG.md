@@ -159,6 +159,10 @@
 
 ### Fixed
 
+- **No dark outline round clouds in front of a storm** (`issue_20261230_140141`, `issue_20261229_194728`), and no bright outline round them when
+  lightning strikes behind (`issue_20261229_210055`).
+- **Hurricanes at sunrise and sunset**: no golden scraps or white discs in the shield, and no dark area with a straight edge (`issue_20261230_143204`).
+- **The low clouds under a storm are lighter** (`issue_20261230_135023`).
 - **Storm clouds lit by the Sun are no longer dark blue** (`issue_20261230_135513`), and their shaded folds differ from each other. The low clouds
   under a storm are grey-blue in place of navy (`issue_20261230_135023`).
 - **No stripes of shadow in the air over level ground** (`issue_20261230_135350`), and no pale wedges beside rain (`issue_20261229_191228`).

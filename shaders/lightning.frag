@@ -80,6 +80,36 @@ float boltCloudShade(float od, float N, float cosB, float r, float op, float tau
                : bl.phase.y * boltHG(cosS, bl.phase.x) + bl.phase.w * boltHG(cosS, bl.phase.z);
     return single * op * ph * exp(-od) + N * bl.ms.z * wD * boltDiffuse(od, ob, cosB, bl.ms.y, side);
 }
+// THE CLOUDS IN FRONT OF THE STORM (2026-12-31, issue_20261229_210055: "the bright outline around foreground clouds").
+// The composite holds ONE distance per pixel, the opacity-weighted mean along the ray. On the soft edge of a cloud with the
+// storm behind it that is a point in the clear air between the two, outside the front cloud's shadow: lit as if nothing stood
+// before it, it drew a bright line round every front cloud. The composite's own distances ~7 texels round the pixel (past
+// the soft edge on both sides) are the two clouds' places: x the nearest, y the farthest, z the far one's share, the one that
+// gives the pixel's mean D. The light is worked out at both and mixed by the share, so it runs from the one cloud's light to
+// the other's and is never brighter than both. w: how much of the ring stands at D itself (one cloud, with others about): the
+// light at D counts there. (The march's opacity profile knows both clouds on one ray, but it is one ray per block and
+// frame: its share flickered and speckled every edge; these distances went through the resolve.)
+// Four gathers, 16 texels, without a loop: +0.55 ms while a flash burns (2560x1369); 12 single reads in a loop +0.85, looked up only where
+// a flash reaches +2.4 (the shader's size counts, not the reads).
+// (x the nearest, y the farthest of four texels' distances, z how many stand at D, w how many count)
+vec4 boltPlace4(vec2 uv, vec4 a, float D, vec4 acc)
+{
+    vec4 t  = abs(a) * 1000.0;
+    vec4 ok = step(t, vec4(5.0e6)) * step(textureGather(cloudTargetB, uv, 1), vec4(0.9));
+    vec4 lo = mix(vec4(D), t, ok), nr = ok * smoothstep(vec4(0.02), vec4(0.01), abs(t - D) / D);
+    return vec4(min(acc.x, min(min(lo.x, lo.y), min(lo.z, lo.w))), max(acc.y, max(max(lo.x, lo.y), max(lo.z, lo.w))),
+                acc.z + dot(nr, vec4(1.0)), acc.w + dot(ok, vec4(1.0)));
+}
+vec4 boltPlaces(vec2 uv, float D)
+{
+    vec2 p = 1.0 / vec2(textureSize(cloudTargetA, 0)), u;
+    vec4 c = vec4(D, D, 0.0, 0.0);
+    u = uv + p * vec2( 6.5,  2.5); c = boltPlace4(u, textureGather(cloudTargetA, u, 3), D, c);
+    u = uv + p * vec2(-2.5,  6.5); c = boltPlace4(u, textureGather(cloudTargetA, u, 3), D, c);
+    u = uv + p * vec2(-6.5, -2.5); c = boltPlace4(u, textureGather(cloudTargetA, u, 3), D, c);
+    u = uv + p * vec2( 2.5, -6.5); c = boltPlace4(u, textureGather(cloudTargetA, u, 3), D, c);
+    return vec4(c.xy, clamp((D - c.x) / max(c.y - c.x, 1.0), 0.0, 1.0), smoothstep(0.55, 0.8, c.z / max(c.w, 1.0)));
+}
 // The cloud point C (ENU about the eye) seen along dir with opacity op; wD = the diffuse light's share of that opacity
 // (the march's hV, 1 - e^-(1 - f) x over the view's depth x into the cloud, summed over the opacity).
 float boltLightAt(uint slot, BoltFlash F, vec3 em, vec3 C, vec3 dir, float op, float wD)
@@ -90,7 +120,7 @@ float boltLightAt(uint slot, BoltFlash F, vec3 em, vec3 C, vec3 dir, float op, f
     // (the depths blended over the directions by a cubic B-spline, eased inside each distance step: fvAt's bilinear
     // blend of a jittered bake drew the volume's 32 x 32 directions as facets and a starburst round the emitter,
     // issue_20261122_213848)
-    float od = fvOdFine(slot, vl, r, true);
+    float od = fvOdMean(slot, vl, r);
     float N  = min(fvN(slot), bl.tune2.x);
     float cosB = -dot(v, dir) / r;
     return boltGlow(r) * bl.tune.w * boltCloudShade(od, N, cosB, r, op, -log(max(1.0 - op, 1e-3)), wD, bl.tune.z, bl.tune.y, bl.tune.x,
@@ -114,7 +144,7 @@ float engineOd(uint s, vec3 C)
     float rv = length(v);
     vec3  t1 = bl.fvT1[s].xyz, t2 = bl.fvT2[s].xyz;
     // (short by elTune.z, by half the way for a point nearer than twice that: the cloud round a light inside one counts)
-    return fvOdFine(s, vec3(dot(v, t1), dot(v, t2), dot(v, cross(t1, t2))), rv - min(bl.elTune.z, 0.5 * rv), false);
+    return fvOdFine(s, vec3(dot(v, t1), dot(v, t2), dot(v, cross(t1, t2))), rv - min(bl.elTune.z, 0.5 * rv));
 }
 // The depth of the pixel's own cloud for an engine light, FLAT over the composite's last few per cent of
 // transmittance. Those are not a depth (where the march stopped, which tile it ran in), and -ln of them is 3 .. 6.9:
@@ -478,6 +508,19 @@ void main()
         float wD   = opP - (1.0 - pow(1.0 - opP, 1.0 + aF)) / (1.0 + aF);
         vec3  Cm   = phys ? dir * (tS / opS) : vec3(0.0);
         float airM = phys ? airS / opS : 0.0;
+        // The places the light is worked out at, with their weights: the pixel's own, the nearer cloud's, the farther one's.
+        vec3  wP = vec3(1.0, 0.0, 0.0), Ca = Cm, Cb = Cm;
+        if (phys) {
+            vec4 pl = boltPlaces(uv, tS / opS);
+            if (pl.y - pl.x > 0.03 * pl.x) {
+                float k = (1.0 - pl.w) * smoothstep(0.03, 0.06, (pl.y - pl.x) / pl.x);
+                wP = vec3(1.0 - k, k * (1.0 - pl.z), k * pl.z);
+                wP *= step(0.02, wP);
+                wP /= wP.x + wP.y + wP.z;
+                Ca  = dir * pl.x;
+                Cb  = dir * pl.y;
+            }
+        }
         // The flash's colour on the cloud (2026-11-22, BoltColour), less the blue the air to that cloud takes.
         vec3  cTint = bc.cloud.rgb * boltAirTint(opS > 1e-4 ? airS / opS : 1.0);
         x = vec3(0.0);
@@ -542,7 +585,11 @@ void main()
                 float g = 0.0;
                 uint  sl = (uint(F.m.w + 0.5) >> uint(4 * e)) & 15u;
                 if (phys && sl < 15u)
-                    g = airM * boltLightAt(sl, F, em.xyz, Cm, dir, opP, wD);
+                {
+                    for (int k = 0; k < 3; ++k)
+                        if (wP[k] > 0.0) g += wP[k] * boltLightAt(sl, F, em.xyz, k == 0 ? Cm : k == 1 ? Ca : Cb, dir, opP, wD);
+                    g *= airM;
+                }
                 else
                     for (int k = 0; k < 4; ++k)
                         g += op4[k] * air4[k] * boltGlow(length(dir * tC4[k] - em.xyz));
