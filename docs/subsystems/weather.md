@@ -1483,9 +1483,10 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   smaller sizes between 0.08 and 0.19. The largest change is 480 m in 10 s, a tower sinking at its own end. A fade from 0.16 down shrank the lone
   towers of weak storms to 10-40 %. Every radius also loses up to 700 m (`gone`), so the last of it is thinner than nothing.
 - **High and mid cloud round old storms** (`cv2OutflowAt`, cv2_storms.glsl): the shield capsules of storms that are not drawn as recordings go to the
-  shaders behind the real shields with `a.w` = -1 - strength; the walks over the shields stop there. Where they lie the cirrus' tufts and the
-  altocumulus' patches thicken, with clear sky between. The even veils (cirrostratus, altostratus: the map's stratiform share) give way there and never get
-  thicker: thickened, they made a grey sky with a halo and a white sea. Nothing in a hurricane, whose ice is its own.
+  shaders behind the real shields with `a.w` = -1 - strength; the walks over the shields stop there. Where they lie wisps come on top of the
+  map's own layers: bundles of cirrus fibres (the bundle noise over 0.45-0.58) and altocumulus patches (the cluster Perlin's upper half). Between
+  them both layers are the map's own to the last term. A thin veil (0.0003 a metre, altostratus 0.004) turned into fibres or cloudlets (0.002,
+  0.035) over the whole outflow made a pale sheet over the sea. Nothing in a hurricane, whose ice is its own.
 - **The crown is not lit as a base**: `wallK` (cloud_v2_march.comp) measures the height over the base from the sample's share of the column, which
   fails in the column's top 5 %; there the share itself decides. Without it a dark line ran round the tallest towers at ~14 km.
 - **Lumps**: 1.3-5 km (`bigL`) + 1-2.5 km (`CV2_CG_LUMP`), the cumulus' small lobes at weight only on the crowns and edges of those
