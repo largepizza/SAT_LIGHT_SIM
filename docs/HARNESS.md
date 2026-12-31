@@ -830,8 +830,12 @@ The terrain work that motivated the harness went roughly like this, and the patt
   **CMake-configure** time, not per build.
 - **The first launch after a shader rebuild is slow** (~10 s extra): the driver compiles every
   pipeline from scratch. Don't read launch or perf timings from that run.
-- **The window must stay visible (not minimized)**, or the swapchain stops presenting. It opens
-  without taking focus.
+- **The window must stay visible (not minimized)**, or the swapchain stops presenting. Covered by other windows or
+  partly off the screen is fine: captures are of the swapchain.
+- **The window opens on a secondary monitor, behind every other window, without taking focus** (`HarnessWindow.cpp`,
+  `harness::placeWindow`; `--monitor N` picks another), and stays windowed: F11 and Settings > Window mode do nothing in a
+  run. One larger than that monitor (a report at the reporter's 2560x1369) hangs over an edge where no monitor is, never
+  onto the primary; `window WxH` places it again. `app_stdout.txt` (`run.py`) has the monitor and the position.
 - Captures are the final 8-bit tonemapped swapchain image, not HDR buffers. A capture's sidecar
   state is taken when the capture is requested, which is the frame it shows.
 - `set` changes values without touching the preset label; a later `preset` overwrites its sliders.

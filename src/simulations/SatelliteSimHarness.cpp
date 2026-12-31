@@ -5735,6 +5735,7 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
             a.scratch["w"] = w;
             a.scratch["h"] = h;
             glfwSetWindowSize(win, w, h);
+            harness::placeWindow(win); // (a larger one would grow onto the next monitor)
             return Status::Pending;
         }
         const int w = a.scratch["w"], h = a.scratch["h"];

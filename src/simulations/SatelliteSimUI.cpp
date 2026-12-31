@@ -5640,7 +5640,8 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
     {
         const bool isFs = win && glfwGetWindowMonitor(win) != nullptr;
         static const char *kWinModes[2] = {tx(Txt::OptWindowed), tx(Txt::OptFullscreen)};
-        if (int c = uiChoiceRow(inp, ui, "WinMode", 0, tx(Txt::LblWindowMode), kWinModes, 2, isFs ? 1 : 0); c >= 0 && win)
+        if (int c = uiChoiceRow(inp, ui, "WinMode", 0, tx(Txt::LblWindowMode), kWinModes, 2, isFs ? 1 : 0);
+            c >= 0 && win && !harness::active()) // (a run stays in its window)
         {
             if (c == 1)
             {

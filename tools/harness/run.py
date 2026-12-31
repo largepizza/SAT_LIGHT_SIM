@@ -155,8 +155,10 @@ def main():
     import launchgate
     launchgate.wait(launchgate.COOLDOWN_S if a.cooldown is None else a.cooldown)
     t0 = time.time()
+    # The app is a console program: started from a process without a console it would open one, in front and focused.
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     try:
-        proc = subprocess.run(cmd, cwd=REPO, timeout=a.timeout + 30, env=env,
+        proc = subprocess.run(cmd, cwd=REPO, timeout=a.timeout + 30, env=env, creationflags=flags,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
         code, output = proc.returncode, proc.stdout
     except subprocess.TimeoutExpired as e:

@@ -23,6 +23,8 @@
 
 #include <nlohmann/json.hpp>
 
+struct GLFWwindow;
+
 namespace harness
 {
 struct Options
@@ -35,7 +37,7 @@ struct Options
     bool useUserData = false;   // --user-data: read/write the normal user data dir (default: the run folder)
     int winW = 0, winH = 0;     // --window WxH (0 = the app's normal maximized window)
     int monitor = -1;           // --monitor N: the monitor the window opens on (0 = primary); -1 = the first
-                                // non-primary one when there is one (the user works on the primary meanwhile)
+                                // non-primary one when there is one (HarnessWindow.cpp)
     bool mute = true;           // --sound turns it back on
     bool exitWhenDone = true;   // --stay keeps the app open when the script ends
     float fixedDt = 1.0f / 60.0f; // --fixed-dt <s>, 0 = real frame time
@@ -45,6 +47,10 @@ struct Options
 
 Options &options();
 inline bool active() { return options().enabled; }
+
+// Puts the run's window on its monitor (--monitor) and on no other, shows it behind every other window and leaves the
+// focus where it is (HarnessWindow.cpp). Called once it exists and again after every change of its size.
+void placeWindow(GLFWwindow *window, bool maximize = false);
 
 // Parses argv (argv[0] skipped). Returns false with `err` set on a bad flag. Unknown arguments are
 // an error, so a typo never silently runs the normal app.

@@ -12519,6 +12519,8 @@ void SatelliteSim::onKey(GLFWwindow *w, int key, int action)
     // (a player stuck in a badly scaled/positioned window must always be able to fix it).
     if (key == GLFW_KEY_F11)
     {
+        if (harness::active())
+            return; // (a run stays in its window: fullscreen is the primary monitor, where someone works)
         bool isFs = glfwGetWindowMonitor(win) != nullptr;
         if (!isFs)
         {
