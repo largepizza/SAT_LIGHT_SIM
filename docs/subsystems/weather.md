@@ -1460,7 +1460,9 @@ read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144
   shaders behind the real shields with `a.w` = -1 - strength; the walks over the shields stop there. Where they lie wisps come on top of the
   map's own cirrus: bundles of fibres (the bundle noise over 0.45-0.58), between them the layer is the map's own to the last term. A thin veil
   (0.0003 a metre) turned into fibres (0.002) over the whole outflow made a pale sheet over the sea. The clusters are asked last: only inside the
-  layer's own 500-1600 m and where the regime's noise lets a wisp stand; the capsules are sent strongest first and the walk stops once full. Nothing in a hurricane, whose ice is its own.
+  layer's own 500-1600 m and where the regime's noise lets a wisp stand; the capsules are sent strongest first and the walk stops once full. Cost over a cluster of 100-130
+  towers (report 140141 shot 8, 2560x1369, 3 pairs against the old towers): GPU total +0.47 ms, march +0.70; asked for every sample +0.96, +1.05.
+  The towers' own shape costs nothing measurable. Nothing in a hurricane, whose ice is its own.
 - **The crown is not lit as a base**: `wallK` (cloud_v2_march.comp) measures the height over the base from the sample's share of the column, which
   fails in the column's top 5 %; there the share itself decides. Without it a dark line ran round the tallest towers at ~14 km.
 - **Lumps**: 1.3-5 km (`bigL`) + 1-2.5 km (`CV2_CG_LUMP`), the cumulus' small lobes at weight only on the crowns and edges of those
