@@ -112,13 +112,16 @@
   ["cloud_v2_walk.comp[2=0,4=3] 6803",
    "cloud_v2_walk.comp[2=2,4=3] 5810",
    "cloud_v2_light.comp[4=3] 5344",
-   "cloud_v2_shade.comp[2=0,4=3] 6990"],
+   "cloud_v2_shade.comp[2=0,4=3] 6990",
+   "cloud_v2_shade.comp[2=2,4=3] 6990"],
   ["cloud_v2_walk.comp[2=0,4=20] 6803",
    "cloud_v2_walk.comp[2=2,4=20] 5810",
    "cloud_v2_light.comp[4=20] 5344",
-   "cloud_v2_shade.comp[2=0,4=20] 6990"],
+   "cloud_v2_shade.comp[2=0,4=20] 6990",
+   "cloud_v2_shade.comp[2=2,4=20] 6990"],
   ["cloud_v2_walk.comp[2=0,4=1] 6803",
    "cloud_v2_walk.comp[2=2,4=1] 5810",
    "cloud_v2_light.comp[4=1] 5344",
-   "cloud_v2_shade.comp[2=0,4=1] 6990"]
+   "cloud_v2_shade.comp[2=0,4=1] 6990",
+   "cloud_v2_shade.comp[2=2,4=1] 6990"]
 ]

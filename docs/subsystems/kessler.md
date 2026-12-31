@@ -778,6 +778,12 @@ other agents). After the change the fingerprint above is also what Potato shows 
     across an in-place breakup and a rewind equal to the pre-change exe's. Jump times unchanged by these (the supernova
     Watch from a fresh launch 23.6 s, the worker's replay). Left at day 1100: streams 731 MB, the pool twice (world 527,
     `kPool` 496), death buckets 224.
+- **In a browser (2026-12-31)** a page has 4 GB, address space included, and the program holds 1.85 of them before the cascade. The heap grows to
+  2.4 GB at day 57 after the CME and 3.6 at day 78-81; the page ended between day 78 and day 125. So there (`__EMSCRIPTEN__`,
+  SatelliteSimKessler.cpp) the world ends at day 60 (`tEnd`; the debris keeps its orbits, a player's breakup after that day makes no new pieces), the
+  pool grows by half instead of being reserved whole (kPool's own capacity decides: satOrbits' never counts the pool, and asking that one copied the
+  whole pool for each new record), a replay runs in chunks of 3 days with 400,000 changes waiting at most, and no snapshots are kept
+  (343 MB at day 60, in the visitor's browser storage).
 - **World snapshots (2026-10-29, branch memcompact; SatelliteSimKessler.cpp "Snapshots").** Default history only (no
   player events, the world starting at the CME; setting `kessler.snapshots`, default on, no UI). In the user cache
   (`<user data>/kessler/`): the STREAM ARCHIVE `suns_fury_<hash>.streams` (every small-fragment stream in the order made,

@@ -450,7 +450,7 @@ void SatelliteSim::init(VulkanContext &ctx)
         const bool liteMask = bootChoiceMode < 0 && !crashDetected && bootPeekPreset == (int)GraphicsPreset::Custom &&
                               (bootPeekMask & 524288u) != 0u;
         fullSkyDeferred = mode == 2 || liteMask;
-        skyNc_ = (phone::active() || skyCloudless) && mode != 0, skySmallNow_ = phone::active() || lite; // (ensurePhoneSky puts it right once the settings are read)
+        skyNc_ = (phone::active() || lite || (skyCloudless && kOwnCloudlessSky)) && mode != 0, skySmallNow_ = phone::active() || lite; // (ensurePhoneSky puts it right once the settings are read)
         cloudsDeferred = mode >= 1;
         if (fullSkyDeferred)
             Log::line("init: light tier — full sky pipelines deferred");

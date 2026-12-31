@@ -1383,6 +1383,10 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
         wk->w.s.startT = startT;
         wk->w.reset();
         wk->tEnd = kFuryArriveT + wk->w.s.horizonS;
+#ifdef __EMSCRIPTEN__
+        // (a page's 4 GB end between day 78 and day 125, and the page with them; later on the debris there is keeps its orbits)
+        wk->tEnd = std::min(wk->tEnd, kFuryArriveT + 60.0 * 86400.0);
+#endif
 
         // The engine's events: those kept from the run being replaced, else the cache: the longest of the user's own
         // (user data) and the prebake shipped next to the exe (kessler/, 2026-10-28), else none. Without player events

@@ -261,7 +261,7 @@ void SatelliteSim::updatePhoneCool()
     c.most = std::max(c.most, c.step);
 }
 
-bool SatelliteSim::skyNoClouds() const { return cloudlessOn() && (phoneSet() || skyCloudless); }
+bool SatelliteSim::skyNoClouds() const { return cloudlessOn() && (phoneSet() || (skyCloudless && kOwnCloudlessSky)); }
 
 void SatelliteSim::setLite(bool on)
 {

@@ -31,7 +31,7 @@ python web/tools/pack.py web/build dist   # a static site: files deflated, in pa
 node web/tools/serve.js dist              # try it
 ```
 
-475 MB in 773 files (2026-12-25), 35 MB of them the phones' maps (`phone/`, `phone.astc/`: `tools/phone_maps.py`, MOBILE.md). `files.py`
+499 MB in 842 files (2026-12-31, half a megabyte under itch.io's limit; the recorded storms are 19.5 of them), 35 MB of them the phones' maps (`phone/`, `phone.astc/`: `tools/phone_maps.py`, MOBILE.md). `files.py`
 leaves out what the browser never opens (`UNUSED`: the original of a map that is there ready for the graphics card), 75 MB, and
 `pack.py` the maps' full `.jpg` forms (31 MB: a WebGPU device has BC or ASTC textures) and the phones' BC forms (17 MB). That needs the ASTC set, made only where
 `pip install astc-encoder-py archspec` was run for the Python that runs `build.py`; without it the pack is over itch.io's size. The satellite models' bake (`model_bake_cache.bin`, 80 MB, 16 s of a first start) is copied into the build folder by hand from beside a desktop build's exe; `pack.py` stops without it.
@@ -150,7 +150,8 @@ What WebGPU lacks, and what stands in for it:
   their list apart (`.head`, opened at start). The rest is fetched when the first recorded storm is near: never in Planetarium, on a phone or
   with Storm type Towers. The atlas on the graphics card is half the desktop's, 100 MB.
 - **Storm types**: the default's cloud shaders are in the third round of `warm.json`; Towers, Mixed and Simple have rounds of their own (5 to 8), compiled when the type is
-  picked. The type before it is drawn until they are there (`webStormHold`).
+  picked. The type before it is drawn until they are there (`webStormHold`: about 13 s, frames of 16 to 22 ms meanwhile); the clouds' first picture is
+  the default type's. The new type's picture is settled some 5 s later, as on the desktop.
 - **Sound** (`src/WebSound.h`, `vkwgpu/sound.cpp`, `page/sound.js`): a thread mixes it ahead (100 ms, a phone 200; more where that runs dry) into
   a ring in the program's memory, and an AudioWorklet, the browser's own audio thread, plays that. miniaudio's device was a ScriptProcessorNode,
   whose callback runs on the page's thread and holds 43 ms: every longer frame was a gap. The files are read whole into memory by a worker before
@@ -206,7 +207,9 @@ What WebGPU lacks, and what stands in for it:
   is Planetarium, as the browser does not say how strong the graphics card is). With an empty browser cache, on an RTX 3070 Ti and
   an i9-11900K (2026-12-23), from the start of init: Potato 8.3 s, Planetarium 17.8, Low 24.1 (about 10 s more when the
   graphics driver has not compiled any of it before: it keeps a cache of its own), of which the time spent in the menu is taken
-  off. **Planetarium waits for the big sky too since it is Low without the clouds** (docs/subsystems/render-pipeline.md): the sky
+  off. On 2026-12-31 the same machine took 40 to 46 s for Low, and 33.5 s with the build of 2026-12-28: the sky, the sunlight in clouds and
+  the flashes have grown by 7, 31 and 25 %. **Planetarium waits for the big sky too since it is Low without the clouds** (docs/subsystems/render-pipeline.md; the
+  desktop's own cloudless sky, `kOwnCloudlessSky`, would be a second big one to compile): the sky
   and photo mode's sensor sky, 18 s and 17 s side by side, are its whole wait.
 - **A heavier mode picked later** (`webHoldMode`): the one before it stays until the last shader is there (Planetarium for a mode
   with clouds if its shaders are there, else Potato), with a note that counts down. On a device good for the heavier one they

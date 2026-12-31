@@ -5907,6 +5907,11 @@ private:
     const char *cloudMarchShader() const { return skyNc_ ? (phoneAuroraWay() ? "shaders/cloud_march_nc_tab.comp.spv" : "shaders/cloud_march_nc.comp.spv") : "shaders/cloud_march.comp.spv"; }
     bool skyNc_ = false;
     bool skyCloudless = true; // display.sky_cloudless (json only): Planetarium's sky and composite from those shaders on every machine
+#ifdef __EMSCRIPTEN__
+    static constexpr bool kOwnCloudlessSky = false; // (a second big sky: 36 s of compiling, at the start or at each change to Low. Phones have theirs)
+#else
+    static constexpr bool kOwnCloudlessSky = true;
+#endif
     // A phone's way of drawing on any machine (display.lite, the Lite preset): the small sky below and, with their four switches (phoneProto*), its
     // clouds, storms and rain, launch plumes and light shafts. setLite sets the switches with it.
     bool liteMode = false;

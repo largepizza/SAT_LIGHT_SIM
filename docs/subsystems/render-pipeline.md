@@ -851,6 +851,7 @@ launches, storms). Potato's frame is mostly fixed cost; Planetarium is 2-5 ms; L
 default on): `sat_sky.frag`, the haze volume and the march built with `SKY_NO_CLOUDS`, what the phone has always used
 (web/MOBILE.md "The picture"). The knockout bits skip the clouds' work, but the code stayed in the shader and cost its
 registers. `ensurePhoneSky` builds both sets on demand and `skyNc_` says which one the frame has.
+In a browser on a computer Planetarium keeps the full sky's shaders (`kOwnCloudlessSky`): the second set took 36 s to compile.
 - Same picture as the old way within the noise of two equal runs (six views); GPU time of the frame -3 to -15 %.
 - The haze volume's columns are a RUNTIME number under `SKY_NO_CLOUDS` (`cv2.ciHu2.x` = `skyApCols()`: 80 on phones, 160 on
   the desktop), so one SPIR-V serves both. Writer and reader take it from the same block.
