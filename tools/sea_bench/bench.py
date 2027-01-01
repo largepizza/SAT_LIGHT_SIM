@@ -3,16 +3,16 @@
     <venv python> tools/sea_bench/bench.py still  --scene tromso --mode ref,new
     <venv python> tools/sea_bench/bench.py motion --scene tromso --mode new --frames 60
 
-mode ref = path traced: the height field of sat_sky.frag (all octaves, unfiltered) plus real short ripples (a sum of sines on
+mode ref = path traced: the height field of sea_waves.glsl (all octaves, unfiltered) plus real short ripples (a sum of sines on
 the capillary-gravity dispersion, with the Cox-Munk slope variance), a mirror ray per sample, sources 0.1 deg wide.
-The wave functions are cut out of shaders/sat_sky.frag when it runs, so the two cannot drift apart.
+The wave functions are cut out of shaders/include/sea_waves.glsl when it runs, so the two cannot drift apart.
 Needs moderngl, numpy, pillow (a venv of its own; nothing in the app's build uses this).
 """
 import argparse, math, os, re, sys, time
 import numpy as np, moderngl
 from PIL import Image
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
-SKY = open(os.path.join(ROOT, 'shaders/sat_sky.frag'), encoding='utf8').read()
+SKY = ''.join(open(os.path.join(ROOT, 'shaders', f), encoding='utf8').read() for f in ('include/sea_waves.glsl', 'sat_sky.frag'))
 
 def cut(name, text=SKY):
     """One function (its first definition) out of the shader."""

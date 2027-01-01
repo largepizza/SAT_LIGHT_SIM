@@ -1178,6 +1178,7 @@ void SatelliteSim::recreateFlareTargets(VulkanContext &ctx)
     glareMeshPipeline = VK_NULL_HANDLE;
     destroyFlareResources(ctx.device);
     createFlareResources(ctx);
+    createSeaSlopes(ctx);
     createFlarePipelines(ctx);
 
     writeFlareBlurSet(ctx);
@@ -5193,7 +5194,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                  nullptr, 0, nullptr);
             satFlareIdleCleared = true;
         }
-        recordSeaGlitter(cmd, false);
+        recordSeaGlitter(cmd, ctx, false);
         phoneList_.of = VK_NULL_HANDLE; // (nothing draws the list, and its end is not kept)
         return;
     }
@@ -5585,7 +5586,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // composite never adds an old frame's glare.
         {
             const bool waterPts = flaresNow && recordWaterPoints(cmd, ctx); // sources mirrored in water, into the same sum
-            recordSeaGlitter(cmd, waterPts);
+            recordSeaGlitter(cmd, ctx, waterPts);
             VkClearValue glareClear{};
             glareClear.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
             VkRenderPassBeginInfo grbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};

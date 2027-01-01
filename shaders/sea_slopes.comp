@@ -1,0 +1,198 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+// ── sea_slopes.comp — the water under each pixel, for the lights in it (2027-01-01): docs/subsystems/terrain.md "Lights on water" ──
+// How far the water is, how the waves that stand there lean as far as a pixel can show them, and the variance of the slopes it cannot:
+// sea_lights.frag (the satellites' flares and beams) and sea_lamps.frag (the city's lamps) mirror their lights in that.
+//   The waves: the sky pass's field (include/sea_waves.glsl, traced as there) and short ripples (include/sea_ripples.glsl).
+//   Out: seaSlopeImg = slope east, north, the lost variance (both axes), the pixel's share of water (x the night; 0 = none);
+// seaDistImg = the distance (m).
+layout(local_size_x = 8, local_size_y = 8) in;
+#include "common.glsl"
+#include "terrain.glsl"
+#include "depth.glsl"
+#include "mesh_hide.glsl"
+#include "sea_ripples.glsl"
+#define CLOUD_PARAMS_SET 1
+#define CLOUD_PARAMS_BINDING 11
+#include "cloud_params.glsl"
+layout(set = 0, binding = 7) uniform sampler2D sceneDepthTex;
+layout(set = 1, binding = 2) uniform sampler2D earthSpecTex;
+layout(std430, set = 1, binding = 5) readonly buffer TerrainFrame { vec4 terrainFrame; };   // (== water_points.comp's)
+layout(set = 1, binding = 6, rgba16f) uniform readonly image2D landImg;                     // water_land.comp's skylines
+layout(std430, set = 1, binding = 8) readonly buffer SeaBeamBits { uint bitHead[4]; uint beamBits[2048]; uint pathVerts, pathCount; };
+layout(set = 1, binding = 9) uniform sampler2D seaMap;
+layout(set = 1, binding = 10) uniform samplerCube earthCloudsCube;
+layout(set = 1, binding = 15, rgba16f) uniform writeonly image2D seaSlopeImg;
+layout(set = 1, binding = 16, r32f) uniform writeonly image2D seaDistImg;
+#include "sea_waves.glsl"
+#include "sea_lights_pc.glsl"
+const float kFootL = 0.7;     // the lights' own footprint filter of the waves (x a pixel): finer than the sky's, no temporal resolve follows
+
+// The ripples' slope at p (m, in the field's frame), each wave as far as the pixel (fx across the view, fa along it, m) can show it;
+// left = the slope variance (both axes) of what it cannot. var = all of them.
+vec2 rippleSlope(vec2 p, float fx, float fa, vec2 hz, float var, out float left)
+{
+    const vec2 cell = vec2(1.0 / (0.75 * kSeaFreq), 1.0 / kSeaFreq);
+    vec2  s = vec2(0.0), u = fract(p / cell);
+    float each = var / float(kRipN), am = sqrt(2.0 * each);
+    // (the table goes from 5 cm to 1.2 m: those under 0.9 of a pixel cannot show. On calm water none: their slopes are under a pixel's angle.)
+    int i0 = var < 2.0e-5 ? kRipN : clamp(int(15.1 * log(18.0 * fx)), 0, kRipN);
+    left = each * float(i0);
+    [[dont_unroll]] for (int i = i0; i < kRipN; ++i) {
+        vec2  k = kRip[i].xy * 6.2831853 / cell;
+        float ka = dot(k, hz) * fa, kx = (k.y * hz.x - k.x * hz.y) * fx, e = (ka * ka + kx * kx) * 0.08;
+        if (e > 4.0) { left += each; continue; }
+        float w = exp(-e);
+        left += each * (1.0 - w * w);
+        s += normalize(k) * (am * w * cos(6.2831853 * (fract(dot(kRip[i].xy, u)) + kRip[i].z - fract(kRip[i].w * (pc.clock / kRipClock)))));
+    }
+    return s;
+}
+
+vec3 rayAt(vec2 at)
+{
+    vec2 nd = at * 2.0 - 1.0;
+    return normalize(pc.camX.xyz * (nd.x * pc.camX.w) - pc.camY.xyz * (nd.y * pc.camY.w) - pc.camZ.xyz);
+}
+// The share of this pixel that is water, by the frame's own surface (the skyline pass marks it; the sea's level is water wherever it is
+// drawn: the water map has not got every fjord), and the skyline there. lake: the water map's level says so.
+float waterAt(vec2 at, float eyeH, bool lake, out float E)
+{
+    ivec2 hs = textureSize(sceneDepthTex, 0), full = imageSize(landImg);
+    int   qy = (full.y * 3 + 7) / 8, y0 = qy + (qy + 1) / 2, nR = full.y - y0;   // (== water_land.comp wlTexel)
+    vec2  q  = at * vec2(hs) - 0.5;
+    ivec2 q0 = ivec2(floor(q));
+    vec2  f  = q - vec2(q0), e = vec2(0.0);
+    for (int k = 0; k < 4; ++k) {
+        ivec2 o = ivec2(k & 1, k >> 1), p = clamp(q0 + o, ivec2(0), hs - 1);
+        float a = pc.landK > 0.0 ? imageLoad(landImg, ivec2(p.x + (p.y / nR) * hs.x, y0 + p.y % nR)).a : 0.0;
+        if (a == 0.0 && !lake) {
+            vec3  r = rayAt((vec2(p) + 0.5) / vec2(hs));
+            float t = texelFetch(sceneDepthTex, p, 0).r;
+            if (t < 0.5 * kNoSurfaceT && abs(eyeH + r.z * t + dot(r.xy, r.xy) * t * t / (2.0 * R_EARTH)) < 0.1 + 3.0e-6 * t) a = -1.0;
+        }
+        if (a != 0.0) e += vec2(max(a, 0.0), 1.0) * ((o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y));
+    }
+    E = e.y > 0.0 ? e.x / e.y : 0.0;
+    return e.y;
+}
+
+// false = no water here.
+bool water(vec2 uv, out vec4 slope, out float dist)
+{
+    vec3 d = rayAt(uv);
+    if (d.z > 0.0) return false;
+    // The water under this pixel: its level from the water map, the sea-level sphere first.
+    float eyeH = terrainFrame.x + 2.0, h = eyeH, lev = 0.0, t = 0.0;
+    vec3  eX, eY, eZ;
+    enuBasis(pc.obsECEFDir.xyz, eX, eY, eZ);
+    vec2  wm = vec2(0.0), uvS = vec2(0.0);
+    float tD = textureLod(sceneDepthTex, uv, 0.0).r;
+    if (tD > 0.5 * kNoSurfaceT) return false;
+    {
+        vec3 p = vec3(d.xy * tD, R_EARTH + eyeH + d.z * tD);
+        uvS = posToUV(p.x * eX + p.y * eY + p.z * eZ);
+        wm  = textureLod(earthSpecTex, uvS, 0.0).rg;
+    }
+    // The sea where the frame draws its level, whatever the map says; else a lake by the map (the sea's level byte is 15), at its drawn level.
+    bool lake = wm.g > 15.5 / 255.0 && wm.r > 0.5 && abs(eyeH + d.z * tD + dot(d.xy, d.xy) * tD * tD / (2.0 * R_EARTH)) > 0.1 + 3.0e-6 * tD;
+    if (lake) {
+        lev = max(wm.g * kElevRange - kElevOffset, 0.0);
+        // (the eye's own lake lies at its drawn level: the map's comes from a coarse DEM, 260 m too high at Geneva. == water_points.comp waterLevel)
+        float lakeG = textureLod(earthSpecTex, posToUV(R_EARTH * eZ), 0.0).g;
+        if (lakeG > 15.5 / 255.0 && abs(wm.g - lakeG) < 2.5 / 255.0) lev = terrainFrame.z;
+    }
+    h = eyeH - lev;
+    if (h < 0.05) return false;
+    float mb = -(R_EARTH + eyeH) * d.z, c0 = h * (2.0 * (R_EARTH + lev) + h), disc = mb * mb - c0;
+    if (disc <= 0.0) return false;
+    t = c0 / (mb + sqrt(disc));
+    float E = 0.0, share = 1.0;
+    share = waterAt(uv, eyeH, lake, E);
+    if (pc.landK <= 0.0 && lake) share = smoothstep(0.497, 0.503, wm.r) * step(0.9 * t, tD);   // (a lake, nothing marks it)
+    share *= 1.0 - smoothstep(200000.0, 400000.0, t);
+    if (share <= 0.002) return false;
+    if (behindMesh(uv, t)) return false;
+
+    // The sea there (sat_sky.frag's ocean branch).
+    vec3  hit = vec3(0.0, 0.0, R_EARTH + eyeH) + d * t, up = normalize(hit);
+    float day = smoothstep(-0.03, 0.02, dot(up, pc.sun.xyz));
+    if (day >= 1.0) return false;
+    vec3  dE = normalize(hit.x * eX + hit.y * eY + hit.z * eZ);
+    float state = oceanSeaState(dE), breeze = 1.0, offM = (wm.r - 0.5) * 2.0 * kShoreSdfMaxM;
+    if (lake)
+        breeze = max(max(0.15 * smoothstep(-0.1, 0.2, pc.sun.w), smoothstep(1.3, 2.2, state)), smoothstep(5000.0, 18000.0, offM));
+    else if (pc.sun.w < 0.2 && t < 100000.0 && offM < 14000.0)
+        breeze = shelterBreeze(seaShelter(earthSpecTex, uvS, offM), pc.sun.w, state);
+    gSeaAmp    = state * mix(0.005, 1.0, breeze);
+    gSeaChoppy = clamp((state - 1.0) * 1.2, -1.2, 2.0);
+    if (t < 20000.0 && offM > -2500.0) gSeaAmp *= mix(0.4, 1.0, smoothstep(0.0, 150.0, offM));
+    float ripVar = (0.003 + 0.00512 * 7.0 * clamp(state, 0.2, 2.5)) * mix(0.00015, 1.0, breeze * breeze);
+
+    // The first wave the ray meets, near the eye; the eye lifted clear of the crests, as the sky pass does.
+    float seaTime = 1.0 + pc.waveTime * kSeaSpeed;
+    vec2  phase = cloud.oceanState.xy;
+    if (t < 5000.0 && eyeH - lev < 8000.0 && 2.0 * gSeaAmp > pc.camZ.w * t) {   // (further out the waves' height moves it by under 2 pixels)
+        float lift = 0.0, eyeS = h;
+        int   nO = clamp(int(cloud.oceanSeaOctaves), 1, 8);
+        if (eyeS < 60.0) lift = max(0.0, 0.8 * 2.0 * kSeaHeight * oceanSeaState(eZ) * (1.0 - pow(0.22, clamp(cloud.oceanSeaOctaves, 1.0, 8.0))) / 0.78 + 1.0 - eyeS);
+        float eyeT = eyeS + lift, tL = t * eyeT / max(eyeS, 0.05);
+        float reach = min(60.0, 2.5 * max(1.0, state) / max(0.05, abs(dot(d, up))));
+        float tm = max(tL - reach, 0.05), tx = tL + reach;
+        float hm = eyeT + tm * d.z - seaHeight(d.xy * tm + phase, seaTime, nO), hx = eyeT + tx * d.z - seaHeight(d.xy * tx + phase, seaTime, nO);
+        if (hx < 0.0) {
+            float tA = tm, hA = hm;
+            for (int k = 1; k <= 5; ++k) {
+                float tk = mix(tL - reach < 0.05 ? 0.05 : tL - reach, tL + reach, float(k) / 5.0);
+                float hk = k == 5 ? hx : eyeT + tk * d.z - seaHeight(d.xy * tk + phase, seaTime, nO);
+                if (hk < 0.0) { tm = tA; hm = hA; tx = tk; hx = hk; break; }
+                tA = tk; hA = hk;
+            }
+            for (int i = 0; i < 4; ++i) {
+                float tk = mix(tm, tx, hm / (hm - hx)), hk = eyeT + tk * d.z - seaHeight(d.xy * tk + phase, seaTime, nO);
+                if (hk < 0.0) { tx = tk; hx = hk; } else { tm = tk; hm = hk; }
+                if (abs(hk) < 0.002) break;
+            }
+            t = mix(tm, tx, hm / (hm - hx));
+        }
+    }
+    vec2  q  = d.xy * t + phase;
+    vec3  dL = normalize(vec3(d.xy, d.z + length(d.xy) * t / R_EARTH));  // the view ray over the water's own level
+    float fx = pc.camZ.w * t, fa = fx / max(-dL.z, 0.01);                // a pixel on the water, across the view and along it (m)
+    vec2  hz = d.xy / max(length(d.xy), 1e-6);
+
+    float foot = fa * kFootL, e = max(0.06, 0.5 * foot);
+    vec2  sl = vec2(0.0);
+    gSeaFootM = foot;
+    if (foot < 17.0) {
+        int   nD = clamp(int(cloud.oceanDetailOctaves), 1, 8);
+        float h0 = seaHeight(q, seaTime, nD);
+        sl = vec2(seaHeight(q + vec2(e, 0.0), seaTime, nD) - h0, seaHeight(q + vec2(0.0, e), seaTime, nD) - h0) / e;
+    }
+    gSeaFootM = 0.0;
+    float left;
+    sl += rippleSlope(q, fx, fa, hz, ripVar, left);
+    float s2 = max(seaLostVar(foot, e, 0.0) + left, 0.0) + 1e-6;
+    vec3  n  = normalize(vec3(-sl, 1.0));
+    float nv = -dot(n, dL);
+    if (nv < 0.03) {                                                     // leans away from the eye: turned to its edge
+        n  = normalize(n + (0.03 - nv) * -dL);
+        sl = -n.xy / max(n.z, 0.05);
+        nv = max(-dot(n, dL), 0.03);
+    }
+    slope = vec4(sl, s2, share * (1.0 - day));
+    dist  = t;
+    return !(any(isnan(slope)) || any(isinf(slope)));
+}
+
+void main()
+{
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy), size = imageSize(seaSlopeImg);
+    if (any(greaterThanEqual(at, size))) return;
+    vec4 slope = vec4(0.0);
+    float dist = 0.0;
+    bool any = pathCount > 0u || dot(textureLod(seaMap, vec2(0.5), 20.0), vec4(1.0)) > 0.0;   // (no light to mirror: no water)
+    if (!any || !water((vec2(at) + 0.5) / vec2(size), slope, dist)) { slope = vec4(0.0); dist = 0.0; }
+    imageStore(seaSlopeImg, at, slope);
+    imageStore(seaDistImg, at, vec4(dist));
+}
