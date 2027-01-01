@@ -261,15 +261,17 @@ void main()
         vec2  cu = vec2(dot(q, ax), dot(q, vec2(-ax.y, ax.x))) / (0.25 * exp2(vec2(ku, kv)));
         vec4  acc = vec4(0.0);
         for (int k = 0; k < 2; ++k) {
-            // (the two lie half a cell apart, each dark at its cell's edge, so that no edge shows: the mean of the shape is 1)
-            vec2  ck = cu + 0.5 * float(k);
-            ck.x += fract(floor(ck.y) * 0.618034);                                             // (no columns: each row shifted)
-            vec2  sh = sin(3.1415927 * fract(ck));
+            // (each on its own lattice, and dark at its cell's edge, so that no edge shows: the mean of the shape is 1)
+            vec2  ck = k == 0 ? cu : vec2(0.8 * cu.x + 0.6 * cu.y, 0.8 * cu.y - 0.6 * cu.x) + 0.5;
+            ck.x += float(hashU(uint(int(floor(ck.y))) * 0x9e3779b9u + uint(j * 2 + k)) & 0xFFFFu) / 65536.0;   // (each row shifted: no grid to see)
             ivec2 id = ivec2(floor(ck));
             uint  hh = hashU(uint(id.x) * 0x8da6b343u ^ uint(id.y) * 0xd8163841u
                              ^ (uint(ku + 7.0) * 0xcb1ab31fu + uint(kv + 7.0) * 0x165667b1u + uint((int(oj) & 15) * 2 + k) * 0x27d4eb2du));
             uint  h2 = hashU(hh * 0x9e3779b9u + 0x632be5abu);
             vec4  u  = (vec4(float(hh & 0xFFFFu), float(hh >> 16), float(h2 & 0xFFFFu), float(h2 >> 16)) + 0.5) / 65536.0;
+            uint  h3 = hashU(h2 + 0x9e3779b9u);
+            vec2  ce = exp2(vec2(float(h3 & 0xFFFFu), float(h3 >> 16)) / 65536.0 * 3.0 - 1.5), fr = fract(ck), den = fr + ce * (1.0 - fr);
+            vec2  sh = sin(3.1415927 * fr / den);  sh *= sh * ce / (den * den);                // (its middle anywhere: no rows; the mean still 1)
             float turns = floor((0.6 + 1.8 * u.z) * (kRipClock / 6.2831853) + 0.5);            // (whole ones: the clock wraps)
             float a  = 6.2831853 * (u.y + (u.w < 0.5 ? -1.0 : 1.0) * fract(turns * (pc.clock / kRipClock)));
             vec2  tt = sl + sqrt(-s2 * 0.8 * log(1.0 - 0.5 * (float(k) + u.x) * 0.99999)) * vec2(cos(a), sin(a));
@@ -279,7 +281,7 @@ void main()
             if (c <= 0.0) continue;
             vec3  w = dL + 2.0 * c * f;
             if (w.z <= 0.0) continue;
-            acc += mapAt(w, max(0.894 * sg, pix), max(0.894 * sg * c, pix)) * (fresnel(c) * c * ln * 4.0 * sh.x * sh.x * sh.y * sh.y);
+            acc += mapAt(w, max(0.894 * sg, pix), max(0.894 * sg * c, pix)) * (fresnel(c) * c * ln * 4.0 * sh.x * sh.y);
         }
         spark += acc * (((j & 1) == 0 ? 1.0 - fo : fo) * ((j >> 1) == 0 ? 1.0 - fl : fl) * 0.5);
     }
