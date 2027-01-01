@@ -31,10 +31,10 @@ python web/tools/pack.py web/build dist   # a static site: files deflated, in pa
 node web/tools/serve.js dist              # try it
 ```
 
-499 MB in 842 files (2026-12-31, half a megabyte under itch.io's limit; the recorded storms are 19.5 of them), 35 MB of them the phones' maps (`phone/`, `phone.astc/`: `tools/phone_maps.py`, MOBILE.md). `files.py`
+456 MB in 841 files (v1.4.0, 2026-12-31; itch.io's limit is 500 MB; the recorded storms are 19.5 of them, the browser's own Sun's Fury 0.2 where the desktop's took 44), 35 MB of them the phones' maps (`phone/`, `phone.astc/`: `tools/phone_maps.py`, MOBILE.md). `files.py`
 leaves out what the browser never opens (`UNUSED`: the original of a map that is there ready for the graphics card), 75 MB, and
 `pack.py` the maps' full `.jpg` forms (31 MB: a WebGPU device has BC or ASTC textures) and the phones' BC forms (17 MB). That needs the ASTC set, made only where
-`pip install astc-encoder-py archspec` was run for the Python that runs `build.py`; without it the pack is over itch.io's size. The satellite models' bake (`model_bake_cache.bin`, 80 MB, 16 s of a first start) is copied into the build folder by hand from beside a desktop build's exe; `pack.py` stops without it.
+`pip install astc-encoder-py archspec` was run for the Python that runs `build.py`; without it `pack.py` stops (a `phone.astc/` from an earlier build will do while the maps are the same). The satellite models' bake (`model_bake_cache.bin`, 80 MB, 16 s of a first start) is copied into the build folder by hand from beside a desktop build's exe; `pack.py` stops without it.
 
 **One pack is both the computer's and the phone's version**: `page/diag.js` sees a phone by its finger and its screen and starts the phone's interface
 (`?phone=0|1` overrules it). On itch.io also tick **Mobile friendly** (embed settings): without it a phone's visitor is warned that the game
@@ -44,7 +44,8 @@ The browser's Sun's Fury is a prebake of its own (`data/kessler_web`, `tools/mak
 **itch.io** (limits: 500 MB unpacked, 1,000 files, 200 MB a file; `pack.py` says how the pack stands against them): `pack.py
 web/build dist --zip` writes `dist.zip`, uploaded as an HTML project with **SharedArrayBuffer support** ticked (Embed options >
 Frame options): it sends the two headers below. `ITCH=1 node web/tools/serve.js dist` serves the pack the way itch.io does (a
-frame of another site, below a folder, its headers); the same variable works for `run.js` and `gpu_run.py`. The files are
+frame of another site, below a folder, its headers); the same variable works for `run.js` and `gpu_run.py`, with `--phone` too (`phone.js` disguises
+the frame as well: Chrome runs it as a page of its own, which otherwise starts as a computer's). The files are
 deflated without gzip's header because itch.io announces whatever begins like gzip as gzip: the browser would unpack it, and
 the page once more.
 
@@ -147,7 +148,7 @@ What WebGPU lacks, and what stands in for it:
   `tools/first_files.py`) side by side from the beginning: one at a time, each would wait for its own round trip. A file
   over 1 MB leaves memory a minute after it was closed; the browser's cache has it for the next time.
 - **What a first visit fetches** is what the app opens (`fetched.txt` of a test run lists it, 196 MB in Planetarium). The
-  Kessler log (44 MB) waits until the Fury is 60 days away; its first bytes are a file of their own (`.head`, `files.py`).
+  Kessler log waits until the Fury is 60 days away; its first bytes are a file of their own (`.head`, `files.py`).
   The soundtrack's analysis is shipped (`web/music_analysis`: copies of the app's `user_data/music_analysis/*.json` with
   the track's CRC-32 as `track_crc`), so that no track is fetched before it plays.
 - **Recorded storms** (`assets/storms/storms.slib`, 109 MB; docs/subsystems/weather.md, "Storm volumes"): `tools/storm_library.py` ships them without

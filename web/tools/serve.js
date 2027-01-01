@@ -21,7 +21,7 @@ exports.serve = (build, port = 0, on = {}, address = '127.0.0.1') => new Promise
       r.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
       r.setHeader('Content-Type', 'text/html');
       const src = `http://localhost:${server.address().port}${ITCH}index.html${q.url.replace(/^[^?]*/, '')}`.replace(/"/g, '');
-      return r.end(`<!doctype html><title>itch</title><style>body{margin:0}iframe{border:0;width:100vw;height:100vh;display:block}</style>` +
+      return r.end(`<!doctype html><title>itch</title><meta name=viewport content="width=device-width"><style>body{margin:0}iframe{border:0;width:100vw;height:100vh;display:block}</style>` +
         `<iframe src="${src}" allow="autoplay; fullscreen *; gamepad; cross-origin-isolated"></iframe>`);
     }
     if (framed) r.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');

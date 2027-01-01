@@ -19,16 +19,17 @@ exports.connect = async port => {
   const ws = new WebSocket(tab.webSocketDebuggerUrl), waits = new Map();
   let n = 0;
   await new Promise((r, x) => { ws.onopen = r; ws.onerror = () => x(new Error('no DevTools connection')); });
-  ws.onmessage = m => { const d = JSON.parse(m.data), w = waits.get(d.id); if (w) waits.delete(d.id), w(d); };
-  const send = (method, params = {}) => new Promise((ok, no) => {
+  const on = new Map();                                                      // events the caller wants: name -> function(params)
+  ws.onmessage = m => { const d = JSON.parse(m.data), w = waits.get(d.id); if (w) waits.delete(d.id), w(d); else on.get(d.method)?.(d.params); };
+  const send = (method, params = {}, sessionId) => new Promise((ok, no) => {
     const id = ++n; waits.set(id, d => d.error ? no(new Error(`${method}: ${d.error.message}`)) : ok(d.result));
-    ws.send(JSON.stringify({ id, method, params }));
+    ws.send(JSON.stringify({ id, method, params, sessionId }));
   });
-  return { send, close: () => ws.close() };
+  return { send, on, close: () => ws.close() };
 };
 // Sets the phone up in the browser's first (blank) page, then opens `url` in it.
 exports.start = async (port, spec, url) => {
-  const { send, close } = await exports.connect(port);
+  const { send, on, close } = await exports.connect(port);
   // Turned to `angle` (as screen.orientation.angle: 90 = the top of the phone to the left). w x h is the size at 0.
   const turn = async angle => {
     angle = ((angle % 360) + 360) % 360;
@@ -50,10 +51,19 @@ exports.start = async (port, spec, url) => {
   };
   setInterval(() => { if (tilt) tiltTo(tilt).catch(() => {}); }, 50).unref();      // (a sensor goes on sending)
   const { product } = await send('Browser.getVersion'), v = (/\/(\d+)/.exec(product) || [0, '150'])[1];
-  await send('Emulation.setUserAgentOverride', { userAgent: UA(v), platform: 'Linux armv81', userAgentMetadata: {
-    brands: [{ brand: 'Google Chrome', version: v }, { brand: 'Chromium', version: v }], platform: 'Android', platformVersion: '14.0.0',
-    architecture: '', model: 'SM-S901U', mobile: true } });
-  await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  const pose = async sid => {
+    await send('Emulation.setUserAgentOverride', { userAgent: UA(v), platform: 'Linux armv81', userAgentMetadata: {
+      brands: [{ brand: 'Google Chrome', version: v }, { brand: 'Chromium', version: v }], platform: 'Android', platformVersion: '14.0.0',
+      architecture: '', model: 'SM-S901U', mobile: true } }, sid);
+    await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }, sid);
+  };
+  await pose();
+  // A frame of another site (ITCH=1, as on itch.io) is a target of its own that inherits none of this: it is held at its start and told too.
+  on.set('Target.attachedToTarget', async ({ sessionId, targetInfo }) => {
+    if (targetInfo.type === 'iframe') await pose(sessionId).catch(e => console.log('phone: the frame was not told:', e.message));
+    send('Runtime.runIfWaitingForDebugger', {}, sessionId).catch(() => {});
+  });
+  await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
   await send('Emulation.setEmitTouchEventsForMouse', { enabled: false }).catch(() => {});
   await turn(0);
   await send('Page.navigate', { url });
