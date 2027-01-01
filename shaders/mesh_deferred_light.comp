@@ -48,7 +48,22 @@
 // -DMESH_REFL_GBUF: instead writes the sharp-reflection G-buffer (the reflected ray and its weight for the mirror-smooth
 // pixels of an instance picked for sharp reflections) for cloud_refl.comp and sat_sky.frag's SKY_REFL, which run
 // between the two; the lighting then adds their result (reflRadImg) to those samples.
+//
+// MESH_QUAD (a phone's lighting: MESH_WINDOW without MESH_REFL_GBUF; docs/subsystems/satellites.md, web/MOBILE.md): one
+// thread lights a 2x2 block of pixels, each distinct surface among its 16 samples once, and every pixel is then put
+// together from its own samples: its coverage, albedo and tonemap are its own, the light on a surface is the block's.
 layout(local_size_x = 8, local_size_y = 8) in;
+#if defined(MESH_WINDOW) && !defined(MESH_REFL_GBUF)
+#define MESH_QUAD
+// What the lighting reads of a MeshInstance. The whole one (432 bytes) copied to a thread's own memory for every
+// pixel, and again for every function that takes it, is what a phone's lighting cost most of all.
+struct MeshInstLit {
+    vec4 origin, sun, sunColor, earthshine, earthX, earthZ, earthShA, earthShB, earthShC;
+    float layer1, lightMask; // trans[3].w, trans[1].w
+    uint firstMaterial, occluderCount, probeSlot;
+};
+#define MESH_INST_T MeshInstLit
+#endif
 
 #include "common.glsl"
 #include "terrain.glsl"
@@ -71,7 +86,7 @@ layout(set = 1, binding = 6, std140) uniform MeshDeferred {
     vec4 camFwd;   // xyz = its forward axis, w = 1 / height
     vec4 tone;     // the sky's cv2.tone (sky_agx.glsl): x = AgX on, w = its range
     vec4 wbDiv;    // xyz = the sky's white-balance divisor (SatelliteSim::skyWhiteBalanceDiv), w = highlight roll-off
-    vec4 misc;     // x = the dark-sky toe lift's amount (0..1; sat_sky.frag's mNight), y = 1 on SKY_LITE (Planetarium)
+    vec4 misc;     // x = the dark-sky toe lift's amount (0..1; sat_sky.frag's mNight), y = 1 on SKY_LITE (Planetarium), z "Sunset colour" (ozone.glsl atmOzoneBand)
     vec4 air;      // xyz = the Rayleigh optical depth of a sea-level vertical column (BETA_R x H_R), w = the haze's
     // The Sun's veiling light and lens flare over mesh pixels (sunLens below; sat_sky.frag's own, per frame):
     vec4 lensSun;  // xyz = the Sun's centre AS SEEN (refracted; world axes), w = the corona's sigma (rad)
@@ -83,7 +98,8 @@ layout(set = 1, binding = 6, std140) uniform MeshDeferred {
     vec4 lensB;    // x = the haze near clouds x BETA_M (per metre of lensTc.w), y = its flat-layer optical depth
                    // zw = the cloud grid's size (the opacity profile's blocks; 0 = none)
     // The sky's aerial-perspective volume (airFront below; include/sky_ap.glsl reads these two as cv2.skyAp / cv2.frox):
-    vec4 skyAp;    // the clouds' cv2.skyAp THIS frame: x = 0 no volume (the analytic air stands in), 1 tiles, 2 + limb
+    vec4 skyAp;    // the clouds' cv2.skyAp THIS frame: x = 0 no volume (the analytic air stands in), 1 tiles, 2 + limb;
+                   // w = the volume's columns in use
     vec4 frox;     // cv2.frox (w = the tiles' jitter phase)
     mat4 apEnu;    // world (ECEF axes) -> the sky's ENU frame at the eye (a rotation)
     vec4 apSun;    // xyz = the Sun's direction (ENU), w = the vertical field of view (rad)
@@ -95,7 +111,11 @@ layout(set = 1, binding = 6, std140) uniform MeshDeferred {
 } dfr;
 layout(set = 1, binding = 7, rgba16f) uniform writeonly image2D outDisplay;
 layout(set = 1, binding = 8, rgba32f) uniform writeonly image2D outHdr;
+#ifdef MESH_QUAD
+layout(set = 1, binding = 9, r32f)    uniform image2D outDist; // (read: a block empty now and before is left alone)
+#else
 layout(set = 1, binding = 9, r32f)    uniform writeonly image2D outDist;
+#endif
 #ifdef MESH_REFL_GBUF
 layout(set = 1, binding = 10, rgba32ui) uniform writeonly uimage2D reflG;
 #else
@@ -115,6 +135,24 @@ layout(push_constant) uniform PC {
     ivec4 rect; // xy = the first pixel, zw = the size of the rectangle to shade
 } pc;
 
+// The G-buffer at a screen pixel. MESH_WINDOW (phones, SatMeshRenderer::fitGbuf): it covers only the models' part of the
+// screen, from pixel frame.marker1.xy on; outside it no sample is covered.
+#ifdef MESH_WINDOW
+#define GBUF_AT(p) ((p) - ivec2(frame.marker1.xy))
+#define GBUF_SCREEN imageSize(outDist)
+float gbufDepthAt(ivec2 p, int s)
+{
+    ivec2 q = GBUF_AT(p);
+    if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, textureSize(gbufDepth)))) return 0.0;
+    return texelFetch(gbufDepth, q, s).r;
+}
+#define GBUF_DEPTH(p, s) gbufDepthAt(p, s)
+#else
+#define GBUF_AT(p) p
+#define GBUF_SCREEN textureSize(gbufDepth)
+#define GBUF_DEPTH(p, s) texelFetch(gbufDepth, p, s).r
+#endif
+
 #define cv2 dfr
 #include "sky_agx.glsl"
 #undef cv2
@@ -132,6 +170,7 @@ vec3 cv2FroxJitter()   // == include/cloud_lightning.glsl
 #define SKY_AP_TEX
 #define SKY_AP_SET 1
 #define SKY_AP_BINDING 19
+#define SKY_AP_COLS int(cv2.skyAp.w)
 #include "sky_ap.glsl"
 #undef cv2
 // The air between the eye and a mesh at distance t along the pixel's ray (uv, world origin ro from the Earth's centre,
@@ -178,6 +217,33 @@ bool airFront(vec2 uv, vec3 ro, vec3 rd, float t, out vec3 L, out vec3 T)
 }
 #endif
 
+#ifdef MESH_QUAD
+MeshInstLit meshInst(uint i)
+{
+    return MeshInstLit(instances[i].origin, instances[i].sun, instances[i].sunColor, instances[i].earthshine,
+                       instances[i].earthX, instances[i].earthZ, instances[i].earthShA, instances[i].earthShB,
+                       instances[i].earthShC, instances[i].trans[3].w, instances[i].trans[1].w,
+                       instances[i].firstMaterial, instances[i].occluderCount, instances[i].probeSlot);
+}
+// A phone works out no shadows between a model's parts but the Sun's own: the shadow map where there is one, else the
+// posed occluders of its grid cell (the models largest on screen). The reflection is not hidden by the model itself.
+bool shadowBlocked(MeshInstLit inst, vec3 p, vec3 dir, bool isSun)
+{
+    return isSun && inst.earthShC.w >= 1.0 && accelSunBlocked((uint(floor(inst.earthShC.w)) - 1u) * kAccelStride, p, dir);
+}
+vec3 gDiffuse;     // shade(): the light its sample's albedo multiplied (x the hand-off fade)
+vec3 gThrough;     // shade(): and what its transM did (a translucent blanket's cells)
+bool gSharp;       // shade(): it took the sharp pass's reflection
+#define MESH_LAYER(inst) inst.layer1
+#define MESH_LIGHTS(inst) inst.lightMask
+#define DIFFUSE(x) gDiffuse += x;
+#else
+#define meshInst(i) instances[i]
+#define MESH_LAYER(inst) inst.trans[3].w
+#define MESH_LIGHTS(inst) inst.trans[1].w
+#define DIFFUSE(x)
+#endif
+
 const vec3 kLum = vec3(0.2126, 0.7152, 0.0722);
 // Vulkan's standard 4x sample positions.
 const vec2 kSamplePos[4] = vec2[4](vec2(0.375, 0.125), vec2(0.875, 0.375), vec2(0.125, 0.625), vec2(0.625, 0.875));
@@ -209,7 +275,7 @@ GSample loadSample(ivec2 p, int s, float d, vec3 n, vec4 ids)
     g.world = worldAt(vec2(p) + kSamplePos[s], d, g.t);
     g.N = n;
     gbufUnpackIds(ids, g.matLocal, g.renderOnly, g.inst, g.comp);
-    vec4 g0 = texelFetch(gbuf0, p, s);
+    vec4 g0 = texelFetch(gbuf0, GBUF_AT(p), s);
     g.diffC = g0.rgb * g0.rgb;
     MeshMaterial matL = materials[instances[g.inst].firstMaterial + g.matLocal];
     g.rough  = gbufRoughDecode(g0.a, matL.roughness);
@@ -219,7 +285,7 @@ GSample loadSample(ivec2 p, int s, float d, vec3 n, vec4 ids)
 
 // The share of a sample's reflection that the sharp pass draws, its ray and its weight (sat_mesh.frag's rule: the
 // mirror-smooth core lobe of an instance picked for sharp reflections; blocked rays draw nothing).
-float sharpShare(MeshInstance inst, float rough)
+float sharpShare(MESH_INST_T inst, float rough)
 {
     return inst.earthShC.y > 0.5 ? 1.0 - smoothstep(0.004, 0.02, rough) : 0.0;
 }
@@ -230,7 +296,7 @@ void main()
     if (any(greaterThanEqual(ivec2(gl_GlobalInvocationID.xy), pc.rect.zw))) return;
     ivec2 rp  = pc.rect.xy + ivec2(gl_GlobalInvocationID.xy);
     ivec2 rsz = imageSize(reflG);
-    ivec2 gsz = textureSize(gbufDepth);
+    ivec2 gsz = GBUF_SCREEN;
     if (any(greaterThanEqual(rp, rsz))) return;
     int   div = (rsz.x * 2 <= gsz.x + 1) ? 2 : 1;
     uvec4 outv = uvec4(0u);
@@ -239,9 +305,9 @@ void main()
         for (int ox = 0; ox < div && !found; ++ox) {
             ivec2 p = min(rp * div + ivec2(ox, oy), gsz - 1);
             for (int s = 0; s < 4; ++s) {
-                float d = texelFetch(gbufDepth, p, s).r;
+                float d = GBUF_DEPTH(p, s);
                 if (d <= 0.0) continue;
-                GSample g = loadSample(p, s, d, gbufNormalDecode(texelFetch(gbuf1, p, s)), texelFetch(gbuf2, p, s));
+                GSample g = loadSample(p, s, d, gbufNormalDecode(texelFetch(gbuf1, GBUF_AT(p), s)), texelFetch(gbuf2, GBUF_AT(p), s));
                 MeshInstance inst = instances[g.inst];
                 float sharp = sharpShare(inst, g.rough);
                 if (sharp <= 0.0) continue;
@@ -305,10 +371,10 @@ const float kShadowTapTexels    = 1.0;    // the taps' spacing: 1, or the 3-texe
 const float kShadowNormalOffset = 1.0;    // texels x sin(incidence)
 const float kShadowBiasTexels   = 0.6;    // texels (as metres along the Sun's direction)
 
-bool shadowMapSun(MeshInstance inst, vec3 P, vec3 N, float ns, out float vis)
+bool shadowMapSun(MESH_INST_T inst, vec3 P, vec3 N, float ns, out float vis)
 {
     vis = 1.0;
-    int layer = int(inst.trans[3].w + 0.5) - 1;
+    int layer = int(MESH_LAYER(inst) + 0.5) - 1;
     if (layer < 0) return false;
     const vec4 info = dfr.shadowInfo[layer];
     const mat4 M    = dfr.shadowVP[layer];
@@ -369,7 +435,7 @@ vec3 fastEarthEnv(vec3 ro, vec3 rd, vec3 sun)
 // its light (what seeds the bloom), glareK = whether its reflection may glare.
 vec3 shade(GSample g, uvec4 rg, vec3 reflRad, out float photFrac, out float glareK)
 {
-    MeshInstance inst = instances[g.inst];
+    MESH_INST_T inst = meshInst(g.inst);
     MeshMaterial mat  = materials[inst.firstMaterial + g.matLocal];
     const float hazeF  = float(mat.beckmann >> 16u) * (1.0 / 65535.0);
     const float hazeAl = float(mat.pattern >> 16u) * (1.0 / 65535.0);
@@ -389,6 +455,9 @@ vec3 shade(GSample g, uvec4 rg, vec3 reflRad, out float photFrac, out float glar
     const bool  shadows = frame.params.x > 0.5;
 
     vec3 L = vec3(0.0);
+#ifdef MESH_QUAD
+    gDiffuse = gThrough = vec3(0.0);
+#endif
 
     // ── Sun ──────────────────────────────────────────────────────────────────
     vec3  S  = inst.sun.xyz;
@@ -409,6 +478,7 @@ vec3 shade(GSample g, uvec4 rg, vec3 reflRad, out float photFrac, out float glar
                 Lspec = (1.0 - hazeF) * Lspec + hazeF * (E * specC * specCos(N, V, S, hazeA2, mat.f0, beck, true));
             const vec3 Lsun = E * diffC * (ns * minnaertFac(ns, nv, minK)) + Lspec;
             L += sunMapped ? Lsun * sunVis : Lsun;
+            DIFFUSE(E * (ns * minnaertFac(ns, nv, minK) * (sunMapped ? sunVis : 1.0)))
         }
     }
 
@@ -418,11 +488,21 @@ vec3 shade(GSample g, uvec4 rg, vec3 reflRad, out float photFrac, out float glar
     if (Tm > 0.0) {
         float nsB = -ns;
         if (inst.sun.w > 0.0 && nsB > 0.0) {
+#ifdef MESH_QUAD
+            // (the blanket is thin: what the map says of its sunlit side, its normal turned over)
+            float leak = 1.0;
+            if (shadows && !shadowMapSun(inst, P, -N, nsB, leak) && inst.occluderCount > 0u && shadowBlocked(inst, P, S, true))
+                leak = 0.0;
+            L += inst.sunColor.rgb * inst.sun.w * tC * (nsB * leak);
+            gThrough += inst.sunColor.rgb * inst.sun.w * (nsB * leak);
+        }
+#else
             if (!sunTested)
                 sunBlocked = shadows && inst.occluderCount > 0u && shadowBlocked(inst, P, S, true);
             if (!sunBlocked)
                 L += inst.sunColor.rgb * inst.sun.w * tC * nsB;
         }
+#endif
     }
 
     // ── Earthshine (diffuse; its specular part is the reflection below) ─────
@@ -442,16 +522,24 @@ vec3 shade(GSample g, uvec4 rg, vec3 reflRad, out float photFrac, out float glar
     // What the photometric model counts (sunlight + earthshine through its lobes): the bloom seed's share.
     const vec3 Lphot = L + earthPhot;
     L += earthDrawn;
+#ifdef MESH_QUAD
+    if (Tm > 0.0) {
+        gThrough += hasProbe ? probeIrradiance(inst.probeSlot, -N) : vec3(instEarthDiffuse(inst, -N));
+        gThrough *= Tm * mat.extra.rgb;
+    }
+#endif
+    DIFFUSE(hasProbe ? eMinn * probeIrradiance(inst.probeSlot, N) : vec3(eDif * eMinn))
 
     // ── Moonlight ────────────────────────────────────────────────────────────
     {
         float nm = max(dot(N, frame.moonDir.xyz), 0.0);
         L += frame.moonDir.w * diffC * (nm * minnaertFac(nm, nv, minK));
+        DIFFUSE(vec3(frame.moonDir.w * nm * minnaertFac(nm, nv, minK)))
     }
 
     // ── Local lights: a burning engine, the floods of a pad or a ship at night ──
     {
-        uint lmask = uint(inst.trans[1].w + 0.5);
+        uint lmask = uint(MESH_LIGHTS(inst) + 0.5);
         int nLoc = lmask == 0u ? 0 : int(frame.lightInfo.x + 0.5);
         for (int i = 0; i < nLoc; ++i) {
             if ((lmask & (1u << uint(i))) == 0u) continue;
@@ -470,6 +558,7 @@ vec3 shade(GSample g, uvec4 rg, vec3 reflRad, out float photFrac, out float glar
                 E *= smoothstep(ad.w, min(ad.w + 0.17 * sqrt(max(1.0 - ad.w * ad.w, 0.0)) + 0.015, 1.0), dot(-l, ad.xyz));
             L += frame.lightCol[i].rgb * E * (diffC * (nlw * minnaertFac(nlw, nv, minK)) +
                  (nl > 0.0 ? specC * specCosMat(N, V, l, a2, mat.f0, beck, false, hazeF, hazeA2) : vec3(0.0)));
+            DIFFUSE(frame.lightCol[i].rgb * (E * nlw * minnaertFac(nlw, nv, minK)))
         }
     }
 
@@ -519,6 +608,11 @@ vec3 shade(GSample g, uvec4 rg, vec3 reflRad, out float photFrac, out float glar
     photFrac = g.renderOnly ? 0.0 : clamp(dot(Lphot, kLum) / max(dot(L, kLum), 1e-12), 0.0, 0.999);
     glareK   = meshGlareRoughK(g.rough);
     L *= inst.origin.w;
+#ifdef MESH_QUAD
+    gDiffuse *= inst.origin.w;
+    gThrough *= inst.origin.w;
+    gSharp = sharpDrawn && rg.w == g.inst + 1u;
+#endif
     // The sharp pass's reflection of this pixel, if it was made for this instance (its weight is in it).
     if (sharpDrawn && rg.w == g.inst + 1u) {
         float l0 = dot(L, kLum);
@@ -547,9 +641,11 @@ vec2 dirToUv(vec3 d, out float z)
 // is any covered sample). Sample 0 alone disagreed with it on a lattice truss's partly covered pixels.
 bool meshAtPx(ivec2 q)
 {
+#ifndef MESH_QUAD // (its rectangle is a piece of what is lit; its G-buffer is cleared whole)
     if (any(lessThan(q, pc.rect.xy)) || any(greaterThanEqual(q, pc.rect.xy + pc.rect.zw))) return false;
+#endif
     for (int s = 0; s < 4; ++s)
-        if (texelFetch(gbufDepth, q, s).r > 0.0) return true;
+        if (GBUF_DEPTH(q, s) > 0.0) return true;
     return false;
 }
 // The share of the Sun's drawn disc (centre uvC, radius rUv in uv-y units) seen past the surfaces in front: sat_sky.frag's
@@ -580,6 +676,39 @@ float sunDiscSeen(vec2 uvC, float rUv, vec3 ro, bool flare)
     }
     return ns > 0.0 ? ss / ns : 1.0;
 }
+#ifdef MESH_QUAD
+// The same 32 taps, one a thread: they are the same for every pixel of the screen. sunDiscSeen's loop, tap k.
+shared uint sVeilSeen, sVeilTaps, sFlareSeen;
+void sunDiscTap(int k, vec3 ro, bool flare)
+{
+    float z;
+    vec2  uvC    = dirToUv(flare ? frame.sunDir.xyz : dfr.lensSun.xyz, z);
+    if (z <= 0.01) return;
+    float rUv    = dfr.lensA.z * 0.5 / length(dfr.camUp.xyz);
+    float aspect = length(dfr.camRight.xyz) / length(dfr.camUp.xyz);
+    vec2  uk     = uvC + rUv * vec2(kSunDiscTap[k].x / aspect, kSunDiscTap[k].y);
+    if (flare) uk = clamp(uk, vec2(0.0), vec2(0.99999));
+    else if (any(lessThan(uk, vec2(0.0))) || any(greaterThanEqual(uk, vec2(1.0)))) return;
+    bool  hid = meshAtPx(ivec2(uk / vec2(dfr.camUp.w, dfr.camFwd.w)));
+    float dk  = textureLod(sceneDepthTex, uk, 0.0).r;
+    if (!hid && dk < kNoSurfaceT * 0.5) {
+        if (flare) hid = true;
+        else {
+            vec2  nk  = uk * 2.0 - 1.0;
+            vec3  dk3 = normalize(dfr.camFwd.xyz + nk.x * dfr.camRight.xyz - nk.y * dfr.camUp.xyz);
+            float tSk = raySphere(ro, dk3, R_EARTH).x;
+            hid = tSk <= 0.0 || dk < 0.98 * tSk;
+        }
+    }
+    if (flare) atomicAdd(sFlareSeen, hid ? 0u : 1u);
+    else {
+        atomicAdd(sVeilSeen, hid ? 0u : 1u);
+        atomicAdd(sVeilTaps, 1u);
+    }
+}
+float gVeilSeen, gFlareSeen;
+#define sunDiscSeen(uvC, rUv, ro, flare) (flare ? gFlareSeen : gVeilSeen)
+#endif
 vec3 sunLens(vec3 rd, vec2 uv, vec3 ro)
 {
     vec3  lens   = vec3(0.0);
@@ -612,12 +741,12 @@ vec3 sunLens(vec3 rd, vec2 uv, vec3 ro)
             vec3 BR  = dfr.air.xyz / H_R;
             vec3 tau;
             if (dfr.lensTc.x >= 0.0) {
-                tau = BR * dfr.lensTc.x + vec3(dfr.air.w / H_M * dfr.lensTc.y) + vec3(0.019, 0.027, 0.0016) * dfr.lensTc.z
+                tau = BR * dfr.lensTc.x + vec3(dfr.air.w / H_M * dfr.lensTc.y) + atmOzoneBand(dfr.misc.z) * dfr.lensTc.z
                     + vec3(dfr.lensB.x * dfr.lensTc.w);
             } else {
                 float r = length(ro), cz = dot(ro, sApp) / r;
                 tau = BR * (atmColumnInf(r, cz, H_R) * H_R) + vec3(dfr.air.w / H_M * (atmColumnInf(r, cz, H_M) * H_M))
-                    + atmOzoneTau(ro, sApp) + vec3(dfr.lensB.y / max(cz, 0.05));
+                    + atmOzoneBand(dfr.misc.z) * atmOzonePath(ro, sApp) + vec3(dfr.lensB.y / max(cz, 0.05));
             }
             vec3  Tc = exp(-tau) * cloudAtSun;
             gs    = 1.0 - exp(-60.0 * dot(Tc, kLum));   // the veil follows the light that arrives
@@ -687,6 +816,191 @@ float cloudFrontShare(ivec2 coord, ivec2 osz, ivec2 rsz, float gaM, float t)
     return gaM < 0.85 * tF ? max(c, s) : c;
 }
 
+#ifdef MESH_QUAD
+// One of a block's pixels under one of its surfaces: `bits` = the samples of it that surface covers.
+void quadPixel(ivec2 p, uint bits, bool lattice, vec3 L, vec3 albedo, float transM, vec3 reflQ, bool half2, vec3 airT, vec3 airA,
+               vec3 volT, float slot, inout vec4 disp, inout vec4 hdr, inout float best)
+{
+    if (bits == 0u) return;
+    int   s  = findLSB(bits);
+    vec4  g0 = texelFetch(gbuf0, GBUF_AT(p), s), id = texelFetch(gbuf2, GBUF_AT(p), s);
+    float n  = float(bitCount(bits)) * (lattice ? gbufOpacity(id) : 1.0), w = n * 0.25;
+    vec3  Lp = L + (g0.rgb * g0.rgb - albedo) * gDiffuse + (lattice ? 0.0 : gbufTrans(id) - transM) * gThrough;
+    if (gSharp) { // the mirror's picture at the pixel's own place
+        if (half2) {
+            ivec2 rsz = imageSize(reflRadImg);
+            vec2  rf = (vec2(p) + 0.5) * 0.5 - 0.5;
+            ivec2 r0 = clamp(ivec2(floor(rf)), ivec2(0), rsz - 1), r1 = min(r0 + 1, rsz - 1);
+            vec2  fr = clamp(rf - vec2(r0), vec2(0.0), vec2(1.0));
+            uint  of = imageLoad(reflG, min(p >> 1, rsz - 1)).w;
+            vec4  wr = vec4((1.0 - fr.x) * (1.0 - fr.y), fr.x * (1.0 - fr.y), (1.0 - fr.x) * fr.y, fr.x * fr.y);
+            wr.x *= imageLoad(reflG, r0).w == of ? 1.0 : 0.0;
+            wr.y *= imageLoad(reflG, ivec2(r1.x, r0.y)).w == of ? 1.0 : 0.0;
+            wr.z *= imageLoad(reflG, ivec2(r0.x, r1.y)).w == of ? 1.0 : 0.0;
+            wr.w *= imageLoad(reflG, r1).w == of ? 1.0 : 0.0;
+            float ws = wr.x + wr.y + wr.z + wr.w;
+            if (ws > 1e-5)
+                Lp += (imageLoad(reflRadImg, r0).rgb * wr.x + imageLoad(reflRadImg, ivec2(r1.x, r0.y)).rgb * wr.y +
+                       imageLoad(reflRadImg, ivec2(r0.x, r1.y)).rgb * wr.z + imageLoad(reflRadImg, r1).rgb * wr.w) / ws - reflQ;
+        } else
+            Lp += imageLoad(reflRadImg, p).rgb - reflQ;
+    }
+    Lp = max(Lp, vec3(0.0));
+    disp += vec4(w * toneMap(Lp * airT, volT, airA), w);
+    hdr.rgb += w * Lp;
+    if (n > best) {
+        best  = n;
+        hdr.a = slot;
+    }
+}
+void quadStore(ivec2 p, vec4 disp, vec4 hdr, float t, float fl, vec3 lens, vec3 volT, float surfT)
+{
+    disp.rgb += disp.a * lens;
+    imageStore(outDisplay, p, vec4(disp.rgb, disp.a - fl * max(disp.a - dot(disp.rgb, kLum), 0.0)));
+    imageStore(outHdr, p, vec4(surfT < t * 0.98 - 2.0 ? vec3(0.0) : hdr.rgb * volT, hdr.a));
+    imageStore(outDist, p, vec4(disp.a >= 0.5 ? t : -t, 0.0, 0.0, 0.0));
+}
+uint quadIds(vec4 v) { return (gbufUnpack16(v.xy) & 0x7FFu) | (gbufUnpack16(v.zw) << 16u); } // (without the 5 bits that vary over a surface)
+#define QUAD_PX(i) (q + ivec2(((i) >> 2) & 1, (i) >> 3))
+const int kQuadSurfaces = 4; // a block's distinct surfaces lit; the last takes what is left
+
+// See the header (MESH_QUAD). No array is indexed by what is only known at run time: a phone's GPU keeps such a one in
+// memory. The G-buffer is read again instead.
+void main()
+{
+    vec3 ro = frame.camPos.xyz - frame.earthCenter.xyz;
+    const bool veil = dfr.lensA.x > 0.0, flare = dfr.lensCol.w > 0.0;
+    int  li = int(gl_LocalInvocationIndex);
+    if (li == 0) sVeilSeen = sVeilTaps = sFlareSeen = 0u;
+    barrier();
+    if (veil && li < SUN_DISC_TAPS) sunDiscTap(li, ro, false);
+    if (flare && li >= SUN_DISC_TAPS && li < 2 * SUN_DISC_TAPS) sunDiscTap(li - SUN_DISC_TAPS, ro, true);
+    barrier();
+    gVeilSeen  = sVeilTaps > 0u ? float(sVeilSeen) / float(sVeilTaps) : 1.0;
+    gFlareSeen = float(sFlareSeen) * (1.0 / float(SUN_DISC_TAPS));
+
+    if (any(greaterThanEqual(ivec2(gl_GlobalInvocationID.xy) * 2, pc.rect.zw))) return;
+    ivec2 q = pc.rect.xy + ivec2(gl_GlobalInvocationID.xy) * 2; // (the rectangle starts on an even pixel)
+    uint left = 0u;
+    vec4 dMax = vec4(0.0); // each pixel's nearest sample (reverse-Z)
+    for (int i = 0; i < 16; ++i) {
+        float d = GBUF_DEPTH(QUAD_PX(i), i & 3);
+        if (d <= 0.0) continue;
+        left |= 1u << uint(i);
+        dMax = max(dMax, d * vec4(equal(ivec4(i >> 2), ivec4(0, 1, 2, 3))));
+    }
+    ivec2 q1 = q + ivec2(1, 0), q2 = q + ivec2(0, 1), q3 = q + 1;
+    if (left == 0u) {
+        if (max(max(abs(imageLoad(outDist, q).r), abs(imageLoad(outDist, q1).r)),
+                max(abs(imageLoad(outDist, q2).r), abs(imageLoad(outDist, q3).r))) == 0.0) return; // (the other two are 0 then)
+        imageStore(outDisplay, q, vec4(0.0)); imageStore(outDisplay, q1, vec4(0.0));
+        imageStore(outDisplay, q2, vec4(0.0)); imageStore(outDisplay, q3, vec4(0.0));
+        imageStore(outHdr, q, vec4(0.0)); imageStore(outHdr, q1, vec4(0.0));
+        imageStore(outHdr, q2, vec4(0.0)); imageStore(outHdr, q3, vec4(0.0));
+        imageStore(outDist, q, vec4(0.0)); imageStore(outDist, q1, vec4(0.0));
+        imageStore(outDist, q2, vec4(0.0)); imageStore(outDist, q3, vec4(0.0));
+        return;
+    }
+    vec2 uv  = (vec2(q) + 1.0) * vec2(dfr.camUp.w, dfr.camFwd.w), ndc = uv * 2.0 - 1.0;
+    vec3 ray = dfr.camFwd.xyz + ndc.x * dfr.camRight.xyz - ndc.y * dfr.camUp.xyz;
+    vec3 rd  = normalize(ray);
+    vec4 tPx = dfr.camRight.w * length(ray) / max(dMax, vec4(1e-30));
+    float tMin = min(min(dMax.x > 0.0 ? tPx.x : 1e30, dMax.y > 0.0 ? tPx.y : 1e30),
+                     min(dMax.z > 0.0 ? tPx.z : 1e30, dMax.w > 0.0 ? tPx.w : 1e30));
+
+    // The air and the cloud in front, as below for a pixel.
+    vec3 airT = vec3(1.0), airF = vec3(0.0), airL = vec3(0.0);
+    {
+        vec3 tauF = vec3(0.0);
+        if (!airFront(uv, ro, rd, tMin, airL, airT))
+            tauF = dfr.air.xyz * atmColumn(ro, rd, tMin, H_R) + dfr.air.w * atmColumn(ro, rd, tMin, H_M);
+        if (max(tauF.x, max(tauF.y, tauF.z)) > 1e-5) {
+            vec3 tauA = max(dfr.air.xyz * atmColumn(ro, rd, 0.0, H_R) + dfr.air.w * atmColumn(ro, rd, 0.0, H_M), tauF);
+            airT = exp(-tauF);
+            airF = clamp((1.0 - airT) / max(1.0 - exp(-tauA), vec3(1e-6)), 0.0, 1.0);
+        }
+    }
+    vec3 volT = vec3(1.0), volA = vec3(0.0);
+    {
+        vec3 Tc = textureLod(cloudTargetB, uv, 0.0).rgb;
+        vec3 Ac = textureLod(cloudTargetA, uv, 0.0).rgb;
+        if (min(Tc.r, min(Tc.g, Tc.b)) < 0.999 || max(Ac.r, max(Ac.g, Ac.b)) > 1e-6) {
+            ivec2 osz = textureSize(cloudTargetA, 0), rsz = ivec2(dfr.lensB.zw);
+            vec2  tc  = uv * vec2(osz) - 0.5;
+            ivec2 c0  = ivec2(floor(tc));
+            vec2  fr  = tc - vec2(c0);
+            vec4  ga  = abs(textureGather(cloudTargetA, uv, 3)) * 1000.0;   // (0,1) (1,1) (1,0) (0,0)
+            float kM  = (1.0 - fr.x) * fr.y * cloudFrontShare(clamp(c0 + ivec2(0, 1), ivec2(0), osz - 1), osz, rsz, ga.x, tMin)
+                      + fr.x * fr.y * cloudFrontShare(clamp(c0 + 1, ivec2(0), osz - 1), osz, rsz, ga.y, tMin)
+                      + fr.x * (1.0 - fr.y) * cloudFrontShare(clamp(c0 + ivec2(1, 0), ivec2(0), osz - 1), osz, rsz, ga.z, tMin)
+                      + (1.0 - fr.x) * (1.0 - fr.y) * cloudFrontShare(clamp(c0, ivec2(0), osz - 1), osz, rsz, ga.w, tMin);
+            if (kM > 0.0) {
+                volA = Ac * kM;
+                volT = mix(vec3(1.0), Tc, kM);
+            }
+        }
+    }
+    vec3 airA = volA + airL * mix(vec3(1.0), volT, 0.5); // (the air's light: half of it behind the cloud)
+
+    // The mirror's reflection for the block (at half the resolution its texel is the block).
+    ivec2 msz = imageSize(reflG);
+    uvec4 rg = uvec4(0u);
+    vec3  refl = vec3(0.0);
+    bool  half2 = msz.x * 2 <= GBUF_SCREEN.x + 1;
+    if (msz.x > 1 && msz.y > 1) {
+        ivec2 rc = min(half2 ? q >> 1 : q, msz - 1);
+        rg   = imageLoad(reflG, rc);
+        refl = rg.w != 0u ? imageLoad(reflRadImg, rc).rgb : vec3(0.0);
+    }
+
+    vec4  disp0 = vec4(0.0), disp1 = vec4(0.0), disp2 = vec4(0.0), disp3 = vec4(0.0); // rgb, coverage
+    vec4  hdr0 = vec4(0.0), hdr1 = vec4(0.0), hdr2 = vec4(0.0), hdr3 = vec4(0.0);     // rgb, slot + share
+    float best0 = 0.0, best1 = 0.0, best2 = 0.0, best3 = 0.0;
+    for (int k = 0; k < kQuadSurfaces && left != 0u; ++k) {
+        // The first sample left names a surface: the others of it are those with its ids, near its depth and normal.
+        int   i0  = findLSB(left);
+        ivec2 p0  = QUAD_PX(i0);
+        float d0  = GBUF_DEPTH(p0, i0 & 3);
+        vec4  id0 = texelFetch(gbuf2, GBUF_AT(p0), i0 & 3);
+        uint  of0 = quadIds(id0);
+        vec3  n0  = gbufNormalDecode(texelFetch(gbuf1, GBUF_AT(p0), i0 & 3));
+        uint  mine = 0u;
+        vec3  nSum = vec3(0.0);
+        vec4  xyd  = vec4(0.0); // the samples' places and depths (affine on a plane), and their number
+        for (uint m = left; m != 0u; m &= m - 1u) {
+            int   i = findLSB(m);
+            ivec2 p = QUAD_PX(i);
+            float d = GBUF_DEPTH(p, i & 3);
+            vec3  n = gbufNormalDecode(texelFetch(gbuf1, GBUF_AT(p), i & 3));
+            if (quadIds(texelFetch(gbuf2, GBUF_AT(p), i & 3)) == of0 && abs(d - d0) < 0.02 * max(d, d0) && dot(n, n0) > 0.96) {
+                nSum += n;
+                xyd  += vec4(vec2(p) + kSamplePos[i & 3], d, 1.0);
+            } else if (k < kQuadSurfaces - 1)
+                continue;
+            mine |= 1u << uint(i);
+        }
+        left &= ~mine;
+        GSample g = loadSample(p0, i0 & 3, d0, normalize(nSum), id0);
+        g.world = worldAt(xyd.xy / xyd.w, xyd.z / xyd.w, g.t);
+        MeshMaterial matL = materials[instances[g.inst].firstMaterial + g.matLocal];
+        bool  lattice = matL.lattice.x < 1.0;
+        float photFrac, glareK;
+        vec3  L = shade(g, rg, refl, photFrac, glareK);
+        float slot = float(g.inst + 1u) + meshSharePack(photFrac, glareK);
+        quadPixel(q, mine & 15u, lattice, L, g.diffC, g.transM, refl, half2, airT, airA, volT, slot, disp0, hdr0, best0);
+        quadPixel(q1, (mine >> 4u) & 15u, lattice, L, g.diffC, g.transM, refl, half2, airT, airA, volT, slot, disp1, hdr1, best1);
+        quadPixel(q2, (mine >> 8u) & 15u, lattice, L, g.diffC, g.transM, refl, half2, airT, airA, volT, slot, disp2, hdr2, best2);
+        quadPixel(q3, (mine >> 12u) & 15u, lattice, L, g.diffC, g.transM, refl, half2, airT, airA, volT, slot, disp3, hdr3, best3);
+    }
+
+    vec3  lens  = veil || flare ? sunLens(rd, uv, ro) : vec3(0.0);
+    float surfT = textureLod(sceneDepthTex, uv, 0.0).r, fl = dot(airF, kLum);
+    quadStore(q, disp0, hdr0, dMax.x > 0.0 ? tPx.x : 0.0, fl, lens, volT, surfT);
+    quadStore(q1, disp1, hdr1, dMax.y > 0.0 ? tPx.y : 0.0, fl, lens, volT, surfT);
+    quadStore(q2, disp2, hdr2, dMax.z > 0.0 ? tPx.z : 0.0, fl, lens, volT, surfT);
+    quadStore(q3, disp3, hdr3, dMax.w > 0.0 ? tPx.w : 0.0, fl, lens, volT, surfT);
+}
+#else
 void main()
 {
     if (any(greaterThanEqual(ivec2(gl_GlobalInvocationID.xy), pc.rect.zw))) return;
@@ -695,7 +1009,7 @@ void main()
     float d[4];
     int covered = 0;
     for (int s = 0; s < 4; ++s) {
-        d[s] = texelFetch(gbufDepth, p, s).r;
+        d[s] = GBUF_DEPTH(p, s);
         covered += d[s] > 0.0 ? 1 : 0;
     }
     if (covered == 0) {
@@ -708,8 +1022,8 @@ void main()
     vec4 ids[4];
     vec3 n[4];
     for (int s = 0; s < 4; ++s) {
-        ids[s] = texelFetch(gbuf2, p, s);
-        n[s]   = gbufNormalDecode(texelFetch(gbuf1, p, s));
+        ids[s] = texelFetch(gbuf2, GBUF_AT(p), s);
+        n[s]   = gbufNormalDecode(texelFetch(gbuf1, GBUF_AT(p), s));
     }
     // Each covered sample's representative: the first earlier sample of the same surface (ids equal, depth within
     // 2%, normals within ~16 deg). Only representatives are shaded; an interior pixel has one.
@@ -787,7 +1101,7 @@ void main()
     // (the mirror targets are 1x1 until a model with a mirror-smooth material is drawn: ensureSceneTarget;
     // on Low/Medium they run at half-res with slot-aware bilinear filtering here so edges stay 4x MSAA crisp.)
     ivec2 rsz  = imageSize(reflG);
-    ivec2 gsz  = textureSize(gbufDepth);
+    ivec2 gsz  = GBUF_SCREEN;
     uvec4 rg   = uvec4(0u);
     vec3  refl = vec3(0.0);
     if (rsz.x > 1 && rsz.y > 1) {
@@ -855,4 +1169,5 @@ void main()
     imageStore(outHdr, p, vec4(hdr, slotA));
     imageStore(outDist, p, vec4(covSum >= 2.0 ? tMin : -tMin, 0.0, 0.0, 0.0));
 }
+#endif // MESH_QUAD
 #endif

@@ -1,5 +1,221 @@
 # Changelog
 
+## v1.4.0 — 2026-12-31
+
+### Added
+
+- **Reflect Orbital flies its stated 2035 fleet, 50,000 mirrors**, in three bands: 600-650, 880-900 and 1,245-1,270 km. The first 5,000 are up by 2032 and the
+  rest by the end of 2035, 25 to a Starship. The company has published no orbits, so the bands are an assumption. For the old sky: Settings > Constellations > Roster, "5k mirrors".
+- **A crowd of very bright mirrors stays a crowd of points**: under a lit site their halos added up to one white sheet. They now narrow where many stand together
+  (Photometry > Bloom and glare > "Glare crowd shrink"; 0 = as before).
+- **Sites served by hundreds of mirrors are lit in full**, their neighbours too, and standing in such beams takes less than half the frame time.
+- **Starcloud's 88,000 orbital data centers**, authorised by the FCC on 31 December 2026: five rings along the day-night line, one satellite every 2.5 km. Each is a
+  flat plate 220 m from tip to tip, with its solar wings and mirror radiators upright and facing the Sun. They fly 50 to a Starship from 2028 to 2040 and unfold 1.5 hours after release. At dusk and before dawn the rings show as five bright arcs. The radiators' size and place are an estimate.
+- **Storm type** in the Weather settings (Storm objects): Recorded (as before), Towers (storms as groups of growing cumulus towers, no ice
+  shields, about half the cloud time close to a storm line), Simple, Mixed (single large storms with their ice shield, lines and clusters as
+  towers). The first switch to a type takes up to two minutes.
+- **The browser version has this month's storms, sea and coasts too** (Chrome and Edge on a computer): recorded storms, Towers and Mixed, low Sun shadows, sea
+  glitter, northern shores, the new Kessler history. A storm type other than Recorded compiles for some seconds behind the picture. Recorded storms are
+  softer than in the Windows version: their finest detail would not fit into the download. The Kessler cascade grows for 60 days after the Sun's Fury
+  there; after that the debris only orbits, because a page may use 4 GB.
+- **Wisps of high cloud round clusters of towers**, and broader tall towers (Storm type Towers and Mixed).
+- **Clouds shade each other at sunrise and sunset**: undersides and flanks behind a storm are dark instead of glowing red, and the sea in their shadow is darker.
+  Settings > Clouds: "Low Sun cloud shadows", 0 = as before.
+- **Large storms as towering congestus clouds** (`clouds_v2.storm_model` 2): one body of separate, billowing towers in place of overlapping recordings, at less than half
+  the frame time close to a storm.
+- **Kessler: satellite clusters drift apart, dissolve and cascade by their own orbits.** What hits a cluster is the real satellite with the company it still has, fragments hit
+  the neighbours one by one, and the info panel tells the state of a satellite's cluster. The scenario's history is computed anew: the first collision comes 75 seconds after
+  the storm's arrival, a tenth of the satellites is destroyed by 2041-07-25 (was 07-10) and half by 2041-09-16 (was 08-17).
+- **Satellites and mirror beams glitter on the waves of the sea**, in place of round spots. Clouds lit by the beams are mirrored in the water too, and
+  city lights in the water stay in place. Settings > Clouds: "Sea glitter (satellites)", "City lights hold still in water", "Sun glitter from far waves" (off).
+- **True coastlines in the far north** (Greenland, Iceland, Alaska, Scandinavia): the sea and its shores come from OpenStreetMap. No more false land,
+  spikes and cliffs in the water at Nuuk, Reykjavik or Helsinki. Tidal flats, as at Anchorage, are drawn as water.
+- **Cloud undersides are no longer smooth plates**: bases sit at slightly different heights, and decks and rain clouds hang in waves and folds. Strongest on
+  thick cloud at sunrise and sunset; midday clouds change little. Settings > Clouds: "Natural cloud bases".
+- **Fibrous storm anvils**: anvils and arms are thin ice sheets with torn edges instead of smooth lobes; rising towers keep their billows.
+- **Thunderstorms drawn from simulated storms**: they grow, billow, merge, spread into anvils and die, in one body and one light with the clouds round
+  them. Hurricanes have their shield, a clear eye and outflow streaks from orbit too. Near a storm a frame takes about 2 ms longer (RTX 3070 Ti).
+- **Exploding a satellite damages the satellites around it**: its debris hits them with a chance that falls with the square of the distance, tears
+  pieces off, disables them and can make one burst in turn. A message says when a hit lands, and the Kessler tab counts them.
+- **Finer city lights from orbit**, which hold together over a zoom, and a **City lamp colour** setting from amber to the LED mix of 2040.
+- **Matte black booms**: a switch for the Reflect mirrors in Missions > Mitigation Lab, off by default. A mirror seen from beside its beam is about
+  half a magnitude fainter.
+- **Folds in a storm's shaded side**: a clouds setting, off by default.
+- **Lite, a new graphics preset between Planetarium and Low** (Windows and the browser): clouds, thunderstorms, rain, rocket plumes and mirror beams drawn the light way
+  the phone version draws them, in a quarter to half of Low's time. Weak graphics cards that ask for full graphics start with it.
+- **Planetarium is faster**: its sky no longer carries the clouds' code (3 to 15 % of the frame).
+- **Planetarium's mirror beams reach the ground**: they faded out on the way down.
+- **A full Moon shows its seas**: at night it was an even white disc. Its light on the land, the clouds and the sea is the same.
+- **No rings in dark skies**: the screen's 256 steps no longer show as bands around the horizon's glow (below 100% render scale, and in Potato).
+- **Faster near the ground**: only the satellites that can stand above your horizon are worked out, and on Low every second frame while you stand still.
+- **Faster under many glints**: a glare is drawn only as far as it adds light, and a comet's tail costs nothing while it is out of the picture.
+- **Go to lands gently on any computer**: the last hundred kilometres to a satellite ease out instead of passing in a few frames, and one below
+  the horizon is reached without a swing round it at the end.
+- **Phones: real waves on the sea** (Planetarium and Full): the desktop's waves, displaced near the eye, in the colour of the desktop's
+  sea, with the Sun's glitter on their faces. Lakes and sheltered water are calmer.
+- **Phones: satellites are mirrored in water only**: they stood on the paving of some quays, and were missing from the middle of
+  narrow bays (San Francisco).
+- **Satellites, stars and planets mirrored in water stand still**: their glints twinkle in place on the waves and stretch smoothly into a
+  broken column toward the horizon. They used to swing up and down the column.
+- **The line between day and night is smooth from high orbit** on a phone and in Potato: it had saw teeth as large as a country.
+- **A phone's own interface** (browser): the sky has the whole screen, with a slim time bar and a menu button that fade away.
+  One sheet slides up for places, time, view, constellations and the selected satellite; Settings, Missions and the other
+  windows open full screen with a back button. A stick and climb buttons for flying, shown when you want them. Portrait and
+  landscape.
+- **Touch and tilt controls** (browser on a phone): drag to look, pinch to zoom, two fingers to fly, tap a satellite to select
+  it (tap again for the one behind it), hold for details or the name of a place, tap twice for the usual zoom. Beside a satellite
+  a drag goes round it and a pinch changes the distance. The gyroscope button turns the screen into a window on the sky: hold the
+  phone up and it shows what is there. Back closes what is open.
+- **Go to with the gyroscope on** (a phone): the view flies to the satellite and rides beside it, and keeps looking where you hold the
+  phone. The satellite is in the middle of the picture when you arrive; turn the phone and you look around from there.
+- **Less memory on a phone** in every mode, with the same picture. A mode chosen while the connection is away waits for it, with a note on
+  the screen; it stopped the app before.
+- **Browser: no short memory peak after the start**: the browser needed about 110 MB more for a moment some 16 s after the first picture.
+- **Choosing Full on a phone no longer stops the picture**: what it adds is prepared while the old picture runs, then the clouds come on, and the plumes and beams after them.
+- **The browser version waits for its connection** instead of starting without a map, and when the browser takes the graphics away from a page in
+  the background it starts again by itself, at the same place and time. So it does once when a phone's graphics stop.
+- **Faster beside a satellite and in orbit on a phone**: only the satellites that can come into the picture are worked out. None is left out.
+- **Satellite models take a third of the time to light on a phone**, with the same shapes, edges and shadows.
+- **Solar parks and the mirrors' light on the ground on a phone** (Planetarium): the Reflect Orbital sites have their panels, up close and
+  from afar, and the ground under the beams is lit. The beams end on the ground and also show from the air and from orbit.
+- **What a mirror satellite reflects costs a phone far less in most views**, and goes to its graphics chip in short pieces.
+- **A phone that has become warm keeps its pace better**: it draws the aurora's changes less often and lets the satellites' places rest where that does
+  not show, and does less from the start while the view stands still.
+- **Faster nights by the sea on a phone**: only the satellites in the picture, or in its water, are worked out.
+- **Music and ambience without stutter in the browser**, on a phone too: they no longer wait for the picture. They stop while the page is hidden and go
+  on where they were.
+- **Street lamps in rows**: close over a city the lights stand along its streets as lamps do, evenly and in turn on either side, white on the
+  main roads and amber in some of the blocks between them, fewer on side streets, in place of dots scattered over the road. "Street lamps in rows" under
+  Settings > Display.
+- **Cars at night**: headlights and tail lights on the real streets round you, more on motorways than in side streets, more in the evening rush than at
+  3 am, on the left where they drive on the left. They follow the simulated time; at 60x and faster they become an even stream of light. "Cars at night",
+  same place. They drive smoothly, round bends too, with no jerks in their lights.
+- **Steadier first moments on a phone**: what the ground and the first satellite need is made ready on the loading screen, and coming
+  up to a satellite or jumping to a place no longer hands the graphics chip one long piece of work.
+- **Full graphics on a phone**: a third mode above Planetarium, on the start screen and in Settings > Display, with volumetric clouds, thunderstorms,
+  launch plumes and light beams. Each also has its own switch under the preset. The clouds and storms are a computer's, at the same place and
+  time. If the graphics stop, the app comes back in Planetarium.
+- **On a phone there is no Kessler event and no photo mode**: both need more than a phone has. Every constellation stays, whole. Potato
+  draws its plain ground and no longer loads satellite pictures and terrain it does not show.
+- **Watch keeps its zoom on an upright phone**: an eclipse, a comet or a meeting in the sky no longer opened out to a white picture.
+- **Rain falls on you on a phone** (in Full): streaks at the eye, snow in the cold, the sound of
+  rain and gusts as hard as it rains there, and thunder that comes later the farther the flash was. Dry and quiet away from it.
+- **Twilight launches can be watched on a phone**, from beside the pad. Weather is in a phone's menu while its thunderstorms are on.
+- **Photo mode makes videos**: a Video group in the photo mode window writes an MP4 straight from the sensor. Star and
+  satellite trails that grow as they play (or fade behind like a comet's tail), time-lapses of long exposures, and real-time
+  or slow-motion video, also of the app's own view as a monochrome tracking camera would film it. Exposure and brightness
+  hold still through the video.
+- **Photo mode sees satellite collisions**: the approaching satellite and the flash of the impact are on the sensor.
+- **Photo mode photographs the Sun**: a solar filter for every instrument, a tracking mode that holds the Sun steady for
+  days, and sunspots with their threads and the grain of the Sun's surface through a telescope. In a total eclipse the
+  corona, the prominences and a comet beside the Sun come out at their real brightness against a properly dark sky.
+- **Satellites, stars and planets are reflected in water**, broken up by the waves: long dim columns on a rough sea, near
+  mirror images on a lake on a still night. Photo mode's exposures collect them like any other light.
+- **Mountains and shores are reflected in water**, by day and by night: a mirror image on a calm lake, smeared into
+  columns by waves. "Land reflections" in the ocean settings; off on the Low preset.
+- **City lights are reflected in water**: shore towns stand on streaks of light in a calm lake or harbour, broken up by
+  waves, in photo mode's exposures and videos too. They fade out between 300 m and 1 km over the water.
+- **Real terrain and real ground, streamed** (Windows and the browser): around you the elevation comes from public survey tiles
+  (down to ~10 m) and the ground's colour from Sentinel-2 satellite pictures (10 m), from street level to orbit. Both can be turned off in Settings > Terrain ("Real elevation, streamed", "Satellite imagery, streamed");
+  without a connection the built-in maps stand. Tiles come from Amazon's open data and EOX, and up to 1 GB of them is
+  kept on disk.
+- **Cities stand on their real streets** (Windows and the browser): by night the lamps line OpenStreetMap's roads, from street level to
+  orbit, and no longer spill onto the mountains beside a city; by day the roads run where they really do. "Real streets, streamed"
+  in Settings > Terrain. Map data (c) OpenStreetMap contributors, from OpenFreeMap.
+
+- **Drawn for a phone's screen** (the browser): stars, satellites, glare and orbit lines are as large to the eye as on a monitor, the ground's
+  resolution follows what the phone can hold at 30 frames a second, turning the phone keeps the size of everything, and a view nobody
+  moves is drawn less often to stay cool. "Point scale (0 = by screen)" in Settings > Photometry sets the first by hand.
+- **Planetarium on a phone shows the land** (the browser): the streamed terrain, satellite pictures, streets, city lights and sea
+  under the right sky, from a small shader made for phones, in a tenth of the time the desktop's took there.
+- **A quicker, steadier phone** (the browser): less work between two pictures, a shorter start, and every step of it named on the screen.
+
+### Changed
+
+- **Cumulus clouds gather in groups** of unlike sizes with clear sky between them, small ones are ragged instead of round, and altostratus is a smooth
+  veil. Settings > Clouds: "Cumulus clustering", "Cumulus shreds", "Altostratus veil"; 0 brings the old shapes back.
+- **Sky light through clouds**: a thin cloud passes on the colour of the sky behind it, and city light on cloud bases follows the streets below. "Sky light
+  through thin cloud" at 0 gives the old look.
+- **The shaded side of a thunderstorm** is lit by the sky beside it and the sunlit ground, and is no longer as dark and blue as the sea behind it.
+- **Every Reflect mirror has its own halo and sundogs** in thin ice cloud, and they move with it. The back of the mirrors is matte black.
+- **Track (T) during Go to** aims at the other satellite, Moon or Moon base you have selected and keeps it centred; press again to look back at the one
+  you follow.
+- **Clouds have dark undersides**: the picture is exposed a little darker with more room for highlights, and clouds are denser. White tops stay white and
+  the sky is a deeper blue. (Defaults: density 1.0, auto exposure target 0.40, AgX range 1.4; your own saved settings are kept.)
+- **Sunsets and the day's edge from orbit no longer wash out**: the auto exposure steps down when more than about 1% of the picture would be
+  pure white. City lights, stars, flames and satellites do not count, and other views look as before.
+- **Planetarium has the real ground**: it is now the Low preset without the clouds, with streamed terrain and satellite imagery,
+  cities on their streets, waves, the aurora, the Milky Way and reflector beams, where it used to be a flat map. Low adds the clouds,
+  the weather and the rocket plumes. It costs up to 0.9 ms more a frame on an RTX 3070 Ti (2.3-3.7 ms -> 3.0-3.9).
+- **Potato has the colours of the other modes**: its sky, haze, sea and daylight now follow the full atmosphere for every time and
+  place, twilight and orbit included, at the lowest cost of all modes. Its clouds glow towards a low Sun and in moonlight as theirs do,
+  and stand where their low clouds are: a clear night is clear in Potato too.
+- **New default look**: a fainter, finer Milky Way, slower and finer star shimmer, softer rocket plumes, clouds and exposure
+  as tuned over the last weeks. Settings you changed yourself stay.
+- **Starship flies safe corridors on a steady schedule**: each day's launches are planned together, so rockets leave one
+  after another instead of in bursts, steer around cities on the way up, and share the pads. Returning ships wait for a
+  pass that keeps them clear of cities, and come in one at a time.
+- **Lakes lie calm at night**, unless a storm is over them, and by day carry small waves instead of the open sea's. Harbours, sounds and fjords calm down at night too.
+- **The night sky's green is gone by default**: airglow is a third as strong, and Planetarium shows the natural night sky in
+  the same neutral colour as the other modes. A saved setting at the old default moves with it.
+- **Clouds cost much less to draw, and look the same**: a frame with clouds in view takes 10 to 35% less GPU time (a hurricane from
+  orbit 31 ms -> 21 on an RTX 3070 Ti, inside rain 18 -> 13, a cloudy city night 17 -> 13).
+- **Faster in orbit and at dusk**: satellites out of sight no longer have the shadows between their own parts worked out. A day
+  view from orbit takes a fifth less GPU time (14.8 ms -> 11.8), dusk on the ground a tenth.
+- **The frame rate holds when another program fills the graphics card's memory** (a video editor, a browser with many
+  tabs): what every frame needs now stays on the card, and big maps leave it first.
+
+### Fixed
+
+- **No more false towers and pits in the streamed ground** (`issue_20261231_172138`, `issue_20261231_172344`): spikes of up to 2 km in Sydney, at Ciudad Bolivar in
+  Colombia and elsewhere were errors in the public elevation data. They are taken out as the map arrives; real peaks and walls stay.
+- **No dark outline round clouds in front of a storm** (`issue_20261230_140141`, `issue_20261229_194728`), and no thick bright outline round them when
+  lightning strikes behind (`issue_20261229_210055`).
+- **Hurricanes at sunrise and sunset**: the golden scraps in the shield are down to faint traces, the white discs are gone, and so is the dark area with a straight edge (`issue_20261230_143204`).
+- **The low clouds under a storm are lighter** (`issue_20261230_135023`).
+- **Storm clouds lit by the Sun are no longer dark blue** (`issue_20261230_135513`), and their shaded folds differ from each other. The low clouds
+  under a storm are grey-blue in place of navy (`issue_20261230_135023`).
+- **No stripes of shadow in the air over level ground** (`issue_20261230_135350`), and no pale wedges beside rain (`issue_20261229_191228`).
+- **Towers have no flat tops and no dark line near the top** (`issue_20261230_140141`), and none appears or vanishes at once in time-lapse.
+- **Tornadoes stand on the ground, under the rotating part of their own storm** (`issue_20261230_134647`, `issue_20261230_134804`).
+- **Hurricanes**: the shield no longer breaks up into round disks, and storms round the eye show no plates with straight edges (`issue_20261230_143204`).
+- **Chukotka, Wrangel Island and Fiji**: no pale strip along the date line where the satellite pictures have a gap, and no straight cliffs in the
+  ground beside it (`issue_20261230_134324`).
+- **No small light and dark blocks along cloud edges while zooming or turning** (`issue_20261230_144834`).
+- **Exporting an issue report leaves the game in front** (`issue_20261230_135253`): "Open folder" is the button for the folder. Watching a breakup
+  leaves the camera free (`issue_20261230_142953`).
+- **Breakers run in towards the shore**, in broken lines and only on coasts open to the swell (`issue_20261229_190028`): no more loops
+  and dark rings in the water near the shore, by day or by night.
+- **The first view after the start, with time paused, is the right one** (`issue_20261229_194728`): no storm clouds in shreds, and no golden
+  sea under a storm that was dark on the next visit.
+- **Sunsets are no longer red all over**: sunlight and the twilight sky were too red, and cirrus now shades itself at a low Sun. New sliders "Sunset colour",
+  "Cirrus self-shadow" and "Haze by place" (off).
+- **Pale rims on clouds at dusk**: the sky's light no longer shines through the thick inside of a cloud's edge. "Sky light by cloud depth" at 0 gives the old look.
+- **Thin blue lines in a hazy sky** near cirrus are gone.
+- **No grey-blue patches on hurricanes and weather fronts** seen from orbit: a cloud above another cloud no longer darkens it.
+- **No circle round the Sun on clouds**: at sunrise and sunset the clouds within 5 degrees of the Sun were drawn too bright, with a sharp round edge.
+- **No dark squares when falling fast through clouds**, and **no dark strips in HQ photos** of cloudy skies.
+- **City lights, fires and cars no longer shine through** rockets, satellites and ships in front of them, nor do lights mirrored in water.
+- **Photo mode's Live View** no longer draws Reflect beams as solid red or white columns; they are soft bluish shafts, as in the photo.
+- **Explode while time runs in reverse** turns the clock forward, so the satellite no longer comes back at once.
+- **Mitigation Lab**: the diagram stays inside its window when scrolled, and nothing overlaps or is cut in a small window.
+- **The Moon on a phone shows its real face**, the right way up for your place and time, with a sharp edge, craters along the shadow line and lunar
+  eclipses. The whole map, far side included, was pressed into the disc, and the edge was blurred. Zoomed in on it, the shimmer of the air costs a phone far less.
+- **City streets arrive at once** (Windows and the browser): after a start, and near coasts, deserts and ice, a city could stay without its
+  streets for up to a minute, because empty map tiles were taken for a server that refuses. On Windows
+  the satellite pictures of the ground stopped loading there for the same reason. After a real failure the app asks again
+  after a few seconds.
+- **The sea reflects the clouds over it again**: under a grey sky the water is grey, not deep blue. This and Low's cheaper
+  cloud rate had been off since v1.2.6.
+- **Track holds a satellite still when you zoom in**: the aim was one frame behind the satellite, so at a narrow field of
+  view it sat off centre and shook.
+- **Flying up close to a satellite no longer shakes it**, in free flight high above the Earth.
+- **The Milky Way is no longer yellow in water**: the sea and lakes mirror the night sky in its own colour and brightness,
+  and dark mountains stand in the reflection.
+- **Plumes no longer vanish when many rockets fly at once**: the sky holds twice as many pieces of exhaust and smoke.
+- **Cinematics that ride with a satellite turn smoothly**: the view no longer pauses at every key, and it no longer spins
+  when the camera looks straight down. Keys now keep the camera's roll.
+
 ## v1.3.0 — 2026-12-20
 
 The photo mode release: a telescope and camera simulator that counts electrons on a sensor (instruments, exposures,

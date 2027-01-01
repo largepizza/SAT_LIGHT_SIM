@@ -360,6 +360,28 @@ of the roster), not the roster.
     satellites is order-independent (additive), and per-satellite identity always goes through
     `satVisibleIdxBuf` (slot to satellite index), never through the slot number.
 
+### The list of nearby satellites
+
+From an eye below 100 km only a small part of the roster can stand above the horizon, so the orbit pass does not visit
+the rest. `shaders/sat_near.comp` lists every satellite that could be above the horizon within the next 15 s, working
+through the roster in eighths, one a frame. `sat_orbit.comp`, built with `-DSAT_NEAR`, then runs over that list with an
+indirect dispatch. Launch records go through whole beside it, and the Kessler pool does while any of its records flies.
+Dead members of a formation drift off their place, so the list keeps every one of them, and a new list is made when a
+satellite dies. Above 100 km the pass runs over the whole roster.
+
+At San Francisco at night the list holds 162 000 satellites and saves about 0.6 of 3.0 ms (RTX 3070 Ti, 1600 × 900).
+The picture is the same as with the whole roster. The phone builds use the same list; see
+[The phone build](../rendering/phone.md).
+
+On the **Low** preset the satellites also rest every second frame, up to real time and below 100 km, while the observer
+stands still and a satellite overhead moves less than half a pixel a frame. The orbit pass then takes about 1.7 ms at the
+same place. Zooming in, walking or a faster clock bring back every frame.
+
+| Key in `settings.json` (no slider) | Default | Meaning |
+|---|---|---|
+| `display.sat_near_list` | on | off: the whole roster in every frame |
+| `display.sat_rest` | on with Low | the rest every second frame |
+
 ## The orbital phase in two-float arithmetic
 
 The phase \( u = u_0 + n\,\Delta t \) is the one large product in the pipeline. With a 7-day
@@ -443,7 +465,7 @@ when the roster is built or rebuilt, streaming it through a 64 MB staging buffer
 
 ## Rosters
 
-The shipped roster `data/constellations.json` has 30 entries, all enabled, about 1.39 million (1 388 617)
+The shipped roster `data/constellations.json` has 34 entries, all enabled, about 1.52 million (1 521 617)
 satellites:
 
 | Group | Satellites | Notes |
@@ -454,7 +476,8 @@ satellites:
 | ISS, Tiangong, seven commercial stations, Starship depots | 12 | small Walker shells |
 | SpaceX Starmind, sun-synchronous X-ring | 500 280 | Shells, 54 shells at 565 to 1002 km, rings of 10 |
 | SpaceX Starmind, 30 deg shells | 496 500 | Shells, 60 shells at 550 to 978 km, rings of 10 |
-| Reflect Orbital | 5 000 | Shells, 5 sun-synchronous shells over 600 to 625 km, 2 planes per shell (18:00 dusk / 06:00 dawn X-ring), ±18 deg golden-ratio node spread, ±50 m altitude jitter, single mirrors |
+| Starcloud | 88 000 | Shells, 5 sun-synchronous rings of one plane each at 620 to 830 km, 06:00 ascending node |
+| Reflect Orbital (4 entries) | 50 000 | Shells, sun-synchronous dusk and dawn planes in three bands: 600 to 650, 880 to 900 and 1245 to 1270 km |
 | Space junk | 300 000 | RandomShell, 1000 ± 500 km, inclination 0 to 180 deg |
 | GEO belt | 398 | List, real geostationary satellites by name and slot |
 | Hubble, 2020 Starlink benchmark shells | 3 169 | Walker |
@@ -544,12 +567,50 @@ toward the Sun again.
 
 ### The Reflect Orbital roster
 
-The shipped Reflect Orbital entry uses the sun-synchronous X-ring `Shells` layout: one sun-synchronous group
-of 5 shells evenly spread across 600 to 625 km, 2 planes per shell (18:00 dusk and 06:00 dawn nodes), and
-500 mirrors per plane (2 500 per band, 5 000 total). Planes spread their nodes ±18 deg from the terminator
-(`raan_spread_deg: 18.0`, golden-ratio even), spanning roughly two hours after sunset and before sunrise
-while staying inside the ~24 deg sunlit terminator bound. Mirrors fly singly (no clusters) with ±50 m
-station-kept altitude jitter (`cluster_alt_jitter_km: 0.05`).
+The default sky flies the 50 000 mirrors of the company's stated target for 2035, in three bands close to the
+terminator. Every band is a sun-synchronous X-ring: each shell has one plane at the 18:00 dusk node and one at the
+06:00 dawn node. Mirrors fly singly (no clusters) with ±50 m of station-kept altitude jitter
+(`cluster_alt_jitter_km: 0.05`).
+
+| Entry | Mirrors | Altitudes | Shells | Per plane | Node spread |
+|---|---|---|---|---|---|
+| Reflect Orbital | 5 000 | 600 to 625 km | 5 | 500 | ±18 deg |
+| Reflect Orbital Low Band | 15 000 | 627 to 650 km | 10 | 750 | ±18 deg |
+| Reflect Orbital Middle Band | 15 000 | 880 to 900 km | 5 | 1 500 | ±22 deg |
+| Reflect Orbital High Band | 15 000 | 1245 to 1270 km | 5 | 1 500 | ±28 deg |
+
+The node spread (`raan_spread_deg`, golden-ratio even) carries the light to roughly two hours after sunset and before
+sunrise. It stays a few degrees inside the limit at which a band's planes would dip into the Earth's shadow, which is
+wider the higher the band.
+
+!!! note "Modelling choice"
+    The company publishes counts only (over 5 000 mirrors in 2030, over 50 000 in 2035), no altitudes, planes or local
+    times. The one licensed orbit is its demonstrator's, 625 ± 25 km (FCC DA 26-1101). The higher bands follow
+    Timpe (arXiv:2612.16208): two hours of light after dusk on every night of the year needs at least 1045 km, because a
+    lower mirror is in the Earth's shadow by then. The bands and the split between them are this model's assumption.
+
+The first 5 000 mirrors are an entry of their own, so their launches, their Show switch and every random draw after them
+do not depend on the other 45 000. The [roster set](../modding/constellations.md#alternate-roster-sets) **5k mirrors**
+flies the same sky with those 5 000 only. The browser and phone builds keep them alone as well: the three bands carry
+`"desktop_only"`.
+
+### The Starcloud roster
+
+Starcloud's orbital data centres follow its FCC authorisation (DA 26-1400, file SAT-LOA-20260202-00073): 88 000 satellites
+in five sun-synchronous rings at 620, 660, 710, 740 and 830 km, all with their ascending node at 06:00 local time
+(`ltan_h` 6). Each ring is a single plane of 17 600 evenly spaced satellites, one every 2.5 km.
+
+Each satellite is a flat plate 6 m wide and 220 m from tip to tip, 2000 kg and 200 kW, flying edge-on with the long
+side vertical and its cells square to the orbit plane on the Sun's side. Nothing on it tracks the Sun. The filing gives
+the footprint, the two 5 × 107 m arrays and the edge-on attitude. The body (6.0 × 2.7 × 0.5 m), the 1 m radiator strips of
+optical solar reflectors beside the arrays and the vertical span are estimates; `data/satellite_models/starcloud3.json`
+lists each with its status.
+
+From the ground the rings read as five unbroken arcs, in the east at dusk and in the west before dawn. In December at
+35 N the brightest satellites reach magnitude 1.8 at dusk and 1.3 before dawn. That brightness is the cells' diffuse
+reflection, an assumed material: no photometry is filed.
+
+### Capacity
 
 The hard cap is `MAX_SATELLITES` = 10 000 000; GPU buffers are sized to the loaded roster, about
 100 bytes per satellite. Larger stress rosters live in `data/constellation_sets/` and `data/custom/`.
@@ -592,7 +653,7 @@ path) is on [Launches](launches.md).
 
 | UI label (Constellations tab) | `settings.json` key | Default |
 |---|---|---|
-| Brightness mitigation (speculative) | `photometry.brightness_mitigation` | off |
+| Brightness mitigation (speculative) | `photometry.brightness_mitigation` | on |
 | Terminator reference circle | `orbit_lines.terminator` | off |
 | Equator reference circle | `orbit_lines.equator` | off |
 | Reference circle altitude (km) | `orbit_lines.reference_alt_km` | 0 |

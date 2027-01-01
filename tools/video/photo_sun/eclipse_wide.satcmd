@@ -1,0 +1,12 @@
+# The same eclipse from the sea off Somalia, the Sun 24 degrees up: 14 mm lens. 2nd contact 13:17:36, 3rd 13:18:24 UTC; 2 min in 7 s.
+sensor off
+time pause
+set clouds_v2.coverage 0
+time set 2041-04-30T13:17:00Z
+observer lat=0.6256 lon=44.8932 agl=60
+wait 20
+sensor point az=286.2 alt=14
+sensor use landscape mode=window
+sensor set track=fixed sats=0 solar=none fnum=wide
+wait 10
+sensor video start mode=lapse t=0.034 gap=0.25171 seconds=7 fps=60 size=1920x1080 settle=2 skye=600,1280,4200 white=3000 sky=0.20 neutral=0 out=eclipse_wide

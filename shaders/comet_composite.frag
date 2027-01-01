@@ -140,6 +140,16 @@ void main()
         d = transpose(mat3(F.skyView)) * cam;
     }
 
+    // Photo mode's Sun and Moon are drawn where the air lifts them: so is the tail, by its head's lift (F.pad[3].x).
+    vec2 tailUv = sampleUv;
+    if (photoMode && inEye && F.pad[3].x != 0.0) {
+        vec3 dn = vec3(0.0, 0.0, 1.0) - d * d.z;
+        vec3 dT = d * cos(F.pad[3].x) - dn * (sin(F.pad[3].x) / max(length(dn), 1e-6));
+        vec3 cT = mat3(F.skyView) * dT;
+        if (cT.z < -1e-5)
+            tailUv = clamp(vec2(0.5 + 0.5 * cT.x / max(-cT.z * F.proj.x * F.proj.y, 1e-6),
+                                0.5 - 0.5 * cT.y / max(-cT.z * F.proj.x, 1e-6)), vec2(0.0), vec2(1.0));
+    }
     // the splat atlas's levels added back (bilinear: a coarse level holds only particles wider than its pixels); the
     // field atlas (a quarter of the splat's size) only where the tails hold light: plane 0 the light-weighted (te,
     // ln beta) moments and (a second image, same layout) the light-weighted magnitudes of their screen gradients
@@ -148,13 +158,17 @@ void main()
     if (inEye) {
         [[dont_unroll]] for (int pass = 0; pass < 3; ++pass) {
             if (pass == 1 && dot(rgb, vec3(0.2126, 0.7152, 0.0722)) < 1e-9) break;
+#ifdef PHONE_PIECES
+            if (pass == 1 && F.pad[0].x <= 0.0) break;   // (no field was drawn)
+            if (pass == 1 && max(rgb.r, max(rgb.g, rgb.b)) * cloud.exposureScale * pc.misc.x < 1.0 / 4096.0) break;
+#endif
             vec4 geo = pass == 0 ? F.pad[1] : F.pad[2]; // the colour atlas, the field atlas
             vec2 W0 = geo.xy, AT = geo.zw;
             vec2 org = vec2(0.0);
             for (int k = 0; k < 6; ++k) {
                 vec2 wh = max(floor(W0 * exp2(-float(k))), vec2(1.0));
                 if (k == 1) org.x = W0.x;
-                vec2 auv = clamp(org + sampleUv * wh, org + 0.5, org + wh - 0.5) / AT;
+                vec2 auv = clamp(org + tailUv * wh, org + 0.5, org + wh - 0.5) / AT;
                 if (pass == 0) rgb += texture(splatTex, auv).rgb;
                 else if (pass == 1) fld += texture(fieldTex, auv);
                 else fg += texture(gradTex, auv);
@@ -200,6 +214,9 @@ void main()
     }
     float lum = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
     if (lum <= 1e-7) { outColor = vec4(0.0); return; }
+#ifdef PHONE_PIECES    // a phone's: what no step of the picture can show, before the air, the clouds and the sky are asked (they only take away)
+    if (max(rgb.r, max(rgb.g, rgb.b)) * cloud.exposureScale * pc.misc.x < 1.0 / 1024.0) { outColor = vec4(0.0); return; }
+#endif
     float ext = pow(10.0, -0.4 * atmExtinctionMag(vec3(0.0, 0.0, pc.obs.x), d, 0.0, pc.obs.y));
     float lumObs = lum * ext;
     if (lumObs <= 1e-9) { outColor = vec4(0.0); return; }
@@ -213,6 +230,9 @@ void main()
         float rObs = max(pc.obs.x, R_EARTH + 1.0);
         float zLimb = -sqrt(max(0.0, 1.0 - (R_EARTH / rObs) * (R_EARTH / rObs)));
         if (d.z < zLimb) cloudVis = 0.0;
+        // Behind the Moon's disc (an eclipse beside the comet): its topocentric direction from the Earth-centred position.
+        vec3 toMoon = normalize(cloud.moonCenter.xyz - vec3(0.0, 0.0, pc.obs.x * 1e-3));
+        if (length(cross(d, toMoon)) < cloud.moonCenter.w && dot(d, toMoon) > 0.0) cloudVis = 0.0;
         outColor = vec4(rgb * (kCometUPerLum * ext * cloudVis), 0.0);
         return;
     }

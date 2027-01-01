@@ -24,7 +24,7 @@ flowchart LR
   end
   subgraph cpu[CPU, per frame]
     A[anchors, drift, flow phase]
-    S[storm buffer<br/>towers, shields, dust walls]
+    S[storm buffer<br/>cells, towers, shields]
   end
   W --> F["cv2Field(p, detailAmt, footprint)"]
   N --> F
@@ -318,8 +318,6 @@ cv2Field(q, detailAmt, footprint):
     ground = cv2Ground(dirE)                   once per sample (gCv2Ground)
     storm  = cv2StormGeom(q)                   Cb towers + anvil plate margin (with storm_unified 1)
     f      = cv2FieldLow(q, ..., storm)        low layer, storm mass, unified towers/plates, rain shafts
-    f     *= 1 − clear air ahead of a haboob   (kCv2DustOn builds only)
-    f     += dust wall                         haboob walls; f.soft = −its share
     f     += cv2MidSigma(q) × (1 − storm)      altocumulus / altostratus; f.soft = its share
     f     += col                               standalone towers (when storm_unified 0)
     f     += cv2AnvilSigmaP(q)                 thin anvil veil (plus full shield when storm_unified 0)
@@ -336,9 +334,7 @@ scalars toward the storm's where it dominates (Cb density and erosion, storm-sca
 cumulus, towers, heads and continuous anvil plates alike, leaving only the thin ice veil beyond the plate in
 `cv2AnvilSigmaP()`. Terrain-driven orographic modifiers (`cv2OroField()`) are computed once per ray sample at the
 march's main sample rather than inside every inlined `cv2Field()` call, keeping the march within its register budget.
-The haboob terms (the dust wall, and the clearing of low cloud ahead of a gust front) are described on
-[Storms: haboob dust walls](storms.md#haboob-dust-walls); the march is built with and without them. The result
-is a `CV2Field`; layers combine through `cv2Add()`, where extinctions sum, `topH` takes the maximum and `deck` is
+The result is a `CV2Field`; layers combine through `cv2Add()`, where extinctions sum, `topH` takes the maximum and `deck` is
 a density-weighted mean.
 
 | Member | Meaning | Read by |
@@ -348,15 +344,14 @@ a density-weighted mean.
 | `msBright`, `ambient` | per-type multiple-scattering and ambient multipliers (dimmed in lobe creases) | march lighting |
 | `deck`, `topH` | stratiform share; the cloud top's altitude | the march's grazing-light shadow on decks |
 | `thin` | share of extinction that is high-layer ice | cheap lighting, ice phase, delta scaling, shadow bakes |
-| `soft` | share of extinction that is the mid layer; **negative**: a haboob's dust share | "Mid layer shadow", silver lining, shadow bakes (as max(soft, 0)); the dust tint |
+| `soft` | share of extinction that is the mid layer | "Mid layer shadow", silver lining, shadow bakes |
 | `rain` | share of extinction that is rain | rain phase, the eye's rain map, shadow bakes (at 15 percent) |
 
 !!! warning "Invariant"
     The march inlines `cv2Field()` at each call site, and its speed is set by register allocation (see
     [The cloud march](march.md#design-constraints)). Adding anything to `cv2Field()` or `CV2Field`, even an
     unused struct member, can push the march from 128 to about 220 registers and cost 20 to 60 percent. This
-    is why fog and dust are a separate function with their own march, and why the dust wall's share rides in the
-    sign of `soft`. Removing code is often what brings the march back to 128 registers; folding maths into fewer
+    is why fog and dust are a separate function with their own march. Removing code is often what brings the march back to 128 registers; folding maths into fewer
     variables usually does not.
 
 ## The low layer
@@ -409,7 +404,8 @@ bases agree at every distance:
   them over dry land by day (up to ~1.7 km for convective types).
 - **Cell spread:** each cumulus cell shifts its base by its own strength × "Cloud base cell spread" (120 m).
 
-A cloud's top moves down with a lowered base and rises half as far as a raised one. Around mountains,
+A cloud's top moves down with a lowered base and rises half as far as a raised one. On top of these regional terms
+comes each cloud's own condition ([Natural cloud bases](#natural-cloud-bases)). Around mountains,
 `cv2OroField()` computes an envelope of the mip-1 relief + 1.5 × its excess over the ~19 km mip-2.8 massif:
 below relief + 900 m, low cloud parts round prominent massifs ("Orographic clouds", 1.0) so decks sit in valleys
 and peaks stand clear. Around storms the low layer's tops are adjusted by the towers (see [Storm cumulus](#storm-cumulus)).
@@ -423,7 +419,7 @@ One placement serves every distance; a wider footprint only filters it.
    20 km), and the threshold uses `covT = max(cov, 0.5·covF)`, so scattered cloud can appear inside a clear 5 km
    texel of a broken region.
 2. **Field value.** A convective field built from the cumulus cells (the coarse cells for deep cloud, giving
-   wider towers), clustered by the cluster channel; a stratiform field built from the closed-cell rims and
+   wider towers), gathered into groups (next paragraph); a stratiform field built from the closed-cell rims and
    cells; mixed by the type's convective weight. Where the map rains on a convective type, "Showers as cells" (0.19)
    shapes showers as cells rather than a continuous sheet.
 3. **Mesoscale term.** The cluster Perlin at 1×, 4× and 16× (a normal deviate `fz`) is mixed with the imagery
@@ -441,6 +437,14 @@ One placement serves every distance; a wider footprint only filters it.
    would erase them, so presence becomes partial cover,
    `presFar = clamp(0.5 + (field − thr) / (2.5 σ_U))`, where σ_U is the cell variance the mip averaged
    away. This is a haze of the right opacity at the same place, never a second placement.
+
+**Groups and lanes.** Cells alone would spread fair-weather cumulus evenly, as separate clouds of one size. With
+"Cumulus clustering" (`cumulus_clustering`, 1) 45 percent of the cells' contrast gives way to a fractal noise of 0.5
+to 64 km (`cv2Clump()`: the cluster Perlin at 1×, 4× and 16×, already read for the mesoscale term), which makes many
+scraps, a few large clouds of several domes on one base, and groups of them. Between the groups the margin itself is
+lowered (`lane`), and this is what clears the air: the strength `e` stops at 0, so however far the field lies under the
+threshold, the bubbles' crests would still lift the margin over 0 and leave round puffs everywhere. The effect is full up
+to 65 percent coverage and gone at 95 percent, so a closed deck stays closed.
 
 **Deep cells.** A cloud uses the coarse (several-km) cells, read two mips coarser and four for the cell scale,
 wherever its type is deep (congestus and up) **or** its own height span passes about 3.5 to 8 km. The storm cumulus
@@ -489,14 +493,14 @@ m = m_0(e, z) + 2(A + A_\text{sh}) \cdot \text{lobes}(x, y, z) - \frac{g_\text{b
   cumulus rather than a smooth lens a few hundred metres thick; placement is unchanged.
 - **Lobes.** Worley/billow octaves of the shape volume, in field units: cauliflower lobes, overhangs and necks.
   Decks use "Lobes (3D)" (0.2), × 2.4 on stratocumulus. On convective types the strength runs with height from
-  "Cumulus lobes (bottom)" (0.99) to "(top)" (0.14), multiplied by 2.5, and varies by region by "Lobe variation"
+  "Cumulus lobes (bottom)" (0.39) to "(top)" (0.14), multiplied by 2.5, and varies by region by "Lobe variation"
   (0.29). Lobes fade at large footprints and are damped near the base by "Base flatness" (1.0).
 - **Lobe lift.** As a margin alone the lobes move a dome's top by tens of metres, because the profile is steep
   there. To first order they also **lift** a convective cloud's upper surface by 900 m × their strength, at most
   0.7 of the cell's own thickness (a small cloud has small lobes), and a deck's top by up to about 100 m.
 - **Big lobes.** Deep convection, and at 0.7 any convective cloud thicker than about 1.2 to 3.5 km, reads the
   storm-scale volume at twice its coordinates ("Storm feature size", 30), × 2.5, carrying cumulus-scale lobes on
-  their crowns at "Storm billow lobes" (1.8) for deep convection (fading back to "Storm cumulus fine lobes", 0.28,
+  their crowns at "Storm billow lobes" (1.8) for deep convection (fading back to "Storm cumulus fine lobes", 0.33,
   25–100 km away), while non-deep clouds keep "Storm cumulus fine lobes".
 - **Break-up.** In a cloud's lowest part the lobes are read at one fixed height above the base, extruded straight
   down, so they can cut a shallow cloud through to its base into flat-bottomed puffs; and a shallow cloud is
@@ -508,13 +512,36 @@ m = m_0(e, z) + 2(A + A_\text{sh}) \cdot \text{lobes}(x, y, z) - \frac{g_\text{b
   eyewall", 0.56; "Hurricane fill", 1.0; "Hurricane smoothing", 0.77; "Hurricane eye cloud", 0.51). The cumulus
   inside a storm object (within tower radius + half "Storm cumulus reach") and a tropical storm's mass are shaped
   by "Storm tower height" (0.28), "Storm fullness" (0.28), "Storm overhang" (0.43) and "Storm puffiness" (0.41).
-- **Base.** \( g_\text{base} \) curls the base up toward the cloud's edge, so there is no square corner. Bases
-  are bumped in 3D by the lobes by up to about 2.2 × an amplitude of 40 m (cumulus) to 220 m (stratus) times
-  "Base roughness" (0.0).
+- **Base.** \( g_\text{base} \) curls the base up toward the cloud's edge, so there is no square corner. The
+  underside's relief is the [natural base's](#natural-cloud-bases); "Base roughness" (0.0) adds bumps by the lobes of
+  up to about 2.2 × an amplitude of 40 m (cumulus) to 220 m (stratus), one value for the whole globe.
 - **Surface.** `Ph = clamp(m · k + p) · smoothstep(0, 60 m, height above the bumped base)`. The ramp's slope k is
   "Surface hardness" (0.5) × "Cumulus edge" (1.6) divided by the cell's strength on convective cloud, so a small
   cell reaches full density over its own smaller margin, as white and hard-edged as a large one; it steepens about
   the level the erosion cuts at (offset p), so the cloud's outline stays where it was.
+
+### Natural cloud bases
+
+"Natural cloud bases" (`natural_bases`, 0 to 1, default 1) makes a low cloud's underside follow the cloud's condition.
+Three parts, all part of the field, so the view march, the light march, the clipmap and the shadow volumes agree:
+
+- **Level** (`cv2NatLevel()`, shared by `cv2LowA()` and `cv2FarColumn()`). A convective cloud stands up to 68 m above
+  or below its region's level, base and top together, varying over 1 to 8 km so that neighbours share a level. Where it
+  rains the base alone sinks by up to 180 m: rain cools and moistens the air under a cloud.
+- **Relief.** The underside is raised, never lowered: about 130 m on a fresh cumulus, 300 m on a deck, 450 m under
+  rain, varied by region, and at most 0.35 of the cloud's depth. There is none on weak cells and none at a cloud's thin
+  rim, where it would move the outline inward and lose cover. A deck takes smooth Perlin waves only; Worley lumps would
+  hang from it as round pouches. Because the relief only raises, the base height stays the cloud's lowest point, which
+  the density clipmap's base band relies on.
+- **Patchy water.** The extinction is multiplied by a lognormal factor over 200 to 800 m with its mean kept, fading out
+  by a 1 km footprint. Most of the light and dark seen on an underside comes from this, not from the relief: brightness
+  under a deck follows the optical depth overhead, and relief alone leaves the plates smooth.
+
+Storm clouds and the light tiers do not have it. Clouds lit from high above at midday change little.
+
+!!! warning "Invariant"
+    The CPU's bounds on the low field (`shell.x`, the top bound) carry the level's numbers by hand. A larger spread in
+    `cv2NatLevel()` needs the same change in `fillCloudsV2Params()`, or clouds are cut flat at the bound.
 
 ### Density, erosion and edges
 
@@ -524,18 +551,23 @@ m = m_0(e, z) + 2(A + A_\text{sh}) \cdot \text{lobes}(x, y, z) - \frac{g_\text{b
   mean (0.45)**, not toward zero, so erosion keeps its average strength at every distance and only its texture
   fades. The fine octave's share rises close to the eye (below an 80 m footprint). Near the base it bites lumps
   (wispy); higher up it bites the cracks between them (billows). The strength is the type's erosion × "Erosion
-  detail" (0.18), varied by region by "Erosion variation" (0.37), reduced to "Interior erosion" (0.66) deep inside
-  dense cloud (full erosion holes the interior), and × "Storm erosion" (0.04) on deep convection. Cumulus bases keep
+  detail" (0.17), varied by region by "Erosion variation" (0.24), reduced to "Interior erosion" (0.41) deep inside
+  dense cloud (full erosion holes the interior), and × "Storm erosion" (0.054) on deep convection. Cumulus bases keep
   less of it, so bases read flat.
 - **Wisps.** "Cumulus wisps" (0.21) raises the erosion 1.7× and releases the edge sharpening on weak cells (`e`
   under 0.05 to 0.3) and on the parts of formed clouds the shape volume's Perlin channel picks (a flank, a
   trailing shelf): evaporating edges are ragged, growing ones hard.
+- **Shreds.** "Cumulus shreds" (`cumulus_shreds`, 1) tears weak cells (`e` under 0.3; at 2, under 0.8) with lumps of 17 to
+  340 m from the shape and detail volumes, after a density boost that keeps the cover. The bubbles of a weak cell
+  stand outside its dome and the ordinary erosion takes about 12 percent, so without the shreds a small or dissolving
+  cumulus is a smooth egg. A storm's own cloud is left alone.
 - **Edge sharpness:** after erosion, `d` is multiplied by "Edge sharpness" (2.3) and clamped at 1; the gain
   rises up to 3× as the footprint falls from 80 to 8 m (a near cloud is otherwise a soft, out-of-focus blob) and
   relaxes toward 1 as the footprint grows past 150 m, so unresolved surfaces are not hard cut-outs.
 - **Final:** `d` grows with height (cloud water, plus an adiabatic profile `×(1 + 2 body (h/1 km)^(2/3))` from
   "Cumulus body", 0.81) and with precipitation loading at the base, then
-  \( \sigma = d \cdot \text{type extinction} \cdot \) "Density" (0.5).
+  \( \sigma = d \cdot \text{type extinction} \cdot \) "Density" (1.0). Density decides how dark an underside can be: at
+  half of it a small cumulus is too thin to have a dark base, and above 1.5 nothing more is gained.
 - **Lobe occlusion.** The lobe value is also kept for the lighting: `ambient` (and toward the base `msBright`)
   is scaled by "Lobe occlusion (sky light)" ([march](march.md#sky-light)).
 
@@ -586,7 +618,9 @@ How rain is seen is in [Weather](weather.md#rain-shafts).
   at that size on the flowed sphere (0 = patches). It fades in with coverage and is never switched on by `cov > 0`
   alone, because the source map is a JPEG whose 8 × 8 blocks hover around the clear threshold.
 - **Forms.** Altocumulus cloudlets (the shape volume at "Mid layer period", 5300 m) where the low cloud is
-  broken; a translucent altostratus sheet where it is stratiform. Past a 400 to 3000 m footprint cloudlets
+  broken; a translucent altostratus sheet where it is stratiform. On the altostratus share "Altostratus veil"
+  (`altostratus_veil`, 1) reduces the shaping noise to a fifth, so the sheet is one smooth, faintly fibrous veil; the
+  cloudlets' noise at full strength would cut it into a field of broken cloudlets. Past a 400 to 3000 m footprint cloudlets
   become a haze of their area fraction, drawn from the closed-cell morphology.
 - **Storms and moats.** It gives way wherever towers stand (1.15 × tower radius) and over any clear moat ring
   ("Storm clear moat", 0.0; width 12 km, feather 0.6, frequency 0.5), where both the weather bake lowers low
@@ -631,7 +665,14 @@ How rain is seen is in [Weather](weather.md#rain-shafts).
 
 ## Cumulonimbus towers
 
-Deep convection is drawn from discrete **storm objects** whose towers and anvil plates are carried in the GPU storm
+Deep convection is drawn from discrete **storm objects**. "Storm type" decides what gives a storm its shape: a recording
+of a simulated storm (the default), a map of growing cumulus towers, both, or the formula shapes described here
+([Storms: storm types](storms.md#storm-types)). Whatever the type, the storm is a surface margin that joins the low
+layer's, and the lobes, erosion and light are the low layer's own. The formula shapes are what "Simple" draws, what a
+computer without the storm library falls back to, and what the anvil plates of squall lines and the towers around a
+cyclone's eye are made of.
+
+Towers and anvil plates are carried in the GPU storm
 buffer and binned so a sample loops only over towers whose reach touches it ([Storms: towers](storms.md#towers)).
 With `storm_unified` at 1 (default), `cv2StormGeom()` computes a surface margin for towers and anvil plates so
 `cv2FieldLow()` shapes them through the same billow lobes and erosion as cumulus; with `storm_unified` at 0,
@@ -668,7 +709,7 @@ lightning and the weather bake.
 - **Anvil puffiness.** "Anvil puffiness" (0.47) keeps the flared head's lobes and raises its top by them,
   "Anvil top lift (m)" (430) × the lobes, upward only: troughs dug into the top read as holes. The erosion stays
   faded on the head's top, where its cracks read as rock. At 0 the heads are smooth plates.
-- **Erosion.** Storm-scale detail × "Storm erosion" (0.04), biting the cracks between lumps on the surface.
+- **Erosion.** Storm-scale detail × "Storm erosion" (0.054), biting the cracks between lumps on the surface.
 - **The lobes flow with the tower.** The towers read the storm shape volume at a wind-free anchor, displaced
   against a flow that runs up the stalk and, in an anvil-reaching tower's head, outward from its axis: the
   updraft spreading under the lid. Two phases half a cycle apart are cross-faded (the flow-map trick), so the
@@ -695,7 +736,9 @@ term is local), `prox` (proximity to a tower's edge), `near` (under a dominant h
 
 Away from towers a region the map types as deep convection is capped at the ordinary cumulus top. Within "Storm
 cumulus reach" (31 km) of a tower's edge, the low layer's tops rise toward "Storm cumulus top" (12 km), varied by
-region by ± "Storm cumulus variation" (0.62). The proximity is computed at every height, including below the tower
+region by ± "Storm cumulus variation" (0.62). With any storm type but Simple these are smaller: the tower radius is
+taken as 6 km, the reach is at most 12 km and the top at most 4.5 km, because such a storm brings its own trunk and only a
+field of growing cumulus leads up to it. The proximity is computed at every height, including below the tower
 base, so the low tops do not step there. Such tall cumulus uses the coarse cells ([deep cells](#placement-where-cloud-is)).
 
 ### Anvil shields
@@ -716,7 +759,7 @@ Set `clouds_v2.debug_view` (Clouds tab, or harness `set`). The field-related vie
 | View | Shows |
 |---|---|
 | 4 | the weather cube where the ray enters the shell: R coverage, G type, B precipitation |
-| 7 | optical depth per layer: red low (with rain and the dust wall), green mid, blue anvils and towers, white high |
+| 7 | optical depth per layer: red low (with rain), green mid, blue anvils and towers, white high |
 
 View 7 is the first thing to check when a cloud artifact has an unknown owner. The march and temporal views are
 listed on their pages.
@@ -733,7 +776,7 @@ storms and weather evolution.
 | Map coverage gain | `coverage` | 0.75 |
 | Map clear below | `cover_clear` | 0.0 |
 | Map overcast above | `cover_full` | 0.54 |
-| Density | `density` | 0.5 |
+| Density | `density` | 1.0 |
 | Weather warp (km) | `weather_warp_km` | 100 |
 | Flow warp (curved systems) | `flow_warp` | 0.073 |
 | Flow scale (km) | `flow_period_km` | 6693.213 |
@@ -745,6 +788,7 @@ storms and weather evolution.
 | Mid layer field size (km, 0 = patches) | `mid_field_km` | 2470.5884 |
 | Mid layer cover bias | `mid_cover_bias` | 0 |
 | Mid layer shadow | `mid_shadow` | 0.3 |
+| Altostratus veil | `altostratus_veil` | 1 (0–1) |
 | Small cumulus | `small_cumulus` | 0.0 (0-0.3) |
 | Map drift (1e-6) | `clouds.drift_rate` | 6.5e-6 |
 | Wind (m/s) | `wind_mps` | 8 |
@@ -760,27 +804,30 @@ storms and weather evolution.
 
 | Label | Key | Default |
 |---|---|---|
-| Erosion detail | `detail` | 0.18 |
+| Erosion detail | `detail` | 0.17 |
 | Edge sharpness | `edge_sharpness` | 2.3 |
 | Lobes (3D) | `wobble` | 0.2 |
 | Tower lean | `lean` | 0.15 |
 | Surface hardness | `column_edge` | 0.5 |
-| Interior erosion | `interior_erosion` | 0.66 |
-| Erosion size (m) | `detail_period_m` | 341.17648 |
-| Erosion variation | `erosion_variation` | 0.37 |
-| Lobe size (m) | `shape_period_m` | 3099.5476 |
+| Interior erosion | `interior_erosion` | 0.41 |
+| Erosion size (m) | `detail_period_m` | 552.94116 |
+| Erosion variation | `erosion_variation` | 0.24 |
+| Lobe size (m) | `shape_period_m` | 2700 |
 | Lobe variation | `lobe_variation` | 0.29 |
 | Base roughness | `base_roughness` | 0.0 |
 | Top-heavy (cumulus) | `top_heavy` | 0.0 |
 | Tower top | `tower_top` | 0.43 (0.3-0.95) |
 | Base flatness (cumulus) | `base_flatness` | 1.0 |
-| Cumulus lobes (bottom) / (top) | `cumulus_lobes_bottom` / `_top` | 0.99 / 0.14 |
+| Cumulus lobes (bottom) / (top) | `cumulus_lobes_bottom` / `_top` | 0.39 / 0.14 |
 | Cumulus height variation | `cumulus_height_variation` | 0.0 |
 | Cumulus break-up | `cumulus_breakup` | 0.33 |
 | Cumulus top headroom | `cumulus_top_headroom` | 0.6 |
-| Storm cumulus fine lobes | `storm_cumulus_fine_lobes` | 0.28 |
+| Storm cumulus fine lobes | `storm_cumulus_fine_lobes` | 0.33 |
 | Cb tower fine lobes | `cb_fine_lobes` | 0.5 |
 | Cumulus wisps | `cumulus_wisps` | 0.21 |
+| Cumulus shreds | `cumulus_shreds` | 1 (0–2) |
+| Natural cloud bases | `natural_bases` | 1 (0–1) |
+| Cumulus clustering | `cumulus_clustering` | 1 (0–1) |
 | Cumulus turrets / stretch / lean / skew | `cumulus_turrets` / `_turret_stretch` / `_turret_lean` / `_turret_skew` | 0.41 / 0.25 / 0.0 / 0.5 |
 | Cumulus body / edge | `cumulus_body` / `cumulus_edge` | 0.81 / 1.6 |
 | Showers as cells / from cores | `showers_as_cells` / `showers_from_cores` | 0.19 / 0.34 |
@@ -833,7 +880,7 @@ storms and weather evolution.
 | Storm cumulus variation | `cb_cumulus_variation` | 0.62 |
 | Storm cumulus reach (km) | `cb_cumulus_reach_km` | 31 |
 | Storm feature size | `storm_scale` | 30 |
-| Storm erosion | `storm_erosion` | 0.04 |
+| Storm erosion | `storm_erosion` | 0.054 |
 | Storm billow lobes | `storm_billow_lobes` | 1.8 |
 | Storm clear moat / width (km) / feather / freq | `storm_moat` / `_width_km` / `_feather` / `_frequency` | 0.0 / 12 / 0.6 / 0.5 |
 | Storm mass / tower height / fullness / overhang / puffiness | `storm_mass` / `_tower_height` / `_fullness` / `_overhang` / `_puffiness` | 0.62 / 0.28 / 0.28 / 0.43 / 0.41 |
@@ -851,6 +898,9 @@ storms and weather evolution.
 
 **Weather tab, "Rebuild experiments"** (the field's row): "Lobe noise (0 cones, 1 caps, 2 billows)" `shape_lobes` 2.
 
+"Cumulus shreds", "Cumulus clustering", "Natural cloud bases" and "Altostratus veil" are off on a phone, and the light
+tiers' shaders (`SKY_LITE`) have none of them.
+
 Without UI: `zero_cover_fade` (0.02), `oro_moist` (0.75), `cirrus_flow_blend` (0.15), `storm_unified` (1),
 `storm_unified_scale_m` (4000), `storm_unified_ramp_m` (250), `storm_unified_lobes` (1), `far_keep_storms` (1),
 `weather_tick_s` (10), `weather_one_face` (false: the A/B of the time-warp schedule), `weather_rect_bake` (true),
@@ -860,13 +910,16 @@ Every setting that changes what a pixel shows also invalidates the temporal hist
 
 ## Where in the code
 
-- `shaders/include/clouds_v2.glsl`: `cv2Field()`, `cv2FieldLow()`, `cv2LowA()`, `cv2MidSigma()`, `cv2HighSigma()`,
-  `cv2IceFibres()`, `cv2OroField()`, `cv2BaseShift()`, `cv2ZeroCoverLift()`, `cv2CycFlowAt()`, `cv2ColumnSigma()`,
-  `cv2AnvilSigmaP()`, `cv2DustWallSigma()`, `cv2FarColumn()`, `cv2FlowDisp()`, `cv2MorphZ()`, `cv2Pos()`, the
-  weather read helpers, and the `CloudV2Params` UBO (mirrored by `GpuCloudV2Params` in
-  `src/simulations/SatelliteSim.h`, with `offsetof` asserts; keep the order).
-- `shaders/include/cv2_storms.glsl`: `cv2StormGeom()` and the storm buffer the towers, shields and dust walls are
-  read from.
+- `shaders/include/clouds_v2.glsl` pulls the field together from four files:
+    - `clouds_v2_params.glsl`: the `CloudV2Params` UBO (mirrored by `GpuCloudV2Params` in
+      `src/simulations/SatelliteSim.h`, with `offsetof` asserts; keep the order);
+    - `clouds_v2_samplers.glsl`: `cv2Pos()`, `cv2FlowDisp()`, `cv2MorphZ()`, `cv2BaseShift()`, `cv2ZeroCoverLift()`,
+      `cv2OroField()`, `cv2CycFlowAt()` and the weather read helpers;
+    - `clouds_v2_low.glsl`: `cv2LowA()`, `cv2FieldLow()`, `cv2FarColumn()`, `cv2NatLevel()` (natural bases),
+      `cv2ClumpZ()`, `cv2Clump()`, `cv2ClumpK()` (cumulus groups);
+    - `clouds_v2_layers.glsl`: `cv2Field()`, `cv2MidSigma()`, `cv2HighSigma()`, `cv2IceFibres()`, `cv2StormGeom()`,
+      `cv2ColumnSigma()`, `cv2AnvilSigmaP()`, `cv2HighSelfSun()`.
+- `shaders/include/cv2_storms.glsl`: the storm buffer the cells, towers and shields are read from.
 - `shaders/include/wind_field.glsl`: analytic jet-level wind for the cirrus flow map.
 - `shaders/cloud_v2_weather.comp`: the weather cube bake, its evolution and the storm stamp.
 - `shaders/cloud_v2_noise.comp`: the noise volumes (modes 0, 3, 4, 5 for cones, caps, billows and billow erosion).

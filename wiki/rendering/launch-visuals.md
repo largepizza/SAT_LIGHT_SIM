@@ -18,7 +18,7 @@ bookmarks show the same plume. The CPU builds most of it each frame and hands th
 ```mermaid
 flowchart LR
   P[buildParcels<br/>worker thread, once per launch] --> F[launchFillVisuals<br/>each frame]
-  F -->|plume + flame Gaussians| D[dust buffer<br/>1024 entries]
+  F -->|plume + flame Gaussians| D[dust buffer<br/>2048 entries]
   F -->|engine / flood lights| T[dust buffer tail<br/>32 entries]
   F -->|heads, pad and ship lights| FB[kFireBuf point sprites]
   F -->|mesh local lights| M[GpuMeshFrame lights, 8]
@@ -44,12 +44,14 @@ flowchart LR
 | The same lights mirrored in the sea | `shaders/sat_sky.frag` | same |
 
 The dust buffer is shared with the [Kessler dust clouds and re-entry trails](../simulation/kessler.md), and with
-the other volumetric events drawn the same way: [wildfire smoke and flames](../simulation/wildfires.md), the far
-field of [haboob](../simulation/haboobs.md) dust walls and tornado funnels. Of its 1024 Gaussians the Kessler dust
-takes at most 384, re-entry fireball trails up to 704, and plumes and flames the rest. Launches go first, leaving
-what weather requested last frame (tornadoes, haboobs, wildfire smoke demand, and the flame floor of 256; at least
+the other volumetric events drawn the same way: [wildfire smoke and flames](../simulation/wildfires.md) and
+tornado funnels. Of its 2048 Gaussians (`kMaxDustClouds`) the Kessler dust
+takes at most 640, re-entry fireball trails up to 704, and plumes and flames the rest. Launches go first, leaving
+what weather requested last frame (tornadoes, wildfire smoke demand, and the flame floor of 256; at least
 256 slots overall, never cutting plumes below 384). Plumes have a 384-Gaussian floor and top up by screen
-coverage (`launches.plume_cover_max`, default 16 screens), easing the room 3% per frame. Everything on this page
+coverage (`launches.plume_cover_max`, default 16 screens), easing the room 3% per frame. With sixteen
+launches within 38 minutes of one another over Texas, plumes and flames have 1723 places, and most launches keep 27 to 87
+pieces. Everything on this page
 that lives in the list (plumes, flames, ground clouds) is shaded and composited by the same code as smoke and
 funnels, described under [Shading](#shading-in-dustcloudscs).
 
@@ -243,7 +245,8 @@ night exposure is not physical: a sunlit plume against the dark sky would otherw
 Candidates are ranked by cross-section over range squared, raised by their peak optical depth. Only the drawn ones
 and the first past the cut are sorted (`std::partial_sort`). The total plume room has a 384-Gaussian floor and tops
 up by screen coverage until candidate cones fill `launches.plume_cover_max` screens (default 16), leaving at least
-256 slots (or whatever weather requested last frame) for weather.
+256 slots (or whatever weather requested last frame) for weather. A phone and the Lite preset draw the same parcels as at
+most 384 round pieces instead ([The phone's picture](phone.md#plumes-and-flames)).
 
 **Eased priority fading.** Near the cut, Gaussians fade by **eased priority** rather than rank so pieces of a trail
 or bell do not pop in and out as other candidates appear:
@@ -583,7 +586,7 @@ for sooty fuels). A landing ship's deck floods count as 0.3 suns × m², 15 m ov
 **Night lift.** By day the lights are physical, so nothing shows. At night they are raised by the same factor as the
 Moon's light, `moonGain` / 2e-6, about 2600: the night exposure is not physical. Each light's reach is where a white
 cloud it lights falls to 2e-3 of white on screen (at most 300 km). At most 32 lights a frame (`kMaxEngineLights`),
-those whose lit region is nearest the eye first. They are written into the dust buffer's tail, after its 1024
+those whose lit region is nearest the eye first. They are written into the dust buffer's tail, after its 2048
 Gaussians, with the count in its header (`engineLightsFlush()`).
 
 **Eye adaptation.** The night lift is right for an eye adapted to moonlight. Close to a rocket the eye stands in far
@@ -679,7 +682,7 @@ Each is an explicit state (position, velocity, axis, optionally a full attitude)
 `launchMeshJobs()` places the upper stage's aft end at the stack top minus the upper model top and parts the stages
 smoothly (40 m/s over 5 s, fading out by SECO), while the booster flips over a 16-s causal Hann window around its
 centre of mass (0.3 of its length up). Pads stand on their plateau with the Earth's rotation as velocity (omitted
-under Planetarium, which draws no terrain relief). A landing ship rides a swell (heave, pitch and roll from three
+under Potato, which draws no terrain relief). A landing ship rides a swell (heave, pitch and roll from three
 sinusoids of about 7, 9.5 and 12.5 s, hashed per ship, scaled by the sea state at the ship, eased over 20 s; the
 larger Jacklyn moves 0.6 as much), and the booster on its deck, its lights and its securing robot move with it. The
 robot (`ship_robot`) drives out 75 s after touchdown at 0.6 m/s and swings its clamp arms under the booster (the
@@ -723,8 +726,8 @@ on it (−3.5); once its mesh resolves, the mesh lights take over.
 |---|---|---|---|
 | Launch site graphics | `launches.pad_graphics` | on / off | on |
 | Plume opacity (x) | `launches.plume_gain` | 0-5 | 0.23 |
-| Plume brightness (x): × the scattered light | `launches.plume_brightness` | 0-5 | 1.06 |
-| Plume width (x): same cross-section, so wider is thinner | `launches.plume_width` | 0.25-4 | 0.88 |
+| Plume brightness (x): × the scattered light | `launches.plume_brightness` | 0-5 | 0.25 |
+| Plume width (x): same cross-section, so wider is thinner | `launches.plume_width` | 0.25-4 | 0.86 |
 | Plume billows (x): the noise's contrast | `launches.plume_billows` | 0-3 | 0.99 |
 | Plume growth (x): the turbulent growth and dispersal parcels are built with | `launches.plume_growth` | 0-5 | 0.43 |
 | Ground clouds (x): lift-off steam, landing dust or spray | `launches.ground_cloud_gain` | 0-5 | 1 |
@@ -737,7 +740,7 @@ on it (−3.5); once its mesh resolves, the mesh lights take over.
 | Jellyfish streak diffusion (x) | `launches.jelly_streak_diffusion` | 0-10 | 0.59 |
 | Jellyfish nucleus brightness (x) | `launches.jelly_nucleus_brightness` | 0-10 | 1.04 |
 | Hot-staging cloud (x) | `launches.jelly_staging_cloud` | 0-5 | 1.90 |
-| Starship orbital vent (x) | `launches.orbit_vent` | 0-4 | 0.29 |
+| Starship orbital vent (x) | `launches.orbit_vent` | 0-4 | 0.036 |
 | (no UI) plume dispersal with age, 0 = off | `launches.plume_dispersal` | ≥ 0 | 2.9 |
 | (no UI) plume coverage cap (screens), 0 = 384 cap only | `launches.plume_cover_max` | ≥ 0 | 16 |
 | (no UI) volumetric plume bricks (staging and lift-off clouds) | `launches.plume_bricks` | true / false | true |

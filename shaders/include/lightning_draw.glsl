@@ -33,7 +33,7 @@ layout(set = 0, binding = 3) uniform sampler2D cloudTargetB;   // rgb: cloud tra
 struct EngineLight { vec4 c; vec4 ia; vec4 ib; vec4 col; vec4 cone; };
 layout(set = 0, binding = 4) uniform sampler2D sceneDepthTex;
 layout(std430, set = 0, binding = 5) readonly buffer EngineLightBuf { uint elDustCount; uint elCount; uint elPad0, elPad1; EngineLight elList[]; };
-const uint kEngineLightBase = 1024u;   // == SatelliteSim::kMaxDustClouds
+const uint kEngineLightBase = 2048u;   // == SatelliteSim::kMaxDustClouds
 // The flashes' light on the cloud (2026-11-21, issue_20261121_163317; include/flash_volume.glsl): the cloud's optical
 // depth around each emitter, and the cloud lighting's own numbers (the march's, copied by the host each frame).
 layout(set = 0, binding = 7) uniform sampler3D boltFvTex;

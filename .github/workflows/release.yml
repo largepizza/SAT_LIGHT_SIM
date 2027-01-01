@@ -235,6 +235,55 @@ jobs:
           name: ${{ steps.ver.outputs.archive }}
           path: dist/${{ steps.ver.outputs.archive }}.tar.gz
 
+  # ── Browser (WebGPU): a computer's and a phone's page, one build ────────────
+  # Proves that src/, shaders/ and the data still make the browser version, and that the pack fits itch.io's limits. What a
+  # person uploads is packed on a developer's machine (web/README.md, "Publish"): the baked satellite models that save a
+  # visitor 16 s are written by the app's first start, which needs a graphics card.
+  # The Vulkan SDK is pinned: build_shaders.py mends slangc's output by its text, which another version may write otherwise.
+  build-web:
+    runs-on: ubuntu-latest
+    env:
+      EMSDK_VERSION: 7.0.5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Vulkan SDK (headers, slangc)
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: 1.4.341.1
+          cache: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Cache the Emscripten SDK
+        uses: actions/cache@v4
+        with:
+          path: ~/emsdk
+          key: emsdk-${{ env.EMSDK_VERSION }}-${{ runner.os }}
+
+      - name: Install Emscripten, Ninja and the phones' texture encoder
+        run: |
+          [ -d ~/emsdk/upstream ] || { git clone --depth 1 https://github.com/emscripten-core/emsdk.git ~/emsdk && ~/emsdk/emsdk install $EMSDK_VERSION; }
+          ~/emsdk/emsdk activate $EMSDK_VERSION
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ninja-build
+          pip install astc-encoder-py archspec pillow numpy
+
+      - name: Shaders, bindings and Vulkan calls
+        run: python web/tools/check.py --no-browser
+
+      - name: Build
+        run: python web/tools/build.py --emsdk ~/emsdk --jobs 4
+
+      - name: Pack (without the baked models)
+        shell: bash   # (pipefail)
+        run: python web/tools/pack.py web/build dist-web --test | tee pack.log && ! grep "TOO MUCH" pack.log
+
   # ── GitHub Release (attaches all three archives) ───────────────────────────
   # Only runs for an actual "git tag vX.Y.Z && git push" trigger. workflow_dispatch runs
   # (used to test the build/package steps against main without cutting a release) have no

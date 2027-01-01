@@ -6,6 +6,8 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Moved 
 `CLAUDE.md` on 2026-11-03. Do not read this file whole: `python tools/outline.py docs/subsystems/ui.md`
 lists its sections and topics with line numbers. New notes go next to the section they belong to.
 
+The phone's interface (`SatelliteSimPhoneUI.cpp`, `phone::active()`) is described in `web/MOBILE.md`, "The interface".
+
 ## Settings window: tabs, sections, search, slider slots (from "Subsystem: Clouds v2")
 
 - **Settings layout (review 4, 2026-09-29):** the tabs are Constellations .. Photometry, then Clouds,
@@ -46,7 +48,7 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   Advanced tabs are searched while hidden (`countOnly`, "N more in the advanced tabs" + a button). A row id seen twice in
   one search is drawn once. Harness: `ui click SettingsSearch; ui type <q>`, `ui click SettingsSearchClear`;
   `ui_lowres.py`'s `set_search` view; `harness_runs/settingsui/search.satcmd`.
-- The Clouds tab's slider slots: `kCloudSliderSlots` (630 since 2026-11-22: 629 cloud-to-ground share, 628 lightning glow colour, both Weather > Lightning; the header's comment lists every slot since; 270 since 2026-10-10: 269 far cloud shadows; 269 since 2026-10-05: 261-266 rain particles, 267-268 storm lightning / tendrils; 258 since review 28: 257 sea wave range fade; 257 since review 27: 256 far sea ripple size; 256 since review 24: 248-250 far sea ripple, sea warp x2, 251-255 far cloud layer tunables; 248 since review 22: 244-245 cumulus lobes, 246 fast-flight LOD, 247 fovea radius; 221; 212 = ground pattern range, 213-214 sea state / whitecaps, 215-218 aurora sheets, 219 orbit grade, 220 Moon size) sizes all four per-slider arrays and
+- The Clouds tab's slider slots: `kCloudSliderSlots` (635 since 2026-12-22: 634 real streets, 633 streamed ground colour, 632 streamed elevation, both Terrain, 631 land reflections, Ocean; 630 since 2026-11-22: 629 cloud-to-ground share, 628 lightning glow colour, both Weather > Lightning; the header's comment lists every slot since; 270 since 2026-10-10: 269 far cloud shadows; 269 since 2026-10-05: 261-266 rain particles, 267-268 storm lightning / tendrils; 258 since review 28: 257 sea wave range fade; 257 since review 27: 256 far sea ripple size; 256 since review 24: 248-250 far sea ripple, sea warp x2, 251-255 far cloud layer tunables; 248 since review 22: 244-245 cumulus lobes, 246 fast-flight LOD, 247 fovea radius; 221; 212 = ground pattern range, 213-214 sea state / whitecaps, 215-218 aurora sheets, 219 orbit grade, 220 Moon size) sizes all four per-slider arrays and
   `cloudBufs` (212 since the 2026-09-29 reviews: 200-206 city sprites, twinkle, ground share, history
   moving, ice fog x2, sprite start; 207-209 Cb head lobes, drop distance, snow wind; 210 move speed (Controls tab), 211 erosion size); v2 uses 112-199 and (pass 10-12) 2, 7, 8, 9, 16, 17, 34, 50, 61, 71, 72-76. Still free from v1's deleted
   sliders: none (55-57 went to terrain v2's sky light / night sky light / close-up textures, 58 and 77 to the city street / major road lights, Terrain tab). (Slots 189-199: Cb fill, cumulus variation, sprites, adaptive rate, adaptive
@@ -364,7 +366,16 @@ ground), boost x10, fine x0.1 — it was 100 m/s + 0.5 x the height above SEA LE
 
 With a satellite selected: **I** = Info window (open / close, `KB_INFO`), **G** = Go to, and G again leaves Go to
 where the camera is (`KB_FOLLOW_STAY`, action "Go To / Leave Here"; was only "Leave Go To Here"), **T** = Track on /
-off (`KB_TRACK`); `selectionKeyAction`. **During Go to, Track is Go to's aim lock** (`trackToggle`: T and the panel's Track button toggle `followAimLock`, the "Aim: locked / free" chip; the button is lit by it): Track's own lock would fight the ride, and until 2026-10-29 T did nothing there. T was "Select Satellite" (the centre pick), which now has no key (pad A
+off (`KB_TRACK`); `selectionKeyAction`. **During Go to** every Track / aim button (the
+panel's, the Info window's, the ride chip's) and T go through `trackToggle` (2026-12-28, issue_20261221_194303):
+with ANOTHER satellite, the Moon or a Moon-base glint selected (`rideSelectionIsOther`) it aims at the selection and
+the ride goes on (chip "Aim on selection"), and again: back on the ridden object, aim locked. With nothing else
+selected it toggles Go to's own aim lock (`followAimLock`, the chip's "Aim locked / free"). The aim at the selection is
+`trackActive` with `followAimLock` held off: `updateFollow` moves the eye and `updateTrack` after it has the last word
+on the view. Selecting the ridden object turns it into the aim lock; a deselect or the selection's end leaves the
+view where it points, aim free (a phone's: on the ridden object); Exit and Return release it, Stay here keeps it (Track from there). The panel's
+button is lit when the camera is held on the selection, not on the ridden object. The aimed satellite is entry 0 of
+the exact near table (exact at any range), while the ridden one is within `nearRadiusM`. T was "Select Satellite" (the centre pick), which now has no key (pad A
 still; a click selects). Saved bindings migrate by `controls.key_layout` (`kKeyLayoutVersion` 2): a saved T on
 "Select Satellite" is dropped once, the old action name carries its key over, and I / T keep their defaults only
 where no saved binding uses them. An unbound key is -1 (`onKey` ignores GLFW_KEY_UNKNOWN; `keyDisplayName` shows
@@ -573,8 +584,22 @@ auto-level on 90.0 from the horizontal at el -30 and +60; with it off, at el -30
 free flight; was 90). Every frame's step / (0.6 x distance x dt) = 1.0000 before and after. The harness's `inertial
 move` drives this movement too.
 
+**Track aims at the frame being drawn** (2026-12-21). `updateTrack` runs in buildUI (the lock's rules, the UI's own
+projections) AND in recordCompute after the clock, the follow and `updatePositions`: the buildUI aim alone is at the
+satellite where it was LAST frame, ~125 m behind at 1x and by an amount that follows each frame's length, so a zoomed-in
+satellite sat off centre and shook. The aim is `selDirEcefD` (double, Earth-fixed) through `camSetLookDir`, not a float
+azimuth / elevation; the tracked satellite is entry 0 of the exact near list at any range (orbits.md "Close-range
+positions"). Measured, the ISS from the ground at a 0.5-degree field, real-time frames, 720p: off centre by (17.3, 10.2) px
+-> (-0.3, -0.3); frame-to-frame move 3.6 px rms / 21.6 max -> 0.41 / 1.4.
+
+**The eye in double above 100 km** (2026-12-21, `obsEyeEcefD()`): meshes, close-range positions, plumes, the selection and
+Track take the rig's own `camEyeDir` and the height in double there. The float mirrors step ~0.5 m at those radii (1 degree
+against a satellite 30 m away): a free camera's climb up to a Starmind shook by 4-5.5 px rms in its last two seconds, 0.3-0.5
+now (what is left is `obsHeightOffset`, a float: 0.06 m at 1000 km; a Go to / follow shot has none of it). Below 100 km
+the float eye stays: the drawn ground stands on it, and pads and vehicles must not slide against the ground.
+
 **Still open.** Bookmarks and
-cinematic keys store az / el only, so they restore level. Settings load restores the elevation and position but faces
+free cinematic keys store az / el only, so they restore level (follow keys carry their up, capture.md "Cinematics"). Settings load restores the elevation and position but faces
 north: `camera.az_deg` is saved and never applied (as before the rig). The pad has no roll binding by default.
 
 ---
@@ -812,11 +837,11 @@ is deleted; its one card that was not about the controls, the light presets' "Gr
 When a **first run's opening ends** (`finishIntro`, cut short or not) on **Planetarium or Potato**, the
 `GraphicsAutoNotice` band (top centre, 16 px down or 8 px below whatever already sits at the top across its width:
 `SelSatChip`, `FollowHud`, `FollowAgainBtn`, `CineHud`; z 25, `Pal::toastInfo`) says what the preset leaves out and
-where to change it, for `kLightPresetNoticeS` (20 s), once a session (`lightPresetNoticed_`):
+where to change it, for `kLightPresetNoticeS` (20 s), once a session (`lightPresetNoticed_`). On a phone it says what
+Full adds (`PhFmtLightMode`; web/MOBILE.md, "Three modes"). Else its two texts:
 - after the benchmark decided (`introBenchDecision`, which also writes the band): `FmtGraphicsSetToALightPreset`
-  ("Graphics set to %s for this computer, a light preset: there are no clouds, and the terrain, sky and sea are
-  simpler. If it runs smoothly, try Low in Settings > Display > Preset: it brings back the clouds and every effect,
-  at half resolution."), replacing the benchmark's one-line "Graphics set to %s" text;
+  ("Graphics set to %s for this computer, a light preset without clouds or rocket plumes. If it runs smoothly, try Low
+  in Settings > Display > Preset: it adds them."), replacing the benchmark's one-line "Graphics set to %s" text;
 - otherwise (the startup chooser's pick, crash recovery's forced Planetarium, the hardware default with the opening
   cut short): `FmtGraphicsAreOnTheFastestPreset` ("Graphics are on %s, a light preset: ...", the card's own text).
 A first run = not a Replay Intro and `display.tutorial_done` false (`firstRunDone`: the key keeps the card

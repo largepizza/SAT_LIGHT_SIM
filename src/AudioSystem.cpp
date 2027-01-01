@@ -1,10 +1,13 @@
 // AudioSystem.cpp — miniaudio implementation.
 // MINIAUDIO_IMPLEMENTATION must appear in exactly one translation unit.
 // miniaudio pulls in minimp3 and minivorbis automatically; no extra libs needed.
+#include "FrameProfile.h" // (before windows.h and its max)
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
 
 #include "AudioSystem.h"
+#include "Phone.h"
+#include "WebSound.h"
 #include "AmbientSynth.h"
 #include <algorithm>
 #include <cmath>
@@ -75,6 +78,17 @@ void AudioSystem::init(bool offline)
         cfg.channels   = 2;
         cfg.sampleRate = 48000;
     }
+#ifdef __EMSCRIPTEN__
+    // A page's sound is mixed by a thread of its own and played by the browser's audio thread; the files lie in memory.
+    // With miniaudio's device both hung on the page's main thread (WebSound.h).
+    else if (const uint32_t rate = websound::open()) {
+        webOut_ = true;
+        cfg.noDevice   = MA_TRUE;
+        cfg.channels   = 2;
+        cfg.sampleRate = rate;
+        cfg.pResourceManagerVFS = websound::vfs();
+    }
+#endif
     if (ma_engine_init(&cfg, engine_) != MA_SUCCESS) {
         fprintf(stderr, "[AudioSystem] ma_engine_init failed — audio disabled.\n");
         delete engine_;
@@ -141,6 +155,14 @@ void AudioSystem::init(bool offline)
 
     offline_ = offline;
     initialized_ = true;
+#ifdef __EMSCRIPTEN__
+    if (webOut_)
+        websound::start([e = engine_](float* out, uint32_t n) {
+            ma_uint64 got = 0;
+            ma_engine_read_pcm_frames(e, out, n, &got);
+            std::fill(out + got * 2, out + (size_t)n * 2, 0.0f);
+        });
+#endif
 }
 
 // ── cleanup ───────────────────────────────────────────────────────────────────
@@ -150,6 +172,11 @@ void AudioSystem::cleanup()
 
     stopMusic();
     clearAmbience();
+#ifdef __EMSCRIPTEN__
+    for (auto& f : trackDropped_) f->wait();
+    adoptTrack();
+    websound::stop();
+#endif
 
     if (ambienceGroup_) {
         ma_sound_group_uninit(ambienceGroup_);
@@ -157,6 +184,8 @@ void AudioSystem::cleanup()
         ambienceGroup_ = nullptr;
     }
     if (sfxGroup_) {
+        for (ma_sound* s : keptSfx_) { ma_sound_uninit(s); delete s; }
+        keptSfx_.clear();
         ma_sound_group_uninit(sfxGroup_);
         delete sfxGroup_;
         sfxGroup_ = nullptr;
@@ -195,6 +224,10 @@ void AudioSystem::cleanup()
 void AudioSystem::update(float dt)
 {
     if (!initialized_) return;
+#ifdef __EMSCRIPTEN__
+    if (webOut_) websound::report();
+    const bool loading = !adoptTrack();
+#endif
 
     // Reap finished ambience one-shots.
     for (size_t i = 0; i < oneShots_.size();) {
@@ -216,6 +249,9 @@ void AudioSystem::update(float dt)
     }
 
     if (!musicOn_ || musicPaused_ || tracks_.empty()) return;
+#ifdef __EMSCRIPTEN__
+    if (loading) return;
+#endif
 
     // Keep the upwell locked to its track. They start on one engine frame and read at the same rate,
     // so they should never drift; a resync (a seek, which can click) only happens past ~50 ms.
@@ -254,13 +290,18 @@ void AudioSystem::update(float dt)
     }
 }
 
-void AudioSystem::playTrack(int idx)
+void AudioSystem::playTrack(int idx, bool cued)
 {
     if (!initialized_ || tracks_.empty()) return;
     trackIdx_ = ((idx % (int)tracks_.size()) + (int)tracks_.size()) % (int)tracks_.size();
     gapLeft_ = 0.0f;
     musicOn_ = true;
     loadTrack(trackIdx_);
+#ifdef __EMSCRIPTEN__
+    if (cued) adoptTrack(true);
+#else
+    (void)cued;
+#endif
     if (musicPaused_ && music_) ma_sound_stop(music_);
 }
 
@@ -334,7 +375,11 @@ void AudioSystem::releaseUpwell(bool keepTail)
 void AudioSystem::startSynced()
 {
     if (!music_) return;
-    const ma_uint64 at = ma_engine_get_time_in_pcm_frames(engine_) + (offline_ ? 0 : ma_engine_get_sample_rate(engine_) / 20);
+    ma_uint64 at = ma_engine_get_time_in_pcm_frames(engine_) + (offline_ ? 0 : ma_engine_get_sample_rate(engine_) / 20);
+#ifdef __EMSCRIPTEN__
+    // (after a hold-up the mixer makes everything it is behind in one go: past that, or the two could start apart)
+    if (webOut_) at += (ma_uint64)(websound::targetMs() * 0.001 * ma_engine_get_sample_rate(engine_));
+#endif
     ma_sound_set_start_time_in_pcm_frames(music_, at);
     ma_sound_start(music_);
     if (upwell_) {
@@ -408,11 +453,17 @@ void AudioSystem::startMusic()
     gapLeft_ = 0.0f;
     musicOn_ = true;
     loadTrack(0);
+#ifdef __EMSCRIPTEN__
+    adoptTrack(true); // (the intro is cut to it; the loading screen is up)
+#endif
 }
 
 void AudioSystem::stopMusic()
 {
     musicOn_ = false;
+#ifdef __EMSCRIPTEN__
+    dropLoading();
+#endif
     if (music_) {
         ma_sound_uninit(music_);
         delete music_;
@@ -435,6 +486,32 @@ void AudioSystem::loadTrack(int idx)
         music_ = nullptr;
     }
     releaseUpwell(false); // a skip cuts the stem with its track
+#ifdef __EMSCRIPTEN__
+    // Fetched and opened by a worker, and started by update() once it is there: a frame waited for the server, and for the
+    // scan of an MP3's length. The bytes come first and are held (websound::fetch): the thread that decodes every other
+    // sound's next second opens the file, and must not wait for a server.
+    dropLoading();
+    if (webOut_) {
+        trackLoading_ = std::make_shared<std::future<Loaded>>(std::async(std::launch::async,
+            [engine = engine_, group = musicGroup_, path = tracks_[idx], up = idx < (int)upwells_.size() ? upwells_[idx] : std::string()]() {
+                auto make = [&](const std::string& p) -> ma_sound* {
+                    const websound::Bytes held = p.empty() ? nullptr : websound::fetch(p);
+                    auto* s = held ? new ma_sound : nullptr;
+                    if (s && ma_sound_init_from_file(engine, p.c_str(), MA_SOUND_FLAG_STREAM, group, nullptr, s) != MA_SUCCESS) {
+                        delete s;
+                        s = nullptr;
+                    }
+                    if (!s && !p.empty()) fprintf(stderr, "[AudioSystem] Failed to load track: %s\n", p.c_str());
+                    return s;
+                };
+                Loaded l;
+                l.music = make(path);
+                if (l.music) l.upwell = make(up);
+                return l;
+            }));
+        return;
+    }
+#endif
     music_ = new ma_sound;
 
     // Stream; don't decode the entire file. Offline (harness) renders pull the graph far faster than
@@ -467,13 +544,57 @@ void AudioSystem::loadTrack(int idx)
     startSynced();
 }
 
+#ifdef __EMSCRIPTEN__
+void AudioSystem::dropLoading()
+{
+    if (trackLoading_) trackDropped_.push_back(std::move(trackLoading_));
+    trackLoading_ = nullptr;
+}
+
+bool AudioSystem::adoptTrack(bool wait)
+{
+    const auto ready = [](auto& f) { return f->wait_for(std::chrono::seconds(0)) == std::future_status::ready; };
+    for (size_t i = 0; i < trackDropped_.size();) {
+        if (!ready(trackDropped_[i])) { ++i; continue; }
+        const Loaded l = trackDropped_[i]->get();
+        for (ma_sound* s : {l.music, l.upwell})
+            if (s) { ma_sound_uninit(s); delete s; }
+        trackDropped_.erase(trackDropped_.begin() + (ptrdiff_t)i);
+    }
+    if (!trackLoading_) return true;
+    if (!wait && !ready(trackLoading_)) return false;
+    const Loaded l = trackLoading_->get();
+    trackLoading_ = nullptr;
+    music_ = l.music;
+    upwell_ = l.upwell;
+    if (upwell_) ma_sound_set_volume(upwell_, upwellGain_);
+    if (!music_) gapLeft_ = (std::max)(musicGapS_, 5.0f); // (it did not come: the next one after a gap, not at once and for ever)
+    else if (!musicPaused_) startSynced();
+    return true;
+}
+#endif
+
 // ── SFX ───────────────────────────────────────────────────────────────────────
 // ma_engine_play_sound creates a self-managed, fire-and-forget node attached to
 // sfxGroup_ so the SFX sub-mix volume applies automatically.
 void AudioSystem::playSfx(const std::string& path)
 {
     if (!initialized_) return;
+    FPROF_SCOPE("audio.playSfx");
     ma_engine_play_sound(engine_, path.c_str(), sfxGroup_);
+}
+
+// Loads a sound playSfx will be asked for and holds on to it: played cold it is opened and decoded inside the click, and in a
+// browser, where a file is fetched when it is first opened, the click's frame waited for the server (70-150 ms on a phone).
+void AudioSystem::keepSfx(const std::string& path)
+{
+    if (!initialized_) return;
+    ma_sound* s = new ma_sound;
+    if (ma_sound_init_from_file(engine_, path.c_str(), MA_SOUND_FLAG_DECODE | MA_SOUND_FLAG_NO_PITCH | MA_SOUND_FLAG_NO_SPATIALIZATION, sfxGroup_, nullptr, s) != MA_SUCCESS) {
+        delete s;
+        return;
+    }
+    keptSfx_.push_back(s);
 }
 
 // ── Volume setters ────────────────────────────────────────────────────────────
@@ -535,12 +656,22 @@ void AudioSystem::applyAmbienceVolume()
 // ── Ambience voices ───────────────────────────────────────────────────────────
 // Loops STREAM in the live app: a voice is created the first time its layer becomes audible, on
 // the main thread, and decoding a 36 s FLAC there would be a visible hitch (and ~9 MB of PCM each).
-// Offline renders outrun the streamer (see loadTrack), so there they are decoded up front.
+// Offline renders outrun the streamer (see loadTrack), so there they are decoded up front. Not on a phone's page: a muted harness
+// run there held some 230 MB of them that a player's page never has (web/MOBILE.md, "Memory"), and records nothing.
+bool AudioSystem::loopsDecoded() const
+{
+#ifdef __EMSCRIPTEN__
+    if (phone::active())
+        return false;
+#endif
+    return offline_;
+}
+
 int AudioSystem::addAmbienceLoop(const std::string& path)
 {
     if (!initialized_ || !ambienceGroup_) return -1;
     auto* snd = new ma_sound;
-    const ma_uint32 flags = (offline_ ? MA_SOUND_FLAG_DECODE : MA_SOUND_FLAG_STREAM) | MA_SOUND_FLAG_NO_SPATIALIZATION;
+    const ma_uint32 flags = (loopsDecoded() ? MA_SOUND_FLAG_DECODE : MA_SOUND_FLAG_STREAM) | MA_SOUND_FLAG_NO_SPATIALIZATION;
     if (ma_sound_init_from_file(engine_, path.c_str(), flags, ambienceGroup_, nullptr, snd) != MA_SUCCESS) {
         fprintf(stderr, "[AudioSystem] Failed to load ambience loop: %s\n", path.c_str());
         delete snd;
@@ -575,12 +706,19 @@ int AudioSystem::addAmbienceSynth(std::unique_ptr<AmbientSynth> synth)
 int AudioSystem::addAmbienceLoopAsync(const std::string& path)
 {
     if (!initialized_ || !ambienceGroup_) return -1;
-    const ma_uint32 flags = (offline_ ? MA_SOUND_FLAG_DECODE : MA_SOUND_FLAG_STREAM) | MA_SOUND_FLAG_NO_SPATIALIZATION;
+    const ma_uint32 flags = (loopsDecoded() ? MA_SOUND_FLAG_DECODE : MA_SOUND_FLAG_STREAM) | MA_SOUND_FLAG_NO_SPATIALIZATION;
     ma_engine* engine = engine_;
     ma_sound_group* group = ambienceGroup_;
     Voice v;
-    v.pending = std::make_shared<std::future<Made>>(std::async(std::launch::async, [engine, group, flags, path]() {
+#ifdef __EMSCRIPTEN__
+    const auto open = [engine, group, flags, path, web = webOut_]() {
+#else
+    const auto open = [engine, group, flags, path]() {
+#endif
         Made m;
+#ifdef __EMSCRIPTEN__
+        const websound::Bytes held = web ? websound::fetch(path) : nullptr; // (loadTrack: the decoding thread waits for no server)
+#endif
         auto* snd = new ma_sound;
         if (ma_sound_init_from_file(engine, path.c_str(), flags, group, nullptr, snd) != MA_SUCCESS) {
             fprintf(stderr, "[AudioSystem] Failed to load ambience loop: %s\n", path.c_str());
@@ -591,7 +729,8 @@ int AudioSystem::addAmbienceLoopAsync(const std::string& path)
         ma_sound_set_volume(snd, 0.0f);
         m.sound = snd;
         return m;
-    }));
+    };
+    v.pending = std::make_shared<std::future<Made>>(std::async(std::launch::async, open));
     voices_.push_back(std::move(v));
     return (int)voices_.size() - 1;
 }
@@ -766,11 +905,17 @@ bool AudioSystem::startCapture(uint32_t busMask)
         }
     }
     tap_->mask.store(busMask & BusAll, std::memory_order_release);
+#ifdef __EMSCRIPTEN__
+    if (webOut_) websound::keepPlaying(true); // (a hidden page's sound stops, a recording's does not)
+#endif
     return true;
 }
 
 void AudioSystem::stopCapture()
 {
+#ifdef __EMSCRIPTEN__
+    if (webOut_) websound::keepPlaying(false);
+#endif
     if (tap_) tap_->mask.store(0, std::memory_order_release);
 }
 

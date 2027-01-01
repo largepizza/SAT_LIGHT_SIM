@@ -893,6 +893,15 @@ Tried and dropped: the fill / mass loops out of the light march's cv2Field copy 
     from removing the inline occlusion loop's register pressure in `sat_orbit.comp`).
   - 10M stress twilight (Sun -3°): `orbit` **75.95 -> 127.59 ms (+51.64 ms)** before →
     **46.38 -> 47.64 ms (+1.26 ms)** after (**41× smaller occlusion cost**).
+  - **Only the satellites in sight get it (2026-12-23, `occInView()` in `sat_orbit.comp`).** By day from orbit no sky or air dims
+    a satellite, so nearly all ~180,000 above the horizon passed the flux floor, those behind the camera too: 4.45 ms of a
+    13.4 ms frame. A job now also needs its direction inside the view + 15% (`occViewR/U/F` in the type header, filled from
+    `camera.viewMatrix()`), or, below 100 km, inside the view's mirror image in water with slack for the waves, or a flux
+    that shows from out of sight (`occViewR.w`: ocean glints and the sky glow start there). The selected satellite and mesh
+    candidates always get it, and Live View (its own field of view) switches the test off. GPU frame, test on against off
+    (3 interleaved reps, 1600x900, 3070 Ti): orbit day down 14.82 -> 11.75, orbit day up 11.48 -> 9.38, dusk on the ground
+    17.39 -> 15.86, Tahoe's shore at dusk 22.05 -> 21.68 ms; the images differ by less than two captures of the same variant.
+    `sat_orbit.comp` therefore depends on the camera's direction, which is in the paused-reuse hash (`fullH`).
 
 ### VRAM pressure: frame-size targets re-placed (2026-12-12, issue_20261212_204114)
 
@@ -923,5 +932,48 @@ Tried and dropped: the fill / mass loops out of the light march's cv2Field copy 
   images (target, layers, camera view, scene render) are set to priority 0.25 (`kPhotoVramPriority`; the default is 0.5) so
   they leave video memory first. `setAllocationPriority` applies only to a dedicated VMA allocation (a shared block's
   priority would move its neighbours too). `SATLIGHT_NO_PAGEABLE_VRAM=1` leaves both extensions off (an A/B needs two launches).
+- **Every allocation has a priority** (2026-12-22, VulkanContext.h `kVramHot` / `kVramMid` / `kVramCold`, set where it is
+  made): images a shader or a pass writes and storage buffers 0.9, other buffers 0.6, big maps that are only read 0.35,
+  photo mode's 0.25. Images from 512 x 512 texels and buffers from 1 MB get their own memory object, since a priority
+  belongs to one. At one priority for all, the driver paged out whatever it liked, the orbit buffers and the cloud targets
+  included. `vram hog=<MB>` takes that much memory in the app at priority 1, as another program would: with 5.4 GB taken, at
+  a storm (issue_20261104_111947), GPU 112 ms at one priority for all and 17-18 with these (16.5 alone), and 56 against 16.3 two seconds after the memory was free again. `vram list=<n>` names the largest allocations and the line that made
+  them. `SATLIGHT_NO_VRAM_PRIORITY=1`: all at 0.5 (the A/B).
+
+### Cloud and sky audit for WebGPU (2026-12-22, `web-port`; 3070 Ti, 1600x900, the user's settings)
+
+- The march: `clouds.md` "The staged march" (-10 to -50% of the frame with cloud in view). The rule it leaves: **registers
+  set how many groups a GPU partition runs, so three shaders at 128 beat one at 255 although they pass a buffer between
+  them.** It holds for any pass whose shader is at 255; read the count in the answer of `shaders reload`.
+- What did not help: a workgroup made to fit 64 registers by `barrier()` or 32x32 threads (2-3x slower); ray compaction
+  (the walk's threads are already 83-92% busy).
+- The cloud resolve in 12x12 blocks with shared neighbourhoods: 1.76 -> 1.06 ms, every view.
+- The sky pass's light from satellites (sat_sky.frag, the sky-glow loop): its table packed as 8 rows of 2 vec4 instead of
+  an array a pixel indexes, -0.26 ms.
+- **What a frame costs with no cloud in view** (~10.5 ms), for the next pass over it: sky draw 3.9, orbit compute 1.8, cloud
+  resolve 1.0, the fog in the march's shading 0.9, lightning + Sun volume 0.7, composite 0.6, sky aerial perspective 0.45,
+  far cloud layer 0.4.
+- **Smooth tiles and three others were off from v1.2.6 to 2026-12-22.** They tested whether the dust march's pipelines
+  existed; those pipelines became deferred on 2026-11-29 and haboobs were already retired, so nothing ever built them. Off
+  with them: the sea's reflection of clouds, the adaptive cloud rate, the storms' unified rebuild from the UI. The gates now
+  test what they use (`cv2ResolvePipeline`). When a pipeline becomes deferred, grep for tests of its handle.
 
 ---
+
+## From the phone version to the desktop (2026-12-28, branch desktop/from-mobile)
+RTX 3070 Ti, 1600x900, interleaved in one app, two runs each unless said; pictures as close as two of the same variant.
+- **Taken.** Tighter glare sprites (`glare_phone.*` on every machine; `photometry.glare_tight` false: `glare.*`): `flare_compute` 0.99 -> 0.47 ms at
+  35.4 N 120.1 W, 2 m, looking up at night. No comet passes while no tail reaches into the picture (`cometCullOn`, `comets.tail_cull`): 14.48 -> 14.10 ms
+  a frame in the same place looking away from the Great Comet. The near list and Low's rest: `orbits.md`, "The near list on a PC".
+- **Left on the phone.** Waves from a picture (`phone_sea.glsl`): with an octave of `seaOctave` nearly free the frame was the same from 2 m and 0.4 ms
+  shorter from 300 m, the most it could save; the picture repeats every 536 m and has 8 bits. The models' kept shadow map (`gpu models keep=1`): the ISS from
+  75 m at 1x drew it in 38 of 186 frames and `mesh_scene` went from 1.11 to 1.04 ms.
+
+## Phone items not taken over (2026-12-28)
+
+Measured on an RTX 3070 Ti, Low, 1600x900; each stays behind `phone::active()`.
+- Waves from a picture: 0 ms at 2 m, at most 0.4 ms at 300 m, and the pattern repeats every 536 m.
+- The satellites' shadow map kept while nothing moves: 0.07 ms.
+- Comet tail on the worker, the longer launch walk, the launch record budget, slower refraction tables: at 1x, 1 h/s and 1 d/s in 2037 and 2040,
+  with a low Sun and after jumps of 1 to 100 days no frame passed 33 ms, but one: 365 ms in `launch.planTower` (2037-11-11, after a jump of a
+  day), not seen again in five more jumps.

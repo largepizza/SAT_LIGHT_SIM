@@ -17,7 +17,13 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   shells (each shell's planes staggered); SSO groups take each shell's J2 inclination and spread their planes
   from the dusk node (LTAN 18:00), so 2 planes per shell = the 18:00 + 06:00 **X-ring** crossing at the
   equator. One entry rather than one per group (a roster entry is one Show / Highlight bit; see List below for the
-  limit, now 256).
+  limit, now 256). `ltan_h` (default 18) moves the first plane's node: Starcloud's single planes use 6.
+  - **Starcloud** (2026-12-31, FCC DA 26-1400; the last entry, so nothing before it moves): five groups of ONE plane
+    and 17,600 satellites at 620 / 660 / 710 / 740 / 830 km (the May 2026 supplement's nominal altitudes), node 06:00
+    (application narrative: "nominal 06:00 crossing time"; the September response: "dawn-dusk", and willing to turn it
+    round), evenly spaced: 2.50-2.57 km, +-2% scatter (`cluster_phase_jitter`; the filing says "approximately
+    equally"). `computeSSOInclination` lands inside every filed inclination range. The 710 and 740 km rings lie in
+    Starmind's 707-744 km band, whose 18:00 planes run the other way.
 - **List** (2026-10-20, issue 20261020_190331 "GEO Satellites") — named MEMBERS, each its own satellite
   (`ConstMember`: name, operator, class, purpose, its own type), inline `members` or a `members_file` next to the
   exe; a member's type is its `type`, else `class_types[class]`, else the entry's. A member with `lon_deg` (no
@@ -162,6 +168,40 @@ shells). One set is flown at a time: Settings > Constellations > Roster, harness
   shipped).
 - A Disk with `align_terminator` takes `ltan_h` (the node's local time; 18 = dusk, 6 = dawn): the demo set's two
   sun-synchronous bands are two entries so each has its own toggles and line colour.
+
+- **A set on top of the real sky** (2026-12-31): `"base": "main"` flies the main roster's entries as well, less the ones
+  named in `"replaces"` (`RosterSetInfo::keepsMain`). Its Kessler world is computed live like any other set's.
+
+### Reflect Orbital at 50,000 (2026-12-31, the default roster)
+
+**What is known.** The company's site states counts only: 2 satellites (2026), 36 or 38 (2027), 1k+ (2028), 5k+ (2030),
+50k+ (2035). It has published no altitudes, planes or local times, and has not filed for the constellation. The one
+licensed orbit is the demonstrator's (FCC DA 26-1101: 625 +- 25 km). ESO's study (arXiv 2604.09427) says the
+architecture is not public and takes three Walker shells at 600-650 km, 55 deg, as an arbitrary choice. Timpe (arXiv
+2612.16208) designs sun-synchronous planes grouped about the terminator: 2 h of light after dusk on every night needs
+>= 1,045 km (the Earth's shadow), 1 h is possible from 500 km; a higher mirror's spot is larger and fainter.
+- **The roster** (the user's choice of three bands over one at 600-650 km): 20,000 at 600-650 km, 15,000 at 880-900,
+  15,000 at 1,245-1,270, node spreads 18 / 22 / 28 deg (each a few degrees inside its sunlit limit). The bands and the
+  split are OUR assumption. Four entries: "Reflect Orbital" is the first 5,000 (600-625 km), as it was, so its launches,
+  its Show state and every random draw after it stay; "Reflect Orbital Low / Middle / High Band" (15,000 each) stand
+  after Starcloud, at the end. `isReflectOrbital(name)` = any of them (the Mitigation Lab's switch and sky counts).
+- **The browser and the phone keep 5,000**: the bands carry `"desktop_only"`, which `web/tools/files.py` strips from the
+  roster it packs (that list holds 2,048 beams, `BEAM_MAX_ACTIVE`). Their Kessler world is therefore another one than the
+  desktop's, and the desktop's prebake does not fit it.
+- **The launches**: program "Reflect Orbital growth", 2030-01 to 2035-12, `manifest_last`; "Reflect Orbital" leaves the
+  bands to it with `"exclude"` (launches.md). Set `reflect_5k` = the real sky with the first 5,000 only, to compare.
+- **What 50,000 broke, and what holds now.** (1) `kMaxActiveBeams` 2048 -> 8192 on the desktop (2,763 / 3,600-4,430
+  beams above one horizon; the browser build is patched back to 2048). (2) The light volume's 512 places went to the first
+  site in the list: now `fairShare()` splits them, 256 a site at most (`kBvSiteBeams` == `kBvListMax`), a site with more
+  keeps a stable subset (hash of the satellite) scaled to the light of all. (3) The 256 ground spots the same way
+  (`gbShare`). (4) Beam lines (`cloud_march.comp` `beamLineShare`): past 640 beams a stable share of the mirrors draws
+  them, brighter by what is left out. Inside the beams every 16 x 16 tile overflowed its 384 places and every texel
+  scanned the whole list. At or below the caps nothing changes.
+- **Measured** (3070 Ti, 1600x900, the user's settings, 2040-10-02T02:12Z, standing at Topaz): GPU 11.8 ms at 5,000;
+  one band 40 -> 18 ms, three bands 49 -> 19.6 ms with (4). 40 km off: 10.0 / 13.8 / 14.9 ms. Remote (46.8 N): 8.2 /
+  9.3 / 9.0 ms. All satellites of mag <= 2 above the remote site, Sun -11 to -13 deg: 5-9 / 96-112 / 73-104; mag <= 4:
+  84-111 / 479-557 / 927-1,044. The schedule: 273 of 274 launches of four listed spans (2031, 2034, 2040-12) are
+  the ones of before the bands, one of Starcloud's moved. The white sheet the glares made inside the beams: photometry.md, "The crowd".
 
 ### Orbit lines (2026-11-30, `SatelliteSimOrbitLines.cpp`, `orbit_line.vert` / `.frag`)
 
@@ -324,6 +364,9 @@ anything that is constant per type goes in `GpuSatType`.
 [48] tumbleAxisZ, alignTerminator, typeIdx (uint), constIdx (uint)
 ```
 `static_assert(sizeof(GpuSatOrbit) == 64)` — do not change field order without updating both structs.
+
+The CPU's record (`SatOrbit`, 76 bytes, asserted: 1.5 million are kept) does not store `cosI .. sinRaan`: `uploadSatOrbits()` works
+them out with the same `cosf` / `sinf` from the same `incl` / `raan` (0 for an `alignTerminator` plane), and is the only place that needs them.
 **Formation ring members** (2026-10-06): `constIdx` carries `kGpuFormationBit` (0x80000000; the shader masks
 the index with 31 for the enabled/highlight masks), the tumble slots hold the Clohessy-Wiltshire coefficients
 (tumbleAxisX/Y/Z = formP, formQ, formK; tumbleRate/Phase 0), and the Tumble attitude law reads +Z for them —
@@ -332,9 +375,9 @@ bits 8-15 are the member's cluster size and 16-23 its slot in it (the formation 
 
 ### GpuSatType layout (416 bytes, std430) — `satTypeBuf`
 One per `satTypes[]` entry, indexed by `GpuSatOrbit::typeIdx`, at `kSatTypeArrayOffset`: after a
-112-byte `GpuSatTypeHeader` (`brightnessScale`, `mirrorBoost`, `occlusionFluxFloor`, `occlusionOn`,
+176-byte `GpuSatTypeHeader` (`brightnessScale`, `mirrorBoost`, `occlusionFluxFloor`, `occlusionOn`,
 `deltaTLo`, the mesh / formation / Kessler pool fields, and since 2026-10-20 the per-constellation
-`constEnabled[8]` / `constHighlight[8]` bits —
+`constEnabled[8]` / `constHighlight[8]` bits, and since 2026-12-23 the view (`occViewR/U/F`: perf.md, part occlusion) —
 rewritten every frame; `SatOrbitPC` is full) and the 448 KB `GpuEarthshineLut` (`earthLut` +
 `earthShA/B/C` in the shader, written once by `createSatBuffers()`). Must match
 `SatType`/`AttGroup`/`SatTypeBuf` in `sat_orbit.comp` (`offsetof` static_asserts guard the C++ side).
@@ -375,6 +418,21 @@ at least `highlightFlare`; until 2026-09-24 it skipped the lighting and drew eve
 was a `vec3`; packing it freed the slot for `rangeM`, which the point draws write as their depth
 (see "Unified scene depth").
 
+### The near list on a PC (2026-12-28; `phoneOrbitDispatch`, `sat_near.comp`; how it works: `web/MOBILE.md`)
+- `sat_orbit.comp -DSAT_NEAR` works through a list of the satellites that can stand above the eye's horizon in the next 15 s, made in eight
+  frames, up to an eye height of **100 km** (`kDesktopTop`); above it, the whole roster. The launch records and the Kessler pool go through
+  whole beside it, the pool only while one of its records flies (`kPoolSpan_`). A PC takes one indirect dispatch; the short pieces are a phone's.
+- `display.sat_near_list` false: the whole roster, everything, as before.
+- **A dead formation member drifts from its place**, so the list holds every one that is dead. When the roster's death words change
+  (`kesslerRecordUploads`: a kill, a rollback), `phoneNear_.stale` has a new list made; no frame is reused meanwhile.
+- Measured (RTX 3070 Ti, 1600x900, 1x, interleaved, two runs each; `orbit_compute`, ms, whole roster / list): San Francisco at night from 2 m
+  3.04, 3.06 / 2.56, 2.36; 90 km 3.42, 3.39 / 3.28, 3.18; 550 km 3.67, 3.66 / 3.79, 3.86; 5000 km and 300 km after the Fury: no difference. On
+  the ground 162,000 are listed and 144,000 are visible: what is left is their light. Pictures with the clock stopped differ as two of the whole roster do.
+- **Low's rest** (`display.sat_rest`): up to 1x the orbit pass, the flares and the city sprites run every second frame while the observer stands
+  still under 100 km and a satellite 550 km up goes less than half a pixel a frame. The sky's own brightness (`easedH`: the naked-eye gate, the
+  occlusion's flux floor) does not hold it off, nor do mirror beams. Measured at San Francisco at night: `orbit_compute` 2.60, 3.19 -> 1.72, 1.76 ms, the
+  frame 8.26, 8.77 -> 7.79, 7.91. Harness: `state` -> `sat_frames` [worked out, rested]. **`set` makes the preset Custom**, so an A/B needs `preset Low` after it.
+
 ### GpuSatListHeader layout (80 bytes + the mesh candidates and the close-range lists) — `satListBuf`
 ```
 [ 0] count                                        — append counter = list length
@@ -398,6 +456,8 @@ their own display units. The gap is float-vs-double arithmetic. Until Phase 4 it
 ~9 m max from float32 rounding of the final angle and position.
 Mirrored as `SatListBuf` in both `sat_orbit.comp` and `sat_flare.comp`; `offsetof` static_asserts
 guard the C++ side.
+
+**(2026-12-21) Entry 0 of the exact list is taken at any range: the followed satellite, or the one Track holds.**
 
 **Close-range positions (2026-11-21, issue_20261121_160405 "satellites jitter around when you are up close").**
 `sat_orbit.comp` forms a satellite's place relative to the eye as `satECI - pc.obsECI`: two floats of ~7e6 m, so the
@@ -945,7 +1005,7 @@ was fixed in the occlusion math underneath it.
 
 **`beam_self_march.comp`** (2026-08-09) computes real per-BEAM cloud occlusion, replacing
 `beam_cloud_block.comp`'s per-TARGET vertical-column approximation (deleted). Dispatched over
-`BEAM_MAX_ACTIVE` (2048) threads right after `sat_orbit.comp` (needs the `satENU`/`reflectDirENU`
+`BEAM_MAX_ACTIVE` (8192; 2048 in the browser) threads right after `sat_orbit.comp` (needs the `satENU`/`reflectDirENU`
 that shader just wrote), fixed-size every frame (`beamCount` is a GPU atomic counter, not known at
 command-buffer record time — inactive slots return immediately). For each active beam it
 reconstructs the satellite's true ECEF position from `ReflectBeamsBuf`'s observer-relative ENU

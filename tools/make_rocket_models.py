@@ -1087,14 +1087,20 @@ def plan_stacks(infos):
             pitch = ext[2] + STACK_GAP
             corner = corner_pez  # (each model about its own centre)
             P["pitch_m"] = r3(pitch)
-            cap = int((BAY_LENGTH + BAY_TAPER) // pitch)
+            per = st.get("per_tier", 1)
+            if per == 2:  # two to a layer, side by side across the ship along their Y (Starcloud, 2026-12-31)
+                off = 0.5 * (ext[1] + STACK_GAP)
+                corner = math.hypot(0.5 * ext[0], off + 0.5 * ext[1])
+                P["offset_m"] = r3(off)
+            tiers = (n + per - 1) // per
+            cap = per * int((BAY_LENGTH + BAY_TAPER) // pitch)
             P["fits"]["starship"] = {"corner_radius_m": r3(corner), "bay_radius_m": BAY_RADIUS,
-                                     "stack_length_m": r3(n * pitch), "bay_length_m": BAY_LENGTH + BAY_TAPER,
+                                     "stack_length_m": r3(tiers * pitch), "bay_length_m": BAY_LENGTH + BAY_TAPER,
                                      "capacity": cap if corner <= BAY_RADIUS else 0,
                                      "ok": corner <= BAY_RADIUS and n <= cap}
             # The slot the satellites leave through (the ship model's door): the stowed member's width across the
             # ship (its Y) and thickness (its Z).
-            P["slot_w"], P["slot_h"] = r3(ext[1]), r3(ext[2])
+            P["slot_w"], P["slot_h"] = r3(ext[1] if per == 1 else 2 * P["offset_m"] + ext[1]), r3(ext[2])
         elif lay == "flat":
             per = st.get("per_tier", 1)
             side = st.get("side_axis", "y")

@@ -64,6 +64,7 @@ costs the larger of the CPU and GPU time rather than their sum. The GPU itself s
 are mirrored and copied in at the start of the frame's GPU work, staging and readback buffers exist once per frame
 slot, and GPU results read on the CPU are two frames old. The rules are on
 [GPU conventions](gpu-conventions.md#frames-in-flight); `SATLIGHTSIM_FRAMES_IN_FLIGHT=1` runs a single frame.
+A phone keeps one frame on the graphics card ([The phone's picture](../rendering/phone.md#short-pieces-of-work)).
 
 ```mermaid
 sequenceDiagram
@@ -98,7 +99,7 @@ In SatelliteSim:
   the harness (`harnessTick()`) and the cinematic player (`cineTick()`), so a scripted command's effect is in
   the frame it ran in. Then it builds the HUD and windows and handles camera look and picking.
 - **`recordCompute()`** reads the latest resolved GPU timings, polls the gamepad, applies movement, advances sim
-  time and updates the Sun, Moon, observer frame, stars, planets and ambience on the CPU. It then records the
+  time, aims Track at the satellite's new place, and updates the Sun, Moon, observer frame, stars, planets and ambience on the CPU. It then records the
   GPU work: the satellite mesh pass, the shared scene-depth pass, the orbit and photometry compute passes, the
   statistics and photo-mode exposure passes, the cloud passes, the flare and glare passes and the model viewer.
   The order and the data flow are on [Rendering](../rendering/index.md).
@@ -174,7 +175,7 @@ source files by subject:
 | `SatelliteSimMissions.cpp` | the Missions window |
 | `SatelliteSimKesslerTracker.cpp` | the Missions window's Kessler tracker (counts, the debris globe, the latest breakups) |
 | `SatelliteSimWeather.cpp`, `SatelliteSimWeatherWindow.cpp`, `SatelliteSimWeatherFeatured.cpp`, `SatelliteSimWeatherCyclones.cpp` | the storm objects' per-frame upload and indices, tornadoes; the Weather window, its radar, featured events and named storms |
-| `SatelliteSimWildfire.cpp`, `SatelliteSimHaboob.cpp` | wildfires (points, flames, smoke, burn scars) and haboob dust walls |
+| `SatelliteSimWildfire.cpp` | wildfires (points, flames, smoke, burn scars) |
 | `SatelliteSimRefraction.cpp` | the atmospheric refraction table round the eye ([Refraction](../rendering/refraction.md)) |
 | `SatelliteSimVideo.cpp` | video recording and the harness's settle probe |
 | `SatelliteSimKessler.cpp` | the Sun's Fury: the background worker, the main thread's mirror of its output, uploads, dust clouds and re-entry fireballs |
@@ -219,6 +220,7 @@ internal header `SatelliteSimPhoto.h`):
 | `SatelliteSimPhotoScene.cpp`, `SatelliteSimPhotoSceneHook.cpp` | the scene render (the sky shader's sensor variant into a float32 image of linear radiance) and its place in an exposure |
 | `SatelliteSimPhotoSunFlare.cpp` | the instrument's Sun flare, one model in `shaders/include/sensor_sun_flare.glsl` written in the subset GLSL and C++ share |
 | `SatelliteSimPhotoLive.cpp`, `SatelliteSimPhotoMeter.cpp` | Live View and the light meter |
+| `SatelliteSimPhotoVideo.cpp` | the video export: exposures in a row, stacked and encoded on a worker thread |
 | `SatelliteSimPhotoExport.cpp` | the camera: raw frames, registration, stacks and FITS export on a worker thread |
 | `SatelliteSimPhotoTargets.cpp`, `SatelliteSimPhotoWindow.cpp`, `SatelliteSimPhotoHarness.cpp` | the target lookup, the Photo mode window, the `sensor` harness command |
 

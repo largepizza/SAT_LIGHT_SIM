@@ -79,7 +79,7 @@ The accepted gaps that remain are listed with their causes in
 | Scatter (standard deviation) of a population | **not** matched: attitude is fixed, real satellites jitter | reported, not gated |
 | Starlink flares (when and how bright) | **not** reproduced: 24 observed flares of 0.4 to 2 mag, none in the model | [Validation report](validation.md#flares-the-clear-miss) |
 | A large flat mirror's flare (Iridium) | the peak and wing follow visual estimates within 0.1 to 0.6 mag per bin (the wing's haze is fitted) | [Validation report](validation.md#iridium-a-flare-the-model-can-make) |
-| Stations, debris, Starlink V3, Reflect Orbital, the AI satellite | **no benchmark**; render-level estimates | provenance lists the estimates |
+| Stations, debris, Starlink V3, Reflect Orbital, the AI satellite, Starcloud | **no benchmark**; render-level estimates | provenance lists the estimates |
 
 Three boundaries are worth stating plainly.
 

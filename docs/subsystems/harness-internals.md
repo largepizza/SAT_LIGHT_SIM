@@ -47,6 +47,14 @@ User guide and command reference: **docs/HARNESS.md** (keep its table in step wi
 - `harnessRunner_` is null outside a harness run (and before the console's first use), and every
   hook is then a no-op. The first-run preset seed, intro, first-run notices, music and toasts are
   all suppressed in a harness run.
+- **A run's window: on one secondary monitor, on no other, behind everything, never focused** (`harness::placeWindow`,
+  `HarnessWindow.cpp`, 2026-12-30). It is created hidden, takes the position with the least overlap with the other
+  monitors (then the most on its own), and is shown with `SetWindowPos(HWND_BOTTOM, SWP_NOACTIVATE)`. The size counts:
+  reports are replayed at 2560x1369, wider than a 1920 px second monitor, and a window at that monitor's left edge
+  reached 690 px into the primary. The part off the screen costs nothing, captures read the swapchain. `window WxH`
+  places it again, fullscreen (always the primary monitor) is off in a run, `DisableProcessWindowsGhosting` keeps Windows
+  from putting its "Not Responding" copy in the window's place while loading, and `run.py` starts the app with
+  CREATE_NO_WINDOW (a console program started without a console opens one, focused).
 - **Launch spacing: the harness waits 30 s after an app exit before the next launch**
   (`tools/harness/launchgate.py`, used by `run.py` and `live.py start`). Back-to-back relaunches are
   the leading suspect for the machine freezes (docs/FREEZES.md, still unresolved; BIOS Gen3 did not

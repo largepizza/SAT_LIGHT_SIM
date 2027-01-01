@@ -94,6 +94,14 @@ struct Surface {
 // include/sat_mesh_lattice.glsl, shared with mesh_shadow.frag.
 #include "sat_mesh_lattice.glsl"
 
+// The pixel, on the screen. MESH_WINDOW (a phone's G-buffer, SatMeshRenderer::fitGbuf) covers only the models' part of
+// the screen: marker1.xy (unused by the scene) = its first pixel.
+#ifdef MESH_WINDOW
+#define MESH_PX (gl_FragCoord.xy + frame.marker1.xy)
+#else
+#define MESH_PX gl_FragCoord.xy
+#endif
+
 // Tilts N by a small random rotation seeded by `cell` (rest-frame jitter, posed with the group).
 vec3 jitterNormal(vec3 N, mat3 R, ivec2 cell, float amount)
 {
@@ -273,7 +281,7 @@ void main()
         const int nS = clamp(int(ceil(keep - 1e-3)), 1, 4);
         gOpacity = clamp(keep / float(nS), 0.0, 1.0);
         if (nS < 4) {
-            const uint m = (1u << uint(nS)) - 1u, r = hashU(uvec3(uvec2(gl_FragCoord.xy), 977u)) & 3u;
+            const uint m = (1u << uint(nS)) - 1u, r = hashU(uvec3(uvec2(MESH_PX), 977u)) & 3u;
             gl_SampleMask[0] = int(((m << r) | (m >> (4u - r))) & 0xFu);
         }
     }
@@ -291,9 +299,9 @@ void main()
         // beside the ISS, every truss member's edge and every sub-pixel member flickered frame to frame.
         float thr;
         if (frame.params.w > 1.5 && frame.marker0.y > 0.5 && inst.trans[2].w < 0.5)
-            thr = fract(fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) + frame.marker0.x);
+            thr = fract(fract(52.9829189 * fract(dot(MESH_PX, vec2(0.06711056, 0.00583715)))) + frame.marker0.x);
         else
-            thr = float(hashU(uvec3(uvec2(gl_FragCoord.xy), 977u)) & 0xFFFFu) / 65536.0;
+            thr = float(hashU(uvec3(uvec2(MESH_PX), 977u)) & 0xFFFFu) / 65536.0;
         if (keep <= thr) discard;
     }
 #endif

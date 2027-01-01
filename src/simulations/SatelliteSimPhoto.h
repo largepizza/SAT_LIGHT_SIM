@@ -52,8 +52,13 @@ constexpr double kRadP = kPiP / 180.0;
 constexpr double kArcsecPerRadP = 206264.80624709636;
 constexpr uint32_t kSensorSlots = 16u;    // sub-step boundaries per frame (sat_orbit.comp STATS_SLOTS under SAT_SENSOR)
 constexpr uint32_t kSensorCap = 65536u;   // satellite records per boundary (SENSOR_CAP): 37k lit in a 57-deg cone seen
+constexpr uint32_t kMirrorBit = 0x80000000u; // SensorRec::satIdx: the satellite's image in the water (SENSOR_MIRROR)
 constexpr uint32_t kInstCap = 262144u;    // splat instances drawn per frame
+#ifdef __EMSCRIPTEN__
+constexpr uint32_t kMaxSide = 3200u;      // a page has 4 GB in all, and an exposure holds its frame about five times over
+#else
 constexpr uint32_t kMaxSide = 4096u;      // the target's long side
+#endif
 constexpr int kBgGx = 32, kBgGy = 20;     // the background grid's cells
 constexpr VkFormat kSensorFormat = VK_FORMAT_R32G32B32A32_SFLOAT; // never a half-float: a dark sky is ~1e-2 e-/px/s
 // Photo mode's big images (the target, the image layers, the camera view, the scene render) at a lower residency priority
@@ -420,9 +425,12 @@ struct SatelliteSim::PhotoState
     int bin = 1;
     uint32_t tw = 0, th = 0;       // the target
     double winDx = 0.0, winDy = 0.0; // the window's centre from the sensor's, native pixels (+x right, +y up)
+    int windowBin = 1;            // (a video) the window's crop, the same field, at this binning
+    double cropAspect = 0.0;       // > 0: the target cut to this width / height about its centre (a video's frame)
     bool pointRaDec = false;
     double az = 180.0, alt = 60.0, ra = 0.0, dec = 0.0, roll = 0.0;
-    int tracking = 2;              // 0 fixed, 1 alt-az, 2 equatorial, 3 satellite-rate
+    int tracking = 2;              // 0 fixed, 1 alt-az, 2 equatorial, 3 satellite-rate, 4 the Sun (its centre, its axis up)
+    double sunOffX = 0.0, sunOffY = 0.0; // track=sun: the boresight off the centre, arcsec to the right / up in its frame
     int trackSat = -1;
     double exposureS = 30.0, subStepS = 0.5, seeing = 2.0;
     bool extinction = true;
@@ -455,6 +463,15 @@ struct SatelliteSim::PhotoState
     // b's zero-colour reference (x skyElectronsPerPxSec(0, b) = electrons). A set sky (`sky=<mag>`) is that level in
     // every band (a zero-colour sky). Returns the V level (starSkyLum).
     double skyLumBands(const SatelliteSim &sim, double bearing, double mu, double out[3]) const;
+
+    // ── A video's exposures (SatelliteSimPhotoVideo.cpp; photo-mode.md "Video") ──
+    // While a video runs the exposures follow one another a second or so apart under one setup. What an exposure
+    // builds for its field is then kept for the next one while it still holds: the star list (asked for over a wider
+    // cone), the deep-sky objects' and the nebulae's rasters (added at their shifts, as over the batches of one long
+    // exposure), the scene's layer (a fixed mount), the city's lights. begin() keeps the image layers (their owners release
+    // what they drop) and no truth list is made. False: every exposure stands alone.
+    bool videoRun = false;
+    bool videoKeep(uint32_t gen) const { return videoRun && gen == layersGen; }
 
     // ── The exposure ──
     bool viewOn = false;
@@ -594,6 +611,7 @@ struct SatelliteSim::PhotoState
     void layerAddRect(int id, double seconds, int sx, int sy, int w, int h, int dstX, int dstY);
     void layerRelease(int id);
     void layersReset();                                          // every layer dropped; waits for the frames in flight
+    uint32_t layersGen = 0;                                      // counts layersReset: a layer id kept from before one is void
     bool layersPrepare(VkCommandBuffer cmd, VulkanContext &ctx); // draw(): uploads; true = adds are queued
     void layersDraw(VkCommandBuffer cmd, VulkanContext &ctx);    // draw(): the queued adds (in the render pass when blending)
     void layersDestroy(VkDevice device);                         // destroyAll()
@@ -670,6 +688,10 @@ struct SatelliteSim::PhotoState
     // Another filter on a mono instrument (photo::Instrument::setFilter: B V R I L g r Ha OIII SII, "" = the
     // table's own). False + err: a colour sensor or an unknown name. Not during an exposure.
     bool setFilter(const std::string &name, std::string *err = nullptr);
+    // The solar filter's density on every instrument (photo::Instrument::solarNd; 0 = off, 3.8 and 5 are the films sold).
+    // False + err during an exposure. solarNdFrom: "nd5", "5", "on", "nd3.8", "none"; negative = not a filter.
+    bool setSolar(double nd, std::string *err = nullptr);
+    static double solarNdFrom(const std::string &name);
     bool framePending = false; // an exposure finished and its frame has not been handed to the hooks
 
     // ── The rendered scene in the exposure (SatelliteSimPhotoSceneHook.cpp; photo-mode.md "The scene in an exposure") ──
@@ -689,6 +711,8 @@ struct SatelliteSim::PhotoState
     bool sceneWanted() const { return wantScene && wantSky && std::isnan(skyMagOverride); }
     void sceneBegin(SatelliteSim &sim);                      // begin(): this exposure wants a render (or not)
     bool scenePending() const;                               // a render is awaited: no batch yet
+    bool sceneReused() const;                                // this exposure's scene is the last one's render again
+    double sceneAgeS(double t) const;                        // sim seconds from the kept render to t; 1e30 with none
     bool sceneOwnsSky() const;                               // the scene layers are this exposure's sky: no sensor_bg
     void scenePoll(SatelliteSim &sim, VulkanContext &ctx);   // per frame, outside command recording
     void sceneAddBatch(SatelliteSim &sim, const std::vector<double> &tb); // addBatch: the layers' adds
@@ -697,6 +721,25 @@ struct SatelliteSim::PhotoState
     double sceneTransmit(const glm::dvec3 &dirEci, double t) const;
     glm::dmat3 sceneMaskAt(double t) const;                                   // for sceneTransmitM: one per time
     double sceneTransmitM(const glm::dmat3 &mask, const glm::dvec3 &dirEci, int *cls = nullptr) const; // thread-safe
+    // The render's water: is there any (medians: s2 its slope variance, h the eye's height over it, m); the clouds' transmittance in front of a water
+    // pixel toward a direction, 0 where the render shows none.
+    bool sceneHasWater(double &s2, double &h) const;
+    // landE: the elevation of the land's skyline as that water sees it, rad (0 = none; water_land.comp).
+    double sceneWater(const glm::dmat3 &mask, const glm::dvec3 &dirEci, double *landE = nullptr) const;
+    bool sceneWaterLand = false;   // the last scene render ran water_land.comp: landE stands for the mask's terrain
+    // ── Mirrored in the water (SatelliteSimPhotoMirror.cpp; photo-mode.md "Points mirrored in water") ──
+    bool wantMirror = true;        // `sensor set mirror=0|1`
+    double mirrorH = 0.0;          // the eye's height over that water (m)
+    double mirrorS2 = 0.0;         // this batch: the water's slope variance, 0 = nothing to mirror
+    double mirrorExtK = 0.0;       // the extinction coefficient of the batch
+    uint64_t mirrorInst = 0;
+    struct MirrorSource;
+    void mirrorPrepare();          // addBatch / dispatchSats: mirrorS2
+    void mirrorEmit(const satphoto::Basis &b0, const satphoto::Basis &b1, const satphoto::ObsFrame &fr, const glm::dmat3 &mask, const glm::dvec3 &p0,
+                    const glm::dvec3 &p1, bool far, const double e[3], double dt, double extK, uint32_t seed,
+                    double shore = -1.0); // >= 0: a city light, what land hides of it from the water already in e; the last water
+                                          // before it, as a share of the way to it (1 = its flat mirror point is water)
+    void mirrorSat(const satphoto::GpuSensorRec &r0, const satphoto::GpuSensorRec &r1, double ta, double tb, uint32_t j);
     void sceneCount(uint64_t occluded, uint64_t dimmed, uint64_t hazed) const; // add to sceneTransmit's counts
     // For the city lights (SatelliteSimPhotoCity.cpp): the render this exposure uses is being drawn now (its cityParams
     // hand the ground's glitter to the points); its radians per pixel (sat_sky.frag pixAngle; 0 = no render in the
@@ -790,8 +833,11 @@ struct SatelliteSim::PhotoState
     struct CometSource;
     struct TestSource;
     struct SatSource;
+    struct CollisionSource;
     struct SkySource;   // SatelliteSimPhotoSky.cpp
     static void registerBuiltinSources();
+    static void registerMirrorSource(); // SatelliteSimPhotoMirror.cpp
+    double mirrorCosCull(double tanHalfDiag) const;
     void refreshPsf();  // seam 2: the model in use -> sigmaPx, psfReachPx
     // ── The pupil PSF on the sensor (SatelliteSimPhotoPsf.cpp) ──
     struct PsfGpu;                      // the kernel textures, their descriptor set, the tier bookkeeping
@@ -922,7 +968,7 @@ struct SatelliteSim::PhotoState
                           float boxW, float boxH, float &outClipE) const;
     void livePark(VkDevice device, VulkanContext *ctx);
     void liveDestroy(VkDevice device, VulkanContext *ctx);
-    nlohmann::json liveJson() const;
+    nlohmann::json liveJson(bool grid = false) const;
     // ── The Sun in a frame (SatelliteSimPhotoSunFlare.cpp; photo-mode.md "The Sun in a frame") ──
     // The Sun's disc is the scene render's (sat_sky.frag SKY_SENSOR, in u). What the instrument's optics make of its
     // light outside the disc (an iris's sunstar, a spider's bands, scatter, a lens's ghosts) is one model,
@@ -932,6 +978,7 @@ struct SatelliteSim::PhotoState
     // Sun's direction in that image's axes (x right, y up, z forward); tanX / tanY = tan of its half field; pixAngle =
     // a pixel's angle on the axis; rotRad = the sensor's +x axis in that image, from its +x towards +y (down): 0 when
     // the image is the sensor's own. False = no flare (off, or the Sun behind the camera / too far outside the field).
+    static glm::dvec3 sunApparentEnu(const SatelliteSim &sim); // the Sun's centre as the sensor draws it: refracted (the eye's table)
     bool sunFlareSetup(const SatelliteSim &sim, const glm::dvec3 &sunCam, double tanX, double tanY, double pixAngle, double rotRad,
                        satphoto::SunFlarePC &out) const;
     // A scene render (W x H x 4: rgb in u, a = sat_sky.frag's mask) gets the flare added to its rgb: the Sun's light is

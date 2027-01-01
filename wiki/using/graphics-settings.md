@@ -7,9 +7,9 @@ limiter, the window and interface options, and the handful of advanced sliders t
 
 ## Presets
 
-Settings → **Display** → *Graphics* → *Preset* has six buttons: **Potato**, **Planetarium**, **Low**,
+Settings → **Display** → *Graphics* → *Preset* has seven buttons: **Potato**, **Planetarium**, **Lite**, **Low**,
 **Medium**, **High** and **Ultra**. A preset sets the render scale, switches whole effects off, and sets the
-quality sliders of the advanced tabs. A seventh state, **Custom**, has no button: the row reads *Preset (custom)*
+quality sliders of the advanced tabs. One more state, **Custom**, has no button: the row reads *Preset (custom)*
 when you have changed any slider on an advanced tab by hand, and means "keep what is set".
 
 The preset a launch starts on is chosen on the loading screen, before anything heavy loads (next section).
@@ -23,7 +23,7 @@ Pick a mode with the mouse, the arrow keys (or Tab, or the number keys) and Ente
 
 | Mode | Preset it starts on |
 |---|---|
-| Full graphics | The saved preset when it is already a full tier (Low and up, or a Custom set that draws the full sky). Otherwise the device's recommendation: High on a discrete GPU with about 6 GB of memory or more, Medium on a smaller one, Low (every effect at a 50% render scale) on hardware recommended a lighter mode |
+| Full graphics | The saved preset when it is already a full tier (Lite and up, or a Custom set that draws the full sky). Otherwise the device's recommendation: High on a discrete GPU with about 6 GB of memory or more, Medium on a smaller one, Lite on hardware recommended a lighter mode |
 | Planetarium | Planetarium |
 | Potato (very old hardware) | Potato |
 
@@ -39,8 +39,8 @@ Which mode is pre-selected:
 - **After a session that did not close cleanly:** one tier lighter than that, with a note saying so. The screen
   appears in this case even when the question is switched off.
 
-On Planetarium and Potato the full sky shader is not compiled at startup at all; it is built the first time
-something needs it (a full preset, or a render scale below 100%), which causes a short pause then.
+On Potato the full sky shader is not compiled at startup, and on Planetarium the clouds' shaders are not. They are built the
+first time something needs them, which causes a short pause then.
 
 **Safety net.** After loading, the program times the first frames (after about 2 s of warm-up). If their median
 is over 250 ms (over 10 frames, or over at least 3 once those add up to 5 s), it drops one tier once (a full
@@ -58,44 +58,45 @@ that way.
 
 ### What each tier turns off
 
+Lite is Planetarium with the phone version's clouds, so it has no column of its own.
+
 | Effect | Potato | Planetarium | Low | Medium | High | Ultra |
 |---|---|---|---|---|---|---|
-| Sky shader | minimal | lite | full | full | full | full |
+| Sky shader | minimal | full, without clouds | full | full | full | full |
 | Volumetric clouds | off (one flat deck) | off (no clouds) | on | on | on | on |
-| Terrain relief | off | off | on | on | on | on |
-| Procedural terrain detail, shadows, materials, close-up textures | off | off | on | on | on | on |
-| Sea reflections | off | off | on | on | on | on |
-| Night city detail texture | off (night map only) | off (dim glow under sprites) | on | on | on | on |
-| Aurora | off | off | on | on | on | on |
-| Red airglow | off | off | on | on | on | on |
-| Satellite meshes | off (points only) | on (no env probes, sharp mirror reflections, pad towers or glare) | on | on | on | on |
+| Terrain relief, streamed ground, real streets | off | on | on | on | on | on |
+| Procedural terrain detail, shadows, materials, close-up textures | off | on | on | on | on | on |
+| Sea reflections | off | on | on | on | on | on |
+| Land and city lights mirrored in water | off | off | off | on | on | on |
+| Night city detail texture | off (night map only) | on | on | on | on | on |
+| Aurora | off | on | on | on | on | on |
+| Red airglow | off | on | on | on | on | on |
+| Satellite meshes | off (points only) | on | on | on | on | on |
 | Rocket plumes | off (points, model, flame and light only) | off (points, model, flame and light only) | on | on | on | on |
-| Mirror beam spots and beam light in clouds | off | off | on | on | on | on |
+| Mirror beam spots | off | on | on | on | on | on |
 | Beam pointing rays | off | on | on | on | on | on |
 | Cloud shadows on the ground | off | off | on | on | on | on |
 | Fog, dust and ice fog | off | off | on | on | on | on |
 | Shared scene depth (terrain occlusion for clouds and beams) | off | on | on | on | on | on |
-| Temporal anti-aliasing / upscaling | off | off | on | on | on | on |
+| Temporal anti-aliasing / upscaling | off | on | on | on | on | on |
 | Cloud march rate | (no clouds) | (no clouds) | adaptive while moving, sparse when still | adaptive while moving, sparse when still | every pixel every frame | every pixel every frame |
 | Full-resolution clouds | (no clouds) | (no clouds) | off (half-res) | on | on | on |
 | Clouds follow render scale | on | on | on | on | off | off |
-| Render scale | 100% | 100% | 50% | 67% | 100% | 100% |
+| Render scale | 100% | 50% | 50% | 67% | 100% | 100% |
 
-- **Potato** draws the sky with a separate, much smaller shader: an analytic atmosphere, the day and night Earth
-  textures, one flat drifting cloud deck, a simple sea glint and the textured Moon. Satellites stay as point sources
-  (no 3D meshes), and there is no Milky Way, volumetric clouds, aurora, airglow, rocket plumes or real waves. Event
+- **Potato** draws the sky with a separate, much smaller shader that looks its colours up in a small table made with the
+  full sky's own light, exposure and tone: the sky, haze and light have the other modes' colours. The ground is the day and night
+  Earth maps, coarse close up, under one flat cloud deck that stands where the other modes have their low cloud. Satellites stay as point
+  sources (no 3D meshes), and there is no Milky Way, volumetric clouds, aurora, rocket plumes or real waves. Event
   point sources (rockets, re-entry fireballs, meteor heads, comet heads, Moon-base glints and the supernova) still
   draw. It exists for very weak or translated GPUs (old integrated graphics, MoltenVK on a 2015 Mac) where the full sky
   shader is too large to run well.
-- **Planetarium** is the "light-sky" tier. It keeps the full shader's look (`SKY_LITE`) without the Milky Way,
-  satellite sky glow, flat or upper cloud layers, night city detail texture (city sprites sit over a smooth dim glow
-  at 4% of the night map), rocket plumes, aurora ground glow or airglow's noisy bands; the green airglow layer is
-  drawn in a simple closed form instead, so the Earth's horizon still shows as a faint green line at night from orbit
-  and the glow sits low in the sky from the ground. Satellite, station and rocket 3D meshes draw as on higher tiers
-  (without environment probes, sharp mirror reflections, launch-pad towers or Sun veiling glare), and The Sun's Fury
-  dust clouds draw. The Earth is flat (no relief), there are no volumetric clouds (its Clouds and Weather settings
-  tabs are dimmed), and the atmosphere integrates Sun transmittance across 5 to 6 view samples. It is the starting tier
-  on integrated GPUs.
+- **Planetarium** is Low without the clouds: real terrain with satellite pictures, cities on their real streets, waves, the
+  aurora, the Milky Way, mirror beams and 3D models with their reflections, at a 50% render scale with the temporal upscaler. It
+  has no volumetric clouds and nothing that comes with them: no weather (its Clouds and Weather settings tabs are dimmed), no
+  rocket plumes and no wildfire smoke. The Sun's Fury dust clouds draw. It is the starting tier on integrated GPUs.
+- **Lite** (Windows and the browser; Linux and macOS have no such button) adds simplified clouds, thunderstorms, rain, rocket plumes and mirror light to Planetarium, the ones made for the phone
+  version, at about a quarter of Low's frame time on the ground. Fog, the weather radar and most weather settings need Low or higher.
 - **Low** keeps every effect on at a 50% render scale with reduced cloud and terrain budgets: the volumetric clouds run
   at half resolution and follow the lower render scale, and the temporal upscaler reconstructs the full frame.
 - **Medium** turns nothing off; it runs full-resolution clouds with smaller cloud and atmosphere budgets than High and
@@ -108,34 +109,35 @@ that way.
 The preset changes what is drawn, never what is simulated. The Sun's Fury and the Kessler cascade run identically on
 every tier and can be switched between presets mid-cascade without restarting anything. On Planetarium and Potato,
 Watches and bookmark Go buttons that would land on nothing visible are disabled with the reason in the tooltip (for
-example rainbows, storms and typhoons without volumetric clouds, aurora-only watches without the aurora, twilight-launch
-plumes without plumes, and solar or lunar eclipses on Potato); Watches for comets, conjunctions, occultations,
+example rainbows, storms and typhoons without volumetric clouds, twilight-launch plumes without plumes, and on Potato the
+aurora and solar or lunar eclipses); Watches for comets, conjunctions, occultations,
 Moon-base glints, meteor heads, the supernova, launches, re-entries, Starmind and The Sun's Fury stay available.
 
-As a guide, on an RTX 3070 Ti at 1920 × 1009, typical GPU frame times are 1 to 3 ms on Potato, 2 to 5 ms on
+As a guide, on an RTX 3070 Ti at 1920 × 1009, typical GPU frame times are 1 to 3 ms on Potato, 3 to 4 ms on
 Planetarium, 4 to 12 ms on Low, 5 to 19 ms on Medium and 8 to 29 ms on High.
 
 ### The quality values a preset sets
 
 | Slider (tab) | `settings.json` key | Potato | Planetarium | Low | Medium | High | Ultra |
 |---|---|---|---|---|---|---|---|
-| March budget (Clouds) | `clouds_v2.max_iters` | 160 | 160 | 180 | 300 | 430 | 640 |
-| Light steps (Clouds) | `clouds_v2.light_steps` | 3 | 3 | 4 | 6 | 7 | 8 |
-| Step growth (Clouds) | `clouds_v2.step_growth` | 0.025 | 0.025 | 0.024 | 0.015 | 0.014 | 0.008 |
+| March budget (Clouds) | `clouds_v2.max_iters` | 160 | 180 | 180 | 300 | 430 | 640 |
+| Light steps (Clouds) | `clouds_v2.light_steps` | 3 | 4 | 4 | 6 | 7 | 8 |
+| Step growth (Clouds) | `clouds_v2.step_growth` | 0.025 | 0.024 | 0.024 | 0.015 | 0.014 | 0.008 |
 | Full-resolution clouds (Clouds) | `clouds_v2.full_res` | 0 | 0 | 0 | 1 | 1 | 1 |
 | Adaptive rate while moving (Clouds) | `clouds_v2.adaptive_rate` | 1 | 1 | 1 | 1 | 0 | 0 |
 | Sparse when still (Clouds) | `clouds_v2.sparse_when_still` | 1 | 1 | 1 | 1 | 0 | 0 |
 | Clouds follow render scale (Display) | `display.clouds_follow_render_scale` | on | on | on | on | off | off |
-| View samples (min) (Sky → Scattering) | `clouds.view_samples_min` | 6 | 5 | 6 | 6 | 6.5 | 16 |
-| View samples (max) (Sky → Scattering) | `clouds.view_samples_max` | 20 | 6 | 96 | 96 | 160 | 256 |
+| View samples (min) (Sky → Scattering) | `clouds.view_samples_min` | 6 | 6 | 6 | 6 | 6.5 | 16 |
+| View samples (max) (Sky → Scattering) | `clouds.view_samples_max` | 20 | 96 | 96 | 96 | 160 | 256 |
 | Light samples (Sky → Scattering) | `clouds.light_samples` | 2 | 2 | 2 | 2 | 2.4 | 4 |
-| God-ray froxels (0/1) (Weather) | `clouds_v2.godray_froxels` | 0 | 1 | 0 | 1 | 1 | 1 |
-| God ray reads (near, 8 = full) (Weather) | `clouds_v2.godray_reads` | 4 | 4 | 2 | 4 | 4 | 4 |
+| God-ray froxels (0/1) (Weather) | `clouds_v2.godray_froxels` | 1 | 0 | 0 | 1 | 1 | 1 |
+| God ray reads (near, 8 = full) (Weather) | `clouds_v2.godray_reads` | 4 | 2 | 2 | 4 | 4 | 4 |
 | Sea octaves / Detail octaves (Terrain → Ocean) | `clouds.ocean_sea_octaves` / `ocean_detail_octaves` | 3 / 5 | 3 / 5 | 3 / 5 | 3 / 5 | 3 / 5 | 3 / 5 |
-| Refl samples (Terrain → Ocean) | `clouds.ocean_refl_samples` | 3 | 3 | 6 | 6 | 6 | 6 |
+| Refl samples (Terrain → Ocean) | `clouds.ocean_refl_samples` | 3 | 6 | 6 | 6 | 6 | 6 |
 | Terrain fade start (m) (Terrain) | `clouds.terrain_dist_fade_start_m` | 50 000 | 50 000 | 50 000 | 50 000 | 50 000 | 900 000 |
-| Terrain fade end (m) (Terrain) | `clouds.terrain_dist_fade_end_m` | 100 000 | 100 000 | 400 000 | 600 000 | 900 000 | 3 600 000 |
-| Terrain detail, shadows, materials, close-up textures (Terrain) | `clouds.terrain_*_strength` | 0 | 0 | 1 | 1 | 1 | 1 |
+| Terrain fade end (m) (Terrain) | `clouds.terrain_dist_fade_end_m` | 100 000 | 400 000 | 400 000 | 600 000 | 900 000 | 3 600 000 |
+| Terrain detail, shadows, materials, close-up textures (Terrain) | `clouds.terrain_*_strength` | 0 | 1 | 1 | 1 | 1 | 1 |
+| Land reflections (Terrain → Ocean) | `clouds.ocean_land_reflection` | 1 (not drawn) | 0 | 0 | 1 | 1 | 1 |
 | Time-lapse light shafts / Sun volume cut-off | `clouds_v2.cdc_max_rate` / `sun_volume_max_step_s` | 4 / 1 | 4 / 1 | 4 / 1 | 4 / 1 | 4 / 1 | 10^6 / 10^6 |
 
 The sea's wave octaves stay at full quality on every tier: they are cheap and the sea looks wrong without them.
@@ -202,7 +204,7 @@ lights smaller than a pixel (far city lights, glints on the sea) average out ins
 history is limited to what the current frame supports, and at a reduced render scale the temporal upscaler weighs the
 current frame's nearest sample across an input pixel so motion follows at once without lagging.
 
-It needs the full sky shader, so it is off on Potato and Planetarium.
+It needs the full sky shader, so it is off on Potato.
 
 | Setting (Display tab, advanced) | `settings.json` key | Default |
 |---|---|---|
@@ -313,7 +315,7 @@ volume (320 × 96 × 48, `clouds_v2.sky_ap_limb`, default 1) covers the horizon 
 costs 0.3 to 0.7 ms on an RTX 3070 Ti, far less than computing the same light for every pixel, and it is closer to
 the exact result than the per-pixel computation at its default step count. Within the horizon/limb band where light
 changes quickly across a tile, the sky pass blends in per-pixel integration outside the limb volume's coverage. The
-volume is not used above 1000 km, on Planetarium and Potato, or in an HQ photo.
+volume is not used above 1000 km, on Potato, or in an HQ photo.
 
 | Setting (Sky tab, *Scattering*) | `settings.json` key | Default |
 |---|---|---|
@@ -328,6 +330,11 @@ volume is not used above 1000 km, on Planetarium and Potato, or in an HQ photo.
 - **Storms and thick cloud are the most expensive views**, especially near the ground looking at the horizon.
   Clear skies and views from orbit are cheap.
 - **Mountains on the ground** are the most expensive terrain views.
+- **The ground is fetched from the internet** on every tier but Potato, and kept on disk. Without a connection, or with **Real
+  elevation**, **Satellite imagery** and **Real streets** at 0 (Terrain tab), the built-in maps are drawn
+  ([Streamed ground](../rendering/streamed-ground.md)).
+- **Cities at night** cost more in wide views with **Fine city lights** up (Terrain tab, *Night lights*). **Street lamps in rows**
+  and **Cars at night** switch on the Display tab.
 - **Orbital mirrors** (Reflect Orbital) concentrate many beams over a few sites at night; those views cost more
   near the sites.
 - **Turning off constellations** in the Constellations tab removes their satellites from the GPU work.

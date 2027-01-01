@@ -8,6 +8,7 @@
 
 #include "PupilPsf.h"
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -67,6 +68,10 @@ struct Instrument
     double obstruction = 0.0;         // fraction of the diameter
     double focalMm = 1000.0;
     double throughput = 0.8;
+    // A solar filter over the front of the instrument (2026-12-22): its density, 0 = none. Grey: 10^-solarNd of everything
+    // that reaches the sensor (points, the scene, lines, the flare); the diffraction and the noise are the instrument's own.
+    double solarNd = 0.0;
+    double solarT() const { return solarNd > 0.0 ? std::pow(10.0, -solarNd) : 1.0; }
     int spiderVanes = 0;
     double blurFwhmUm = 0.0;          // the lens's own blur at the focal plane
     double effectiveApertureMm = 0.0; // > 0: the collecting area as an unobstructed diameter
@@ -108,6 +113,8 @@ struct Instrument
 
     // The collecting area, m^2: pi/4 D^2 (1 - obstruction^2), or pi/4 Deff^2 when the table gives Deff.
     double effectiveAreaM2() const;
+    // The same x the solar filter's transmittance: what a rate metered at one stop and filter scales by at another.
+    double lightAreaM2() const { return effectiveAreaM2() * solarT(); }
     // Arcsec per pixel at `bin` x `bin` binning: 206264.806 x pixel / focal length.
     double plateScaleArcsec(int bin = 1) const;
     // Pixels per radian of tangent-plane coordinate (focal length / pixel size).

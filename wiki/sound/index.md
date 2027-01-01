@@ -92,6 +92,9 @@ Both thunder and rockets are on the ambience bus. Details are on [Ambience](ambi
 | [Ambience](ambience.md) | the layer table (`assets/sound/ambience/ambience.json`) and its format, every context driver, the procedural synth voices, the samples, levels, the beam sounds, rain, thunder and rockets, offline rendering for the harness, `SoundTool` |
 | [Music and tonality](music.md) | the playlist and its controls, upwell stems, the soundtrack analysis (`MusicAnalysis`), how the ambience's key follows the music, the Sound tab |
 
+In a browser a worker thread mixes ahead of time and the browser's audio thread plays it, so long frames do not break the
+sound ([The browser build](../development/web.md#threads-and-waiting)).
+
 How a change *sounds* is for a person to judge. The [automation harness](../development/harness.md) can
 read the layer gains back and render the mix to a WAV file deterministically, which checks that the right
 layers are playing at the right levels, but it cannot say whether they sound good.

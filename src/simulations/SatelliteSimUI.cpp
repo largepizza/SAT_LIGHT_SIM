@@ -6,6 +6,7 @@
 // inventory and the WindowChrome (drag+resize+pin) primitive this file builds on.
 #include "../FrameProfile.h"
 #include "SatelliteSim.h"
+#include "../Phone.h"
 #include "../UIRenderer.h"
 #include "../AudioSystem.h"
 #include "Ambience.h"
@@ -144,6 +145,8 @@ static constexpr DebugToggleEntry kDebugToggles[] = {
     // ...and the CPU's drop of the plume Gaussians that cannot show (SatelliteSim::dustCullInsignificant): within
     // ~0.7 of a display level and 0.2% dimming, worst case.
     {33554432u, "Plume significance cull OFF (A/B)", "plume_cull_disabled"},
+    // sat_sky_phone.frag's cities: the lamps and the points on the streets (cityOf); without them the streets' even light.
+    {67108864u, "City lamps (a phone's Planetarium)", "phone_city_lamps"},
 };
 static constexpr int kDebugToggleCount = (int)(sizeof(kDebugToggles) / sizeof(kDebugToggles[0]));
 int debugToggleTableSize() { return kDebugToggleCount; }
@@ -384,11 +387,13 @@ const char *gamepadButtonDisplayName(int button)
 // ── Small member helpers (declared in SatelliteSim.h) ─────────────────────────
 void SatelliteSim::sndRollover(bool nowHov, bool prevHov) const
 {
-    if (audio_ && nowHov && !prevHov)
+    if (audio_ && nowHov && !prevHov && !phone::active()) // (a finger does not hover)
         audio_->playSfx("assets/sound/ui/buttonrollover.wav");
 }
 void SatelliteSim::sndClick(bool nowHov, bool lmbPressed) const
 {
+    if (phone::active())
+        phoneTarget(); // (the open element can be pressed: the harness checks its size)
     if (audio_ && nowHov && lmbPressed)
         audio_->playSfx("assets/sound/ui/buttonclick.wav");
 }
@@ -691,6 +696,14 @@ void SatelliteSim::loadUiIcons(UIRenderer &ui)
             "assets/icons/ui/pixel--chevron-right.png", // 53: kUiIconChevronRight
             "assets/icons/ui/pixel--chevron-down.png",  // 54: kUiIconChevronDown
             "assets/icons/ui/pixel--save.png",          // 55: save a picture (photo mode's frame panel, kIconSave there)
+            // 56-61: the phone's bar and flight controls (SatelliteSimPhoneUI.cpp)
+            "assets/icons/ui/pixel--menu.png",
+            "assets/icons/ui/pixel--gyro.png",
+            "assets/icons/ui/pixel--up.png",
+            "assets/icons/ui/pixel--down.png",
+            "assets/icons/ui/pixel--boost.png",
+            "assets/icons/ui/pixel--close.png",
+            "assets/icons/ui/pixel--clock.png",
         };
         // The count comes from the list itself — the hand-maintained "bump this when you add an icon"
         // number used to be a silent way to drop the last icon of the array.
@@ -726,13 +739,20 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     // camera/observer/settings they change. A no-op outside a harness run.
     harnessUi_ = &ui;
     harnessTick();
+#ifdef __EMSCRIPTEN__
+    webAutosave();
+#endif
     if (ctx_) photoPoll(*ctx_); // photo mode: finish exposures, run sequences (SatelliteSimPhotoExport.cpp)
     photoWindowTick();          // ... and its window's share: the viewfinder, the export's result (SatelliteSimPhotoWindow.cpp)
     // ... and the scene renders an exposure waits for (SatelliteSimPhotoSceneHook.cpp). After the window's tick: an
     // exposure's start turns the viewfinder on, the window may turn it off again, and the render's hold reads it.
     if (ctx_) photoScenePoll(*ctx_);
-    // clouds_v2.storm_unified is a specialization constant of the cloud pipelines: rebuild them when it changes.
-    if (ctx_ && cv2MarchPipeline && (cv2StormUnified > 0.5f ? 1u : 0u) != cv2StormSpecBuilt)
+    // clouds_v2.storm_unified / storm_model / storm_flank_folds / storm_ice are a specialization constant of the cloud pipelines: rebuild them when it changes.
+#ifdef __EMSCRIPTEN__
+    webStormHold();
+#endif
+    if (ctx_ && cv2ResolvePipeline && stormModelDrawn() > 1.5f && !stormMap_ && !phoneSet()) createStormMap(*ctx_);
+    if (ctx_ && cv2ResolvePipeline && cloudSpecWanted() != cv2StormSpecBuilt)
     {
         std::string st;
         const std::string err = reloadCloudsV2Shaders(*ctx_, cv2LastSpv[0], st, 0, 0, cv2LastSpv[1], cv2LastSpv[2], cv2LastSpv[3], cv2LastSpv[4], cv2LastSpv[5]);
@@ -968,6 +988,11 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
         // (camera.azDeg follows the heading: the camera rig publishes it with every change.)
     }
     dmx = dmy = 0.0f;
+    if (phone::active())
+    {
+        fpsSet(false, FpsWhy::Settings);
+        touchTick(dt); // the view's fingers and the phone's attitude (SatelliteSimTouch.cpp)
+    }
 
     const UIInput &inp = ui.input();
     // Text fields (2026-10-03): their per-frame strings, and the end-of-frame commit / lost-focus check on every
@@ -1042,7 +1067,11 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
             fpsCentreClick();
     }
     else if (inp.lmbPressed && !ui.mouseOverUI())
-        pickAndSelectAt(inp.mouseX, inp.mouseY, inp.screenW, inp.screenH);
+    {
+        const std::string picked = pickAndSelectAt(inp.mouseX, inp.mouseY, inp.screenW, inp.screenH);
+        if (phone::active())
+            phoneSkyTap(!picked.empty());
+    }
     hudPopupsTick(inp, ui); // an unpinned Movement / View popup closes on a click in the sim
 
     fprof::mark("ui.seg3c_icons_pick");
@@ -1070,7 +1099,10 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
         return;
 
     fprof::mark("ui.seg3_look_pick");
-    if (!introHidesToolbars) // (the opening holds them back until the first menu mode: see above)
+    const bool onPhone = phone::active(); // its own bar, sheets and full-screen windows (SatelliteSimPhoneUI.cpp)
+    if (onPhone)
+        phoneBegin(inp, ui, dt);
+    else if (!introHidesToolbars) // (the opening holds them back until the first menu mode: see above)
     {
         buildLeftHudPanel(inp, ui);
         buildRightHudPanel(inp, ui);
@@ -1096,14 +1128,18 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     buildInfoWindow(inp, ui);
     buildViewPopoutWindow(inp, ui);
     buildLobeExplorerWindow(inp, ui); // SatelliteSimLobeExplorer.cpp
-    buildFollowHud(inp, ui);
+    if (!onPhone)
+        buildFollowHud(inp, ui);
     buildSelectedSatPanel(inp, ui);
+    if (onPhone)
+        phoneBuild(inp, ui, dt);
 
     // ── Mouse capture rects ───────────────────────────────────────────────────
     // Left/right HUD panels are corner-anchored (CLAY_SIZING_FIT, no stored chrome) —
     // these are rough size estimates for capture purposes only, same approximation
     // the original hardcoded capture rects used.
     // Their real laid-out boxes (last frame's layout) once known: the time and coordinate fields change their width.
+    if (!onPhone)
     {
         const Clay_ElementData l = Clay_GetElementData(CLAY_ID("LeftPanel"));
         const Clay_ElementData r = Clay_GetElementData(CLAY_ID("RightPanel"));
@@ -1155,7 +1191,8 @@ void SatelliteSim::buildUI(float dt, UIRenderer &ui)
     buildKesslerBanner(ui);
     if (!hideShotChrome)
         buildScreenshotToast(dt, inp, ui);
-    buildHints(inp, ui); // the first run's hint popup, clear of every HUD element above (SatelliteSimHints.cpp)
+    if (!onPhone) // (they teach keys and the mouse)
+        buildHints(inp, ui); // the first run's hint popup, clear of every HUD element above (SatelliteSimHints.cpp)
 
     // UC4: draw the virtual cursor itself — inp.mouseX/Y IS vCursorX/Y here (App overrode the
     // real mouse position before this frame's ui.beginFrame()), so no separate position plumbing
@@ -1222,7 +1259,7 @@ void SatelliteSim::buildLeftHudPanel(const UIInput &inp, UIRenderer &ui)
             // Click to type a time (2026-10-03): "2036-11-22 02:06", or "02:06:30" for today (setSimTimeFromText).
             std::string typed;
             if (inlineTextField(inp, ui, CLAY_ID("TimeField"), timeBuf, timeBuf + 4, typed, 0.0f, 12,
-                                Pal::textDim, "Click to type a UTC time: 2040-12-08 02:06, or 02:06:30 for today") &&
+                                Pal::textDim, "Click to enter UTC time (e.g. 2040-12-08 02:06 or 02:06:30)") &&
                 !setSimTimeFromText(typed))
             {
                 snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::ToastNotATimeTry204012), typed.c_str());
@@ -2004,9 +2041,14 @@ void SatelliteSim::buildSelectedSatPanel(const UIInput &inp, UIRenderer &ui)
     bool onScreen = pickFlare > 0.0f &&
                     projectSkyDirToScreen(pickSkyDir, inp.screenW, inp.screenH, sx, sy);
 
+    if (phone::active())
+        phoneSelection(infoLines, !isPlanet, !isPlanet || isMoonBase || isMoon, onScreen);
+
     const float kMargin = 12.0f;
     if (!onScreen)
     {
+        if (phone::active())
+            return;
         // The name up to its first comma: a rocket's or a train member's full label runs under the follow bar.
         // (2026-10-21 QA) A spacecraft's label carries its phase after ": " ("Progress MS at International Space
         // Station: undocked: backing out"): cut there too, and sit below the follow bar while following (the two
@@ -2103,6 +2145,8 @@ void SatelliteSim::buildSelectedSatPanel(const UIInput &inp, UIRenderer &ui)
         }
     }
 
+    if (phone::active())
+        return; // (the sheet says the rest)
     float kOffsetX = 18.0f, kOffsetY = -8.0f; // nudge off the point itself
     float panelX = sx + kOffsetX, panelY = sy + kOffsetY;
     if (isMoon)
@@ -2145,6 +2189,13 @@ void SatelliteSim::buildSelectedSatPanel(const UIInput &inp, UIRenderer &ui)
                 Clay_String lineStr{false, (int32_t)strlen(infoLines[1]), infoLines[1]};
                 CLAY_TEXT(lineStr, CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(12)}));
             }
+            // Its cluster under the Sun's Fury: how many still work, and whether it still flies with them.
+            for (int li = 0; li < 2; ++li)
+                if (selClusterLine[li][0])
+                {
+                    Clay_String lineStr{false, (int32_t)strlen(selClusterLine[li]), selClusterLine[li]};
+                    CLAY_TEXT(lineStr, CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_NONE}));
+                }
             // Magnitude only. The range/phase line moved to the info window's OBSERVER box, and the
             // GPU-parity Δmag readout was dropped entirely (2026-09-24) — it was a development
             // instrument in a panel the player reads, and the check still logs a mismatch.
@@ -2484,14 +2535,16 @@ void SatelliteSim::updateViewerView(const UIInput &inp, UIRenderer &ui)
     // same idiom the image element's own box already used). `kViewPad` is the padding the two builders
     // give their image frame — keep them in step with this.
     const float kViewPad = 10.0f;
-    const float bandW = std::max(32.0f, infoChrome.w - 2.0f * kViewPad - 2.0f);
-    const float bandH = bandW * 0.6f; // the mini view is 5:3 whatever the window is (4:3 until 2026-10-19: the readouts come first)
+    const bool phoneWide = phone::active() && inp.screenW > inp.screenH; // a phone on its side: the render beside the rest, full height
+    const float px = UIRenderer::layoutScale();                          // framebuffer pixels per layout unit
+    const float bandW = phoneWide ? (infoChrome.w - 2.0f * kViewPad - 6.0f) * 0.42f : std::max(32.0f, infoChrome.w - 2.0f * kViewPad - 2.0f);
+    const float bandH = phoneWide ? std::max(32.0f, infoChrome.h - 66.0f) : bandW * 0.6f; // the mini view is 5:3 whatever the window is (4:3 until 2026-10-19: the readouts come first)
     viewerBandH = bandH;
     const float popW = std::max(32.0f, viewerChrome.w - 2.0f * kViewPad - 2.0f);
     const float popH = std::max(32.0f, viewerChrome.h - std::max(36.0f, (float)fs(16) + 16.0f) - 2.0f * kViewPad - 2.0f);
     const bool usePop = viewerChrome.open && popW * popH >= bandW * bandH; // the larger view drives it
-    const uint32_t tw = (uint32_t)std::max(16.0f, usePop ? popW : bandW);
-    const uint32_t th = (uint32_t)std::max(16.0f, usePop ? popH : bandH);
+    const uint32_t tw = (uint32_t)std::max(16.0f, (usePop ? popW : bandW) * px);
+    const uint32_t th = (uint32_t)std::max(16.0f, (usePop ? popH : bandH) * px);
     const bool recreated = meshRenderer.ensureViewerTarget(*ctx_, tw, th);
     if (envProbes.ready())
     {
@@ -2600,7 +2653,12 @@ void SatelliteSim::updateViewerView(const UIInput &inp, UIRenderer &ui)
     };
     const bool overImg = (infoChrome.open && overBox(Clay_GetElementData(CLAY_ID("ViewerImageMini")))) ||
                          (viewerChrome.open && overBox(Clay_GetElementData(CLAY_ID("ViewerImagePop")))) ||
-                         (msChrome.open && msTab == 4 && overBox(Clay_GetElementData(CLAY_ID("MitLabViewer"))));
+                         (msChrome.open && msTab == 4 && overMsList(inp) && overBox(Clay_GetElementData(CLAY_ID("MitLabViewer"))));
+    if (phone::active()) // (the info window's render never scrolls: any finger on it turns it; the lab's sits in a list)
+    {
+        if (infoChrome.open) ui.touchZone(UIRenderer::TouchZone::Press, Clay_GetElementData(CLAY_ID("ViewerImageMini")));
+        if (msChrome.open && msTab == 4) ui.touchZone(UIRenderer::TouchZone::Slide, Clay_GetElementData(CLAY_ID("MitLabViewer")));
+    }
     bool chipHover = false;
     for (int row = 0; row < kViewChipRows; ++row)
         for (int k = 0; k < kViewChipCount; ++k)
@@ -2678,8 +2736,8 @@ void SatelliteSim::updateViewerView(const UIInput &inp, UIRenderer &ui)
 bool SatelliteSim::buildViewChip(const UIInput &inp, UIRenderer &ui, int row, int k, const char *name, int iconIdx,
                                  bool on)
 {
-    const float sz = std::max(26.0f, (float)fs(12) + 14.0f);
-    const float isz = sz - 10.0f;
+    const float sz = touchMin(std::max(26.0f, (float)fs(12) + 14.0f));
+    const float isz = phone::active() ? 22.0f : sz - 10.0f;
     bool &hov = hovViewChip[row][k];
     bool clicked = false;
     Clay_Color bg = on ? (hov ? Pal::chipOnHover : Pal::chipOn) : (hov ? Pal::chipHover : Pal::chipIdle);
@@ -2805,7 +2863,7 @@ void SatelliteSim::buildViewTitleIcons(const UIInput &inp, UIRenderer &ui, bool 
     auto icon = [&](int k, int iconIdx, bool on, const char *name)
     {
         bool clicked = false;
-        const float sz = std::max(24.0f, (float)fs(12) + 12.0f);
+        const float sz = touchMin(std::max(24.0f, (float)fs(12) + 12.0f));
         CLAY(CLAY_SIDI(CLAY_STRING("ViewTitleBtn"), idBase + k),
              {.layout = {.sizing = {CLAY_SIZING_FIXED(sz), CLAY_SIZING_FIXED(sz)},
                          .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
@@ -2819,7 +2877,7 @@ void SatelliteSim::buildViewTitleIcons(const UIInput &inp, UIRenderer &ui, bool 
             hov[k] = n;
             clicked = n && inp.lmbPressed;
             ui.tooltip(inp, n, name, fs(11));
-            const float isz = sz - 8.0f;
+            const float isz = phone::active() ? 24.0f : sz - 8.0f;
             CLAY(CLAY_SIDI(CLAY_STRING("ViewTitleIcon"), idBase + k),
                  {.layout = {.sizing = {CLAY_SIZING_FIXED(isz), CLAY_SIZING_FIXED(isz)}},
                   .image = {.imageData = (void *)(intptr_t)(iconIdx + 1)}}) {}
@@ -2862,8 +2920,15 @@ void SatelliteSim::infoExplodeNow(int sat, uint8_t kind)
     kUiMsg[0] = '\0';
     kesslerBreakupFromUi(sat, kind); // writes kUiMsg: "<what>: <satellite>" or "Not now: <why>"
     const bool failed = !kUiMsg[0] || strncmp(kUiMsg, "Not now", 7) == 0 || strncmp(kUiMsg, "No ", 3) == 0;
-    snprintf(screenshotToastText, sizeof(screenshotToastText), "%s", kUiMsg[0] ? kUiMsg : "Breakup refused");
-    screenshotToastTimer = failed ? 5.0f : 3.0f;
+    // The world is a pure function of the time: with the clock in reverse the next frame lies before the breakup and
+    // the satellite was whole again (2026-12-28, issue_20261221_194700). So the clock turns forward, at the same speed.
+    // Reversed or set back by hand afterwards, time still undoes the breakup.
+    const bool turned = !failed && timeDir < 0.0f;
+    if (turned)
+        timeDir = 1.0f;
+    snprintf(screenshotToastText, sizeof(screenshotToastText), turned ? tx(Txt::FmtTimeSetForward) : "%s",
+             kUiMsg[0] ? kUiMsg : "Breakup refused");
+    screenshotToastTimer = failed || turned ? 5.0f : 3.0f;
     screenshotToastWarn = failed;
     Log::line(std::string("info window breakup: ") + screenshotToastText);
 }
@@ -2885,14 +2950,7 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                                                                tx(Txt::OptModelTechnical), tx(Txt::OptdView), tx(Txt::OptPhotometryCheck), tx(Txt::OptMission)};
     // MISSION (2026-10-20): the viewed object's launch timeline, refreshed 4x a second or when the object changes.
     {
-        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        if (wall - infoMissionWall_ > 0.25 || infoMissionIdx_ != viewerSatIndex)
-        {
-            infoMissionWall_ = wall;
-            infoMissionIdx_ = viewerSatIndex;
-            if (!tracked || !missionSubjectOfIndex(viewerSatIndex, infoMission_))
-                infoMission_ = MissionSubject{};
-        }
+        missionPanelRefresh(infoMission_, tracked ? viewerSatIndex : -1);
     }
     int msJumpIdx = -1, msJumpDir = 0; // a MISSION skip, applied after the layout
     static const char *kSatLabels[kViewerSatRows] = {tx(Txt::OptType), tx(Txt::OptModel), tx(Txt::OptSize), tx(Txt::OptMesh)};
@@ -2971,10 +3029,10 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
         const bool dead = lab.size() > 7 && lab.compare(lab.size() - 7, 7, " (dead)") == 0;
         if ((uint32_t)viewerSatIndex < activeSatCount)
             statusRow("Status", "%s", infoFate >= 2 ? (infoFate == 3 ? "Re-entered" : "Destroyed")
-                                      : dead          ? "Dead: tumbling, no station keeping"
+                                      : dead          ? "Disabled (tumbling, no station-keeping)"
                                                       : "Operational");
         else if ((uint32_t)viewerSatIndex < poolIdx0())
-            statusRow("Status", "%s", "Launch: raising to its slot, or retiring");
+            statusRow("Status", "%s", "In transit (orbit raising or deorbiting)");
         else
             statusRow("Status", "%s", "Collision debris");
     }
@@ -3013,6 +3071,7 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
         return v;
     };
 
+    const bool phoneWide = phone::active() && inp.screenW > inp.screenH; // a phone on its side: the render left, the rest right
     // minH 560: the render band is 4:3 (268 px at the 380 px minimum width), then the tiles and the two action
     // rows, and the sections need a usable slice under them — below that the window would be all render and no list.
     buildResizableWindow(
@@ -3024,13 +3083,13 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                                            .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
                                            .padding = {10, 10, 8, 8},
                                            .childGap = 6,
-                                           .layoutDirection = CLAY_TOP_TO_BOTTOM}})
+                                           .layoutDirection = phoneWide ? CLAY_LEFT_TO_RIGHT : CLAY_TOP_TO_BOTTOM}})
             {
                 // ── The render: fixed 4:3 with the chips over it, never scrolls away ──────────────
                 // The black backing is on the PARENT: Clay emits an element's CUSTOM command before the
                 // RECTANGLE for its own backgroundColor, which would cover the image (see UIImage).
                 CLAY(CLAY_ID("ViewerImageFrameMini"), {.layout = {
-                                                           .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(viewerBandH)}},
+                                                           .sizing = {phoneWide ? CLAY_SIZING_PERCENT(0.42f) : CLAY_SIZING_GROW(0), phoneWide ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIXED(viewerBandH)}},
                                                        .backgroundColor = {0, 0, 0, 255}})
                 {
                     CLAY(CLAY_ID("ViewerImageMini"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}},
@@ -3053,6 +3112,8 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                     buildViewerGoneLabel(0);
                     buildViewerMarkerLabels(0);
                 }
+                CLAY(CLAY_ID("InfoRest"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)}, .childGap = 6, .layoutDirection = CLAY_TOP_TO_BOTTOM}})
+                {
                 // ── The four numbers a player looks for first (borderless typographic metric strip) ──
                 {
                     const char *magV = tileVal(viewerPhotValue[0]);
@@ -3101,22 +3162,27 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                                           startFollow(viewerSatIndex, true);
                                       }
                                   }
-                                  const bool tracking = trackActive && isSelected;
-                                  if (uiButton(inp, ui, "InfoActBtn", 2, tx(Txt::BtnTrack), tx(Txt::TipKeepTheCameraOnItAs),
-                                               tracking, actOk, true))
+                                  // (as T does, during Go to too: trackToggle)
+                                  const bool tracking = isSelected && trackShownOn();
+                                  const char *trackTip = !followActive                 ? tx(Txt::TipKeepTheCameraOnItAs)
+                                                         : isFollowing(viewerSatIndex) ? tx(Txt::TipAim)
+                                                         : tracking                    ? tx(Txt::TipAimRidden)
+                                                                                       : tx(Txt::TipAimSelection);
+                                  if (uiButton(inp, ui, "InfoActBtn", 2, tx(Txt::BtnTrack), trackTip, tracking, actOk, true))
                                   {
                                       if (tracking)
-                                          stopTrack();
+                                          trackToggle();
                                       else
                                       {
                                           selectSatellite(viewerSatIndex);
-                                          startTrack();
+                                          if (!trackShownOn())
+                                              trackToggle();
                                       }
                                   }
                                   // The lobe explorer (2026-12-01, SatelliteSimLobeExplorer.cpp): this satellite's
                                   // brightness map and lobes. It follows the selection, so it selects it.
                                   const bool lexOn = lexChrome.open && lex_ && isSelected;
-                                  if (uiButton(inp, ui, "InfoActBtn", 3, tx(Txt::BtnLobes), tx(Txt::TipLobes), lexOn,
+                                  if (!phone::active() && uiButton(inp, ui, "InfoActBtn", 3, tx(Txt::BtnLobes), tx(Txt::TipLobes), lexOn,
                                                actOk && !viewTransient && viewerSatIndex >= 0 &&
                                                    viewerSatIndex < (int)satOrbits.size() &&
                                                    satTypes[satOrbits[viewerSatIndex].typeIdx].isModel(),
@@ -3134,12 +3200,13 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                                   // model) is gone from the UI; the harness keeps kind=asat for testing.
                                   const char *tip = viewTransient ? tx(Txt::ValOnlyASatelliteOrAPiece)
                                                                   : tx(Txt::ValBreakItUpNasaBreakupModel);
-                                  if (uiDangerButton(inp, ui, "InfoBreakBtn", 0, tx(Txt::BtnExplode), tip, false, !viewTransient && infoFate < 2, true))
+                                  if (!phone::active() && uiDangerButton(inp, ui, "InfoBreakBtn", 0, tx(Txt::BtnExplode), tip, false, !viewTransient && infoFate < 2, true))
                                       infoExplodeSelected(kessler::EV_EXPLOSION); });
                 }
                 // ── The sections: only these scroll ──────────────────────────────────────────────
                 CLAY(CLAY_ID("InfoSections"), {.layout = {
                                                    .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
+                                                   .padding = {.right = (uint16_t)(phone::active() ? 10 : 0)}, // (the thumb's place)
                                                    .childGap = 4,
                                                    .layoutDirection = CLAY_TOP_TO_BOTTOM},
                                                .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()}})
@@ -3168,9 +3235,9 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                                     }
                                     uiDataList("InfoStatusKV", 0, rows, infoStatusCount); });
                     // ── MISSION: the launch timeline (rockets, boosters, trains, retirees, satellites in operations) ──
-                    if (infoMission_.ok)
+                    if (infoMission_.s.ok)
                         infoSection(kInfoMission, [&]()
-                                    { buildMissionTimeline(inp, ui, infoMission_, lw, msJumpIdx, msJumpDir); });
+                                    { buildMissionTimeline(inp, ui, infoMission_.s, lw, msJumpIdx, msJumpDir); });
                     infoSection(kInfoBright, [&]()
                                 {
                                     UIDataRow rows[kViewerPhotRows]{};
@@ -3280,21 +3347,22 @@ void SatelliteSim::buildInfoWindow(const UIInput &inp, UIRenderer &ui)
                 // A visible thumb on the section list: without it nothing says the list continues
                 // below the window's edge.
                 ui.scrollbar(CLAY_ID("InfoSections"));
+                }
             }
         },
         [&]()
         { buildViewTitleIcons(inp, ui, false); }, isSelected);
-    if ((msJumpIdx >= 0 || msJumpDir != 0) && infoMission_.ok)
+    if ((msJumpIdx >= 0 || msJumpDir != 0) && infoMission_.s.ok)
     {
         // Selecting the viewed object first (so the skip carries it), unless Go to rides it already.
-        if (!infoMission_.followed && selectedSatIndex != viewerSatIndex && !viewTransient)
+        if (!infoMission_.s.followed && selectedSatIndex != viewerSatIndex && !viewTransient)
             selectSatellite(viewerSatIndex);
         std::string m;
-        const bool ok = missionJump(infoMission_, msJumpDir, msJumpIdx, m);
+        const bool ok = missionJump(infoMission_.s, msJumpDir, msJumpIdx, m);
         snprintf(screenshotToastText, sizeof(screenshotToastText), "%s", m.c_str());
         screenshotToastTimer = ok ? 2.5f : 3.0f;
         screenshotToastWarn = !ok;
-        infoMissionWall_ = -1e300;
+        infoMission_.wall = -1e300;
     }
 }
 
@@ -3372,11 +3440,11 @@ void SatelliteSim::buildMissionTimeline(const UIInput &inp, UIRenderer &ui, cons
         char kp[24], kn[24];
         snprintf(kp, sizeof(kp), "%s", keyDisplayName(keybindings[KB_MILESTONE_PREV].key));
         snprintf(kn, sizeof(kn), "%s", keyDisplayName(keybindings[KB_MILESTONE_NEXT].key));
-        if (uiButton(inp, ui, "InfoMsNav", 0, tx(Txt::BtnPrevious), str("Back to just before the previous milestone (%s)", kp), false,
+        if (uiButton(inp, ui, "InfoMsNav", 0, tx(Txt::BtnPrevious), str("Jump to before the previous milestone (%s)", kp), false,
                      anyPrev, true))
             jumpDir = -1;
         if (uiButton(inp, ui, "InfoMsNav", 1, nx ? str("Next: %.26s%s >", nx->label.c_str(), nx->label.size() > 26 ? "..." : "") : tx(Txt::BtnNext),
-                     str("Skip to %.0f s before \"%s\", at 1x (%s)", nx ? nx->lead : 10.0, nx ? nx->label.c_str() : "", kn), false,
+                     str("Jump to %.0f s before \"%s\" at 1x (%s)", nx ? nx->lead : 10.0, nx ? nx->label.c_str() : "", kn), false,
                      nx != nullptr, true))
             jumpDir = 1;
     }
@@ -3415,7 +3483,7 @@ void SatelliteSim::buildMissionTimeline(const UIInput &inp, UIRenderer &ui, cons
         msOpts.tip = str("%s  (%s)", utc, rel);
         uiTableRow(inp, ui, "InfoMsRow", (int)i, msCols, msCells, 2, &msOpts, [&]() {
             if (uiButton(inp, ui, "InfoMsGo", (int)i, past ? tx(Txt::BtnBack) : tx(Txt::LblSkip),
-                         str("%.0f s before \"%s\", at 1x", m.lead, m.label.c_str())))
+                         str("Jump to %.0f s before \"%s\" at 1x", m.lead, m.label.c_str())))
                 jumpIdx = (int)i;
         });
     }
@@ -3495,10 +3563,14 @@ void SatelliteSim::buildViewerGoneLabel(int view)
 {
     double when = 0.0;
     const int f = viewerGoneFate(&when);
-    if (!f)
+    const bool loading = !f && ctx_ && !meshRenderer.viewerRendered() && meshRenderer.viewerView();
+    if (!f && !loading)
         return;
-    snprintf(viewerGoneBuf_[view & 1], sizeof(viewerGoneBuf_[0]), "%s %s", f == 2 ? "Destroyed" : "Re-entered",
-             fmtUtcReadable(when).c_str());
+    if (loading)
+        snprintf(viewerGoneBuf_[view & 1], sizeof(viewerGoneBuf_[0]), "%s", tx(Txt::NoteViewerLoading));
+    else
+        snprintf(viewerGoneBuf_[view & 1], sizeof(viewerGoneBuf_[0]), "%s %s", f == 2 ? "Destroyed" : "Re-entered",
+                 fmtUtcReadable(when).c_str());
     const char *s = viewerGoneBuf_[view & 1];
     CLAY(CLAY_SIDI(CLAY_STRING("ViewerGone"), (uint32_t)view),
          {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)}, .padding = {10, 10, 6, 6}},
@@ -3539,7 +3611,7 @@ bool SatelliteSim::viewTitleIconsHovered(int winId) const
 // icon buttons included; a button that needs a sentence to explain itself is mislabeled.
 // Returns true when clicked this frame.
 bool SatelliteSim::buildSelActionButton(const UIInput &inp, UIRenderer &ui, int id, const char *name, int iconIdx,
-                                        bool on, bool &hov)
+                                        bool on, bool &hov, const char *tipText)
 {
     bool clicked = false;
     // FPS mode: the screen centre is the pointer of the popup by the satellite (ids 4-7), and of nothing else: its
@@ -3563,7 +3635,7 @@ bool SatelliteSim::buildSelActionButton(const UIInput &inp, UIRenderer &ui, int 
     if (focused)
         snprintf(padHintBuf, sizeof(padHintBuf), tx(Txt::FmtChooseAPressBBack), name);
     const float sz = std::max(kSelIconBtnMin, (float)fs(12) + 12.0f);
-    const float isz = sz - 8.0f;
+    const float isz = phone::active() ? 24.0f : sz - 8.0f;
     const uint16_t ring = focused ? 2 : 0;
     CLAY(CLAY_SIDI(CLAY_STRING("SelActBtn"), id),
          {.layout = {.sizing = {CLAY_SIZING_FIXED(sz), CLAY_SIZING_FIXED(sz)},
@@ -3584,7 +3656,8 @@ bool SatelliteSim::buildSelActionButton(const UIInput &inp, UIRenderer &ui, int 
         }
         // The tooltip is the button's name and its key (2026-10-28): I Info, G Go to, T Track.
         const int kb = (id % 4) == 0 ? (int)KB_INFO : (id % 4) == 1 ? (int)KB_FOLLOW_STAY : (id % 4) == 3 ? (int)KB_TRACK : -1;
-        const char *tip = (kb >= 0 && keybindings[kb].key >= 0) ? uiKitStr("%s (%s)", name, keyDisplayName(keybindings[kb].key)) : name;
+        const char *what = tipText ? tipText : name;
+        const char *tip = (kb >= 0 && keybindings[kb].key >= 0) ? uiKitStr("%s (%s)", what, keyDisplayName(keybindings[kb].key)) : what;
         ui.tooltip(fpsInp, n, tip, fs(11));
         CLAY(CLAY_SIDI(CLAY_STRING("SelActIcon"), id),
              {.layout = {.sizing = {CLAY_SIZING_FIXED(isz), CLAY_SIZING_FIXED(isz)}},
@@ -3788,9 +3861,9 @@ void SatelliteSim::buildFollowHud(const UIInput &inp, UIRenderer &ui)
         CLAY_TEXT(ls, CLAY_TEXT_CONFIG({.textColor = Pal::textPrimary, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_NONE}));
         Clay_String ds{false, (int32_t)strlen(distBuf), distBuf};
         CLAY_TEXT(ds, CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(11), .wrapMode = CLAY_TEXT_WRAP_NONE}));
-        if (chipButton("FollowAimBtn", followAimLock ? tx(Txt::BtnAimLocked) : tx(Txt::BtnAimFree), hovFollowAim,
-                       uiKitStr("%s (%s)", tx(Txt::TipAim), keyDisplayName(keybindings[KB_TRACK].key))))
-            followAimLock = !followAimLock;
+        if (chipButton("FollowAimBtn", trackActive ? tx(Txt::BtnAimSelection) : followAimLock ? tx(Txt::BtnAimLocked) : tx(Txt::BtnAimFree),
+                       hovFollowAim, uiKitStr("%s (%s)", rideAimTip(), keyDisplayName(keybindings[KB_TRACK].key))))
+            trackToggle();
         static char stayTip[96];
         snprintf(stayTip, sizeof(stayTip), tx(Txt::FmtTipStayHere),
                  keyDisplayName(keybindings[KB_FOLLOW_STAY].key));
@@ -3802,20 +3875,14 @@ void SatelliteSim::buildFollowHud(const UIInput &inp, UIRenderer &ui)
         // A launch object (a rocket, its booster, a train member, a retiree, a satellite with a launch on record): its
         // mission's milestones (2026-10-20). Skips keep Go to on the object at the new time.
         {
-            const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-            if (wall - followMissionWall_ > 0.25)
-            {
-                followMissionWall_ = wall;
-                if (!missionSubjectOfIndex(followSatIndex, followMission_))
-                    followMission_ = MissionSubject{};
-                followMission_.followed = true;
-            }
-            if (followMission_.ok)
+            missionPanelRefresh(followMission_, followSatIndex);
+            followMission_.s.followed = true;
+            if (followMission_.s.ok)
             {
                 const double now = (double)simDayJ2000 * 86400.0 + simSecInDay;
                 const MissionMilestone *nx = nullptr;
                 bool anyPrev = false;
-                for (const MissionMilestone &m : followMission_.ms)
+                for (const MissionMilestone &m : followMission_.s.ms)
                 {
                     if (!nx && m.t - m.lead > now + 0.5)
                         nx = &m;
@@ -3848,11 +3915,11 @@ void SatelliteSim::buildFollowHud(const UIInput &inp, UIRenderer &ui)
     if (followMsDir != 0)
     {
         std::string m;
-        const bool ok = missionJump(followMission_, followMsDir, -1, m);
+        const bool ok = missionJump(followMission_.s, followMsDir, -1, m);
         snprintf(screenshotToastText, sizeof(screenshotToastText), "%s", m.c_str());
         screenshotToastTimer = ok ? 2.5f : 3.0f;
         screenshotToastWarn = !ok;
-        followMissionWall_ = -1e300;
+        followMission_.wall = -1e300;
     }
 }
 
@@ -3875,13 +3942,15 @@ void SatelliteSim::buildTraceButton(const UIInput &inp, UIRenderer &ui, int idx)
 // Go to, which moves it) and the wheel still zooms. A toggle: the button stays lit while the lock is
 // on, and clicking it again looks away. Any satellite works (no geometry model needed) — what is
 // tracked is the satellite itself, and the reticle + the out-of-view chip say where it is. The lock is
-// released by the `camera` command, by deselecting, by selecting a planet and by follow mode.
+// released by the `camera` command, by deselecting, by selecting a planet and by starting or leaving Go to. During a
+// ride with another object it aims from there (trackToggle); the tooltip says so.
 void SatelliteSim::buildTrackButton(const UIInput &inp, UIRenderer &ui, int idx)
 {
     const bool baseSel = selectedSatIndex < 0 && (selectedMoonBase >= 0 || selectedMoon); // a Moon-base glint (2026-10-28), the Moon (2026-12-15)
     if (!baseSel && (selectedSatIndex < 0 || selectedSatIndex >= (int)satOrbits.size()))
         return;
-    if (buildSelActionButton(inp, ui, idx * 4 + 3, tx(Txt::BtnTrack), kIconTrack, trackShownOn(), hovSelTrackBtn))
+    if (buildSelActionButton(inp, ui, idx * 4 + 3, tx(Txt::BtnTrack), kIconTrack, trackShownOn(), hovSelTrackBtn,
+                             rideSelectionIsOther() ? rideAimTip() : nullptr))
         trackToggle();
 }
 
@@ -3916,11 +3985,21 @@ bool SatelliteSim::buildResizableWindow(const UIInput &inp, UIRenderer &ui, Wind
         chrome.x = defaultX;
         chrome.y = defaultY;
     }
-    ui.updateWindowChrome(chrome, inp, minW, minH, maxW, maxH);
+    const bool onPhone = phone::active();
+    if (onPhone)
+    {
+        if (!phoneWindowRect(chrome))
+            return false;
+    }
+    else
+        ui.updateWindowChrome(chrome, inp, minW, minH, maxW, maxH);
     // updateWindowChrome clamps while resizing; a minimum can also grow while the window is open (the
     // settings window's follows uiScale), so enforce the limits every frame.
+    if (!onPhone)
+    {
     chrome.w = std::clamp(chrome.w, minW, std::max(minW, maxW));
     chrome.h = std::clamp(chrome.h, minH, std::max(minH, maxH));
+    }
     chrome.x = std::clamp(chrome.x, 0.0f, std::max(0.0f, inp.screenW - chrome.w));
     chrome.y = std::clamp(chrome.y, 0.0f, std::max(0.0f, inp.screenH - chrome.h));
 
@@ -3928,7 +4007,7 @@ bool SatelliteSim::buildResizableWindow(const UIInput &inp, UIRenderer &ui, Wind
     // The title is ELLIPSIZED to the room left of the title-bar icons and the close button (2026-10-21 QA: a long
     // name such as "SpaceX Starmind - sun-synchronous X-ring #..." ran under the icons — the clipped GROW box still
     // took the unwrapped text's width as its minimum). The extras' width is last frame's laid-out one.
-    const float closeSzT = closable ? std::max(24.0f, (float)fs(12) + 12.0f) : 0.0f;
+    const float closeSzT = onPhone ? 44.0f : closable ? std::max(24.0f, (float)fs(12) + 12.0f) : 0.0f;
     float extrasW = 0.0f;
     if (titleExtras)
     {
@@ -3958,7 +4037,14 @@ bool SatelliteSim::buildResizableWindow(const UIInput &inp, UIRenderer &ui, Wind
     // The panel's alpha is the "Window opacity" setting (2026-10-20): the themes' 245 let a window under another show
     // through it.
     Clay_Color winBg = Pal::panelSolid;
-    winBg.a = 255.0f * std::clamp(windowOpacity, 0.6f, 1.0f);
+    winBg.a = onPhone ? 255.0f : 255.0f * std::clamp(windowOpacity, 0.6f, 1.0f);
+    if (onPhone) // the whole screen is the window's, the strips beside a notch too
+    {
+        CLAY(CLAY_ID("PhWinBack"), {.layout = {.sizing = {CLAY_SIZING_FIXED(inp.screenW), CLAY_SIZING_FIXED(inp.screenH)}},
+                                    .backgroundColor = winBg,
+                                    .floating = {.zIndex = 9, .attachTo = CLAY_ATTACH_TO_ROOT}}) {}
+        ui.addMouseCaptureRect(0.0f, 0.0f, inp.screenW, inp.screenH);
+    }
 
     CLAY(CLAY_IDI("GenWin", winId), {.layout = {
                                          .sizing = {CLAY_SIZING_FIXED(chrome.w), CLAY_SIZING_FIXED(chrome.h)},
@@ -3972,16 +4058,31 @@ bool SatelliteSim::buildResizableWindow(const UIInput &inp, UIRenderer &ui, Wind
     {
         // Title bar height follows the UI scale; the title never wraps (a wrapped title spilled below
         // the bar into the body) and is clipped short of the close button instead.
-        const float titleBarH = std::max(36.0f, (float)fs(16) + 16.0f);
+        const float titleBarH = onPhone ? 48.0f : std::max(36.0f, (float)fs(16) + 16.0f);
         CLAY(CLAY_IDI("GenWinTitleBar", winId), {.layout = {
                                                      .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(titleBarH)},
-                                                     .padding = {14, 14, 0, 0},
-                                                     .childGap = 0,
+                                                     .padding = {(uint16_t)(onPhone ? 4 : 14), (uint16_t)(onPhone ? 8 : 14), 0, 0},
+                                                     .childGap = (uint16_t)(onPhone ? 4 : 0),
                                                      .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
                                                      .layoutDirection = CLAY_LEFT_TO_RIGHT},
                                                  .backgroundColor = Pal::titleBar,
                                                  .cornerRadius = {Style::windowCornerRadius, Style::windowCornerRadius, 0, 0}})
         {
+            if (onPhone)
+            {
+                // Back (kIconAngleLeft), where the thumb expects it: out of the window, or out of a Settings tab to the list.
+                if (phoneIconButton(inp, ui, "GenWinBack", winId, kIconAngleLeft, nullptr, 44.0f, 44.0f, false, true, 18.0f, true))
+                {
+                    if (winId == 0 && !phoneSettingsList())
+                        phoneSettingsList(1);
+                    else
+                    {
+                        chrome.open = false;
+                        justClosed = true;
+                    }
+                }
+            }
+            else
             {
                 bool n = Clay_Hovered();
                 // Title-bar icons (Select / Go to on the satellite windows) are buttons drawn INSIDE
@@ -4009,7 +4110,7 @@ bool SatelliteSim::buildResizableWindow(const UIInput &inp, UIRenderer &ui, Wind
                 }
             }
 
-            if (closable)
+            if (closable && !onPhone)
             {
                 Clay_Color closeBg = hovCloseFlag ? Pal::closeBgHov : Pal::closeBgIdle;
                 const float closeSz = std::max(24.0f, (float)fs(12) + 12.0f);
@@ -4068,7 +4169,9 @@ void SatelliteSim::buildSettingsWindow(const UIInput &inp, UIRenderer &ui)
     // button row (kept single-line-safe by putting its own label on its own row above
     // the buttons — see buildSettingsDisplayTab).
     static char settingsTitleBuf[64];
-    if (!settingsTitleBuf[0])
+    if (phone::active())
+        snprintf(settingsTitleBuf, sizeof(settingsTitleBuf), "%s", phoneSettingsList() ? "Settings" : settingsTabName(settingsTabCanonical(settingsActiveTab)));
+    else if (!settingsTitleBuf[0])
         snprintf(settingsTitleBuf, sizeof(settingsTitleBuf), "Settings"); // the version is in the HUD; the font is ASCII-only (no em dash)
     // The Controls rows scale with uiScale (buildSettingsControlsTab), so the minimum width does too —
     // at 2.0 the fixed 680 let the "Bind Pad" column run past the window's right edge.
@@ -4087,11 +4190,18 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
 {
     static_assert(sizeof(hovTab) / sizeof(hovTab[0]) == kSettingsTabCount, "hovTab[] is indexed by tab");
     settingsActiveTab = settingsTabCanonical(settingsActiveTab); // tabs folded into others (Ocean, Night lights, Atmosphere, Beams)
+    // A phone: the strip is a page of its own (search, then the tabs), and a tab the next one; the title's arrow goes back.
+    // With a query in the search box the matches stand in the tabs' place.
+    const bool onPhone = phone::active();
+    if (settingsActiveTab == 12 && weatherSettingsHidden())
+        settingsActiveTab = 4, phoneSettingsList(1);
+    const bool phList = onPhone && phoneSettingsList(), phFind = phList && !search_.words.empty();
+    if (!onPhone || phList)
     // A scroll view of its own (2026-10-03): with the headings and the advanced tabs the strip is taller than a short
     // window, and an unclipped strip stretched the window's body — the tabs and the content spilled below its edge.
     CLAY(CLAY_ID("SettingsTabStrip"), {.layout = {
-                                           .sizing = {CLAY_SIZING_FIXED(140), CLAY_SIZING_GROW(0)},
-                                           .padding = {8, 6, 10, 10},
+                                           .sizing = {onPhone ? CLAY_SIZING_FIXED(settingsChrome.w) : CLAY_SIZING_FIXED(140), CLAY_SIZING_GROW(0)},
+                                           .padding = {(uint16_t)(onPhone ? 14 : 8), (uint16_t)(onPhone ? 14 : 6), 10, 10},
                                            .childGap = 2,
                                            .layoutDirection = CLAY_TOP_TO_BOTTOM},
                                        .clip = {.vertical = true, .childOffset = Clay_GetScrollOffset()}})
@@ -4113,6 +4223,7 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
         };
         if (searchClickPending_ >= 0) // a tab link in last frame's results
         {
+            phoneSettingsList(0);
             settingsActiveTab = searchClickPending_;
             if (settingsTabIsAdvanced(searchClickPending_))
                 showAdvancedSettings = true;
@@ -4123,8 +4234,8 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
         {
             CLAY_TEXT(txc(Txt::NoteSearch), CLAY_TEXT_CONFIG({.textColor = Pal::textHint, .fontSize = fs(10), .wrapMode = CLAY_TEXT_WRAP_NONE}));
         }
-        textField(inp, ui, searchId, search_.query, 124.0f, 11,
-                  "Type part of a setting's name: every tab's matching settings are listed (Esc or Clear to go back)", 48);
+        textField(inp, ui, searchId, search_.query, onPhone ? phoneContentW() : 124.0f, onPhone ? 13 : 11,
+                  "Search settings across all tabs (Esc or Clear to exit)", 48);
         {
             // Live: the box's text while it is focused, the committed query otherwise.
             const std::string &live = textEdit_.id == searchId.id ? textEdit_.buf : search_.query;
@@ -4154,7 +4265,9 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
                 clearSearch();
         }
         CLAY(CLAY_ID("SettingsSearchGap"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(4)}}}) {}
-        for (int oi = 0; oi < (int)(sizeof(kSettingsStrip) / sizeof(kSettingsStrip[0])); ++oi)
+        if (phFind)
+            buildSettingsSearchBody(inp, ui);
+        else for (int oi = 0; oi < (int)(sizeof(kSettingsStrip) / sizeof(kSettingsStrip[0])); ++oi)
         {
             const int ti = kSettingsStrip[oi];
             if (ti < 0)
@@ -4175,11 +4288,15 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
             bool isAdvancedTab = settingsTabIsAdvanced(ti);
             if (isAdvancedTab && !showAdvancedSettings)
                 continue;
+            if (onPhone && ti == 2)
+                continue; // Controls: keys and a gamepad (the look speed is on the View page)
+            if (ti == 12 && weatherSettingsHidden())
+                continue;
             bool active = search_.words.empty() && (settingsActiveTab == ti || (ti == 2 && settingsActiveTab == 3));
             Clay_Color tabBg = active ? Pal::btnAccent : (hovTab[ti] ? Pal::btnHover : Clay_Color{0, 0, 0, 0});
             CLAY(CLAY_IDI("SettingsTab", ti), {.layout = {
-                                                   .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(26)},
-                                                   .padding = {8, 8, 0, 0},
+                                                   .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(onPhone ? 48.0f : 26.0f)},
+                                                   .padding = {(uint16_t)(onPhone ? 12 : 8), 8, 0, 0},
                                                    .childAlignment = {.y = CLAY_ALIGN_Y_CENTER}},
                                                .backgroundColor = tabBg,
                                                .cornerRadius = CLAY_CORNER_RADIUS(4)})
@@ -4190,6 +4307,7 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
                 if (n && inp.lmbPressed)
                 {
                     settingsActiveTab = ti;
+                    phoneSettingsList(0);
                     clearSearch(); // a tab ends the search
                 }
                 hovTab[ti] = n;
@@ -4198,13 +4316,17 @@ void SatelliteSim::buildSettingsTabbedBody(const UIInput &inp, UIRenderer &ui)
                 // cloud layer any more, so no cloud setting draws anything without the volumetric clouds)
                 const bool offTab = (ti == 12 && weatherUnavailable()) || (ti == 6 && cloudsNotDrawn());
                 CLAY_TEXT(tabStr, CLAY_TEXT_CONFIG({.textColor = active ? Pal::textPrimary : offTab ? Pal::textHint : Pal::volLabel,
-                                                    .fontSize = fs(12)}));
+                                                    .fontSize = fs(onPhone ? 14 : 12)}));
             }
         }
     }
 
-    ui.scrollbar(CLAY_ID("SettingsTabStrip"));
+    if (phList)
+        return;
+    if (!onPhone)
+        ui.scrollbar(CLAY_ID("SettingsTabStrip"));
 
+    if (!onPhone)
     CLAY(CLAY_ID("SettingsTabDivider"), {.layout = {.sizing = {CLAY_SIZING_FIXED(1), CLAY_SIZING_GROW(0)}},
                                          .backgroundColor = Pal::divider}) {}
 
@@ -4257,7 +4379,7 @@ void SatelliteSim::buildSettingsTabBody(const UIInput &inp, UIRenderer &ui, int 
                                                .backgroundColor = Pal::rowHighlight,
                                                .cornerRadius = CLAY_CORNER_RADIUS(4)})
             {
-                CLAY_TEXT(txc(Txt::NoteCloudsTabOff),
+                CLAY_TEXT(txc(liteMode ? Txt::LiteCloudsNote : phoneProtoClouds ? Txt::PhCloudsNoWeather : phone::active() ? Txt::PhNoClouds : Txt::NoteCloudsTabOff),
                           CLAY_TEXT_CONFIG({.textColor = Pal::textWarn, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_WORDS}));
             }
         }
@@ -4287,7 +4409,7 @@ void SatelliteSim::buildSettingsTabBody(const UIInput &inp, UIRenderer &ui, int 
                                            .backgroundColor = Pal::rowHighlight,
                                            .cornerRadius = CLAY_CORNER_RADIUS(4)})
             {
-                CLAY_TEXT(txc(Txt::NoteWeatherTabOff),
+                CLAY_TEXT(txc(liteMode ? Txt::LiteCloudsNote : phoneProtoClouds ? Txt::PhCloudsNoWeather : phone::active() ? Txt::PhNoClouds : Txt::NoteWeatherTabOff),
                           CLAY_TEXT_CONFIG({.textColor = Pal::textWarn, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_WORDS}));
             }
         }
@@ -4317,7 +4439,7 @@ void SatelliteSim::buildSettingsLaunchesTab(const UIInput &inp, UIRenderer &ui)
 {
     // The graphics first (the issue: "primarily the graphics related settings"; the exhaust sliders are what gets
     // tuned), then what happens.
-    if (!launchPlumesDrawn() && !searchActive())
+    if (!launchPlumesDrawn() && !phonePlumesWanted() && !searchActive())
     {
         // Planetarium / Potato (2026-11-22): no exhaust plume is built or drawn there (the rows still edit settings).
         CLAY(CLAY_ID("LaunchPlumesOffNote"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
@@ -4325,14 +4447,14 @@ void SatelliteSim::buildSettingsLaunchesTab(const UIInput &inp, UIRenderer &ui)
                                               .backgroundColor = Pal::rowHighlight,
                                               .cornerRadius = CLAY_CORNER_RADIUS(4)})
         {
-            CLAY_TEXT(txc(Txt::NoteLaunchPlumesOff),
+            CLAY_TEXT(txc(phone::active() ? Txt::PhNoPlumes : Txt::NoteLaunchPlumesOff),
                       CLAY_TEXT_CONFIG({.textColor = Pal::textWarn, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_WORDS}));
         }
     }
     buildLaunchGraphicsSection(inp, ui);
-    buildKesslerGraphicsSection(inp, ui);
+    if (!phone::active()) buildKesslerGraphicsSection(inp, ui);
     buildLaunchSettingsSection(inp, ui);
-    buildKesslerSettingsSection(inp, ui);
+    if (!phone::active()) buildKesslerSettingsSection(inp, ui);
 }
 
 // ─── buildSettingsSkyTab (2026-10-28, issue 20261028_222345) ──────────────────
@@ -4383,8 +4505,8 @@ void SatelliteSim::buildSettingsSkyTab(const UIInput &inp, UIRenderer &ui)
             bool hov = hovPlanetBtn[pi];
             Clay_Color rowBg = planetEnabled[pi] ? Pal::rowEnabled : Pal::rowDisabled;
             CLAY(CLAY_IDI("PlanetRow", pi), {.layout = {
-                                                 .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24)},
-                                                 .padding = {4, 4, 3, 3},
+                                                 .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(touchMin(24))},
+                                                 .padding = {4, 4, (uint16_t)(phone::active() ? 0 : 3), (uint16_t)(phone::active() ? 0 : 3)},
                                                  .childGap = 6,
                                                  .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
                                                  .layoutDirection = CLAY_LEFT_TO_RIGHT},
@@ -4393,7 +4515,7 @@ void SatelliteSim::buildSettingsSkyTab(const UIInput &inp, UIRenderer &ui)
             {
                 Clay_Color btnBg = planetEnabled[pi] ? Pal::btnAccent : (hov ? Pal::btnAccentHv : Pal::btnIdle);
                 CLAY(CLAY_IDI("PlanetBtn", pi), {.layout = {
-                                                     .sizing = {CLAY_SIZING_FIXED(30), CLAY_SIZING_FIXED(18)},
+                                                     .sizing = {CLAY_SIZING_FIXED(touchMin(30)), CLAY_SIZING_FIXED(touchMin(18))},
                                                      .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
                                                  .backgroundColor = btnBg,
                                                  .cornerRadius = CLAY_CORNER_RADIUS(3)})
@@ -4504,6 +4626,11 @@ void SatelliteSim::buildSettingsSkyTab(const UIInput &inp, UIRenderer &ui)
 // ENTRY, never one per member: an entry is one Show / Highlight bit (GpuSatTypeHeader::constEnabled, up to 256).
 void SatelliteSim::buildSettingsConstellationsTab(const UIInput &inp, UIRenderer &ui)
 {
+    if (phone::active() && !searchActive())
+    {
+        phonePageConstellations(inp, ui);
+        return;
+    }
     constUiText_.clear(); // Clay keeps pointers into these until the frame is recorded
     auto kitStr = [](const char *s) { return Clay_String{false, (int32_t)strlen(s), s}; };
     auto keep = [&](std::string s) -> const char * {
@@ -4750,6 +4877,15 @@ void SatelliteSim::buildSettingsConstellationsTab(const UIInput &inp, UIRenderer
             if (anyVariant && uiToggleRow(inp, ui, "ConstMitig", (int)g, tx(Txt::LblBrightnessMitigation), mit,
                                           tx(Txt::TipBrightnessMitigation)))
                 constMitigation = mit;
+            // The group with the Reflect mirrors: their boom finish (the Mitigation Lab's switch, a setting of its own).
+            bool anyReflect = false;
+            for (int ci : groups[g])
+                anyReflect = anyReflect || (constellations[ci].typeIdx < satTypes.size() &&
+                                            satTypes[constellations[ci].typeIdx].modelId.rfind("reflect_orbital", 0) == 0);
+            bool matte = reflectMatteBooms;
+            if (anyReflect && uiToggleRow(inp, ui, "ConstMatteBooms", (int)g, tx(Txt::LblReflectMatteBooms), matte,
+                                          tx(Txt::TipReflectMatteBooms)))
+                reflectMatteBooms = matte;
         }
 
         // ── Entries ────────────────────────────────────────────────
@@ -4958,6 +5094,18 @@ void SatelliteSim::buildSettingsSoundTab(const UIInput &inp, UIRenderer &ui)
     {
         if (!searchRow(CLAY_IDI("VolRow", vr.bufIdx).id, uiKitStr(tx(Txt::FmtVolume), vr.label)))
             continue;
+        if (phone::active())
+        {
+            float p = vr.vol * 100.0f;
+            if (phoneSlider(inp, ui, CLAY_IDI("VolVal", vr.bufIdx), vr.label, p, 0.0f, 100.0f, 5.0f, "%.0f%%") && audio_)
+            {
+                if (vr.bufIdx == 0) audio_->setMasterVolume(p / 100.0f);
+                else if (vr.bufIdx == 1) audio_->setMusicVolume(p / 100.0f);
+                else if (vr.bufIdx == 2) audio_->setSfxVolume(p / 100.0f);
+                else audio_->setAmbienceVolume(p / 100.0f);
+            }
+            continue;
+        }
         snprintf(volBufs[vr.bufIdx], sizeof(volBufs[0]), "%3.0f%%", vr.vol * 100.0f);
         Clay_String volStr{false, (int32_t)strlen(volBufs[vr.bufIdx]), volBufs[vr.bufIdx]};
         CLAY(CLAY_IDI("VolRow", vr.bufIdx), {.layout = {
@@ -5068,13 +5216,13 @@ void SatelliteSim::buildSettingsSoundTab(const UIInput &inp, UIRenderer &ui)
     uiSection("SoundSec", 1, tx(Txt::SecMusic));
     if (searchRow(CLAY_ID("MusicRow").id, "Music player (track, pause, next)"))
     CLAY(CLAY_ID("MusicRow"), {.layout = {
-                                   .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(30)},
+                                   .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(phone::active() ? 52.0f : 30.0f)},
                                    .padding = {4, 4, 4, 4},
                                    .childGap = 6,
                                    .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
                                    .layoutDirection = CLAY_LEFT_TO_RIGHT}})
     {
-        CLAY(CLAY_ID("MusicTrack"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}})
+        CLAY(CLAY_ID("MusicTrack"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}, .clip = {.horizontal = phone::active()}})
         {
             Clay_String tStr{false, (int32_t)strlen(trackLine), trackLine};
             CLAY_TEXT(tStr, CLAY_TEXT_CONFIG({.textColor = Pal::volValue, .fontSize = fs(11), .wrapMode = CLAY_TEXT_WRAP_NONE}));
@@ -5086,7 +5234,7 @@ void SatelliteSim::buildSettingsSoundTab(const UIInput &inp, UIRenderer &ui)
         for (int b = 0; b < 3; ++b)
         {
             CLAY(CLAY_IDI("MusicBtn", b), {.layout = {
-                                               .sizing = {CLAY_SIZING_FIXED(30), CLAY_SIZING_FIXED(22)},
+                                               .sizing = {CLAY_SIZING_FIXED(touchMin(30)), CLAY_SIZING_FIXED(touchMin(22))},
                                                .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
                                            .backgroundColor = hovMusicBtn[b] ? Pal::btnHover : Pal::btnIdle,
                                            .cornerRadius = CLAY_CORNER_RADIUS(3)})
@@ -5385,18 +5533,32 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
     {
         // Display order is cheapest -> most expensive, independent of the enum's numeric order (Potato is enum value
         // 6, appended after Custom). Custom has no button: it is a status ("an advanced slider was edited by hand").
-        static const char *kPresetLabels[6] = {tx(Txt::OptPotato), tx(Txt::OptPlanetarium), tx(Txt::OptLow), tx(Txt::OptMedium), tx(Txt::OptHigh), tx(Txt::OptUltra)};
-        static const GraphicsPreset kPresetValues[6] = {
-            GraphicsPreset::Potato, GraphicsPreset::Planetarium, GraphicsPreset::Low,
+        static const char *kPresetLabels[7] = {tx(Txt::OptPotato), tx(Txt::OptPlanetarium), tx(Txt::OptLite), tx(Txt::OptLow), tx(Txt::OptMedium), tx(Txt::OptHigh), tx(Txt::OptUltra)};
+        static const GraphicsPreset kPresetValues[7] = {
+            GraphicsPreset::Potato, GraphicsPreset::Planetarium, GraphicsPreset::Lite, GraphicsPreset::Low,
             GraphicsPreset::Medium, GraphicsPreset::High, GraphicsPreset::Ultra};
+        if (phone::active()) // (its own three: phoneSetMode)
+        {
+            static const char *kModes[3] = {tx(Txt::OptPotato), tx(Txt::OptPlanetarium), tx(Txt::OptPhFull)};
+            const int m = phoneModeShown();
+            if (const int c = uiChoiceRow(inp, ui, "PresetBtn", 0, tx(m < 0 ? Txt::LblPresetCustom : Txt::LblPreset), kModes, 3, m < 0 ? -1 : 2 - m, tx(Txt::PhTipPreset)); c >= 0)
+                phoneSetMode(2 - c);
+            phoneSwitchRows(inp, ui);
+        }
+        // (Lite, the third, is not offered everywhere: kHasLite)
+        static const char *kNoLiteLabels[6] = {kPresetLabels[0], kPresetLabels[1], kPresetLabels[3], kPresetLabels[4], kPresetLabels[5], kPresetLabels[6]};
+        static const GraphicsPreset kNoLiteValues[6] = {kPresetValues[0], kPresetValues[1], kPresetValues[3], kPresetValues[4], kPresetValues[5], kPresetValues[6]};
+        const char *const *labels = kHasLite ? kPresetLabels : kNoLiteLabels;
+        const GraphicsPreset *values = kHasLite ? kPresetValues : kNoLiteValues;
+        const int nPresets = kHasLite ? 7 : 6;
         int cur = -1;
-        for (int i = 0; i < 6; ++i)
-            if (graphicsPreset == kPresetValues[i])
+        for (int i = 0; i < nPresets; ++i)
+            if (graphicsPreset == values[i])
                 cur = i;
-        if (int c = uiChoiceRow(inp, ui, "PresetBtn", 0, graphicsPreset == GraphicsPreset::Custom ? tx(Txt::LblPresetCustom) : tx(Txt::LblPreset),
-                                kPresetLabels, 6, cur, tx(Txt::TipSetsEveryQualitySettingAtOnce));
+        if (int c = phone::active() ? -1 : uiChoiceRow(inp, ui, "PresetBtn", 0, graphicsPreset == GraphicsPreset::Custom ? tx(Txt::LblPresetCustom) : tx(Txt::LblPreset),
+                                labels, nPresets, cur, tx(Txt::TipSetsEveryQualitySettingAtOnce));
             c >= 0)
-            applyGraphicsPreset(kPresetValues[c]);
+            applyGraphicsPreset(values[c]);
     }
     // Show advanced settings: one plain row under the preset (2026-10-30, issue 20261029_205237: the highlighted card
     // with a tagline was too much). Dev mode stays under SETTINGS below.
@@ -5412,8 +5574,9 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
         }
     }
     // Below 100% the sky/terrain/ocean background renders at reduced resolution and is upscaled; satellites, stars
-    // and the UI stay native.
-    if (stepper("RenderScale", tx(Txt::LblRenderScale), renderScale, 0.5f, 1.0f, 0.05f, "%.0f%%", 100.0f,
+    // and the UI stay native. (Not in Potato on a phone, which always draws at 100%: refreshRenderScaleNow.)
+    if (!(phone::active() && potatoSkyOn()) &&
+        stepper("RenderScale", tx(Txt::LblRenderScale), renderScale, phone::active() ? 0.25f : 0.5f, 1.0f, 0.05f, "%.0f%%", 100.0f,
                 tx(Txt::TipBackgroundAndCloudResolutionSatellitesSt)) &&
         ctx_)
     {
@@ -5439,7 +5602,7 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
     {
         stepper("DynResFps", tx(Txt::LblTargetFrameRate), dynResTargetFps, 30.0f, 144.0f, 5.0f, "%.0f fps", 1.0f,
                 tx(Txt::TipTheAutomaticRenderScaleKeepsThe));
-        stepper("DynResMin", tx(Txt::LblLowestRenderScale), dynResMinScale, 0.5f, 1.0f, 0.05f, "%.0f%%", 100.0f,
+        stepper("DynResMin", tx(Txt::LblLowestRenderScale), dynResMinScale, phone::active() ? 0.25f : 0.5f, phone::active() ? kPhoneScaleMax : 1.0f, 0.05f, "%.0f%%", 100.0f,
                 tx(Txt::TipTheAutomaticRenderScaleNeverGoes));
     }
     if (uiToggleRow(inp, ui, "CloudsFollowScale", 0, tx(Txt::LblCloudsFollowRenderScale), computeFollowsRenderScale,
@@ -5456,6 +5619,10 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
         };
         buildCloudSliderRows(inp, ui, taa, 2, false);
     }
+#if SAT_TERRAIN_STREAM
+    uiToggleRow(inp, ui, "TerrRoadLamps", 0, tx(Txt::LblStreetLamps), cityRoadLamps, tx(Txt::TipStreetLamps));
+    uiToggleRow(inp, ui, "TerrRoadCars", 0, tx(Txt::LblRoadCars), roadCars, tx(Txt::TipRoadCars));
+#endif
     {
         // MAILBOX was the old unconditional default, which runs the GPU flat out on a laptop; V-Sync (FIFO) is.
         static const char *kFpsCapLabels[5] = {tx(Txt::LblOff), "30", "60", "120", tx(Txt::OptVSync)};
@@ -5477,10 +5644,12 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
 
     // ── WINDOW ─────────────────────────────────────────────────────────────────────────────────────────────
     uiSection("DispSec", 1, tx(Txt::SecWindow));
+    if (!phone::active()) // (a phone's browser has one window, its page)
     {
         const bool isFs = win && glfwGetWindowMonitor(win) != nullptr;
         static const char *kWinModes[2] = {tx(Txt::OptWindowed), tx(Txt::OptFullscreen)};
-        if (int c = uiChoiceRow(inp, ui, "WinMode", 0, tx(Txt::LblWindowMode), kWinModes, 2, isFs ? 1 : 0); c >= 0 && win)
+        if (int c = uiChoiceRow(inp, ui, "WinMode", 0, tx(Txt::LblWindowMode), kWinModes, 2, isFs ? 1 : 0);
+            c >= 0 && win && !harness::active()) // (a run stays in its window)
         {
             if (c == 1)
             {
@@ -5503,7 +5672,8 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
     }
     // (2026-10-21) The automatic part of the UI scale: smaller on a short window (1 at 1000 px and up, 0.77 at 768, 0.72 at 720),
     // times the Text scale above; text never shrinks below 12 px through it (16 px before the SDF font).
-    uiToggleRow(inp, ui, "UiAutoScale", 0, tx(Txt::LblScaleWithWindow), uiScaleAuto,
+    if (!phone::active())
+        uiToggleRow(inp, ui, "UiAutoScale", 0, tx(Txt::LblScaleWithWindow), uiScaleAuto,
                 tx(Txt::TipShrinkTheInterfaceOnAShort));
     {
         static const char *kUnits[2] = {tx(Txt::OptMetric), tx(Txt::OptImperial)};
@@ -5535,13 +5705,15 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
         snprintf(k2, sizeof(k2), "%s", keyDisplayName(keybindings[KB_SCREENSHOT_UI].key));
         uiToggleRow(inp, ui, "ShotUi", 0, uiKitStr(tx(Txt::FmtScreenshotsIncludeTheUi), k1), screenshotUiSetting,
                     uiKitStr(tx(Txt::FmtOffTheSceneAloneTakesOne), k2));
-        uiToggleRow(inp, ui, "ShotUi", 1, tx(Txt::LblIssueReportShotsIncludeTheUi), reportShotUiSetting,
+        if (!phone::active())
+            uiToggleRow(inp, ui, "ShotUi", 1, tx(Txt::LblIssueReportShotsIncludeTheUi), reportShotUiSetting,
                     tx(Txt::TipTheWindowsAndPanelsYouHad));
     }
 
     // ── VIDEO (SatelliteSimVideo.cpp): the key / the HUD's video button record to <user data>/videos/ ─────────────
-    uiSection("DispSec", 7, tx(Txt::SecVideo));
+    if (!phone::active()) // (desktop only: a phone records its screen itself)
     {
+        uiSection("DispSec", 7, tx(Txt::SecVideo));
         char k1[24];
         snprintf(k1, sizeof(k1), "%s", keyDisplayName(keybindings[KB_VIDEO].key));
         uiToggleRow(inp, ui, "VideoUi", 0, uiKitStr(tx(Txt::FmtVideosIncludeTheUi), k1), videoUiSetting,
@@ -5731,6 +5903,8 @@ void SatelliteSim::buildSettingsPerformanceTab(const UIInput &inp, UIRenderer &u
         if (uiButton(inp, ui, "SaveSnapshotBtn", 0, snapshotMsgTimer > 0.0f ? tx(Txt::BtnSaved) : tx(Txt::BtnSaveSnapshot),
                      tx(Txt::TipAppendTheCurrentViewSettingsAnd), snapshotMsgTimer > 0.0f))
             savePerfSnapshot(inp.dt);
+        if (phone::active())
+            return;
         // +2 steps: the baseline, every measured bit, and the trailing baseline re-measure.
         const char *sweepLabel = sweepActive              ? uiKitStr(tx(Txt::FmtSweeping), sweepStep + 1, sweepBitCount + 2)
                                  : sweepDoneMsgTimer > 0.0f ? tx(Txt::ValSweepSaved)
@@ -5745,6 +5919,8 @@ void SatelliteSim::buildSettingsPerformanceTab(const UIInput &inp, UIRenderer &u
     // ── Knockouts: each disables one shader block or dispatch (rendering is wrong while on) to read its cost from
     // the breakdowns above. kDebugToggles drives these rows and the sweep. 1024 (the scene depth pass) reverts the
     // whole shared-depth architecture to pre-unification occlusion.
+    if (phone::active()) // (two of them turn the clouds' march on, which no phone runs: web/MOBILE.md, "Three modes")
+        return;
     uiSection("PerfSec", 3, tx(Txt::SecKnockoutsSkipAPassToMeasure));
     for (int ti = 0; ti < kDebugToggleCount; ++ti)
     {
@@ -5808,7 +5984,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         const char *fmt;
         int idx;
     };
-    static char photoBufs[56][12];
+    static char photoBufs[57][12];
     PhotoParam photoParams[] = {
         {tx(Txt::SldBrightness), &brightnessScale, 0.05f, 20.0f, 0.25f, "%.2f", 0},
         {tx(Txt::SldDaySuppress), &daySuppression, 5.0f, 5000.0f, 5.0f, "%.0f", 1},
@@ -5850,6 +6026,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         {tx(Txt::SldPointLimitMag), &pointLimitMag, 3.0f, 12.0f, 0.1f, "%.1f", 24},
         {tx(Txt::SldPointSizePx), &pointSigmaPx, 0.2f, 2.0f, 0.05f, "%.2f", 25},
         {tx(Txt::SldPointMaxSizePx), &pointSigmaMaxPx, 1.0f, 20.0f, 0.5f, "%.1f", 26},
+        {tx(Txt::SldPointScreenScale), &pointScreenScale, 0.0f, 5.0f, 0.05f, "%.2f", 54},
         // Zoom optics (SatelliteSim.h, opticsGainMag): zooming in gathers light like a telescope
         // whose aperture grows with magnification up to this; 7 mm = naked eye (no gain).
         {tx(Txt::SldZoomApertureMaxMm), &zoomApertureMaxMm, 7.0f, 1000.0f, 1.0f, "%.0f", 27},
@@ -5869,6 +6046,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         // Clusters (2026-10-20, include/glare.glsl): a glare among brighter / many glaring lights gives up its
         // spikes to a soft glow (a pad's floods, a train, the Reflect ring). 0 = every light its own star.
         {tx(Txt::SldGlareClusterMerge), &glareClusterMerge, 0.0f, 1.0f, 0.05f, "%.2f", 38},
+        {tx(Txt::SldGlareCrowdShrink), &glareCrowdShrink, 0.0f, 1.0f, 0.05f, "%.2f", 56},
         // Satellite display (2026-10-07, point_style.glsl / sat_flare.comp): a satellite whose model resolves takes
         // its model's surface brightness (0 = the old bright point to the hand-off); bright resolved satellites in view
         // hide faint points, as an eye adapts (0 = off); an unresolved formation is drawn as one point (0 = each member).
@@ -5897,7 +6075,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         {tx(Txt::SldMwStarFaintSkyFrom), &mwStarFaintLo, 0.0f, 0.05f, 0.0005f, "%.4f", 51},
         {tx(Txt::SldMwStarFaintSkyFull), &mwStarFaintHi, 0.001f, 0.2f, 0.001f, "%.3f", 52},
         {tx(Txt::SldMwStarNebulaExclusion), &mwStarNebula, 0.0f, 1.0f, 0.05f, "%.2f", 53},
-        // (54 / 55, "Star twinkle rate" / "Turbulence warp", retired 2026-11-03: seeing's three sliders sit in the Sky
+        // (55, "Star twinkle rate" / "Turbulence warp", retired 2026-11-03: seeing's three sliders sit in the Sky
         // tab's "Refraction and mirages" section, ids 411 / 440 / 441.)
     };
     auto photoRow = [&](PhotoParam &pp)
@@ -5906,6 +6084,11 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         if (!searchRow(CLAY_IDI("PhotoRow", pi).id, pp.label))
             return;
         SearchRowScope inRow(*this);
+        if (phone::active())
+        {
+            phoneSlider(inp, ui, CLAY_IDI("PhotoRow", pi), pp.label, *pp.val, pp.vmin, pp.vmax, pp.step, pp.fmt);
+            return;
+        }
         snprintf(photoBufs[pi], sizeof(photoBufs[pi]), pp.fmt, *pp.val);
         Clay_String valStr{false, (int32_t)strlen(photoBufs[pi]), photoBufs[pi]};
         float t = glm::clamp((*pp.val - pp.vmin) / (pp.vmax - pp.vmin), 0.0f, 1.0f);
@@ -6015,7 +6198,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
     struct PhotoGroup
     {
         const char *title;
-        int ids[10];
+        int ids[11];
         int n;
     };
     static const PhotoGroup kGroups[] = {
@@ -6023,7 +6206,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         {tx(Txt::LblSkyDimming), {1, 5, 6, 7, 8}, 5},
         // 35-38 (2026-10-21): in the table since 2026-10-07 / 10-20 but in no group, so never drawn (settings.json only).
         {tx(Txt::LblPointSources), {22, 23, 24, 25, 26, 27, 35, 36, 37}, 9},
-        {tx(Txt::LblBloomAndGlare), {9, 10, 28, 29, 30, 31, 32, 33, 34, 38}, 10},
+        {tx(Txt::LblBloomAndGlare), {9, 10, 28, 29, 30, 31, 32, 33, 34, 38, 56}, 11},
         {tx(Txt::LblDarkSkyMilkyWayZodiacalLight), {11, 12, 13, 14, 15, 16, 17, 18}, 8},
         // 39-53 (2026-10-28): the Milky Way's look (in the table since the morning but in no group: settings.json only)
         // and its zoomed star clouds (issue 20261028_191142).
@@ -6073,11 +6256,14 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
     // Occlusion between satellite parts (geometry-model types): 0 = Off, 1 = Starmind (default), 2 = All.
     if (uiFold(inp, "PhotoSec", 10, tx(Txt::SecSatelliteModels)))
     {
-        static const char *kOccModes[3] = {tx(Txt::OptOccOff), tx(Txt::OptOccStarmind), tx(Txt::OptOccAll)};
-        if (int c = uiChoiceRow(inp, ui, "SatOcclusionChk", 0, tx(Txt::LblPartOcclusion), kOccModes, 3,
-                                std::clamp(satPartOcclusion, 0, 2), tx(Txt::TipPartsOfAModelledSatelliteShadow));
-            c >= 0)
-            satPartOcclusion = c;
+        if (!phone::active())
+        {
+            static const char *kOccModes[3] = {tx(Txt::OptOccOff), tx(Txt::OptOccStarmind), tx(Txt::OptOccAll)};
+            if (int c = uiChoiceRow(inp, ui, "SatOcclusionChk", 0, tx(Txt::LblPartOcclusion), kOccModes, 3,
+                                    std::clamp(satPartOcclusion, 0, 2), tx(Txt::TipPartsOfAModelledSatelliteShadow));
+                c >= 0)
+                satPartOcclusion = c;
+        }
         uiToggleRow(inp, ui, "EnvReflChk", 0, tx(Txt::LblFullRendererReflections), envReflections,
                     tx(Txt::TipSatelliteModelsReflectAndAreLit));
         uiToggleRow(inp, ui, "SharpReflChk", 0, tx(Txt::LblSharpMirrorReflections), sharpReflections,
@@ -6088,7 +6274,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
     // The Reflect-Orbital beams were their own tab (Beams); they are satellite lighting, so they fold in here.
     if (uiFold(inp, "PhotoSec", 30, tx(Txt::SecReflectOrbitalBeams)))
         buildSettingsBeamsTab(inp, ui);
-    buildBulkExportRows(inp, ui);
+    if (!phone::active()) buildBulkExportRows(inp, ui); // (it writes a CSV beside the app)
 }
 
 // ─── buildBulkExportRows (benchmarking M10) ──────────────────────────────────
@@ -6158,15 +6344,15 @@ void SatelliteSim::buildBulkExportRows(const UIInput &inp, UIRenderer &ui)
     };
 
     uiSection("PhotoSec", 11, tx(Txt::SecBulkExportSamplesCsv));
-    if (row(0, "Source", bulkSourceBuf, hovBulkSource, "Click to cycle: the selected satellite, or a whole constellation") &&
+    if (row(0, "Source", bulkSourceBuf, hovBulkSource, "Click to cycle between selected satellite and constellation") &&
         !running)
         bulkSource = bulkSource + 1 >= (int)constellations.size() ? -1 : bulkSource + 1;
-    if (row(1, "Window", bulkWindowBuf, hovBulkWindow, "From the current sim time") && !running)
+    if (row(1, "Window", bulkWindowBuf, hovBulkWindow, "From current simulation time") && !running)
         bulkWindowIdx = (bulkWindowIdx + 1) % 2;
-    if (row(2, "Cadence", bulkCadenceBuf, hovBulkCadence, "Time between samples within a pass") && !running)
+    if (row(2, "Cadence", bulkCadenceBuf, hovBulkCadence, "Sampling interval during each pass") && !running)
         bulkCadenceIdx = (bulkCadenceIdx + 1) % 3;
     if (row(3, "Export", running ? bulkProgressBuf : "Export CSV", hovBulkGo,
-            running ? "Stop the export" : "Sample every visible pass for the current observer"))
+            running ? "Cancel export" : "Sample all visible passes for the current observer"))
         startBulkExport();
     if (!searchActive())
     CLAY(CLAY_ID("BulkNotes"), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
@@ -6327,7 +6513,7 @@ bool SatelliteSim::searchRow(uint32_t id, const char *label, const char *tip)
         S.tabShown = true;
         const char *tn = settingsTabName(S.tab);
         const Clay_ElementId hid = CLAY_IDI("SrchTab", S.tab);
-        CLAY(hid, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+        CLAY(hid, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(touchMin(0.0f))},
                               .padding = {6, 6, 4, 4},
                               .childGap = 8,
                               .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
@@ -6336,6 +6522,7 @@ bool SatelliteSim::searchRow(uint32_t id, const char *label, const char *tip)
                    .cornerRadius = CLAY_CORNER_RADIUS(3)})
         {
             const bool h = Clay_Hovered();
+            phoneTarget();
             uiHovRoll(hid.id, h);
             CLAY_TEXT((Clay_String{false, (int32_t)strlen(tn), tn}),
                       CLAY_TEXT_CONFIG({.textColor = Pal::textPrimary, .fontSize = fs(12), .wrapMode = CLAY_TEXT_WRAP_NONE}));
@@ -6373,7 +6560,7 @@ void SatelliteSim::buildSettingsSearchBody(const UIInput &inp, UIRenderer &ui)
     int tabHits = 0;
     for (int ti : kSettingsStrip)
     {
-        if (ti < 0 || (settingsTabIsAdvanced(ti) && !showAdvancedSettings) || !searchMatch(settingsTabName(ti)))
+        if (ti < 0 || (settingsTabIsAdvanced(ti) && !showAdvancedSettings) || !searchMatch(settingsTabName(ti)) || (ti == 12 && weatherSettingsHidden()))
             continue;
         if (tabHits++ == 0)
             uiKV("SrchTabsKV", 0, "", tx(Txt::ValTabs), 4.0f, &Pal::textHint);
@@ -6383,7 +6570,7 @@ void SatelliteSim::buildSettingsSearchBody(const UIInput &inp, UIRenderer &ui)
     S.on = true;
     for (int ti : kSettingsStrip)
     {
-        if (ti < 0 || ti == 11) // headings; Attributions has no settings
+        if (ti < 0 || ti == 11 || (ti == 12 && weatherSettingsHidden())) // headings; Attributions has no settings
             continue;
         S.tab = ti;
         S.tabShown = false;
@@ -6432,7 +6619,7 @@ bool SatelliteSim::uiFold(const UIInput &inp, const char *key, int idx, const ch
     }
     const Clay_ElementId id = CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x50000u);
     bool &open = uiFoldOpen_[id.id];
-    CLAY(id, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24)},
+    CLAY(id, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(touchMin(24))},
                          .padding = {8, 10, 0, 0},
                          .childGap = 8,
                          .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
@@ -6442,6 +6629,7 @@ bool SatelliteSim::uiFold(const UIInput &inp, const char *key, int idx, const ch
     {
         const bool n = Clay_Hovered();
         uiHovRoll(id.id, n);
+        phoneTarget();
         if (n && inp.lmbPressed)
             open = !open;
         CLAY(CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x60000u), {.layout = {.sizing = {CLAY_SIZING_FIXED(10), CLAY_SIZING_FIT(0)},
@@ -6460,12 +6648,14 @@ void SatelliteSim::uiKV(const char *key, int idx, const char *label, const char 
     // Searching: a readout with a label is a row; a note (no label) is left out.
     if (search_.on && search_.rowDepth == 0 && (!label || !*label || !searchRow(CLAY_SIDI(kitStr(key), (uint32_t)idx).id, label)))
         return;
+    // (a phone: the label over its value where both would not fit side by side)
+    const bool stacked = phone::active() && labelW > 0.0f && labelW > settingsChrome.w * 0.45f && label && *label;
     const float lw = labelW > 0.0f ? labelW : (float)fs(11) * 8.0f;
     CLAY(CLAY_SIDI(kitStr(key), (uint32_t)idx), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
                                                             .padding = {2, 2, 1, 1},
                                                             .childGap = 8,
-                                                            .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                                            .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                                                            .childAlignment = {.y = stacked ? CLAY_ALIGN_Y_TOP : CLAY_ALIGN_Y_CENTER},
+                                                            .layoutDirection = stacked ? CLAY_TOP_TO_BOTTOM : CLAY_LEFT_TO_RIGHT}})
     {
         CLAY(CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x10000u), {.layout = {.sizing = {CLAY_SIZING_FIXED(lw), CLAY_SIZING_FIT(0)}}})
         {
@@ -6507,8 +6697,8 @@ bool SatelliteSim::uiButton(const UIInput &inp, UIRenderer &ui, const char *key,
     const bool hovPrev = enabled && uiHov_[id.id];
     const Clay_Color bg = !enabled ? kBtnOff : on ? (hovPrev ? Pal::btnAccentHv : Pal::btnAccent) : (hovPrev ? Pal::btnHover : Pal::btnIdle);
     bool clicked = false;
-    CLAY(id, {.layout = {.sizing = {grow ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED((float)fs(20))},
-                         .padding = {8, 8, 0, 0},
+    CLAY(id, {.layout = {.sizing = {grow ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIT(touchMin(0.0f)), CLAY_SIZING_FIXED(touchMin((float)fs(20)))},
+                         .padding = {(uint16_t)(phone::active() ? 12 : 8), (uint16_t)(phone::active() ? 12 : 8), 0, 0},
                          .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
               .backgroundColor = bg,
               .cornerRadius = CLAY_CORNER_RADIUS(3)})
@@ -6538,8 +6728,8 @@ bool SatelliteSim::uiDangerButton(const UIInput &inp, UIRenderer &ui, const char
     const Clay_Color bg = !enabled ? kBtnOff : armed ? Pal::btnDangerArmed : (hovPrev ? Pal::btnDangerHv : Pal::btnDanger);
     bool clicked = false;
     // The same size as uiButton (2026-10-20: Explode sits in one row with Trace pass / Go to / Track).
-    CLAY(id, {.layout = {.sizing = {grow ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED((float)fs(20))},
-                         .padding = {8, 8, 0, 0},
+    CLAY(id, {.layout = {.sizing = {grow ? CLAY_SIZING_GROW(0) : CLAY_SIZING_FIT(touchMin(0.0f)), CLAY_SIZING_FIXED(touchMin((float)fs(20)))},
+                         .padding = {(uint16_t)(phone::active() ? 12 : 8), (uint16_t)(phone::active() ? 12 : 8), 0, 0},
                          .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
               .backgroundColor = bg,
               .cornerRadius = CLAY_CORNER_RADIUS(3),
@@ -6567,12 +6757,27 @@ bool SatelliteSim::uiToggleRow(const UIInput &inp, UIRenderer &ui, const char *k
         return false;
     SearchRowScope inRow(*this);
     bool changed = false;
-    CLAY(CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x30000u), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT((float)fs(20) + 6.0f)},
+    const bool onPhone = phone::active(); // the whole line is the switch
+    const Clay_ElementId rowId = CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x30000u);
+    const bool rowPr = onPhone && Clay_PointerOver(rowId);
+    CLAY(rowId, {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(touchMin((float)fs(20) + 6.0f))},
                                                                         .padding = {2, 2, 2, 2},
                                                                         .childGap = 8,
                                                                         .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
-                                                                        .layoutDirection = CLAY_LEFT_TO_RIGHT}})
+                                                                        .layoutDirection = CLAY_LEFT_TO_RIGHT},
+                 .backgroundColor = rowPr ? Pal::ghostHover : Clay_Color{0, 0, 0, 0},
+                 .cornerRadius = CLAY_CORNER_RADIUS(6)})
     {
+        if (onPhone)
+        {
+            const bool n = Clay_Hovered();
+            sndClick(n, inp.lmbPressed);
+            if (n && inp.lmbPressed)
+            {
+                v = !v;
+                changed = true;
+            }
+        }
         CLAY(CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x40000u), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)}}})
         {
             const bool h = Clay_Hovered();
@@ -6581,15 +6786,16 @@ bool SatelliteSim::uiToggleRow(const UIInput &inp, UIRenderer &ui, const char *k
             CLAY_TEXT(kitStr(label), CLAY_TEXT_CONFIG({.textColor = Pal::volLabel, .fontSize = fs(12)}));
         }
         const Clay_ElementId id = CLAY_SIDI(kitStr(key), (uint32_t)idx);
-        const bool hovPrev = uiHov_[id.id];
-        CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIXED((float)fs(40)), CLAY_SIZING_FIXED((float)fs(20))},
+        const bool hovPrev = !onPhone && uiHov_[id.id];
+        CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIXED((float)fs(onPhone ? 46 : 40)), CLAY_SIZING_FIXED((float)fs(onPhone ? 24 : 20))},
                              .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
                   .backgroundColor = v ? (hovPrev ? Pal::btnAccentHv : Pal::btnAccent) : (hovPrev ? Pal::btnHover : Pal::btnIdle),
                   .cornerRadius = CLAY_CORNER_RADIUS(3)})
         {
-            const bool n = Clay_Hovered();
+            const bool n = !onPhone && Clay_Hovered();
             uiHovRoll(id.id, n);
-            sndClick(n, inp.lmbPressed);
+            if (!onPhone)
+                sndClick(n, inp.lmbPressed);
             if (tip)
                 ui.tooltip(inp, n, tip, fs(11));
             if (n && inp.lmbPressed)
@@ -6610,6 +6816,25 @@ int SatelliteSim::uiChoiceRow(const UIInput &inp, UIRenderer &ui, const char *ke
         return -1;
     SearchRowScope inRow(*this);
     int picked = -1;
+    if (phone::active()) // the label over its choices, as many to a line as fit
+    {
+        CLAY(CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x30000u), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT(0)},
+                                                                            .padding = {2, 2, 6, 4},
+                                                                            .childGap = 6,
+                                                                            .layoutDirection = CLAY_TOP_TO_BOTTOM}})
+        {
+            CLAY_TEXT(kitStr(label), CLAY_TEXT_CONFIG({.textColor = Pal::volLabel, .fontSize = fs(12)}));
+            float widest = 0.0f;
+            for (int i = 0; i < count; ++i)
+                widest = std::max(widest, ui.textAdvance(options[i], (int)strlen(options[i]), 13.0f) + 14.0f);
+            const float room = phoneContentW();
+            const int cols = std::clamp((int)((room + 6.0f) / (std::max(widest, 44.0f) + 6.0f)), 1, std::max(1, count));
+            const int c = phoneGrid(inp, ui, key, nullptr, options, count, cols, 44.0f, current);
+            if (c >= 0 && c != current)
+                picked = c;
+        }
+        return picked;
+    }
     CLAY(CLAY_SIDI(kitStr(key), (uint32_t)idx + 0x30000u), {.layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIT((float)fs(20) + 6.0f)},
                                                                         .padding = {2, 2, 2, 2},
                                                                         .childGap = 4,
@@ -6658,7 +6883,7 @@ bool SatelliteSim::inlineTextField(const UIInput &inp, UIRenderer &ui, Clay_Elem
     }
     const uint16_t f = fs((int)fontPx);
     const bool hovPrev = Clay_PointerOver(id);
-    CLAY(id, {.layout = {.sizing = {width > 0.0f ? CLAY_SIZING_FIXED(width) : CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED((float)f + 8.0f)},
+    CLAY(id, {.layout = {.sizing = {width > 0.0f ? CLAY_SIZING_FIXED(width) : CLAY_SIZING_FIT(0), CLAY_SIZING_FIXED(touchMin((float)f + 8.0f))},
                          .padding = {4, 4, 0, 0},
                          .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
               .backgroundColor = hovPrev ? Pal::ghostHover : Clay_Color{0, 0, 0, 0},
@@ -6666,6 +6891,7 @@ bool SatelliteSim::inlineTextField(const UIInput &inp, UIRenderer &ui, Clay_Elem
               .border = {.color = hovPrev ? Pal::fieldBorderHv : Clay_Color{0, 0, 0, 0}, .width = CLAY_BORDER_ALL(1)}})
     {
         const bool hov = Clay_Hovered();
+        phoneTarget();
         if (tip)
             ui.tooltip(inp, hov, tip, fs(11));
         const char *s = textFieldStr(shown);
@@ -7270,7 +7496,7 @@ bool SatelliteSim::textField(const UIInput &inp, UIRenderer &ui, Clay_ElementId 
     const bool focused = textEdit_.id == id.id;
     const uint16_t f = fs((int)fontPx);
     const bool hovPrev = Clay_PointerOver(id);
-    CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIXED(width), CLAY_SIZING_FIXED((float)f + 8.0f)},
+    CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIXED(width), CLAY_SIZING_FIXED(touchMin((float)f + 8.0f))},
                          .padding = {6, 6, 0, 0},
                          .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
                          .layoutDirection = CLAY_LEFT_TO_RIGHT},
@@ -7281,6 +7507,7 @@ bool SatelliteSim::textField(const UIInput &inp, UIRenderer &ui, Clay_ElementId 
                          .width = CLAY_BORDER_ALL(1)}})
     {
         const bool hov = Clay_Hovered();
+        phoneTarget();
         if (!focused && tip)
             ui.tooltip(inp, hov, tip, fs(11));
         if (hov && inp.lmbPressed && !focused)
@@ -7357,13 +7584,14 @@ bool SatelliteSim::numberFieldD(const UIInput &inp, UIRenderer &ui, Clay_Element
     }
     const uint16_t f = fs((int)fontPx);
     const bool hovPrev = Clay_PointerOver(id);
-    CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIXED(width), CLAY_SIZING_FIXED((float)f + 8.0f)},
+    CLAY(id, {.layout = {.sizing = {CLAY_SIZING_FIXED(width), CLAY_SIZING_FIXED(touchMin((float)f + 8.0f))},
                          .childAlignment = {.x = CLAY_ALIGN_X_CENTER, .y = CLAY_ALIGN_Y_CENTER}},
               .backgroundColor = hovPrev ? Pal::ghostHover : Clay_Color{0, 0, 0, 0},
               .cornerRadius = CLAY_CORNER_RADIUS(3),
               .border = {.color = hovPrev ? Pal::fieldBorderHv : Clay_Color{0, 0, 0, 0}, .width = CLAY_BORDER_ALL(1)}})
     {
         const bool hov = Clay_Hovered();
+        phoneTarget();
         ui.tooltip(inp, hov, unbound ? tx(Txt::TipClickToTypeAValueDev) : tx(Txt::TipClickToTypeAValue), fs(11));
         const char *s = textFieldStr(shown);
         // Amber while the value sits outside its slider's range.
@@ -7421,6 +7649,12 @@ void SatelliteSim::buildCloudSliderRows(const UIInput &inp, UIRenderer &ui, Clou
         if (!searchRow(CLAY_IDI("CloudRow", ci).id, cs.label))
             continue; // Settings search
         SearchRowScope inRow(*this);
+        if (phone::active())
+        {
+            if (phoneSlider(inp, ui, CLAY_IDI("CloudRow", ci), cs.label, *cs.val, cs.vmin, cs.vmax, cs.step, cs.fmt) && marksPreset)
+                graphicsPreset = GraphicsPreset::Custom;
+            continue;
+        }
         snprintf(cloudBufs[ci], sizeof(cloudBufs[ci]), cs.fmt, *cs.val);
         Clay_String valStr{false, (int32_t)strlen(cloudBufs[ci]), cloudBufs[ci]};
         float t = glm::clamp((*cs.val - cs.vmin) / (cs.vmax - cs.vmin), 0.0f, 1.0f);
@@ -7547,7 +7781,7 @@ void SatelliteSim::buildCloudSliderSections(const UIInput &inp, UIRenderer &ui,
         Clay_String cntStr{false, (int32_t)strlen(sectCountBufs[si]), sectCountBufs[si]};
 
         CLAY(CLAY_IDI("CloudSectHdr", si), {.layout = {
-                                                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(24)},
+                                                .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_FIXED(touchMin(24))},
                                                 .padding = {8, 10, 0, 0},
                                                 .childGap = 8,
                                                 .childAlignment = {.y = CLAY_ALIGN_Y_CENTER},
@@ -7612,6 +7846,7 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         // 2026-10-11: the altostratus sheets' own density, the layer's thickness, how large its sheets are, how much
         // of the sky they take, and how hard a shadow it casts on the clouds that rise through it.
         {tx(Txt::SldAltostratusDensityX), &cv2AsDensity, 0.0f, 12.0f, 0.1f, "%.1f", 273},
+        {tx(Txt::SldAltostratusVeil), &cv2AsVeil, 0.0f, 1.0f, 0.05f, "%.2f", 531},
         {tx(Txt::SldMidLayerThicknessX), &cv2MidThick, 0.25f, 3.0f, 0.05f, "%.2f", 274},
         {tx(Txt::SldMidLayerFieldSizeKm0), &cv2MidFieldKm, 0.0f, 3000.0f, 50.0f, "%.0f", 276},
         {tx(Txt::SldMidLayerCoverBias), &cv2MidCover, -2.0f, 4.0f, 0.1f, "%.1f", 277},
@@ -7648,6 +7883,9 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldStormCumulusFineLobes), &cv2CuFineLobes, 0.0f, 2.0f, 0.05f, "%.2f", 292},
         {tx(Txt::SldCbTowerFineLobes), &cv2CbFineLobes, 0.0f, 2.0f, 0.05f, "%.2f", 293},
         {tx(Txt::SldCumulusWisps), &cv2CuWisps, 0.0f, 1.0f, 0.05f, "%.2f", 294},
+        {tx(Txt::SldCumulusShreds), &cv2CuShreds, 0.0f, 2.0f, 0.05f, "%.2f", 522},
+        {tx(Txt::SldNaturalBases), &cv2NatBases, 0.0f, 1.0f, 0.05f, "%.2f", 547},
+        {tx(Txt::SldCumulusClustering), &cv2CuCluster, 0.0f, 1.0f, 0.05f, "%.2f", 524},
         // Cumulus turrets (2026-11-04, issue 20261104_181014): slots 476-479.
         {tx(Txt::SldCumulusTurrets), &cv2CuTurrets, 0.0f, 2.0f, 0.05f, "%.2f", 476},
         {tx(Txt::SldTurretStretch), &cv2CuTurretStretch, 0.0f, 0.8f, 0.05f, "%.2f", 477},
@@ -7709,6 +7947,11 @@ void SatelliteSim::buildSettingsCloudsTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldSkyLightOnCloudsXPhysical), &cv2SkyLightGain, 0.0f, 4.0f, 0.05f, "%.2f", 347},
         {tx(Txt::SldGroundAlbedoSkyLight), &cv2SkyGroundAlbedo, 0.0f, 1.0f, 0.01f, "%.2f", 348},
         {tx(Txt::SldSkyLightKeepsHue), &cv2SkyLightHue, 0.0f, 1.0f, 0.05f, "%.2f", 473},
+        {tx(Txt::SldSkyLightThroughCloud), &cv2SkyLightThrough, 0.0f, 1.0f, 0.05f, "%.2f", 635},
+        {tx(Txt::SldSkyLightDepth), &cv2SkyLightDepth, 0.0f, 1.0f, 0.05f, "%.2f", 637},
+        {tx(Txt::SldSunFarShadow), &cv2SunFarShadow, 0.0f, 1.0f, 1.0f, "%.0f", 638},
+        {tx(Txt::SldStormFlankFolds), &cv2StormFlankFolds, 0.0f, 1.0f, 1.0f, "%.0f", 636},
+        {tx(Txt::SldStormIce), &cv2StormIce, 0.0f, 1.0f, 1.0f, "%.0f", 646},
         {tx(Txt::SldMultiScatterSideEscape), &cv2MsSideEscape, 0.0f, 0.4f, 0.01f, "%.2f", 474},
         {tx(Txt::SldSkyModel0Single1Multi), &cv2SkyMs, 0.0f, 1.0f, 1.0f, "%.0f", 352},
         {tx(Txt::SldGroundLightUnderCloud01), &cv2GroundOvercast, 0.0f, 1.0f, 1.0f, "%.0f", 353},
@@ -7881,6 +8124,9 @@ void SatelliteSim::buildSettingsWeatherTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldStormFullness), &stormFullness, 0.0f, 1.0f, 0.05f, "%.2f", 572},
         {tx(Txt::SldStormOverhang), &stormOverhang, 0.0f, 1.0f, 0.05f, "%.2f", 573},
         {tx(Txt::SldStormPuffiness), &stormPuffiness, 0.0f, 2.0f, 0.05f, "%.2f", 574},
+        {tx(Txt::SldStormTurretPace), &stormTurretPace, 0.1f, 5.0f, 0.1f, "%.1f", 662},     // (storm_model 2)
+        {tx(Txt::SldStormTurretSize), &stormTurretSize, 0.5f, 2.0f, 0.05f, "%.2f", 663},
+        {tx(Txt::SldStormMapRegions), &stormMapRegions, 0.0f, 2.0f, 0.05f, "%.2f", 664},
         // 2026-11-12 (storms, issue_20261112_220642): the cumulus-scale lobes on deep convection. Slot 622.
         {tx(Txt::SldStormBillowLobes), &stormBillowLobes, 0.0f, 4.0f, 0.05f, "%.2f", 622},
         {tx(Txt::SldStormComplexesX), &stormComplexes, 0.0f, 10.0f, 0.05f, "%.2f", 325},
@@ -8020,6 +8266,15 @@ void SatelliteSim::buildSettingsWeatherTab(const UIInput &inp, UIRenderer &ui)
                  graphicsPreset = GraphicsPreset::Custom;
                  wxRowsWall = -1e300;
              }
+             // (clouds_v2.storm_model. A phone draws its storms its own way, phone_storms.glsl.)
+             static const char *kKinds[4] = {tx(Txt::OptStormRecorded), tx(Txt::OptStormMixed), tx(Txt::OptStormTowers), tx(Txt::OptStormSimple)};
+             static const int kModel[4] = {1, 3, 2, 0};
+             int cur = 0;
+             for (int i = 0; i < 4; ++i)
+                 if (kModel[i] == (int)std::lround(stormModel)) cur = i;
+             if (!phone::active())
+                 if (const int c = uiChoiceRow(inp, ui, "StormType", 0, tx(Txt::LblStormType), kKinds, 4, cur, tx(Txt::TipStormType)); c >= 0)
+                     stormModel = (float)kModel[c];
          }},
         CLOUD_SEC(tx(Txt::SecStormsCumulonimbus), secStorms),
         {tx(Txt::SecWildfiresHaboobs), secFire, (int)(sizeof(secFire) / sizeof(secFire[0])),
@@ -8082,6 +8337,14 @@ void SatelliteSim::buildSettingsOceanTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldSeaWarpDetail), &oceanWarpDetail, 0.0f, 3.0f, 0.05f, "%.2f", 250},
         // 2026-10-27 (issue 20261027_001448): x the Sun's glint on the waves, its path and its sparkles.
         {tx(Txt::SldSeaGlitterSun), &oceanSunGlitter, 0.0f, 20.0f, 0.1f, "%.1f", 354},
+        // 2026-12-30: the satellites' flares and beams mirrored by the waves that are drawn (sea_glitter.comp). 0 = round images
+        // and a smooth lobe, as before. And the Sun's path with the slopes its waves lack at a distance (0 = as before).
+        {tx(Txt::SldSeaGlitterSat), &oceanSeaGlitter, 0.0f, 4.0f, 0.05f, "%.2f", 657},
+        {tx(Txt::SldSunLostWaves), &oceanSunLostWaves, 0.0f, 1.0f, 0.05f, "%.2f", 658},
+        // 2026-12-30: 1 = a city light's images in the water stand, over the drawn waves, and flash; 0 = they swing, as before.
+        {tx(Txt::SldLampsStand), &oceanLampsStand, 0.0f, 1.0f, 1.0f, "%.0f", 659},
+        // 2026-12-22: the mountains and shores mirrored in lakes and the sea (water_land.comp). 0 = off, no cost.
+        {tx(Txt::SldLandRefl), &waterLandRefl, 0.0f, 1.0f, 0.05f, "%.2f", 631},
         {tx(Txt::SldOceanFlareRefl), &oceanGlintGain, 0.0f, 4.0f, 0.05f, "%.2f", 110},
         {tx(Txt::SldFlareReflFloor), &oceanGlintMinFlux, 0.0f, 64.0f, 0.5f, "%.1f", 111},
         // 2026-10-22: the wave octaves filtered at the pixel footprint while the eye moves (1 = on; 0 = shimmer kept).
@@ -8112,6 +8375,14 @@ void SatelliteSim::buildSettingsTerrainTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldTerrainFadeEndM), &terrainDistFadeEndM, 100000.0f, 4000000.0f, 25000.0f, "%.0f", 60},
         // Review 8: where the procedural fields stop (a pixel footprint): past it the plain day map.
         {tx(Txt::SldGroundPatternRangeMPx), &groundPatternRangeM, 100.0f, 3000.0f, 25.0f, "%.0f", 212},
+#if SAT_TERRAIN_STREAM
+        // Real elevation round the observer, fetched as it is needed (SatelliteSimTerrainStream.cpp).
+        {tx(Txt::SldTerrainStream01), &terrainStream, 0.0f, 1.0f, 1.0f, "%.0f", 632},
+        // Satellite pictures of the ground, the same way (SatelliteSimGroundImagery.cpp).
+        {tx(Txt::SldGroundImagery01), &groundImagery, 0.0f, 1.0f, 1.0f, "%.0f", 633},
+        // The real streets: the cities' lights and the roads by day (SatelliteSimStreets.cpp).
+        {tx(Txt::SldGroundStreets01), &groundStreets, 0.0f, 1.0f, 1.0f, "%.0f", 634},
+#endif
     };
 
     CloudSlider secSurface[] = {
@@ -8174,11 +8445,12 @@ void SatelliteSim::buildSettingsNightLightsTab(const UIInput &inp, UIRenderer &u
         {tx(Txt::SldStreetLightShareNear), &cityStreetShareNear, 0.0f, 1.0f, 0.01f, "%.2f", 225},
         {tx(Txt::SldStreetLightShareFar), &cityStreetShareFar, 0.0f, 1.0f, 0.01f, "%.2f", 226},
         {tx(Txt::SldCityLightOnClouds), &cloudAmbientGain, 0.0f, 20.0f, 0.05f, "%.2f", 6},
-        // "City light blur LOD" (slot 62, clouds.city_light_blur_lod) was removed 2026-10-06: the blur under
-        // cloud drew every city under thin cloud as a grey blob from orbit (sat_sky.frag). Slot 62 is free.
+        // 0 = amber, 1 = the lamps 2040 will have. (Slot 62 was "City light blur LOD", removed 2026-10-06.)
+        {tx(Txt::SldCityLampColour), &cityLampColour, 0.0f, 1.0f, 0.05f, "%.2f", 62},
         {tx(Txt::SldNightSkyLight), &terrainNightSkyLight, 0.0f, 0.5f, 0.005f, "%.3f", 56},
     };
     buildCloudSliderRows(inp, ui, sliders, (int)(sizeof(sliders) / sizeof(sliders[0])));
+    uiToggleRow(inp, ui, "TerrCityDetail", 0, tx(Txt::LblFineCityLights), cityLightDetail, tx(Txt::TipFineCityLights));
 }
 
 // ─── buildSettingsBeamsTab ───────────────────────────────────────────────────
@@ -8272,6 +8544,9 @@ void SatelliteSim::buildSettingsAuroraTab(const UIInput &inp, UIRenderer &ui)
     CloudSlider secScatter[] = {
         {tx(Txt::SldRayleighGain), &atmosRayleighGain, 0.0f, 3.0f, 0.05f, "%.2f", 63},
         {tx(Txt::SldMieHazeGain), &atmosMieGain, 0.0f, 3.0f, 0.05f, "%.2f", 64},
+        {tx(Txt::SldSunsetColour), &sunsetColour, 0.0f, 1.0f, 0.05f, "%.2f", 640},
+        {tx(Txt::SldHazeByPlace), &hazeByPlace, 0.0f, 1.0f, 0.05f, "%.2f", 642},
+        {tx(Txt::SldCirrusSelfShadow), &cirrusSelfShadow, 0.0f, 1.0f, 0.05f, "%.2f", 641},
         // Orbital terminator gate — artistic suppression of scattered sunlight past the
         // terminator, inert below 40 km observer altitude. See cloud_params.glsl.
         {tx(Txt::SldTerminatorCut), &atmosTermStrength, 0.0f, 1.0f, 0.05f, "%.2f", 81},
@@ -8443,6 +8718,16 @@ void SatelliteSim::buildSettingsAttributionsTab(const UIInput &inp, UIRenderer &
           "ambientcg.com (CC0 1.0)");
     entry(i++, "Major roads, shorelines and launch-site coasts", "Natural Earth 1:10m: Roads; Land and Lakes", nullptr,
           "naturalearthdata.com (public domain)");
+#if SAT_TERRAIN_STREAM
+    entry(i++, "Streamed elevation: Terrain Tiles (Mapzen / Tilezen Joerd) on the Registry of Open Data on AWS",
+          "SRTM, GMTED2010 and 3DEP (USGS), ETOPO1 (NOAA), EU-DEM (Copernicus), ArcticDEM (NSF), CDEM (Canada),",
+          "LINZ (New Zealand), data.gov.uk, data.gv.at, Kartverket (Norway), INEGI (Mexico), Geoscience Australia",
+          "github.com/tilezen/joerd/blob/master/docs/attribution.md");
+    entry(i++, "Streamed ground colour: EOxCloudless by EOX IT Services GmbH", "Contains modified Copernicus Sentinel data 2016",
+          "Changed: brightness and tint fitted to the day map", "cloudless.eox.at (CC BY 4.0)");
+    entry(i++, "Streets, streamed: OpenFreeMap (c) OpenMapTiles", "Data from OpenStreetMap, (c) OpenStreetMap contributors",
+          "openstreetmap.org/copyright (ODbL 1.0)", "openfreemap.org, openmaptiles.org");
+#endif
     entry(i++, "Music", "papereater", nullptr, nullptr);
     entry(i++, "Ambient sound recordings",
           "freesound.org: sengjinn, Mrthenoronha, priesjensen, SamsterBirdies, felix.blume,",
@@ -8637,15 +8922,15 @@ void SatelliteSim::buildCrashRecoveryNotice(float dt, const UIInput &inp, UIRend
     crashRecoveryNoticeTimer -= dt;
 
     CLAY(CLAY_ID("CrashNotice"), {.layout = {
-                                      .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
+                                      .sizing = {CLAY_SIZING_FIT(0, phone::active() ? inp.screenW - 24.0f : 100000.0f), CLAY_SIZING_FIT(0)},
                                       .padding = {16, 16, 10, 10},
                                       .childAlignment = {.x = CLAY_ALIGN_X_CENTER}},
                                   .backgroundColor = Pal::toastWarn,
                                   .cornerRadius = CLAY_CORNER_RADIUS(6),
-                                  .floating = {.offset = {0, 16}, .zIndex = 25, .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_TOP, .parent = CLAY_ATTACH_POINT_CENTER_TOP}, .attachTo = CLAY_ATTACH_TO_ROOT}})
+                                  .floating = {.offset = {0, 16 + phoneTopInset()}, .zIndex = 25, .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_TOP, .parent = CLAY_ATTACH_POINT_CENTER_TOP}, .attachTo = CLAY_ATTACH_TO_ROOT}})
     {
         std::snprintf(crashNoticeBuf, sizeof(crashNoticeBuf),
-                      tx(Txt::FmtRecoveredFromAnUnexpectedExitLast), kGraphicsPresetNames[(int)graphicsPreset]);
+                      tx(Txt::FmtRecoveredFromAnUnexpectedExitLast), modeName(graphicsPreset));
         CLAY_TEXT((Clay_String{false, (int32_t)std::strlen(crashNoticeBuf), crashNoticeBuf}),
                   CLAY_TEXT_CONFIG({.textColor = Pal::textBright, .fontSize = fs(13)}));
     }
@@ -8673,7 +8958,8 @@ void SatelliteSim::buildIntroOverlay(const UIInput &inp, UIRenderer &ui, bool cl
     bool isYearBeat = (introCaptionIndex == kIntroYearIndex);
     bool isTitleBeat = (introCaptionIndex == kIntroTitleIndex);
     const Txt capId = kIntroKeyframes[introCaptionIndex].text;
-    const char *text = capId == kIntroNoCaption ? nullptr : tx(capId);
+    // (on a phone a sheet or a window has the caption's place: it goes on when they are put away)
+    const char *text = capId == kIntroNoCaption || phoneCovered() ? nullptr : tx(capId);
 
     if (text && textA > 0)
     {
@@ -8757,8 +9043,8 @@ void SatelliteSim::buildGraphicsAutoNotice(float dt, const UIInput &inp, UIRende
             w = std::min(maxW, me.boundingBox.width);
     }
     const float x0 = ((float)inp.screenW - w) * 0.5f, x1 = x0 + w;
-    float top = 16.0f;
-    for (const Clay_ElementId id : {CLAY_ID("SelSatChip"), CLAY_ID("FollowHud"), CLAY_ID("FollowAgainBtn"), CLAY_ID("CineHud")})
+    float top = 16.0f + phoneTopInset();
+    for (const Clay_ElementId id : {CLAY_ID("PhChip"), CLAY_ID("SelSatChip"), CLAY_ID("FollowHud"), CLAY_ID("FollowAgainBtn"), CLAY_ID("CineHud")})
     {
         Clay_BoundingBox bb{};
         if (UIRenderer::declaredThisFrame(id, &bb) && bb.y < (float)inp.screenH * 0.3f && bb.x < x1 && bb.x + bb.width > x0)
@@ -8931,15 +9217,15 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                     text(tx(Txt::NoteName), Pal::textDim, 11);
                     std::string nm = cine_.name;
                     if (textField(inp, ui, CLAY_ID("CineNameField"), nm, (float)fs(210), 12,
-                                  "The cinematic's name: Save writes it as <name>.json (a new name saves a copy)"))
+                                  "Cinematic filename (saved as <name>.json; renaming saves a copy)"))
                         cine_.name = nm.empty() ? "untitled" : nm;
-                    if (btn(14, "Save", "Save to user data/cinematics/<name>.json"))
+                    if (btn(14, "Save", "Save to user_data/cinematics/<name>.json"))
                     {
                         std::string err;
                         if (!cineSave("", err))
                             cineStatus_ = err;
                     }
-                    if (btn(13, "New", "Start a new, empty cinematic (save this one first)"))
+                    if (btn(13, "New", "Create a new empty cinematic (save current changes first)"))
                     {
                         cineStop("New");
                         cine_ = Cinematic{};
@@ -8982,7 +9268,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                             cineScrub_ = 0.0f;
                         }
                     }
-                    if (btn(2, "+", "Add a shot after this one, starting at the current view"))
+                    if (btn(2, "+", "Insert a new shot after this one at the current view"))
                     {
                         CineShot ns;
                         ns.name = tx(Txt::ValShot) + std::to_string(cine_.shots.size() + 1);
@@ -9000,10 +9286,10 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                     {
                     text(tx(Txt::NoteShotName), Pal::textDim, 11);
                     std::string sn = cine_.shots[cineShot_].name;
-                    if (textField(inp, ui, CLAY_ID("CineShotNameField"), sn, (float)fs(150), 12, "This shot's name"))
+                    if (textField(inp, ui, CLAY_ID("CineShotNameField"), sn, (float)fs(150), 12, "Shot name"))
                         cine_.shots[cineShot_].name = sn;
                     spacer(0);
-                    if (btn(17, "Duplicate", "Copy this shot (keys, look, follow) after it"))
+                    if (btn(17, "Duplicate", "Duplicate this shot (keyframes, look, follow settings)"))
                     {
                         CineShot cp = cine_.shots[cineShot_];
                         cp.name += " copy";
@@ -9025,8 +9311,8 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                 row(6, [&]()
                     {
                     if (btn(4, S.settings.is_null() ? "Store look" : "Look stored",
-                            S.settings.is_null() ? "Store the current clouds, lighting, constellations and render settings with this shot (applied at its cut)"
-                                                 : "This shot applies its stored look at its cut. Click to forget it",
+                            S.settings.is_null() ? "Save current clouds, lighting, constellations, and render settings to this shot"
+                                                 : "Shot applies saved look settings on cut. Click to clear",
                             !S.settings.is_null()))
                     {
                         S.settings = S.settings.is_null() ? cineLookSettings() : nlohmann::json();
@@ -9038,8 +9324,8 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                     // selected one; the keys are then the camera's offset and view in the satellite's frame.
                     const int cand = followActive ? followSatIndex : selectedSatIndex;
                     if (btn(16, S.followSat >= 0 ? "Following" : "Follow satellite",
-                            S.followSat >= 0 ? "This shot rides with its satellite. Click to make it a ground / free camera shot"
-                                             : "Ride with the satellite being followed (Go to), or the selected one: keys become the camera's offset and view in its frame",
+                            S.followSat >= 0 ? "Shot follows its satellite. Click to switch to a free camera"
+                                             : "Follow the active or selected satellite; keyframes store camera offset and view in its reference frame",
                             S.followSat >= 0, S.followSat >= 0 || cand >= 0))
                     {
                         if (S.followSat >= 0)
@@ -9058,7 +9344,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                                 cineStatus_ = tx(Txt::ValFollowOnTheKeysTakenBefore);
                         }
                     }
-                    if (btn(6, "Sim time from now", "The shot's sim time starts at the current sim time"))
+                    if (btn(6, "Sim time from now", "Set shot start time to current simulation time"))
                     {
                         S.simStartValid = true;
                         S.simStart = (double)simDayJ2000 * 86400.0 + simSecInDay;
@@ -9068,7 +9354,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                     static char followBuf[160];
                     const bool on = followActive && followSatIndex == S.followSat;
                     snprintf(followBuf, sizeof(followBuf), tx(Txt::FmtFollows), satTypes[satOrbits[S.followSat].typeIdx].name.c_str(),
-                             S.followSat, on ? "" : "  -  not following it now: Go to it before taking keys");
+                             S.followSat, on ? "" : "  -  not currently following; activate Go to before adding keyframes");
                     text(followBuf, on ? Pal::textDim : Pal::textWarn, 11);
                 }
                 else if (followActive)
@@ -9221,7 +9507,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                                 CLAY_TEXT(cs, CLAY_TEXT_CONFIG({.textColor = (S.followSat >= 0 && !k.hasOffset) ? Pal::textWarn : Pal::textPrimary,
                                                                 .fontSize = fs(11), .wrapMode = CLAY_TEXT_WRAP_NONE}));
                             }
-                            if (btnH(CLAY_IDI("CineKeyGo", i), "Go", hovCineKey[i][0], "Jump to this key's view", false, !cineActive()))
+                            if (btnH(CLAY_IDI("CineKeyGo", i), "Go", hovCineKey[i][0], "Jump to this keyframe's view", false, !cineActive()))
                             {
                                 const bool one = cinePlayOneShot_;
                                 cinePlayOneShot_ = true;
@@ -9230,7 +9516,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                                 cinePlayOneShot_ = one;
                             }
                             if (btnH(CLAY_IDI("CineKeySet", i), "Set", hovCineKey[i][1],
-                                     mismatch ? why.c_str() : "Replace this key's view with the current one (its time stays)", false, !mismatch && !cineActive()))
+                                     mismatch ? why.c_str() : "Update this keyframe with the current view (keeps timestamp)", false, !mismatch && !cineActive()))
                             {
                                 CineKey n = cineCurrentPose();
                                 n.t = k.t;
@@ -9239,7 +9525,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                                     n.simT = k.simT;
                                 K[i] = n;
                             }
-                            if (btnH(CLAY_IDI("CineKeyDel", i), "x", hovCineKey[i][4], "Delete this key", false, !cineActive()))
+                            if (btnH(CLAY_IDI("CineKeyDel", i), "x", hovCineKey[i][4], "Delete keyframe", false, !cineActive()))
                                 del = i;
                         }
                     }
@@ -9251,7 +9537,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                 row(1, [&]()
                     {
                     const bool mismatch = cineKeyFollowMismatch(why);
-                    if (btn(5, "+ Key at view", mismatch ? why.c_str() : "Add the current view as a key, the gap on the right after the last key",
+                    if (btn(5, "+ Key at view", mismatch ? why.c_str() : "Append current view as a new keyframe after the specified gap",
                             false, !mismatch && !cineActive()))
                     {
                         CineKey n = cineCurrentPose();
@@ -9269,10 +9555,10 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
 
                 cineSimRateUi_ = (float)S.simRate;
                 if (slider(0, "Sim time rate (x)", cineSimRateUi_, 0.0f, 600.0f, 1.0f, "%.0f",
-                           "How fast sim time runs during the shot (keys with their own sim time override it)"))
+                           "Simulation time rate during this shot (overridden by keyframe timestamps)"))
                     S.simRate = cineSimRateUi_;
                 cineEaseUi_ = (float)S.ease;
-                if (slider(5, "Ease in / out", cineEaseUi_, 0.0f, 1.0f, 0.05f, "%.2f", "0 = constant speed, 1 = the shot starts and stops gently"))
+                if (slider(5, "Ease in / out", cineEaseUi_, 0.0f, 1.0f, 0.05f, "%.2f", "Easing factor (0 = constant speed, 1 = smooth ease in/out)"))
                     S.ease = cineEaseUi_;
 
                 // ── Playback ───────────────────────────────────────────────────────────────────────
@@ -9281,9 +9567,9 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                     {
                     if (btn(8, "Play shot", "Play this shot", cineRun_ == CineRun::Play && cinePlayOneShot_))
                         cineStart(CineRun::Play, true);
-                    if (btn(7, "Play all", "Play every shot in order", cineRun_ == CineRun::Play && !cinePlayOneShot_))
+                    if (btn(7, "Play all", "Play all shots in sequence", cineRun_ == CineRun::Play && !cinePlayOneShot_))
                         cineStart(CineRun::Play, false);
-                    if (btn(9, "Stop", "Stop playback or the export", false, cineActive()))
+                    if (btn(9, "Stop", "Stop playback or export", false, cineActive()))
                         cineStop("Stopped");
                     if (btn(10, cineLoop_ ? "Loop on" : "Loop off", "Loop playback", cineLoop_))
                         cineLoop_ = !cineLoop_; });
@@ -9292,9 +9578,9 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                 section(3, "EXPORT  (frames to screenshots/cinematics/)");
                 slider(2, "Frames per second", cineExportFps_, 12.0f, 60.0f, 6.0f, "%.0f");
                 slider(3, "HQ resolution (x window)", photoScaleSetting, 1.0f, 4.0f, 1.0f, "%.0f",
-                       "Each HQ frame is rendered at this multiple of the window size (2 = 4x the pixels)");
+                       "HQ resolution multiplier relative to window size (2 = 4x pixels)");
                 slider(4, "HQ settle frames", photoSettleFrames, 4.0f, 240.0f, 4.0f, "%.0f",
-                       "Frames rendered at each pose before it is saved, so clouds and anti-aliasing converge");
+                       "Accumulation frames rendered per pose for cloud and TAA convergence");
                 slider(6, "Motion blur (subframes)", cineBlurSubs_, 1.0f, 16.0f, 1.0f, "%.0f");
                 {
                     static char estBuf[200];
@@ -9308,19 +9594,19 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                 }
                 row(3, [&]()
                     {
-                    if (btn(11, "Export preview", "Every frame as rendered in motion, at the fps above (fast)",
+                    if (btn(11, "Export preview", "Export real-time preview frames at the selected FPS (fast)",
                             cineRun_ == CineRun::ExportPreview && !cineVideoExport_, !cineActive()))
                     {
                         cineVideoExport_ = false;
                         cineStart(CineRun::ExportPreview, false);
                     }
-                    if (btn(13, "Export video", "The preview as one .mp4 (H.264, no motion blur), at the fps above",
+                    if (btn(13, "Export video", "Export preview as an H.264 .mp4 video (no motion blur)",
                             cineRun_ == CineRun::ExportPreview && cineVideoExport_, !cineActive() && !video_.busy()))
                     {
                         cineVideoExport_ = true;
                         cineStart(CineRun::ExportPreview, false);
                     }
-                    if (btn(12, "Export HQ", "Every frame a settled HQ photo (slow: see the estimate above). The window shows its progress; Esc stops",
+                    if (btn(12, "Export HQ", "Export each frame as a settled HQ render (slow; see estimate above). Press Esc to cancel",
                             cineRun_ == CineRun::ExportHQ, !cineActive()))
                         cineStart(CineRun::ExportHQ, false); });
 
@@ -9345,7 +9631,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                         {
                             text(fileLab[f], current ? Pal::textPrimary : Pal::textDim, 11);
                         }
-                        if (btnH(CLAY_IDI("CineFileLoad", f), "Load", hovCineFile[f][0], "Load this cinematic (unsaved changes to the open one are lost)",
+                        if (btnH(CLAY_IDI("CineFileLoad", f), "Load", hovCineFile[f][0], "Load cinematic (discards unsaved changes)",
                                  false, !cineActive()))
                         {
                             std::string err;
@@ -9354,7 +9640,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                         }
                         const bool armed = cineDeleteArmed_ == cineFiles_[f];
                         if (btnH(CLAY_IDI("CineFileDel", f), armed ? "Confirm" : "Delete", hovCineFile[f][1],
-                                 armed ? "Click again to delete the file" : "Delete this file (asks once more)", armed, !cineActive()))
+                                 armed ? "Click again to delete file" : "Delete file (requires confirmation)", armed, !cineActive()))
                         {
                             if (!armed)
                                 cineDeleteArmed_ = cineFiles_[f];
@@ -9386,7 +9672,7 @@ void SatelliteSim::buildCinematicWindow(const UIInput &inp, UIRenderer &ui)
                 }
                 row(4, [&]()
                     {
-                    if (btn(15, "Refresh list", "List the saved cinematics again"))
+                    if (btn(15, "Refresh list", "Refresh saved cinematics list"))
                         cineRefreshFiles(); });
             }
             ui.scrollbar(CLAY_ID("CineBody"));
@@ -9489,13 +9775,13 @@ void SatelliteSim::buildScreenshotToast(float dt, const UIInput &inp, UIRenderer
 
     Clay_String msgStr{false, (int32_t)strlen(screenshotToastText), screenshotToastText};
     CLAY(CLAY_ID("ScreenshotToast"), {.layout = {
-                                          .sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
+                                          .sizing = {CLAY_SIZING_FIT(0, phone::active() ? inp.screenW - 24.0f : 100000.0f), CLAY_SIZING_FIT(0)},
                                           .padding = {14, 14, 8, 8},
                                           .childAlignment = {.x = CLAY_ALIGN_X_CENTER}},
                                       .backgroundColor = screenshotToastWarn ? Pal::toastWarn : Pal::toastOk,
                                       .cornerRadius = CLAY_CORNER_RADIUS(6),
                                       // Above the bottom HUD panels (a long message at bottom centre ran into the right one).
-                                      .floating = {.offset = {0, -64}, .zIndex = 25, .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_BOTTOM, .parent = CLAY_ATTACH_POINT_CENTER_BOTTOM}, .attachTo = CLAY_ATTACH_TO_ROOT}})
+                                      .floating = {.offset = {0, phone::active() ? -phoneToastUp() : -64.0f}, .zIndex = 25, .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_BOTTOM, .parent = CLAY_ATTACH_POINT_CENTER_BOTTOM}, .attachTo = CLAY_ATTACH_TO_ROOT}})
     {
         CLAY_TEXT(msgStr, CLAY_TEXT_CONFIG({.textColor = Pal::textBright, .fontSize = fs(13)}));
     }
@@ -9785,7 +10071,9 @@ GraphicsPreset SatelliteSim::seedGraphicsPresetFromDevice(VulkanContext &ctx) co
 {
     std::string why;
     const GraphicsPreset p = recommendedPresetForDevice(ctx.physicalDevice, &why);
-    Log::line(std::string("graphics: recommended preset ") + kGraphicsPresetNames[(int)p] + ": " + why);
+    static std::string said; // the interface asks on every frame
+    if (said != why)
+        Log::line(std::string("graphics: recommended preset ") + kGraphicsPresetNames[(int)p] + ": " + (said = why));
     return p;
 }
 
@@ -9811,6 +10099,11 @@ GraphicsPreset SatelliteSim::seedGraphicsPresetFromDevice(VulkanContext &ctx) co
 // Ultra deliberately keeps a much higher start (900000) — that is the "no fade until far" end.
 void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
 {
+#ifdef __EMSCRIPTEN__
+    if (!webHold.applying) webHold.active = false; // the person's own choice while a lighter mode stands in: it wins
+#endif
+    if (!kHasLite && p == GraphicsPreset::Lite)
+        p = GraphicsPreset::Low;
     if (p == GraphicsPreset::Custom)
     {
         graphicsPreset = p;
@@ -9824,8 +10117,7 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
     // documented math-safe fallback, same as the ones above.
     static constexpr uint32_t kBitSceneDepth = 1024u, kBitBeamRayLoop = 8192u,
                               kBitCirrusMarch = 16384u, kBitCloudMarch = 32768u,
-                              kBitSkyGlowLoop = 65536u, kBitMinimalSky = 262144u,
-                              kBitLiteSky = 524288u; // sat_sky.frag -DSKY_LITE variant (Planetarium)
+                              kBitSkyGlowLoop = 65536u, kBitMinimalSky = 262144u;
 
     struct PresetValues
     {
@@ -9864,36 +10156,16 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
                  kBitCirrusMarch | kBitCloudMarch | kBitSkyGlowLoop | kBitMinimalSky,
              1.0f, 0.0f, 160.0f, 3.0f, 0.025f, 6.0f, 20.0f, 2.0f, 3.0f, 5.0f, 3.0f, 50000.0f, 100000.0f, 5000.0f, 10000.0f};
         break;
+    case GraphicsPreset::Lite: // (its own sky, clouds and plumes: setLite below)
     case GraphicsPreset::Planetarium:
-        // v1.0 experience: flat textured Earth (cloudCoverage 0 — no cloud layer at all), terrain
-        // relief and ocean reflection off (the sea-level sphere / flat ocean fallbacks already
-        // exist and are exactly what "terrain off" looks like), every nightglow phenomenon off.
-        // Ocean sea/detail octaves still run full quality (3/5) even though reflection itself is
-        // knocked out — those two octave counts drive the height-trace/wave-normal geometry the
-        // flat-ocean fallback still uses, and are cheap enough to never scale down (user directive
-        // 2026-08-04: "never compromise on ocean quality"); reflSamples is the one ocean slider
-        // still turned down here since kBitOceanRefl makes it a true no-op at this tier.
-        // kBitLiteSky (SKY_OPTIMIZATION_PLAN.md Phase 1): sat_sky.frag compiled with -DSKY_LITE —
-        // Milky Way / 64-bin sky-glow loop / cirrus+high cloud layers / the 3x3 cloud rgb blur /
-        // aurora surface glow / per-atmosphere-step city-upwelling + airglow #ifdef'd out, for weak
-        // GPUs (2015 AMD via MoltenVK) where the full shader collapses fragment occupancy (measured
-        // 2 -> 22 FPS on the 2015 target). The full shader stays the default for Medium+ and any GPU
-        // that can run it. Phase 2: atmosphere march viewSamplesMin/Max 6/48 -> 4/10, and the two
-        // volumetric-cloud compute kernels knocked out (kBitCloudMarch/kBitCirrusMarch — coverage
-        // is 0 at this tier so they march nothing but still cost a dispatch + the sample below).
-        // 2026-11-22 (issue_20261121_160405, the user: "due to the sky step min budget, there are some appreciable
-        // banding near the zenith at twilight. We can raise that up a tad"): viewSamplesMin 4 -> 5, the max stays 10.
-        // The step count is a whole number that follows the ray's length (4 looking up, +1 every ~25 km of path), and
-        // each change of it was a ring round the zenith: with SKY_LITE's step integral (sat_sky.frag atmStepAttn, the
-        // same day) the largest ring at twilight is under half of what it was at 5, not yet at 4
-        // (render-pipeline.md "Planetarium's twilight"). Rays below ~30 deg of elevation are at the max either way.
-        // 2026-11-27 (v1.2.1, the 2015 MacBook's R9 M370X over MoltenVK): viewSamplesMax 10 -> 6. The march is over half
-        // of this tier's frame there (knockout: 60.4 -> 28.2 ms), and the low sky's 10 steps the most of it: 60.6 ->
-        // 51.8 ms at night (16.5 -> 19.3 FPS), 3 reps interleaved in one app. The look moves under 4 levels near the
-        // zenith at sunset and ~1 level mean looking west (render-pipeline.md "Planetarium on the 2015 MacBook").
-        v = {kBitTerrain | kBitOceanRefl | kBitAirglowRed | kBitAurora | kBitBeams | kBitCloudShadow |
-                 kBitBeamBlock | kBitFog | kBitLiteSky | kBitCloudMarch | kBitCirrusMarch,
-             1.0f, 0.0f, 160.0f, 3.0f, 0.025f, 5.0f, 6.0f, 2.0f, 3.0f, 5.0f, 3.0f, 50000.0f, 100000.0f, 5000.0f, 10000.0f};
+        // Low without the clouds (2026-12-23, the user: "it may just be worth it to have the streamed terrain in
+        // Planetarium, where the jump to low just adds the clouds. Potato can stay potato"). Low's row, with both cloud
+        // marches, their shadow and what they block of the beams knocked out and no coverage. That pair of bits
+        // (cloudlessOn) also leaves out the launch plumes and the wildfire smoke: the user, 2026-11-22: "I don't think
+        // plumes in planetarium mode are necessary" (they are also ~4 ms of a frame's CPU). Measured against the flat
+        // Earth of before (SKY_LITE): render-pipeline.md "Planetarium is Low without the clouds".
+        v = {kBitCloudMarch | kBitCirrusMarch | kBitCloudShadow | kBitBeamBlock,
+             0.5f, 0.0f, 180.0f, 4.0f, 0.024f, 6.0f, 96.0f, 2.0f, 3.0f, 5.0f, 6.0f, 50000.0f, 400000.0f, 80000.0f, 160000.0f};
         break;
     case GraphicsPreset::Low:
         // Terrain stays on (a bare sea-level sphere with no relief reads as more "wrong" than
@@ -9946,6 +10218,15 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
         return;
     }
 
+    // A phone's screen has ~2.3 pixels to one of a monitor's as the eye sees them: 40% of them each way is a monitor's
+    // full resolution, so that is where the lighter tiers stand with the automatic scale off (on, it starts at the lowest: updatePhoneResolution).
+    // Potato stays at 100%: a scaled background is drawn by the full sky shader (createSkyLowResResources), many times the
+    // cost of Potato's own at full size.
+    if (phone::active() && p != GraphicsPreset::Potato)
+        v.renderScale = dynResEnabled ? 0.25f : p == GraphicsPreset::High || p == GraphicsPreset::Ultra ? 0.5f : 0.4f;
+    phoneRes_ = {};
+    setLite(p == GraphicsPreset::Lite);
+
     debugDisableMask = v.mask;
     renderScale = v.renderScale;
     cloudCoverage = v.cloudCoverage;
@@ -9983,7 +10264,7 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
     // ensureCv2CdcBuf) and 0.9-1.8 ms/frame cell-check/bake overhead on half-res sparse clouds.
     // terrainRaster: 4 = un-lifted true surface (Low), 5 = 2-tap refined true surface (Medium/High), 1 = conservative seed (Ultra).
     {
-        const bool isLow = (p == GraphicsPreset::Low);
+        const bool isLow = (p == GraphicsPreset::Low || p == GraphicsPreset::Planetarium || p == GraphicsPreset::Lite);
         const bool isMedOrHigh = (p == GraphicsPreset::Medium || p == GraphicsPreset::High);
         cv2DeepLightT = isLow ? 0.30f : 0.10f;
         cv2OpacityStopT = isLow ? 0.06f : 0.0f;
@@ -9991,14 +10272,14 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
         cv2GodrayFroxels = isLow ? 0.0f : 1.0f;
         cv2CdcSkip = isLow ? 0.0f : 2.0f;
         terrainRaster = isLow ? 4.0f : isMedOrHigh ? 5.0f : 1.0f;
+        waterLandRefl = isLow ? 0.0f : 1.0f; // the land mirrored in water (~0.5 ms on an RTX 3070 Ti at full size)
     }
     // Procedural terrain detail (terrain_detail.glsl). Measured with the harness on an RTX 3070 Ti:
     // +3 ms at Medium in the Anchorage worst case (10.0 vs 6.9 ms), +5-8 ms at High on the ground in
-    // mountains, ~+1 ms from aircraft altitude. Off on the integrated-GPU tiers — and on Planetarium /
-    // Potato the sky shader could not draw it anyway, while scene_depth.comp would still march it.
+    // mountains, ~+1 ms from aircraft altitude. Off on Potato: its sky shader could not draw it anyway, while
+    // scene_depth.comp would still march it.
     {
-        const bool detail = p == GraphicsPreset::Low || p == GraphicsPreset::Medium || p == GraphicsPreset::High ||
-                            p == GraphicsPreset::Ultra;
+        const bool detail = p != GraphicsPreset::Potato;
         terrainDetailStrength = detail ? 1.0f : 0.0f;
         terrainShadowStrength = detail ? 1.0f : 0.0f;
         terrainMaterialStrength = detail ? 1.0f : 0.0f;
@@ -10107,11 +10388,13 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         zoomApertureMaxMm = p.value("zoom_aperture_max_mm", zoomApertureMaxMm);
         pointSigmaPx = p.value("point_sigma_px", pointSigmaPx);
         pointSigmaMaxPx = p.value("point_sigma_max_px", pointSigmaMaxPx);
+        pointScreenScale = p.value("point_screen_scale", pointScreenScale);
         sunlitBgVisibility = p.value("sunlit_bg_visibility", sunlitBgVisibility);
         flareGlowGain = p.value("flare_glow_gain", flareGlowGain);
         flareStreakGain = p.value("flare_streak_gain", flareStreakGain);
         glareGain = p.value("glare_gain", glareGain);
         glareSizePx = p.value("glare_size_px", glareSizePx);
+        glareTight = p.value("glare_tight", glareTight);
         glareThreshold = p.value("glare_threshold", glareThreshold);
         glareFalloff = p.value("glare_falloff", glareFalloff);
         glareSpikes = p.value("glare_spikes", glareSpikes);
@@ -10119,6 +10402,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         meshGlareGain = settingClamp(p.value("model_glare", meshGlareGain), 0.0f, 4.0f);
         glareNearRangeKm = p.value("glare_near_range_km", glareNearRangeKm);
         glareClusterMerge = p.value("glare_cluster_merge", glareClusterMerge);
+        glareCrowdShrink = p.value("glare_crowd_shrink", glareCrowdShrink);
         satResolvedStrength = p.value("sat_resolved", satResolvedStrength);
         satAdaptationStrength = p.value("sat_adaptation", satAdaptationStrength);
         formationMergeStrength = p.value("formation_merge", formationMergeStrength);
@@ -10153,6 +10437,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         starmindArrayTiltSsoDeg = p.value("starmind_array_tilt_sso_deg", starmindArrayTiltSsoDeg);
         starmindArrayTilt30Deg = p.value("starmind_array_tilt_30_deg", starmindArrayTilt30Deg);
         constMitigation = p.value("brightness_mitigation", constMitigation); // applied by recordCompute
+        reflectMatteBooms = p.value("reflect_matte_booms", reflectMatteBooms); // applied by recordCompute
         if (p.contains("sat_part_occlusion"))
         {
             const auto &v = p["sat_part_occlusion"];
@@ -10178,6 +10463,18 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         meshShadowMaps = p.value("mesh_shadow_maps", meshShadowMaps);
     }
 
+    if (phoneSet() && j.contains("phone"))
+    {
+        auto &p = j["phone"];
+        phoneProtoPlumes = p.value("proto_plumes", phoneProtoPlumes);
+        phoneProtoClouds = p.value("proto_clouds", phoneProtoClouds);
+        phoneProtoWeather = p.value("proto_weather", phoneProtoWeather);
+        phoneCloudsMotion = p.value("clouds_motion", phoneCloudsMotion);
+        phoneCloudsFarKm = p.value("clouds_far_km", phoneCloudsFarKm);
+        phonePlumeCap = p.value("plume_cap", phonePlumeCap);
+        phoneProtoBeams = p.value("proto_beams", phoneProtoBeams);
+        phoneSeaWaves = p.value("sea_waves", phoneSeaWaves);
+    }
     if (j.contains("display"))
     {
         auto &d = j["display"];
@@ -10191,13 +10488,19 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
             orbitRenderScale = settingClamp(d.value("orbit_render_scale", orbitRenderScale), 0.5f, 1.0f);
             dynResEnabled = d.value("dynamic_resolution", dynResEnabled);
             dynResTargetFps = settingClamp(d.value("dynamic_target_fps", dynResTargetFps), 20.0f, 240.0f);
-            dynResMinScale = settingClamp(d.value("dynamic_min_scale", dynResMinScale), 0.5f, 1.0f);
+            dynResMinScale = settingClamp(d.value("dynamic_min_scale", dynResMinScale), phone::active() ? 0.25f : 0.5f, 1.0f);
             skyTaaEnabled = d.value("sky_taa", skyTaaEnabled);
             skyTaaWeightStill = settingClamp(d.value("sky_taa_weight", skyTaaWeightStill), 0.02f, 1.0f);
             skyTaaWeightMoving = settingClamp(d.value("sky_taa_weight_moving", skyTaaWeightMoving), 0.02f, 1.0f);
             skyTaaParallaxFloorM = settingClamp(d.value("sky_taa_parallax_floor_m", skyTaaParallaxFloorM), 0.0f, 100000.0f);
             skyTaaDebug = std::clamp(d.value("sky_taa_debug", skyTaaDebug), 0, 5);
             skyTaaEyeFromGpuGround = d.value("sky_taa_gpu_eye", skyTaaEyeFromGpuGround);
+            skyGrain = d.value("sky_grain", skyGrain);
+            satNearList = d.value("sat_near_list", satNearList);
+            skyCloudless = d.value("sky_cloudless", skyCloudless);
+            if (const bool lite = kHasLite && d.value("lite", liteMode); lite != liteMode)
+                setLite(lite);
+            satRestLow = d.value("sat_rest", satRestLow);
             int fpsCapVal = d.value("fps_cap_mode", (int)fpsCapMode);
             fpsCapMode = (fpsCapVal >= 0 && fpsCapVal <= 4) ? (FpsCapMode)fpsCapVal : FpsCapMode::VSync;
             // UC1: default to Custom (NOT a device-seeded preset) when the key is simply absent —
@@ -10206,9 +10509,11 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
             // above; this is a different case (file exists, schema matches, preset just never
             // existed as a concept yet).
             int presetVal = d.value("graphics_preset", (int)GraphicsPreset::Custom);
-            graphicsPreset = (presetVal >= 0 && presetVal <= (int)GraphicsPreset::Potato)
+            graphicsPreset = (presetVal >= 0 && presetVal <= (int)GraphicsPreset::Lite)
                                  ? (GraphicsPreset)presetVal
                                  : GraphicsPreset::Custom;
+            if (!kHasLite && graphicsPreset == GraphicsPreset::Lite)
+                graphicsPreset = GraphicsPreset::Planetarium; // (a file from a machine that has Lite: the values are Planetarium's)
             showAdvancedSettings = d.value("show_advanced_settings", showAdvancedSettings);
             devUnboundedValues = d.value("dev_unbounded_values", devUnboundedValues);
             debugDisableMask = (uint32_t)d.value("debug_disable_mask", (int64_t)debugDisableMask);
@@ -10317,6 +10622,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
             camSync();
         camSetLook(camFacing(), c.value("el_deg", camera.elDeg));
         camera.fovYDeg = c.value("fov_y_deg", camera.fovYDeg);
+        phoneAspect_ = 0.0f; // (the shorter side's angle: updatePhoneFov turns it for the screen)
         moveSpeedPerHeight = c.value("move_speed_per_height", moveSpeedPerHeight);
         camLevelEnabled = c.value("auto_level", camLevelEnabled);
         camLevelAltKm = settingClamp(c.value("auto_level_km", camLevelAltKm), 10.0f, 2000.0f);
@@ -10479,7 +10785,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         const auto &kj = j["kessler"];
         const bool e0 = kesslerEnabled;
         const float r0 = kesslerRateMult, a0 = kesslerAvoidance, h0 = kesslerHorizonYears;
-        kesslerEnabled = kj.value("enabled", kesslerEnabled);
+        kesslerEnabled = !phone::active() && kj.value("enabled", kesslerEnabled);
         kesslerRateMult = settingClamp(kj.value("rate_multiplier", kesslerRateMult), 0.0f, 1000.0f);
         kesslerAvoidance = settingClamp(kj.value("avoidance", kesslerAvoidance), 0.0f, 1.0f);
         kesslerHorizonYears = settingClamp(kj.value("horizon_years", kesslerHorizonYears), 1.0f, 200.0f);
@@ -10551,6 +10857,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cometTailGain = settingClamp(cj.value("tail_gain", cometTailGain), 0.0f, 100.0f);
         cometTailGainDisplay = settingClamp(cj.value("display_gain", cometTailGainDisplay), 0.0f, 100.0f);
         cometParticlesSync = cj.value("particles_sync", cometParticlesSync);
+        cometTailCull = cj.value("tail_cull", cometTailCull);
         cometTailDetail = settingClamp(cj.value("tail_detail", cometTailDetail), 0.0f, 4.0f);
         cometTailDebug = cj.value("tail_debug", cometTailDebug);
         cometFieldFloorPx = settingClamp(cj.value("field_floor_px", cometFieldFloorPx), 0.0f, 2.0f);
@@ -10753,6 +11060,9 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2SkyApBandDeg = settingClamp(c.value("sky_ap_band_deg", cv2SkyApBandDeg), 0.0f, 10.0f);
         cv2SkyApBandSteps = settingClamp(c.value("sky_ap_band_steps", cv2SkyApBandSteps), 1.0f, 16.0f);
         cv2SkyApLimb = settingClamp(c.value("sky_ap_limb", cv2SkyApLimb), 0.0f, 1.0f);
+        cv2MarchStages = settingClamp(c.value("march_stages", cv2MarchStages), 0.0f, 1.0f);
+        cv2PassOverlap = settingClamp(c.value("pass_overlap", cv2PassOverlap), 0.0f, 1.0f);
+        cv2MarchMb = settingClamp(c.value("march_mb", cv2MarchMb), 0.0f, 1024.0f);
         cv2SmoothTiles = settingClamp(c.value("smooth_tiles", cv2SmoothTiles), 0.0f, 1.0f);
         cv2SmoothTileThresh = settingClamp(c.value("smooth_tile_threshold", cv2SmoothTileThresh), 0.5f, 32.0f);
         cv2TerrainGodrays = settingClamp(c.value("terrain_godrays", cv2TerrainGodrays), 0.0f, 1.0f);
@@ -10774,6 +11084,11 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2CdcMotionLowEpoch = c.value("cdc_motion_low_epoch", cv2CdcMotionLowEpoch);
         cv2CdcMotionLowMaxM = c.value("cdc_motion_low_max_m", cv2CdcMotionLowMaxM);
         cv2StormUnified = c.value("storm_unified", cv2StormUnified);
+        stormModel = std::round(settingClamp(c.value("storm_model", stormModel), 0.0f, 3.0f));
+        stormTurretPace = settingClamp(c.value("storm_turret_pace", stormTurretPace), 0.1f, 5.0f);
+        stormTurretSize = settingClamp(c.value("storm_turret_size", stormTurretSize), 0.5f, 2.0f);
+        stormMapRegions = settingClamp(c.value("storm_map_regions", stormMapRegions), 0.0f, 2.0f);
+        stormMapRows = settingClamp(c.value("storm_map_rows", stormMapRows), 0.0f, 64.0f);
         cv2StormUnifiedScaleM = settingClamp(c.value("storm_unified_scale_m", cv2StormUnifiedScaleM), 200.0f, 50000.0f);
         cv2StormUnifiedRampM = settingClamp(c.value("storm_unified_ramp_m", cv2StormUnifiedRampM), 20.0f, 5000.0f);
         cv2StormUnifiedLobes = settingClamp(c.value("storm_unified_lobes", cv2StormUnifiedLobes), 0.0f, 4.0f);
@@ -10790,6 +11105,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2BeamVolOn = c.value("beam_volume", cv2BeamVolOn);
         cv2SunVolumeMaxStepS = settingClamp(c.value("sun_volume_max_step_s", cv2SunVolumeMaxStepS), 0.01f, 1e6f);
         cv2SunVolumeTimelapse = c.value("sun_volume_timelapse", cv2SunVolumeTimelapse);
+        cv2GridSnap = c.value("grid_snap", cv2GridSnap);
         cv2ReprojWindVertical = settingClamp(c.value("reproj_wind_vertical", cv2ReprojWindVertical), 0.0f, 1.0f);
         cv2CdcLight = c.value("cdc_light", cv2CdcLight);
         cv2CdcLightLevels = c.value("cdc_light_levels", cv2CdcLightLevels);
@@ -10827,6 +11143,10 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2CuFineLobes = c.value("storm_cumulus_fine_lobes", cv2CuFineLobes);
         cv2CbFineLobes = c.value("cb_fine_lobes", cv2CbFineLobes);
         cv2CuWisps = c.value("cumulus_wisps", cv2CuWisps);
+        cv2CuShreds = c.value("cumulus_shreds", cv2CuShreds);
+        cv2NatBases = c.value("natural_bases", cv2NatBases);
+        cv2CuCluster = c.value("cumulus_clustering", cv2CuCluster);
+        cv2AsVeil = c.value("altostratus_veil", cv2AsVeil);
         cv2CuTurrets = c.value("cumulus_turrets", cv2CuTurrets);
         cv2CuTurretStretch = c.value("cumulus_turret_stretch", cv2CuTurretStretch);
         cv2CuTurretLean = c.value("cumulus_turret_lean", cv2CuTurretLean);
@@ -10878,6 +11198,13 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         cv2SkyLightGain    = settingClamp(c.value("sky_light_gain", cv2SkyLightGain), 0.0f, 4.0f);
         cv2SkyGroundAlbedo = settingClamp(c.value("sky_ground_albedo", cv2SkyGroundAlbedo), 0.0f, 1.0f);
         cv2SkyLightHue     = settingClamp(c.value("sky_light_hue", cv2SkyLightHue), 0.0f, 1.0f);
+        cv2StormFlankFolds = settingClamp(c.value("storm_flank_folds", cv2StormFlankFolds), 0.0f, 1.0f);
+        cv2StormIce = settingClamp(c.value("storm_ice", cv2StormIce), 0.0f, 1.0f);
+        cv2SkyLightThrough = settingClamp(c.value("sky_light_through", cv2SkyLightThrough), 0.0f, 1.0f);
+        cv2SunFarShadow = settingClamp(c.value("low_sun_shadow", cv2SunFarShadow), 0.0f, 1.0f);
+        cv2LowSunHaze = settingClamp(c.value("low_sun_haze", cv2LowSunHaze), 0.0f, 1.0f);
+        cv2LowSunIce = settingClamp(c.value("low_sun_ice", cv2LowSunIce), 0.0f, 1.0f);
+        cv2SkyLightDepth = settingClamp(c.value("sky_light_depth", cv2SkyLightDepth), 0.0f, 1.0f);
         cv2MsSideEscape    = settingClamp(c.value("ms_side_escape", cv2MsSideEscape), 0.0f, 0.4f);
         cv2SkyMs           = settingClamp(c.value("sky_multiple_scattering", cv2SkyMs), 0.0f, 1.0f);
         cv2GroundOvercast  = settingClamp(c.value("ground_overcast", cv2GroundOvercast), 0.0f, 1.0f);
@@ -10991,6 +11318,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
             carry("snow_wind", 1.2f, "snow_drift", cv2SnowWind, 0.0f, 4.0f);
         }
         cv2ExposureEV = c.value("exposure_ev", cv2ExposureEV);
+        cv2HighlightProtect = settingClamp(c.value("highlight_protect", cv2HighlightProtect), 0.0f, 1.0f);
         cv2HighlightRolloff = c.value("highlight_rolloff", cv2HighlightRolloff);
         cv2Tonemap      = settingClamp(c.value("tonemap", cv2Tonemap), 0.0f, 1.0f);
         cv2ToneSat      = settingClamp(c.value("tonemap_saturation", cv2ToneSat), 0.0f, 2.0f);
@@ -11070,6 +11398,17 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         terrainShadowStrength = c.value("terrain_shadow_strength", terrainShadowStrength);
         terrainShadowHalfRes = settingClamp(c.value("terrain_shadow_half_res", terrainShadowHalfRes), 0.0f, 1.0f);
         terrainClipmap = settingClamp(c.value("terrain_clipmap", terrainClipmap), 0.0f, 1.0f);
+        terrainStream = settingClamp(c.value("terrain_stream", terrainStream), 0.0f, 1.0f);
+        shoreMask = settingClamp(c.value("shore_mask", shoreMask), 0.0f, 1.0f);
+        groundImagery = settingClamp(c.value("ground_imagery", groundImagery), 0.0f, 1.0f);
+        groundStreets = settingClamp(c.value("ground_streets", groundStreets), 0.0f, 1.0f);
+        // (numbers from before there was a switch: 0 = off, all else on)
+        const auto flag = [&](const char *k, bool v) { const auto it = c.find(k); return it == c.end() ? v : it->is_boolean() ? it->get<bool>() : it->is_number() ? it->get<double>() != 0.0 : v; };
+        cityRoadLamps = flag("city_road_lamps", cityRoadLamps);
+        cityLightDetail = flag("city_light_detail", cityLightDetail);
+        cityLampColour = settingClamp(c.value("city_lamp_colour", cityLampColour), 0.0f, 1.0f);
+        roadCars = flag("city_cars", roadCars);
+        roadCarGain = settingClamp(c.value("city_cars_gain", roadCarGain), 0.0f, 10.0f);
         terrainRaster = settingClamp(c.value("terrain_raster", terrainRaster), 0.0f, 5.0f);
         terrainRasterLift = settingClamp(c.value("terrain_raster_lift", terrainRasterLift), 0.0f, 1.0f);
         terrainRasterSamples = settingClamp(c.value("terrain_raster_samples", terrainRasterSamples), 1.0f, 5.0f);
@@ -11101,6 +11440,9 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         // airglow/zodiacal/ocean-MW block below.
         oceanGlintGain = c.value("ocean_glint_gain", oceanGlintGain);
         oceanSunGlitter = settingClamp(c.value("ocean_sun_glitter", oceanSunGlitter), 0.0f, 20.0f);
+        oceanSeaGlitter = settingClamp(c.value("ocean_sea_glitter", oceanSeaGlitter), 0.0f, 4.0f);
+        oceanSunLostWaves = settingClamp(c.value("ocean_sun_lost_waves", oceanSunLostWaves), 0.0f, 1.0f);
+        oceanLampsStand = settingClamp(c.value("ocean_lamps_stand", oceanLampsStand), 0.0f, 1.0f);
         oceanSeaStateGain = c.value("ocean_sea_state", oceanSeaStateGain);
         auroraSheetGain = c.value("aurora_sheets", auroraSheetGain);
         orbitGrade = c.value("orbit_grade", orbitGrade);
@@ -11118,6 +11460,8 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         auroraArcSystems = settingClamp(c.value("aurora_arc_systems", auroraArcSystems), 0.0f, 1.0f); // old files: 2
         auroraStormRedGain = c.value("aurora_storm_red", auroraStormRedGain);
         oceanWhitecapGain = c.value("ocean_whitecaps", oceanWhitecapGain);
+        waterPointsOn = c.value("ocean_point_reflections", waterPointsOn);
+        waterLandRefl = settingClamp(c.value("ocean_land_reflection", waterLandRefl), 0.0f, 1.0f);
         oceanWaveRangeKm = settingClamp(c.value("ocean_wave_range_km", oceanWaveRangeKm), 5.0f, 200.0f);
         oceanWaveSharpness = settingClamp(c.value("ocean_wave_sharpness", oceanWaveSharpness), 0.1f, 1.0f);
         oceanMotionFilter = settingClamp(c.value("ocean_motion_filter", oceanMotionFilter), 0.0f, 1.0f);
@@ -11130,7 +11474,12 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         oceanGlintMinFlux = c.value("ocean_glint_min_flux", oceanGlintMinFlux);
         cloudCirrusWindDeg = c.value("cirrus_wind_deg", cloudCirrusWindDeg);
         cloudCirrusStretch = c.value("cirrus_stretch", cloudCirrusStretch);
-        airglowGain = c.value("airglow_gain", airglowGain);
+        {
+            const float was = airglowGain;
+            airglowGain = c.value("airglow_gain", airglowGain);
+            if (std::abs(airglowGain - 0.77f) < 1e-4f) // the default until 2026-12-22, saved without ever being chosen
+                airglowGain = was;
+        }
         airglowGreenGain = c.value("airglow_green_gain", airglowGreenGain);
         airglowRedGain = c.value("airglow_red_gain", airglowRedGain);
         airglowSodiumGain = c.value("airglow_sodium_gain", airglowSodiumGain);
@@ -11185,6 +11534,11 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
             c.value("cloud_flat_twilight_ambient_gain", flatTwilightAmbientGain);
         atmosRayleighGain = c.value("atmos_rayleigh_gain", atmosRayleighGain);
         atmosMieGain = c.value("atmos_mie_gain", atmosMieGain);
+        sunsetColour = settingClamp(c.value("sunset_colour", sunsetColour), 0.0f, 1.0f);
+        cirrusSelfShadow = settingClamp(c.value("cirrus_self_shadow", cirrusSelfShadow), 0.0f, 1.0f);
+        hazeByPlace = settingClamp(c.value("haze_by_place", hazeByPlace), 0.0f, 1.0f);
+        hazeByPlaceDay = settingClamp(c.value("haze_by_place_day", hazeByPlaceDay), 0.0f, 1.0f);
+        hazeFixedAod = settingClamp(c.value("haze_fixed_aod", hazeFixedAod), -1.0f, 5.0f);
         atmosTermStrength = c.value("atmos_term_strength", atmosTermStrength);
         atmosTermWidth = c.value("atmos_term_width", atmosTermWidth);
     }
@@ -11230,8 +11584,34 @@ void SatelliteSim::saveSettings()
     }
 }
 
+#ifdef __EMSCRIPTEN__
+void SatelliteSim::webAutosave()
+{
+    static double next = 0.0;
+    static size_t saved = 0;
+    const double now = glfwGetTime();
+    if (now < next || cineActive() || webHold.active) return;
+    next = now + 4.0;
+    // The crash sentinel (init): a tab is closed or reloaded without a word to the app, so every return would look like a
+    // crash and step the graphics down. Ten seconds of frames count as a session that works (page/boot.js removes it on
+    // `pagehide` before that).
+    static const double first = now;
+    static bool cleared = false;
+    if (!cleared && now - first > 10.0)
+    {
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::path(userDataDir_) / "session.lock", ec);
+        cleared = true;
+    }
+    const size_t h = std::hash<std::string>{}(buildSettingsJson().dump());
+    if (h == saved) return;
+    saved = h;
+    saveSettings();
+}
+#endif
+
 // Everything saveSettings persists, as one object. Also the harness's `get` (docs/HARNESS.md).
-nlohmann::json SatelliteSim::buildSettingsJson()
+SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
 {
     nlohmann::json j;
 
@@ -11239,7 +11619,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
     j["app_version"] = APP_VERSION;
     j["git_commit"] = APP_GIT_COMMIT;
 
-    j["photometry"] = {
+    j["photometry"] = SAT_OWN_JSON { return {
         {"brightness_scale", brightnessScale},
         {"day_suppression", daySuppression},
         {"mirror_boost", mirrorBoost},
@@ -11254,11 +11634,13 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"zoom_aperture_max_mm", zoomApertureMaxMm},
         {"point_sigma_px", pointSigmaPx},
         {"point_sigma_max_px", pointSigmaMaxPx},
+        {"point_screen_scale", pointScreenScale},
         {"sunlit_bg_visibility", sunlitBgVisibility},
         {"flare_glow_gain", flareGlowGain},
         {"flare_streak_gain", flareStreakGain},
         {"glare_gain", glareGain},
         {"glare_size_px", glareSizePx},
+        {"glare_tight", glareTight},
         {"glare_threshold", glareThreshold},
         {"glare_falloff", glareFalloff},
         {"glare_spikes", glareSpikes},
@@ -11266,6 +11648,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"model_glare", meshGlareGain},
         {"glare_near_range_km", glareNearRangeKm},
         {"glare_cluster_merge", glareClusterMerge},
+        {"glare_crowd_shrink", glareCrowdShrink},
         {"sat_resolved", satResolvedStrength},
         {"sat_adaptation", satAdaptationStrength},
         {"formation_merge", formationMergeStrength},
@@ -11298,12 +11681,15 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"starmind_array_tilt_sso_deg", starmindArrayTiltSsoDeg},
         {"starmind_array_tilt_30_deg", starmindArrayTilt30Deg},
         {"brightness_mitigation", constMitigation},
+        {"reflect_matte_booms", reflectMatteBooms},
         {"sat_part_occlusion", satPartOcclusion},
         {"full_renderer_reflections", envReflections},
         {"sharp_mirror_reflections", sharpReflections},
-        {"mesh_shadow_maps", meshShadowMaps}};
+        {"mesh_shadow_maps", meshShadowMaps}}; }();
 
-    j["display"] = {
+    if (phoneSet())
+        j["phone"] = {{"proto_plumes", phoneProtoPlumes}, {"proto_clouds", phoneProtoClouds}, {"clouds_motion", phoneCloudsMotion}, {"clouds_far_km", phoneCloudsFarKm}, {"plume_cap", phonePlumeCap}, {"proto_beams", phoneProtoBeams}, {"proto_weather", phoneProtoWeather}, {"sea_waves", phoneSeaWaves}};
+    j["display"] = SAT_OWN_JSON { return {
         {"ui_scale", uiScaleUser},
         {"ui_auto_scale", uiScaleAuto},
         {"render_scale", renderScale},
@@ -11319,6 +11705,11 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"sky_taa_parallax_floor_m", skyTaaParallaxFloorM},
         {"sky_taa_debug", skyTaaDebug},
         {"sky_taa_gpu_eye", skyTaaEyeFromGpuGround},
+        {"sky_grain", skyGrain},
+        {"sat_near_list", satNearList},
+        {"sky_cloudless", skyCloudless},
+        {"lite", liteMode},
+        {"sat_rest", satRestLow},
         {"fps_cap_mode", (int)fpsCapMode},
         {"graphics_preset", (int)graphicsPreset},
         {"show_advanced_settings", showAdvancedSettings},
@@ -11341,7 +11732,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"video_fps", videoFpsSetting},
         {"video_scale", videoScaleSetting},
         {"video_sound", videoSoundSetting},
-        {"photo_frames", photoSettleFrames}};
+        {"photo_frames", photoSettleFrames}}; }();
     if (settingsChrome.x >= 0.0f)
     {
         j["display"]["win_x"] = settingsChrome.x;
@@ -11357,7 +11748,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
     j["hud"]["movement_panel"] = {{"open", hudMove.open && hudMove.pinned}, {"pinned", hudMove.pinned}, {"x", hudMove.x}, {"y", hudMove.y}};
     j["hud"]["view_panel"] = {{"open", hudView.open && hudView.pinned}, {"pinned", hudView.pinned}, {"x", hudView.x}, {"y", hudView.y}};
 
-    j["audio"] = {
+    j["audio"] = SAT_OWN_JSON { return {
         {"master_vol", audio_ ? audio_->getMasterVolume() : masterVol_},
         {"music_vol", audio_ ? audio_->getMusicVolume() : musicVol_},
         {"sfx_vol", audio_ ? audio_->getSfxVolume() : sfxVol_},
@@ -11368,7 +11759,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"ambience_root_hz", ambRootHz},
         {"ambience_root_follow_music", ambRootFollowMusic},
         {"sound_quick", ambSoundQuick},
-        {"sound_instant", ambSoundInstant}};
+        {"sound_instant", ambSoundInstant}}; }();
     {
         nlohmann::json g = nlohmann::json::object();
         for (size_t k = 0; k < Ambience::groupNames().size() && k < 7; ++k)
@@ -11381,7 +11772,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
     j["camera"] = {
         {"az_deg", camera.azDeg},
         {"el_deg", followActive ? followSavedEl : camera.elDeg},
-        {"fov_y_deg", followActive ? followSavedFov : camera.fovYDeg},
+        {"fov_y_deg", shortFov(followActive ? followSavedFov : camera.fovYDeg)},
         {"move_speed_per_height", moveSpeedPerHeight},
         {"auto_level", camLevelEnabled},
         {"auto_level_km", camLevelAltKm},
@@ -11392,7 +11783,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
 
     j["time"] = {{"scale_idx", timeScaleIdx}};
 
-    j["clouds"] = {
+    j["clouds"] = SAT_OWN_JSON { return {
         {"coverage", cloudCoverage},
         {"density", cloudDensity},
         {"top_alt_m", cloudTopAltM},
@@ -11417,6 +11808,15 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"terrain_shadow_strength", terrainShadowStrength},
         {"terrain_shadow_half_res", terrainShadowHalfRes},
         {"terrain_clipmap", terrainClipmap},
+        {"terrain_stream", terrainStream},
+        {"shore_mask", shoreMask},
+        {"ground_imagery", groundImagery},
+        {"ground_streets", groundStreets},
+        {"city_road_lamps", cityRoadLamps},
+        {"city_light_detail", cityLightDetail},
+        {"city_lamp_colour", cityLampColour},
+        {"city_cars", roadCars},
+        {"city_cars_gain", roadCarGain},
         {"terrain_raster", terrainRaster},
         {"terrain_raster_lift", terrainRasterLift},
         {"terrain_raster_samples", terrainRasterSamples},
@@ -11455,6 +11855,9 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"ocean_mw_refl_gain", oceanMwReflGain},
         {"ocean_glint_gain", oceanGlintGain},
         {"ocean_sun_glitter", oceanSunGlitter},
+        {"ocean_sea_glitter", oceanSeaGlitter},
+        {"ocean_sun_lost_waves", oceanSunLostWaves},
+        {"ocean_lamps_stand", oceanLampsStand},
         {"ocean_sea_state", oceanSeaStateGain},
         {"aurora_sheets", auroraSheetGain},
         {"orbit_grade", orbitGrade},
@@ -11473,6 +11876,8 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"aurora_storm_red", auroraStormRedGain},
         {"ocean_whitecaps", oceanWhitecapGain},
         {"ocean_wave_range_km", oceanWaveRangeKm},
+        {"ocean_point_reflections", waterPointsOn},
+        {"ocean_land_reflection", waterLandRefl},
         {"ocean_wave_sharpness", oceanWaveSharpness},
         {"ocean_motion_filter", oceanMotionFilter},
         {"ocean_far_ripple", oceanFarRipple},
@@ -11522,9 +11927,14 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"cloud_flat_twilight_ambient_gain", flatTwilightAmbientGain},
         {"atmos_rayleigh_gain", atmosRayleighGain},
         {"atmos_mie_gain", atmosMieGain},
+        {"sunset_colour", sunsetColour},
+        {"cirrus_self_shadow", cirrusSelfShadow},
+        {"haze_by_place", hazeByPlace},
+        {"haze_fixed_aod", hazeFixedAod},
+        {"haze_by_place_day", hazeByPlaceDay},
         {"atmos_term_strength", atmosTermStrength},
-        {"atmos_term_width", atmosTermWidth}};
-    j["clouds_v2"] = {
+        {"atmos_term_width", atmosTermWidth}}; }();
+    j["clouds_v2"] = SAT_OWN_JSON { return {
         {"coverage", cv2Coverage},
         {"density", cv2Density},
         {"detail", cv2Detail},
@@ -11626,6 +12036,9 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"sky_ap_band_deg", cv2SkyApBandDeg},
         {"sky_ap_band_steps", cv2SkyApBandSteps},
         {"sky_ap_limb", cv2SkyApLimb},
+        {"march_stages", cv2MarchStages},
+        {"march_mb", cv2MarchMb},
+        {"pass_overlap", cv2PassOverlap},
         {"smooth_tiles", cv2SmoothTiles},
         {"smooth_tile_threshold", cv2SmoothTileThresh},
         {"terrain_godrays", cv2TerrainGodrays},
@@ -11645,6 +12058,11 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"cdc_motion_low_epoch", cv2CdcMotionLowEpoch},
         {"cdc_motion_low_max_m", cv2CdcMotionLowMaxM},
         {"storm_unified", cv2StormUnified},
+        {"storm_model", stormModel},
+        {"storm_turret_pace", stormTurretPace},
+        {"storm_turret_size", stormTurretSize},
+        {"storm_map_regions", stormMapRegions},
+        {"storm_map_rows", stormMapRows},
         {"storm_unified_scale_m", cv2StormUnifiedScaleM},
         {"storm_unified_ramp_m", cv2StormUnifiedRampM},
         {"storm_unified_lobes", cv2StormUnifiedLobes},
@@ -11661,6 +12079,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"beam_volume", cv2BeamVolOn},
         {"sun_volume_max_step_s", cv2SunVolumeMaxStepS},
         {"sun_volume_timelapse", cv2SunVolumeTimelapse},
+        {"grid_snap", cv2GridSnap},
         {"reproj_wind_vertical", cv2ReprojWindVertical},
         {"cdc_light", cv2CdcLight},
         {"cdc_light_levels", cv2CdcLightLevels},
@@ -11698,6 +12117,10 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"storm_cumulus_fine_lobes", cv2CuFineLobes},
         {"cb_fine_lobes", cv2CbFineLobes},
         {"cumulus_wisps", cv2CuWisps},
+        {"cumulus_shreds", cv2CuShreds},
+        {"natural_bases", cv2NatBases},
+        {"cumulus_clustering", cv2CuCluster},
+        {"altostratus_veil", cv2AsVeil},
         {"cumulus_turrets", cv2CuTurrets},
         {"cumulus_turret_stretch", cv2CuTurretStretch},
         {"cumulus_turret_lean", cv2CuTurretLean},
@@ -11748,6 +12171,13 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"sky_light_gain", cv2SkyLightGain},
         {"sky_ground_albedo", cv2SkyGroundAlbedo},
         {"sky_light_hue", cv2SkyLightHue},
+        {"sky_light_through", cv2SkyLightThrough},
+        {"sky_light_depth", cv2SkyLightDepth},
+        {"low_sun_shadow", cv2SunFarShadow},
+        {"low_sun_haze", cv2LowSunHaze},
+        {"low_sun_ice", cv2LowSunIce},
+        {"storm_flank_folds", cv2StormFlankFolds},
+        {"storm_ice", cv2StormIce},
         {"ms_side_escape", cv2MsSideEscape},
         {"sky_multiple_scattering", cv2SkyMs},
         {"ground_overcast", cv2GroundOvercast},
@@ -11838,6 +12268,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"wind_turbulence", cv2RainGusts},
         {"snow_drift", cv2SnowWind},
         {"exposure_ev", cv2ExposureEV},
+        {"highlight_protect", cv2HighlightProtect},
         {"highlight_rolloff", cv2HighlightRolloff},
         {"tonemap", cv2Tonemap},
         {"tonemap_saturation", cv2ToneSat},
@@ -11885,7 +12316,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         {"anvil_thick_km", cv2AnvilThickKm},
         {"anvil_hang_km", cv2AnvilHangKm},
         {"auto_exposure", cv2AutoExposure},
-        {"auto_exposure_target", cv2AutoExposureTarget}};
+        {"auto_exposure_target", cv2AutoExposureTarget}}; }();
 
     nlohmann::json kbArr = nlohmann::json::array();
     for (const auto &kb : keybindings)
@@ -11938,7 +12369,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
         planetArr.push_back({{"name", kPlanetNames[pi]}, {"enabled", planetEnabled[pi]}});
     j["planets"] = {{"show_planets", showPlanets}, {"resolved_discs", planetDiscs}, {"disc_gain", planetDiscGain}, {"list", planetArr}};
     // Kessler ("The Sun's Fury"): applied at launch (the world is built once the roster is).
-    j["kessler"] = {{"enabled", kesslerEnabled},
+    j["kessler"] = SAT_OWN_JSON { return {{"enabled", kesslerEnabled || phone::active()}, // (a phone cannot choose: the desktop's default)
                     {"rate_multiplier", kesslerRateMult},
                     {"avoidance", kesslerAvoidance},
                     {"horizon_years", kesslerHorizonYears},
@@ -11949,8 +12380,8 @@ nlohmann::json SatelliteSim::buildSettingsJson()
                     {"dust_ring_gain", kesslerDustRingGain},
                     {"small_reentry_gain", kesslerSmallReGain},
                     {"fireball_colors", kesslerFireColor},
-                    {"snapshots", kesslerSnapshots}};
-    j["refraction"] = {{"enabled", refrEnabled},
+                    {"snapshots", kesslerSnapshots}}; }();
+    j["refraction"] = SAT_OWN_JSON { return {{"enabled", refrEnabled},
                        {"mirage", refrMirage},
                        {"turbulence", refrTurbulence},
                        {"dispersion", refrDispersion},
@@ -11961,10 +12392,10 @@ nlohmann::json SatelliteSim::buildSettingsJson()
                        {"force_sea_air_dt", refrForceDt},
                        {"force_inversion_m", refrForceInvZ},
                        {"force_inversion_dt", refrForceInvDT},
-                       {"force_inversion_dz", refrForceInvDz}};
+                       {"force_inversion_dz", refrForceInvDz}}; }();
     j["comets"] = {{"enabled", cometsEnabled}, {"minor", cometsMinor}, {"tails", cometTailsEnabled}, {"tail_gain", cometTailGain},
                    {"display_gain", cometTailGainDisplay}, {"particles_sync", cometParticlesSync},
-                   {"tail_detail", cometTailDetail}, {"tail_debug", cometTailDebug}, {"field_floor_px", cometFieldFloorPx}};
+                   {"tail_cull", cometTailCull}, {"tail_detail", cometTailDetail}, {"tail_debug", cometTailDebug}, {"field_floor_px", cometFieldFloorPx}};
     j["moon_bases"] = {{"enabled", moonBaseGlints}, {"tilt_jitter_scale", moonBaseJitter}, {"event_mag_limit", moonBaseMagLimit}};
     j["meteors"] = {{"enabled", meteorsEnabled}, {"rate", meteorRateGain}, {"fireball_rate", meteorFireballGain},
                        {"train_duration", meteorTrainDuration}, {"timelapse", meteorTimelapse},
@@ -11973,7 +12404,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
                   {"betelgeuse_variable", betelgeuseVariable}};
     j["sky_events"] = {{"windows", eventWinEnabled}};
     // Launches (SatelliteSimLaunches.cpp).
-    j["launches"] = {{"enabled", launchesEnabled},
+    j["launches"] = SAT_OWN_JSON { return {{"enabled", launchesEnabled},
                      {"life_scale", launchLifeScale},
                      {"plume_gain", launchPlumeGain}, {"plume_bricks", plumeBricksOn}, {"plume_shell", plumeShellOn}, {"plume_brick_lobes", plumeBrickLobes}, {"plume_iridescence", plumeIridescence}, {"plume_mie", plumeMieOn}, {"nlc", nlcOn}, {"nlc_fibres", nlcFibres},
                      {"rocket_gain", launchRocketGain},
@@ -11998,7 +12429,7 @@ nlohmann::json SatelliteSim::buildSettingsJson()
                      {"after_storm", launchAfterStorm},
                      {"pad_graphics", launchPadGraphics},
                      {"deployment_era", launchDeployEra},
-                     {"era_benchmark_shells", launchEraBenchmarkShells}};
+                     {"era_benchmark_shells", launchEraBenchmarkShells}}; }();
     return j;
 }
 

@@ -53,6 +53,8 @@ Because the units and BRDF match, summing a render's pixels reproduces the lobe 
 
 ## Lighting
 
+A phone lights models more cheaply, in 2 × 2 blocks and with shadow maps alone: see [The phone's picture](phone.md#satellites).
+
 | Light | Treatment |
 |---|---|
 | **Sun** | the instance's Sun direction × `litFactor` (the Earth's umbra and penumbra) × a reddening tint near the shadow edge; shadowed by a [shadow map](#sun-shadow-maps) on the hero models, elsewhere per pixel by rays against the model's own primitives |
@@ -329,7 +331,7 @@ lighting) reads 0.7-1.7 ms in those views.
   [aerial-perspective volume](atmosphere-and-sky.md#the-aerial-perspective-volume) (`airFront`, `sky_ap.glsl`),
   exactly as `sat_sky.frag` reads it in front of terrain. It is not a share of the background's in-scatter: the
   near air is lit by the full Sun and the horizon's is not, so a share reads two to three times too dark on a pad a
-  few kilometres away. Where the volume does not run (Planetarium, the camera above 1000 km) the analytic columns'
+  few kilometres away. Where the volume does not run (`SKY_LITE`, the camera above 1000 km) the analytic columns'
   share is the fallback.
 - **Cloud and plume.** The cloud targets hold the whole column, so the share nearer than the model comes from the
   cloud march's per-ray opacity profile (`cloudFrontShare`, `cv2Profile[]`): its first-contact, half-opacity and
@@ -354,7 +356,7 @@ Sun sliding behind a panel's edge or a truss fades in 1/16 steps instead of swit
 off. Every sky shader variant applies it, the sky TAA's pure-sky tiles included; it costs the sky pass about
 0.02 ms.
 
-Planetarium (`SKY_LITE`) draws the same pipeline with the same hand-off, shadows, bloom and glare. Its reflections
+`SKY_LITE` (no preset) draws the same pipeline with the same hand-off, shadows, bloom and glare. Its reflections
 are a lightweight analytic Earth and limb (`fastEarthEnv()`) with no per-pixel reflection occluder loop, and it
 draws no environment probes, sharp mirror reflections or launch pad towers and tanks (see
 [Weak-hardware tiers](hardware-tiers.md)). Meshes are not drawn under the Potato tier or with knockout bit 2097152.
@@ -408,7 +410,7 @@ renders the whole cube at once because a probe made by day would otherwise light
 seconds after a jump to night.
 
 The viewer's probe is refreshed a face per frame (all six for a new satellite, two per frame while it is over
-20 km from where the cube was made). Probes are off under Potato and Planetarium, with the mesh knockout, or with
+20 km from where the cube was made). Probes are off under Potato and `SKY_LITE`, with the mesh knockout, or with
 "Full-renderer reflections" off.
 
 ### Sharp mirror reflections
@@ -446,6 +448,26 @@ mirror-smooth material, largest on screen first):
 
 This gives main-view parity for flat mirrors at any zoom at the cost of a bounded sky/cloud reflection render
 over the mirror's screen area.
+
+### A Reflect Orbital mirror beside its beam
+
+Away from its beam, a mirror is seen by the light its other surfaces scatter. 26.5 deg off the beam at 495 km it has
+magnitude 0.59, and that light splits into two parts:
+
+- **The film's wide scatter**, 54%: a diffuse 0.8% of the sunlight, an estimate.
+- **The aluminium booms**, 44%. They stand 0.12 m behind the film in the open slits between the quadrants, so they are
+  seen from the front.
+
+"Matte black booms (all Reflect mirrors)" paints the booms black (albedo 0.05, roughness 0.40) on every Reflect mirror.
+The same view then reads magnitude 1.15. The beam, the spot on the ground and the orbits are unaffected, and the change is
+made in place, without rebuilding the roster (`applyReflectBoomFinish()`).
+
+The film's back is matte black (`film_back`, albedo 0.04). This is an estimate: a black back radiates the film's heat and
+keeps the unlit side dark. Seen from behind, a mirror is a median 0.41 mag fainter than with a bare aluminium back, and at
+most 0.86.
+
+Wrinkles are not modelled. NASA's measurements of sail film suggest a haze about 5 deg wide (one sigma) around the
+reflected beam, which would make a mirror much brighter within 10 deg of its beam.
 
 ## The model viewer
 
@@ -536,7 +558,8 @@ belong to [Controls](../using/controls.md).
 |---|---|---|
 | Full-renderer reflections (Photometry) | `photometry.full_renderer_reflections` | on |
 | Sharp mirror reflections (Photometry) | `photometry.sharp_mirror_reflections` | on |
-| Model glare (Photometry) | `photometry.model_glare` | 1.0 |
+| Model glare (Photometry) | `photometry.model_glare` | 4.0 |
+| Matte black booms (all Reflect mirrors) (Constellations, Mitigation Lab) | `photometry.reflect_matte_booms` | off |
 | Model shadow maps (Photometry) | `photometry.mesh_shadow_maps` | on |
 | Satellite part occlusion (Photometry / View popup) | `photometry.sat_part_occlusion` | 1 (`Starmind`; 0 = Off, 2 = All) |
 

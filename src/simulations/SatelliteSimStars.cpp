@@ -206,7 +206,7 @@ bool SatelliteSim::starEnuNow(int i, glm::vec3 &enu, float *flare) const
 // The selectable stars: named, or brighter than 4.5 (the first few hundred of the sorted list), drawn this frame.
 int SatelliteSim::pickStarAt(float clickX, float clickY, float screenW, float screenH, float *distPx) const
 {
-    constexpr float kMinHitRadiusPx = 8.0f;
+    const float kMinHitRadiusPx = touchPick_ ? TouchPick::kBodyPx : 8.0f;
     int best = -1;
     float bestDist = 0.0f;
     for (size_t i = 0; i < starInfo_.size() && i < starRecords.size(); ++i)

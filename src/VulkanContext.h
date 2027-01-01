@@ -16,8 +16,12 @@
 #pragma warning(pop)
 #endif
 #include <optional>
+#include <source_location>
 #include <string>
 #include <vector>
+
+// Gives a container's memory back. `v = {}` does not: it assigns an empty initializer list, and the capacity stays.
+template <class C> void freeMemory(C &c) { C().swap(c); }
 
 // All constants live here so simulations can reference them
 constexpr uint32_t WIN_W          = 1280;
@@ -54,6 +58,7 @@ struct VulkanContext {
     uint32_t                 graphicsFamily  = 0;
     uint32_t                 computeFamily   = 0;
     bool                     bcCompressionSupported = false;
+    bool                     astcCompressionSupported = false; // a phone's maps (web/tools/phone_maps.py); a file is taken if the device has its family
     bool                     wideLinesSupported = false;   // lines wider than 1 px (the orbit lines); enabled when present
     float                    lineWidthRange[2] = {1.0f, 1.0f};
     bool                     memoryBudgetSupported  = false;
@@ -67,6 +72,10 @@ struct VulkanContext {
     // A dedicated allocation's residency priority (0 = paged out first, 0.5 = the default every allocation has, 1 =
     // kept in video memory longest). No-op without the pageable extension, or for an allocation that shares a block.
     void setAllocationPriority(VmaAllocation a, float priority) const;
+    // Every image and buffer gets a priority when it is made (createImageEx, createBuffer): what a frame writes is hot, a big
+    // map that is only read is cold. SATLIGHT_NO_VRAM_PRIORITY=1 leaves them all at the driver's 0.5 (an A/B).
+    bool                     vramPriorities         = false;
+    static constexpr float   kVramHot = 0.9f, kVramMid = 0.6f, kVramCold = 0.35f;   // (photo mode's images: 0.25)
 
     // ── Swapchain ──────────────────────────────────────────────────────────
     VkSwapchainKHR           swapchain    = VK_NULL_HANDLE;
@@ -298,13 +307,14 @@ struct VulkanContext {
     uint32_t findMemoryType(uint32_t filter, VkMemoryPropertyFlags props);
     void createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
                       VkMemoryPropertyFlags props,
-                      VkBuffer& buf, VmaAllocation& mem);
+                      VkBuffer& buf, VmaAllocation& mem, const std::source_location &at = std::source_location::current());
     void createImage(uint32_t w, uint32_t h, VkFormat fmt,
                      VkImageUsageFlags usage,
                      VkImage& img, VmaAllocation& mem,
                      uint32_t mipLevels = 1,
-                     uint32_t depth = 1);
-    void createImageEx(const VkImageCreateInfo& ci, VkImage& img, VmaAllocation& mem);
+                     uint32_t depth = 1, const std::source_location &at = std::source_location::current());
+    void createImageEx(const VkImageCreateInfo& ci, VkImage& img, VmaAllocation& mem,
+                       const std::source_location& at = std::source_location::current());
     struct SlbcLoaded
     {
         VkImage              img    = VK_NULL_HANDLE;
@@ -321,6 +331,8 @@ struct VulkanContext {
         std::vector<uint8_t> cpuPreview;
     };
     bool loadSlbcTexture(const char* path, SlbcLoaded& out);
+    // Data into a device-local buffer now, in pieces of 4 MB (waits for the queue).
+    void uploadBuffer(VkBuffer dst, VkDeviceSize off, const void *data, VkDeviceSize bytes);
     void logVmaStats(const char* tag) const;
     // The device-local heaps, summed: the OS's usage and budget for this process (VK_EXT_memory_budget; both 0
     // without it) and the bytes VMA has allocated from them. Cheap (no statistics walk).
@@ -394,6 +406,7 @@ private:
         VmaAllocation mem = VK_NULL_HANDLE;
         uint8_t *map = nullptr;
         VkDeviceSize cap = 0;
+        int big = 0; // (browser) frames in a row it was far too big
     } ring_[kMaxFramesInFlight];
     struct StageChunk
     {
@@ -401,6 +414,7 @@ private:
         VmaAllocation mem = VK_NULL_HANDLE;
         uint8_t *map = nullptr;
         VkDeviceSize cap = 0, used = 0;
+        uint32_t idle = 0; // the slot's frames since it was last used
     };
     std::vector<StageChunk> stage_[kMaxFramesInFlight];
     struct Readback

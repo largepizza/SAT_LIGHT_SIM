@@ -429,7 +429,7 @@ bool SatelliteSim::PhotoTargets::gotoHit(SatelliteSim &sim, const Hit &h, bool f
         d = glm::normalize(moonGeoEciAt(t) - f.obsEci);
     else if (h.e.kind == PhotoTargets::Sun)
         d = glm::normalize(sunDirEciAt(t));
-    if (P.tracking == 3) P.setTracking(P.cur().mount == photo::Mount::Fixed ? 0 : (P.cur().mount == photo::Mount::AltAz ? 1 : 2));
+    if (P.tracking == 3 || (P.tracking == 4 && h.e.kind != PhotoTargets::Sun)) P.setTracking(P.cur().mount == photo::Mount::Fixed ? 0 : (P.cur().mount == photo::Mount::AltAz ? 1 : 2));
     if (P.tracking == 0)
         P.pointAtAzAlt(std::fmod(std::atan2(glm::dot(d, f.ex), glm::dot(d, f.ey)) / kRadP + 360.0, 360.0),
                        std::asin(std::clamp(glm::dot(d, f.ez), -1.0, 1.0)) / kRadP);

@@ -307,18 +307,21 @@ hand-over.
 
 ### Choosing a tower: the timed deorbit burn
 
-`planShipLanding()` moves the deorbit burn so the entry ends near a Starship pad. Only the phase of the burn changes the
-entry's end point, so for each candidate burn time the end point is a closed form. The search:
+`planTower()` moves the deorbit burn so the entry ends about 260 km short of a Starship pad along its ground track, and
+within 200 km of it across. Only the phase of the burn changes the entry's end point, so for each candidate burn time
+the end point is a closed form. The ship waits for a good pass rather than the first one. The search:
 
-- steps the burn time over 72 h after its nominal time in 30-s steps (skipping stretches where no Starship pad can be
-  within reach, exactly, from the ground track's maximum rate);
-- scores each pad with a catch tower **at that date** that lies 120-450 km short of the entry's end along its ground
-  track and within 200 km across it: score \(|x_\perp| + 0.3\,|x_\parallel - 260\ \text{km}|\), counting only a tower
-  that is **free** at the predicted catch (below);
-- at the first time any pad scores, refines over the next 10 minutes in 2-s steps and takes the best.
+- finds every pass over every range with catch towers in the 5 days after the nominal burn, stepping the burn time by
+  30 s (skipping stretches where no Starship pad can be within reach, exactly, from the ground track's maximum rate);
+- gives each pass a cost: the people under the entry and descent, from the baked landing corridors
+  ([Launches](launches.md#starship-the-days-manifest)), half a point per day waited, and closeness to other catches (within
+  45 minutes, strongly under 8) and lift-offs (within 10 minutes) in the same airspace, plus a little hashed noise. A
+  polar return that comes in south-bound, down across the United States, costs extra, so most come home north-bound. A
+  return over the corridor limit of \(10^{-4}\) expected casualties is not flown;
+- takes the cheapest pass that has a tower standing **at that date** and **free** at the predicted catch (below).
 
-If no free tower is reachable in 72 h the ship keeps its nominal burn and splashes down 250 km past the entry's end.
-With the default catalog every ship finds a tower.
+If no free tower is reachable in 5 days the ship keeps its nominal burn and splashes down 250 km past the entry's end.
+This is rare: one ship of 1727 over 42 days of late 2040.
 
 **A free tower.** A tower is busy for a catch at time \(t_c\) when:
 
@@ -328,13 +331,15 @@ With the default catalog every ship finds a tower.
   hanging in the arms (its own 30-minute hold plus 5 minutes) as the next stack climbs out. The lift-off times used
   are the launches' deconflicted ones (`deconflict()`, shared with `buildBatch()`), so a ship's landing never moves a
   launch and nothing recurses;
+- a pad less than 2.5 km away launches between 15 minutes before \(t_c\) and 10 minutes after it, or takes its own booster
+  back then;
 - another ship that **chooses before** this one is caught on the same tower within 35 minutes of \(t_c\).
 
 The busy tower is passed over: another pad in reach takes the ship, or a later pass does. The order in which ships
 choose cannot be their time order, because then each ship would depend on the one before it, back to the start of the
-schedule. Instead the launches are cut into 4-day blocks by lift-off time (`shipChoosesBefore()`): ships of even blocks
+schedule. Instead the launches are cut into 6-day blocks by lift-off time (`shipChoosesBefore()`): ships of even blocks
 choose first, then ships of odd blocks, and a hash decides inside a block. A ship is caught less than a block after
-its lift-off (72 h of searching plus a few hours; a `static_assert` holds this), so two blocks of the same parity never
+its lift-off (5 days of waiting plus a few hours; a `static_assert` holds this), so two blocks of the same parity never
 compete for a tower, and a ship's choice depends on its own block and its two neighbours at most. The schedule stays a
 pure function of time: a jump to any date works it out from a few days of launches. Each landing is planned once
 (`planTower()`, under `std::call_once`); a ship waits only on ships earlier in the order, so this cannot deadlock.

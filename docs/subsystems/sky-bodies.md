@@ -10,7 +10,7 @@ lists its sections and topics with line numbers. New notes go next to the sectio
 
 Sky binding 13, drawn in `sat_sky.frag`'s Milky Way block (post-tonemap, under the dark-sky gate, moonlight, the
 pollution and beam domes, extinction, the Sun's glare, terrain / Moon / cloud occlusion — all unchanged). Full sky
-pass and SKY_ENV only: SKY_LITE (Planetarium) and Potato have no Milky Way.
+pass and SKY_ENV only: SKY_LITE (Planetarium until 2026-12-23) and Potato have no Milky Way.
 - **The texture**: the ESO / S. Brunier starless panorama, `8k_stars_milky_way.jpg`, 4096 x 2048 (0.088 deg a texel),
   8-bit sRGB JPEG, galactic coordinates with **lon = -l** (u = 0.5 + lon / 2pi; the LMC is at u 0.727), b up the rows.
   Linear luminance: empty sky ~0.0006-0.001 (8-bit values 1-3: every step is 30-50% of the light), faint band ~0.003,
@@ -423,7 +423,10 @@ saturation instead of flattening to grey. Not in SKY_LITE (SPIR-V budget) nor in
 
 The eye view's dark-site night sky has the natural sky's own light in it: a neutral veil behind the clouds, brighter
 toward the horizon, and airglow bands in the same colour. Shader only (`sat_sky.frag`, macro `SKY_NIGHT_VEIL` =
-`SKY_EYE_PHOTO_COLOURS && !SKY_SENSOR`): the eye's own sky variants. Not in SKY_LITE (budget), probes / mirrors
+`SKY_EYE_PHOTO_COLOURS && !SKY_SENSOR`, or SKY_LITE): the eye's own sky variants. **SKY_LITE has it since 2026-12-22**,
+without the terms of `eye_photo_colours` (221,740 of its 230,400 bytes): Planetarium's night was the airglow lines' olive
+where Low's was grey, which the browser version, whose first picture is Planetarium's, showed to everyone. The same day the
+airglow gain's default went from 0.77 to 0.25, the user's own setting (a saved 0.77 migrates). Not in probes / mirrors
 (SKY_ENV, SKY_REFL) or the sensor's variants, whose SPIR-V is byte-identical to before (photo mode and `sensorscene`
 with `gains=eye` are unchanged). No setting, no C++, no new texture or UBO field.
 
@@ -608,6 +611,53 @@ load, after the colour and before the mip chain.
   b = -15 21.54 -> 21.22, Cygnus 21.30 -> 21.05, Scutum 21.33 -> 21.08, the south galactic pole 21.53 -> 21.53.
   The default path (Gaia's counts) reads none of it: `sensor_scene_gate.py` passes every row.
 - **Cost**: the load step takes 75 ms with both (54 with the colour alone); nothing per frame.
+
+## The colour of a low Sun (2026-12-29, issue_20261228_181758)
+
+- **Ozone's band** (`shaders/include/ozone.glsl` `atmOzoneBand` / `atmOzoneBeta`, "Sunset colour" `clouds.sunset_colour`, slot 640,
+  `cloud.airLook.x`): vertical depths (0.039, 0.027, 0) at 1, (0.019, 0.027, 0.0016) at 0 (the look before). The three bands stand for a
+  display's primaries: red near 610 nm, on the Chappuis peak (0.041 at 300 DU), not 680 nm (0.019), where the Rayleigh coefficient is
+  taken. Ozone is what keeps a low Sun from going red and the twilight sky blue; with the 680-nm value the Sun on a cloud at 9 km was
+  1.21 / 1.36 / 1.45x too red (R/G) at +5 / +1 / -1 deg and the zenith at -3 deg was purple (R/G 1.28; reference 0.86). Reference: a
+  380-780 nm integral (Bruneton 2017's solar spectrum, ozone cross sections and CIE functions; single + multiple scattering). At 1: the
+  Sun within 2-9 %, the sky within 5 %, brightness within 5 %; R/G of the clear sky at Sun +35 falls 3.3 %. The refit with less green
+  makes G/B of the low sky 2-11 % worse. Kept: our low sunlight is 5-10 % too yellow (G/B), 23 % at 9 km, +1 deg.
+- Every consumer takes the one function: the Sun table (cloud_v2_sunlut.comp), sat_sky.frag, sky_ap.comp, water_land.comp,
+  potato_sky.comp, phone_cloud_lut.comp, eclipse.glsl, nlc_shell.comp, smoke_layer.comp, mesh_deferred_light.comp and the CPU's
+  `skyWhiteBalanceDiv`. NOT the photometry (`atmExtinctionMag`, earth_env.glsl): magnitudes do not move (accuracy gate).
+- **Measured in the app**, clouds knocked out (`sensorscene probe`, R/G): Sun +35, 30 / 10 deg up 0.56 / 0.60 (reference 0.55 / 0.59);
+  Sun -1.3, 145 deg from the Sun, 5 / 8 / 15 deg up 1.42 / 1.22 / 1.02 (reference 1.66 / 1.28 / 1.00; at setting 0 1.85 / 1.61 / 1.36).
+  `clouds_v2.coverage` 0 leaves a 10-16 % cloud veil: that is not a clear sky to measure on.
+- **Haze by place** (`SatelliteSimAir.cpp`, "Haze by place" `clouds.haze_by_place`, slot 642, **default 0 = off**): `airMieGain()` = "Mie
+  gain" x the haze usual at the eye's place: optical depth by land cover (`BiomeMap`), named hot spots, season, cloud and a spell of
+  days, the mean of a 300-km disc, eased over 1 s. The sky, clouds, land, sea and white balance read `airMieGain()`; photometry and the
+  meshes' air (`dp.air`) keep `atmosMieGain`. Half of the measured depth goes in (`kForwardShare`, delta scaling: our extinction loses
+  for good what haze scatters forward) and it levels off at `kMaxDepth` 0.15. Low Sun only: full from +8 to -6 deg, none above +25 or
+  below -14 (`clouds.haze_by_place_day` 0 = its share there); gone by 600 km up. `clouds.haze_fixed_aod` >= 0 sets one depth everywhere
+  (checks); `state` reports `air`.
+- **Why it is off**: from ~3x the plain haze (Amazon's burning season, Delhi) thin cloud edges get a light teal rim: the sky behind them
+  dims (as the reference does: 0.45 of the clean sky at depth 0.4, Sun -1.5, 10 deg up), the clouds' own light does not follow. In
+  clean air (Montana) the gain is x1.1-1.2.
+- **What it does on screen** (sunward, Sun -1.5, median of a band, off -> on): heavy haze makes the glow just over the horizon redder and
+  much darker, the sky above it greyer. Delhi in November, low glow R/G 1.97 -> 2.86 at a third of the light, higher up 1.34 -> 1.13;
+  Amazon in September 1.64 -> 2.08 at a fifth of the light. Clean places hardly move (Arizona 1.57 -> 1.62, Holland 1.09 -> 1.04). The haze's own
+  coefficients are the same in all three bands, so its reddening is indirect (not traced), and real haze's Angstrom exponent (~1.2) is missing.
+- **Haze amounts against AERONET** (medians by month of level 2.0 daily means, 550 nm from the 500-nm depth and the 440-870 nm Angstrom
+  exponent): ours / theirs over 51 site-months at 21 sites, median 1.03, 16-84 % 0.74-1.39. Missoula Nov 0.047 / 0.040, Tucson Apr
+  0.064 / 0.062, Tahiti Mar 0.065 / 0.072, Alta Floresta Jun 0.069 / 0.069 and Sep 0.37 / 0.44, Kanpur Apr 0.48 / 0.49. About half the
+  measured in Delhi (Nov 0.44 / 0.78), the smoke Augusts of Montana and Idaho, and Moscow. The hot spots of Bengal, eastern China,
+  Sichuan, the Sahel, the Bodele, the Atlantic dust, Taklamakan and the Gulf of Guinea are estimates: no site was compared there.
+- **Citation and terms of use of that data.** AERONET (Aerosol Robotic Network), NASA Goddard Space Flight Center,
+  https://aeronet.gsfc.nasa.gov, version 3 direct-Sun aerosol optical depth, level 2.0, 2005-2019 (years differ by site), accessed
+  2026-12-29. Network paper: Holben et al. 1998, Remote Sensing of Environment 66, 1-16. Compared sites (21): Alta_Floresta,
+  American_Samoa, Bonanza_Creek, Bratts_Lake, Canberra, GSFC, Helgoland, Kanpur, Lille, Manaus_EMBRAPA, Midway_Island, Missoula, Mongu,
+  Moscow_MSU_MO, Munich_University, New_Delhi, Railroad_Valley, Rimrock, Solar_Village, Tahiti, Tucson. Read, not compared: Mauna_Loa,
+  Sede_Boker (all points, not daily means), Thule. No usable values: Banizoumbou, Beijing, Cabauw. Terms
+  (https://aeronet.gsfc.nasa.gov/new_web/data_usage.html): the sites belong to their principal investigators, who are to be consulted
+  before their data are used and informed of the use; the key AERONET papers are cited; for many sites a general acknowledgement is
+  typically sufficient; co-authorship is offered where the data are a principal part of a paper. **No investigator has been contacted.**
+  Acknowledgement: "We thank the PIs and Co-Is and their staff for establishing and maintaining the 21 sites used in this
+  investigation." The repository holds no AERONET files, only rounded values by land cover, region and season tuned against them.
 
 ## Subsystem: Atmospheric Extinction
 
@@ -863,6 +913,7 @@ Issues 20261028_191408 (twinkle far too fast), 20261028_193115 (turbulence shoul
   frame GPU 16.17 / 16.18 ms on vs 16.01 off, 3 interleaved reps); the 2026-10-28 field was 0.36-0.43 ms. Harness
   `state` -> `turbulence` {active, max_rms_px, max_px_3sigma, finest_cell_px, strength, cell_size, speed, clock_s,
   twinkle_clock_s, frames_run}; `refraction.samples[].aoa_mean_dist_km`.
+- A phone evaluates the field at a grid's corners (`turb_warp_grid.vert`, `turbGrid_`; its octaves start at 12 px): `web/MOBILE.md` "The picture".
 - Open: the Milky Way's sub-pixel star-cloud points do not twinkle; no chromatic scintillation; the warp's
   discontinuity at a near silhouette is not smoothed; the near sea (a few hundred metres) in the report view changes
   frame to frame while paused with or without the warp (not the turbulence; seen 2026-11-03, unexplained).
@@ -897,10 +948,15 @@ EXPOSURE AND MOON section since 2026-10-06, key
   (Sun < ~17 deg over the smooth sphere, disc > 20 px) `moonTerrainSunVis`: a 14-step march toward the Sun over the
   heightfield, the share of the Sun's disc over the terrain (crater floors, mountain shadows, lit peaks past the
   terminator). SKY_LITE: the map with its implicit level, no relief (its size budget); SKY_ENV: the map, no relief.
+  A phone's sky shader has its own copy of this body (`phoneMoon`, `web/MOBILE.md` "The picture").
   **Potato's sat_sky_minimal.frag still reads the old face-on photo at binding 2**: `updateMoonDescriptor` (top of
   recordCompute) rebinds binding 2 when the minimal sky is in use. Cost within noise (RTX 3070 Ti, 1600x900, a quarter
   Moon filling the frame: GPU 7.7-8.1 ms old vs 7.6-7.8 new). Harness `state` -> `moon.libration_lon_deg / _lat_deg /
   pole_pa_deg / sublunar_lat_deg / _lon_deg` (an observer beyond the Moon: `observer alt=6e8` off its axis; `harness_runs/moon/`).
+- **A full Moon shows its seas (2026-12-28, the user's decision; the phone had it first):** the night's exposure burnt a high full Moon to an even
+  white disc. One factor for the whole disc brings its middle grey (0.62 on the map) down to 1.1 before the display's curve
+  (`moonColor *= (1 + lvl^4)^-0.25`, `sat_sky.frag`'s Moon block; `lvl` = phase x eclipse x limb x air x the tonemap's exposure). Nothing at a
+  crescent, by day or in the umbra. Only the disc: moonlight and the glare are as before. Not in photo mode's sensor nor in the reflection probe.
 - **Its light follows the PHASE LAW (review 16):** `moonDirENU.w` is the Moon's light relative to full (Allen:
   V = V0 + 0.026 a + 4e-9 a^4, a = the phase angle; quarter 0.09, a 32% crescent 0.04), read by every moonlit term
   (clouds, ground, sky, halo, star/satellite dimming). It was the lit FRACTION, linear: a crescent lit the clouds and

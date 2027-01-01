@@ -1,7 +1,7 @@
 {
   "label": "Benchmark 10M",
   "order": 30,
-  "note": "Ten million geometry-model satellites in four shells: the scale demonstrator",
+  "note": "Ten million 3D-model satellites across four shells for scale benchmarking",
   "satellite_types": [
     {
       "name": "Bench: Starlink V2 Mini",

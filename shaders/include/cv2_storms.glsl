@@ -81,9 +81,27 @@ struct CV2Cyclone {
               //   through the noise frame x the lock share (east, north at the centre, m/s: the storm-lock translation's rate)
 };
 
+// A tower drawn from a RECORDED STORM (clouds_v2.storm_model 1; cv2_stormvol.glsl, SatelliteSimStormVol.cpp stormVolCells), at
+// its tower's index. Lengths in the recording's own metres but for z.x..y.
+struct CV2Cell {
+    vec4 o;    // xyz the storm's axis (map frame), w how far anything of it reaches (m)
+    vec4 e;    // xyz the recording's x axis (downwind, a map-frame tangent), w its metres per metre here (< 0: mirrored)
+    vec4 z;    // x the recording's cloud base (m), y its height from there to its anvil (m; cv2VolSpan lays it on the sky's), z how far dry country lifts its base (m), w metres of margin here per
+               //   metre of the recording's (0 = nothing to draw)
+    vec4 a;    // the last key's box: xy its centre, z 1 / its width, w the seconds to the next key (< 0: a cell under a hurricane's shield)
+    vec4 az;   // xy its foot and 1 / its height, zw the next key's
+    vec4 b;    // the next key's box as a.xyz, w where between the two now is (0..1)
+    vec4 n;    // x the two keys' slots in the atlas (uint bits, cv2VolSlot: the last | the next << 16), y the trunk's radius (m),
+               //   z the cumulus' share round it (0..1), w x its kind's flash rate (cloud_v2_lightning.comp)
+    vec4 r;    // the rain core: xy its place, z its radius, w its strength (0 none)
+    vec4 n2;   // xyz the first noise copy's offset, w its age (0..1 of its life)
+    vec4 r2;   // x metres taken off the margin (a storm at the end of its recording sinks away), yzw the second noise copy's offset
+    vec4 l;    // the trunk low down: xy its middle, z its radius (m); w its base over the cumulonimbus type's (m, sea and day)
+};
+
 #ifdef CV2_STORM_BINDING
 layout(std430, set = 0, binding = CV2_STORM_BINDING) readonly buffer CV2StormBuf {
-    uvec4    cv2StormHead;                          // x towers, y table entries used, z list entries used, w frame
+    uvec4    cv2StormHead;                          // x towers, y table entries used, z list entries used, w the recorded cells at the list's head (storm_model 3)
     CV2Tower cv2Towers[kCv2StormMaxTowers];
     uvec2    cv2StormTable[kCv2StormTableSize];     // x key (0 = empty), y (list start << 4) | count
     uint     cv2StormList[kCv2StormListSize];       // tower indices
@@ -104,6 +122,7 @@ layout(std430, set = 0, binding = CV2_STORM_BINDING) readonly buffer CV2StormBuf
                                                     // [2] xyz the lobe noise's anchor (frac, moving with the wall), w 1 / period
                                                     // [3] xy the observer's sea-level point in grid cells (- 0.5)
     uint     cv2DustGrid[kCv2DustGridN * kCv2DustGridN];   // e x 65535 | (top / 2 m) << 16 (12 bits) | rain-free x 15 << 28
+    CV2Cell  cv2Cells[kCv2StormMaxTowers];                 // the towers' recordings (storm_model 1), by tower index
 #ifdef CV2_STORM_ENV
     uvec2    cv2StormEnvTable[kCv2StormEnvTableSize];
     uint     cv2StormEnvList[kCv2StormEnvListSize];
@@ -166,7 +185,7 @@ uvec2 cv2StormBin(vec3 wd)
     uint h   = cv2StormHash(key) & (kCv2StormTableSize - 1u);
     [[dont_unroll]] for (int p = 0; p < 32; ++p) {
         uvec2 e = cv2StormTable[h];
-        if (e.x == key) return uvec2(e.y >> 5u, e.y & 31u);
+        if (e.x == key) return uvec2(e.y >> 6u, e.y & 63u);
         if (e.x == 0u) break;
         h = (h + 1u) & (kCv2StormTableSize - 1u);
     }
@@ -264,7 +283,7 @@ bool cv2StormsNear(vec3 wd)
     uint h   = cv2StormHash(key) & (kCv2ShieldTableSize - 1u);
     [[dont_unroll]] for (int p = 0; p < 32; ++p) {
         uvec2 e = cv2ShieldTable[h];
-        if (e.x == key) return (e.y & 31u) > 0u;
+        if (e.x == key) return (e.y & 63u) > 0u && cv2Shields[cv2ShieldList[e.y >> 6u]].a.w > 0.0;   // (< 0: cv2OutflowAt's alone, listed last)
         if (e.x == 0u) break;
         h = (h + 1u) & (kCv2ShieldTableSize - 1u);
     }
@@ -283,7 +302,7 @@ float cv2ShieldAtR(vec3 wd, out float thickK, out float ageK, out float uOut, ou
     uvec2 bin = uvec2(0u);
     [[dont_unroll]] for (int p = 0; p < 32; ++p) {
         uvec2 e = cv2ShieldTable[h];
-        if (e.x == key) { bin = uvec2(e.y >> 5u, e.y & 31u); break; }
+        if (e.x == key) { bin = uvec2(e.y >> 6u, e.y & 63u); break; }
         if (e.x == 0u) break;
         h = (h + 1u) & (kCv2ShieldTableSize - 1u);
     }
@@ -338,6 +357,34 @@ float cv2ShieldAtR(vec3 wd, out float thickK, out float ageK, out float uOut, ou
 #endif
     return bestS;
 }
+// The high air a cluster of congestus storms has left (storm_model 2 and 3; issue_20261230_140141: "more mid/high interaction"): 0 .. 1 where the
+// cirrus of the map's own layer thickens. Its storms' shield capsules, spread downwind and outliving their towers, sent as
+// a.w = -1 - strength (after the real shields in every bin: the walks above stop there). Soft hills: no outline of theirs is ever seen.
+float cv2OutflowAt(vec3 wd)
+{
+    float o = 1.0;
+#ifdef CV2_STORM_BINDING
+    if (cv2ShieldHead.x == 0u) return 0.0;
+    uint  key = cv2StormBinKeyN(wd, cv2ShieldHead.y), h = cv2StormHash(key) & (kCv2ShieldTableSize - 1u);
+    uvec2 bin = uvec2(0u);
+    [[dont_unroll]] for (int p = 0; p < 32; ++p) {
+        uvec2 e = cv2ShieldTable[h];
+        if (e.x == key) { bin = uvec2(e.y >> 6u, e.y & 63u); break; }
+        if (e.x == 0u) break;
+        h = (h + 1u) & (kCv2ShieldTableSize - 1u);
+    }
+    [[dont_unroll]] for (uint k = 0u; k < bin.y; ++k) {
+        CV2Shield s = cv2Shields[cv2ShieldList[bin.x + k]];
+        if (s.a.w >= 0.0) continue;
+        vec3  ab = s.b.xyz - s.a.xyz;
+        float t  = clamp(dot(wd - s.a.xyz, ab) / max(dot(ab, ab), 1e-14), 0.0, 1.0);
+        float u  = length(wd - (s.a.xyz + ab * t)) * (6371000.0 / max(mix(s.c.x, s.b.w, t), 1.0));
+        o *= 1.0 - smoothstep(0.0, 0.6, -1.0 - s.a.w) * (1.0 - smoothstep(0.3, 1.55, u));
+        if (o < 0.02) return 1.0;   // (full: the strongest are listed first, a cluster's other storms add nothing)
+    }
+#endif
+    return 1.0 - o;
+}
 float cv2ShieldAt(vec3 wd, out float thickK, out float ageK, out float uOut)
 {
     float r;
@@ -353,7 +400,7 @@ uvec2 cv2ShieldEnvBin(vec3 wd)
     uint h   = cv2StormHash(key) & (kCv2ShieldTableSize - 1u);
     [[dont_unroll]] for (int p = 0; p < 32; ++p) {
         uvec2 e = cv2ShieldEnvTable[h];
-        if (e.x == key) return uvec2(e.y >> 5u, e.y & 31u);
+        if (e.x == key) return uvec2(e.y >> 6u, e.y & 63u);
         if (e.x == 0u) break;
         h = (h + 1u) & (kCv2ShieldTableSize - 1u);
     }
@@ -368,7 +415,7 @@ uvec2 cv2StormEnvBin(vec3 wd)
     uint h   = cv2StormHash(key) & (kCv2StormEnvTableSize - 1u);
     [[dont_unroll]] for (int p = 0; p < 32; ++p) {
         uvec2 e = cv2StormEnvTable[h];
-        if (e.x == key) return uvec2(e.y >> 5u, e.y & 31u);
+        if (e.x == key) return uvec2(e.y >> 6u, e.y & 63u);
         if (e.x == 0u) break;
         h = (h + 1u) & (kCv2StormEnvTableSize - 1u);
     }

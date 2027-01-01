@@ -125,7 +125,9 @@ wait 5
 #    the Sun ~9 degrees down at the pad, the upper stage's exhaust lit high over the dark sea (the "jellyfish").
 #    (2026-10-20, the deployment era's pad expansion: from Starbase Louisiana E-1 at a -7.7 deg Sun; the search starts
 #    at 11:50 UTC — the first twilight launch after the default start time had the Sun -12.8 deg down, no sunlit bell.)
-time set 2040-12-08T11:50:00Z
+#    (2026-12-21, range safety: the day's launches moved; the next morning's from Louisiana C-2 at a -9.9 deg Sun, over
+#    the city lights; 2040-12-08's twilight launches all leave from the sea platforms, over a dark sea.)
+time set 2040-12-09T11:50:00Z
 wait 200
 drift default
 launch next twilight=1

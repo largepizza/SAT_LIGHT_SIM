@@ -1,0 +1,54 @@
+# Starcloud (FCC DA 26-1400, 2026-12-31): five single-plane dawn-dusk rings of 17,600, and its 6 x 220 m flat satellite.
+#   python tools/harness/run.py tools/harness/scripts/starcloud_rings.satcmd --quiet --out harness_runs/starcloud_rings
+# s1x: the rings from 30,000 km, alone and with Starmind. s2x: one satellite: the Sun side, the back, near, from the
+# flight direction (edge-on) and its neighbours along the ring. With starcloud_sky and starcloud_deploy: one live.py app.
+preset High
+time set 2040-12-08T02:06:22Z
+time pause
+wait 5
+const list
+deploy
+kessler
+launch trace from=2040-12-08 days=60 program=Starcloud
+# --- the rings
+observer lat=0 lon=-90 alt=30000000
+camera az=90 el=-90 fov=50
+const all off
+const "Starcloud" on highlight=on
+wait settle
+capture s10_rings scale=0.6
+const "SpaceX Starmind - sun-synchronous X-ring" on highlight=on
+wait settle
+capture s11_with_starmind scale=0.6
+const all on highlight=off
+orbits "Starcloud" on
+orbits
+orbits "Starcloud" off
+# --- one satellite
+observer lat=35 lon=-100 agl=2
+select const "Starcloud" n=8800
+wait 5
+state s20_member
+follow toward=sun dist=230
+follow aim=sat
+camera fov=60
+wait settle
+capture s20_sun_side
+follow toward=sun dist=230 side=180
+follow aim=sat
+wait settle
+capture s21_back
+follow toward=sun dist=60 side=35 lift=15
+follow aim=sat
+wait settle
+capture s22_near
+follow offset=260,0,0
+follow aim=sat
+wait settle
+capture s23_edge_on
+follow offset=-900,-420,160
+follow aimat=2600,0,0
+camera fov=50
+wait settle
+capture s24_ring_neighbours
+follow off

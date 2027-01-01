@@ -236,8 +236,8 @@ layout(std140, set = 0, binding = CV2_PARAMS_BINDING) uniform CloudV2Params {
     // 2026-11-05: each cumulus top x(1 - z) .. x(1 + 0.8 z) by a km-scale field; 0 = off), w spare
     vec4  shade;
     // -- cirrus-hurr (2026-11-05, night wave agent D) -- x "Cirrus fibres" (cv2IceFibres' filament contrast), y "Cirrus hooks"
-    // (heads and hooked fall streaks), z "Hurricane top smoothing" (the CDO plate's lobes / erosion removed), w "Hurricane top
-    // streaks" (the swirl relief on the CDO's lid, m); ciHu2: x "Hurricane top density" (x the plate's ice), y "Cumulus core", z "Cumulus bubble warp" (m), w "Cumulus head width"
+    // (heads and hooked fall streaks), z the strength of the land mirrored in water
+    // (water_land.comp, 0 = not run this frame), w the height no land about stands over (m); ciHu2: x the haze volume's columns (sky_ap.glsl SKY_AP_COLS), y "Cumulus core", z "Cumulus bubble warp" (m), w "Cumulus head width"
     vec4  ciHu;
     vec4  ciHu2;
     // 2026-11-05 (storm3, storms in the cumulus look; cv2AnvilFibre / cv2FieldLow): x "Anvil fibres" (0 = the eroded plate
@@ -270,18 +270,19 @@ layout(std140, set = 0, binding = CV2_PARAMS_BINDING) uniform CloudV2Params {
     vec4  wind0;
     vec4  wind1;
     // (2026-11-08, pucks) Shallow cumulus heaps (cv2LowA): x "Shallow cumulus heaps" (0 = the old flat-walled profile),
-    // y "Shallow cumulus depth" (the extra depth at full share: T x (1 + y)), zw unused
+    // y "Shallow cumulus depth" (the extra depth at full share: T x (1 + y)); z "Cumulus clustering", w "Natural cloud bases" (2026-12-29)
     vec4  pucks;
     // (2026-11-08, hurricane) A hurricane's CDO and eyewall (cv2CdoShare, cv2LowA "THE EYEWALL"): x "Hurricane sheet swirl"
     // (the sheet's spiral outline, frays and ripple), y "Hurricane eyewall" (the storm mass's ring round the eye), zw unused
     vec4  hurricane;
     // (2026-11-10, optics) The ice crystals' traced halo table (cv2_optics.glsl cv2IceOptics): x 1 = the table (0 = the analytic
     // lobes), y the Parry share of a region's well-aligned crystals (Parry arcs), z the singly-oriented-column share of its
-    // halo crystals (tangent arcs), w unused
+    // halo crystals (tangent arcs), w "sky_light_depth": the sky's light through a cloud by its own depth (cloud_v2_march.comp kSkyDepthN)
     vec4  optics;
     // (2026-11-10, grain) x "cdc_base_band": the occupancy clipmap bake's extra reads over the low field's base
     // (cloud_v2_cdc.comp "THE BASE BAND"; 0 = off), y the city light from below's scale (2026-11-23, cloud_v2_march.comp
-    // "CITY LIGHT FROM BELOW": a thick deck's base seen from below keeps the old flat term's level), zw unused
+    // "CITY LIGHT FROM BELOW": a thick deck's base seen from below keeps the old flat term's level), z 1 = Low's cheap light,
+    // w (2026-12-29) "Sky light through cloud" (cloud_v2_march.comp cv2SkyThru; 0 = the ambient alone, as before)
     vec4  grain;
     // -- flowmaps (2026-11-10, issue_20261109_184801 "Hurricane rotation"; cv2CycFlowAt, cloud_v2_resolve.comp) --
     // flowP: x "Hurricane rotation" (the cloud texture's angular rate as a share of the surface wind's, 0 = off), y the
@@ -300,7 +301,7 @@ layout(std140, set = 0, binding = CV2_PARAMS_BINDING) uniform CloudV2Params {
     // (2026-11-11, hurrperf) x "cloud_deep_light_t" (cloud_v2_march.comp: a lit sample deeper than this transmittance borrows
     // the previous lit sample's light path; 0 = off), y "cloud_opacity_stop_t" (the ray's opacity stop; 0 = the 1% cut)
     vec4  hurrperf;
-    // (2026-11-11, hurrlook) x "Hurricane eye cloud" (cv2LowA: the low cloud on the eye's floor; 1 = as before, 0 = clear), yzw unused
+    // (2026-11-11, hurrlook) x "Hurricane eye cloud" (cv2LowA: the low cloud on the eye's floor; 1 = as before, 0 = clear); y "Cumulus shreds", z the strength under which a cell is weak, w "Altostratus veil" (2026-12-29, cv2FieldLow)
     vec4  hurrlook;
     // (2026-11-12, storms) x "Storm billow lobes" (cv2FieldLow: the cumulus-scale lobes' weight on deep convection), yzw unused
     vec4  storms2;
@@ -309,6 +310,11 @@ layout(std140, set = 0, binding = CV2_PARAMS_BINDING) uniform CloudV2Params {
     // (2026-11-23, nightvol) the transmittance volume's light: xyz its direction (Earth-fixed; the Sun by day, else the night
     // key: the brighter of the Moon and the supernova), w 1 = on for the night key (stvH.z stays the Sun's flag)
     vec4  stvKey;
+    // (2026-12-30) the volume at a low Sun: xyz the eye on level 0 / 1 / 2's knots along the ray (mod 192; < 0: knots by height),
+    // w the height (m) of the windows' centre over the eye (cloud_lightning.glsl cv2StvAlong)
+    vec4  stvS;
+    // xyz those levels' cells across the rays in b (m), w what takes the clouds' whole shadow besides the clouds: 1 the air, + 2 the ice cloud
+    vec4  stvB;
 } cv2;
 #include "wind_field.glsl"
 

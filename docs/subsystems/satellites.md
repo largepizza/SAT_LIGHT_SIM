@@ -663,7 +663,8 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     radius every frame, took a fresh slot, and every instance but the one rendered that frame dropped
     to the differently lit fallback — the ambient light of every mesh flickered. Off under Potato, the
     mesh knockout, or Settings → Photometry "Full-renderer reflections" (`envReflections`,
-    `photometry.full_renderer_reflections`).
+    `photometry.full_renderer_reflections`). In the browser a probe waits until its two shaders are compiled
+    (`SatEnvProbes::compiled`), and runs in Planetarium too while that stands in for a full mode (`webHold.active`).
     **From near the ground (2026-10-20, the Info 3D view of a rocket on its pad / at 1 km at night was a flat
     yellow-beige):** SKY_ENV draws no procedural city, so its ground took the 5-km night map's light at full strength
     (the main view's pattern averages 0.12 of it close up); it now takes the pattern's close-up MEAN by its own pixel
@@ -732,6 +733,7 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     view (`issue_20261124_000411`) and 25.12 ms even when a mirror fills 85% of a 1920×1009 frame with 524
     active beams + live twilight rocket plume (`issue_20261130_213532` Shot 1, down from 34.5 ms), 0.00 ms
     when no sharp mirror is visible.
+    A phone draws the reflections from its own sky's table instead, in short pieces (`sat_sky_phone.frag -DPHONE_REFL`, `phoneReflSmall`): `web/MOBILE.md` "A sharp mirror's picture".
   - **Fallback reflections:** the reflected ray goes into `earthEnv()`, the Potato sky's analytic
     atmosphere, textured ground and flat cloud deck, rewritten in ECEF from any origin and scaled by
     `kEnvToScene` into pre-exposure units. The sun disc is not in it; the GGX sun lobe is the glint.
@@ -964,6 +966,9 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
       (RGBA16F, premultiplied), HDR (RGBA32F pre-exposure: the mesh bloom's and `glare_find.comp`'s source) and true
       distance (R32F, 0 = none: never a half-float). It also repeats the Sun's veiling glare and lens flare
       (`include/lens_flare.glsl`) for the pixels a mesh covers.
+      A phone's variant (`-DMESH_WINDOW` -> `MESH_QUAD`) has a `main()` of its own: 2 x 2 pixels a thread, each distinct surface
+      once, in bands (web/MOBILE.md, "The models' light"). The desktop's variants compile to the same SPIR-V as without it:
+      keep it so (compare the .spv after an edit), and change a lighting rule in `shade()`, which both share.
     - **Composite** (`mesh_composite.frag`, main pass, ONE / ONE_MINUS_SRC_ALPHA) over the upscaled background. With
       Sky TAA on, `taa_depth_restore.frag` restores solid terrain/ocean/Moon depth first (`mode 0`), then
       `mesh_composite.frag` runs (so half-res opaque-cloud depth never hard-clips a mesh — clouds veil smoothly via
@@ -1086,6 +1091,17 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     is not in that list; it was reverted.
   - **Targets:** see "Deferred 4x MSAA pipeline" above (display RGBA16F, HDR RGBA32F, R32F true distance,
     swap extent, GENERAL layout, cleared inside the meshes' rectangle).
+  - **Lights behind a model (issue_20261221_000356, `include/mesh_hide.glsl` `behindMesh`).** The shared scene depth has no
+    meshes, so a draw that tests its points against it alone shows them through every hull. Satellites and stars go by the
+    main pass's depth attachment, which has the meshes' depth (`recordComposite`). What does not reads the R32F distance
+    itself, binding 13 of the point list's set (`descSet`, written by `writeMeshSceneDescriptors`): the ground lights
+    (record field -1: city lights, fires, a pad's or ship's lamps, at 0.95 of their distance, or a tower would hide the lamps
+    mounted on it) in `sat_point.frag`, `flare_source.frag`, `glare.vert` and `glare_cluster.comp`,
+    and every image in water (`water_points.frag`, at the water's distance). Only a positive distance hides, half the pixel or
+    more: the pixels that write a mesh's depth, so the edge is the satellites' and nothing beside the hull goes dark. No flag
+    says whether there is a model: the image is 1x1 zero until the first one, and `recordLighting` clears the last one's
+    place. A satellite's own bloom and glare are not tested (its model stands before its centre), so another model does not hide them.
+    `drawRoadCars` has no depth test and is drawn before `recordComposite` on every path.
   - **The Sun's shadow maps (2026-12-08, `photometry.mesh_shadow_maps`, Settings -> Photometry "Model shadow maps",
     default on; `SatMeshRenderer::recordShadowMaps`, `mesh_shadow.vert/.frag`, `shadowMapSun` in
     mesh_deferred_light.comp).** Up to `kMaxShadowHeroes` (4) hero instances a frame take the Sun's direct light
@@ -1141,6 +1157,9 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     camera-relative. The camera rotation is ENU(obsDir) × `SkyCamera`, the same basis the sky uses.
     Not drawn under Potato (`sat_sky_minimal.frag` has no composite) or knockout bit 2097152.
   - **Meshes on Planetarium (2026-11-21, issue_20261121_160405: "3D models are a necessary include to this mode").**
+    Since 2026-12-23 Planetarium draws them exactly as Low does, probes, sharp reflections, pads and all
+    (render-pipeline.md "Planetarium is Low without the clouds"). What follows describes SKY_LITE, which a Custom
+    preset with bit 524288 still draws.
     `kNoMeshBits` is the `sat_meshes` knockout and Potato (262144); Planetarium's SKY_LITE (524288) draws the scene
     pass like a full tier: the same candidates and fades, the sprite hand-off, shadow rays, local lights, bloom and
     glare seeds, the fold into the scene depth, picking, follow mode, and the resolved-point factor of sat_flare.comp
@@ -1188,7 +1207,8 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
     to the altitude above sea level), and `updatePositions()` uses `followRadiusM`. WASD/Q-E move
     the offset (speed ∝ distance); RMB look unlocks the aim lock. Settings persist the ground
     observer, not the orbit. The panel's **Track** is the aim-only sibling: it leaves `followObsEcef`
-    alone (the observer keeps walking), and follow mode releases the lock instead of fighting it.
+    alone (the observer keeps walking); starting or leaving Go to releases it, and during a ride it aims at a
+    selection other than the ridden object (ui.md "The selection's keys").
     The frame's along-track axis is the inertial VELOCITY (`velEci`), not `SatOrbitState::velocity`, which for a
     rocket is its body axis and flips through the vertical at a flip or a turn to retrograde.
   - **Stay here** (2026-10-19, `stopFollowHere`; the follow HUD's "Stay here", key G = `KB_FOLLOW_STAY` "Leave Go To
@@ -1368,6 +1388,18 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   Starlinks rely on its clamp). Every station joint over three orbits: `scripts/station_joints.satcmd` (all <= 2.3 deg
   per 20 s except Haven-2's / BAS's `arrays_x` track joints, 7 deg, where the Sun passes near that axis — a fast
   turn, not a flip). The photometric lobes are unchanged (a joint mode changes only the pose).
+- **Starcloud-3** (2026-12-31; `tools/make_starcloud_model.py` -> `starcloud3.json`, `--check`): ONE rigid group, a flat
+  plate 6 x 220 m. Filed (response of 2026-09-16): the footprint, two 5.0 x 107.0 m silicon blankets of 535 kg, edge-on
+  to the velocity, 2,000 kg (its debris logs). Said by the company: 200 kW, a flat body "about six by six" m, 50 a
+  Starship two to a layer, which only a ~6.0 x 2.7 m body allows. Chosen by the user: OSR radiators as 1 m strips beside
+  the blankets (coplanar), the span vertical. The strips are on opposite edges of the two wings, so that sunlight does
+  not turn the satellite about its span, the one axis gravity leaves free. Radiator area 214 m2 (what is left of the
+  footprint) against ~227 m2 needed for 200 kW at 60 C. **Open:** the filed area-to-mass ratio (0.651 m2/kg) is twice a
+  flat plate's; radiators across the arrays would explain it. No Sun tracking (none is filed). The Sun side is
+  `anti_orbit_normal`, right for a 06:00 node only. **From the ground** (35 N, December, Sun at -9 deg): magnitude 1.8 at
+  best at dusk (east, 22 deg up) and 1.3 before dawn (west, 34 deg up), 2.5 km apart, so the rings read as five unbroken
+  arcs. The brightness is the cells' diffuse reflection off ~1,070 m2, an assumed material: no filed figure exists.
+  `tools/harness/scripts/starcloud_sky.satcmd`; it must look AT the ring (dusk east, dawn west), not at the Sun's side.
 - **Reflect Orbital quad sail (2026-11-04, the published deployed configuration; `tools/make_reflector_model.py`
   writes `reflect_orbital.json`).** An 18 x 18 m square of four triangular aluminised-film quadrants (`"type":
   "polygon"`, below) on two crossed telescoping booms along the diagonals (body X and Y, 26 m tip to tip, three
@@ -1426,6 +1458,27 @@ also now owns the attitude types (`AttTarget`/`AttLaw`/`JointMode`/`AttitudeGrou
   with the new RADIAL stow (`"stow": {"mode": "radial", "axis": [0, 0, 1], "scale": 0.08}`, launches.md "Unfolding
   after release"), both over the whole window, so the quadrant corners ride the boom tips out; 10 min after release,
   over 15 min (estimates).
+  **What a viewer beside the beam sees** (2026-12-28, issue_20261220_234506: mag 0.59 at 495 km, 26.5 deg off the
+  beam): the film's wide 0.8 % scatter gives 54 % of that light and the aluminium BOOMS 44 %. The booms stand 0.12 m
+  behind the film but in the open slits between the quadrants (0.15 m clear each side, up to 0.40 m where the edges
+  bow), as in the published figure, so they are really seen from the front: with the film's exact outline as an
+  occluder 99 % of their light passes at 0-50 deg from the normal, 82 % at 70, 24 % at 80, and the report's view goes
+  from 0.585 to 0.622 only. The film as an occluder is not in the app. Full occlusion between the parts, film
+  included, dims mirrors brighter than mag 6 by a median 0.14 (p90 0.46, 220 site-aimed views), but the baked
+  octahedral masks cannot hold a slit edge 0.12 m away: selftest p95 0.41 mag at 64 x 64 (gate 0.12), 0.21-0.28 with
+  128 x 128 tables split at the film's plane. Black booms (the figure draws them black; the render, metallic) would
+  read 1.15 in that view and leave that occlusion a median 0.01. **The film's back is matte black** (`film_back`:
+  `black_paint`, albedo 0.04), an estimate: a black back radiates the film's heat and keeps the unlit side dark. A
+  site-aimed mirror never turns its back to the Sun (an idle one stands edge-on to it), so the back shows by Earth
+  light: seen from behind the satellite is a median 0.41 mag fainter than with the aluminium back, at most 0.86; the
+  front, the beam and `crossSectionM2` do not change. Keep its preset `black_paint`: `array_backsheet_dark` counts as
+  solar array (`debrisArrayShare`), which is in the Kessler world hash.
+  **Wrinkles make a haze, not the wide scatter.** NASA's sail films (NTRS 20150021404 Table 2, 20170001488 slide 6;
+  cone angles taken as half-angles) fit a Gaussian of 4.8 deg per axis in the reflected ray holding 0.47 of the light
+  for flat film (haze roughness 0.059), and 5.3 deg holding all of it for a wrinkled, creased sample (0.065). As a
+  `haze` on `mirror_film` that is mag -8 to -4 within 10 deg of the beam at 1000 km, where the model today gives 1.3,
+  and nothing past ~22 deg. A haze also takes its share out of the beam (-0.7 mag at the centre for flat film), but
+  the ground spot would not follow: `crossSectionM2` sums the core and haze lobes. The default has no haze.
 - **Occlusion between parts (Phase 3b / benchmarking M7).**
   `buildSatOcclusion()` makes one occluder per component (plane, box, capped cylinder — a cone uses
   its larger radius, conservative — sphere; `kMaxOccluders` 64, a 64-bit mask per lobe) and
@@ -1562,6 +1615,11 @@ engineering workbench:
   or Reflect Orbital's `Min Elev` cutoff cone and bisecting `55 m` mirror sail. Right card embeds `SatMeshRenderer`'s
   3D render via an exact aspect-matched UV crop (`mitLabViewerImg`, zero stretch) locked to selectable fixed engineering
   angles (`3/4`, `Side`, `Nadir` — no auto-spin, still drag-to-orbit), with `Lobe Map` and `Go To` / `Watch Lit Site`.
+- **Layout (2026-12-28):** the drawing and captions of both views are floating elements, which ignore the list's scroll clip
+  unless they carry `.clipTo = CLAY_CLIP_TO_ATTACHED_PARENT`; without it they are drawn over the tabs and the sky. Hit tests made
+  from element boxes (`labSlider`'s track, `MitLabViewer`'s drag) also ask `overMsList()`, as a box goes on past the list's edge.
+  What does not fit on one row wraps (`rowW`: presets and readouts to 2 x 2, the actions under the angle buttons, the window's
+  clock under the tabs), decided from fixed labels and samples, never from a live number: a changing count must not move a row.
 - **Live GPU visibility (`satStatsLiveConst`):** `SatelliteSimSatStats.cpp` exposes per-constellation sky counts
   (`>= 20°` elevation: `< 6` naked-eye, `< 7` IAU limit, `< 0` glints, sunlit, peak V, median V) directly from
   `satStats_->liveSlot` without running a separate GPU pass.
@@ -1579,5 +1637,18 @@ engineering workbench:
   (`Baseline (Default)`, `High-Yield Grazing`, `Low-Impact Cutoff`, `Slow Sail Slew`) and live sliders control
   `reflectorMinElevDeg`, `reflectorLockWindowS`, and `mirrorMaxRateDegPerSec` (never modifying the shader calibration
   scalar `beamGain`, whose default is `0.009f`).
+- **Matte black booms (`photometry.reflect_matte_booms`, 2026-12-28, default off):** one switch for every Reflect mirror
+  (`MitRefBooms:2` here, `ConstMatteBooms:<g>` in Settings > Constellations, which the settings search finds). Off =
+  aluminium, the design as drawn. `applyReflectBoomFinish()` compares it every frame and patches in place, as the bus pitch
+  does: the type's model gets its `boom` material from the `black_paint` preset (`satModelMatteBooms`), the lobes are baked
+  again at the same budget, and only their reflectance is written (type, `satLobeBuf`, the mesh renderer's materials by
+  `setTypeMaterials`). Geometry, lobe count and order, occlusion samples, `crossSectionM2` / `mirrorFrac` (the beam and its
+  spot) and the Kessler world's inputs stay, so no roster rebuild and no prebake miss. The filed model and lobes are kept in
+  `modelAsFiled` / `lobesAsFiled` and put back when it is switched off. It is not a `type_mitigated` variant because
+  `constMitigation` is ONE switch for every entry that has one: a Reflect variant would have followed Starmind's, and that
+  swap rebuilds the whole roster (selection and follow lost). Traces and bulk exports made with it say `matte_booms: 1`, and
+  `SatModelTool` replays them with it. No preset of the lab sets it.
+  Measured (issue_20261220_234506's view, 26.5 deg off the beam): 0.586 off, 1.147 on, GPU = CPU within 3e-5 mag; in the
+  beam -16.467 both ways. A click costs about 1 ms in its frame (Starmind's switch, a roster rebuild: 0.7-0.8 s).
 
 ---

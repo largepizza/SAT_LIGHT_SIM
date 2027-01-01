@@ -70,7 +70,10 @@ float sphereLightCos(float nl, float sinA)
 
 // Irradiance of the lit Earth on a plane with unit normal n (fraction of sunlight): the SH fit of
 // the whole cap, floored at the exact vector value — SatEarthLight::diffuse() (SatModel.h).
-float instEarthDiffuse(MeshInstance inst, vec3 n)
+#ifndef MESH_INST_T
+#define MESH_INST_T MeshInstance // (mesh_deferred_light.comp MESH_QUAD: what its lighting reads of one)
+#endif
+float instEarthDiffuse(MESH_INST_T inst, vec3 n)
 {
     vec3  ex = inst.earthX.xyz, ez = inst.earthZ.xyz, ey = cross(ez, ex);
     float x = dot(n, ex), y = dot(n, ey), z = dot(n, ez);

@@ -48,6 +48,7 @@ layout(push_constant) uniform PC {
 #define CV2_MORPH_BINDING   20
 #define CV2_ELEV_BINDING    25
 #define CV2_STORM_BINDING   26
+#define CV2_STORMVOL_BINDING 35  // and 36: the recorded storms (cv2_stormvol.glsl)
 #include "clouds_v2.glsl"
 #include "atmosphere.glsl"
 #include "eclipse.glsl"
@@ -76,7 +77,7 @@ struct DustCloud {
 };
 layout(std430, set = 0, binding = 22) readonly buffer DustBuf {
     uint      dustCount;
-    uint      dustPad0;  // bits 0-7: engine light count; 8-17: smokeFirst; 18-27: smokeCount; 30: ice Mie optics
+    uint      dustPad0;  // bits 0-7: engine light count; 8-18: smokeFirst; 19-28: smokeCount; 30: ice Mie optics
     uint      dustPad1;
     uint      dustPad2;
     DustCloud dust[];
@@ -157,9 +158,10 @@ layout(set = 0, binding = 24) uniform sampler2D cv2MieTex;
 // Workgroup-shared state for bounced-ray plume/dust culling (16x16 workgroup = 256 threads).
 shared vec3  sDirRed[256];
 shared float sCosRed[256];
-shared uint  sDustMask[32];
-shared uint  sDustClip[32];
-shared uint  sDustLM[1024];
+const uint kDustMax = 2048u;   // == SatelliteSim::kMaxDustClouds
+shared uint  sDustMask[kDustMax / 32u];
+shared uint  sDustClip[kDustMax / 32u];
+shared uint  sDustLM[kDustMax];
 
 void main()
 {
@@ -219,11 +221,11 @@ void main()
     }
 
     // Cooperative workgroup culling of rocket plumes / fireballs / smoke in bounced-ray space.
-    uint nDust = min(dustCount, 1024u);
+    uint nDust = min(dustCount, kDustMax);
     if (nDust > 0u) {
         uint lid = gl_LocalInvocationIndex;
         sDirRed[lid] = dir;
-        if (lid < 32u) { sDustMask[lid] = 0u; sDustClip[lid] = 0u; }
+        if (lid < kDustMax / 32u) { sDustMask[lid] = 0u; sDustClip[lid] = 0u; }
         barrier();
         for (uint stride = 128u; stride > 0u; stride >>= 1u) {
             if (lid < stride) sDirRed[lid] += sDirRed[lid + stride];
@@ -265,7 +267,7 @@ void main()
                     atomicOr(sDustMask[i >> 5u], 1u << (i & 31u));
                     bool isSm = (i - smF) < smN;
                     if (!isSm && dust[i].col.w > 1.5) {
-                        DustCloud sS = dust[1056u + i / 5u];
+                        DustCloud sS = dust[kDustMax + 32u + i / 5u];
                         uint sK = i % 5u;
                         vec4 sd = sK == 0u ? sS.c : sK == 1u ? sS.ia : sK == 2u ? sS.ib : sK == 3u ? sS.col : sS.cone;
                         if (dot(sd.xyz, sd.xyz) > 0.5)
@@ -275,8 +277,8 @@ void main()
                     if (nEL > 0u && dust[i].col.w > 1.5) {
                         vec3 cg = dust[i].c.xyz;
                         for (uint k = 0u; k < nEL; ++k) {
-                            vec4  ec    = dust[1024u + k].c;
-                            float reach = dust[1024u + k].col.z;
+                            vec4  ec    = dust[kDustMax + k].c;
+                            float reach = dust[kDustMax + k].col.z;
                             if (length(ec.xyz - cg) <= reach + R) lm |= 1u << k;
                         }
                     }
@@ -581,6 +583,8 @@ void main()
                     float  tau  = farTau(c, cfDensityScale(dot(up, sunDir)));
                     vec3   Lf   = vec3(0.0);
                     float  Tf   = 1.0;
+                    vec3   Ls   = vec3(0.0);
+                    float  fr   = 0.0;
                     if (tau > 1e-3) {
                         vec3  tx  = normalize(cross(up, abs(up.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
                         vec3  ty2 = cross(up, tx);
@@ -593,12 +597,12 @@ void main()
                         float hTop = c.base + span * mix(max(0.25, pow(c.e, 0.83)), mix(0.5, 1.0, c.e), c.strat);
                         float muS  = dot(up, sunDir);
                         float relief = muS > 1e-3 ? clamp(mix(1.0, dot(n, sunDir) / muS, 0.5 * smoothstep(0.1, 0.5, c.e)), 0.4, 1.5) : 1.0;
-                        float fr   = clamp(c.frac, 0.0, 1.0);
+                        fr         = clamp(c.frac, 0.0, 1.0);
                         float tanZ = sqrt(max(1.0 - mu * mu, 0.0)) / mu;
                         fr   = 1.0 - pow(1.0 - fr, 1.0 + min(cv2.farTune.x * tanZ, 12.0));
                         float thick = span * mix(max(0.3, pow(c.e, 0.83)), mix(0.5, 1.0, c.e), c.strat);
                         float Ts;
-                        vec3  Ls = cfSlabLit(up, dir, hTop, thick, tau, mu, relief, c.msBright, 0.0, sunDir, moonDir,
+                        Ls = cfSlabLit(up, dir, hTop, thick, tau, mu, relief, c.msBright, 0.0, sunDir, moonDir,
                                              pc.moonDirENU.w, p.dirE, Ts);
                         Lf = fr * Ls;
                         Tf = 1.0 - fr * (1.0 - Ts);
@@ -606,11 +610,14 @@ void main()
                     if (tauM > 1e-3) {
                         float Tm;
                         vec3  Lm = cfSlabLit(up, dir, mB + mT, mT, tauM, mu, 1.0, 1.0, 0.0, sunDir, moonDir, pc.moonDirENU.w, p.dirE, Tm);
-                        Lf = Lm + Tm * Lf;
+                        Lf = cfOver(Lm, Tm, Ls, fr);
                         Tf *= Tm;
                     }
                     if (tauH > 1e-3) {
                         float Th;
+                        float sH = dot(up, sunDir);
+                        if (cloud.airLook.y > 0.0 && sH < 0.3 && sH > -0.12)
+                            gCfIceSun = cv2HighSelfSun(p.dirE, enuToEcef * sunDir, sH, hT, hB + hT, cloud.airLook.y);
                         vec3  Lh = cfSlabLit(up, dir, hB + hT, hT, tauH, mu, 1.0, 1.0, 1.0, sunDir, moonDir, pc.moonDirENU.w, p.dirE, Th);
                         Lf = Lh + Th * Lf;
                         Tf *= Th;
@@ -777,7 +784,7 @@ void main()
                 float sq = sqrt(0.5 * q);
                 float t0c = 0.0, tEnd = tMaxRay;
                 if ((sDustClip[w] & (1u << (i & 31u))) != 0u) {
-                    DustCloud sS = dust[1056u + i / 5u];
+                    DustCloud sS = dust[kDustMax + 32u + i / 5u];
                     uint sK = i % 5u;
                     vec4 pl = sK == 0u ? sS.c : sK == 1u ? sS.ia : sK == 2u ? sS.ib : sK == 3u ? sS.col : sS.cone;
                     float dn = dot(dir, pl.xyz);
@@ -875,7 +882,7 @@ void main()
                     while (lm != 0u) {
                         uint k = uint(findLSB(lm));
                         lm &= lm - 1u;
-                        DustCloud el = dust[1024u + k];
+                        DustCloud el = dust[kDustMax + k];
                         vec3  rl = (satRel + tCl * dir) - el.c.xyz;
                         float r2 = dot(rl, rl);
                         if (r2 > el.col.z * el.col.z) continue;

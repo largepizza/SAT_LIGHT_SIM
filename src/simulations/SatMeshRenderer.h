@@ -19,9 +19,11 @@
 #endif
 #include <glm/glm.hpp>
 
+#include "../Phone.h"
 #include "SatMesh.h"
 
 #include <algorithm>
+#include <functional>
 #include <vector>
 
 struct VulkanContext;
@@ -145,6 +147,9 @@ public:
     void cleanup(VkDevice device);
     // Builds every type's render mesh and uploads the shared buffers. Call once the roster is loaded.
     void setTypeModels(VulkanContext &ctx, const std::vector<TypeModel> &types);
+    // A type's materials again, from a model with the same materials in the same order (outside a render pass): the
+    // geometry stays. What this command buffer draws after it has them; frames still in flight keep the old ones.
+    void setTypeMaterials(VkCommandBuffer cmd, int typeIdx, const SatModel &model);
     const TypeMesh *typeMesh(int typeIdx) const
     {
         return (typeIdx >= 0 && typeIdx < (int)typeMeshes.size() && typeMeshes[typeIdx].valid)
@@ -217,6 +222,7 @@ public:
     // Asking for them later or changing divisor re-creates the targets once.
     bool ensureSceneTarget(VulkanContext &ctx, uint32_t w, uint32_t h, uint32_t wantReflDiv = 0); // true if (re)created
     uint32_t reflDivisor() const { return reflDiv; }
+    VkPipeline reflPipeline() const { return reflPipe; }
     uint32_t reflWidth() const { return reflW; }
     uint32_t reflHeight() const { return reflH; }
     uint32_t sceneWidth() const { return sceneW; }
@@ -281,6 +287,8 @@ public:
     };
     uint32_t shadowLayersLast() const { return shadowLayersUsed; } // layers drawn by the last recordScene
     uint32_t shadowDrawsLast() const { return shadowDrawsUsed; }   // instance draws into them
+    glm::uvec2 shadowKeptDrawn() const { return {shadowKeptLayers_, shadowDrawnLayers_}; } // layers kept, layers drawn so far
+    void setShadowKeep(bool on) { shadowKeep_ = on; }
     static constexpr int kGbufTargets = 3;
     static constexpr VkSampleCountFlagBits kGbufSamples = VK_SAMPLE_COUNT_4_BIT; // (4x is in every device's limits)
     static constexpr int kProbeCubes = 8; // = SatEnvProbes::kProbes
@@ -300,11 +308,11 @@ public:
     // `shadows`: the instances that take the Sun's light through a shadow map this frame (count 0 = none).
     void recordScene(VkCommandBuffer cmd, const GpuMeshFrame &frame, const std::vector<GpuMeshInstance> &insts,
                      const std::vector<int> &types, const DeferredParams &dp, VkRect2D rect,
-                     const ShadowPlan &shadows); // (no default: GCC rejects ShadowPlan{} inside the enclosing class)
+                     const ShadowPlan &shadows, const std::function<void()> &between = {}); // between: a phone's submits, after each shadow map (no default for the plan: GCC rejects ShadowPlan{} inside the enclosing class)
     // The sharp-reflection G-buffer of the mirror instances' rectangles (mesh_refl_gbuf.comp), before cloud_refl.comp
     // and recordReflections() read it.
     void recordReflGbuf(VkCommandBuffer cmd, const std::vector<VkRect2D> &rects);
-    void recordLighting(VkCommandBuffer cmd);
+    void recordLighting(VkCommandBuffer cmd, const std::function<void()> &between = {}); // between a phone's bands
     // mainPass: the swapchain render pass recordComposite() is recorded inside.
     void createCompositePipelines(VulkanContext &ctx, VkRenderPass mainPass);
     void recordComposite(VkCommandBuffer cmd, uint32_t w, uint32_t h);
@@ -323,7 +331,8 @@ public:
     // instance (its own SatDrawPC: the instance's position as the observer, slot + 1 in `aspect`), inside
     // its screen rectangle, into an RGBA16F target, which recordLighting() adds to those pixels.
     // skyLayout: SatelliteSim's skyBgPipeLayout (the pass binds the sky's own set).
-    void createReflPipeline(VulkanContext &ctx, VkPipelineLayout skyLayout);
+    // small: a phone's (sat_sky_phone.frag -DPHONE_REFL, from its own sky's table; pc.skyView[3] = white balance, exposure).
+    void createReflPipeline(VulkanContext &ctx, VkPipelineLayout skyLayout, bool small);
     VkImageView sceneReflGView() const { return sceneReflGViewH; }
     VkImageView reflCloudView() const { return reflCloudViewH; }
     struct ReflDraw
@@ -331,8 +340,10 @@ public:
         VkRect2D rect;       // its pixels on screen (scissor)
         const void *pc;      // SatDrawPC, pcSize bytes
     };
+    // between: a phone draws them in bands of kReflPiecePx pixels at most, a render pass each, and calls it before every one.
     void recordReflections(VkCommandBuffer cmd, VkDescriptorSet skyDescSet, const std::vector<ReflDraw> &draws,
-                           uint32_t pcSize);
+                           uint32_t pcSize, const std::function<void()> &between = {});
+    static constexpr uint32_t kReflPiecePx = 160u * 1024u;
 
     // ── Shadow-ray acceleration (2026-10-20) ────────────────────────────────────────────────────
     // Per drawn instance (the largest kAccelScene on screen, the viewer and the check), the CPU poses its
@@ -346,6 +357,11 @@ public:
     static constexpr uint32_t kAccelStride = 4 + kAccelMaxOcc * 5 + kAccelGrid * kAccelGrid / 2; // uvec4s
     static constexpr uint32_t kAccelSlots = 66;              // 0 viewer, 1 check, 2.. the scene
     uint32_t accelLastScene() const { return accelSceneUsed; }
+    glm::uvec4 gbufWindow() const { return {gbufX, gbufY, gbufW, gbufH}; } // where on the screen, and its size
+    uint32_t gbufBuilds() const { return gbufBuilds_; }
+    bool sceneInView() const { return sceneLit; } // the last recordScene drew models that touch the picture
+    void sceneNone() { sceneRectLit = {}, sceneLit = false; } // a frame without recordScene: nothing to light
+    void setGbufWindow(bool on) { gbufWindowOff_ = !on; } // (phones; off = the whole screen)
 
 private:
     VkDevice device_ = VK_NULL_HANDLE;
@@ -456,6 +472,18 @@ private:
     VkImageView gbufView[kGbufTargets] = {}, gbufDepthView = VK_NULL_HANDLE;
     VkFormat gbufDepthFormat = VK_FORMAT_D32_SFLOAT;
     VkFramebuffer sceneFb = VK_NULL_HANDLE;
+    // The G-buffer's size and its first pixel on the screen: the scene's own and 0, or on a phone (fitGbuf) a window over
+    // the models.
+    uint32_t gbufW = 0, gbufH = 0, gbufX = 0, gbufY = 0;
+    const bool gbufWindowed_ = phone::active();
+    bool gbufWindowOff_ = false; // (a test: the window is the whole screen)
+    uint32_t gbufWantW_ = 0, gbufWantH_ = 0, gbufBuilds_ = 0;
+    int gbufFrames_ = 0;
+    static constexpr uint32_t kLightPiecePx = 640u * 1024u; // a phone's lighting: pixels a submit at most (its whole screen is 2.5 M)
+    void destroyGbuf();
+    void makeGbuf(VulkanContext &ctx, VkCommandBuffer cmd, uint32_t w, uint32_t h);
+    void fitGbuf(VkCommandBuffer cmd, const VkRect2D &r);
+    void writeGbufDescriptors();
     VkSampler nearestSampler = VK_NULL_HANDLE;
     bool sceneFresh = true;      // the G-buffer has never been cleared: the next pass takes the whole frame
     bool sceneLit = false;       // this frame has meshes (recordScene drew them)
@@ -495,12 +523,35 @@ private:
     VkImageView shadowArrayView = VK_NULL_HANDLE, shadowLayerView[kMaxShadowHeroes] = {};
     VkFramebuffer shadowFb[kMaxShadowHeroes] = {};
     uint32_t shadowLayersUsed = 0, shadowDrawsUsed = 0;
+    // A phone keeps a layer as it is while nothing in it has moved by more than kShadowKeepTexels of its texels, as seen
+    // from the hero's body (a satellite's Sun and joints turn 0.06 degrees a second): what it was drawn with.
+    static constexpr float kShadowKeepTexels = 0.2f;
+    struct ShadowBody // an instance in a layer, its groups' poses in the hero's body frame
+    {
+        int type = -1;
+        glm::vec4 same{0.0f}; // what must be the same: the build date, the unfolding, the materials, the components
+        glm::mat3 R[4];
+        glm::vec3 t[4];
+    };
+    struct ShadowKept
+    {
+        bool valid = false;
+        glm::vec3 S{0.0f}, X{0.0f}; // the Sun's direction and the map's own axis, in the hero's body frame
+        float W = 0.0f, range = 0.0f;
+        glm::vec2 ctr{0.0f};
+        uint32_t mapN = 0;
+        glm::dmat4 M{1.0};     // the hero's body frame -> the layer's clip space
+        std::vector<ShadowBody> bodies; // the hero first
+    } shadowKept_[kMaxShadowHeroes];
+    uint32_t shadowKeptLayers_ = 0, shadowDrawnLayers_ = 0; // since the start
+    bool shadowKeep_ = phone::active();
     void createShadowPass(VulkanContext &ctx);
     void ensureShadowMaps(VulkanContext &ctx); // the 16 MB array, made with the first scene target
     // Plans and draws the frame's layers; sets the sampled layer of each instance (mapped[i].trans[3].w) and
     // d.shadowVP / shadowInfo.
     void recordShadowMaps(VkCommandBuffer cmd, const GpuMeshFrame &frame, GpuMeshInstance *mapped,
-                          const std::vector<int> &types, size_t n, const ShadowPlan &plan, DeferredParams &d);
+                          const std::vector<int> &types, size_t n, const ShadowPlan &plan, DeferredParams &d,
+                          const std::function<void()> &between);
     // The composite (mesh_composite.frag) in the main pass.
     VkDescriptorSetLayout compositeLayout = VK_NULL_HANDLE;
     VkDescriptorPool compositePool = VK_NULL_HANDLE;

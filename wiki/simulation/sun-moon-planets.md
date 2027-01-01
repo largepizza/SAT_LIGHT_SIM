@@ -36,8 +36,8 @@ r_\odot = 1.00014 - 0.01671\cos g - 0.00014\cos 2g\ \ \text{AU},
 and the Sun's **true angular radius** \( \arcsin(R_\odot / r_\odot) \) with \( R_\odot = 6.96 \times
 10^8 \) m runs from 0.2624 deg in July to 0.2711 deg in January. It is what decides whether a solar
 eclipse is total or annular. The drawn disc multiplies this true radius by **Sun size (x real)**
-(`clouds.sun_size`, range 0.25 to 4, default 1) across all sky variants (full sky, Planetarium/probe
-`SKY_LITE`/`SKY_ENV`, and Potato `sat_sky_minimal.frag`), passed in the frame UBO (`surgeInfo.w`) and
+(`clouds.sun_size`, range 0.25 to 4, default 1) across all sky variants (full sky, `SKY_LITE`, the probes'
+`SKY_ENV`, and Potato `sat_sky_minimal.frag`), passed in the frame UBO (`surgeInfo.w`) and
 integrated into the refraction table's visible-disc share. Within about 2 deg of the Moon, the drawn
 radius eases back to true size regardless of the slider so eclipses remain accurate.
 
@@ -61,7 +61,7 @@ frame (`SatelliteSimCorona.cpp`) as a pure function of sim time from the 11-year
 heliospheric current sheet, polar coronal holes, helmet streamers tied to heliographic longitudes and large
 sunspot groups, and CMEs (Earth-directed halos preceding space-weather storms and cycle-driven limb CMEs).
 In the coronagraph view the corona is lifted radially by \( r^{1.2} \) (`photometry.corona_display_lift`).
-Planetarium (`SKY_LITE`) uses a simpler symmetric corona. See
+`SKY_LITE` uses a simpler symmetric corona. See
 [Moon and eclipses](../rendering/moon-and-eclipses.md) for the rendering details.
 
 ### Sunspots
@@ -163,7 +163,7 @@ which is about 0.09 at quarter and 0.04 for a 32% crescent, far less than the li
 lunar surface's opposition surge. The drawn disc follows the same law at the viewer's own phase angle
 (which differs from the geocentric one from deep space), shaded with the Lommel-Seeliger law of the regolith;
 the lit **fraction** \( (1 - \hat{\mathbf{s}}\cdot\hat{\mathbf{m}})/2 \) remains only in its earthshine
-term and in the Planetarium tier's simpler shading.
+term and in `SKY_LITE`'s simpler shading.
 
 For scene lighting, the Moon and the scripted Betelgeuse supernova combine into a single directional
 **night key light** (`nightKeyLightENU()`): its direction is the light-weighted mean of the two sources
@@ -172,7 +172,7 @@ relative to the full Moon (0.31 lux; the supernova peaks at V = -11.2, giving 0.
 of full Moon), and its colour (`nightKeyTint()`) blends the Moon's lunar-eclipse tint toward white by the
 supernova's share. Every moonlit surface—ground, sea glint path and foam, clouds' key light with phase
 and halos, moonlit sky colour, and Milky Way / zodiacal-light dimming—takes this night key light. The Moon's
-own disc, corona and halo remain on the Moon itself; Planetarium (`SKY_LITE`) and reflection probes use
+own disc, corona and halo remain on the Moon itself; `SKY_LITE` and reflection probes use
 the Moon alone.
 
 !!! note

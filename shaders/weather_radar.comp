@@ -29,6 +29,7 @@ layout(push_constant) uniform PC {
 #define CV2_MESO_BINDING    5
 #define CV2_MORPH_BINDING   20   // the march set's (every consumer places clouds alike)
 #define CV2_STORM_BINDING   26   // the storm objects' towers (cv2_storms.glsl)
+#define CV2_STORMVOL_BINDING 35  // and 36: the recorded storms (cv2_stormvol.glsl)
 #include "clouds_v2.glsl"
 
 layout(std430, set = 1, binding = 0) writeonly buffer RadarOut { vec4 radar[]; };

@@ -108,7 +108,7 @@ cloudB.rgb *= mix(1.0, T_far, farBlend);
   wisp in one texel of four and punches dark specks into distant clouds along a lit horizon.
 
 The distance in the alpha already accounts for plumes and regional haze shells. `cloud_march.comp` pulls it
-toward the light-weighted distance of every plume in front of the cloud (a tornado, a haboob wall, fresh
+toward the light-weighted distance of every plume in front of the cloud (a tornado, fresh
 wildfire smoke, launch exhaust that no engine light reaches), by the plume's opacity there: an opaque funnel a
 few km away in front of rain or haze tens of km out must not have all the horizon haze in between laid over it.
 Where wildfire smoke or a plume lies **past** a cloud's first contact, `cloud_march.comp` merges `tBack` in
@@ -154,7 +154,9 @@ Each step's densities are **integrated over the step** (`atmHalfAvg3()`, exact m
 linear height across the step, splitting the step that holds the ray's lowest point), and each step's
 sunlight-to-eye transmittance is **integrated over the step** as well (`atmStepAttn()` in
 `shaders/include/sky_atmos.glsl`). The Sun's Rayleigh and Mie columns are evaluated at the middle of the step's
-lit segment and scaled across the step by height, while the camera column integrates from the step start via the
+lit segment and scaled across the step by one exponential of the height difference with its exponent bounded (separate
+exponentials of two heights can overflow or become 0 × infinity when the compiler reorders them, and one such sample
+spreads through the volume's texture filtering as a black patch), while the camera column integrates from the step start via the
 exact mean of \( e^{-h/H} \); Rayleigh averages two Gauss-Legendre nodes weighted by density, and Mie takes the
 median of its own column along the step. Steps where the Sun transmittance varies little, invisible steps, and
 rays from above the atmosphere keep the one-point evaluation. The two forms **cross-fade** over a spread of the
@@ -189,12 +191,25 @@ between cloud shadows glows toward the Sun as a ray, where clean air would show 
 
 **The Sun's path** to a sample is, with the multiple-scattering sky model (the default), exact: the Chapman Rayleigh
 and Mie columns plus **ozone** (`sunPathTauExact()`, `include/sky_atmos.glsl`). Ozone is a uniform layer from 15 to
-35 km with the Chappuis band's vertical optical depths 0.019 / 0.027 / 0.0016 at 680 / 550 / 440 nm, crossed for the
-ray's exact chord (`atmOzoneTau()`, `include/atmosphere.glsl`). A thin shell at 25 km times a secant would be
-infinite where a sample's Sun ray grazes it and draw a hard-edged ghost in the twilight sky; the chord through a
+35 km with the Chappuis band's vertical optical depths 0.039 / 0.027 / 0 in red, green and blue
+(`atmOzoneBand()`, `include/ozone.glsl`), crossed for the
+ray's exact chord (`atmOzoneTau()`, `include/atmosphere.glsl`). Red is taken near 610 nm, on the band's peak and close
+to what the eye's red response sees; at 680 nm the band is half as deep, and a low Sun comes out too red. Against an
+integral over the whole spectrum from 380 to 780 nm the low Sun's red-to-green ratio is within 2 to 9 % and the sky's
+within 5 %, while both stay 5 to 10 % too yellow (green against blue). "Sunset colour" mixes from the 680 / 550 / 440 nm
+depths (0) to these (1). Magnitudes have an extinction of their own and do not depend on it.
+A thin shell at 25 km times a secant would beinfinite where a sample's Sun ray grazes it and draw a hard-edged ghost in the twilight sky; the chord through a
 layer stays finite. Every copy of the ozone model (the clouds' Sun table, the far cloud layer, the lightning pass)
 uses the same layer. With the single-scattering model the Sun's column comes from `optDepth()`, a midpoint march of
 "Light samples" steps without ozone.
+
+**Haze by place** (off by default, `SatelliteSimAir.cpp`) scales the haze a low Sun shines through by where the eye is:
+an aerosol optical depth from the land cover, known hazy regions, season, cloud and time of day. Half of it goes in,
+levelling off at 0.15, in full for a Sun between −6° and +8° and not at all above +25° or below −14°, nor from 600 km up.
+It is off because thin clouds in heavy haze get light rims. Its optical depths have a median ratio of 1.03 to the
+measured monthly medians at 21 sites of AERONET (version 3, level 2.0 data, accessed 2026-12-29; NASA Goddard Space <!-- history-ok -->
+Flight Center; Holben et al. 1998, Remote Sensing of Environment 66, 1–16). We thank the PIs and Co-Is and their
+staff for establishing and maintaining the 21 sites used in this investigation.
 
 ### Per step
 
@@ -216,7 +231,8 @@ With \(\tau_\text{cam}\) the column back to the eye:
     - the **eclipse**: see [Moon and eclipses](moon-and-eclipses.md#the-sky-in-the-moons-shadow).
 - **The Earth's shadow, exactly.** Once per pixel the shader solves the interval of the view ray that lies inside
   the Earth's shadow cylinder (`tShA`, `tShB`, a quadratic), and each step takes the **sunlit share** of its
-  length. Its Sun path is taken from the middle of the lit part. A test at each step's midpoint would make a step
+  length, summed from the lit pieces before and after the shadow. (One minus the shaded part rounds to about 1e-7
+  inside the shadow, and lights the night air faintly.) Its Sun path is taken from the middle of the lit part. A test at each step's midpoint would make a step
   of 10-15 km lit or shadowed as a block, and near the horizon the first step holds almost all the haze, so at the
   elevation where its midpoint left the shadow the sky would change brightness and colour in a hard band, laid over
   every cloud in it through the air split. The same exact share (`earthShadowSpan()`, `earthShadowLit()`) is used by
@@ -337,6 +353,10 @@ Per atmosphere step:
    scattering, or the shadowed-air term), so a storm's shadow is a blue-grey wedge, not a black one. The piece in
    front of the clouds takes its own four reads in the same loop, so the haze in front of a cloud is shadowed like
    the sky beside it.
+
+The terrain's shadow lines are given some slack where they meet level ground, so that flat country does not shade the
+air over itself at a low Sun. The shadow clouds cast along a low Sun's ray on each other
+([The cloud march](clouds/march.md)) is not applied to the air (`low_sun_haze` 0).
 
 Looking down-Sun at sunset the shadows converge on the antisolar point (anticrepuscular rays).
 
@@ -467,10 +487,11 @@ and every other consumer agree on the exposure in and out of an eclipse.
 **Auto exposure** (`readExposureMeter()`) is a closed loop on the **pre-UI** frame:
 
 1. While auto exposure is on, the main render pass ends after the scene (before UI), and `recordExposureMeter()`
-   blits the central 60 % of the presented image to 64 × 36; the UI then draws in `renderPassLoad`, so open panels
+   blits the central 60 % of the presented image to 64 × 36, and the whole frame to a second 64 × 36 for the
+   highlights (step 5); the UI then draws in `renderPassLoad`, so open panels
    never bias the meter. Photo mode's viewfinder panel is drawn after that copy too (`recordPostPreUiDraw()`), so
    a bright exposure on screen does not stop the eye down. HQ photos (which draw no UI) run `recordExposureMeter()`
-   in `recordScreenshotCopy()`. The CPU reads the 64 × 36 buffer the next frame. The meter image is `RGBA16F`
+   in `recordScreenshotCopy()`. The CPU reads both the next frame. The meter image is `RGBA16F`
    where the device can blit into that format and copy out of it, and `RGBA8` otherwise: the whole range the night's
    dark adaptation works in, a linear mean of 0 to 0.015, is fewer than four levels of an 8-bit image.
 2. **Near the ground (day)** it steps the offset toward `clouds_v2.auto_exposure_target` (default `0.40` linear
@@ -488,7 +509,16 @@ and every other consumer agree on the exposure in and out of an eclipse.
    pixels brighter than 0.04, toward 0.47, with clipping counted against the lit pixels only, down to −5 EV,
    gated by lit Earth in view rather than the Sun at the observer. A whole-frame mean counts black space and
    would never darken a small bright Earth.
-5. It eases with τ = 0.8 s when darkening and 1.6 s when brightening.
+5. **Highlight protection** (`clouds_v2.highlight_protect`, 1). A mean says nothing about a small bright part: a
+   sunset's clouds can be flat white in a frame that is dark on average. The second meter reads each cell's *darkest*
+   channel (a saturated orange is not white), takes the minimum over 3 × 3 cells, leaves out 3° round the Sun and the
+   drawn models, and holds the level that 1 % of the cells exceed at 0.89 of white. The darker of the two meters' wants
+   is used. It acts with the Sun above −1° (gone by −6°) or from 20–100 km up, never lower than −4 EV (−5 from space)
+   and never so far that the lit part falls below 0.35 of the target; it is off at night on the ground, with auto
+   exposure off and in photo mode's sensor. Pure white in a frame at +0.95 EV falls from 12.0 to 0.5 % at a sunset with
+   the Sun at 3° (−1.3 EV), and from 13.2 to 1.0 % at the terminator from 420 km (−1.0 EV).
+6. It eases with τ = 0.8 s when darkening and 1.6 s when brightening. While the highlights hold it down it brightens
+   over 8 s, unless the view has turned away, and it rests within 0.2 EV, so clouds drifting through the frame do not pump it.
 
 The 0.47 target and the orbit grade below were fitted to Artemis II photographs of the Earth, in which sunlit
 cloud is about ten times the open sea in linear light.
@@ -505,8 +535,11 @@ In order, at the end of `main()`:
    by 200 km). `clouds_v2.white_balance_cloud_sun` (default 0) switches the reference from sky Rayleigh to cloud
    sunlight Rayleigh plus ozone.
 2. **Tonemap: AgX** (Troy Sobotka's, in Benjamin Wrensch's polynomial fit; `skyAgX()`). With \(x = E \cdot c\),
-   before the curve `clouds_v2.tonemap_range` ("AgX range", default `0.95`) scales log contrast about mid grey
-   (0.18), saturating extra contrast below mid grey at \(1.5 \tanh(d / 1.5)\) so dark ground keeps detail. The
+   before the curve `clouds_v2.tonemap_range` ("AgX range", default `1.4`) scales log contrast about mid grey
+   (0.18), saturating extra contrast below mid grey at \(1.5 \tanh(d / 1.5)\) so dark ground keeps detail. The range
+   and the auto-exposure target are chosen together for clouds with dark bases: a cumulus base is 0.45 of its lit side
+   in the scene, and the curve has to keep that on screen (0.74). A target of 0.60 pushes both into the flat top of the
+   curve, where they look alike. The
    colour is then taken into an inset gamut (a matrix pulling the primaries inward), mapped by a log2 curve over
    −12.5 to +4 EV about mid grey through a sixth-order polynomial, given a **look** (a power on the curve's output
    for contrast, "AgX contrast" `1.5`; saturation about the luminance, "AgX saturation" `1.4`), and taken back
@@ -517,7 +550,7 @@ In order, at the end of `main()`:
    With "Tonemap" at 0 (and on Potato), the curve is the per-channel exponential
    \[ c' = \operatorname{mix}\!\left(1 - e^{-x},\ 1 - \frac{1}{1 + x + x^2/2},\ r\right) \]
    where \(r\) is `clouds_v2.highlight_rolloff` (`0.88`, read only by this curve). The second curve equals the
-   first to second order (same toe and midtones) but has a long shoulder. `SKY_LITE` (Planetarium) uses AgX,
+   first to second order (same toe and midtones) but has a long shoulder. `SKY_LITE` uses AgX,
    ozone, and multiple scattering; `SKY_ENV` probes output HDR and are tonemapped by the view that shows them.
 3. **Orbit colour grade.** Weighted by "Orbit colour grade" × a ramp from 30 to 300 km of eye altitude, and
    per pixel by the Sun's elevation at the surface point (or the limb's tangent point), from −6° to +3°:
@@ -561,7 +594,7 @@ the longitude wrap stripped from the derivatives so there is no seam at the gala
 Its surface brightness is anchored at 0.05 on screen = 21.0 mag/arcsec² (`kMwRefLum`, `kMwRefMag`).
 Below `photometry.milky_way_star_zoom_from` (8 input pixels per panorama texel, complete at `1.03`), the band
 blends smoothly (`photometry.milky_way_zoom`) to a C1 denoised glow, blurred colour mip, sub-texel dust
-structure, and unresolved **star clouds** on an iso-latitude galactic lattice (`4 px` cells, `0.9 px` Gaussian,
+structure, and unresolved **star clouds** on an iso-latitude galactic lattice (`1.6 px` cells, `0.3 px` Gaussian,
 conserved mean, excluding magenta emission nebulae), plus an analytic Andromeda galaxy scaled from the LMC. Under
 the air the colour is pulled toward a rod-vision blue-grey `(0.90, 1.00, 1.24)` at the texel's own luminance, by
 "Milky Way night vision" (`photometry.milky_way_night_vision`, 0.33); above the air it keeps full colour. With the
@@ -845,6 +878,14 @@ plain stretch.
     load or boot frame is invalid against framebuffers and pipelines made with the clear pass. Run with
     `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` after touching any of this.
 
+## The last draw: grain
+
+The resolved picture is a float image, and the screen has 8 bits a channel. A dark sky's gradient would show there as rings. The draw
+that puts it on the screen (`taa_restore_colour.frag`, `include/dither.glsl`) adds up to half a step of grain, which depends
+on the pixel alone and so stands still. It comes after the temporal resolve, whose history would average it away. Potato's shader
+adds its own. At 100% render scale with the TAA off the sky writes the 8-bit image directly, without grain. `display.sky_grain` (on;
+`settings.json` only) switches it; off, the picture is copied with a blit.
+
 ## Resolution scaling
 
 "Render scale" (50 %-100 %, Display tab) shrinks the background, not the point sources: satellites, stars,
@@ -885,10 +926,12 @@ off by default: 5 % steps that keep the GPU frame under 0.9 × the target frame 
 | `sat_sky_taa_ocean.frag.spv` | `SKY_TAA SKY_OCEAN_ONLY SKY_AP_TEX SKY_AP_ONLY` | stencil bucket 1: pure open ocean |
 | `sat_sky_taa_terrain_clip.frag.spv` | `SKY_TAA TD_CLIPMAP SKY_AP_TEX SKY_AP_ONLY SKY_TERRAIN_ONLY` | stencil bucket 2: pure dry land (compiles out the ocean wave/reflection/glint block) |
 | `sat_sky_taa_mixed_clip.frag.spv` | `SKY_TAA TD_CLIPMAP SKY_AP_TEX SKY_AP_ONLY` | stencil bucket 3: mixed coastal/horizon tiles |
-| `sat_sky_lite.frag.spv` | `SKY_LITE` | the Planetarium tier (5–6 view samples, `atmStepAttn` whole-step integral, AgX, ozone, \(\Psi\), `LITE_CITY_GLOW` 0.04, no flat/far cloud layers): see [Weak-hardware tiers](hardware-tiers.md) |
+| `sat_sky_lite.frag.spv` | `SKY_LITE` | a cut-down sky over a smooth Earth, for no preset (a Custom mask with bit 524288, the cheap background of a photo's scene render): see [Weak-hardware tiers](hardware-tiers.md) |
+| the `_nc` variants | `SKY_NO_CLOUDS` | Planetarium: the full sky without the clouds' code |
 | `sat_sky_env.frag.spv` | `SKY_ENV` | environment-probe cube faces and the model viewer's background, rendered from a satellite's position |
 | `sat_sky_refl.frag.spv` | `SKY_ENV SKY_REFL` | sharp mirror reflections, per mesh instance |
 | `sat_sky_minimal.frag.spv` | (own file) | the Potato tier |
+| `sat_sky_phone.frag.spv` | (own file) | Planetarium and Full on a phone, and the Lite preset: see [The phone's picture](phone.md) |
 
 **SKY_ENV** renders the sky from another position (`pc.obsECEFDir` = the satellite's direction, w its
 altitude). Everything screen-space is cut: the half-res cloud, depth and mesh targets, the sky-glow bins, the
@@ -909,33 +952,37 @@ mirror-smooth pixel of the current instance; its view direction is the reflected
 |---|---|---|
 | Rayleigh gain (Atmosphere) | `clouds.atmos_rayleigh_gain` | 0.98 |
 | Mie/haze gain (Atmosphere) | `clouds.atmos_mie_gain` | 1.0 |
-| View samples (min) (Atmosphere) | `clouds.view_samples_min` | 6.5 (5 on Planetarium) |
-| View samples (max) (Atmosphere) | `clouds.view_samples_max` | 160 (6 on Planetarium) |
+| View samples (min) (Atmosphere) | `clouds.view_samples_min` | 6.5 (6 on Low, Medium and Planetarium) |
+| View samples (max) (Atmosphere) | `clouds.view_samples_max` | 160 (96 on Low, Medium and Planetarium) |
 | Light samples (Atmosphere) | `clouds.light_samples` | 2.4 |
 | Sun size (× real) (Sky) | `clouds.sun_size` | 1.0 (0.25–4) |
-| Zodiacal gain (Atmosphere) | `clouds.zodiacal_gain` | 0.01 |
+| Sunset colour (0 old, 1 measured) (Atmosphere) | `clouds.sunset_colour` | 1 |
+| Cirrus self-shadow (Atmosphere) | `clouds.cirrus_self_shadow` | 1 |
+| Haze by place (0 same everywhere) (Atmosphere) | `clouds.haze_by_place` | 0 |
+| Zodiacal gain (Atmosphere) | `clouds.zodiacal_gain` | 0.0023 |
 | Zodiacal width (deg) (Atmosphere) | `clouds.zodiacal_width_deg` | 10 |
 | Orbit colour grade (Atmosphere) | `clouds.orbit_grade` | 1.0 |
-| Exposure (EV) (Photometry) | `clouds_v2.exposure_ev` | 0 |
+| Exposure (EV) (Photometry) | `clouds_v2.exposure_ev` | 0.95 |
 | Tonemap (0 exponential / 1 AgX) (Photometry) | `clouds_v2.tonemap` | 1 |
 | AgX saturation (Photometry) | `clouds_v2.tonemap_saturation` | 1.4 |
 | AgX contrast (Photometry) | `clouds_v2.tonemap_contrast` | 1.5 |
-| AgX range (Photometry) | `clouds_v2.tonemap_range` | 0.95 |
+| AgX range (Photometry) | `clouds_v2.tonemap_range` | 1.4 |
 | Highlight roll-off (Photometry; the exponential curve only) | `clouds_v2.highlight_rolloff` | 0.88 |
 | Auto exposure (day) (Photometry / View popup) | `clouds_v2.auto_exposure` | 1.0 |
 | Auto exposure target (Photometry / View popup) | `clouds_v2.auto_exposure_target` | 0.40 (0.20–0.60) |
+| (no UI) the auto exposure keeps whites below white | `clouds_v2.highlight_protect` | 1 (0–1) |
 | White balance (Photometry) | `clouds_v2.white_balance` | 0.6 |
 | White balance from the eye (Photometry) | `clouds_v2.white_balance_at_eye` | 1 |
 | White balance cloud sun (Photometry) | `clouds_v2.white_balance_cloud_sun` | 0 |
 | White balance holds to (deg) (Photometry) | `clouds_v2.white_balance_hold_deg` | 2.5 |
 | Extinction (Photometry) | `photometry.extinction_coeff` | 0.18 |
 | Skyglow (Light Pollution), x calibrated (Photometry) | `photometry.skyglow_gain` | 1.0 |
-| Milky Way gain (ground / space) (Photometry) | `photometry.milky_way_gain_ground` / `_space` | 0.47 / 0.80 |
+| Milky Way gain (ground / space) (Photometry) | `photometry.milky_way_gain_ground` / `_space` | 0.18 / 0.80 |
 | Milky Way contrast (space) (Photometry) | `photometry.milky_way_contrast_space` | 1.25 |
 | Milky Way night vision / star clouds / zoom detail | `photometry.milky_way_night_vision` / `_star_clouds` / `_zoom_detail` | 0.33 / 1.0 / 0.91 |
 | (no UI) photo mode's colours for the eye's night sky | `photometry.eye_photo_colours` | 0 (0–1) |
 | Sky model (0 single / 1 multi-scatter + ozone) (Clouds) | `clouds_v2.sky_multiple_scattering` | 1 |
-| Ground albedo (sky light) (Clouds) | `clouds_v2.sky_ground_albedo` | 0.25 |
+| Ground albedo (sky light) (Clouds) | `clouds_v2.sky_ground_albedo` | 0.19 |
 | (no UI) night transmittance volume (Moon / supernova) | `clouds_v2.night_volume` | 1 |
 | God rays (Weather) | `clouds_v2.godrays` | 1.0 (0–1) |
 | Terrain god rays (0/1) (Weather) | `clouds_v2.terrain_godrays` | 1 |
@@ -963,6 +1010,7 @@ The graphics presets override the sample counts and render scale; see
 - `shaders/include/sky_atmos.glsl`: `atmHalfAvg3()`, `atmStepAttn()`, `optDepth()`, `sunPathTauExact()`,
   `earthShadowSpan()`, `earthShadowLit()`, `skyZenithSky()`, `cityGlowLum()` (shared by the sky pass and
   `sky_ap.comp`).
+- `shaders/include/ozone.glsl` (`atmOzoneBand()`), `src/simulations/SatelliteSimAir.cpp` (`airMieGain()`, haze by place).
 - `shaders/sky_ap.comp`, `shaders/include/sky_ap.glsl`: the aerial-perspective + limb 3D LUT (`skyApSlice()`,
   `skyApNorm()`, `skyApRead()`, `skyApLimbCoord()`, `skyApBand()`).
 - `shaders/sky_tile_classify.comp`, `shaders/sky_tile.vert`: Sky TAA 32 × 32 stencil bucket classification and

@@ -573,6 +573,10 @@ private:
 };
 #endif
 
+#ifdef __EMSCRIPTEN__
+std::unique_ptr<VideoEncoder> openWebVideoEncoder(const VideoEncoderConfig &cfg, int kbps, std::string &err); // web/vkwgpu/video.cpp
+#endif
+
 std::unique_ptr<VideoEncoder> openVideoEncoder(const VideoEncoderConfig &cfg, std::string &err)
 {
     err.clear();
@@ -597,6 +601,9 @@ std::unique_ptr<VideoEncoder> openVideoEncoder(const VideoEncoderConfig &cfg, st
         if (be != "auto")
             return nullptr;
     }
+#endif
+#ifdef __EMSCRIPTEN__
+    return openWebVideoEncoder(cfg, autoBitrateKbps(cfg), err); // the browser's own encoder, whatever is asked for
 #endif
     if (be == "auto" || be == "ffmpeg")
     {

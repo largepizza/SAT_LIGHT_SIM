@@ -35,6 +35,7 @@ layout(set = 0, binding = 0) readonly buffer SatTypeBuf {
     float   occSkyFactor;
     float   occExtinctCoeff;
     uint    occSelectedSatIdx;
+    vec4    occViewR, occViewU, occViewF;
     vec2    earthLut[EARTH_LUT_L * EARTH_LUT_C];
     vec4    earthShA[EARTH_LUT_L * EARTH_LUT_C];
     vec4    earthShB[EARTH_LUT_L * EARTH_LUT_C];
@@ -278,6 +279,8 @@ void main()
     const float minLobeThresh = 1e-4 * sJob.unoccTotal;
     float threadLost = 0.0;
 
+    SpecSrc sunS = specSrc(sunDir, obsDir), earthS = specSrc(sEarth.dir, obsDir);
+    vec3    earthY = cross(sEarth.ez, sEarth.ex);
     for (uint baseL = 0u; baseL < sLobeCount; baseL += 64u) {
         if (tid == 0u) sActiveCount = 0u;
         memoryBarrierShared();
@@ -290,9 +293,9 @@ void main()
             if (L.sampleCount > 0u && (L.occluderMask | L.occluderMaskHi) != 0u) {
                 vec3 n = pickFrame(L.group, sF0, sF1, sF2, sF3) * L.normalT;
                 float cs = (sJob.litFactor > 0.0)
-                    ? lobeIntensityAt(n, L, sunDir, obsDir, buildDays, sJob.unfoldP) * sJob.litFactor
+                    ? lobeIntensityAt(n, L, sunS, obsDir, buildDays, sJob.unfoldP) * sJob.litFactor
                     : 0.0;
-                float ce = lobeEarthIntensityAt(n, L, sEarth, obsDir, buildDays, sJob.unfoldP);
+                float ce = lobeEarthIntensityAt(n, L, sEarth, earthY, earthS, obsDir, buildDays, sJob.unfoldP);
                 if (cs + ce > minLobeThresh) {
                     uint maskOff = SAT_OCC_MASK_UNBAKED;
                     uint maskPack = 0u;

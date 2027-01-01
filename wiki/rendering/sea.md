@@ -1,8 +1,10 @@
 # The sea
 
 How the ocean and lakes are drawn: the wave field, the sea state that drives it, the shore, the filtering that
-keeps it from aliasing, and the reflection, glint and foam terms that light it. Where water is (the water map,
-lake levels, the sea-versus-terrain decision) is on [Terrain](terrain.md); the sky the sea reflects is on
+keeps it from aliasing, and the reflection, glint and foam terms that light it. Mirrored land, night sky, satellites,
+stars and city lights are on [Reflections in water](water-reflections.md). Where water is (the water map, lake levels,
+the sea-versus-terrain decision) is on [Terrain](terrain.md) and, for streamed tiles,
+[Streamed ground](streamed-ground.md#sea-and-lakes); the sky the sea reflects is on
 [Atmosphere and sky](atmosphere-and-sky.md).
 
 ## Where the ocean path runs
@@ -20,6 +22,8 @@ rather than `length(p) - R_EARTH`: at 6.4e6 m a float position resolves only abo
 waves.
 
 ## The wave field
+
+A phone reads the same five sizes of wave from a small repeating picture instead ([The phone's picture](phone.md#the-sea)).
 
 The field is adapted from "Seascape" by Alexander Alekseev (TDM, 2014). `seaHeight()` sums octaves of a
 ridged value-noise pattern (`seaOctave()`: a noise-warped triangle-wave ridge raised to a choppiness power):
@@ -98,10 +102,15 @@ With the detail on and the water within 20 km, `shoreSignedDist()` gives the dis
 metres, from the same water map and coves (`tdShoreOffset()`) the land uses, so sea and land meet on one line.
 
 - **Shoaling**: wave amplitude falls to 0.4 x over the last 150 m.
-- **Breakers**: lines rolling in, `wave^8` of a sinusoid in the shore distance travelling shoreward, between
-  3 m and 10-90 m from the line, scaled with the sea state.
-- **Swash**: full surf within 4 m of the line.
-- **Surf** fades out as the pixel footprint passes 4-30 m.
+- **The distance on streamed ground** is searched along eight bearings at 9, 38 and 150 m, and the crossing is found on the
+  bearing that meets land. It cannot be interpolated from the heights at the bearing's two ends: the sea is a metre deep
+  and the land tens of metres high, which would put the shore much too near.
+- **Breakers** (`seaBreakers()`): waves that run in at about 3 m/s and whiten in pieces of 30 to 150 m, different ones for every
+  wave. The sea state sets how far out they begin (30 to 75 m) and how wide they are.
+- **Only where the swell runs onto the shore** (`gSurfOpen`). The drawn wave field has no direction of its own, so the swell's is
+  an estimate: from the open side of the water map over about 30 km, and the wind belts (westerlies, trade winds). Breakers are
+  weighed by the angle between the swell and the way to the shore and by land upwind up to 5 km out. A lee shore has none, nor has
+  water with land on opposite bearings within 150 m.
 - **The waterline is anti-aliased half from each side**: on the water side the colour blends toward wet sand
   over one pixel footprint; on the land side the beach blends toward a dark water albedo
   ([Beaches](cities.md#beaches)).
@@ -156,13 +165,14 @@ into crawling glitter: the sharp glint and below-horizon reflection amplify any 
   \( (0.3 + 0.2\,\text{seaState}) \cdot (1 - \text{ss}(0.03, 0.4, |d \cdot \text{up}|)) \): the wind ripples
   (Cox and Munk) the field does not model. Without it a calm sea mirrors clouds and stars crisply to the
   horizon.
-- **Wave range.** The waves fade out between `(1 - fade) x range` and "Sea wave range" (100 km, fade share 0.4).
+- **Wave range.** The waves fade out between `(1 - fade) x range` and "Sea wave range" (45 km, fade share 0.27).
 - **Altitude.** The waves fade with eye altitude over 20-60 km (the footprint filter does the rest); the trace,
   mirrored features and satellite glints fade over 3-8 km.
 
 ### Far-sea ripple
 
-Where every wave octave is filtered out, the far band would be a mirror. A ripple normal fills it:
+Where every wave octave is filtered out, the far band is smooth water with the lost slope as roughness. "Far sea ripple"
+(0 by default, which leaves it out) fills the band with a ripple normal:
 two levels of periodic noise (`seaRippleLevel()`), with cells of about "Far sea ripple size" (1.5) along-view
 footprints, so they are always resolvable, plus a component on the 45-degree lattice. Each level is one
 function of its index, and the blend between adjacent levels is renormalised for contrast, so no rings form
@@ -176,7 +186,7 @@ far sea.
 | Fresnel | \( \min((1 - n \cdot v)^3, 0.5) \) for the reflection weight |
 | Reflected direction | `reflect(dir, n)` tilted up by `0.12 x seaRough`, darkened by `1 - 0.45 seaRough` (half of the roughened lobe sees the next wave's water) |
 | Below-horizon facets | a steep facet mirrors the next wave, not the sky: the reflection falls to 0.2 x the horizon's light over a few degrees below it |
-| Sky reflection | its own atmosphere march along the reflected ray, "Refl samples" (6) samples on **u-squared spacing**. Uniform samples over a 1000 km grazing path overestimate extinction and turn the reflected horizon tan. With the multiple-scattering sky model it takes the same multiple scattering and exact, ozone-bearing Sun path as the sky ([Atmosphere and sky](atmosphere-and-sky.md#media-and-the-suns-path)), so the reflected twilight matches the sky above it. |
+| Sky reflection | its own atmosphere march along the reflected ray, "Reflection samples" (6) samples on **u-squared spacing**. Uniform samples over a 1000 km grazing path overestimate extinction and turn the reflected horizon tan. With the multiple-scattering sky model it takes the same multiple scattering and exact, ozone-bearing Sun path as the sky ([Atmosphere and sky](atmosphere-and-sky.md#media-and-the-suns-path)), so the reflected twilight matches the sky above it. |
 | Body | `kSeaBase x seaE` plus a forward-scatter term, where `seaE` is the Sun and sky irradiance on the sea (with the cloud shadow), like the foam. The sky part is the terrain's sky light ([Terrain](terrain.md#lighting)): the sky hemisphere's irradiance, through the cloud over the point. Mixed with the reflection by the Fresnel. |
 | Crest | a little water colour above the mean height, fading within about 300 m |
 | Moon glint | a Phong lobe (power 120) x the Moon's brightness, by night |
@@ -187,8 +197,9 @@ A dedicated quarter-resolution compute pass (`shaders/cloud_v2_searefl.comp`, co
 each edge) marches the coarse cloud field along the **mirrored ray of the flat sea**:
 
 - 14 jittered \(u^2\) steps from the cloud shell's entry out to 160 km, lit by the Sun transmittance volume, the
-  sample's own column, the diffuse-field model, the Sun/sky table, and the cloud-over-ground map (no light march),
-  weighted by \( e^{-t / 40\,\text{km}} \) for foreground air and accumulated over frames (weight 0.2) with exact
+  sample's own column, the diffuse-field model, the Sun/sky table, the cloud-over-ground map and the Reflect Orbital
+  beams' light on the clouds (no light march), weighted by \( e^{-t / 40\,\text{km}} \) for foreground air;
+- each frame marches one texel of every 2 × 2 block (weight 0.3) and carries the other three over by exact
   sea-point reprojection;
 - outputs reflected cloud light and the remaining clear-sky share (gaps plus foreground air, shadowed under decks)
   into two regions of the far cloud layer's image, then builds a 6-level mip chain (levels 1–3 in shared memory
@@ -200,7 +211,7 @@ each edge) marches the coarse cloud field along the **mirrored ray of the flat s
 
 Controlled by `clouds_v2.sea_refl_march` (default 1; 0 falls back to the clear reflection dimmed by the cloud
 shadow). Not run above 30 km, with volumetric clouds off, in `SKY_LITE`, or in environment probes. Cost is about
-0.5 ms on an RTX 3070 Ti at 1080p.
+0.2-0.3 ms on an RTX 3070 Ti at 1600 × 900.
 
 ### Engine lights and floodlights
 
@@ -213,10 +224,12 @@ A light whose lobe peak could not reach \(10^{-5}\) is skipped before the lobe i
 A light near the eye therefore mirrors at its true specular point. For a source at height \(H\) and horizontal
 distance \(D\), seen from an eye at height \(h\), the mirror point lies \( D h / (h + H) \) from the eye, at a
 depression of \( \arctan((H + h)/D) \): always deeper below the horizon than the source is above it. Satellite
-glints keep the infinite-distance geometry, which is under 1 deg off at hundreds of km. Reflect-Orbital ground
-beams light the sea from the per-site beam light volume (`cloud_v2_beamvol.comp`, `clouds_v2.beam_volume` = 1)
-with water diffuse light plus a faint sky reflection at the "Beam light on cloud" scale. Not in `SKY_LITE` or the
+glints keep the infinite-distance geometry, which is under 1 deg off at hundreds of km. Not in `SKY_LITE` or the
 environment probes. Cost is within run-to-run noise.
+
+Reflect-Orbital ground beams light the sea from the per-site beam light volume (`cloud_v2_beamvol.comp`,
+`clouds_v2.beam_volume` = 1) with water diffuse light plus a faint sky reflection at the "Beam light on cloud" scale; their
+mirrored light on the waves is the [glitter of flares and mirror beams](water-reflections.md#the-glitter-of-flares-and-mirror-beams).
 
 ### Storm sea trails
 
@@ -232,9 +245,9 @@ where *rain* is the weather map's rain over that point of the sea (`gSeaRain`, t
 but only while the view moves little: the share fades out over 1-4 px of parallax a frame. Without the rain gate
 and the parallax fade, every stormy sea would drag the clouds above it across the water whenever the eye moved.
 
-The Milky Way and the aurora are reflected too ([Aurora and airglow](aurora-airglow.md)): the Milky Way at
-mip \( 3 + 4\,\text{seaRough} \), scaled by "Ocean MW refl" (Atmosphere tab); the aurora by a 6-step march along
-the reflected ray. Both are hidden behind reflected clouds and fade with the wave range.
+The aurora is reflected too, by a 6-step march along the reflected ray ([Aurora and airglow](aurora-airglow.md)), hidden
+behind reflected clouds and land. The Milky Way and the natural sky glow are on
+[Reflections in water](water-reflections.md#the-night-sky).
 
 ### The Sun glint
 
@@ -277,55 +290,58 @@ Sun's whole disc, so where they cover a small share of the pixel the light arriv
 ### Foam, whitecaps, surf and wet sand
 
 All four are **diffusers**: lit by the Sun on the facet, the terrain's sky irradiance and the Moon, never by
-the mirrored sky (whitewater showing a reflected image reads as liquid metal). Under an aurora the light from
+the mirrored sky (whitewater showing a reflected image reads as liquid metal). At night foam is never darker than the
+water under it. Under an aurora the light from
 above lights them and the water's body too ([Aurora and airglow](aurora-airglow.md#light-on-clouds-sea-and-ground)).
 
 - **Whitecaps** grow over sea state 1.05-2.3. Near, crest foam where the crest value passes 0.6-0.76 (the top
   few percent), broken by noise; far, the mean foam fraction (up to 12% x "Whitecaps", after Monahan) as albedo.
 - **Surf and wet sand**: see [The shore](#the-shore).
 
-## Satellite glints on the water
+## Satellite glints on calm water
 
-`sat_flare.comp` lists up to 512 satellites bright enough to glint (`effectFlare` of at least 1) in
-`OceanGlintBuf`. For each sea pixel, `sat_sky.frag` adds a sharp lobe (power 80) where the reflected view
-direction meets a listed satellite, scaled by its brightness. Per entry: skipped below "Flare refl floor"
-(about 37.9), below the limb, more than about 26 deg off the reflected ray, or behind the camera; then hidden
-by on-screen cloud and terrain at its projection.
+On calm water each pixel also mirrors the brightest satellites themselves. `sat_flare.comp` lists up to 512 satellites
+bright enough to glint (`effectFlare` of at least 1) in `OceanGlintBuf`. For each sea pixel, `sat_sky.frag` adds a sharp lobe
+(power 80) where the reflected view direction meets a listed satellite, scaled by its brightness. Per entry: skipped below
+"Satellite flare floor" (about 37.9), below the limb, more than about 26 deg off the reflected ray, or behind the camera; then
+hidden by on-screen cloud and terrain at its projection. As the water roughens this lobe gives way to the
+[satellites' glitter](water-reflections.md#the-glitter-of-flares-and-mirror-beams), which reads the waves that are drawn.
 
 The whole loop is skipped by day and above about 8 km (`(1 - dayFrac) x altFade x gain` is zero): 512 entries
 with two texture fetches each are several milliseconds of the sky pass from orbit.
 
 ## Settings
 
-Stored in `settings.json` under `clouds`. Ocean tab unless noted.
+Stored in `settings.json` under `clouds`; in the *Ocean* section of the Terrain tab. The settings of mirrored land, lights and
+satellites are on [Reflections in water](water-reflections.md#settings).
 
 | UI label | Key | Default | Effect |
 |---|---|---|---|
 | Sea octaves | `ocean_sea_octaves` | 3 | octaves in the wave trace |
 | Detail octaves | `ocean_detail_octaves` | 5 | octaves in the normal |
-| Refl samples | `ocean_refl_samples` | 6 | sky-reflection march samples |
+| Reflection samples | `ocean_refl_samples` | 6 | sky-reflection march samples |
 | Sea state from weather | `ocean_sea_state` | 1 | 0 = a constant sea |
 | Whitecaps | `ocean_whitecaps` | 1 | foam amount |
-| Sea wave range (km) | `ocean_wave_range_km` | 100 | where the wave normal ends |
-| Sea wave range fade | `ocean_wave_range_fade` | 0.4 | share of the range it fades over |
+| Sea wave range (km) | `ocean_wave_range_km` | 45 | where the wave normal ends |
+| Sea wave range fade | `ocean_wave_range_fade` | 0.27 | share of the range it fades over |
 | Sea wave sharpness | `ocean_wave_sharpness` | 0.1 | x the footprint the octaves are filtered at (0.1-1); higher = softer |
-| Far sea ripple | `ocean_far_ripple` | 1.7 | ripple strength in the far band |
+| Far sea ripple | `ocean_far_ripple` | 0 | ripple strength in the far band |
 | Far sea ripple size (px) | `ocean_far_ripple_size` | 1.5 | ripple cell in along-view footprints (1.5-16); lower = finer, more shimmer |
 | Storm sea trails | `ocean_storm_trails` | 1 | how much history the sky TAA keeps on a raining, rough sea |
 | Sea glitter (Sun) | `ocean_sun_glitter` | 3 | x the Sun's glint, its path and its sparkles (0-20; 1 = the physical lobe) |
-| Sea warp | `ocean_warp` | 3.5 | the 430 m warp |
-| Sea warp detail | `ocean_warp_detail` | 1.2 | the 140 m warp |
-| Ocean flare refl | `ocean_glint_gain` | 0.02 | satellite glints on the water |
-| Flare refl floor | `ocean_glint_min_flux` | 37.9 | faintest satellite (effectFlare) that glints |
-| Ocean MW refl (Atmosphere tab) | `ocean_mw_refl_gain` | 0.4 | Milky Way in the sea |
+| Sea warp | `ocean_warp` | 2.8 | the 430 m warp |
+| Sea warp detail | `ocean_warp_detail` | 1.7 | the 140 m warp |
+| Satellite flare reflection | `ocean_glint_gain` | 0.072 | satellite glints on calm water |
+| Satellite flare floor | `ocean_glint_min_flux` | 37.9 | faintest satellite (effectFlare) that glints |
+| Wave motion filter | `ocean_motion_filter` | 0 | 1 = the wave octaves are filtered at the pixel footprint while the eye moves; 0 keeps the shimmer |
 
 "Storm surge" (`clouds_v2.storm_surge`, default 1, 0-2, no UI row) scales the cyclones' surge; 0 turns it off.
 "Sea reflection march" (`clouds_v2.sea_refl_march`, default 1, no UI row) runs `cloud_v2_searefl.comp`; 0 falls
 back to clear sky dimmed by cloud shadow. "Beam volume" (`clouds_v2.beam_volume`, default 1, no UI row) enables the
 per-site Reflect-Orbital beam light volume on the sea and ground.
 
-The graphics presets set the three sample counts (Planetarium and Potato: 3 / 5 / 3 and no ocean reflection,
-knockout bit 8; the others 3 / 5 / 6).
+The graphics presets set the three sample counts (Potato: 3 / 5 / 3 and no ocean reflection, knockout bit 8; the
+others 3 / 5 / 6).
 
 ## Debugging
 
@@ -345,7 +361,7 @@ Harness `debugview`:
 
 | File | What |
 |---|---|
-| `shaders/sat_sky.frag` | `seaHeight()`, `seaMap()`, `seaMapDetail()`, `seaRippleLevel()`, `oceanSeaState()`, `shoreSignedDist()`, the ocean branch of `main()` (glint, water-fixed sparkles, reflected cloud mip read, flood water) |
+| `shaders/sat_sky.frag` | `seaHeight()`, `seaMap()`, `seaMapDetail()`, `seaRippleLevel()`, `oceanSeaState()`, `shoreSignedDist()`, `seaBreakers()`, the ocean branch of `main()` (glint, water-fixed sparkles, reflected cloud mip read, flood water) |
 | `shaders/cloud_v2_searefl.comp` | quarter-res mirrored cloud march and 6-level mip reduction |
 | `src/simulations/SatelliteSimCloudsV2.cpp` | `cloud_v2_searefl.comp` dispatch and mip chain |
 | `shaders/include/terrain_detail.glsl` | `tdSurgeAt()`, the surge in `tdDemAt()` |

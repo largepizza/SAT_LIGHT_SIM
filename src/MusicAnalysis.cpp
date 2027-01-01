@@ -665,6 +665,28 @@ void Library::run(std::vector<std::string> tracks, std::vector<std::string> dirs
         Analysis a;
         a.file = p.filename().string();
         a.fileSize = (uint64_t)fs::file_size(p, ec);
+        const std::string cacheName = p.stem().string() + ".analysis.json";
+        bool cached = false;
+#ifdef __EMSCRIPTEN__
+        // Hashing a track fetches all of it. The site's own results (web/music_analysis, checked when it is made) are
+        // taken by name and size.
+        if (dirs.size() > 1)
+            try
+            {
+                std::ifstream f(fs::path(dirs.back()) / cacheName);
+                nlohmann::json j;
+                Analysis c;
+                if (f && (f >> j, fromJson(j, c)) && c.fileSize == a.fileSize)
+                {
+                    a = std::move(c);
+                    cached = true;
+                }
+            }
+            catch (const std::exception &)
+            {
+            }
+        if (!cached)
+#endif
         // The cache key is the file's CONTENT (FNV-1a 64 over its bytes, ~10 ms a track), not its write time: the
         // build copies the music next to the exe, so the write time changed with every build and every launch after
         // a rebuild re-analysed all the tracks (~10 s, on the startup's critical path for the music; 2026-10-02).
@@ -681,11 +703,10 @@ void Library::run(std::vector<std::string> tracks, std::vector<std::string> dirs
             }
             a.fileTime = (int64_t)h;
         }
-        const std::string cacheName = p.stem().string() + ".analysis.json";
-
-        bool cached = false;
         for (const std::string &d : dirs)
         {
+            if (cached)
+                break;
             std::ifstream f(fs::path(d) / cacheName);
             if (!f)
                 continue;

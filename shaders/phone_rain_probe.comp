@@ -1,0 +1,53 @@
+#version 450
+// ── A phone's rain at the eye: how hard, and the light on a drop there (SatelliteSimPhoneRain.cpp, web/MOBILE.md "The rain") ──
+// One point a frame at most. phone_rain.vert draws from it at once; the program reads it a frame or two later, for the sound and the wind.
+layout(local_size_x = 1) in;
+layout(push_constant) uniform PC { vec4 at; } pc;   // x 1 = the storms' numbers are this frame's
+#include "common.glsl"
+#include "depth.glsl"
+#include "potato_sky.glsl"
+#define CV2_PARAMS_BINDING  1
+#define CV2_WEATHER_BINDING 2
+#define CV2_WEATHER_ONLY
+#include "clouds_v2.glsl"
+#define PCL_SET 1
+#define PCL_B0 0
+#include "phone_cloud_map.glsl"
+#define PST_SET 1
+#define PST_B0 5
+#include "phone_storms.glsl"
+#include "phone_rain.glsl"
+layout(set = 1, binding = 4) uniform sampler2D lutTex;
+layout(std430, set = 1, binding = 6) buffer RainOut { vec4 rate, amb, key; };   // == phone_rain.vert
+
+vec3 lutMu(int row, float mu) { return textureLod(lutTex, vec2(potatoUOfMu(mu), (float(row) + 0.5) / 32.0), 0.0).rgb; }
+
+void main()
+{
+    vec3  p = vec3(0.0, 0.0, pcl.eye.x), up = vec3(0.0, 0.0, 1.0);
+    bool  st = pc.at.x > 0.5;
+    float rs = st ? phoneRainStorms(p) : 0.0, rm = 0.0, open = 1.0, thru = 1.0, city = 0.0;
+    vec4  at;
+    if (pclFind(p, 128.0, 0.0, at)) {
+        vec4 c = textureLod(pclCol, at.xyz, 0.0), u = textureLod(pclUp, at.xyz, 0.0);
+        rm   = phoneRainMap(textureLod(cv2WeatherTex, vec3(pcl.shp[0].z, pcl.shp[1].z, pcl.shp[2].z), 0.0), c, p.z) * pcl.jit.w;
+        open = phoneCloudAbove(p) * mix(1.0, u.x, 0.6);
+        thru = pow(textureLod(pclLight, at.xyz, 0.0).x, kPclOd) * u.x * u.y;
+        city = u.z;
+    }
+    // The light, as the storms' rain has it (phone_cloud_storm.comp): grey in the shade of a storm.
+    float muS = pcl.sun.z, shade = 0.0, flash = 0.0;
+    vec3  cKey = pcl.key.w > 0.5 ? lutMu(0, muS) : lutMu(4, pcl.moon.z) * (1.0 - smoothstep(-0.12, 0.0, muS));
+    vec3  cUp = lutMu(2, muS), cDn = lutMu(3, muS);
+    if (st) {
+        shade = 1.0 - exp(-0.5 * pstShade(p, up));
+        thru *= exp(-pstShade(p, pcl.key.xyz));
+        flash = pstFlash(p) * pst.light.x;
+    }
+    float aU = mix(mix(0.45, 1.0, open), 0.22, shade), grey = mix(0.45, 0.85, shade);
+    vec3  o = mix(cUp, vec3(dot(cUp, vec3(0.2126, 0.7152, 0.0722))), grey) * aU + cDn * 0.35
+            + texelFetch(lutTex, ivec2(0, 5), 0).rgb * (aU + 0.1) + texelFetch(lutTex, ivec2(1, 5), 0).rgb * (0.7 * city) + flash * vec3(0.78, 0.88, 1.0);
+    rate = vec4(max(rs, rm), rs, rm, shade);
+    amb  = vec4(min(max(o, vec3(0.0)), vec3(500.0)), 0.0);
+    key  = vec4(min(max(cKey * thru, vec3(0.0)), vec3(500.0)), 0.0);
+}

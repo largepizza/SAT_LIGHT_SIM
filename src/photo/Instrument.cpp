@@ -177,7 +177,7 @@ double Instrument::pointElectronsPerSec(double mag, int b) const
 {
     if (b < 0 || b >= (int)bands.size()) return 0.0;
     const InstrumentBand &bd = bands[(size_t)b];
-    return bd.zeroPhotons * std::pow(10.0, -0.4 * mag) * effectiveAreaM2() * throughput * bd.qe;
+    return bd.zeroPhotons * std::pow(10.0, -0.4 * mag) * lightAreaM2() * throughput * bd.qe;
 }
 
 double Instrument::skyElectronsPerPxSec(double magPerArcsec2, int b, int bin) const
@@ -196,7 +196,7 @@ double Instrument::lineElectronsPerPxSec(double rayleighs, double lambdaNm, int 
 {
     if (b < 0 || b >= (int)bands.size()) return 0.0;
     const double s = plateScaleArcsec(bin);
-    return rayleighs * kRayleighPhotons * s * s * effectiveAreaM2() * throughput * bands[(size_t)b].qe * lineResponse(lambdaNm, b);
+    return rayleighs * kRayleighPhotons * s * s * lightAreaM2() * throughput * bands[(size_t)b].qe * lineResponse(lambdaNm, b);
 }
 
 bool Instrument::setFilter(const std::string &nameIn, std::string *err)

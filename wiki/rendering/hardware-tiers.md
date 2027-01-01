@@ -1,7 +1,8 @@
 # Weak-hardware tiers
 
 How SAT LIGHT SIM scales down to old and integrated GPUs: why the full sky shader cannot run there, the two
-stand-in sky tiers (Potato and SKY_LITE) and what each drops, the build's size guard on them, how the graphics
+small stand-in skies (Potato's and SKY_LITE) and what each drops, the build's size guard on them, the light tiers
+Planetarium and Lite, how the graphics
 presets select them (including the first-run choice and the step down after a crash), render scale
 and its temporal upscaler, the automatic render scale, and the Vulkan limits the app needs compared with what
 the specification guarantees. Player-facing preset advice is on
@@ -26,7 +27,7 @@ The cause is the shader's **compiled size**, not any one feature:
 The answer is to compile **smaller shaders**: a separate minimal shader, and a `SKY_LITE` variant of the full
 one with whole blocks removed by the preprocessor.
 
-## The two tiers
+## The two small skies
 
 Both stand-ins bind through the same pipeline layout (`skyBgPipeLayout`) and descriptor set (`skyDescSet`) as
 the full shader, each declaring only the bindings it reads, and both write the same unified depth. They are
@@ -34,7 +35,7 @@ selected in `recordDraw()` by a `debugDisableMask` bit, as pipeline swaps rather
 
 | Tier | Bit | Pipeline | Shader |
 |---|---|---|---|
-| **Potato** | 262144 | `skyBgMinimalPipeline` | `shaders/sat_sky_minimal.frag`, its own file, about 460 lines |
+| **Potato** | 262144 | `skyBgMinimalPipeline` | `shaders/sat_sky_minimal.frag`, its own file, about 260 lines |
 | **SKY_LITE** | 524288 | `skyBgLitePipeline` | `sat_sky.frag` compiled with `-DSKY_LITE` → `sat_sky_lite.frag.spv` |
 
 Bit 262144 wins if both are set. A log line in `satlight_log.txt` reports `MINIMAL`, `LITE (SKY_LITE)` or
@@ -43,71 +44,55 @@ they are created the first time a full tier is selected, so a weak machine never
 
 ### Potato (`sat_sky_minimal.frag`)
 
-A different renderer, not a cut-down one:
+A different renderer with the full sky's colours. It marches nothing:
 
-- **Atmosphere in closed form**, no raymarch. The optical depth along a ray is approximated as
-  scale height × the air density at the ray's lowest point × the Kasten-Young airmass, evaluated at the ray's
-  closest approach to the surface. That works from the ground (dense, blue overhead, bright horizon) and from
-  space (a thin wash over the sunlit disc, a bright limb, black away from the Earth). Rayleigh and Mie phases
-  against the Sun; one 32-tap arithmetic loop. The Sun path's airmass explodes past the horizon, so day,
-  twilight and night need no special case.
+- **One table holds the colours.** `potato_sky.comp` runs the full sky's own air (single and multiple scattering, ozone, city glow,
+  airglow), exposure, white balance and tone curve for a 64 × 198 RGBA16F picture (`include/potato_sky.glsl` has its rows): the sky, the air in front of the
+  ground, the sea, the light on the ground and the light of the cloud deck. It is baked again only when the Sun, the place or a
+  setting has moved by a step that shows (`recordPotatoTable()`), and costs about 1 ms on an RTX 3070 Ti when it is. The minimal shader
+  reads it once or twice a pixel. Over 512 clear views the mean colour difference from the full sky (CIE76) is 0.7 in the sky and 6.6 on the ground.
+- **A smooth terminator.** The air's light in front of the ground falls by a factor of thousands within a few degrees at the
+  day-night line, finer than the table's columns. The table holds it divided by the light of a column of air at the local Sun's
+  height, and each pixel multiplies its own back, so the line is smooth from any height.
 - **The eye's height** is the DEM at the observer, or sea level where the water map says water
   (`minimalEyeHeight()`), raised to the observer's height offset. It does not use the full shader's
   `observerEffHeight()`, whose lake levels and shore banking this flat Earth does not need, and it does not read
   the depth pass's ground (Potato skips that pass).
-- **Ground**: the day Earth texture by day and the night Earth texture × 1.3 at night, blended across the local
-  terminator, plus aerial perspective. It binds and reads no city detail textures, and draws no procedural city
+- **Ground**: the day map and the night map lit by the table, behind the table's air. Close to the ground it shows the day map's coarse
+  colours, without materials, streets or relief. It binds and reads no city detail textures, and draws no procedural city
   lights or city light sprites (the sprites take their eye height from the depth pass).
 - **Events and simulations**: Potato draws all event point sources every frame (rockets, re-entry fireballs, meteor
   heads, comet heads, Moon-base glints, supernova), comets with their tails, conjunctions, occultations, launches,
   re-entries, Starmind, and the full Kessler cascade ("The Sun's Fury", the May 2041 solar storm). It skips rocket
   plumes, wildfire smoke (`wildfireSmokeDrawn()` false; fire fronts, flames, embers, and light still draw), meteor
   streaks, and eclipses (neither the Moon over the Sun nor Earth's shadow on the Moon).
-- **Clouds**: one flat drifting shell at 3 km with terminator lighting, read from the same weather cube the
-  volumetric clouds use.
-- **Ocean**: one noise tap for the slope, Fresnel and a Blinn sun glint.
-- **Moon**: a textured disc. **Sun**: disc, corona and the same `lensFlare()` as the full shader.
-- **Not drawn**: the Milky Way, volumetric clouds, aurora, airglow, real ocean waves, satellite meshes.
+- **Clouds**: one flat deck that stands where the other modes have their low cloud (same map, drift, flow and cells), thin at its edges. It is
+  lit like their distant cloud: a forward glow towards a low Sun, and the Moon by night. There is no middle or high cloud.
+- **Ocean**: a read of the table, one noise tap for the slope and a sun glint.
+- **Moon**: a textured disc. **Sun**: disc, corona and a lens flare. **Airglow**: in the table, with the full sky's patterns and heights.
+- **Not drawn**: the Milky Way, volumetric clouds, aurora, real ocean waves, satellite meshes.
+
+!!! warning "Invariant: the table is a copy kept in step by hand"
+    `airMarch` in `potato_sky.comp` follows `sky_ap.comp`, its `finish()` the tonemap block of `sat_sky.frag`, and the deck's
+    cover `cv2FarColumn`. Change them together. A new input of the bake also needs its line in the key of `recordPotatoTable()`, or the
+    table goes stale.
+
+The same table serves the phone's small sky shader ([The phone's picture](phone.md)).
 
 The Milky Way does not fit this tier: a textured panorama drops the reference machine to about 2 FPS, and a
 trig-free procedural band looks poor. The discrete star catalogue (point sprites) covers the night sky instead.
-Measured on the reference machine: about 60 FPS.
 
 Potato also skips the half-resolution composite pass (`cloud_march.comp`): the minimal shader does not read it,
 and every layer it would draw is knocked out. Its two targets are cleared once to "no cloud" (transmittance 1,
 the no-cloud occlusion marker), because the point draws still read them for cloud occlusion.
 
-### SKY_LITE (Planetarium)
+### SKY_LITE
 
-Planetarium is the flat textured Earth: the full shader's physical atmosphere (AgX tonemap, exact Sun path with ozone
-and per-step `atmStepAttn` transmittance integral, always-on Psi multiple scattering, and sea-level ground sky light,
-reading `cv2.tone` and tables via offset-declared blocks to save SPIR-V size) over the day and night maps, with
-everything that gives the ground relief or procedural detail removed by `#ifdef SKY_LITE` at compile time, and the
-twelve march-only variables (`MARCH_OUT`) declared `const` so glslang drops unreachable branches:
-
-| Removed | Notes |
-|---|---|
-| the terrain march | `dbgSkipTerrain()` is constant true: the ground is the sea-level sphere with the textures on it |
-| procedural terrain detail, close-up materials, terrain sun shadows | `tdEnabled()` is false; the eye height is the DEM's alone |
-| the procedural city: street layout, glitter, roads, farms, beaches, rooftop PV, solar parks | day cities keep the tiled city day detail texture; night cities show city light sprites over `LITE_CITY_GLOW` (0.04) of the night map where sprites draw, fading back to the full map over 100–150 km |
-| the sea's sky-reflection march and the shoreline | the sea reflects a constant fallback colour |
-| Reflect-beam ground spots | |
-| environment probes, sharp mirror reflections, launch-pad towers/tanks, backlit model veiling glare | 3D satellite, station, and rocket meshes stay on (`kNoEnvBits` excludes probes and mirrors, so models use analytic Earth light and Sun glint) |
-| Milky Way, and its reflection in the sea | the equirect projection and panorama fetch |
-| zodiacal light and gegenschein | post-tonemap sky terms are cut here |
-| the 64-bin satellite sky-glow loop | 64 iterations with an `acos` on every pixel |
-| all four flat cloud layers (0–3) | no cloud setting draws anything on Planetarium |
-| the cloud target's joint-bilateral read | single bilinear tap |
-| per-step airglow patches/noise, red airglow, and aurora | green and sodium airglow are drawn in closed form once per pixel at the full sky's mean level (column × 0.6 × `(1 - 0.727 * airglow_coverage)`, green × 0.73, evening decay, sodium winter maximum, and orbit glare gate) |
-| rocket plumes and wildfire smoke | launches draw points, 3D meshes, 4-Gaussian engine flame, and engine light (`launchPlumesDrawn()` false); wildfires draw fire points, flames, embers, and light (`wildfireSmokeDrawn()` false). The Sun's Fury dust clouds stay on |
-| city-glow upwelling past the first 3 atmosphere steps | the air density makes later steps negligible |
-| half of the terrain's zenith sky-ambient integration (`N_ZT` 4 → 2) | |
-
-City light sprites and 3D satellite/rocket meshes stay: the CPU appends sprites on the sea-level sphere and draws
-meshes through the same deferred 4 × MSAA pipeline, with the same point hand-off, shadows, bloom, glare, and
-follow-mode close-up as Low and above; their reflections are a lightweight analytic Earth and limb
-(`fastEarthEnv()`) with no per-pixel reflection occluder loop. On the
-reference machine SKY_LITE takes the frame from about 2 FPS (full shader) to about 20 FPS.
+The full shader with everything that gives the ground relief or procedural detail removed by `#ifdef SKY_LITE`: no terrain
+march, close-up ground, city plans, sea reflections, Milky Way, zodiacal light, satellite sky glow, cloud layers, aurora or noisy
+airglow. It keeps the physical atmosphere with its tone curve, the day and night maps, and the green and sodium airglow in
+closed form. Rocket plumes, wildfire smoke and environment probes are off with it. **No preset selects it.** It runs for a
+Custom preset whose mask holds bit 524288, and as the cheap background under a photo's scene render.
 
 ### What the build enforces
 
@@ -119,15 +104,51 @@ presets. `cmake/CheckSpvSize.cmake` runs after each of the two compiles and fail
 
 | Variant | Budget (`CMakeLists.txt`) |
 |---|---|
-| `sat_sky_lite.frag.spv` (Planetarium) | `SKY_LITE_MAX_BYTES`, 225 KB (230 400 B) |
+| `sat_sky_lite.frag.spv` (SKY_LITE) | `SKY_LITE_MAX_BYTES`, 225 KB (230 400 B) |
 | `sat_sky_minimal.frag.spv` (Potato) | `SKY_MINIMAL_MAX_BYTES`, 46 KB (47 104 B) |
 
 Raise a budget only with a measurement on the target hardware. Compute shaders must also keep shared memory under
 Metal's 32 KB threadgroup ceiling (`cloud_v2_resolve.comp` uses 28 416 B).
 
-### The clouds, weather, and events on the light tiers
+## Planetarium: Low without the clouds
 
-Both tiers knock out the volumetric march (bit 32768), and with it nothing of the volumetric clouds runs:
+Planetarium takes Low's row of the preset table and knocks out the cloud marches (32768, 16384), the clouds' shadow (256) and
+what the clouds block of the beams (512), with cloud coverage 0. Everything else Low draws is there: streamed terrain,
+imagery and [real streets](streamed-ground.md), waves, the aurora, the Milky Way, reflector beams and environment reflections on
+satellites, at a 50% render scale with the sky TAA. Going from Planetarium to Low adds only the clouds and what belongs to
+them: weather, launch plumes and wildfire smoke (`cloudlessOn()`, `launchPlumesDrawn()`, `wildfireSmokeDrawn()`).
+
+- **Its own sky pipelines.** The full sky shader is compiled once more with `SKY_NO_CLOUDS` (`skyNoClouds()`,
+  `display.sky_cloudless`, on, `settings.json` only), which leaves out the clouds' code. That saves 3-15% of the GPU frame.
+- **Beams as quads.** Without the cloud march's light volume the mirror beams are drawn as quads that reach the ground.
+- **The clouds' pipelines are not built** when the program starts on a tier without them (`cloudsDeferred`). The first switch
+  to Low builds them in about 0.14 s from a warm cache.
+
+GPU time in ms on an RTX 3070 Ti at 1600 × 900:
+
+| View | Planetarium | Low |
+|---|---|---|
+| Alps by day | 3.23 | 4.78 |
+| Los Angeles at night | 3.58 | 6.22 |
+| orbit at 420 km by day | 2.95 | 7.02 |
+| a lake at dusk | 3.87 | 6.28 |
+| New York by day | 3.07 | 4.67 |
+
+The CPU's part is 0.4-0.9 ms, against 2.2-5.8 ms on Low.
+
+## Lite: Planetarium with the phone's clouds
+
+Lite exists where the ground is streamed, on Windows and in the browser (`kHasLite`): its small sky reads the streamed
+ground, and its clouds are drawn into that sky. Elsewhere the presets go from Planetarium to Low, and what would choose Lite chooses Low.
+
+Lite is Planetarium's row plus the clouds, storms, rain, rocket plumes and mirror beams made for phones, drawn by their own
+small passes and the phone's sky shader (`setLite()`, [The phone's picture](phone.md)). At 1600 × 900 on an RTX 3070 Ti it takes
+1.1 ms on the ground and 3.1 ms at 400 km, where Low takes 5.3 and 5.9 ms. It is what "Full graphics" on the startup screen gives a
+machine whose recommendation is a light tier (`recommendedFullPreset()`).
+
+## Clouds, weather and events on the light tiers
+
+Planetarium and Potato knock out the volumetric march (bit 32768), and with it nothing of the volumetric clouds runs:
 `recordCloudsV2()` records only the weather cube's evolution. There is no march, resolve, or far cloud layer,
 and no lightning pass, so no flashes, rain particles, thunder, or rain sound
 (see [Weather](clouds/weather.md#with-the-volumetric-clouds-off)).
@@ -137,39 +158,41 @@ Planetarium and Potato expose only views they can draw:
 - The Weather window displays a short notice instead of its tabs and runs nothing; its HUD button and Settings tab
   are dimmed, and Settings > Clouds (on Planetarium) and Settings > Launches carry notes explaining what is off.
 - Watches and bookmark Go buttons whose target requires disabled visuals are disabled with the reason in their
-  tooltip: Rainbow, Beam-lit Snow, and Typhoon bookmarks (volumetric clouds); Solar Storm bookmark, ordinary
-  geomagnetic storm Watches, and "Watch the aurora" (aurora); twilight-launch Watch (plumes); and on Potato, solar
+  tooltip: Rainbow, Beam-lit Snow, and Typhoon bookmarks (volumetric clouds); the twilight-launch Watch (plumes); and on
+  Potato also the Solar Storm bookmark, ordinary geomagnetic storm Watches and "Watch the aurora" (aurora), and solar
   and lunar eclipse Watches and bookmarks (no Moon over Sun or Earth shadow on Moon).
 - **The Sun's Fury** (the May 2041 solar storm and Kessler cascade) runs identically on every preset—same prebake,
   collisions, debris, and re-entries, with zero reset on preset switches—and its Watch and "The Sun's Fury"
   bookmark stay enabled on every tier.
 - **Photo mode's scene render and Live View** draw the landscape, clouds and sky through the full sky shader's
-  sensor variant, which the two light tiers do not have: `photoSceneBegin()` refuses with that reason and Live
-  View stays off ([Photo mode](photo-mode.md)).
+  sensor variant, which the two small skies do not have: on Potato `photoSceneBegin()` refuses with that reason and Live
+  View stays off ([Photo mode](photo-mode.md)). Planetarium has both, without clouds.
 
 ## Presets
 
 `applyGraphicsPreset()` (`src/simulations/SatelliteSimUI.cpp`) sets a knockout mask, the render scale and the
-quality sliders. From the bottom up:
+quality sliders. From the bottom up (Lite has Planetarium's column, with the phone's clouds and sky):
 
 | | Potato | Planetarium | Low | Medium | High | Ultra |
 |---|---|---|---|---|---|---|
-| sky shader | Potato (262144) | SKY_LITE (524288) | full | full | full | full |
-| render scale | 1.0 | 1.0 | 0.5 | 0.67 | 1.0 (0.8 in orbit) | 1.0 (0.8 in orbit) |
+| sky shader | Potato (262144) | full, compiled without clouds | full | full | full | full |
+| render scale | 1.0 | 0.5 | 0.5 | 0.67 | 1.0 (0.8 in orbit) | 1.0 (0.8 in orbit) |
 | volumetric clouds | off | off | on | on | on | on |
-| aurora, red airglow, Reflect beams, fog and dust, cloud shadow, ocean reflection | off | off | on | on | on | on |
-| terrain relief | no | no | yes | yes | yes | yes |
-| procedural terrain detail, shadows, materials, textures | no | no | yes | yes | yes | yes |
-| terrain raster mode (`terrain_raster`) | — | — | 4 (un-lifted true surface) | 5 (refined true surface) | 5 (refined true surface) | 1 (conservative seed + full march) |
-| terrain fade end (km) | 100 | 100 | 400 | 600 | 900 | 3600 |
-| procedural city lights | no | no | yes | yes | yes | yes |
-| city light sprites | no | yes, on the sea-level sphere | yes | yes | yes | yes |
-| satellite meshes | no | yes (no env probes / mirror / pad towers) | yes | yes | yes | yes |
-| sky TAA | off | off | on, upscaling | on, upscaling | on (upscaling in orbit) | on (upscaling in orbit) |
+| aurora, red airglow, Reflect beams, ocean reflection | off | on | on | on | on | on |
+| fog and dust, cloud shadow | off | off | on | on | on | on |
+| terrain relief, streamed ground, real streets | no | yes | yes | yes | yes | yes |
+| procedural terrain detail, shadows, materials, textures | no | yes | yes | yes | yes | yes |
+| terrain raster mode (`terrain_raster`) | — | 4 (un-lifted true surface) | 4 (un-lifted true surface) | 5 (refined true surface) | 5 (refined true surface) | 1 (conservative seed + full march) |
+| terrain fade end (km) | 100 | 400 | 400 | 600 | 900 | 3600 |
+| land mirrored in water | no | no | no | yes | yes | yes |
+| procedural city lights | no | yes | yes | yes | yes | yes |
+| city light sprites | no | yes | yes | yes | yes | yes |
+| satellite meshes | no | yes | yes | yes | yes | yes |
+| sky TAA | off | on, upscaling | on, upscaling | on, upscaling | on (upscaling in orbit) | on (upscaling in orbit) |
 | cloud march rate | (no march) | (no march) | adaptive, sparse when still; 4 × 4 orbit block | adaptive, sparse when still; 4 × 4 orbit block | full rate; 4 × 4 orbit block | full rate; 4 × 4 orbit block |
 | cloud budgets (iters / light / growth) | — | — | 180 / 4 / 0.024 | 300 / 6 / 0.015 | 430 / 7 / 0.014 | 640 / 8 / 0.008 |
 | clouds follow render scale | on | on | on | on | off (on in orbit) | off (on in orbit) |
-| atmosphere view samples (min / max) | 6 / 20 | 5 / 6 | 6 / 96 | 6 / 96 | 6.5 / 160 | 16 / 256 |
+| atmosphere view samples (min / max) | 6 / 20 | 6 / 96 | 6 / 96 | 6 / 96 | 6.5 / 160 | 16 / 256 |
 
 High is the compiled-in defaults, the tuned look, at render scale 1.0: the volumetric clouds are marched at full
 rate below 30 km and sized to the window (above 30 km, orbit render scale reduces the frame to 80% with clouds
@@ -194,19 +217,18 @@ and hold steady at any render scale (the [meshes](satellite-meshes.md#rendering-
 window's resolution with 4 × MSAA, outside the sky's render scale and temporal filter).
 
 Low is Medium's look at half resolution: every effect on, with lighter march budgets, at render scale 0.5.
-Planetarium is the tier with clouds and terrain off. Its knockout mask holds terrain relief (1), ocean reflection (8),
-red airglow (16), aurora (32), beams (128), cloud shadow (256), beam cloud block (512), fog and dust (2048), the
-volumetric cloud and cirrus marches (32768, 16384) and SKY_LITE (524288), with cloud coverage 0. Potato adds
-the scene depth pass (1024), the beam ray loop (8192) and the sky-glow loop (65536), and swaps SKY_LITE for its
-own shader.
+Potato is the only tier that switches off more than clouds. Its knockout mask holds terrain relief (1), ocean reflection (8),
+red airglow (16), aurora (32), beams (128), cloud shadow (256), beam cloud block (512), the scene depth pass (1024), fog and
+dust (2048), the beam ray loop (8192), the cirrus and volumetric cloud marches (16384, 32768), the sky-glow loop (65536) and
+its own sky shader (262144), with cloud coverage 0.
 
-Atmosphere scattering (bit 2) stays on even on Potato and Planetarium: on the reference machine it costs a few
+Atmosphere scattering (bit 2) stays on even on Potato: on the reference machine it costs a few
 milliseconds, and without it there is no sky gradient at all.
 
-**Render scale stays 1.0 on Potato and Planetarium.** Below 1 the background takes an extra offscreen render
+**Render scale stays 1.0 on Potato.** Below 1 the background takes an extra offscreen render
 pass and a `vkCmdBlitImage` every frame. On MoltenVK each is another command-encoder boundary, which costs more
-than the pixels it saves. The render-scale prepass therefore has no Lite or Minimal variant. Sky TAA is off on
-both tiers (`skyTaaWanted()` excludes them).
+than the pixels it saves. The render-scale prepass therefore has no SKY_LITE or minimal variant, and the sky TAA is off with
+both small skies (`skyTaaWanted()` excludes them).
 
 **First run.** With no settings file, `recommendedPresetForDevice()` picks the preset from the Vulkan device:
 
@@ -257,12 +279,11 @@ light sprites, satellite meshes (with 4 × MSAA) and the UI always render at ful
 - **Orbit render scale.** Above 30 km eye altitude (turning off below 25 km), "Lower render scale in orbit"
   (`display.orbit_render_scale_on`, on by default) renders at `min(Render scale, Orbit render scale)` (default 80%;
   100% disables it) with clouds following that scale. Automatic render scale overrides it as a ceiling when enabled,
-  and it is inactive on Potato, Planetarium, and HQ photo captures.
+  and it is inactive on Potato, Planetarium, Lite, and HQ photo captures.
 - **Without the TAA** (switched off, or on SKY_LITE and Potato) the background is rendered small and stretched to
   the window with `vkCmdBlitImage` (`recordPrePass()`).
 
-Measured on an RTX 3070 Ti: at 1920 × 1009, Potato takes 1–3 ms GPU and Planetarium 2–5 ms; at 1600 × 900 with the
-reworked backend and presets, Low takes 4.2–6.7 ms across ground, city, ocean, and orbit views, Medium 7.5–8.9 ms,
+Measured on an RTX 3070 Ti: at 1920 × 1009, Potato takes 1–3 ms GPU; at 1600 × 900 Planetarium takes 3.0–3.9 ms, Low takes 4.2–6.7 ms across ground, city, ocean, and orbit views, Medium 7.5–8.9 ms,
 High 11.1–17.4 ms, and Ultra (Alps) 21.2 ms.
 
 ### Automatic render scale
@@ -304,14 +325,14 @@ short, so a report from a machine nobody has access to is answerable from its lo
 | `maxImageDimension3D` | 256 | **1024** | `aurora_noise.comp` bakes a 1024 × 16 × 256 volume |
 | `maxComputeWorkGroupInvocations` | 128 | **256** | `local_size 16 × 16` in the cloud, scene-depth and blur passes |
 | `maxComputeSharedMemorySize` | 16 KB | 28 416 B (checked) | `cloud_v2_resolve.comp` ring and box records (under Metal's 32 KB threadgroup ceiling) |
-| `maxPerStageDescriptorSampledImages` / `Samplers` | 16 | **16** (base) / **19** (clipmap + 3D LUT) | `sat_sky.frag` base binds 16; terrain clipmap + 3D `sky_ap` LUT variants require 19 (`SatelliteSimTerrainClip.cpp`) |
+| `maxPerStageDescriptorSampledImages` / `Samplers` | 16 | **16** (base) / **23** (terrain clipmap) | `sat_sky.frag` base binds 16; the variants with the terrain clipmap add 7: its two images, the 3D `sky_ap` LUT, the pictures of the ground and the streets' three (`SatelliteSimTerrainClip.cpp`) |
 | `maxPerStageDescriptorStorageBuffers` | 4 | **12** | `sat_orbit.comp`'s set (binding 11 is the Kessler buffer) |
 | `maxPerStageDescriptorStorageImages` | 4 | **8** | `cv2MarchDescLayout` binds 8 (sparse/full march colour & depth, far layer, Sun/sky table bake target, beam volume, beam shafts); `sat_sky.frag` binds 4 (5 with `tdRasterT` in clipmap variants) |
 | `pointSizeRange[1]` | 64 (with `largePoints`) | up to 1024 | glare sprites clamp to it, so they are smaller on hardware with a low limit |
 
 !!! warning "Invariant: descriptor and shared-memory floors"
-    The base `sat_sky.frag` set is at the Vulkan floor of 16 sampled images and 4 storage images; clipmap + 3D
-    `sky_ap` LUT + raster variants gate on `>= 19` samplers and `>= 5` storage images (`SatelliteSimTerrainClip.cpp`),
+    The base `sat_sky.frag` set is at the Vulkan floor of 16 sampled images and 4 storage images; the variants
+    with the terrain clipmap gate on `>= 23` samplers and sampled images, and the raster on `>= 5` storage images (`SatelliteSimTerrainClip.cpp`),
     falling back to procedural terrain and per-pixel atmosphere below that. The clouds v2 march set
     (`cv2MarchDescLayout`) binds 8 storage images (at MoltenVK's ceiling), and compute shared memory must remain
     below Metal's 32 KB threadgroup limit. New textures in the base sky shader must merge into an existing binding.
@@ -350,8 +371,8 @@ plain stretch below 100%.
 Video memory is the one limit not checked at startup. The shipped textures need roughly 500 MB of GPU memory
 before mipmaps (8K day, night, cloud and Milky Way maps, plus the 14999 × 7500 DEM at about 112 MB on its own).
 Nothing streams or downsamples them, against 2 GB on the reference machine. The per-satellite buffers are sized to
-the loaded roster, about 100 bytes per satellite: on the order of 130 MB for the default roster of about
-1.4 million satellites.
+the loaded roster, about 100 bytes per satellite: on the order of 150 MB for the default roster of about
+1.5 million satellites.
 
 What the app can use is the operating system's **budget** for the process, not the card's size, and the budget
 shrinks as other applications take memory: an 8 GB RTX 3070 Ti offers about 7.4 GB with the machine idle and

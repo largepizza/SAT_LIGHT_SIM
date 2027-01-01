@@ -16,6 +16,7 @@
 
 // ── Standard includes ─────────────────────────────────────────────────────────
 #include "UIRenderer.h"
+#include "PhoneInput.h"
 #include <array>
 #include "VulkanContext.h"
 
@@ -24,6 +25,9 @@
 #include <cmath>
 #include <cstring>
 #include <cstdio>
+
+const uint32_t UIRenderer::MAX_VERTS = phone::active() ? 65536 : 131072;
+const uint32_t UIRenderer::MAX_INDICES = UIRenderer::MAX_VERTS * 3;
 #include <cstdlib>
 #include <vector>
 #include <string>
@@ -117,15 +121,7 @@ void UIRenderer::init(VulkanContext& ctx, GLFWwindow* window, VkRenderPass pass)
     loadFont(ctx);
 
     // ── GPU geometry buffers ─────────────────────────────────────────────────
-    VkDeviceSize vertSize = sizeof(UIVertex)  * MAX_VERTS;
-    VkDeviceSize idxSize  = sizeof(uint32_t)  * MAX_INDICES;
-
-    // One pair per frame slot (frames in flight): the frame records into the slot's while the GPU may still draw
-    // the previous frame from the other.
-    ctx.slotted(&vertBuf, &vertMem, &vertMapped, vertSize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, "uiVertices");
-    ctx.slotted(&idxBuf, &idxMem, &idxMapped, idxSize, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, "uiIndices");
+    makeBuffers(ctx, phone::active() ? 12288 : MAX_VERTS);
 
     // ── Icon placeholder (1×1 white RGBA) — must exist before descriptor writes ──
     createIconPlaceholder(ctx);
@@ -198,7 +194,9 @@ void UIRenderer::loadFont(VulkanContext& ctx) {
     // System font search paths, in order of preference, per platform. First readable file wins;
     // missing paths just fail the fopen() below, so listing every platform here is harmless.
     const char* candidates[] = {
-#if defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+        "fonts/ui.ttf", // a runtime file (web/tools/files.py): a page cannot read the visitor's fonts
+#elif defined(_WIN32)
         "C:/Windows/Fonts/segoeui.ttf",
         "C:/Windows/Fonts/arial.ttf",
         "C:/Windows/Fonts/consola.ttf",
@@ -823,6 +821,18 @@ void UIRenderer::beginFrame(float width, float height,
                              float scrollDeltaX, float scrollDeltaY,
                              float dt,
                              bool shiftDown, bool ctrlDown) {
+    // Phone mode: App hands over layout units; the finger becomes a pointer that taps, drags or scrolls (touchFrame).
+    const bool phoneMode = phone::active();
+    bool scrollDown = lmbDown;
+    float rawX = mouseX, rawY = mouseY;
+    if (phoneMode) {
+        touchFrame(mouseX, mouseY, lmbDown, scrollDown, dt);
+        rawX = touch_.x; rawY = touch_.y;
+        rmbDown = false;
+    }
+    capRectsPrev_.swap(capRects_);
+    capRects_.clear();
+    targets_.clear();
     frameW = width;
     frameH = height;
     elapsedSec_ += (double)std::max(0.0f, dt);
@@ -834,6 +844,8 @@ void UIRenderer::beginFrame(float width, float height,
     frameInput.mouseY      = mouseY;
     frameInput.dMouseX     = mouseX - prevMx;
     frameInput.dMouseY     = mouseY - prevMy;
+    if (phone::active() && (lmbDown != prevLmb || mouseX < 0.0f || prevMx < 0.0f))
+        frameInput.dMouseX = frameInput.dMouseY = 0.0f; // a finger comes down somewhere else: that is not a drag
     frameInput.lmbDown     = lmbDown;
     frameInput.lmbPressed  = lmbDown && !prevLmb;
     frameInput.lmbReleased = !lmbDown && prevLmb;
@@ -858,6 +870,8 @@ void UIRenderer::beginFrame(float width, float height,
         }
     }
     frameInput.dt          = dt;
+    frameInput.tap         = phoneMode && touch_.mode == TouchMode::TapUp && lmbDown;
+    frameInput.longPress   = phoneMode && touch_.mode == TouchMode::Long;
 
     prevMx  = mouseX;
     prevMy  = mouseY;
@@ -871,18 +885,208 @@ void UIRenderer::beginFrame(float width, float height,
     pendingCursorShape = -1;
 
     Clay_SetLayoutDimensions(Clay_Dimensions{ width, height });
-    Clay_SetPointerState(Clay_Vector2{ mouseX, mouseY }, lmbDown);
-    const bool dragScroll = !holdDragScroll_;
+    if (phoneMode) {
+        // The list under the place the finger came down is the one that scrolls, from there on and wherever the finger goes: Clay
+        // would take where the finger is now, which loses the start of a flick and stops at the list's edge.
+        static bool scrolling = false;
+        const bool first = scrollDown && !scrolling;
+        scrolling = scrollDown;
+        Clay_SetPointerState(scrollDown ? Clay_Vector2{ touch_.sx, touch_.sy } : Clay_Vector2{ rawX, rawY }, scrollDown);
+        Clay_Context* c = Clay_GetCurrentContext();
+        if (scrollDown && !first) c->pointerInfo.position = Clay_Vector2{ rawX, rawY };
+        // A box that only cuts its text (a row's name) is a scroll container to Clay too, and would take the drag from its list.
+        for (int32_t i = 0; scrollDown && i < c->scrollContainerDatas.length; ++i) {
+            const Clay__ScrollContainerDataInternal& s = c->scrollContainerDatas.internalArray[i];
+            if (!s.openThisFrame || !s.layoutElement) continue;
+            const Clay_ClipElementConfig& clip = s.layoutElement->config.clip;
+            const Clay_Dimensions size = s.layoutElement->dimensions;
+            if (clip.vertical && (s.contentSize.height > size.height || (clip.horizontal && s.contentSize.width > size.width))) continue;
+            for (int32_t j = c->pointerOverIds.length - 1; j >= 0; --j)
+                if (c->pointerOverIds.internalArray[j].id == s.layoutElement->id)
+                    c->pointerOverIds.internalArray[j] = c->pointerOverIds.internalArray[--c->pointerOverIds.length];
+        }
+    }
+    else           Clay_SetPointerState(Clay_Vector2{ mouseX, mouseY }, lmbDown);
+    const bool dragScroll = phoneMode || !holdDragScroll_;
     const bool wheelScroll = !holdWheelScroll_;
     holdDragScroll_ = false;
     holdWheelScroll_ = false;
     Clay_UpdateScrollContainers(dragScroll,
                                 wheelScroll ? Clay_Vector2{ scrollDeltaX, scrollDeltaY } : Clay_Vector2{ 0.0f, 0.0f },
                                 dt);
+    if (phoneMode) Clay_SetPointerState(Clay_Vector2{ mouseX, mouseY }, scrollDown); // what the widgets see hovered
     Clay_BeginLayout();
 }
 
+float UIRenderer::layoutScale() { return phone::active() ? std::max(phone::density(), 0.5f) : 1.0f; }
+
+void UIRenderer::touchZone(TouchZone z, const Clay_ElementData& d) {
+    if (d.found) touchZone(z, d.boundingBox.x, d.boundingBox.y, d.boundingBox.width, d.boundingBox.height);
+}
+
+bool UIRenderer::uiAt(float fbX, float fbY) const {
+    const float s = layoutScale(), x = fbX / s, y = fbY / s;
+    for (const std::vector<CapRect>* v : {&capRectsPrev_, &capRects_})
+        for (const CapRect& r : *v)
+            if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return true;
+    return false;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// touchFrame — one finger as the UI's pointer (phone mode). The app's widgets act on a press; a finger that lands on a list
+// must be able to scroll it first. So a press is held back until the finger says what it is: up again on the spot = a tap
+// (pressed this frame, released the next); sideways on a slider = pressed where it went down, then dragged; any other movement
+// = the list's (or a sheet's, touchClaim), and no widget ever sees it. With no finger down the pointer is off the screen, so
+// nothing stays lit.
+//
+// At ten frames a second a whole swipe fits between two frames. So the fingers are followed by their events, not by where they
+// are now, and played to the widgets a step a frame: down where it landed, moved, lifted (a finger already gone stays for
+// the frame or two that takes). A second tap that arrives with the first one's end waits its turn.
+// ─────────────────────────────────────────────────────────────────────────────
+void UIRenderer::touchFrame(float& mx, float& my, bool& lmb, bool& scrollDown, float dt) {
+    constexpr float kSlop = 9.0f, kLongS = 0.45f, kOff = -1e5f;
+    auto& t = touch_;
+    // The finger: the page's (or the harness's) where there is one, else the mouse (the desktop stand-in, a harness click).
+    bool down = lmb;
+    float x = mx, y = my;
+    // Those that turned out to be the stick's go (it had them last frame, so before this frame's: a new finger may have the same id).
+    for (int id : touchOwned_)
+        for (size_t i = fingers_.size(); i-- > 0;)
+            if (fingers_[i].id == id && fingers_[i].down) {
+                if (i == 0 && t.follow) t.follow = t.wasDown = false, t.mode = TouchMode::Idle; // no tap
+                fingers_.erase(fingers_.begin() + (ptrdiff_t)i);
+            }
+    const float inv = 1.0f / layoutScale();
+    for (const phone::Event& e : phone::events()) {
+        if (!e.ui) continue;
+        const float ex = e.pos.x * inv, ey = e.pos.y * inv;
+        size_t i = fingers_.size();
+        while (i-- > 0 && !(fingers_[i].id == e.id && fingers_[i].down)) {}
+        if (e.kind == phone::Event::Down) {
+            if (i < fingers_.size()) fingers_[i].down = false, fingers_[i].cancelled = true;
+            fingers_.push_back({e.id, ex, ey, ex, ey, true, false, {{e.t, ey}}});
+            continue;
+        }
+        if (i >= fingers_.size()) continue;
+        UiFinger& f = fingers_[i];
+        f.x = ex; f.y = ey;
+        f.trail.push_back({e.t, ey});
+        if (f.trail.size() > 32) f.trail.erase(f.trail.begin());
+        if (e.kind == phone::Event::Move) continue;
+        f.down = false;
+        f.cancelled = e.kind == phone::Event::Cancel; // the system took it: no tap
+        if (i > 0 && fingers_[0].down) fingers_.erase(fingers_.begin() + (ptrdiff_t)i); // beside another one: the UI follows one at a time
+    }
+    const auto alive = [&](int id) {
+        for (const phone::Touch& q : phone::touches()) if (q.id == id) return true;
+        return false;
+    };
+    for (UiFinger& f : fingers_) if (f.down && !alive(f.id)) f.down = false, f.cancelled = true; // (its end was never seen)
+    const auto moved = [&](const UiFinger& f) { return (f.x - f.sx) * (f.x - f.sx) + (f.y - f.sy) * (f.y - f.sy) > kSlop * kSlop; };
+    float vy = 0.0f;
+    if (!fingers_.empty()) {
+        const UiFinger& f = fingers_.front();
+        const bool fresh = !t.follow;
+        t.follow = true;
+        t.id = f.id;
+        x = f.x; y = f.y;
+        // Lifted, but not all of it seen yet: still down for this frame.
+        const bool unseen = fresh || ((t.mode == TouchMode::Pending || t.mode == TouchMode::Long) && moved(f)) ||
+                            (t.mode == TouchMode::Press && std::fabs(x - t.px) + std::fabs(y - t.py) > 0.5f) ||
+                            (t.mode == TouchMode::Claimed && std::fabs(y - t.y) > 0.5f);
+        down = f.down || (!f.cancelled && unseen);
+        if (f.cancelled) t.mode = TouchMode::Idle;
+        // Its speed over its last twentieth of a second (longer where the events are further apart), by the events' own times.
+        for (size_t i = f.trail.size(); i-- > 0;) {
+            const double s = f.trail.back().first - f.trail[i].first;
+            if (s > 0.008) vy = (float)((f.trail.back().second - f.trail[i].second) / s);
+            if (s >= 0.05) break;
+        }
+    } else if (!phone::touches().empty()) {
+        down = false; x = t.x; y = t.y;
+    } else {
+        if (!down && t.wasDown) { x = t.x; y = t.y; }
+        if (down && t.wasDown && std::find(touchOwned_.begin(), touchOwned_.end(), -1) != touchOwned_.end()) {
+            // the mouse, standing in for the finger on the stick (touchOwn(-1))
+            t.x = x; t.y = y; t.mode = TouchMode::Idle;
+            touchOwned_.clear(); touchZones_.clear();
+            mx = my = kOff; lmb = scrollDown = false;
+            return;
+        }
+    }
+    touchOwned_.clear();
+    const auto inZone = [&](TouchZone z) {
+        for (const ZoneRect& r : touchZones_)
+            if (r.z == z && t.sx >= r.x && t.sx < r.x + r.w && t.sy >= r.y && t.sy < r.y + r.h) return true;
+        return false;
+    };
+    t.released = false;
+    const float py = t.y;
+    if (down || t.follow) { t.x = x; t.y = y; }
+    if (t.mode == TouchMode::TapUp) t.mode = TouchMode::Idle; // (the release frame was the last one's)
+    // The frame it lands decides nothing, however far it has come: a sheet makes its claim (touchClaim) from what it sees then.
+    const bool landed = down && !t.wasDown;
+    if (landed) {
+        t.sx = t.follow ? fingers_.front().sx : x;
+        t.sy = t.follow ? fingers_.front().sy : y;
+        t.vy = 0; t.t = 0; t.claimUp = t.claimDown = false;
+        t.mode = inZone(TouchZone::Press) ? TouchMode::Press : TouchMode::Pending;
+    } else if (down) {
+        t.t += dt;
+        if (dt > 1e-4f && !t.follow) t.vy += ((y - py) / dt - t.vy) * std::min(1.0f, dt * 18.0f);
+    }
+    if (t.follow) t.vy = vy;
+    const bool lifted = !down && t.wasDown;
+    t.wasDown = t.down = down;
+    float px = kOff, py2 = kOff;
+    lmb = scrollDown = false;
+    switch (t.mode) {
+    case TouchMode::Pending:
+    case TouchMode::Long: {
+        const float dx = t.x - t.sx, dy = t.y - t.sy;
+        px = t.sx; py2 = t.sy;
+        if (landed) break;
+        if (lifted) {
+            if (t.mode == TouchMode::Long) { t.mode = TouchMode::Idle; px = py2 = kOff; break; }
+            t.mode = TouchMode::TapUp;
+            lmb = true;
+        } else if (dx * dx + dy * dy > kSlop * kSlop) {
+            if (std::fabs(dx) > std::fabs(dy) && inZone(TouchZone::Slide)) { t.mode = TouchMode::Press; lmb = true; }
+            else {
+                t.mode = (dy < 0.0f ? t.claimUp : t.claimDown) && std::fabs(dy) > std::fabs(dx) ? TouchMode::Claimed : TouchMode::Scroll;
+                px = py2 = kOff;
+                scrollDown = t.mode == TouchMode::Scroll;
+            }
+        } else if (t.t > kLongS) t.mode = TouchMode::Long;
+        break;
+    }
+    case TouchMode::Press:
+        px = landed ? t.sx : t.x; py2 = landed ? t.sy : t.y;
+        lmb = down;
+        if (lifted) t.mode = TouchMode::Idle;
+        break;
+    case TouchMode::Scroll:
+        scrollDown = true; // (the frame it lifts too: a flick on a slow phone is two frames long)
+        if (lifted) t.mode = TouchMode::Idle;
+        break;
+    case TouchMode::Claimed:
+        if (lifted) { t.released = true; t.mode = TouchMode::Idle; }
+        break;
+    default:
+        // The frame after a tap: the pointer is still there, so a widget that acts on the release sees one.
+        if (prevLmb) { px = t.sx; py2 = t.sy; }
+        break;
+    }
+    t.px = px; t.py = py2;
+    if (!down && t.follow) { fingers_.erase(fingers_.begin()); t.follow = false; }
+    if (!down && !lifted && !prevLmb) { t.x = t.y = kOff; t.id = -1; }
+    touchZones_.clear();
+    mx = px;
+    my = py2;
+}
+
 void UIRenderer::addMouseCaptureRect(float x, float y, float w, float h) {
+    if (phone::active()) capRects_.push_back({x, y, w, h});
     if (frameInput.mouseX >= x && frameInput.mouseX < x + w &&
         frameInput.mouseY >= y && frameInput.mouseY < y + h)
         mouseIsOverUI = true;
@@ -1026,6 +1230,7 @@ void UIRenderer::applyCursor() {
 // ─────────────────────────────────────────────────────────────────────────────
 void UIRenderer::tooltip(const UIInput& inp, bool show, const char* text, uint16_t fontSize) {
     if (!show || !text || !*text) return;
+    if (phone::active() && !inp.longPress) return; // (a finger does not hover)
 
     // Default: the tooltip's BOTTOM-RIGHT corner sits on the cursor (it grows
     // up-and-left), matching the common bottom-right-of-screen usage (settings
@@ -1096,6 +1301,7 @@ void UIRenderer::tooltip(const UIInput& inp, bool show, const char* text, uint16
 void UIRenderer::tooltipKV(const UIInput& inp, bool show, const char* title,
                            const UITooltipRow* rows, int rowCount, uint16_t fontSize) {
     if (!show || ((!title || !*title) && rowCount <= 0)) return;
+    if (phone::active() && !inp.longPress) return;
 
     float estW = 0.0f;
     if (title && *title)
@@ -1309,14 +1515,16 @@ void UIRenderer::pushLineSegment(float x0, float y0, float x1, float y1,
 
     const glm::vec2 hs{ halfLen, hw };
     const glm::vec4 dashCfg{ dashDuty, 0.0f, 0.0f, 0.0f };
-    const float arc0 = arcStartPx - ext;
-    const float arc1 = arcStartPx + len + ext;
+    const float ls = layoutScale(); // (the fragment shader's distances are screen pixels)
+    const float arc0 = (arcStartPx - ext) * ls;
+    const float arc1 = (arcStartPx + len + ext) * ls;
+    dashPeriodPx *= ls;
 
     uint32_t base = (uint32_t)vertices.size();
-    vertices.push_back({ p00, {arc0, dashPeriodPx}, color, 4.0f, {-alongExt, -ext}, hs, dashCfg });
-    vertices.push_back({ p10, {arc1, dashPeriodPx}, color, 4.0f, { alongExt, -ext}, hs, dashCfg });
-    vertices.push_back({ p11, {arc1, dashPeriodPx}, color, 4.0f, { alongExt,  ext}, hs, dashCfg });
-    vertices.push_back({ p01, {arc0, dashPeriodPx}, color, 4.0f, {-alongExt,  ext}, hs, dashCfg });
+    vertices.push_back({ p00, {arc0, dashPeriodPx}, color, 4.0f, glm::vec2(-alongExt, -ext) * ls, hs * ls, dashCfg });
+    vertices.push_back({ p10, {arc1, dashPeriodPx}, color, 4.0f, glm::vec2( alongExt, -ext) * ls, hs * ls, dashCfg });
+    vertices.push_back({ p11, {arc1, dashPeriodPx}, color, 4.0f, glm::vec2( alongExt,  ext) * ls, hs * ls, dashCfg });
+    vertices.push_back({ p01, {arc0, dashPeriodPx}, color, 4.0f, glm::vec2(-alongExt,  ext) * ls, hs * ls, dashCfg });
 
     indices.push_back(base + 0);
     indices.push_back(base + 1);
@@ -1553,10 +1761,11 @@ void UIRenderer::pushPlotCanvas(VkCommandBuffer cmd, std::vector<VkRect2D>& scis
     // 2. Push hardware scissor clipped to inner canvas rect [ix+1 .. ix+iw-1, iy+1 .. iy+ih-1].
     flushBatch(cmd);
     const VkRect2D parent = scissorStack.empty() ? fullScissor : scissorStack.back();
-    const int32_t sx0 = std::max(parent.offset.x, std::max(0, (int32_t)std::floor(ix + 1.0f)));
-    const int32_t sy0 = std::max(parent.offset.y, std::max(0, (int32_t)std::floor(iy + 1.0f)));
-    const int32_t sx1 = std::min(parent.offset.x + (int32_t)parent.extent.width, (int32_t)std::ceil(ix + iw - 1.0f));
-    const int32_t sy1 = std::min(parent.offset.y + (int32_t)parent.extent.height, (int32_t)std::ceil(iy + ih - 1.0f));
+    const float ls = layoutScale();
+    const int32_t sx0 = std::max(parent.offset.x, std::max(0, (int32_t)std::floor((ix + 1.0f) * ls)));
+    const int32_t sy0 = std::max(parent.offset.y, std::max(0, (int32_t)std::floor((iy + 1.0f) * ls)));
+    const int32_t sx1 = std::min(parent.offset.x + (int32_t)parent.extent.width, (int32_t)std::ceil((ix + iw - 1.0f) * ls));
+    const int32_t sy1 = std::min(parent.offset.y + (int32_t)parent.extent.height, (int32_t)std::ceil((iy + ih - 1.0f) * ls));
     VkRect2D innerScissor{};
     innerScissor.offset = { sx0, sy0 };
     innerScissor.extent = { (uint32_t)std::max(0, sx1 - sx0), (uint32_t)std::max(0, sy1 - sy0) };
@@ -1912,6 +2121,11 @@ void UIRenderer::pushQuad(float x, float y, float w, float h,
     glm::vec2 tr = glm::vec2(x + w, y    ) - center;
     glm::vec2 br = glm::vec2(x + w, y + h) - center;
     glm::vec2 bl = glm::vec2(x,     y + h) - center;
+    // The fragment shader's distances are screen pixels, whatever a layout unit is (phone mode).
+    const float ls = layoutScale();
+    tl *= ls; tr *= ls; br *= ls; bl *= ls;
+    halfSize *= ls;
+    cornerRadius *= ls;
 
     vertices.push_back({ {x,     y    }, {u0, v0}, color, mode, tl, halfSize, cornerRadius });
     vertices.push_back({ {x + w, y    }, {u1, v0}, color, mode, tr, halfSize, cornerRadius });
@@ -2026,9 +2240,35 @@ void UIRenderer::updateImage(VkDevice device, uint32_t id, VkImageView view, VkS
     frameSafeUpdateDescriptorSets(device, 2, writes, 0, nullptr);
 }
 
+// Room for `verts` vertices and three indices each, one pair per frame slot (frames in flight): the frame records into
+// the slot's while the GPU may still draw the previous frame from the other. A phone starts small and doubles when a
+// frame asks for more (flushBatch): what is recorded already keeps the old pair until its frame is through.
+void UIRenderer::makeBuffers(VulkanContext& ctx, uint32_t verts) {
+    if (vertBuf != VK_NULL_HANDLE) {
+        ctx.slottedDestroy(&idxBuf);
+        ctx.slottedDestroy(&vertBuf);
+    }
+    vertCap_ = verts;
+    const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    ctx.slotted(&vertBuf, &vertMem, &vertMapped, sizeof(UIVertex) * (VkDeviceSize)verts, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                host, "uiVertices");
+    ctx.slotted(&idxBuf, &idxMem, &idxMapped, sizeof(uint32_t) * (VkDeviceSize)verts * 3, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                host, "uiIndices");
+}
+
+#ifdef __EMSCRIPTEN__
+extern "C" void vkwHostUsed(VkBuffer b, uint64_t bytes); // web/vkwgpu/resources.cpp
+#endif
 void UIRenderer::flushBatch(VkCommandBuffer cmd, VkDescriptorSet set) {
     if (vertices.empty()) return;
     if (set == VK_NULL_HANDLE) set = descSet;
+    const uint32_t needV = std::max(batchVertOffset + (uint32_t)vertices.size(),
+                                    (batchIdxOffset + (uint32_t)indices.size() + 2) / 3);
+    if (needV > vertCap_ && VulkanContext::sFrameCtx) {
+        uint32_t cap = vertCap_;
+        while (cap < needV) cap *= 2;
+        makeBuffers(*VulkanContext::sFrameCtx, std::min(cap, MAX_VERTS));
+    }
 
     // Write this batch into its reserved slice of the persistent buffers.
     memcpy((char*)vertMapped + batchVertOffset * sizeof(UIVertex),
@@ -2053,6 +2293,10 @@ void UIRenderer::flushBatch(VkCommandBuffer cmd, VkDescriptorSet set) {
 
     batchVertOffset += (uint32_t)vertices.size();
     batchIdxOffset  += (uint32_t)indices.size();
+#ifdef __EMSCRIPTEN__
+    vkwHostUsed(vertBuf, batchVertOffset * sizeof(UIVertex)); // (all 5 MB of the two were compared every frame)
+    vkwHostUsed(idxBuf, batchIdxOffset * sizeof(uint32_t));
+#endif
     vertices.clear();
     indices.clear();
 }
@@ -2074,7 +2318,29 @@ void UIRenderer::record(VkCommandBuffer cmd, VulkanContext& ctx) {
 
     if (layoutDumpPending_) {
         layoutDump_.clear();
-        float clip[4] = {0.0f, 0.0f, (float)ctx.swapExtent.width, (float)ctx.swapExtent.height};
+        dumpTargets_.clear();
+        for (uint32_t id : targets_) {
+            Clay_Context* cx = Clay_GetCurrentContext();
+            const Clay_LayoutElementHashMapItem* m = Clay__GetHashMapItem(id);
+            if (m == &Clay_LayoutElementHashMapItem_DEFAULT) continue;
+            DumpTarget t;
+            t.id.assign(m->elementId.stringId.chars ? m->elementId.stringId.chars : "", (size_t)std::max(0, m->elementId.stringId.length));
+            t.index = m->elementId.offset;
+            float x0 = m->boundingBox.x, y0 = m->boundingBox.y, x1 = x0 + m->boundingBox.width, y1 = y0 + m->boundingBox.height;
+            t.fullW = x1 - x0; t.fullH = y1 - y0;
+            for (int up = 0; up < 8; ++up) {
+                const int32_t clipId = Clay__int32_tArray_GetValue(&cx->layoutElementClipElementIds, (int32_t)(m->layoutElement - cx->layoutElements.internalArray));
+                if (clipId == 0) break;
+                m = Clay__GetHashMapItem((uint32_t)clipId);
+                if (m == &Clay_LayoutElementHashMapItem_DEFAULT) break;
+                x0 = std::max(x0, m->boundingBox.x); y0 = std::max(y0, m->boundingBox.y);
+                x1 = std::min(x1, m->boundingBox.x + m->boundingBox.width); y1 = std::min(y1, m->boundingBox.y + m->boundingBox.height);
+            }
+            t.x = x0; t.y = y0; t.w = std::max(0.0f, x1 - x0); t.h = std::max(0.0f, y1 - y0);
+            dumpTargets_.push_back(std::move(t));
+        }
+        const float fullW = (float)ctx.swapExtent.width / layoutScale(), fullH = (float)ctx.swapExtent.height / layoutScale();
+        float clip[4] = {0.0f, 0.0f, fullW, fullH};
         std::vector<std::array<float, 4>> clipStack;
         for (int32_t i = 0; i < cmds.length; ++i) {
             Clay_RenderCommand* rc = Clay_RenderCommandArray_Get(&cmds, i);
@@ -2095,7 +2361,7 @@ void UIRenderer::record(VkCommandBuffer cmd, VulkanContext& ctx) {
                 if (!clipStack.empty()) clipStack.pop_back();
                 if (clipStack.empty()) {
                     clip[0] = 0.0f; clip[1] = 0.0f;
-                    clip[2] = (float)ctx.swapExtent.width; clip[3] = (float)ctx.swapExtent.height;
+                    clip[2] = fullW; clip[3] = fullH;
                 } else {
                     for (int k = 0; k < 4; ++k) clip[k] = clipStack.back()[k];
                 }
@@ -2135,7 +2401,7 @@ void UIRenderer::record(VkCommandBuffer cmd, VulkanContext& ctx) {
             it.kind = "box";
             it.x = b.x; it.y = b.y; it.w = b.width; it.h = b.height;
             it.clip[0] = 0.0f; it.clip[1] = 0.0f;
-            it.clip[2] = (float)ctx.swapExtent.width; it.clip[3] = (float)ctx.swapExtent.height;
+            it.clip[2] = fullW; it.clip[3] = fullH;
             it.id = name;
             layoutDump_.push_back(std::move(it));
         }
@@ -2203,7 +2469,10 @@ void UIRenderer::record(VkCommandBuffer cmd, VulkanContext& ctx) {
                 float bw = std::max(std::max((float)bd.width.top, (float)bd.width.bottom),
                                      std::max((float)bd.width.left, (float)bd.width.right));
                 if (bw > 0.0f)
-                    pushQuad(bb.x, bb.y, bb.width, bb.height, bw, bw, bw, bw, col, 3.0f, radius);
+                    {
+                    const float bs = bw * layoutScale();
+                    pushQuad(bb.x, bb.y, bb.width, bb.height, bs, bs, bs, bs, col, 3.0f, radius);
+                }
             } else {
                 float bw;
                 // Top edge
@@ -2236,6 +2505,8 @@ void UIRenderer::record(VkCommandBuffer cmd, VulkanContext& ctx) {
         case CLAY_RENDER_COMMAND_TYPE_SCISSOR_START: {
             flushBatch(cmd);
             const VkRect2D parent = scissorStack.empty() ? fullScissor : scissorStack.back();
+            const float ls = layoutScale();
+            bb = {bb.x * ls, bb.y * ls, bb.width * ls, bb.height * ls};
             const int32_t x0 = std::max(parent.offset.x, std::max(0, (int32_t)bb.x));
             const int32_t y0 = std::max(parent.offset.y, std::max(0, (int32_t)bb.y));
             const int32_t x1 = std::min(parent.offset.x + (int32_t)parent.extent.width, (int32_t)(bb.x + bb.width));

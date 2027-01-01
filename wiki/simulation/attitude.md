@@ -412,7 +412,7 @@ nadir-pointing group, with the reason in `satlight_log.txt`. Every launch writes
 | UI label | `settings.json` key | Default |
 |---|---|---|
 | Flare mitigation tilt (deg) (Photometry tab) | `photometry.flare_mitigation_tilt_deg` | 0 (range 0 to 45) |
-| Brightness mitigation (speculative) (Constellations tab) | `photometry.brightness_mitigation` | off |
+| Brightness mitigation (speculative) (Constellations tab) | `photometry.brightness_mitigation` | on |
 | Starmind bus pitch (deg) (Photometry tab); "SSO Bus Pitch" in the Mitigation Lab | `photometry.starmind_bus_pitch_deg` | 12 (range 0 to 40) |
 | "30d Bus Pitch" (Mitigation Lab) | `photometry.starmind_bus_pitch_30_deg` | 12 (range 0 to 40); a settings file without the key takes the sun-synchronous pitch |
 | "SSO Array Tilt" (Mitigation Lab) | `photometry.starmind_array_tilt_sso_deg` | 15 (range 0 to 40) |

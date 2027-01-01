@@ -1,0 +1,12 @@
+{
+  "label": "5k mirrors",
+  "note": "The real sky with the first 5,000 Reflect Orbital mirrors only (the company's target for 2030).",
+  "order": 50,
+  "base": "main",
+  "replaces": [
+    "Reflect Orbital Low Band",
+    "Reflect Orbital Middle Band",
+    "Reflect Orbital High Band"
+  ],
+  "constellations": []
+}

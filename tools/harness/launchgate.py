@@ -9,7 +9,8 @@ exit here. Standard library only.
 The state is MACHINE-WIDE (not per checkout), so agents working in separate git worktrees share
 one gate: %LOCALAPPDATA%/SatLightSimHarness (override with SATLIGHT_HARNESS_STATE). The running
 count comes from the process list (any SAT_LIGHT_SIM* / SatLightSim* exe, the user's own
-included), so a crashed run never leaves a stale slot behind. SATLIGHT_HARNESS_MAX_APPS sets the
+included), so a crashed run never leaves a stale slot behind. A crash records no exit: the first
+launcher that finds no app and no exit since the last launch records one and waits the full time. SATLIGHT_HARNESS_MAX_APPS sets the
 cap (default 1). Waiting launchers are served in arrival order (a ticket queue, see wait()).
 """
 import os
@@ -27,21 +28,55 @@ QUEUE_DIR = os.path.join(STATE_DIR, "queue")   # one ticket per waiting launcher
 TICKET_STALE_S = 20.0                           # a waiter refreshes its ticket every 2 s; older = its launcher died
 COOLDOWN_S = 30.0
 MAX_APPS = int(os.environ.get("SATLIGHT_HARNESS_MAX_APPS", "1"))   # 1 since 2026-11-10 (user: two apps sharing the GPU made every run slower)
+UNKNOWN = 999                                   # running_apps() when the process list cannot be read: wait, never launch
 _APP_RE = re.compile(r"^sat_?light_?sim", re.IGNORECASE)
 
 
-def running_apps():
-    """Number of app processes running on this machine (any build, any checkout)."""
+def _process_names():
+    """Every process's file name. Windows: a Toolhelp snapshot (about a millisecond; tasklist took 15 s, its timeout, while
+    two builds ran, 2026-12-22)."""
+    if os.name != "nt":
+        out = subprocess.run(["ps", "-eo", "comm="], capture_output=True, text=True, timeout=15).stdout
+        return [os.path.basename(line.strip()) for line in out.splitlines()]
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):                       # PROCESSENTRY32W
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", wintypes.WCHAR * 260)]
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    for f in (k.Process32FirstW, k.Process32NextW):
+        f.argtypes, f.restype = [wintypes.HANDLE, ctypes.POINTER(Entry)], wintypes.BOOL
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    snap = k.CreateToolhelp32Snapshot(2, 0)              # TH32CS_SNAPPROCESS
+    if snap in (None, ctypes.c_void_p(-1).value):
+        raise OSError("no process snapshot")
+    names, e = [], Entry()
+    e.dwSize = ctypes.sizeof(Entry)
     try:
-        if os.name == "nt":
-            out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
-                                 errors="replace", timeout=15).stdout
-            names = [line.split('","')[0].strip('"') for line in out.splitlines() if line.strip()]
-        else:
-            out = subprocess.run(["ps", "-eo", "comm="], capture_output=True, text=True, timeout=15).stdout
-            names = [os.path.basename(line.strip()) for line in out.splitlines()]
+        more = k.Process32FirstW(snap, ctypes.byref(e))
+        while more:
+            names.append(e.szExeFile)
+            more = k.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        k.CloseHandle(snap)
+    return names
+
+
+def running_apps():
+    """Number of app processes running on this machine (any build, any checkout). An unreadable process list counts as
+    full: answering 0 let four apps run at once (2026-12-21). wait() asks again every 2 s."""
+    try:
+        names = _process_names()
     except (OSError, subprocess.SubprocessError):
-        return 0
+        return UNKNOWN
+    if not names:                         # an empty list is a failed query, never a machine without processes
+        return UNKNOWN
     return sum(1 for n in names if _APP_RE.match(n))
 
 
@@ -123,11 +158,17 @@ def wait(cooldown=COOLDOWN_S):
             elif _try_lock():
                 try:
                     e, l, n = _age(STAMP), _age(LAUNCH_STAMP), running_apps()
+                    if n == 0 and l is not None and (e is None or e > l):
+                        # No app runs, yet no exit was recorded since the last launch: it crashed or was killed, at an
+                        # unknown moment. The spacing counts from now (2026-12-30: an app started 1 s after a driver fault).
+                        _touch(STAMP)
+                        e = 0.0
                     left = max(cooldown - e if e is not None else 0.0, cooldown - l if l is not None else 0.0, 0.0)
                     if left <= 0 and n < MAX_APPS:
                         _touch(LAUNCH_STAMP)
                         return
-                    why = (f"{n} app(s) running (max {MAX_APPS})" if n >= MAX_APPS
+                    why = ("the process list cannot be read" if n == UNKNOWN
+                           else f"{n} app(s) running (max {MAX_APPS})" if n >= MAX_APPS
                            else f"spacing: {left:.0f} s since the last app launch/exit")
                 finally:
                     try:

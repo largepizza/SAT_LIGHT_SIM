@@ -15,7 +15,7 @@
 layout(location = 0) out vec3  gColor;
 layout(location = 1) out float gStrength;
 layout(location = 2) out float gRadiusPx;
-layout(location = 5) out float gSpikeW;
+layout(location = 5) out vec2  gKeep;
 layout(location = 6) out float gSrcRadPx;
 
 void main()
@@ -30,7 +30,7 @@ void main()
         gColor = vec3(0.0);
         gStrength = 0.0;
         gRadiusPx = 0.0;
-        gSpikeW = 0.0;
+        gKeep = vec2(0.0);
         gSrcRadPx = 0.0;
         return;
     }
@@ -49,8 +49,8 @@ void main()
     gRadiusPx = gl_PointSize * 0.5;
     gSrcRadPx = srcRad;
 #ifdef GLARE_GRID_SET
-    gSpikeW = glareSpikeWeight(p.xy * gpc.screenSizePx, glareClusterQ(s, 1.0), radius);
+    gKeep = glareClusterKeep(p.xy * gpc.screenSizePx, glareClusterQ(s, 1.0), radius);
 #else
-    gSpikeW = 1.0;
+    gKeep = vec2(1.0);
 #endif
 }

@@ -291,7 +291,7 @@ bool SatelliteSim::kesslerWatchEvent(uint32_t ev, std::string &msg)
     if (trackActive)
         stopTrack();
     // (2026-10-24) Just after it: the objects already broken up, the debris and its dust spreading (it was 8 s before:
-    // an empty sky). A piece of it is selected and tracked once the mirror has it (kesslerWatchPieceTick).
+    // an empty sky). A piece of it is selected once the mirror has it (kesslerWatchPieceTick).
     const double t0 = e.t + 3.0;
     const double days = std::floor(t0 / 86400.0);
     simDayJ2000 = (int64_t)days;
@@ -317,7 +317,7 @@ bool SatelliteSim::kesslerWatchEvent(uint32_t ev, std::string &msg)
     const glm::dvec3 rn = glm::normalize(tgt - eye);
     aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                   (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, up), -1.0, 1.0))));
-    camera.fovYDeg = 70.0f;
+    camera.fovYDeg = viewFov(70.0f);
     updatePositions(t0);
     skyTaaHistValid = false;
     cv2HistoryValid = false;
@@ -333,7 +333,7 @@ bool SatelliteSim::kesslerWatchEvent(uint32_t ev, std::string &msg)
     return true;
 }
 
-// A Watch's breakup: select its first record once the mirror shows it, and lock the camera on it. The pool is scanned
+// A Watch's breakup: select its first record once the mirror shows it (no tracking). The pool is scanned
 // in 400k-slot pieces a frame (5M slots at once would be a hitch).
 void SatelliteSim::kesslerWatchPieceTick()
 {
@@ -364,7 +364,7 @@ void SatelliteSim::kesslerWatchPieceTick()
                 el.M += std::sqrt(kessler::kGM / (el.a * el.a * el.a)) * (t - e.t);
                 kWatchPieceOffKm = glm::length(P - kessler::stateFromElems(el).r) / 1000.0;
             }
-            startTrack();
+            // Selected, not tracked (issue_20261230_142953): the camera stays free; the card's Track button locks it.
             kWatchPieceEv = -1;
             return;
         }
@@ -773,6 +773,8 @@ void SatelliteSim::buildKesslerTrackerTab(const UIInput &inp, UIRenderer &ui, fl
     const Clay_ElementData gd = Clay_GetElementData(gid);
     const bool gOk = gd.found && gd.boundingBox.width > 1.0f;
     trHoverMarker = -1;
+    if (phone::active())
+        ui.touchZone(UIRenderer::TouchZone::Slide, gd);
     if (gOk)
     {
         const float mx = (inp.mouseX - gd.boundingBox.x) / gd.boundingBox.width;
@@ -950,11 +952,11 @@ void SatelliteSim::buildKesslerTrackerTab(const UIInput &inp, UIRenderer &ui, fl
         ui.tooltip(inp, true, msStr("%d. %s", trMarkers[(size_t)trHoverMarker].rank, kesslerEventTitle(e).c_str()), fs(11));
     }
 
-    if (days < 0.0)
-        return;
+    if (days < 0.0 && c.nRecent == 0)
+        return; // (before the storm the only breakups are the player's own: with one, the list below shows)
 
     // ── Collisions per day (generalized interactive plot) ───────────────────────────────────────
-    if (trRawDay_.size() >= 2)
+    if (days >= 0.0 && trRawDay_.size() >= 2)
     {
         trPlotState_.series.clear();
         trPlotState_.bands.clear();
@@ -1011,7 +1013,7 @@ void SatelliteSim::buildKesslerTrackerTab(const UIInput &inp, UIRenderer &ui, fl
         kcfg.onButtonInteract = [this](bool h, bool pressed) { sndClick(h, pressed); };
         buildPlotWidget(inp, ui, trPlotState_, kcfg);
     }
-    else
+    else if (days >= 0.0)
         text(c.col ? tx(Txt::NoteTheFirstDayAFewCollisions) : tx(Txt::NoteNoCollisionsYetTheDeadHave),
              Pal::textHint, 10, true);
 
@@ -1054,7 +1056,10 @@ void SatelliteSim::buildKesslerTrackerTab(const UIInput &inp, UIRenderer &ui, fl
                                    : e.kind == kessler::EV_EXPLOSION ? tx(Txt::ValExplosion)
                                    : e.kind == kessler::EV_ASAT      ? tx(Txt::ValAsatStrike)
                                                                      : tx(Txt::ValBreakup);
-                text(msStr("%s%s: %s", kind, user ? tx(Txt::TxtYours) : "", kesslerEventTitle(e).c_str()), Pal::textPrimary, 12, true);
+                const int nHit = user ? kesslerBlastCount(e.t, now) : 0;
+                text(msStr("%s%s: %s%s", kind, user ? tx(Txt::TxtYours) : "", kesslerEventTitle(e).c_str(),
+                           nHit == 1 ? tx(Txt::TxtBlastHitOne) : nHit > 1 ? uiKitStr(tx(Txt::FmtBlastHitN), nHit) : ""),
+                     Pal::textPrimary, 12, true);
                 char u[48], ago[40];
                 fmtUtc(e.t, u, sizeof(u));
                 fmtAgo(now - e.t, ago, sizeof(ago));

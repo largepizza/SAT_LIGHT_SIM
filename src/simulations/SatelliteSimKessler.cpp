@@ -9,6 +9,7 @@
 #include "SatelliteSim.h"
 #include "../Log.h"
 #include "../Paths.h"
+#include "../Phone.h"
 #include "../VulkanContext.h"
 #include "../UIRenderer.h"
 #include "UIPalette.h"
@@ -66,7 +67,7 @@ constexpr uint64_t kStormSeed = 0x5EEDF0221ull;
 // down (cdAm ~3 m^2/kg: weeks, not years).
 constexpr double kFuryMirrorLossP = 0.95;
 constexpr uint32_t kCacheMagic = 0x4B534C52u; // "RLSK"
-constexpr uint32_t kCacheVersion = 22; // (22: the Sun's Fury takes kFuryMirrorLossP of the sun-reflecting mirrors out of control, issue_20261124_194453, 2026-11-24; 21: a ballistic piece (perigee <= 120 km) dies where its arc reaches 100 km, not at the breakup, issue_20261104_015233, 2026-11-04; 20: momentum kept exactly: a catastrophic pair collision's records and small population shifted to the centre-of-mass velocity, its dust at that velocity, 2026-11-03; 19: a catastrophic pair collision's fragments keep a share of their parent's velocity relative to the centre of mass (beta = 1 - 0.8 u^1.5), 2026-10-30; 18: a catastrophic pair collision's fragments move toward the centre-of-mass velocity, 2026-10-29; 17: an engine pair collision's projectile placed on the target at the spread event time, 2026-10-24; 16: the 2020 benchmark shells left out of the deployment era by default, 2026-10-21; 15: the deployment era: roster born / gone seconds, 2026-10-20; 14: the GEO belt joins the roster, 2026-10-20; 13: an explosion's fragment count scales with a parent over 2 t) bump whenever the world's logic changes (4: round 2, large pieces + grid;
+constexpr uint32_t kCacheVersion = 23; // (23: clusters drift, dissolve, cascade and cross by their members' own orbits, operators close ranks and spread, issue_20261229_212049, 2026-12-30; 22: the Sun's Fury takes kFuryMirrorLossP of the sun-reflecting mirrors out of control, issue_20261124_194453, 2026-11-24; 21: a ballistic piece (perigee <= 120 km) dies where its arc reaches 100 km, not at the breakup, issue_20261104_015233, 2026-11-04; 20: momentum kept exactly: a catastrophic pair collision's records and small population shifted to the centre-of-mass velocity, its dust at that velocity, 2026-11-03; 19: a catastrophic pair collision's fragments keep a share of their parent's velocity relative to the centre of mass (beta = 1 - 0.8 u^1.5), 2026-10-30; 18: a catastrophic pair collision's fragments move toward the centre-of-mass velocity, 2026-10-29; 17: an engine pair collision's projectile placed on the target at the spread event time, 2026-10-24; 16: the 2020 benchmark shells left out of the deployment era by default, 2026-10-21; 15: the deployment era: roster born / gone seconds, 2026-10-20; 14: the GEO belt joins the roster, 2026-10-20; 13: an explosion's fragment count scales with a parent over 2 t) bump whenever the world's logic changes (4: round 2, large pieces + grid;
                                        // 12: steps on a fixed grid, seeded by their index; a step's events ordered)
 
 uint64_t fnv(uint64_t h, const void *p, size_t n)
@@ -132,6 +133,11 @@ static double kesslerWorkingSetMB()
 namespace
 {
 constexpr uint32_t kSnapMagic = 0x4E534B53u; // "SKSN"
+#ifdef __EMSCRIPTEN__
+constexpr bool kSnapsKept = false; // (343 MB at day 60: a page would put them into the visitor's browser storage and read them back at every start)
+#else
+constexpr bool kSnapsKept = true;
+#endif
 constexpr uint32_t kSnapVersion = 1;
 constexpr uint32_t kArchMagic = 0x52414B53u; // "SKAR"
 constexpr uint32_t kArchVersion = 1;
@@ -248,6 +254,7 @@ struct SatelliteSim::KesslerWorker
     {
         uint32_t sat;
         int32_t dead, end, decay;
+        kessler::RosterLaw law;
     };
     std::vector<RosterChange> outRoster;
     double outFrontier = 0.0;
@@ -368,7 +375,7 @@ struct SatelliteSim::KesslerWorker
         std::vector<RosterChange> rd;
         rd.reserve(w.rosterChanged.size());
         for (uint32_t i : w.rosterChanged)
-            rd.push_back({i, w.rosterDead[i], w.rosterEnd[i], w.rosterDecay[i]});
+            rd.push_back({i, w.rosterDead[i], w.rosterEnd[i], w.rosterDecay[i], w.law[i]});
         w.rosterChanged.clear();
         auto give = [](auto &out, auto &v) {
             if (out.empty())
@@ -385,7 +392,14 @@ struct SatelliteSim::KesslerWorker
         outFrontier = w.frontier;
     }
 
+#ifdef __EMSCRIPTEN__
+    // A page has 4 GB, address space and all: a 30-day chunk of the cascade's worst months is 4.7M changes, held twice while handed over.
+    static constexpr size_t kBacklogCap = 400000;
+    static constexpr double kReplayChunkS = 3.0 * 86400.0;
+#else
     static constexpr size_t kBacklogCap = 3000000; // pool changes (~112 B each)
+    static constexpr double kReplayChunkS = 30.0 * 86400.0;
+#endif
     std::filesystem::path prebakePath; // a compact log to replay (the cache, or the shipped prebake): opened by run()
     // Snapshots (above): the default history only (snapOn); the archive appended at publish, a snapshot written when the
     // frontier reaches snapWant (set by the main thread while the player waits for a catch-up).
@@ -521,6 +535,16 @@ struct SatelliteSim::KesslerWorker
     void run()
     {
         kessler::lowerThreadPriority();
+#ifdef __EMSCRIPTEN__
+        // The log is a download and memory: not before the Fury is two months away.
+        while (!prebakePath.empty() && !stop && simNow.load() < kFuryArriveT - 60.0 * 86400.0)
+        {
+            std::unique_lock<std::mutex> lk(mx);
+            cv.wait_for(lk, std::chrono::milliseconds(250), [&] { return stop; });
+        }
+        if (stop)
+            return;
+#endif
         const auto t0 = std::chrono::steady_clock::now();
         if (!prebakePath.empty() && !reader)
         {
@@ -568,7 +592,7 @@ struct SatelliteSim::KesslerWorker
                 }
             }
             const bool sampling = w.frontier >= replayUntil;
-            const double chunk = sampling ? 86400.0 : 30.0 * 86400.0;
+            const double chunk = sampling ? 86400.0 : kReplayChunkS;
             double to = std::min({w.frontier + chunk, tEnd, std::max(want, w.frontier + w.s.stepS)});
             // Chunks end on the step grid: the steps, and so the history, do not depend on when the worker paused.
             to = std::min(w.s.epoch + std::ceil((to - w.s.epoch) / w.s.stepS - 1e-9) * w.s.stepS, tEnd);
@@ -651,6 +675,8 @@ struct SatelliteSim::KesslerWorker
             if (w.frontier == w.stepStart(w.frontier) && w.wantCheckpoints && w.frontier >= w.checkpointFrom)
                 w.checkpoint(w.frontier, pendingNext);
             const auto s0 = std::chrono::steady_clock::now();
+            if (t0 == w.stepStart(t0))
+                w.stepBegin(t0); // (the clusters' operators)
             while (pendingNext < pending.size() && pending[pendingNext].t <= t1 &&
                    pending[pendingNext].origin == kessler::ORIGIN_SEED)
                 w.apply(pending[pendingNext++]);
@@ -659,11 +685,13 @@ struct SatelliteSim::KesslerWorker
             profSeedS += std::chrono::duration<double>(s1 - s0).count();
             profRetireS += std::chrono::duration<double>(std::chrono::steady_clock::now() - s1).count();
             const int64_t K = w.stepIndex(w.stepStart(t0));
+            stepEv.clear();
             while (reader && !reader->done() && reader->peekStep() < K)
             {
                 uint32_t ck;
                 bool hc;
                 reader->next(w, stepEv, ck, hc); // (a step before the replay's start: not this world's)
+                stepEv.clear();
             }
             if (reader && !reader->done() && reader->peekStep() == K && t0 + w.s.stepS <= replayUntil)
             {
@@ -687,10 +715,15 @@ struct SatelliteSim::KesslerWorker
                     w.frontier = t0;
                     return;
                 }
-                const auto a0 = std::chrono::steady_clock::now();
-                w.applyBatch(stepEv.data(), stepEv.size());
-                profBatchS += std::chrono::duration<double>(std::chrono::steady_clock::now() - a0).count();
             }
+            // (a rollback's: kesslerBreakupInPlace put the step's own events back into `pending`)
+            while (pendingNext < pending.size() && pending[pendingNext].t <= t1 &&
+                   pending[pendingNext].origin == kessler::ORIGIN_ENGINE)
+                stepEv.push_back(pending[pendingNext++]);
+            // The step's events and what follows from them inside the clusters (also with none: contacts are due).
+            const auto a0 = std::chrono::steady_clock::now();
+            w.stepEvents(stepEv, t0, t1);
+            profBatchS += std::chrono::duration<double>(std::chrono::steady_clock::now() - a0).count();
             while (pendingNext < pending.size() && pending[pendingNext].t <= t1)
                 w.apply(pending[pendingNext++]);
             ++w.sampleCount;
@@ -872,7 +905,12 @@ static uint64_t worldHash(const kessler::World &w, size_t baseTypes, uint64_t *p
     h = fnvv(h, w.s.engine.rateMultiplier);
     h = fnvv(h, w.s.LcRecord);
     h = fnvv(h, w.s.dustShare);
-    h = fnvv(h, w.s.clusterHitP);
+    h = fnvv(h, w.s.stormBlindS);
+    h = fnvv(h, w.s.cascadeReachM);
+    h = fnvv(h, w.s.cascadeDurS);
+    h = fnvv(h, w.s.spreadHitsPerYear);
+    h = fnvv(h, w.s.operatorReactMinS);
+    h = fnvv(h, w.s.operatorReactMaxS);
     h = fnv(h, w.s.kitType, sizeof(w.s.kitType));
     h = fnv(h, w.s.kitArea, sizeof(w.s.kitArea));
     h = fnvv(h, kFuryArriveT);
@@ -944,7 +982,14 @@ struct KesslerCacheHead
 
 static bool readCacheHead(const std::filesystem::path &p, uint64_t hash, KesslerCacheHead &out)
 {
+#ifdef __EMSCRIPTEN__
+    // Opening the shipped log fetches all of it (44 MB): its first bytes are a file of their own (web/tools/files.py).
+    std::ifstream f(p.string() + ".head", std::ios::binary);
+    if (!f)
+        f.open(p, std::ios::binary);
+#else
     std::ifstream f(p, std::ios::binary);
+#endif
     if (!f)
         return false;
     uint32_t magic = 0, ver = 0;
@@ -1079,7 +1124,8 @@ void SatelliteSim::kesslerInit(VulkanContext &ctx)
                                      kFireBuf, kFireMem, false, "fireballs");
     }
     spaceWeatherSetScriptedStorm(kesslerEnabled, kFuryArriveT, kFuryPeakKp);
-    kesslerRestart(ctx, kUserEvents, -1.0);
+    // (a phone: the world's build, ~1 s of its core, on a thread behind the rest of the start, as after a player's breakup)
+    kesslerRestart(ctx, kUserEvents, -1.0, -1.0, phone::active());
     kInitDone = true;
 }
 
@@ -1108,6 +1154,13 @@ void SatelliteSim::kesslerShutdown()
     kEvents.src = nullptr; // (the view reads the world's log)
     kWorker.reset();
 }
+
+#ifdef __EMSCRIPTEN__
+static constexpr bool kPoolGrowsInSteps = true;
+#else
+static constexpr bool kPoolGrowsInSteps = false;
+#endif
+const VkDeviceSize SatelliteSim::kStageBytes = phone::active() ? 2ull << 20 : 16ull << 20;
 
 // The cache written now (harness `kessler savecache`; the prebake). Returns the ms it took, or < 0 (why in `where`).
 double SatelliteSim::kesslerSaveCacheNow(const std::string &copyTo, std::string &where)
@@ -1205,6 +1258,10 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
     kEvents.src = nullptr; // (the old world's log goes with it)
     kRosterWords.assign(2ull * activeSatCount, kessler::kNever);
     kRosterDecay.assign(activeSatCount, kessler::kNever);
+    kRosterLaw.assign(phone::active() ? 0 : activeSatCount, kessler::RosterLaw{}); // (the world's own from kesslerRestartInstall on)
+    kTrimKnots.clear();
+    kTrimSent.clear();
+    kTrimSrc = nullptr;
     kReentries.clear();
     kSmallStreams.clear();
     kSmallStreamCount = 0;
@@ -1224,7 +1281,8 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
     // (2026-10-20) Room for the whole pool now, during the load: as a cascade fills it, growing satOrbits (with the 1.4M
     // roster in front of the pool) and kPool meant copying hundreds of MB, 50+ ms frames. Address space only: the
     // pages are touched as the pool fills.
-    if (kesslerEnabled && activeSatCount > 0)
+    // (A browser's program pays for it: memory.grow is real there, 600 MB of it, and killed a phone's tab. It grows in steps.)
+    if (kesslerEnabled && activeSatCount > 0 && !kPoolGrowsInSteps && !phone::active())
     {
         const size_t cap = kessler::WorldSettings{}.poolCapacity;
         satOrbits.reserve(poolIdx0() + cap);
@@ -1238,6 +1296,7 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
         launchInitBlock(async);
     }
     kPoolGpu = 0;
+    kPoolSpan_ = {INT32_MAX, INT32_MIN};
     kDirtyPool.clear();
     kDirtyPoolHead = 0;
     kDirtyRoster.clear();
@@ -1249,7 +1308,7 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
     if (selectedSatIndex >= (int)poolIdx0())
         selectedSatIndex = -1;
     if (followActive && followSatIndex >= (int)poolIdx0()) // its piece may not exist in the new history
-        stopFollowHere("The debris you followed is being recomputed: you stay here.");
+        stopFollowHere("Go to ended: followed debris is being recomputed.");
     if (!kesslerEnabled || activeSatCount == 0)
     {
         kWorkerDone = true;
@@ -1267,7 +1326,7 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
     // The world's build, its cache read and (a breakup before the CME) its first step: a pure function of these
     // inputs. On the main thread (async false), or (2026-10-21, a player breakup with no rollback point: ~220 ms) on a
     // thread of its own while sim time holds; kesslerRestartPoll installs the worker when it is done.
-    auto job = [this, mainSet = kesslerWorldSet_.empty(), baseTypes = firstSetType_, userEvents, keepEngineBefore, keptEngine = std::move(keptEngine), keptPak = std::move(keptPak), snapPath = snapRestore, snapOk = kesslerSnapshots, snapDir = kesslerSnapDir(), pool0 = poolIdx0(), nRoster = activeSatCount, keptFrontier, startT, syncUntil,
+    auto job = [this, mainSet = kesslerWorldSet_.empty(), baseTypes = firstSetType_, userEvents, keepEngineBefore, keptEngine = std::move(keptEngine), keptPak = std::move(keptPak), snapPath = snapRestore, snapOk = kesslerSnapshots && kSnapsKept, snapDir = kesslerSnapDir(), pool0 = poolIdx0(), nRoster = activeSatCount, keptFrontier, startT, syncUntil,
                 raanAnchorT, tNow]() mutable -> RestartOut {
         RestartOut out;
         std::unique_ptr<KesslerWorker, KesslerWorkerDelete> wk(new KesslerWorker());
@@ -1317,11 +1376,17 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
             wk->w.parallelApply = std::atoi(e) != 0;
         if (const char *e = std::getenv("SATLIGHTSIM_KESSLER_PREP"))
             wk->w.prepAhead = std::atoi(e) != 0;
+        if (const char *e = std::getenv("SATLIGHTSIM_KESSLER_BLAST")) // 0: a player breakup alone (before / after)
+            wk->w.s.blast = std::atoi(e) != 0;
         if (const char *e = std::getenv("SATLIGHTSIM_KESSLER_DEFER"))
             wk->w.deferInBatch = std::atoi(e) != 0;
         wk->w.s.startT = startT;
         wk->w.reset();
         wk->tEnd = kFuryArriveT + wk->w.s.horizonS;
+#ifdef __EMSCRIPTEN__
+        // (a page's 4 GB end between day 78 and day 125, and the page with them; later on the debris there is keeps its orbits)
+        wk->tEnd = std::min(wk->tEnd, kFuryArriveT + 60.0 * 86400.0);
+#endif
 
         // The engine's events: those kept from the run being replaced, else the cache: the longest of the user's own
         // (user data) and the prebake shipped next to the exe (kessler/, 2026-10-28), else none. Without player events
@@ -1534,10 +1599,29 @@ void SatelliteSim::kesslerRestart(VulkanContext &ctx, const std::vector<kessler:
         kesslerRestartInstall(out);
         return;
     }
+    // On a phone the world (90 MB for the roster's 1.4 million satellites, and a thread) waits until it can matter:
+    // until the storm nothing happens in it, and a player's breakup starts another. While kRestartLater is set there is
+    // no worker, which every reader knows from the time a restart takes; sim time does not hold for it.
+    if (phone::active() && userEvents.empty() && !kesslerWorldNeeded())
+        kRestartLater = std::move(job);
+    else
+        kesslerRestartLaunch(std::move(job));
+}
+
+bool SatelliteSim::kesslerWorldNeeded() const
+{
+    // The worker keeps the world a minute of the warp ahead (kesslerSync), at least two days: four times that and a week.
+    const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    const double ahead = 7.0 * 86400.0 + 240.0 * std::abs((double)kTimeScales[timeScaleIdx]);
+    return std::max(t + ahead, kWantFloor) > kWorldStart;
+}
+
+void SatelliteSim::kesslerRestartLaunch(std::function<RestartOut()> job)
+{
     kRestartReady = false;
     kRestartBusy = true;
     kRestartT0 = std::chrono::steady_clock::now();
-    kRestartThread = std::thread([this, job = std::move(job)]() mutable {
+    kRestartThread = std::thread([this, job = std::move(job)] {
         kRestartOut = job();
         kRestartReady = true;
     });
@@ -1584,7 +1668,6 @@ void SatelliteSim::kesslerRestartInstall(RestartOut &out)
             if (i < kRosterDecay.size())
                 kRosterDecay[i] = w.rosterDecay[i];
         }
-        kRosterFullUpload = true;
         kSmallStreams.swap(out.snapStreams);
         kSmallReHours.clear();
         kSmallStreamCount = out.snapStreamCount;
@@ -1596,6 +1679,7 @@ void SatelliteSim::kesslerRestartInstall(RestartOut &out)
         kHistPrunedUntil = w.secOf(w.frontier);
         kHistPrunedAt = kShownSec = INT32_MIN;
         kPoolGpu = 0;
+        kPoolSpan_ = {INT32_MAX, INT32_MIN};
         kDirtyPool.clear();
         kDirtyPoolHead = 0;
         if (ctx_)
@@ -1607,15 +1691,117 @@ void SatelliteSim::kesslerRestartInstall(RestartOut &out)
         snprintf(msg, sizeof(msg), "kessler: mirror rebuilt from the snapshot in %.0f ms", kLastSnapInstallMs);
         Log::line(msg);
     }
+    if (!phone::active())
+    {
+        kRosterLaw = kWorker->w.law; // (each satellite's kick and drag are made with the world: World::reset)
+        kRosterLaw.resize(activeSatCount);
+        kRosterFullUpload = true;
+    }
     kWorker->publishPrune = !(std::getenv("SATLIGHTSIM_KESSLER_PUBLISH_PRUNE") &&
                               std::atoi(std::getenv("SATLIGHTSIM_KESSLER_PUBLISH_PRUNE")) == 0);
+    kesslerBlastCollect();
     kWorker->startThread();
+}
+
+// The hits of the player's latest breakup, and of any other in its step (a rollback re-made them), from the world's log;
+// those of earlier breakups are kept as they were read (the log behind them can hold millions of events).
+void SatelliteSim::kesslerBlastCollect()
+{
+    if (!kWorker || kUserEvents.empty())
+    {
+        kBlastSeen.clear();
+        return;
+    }
+    const kessler::World &w = kWorker->w;
+    const double cut = w.stepStart(kUserEvents.back().t);
+    kBlastSeen.erase(std::remove_if(kBlastSeen.begin(), kBlastSeen.end(), [&](const KBlastSeen &h) { return h.tRoot >= cut; }),
+                     kBlastSeen.end());
+    size_t k0 = w.events.size();
+    while (k0 > 0 && w.events.tUpper(k0 - 1) >= cut)
+        --k0;
+    double tRoot = 0.0;
+    for (size_t k = k0; k < w.events.size(); ++k)
+    {
+        if (!w.events.spilled(k))
+            continue;
+        const kessler::Event &e = w.events.spill(k);
+        if (e.origin != kessler::ORIGIN_USER)
+            continue;
+        if (e.pad != kessler::kEvBlast)
+        {
+            tRoot = e.t; // (its hits follow it in the log)
+            continue;
+        }
+        if (tRoot < cut)
+            continue;
+        const bool broke = e.kind == kessler::EV_EXPLOSION || e.catastrophic;
+        const bool died = e.a < w.rosterDead.size() && w.rosterDead[e.a] == w.secOf(e.t);
+        kBlastSeen.push_back({e.t, tRoot, e.a, (uint8_t)(broke ? 2 : died ? 1 : 0)});
+    }
+    std::sort(kBlastSeen.begin(), kBlastSeen.end(), [](const KBlastSeen &a, const KBlastSeen &b) { return a.t < b.t; });
+}
+
+int SatelliteSim::kesslerBlastCount(double tRoot, double tNow) const
+{
+    std::vector<uint32_t> s;
+    for (const KBlastSeen &h : kBlastSeen)
+        if (h.tRoot == tRoot && h.t <= tNow && std::find(s.begin(), s.end(), h.sat) == s.end())
+            s.push_back(h.sat);
+    return (int)s.size();
+}
+
+// Debris takes half a minute to the nearest satellite of a formation, minutes to the others: the toast says it when a hit
+// lands (time running forward over it; a jump says nothing).
+void SatelliteSim::kesslerBlastTell(double tNow)
+{
+    const double t0 = kBlastPrevT;
+    kBlastPrevT = tNow;
+    if (kBlastSeen.empty() || !(tNow > t0) || tNow - t0 > 120.0)
+        return;
+    const KBlastSeen *last = nullptr;
+    int n = 0;
+    for (const KBlastSeen &h : kBlastSeen)
+        if (h.t > t0 && h.t <= tNow)
+        {
+            ++n;
+            if (!last || h.what >= last->what)
+                last = &h;
+        }
+    if (last)
+        kesslerHitToast(*last, n);
+}
+
+void SatelliteSim::kesslerHitToast(const KBlastSeen &h, int n)
+{
+    const KBlastSeen *last = &h;
+    std::string name = satLabel((int)last->sat);
+    const size_t p = name.find(tx(Txt::TxtDead));
+    if (p != std::string::npos)
+        name.erase(p);
+    if (n > 1)
+        snprintf(screenshotToastText, sizeof(screenshotToastText), tx(Txt::FmtBlastHitMany), n);
+    else
+        snprintf(screenshotToastText, sizeof(screenshotToastText),
+                 tx(last->what == 2 ? Txt::FmtBlastBroke : last->what == 1 ? Txt::FmtBlastDisabled : Txt::FmtBlastDamaged), name.c_str());
+    screenshotToastTimer = 4.0f;
+    screenshotToastWarn = false;
+    Log::line(std::string("kessler: ") + screenshotToastText);
 }
 
 // An asynchronous restart: wait = true joins it now (another restart, shutdown, a roster rebuild); else installs it
 // when it is done. True while one is still running.
 bool SatelliteSim::kesslerRestartPoll(bool wait)
 {
+    if (kRestartLater)
+    {
+        if (wait) // (nobody needed it, and another comes or the app ends)
+            kRestartLater = nullptr;
+        else if (kesslerWorldNeeded())
+        {
+            kLifeHashKey = rosterLifeKey; // (the job reads the table of now)
+            kesslerRestartLaunch(std::exchange(kRestartLater, nullptr));
+        }
+    }
     if (!kRestartBusy)
         return false;
     if (!wait && !kRestartReady.load())
@@ -1638,7 +1824,7 @@ std::filesystem::path SatelliteSim::kesslerSnapDir() const
 
 bool SatelliteSim::kesslerSnapEligible() const
 {
-    return kesslerSnapshots && kesslerEnabled && kUserEvents.empty() && kWorldStart == kFuryArriveT && kHash != 0;
+    return kesslerSnapshots && kSnapsKept && kesslerEnabled && kUserEvents.empty() && kWorldStart == kFuryArriveT && kHash != 0;
 }
 
 std::filesystem::path SatelliteSim::kesslerBestSnapshot(double lo, double hi) const
@@ -1835,7 +2021,9 @@ void SatelliteSim::kesslerSync(VulkanContext &ctx)
     // A generation born inside the shown second is shown once its own event's time (not the second's) arrives.
     kesslerShowUnborn(tNow);
     // ... and a roster satellite killed by a collision is drawn whole, in its own attitude, until the impact itself.
+    kesslerTrimTick(tNow);
     kesslerRosterHold(nowSec, tNow);
+    kesslerBlastTell(tNow);
     // (2026-10-28) ... and while sim time stands still (held at the frontier after a jump, paused) whenever the mirrored
     // frontier has moved a day since the last pass: generations keep arriving and all of them are older than "now". With
     // the shown second fixed the prune never ran, and a jump to day 600 held the mirror at ~33 GB.
@@ -1954,10 +2142,13 @@ void SatelliteSim::kesslerSyncProcess(int32_t nowSec, double tNow, double budget
                         // a cascade passes that (it fills it to its cap). Grown a slot at a time, satOrbits (the 1.4M
                         // roster in front of the pool) was reallocated and copied again and again, 50+ ms each time,
                         // while a fast warp filled the pool.
-                        if (satOrbits.capacity() < poolIdx0() + j + 1)
+                        // (kPool's own room: satOrbits makes the pool's entries on read, its capacity never counts them.)
+                        if (kPool.capacity() < j + 1)
                         {
                             const size_t cap = std::max<size_t>(
-                                j + 1, j + 1 <= 131072 ? 131072 : (size_t)kessler::WorldSettings{}.poolCapacity);
+                                j + 1, j + 1 <= 131072   ? 131072
+                                       : kPoolGrowsInSteps || phone::active() ? std::min<size_t>(j + 1 + (j + 1) / 2, kessler::WorldSettings{}.poolCapacity)
+                                                         : (size_t)kessler::WorldSettings{}.poolCapacity);
                             satOrbits.reserve(poolIdx0() + cap);
                             kPool.reserve(cap);
                             kPoolGen.reserve(cap);
@@ -2037,6 +2228,8 @@ void SatelliteSim::kesslerSyncProcess(int32_t nowSec, double tNow, double budget
                     kRosterWords[2 * d.sat + 1] = d.end;
                     if (d.sat < kRosterDecay.size())
                         kRosterDecay[d.sat] = d.decay;
+                    if (d.sat < kRosterLaw.size())
+                        kRosterLaw[d.sat] = d.law;
                     if (d.decay != kessler::kNever)
                         kesslerIndexReentry(d.sat, d.decay);
                     kDirtyRoster.push_back(d.sat);
@@ -2217,10 +2410,10 @@ void SatelliteSim::kesslerEnsureCapacity(VulkanContext &ctx, size_t records, boo
         const VkDeviceSize slots = visibleCapacity();
         {
             FPROF_SCOPE("kessler.growAlloc");
-            ctx.createBuffer(sizeof(GpuSatVisible) * slots,
-                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            ctx.createBuffer(sizeof(GpuSatVisible) * (VkDeviceSize)visibleRecords(),
+                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satVisibleBuf, satVisibleMem);
-            ctx.createBuffer(sizeof(uint32_t) * slots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+            ctx.createBuffer(sizeof(uint32_t) * (slots + phoneNearWords()), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                              VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satVisibleIdxBuf, satVisibleIdxMem);
             ctx.createBuffer(4ull * ((VkDeviceSize)kPoolWord0 + 16ull * kPoolCap),
                              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
@@ -2251,13 +2444,15 @@ void SatelliteSim::kesslerEnsureCapacity(VulkanContext &ctx, size_t records, boo
     }
     kPoolCap = cap;
     const VkDeviceSize slots = visibleCapacity();
-    ctx.createBuffer(sizeof(GpuSatVisible) * slots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    ctx.createBuffer(sizeof(GpuSatVisible) * (VkDeviceSize)visibleRecords(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satVisibleBuf, satVisibleMem);
-    ctx.createBuffer(sizeof(uint32_t) * slots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    ctx.createBuffer(sizeof(uint32_t) * (slots + phoneNearWords()), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, satVisibleIdxBuf, satVisibleIdxMem);
     // Roster words: dead / end seconds (2 per satellite), then the deployment era's born / gone seconds (2 more,
-    // rosterLife), then the launch block.
-    kLaunchWord0 = (4u * std::max<uint32_t>(activeSatCount, 1) + 3u) & ~3u;
+    // rosterLife), then what each one's orbit does over time (kLawWords: kessler::RosterLaw and its trim; none on a phone,
+    // where nothing dies: sat_orbit.comp rosterLawAt), then the launch block.
+    kLawWord0 = (4u * std::max<uint32_t>(activeSatCount, 1) + 3u) & ~3u;
+    kLaunchWord0 = phone::active() ? kLawWord0 : (kLawWord0 + kLawWords * std::max<uint32_t>(activeSatCount, 1) + 3u) & ~3u;
     kPoolWord0 = kLaunchWord0 + 16u * kLaunchCap;
     ++kesslerBufGen;
     ctx.createBuffer(4ull * ((VkDeviceSize)kPoolWord0 + 16ull * kPoolCap),
@@ -2279,6 +2474,7 @@ void SatelliteSim::kesslerEnsureCapacity(VulkanContext &ctx, size_t records, boo
 void SatelliteSim::kesslerUploadAllSync(VulkanContext &ctx)
 {
     kPoolGpu = 0;
+    kPoolSpan_ = {INT32_MAX, INT32_MIN};
     kDirtyPool.clear();
     kDirtyPoolHead = 0;
     kDirtyRoster.clear();
@@ -2286,7 +2482,8 @@ void SatelliteSim::kesslerUploadAllSync(VulkanContext &ctx)
     kRosterFullUpload = false;
     if (kRosterWords.size() < 2ull * activeSatCount)
         kRosterWords.resize(2ull * activeSatCount, kessler::kNever);
-    const VkDeviceSize bytes = 8ull * std::max<uint32_t>(activeSatCount, 1);
+    const VkDeviceSize deadBytes = 8ull * std::max<uint32_t>(activeSatCount, 1),
+                       lawBytes = 4ull * (kLaunchWord0 - kLawWord0), bytes = deadBytes + lawBytes;
     VkBuffer st;
     VmaAllocation sm;
     ctx.createBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -2296,11 +2493,18 @@ void SatelliteSim::kesslerUploadAllSync(VulkanContext &ctx)
     if (activeSatCount > 0)
         memcpy(m, kRosterWords.data(), 8ull * activeSatCount);
     else
-        memset(m, 0x7F, bytes);
+        memset(m, 0x7F, deadBytes);
+    if (lawBytes > 0)
+    {
+        uint32_t *w = (uint32_t *)((char *)m + deadBytes);
+        memset(w, 0, lawBytes);
+        for (uint32_t i = 0; i < activeSatCount; ++i)
+            kesslerLawWords(i, w + (size_t)kLawWords * i);
+    }
     vmaUnmapMem(ctx.device, sm);
     VkCommandBuffer cmd = ctx.beginOneTimeCommands();
-    VkBufferCopy region{0, 0, bytes};
-    vkCmdCopyBuffer(cmd, st, kesslerBuf, 1, &region);
+    const VkBufferCopy region[2] = {{0, 0, deadBytes}, {deadBytes, 4ull * kLawWord0, lawBytes}};
+    vkCmdCopyBuffer(cmd, st, kesslerBuf, lawBytes > 0 ? 2 : 1, region);
     // The launch records: all zero = hidden (born = death = 0) until SatelliteSimLaunches.cpp writes them.
     vkCmdFillBuffer(cmd, kesslerBuf, 4ull * kLaunchWord0, 64ull * kLaunchCap, 0u);
     ctx.endOneTimeCommands(cmd);
@@ -2327,14 +2531,14 @@ void SatelliteSim::kesslerPreallocTick(VulkanContext &ctx, bool force)
     const uint32_t word0 = kPoolWord0;
     VulkanContext *c = &ctx;
     kPreCap = cap;
-    kPreFut = std::async(std::launch::async, [c, cap, slots, word0]() {
+    kPreFut = std::async(std::launch::async, [c, cap, slots, word0, nearW = phoneNearWords(), more = visibleRecords() - visibleCapacity()]() {
         const auto t0 = std::chrono::steady_clock::now();
         KPrealloc p;
         p.cap = cap;
         p.poolWord0 = word0;
-        c->createBuffer(sizeof(GpuSatVisible) * slots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        c->createBuffer(sizeof(GpuSatVisible) * (slots + more), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.vis, p.visM);
-        c->createBuffer(sizeof(uint32_t) * slots, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        c->createBuffer(sizeof(uint32_t) * (slots + nearW), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.idx, p.idxM);
         c->createBuffer(4ull * ((VkDeviceSize)word0 + 16ull * cap),
                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -2426,6 +2630,21 @@ void SatelliteSim::kesslerRetireTick(VkDevice device, bool all)
         kRetireThread = std::thread(std::move(freeAll));
 }
 
+// A roster satellite's words in the buffer's law block (sat_orbit.comp rosterLaw).
+void SatelliteSim::kesslerLawWords(uint32_t i, uint32_t *w) const
+{
+    if (i < kRosterLaw.size())
+        memcpy(w, &kRosterLaw[i], sizeof(kessler::RosterLaw));
+    else
+    {
+        const kessler::RosterLaw none{};
+        memcpy(w, &none, sizeof(none));
+    }
+    const auto it = kTrimSent.find(i);
+    const float trim = it != kTrimSent.end() ? it->second : 0.0f;
+    memcpy(w + 4, &trim, 4);
+}
+
 void SatelliteSim::kesslerRecordUploads(VkCommandBuffer cmd)
 {
     FPROF_SCOPE("kesslerRecordUploads");
@@ -2477,13 +2696,14 @@ void SatelliteSim::kesslerRecordUploads(VkCommandBuffer cmd)
         kDirtyRoster.erase(std::unique(kDirtyRoster.begin(), kDirtyRoster.end()), kDirtyRoster.end());
     }
     size_t takenRoster = 0;
-    const VkDeviceSize rosterBudget = kStageBytes / 4;
+    const VkDeviceSize rosterBudget = kStageBytes / (phone::active() ? 2 : 4); // (1 MB there: Kessler's pool is empty)
     for (size_t k = 0; k < kDirtyRoster.size();)
     {
         size_t e = k + 1;
         while (e < kDirtyRoster.size() && kDirtyRoster[e] == kDirtyRoster[e - 1] + 1)
             ++e;
-        const size_t avail = (size_t)((rosterBudget - off) / 8);
+        const VkDeviceSize each = kLaunchWord0 > kLawWord0 ? 8 + 4 * kLawWords : 8; // (its seconds, and its law)
+        const size_t avail = (size_t)((rosterBudget - off) / each);
         const size_t take = std::min(e - k, avail);
         if (take == 0)
             break;
@@ -2491,12 +2711,20 @@ void SatelliteSim::kesslerRecordUploads(VkCommandBuffer cmd)
         memcpy(stage + off, &kRosterWords[2ull * kDirtyRoster[k]], (size_t)bytes);
         toK.push_back({off, 8ull * kDirtyRoster[k], bytes});
         off += bytes;
+        if (each > 8)
+        {
+            for (size_t q = 0; q < take; ++q)
+                kesslerLawWords(kDirtyRoster[k] + (uint32_t)q, (uint32_t *)(stage + off) + kLawWords * q);
+            toK.push_back({off, 4ull * (kLawWord0 + (VkDeviceSize)kLawWords * kDirtyRoster[k]), 4ull * kLawWords * take});
+            off += 4ull * kLawWords * take;
+        }
         k += take;
         takenRoster = k;
         if (k < e)
             break; // the budget ran out inside this run
     }
     kDirtyRoster.erase(kDirtyRoster.begin(), kDirtyRoster.begin() + (ptrdiff_t)takenRoster);
+    phoneNear_.stale |= takenRoster > 0 && !phone::active();
     kDirtyRosterSorted = kDirtyRoster.size();
     // A record as the GPU reads it, its phases at the CURRENT orbit epoch (as sat_rebake.comp would make them).
     const double T = (double)orbitEpochDay * 86400.0 + orbitEpochSec;
@@ -2543,6 +2771,7 @@ void SatelliteSim::kesslerRecordUploads(VkCommandBuffer cmd)
             if (j >= kPoolGpu)
                 continue;
             const GpuKepOrbit g = gpuRec(j);
+            kPoolSpan_ = {std::min(kPoolSpan_[0], g.bornSec), std::max(kPoolSpan_[1], g.deathSec)};
             memcpy(stage + off, &g, 64);
             toK.push_back({off, 4ull * kPoolWord0 + 64ull * j, 64});
             off += 64;
@@ -2573,6 +2802,7 @@ void SatelliteSim::kesslerRecordUploads(VkCommandBuffer cmd)
         for (size_t k = 0; k < n; ++k)
         {
             const GpuKepOrbit g = gpuRec(kPoolGpu + (uint32_t)k);
+            kPoolSpan_ = {std::min(kPoolSpan_[0], g.bornSec), std::max(kPoolSpan_[1], g.deathSec)};
             memcpy(stage + off + 64 * k, &g, 64);
         }
         off += 64 * n;
@@ -2608,6 +2838,8 @@ bool SatelliteSim::kesslerUserEvent(uint8_t kind, uint32_t satA, uint32_t satB, 
             *why = m;
         return false;
     };
+    if (phone::active())
+        return no("satellites cannot be broken up on a phone");
     if (!ctx_ || activeSatCount == 0)
         return no("the simulation is not ready");
     auto isLaunchObj = [&](uint32_t s) { return s >= activeSatCount && s < poolIdx0(); };
@@ -2742,8 +2974,12 @@ bool SatelliteSim::kesslerBreakupInPlace(const kessler::Event &ev)
         // (the past does not change; the engine samples the next step with the debris in it).
         std::vector<kessler::Event> eng;
         for (size_t i = ck.events; i < w.events.size(); ++i)
-            if (w.events[i].origin == kessler::ORIGIN_ENGINE && w.events[i].t < stepEnd)
-                eng.push_back(w.events[i]);
+        {
+            // (what followed from them inside the clusters is made again: World::stepEvents)
+            const kessler::Event e = w.events[i];
+            if (e.origin == kessler::ORIGIN_ENGINE && e.t < stepEnd && !kessler::World::derived(e))
+                eng.push_back(w.keyOf(e));
+        }
         // The mirror's events up to the checkpoint (identical in both histories): what was published, and what the
         // worker published that the main thread has not taken yet. Its unsynced records and roster changes are taken
         // from the rewound world itself (kesslerMirrorRewind); its small-fragment streams from before the checkpoint
@@ -2801,6 +3037,14 @@ bool SatelliteSim::kesslerBreakupInPlace(const kessler::Event &ev)
         W.simulateChunk(stepEnd, true);
     W.publish();
     kFrontier = w.frontier;
+    {
+        const kessler::World::BlastStats &b = w.blastStats;
+        char m[220];
+        snprintf(m, sizeof(m), "kessler: its debris: %u satellites within %.0f km, %.2f hits expected, %u made (%u disabled, %u broken up), %.1f ms",
+                 b.inReach, w.s.blastReachM / 1000.0, b.expected, b.hits, b.killed, b.burst, b.ms);
+        Log::line(m);
+    }
+    kesslerBlastCollect();
     W.startThread();
     if (ctx_)
         kesslerSync(*ctx_); // the mirror takes the step's records now (the debris is drawn this frame)
@@ -2862,8 +3106,11 @@ void SatelliteSim::kesslerMirrorRewind(double tCk)
         if (2ull * i + 1 >= kRosterWords.size())
             break;
         if (kRosterWords[2ull * i] != w.rosterDead[i] || kRosterWords[2ull * i + 1] != w.rosterEnd[i] ||
-            kRosterDecay[i] != w.rosterDecay[i])
+            kRosterDecay[i] != w.rosterDecay[i] ||
+            (i < kRosterLaw.size() && memcmp(&kRosterLaw[i], &w.law[i], sizeof(kessler::RosterLaw)) != 0))
         {
+            if (i < kRosterLaw.size())
+                kRosterLaw[i] = w.law[i];
             kRosterWords[2ull * i] = w.rosterDead[i];
             kRosterWords[2ull * i + 1] = w.rosterEnd[i];
             kRosterDecay[i] = w.rosterDecay[i];
@@ -4773,7 +5020,8 @@ void SatelliteSim::kesslerFillFireballs(GpuDustCloud *out, uint32_t &n, double t
             if (std::find(seen.begin(), seen.end(), sat) != seen.end())
                 continue;
             seen.push_back(sat);
-            const SatOrbitElems oe = pr ? kessler::poolOrbitElems(*pr, sat - poolIdx0()) : orbitElemsOf(satOrbits[sat]);
+            const SatOrbitElems oe = pr ? kessler::poolOrbitElems(*pr, sat - poolIdx0())
+                                       : orbitElemsAt(satOrbits[sat], kFuryArriveT + (double)dsec);
             ++kReentriesNow;
             // Where: under the orbit at the re-entry second.
             const SatOrbitState so = satOrbitStateAt(oe, kFuryArriveT + (double)dsec);
@@ -4872,7 +5120,7 @@ bool SatelliteSim::kesslerNextReentry(uint32_t &satOut, double &tOut, glm::dvec3
                 continue;
             const double td = kFuryArriveT + (double)dsec;
             const SatOrbitState so = satOrbitStateAt(pr ? kessler::poolOrbitElems(*pr, sat - poolIdx0())
-                                                        : orbitElemsOf(satOrbits[sat]), td);
+                                                        : orbitElemsAt(satOrbits[sat], td), td);
             const glm::dvec3 U0 = glm::normalize(so.posEci);
             if (glm::dot(U0, sunDirEciAt(td + fbBreakupT())) > -0.14) // sun above -8 deg there
                 continue;
@@ -4933,7 +5181,7 @@ void SatelliteSim::kesslerCreateFireballPass(VulkanContext &ctx)
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pcr;
     vkCreatePipelineLayout(ctx.device, &pli, nullptr, &kFirePipeLayout);
-    VkShaderModule mod = ctx.loadShader("shaders/kessler_fireballs.comp.spv");
+    VkShaderModule mod = ctx.loadShader(phone::active() ? "shaders/kessler_fireballs_phone.comp.spv" : "shaders/kessler_fireballs.comp.spv");
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main", nullptr};
     ci.layout = kFirePipeLayout;
@@ -5045,7 +5293,7 @@ bool SatelliteSim::kesslerGoToNextReentry(std::string &msg, bool watch)
     const glm::dvec3 rn = glm::normalize(rel);
     aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                   (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, up), -1.0, 1.0))));
-    camera.fovYDeg = watch ? 35.0f : 80.0f;
+    camera.fovYDeg = viewFov(watch ? 35.0f : 80.0f);
     updatePositions(t0);
     char b[200];
     if (watch)
@@ -5217,7 +5465,7 @@ nlohmann::json SatelliteSim::kesslerMemJson()
     }
     v.push_back({"mirror.kPool", vb(kPool)});
     v.push_back({"mirror.kPoolGen", vb(kPoolGen)});
-    v.push_back({"mirror.roster_words", vb(kRosterWords) + vb(kRosterDecay)});
+    v.push_back({"mirror.roster_words", vb(kRosterWords) + vb(kRosterDecay) + vb(kRosterLaw)});
     {
         double b = (double)kReentries.bucket_count() * 8.0;
         for (const auto &kv : kReentries)
@@ -5301,7 +5549,7 @@ nlohmann::json SatelliteSim::kesslerMemJson()
 }
 
 
-nlohmann::json SatelliteSim::kesslerStateJsonImpl(bool full) const
+SAT_SELDOM nlohmann::json SatelliteSim::kesslerStateJsonImpl(bool full) const
 {
     nlohmann::json j;
     j["enabled"] = kesslerEnabled;
@@ -5364,6 +5612,25 @@ nlohmann::json SatelliteSim::kesslerStateJsonImpl(bool full) const
             o["ev"] = c.ev;
             o["grid"] = c.grid;
             o["standin"] = si;
+            o["real_projectile"] = c.real; // (two clusters crossing: it is there itself)
+            o["chain"] = c.chain;
+            o["miss_m"] = c.missM;
+            if (!c.grid && c.prj < activeSatCount)
+            {
+                // Who flies with the projectile, and with the target, at the impact.
+                auto flock = [&](uint32_t s) {
+                    KClusterInfo ci;
+                    nlohmann::json q;
+                    if (kesslerClusterInfo(s, c.te - 1.0, ci))
+                        q = {{"mates", ci.mates}, {"left", ci.left}, {"away_km", ci.awayM / 1000.0}, {"state", ci.state}, {"working", ci.working}};
+                    return q;
+                };
+                o["projectile_cluster"] = flock(c.prj);
+                if (c.tgt < activeSatCount)
+                    o["target_cluster"] = flock(c.tgt);
+                o["projectile_trim_km"] = kesslerTrimAt(c.prj, c.te) * glm::two_pi<double>() * satOrbits[c.prj].R_sat / 1000.0;
+                o["target_trim_km"] = c.tgt < activeSatCount ? kesslerTrimAt(c.tgt, c.te) * glm::two_pi<double>() * satOrbits[c.tgt].R_sat / 1000.0 : 0.0;
+            }
             o["standin_to_target_m"] = si ? glm::length(P - a.posEci) : -1.0;
             if (si && ctx_)
             {
@@ -5463,7 +5730,7 @@ nlohmann::json SatelliteSim::kesslerStateJsonImpl(bool full) const
         nlohmann::json hl = nlohmann::json::array();
         for (const KRosterHold &h : kRosterHolds)
             hl.push_back({{"sat", h.sat}, {"in_s", h.te - t}, {"dead", h.dead}, {"end", h.end}, {"held_dead", h.heldDead},
-                          {"release_in_s", h.tRel - t}, {"dist_m", h.distM}});
+                          {"release_in_s", h.tRel - t}});
         j["roster_holds"] = hl; // roster satellites a collision kills, drawn whole until its time (kesslerRosterHold)
         // (2026-11-03) the collision hits sent to the "impact" layer (impactStep), latest last
         nlohmann::json sn = nlohmann::json::array();
@@ -5486,6 +5753,76 @@ nlohmann::json SatelliteSim::kesslerStateJsonImpl(bool full) const
             }
             j["collision_sound_preview"] = pv;
         }
+    }
+    {
+        // (2026-12-29) What the last player breakup's debris hit (World::blastChain): every hit, landed or still to come.
+        nlohmann::json bl = nlohmann::json::array();
+        if (full && !kUserEvents.empty())
+        {
+            const double tu = kUserEvents.back().t;
+            glm::dvec3 at0(0.0);
+            for (size_t k = kEvents.lowerBound(tu - 6.0 * 3600.0, [](const kessler::Event &e, double x) { return e.t < x; });
+                 k < kEvents.size() && bl.size() < 128; ++k)
+            {
+                const kessler::Event e = kEvents[k];
+                if (e.t > tu + 6.0 * 3600.0)
+                    break;
+                if (e.origin == kessler::ORIGIN_USER && e.t == tu)
+                    at0 = glm::dvec3(e.pos[0], e.pos[1], e.pos[2]);
+                if (e.pad != kessler::kEvBlast || e.t < tu)
+                    continue;
+                const glm::dvec3 a0 = e.a < activeSatCount ? satOrbitStateAt(orbitElemsAt(satOrbits[e.a], tu), tu).posEci : at0;
+                bl.push_back({{"ev", k}, {"sat", e.a}, {"in_s", e.t - t}, {"after_s", e.t - tu}, {"dist_m", glm::length(a0 - at0)},
+                              {"vrel_mps", e.vRel}, {"m_proj_kg", e.mProj}, {"pieces", e.nRec}, {"dust_kg", e.dustKg},
+                              {"broke_up", e.kind == kessler::EV_EXPLOSION || e.catastrophic},
+                              {"disabled", e.a < activeSatCount && 2ull * e.a < kRosterWords.size() && kRosterWords[2ull * e.a] != kessler::kNever}});
+            }
+        }
+        j["blast_hits"] = bl;
+    }
+    if (full && !kRosterLaw.empty())
+    {
+        // (2026-12-30) The clusters now (kesslerClusterInfo's states), and what the engine has done to them so far.
+        size_t n[4] = {0, 0, 0, 0}, adrift = 0, dead = 0;
+        for (const ConstellationConfig &cc : constellations)
+        {
+            const uint32_t C = (uint32_t)std::clamp(cc.clusterSize, 1, 255);
+            if (C < 2 || cc.orbitStart >= activeSatCount || !satOrbits[cc.orbitStart].formation)
+                continue;
+            for (uint32_t i0 = cc.orbitStart; i0 + C <= cc.orbitStart + cc.orbitCount && i0 + C <= activeSatCount; i0 += C)
+            {
+                int working = 0, there = 0;
+                for (uint32_t i = i0; i < i0 + C; ++i)
+                {
+                    const int fate = rosterFateAt(i, t);
+                    there += fate < 4;
+                    working += fate == 0;
+                    if (fate == 1)
+                    {
+                        ++dead;
+                        adrift += std::abs(kesslerSlotOffM(i, t)) > kClusterReachM;
+                    }
+                }
+                if (there > 0)
+                    ++n[working == 0 ? 3 : 2 * working <= there ? 2 : working < there ? 1 : 0];
+            }
+        }
+        j["clusters"] = {{"whole", n[0]}, {"damaged", n[1]}, {"dissolving", n[2]}, {"gone", n[3]},
+                         {"dead_members", dead}, {"dead_adrift", adrift}};
+        if (kWorker)
+        {
+            const kessler::World::ClusterStats &c = kWorker->w.clusterStats; // (this session's: a replay counts again)
+            j["clusters"]["engine"] = {{"cascades", c.cascades}, {"disabled", c.disabled}, {"broken_up", c.shattered},
+                                       {"crossings", c.crossings}, {"further_pairs", c.extraPairs}, {"contacts", c.contacts},
+                                       {"closed_ranks", c.closed}, {"spread", c.spread}, {"ms", c.ms}};
+        }
+        j["clusters"]["moved_for_a_crossing"] = kTrimKnots.size();
+        KClusterInfo ci;
+        if (selectedSatIndex >= 0 && kesslerClusterInfo((uint32_t)selectedSatIndex, t, ci))
+            j["clusters"]["selected"] = {{"state", ci.state}, {"size", ci.size}, {"working", ci.working}, {"dead_with_it", ci.deadWith},
+                                         {"adrift", ci.adrift}, {"gone", ci.gone}, {"mates", ci.mates}, {"left", ci.left},
+                                         {"left_days_ago", ci.left ? (t - ci.leftT) / 86400.0 : 0.0}, {"away_km", ci.awayM / 1000.0},
+                                         {"lines", {std::string(selClusterLine[0]), std::string(selClusterLine[1])}}};
     }
     j["world_start_days"] = (kWorldStart - kFuryArriveT) / 86400.0;
     j["last_breakup_ms"] = kLastBreakupMs;
@@ -5811,7 +6148,9 @@ bool SatelliteSim::kesslerCountsWalk(KCountsWalk &w, size_t budget) const
         // is two tracked objects meeting)
         const bool sig = (e.kind == kessler::EV_COLLISION && e.catastrophic && e.b != kessler::kSmallRef) ||
                          e.kind == kessler::EV_EXPLOSION ||
-                         e.kind == kessler::EV_ASAT || (e.origin == kessler::ORIGIN_USER && e.kind != kessler::EV_KILL);
+                         e.kind == kessler::EV_ASAT ||
+                         (e.origin == kessler::ORIGIN_USER && e.kind != kessler::EV_KILL && e.pad != kessler::kEvBlast);
+        // (a neighbour a player breakup's debris hit is not a breakup of its own, unless it broke up)
         if (sig && (e.pos[0] != 0.0f || e.pos[1] != 0.0f || e.pos[2] != 0.0f))
         {
             int k = a.nRecent;
@@ -5884,12 +6223,13 @@ void SatelliteSim::buildKesslerBanner(UIRenderer &ui)
         return;
     snprintf(kBannerBuf, sizeof(kBannerBuf), "%s", s.c_str());
     Clay_String str{false, (int32_t)strlen(kBannerBuf), kBannerBuf};
-    CLAY(CLAY_ID("KesslerBanner"), {.layout = {.sizing = {CLAY_SIZING_FIT(0), CLAY_SIZING_FIT(0)},
+    const float maxW = phone::active() ? (float)ctx_->swapExtent.width / UIRenderer::layoutScale() - 24.0f : 0.0f; // (0: any)
+    CLAY(CLAY_ID("KesslerBanner"), {.layout = {.sizing = {CLAY_SIZING_FIT(0, maxW), CLAY_SIZING_FIT(0)},
                                                .padding = {14, 14, 8, 8},
                                                .childAlignment = {.x = CLAY_ALIGN_X_CENTER}},
                                     .backgroundColor = Pal::toastInfo,
                                     .cornerRadius = CLAY_CORNER_RADIUS(6),
-                                    .floating = {.offset = {0, 60},
+                                    .floating = {.offset = {0, 60 + phoneTopInset()},
                                                  .zIndex = 24,
                                                  .attachPoints = {.element = CLAY_ATTACH_POINT_CENTER_TOP,
                                                                   .parent = CLAY_ATTACH_POINT_CENTER_TOP},
@@ -6045,6 +6385,217 @@ double SatelliteSim::kesslerTypeMassKg(uint32_t ti) const
     return ty.massKg > 0.0f ? (double)ty.massKg : defaultMassKg(ty.modelId, ty.name);
 }
 
+// ── Clusters as drawn (2026-12-30, issue_20261229_212049) ───────────────────────────────────────────────────────────────
+// How long a cluster takes to its place for a collision, and back: at least 3 and 6 hours, at up to ~100 m/s along its track
+// (a long way: a day).
+static double trimInS(double trim) { return std::clamp(1.5 * std::abs(trim) * 4.4e7 / 100.0, 10800.0, 86400.0); }
+static double trimOutS(double trim) { return std::clamp(2.0 * trimInS(trim), 21600.0, 86400.0); }
+constexpr double kTrimLeadS = 120.0, kTrimHoldS = 1000.0; // held: the approach, and while its fragments reach the mates
+constexpr double kTrimWindowS = 50.0 * 3600.0;            // collisions this far from the shown time count (> hold + in + out)
+
+double SatelliteSim::kesslerTrimAt(uint32_t sat, double t) const
+{
+    const auto it = kTrimKnots.find(sat);
+    if (it == kTrimKnots.end() || it->second.empty())
+        return 0.0;
+    const std::vector<KTrimKnot> &k = it->second;
+    const size_t j = (size_t)(std::upper_bound(k.begin(), k.end(), t, [](double x, const KTrimKnot &q) { return x < q.te; }) - k.begin());
+    const double prev = j > 0 ? (double)k[j - 1].trim : 0.0, next = j < k.size() ? (double)k[j].trim : 0.0;
+    if (prev == 0.0 && next == 0.0)
+        return 0.0;
+    const double a = j > 0 ? k[j - 1].te + kTrimHoldS : -1e300, b = j < k.size() ? k[j].te - kTrimLeadS : 1e300;
+    const double out = trimOutS(prev), in = trimInS(next);
+    if (j > 0 && j < k.size())
+    {
+        if (a >= b)
+            return t < 0.5 * (a + b) ? prev : next;
+        if (out + in >= b - a)
+            return prev + (next - prev) * glm::smoothstep(a, b, t);
+    }
+    double v = 0.0;
+    if (j > 0)
+        v += prev * (1.0 - glm::smoothstep(a, a + out, t));
+    if (j < k.size())
+        v += next * glm::smoothstep(b - in, b, t);
+    return v;
+}
+
+// The crossings of the log around the shown time, and the turns the GPU gets.
+void SatelliteSim::kesslerTrimTick(double t)
+{
+    FPROF_SCOPE("kesslerTrimTick");
+    if (kRosterLaw.empty())
+        return;
+    if (kEvents.src != kTrimSrc || kEventsRev != kTrimRev || kEvents.size() < kTrimScan || t - kTrimWindowS < kTrimFrom)
+    {
+        // Another log, or a step back before what was read: from the window's start.
+        kTrimSrc = kEvents.src;
+        kTrimRev = kEventsRev;
+        kTrimFrom = t - kTrimWindowS - 6.0 * 3600.0;
+        kTrimKnots.clear();
+        kTrimSweepT = t;
+        size_t lo = 0, hi = kEvents.size();
+        while (lo < hi) // (the log is in time order to within a step)
+        {
+            const size_t mid = lo + (hi - lo) / 2;
+            if (kEvents.tUpper(mid) < kTrimFrom - 6.0 * 3600.0)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        kTrimScan = lo;
+    }
+    const double tEnd = t + 26.0 * 3600.0;
+    if (kEvents.src)
+        for (const size_t end = std::min(kEvents.size(), kTrimScan + 300000); kTrimScan < end; ++kTrimScan)
+        {
+            if (!kEvents.src->spilled(kTrimScan)) // (a crossing is kept whole)
+                continue;
+            const kessler::Event &e = kEvents.src->spill(kTrimScan);
+            if (e.t > tEnd)
+                break;
+            if (e.pad != kessler::kEvCross || e.origin != kessler::ORIGIN_ENGINE || e.t < kTrimFrom)
+                continue;
+            for (int side = 0; side < 2; ++side)
+            {
+                const uint32_t ref = side ? e.b : e.a;
+                if (ref >= activeSatCount || ref >= satOrbits.size())
+                    continue;
+                const float trim = side ? e.sampleDt : 0.0f; // (a's stay where they are)
+                auto knot = [&](uint32_t s) {
+                    std::vector<KTrimKnot> &v = kTrimKnots[s];
+                    const auto at = std::upper_bound(v.begin(), v.end(), e.t, [](double x, const KTrimKnot &q) { return x < q.te; });
+                    v.insert(at, {e.t, trim});
+                };
+                knot(ref);
+                const SatOrbit &o = satOrbits[ref];
+                if (!o.formation || o.constIdx >= constellations.size() || std::abs(kesslerSlotOffM(ref, e.t)) > kClusterReachM)
+                    continue;
+                const ConstellationConfig &cc = constellations[o.constIdx];
+                const uint32_t C = (uint32_t)std::clamp(cc.clusterSize, 1, 255);
+                const uint32_t i0 = ref - (ref - cc.orbitStart) % C, i1 = std::min<uint32_t>(i0 + C, cc.orbitStart + cc.orbitCount);
+                for (uint32_t i = i0; i < i1; ++i)
+                    if (i != ref && std::abs(kesslerSlotOffM(i, e.t)) <= kClusterReachM)
+                        knot(i);
+            }
+        }
+    if (t - kTrimSweepT > 3.0 * 3600.0)
+    {
+        kTrimSweepT = t;
+        kTrimFrom = std::max(kTrimFrom, t - kTrimWindowS - 6.0 * 3600.0);
+        for (auto it = kTrimKnots.begin(); it != kTrimKnots.end();)
+        {
+            std::vector<KTrimKnot> &v = it->second;
+            v.erase(v.begin(), std::find_if(v.begin(), v.end(), [&](const KTrimKnot &q) { return q.te >= kTrimFrom; }));
+            it = v.empty() ? kTrimKnots.erase(it) : std::next(it);
+        }
+    }
+    // What the shader draws them with, to ~3 m (near the eye the CPU's own places are used).
+    auto put = [&](uint32_t s, double v) {
+        float &had = kTrimSent[s];
+        if (std::abs(v - (double)had) * 4.4e7 < (v == 0.0 ? 1e-3 : 3.0))
+            return;
+        had = (float)v;
+        kDirtyRoster.push_back(s);
+    };
+    for (auto it = kTrimSent.begin(); it != kTrimSent.end();)
+    {
+        if (it->second != 0.0f && kTrimKnots.find(it->first) == kTrimKnots.end())
+            put(it->first, 0.0);
+        it = it->second == 0.0f ? kTrimSent.erase(it) : std::next(it);
+    }
+    for (const auto &kv : kTrimKnots)
+    {
+        const double v = kesslerTrimAt(kv.first, t);
+        if (v != 0.0 || kTrimSent.find(kv.first) != kTrimSent.end())
+            put(kv.first, v);
+    }
+}
+
+double SatelliteSim::kesslerSlotOffM(uint32_t sat, double t) const
+{
+    if (sat >= kRosterLaw.size() || 2ull * sat + 1 >= kRosterWords.size() || kRosterWords[2ull * sat] == kessler::kNever)
+        return 0.0;
+    const SatOrbit &o = satOrbits[sat];
+    return glm::two_pi<double>() * (double)o.R_sat *
+           kessler::rosterDriftAt(kRosterLaw[sat], o.R_sat, o.meanMot, o.incl, (double)kRosterWords[2ull * sat], t - kesslerEpoch()).turns;
+}
+
+bool SatelliteSim::kesslerClusterInfo(uint32_t sat, double t, KClusterInfo &o) const
+{
+    o = KClusterInfo{};
+    if (sat >= activeSatCount || sat >= kRosterLaw.size() || !satOrbits[sat].formation || satOrbits[sat].constIdx >= constellations.size())
+        return false;
+    const ConstellationConfig &cc = constellations[satOrbits[sat].constIdx];
+    const uint32_t C = (uint32_t)std::clamp(cc.clusterSize, 1, 255);
+    if (C < 2)
+        return false;
+    const uint32_t i0 = sat - (sat - cc.orbitStart) % C, i1 = std::min<uint32_t>(i0 + C, cc.orbitStart + cc.orbitCount);
+    const double off = kesslerSlotOffM(sat, t);
+    for (uint32_t i = i0; i < i1; ++i)
+    {
+        const int fate = rosterFateAt(i, t);
+        if (fate >= 4)
+            continue; // (not there yet, or its group is retired)
+        ++o.size;
+        const double d = fate == 1 ? kesslerSlotOffM(i, t) : 0.0;
+        if (fate == 0)
+            ++o.working;
+        else if (fate >= 2)
+            ++o.gone;
+        else if (std::abs(d) > kClusterReachM)
+            ++o.adrift;
+        else
+            ++o.deadWith;
+        if (i != sat && fate <= 1 && std::abs(d - off) < kClusterReachM)
+            ++o.mates;
+    }
+    o.state = o.working == 0 ? 3 : 2 * o.working <= o.size ? 2 : o.working < o.size ? 1 : 0;
+    o.awayM = off;
+    if (std::abs(off) > kClusterReachM && rosterFateAt(sat, t) == 1)
+    {
+        o.left = true;
+        double lo = kesslerEpoch() + (double)kRosterWords[2ull * sat], hi = t;
+        for (int k = 0; k < 40; ++k)
+        {
+            const double mid = 0.5 * (lo + hi);
+            (std::abs(kesslerSlotOffM(sat, mid)) > kClusterReachM ? hi : lo) = mid;
+        }
+        o.leftT = hi;
+    }
+    return true;
+}
+
+// The selected satellite's cluster, for its panel (twice a second of the wall clock's frames is plenty: when the shown second
+// changes).
+void SatelliteSim::kesslerClusterLines(double t)
+{
+    const double sec = std::floor(t);
+    if (sec == kClusterLinesT && selectedSatIndex == kClusterLinesSat)
+        return;
+    kClusterLinesT = sec;
+    kClusterLinesSat = selectedSatIndex;
+    selClusterLine[0][0] = selClusterLine[1][0] = '\0';
+    KClusterInfo c;
+    if (!kesslerEnabled || selectedSatIndex < 0 || !kesslerClusterInfo((uint32_t)selectedSatIndex, t, c) ||
+        (t < kesslerEpoch() && c.state == 0))
+        return;
+    static const Txt kState[4] = {Txt::ValClusterWhole, Txt::ValClusterDamaged, Txt::ValClusterDissolving, Txt::ValClusterGone};
+    snprintf(selClusterLine[0], sizeof(selClusterLine[0]), tx(Txt::FmtClusterState), tx(kState[c.state]), c.working, c.size);
+    if (c.left)
+    {
+        const double d = (t - c.leftT) / 86400.0;
+        snprintf(selClusterLine[1], sizeof(selClusterLine[1]), d < 1.0 ? tx(Txt::FmtClusterLeftHours) : tx(Txt::FmtClusterLeftDays),
+                 d < 1.0 ? d * 24.0 : d);
+    }
+    else if (c.mates == 0)
+        snprintf(selClusterLine[1], sizeof(selClusterLine[1]), "%s", tx(Txt::TxtClusterAlone));
+    else if (c.mates == 1)
+        snprintf(selClusterLine[1], sizeof(selClusterLine[1]), "%s", tx(Txt::TxtClusterWithOne));
+    else
+        snprintf(selClusterLine[1], sizeof(selClusterLine[1]), tx(Txt::FmtClusterWith), c.mates);
+}
+
 // A pair collision's bodies as the world builds it: the target is the one at the event's place (Kessler.cpp prepInputs
 // swaps them so the target is the heavier; the place is the target's), the relative velocity is the one the engine
 // found at its sample time, carried in the target's (radial, along, normal) frame (prepInputs' sampleDt carry).
@@ -6095,11 +6646,25 @@ bool SatelliteSim::kesslerCollPair(size_t evIdx, const kessler::Event &e, KCollV
         c.vrel = (double)e.vRel;
         c.vrelL = glm::dvec3(0.0, std::cos(ang), std::sin(ang)) * c.vrel;
         {
-            const SatOrbitState at = satOrbitStateAt(orbitElemsOf(satOrbits[sa]), e.t);
+            const SatOrbitState at = satOrbitStateAt(orbitElemsAt(satOrbits[sa], e.t), e.t);
             const glm::dvec3 R = glm::normalize(at.posEci);
             glm::dvec3 Nn = glm::cross(at.posEci, at.velEci);
             Nn = glm::length(Nn) > 1e-9 ? glm::normalize(Nn) : glm::dvec3(0, 0, 1);
-            c.vrelEci = R * c.vrelL.x + glm::cross(Nn, R) * c.vrelL.y + Nn * c.vrelL.z;
+            const glm::dvec3 Al = glm::cross(Nn, R);
+            // (2026-12-29) A breakup's fragment reaching a satellite around it (a player's: kEvBlast; the engine's inside a
+            // cluster: kEvChain) came from that breakup (sampleDt events back): along the line from where its centre is by now.
+            c.chain = e.pad == kessler::kEvChain;
+            const size_t back = e.pad == kessler::kEvBlast || c.chain ? (size_t)std::max(e.sampleDt, 0.0f) : 0;
+            if (back > 0 && back <= evIdx)
+            {
+                const kessler::Event e0 = kEvents[evIdx - back];
+                kessler::Elems el = kessler::elemsFromState({{e0.pos[0], e0.pos[1], e0.pos[2]}, {e0.vel[0], e0.vel[1], e0.vel[2]}});
+                el.M += std::sqrt(kessler::kGM / (el.a * el.a * el.a)) * (e.t - e0.t);
+                const glm::dvec3 d = ep - kessler::stateFromElems(el).r;
+                if (glm::length(d) > 1.0)
+                    c.vrelL = glm::dvec3(glm::dot(d, R), glm::dot(d, Al), glm::dot(d, Nn)) * (c.vrel / glm::length(d));
+            }
+            c.vrelEci = R * c.vrelL.x + Al * c.vrelL.y + Nn * c.vrelL.z;
         }
         c.mT = massOfSat(sa);
         c.mP = std::max((double)e.mProj, 1e-3);
@@ -6111,8 +6676,8 @@ bool SatelliteSim::kesslerCollPair(size_t evIdx, const kessler::Event &e, KCollV
     const uint32_t sa = satOf(e.a), sb = satOf(e.b);
     if (sa == UINT32_MAX || sb == UINT32_MAX || sa >= satOrbits.size() || sb >= satOrbits.size())
         return false;
-    const SatOrbitState A0 = satOrbitStateAt(orbitElemsOf(satOrbits[sa]), e.t);
-    const SatOrbitState B0 = satOrbitStateAt(orbitElemsOf(satOrbits[sb]), e.t);
+    const SatOrbitState A0 = satOrbitStateAt(orbitElemsAt(satOrbits[sa], e.t), e.t);
+    const SatOrbitState B0 = satOrbitStateAt(orbitElemsAt(satOrbits[sb], e.t), e.t);
     const bool aIsT = glm::length(A0.posEci - ep) <= glm::length(B0.posEci - ep);
     c = KCollVis{};
     c.te = e.t;
@@ -6123,9 +6688,13 @@ bool SatelliteSim::kesslerCollPair(size_t evIdx, const kessler::Event &e, KCollV
     c.prjType = (int)satOrbits[c.prj].typeIdx;
     c.seed = e.seed;
     c.key = 0x6C0000000000ull ^ ((uint64_t)evIdx * 0x9E3779B97F4A7C15ull);
-    const double ts = e.t - (double)e.sampleDt;
-    const SatOrbitState at = satOrbitStateAt(orbitElemsOf(satOrbits[c.tgt]), ts);
-    const SatOrbitState pt = satOrbitStateAt(orbitElemsOf(satOrbits[c.prj]), ts);
+    // (two clusters crossing: both are there at the time itself; sampleDt is b's trim, in their elements by kesslerTrimAt)
+    c.chain = e.pad == kessler::kEvChain;
+    c.real = e.pad == kessler::kEvCross || c.chain;
+    c.missM = glm::length(A0.posEci - B0.posEci);
+    const double ts = c.real ? e.t : e.t - (double)e.sampleDt;
+    const SatOrbitState at = satOrbitStateAt(orbitElemsAt(satOrbits[c.tgt], ts), ts);
+    const SatOrbitState pt = satOrbitStateAt(orbitElemsAt(satOrbits[c.prj], ts), ts);
     const glm::dvec3 R = glm::normalize(at.posEci);
     glm::dvec3 Nn = glm::cross(at.posEci, at.velEci);
     Nn = glm::length(Nn) > 1e-9 ? glm::normalize(Nn) : glm::dvec3(0, 0, 1);
@@ -6155,20 +6724,16 @@ bool SatelliteSim::kesslerCollPair(size_t evIdx, const kessler::Event &e, KCollV
 // (2026-11-03, issue_20261030_180204 "satellites turn into debris before the collision") A roster satellite's dead and
 // end words are whole seconds (kesslerBuf words 2i / 2i+1, the GPU's gate is the scenario's second): a target hit at
 // te = 2702.14 s was drawn dead (its tumble: the arrays swung into the Sun, a white "torn" shape) from 2702.0 s, then
-// gone, and so were the ring neighbours the breakup kills (damageCluster): 0.14 s before the projectile arrived.
-// For each pair collision drawn up close (kCollVis, the last fill's) whose second is the shown one or the next, the
-// satellites it kills - its two bodies and every roster satellite whose dead or end word is that second within 200 km
-// of the impact - keep the words they had (that second read as the next) until the continuous time reaches te. The
+// gone: 0.14 s before the projectile arrived.
+// For each collision drawn up close (kCollVis, the last fill's) whose second is the shown one or the next, its two bodies
+// keep the words they had (that second read as the next) until the continuous time reaches te (every satellite a breakup's
+// fragments reach has an event of its own: kessler::kEvChain). The
 // real words are put back at te, or as soon as time leaves the window (a jump), and never over a word the worker has
 // rewritten meanwhile.
 // (2026-12-15, issue_20261215_200601 "attitudes change when collisions happen") A satellite the impact only kills (its
-// dead word that second, not its end word: a formation mate the breakup's cloud damages, World::damageCluster, killed
-// at the event's time up to a few km away) is drawn dead from the whole second the cloud reaches it,
-// ceil(te + dist / kDebrisSweepMps) (at most kDebrisMaxDelayS later; the pair's own bodies at dist 0: the next second),
-// and held so until it has spun up (KRosterHold::tRel): its tumble starts at 0 from that second's pose
-// (orbitElemsOf / sat_orbit.comp deadOp), so neither the GPU's whole-second gate nor the release moves it.
-static constexpr double kDebrisSweepMps = 300.0; // the breakup cloud's front (a formation 1.5 km across: 3-10 s)
-static constexpr double kDebrisMaxDelayS = 10.0;
+// dead word that second, not its end word) is drawn dead from the next whole second and held so until it has spun up
+// (KRosterHold::tRel): its tumble starts at 0 from that second's pose (orbitElemsOf / sat_orbit.comp deadOp), so neither
+// the GPU's whole-second gate nor the release moves it.
 void SatelliteSim::kesslerRosterHold(int32_t nowSec, double tNow)
 {
     FPROF_SCOPE("kesslerRosterHold");
@@ -6210,7 +6775,7 @@ void SatelliteSim::kesslerRosterHold(int32_t nowSec, double tNow)
         kHoldScans.push_back({c.key, nowSec, kEvents.size()});
         if (kHoldScans.size() > 64)
             kHoldScans.erase(kHoldScans.begin());
-        auto hold = [&](uint32_t s, double distM) {
+        auto hold = [&](uint32_t s) {
             if (s >= activeSatCount || 2ull * s + 1 >= kRosterWords.size())
                 return;
             const int32_t d = kRosterWords[2ull * s], e = kRosterWords[2ull * s + 1];
@@ -6227,12 +6792,9 @@ void SatelliteSim::kesslerRosterHold(int32_t nowSec, double tNow)
             h.heldDead = d == sec ? sec + 1 : d;
             h.heldEnd = e == sec ? sec + 1 : e;
             h.tRel = c.te;
-            h.distM = distM;
             if (d == sec && e != sec)
             {
-                // Killed, not ended: dead from the second the debris reaches it, held until it has spun up.
-                const double delay = std::min(distM / kDebrisSweepMps, kDebrisMaxDelayS);
-                h.heldDead = std::max(sec + 1, (int32_t)std::ceil(c.te - kFuryArriveT + delay));
+                // Killed, not ended: dead from the next second, held until it has spun up.
                 h.tRel = kFuryArriveT + (double)h.heldDead + kDeadSpinUpS;
             }
             kRosterWords[2ull * s] = h.heldDead;
@@ -6240,17 +6802,8 @@ void SatelliteSim::kesslerRosterHold(int32_t nowSec, double tNow)
             kDirtyRoster.push_back(s);
             kRosterHolds.push_back(h);
         };
-        hold(c.tgt, 0.0);
-        hold(c.prj, 0.0);
-        const uint32_t n = std::min<uint32_t>(activeSatCount, (uint32_t)(kRosterWords.size() / 2));
-        for (uint32_t s = 0; s < n; ++s)
-            if ((kRosterWords[2ull * s] == sec || kRosterWords[2ull * s + 1] == sec) && s != c.tgt && s != c.prj &&
-                s < satOrbits.size())
-            {
-                const double dist = glm::length(satOrbitStateAt(orbitElemsOf(satOrbits[s]), c.te).posEci - c.pos);
-                if (dist < 200000.0)
-                    hold(s, dist);
-            }
+        hold(c.tgt);
+        hold(c.prj);
     }
 }
 
@@ -6287,8 +6840,8 @@ double SatelliteSim::kesslerCollGridMag(const KCollVis &c, const glm::dvec3 &eye
 
 bool SatelliteSim::kesslerCollStandIn(const KCollVis &c, double t, glm::dvec3 &pos, glm::dvec3 &vel) const
 {
-    if (c.grid || t > c.te || t < c.te - kCollApproachS || c.tgt >= satOrbits.size())
-        return false; // a grid hit's projectile is a small fragment: nothing to draw on the approach
+    if (c.grid || c.real || t > c.te || t < c.te - kCollApproachS || c.tgt >= satOrbits.size())
+        return false; // a grid hit's projectile is a small fragment: nothing to draw on the approach; a real one flies itself
     const SatOrbitState a = satOrbitStateAt(orbitElemsOf(satOrbits[c.tgt]), t);
     const glm::dvec3 R = glm::normalize(a.posEci);
     glm::dvec3 N = glm::cross(a.posEci, a.velEci);
@@ -6341,7 +6894,19 @@ void SatelliteSim::kesslerFillCollisions(GpuDustCloud *out, uint32_t &n, double 
         return;
     constexpr double kFlashS = 3.0;
     constexpr int kImpactFrames = 2;
-    double look = std::max(kFlashS, t - tPrev);
+    // What a hit inside a cluster throws up is seen for longer than its flash.
+    constexpr double kPuffS = 8.0, kNearHitM = 100e3;
+    double look = std::max(kPuffS, t - tPrev);
+    KBlastSeen told{};
+    int nTold = 0;
+    auto sameCluster = [&](int s, uint32_t m) {
+        if (s < 0 || s >= (int)activeSatCount || m >= activeSatCount || satOrbits[s].constIdx != satOrbits[m].constIdx ||
+            !satOrbits[m].formation || satOrbits[m].constIdx >= constellations.size())
+            return false;
+        const ConstellationConfig &cc = constellations[satOrbits[m].constIdx];
+        const uint32_t C = (uint32_t)std::clamp(cc.clusterSize, 1, 255);
+        return ((uint32_t)s - cc.orbitStart) / C == (m - cc.orbitStart) / C;
+    };
     for (const KImpactFr &f : kCollImpactFr)
         if (f.frames < kImpactFrames)
             look = std::max(look, t - f.te + 1e-3); // its impact frames still to show (paused after a jump)
@@ -6367,6 +6932,9 @@ void SatelliteSim::kesslerFillCollisions(GpuDustCloud *out, uint32_t &n, double 
             if (e.t < kCollCacheT0 || e.t > kCollCacheT1 || e.kind != kessler::EV_COLLISION ||
                 e.b == kessler::kNoRef || e.a == kessler::kNoRef)
                 continue;
+            // (a player breakup's slow debris on a neighbour: no flash, and a large piece is drawn as its own record there)
+            if (e.pad == kessler::kEvBlast && e.vRel < 1000.0f)
+                continue;
             kCollCacheIdx.push_back(k);
         }
     }
@@ -6386,10 +6954,19 @@ void SatelliteSim::kesslerFillCollisions(GpuDustCloud *out, uint32_t &n, double 
             continue;
         // (2026-11-14) grid hits are ~20x the pair collisions (41 against 2 within 3000 km in an hour, day 72), most of
         // them tens-of-gram fragments cratering a piece: only those whose flash would be seen are drawn up close
-        if (c.grid && kesslerCollGridMag(c, eye) > kCollGridMaxMag)
+        const bool nearHit = c.grid && c.chain && glm::length(c.pos - eye) < kNearHitM;
+        if (c.chain && c.grid && e.t > tPrev && e.t <= t && t - tPrev <= 120.0 &&
+            (nearHit || sameCluster(selectedSatIndex, c.tgt) || (followActive && sameCluster(followSatIndex, c.tgt))))
+        {
+            ++nTold;
+            const uint8_t what = e.catastrophic ? 2 : 1;
+            if (what >= told.what)
+                told = {e.t, e.t, c.tgt, what};
+        }
+        if (c.grid && kesslerCollGridMag(c, eye) > (nearHit ? 6.0 : kCollGridMaxMag))
             continue;
         const glm::dvec3 ep = c.pos;
-        const glm::dvec3 vr = collVrelAt(c.vrelL, satOrbitStateAt(orbitElemsOf(satOrbits[c.tgt]), e.t));
+        const glm::dvec3 vr = collVrelAt(c.vrelL, satOrbitStateAt(orbitElemsAt(satOrbits[c.tgt], e.t), e.t));
         kCollVis.push_back(c);
 
         const double spE = glm::dot(ep, sunD);
@@ -6463,6 +7040,27 @@ void SatelliteSim::kesslerFillCollisions(GpuDustCloud *out, uint32_t &n, double 
             impactFrame = true;
             kCollImpactDbg = std::max(kCollImpactDbg, 1.0);
         }
+        if (nearHit && age < kPuffS && lit && n < kMaxDustClouds)
+        {
+            // What the fragment knocks off a mate it does not break up: ~1 g for every 10 J, as dust and flakes of ~0.1 mm
+            // (~10 m^2/kg of cross-section, albedo 0.2) leaving at ~20 m/s: a sunlit puff for some seconds.
+            const SatOrbitState at = satOrbitStateAt(orbitElemsOf(satOrbits[c.tgt]), t);
+            const double kg = std::min(0.5 * c.mP * c.vrel * c.vrel * 1e-4, 20.0);
+            const double J = kg * 10.0 * 0.2 / (4.0 * glm::pi<double>()) * (1.0 - glm::smoothstep(0.4 * kPuffS, kPuffS, age));
+            const double rng = std::max(glm::length(at.posEci - eye), 1.0);
+            const double s = std::max(1.5 + 20.0 * age, 0.6 * 2.0 * pixFull * rng);
+            const glm::dvec3 rel = toEnu(at.posEci - eye);
+            const double rad = 4.0 * s, dist = glm::length(rel);
+            GpuDustCloud &d = out[n++];
+            d.cone = dist > 1.05 * rad ? glm::vec4(glm::vec3(rel / dist), (float)std::sqrt(1.0 - (rad / dist) * (rad / dist)))
+                                       : glm::vec4(0.0f);
+            d.c = glm::vec4(glm::vec3(rel), (float)std::min(J * toSky, 2.0 * glm::pi<double>() * s * s / expo));
+            const double is = 1.0 / (s * s);
+            d.ia = glm::vec4((float)is, (float)is, (float)is,
+                             (float)(1.0 / (std::pow(2.0 * glm::pi<double>(), 1.5) * s * s * s)));
+            d.ib = glm::vec4(0.0f);
+            d.col = glm::vec4(0.96f, 0.92f, 0.86f, 1.0f);
+        }
         if (age > kFlashS)
             continue;
         const SatOrbitState An = satOrbitStateAt(orbitElemsOf(satOrbits[c.tgt]), t);
@@ -6507,4 +7105,6 @@ void SatelliteSim::kesslerFillCollisions(GpuDustCloud *out, uint32_t &n, double 
         }
     }
     static_cast<uint32_t *>(kFireMapped)[0] = kFireCount;
+    if (nTold > 0)
+        kesslerHitToast(told, nTold);
 }

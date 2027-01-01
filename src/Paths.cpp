@@ -20,7 +20,9 @@ namespace Paths
 {
     std::string exeDir()
     {
-#if defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+        return "/app"; // web/page/files.js mounts the runtime files here
+#elif defined(_WIN32)
         char buf[MAX_PATH] = {};
         GetModuleFileNameA(nullptr, buf, MAX_PATH);
         return std::filesystem::path(buf).parent_path().string();
@@ -74,6 +76,9 @@ namespace Paths
             std::filesystem::create_directories(g_userDataOverride, oec);
             return g_userDataOverride;
         }
+#if defined(__EMSCRIPTEN__)
+        return "/user"; // kept by the browser between visits (web/page/boot.js)
+#endif
         std::filesystem::path dir;
         std::error_code ec;
 

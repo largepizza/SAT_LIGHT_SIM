@@ -358,6 +358,237 @@ Read it at the start of any terrain-related session before making changes.
   29 (background-only, satellites/stars/UI always native res) — see "Subsystem: Resolution
   Scaling" below.
 
+### Streamed elevation (2026-12-22) — `shaders/include/terrain_stream.glsl`, `SatelliteSimTerrainStream.cpp`
+
+Real ground round the observer from public web-mercator elevation tiles (Terrain Tiles on AWS's open data: 256 px,
+terrarium PNG, zoom 7-13, ~13-19 m a pixel at the finest), baked into the terrain clipmap in place of the DEM and its
+procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM` where there is a fetch: the browser build
+(`web/vkwgpu/platform.cpp`) and Windows (`src/TileFetch.cpp`: WinHTTP, 8 threads, what was fetched kept in
+`%LOCALAPPDATA%/SatLightSim/tile_cache`, 1 GB at most, shared with harness runs; CMake option `SAT_TERRAIN_STREAM`).
+`clouds.terrain_stream` 1 = on. Without the define the shaders and the clipmap do what they did.
+
+- **Needles** (2026-12-31, `src/TerrainNeedles.cpp`, called where a tile is decoded; issue_20261231_172138, _172344). The tiles hold false towers and pits:
+  a cone of 3,639 m on a 2,000-m ridge at Ciudad Bolivar at every zoom, 2,170 m beside -741 m in Sydney at zoom 12 and coarser (13 is right), a pit of
+  -24 km in Suriname. A point that stands over (or under) everything a window of 3, 5, 9, 17 or 33 pixels can be laid on by more than 3 x the
+  window's width and 250 m goes, with its foot, and the hole is filled from its rim. At zoom 10 and coarser the limit falls with the width to
+  1.3, for a needle is blurred there. In a tile that had one and is gentle (200 m between its 5th and 95th percentile) a second pass takes the lower ones (1.2 x, 60 m).
+  - Checked on 11,054 cached tiles and 28 of the steepest places on Earth: Matterhorn, Eiger, Nanga Parbat, Fitz Roy, the Troll Wall and Devils Tower
+    keep every pixel. Do NOT mirror a tile at its edge (a wall becomes a notch: the Troll Wall lost 700 m; it is continued by a turn about the edge), nor
+    use the falling limit at zoom 11 to 13 (K2 and Kinabalu lost real walls).
+  - Limits: a needle cut by the tile's edge can leave its flank; 5 ms a tile on the decoder's thread. `state` -> `terrain_clip.stream.needles` = tiles mended.
+- **Nothing finer than zoom 9 within 0.7 degrees of 180 E/W** (`tsBroken`; issue_20261230_134324): the tiles do not fit each other there. The mean
+  step at a tile's edge is 50-290 m at zoom 11-13 (0.1-3 m ten degrees west), dark lines every 4 km; zoom 10 has a straight cliff of ~26 m through
+  Chukotka and lacks Taveuni east of 180. Zoom 9 is whole (110 m a pixel in Chukotka, 290 m in Fiji) but for a small step at 180 itself.
+- **Not south of 60 S** (`kTsSouth`): the tiles hold a coarse sea-floor model there (no Hut Point at McMurdo, the ice
+  shelves under the sea), so none is asked for and the global map stands in, as for any missing tile.
+- **North of 59.5 N the fine tiles are checked against zoom 10** (`tsBadShare`; the CPU's `terrainStreamHeightM` the same): zoom 11
+  and up are ArcticDEM there, stereo pairs, which match nothing over water (Anchorage's Knik Arm: 495 m rocks, -1,551 m pits,
+  under the reflector beams' best-known site). A height outside zoom 10's 4 x 4 pixels by more than 2 m (flat sea) or 10 m, plus half
+  their range, gives way to zoom 10's. Only Alaska's zoom 10 is good enough to judge the land too; elsewhere only where it and the
+  water map both have the sea. Tromso, Geiranger and the Matanuska valley: under 0.01 % of the ground changed. This is the guess for a tile
+  that has no mask (below).
+- **North of 59.5 N the sea and its shore are OpenStreetMap's** (`SatelliteSimShoreMask.cpp`, `clouds.shore_mask` 1; issue_20261229_190028).
+  The elevation tiles do not know the sea there: half of Nuuk's harbour stood over 55 m, with spikes of 600, so 28 % of its water
+  was drawn as land and 12 % of its land as sea. The vector tiles the streets come from have the sea as polygons that agree with the
+  photographs on 98 % of the pixels. An elevation tile of any zoom is put right on the CPU before it is drawn (`wmFix`): below zero under OSM's
+  `ocean` / `dock`, above it elsewhere, as deep beside the shore as the land is high, so the interpolated zero stays on the shore.
+  - **Quays.** At zoom 13 the land is one pixel wider than OSM's (8 m at Nuuk): 0.7 km of Nuuk's quay roads and house walls lay on the
+    shoreline or just past it, under water; 60 m are left, a track 3 km north of the town. Against the photograph: water drawn as land
+    2.4 %, land drawn as water 1.0 %.
+  - **The cliff.** ArcticDEM's heights are over the ellipsoid, so the shore stood at the geoid's height (Nuuk 28 m, Reykjavik 66, Iqaluit
+    -11; Norway's tiles are another survey's and right). The land's low end along the shore, never more than the geoid (EGM96, a table
+    of 5 degrees), is taken off and given back over ~400 m. Farther inland the ground keeps the ellipsoid's height: the whole tile let down
+    would part it from zoom 10 and coarser, which are over the geoid.
+  - **Tiles.** Vector tiles of zoom 12 for the elevation's 13 and 12, of 10 for 11 and 10, of 8 for 9 and 8, of 7 for 7, in the elevation's own windows, asked
+    for with the streets off too. A tile waits for its mask, 10 s at most and not once the request has failed; until then the next coarser ground stands there, not the wrong one.
+    `GpuTerrainClip::mk` says which tiles have it: there the bake takes the tile's own zero for the shore (`tsMasked`).
+  - **Zoom 9 and coarser** are what is drawn from about 10 km up (the clipmap's level 8 has 85 m a texel). Their sea floor is kilometres
+    coarse: uncorrected, Nuuk's fjords were ground painted with the photograph's blue up to the 5-km map's shore, and 13 % of the picture
+    changed between 12 and 6 km. A tile that reaches south of 59.5 N stays as it came, so for zoom 7 the correction begins at 60 N.
+    A pixel there is land from 30, 25 and 18 % of land on (zoom 9, 8, 7), for skerries are narrower than it: by the pixel's middle
+    Bergen lost 10 % of its land at zoom 7; now 5, and the land keeps its area within ~1 % of a tile.
+  - `cpuTerrainHeightM` reads the corrected copy (`TsSlot::f`), so the eye, the pads and the picture have one ground.
+- **One place reads the elevation tiles: the clipmap's bake.** The marches, the raster mesh and the sky pass read the clipmap as
+  before, so the tiles cost them nothing and need no texture binding of theirs (the sky pass has none to spare).
+- **A holds the GROUND, not the detail** (the difference from the desktop's clipmap): DEM, tiles, octaves and erosion in
+  one number, negative in the sea. `tsGround` is one gather where the desktop's march reads the DEM, the water map, A and
+  the erosion. Its zero is the coastline, so coasts are the tiles' 30-m ones, not the water map's 5-km ones. B holds the
+  whole ground's slope (the shading normal comes from it, no octave is evaluated at a hit), the relief's sign for the
+  materials, and the streamed share.
+- **Sea or land**: `ts.h` against a threshold moved by the water map's distance to shore: 0.3 m at the map's coast, 6 m
+  far out (noise in the sea's data is not an island), -12 m from 6 km inland (a polder is not the sea). Checked round
+  Amsterdam: Haarlemmermeer dry, the Wadden islands and the IJsselmeer right.
+- **Lakes** keep the water map's outline, only where the ground is flat (slope under 0.03): its outlines climb banks.
+  A salt lake's fine tiles are not flat (whole metres with 2 m of noise), so over a lake of the map **zoom 10 is the ground where zoom 10 is
+  flat** (`kTsLakeFlat`: whole up to a slope of 0.0225, gone at 0.03: the salt pans reach 0.02; issue_20261229_192233), out to the
+  drawn shore, which the coves (`tdShoreOffset`) move by up to 700 m. Share of Poopo that
+  failed the slope test at zoom 13 / 12 / 11: 38 / 17 / 1 %, a net of ground on the water that changed with the distance; now 0.0 %.
+  Reservoirs and steep shores keep the fine tiles, for zoom 10 is steep there too (zoom 12, Lake Powell 45 -> 41 %, Geneva 11.8 -> 10.6 %,
+  Tahoe, Baikal unchanged): there the test is right, the map's coarse outline lies on the bank.
+- **Octaves**: cells of 128 m and up (what 13-19 m pixels resolve) and the erosion fade out by the tiles' share; 64, 32
+  and 16 m stay. Within 24 pixels of a missing tile or the window's edge the share fades to the next coarser zoom, last
+  to the DEM.
+- **A level reads the zoom whose pixel is at least 0.9 of its texel** (`tsZoomFor` = `tsSample`'s k0; keep the two equal: the
+  dirty rectangles depend on it). Cubic B-spline: bilinear drew 19-m facets in the normals.
+- **Pixel positions are differences from the observer** (longitude by atan2 of the small ECEF offset, mercator latitude by
+  atanh of the sine's change), added to the CPU's double pixel: an absolute zoom-13 pixel in a float steps by 1/8 pixel.
+- **Two more clipmap levels** (13, lod 4096 m) carry tiles out to ~600 km; past the last level the DEM itself and the
+  water map's sea (`tsGround`): not `tdDemAt`, whose shores, coves, surge and pads are far under a pixel there and whose
+  code a compiler writes out at each of `tsGround`'s ~14 calls (a fifth of the sky shader's size and build time).
+- **Tiles**: 6 x 6 per zoom, toroidal by tile number, near before far and coarse slightly before fine, 16 in flight, none
+  finer than the clipmap reads at this height, none whose window is crossed faster than ~1.5 tiles a second. A full set is
+  252 tiles, ~31 MB in the Alps. An arrival marks its footprint in each level that reads it or falls back to it; at most
+  3 M texels are baked a frame.
+- **`cpuTerrainHeightM` reads the same tiles** (16-bit copies, the same B-spline, lakes and zoom-10 check as `tsSample`; the water map's
+  distance and level bytes round the eye by `launchsim::shoreDistNearCpu`: the rule for lakes is for lakes only, a hill of Nuuk that the 5-km
+  map has in the sea came out 52 m too low without the level), and an eye under 5 km keeps its height above ground when a
+  tile changes the ground under it. The GPU's ground under the eye comes from the clipmap (scene_depth's frame pass runs
+  the clipmap variant). A held depth (`sceneDepthHoldHash`) includes `tcBakes`.
+- The passes that stand things on the ground (`city_sprites`, `bolt_ground`, `wildfire_ground`) have `_clip` variants
+  that read the streamed ground (set 1 = `tcSet`), built and used in the browser only.
+- Known limits: the clouds' terrain sun (`cloud_v2_terrsun.comp`) and the weather cube's ground stay on the DEM.
+
+### Streamed ground colour (2026-12-22) — `shaders/include/ground_imagery.glsl`, `SatelliteSimGroundImagery.cpp`
+
+Satellite pictures round the observer over the 5-km day map: EOxCloudless 2016 (EOX, Sentinel-2, 10 m), web-mercator JPEG
+tiles of 256 px, zoom 14-6, fetched like the elevation (same `SAT_TERRAIN_STREAM`). `clouds.ground_imagery` 1 = on.
+
+- **The licence decides the year**: 2016 (world) and 2017 (Europe only) are CC BY 4.0; 2018 on are CC BY-NC-SA. The credit is
+  in Settings > Attributions. The service is free and slows down heavy users: 12 requests in flight, and patience
+  after a failure ("When a tile fails" below). A busy public site needs its own copy of the tiles.
+- **Read by the sky shader itself** (`giGround`, set 1 binding 5), not baked into the clipmap: the sampler's own trilinear
+  and 8x anisotropic filtering on the original pixels is crisper at grazing angles than a resampled level, for one or two
+  fetches. The pixel's footprint on the map is worked out from the ray and the DEM's normal, not from `dFdx`: no seams at
+  silhouettes.
+- **One layer of 2048 x 2048 a zoom, toroidal by tile** (8 x 8 tiles), BC7, five mips made per tile: 50 MB. The encoder is mode
+  6 only (`bc7Block`), 3.5 ms a tile in the browser with the tone and the mips, on the elevation's decoder thread.
+- **Tone** (`assets/textures/imagery_tone.png`, `tools/imagery_tone.py`): the pictures are made for screens (steep, saturated),
+  the day map is what the lighting is tuned to. A pixel is c^(0.73, 0.78, 1.0) x the two maps' ratio over ~40 km of land;
+  brightness whole, tint whole at zoom 6 and half from zoom 11: the day map's deserts are pink. From orbit the change-over
+  to the day map (over the last 256 pixels of zoom 6's window) does not show.
+- **What stands back for it**: invented fields, our own city plans and the tiled city textures everywhere (`imgA`: plans over
+  the Grand Canyon, and a roof pattern over real suburbs); beaches where the picture resolves the ground (`imgK`, a pixel
+  over ~0.5-1.2 m). Rock and snow by slope never; the fine mottle always. Close up the real streets' asphalt lies over it.
+- **Cost** (3070 Ti, 1600x900, built-in settings, 3 interleaved reps of 60 frames, on / off): the canyon at 300 m 16.44 / 16.51 ms,
+  420 km up 17.13 / 17.08: none measurable.
+- **City lights** have a map of their own, "Real streets" below.
+- Land only: the sea and the lakes are the app's. In Planetarium since 2026-12-23 (render-pipeline.md "Planetarium is Low without the clouds");
+  not in the environment probes or the mirrors.
+- **Where the mosaic has no picture it is white** (255 in every zoom): a strip of 1-1.5 degrees about 180 E/W through Chukotka (64.8-69 N) and
+  Wrangel Island, one of 0.3 degrees through Fiji (Taveuni, Rabi, the end of Vanua Levu), and pieces of a column of 1.9 km at 177.21 E (issue_20261230_134324). `giFillHole` fills them in the decoded tile, before its tone:
+  the strip from `assets/textures/imagery_fill.jpg` (2.8 MB), blended over ~5 km (Fiji 4); the column from the ground east of it, and its tiles of zoom 13 and 14, white all over,
+  are given up (the coarser zoom stands there). By PLACE (`giNoPicture` == the tool's `no_picture`), not by whiteness: Greenland's ice is as white
+  and as flat, and the outline holds in every zoom, so there is no pale rim where a coarse pixel is part hole. The tone map leaves the strip out of
+  its average: before, it darkened ~40 km of good pictures beside it. Looked for at zoom 5 only,
+  where Fiji's hole was a speck: another small one is possible.
+- **The fill's pictures** (`imagery_fill.jpg`, `tools/imagery_tone.py`): Landsat 7, NASA's Global WELD annual mosaic V031, zoom 10 of GIBS (60 m a pixel at 67 N),
+  December 1999 - November 2000, the year after in its gaps and south of 65.7 N; 1504 x 13552, Chukotka over Wrangel Island over Fiji (the darker of the two years there, the one without a cloud,
+  matched by one power and one gain a channel). Matched to the mosaic as the app
+  shows it at zoom 9 on the land 0.03-0.2 degrees beside the strip: contrast by a power per channel, brightness and tint by latitude, carried across in a straight
+  line, the tint again over ~25 km. Kept WITHOUT the tone, in the mosaic's own colours: a tile and its fill are toned alike, and the tint's share changes with the
+  zoom (a fill kept toned stepped at the edges from zoom 11 on). The sensor's specks and the lakes' black are taken out; what neither year has (0.1 %) is the
+  neighbours' colour times the day map's contrast; the sea is a flat land colour, the app draws its own. Coarser zooms read averaged pixels (mips made on
+  first use, 82 MB, freed after 200 tiles elsewhere). Finer than 60 m the strip is soft where its neighbours are sharp (10 m).
+- Known limits: the pictures have their own sunlight and shadows (mid-morning) baked in; south-west China and parts of the
+  tropics are hazy or cloudy in the 2016 mosaic.
+
+### When a tile fails (2026-12-25) — `TilePatience` (`SatelliteSim.h`), the pictures' and the streets' tiles
+
+- **An empty street tile is not a failure.** OpenFreeMap answers for a tile with nothing in it (sea, ice, desert) with 200 and no
+  bytes (`x-ofm-debug: empty tile`); 204 and 404 mean that there is no such tile. All three become the one byte that `stDecode` reads as
+  "nothing here" (`platform.cpp`, `TileFetch.cpp`; not when a Content-Length says there should have been bytes). Counted
+  as failures, the 8 empty ones among the first 32 at the start place doubled the pause eight times: every start in the browser, on
+  the S22 too, was without streets for half a minute, and a shore or a desert did the same, asking for its empty tiles again
+  every 20 s.
+- **Nor is a colour tile without a picture**: EOX sends a PNG of 116 bytes, one deep blue, for open sea (141 of the 1,152 round Tokyo). The
+  browser always took it; the desktop wanted a JPEG and asked for it again and again.
+- **What fails together counts once** (`old`: asked for before the last failure that counted, by the serial in the id). Then one request
+  asks whether the server is back, after 3 s, 6, 12, 24, 48, 60; the first answer opens the way for all. No fewer seconds than
+  Retry-After says, up to an hour (the browser lets the page read it only where the server allows it: neither of the two says so).
+- **A tile that arrives and cannot be read** makes only itself wait. A tile that fails again waits 20 s, and longer each time (40, ... 320)
+  if others were answered since: one bad tile is not the one request that asks for all, and a server that refused all owes no tile a wait.
+- `state.observer.terrain_clip.stream.streets` / `.imagery`: `asked`, `failed`, `patience_s` (0 = all is well), `waits_s`.
+- The desktop's log names the first 16 failures: tile, status, WinHTTP's error, Retry-After.
+- The elevation's tiles have no common pause: each asks again after 20 s, as before.
+
+### Real streets (2026-12-22) — `shaders/include/ground_streets.glsl`, `SatelliteSimStreets.cpp`
+
+OpenStreetMap's roads round the observer, streamed: where a city's lamps stand at night and where its asphalt lies by day.
+They replace the night map's 5-km texels, which put suburbs' lights on the hills beside them (Albuquerque's on the Sandias,
+Tucson's on the Catalinas), and our own street plan, which matched no real road. `clouds.ground_streets` 1 = on (Terrain).
+
+- **Source**: OpenFreeMap's vector tiles (MVT, OpenMapTiles schema), zoom 14, 12, 10, 8; no key and no limit stated. The
+  tiles' address carries the date of the data and comes from its TileJSON (`/planet`) at the first request
+  (`TileFetch.cpp` kind 2, `web/vkwgpu/platform.cpp`). 40-300 KB a tile, cached with the others. The credit (OpenFreeMap,
+  OpenMapTiles, OpenStreetMap contributors, ODbL) is in Settings > Attributions and must stay there.
+- **Read by our own decoder** (`Pb`, `Draw`), on the elevation's decoder thread, 0.4-2 ms a tile: layers `transportation` (by class:
+  metres of street x a weight, motorway 1.2, side street 0.6, service road 0.25; tunnels none) and `landuse` (zoom 10 and 8 have no side
+  streets: built-up polygons stand in, weight ~1.0).
+- **Three textures**, the picture windows' (`giWin`, toroidal by tile): `stLightTex` R16F, 4 layers of 2048 with 5 mips, 100 x lit
+  metres of street a m^2; `stGainTex`, 128 x 128 a layer, the light one unit of it is here and the mean light round here;
+  `stNearTex` RGBA8, 4 x 4 tiles of zoom 14 at ~4 m, fetched when a pixel is under 4 m: offset to the nearest lamp, distance to the
+  asphalt's edge, the sum of the lamps' pools.
+- **The night map still says HOW MUCH light** (`stSolveGain`): blurred map over blurred streets, so a city keeps its brightness and
+  sky glow, and the streets say where in it. Zoom 8 solves against the map (`assets/textures/night_light.png`, `tools/night_light.py`),
+  each finer layer against the coarser one's light. One layer a frame. Two limits: a soft cap at twice the neighbourhood's
+  usual ratio, and no more than the brightest map texel within one texel allows.
+- **A road between towns is unlit** (`solveLit`): a road has lamps only where side streets or built-up land lie within ~300 m
+  (500 m at zoom 10 and 8). OpenStreetMap's `lit` tag is not in the tiles; without the rule every highway across the Mojave
+  was a string of beads from orbit.
+- **Lamps** stand every 35 m on a world grid along the road's steeper axis, on alternating sides, so the same lamp comes out of
+  every tile that sees its street. Their pools are drawn into the texture as a sum: the nearest lamp alone cut the pools at
+  the line between two lamps. Which lamps (sodium or LED) goes by neighbourhoods of 256 m.
+- **The lamps in rows** (2026-12-27, `clouds.city_road_lamps`, on everywhere, Settings > Display "Street lamps in rows"; `stPar.y`): close up a street's light is its lamps' and nothing
+  stands at random on it. The dots that did were the ground's own points (`cityPoints` in `sat_sky_phone.frag`, `cityGlitter` here), one in each 4-m cell of a lit
+  street, not `city_sprites.comp`'s, which begin farther out. The decoder (`Draw::rows`) spaces the lamps evenly, sides in turn; a one-way carriageway (the tiles'
+  `oneway`) has its at the outer edge; a side street every second one at 1.5 times its light, a motorway's carriageway every second at 1.6. A slow wave across parallel streets keeps them
+  out of step. Changing the setting draws the near tiles anew. On a phone the street also keeps an even glow: with pools alone an interchange fell apart into blobs from
+  800 m up. Their colour: main roads are white
+  LEDs all along; sodium is left in some of the blocks main roads enclose (`Draw::solveAmber`: a flood fill on a 16-m grid, two blocks in five; one that touches the tile's edge
+  has none, since two tiles would judge it), the last bit of the near texture's w (`stLampAt`), so no road changes colour on its way. `kLampAmber` is redder than sodium's
+  own chromaticity because look C's curve turns orange toward lemon as it brightens. The colour goes over into the city's mean as the pixels grow; a faint window on one lot in four.
+  From ~6 m a pixel on the ground's points come back as they were; `city_sprites.comp`'s, which stand anywhere on a street and are larger than a lamp close by, begin at 30 m
+  a pixel then (`citySpriteStartNow`), not at `citySpriteStartFootM`.
+- **Cars** (2026-12-27, `SatelliteSimCars.cpp`, `road_cars.vert` / `.frag`; `clouds.city_cars`, on everywhere, "Cars at night"): headlights and tail lights on those
+  streets from dusk to dawn, near the ground only: to 1.5 km and 1,200 m up on a phone, 3 km and 2,500 m on the desktop (never past the near window's tiles), faded
+  out over the last 30-40%. By day nothing is listed and nothing drawn.
+  - *Where they drive*: the decoder keeps a near tile's roads as runs (`cars::build`): the map cuts a road at every crossing and bridge, so lines of one class that meet
+    within 35 degrees are joined. No tunnels, service roads or paths, no side street under 150 m. One-way roads run one way; else each keeps to its side by country
+    (`cars::leftHand`, boxes: coarse at some land borders). A one-way road's lamps stand on that side too.
+  - *When*: nothing is kept from frame to frame. A run has an endless timetable a direction: slot k enters at its own jittered time, five slots share one density
+    (groups and gaps), and a car is there while its hash is under the hour's traffic (`hourly`, the hour of the Sun's day, UTC + longitude / 15). So a pause stops them, time
+    runs either way, and one time gives one picture. `kFlow` has the densities at the evening's busiest: a motorway's carriageway 14 a km, a side street 0.15 (one
+    car in ten minutes or so); between towns 40% of it, on ramps 30%.
+  - *Moving evenly* (2026-12-28; follow single cars over 60 frames 1/30 s apart, a still shows none of it): `road_cars.vert` has no sin or cos in `onGround`. A GPU's
+    sine is off by about 1e-7, and times the Earth's radius that is up to a metre: each light on its own went toward the eye in jerks. A series is good to under a
+    millimetre at this range. `cars::at` places a car at the mean of its road's line over 12 m to both sides, so it goes round the map's corners; on the line itself
+    its heading turned up to 45 degrees in one frame and its lane jumped up to 0.4 m sideways. No clock of their own evens out
+    the frames' times: in Chrome those are off by 0.2-0.5 ms rms, a centimetre of road, and a frame that is really longer has to have the longer step.
+  - *At a rate* of 10x a car is a stroke as long as it moves in a frame. From there to 60x the cars give way to the same roads' mean light in stretches of 60 m,
+    which stands still.
+  - *Ends*: they fade over 35 m at a run's end. A motorway's run ends at the tile's edge: the tiles overlap by 30 m and one's cars fade out where the other's
+    fade in, so the stream has no gap, but no single car crosses it.
+  - *Drawing*: one instanced draw in the main pass, 18 vertices a car: two headlights, two tail lights, the light on the road. Each is a stroke at least a pixel wide with
+    the light it would have, put on the ground of the terrain's clipmap (`tsGround`), dimmed behind hills (the farthest of 3x3 scene depths) and, on the desktop,
+    clouds; on a phone it comes before the clouds are laid over the picture. Not in photo mode's sensor image, mirrors or probes, and not under Potato (no streets there).
+  - *Cost* (RTX 3070 Ti, 1600x900, High, 2 x 60 frames, GPU ms of the frame with both / with the lamps alone / with neither): the quiet street at 35.171 N 106.516 W
+    15.62 / 15.63 / 15.73, over I-25 / I-40 18.50 / 18.71 / 18.69 and 16.52 / 16.56 / 16.62 from 140 m up, so below what the runs differ by; the list takes the CPU 0.3-0.6 ms (58-257 cars), 0.1-0.25 ms in Chrome
+    as a phone (22-65 cars), where the cars cost 0.15-0.2 ms of 4.6-6.0. The roads of the 16 near tiles take 0.2-0.3 MB, the list 32 KB on a phone.
+  - *Left out*: turning at crossings, traffic lights, stops and collisions. A car at a crossing drives through the others, one on a street that ends in a T
+    fades there, and one on a bridge drives on the ground below it.
+- **Shares**: of the light in sight `kStShareFar` 0.25 lies along the streets from afar and `cityStreetShareNear` close up; the rest stands
+  in the glitter's points and in the sprites, which take their light and their chance from the same map (`stLight`).
+  With "Fine city lights" (below) a town has `kStShareFine` 0.6 along its streets, most of it in points too.
+- **What still uses the old way**: where the streets have not arrived (`stOld`), the probes and mirrors, offline.
+- The sky shader's set has 23 textures with these: below 23 samplers a stage the app has no terrain clipmap at all
+  (`tcSupported`; `boot.js` picks the shaders by the same number). WebGPU has 16 samplers: the streets share the pictures' and
+  the clipmap's (`SHARES_SAMPLER`, `build_shaders.py`).
+- **Cost** (RTX 3070 Ti, 1600x900, on / off interleaved, 3 x 60 frames, GPU ms of the frame): Albuquerque at night from 2.5 km
+  13.32 / 13.12, by day from 250 m 9.28 / 9.35, from orbit at night 14.25 / 14.42, straight down from 9 km 18.99 / 19.19: up to
+  0.25 ms of the sky pass at night, nothing by day.
+- Known limits: OpenStreetMap's missing streets are missing here; traffic lights and neon signs are only in the glitter;
+  the asphalt has one colour and no markings.
+
 ### Procedural terrain detail (2026-09-25) — `shaders/include/terrain_detail.glsl`
 
 Built overnight with the automation harness (docs/HARNESS.md) as its first real client; the
@@ -612,6 +843,7 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   from 1.5 km (RTX 3070 Ti). Farmland and beaches still follow the terrain detail. **Planetarium no longer does
   (2026-10-06):** the pattern is compiled out of SKY_LITE with the rest of the v1.2 ground features (the tier is
   for GPUs where the compiled size is the cost); its cities are the night map + the tiled detail textures again.
+  (Since 2026-12-23 Planetarium draws the full shader and so the cities of Low; this and the next note are SKY_LITE's.)
   **Planetarium's night cities are the night map alone under the city light sprites (2026-11-22, issue_20261121_160405,
   the user: "Planetarium already has city light sprites, we do not need the detail texture as having both on looks
   bad"):** the tiled NIGHT detail texture (`cityNightDetailTex`, binding 15) is not compiled into SKY_LITE (-388 B of
@@ -739,7 +971,7 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   (`CitySpritePC::pixAng/startFootM`), and the ground's hand-off uses it too (`cFoot`); levels whose
   reach is inside 1.5x the nearest range that can qualify are not dispatched. **Not under Potato** (it skips the
   depth pass whose terrain frame they are placed in: they froze, locked to the observer), and with terrain knocked out
-  (Planetarium, bit 1) they sit on the sea-level sphere the ground is drawn as (2026-10-04). **Fog hides
+  (bit 1; Planetarium until 2026-12-23) they sit on the sea-level sphere the ground is drawn as (2026-10-04). **Fog hides
   them** (point cloud occlusion: an LA radiation fog of optical depth ~3 counts as opaque while the
   brighter ground glitter still shows through) — test them with `clouds_v2.fog_amount 0`. Harness
   `state` reports `satellites.visible_count` (the list with them: +36k over LA from 2 km). Cost ~0.
@@ -832,6 +1064,36 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   layout to" `city_layout_footprint_m` 400 (past it `cityLightFar`; the macro and mean ramps scale with it, so the
   pattern's mean still reaches the map's there) — each fading in from ~0.4x its value, and the streets' share of
   the light near / as they fade (`city_street_share_near` 0.7, `_far` 0.15). Defaults reproduce review 12.
+- **Fine city lights (2026-12-29, issue_20261228_210457; `clouds.city_light_detail`, on; `cloud.cityLightDetail`).** From orbit
+  the glitter was dots 3-4 px wide, half white and half yellow, and each octave of a zoom changed them all for others.
+  - **A tree, not lattices** (`cityGlitterFine`): a cell of 8 m x 2^K hands all its light to its four quarters in uneven shares
+    (`cityShares`), they to theirs, and so on up `nA` levels. A point is the sum of the finer level's points and stands where the
+    brightest of them stands (slid over the octave), so a zoom splits it and exchanges nothing. Thin places are more uneven and
+    reach further up: clusters with dark between. Points are 0.42 input footprints sigma, 1.1-2.2 footprints apart, near the mean
+    lamp colour from afar; what the window cuts off is given back (`gN`), which the old levels lose (15-25 %, with the octave).
+  - **Evaluated at the jittered sample**, unlike the old pattern (`taaDn` fades out over 5-10 m a pixel): the points are a
+    footprint wide, so the resolve finds each in every phase. Still view at 17 degrees over Toronto: pixels varying more than 8
+    levels 0.14 % (old 0.84 %, the fine points unjittered 1.30 %).
+  - **How much of a city is lit goes by distance** (`cityLitShare`, `gCityRefK`, `kCityRefPix` = 70 degrees over 1080 lines): by the
+    pixel's footprint, a zoom from 7 to 120 degrees at 400 km made a city 2.7 times brighter (measured). Now Toronto's light stays
+    within +-7 % from 120 to 2 degrees (old +-46 %), two thirds of it between 120 and 42.
+    From orbit the share stops at what it is 1.5 heights away (`gCityRefMax`), or a wide view's rim is 5 times as lit as its middle.
+  - **A wide view's rim** has smaller pixels than `pixAngle` (the mean), and not square ones: at an angle t off the axis cos(t)^2
+    wide outward, cos(t) sideways. `cPixK` (along the view's ground direction) and `cPixX` (across it) take the true ones, never
+    larger than the mean. With one mean for both, the towns at the rim of a 120 degree view were dashes; next to the limb some still are.
+  - Climbing, finer points change more pixels: 1.17 to 1.4 times the old pattern's flicker (3 to 30 km, 60 frames).
+  - **Main roads are lines, the rest points**: of the light along a street `kStPointsFine` 0.75 is in the points where the street is
+    as bright as its neighbourhood, `kStPointsMain` 0.25 at three times that (`stLight` x over y). All flat, a dense town whose
+    streets the pixel cannot part is a flat field; all points, no road can be followed.
+  - Close up (under 5 m a pixel) nothing changes. The dark between the streets skips the points and the window follows the point's
+    size: the sky pass is 0.4 ms cheaper than the old pattern at 17 and at 1.5 degrees, but dearer in wide views, 0.9 ms at 54 and
+    1.2 ms at 120 (400 km over Toronto, RTX 3070 Ti, 1920 x 1009 at 80 %; open).
+- **City lamp colour (2026-12-29, same issue; `clouds.city_lamp_colour`, 0..1, default 0; `cloud.cityLampTint.w`).** 0 = the amber
+  look of `kCityLedShare`; 1 = the lamps 2040 will have: of a style's sodium lamps one in five is left (`kCityOldLamps`), the rest
+  are LEDs. One blend for every city light, `cityLedShare` (city_lamps.glsl) = `photo::cityLampShares` with `LampMix::real`
+  (SkySpectrum.cpp): ground, dots, close lamps, sprites, the dome and lit clouds (`cityGlowTint`), photo mode's skyglow and
+  points. It moves colour, not brightness (`cityLedHold`). sensor_gate.py checks both ends. Potato (`sat_sky_minimal.frag`) stays
+  at 0: its SPIR-V budget is full.
 - **City light through cloud (review 14):** the cloud blur (`cityLightBlurLod`, by the cloud's opacity in front)
   applies to the FINISHED light (`nightBlurK`, before `tNight`), not to the map the pattern reads: the blurred map
   spread a city's light over the desert beside it and the pattern drew street grids there whenever a cloud was in
@@ -841,7 +1103,7 @@ terrain_detail.glsl first; invariants and the reasons behind them:
   **The blur under cloud was REMOVED (2026-10-06):** at mip 8.1 (~1000 km of map per texel) by the cloud's opacity,
   from orbit every city under thin or broken cloud became a grey wash with the cloud's outline (the release
   cinematic's pull-out: "blobby" cities). The lights are attenuated by the cloud composite only; the slider and
-  `clouds.city_light_blur_lod` are gone (slot 62 free; `GpuCloudParams::cityLightBlurLod` unread, written 0). The
+  `clouds.city_light_blur_lod` are gone (slot 62 is "City lamp colour" now, the UBO float `cityLightDetail`). The
   **air's city glow** (sat_sky.frag atmosphere loop, `accumCity`) reads the night map at mip 4 below 800 km of eye
   altitude and blends to a mip following the sample's height (log2(3 h / 4.9 km)) by 3000 km (below that a quarter
   of the light comes from a wider blur: sky-bodies.md "The rendered city glow spreads past the city"): mip 4 drew every
@@ -1144,6 +1406,15 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
 - **Shore** (`shoreSignedDist`, the height function's own waterline): waves shoal to 0.4 over 150 m, breaker
   lines roll in, and the waterline is anti-aliased half from each side (the sea toward wet sand, the beach
   toward a dark water albedo) over a pixel footprint.
+  On streamed ground the distance is looked for along eight bearings at 9, 38 and 150 m; from the sea the crossing is found ON the
+  bearing (five halvings), never from the two heights at its ends: the sea is a metre deep and the land tens of metres high, so
+  half of the sea within reach read 15 m (31-116 m in truth, Nuuk) and the breaker term drew the contours of its own noise, loops
+  and crosses in open water. Found by matching the picture against that term: 21 sigma, chance 12 (issue_20261229_190028).
+- **Breakers** (`seaBreakers`) stand only where the swell runs onto the shore (`gSurfOpen`, from `shoreSignedDist`). The drawn wave field has
+  no direction of its own, so the swell comes from the open side of the water map over ~30 km plus the belt's wind (westerlies, trades). None on
+  a lee shore, none with land on opposite bearings within 150 m, less behind land up to 5 km upwind. Each wave has a number that travels
+  in with it at ~3 m/s (until 2026-12-30 the lines ran out to sea) and whitens in its own pieces of 30-150 m; the sea state sets how far
+  out (30-75 m) and how wide. As a plain function of the distance they were closed rings round every island, a contour map.
 - **The wave trace steps to the FIRST crossing** (5 coarse steps, then 6 secant) — the secant alone converged on
   back faces behind crests. **Below-horizon reflections** (a steep facet mirrors the next wave, not the sky) take
   0.2 x the horizon's light (`reflWaterK`). **The sky-reflection march uses u^2 spacing**: 6 uniform samples over
@@ -1180,6 +1451,13 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   -> 1.05 (the pitch's own share 0.19 -> 0.10); with auto exposure 3.36 -> 4.39 (the exposure ratio 1.26 left in the AgX
   curve, larger on the higher-contrast sea). Still open: lightning in clouds is not reflected; the near sea under an
   overcast with a bright far gap glitters more than before (facets mirroring the gap).
+- **The reflection pass marches one texel in four a frame** (2026-12-22, `cloud_v2_searefl.comp` main): a thread has a 2x2
+  block, marches its texels in turn (weight 0.3, not 0.2 every frame) and carries the other three over from last frame by
+  the exact reprojection. The pass 0.36-0.49 -> 0.17-0.28 ms on the desktop (1600x900), 1.3-1.4 -> 0.45-0.6 in the browser at
+  Low. The same image: captures at the same point of the sky TAA's 8-frame jitter cycle differ by 0.45 levels, their
+  spread over time 0.25 either way (`-DSR_EVERY_TEXEL` = as it was). When comparing two variants by captures over
+  time, space them so both visit all 8 jitter phases: at an interval of 16 frames the TAA's own ripple does not show at
+  all, at 17 it does, and the slower variant looked cleaner for that alone.
 - **The sea reads its cloud reflection where the facets point on average, blurred to their spread** (2026-11-15, cluster c01
   "reflflicker", issue 20261115_014814). Read where each pixel's own facet points (its reflected ray mapped back to the flat
   sea), the near sea's facets read directions tens of texels apart (a 10-deg slope turns a reflection 20 deg), and from 43 m
@@ -1269,6 +1547,8 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   surface and narrowed as the waves were filtered flat — no glitter path (snap 9). **Foam, surf and wet sand are
   diffusers**: the Sun on the facet + the terrain's sky irradiance (`skyAmbientTerrain` x 0.4 x "Terrain sky light")
   + the Moon; they took the MIRRORED sky (reflColor) — whitewater showed a reflected image ("mercury").
+  At night foam and surf are never darker than the water they lie on: the light of a city on the clouds, or of the beams, is in the
+  mirrored sky only, and without it the breakers were black lines.
   **Under an overcast** the reflection's clear-march share (the air in front of reflected clouds, and the sky off
   screen) is x `ovcK` = mix(0.35, 1, the sea point's cloud shadow) where the reflection has cloud or is off screen;
   the on/off-screen fade spans 30% past the edge (8% drew dark wedges in the sea's lower corners under a sunset-lit
@@ -1279,6 +1559,235 @@ the fix — see `docs/HARNESS.md`, *Gotchas* → `time sun`.
   bright sea that shimmered as the waves moved under them. It reads `cloudShadowT` now (so does debug view 50).
   Measured at Big Sur, 20 m, Sun 4 deg: the period-4-px energy was 4.4x its neighbours' (5.0x with the TAA), now
   1.0x. **Anything that reads the cloud shadow must read `cloudShadowT`, never `cloudB.a` / `cloudBCenter.a`.**
+
+### The sea on a phone (2026-12-27) — `phone_sea.glsl`, `sat_sky_phone.frag`, `SatelliteSimPhoneSea.cpp`
+
+- **The desktop's waves read from one picture.** Every octave of `seaHeight` is the same shape (`seaOctave`) at two turns, its own scale
+  and speed. The shape before its last power, its slope and a smooth noise stand in one 512 x 512 RGBA8 picture of 30 cells that repeats
+  (made once on the CPU, 1.4 MB with mips; binding 14 of the sky's set, 8 of `water_points`), so an octave is two texels instead of some
+  forty hashes. The chop is a power taken after the read. Field coordinates, periods (28571 x 21429 m), the integer octave matrix, the slow
+  bend of the ridges (its noise from the picture too) and the clock (`pc.pad`) are the desktop's: same height and slope statistics (sd 1.04 /
+  1.03 m, 0.227 / 0.234), not the same waves. 30 cells is the picture's repeat, 536 m for the longest waves; the bend and the five
+  octaves' different turns and scales hide it.
+- **Displaced near the eye**: `phoneSeaTrace` walks from the crests down to the troughs in steps of 7 m (4 to 20 of them, two octaves), looks
+  once more where the ray came nearest between two steps, and closes in to half a pixel. (Six steps whatever the way, and three
+  times closing in, until 2026-12-28: crests in splinters with hard edges near the horizon, and grain along them, where each pixel's
+  loosely found root lay on another part of the crest.) A crest the ray clears by less than a pixel has its share of the pixel; the eye stands over 0.8 of the highest crest, as the desktop's does. The displacement fades from 300 m to 1 km up, the waves' slopes where a
+  pixel holds a whole long wave (`foot` 9 .. 26 m) or 3 .. 7 km away; from there on it is the noise normal the phone had before.
+- **`foot`, the pixel on the water, is taken between its width and its length** (by the length alone, the desktop's rule, the waves would
+  end 110 m from an eye 2 m up at a phone's 25% size; the width alone left a grain on the crests), and never under 0.2 m. A
+  face seen at a low angle takes the pixel on the face itself, up to 3 m (30 m up: specks 2.6 -> 1.6% of the pixels while the waves run).
+- What stays at 2 m is the picture's own size: where a wave passes, the upscaler has no history and shows the bare input pixels, dotted along a
+  crest. Taking the sea between its samples there (a tent in `sky_taa.comp` TAA_FAST) was tried: edges no smoother, more flicker; not kept.
+- **Its colour**: the desktop's Fresnel (min((1 - c)^3, 0.5)), its water `kSeaBase` and its light in the crests; the mirrored sky is the
+  table's sea row at the distance where a level sea would send the eye to the reflected height, and the sky's mean from 20 degrees up. A face
+  that mirrors the next wave shows that one's water. (The table's own sea row was used for every face until then: pale and grey at noon.) Beyond the drawn waves the same colour
+  stands on faces that lean 0.13 to the eye, or the far sea was a lighter strip under the horizon, plain at dusk; from 3 .. 12 km away and 1 .. 3 km up
+  it is the table's level sea again.
+- **Calm water** (`phoneSeaAmp`: lakes, sheltered sea, the last 150 m before the shore) has lower waves and a narrower Sun path.
+- Potato keeps its sea. The mirrored scene of the satellites' models (PHONE_REFL) has the noise normal alone. No whitecaps.
+- **Where a phone's glints may stand is the drawn coast, not the water map's** (2026-12-27): `scene_depth_phone.comp` (scene_depth.comp -DPHONE_PIECES) marks what the
+  streamed ground says of a texel in its `.g`, inside the class every other reader takes as 2.0 (2.125 water, 1.95 land), and
+  `water_points_phone.comp` reads the mark; the map only where there is none (Potato, past the drawn ground). A browser's water map is half the
+  size, a mean: it said land in the middle of San Francisco Bay (37.78, -122.36: 125.9 of 255, the full map 133) and water on the quay at the
+  Ferry Building (37.7955, -122.3937: 128.3, the full map 127.0), so satellites were mirrored in the paving and not in the bay. In Chrome now: 0 points
+  on the quay, 92 on the bay. (Lifting a texel to 129 where two of its four are water had given the bay back and made the quay worse.)
+  The desktop reads its full map as before.
+- `seaShelter` reads the map at a fixed width (`SHELTER_LOD`: 2.5 on the full map).
+- Cost on a 3070 Ti at a phone's 156k pixels, the sky pass: +0.03 ms at 2 m, +0.04 at 30 m, +0.02 at 1 km (S22 about x 55). The desktop's own waves ported as they
+  are: +0.48 / +0.51 / +0.10.
+- **The glints of `water_points` within 60 .. 200 m read the same waves**: a place shines when the drawn wave leans its way. The eye's place in the
+  field goes over in `aspect` and in `nStars`' upper 20 bits, the clock is the drawn sea's (time run faster than x4: the glints' own).
+
+### Night water (2026-12-21) — `sat_sky.frag` seaNightSky / gSeaBreeze, `water_points.comp`, `SatelliteSimWaterPoints.cpp`
+
+- **The night sky the sea mirrors is display light, added after the tonemap** (`seaNightSky` -> `gSeaNight`): the Milky
+  Way and the natural sky's veil along the facet's mirrored ray, with the terms and constants the sky's own pixels take
+  (dark-sky gate, extinction, rod-vision colour, `mwLook.x`, `exposureScale`), x the sea's Fresnel and the clouds' share.
+  Not dimmed by the air from the sea to the eye, which scatters the same sky's light back in: dimmed, the sea's last degrees
+  were a black band under the horizon from ~200 m up. "Ocean MW refl" (`clouds.ocean_mw_refl_gain`) 0.4 = the sky's own level (x 2.5 in the
+  shader). Until then the band alone was added to the sea's radiance BEFORE the tonemap: AgX's toe crushes a faint colour's
+  blue (the sky's own pixels are guarded by a hue term the sea does not take), so a neutral band lay orange on the water.
+  Knockout (the lake at 45.02 S 168.45 E, 2040-06-08T06:33:41Z): the old water 10.9 / 7.9 / 7.2 levels, with the band's
+  gain at 0 3 / 3 / 7: the band's term carried all the yellow. The new light added before the tonemap 65 / 53 / 45, after it
+  20.6 / 18.7 / 19.2. In the sensor (`SKY_SENSOR`) the same function returns u and is part of the
+  linear render: flag 128 (`kPhotoSceneMirrorSky`), since an exposure keeps the panorama out of its sky (flag 4: the band is
+  the CPU's starlight counts) and the water still has to mirror it.
+- **Lakes are calm at night** (`gSeaBreeze`, 1 = the sea's waves): a water body whose level byte is above the sea's 15 takes
+  0.005 x the waves' amplitude and 0.00015 x the unresolved ripples' slope variance while the Sun is under -6 deg (back to
+  the sea's by +12 deg), more than ~5-18 km offshore or in a storm (sea state 1.3-2.2) the sea's. The open-sea state
+  (slope sd ~0.25: five octaves, 0.12 x amplitude^2 both axes measured on the function, plus Cox-Munk at ~7 m/s) spreads a
+  mirrored point over +-25 deg: nothing is recognisable in it. By day a lake takes 0.15 of the breeze (`kLakeDayBreeze`:
+  a light wind over a short fetch; until 2026-12-22 the open sea's waves, which left no shape in a mirrored mountain). The sea is unchanged.
+- **Without the marched land ("Land mirrored in water" below; Low, or `ocean_land_reflection` 0) the land in the mirrored
+  direction still hides the whole reflected sky from sunset** (0.15 of it is left, the land's own light: 3.7 against the sky's 26.7 e- on the lake's mountain in an exposure),
+  from the scene depth at that direction on screen; off screen it fades to unoccluded over 30% of the frame. By day water
+  still mirrors a sky without land.
+- **Points mirrored in water** (`clouds.ocean_point_reflections`, on): `water_points.comp` runs once a frame over the compact
+  satellite list, the catalogue's stars to V 4.5 and the planets, before the glare pass. A source is mirrored about the LOCAL
+  vertical at the point that reflects it (iterated on the sphere of that water's own level, from the water map: a lake's
+  level, the Earth's curvature) and drawn as N images of itself, the glints of N places on the water. Each stands where a facet of
+  one slope of the water's distribution (`shipSeaState`'s sea at the eye, a lake's by the rule above) mirrors the source, stays there, and
+  lights up while the waves there lean that way (`facetFlash`: two swings an axis, 60% of the variance; the ripples' 40% make it shine a
+  while; its mean over the waves is 1, so the column's light is the old one's within a tenth). The number is a real one: one per ~4 m of the
+  column on the water, at most 2.5 / sin(depression) and 16, never more than the column's pixels hold; the last image is partly lit
+  and the places spread by 1 - 1/N, so a source going down stretches from one image into a column without a step. The first place is the
+  flat mirror's own, and a near image leans with the long waves under it (`waveTilt`, 5% of the slope sd), the same for neighbours: an array
+  keeps its spacing. Until 2026-12-27 the slopes themselves swung: an image crossed the whole column at 0.9-3.1 rad/s, up to 80 px a frame
+  at slope sd 0.12 and 160 at 0.25 (60 fps, 45 px a degree; now 1.4 and 2.7), and N jumped from 1, a still mirror image, to 2.
+  In the app, 30 m over a rough sea, desktop, frames 0.12 s apart: 0.3% of the old images stood within 1.5 px of one in the next frame, 92% now;
+  30 m over the bay on a phone's picture, 0.4 s apart: 2% and 45% (in that time the satellites themselves move).
+  A city's lamps stand and flash the same way on the desktop since 2026-12-30 (issue_20261229_201906: "crazy city lights, bouncing on the
+  farther waves"), each at its own place from the whole distribution (no first image at the flat mirror's point): "City lights hold still in
+  water" (`clouds.ocean_lamps_stand`, slider 659, default 1). 0 = the swing, which a phone keeps: held side by side (2026-12-27) the streaks are longer and
+  softer with it, being the sum of the swinging images, and the images jump.
+  Photo mode's images never moved (an exposure draws the column). The images
+  share the source's light x Fresnel (n = 1.333) x Smith masking x the facet's projected area, so calm water shows a near
+  image and rough water a long, dim, broken column. Each image is a `pointPsf` point: a source whose images fall below the
+  limiting magnitude costs its first test only. An image is drawn only where the frame's own surface along its ray is water
+  (scene depth against the water map); the eye's height is `terrainFrameBuf`'s, the ground the frame stands on (the CPU's DEM
+  is 1.8 km too high at a fjord lake: with it every image fails the water test and nothing is drawn); the source is hidden by the terrain and clouds in front of it, on screen from the
+  scene depth and the cloud targets, off screen from 12 DEM samples along the mirrored ray (0.4-50 km, land rising from the shore at
+  0.6 at most: a DEM texel is ~2.7 km and holds the mountains' mean beside a lake; clouds are then not tested). Drawn into the glare sprites' float sum: a faint image is under one step of the 8-bit frame.
+  With the land marched, the terrain test is each facet's own water texel's skyline instead (`overSkyline`, on screen and off).
+- **Fades**: night only (from sunset to -6 deg); single glints blend away with height (1 / (1 + (h / 800 m)^2): a pixel then
+  holds many facets) and the pass is off from 40 km up (fading from 20 km). On rough water a flare brighter than mag -4 .. -5 is
+  no point at all: "The satellites' glitter" below. On calm water it keeps its images and the per-pixel glint (`OceanGlintBuf`).
+- **Cost** (1920x1009, the lake at night, interleaved, 60 frames x 3-4): the points +0.12 ms (flare bucket +0.05, compute +0.07;
+  the whole frame's spread is 1.5 ms); the mirrored sky's shading 15.25 against 15.21 ms on the untiled sky pass, no difference.
+- Not done: launches and fires as points on the water (the sea's shading has the engine lights and the glow).
+
+### The satellites' glitter (2026-12-30, issue_20261229_201906) — `sea_glitter.comp`, `include/sea_glitter.glsl`, `sat_sky.frag` seaGlitter
+
+"Sea glitter (satellites)" (`clouds.ocean_sea_glitter`, slider 657, default 1; 0 = round images and the beams' smooth lobe as before,
+over 1 = brighter than computed). The flares were 1-16 round points a source, placed by a slope formula that knows nothing of the drawn
+waves, each capped by `pointPsf` at the same ~22 px near and far: discs lying on the sea.
+
+- **A map of the sources, read through each pixel's own waves.** `water_points.comp` lists the flares (its cloud and terrain tests;
+  in the tail of its buffer), `sea_glitter.comp` pass 0 adds the Reflect-Orbital beams and pass 1 sums both lists into an equal-area map of the sky,
+  256 x 256 texels, each source a Gaussian of 0.05 rad (`kGlitBlur`). A sea pixel takes 8 facet slopes round its drawn normal, mirrors
+  the view ray in each and reads the map there: x Fresnel x the facets' projected area x Smith masking (its variance x 1.2). No loop over sources in the sky pass.
+- **The beams' map holds directions, not amounts.** A texel's x is their radiance for a unit of irradiance; how much light there is at a
+  sea point is `bvGroundLight`'s, footprints and cloud shadows included. A beam's weight in the map is its irradiance x what the clouds
+  leave of it over the eye's foot, toward its satellite. A listed flare whose beam covers the eye is that beam and is dropped from the flares.
+- **The facets lie on the Sun sparkles' lattice** (world-fixed, 2 pixel footprints a cell, two levels and two orientations blended,
+  read at the unjittered sea point) and lean round at 0.4-1.4 rad/s, so the light rides the waves and changes 8-14 % of its mean in 50 ms.
+- **`seaLostVar(foot, eps, blend)`: the slope variance the drawn normal lacks**, from the footprint filter as applied ("Sea wave sharpness"
+  included): 0.168 x amplitude^2 in all, less what the kept octaves show. Measured on the height function: lost 0.056 at a 1-m footprint, 0.111 at 4 m, 0.167
+  from 16 m. The Sun's glint gives back 0 / 0.01 / 0.03 there (`0.06 * seaRoughFoot`); "Sun glitter from far waves"
+  (`clouds.ocean_sun_lost_waves`, slider 658, default 0) gives it the same function, which widens and dims the Sun's far path.
+- **Calm water keeps the points.** The weight is `glitRough`: 0 up to 1.5 deg of slope sd, 1 from 4 deg; the images, the lobe and
+  the `OceanGlintBuf` glints take 1 - weight, so the two always add up to one. Night and height as the points' (off from 40 km).
+- **Where the map lies**: the far cloud layer's image (sky set 29), the top-right corner, right of the sea's cloud reflection and over the
+  mirrored land's grid. A frame under 1088 x 456 has 128 x 128, under 576 x 230 none (the points, as before); none while the far layer runs, on phones,
+  in Planetarium, and in photo mode, which draws its own images. The map's texel (0, 0) says whether there are beams and flares: without either a pixel reads that alone.
+- **Against a ray-traced sea** (the wave function itself, 100 pixels x 80 rays, 120 sources): the mean light at 50 / 30 / 12 / 5 / 2.5 deg
+  below the horizon is within -8 .. +6 % at wave sharpness 1 and 0.1. The scripts are in the QA wave's evidence (`offline/ref.py`, `port.py`).
+- Units: 1 full Moon's irradiance (a flare of mag -12.74) lights the sea as `cloud.moonGain` does the land at full phase. The drawn Moon's own glint is a Phong
+  lobe with its own gain, 0.11 / 0.50 / 1.27 of that at 20 / 40 / 60 deg of elevation: not the reference.
+- **Flares go by the beams' display scale once beams and flares light this water with more than one full Moon** (`sea_glitter.comp`, `bvSiteScale` of the sum, 1 at one Moon). A beam's light is drawn
+  through that scale, on the clouds, the ground and here: 139 mirrors of ~31 full Moons each come out near 1/250 of what `moonGain` gives a flare. A mirror whose
+  beam is in no box (beams knocked out, a beam sweeping over the eye on its way to a site) is a flare in this list, and without it lit the whole sea white.
+  With the flares' own sum alone a mirror ramped up in 0.2 s and vanished in the frame its beam was listed (shot 1: the sea's mean 42 -> 44.5 -> 42.8).
+- **Clouds before a flare**: on the frame, the composite's (as the points'); off it, what they leave of the beam nearest to it in direction (its ray map,
+  full weight within 8 deg, none from 15). With no beam near, such a flare is not tested. Without this a mirror behind the camera and behind cloud flashed over the near waves.
+
+**The sea's clouds are lit by the beams too** (`cloud_v2_searefl.comp` srBeam): the march's beam term without its near march, the droplet phase and
+the ice optics. The pass runs after the beam light volume's bake with `clouds_v2.pass_overlap` 0 as well. Without the term a deck the mirrors lit
+as bright as day stood black in the water.
+
+### City lights mirrored in water (2026-12-22) — `city_sprites.comp`, `water_points.comp`, `SatelliteSimPhotoCity.cpp`
+
+No setting of its own: it runs with "Land reflections" and `clouds.ocean_point_reflections`, from sunset, less than 1 km over the water (`cityMirrorWanted` is only a coarse bound, 6.5 km: neither `obsHeightOffset` nor `obsTerrainH` is the height over a lake).
+
+- **Its own list** (`cityMirrorBuf`, 65,536 lights, its count cleared every frame): the sprites' lattice writes each light
+  there as the water sees it, whatever draws it on land. The direct list only takes lights past `citySpriteStartFootM`; the ground's
+  glitter draws nearer ones, and those have to be in the water too, so all seven levels run (`lampMix.z` 2 = a level for
+  the water alone, `lampMix.w` = its own cross-fade). The near mirrored lights are the lattice's, not the glitter's own dots.
+- **Land hides a lamp only if it is nearer than the lamp.** The marched skyline cannot tell: a lamp stands on the land and is
+  always under it. `lampSeenFromWater` takes the mirror point on the line to the lamp (or, where that is land, the last water before it: a lamp a kilometre inland is
+  seen by the water at the shore and nearer, not by its flat mirror point) and walks 14 DEM samples from
+  0.6 of that way, soft from 5 to 25 m + 1.2 % of the way (the DEM's heights go in 35-m steps: New York's shore is a 35-m bank there, and at 10 m it
+  hid every lamp behind it); a lamp the frame shows hidden is hidden in the
+  water as well (`lampVisible`: the direct sprite's depth test). A line that meets no water gives nothing.
+- **A lamp's facet is solved in closed form** (`facetLamp`; photo mode: `mirrorEmit`'s lamp branch). `facet()`'s iteration starts
+  from the eye's line to the light, which a light lower than the eye fails at once, and multiplies its error by (eye height / lamp
+  height) a step: from 60 m or 1 km over New York nothing was drawn, while Lausanne's hillside lamps worked. The slope a turns the
+  flat mirror into a quadratic for the hit's distance; cross slope and curvature follow. Its flux goes by the bent path's length.
+- **Few enough to draw**: a light under effectFlare 1.2 (mag ~0.5) enters the list with a chance that goes with its light and
+  carries the drawn share for the rest, by its own number, so the same ones show every frame. Then up to 24 images a light,
+  no more than leave each a magnitude over the faintest drawn (at least 2), seeded by the light's world cell. No height blend.
+- **At sea the eye stands over the drawn waves** (`water_points.comp`, as `sat_sky.frag`'s seaLift: 0.8 of the highest crest + 1 m), the lamps
+  as far below it as they are: from the shore at 0 m the images were laid out for an eye 2 m over a flat sea. With the standing images only (`ocean_lamps_stand`).
+- **Seen from above, ripples.** In calm water's own slopes (rms ~0.01) a low lamp's light turns to the eye close to the lamp, on
+  the land by it. A lamp's facets have an rms slope of at least 0.5 x the sine of the view's depression, at most 0.1 (a 3 m/s
+  breeze's): little changes near the horizon, and from above the streaks reach out from the shore. A choice for the look: the water's shading keeps its calm.
+- **A lamp inland is mirrored by the steeper slopes only.** `lampSeenFromWater` also returns the shore (the last water before the lamp,
+  a share of the way) and about how much of the waves mirrors the lamp nearer than that; the list's draw goes by the light times that
+  share, and the images are drawn from those slopes alone (the normal's tail, `tailN` / `invTailN`) and weighted by it. Drawn from
+  all slopes, New York from 1 km was a few faint dots: nearly every image fell on the land.
+- **They fade from 300 m over the water to nothing at 1 km** (`kLampFade`; photo mode the same, `kLampFadeLoM / HiM`). At New York and Lausanne the
+  streaks read as such up to 300 m and thin out by 450; from 1 km the images lie scattered over the whole water, few to a lamp, like stars
+  on black, and as smudges in an exposure. The town's lights need more images there than a point each allows: a shaded sheen would have to carry them.
+- **Cost** (1920x1009, night, 3 interleaved pairs of 90 frames, points off -> on): the glare pass +0.21 ms at Lausanne and +0.30 at New York
+  from 60 m, +0.17 at Queenstown; the whole frame within its noise (0.3 ms). Low has no land reflections and none of this.
+- **Sheltered sea is calm at night** (`terrain.glsl seaShelter`, `shelterBreeze`): sea-level water whose mean shore distance over
+  ~30 km is on the land side (New York 0.38-0.42, San Francisco 0.45, Milford 0.44, against 0.56 at Nice and 0.71 at Big Sur;
+  a straight coast 0.5) and that is under 4-14 km offshore keeps 0.08 of the wave amplitude at night, all of it by day or in a storm.
+  With the open sea's waves a harbour's lights were lone faint dots.
+- **A lake's level is the drawn one, `terrainFrame.z`** (`scene_depth.comp` `lakeLevelAtEye`, once a frame: 0 the sea, else the lake at
+  or nearest the eye). The map's level byte comes from the coarse DEM: Geneva 635 m there against 372 m of streamed ground, Tahoe
+  2,647 against 1,897. With the map's level every light round a lake stood under its mirror and none was drawn. `water_points.comp`
+  takes it for water whose level byte is within 2.5 steps of the eye's lake (`waterLevel`), the map's level for any other lake.
+- Water the 5-km map does not have cannot mirror: Victoria Harbour and the Bosphorus are land there.
+
+### Land mirrored in water (2026-12-22) — `water_land.comp`, `sat_sky.frag` waterLandAt, `SatelliteSimWaterLand.cpp`
+
+"Land reflections" (`clouds.ocean_land_reflection`, slider id 631, 0-1, on; 0 on Low). A compute pass over the scene
+depth's half-resolution grid, water texels only, beside the clouds' shading (`recordLand` in `recordCloudsV2`; before the
+march, `lut_far` in the cloud pass timers, with `clouds_v2.pass_overlap` 0 or no staged march).
+
+- **What a texel stores is the skyline, not a picture of the reflection**: `a` = the elevation angle of the land's skyline
+  as that water point sees it in the azimuth the flat water mirrors there (-1 no land, 0 no water), `rgb` = the land's light
+  toward the water at the mirrored ray's hit (at the skyline where the ray passes over it). `sat_sky.frag` compares each full-resolution
+  pixel's own wave facet with the skyline angle. The angle varies slowly over the water while the ray's elevation is exact per
+  pixel, so a silhouette on glass is sharp at full resolution, and the waves' vertical smear is a closed form, not a blur:
+  facets seen at view elevation th mirror elevation e with weight (e + th) x a Gaussian about the drawn facet's, sd
+  sqrt(2 x the slope variance below the drawn waves), integrated below the skyline. The colour is 2 reads across that spread.
+- **With streamed elevation (`TD_STREAM`, every desktop and browser build) the march reads the streamed ground**, one clipmap
+  lookup at any distance (`landH`): the DEM's special cases below (far steps on the DEM alone, the erosion at the two points)
+  are the other build's. Water is where that ground is below 0, or flat where the map has a lake (`tdSurfAt`'s rule); the
+  map's shore, up to `kShoreErrM` 2.5 km from the drawn one, only bounds the leaps over water. The land's slope is the
+  clipmap's and its colour the streamed pictures' (`giGround`), so the image matches the mountain above it. The city lights'
+  own test (`city_sprites.comp` lampSeenFromWater) looks along the same ground.
+- **The march is over the drawn height** (DEM + water map + the clipmap's detail octaves) to 60 km: steps of 0.16 of the way
+  so far, at most 1.2 km (from ~7 km on, where the DEM alone is read, but not within 3 km of a shore), leaps over water by the shore distance, then 6
+  samples refining the skyline and 5 bisecting the hit; the erosion octaves only at those two points. Longer steps (0.28)
+  passed over whole ridges, by other samples in every column: the mirrored far skyline fell into blocks. The raw DEM at a shore
+  does the same: its texels hold the mountains' height out over the lake, a false skyline that won over the ridge behind it and
+  was then thrown out at the drawn height, which left stretches of the far shore without a reflection. Nothing comes from the screen but the water's distance: land off screen or behind a nearer
+  ridge is mirrored. It ends early once no land about (`ciHu.w`, `waterLandTopM`: the DEM's own maximum per 43-km block,
+  `earthElevMaxCpu`, within the eye's horizon + 60 km, + 15 % and 300 m for the octaves) could rise over the skyline so far, and does not start where such land is over 30 deg off the mirrored ray.
+- **Half the texels are shaded** (one of each pair along a row, a checkerboard; the partner where that one has no land), all
+  of them marched: the light varies slowly where the skyline must not. The other half store r = -1, which readers skip. The 32
+  of a group are handed to its first 32 invocations: left where they are, every wave would still run the shading.
+- **The land's light has the sky pass's own terms** (`shadeLand`: material, Sun x relief and cloud shadow, sky, Moon, night sky, city light, the
+  air in between). A change to the terrain's shading there has to be made here too. Not in it: reflector beams' light, snow
+  and wildfire overlays, clouds between the water and the land.
+- **The eye's mirror has none of the night map's light on a town's ground** (its lights stand in the water as points, below; an exposure keeps
+  what its points leave): on land that light stands in points with dark between them, and spread evenly it lay on the water as a tan slab.
+- **Cost** (Lake Wakatipu, 1920x1009, 4 interleaved pairs of 60 frames, by day): +1.5 ms at 60 m (16.02 -> 17.56), +1.7 at 2 m, +1.6 at 1 km
+  (spread 0.1-0.3); at night +1.1 with a spread of 1.4.
+- **Water is the drawn water** (`landH`'s mark), not the map's: the coves' noise moves the shore by up to 700 m, and a test
+  on the raw shore distance left a band without reflection along every such shore. A texel of land just over the water's edge
+  carries the water in front of it, since the sky pass reads four texels round a shoreline pixel.
+- **It replaces everything behind it**: the sky, its clouds, the aurora, the Milky Way, and (their own tests) the mirrored
+  points of the eye view and of photo mode. An exposure carries the skyline to the CPU in bits 12-17 of a water pixel's
+  distance (0-0.8 rad, 63 dithered steps; the distance is then good to 3%), `sceneWater`'s `landE`.
+- **No image of its own**: it sits in the far cloud layer's image under the sea's cloud reflection (`wlTexel`, the same in
+  the four readers' code), so it cannot run with that layer (from ~600 km); it fades out from 25 to 60 km of eye height and,
+  on the water, from 100 to 180 km.
+- **Not in SKY_LITE / the probes**: compiled out.
 
 ### Satellite ocean-glint gain / floor (2026-09-26) — `sat_sky.frag`, `OceanGlintBuf`
 

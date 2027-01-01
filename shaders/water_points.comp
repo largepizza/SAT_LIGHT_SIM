@@ -1,0 +1,496 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : enable
+layout(local_size_x = 64) in;
+// ── water_points.comp — satellites, stars, planets and city lights mirrored in water, the eye's view (2026-12-21) ──
+// docs/subsystems/terrain.md "Points mirrored in water".
+//
+// One dispatch over the sources the frame already lists (the compact satellite list, the star catalogue's bright prefix,
+// the planets). A source bright enough to show is mirrored about the LOCAL water plane at the point that reflects it, and
+// drawn as N small images of itself: the glints of N places on the water, each where a facet of one slope of the water's
+// distribution mirrors it. A place stays where it is and lights up while the wave there leans that way. The images share the source's light x Fresnel x the waves' masking, so calm water shows a near
+// mirror image and rough water a long, broken, dimmer column. Each image is a point of the shared point-source model
+// (point_style.glsl): a source whose facets fall under the limiting magnitude costs its first test only.
+//   Nothing here depends on what else is on screen but the clouds and the terrain in FRONT of the source where the frame
+// shows them; off the frame the terrain comes from the DEM along the mirrored ray.
+// Photo mode has the same model on the CPU (SatelliteSimPhotoMirror.cpp).
+
+#include "common.glsl"
+#ifdef PHONE_PIECES
+#define SHELTER_LOD (log2(float(textureSize(specTex, 0).x)) - 10.5)   // 2.5 on the full map
+#endif
+#include "terrain.glsl"
+#include "atmosphere.glsl"
+#include "cloud_occlusion.glsl"
+#include "depth.glsl"
+#define POINT_STYLE_BINDING 11
+#include "point_style.glsl"
+
+struct SatVisible { vec3 skyDir; float flareIntensity; uint color; float angularSize; float rangeM; float glareFlare; };
+layout(set = 0, binding = 1) readonly buffer SatVisibleBuf { SatVisible satellites[]; };
+layout(set = 0, binding = 5) uniform sampler2D cloudTargetA;
+layout(set = 0, binding = 6) uniform sampler2D cloudTargetB;
+layout(set = 0, binding = 7) uniform sampler2D sceneDepthTex;
+layout(set = 0, binding = 9) readonly buffer SatVisibleIdx { uint satIdx[]; };
+layout(set = 0, binding = 10) readonly buffer SatListBuf {
+    uint listCount;
+    uint dispatchX, dispatchY, dispatchZ;
+    uint drawVertexCount, drawInstanceCount, drawFirstVertex, drawFirstInstance;
+};
+layout(set = 1, binding = 0) readonly buffer StarBuf   { SatVisible stars[]; };
+layout(set = 1, binding = 1) readonly buffer PlanetBuf { SatVisible planets[]; };
+layout(set = 1, binding = 2) uniform sampler2D earthSpecTex;   // the water map
+layout(set = 1, binding = 3) uniform sampler2D earthElevTex;
+struct WaterPoint { vec4 posPsf; vec4 color; };   // ndc xy, PSF sigma (px), peak | colour, the water's distance (m)
+layout(std430, set = 1, binding = 4) buffer WaterPoints {
+    uint vertexCount, instanceCount, firstVertex, firstInstance;   // VkDrawIndirectCommand
+    uint pointCount, pad0, pad1, pad2;
+    WaterPoint pts[];
+} wp;
+layout(std430, set = 1, binding = 5) readonly buffer TerrainFrame { vec4 terrainFrame; };
+layout(std430, set = 1, binding = 7) readonly buffer CityMirrorBuf { uint mirCount; uint mirPad0, mirPad1, mirPad2; SatVisible mirLights[]; };
+#ifdef PHONE_PIECES
+layout(set = 1, binding = 8) uniform sampler2D seaTileTex;
+#include "phone_sea.glsl"
+#endif
+layout(set = 1, binding = 6, rgba16f) uniform readonly image2D landImg;   // the far cloud layer's image (water_land.comp)
+
+#ifndef PHONE_PIECES
+#include "sea_glitter.glsl"
+#endif
+layout(push_constant) uniform PC {
+    mat4  skyView;
+    float fovYRad, aspect;
+    float waveTime;       // s: the waves' clock
+    float landK;          // > 0: water_land.comp ran this frame (landImg holds the skyline each water texel sees)
+    vec4  obsECEFDir;     // w = the sine of the Sun's elevation
+    float s2;             // the sea's slope variance (both axes)
+    float gain;           // the night's and the height's fade, x the switch
+    float extK;           // zenith extinction, mag
+    float s2Lake;         // a lake's (calm on a still night: sat_sky.frag's gSeaBreeze)
+    vec2  screenPx;
+    uint  nStars, nPlanets;
+} pc;
+#ifdef PHONE_PIECES    // (the eye in the waves' field, m, has two places in it: aspect, and nStars' upper 20 bits, 2 cm each)
+#define kAspect (pc.screenPx.x / pc.screenPx.y)
+#define kNStars (pc.nStars & 0xFFFu)
+#else
+#define kAspect pc.aspect
+#define kNStars pc.nStars
+#endif
+
+float fresnelWater(float c) {
+    float g = sqrt(0.776889 + c * c);             // 1.333^2 - 1
+    float a = (g - c) / (g + c), b = (c * (g + c) - 1.0) / (c * (g - c) + 1.0);
+    return 0.5 * a * a * (1.0 + b * b);
+}
+float smithG1(float c, float s2) {
+    float a = c / sqrt(max(s2 * (1.0 - c * c), 1e-12));
+    return a < 1.6 ? (3.535 * a + 2.181 * a * a) / (1.0 + 2.276 * a + 2.577 * a * a) : 1.0;
+}
+uint gRng;
+float rnd() {
+    gRng = gRng * 747796405u + 2891336453u;
+    uint w = ((gRng >> ((gRng >> 28u) + 4u)) ^ gRng) * 277803737u;
+    return (float((w >> 22u) ^ w) + 0.5) / 4294967296.0;
+}
+float tanHalf;
+float lakeG;  // the water map's level byte (0 .. 1) of the water nearest the eye: that lake's drawn level is terrainFrame.z
+// The drawn level (m) of the water the map gives level byte g.
+float waterLevel(float g) {
+    return lakeG > 15.5 / 255.0 && abs(g - lakeG) < 2.5 / 255.0 ? terrainFrame.z : max(g * kElevRange - kElevOffset, 0.0);
+}
+#ifdef PHONE_PIECES
+const bool lampStand = false;
+#else
+bool lampStand = false;         // clouds.ocean_lamps_stand: a city light's images stand and flash (0 = they swing)
+const float kSeaHeight = 2.0;   // == sat_sky.frag
+float glitShare = 0.0;          // the glitter's share of the light on rough water (SatelliteSim::seaGlitterShare)
+#endif
+float eyeH;   // the eye over sea level, m: the ground the frame stands on (the coarse DEM is 1.8 km too high at a fjord lake)
+bool project(vec3 d, out vec2 ndc) {
+    vec3 c = mat3(pc.skyView) * d;
+    ndc = vec2(c.x / (tanHalf * kAspect), -c.y / tanHalf) / max(-c.z, 1e-4);
+    return c.z < -0.001;
+}
+
+// The view ray d whose facet (slopes a along the view, b across it) mirrors a source at l (range R, 0 = infinitely far).
+// The local vertical is the water's own there, from iterating the hit point on the water's sphere (radius Rw, the eye h above).
+bool facet(vec3 l0, float range, float a, float b, float h, float Rw, int its,
+           out vec3 d, out vec3 l, out float cosI, out float cosV, out float tHit) {
+    vec3 up = vec3(0.0, 0.0, 1.0);
+    l = l0;
+    for (int i = 0; i < its; ++i) {
+        vec3  f  = l - up * dot(l, up);
+        float fl = length(f);
+        f = fl > 1e-5 ? f / fl : vec3(1.0, 0.0, 0.0);
+        vec3 n = normalize(up + f * a + cross(up, f) * b);
+        cosI = dot(l, n);
+        if (cosI <= 1e-4) return false;
+        d = l - n * (2.0 * cosI);
+        // The near root of the sphere, written so a 2-m eye height keeps its digits: c = h (2 Rw + h).
+        float mb = -(Rw + h) * d.z, c = h * (2.0 * Rw + h), disc = mb * mb - c;
+        if (mb <= 0.0 || disc <= 0.0) return false;
+        tHit = c / (mb + sqrt(disc));
+        vec3 rel = d * tHit;
+        up = normalize(vec3(rel.xy, Rw + h + rel.z));
+        if (range > 0.0) l = normalize(l0 * range - rel);
+    }
+    cosV = -dot(d, up);
+    return cosV > 1e-4 && dot(l, up) > 0.0;
+}
+
+// The normal distribution's upper tail and its inverse (1.4e-4, 2e-3).
+float tailN(float x) { return 1.0 / (1.0 + exp(clamp(1.5976 * x + 0.07056 * x * x * x, -60.0, 60.0))); }
+float invTailN(float q) {
+    q = clamp(q, 1e-7, 1.0 - 1e-6);
+    float L = log(4.0 * q * (1.0 - q)), t = 4.3307 + 0.5 * L;
+    return sign(0.5 - q) * 1.41421 * sqrt(max(sqrt(t * t - L / 0.147) - t, 0.0));
+}
+
+// The same for a light near by (P, about the eye): its facet in closed form. facet()'s iteration steps away from the answer by
+// (the eye's height / the light's), so it holds only for lights higher than the eye. Over flat water the angle down to the
+// hit less the light's angle up from it is 2 a: a quadratic for the distance x, taken again with both heights over the hit's
+// own tangent plane. share = the image's flux over the light's own at the eye (the path is longer than the straight line).
+bool facetLamp(vec3 P, float a, float b, float h, out vec3 d, out vec3 l, out float cosI, out float cosV, out float tHit, out float share) {
+    float D = length(P.xy), hl = P.z + h + D * D / (2.0 * R_EARTH);
+    if (D < 1.0 || hl < 0.5) return false;
+    vec2  u = P.xy / D;
+    float x = 0.0, he = h, hs = hl;
+    for (int i = 0; i < 3; ++i) {
+        float B = he + hs + 2.0 * a * D;
+        x  = 2.0 * he * D / (B + sqrt(max(B * B - 8.0 * a * he * D, 0.0)));
+        he = h - x * x / (2.0 * R_EARTH);
+        hs = hl - (D - x) * (D - x) / (2.0 * R_EARTH);
+        if (he < 0.2 || hs < 0.2) return false;
+    }
+    float y   = b * (he / x + hs / max(D - x, 1.0)) * x * (D - x) / D;
+    vec3  rel = vec3(u * x + vec2(-u.y, u.x) * y, -h - (x * x + y * y) / (2.0 * R_EARTH));
+    vec3  up  = normalize(vec3(rel.xy, R_EARTH)), q = P - rel;
+    float r2  = length(q);
+    tHit  = length(rel);
+    d     = rel / tHit;
+    l     = q / r2;
+    cosI  = dot(l, normalize(l - d));
+    cosV  = -dot(d, up);
+    share = dot(P, P) / ((tHit + r2) * (tHit + r2));
+    return cosV > 1e-4 && dot(l, up) > 0.0;
+}
+
+// 0 = land hides the source from the water at uv: it lies at elevation el there, under the skyline that water sees.
+// -1 = the frame draws no water there.
+float overSkyline(vec2 uv, float el) {
+    ivec2 hs = textureSize(sceneDepthTex, 0), full = imageSize(landImg);
+    int   qy = (full.y * 3 + 7) / 8, y0 = qy + (qy + 1) / 2, nR = full.y - y0;   // (== water_land.comp wlTexel)
+    ivec2 p  = clamp(ivec2(uv * vec2(hs)), ivec2(0), hs - 1);
+    float E  = imageLoad(landImg, ivec2(p.x + (p.y / nR) * hs.x, y0 + p.y % nR)).a;
+    float w  = 2.0 * tanHalf / float(hs.y);
+    return E > 0.0 ? smoothstep(-w, w, el - E) : E < 0.0 ? 1.0 : -1.0;
+}
+
+// What stands before the source as the water sees it (direction l from the water point rel, about the eye).
+float sourceVisible(vec3 l, float range, vec3 rel, float level, vec3 eX, vec3 eY, vec3 eZ) {
+    vec2 ndc;
+    if (project(l, ndc) && all(lessThan(abs(ndc), vec2(0.995)))) {
+        vec2  uv = ndc * 0.5 + 0.5;
+        float R  = range > 0.0 ? range : 5.0e29;
+        if (textureLod(sceneDepthTex, uv, 0.0).r < R) return pc.landK > 0.0 ? 1.0 : 0.0;   // (overSkyline's, then)
+        return cloudPointVisibilityAt(cloudTargetA, cloudTargetB, uv, R, 1.0);
+    }
+    if (pc.landK > 0.0) return 1.0;
+    float vis = 1.0;
+    float t = 400.0;
+    for (int i = 0; i < 12; ++i, t *= 1.55) {     // 0.4 .. 50 km
+        vec3  p = vec3(0.0, 0.0, R_EARTH + eyeH) + rel + l * t;
+        float h = length(p) - R_EARTH;
+        if (h > kMaxTerrain) break;
+        vec2  uv = posToUV(p.x * eX + p.y * eY + p.z * eZ);
+        float sh = (0.5 - textureLod(earthSpecTex, uv, 0.0).r) * 2.0 * kShoreSdfMaxM;   // m inland
+        if (sh < 0.0) continue;
+        // (a DEM texel is ~2.7 km: beside a lake in a valley it holds the mountains' mean, a wall at the shore. Land rises
+        // from the water at 0.6 at most.)
+        float g = min(textureLod(earthElevTex, uv, 0.0).r * kElevRange - kElevOffset, level + 0.6 * sh);
+        vis = min(vis, smoothstep(-0.004, 0.004, (h - g) / t));
+    }
+    return vis;
+}
+
+// A city light on the frame, seen past what stands before it (its own ground lies about it: 0.9 of the range). What the
+// water sees of it past the land is in the light already (city_sprites.comp lampSeenFromWater).
+float lampVisible(SatVisible s) {
+    vec2 ndc;
+    if (!project(s.skyDir, ndc) || any(greaterThan(abs(ndc), vec2(0.995)))) return 1.0;
+    vec2 uv = ndc * 0.5 + 0.5;
+    if (textureLod(sceneDepthTex, uv, 0.0).r < 0.9 * s.rangeM) return 0.0;
+    return cloudPointVisibilityAt(cloudTargetA, cloudTargetB, uv, s.rangeM, 1.0);
+}
+
+#ifdef PHONE_PIECES
+// A phone's draw of the points can cover no more than so many times its target, whatever the frame holds (web/MOBILE.md, "The points in
+// water"). The pixels are added up in pad0, 16 at a time: past half of the most a point is drawn at its narrowest, past all of it not at
+// all. pad1 = points with a number that is none, pad2 = narrowed or left out. Returns the point's sigma, 0 = not drawn.
+const float kPhoneWaterLayers = 12.0;
+bool none(float x) { return (floatBitsToUint(x) & 0x7F800000u) == 0x7F800000u; }   // (in integers: a compiler may assume there are no NaNs)
+float phoneBound(float w, vec2 psf, vec2 ndc) {
+    if (none(w) || none(psf.x) || none(psf.y) || none(ndc.x) || none(ndc.y)) { atomicAdd(wp.pad1, 1u); return 0.0; }
+    float px = pointStyle.px.x, sigma = clamp(psf.y, 0.0, pointStyle.sigmaMaxPx), size = 2.0 * (3.0 * sigma / px + 1.0);
+    uint  had = atomicAdd(wp.pad0, uint(size * size / 16.0) + 1u);
+    float most = kPhoneWaterLayers * (pc.screenPx.x / px) * (pc.screenPx.y / px) / 16.0;
+    if (float(had) < 0.5 * most) return sigma;
+    atomicAdd(wp.pad2, 1u);
+    return float(had) < most ? min(sigma, pointStyle.sigmaPx) : 0.0;
+}
+#endif
+
+#ifndef PHONE_PIECES
+bool noNumber(float x) { return (floatBitsToUint(x) & 0x7F800000u) == 0x7F800000u; }   // NaN or infinite (in integers: see none() above)
+#endif
+const vec2 kLampFade = vec2(300.0, 1000.0);   // m over the water (== kLampFadeLoM / HiM, SatelliteSimPhotoMirror.cpp; cityMirrorWanted)
+// The slope (east, north) of the long waves under the water point p (m, about the eye's foot): what tilts the whole mirror a
+// near image stands in, the same for all sources beside each other. rms 1. (To be the drawn sea's own field, where one is marched.)
+vec2 waveTilt(vec2 p, float t) {
+    return vec2(0.80, 0.60) * sin(dot(p, vec2(0.718, 0.539)) - 2.97 * t)            // 7, 13 and 23 m, each at the speed
+         + vec2(0.50, 0.87) * sin(dot(p, vec2(0.242, 0.419)) - 2.18 * t + 1.7)      // of its length in deep water
+         + vec2(0.98, 0.17) * sin(dot(p, vec2(0.269, 0.047)) - 1.64 * t + 4.1);
+}
+// How bright the facet at slope z (in the waves' sd) shines while the water leans by m: kLean of the variance is ripples too small to be
+// followed, which let it shine a while; the rest swings. Its mean over the waves is 1.
+const float kLean = 0.4;
+float facetFlash(vec2 z, vec2 m, float k) { return min(exp(0.5 * dot(z, z) - dot(m - z, m - z) / (2.0 * k)) / k, 8.0); }
+// lamp = a city light (city_sprites.comp).
+void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, vec3 eZ) {
+    if (s.flareIntensity <= 0.0) return;
+    float mag = lamp ? satFlareToMag(s.flareIntensity) : isSat ? satFlareToMag(s.flareIntensity) + pointStyle.satGainMag : relFluxToMag(s.flareIntensity);
+    // The brightest a facet can be: the whole source at grazing incidence.
+    if (mag > pointStyle.limitMag - 0.5) return;
+    // The water body there: its level and its waves, from the water map where a sea-level mirror would reflect the source.
+    float h  = max(eyeH, 1.0);
+    int  its = h < 2000.0 ? 2 : 5;
+    vec3 d, l, P = s.skyDir * s.rangeM; float cosI, cosV, tHit, share = 1.0;
+    if (lamp ? !facetLamp(P, 0.0, 0.0, h, d, l, cosI, cosV, tHit, share)
+             : !facet(s.skyDir, s.rangeM, 0.0, 0.0, h, R_EARTH, its, d, l, cosI, cosV, tHit)) return;
+    // (Its direction barely depends on the level, the point does: 60 m over a lake at 310 m the sea-level point lies six times
+    // too far, on the far shore. So the point is the frame's own surface in that direction, on screen.)
+    vec2  ndc;
+    float t0 = tHit;
+    if (project(d, ndc) && all(lessThan(abs(ndc), vec2(1.0)))) {
+        t0 = textureLod(sceneDepthTex, ndc * 0.5 + 0.5, 0.0).r;
+        if (t0 > 0.5 * kNoSurfaceT) t0 = tHit;
+    }
+    vec3  p0 = vec3(0.0, 0.0, R_EARTH + eyeH) + d * t0;
+    float seaAt = max((sqrt(max(0.0012845 + 0.48 * (pc.s2 - 0.003), 0.0)) - 0.03584) / 0.24, 0.2), breeze = 1.0;   // the sea state, back out of s2
+    vec2  w0 = textureLod(earthSpecTex, posToUV(p0.x * eX + p0.y * eY + p0.z * eZ), 0.0).rg;
+    float s2 = pc.s2;
+    if (w0.g > 15.5 / 255.0) {                    // (the sea's level byte is 15)
+        h  = max(eyeH - waterLevel(w0.g), 1.0);
+        s2 = mix(pc.s2Lake, pc.s2, smoothstep(5000.0, 18000.0, (w0.r - 0.5) * 2.0 * kShoreSdfMaxM));
+        if (lamp ? !facetLamp(P, 0.0, 0.0, h, d, l, cosI, cosV, tHit, share)
+                 : !facet(s.skyDir, s.rangeM, 0.0, 0.0, h, R_EARTH + eyeH - h, its, d, l, cosI, cosV, tHit)) return;
+    } else if (pc.obsECEFDir.w < 0.2) {           // sheltered sea: the sky pass's breeze, and the slopes it leaves
+        float dS = (w0.r - 0.5) * 2.0 * kShoreSdfMaxM;
+        float sh = dS < 14000.0 ? seaShelter(earthSpecTex, posToUV(p0.x * eX + p0.y * eY + p0.z * eZ), dS) : 0.0;
+        if (sh > 0.0) {
+            // (the sea state back out of s2 = SatelliteSimWaterPoints.cpp slopeVar(1), and slopeVar at this breeze)
+            float sea = (sqrt(max(0.0012845 + 0.48 * (s2 - 0.003), 0.0)) - 0.03584) / 0.24;
+            float br  = shelterBreeze(sh, pc.obsECEFDir.w, sea), amp = sea * mix(0.005, 1.0, br);
+            breeze = br;
+            s2 = (0.003 + 0.03584 * sea) * mix(0.00015, 1.0, br * br) + 0.12 * amp * amp;
+        }
+    }
+    float Rw = R_EARTH + eyeH - h;
+    float rest = 1.0;       // what is left of the source for these images
+#ifndef PHONE_PIECES
+    // Rough water mirrors a bright flare as glitter, drawn with the waves (sat_sky.frag seaGlitter): listed for the map of
+    // the sources here, at the rough water's share of it, and these images take the rest.
+    if (!lamp && glitShare > 0.0 && glitBright(mag) > 0.0) {
+        float gk = glitBright(mag);
+        float vs = sourceVisible(l, s.rangeM, d * tHit, eyeH - h, eX, eY, eZ);
+        if (vs > 0.0) {
+            uint g = atomicAdd(wp.pad0, 1u);
+            if (g < kGlitList) {
+                uint at = uint(wp.pts.length()) - 2u * kGlitList + g;
+                float moons = pow(10.0, -0.4 * (mag + 12.74)) * gk * vs;
+                wp.pts[at].posPsf = vec4(s.skyDir, noNumber(moons) ? 0.0 : moons);   // (full Moons)
+                vec2 at2;
+                bool seen = project(l, at2) && all(lessThan(abs(at2), vec2(0.995)));   // (sourceVisible read the clouds before it)
+                wp.pts[at].color  = vec4(isSat ? unpackUnorm4x8(s.color).rgb : vec3(1.0), seen ? 0.0 : 1.0);
+            }
+        }
+        rest = 1.0 - gk * glitShare * glitRough(s2);
+        if (rest < 0.002) return;
+    }
+    // At sea a city light's images stand on the water that is drawn: its waves lift the eye (sat_sky.frag seaLift).
+    if (lamp && lampStand && w0.g <= 15.5 / 255.0) {
+        float lift = max(0.0, 1.6 * kSeaHeight * seaAt * 1.269 + 1.0 - h);   // (0.8 of the highest crest, three octaves)
+        h += lift; P.z -= lift;
+        if (lift > 0.0 && !facetLamp(P, 0.0, 0.0, h, d, l, cosI, cosV, tHit, share)) return;
+    }
+#endif
+    float sinD = max(cosV, 0.05);
+    float fpx  = 0.5 * pc.screenPx.y / tanHalf;
+    float sig  = sqrt(0.5 * s2);
+    if (lamp) {   // Seen from above, calm water's own slopes leave a lamp's images beside it, on the shore; a real one's ripples
+        sig = max(sig, min(0.5 * cosV, 0.1));   // (cat's paws, wakes) draw them out toward the eye. 0.1 = a 3 m/s breeze.
+        s2  = 2.0 * sig * sig;
+    }
+    // A lamp inland: only the slopes that put its image on the water before the shore (s.angularSize, lampSeenFromWater) are
+    // drawn, each image at their share of the waves. Drawn from all of them, nearly every image fell on the land.
+    float part = 1.0, tail = 1.0;
+    bool  inland = lamp && s.angularSize < 1.0;
+    if (inland) {
+        float D = length(P.xy), x = max(s.angularSize, 1e-3) * D, hl = P.z + h + D * D / (2.0 * R_EARTH);
+        tail = part = tailN(0.5 * ((h - x * x / (2.0 * R_EARTH)) / x - (hl - (D - x) * (D - x) / (2.0 * R_EARTH)) / (D - x)) / sig);
+    }
+    // Seen from higher the images are too few and too thin to read as streaks: gone by kLampFade.y (terrain.md).
+    if (lamp) part *= 1.0 - smoothstep(kLampFade.x, kLampFade.y, h);
+    if (part <= 0.0) return;
+    // As many images as facets show: one per ~4 m of the column on the water (2 sigma each way), at most 2.5 /
+    // sin(depression), and never more than its pixels hold (a calm mirror: one).
+    // A number between two: the last one is partly lit, so that a source going down stretches without a step.
+    float n    = clamp(min(min(2.5 / sinD, sig * tHit / sinD), 2.0 * sig * fpx / 1.5), 1.0, lamp ? 24.0 : 16.0);
+    int   N    = int(ceil(n));
+#ifndef PHONE_PIECES
+    N = clamp(N, 1, lamp ? 24 : 16);             // (again after the conversion: n may be no number)
+#endif
+    // A light of the city: no more than leave each image a magnitude over the faintest drawn.
+    if (lamp) N = clamp(int(pow(10.0, 0.4 * (pointStyle.limitMag - 1.0 - mag)) * fresnelWater(cosI) * share * part * pc.gain), 2, max(N, 2));
+    if (lamp) n = float(N);
+    float mBest = mag + 2.5 * log2(n / max(fresnelWater(cosI) * 2.0 * part * rest, 1e-6)) * 0.30103;
+    if (mBest > pointStyle.limitMag) return;                          // (x 2: the area term's reach)
+    // Off the frame by more than the column's reach.
+    float reach = 4.0 * sig / tanHalf + 0.05;
+    if (!project(d, ndc) || abs(ndc.x) > 1.0 + reach || abs(ndc.y) > 1.0 + reach) return;
+
+    // From higher up a pixel holds ever more facets: single glints blend away (the broad sheen is the sea's own shading).
+    // (Not a city's: its lights stand for many, and its ground's light in the water is no point's.)
+    float blend = lamp ? 1.0 : 1.0 / (1.0 + (h / 800.0) * (h / 800.0));
+    float src = -1.0;
+    vec3  col = unpackUnorm4x8(s.color).rgb;
+    gRng = seed * 0x9E3779B9u + 0x7F4A7C15u;
+    // Seen steeply from near, one wave holds the whole image: it leans with the wave, a little. With more facets in the column they spread
+    // over the waves' slopes, and each has its place.
+    vec2  lean = vec2(0.0);
+#ifdef PHONE_PIECES
+    // Near, the waves that are drawn there (sat_sky_phone.frag): a place shines when they lean its way.
+    float offM = (w0.r - 0.5) * 2.0 * kShoreSdfMaxM, amp = phoneSeaAmp(seaAt, w0.g > 15.5 / 255.0, offM, breeze, pc.obsECEFDir.w);
+    float seen = min(amp * amp * 0.0515 / (sig * sig), 0.8), chop = phoneSeaChop(seaAt);   // (0.0515: the field's own slope variance on an axis)
+    vec2  seaFrom = vec2(pc.aspect, float(pc.nStars >> 12) * 0.0204360), toward = normalize(s.skyDir.xy + vec2(1e-6, 0.0));
+#endif
+    float spread = 1.0 - 1.0 / n, z0a = 0.0, z0b = 0.0;
+    if (lamp && lampStand) { spread = 1.0; z0a = rnd(); z0b = rnd(); }   // each image has its place and flashes there, as the satellites'
+    if (!lamp) {
+        vec2 f = normalize(s.skyDir.xy + vec2(1e-6, 0.0)), w = waveTilt(d.xy * tHit, pc.waveTime);
+        lean = vec2(dot(w, f), dot(w, vec2(-f.y, f.x))) * 0.05 * sig / (n * (1.0 + tHit * tHit / 225.0));
+        z0a = rnd(); z0b = rnd();
+    }
+    for (int k = 0; k < N; ++k) {
+        // Each facet's two slopes: a Rayleigh amplitude swinging sinusoidally is a Gaussian over time and over facets.
+        float ra = sqrt(-2.0 * log(rnd())), rb = sqrt(-2.0 * log(rnd()));
+        float wa = 0.9 + 2.2 * rnd(), wb = 0.9 + 2.2 * rnd(), pa = 6.2831853 * rnd(), pb = 6.2831853 * rnd();
+        float a, b, flash;
+        if (lamp && !lampStand) {   // (today's until 2026-12-30, and a phone's: the image swings over the whole column)
+            a = sig * ra * cos(wa * pc.waveTime + pa);
+            b = sig * rb * cos(wb * pc.waveTime + pb);
+            flash = 1.0 + 0.6 * sin((wa + wb) * pc.waveTime + pa);   // a glint's flash (mean 1)
+        } else {
+            vec2 z = k == 0 && !lamp ? vec2(0.0) : clamp(vec2(invTailN(fract(z0a + 0.618034 * float(k))), invTailN(fract(z0b + 0.754878 * float(k)))), -2.0, 2.0);
+            vec2 m = sqrt(1.0 - kLean) * (cos(vec2(wa, wb) * pc.waveTime + vec2(pa, pb)) + cos(vec2(wb, wa) * 0.61 * pc.waveTime + vec2(ra, rb) * 9.0));
+            a = sig * spread * z.x + lean.x;
+            b = sig * spread * z.y + lean.y;
+            flash = mix(1.0, facetFlash(z, m, kLean), spread) * min(n - float(k), 1.0);
+        }
+        if (inland) a = sig * invTailN(tail * tailN(a / sig));
+        if (lamp ? !facetLamp(P, a, b, h, d, l, cosI, cosV, tHit, share)
+                 : !facet(s.skyDir, s.rangeM, a, b, h, Rw, its, d, l, cosI, cosV, tHit)) continue;
+        if (!project(d, ndc) || any(greaterThan(abs(ndc), vec2(1.0)))) continue;
+        // Water here? The frame's own surface along that ray, against the water map.
+        vec2  uv = ndc * 0.5 + 0.5;
+        float tS = textureLod(sceneDepthTex, uv, 0.0).r;
+        if (tS > 0.5 * kNoSurfaceT) continue;
+        vec3  q  = d * tS;
+        vec3  p  = vec3(q.xy, R_EARTH + eyeH + q.z);
+        vec2  wm = textureLod(earthSpecTex, posToUV(p.x * eX + p.y * eY + p.z * eZ), 0.0).rg;
+        // (p's height over its body's level: a cliff or an island in front of the water is not water. 4e-7 t^2: float's.)
+        float lev = wm.g > 15.5 / 255.0 ? waterLevel(wm.g) : 0.0;
+        bool  sea = wm.r > 0.5;
+#ifdef PHONE_PIECES
+        // The drawn coast, where the depth pass has it from the streamed ground (its .g): the map's texel is up to 10 km wide.
+        ivec2 dsz  = textureSize(sceneDepthTex, 0);
+        float mark = texelFetch(sceneDepthTex, clamp(ivec2(uv * vec2(dsz)), ivec2(0), dsz - 1), 0).g;
+        if (mark < 1.97) continue;
+        sea = sea || mark > 2.06;
+#endif
+        if ((!sea && pc.landK <= 0.0) || abs(length(p) - R_EARTH - lev) > 40.0 + 0.02 * tS) continue;
+        if (src < 0.0) src = lamp ? lampVisible(s) : sourceVisible(l, s.rangeM, d * tHit, eyeH - h, eX, eY, eZ);
+        if (src <= 0.0) return;
+        vec3  hq  = d * tHit;
+        float sky = pc.landK > 0.0 ? overSkyline(uv, lamp ? 2.0 : asin(clamp(dot(l, normalize(vec3(hq.xy, Rw + h + hq.z))), -1.0, 1.0))) : 1.0;   // (a lamp: water or not)
+        if (sky <= 0.0) continue;
+        float nz  = inversesqrt(1.0 + a * a + b * b);
+#ifdef PHONE_PIECES
+        float nearK = lamp ? 0.0 : (1.0 - smoothstep(60.0, 200.0, tHit)) * spread;
+        if (nearK > 0.0) {
+            vec2  sl, edge;
+            float pr = pc.fovYRad / pc.screenPx.y * 2.0, px = pr * tHit / sqrt(max(cosV, 0.02)), foot = max(px / sqrt(sqrt(max(cosV, 0.02))), 0.2);
+            phoneSea(d.xy * phoneSeaTrace(d, max(-d.z, 1e-3), h, seaFrom, pc.waveTime, amp, px, chop, pr, edge) + seaFrom, pc.waveTime, 5, foot, chop, sl);
+            sl *= -amp / sig;
+            float f2 = facetFlash(vec2(a - lean.x, b - lean.y) / (sig * spread), vec2(dot(sl, toward), dot(sl, vec2(-toward.y, toward.x))), 1.0 - seen * mix(1.0, 0.6, smoothstep(0.3, 2.0, foot)));
+            flash = mix(flash, f2 * min(n - float(k), 1.0), nearK);
+        }
+#endif
+        float air = pow(10.0, -0.4 * atmExtinctionMag(vec3(0.0, 0.0, R_EARTH + eyeH), d, tS, pc.extK));
+        float w = src * sky * (lamp ? min(pc.landK, 1.0) * share * part : 1.0) * air * blend * pc.gain * rest * fresnelWater(cosI) * min(cosI / (cosV * nz), 4.0) * smithG1(cosV, s2)
+                * flash / n * cloudPointVisibilityAt(cloudTargetA, cloudTargetB, uv, tS, 1.0);
+#ifndef PHONE_PIECES
+        if (noNumber(w)) continue;      // (a point of no size: the draw's gl_PointSize)
+#endif
+        if (w <= 1e-6) continue;
+        vec2 psf = pointPsf(mag - 2.5 * log2(w) * 0.30103);
+        if (psf.x <= 0.002) continue;
+#ifdef PHONE_PIECES
+        psf.y = phoneBound(w, psf, ndc);
+        if (psf.y <= 0.0) continue;
+#endif
+        uint slot = atomicAdd(wp.pointCount, 1u);
+#ifdef PHONE_PIECES
+        if (slot >= uint(wp.pts.length())) return;
+#else
+        if (slot >= uint(wp.pts.length()) - 2u * kGlitList) return;   // (the tail is the glitter's lists)
+#endif
+        vec3 c = mix(vec3(1.0), col, isSat ? 1.0 : clamp(psf.x * 1.5, 0.0, 1.0));
+        wp.pts[slot].posPsf = vec4(ndc, psf.y / pointStyle.px.x, psf.x); // (its target is in monitor pixels)
+        wp.pts[slot].color  = vec4(c, tS);
+        atomicMax(wp.vertexCount, slot + 1u);
+    }
+}
+
+void main() {
+    tanHalf = tan(pc.fovYRad * 0.5);
+    eyeH = terrainFrame.x + 2.0;
+#ifndef PHONE_PIECES
+    glitShare = uintBitsToFloat(wp.pad1);
+    lampStand = wp.pad2 != 0u;
+#endif
+    vec3 eX, eY, eZ;
+    enuBasis(pc.obsECEFDir.xyz, eX, eY, eZ);
+    lakeG = textureLod(earthSpecTex, posToUV(R_EARTH * eZ), 0.0).g;
+    const uint stride = 256u * 64u;    // the dispatch's 256 groups; a constant for glare_cluster.comp's reason
+#ifdef PHONE_PIECES    // a phone's dispatch of some of the groups: the first of them is nPlanets' upper half (SatelliteSim::phoneRest)
+    uint id = gl_GlobalInvocationID.x + (pc.nPlanets >> 16) * 64u, nPlanets = pc.nPlanets & 0xFFFFu;
+#else
+    uint id = gl_GlobalInvocationID.x;
+#define nPlanets pc.nPlanets
+#endif
+    for (uint k = id; k < drawVertexCount; k += stride) {
+        SatVisible s = satellites[k];
+        // Satellites only: fires (glareFlare < -0.5) and the launches' lights lie near the ground; the city's come below.
+        if (s.glareFlare < -0.5 || s.rangeM < 100000.0) continue;
+#ifdef PHONE_PIECES
+        s.skyDir = normalize(s.skyDir + transpose(mat3(pc.skyView)) * pc.skyView[3].xyz / s.rangeM);   // (SatelliteSim::phoneListView)
+#endif
+        mirror(s, true, false, satIdx[k], eX, eY, eZ);   // (keyed by the satellite: list slots move from frame to frame)
+    }
+    for (uint k = id; k < kNStars; k += stride)   mirror(stars[k], false, false, k + 17u, eX, eY, eZ);
+    for (uint k = id; k < nPlanets; k += stride) mirror(planets[k], false, false, k + 90001u, eX, eY, eZ);
+    uint nCity = min(mirCount, uint(mirLights.length()));   // (0 unless city_sprites.comp ran for the water this frame)
+    for (uint k = id; k < nCity; k += stride)       mirror(mirLights[k], true, true, floatBitsToUint(mirLights[k].glareFlare), eX, eY, eZ);
+}

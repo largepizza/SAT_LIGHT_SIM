@@ -8,6 +8,7 @@
 // Everything is a pure function of sim time: a launch is found from its plane, refresh and batch numbers through
 // hashes and closed forms, never from a history, so time warp, reverse playback and bookmarks see the same sky.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -42,6 +43,7 @@ struct Site
     // DRAWN there (ground pattern, mesh, lights, city exclusion), independent of which vehicles fly. Empty = derived
     // from the vehicles at their onlineFor dates (SatelliteSimLaunches.cpp buildPads).
     std::vector<std::pair<double, int>> padHistory;
+    int range = -1; // the range it belongs to (Catalog::ranges, "range"; -1 = none): its corridors and its airspace
     double onlineForVehicle(const std::string &veh) const
     {
         for (const auto &p : onlineFor)
@@ -118,6 +120,7 @@ struct Vehicle
     };
     std::vector<LandingShip> ships;
     double onlineT = -1e300; // first flight (J2000 s; the deployment era): not used before
+    bool corridors = false;  // flies the ranges' corridors on the day's manifest ("corridors"; Starship), not its sites' next pass
 };
 
 // How a program's satellites ride to orbit (2026-10-20, launches.json "stack"; tools/make_rocket_models.py derives
@@ -126,10 +129,10 @@ struct Stack
 {
     enum Layout : int { None = 0, Pez = 1, Flat = 2, Column = 3 };
     int layout = None;
-    int perTier = 1;            // flat: 1 or 2 side by side; column: around the column
+    int perTier = 1;            // flat, pez: 1 or 2 side by side; column: around the column
     bool sideX = false;         // flat, 2 a tier: side by side along the satellite's X (else its Y)
     double pitchM = 1.0;        // tier to tier along the stage
-    double offsetM = 0.0;       // flat: each centre's offset from the axis; column: the centres' radius
+    double offsetM = 0.0;       // flat, pez: each centre's offset from the axis; column: the centres' radius
     double baseM = 0.3;         // the lowest tier's bottom above the payload adapter
     double columnRadiusM = 0.0; // column: the dispenser's
     glm::dvec3 center{0.0};     // the stowed satellite's centre (body frame): placed at the slot
@@ -177,6 +180,12 @@ struct Program
     std::string name;
     std::vector<Deployment> deploy;  // the deployment era (empty: always there)
     std::vector<std::string> match;  // constellation name substrings
+    std::vector<std::string> exclude; // ... but not a name with one of these (another program's)
+    bool takes(const std::string &constellation) const
+    {
+        const auto has = [&](const std::string &s) { return constellation.find(s) != std::string::npos; };
+        return std::any_of(match.begin(), match.end(), has) && std::none_of(exclude.begin(), exclude.end(), has);
+    }
     std::vector<int> vehicles;       // indices into Catalog::vehicles
     double lifeYears = 5.0;          // design life: each plane is refreshed once per life
     int payload = 40;                // satellites per launch (a multiple of the formation's cluster size)
@@ -184,6 +193,9 @@ struct Program
     double raiseDays[2] = {20.0, 35.0};   // deployment to arrival in the slot
     double deorbitDays[2] = {20.0, 60.0}; // the retiree: arrival of its replacement to re-entry
     double batchGapDays = 2.0;       // launches into one plane, apart
+    // Placed on the day's manifest after every other program's launches, which do not see its own ("manifest_last"): a
+    // program added to a finished schedule moves nothing in it (the opening and two bookmarks are framed on launches).
+    bool manifestLast = false;
     // Crew rotation (2026-10-19, the Missions window): a crewed program flies people to a station (a constellation of
     // one) every life_years (NOT scaled by the design-life setting). No train, no retiree: raise_days is the time from
     // lift-off to docking. Since 2026-10-20 the spacecraft itself flies the rendezvous and docks (below).
@@ -254,8 +266,29 @@ struct StationArm
     double shoulderM = 1.4, boomM = 7.1, wristM = 1.6;
 };
 
+// Range safety (2026-12-21, data/launch_corridors.json baked by tools/make_launch_corridors.py; launches.md "Range safety"):
+// what a flight from (or back to) a range passes over, against the pad's distance from the orbit's plane (km, + = the pad on
+// the plane's left): the expected-casualty proxy (per flight; < 0: not flown) and, for a launch, the steering's extra speed.
+struct Corridor
+{
+    int range = -1;
+    bool land = false, north = false; // a ship coming back / a launch; on the orbit's north-bound pass
+    double inclDeg = 0.0, azDeg = 0.0; // the orbit's inclination; the pad azimuth (a launch's)
+    std::vector<float> ec, dv;
+};
+
 struct Catalog
 {
+    std::vector<std::string> ranges;      // the ranges' names (sites' "range")
+    std::vector<int> airspace;            // each range's airspace: ranges within 250 km of each other share one
+    std::vector<glm::dvec3> rangeEcef;    // the middle of its sites (unit, Earth-fixed)
+    std::vector<Corridor> corridors;
+    double corrOff0Km = 0.0, corrStepKm = 1.0;
+    bool loadCorridors(const std::string &path, std::string &err);
+    // A corridor's numbers at a plane offset (km), interpolated; false outside what is flown.
+    bool corridorAt(const Corridor &c, double offKm, double &ec, double &dv) const;
+    // The corridors of a range for an orbit (the nearest baked inclination, within 1.5 deg), launch or landing, one pass.
+    void corridorsOf(int range, bool land, bool north, double inclDeg, std::vector<const Corridor *> &out) const;
     std::vector<StationArm> arms;
     std::vector<Site> sites;
     std::vector<Vehicle> vehicles;

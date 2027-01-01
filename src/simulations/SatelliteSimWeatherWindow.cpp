@@ -524,9 +524,27 @@ bool SatelliteSim::weatherWatchTornadoOf(const wx::Storm &stIn, int mode, std::s
         sp.headDriftM = (float)(std::clamp((double)cv2CbHeadDriftKm, 0.0, 30.0) * 1000.0);
         stormCatalog->shieldsAt(tw, nearS, sp, sh3);
         const double rTow = std::clamp((double)cv2CbRadiusKm, 1.0, 20.0) * 1000.0;
+        // (Recorded storms: where their cells' rain falls, not the catalog's towers.)
+        std::vector<glm::dvec4> cellRain;
+        if (stormCellsOn())
+        {
+            wx::CellRules cr;
+            stormCellRules(cr);
+            cr.farM = cr.nearM = 1e9;
+            stormCatalog->cellsAt(tw, nearS, cr, tw3);
+            for (const wx::Tower &T3 : tw3)
+                if (const glm::vec4 q = stormCellRain(T3); q.w > 0.0f)
+                    cellRain.push_back(glm::dvec4(stormCellPoint(T3, q.x, q.y) * (0.9 * (double)q.z * (double)T3.across), (double)q.w));
+            tw3.clear();
+        }
         auto wet = [&](const glm::dvec3 &E) {
             const glm::dvec3 P = toMap(E);
             double w = 0.0;
+            for (const glm::dvec4 &q : cellRain)
+            {
+                const double r = glm::length(glm::dvec3(q)), d = std::acos(std::clamp(glm::dot(P, glm::dvec3(q) / r), -1.0, 1.0)) * kRe;
+                w += q.w * std::exp(-(d * d) / (r * r));
+            }
             for (const wx::Tower &T3 : tw3)
             {
                 const double d = std::acos(std::clamp(glm::dot(P, T3.dir), -1.0, 1.0)) * kRe;
@@ -572,7 +590,7 @@ bool SatelliteSim::weatherWatchTornadoOf(const wx::Storm &stIn, int mode, std::s
     const glm::dvec3 oEast = glm::normalize(glm::cross(glm::dvec3(0, 0, 1), oe) + glm::dvec3(1e-12, 0, 0)), oNorth = glm::cross(oe, oEast);
     const glm::dvec3 to3 = te - oe * glm::dot(te, oe);
     const double az = glm::degrees(std::atan2(glm::dot(to3, oEast), glm::dot(to3, oNorth)));
-    camera.fovYDeg = mode == 0 ? 50.0f : std::max(camera.fovYDeg, 60.0f);   // (Watch: the funnel larger in the frame)
+    camera.fovYDeg = mode == 0 ? viewFov(50.0f) : std::max(camera.fovYDeg, viewFov(60.0f));   // (Watch: the funnel larger in the frame)
     aimCameraAzEl((float)az, elInit);
     for (double &bb : cv2WxBakedT) bb = -1e30;   // (the weather cube re-bakes with the storm stamped)
     updatePositions(t);
@@ -759,7 +777,7 @@ bool SatelliteSim::weatherWatchPassage(uint64_t id, std::string &msg)
     if (followActive)
         stopFollow();
     stopTrack();
-    camera.fovYDeg = std::max(camera.fovYDeg, 60.0f);
+    camera.fovYDeg = std::max(camera.fovYDeg, viewFov(60.0f));
     aimCameraAzEl((float)az, 6.0f);
     updatePositions(t);
     skyTaaHistValid = false;
@@ -815,7 +833,7 @@ bool SatelliteSim::weatherGoToStorm(uint64_t id, std::string &msg, double distM,
     const glm::dvec3 oEast = glm::normalize(glm::cross(glm::dvec3(0, 0, 1), oe) + glm::dvec3(1e-12, 0, 0)), oNorth = glm::cross(oe, oEast);
     const glm::dvec3 to3 = te - oe * glm::dot(te, oe);
     const double az = glm::degrees(std::atan2(glm::dot(to3, oEast), glm::dot(to3, oNorth)));
-    camera.fovYDeg = std::max(camera.fovYDeg, 60.0f);
+    camera.fovYDeg = std::max(camera.fovYDeg, viewFov(60.0f));
     aimCameraAzEl((float)az, elDeg);
     wxStormLastTE = te;
     wxStormLastUp = glm::normalize(oe - te * glm::dot(oe, te));
@@ -879,6 +897,27 @@ bool SatelliteSim::weatherWatchStormNow(uint64_t id, std::string &msg)
              wwLon(row.e) >= 0.0 ? "E" : "W", dist / 1000.0);
     msg = sb;
     return true;
+}
+
+// A phone's page of storms: a line for one (its kind and stage, how far and where), and its Watch: the storm as it is, at its height if it
+// still grows, whole in the picture from the height of its middle, upwind of it.
+const char *SatelliteSim::weatherStormLine(const WxStormRow &r) { return wxStr("%s, %s\n%.0f km %s", kindName(r.kind), stageName(r.stage), r.distKm, compass(r.bearingDeg)); }
+bool SatelliteSim::phoneWatchStorm(uint64_t id, std::string &msg)
+{
+    const double now = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    WxStormRow row;
+    if (!weatherStormNow(id, now, row))
+    {
+        msg = tx(Txt::ValThatStormHasGone);
+        return false;
+    }
+    if (row.tMature > now && row.tMature < row.tEnd - 600.0)
+    {
+        simDayJ2000 = (int64_t)std::floor(row.tMature / 86400.0);
+        simSecInDay = row.tMature - (double)simDayJ2000 * 86400.0;
+    }
+    timePaused = false, timeScaleIdx = 0, timeDir = 1.0f;
+    return weatherGoToStorm(id, msg, 95000.0, 6000.0f, 1.0f);
 }
 
 // Watch (harness `weather watch`): the clock to the storm's mature stage (its dominant tower grown, the anvil spread) at 1x, then Go to.
@@ -1364,6 +1403,8 @@ void SatelliteSim::weatherRadarRaster(const WxRadarFrame &f)
 void SatelliteSim::buildWeatherWindow(const UIInput &inp, UIRenderer &ui)
 {
     FPROF_SCOPE("buildWeatherWindow");
+    if (weatherSettingsHidden())
+        wxChrome.open = false; // (the key N, the harness)
     if (!wxChrome.open)
     {
         wxRadarWanted = false;
@@ -1391,10 +1432,10 @@ void SatelliteSim::buildWeatherWindow(const UIInput &inp, UIRenderer &ui)
                                                        .childGap = 8,
                                                        .layoutDirection = CLAY_TOP_TO_BOTTOM}})
                 {
-                    CLAY_TEXT(txc(Txt::NoteWeatherOffTitle),
+                    CLAY_TEXT(txc(liteMode ? Txt::NoteLiteWeatherTitle : Txt::NoteWeatherOffTitle),
                               CLAY_TEXT_CONFIG({.textColor = Pal::textBright, .fontSize = fs(13),
                                                 .wrapMode = CLAY_TEXT_WRAP_WORDS}));
-                    CLAY_TEXT(txc(Txt::NoteWeatherOffBody),
+                    CLAY_TEXT(txc(liteMode ? Txt::LiteCloudsNote : phoneProtoClouds ? Txt::PhCloudsNoWeather : phone::active() ? Txt::PhNoClouds : Txt::NoteWeatherOffBody),
                               CLAY_TEXT_CONFIG({.textColor = Pal::textDim, .fontSize = fs(12),
                                                 .wrapMode = CLAY_TEXT_WRAP_WORDS}));
                 }

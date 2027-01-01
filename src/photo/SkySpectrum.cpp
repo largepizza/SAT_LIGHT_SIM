@@ -320,8 +320,8 @@ void cityLampMixRgb(const LampMix &mix, double rgb[3])
 
 void cityLampShares(const LampMix &mix, double w[4])
 {
-    // The light's LED share is kCityLedShare x the place's (city_lamps.glsl's, the one blend every city light takes).
-    const double led = mix.led * kCityLedShare;
+    // The light's LED share: kCityLedShare x the place's, toward the 2040 lamps with mix.real (city_lamps.glsl cityLedShare's, the one blend every city light takes).
+    const double led = mix.led * kCityLedShare * (1.0 - mix.real) + (1.0 - kCityOldLamps * (1.0 - mix.led)) * mix.real;
     const double wS = 0.85 * (1.0 - mix.cool);
     w[0] = 1.0 - led;
     w[1] = led * wS;

@@ -25,7 +25,9 @@ launches follow per-program cadences (no real manifest).
   degree of node apart (Starmind's per-cluster jitter).
 - **Everything is a pure function of sim time**: no history. A batch's state is built from hashes and closed forms when
   first needed and cached (`LaunchState::batches`); time warp, reverse playback and bookmarks see the same sky.
-- **Pad deconfliction** without recursion: a launch counts the higher-priority (by hash) rivals among the other
+- **Two schedulers.** Starship (`"corridors": true` in launches.json) flies the day's MANIFEST ("Range safety" below).
+  Every other vehicle takes the next pass over a hashed pad, deconflicted as follows.
+- **Pad deconfliction** (all but Starship) without recursion: a launch counts the higher-priority (by hash) rivals among the other
   launches' UNDECONFLICTED candidates (`LaunchState::cands`) for its pad within +-90 min; that rank moves it to its
   vehicle's next pad that reaches the plane, then to later passes. Starmind's sun-synchronous planes all pass over
   Vandenberg at nearly the same two times a day, so Starship also uses SLC-4E and the Cape's polar corridor (azimuth to
@@ -34,7 +36,7 @@ launches follow per-program cadences (no real manifest).
   (2026-10-19; SpaceX's Aug 2026 plan: five complexes of two pads south of Pecan Island, Vermilion Parish, first launch
   ~2029) is ten Starship sites `louisiana_a1` .. `e2`, azimuth 95-200 over the Gulf (east, the 53/30-deg descending
   azimuths, sun-synchronous south); it now takes most Starship launches. Any change to the sites or vehicles reshuffles
-  the schedule: re-check the default launch bookmark (it pins a sim time).
+  the schedule: re-check the default launch bookmark (it pins a sim time). (A new program can avoid it: `manifest_last`.)
 - **The phasing** (`buildBatch`, `memberState`): a member waits in the parking orbit, then its radius ramps linearly to
   the slot's; the phase lag to its slot is the closed-form integral of the mean motion over that ramp
   (`launch::rampPhase`), and the wait is solved so the climb ends exactly on the slot (an unsolvable remainder `eps` is
@@ -190,6 +192,22 @@ launches follow per-program cadences (no real manifest).
     so a fit needs smaller BUSES, which moves their benchmarks (mallama2020b_oneweb, mallama2026_amazon_leo):
     re-calibrate when that is done. (Per-vehicle payloads — Atlas V 27, Ariane 64 ~35, Falcon 9 24 — would need a
     payload per vehicle, which the plane's batch size does not support.)
+  - **Starcloud, 50 a Starship, two to a layer** (2026-12-31; `per_tier` 2 on a `pez` stack: `offset_m` puts the pair
+    side by side across the ship, the plan in make_rocket_models.py checks the PAIR's corner and doubles the capacity).
+    Stowed 6.0 x 2.7 x 0.79 m, a pair 6.0 x 5.46 m: corner 4.056 m of the bay's 4.1, 25 layers x 0.85 m = 21.25 of
+    22.04 m: exactly the 50 its CTO gives. The bodies still leave one at a time. **Release 75 s apart at 1.0 m/s, wings
+    out 1.5 h later**: a 220 m satellite needs room, and 49 x 75 = 3,675 s stays under the ~3,800 s at which a train's
+    loops cross (Reflect Orbital, above). While two members are within 230 m of height (wings could overlap), they stay
+    >= 124 m apart along the track, against 5 m of wing width (calculated for the free flight of the first 8 h). `batch_gap_days` 5.18 = the 5-year life / a ring's 352 batches (an even
+    refresh, 352 launches a year). Deployment 2028-07 (the company: "first launch 2028") .. 2040-12-30 (the grant's
+    100% milestone), `midpoint` 0.75: 8% at the end of 2033, 26% / 76% at the grant's 10% (2035) / 50% (2038) dates.
+    Only the dates are sourced; the ramp between them is a guess. **`"manifest_last": true`** (`Program::manifestLast`):
+    its launches take their two rounds of the day's manifest after everybody else's two, and an odd day's other launches
+    do not see a neighbour day's. Without it Starcloud's 1.2 launches a day moved about half of all Starship launches (a
+    48 h list: 42 of 93 and 42 of 78 unchanged) and the "Twilight Starship Launch" bookmark lost its rocket; with it 171
+    of 171 are unchanged. Give the flag to any program added to the finished schedule. **`"exclude"`** (`Program::takes`): name parts a program's
+    `match` does not take, so "Reflect Orbital growth" can stand at the end of the list (a program's index seeds the
+    stations' visits) and still have the bands "Reflect Orbital" would match first.
   - **Cost**: Starmind's launch rate x5 makes ~5300 live batches (1300 before); launch CPU 1.0 -> 2.1 ms a frame at the
     Starship bookmark (2.4 before `L.livePtr` and the 8-frame full freeing pass); 1.24-1.28 ms after the 2026-10-20 CPU
     pass (see "CPU bucket `launches`"). Guowang's model (realism pass:
@@ -213,7 +231,7 @@ launches follow per-program cadences (no real manifest).
   float Kepler) and reports the jump at each: before (`launch legacy on` rebuilds the old records in the app) 7-290 m
   CPU / 80-300 m GPU mean, after 0.003-0.1 m CPU / ~1.3 m GPU (the float angle's floor, ~3 m at 7e6 m); in the app at
   10x a member's screen motion's second difference fell from 2.4 px max (0.37 mean) to 0.011 px.
-  `SatOrbit::launchSlot` -> `launchOrbitElems` for the CPU mirror. 8-slot chunks per batch and kind.
+  `SatOrbit::launchSlot()` -> `launchOrbitElems` for the CPU mirror. 8-slot chunks per batch and kind.
   **The CPU never draws from the written record (2026-10-26, issue 20261026_205544: "the 3D foreground sats jump at
   regular intervals" at 1 min/s):** a record is a Kepler orbit and the path is not one (the climb's ramp, the ease from
   free flight into the slot's path: up to ~0.05 m/s^2 of "thrust"), and under time warp the 1200-a-frame budget lets
@@ -402,7 +420,9 @@ launches follow per-program cadences (no real manifest).
   future does not block) and rebuilt on demand: parcels 500, the jellyfish drawn. CPU only; the shaders were not involved
   (the report's view on the pre- and post-tornado composites differs by 0.04 levels).
 - **No plumes on Planetarium or Potato (2026-11-22, issue_20261121_160405, the user: "Unless we can really work down the
-  shader, I don't think plumes in planetarium mode are necessary"; `SatelliteSim::launchPlumesDrawn()` = `!lightSkyOn()`).**
+  shader, I don't think plumes in planetarium mode are necessary"; `SatelliteSim::launchPlumesDrawn()` = `!lightSkyOn()
+  && !cloudlessOn()` since 2026-12-23, when Planetarium became Low without the clouds: still none there; built, they were ~4 ms
+  of a frame's CPU).**
   On those tiers `launchFillVisuals` takes the `continue` ahead of the plume block for every launch (Potato did since
   2026-10-29): no parcels are built (no worker job), none are walked (`launch.plumeAt` / `launch.plumeEmit`), and no
   exhaust, ground-cloud, staging-lobe, jellyfish or orbit-vent Gaussian is listed, so no plume brick is made (`bricks_`
@@ -462,7 +482,8 @@ launches follow per-program cadences (no real manifest).
   there still has its blue (B/R of its transmittance):
   why twilight plumes, like noctilucent cloud, are off-white to blue (harness `launch state` -> `plume_high[].sun_col`
   ~(0.73, 1.0, 1.4) above 100 km). They go into the dust list as `col.w = 2`
-  (`kMaxDustClouds` 1024: the Kessler dust takes at most `kDustMax`, the fireball trails up to `kFireTrailMax`, plumes
+  (`kMaxDustClouds` 2048, until 2026-12-21 1024: with sixteen launches in 38 minutes 3,003 pieces asked for 642 places and
+  whole plumes went out as new ones lit; now 1,723 places. The Kessler dust takes at most `kDustMax`, the fireball trails up to `kFireTrailMax`, plumes
   and flames the rest, brightest per pixel first); cloud_march.comp sums their optical depth, averages their light per
   unit of it (single scattering by an ice phase g 0.8, multiple scattering growing with the optical depth), composites
   `1 - exp(-tau)` in front of or behind the clouds by their mean distance, and dims what is behind by
@@ -1437,6 +1458,15 @@ launches follow per-program cadences (no real manifest).
   steps that cannot reach a Starship pad (its end moves over the ground at most |nPark| + the Earth's rate: from a step
   whose nearest pad is farther than acos(0.98), it skips that many steps; same grid, same answer). Load: the first
   frames were 6 x ~130 ms of builds; now one ~20-30 ms.
+  **One walk for all of a site's days (2026-12-22, `rivalBuckets`, `rivalsOfPlane`, `candidatesOf`).** The arrivals a
+  day's launches can have span weeks, so a bucket a day walked nearly the same batches for each neighbouring day, with a
+  shared lock per batch. `buildMissing` hands over every (site, day) it needs, and each plane is walked once for a run of
+  days (runs end at a gap of 20 days), its candidates looked up under one lock: the same entries in the same order (8900
+  buckets compared). With 16 or more batches the returning ships' day lists (`shipsOfDay`, from 6 days before a ship's
+  lift-off day to 2 after) are built side by side first: `planTower` asked for them one after another, one thread working
+  and the rest in its `call_once`. The browser build's job after a jump to 2036 (5972 batches, software adapter, busy
+  machine): 58-68 s -> 7-15 s. On the desktop, one run each: the boot's 4888 batches 1081 -> 579 ms, five later jobs of
+  the same size (2442-6060 batches) 12.2 -> 9.3 s in total.
   **The background build (2026-10-21b, `LaunchState::BuildJob`, `startBuildJob` / `applyBuildJob`).** The ~8-ms-a-frame
   walk budget (hitch pass 2) made a time jump slow to fill: after `time set 2032-08-27` the walk had 8.5k of 9.7k
   batches after 480 frames at ~11 ms CPU a frame, and each bookmark Go took 250-300 frames at 9-12 ms. Now, when a walk
@@ -1807,6 +1837,10 @@ launches follow per-program cadences (no real manifest).
   arrival put it in its slot and k + 1 that replaces it; `LaunchState::satPlane/satPos`, rebuilt with the planes;
   crew stations and Kessler-dead satellites have none). Facts rows (`missionFacts`): coming up, the record's status,
   the climb's progress and arrival, re-entry, a roster satellite's time in its slot, design life used, replacement.
+  - **The panels never plan a launch on the main thread** (2026-12-25): `missionPanelRefresh` (Info window, follow HUD, the phone's
+    Follow section) asks `missionLaunchesReady` first, which hands a satellite's two batches to the Missions window's worker
+    (`LaunchImpl::builtByUpJob`) and keeps the last subject, marked pending, until they are built. Planning them in the frame
+    took 0.5 - 1.2 s on a PC and 1.5 - 2.4 s on a phone: a ship's tower needs nine days of the other ships' towers.
   - **Skipping** (`missionJump`): to `t - lead` (10 s, or 0.45 of the gap to the previous milestone) of the next /
     previous / an indexed milestone, at 1x (pause kept), histories reset like any time jump. `missionAttachAt` keeps
     the selection and Go to on the subject's object at the new time — the rocket (`launchRocketTransient`, the camera
@@ -1826,18 +1860,92 @@ launches follow per-program cadences (no real manifest).
     `fbDrawReentry` and the retiree / upper-stage re-entry loops' 3000-km gates): behind the Earth, out of range, too
     faint or in daylight it is listed with flare 0 (picking skips it), so an expendable stage's selection carries on
     to its fireball (it was dropped: the fireball was never drawn from the pad).
+- **Range safety: launch corridors, the day's manifest, landing corridors** (2026-12-21, branch feat/range-safety; the
+  user: Starship launches "seem to just go wherever", "irregular bursts", "same goes for the catch schedule"). A plane passes
+  over a site twice a day, a sun-synchronous one at the same two local times every day, so "the next pass over a hashed pad"
+  sent the day up in two bursts, some launches seconds apart, over whatever lay under the pass.
+  **Invariant**: what a batch fixes is its arrival and its launch DAY (arrival less a hashed raise). Where in the day, from
+  where, and on which pass its ship comes home, are free, and are chosen for the people underneath and the spacing.
+  Arrivals, members and payloads are untouched, so the Kessler world hash (the first fills' arrivals) and the shipped
+  prebake do not change (`kessler prebake require=1` matches 439c6f9a1f13a280).
+  1. **Corridors** (`data/launch_corridors.json`, baked by `tools/make_launch_corridors.py`, ~35 s): per range (a group of
+     pads sharing their airspace, `"range"` on a site), inclination and pass (north- / south-bound), against the pad's
+     distance from the orbit's plane (`off_km`, + = the pad on the plane's left), an expected-casualty proxy; for a
+     launch also the pad azimuth and the steering's cost in m/s. The baker flies the app's own ascent (the pad's ground track
+     blending into the inertial plane between staging and SECO: that blend IS the dogleg, so a pad off the plane needs no
+     new code in flight) and follows its vacuum impact point; a side step over 450 m/s or 36 m/s^2 is not flown. For a
+     landing it flies the entry AND the descent's curve: a ship keeps its speed and heading where the entry ends, so it
+     swings wide of a pad beside its plane. (A straight descent in the baker put Vandenberg returns over Los Angeles at a
+     cost of ~0.) **Re-bake after moving a site or changing the ascent, the entry or the descent.** An orbit with no
+     baked corridor within 1.5 deg falls back to the next pass over a hashed pad.
+  2. **The manifest** (`manifestOf(day)`, `LaunchState::Manifest`): all of a day's Starship launches placed at once. Each in
+     turn takes the range, corridor and minute that cost least: proxy / 5e-6 + steering / 900 m/s + the range's launches
+     that day per pad x 1.5 + closeness to the others (same airspace: pushed apart up to 45 min, hard under 8 min;
+     anywhere: up to 30 min) + 0.6 of hashed noise a quarter-hour, so no two days are alike. Steep orbits (minutes over a
+     range) choose before the 30-deg shells (hours); a second round moves each launch with all the others known. Then the pad:
+     3 h of turnaround, nothing within 20 min of a lift-off on a pad under 2.5 km away. Even days are worked out alone, odd
+     days see both neighbours: a day depends on two others at most, a pure function of time, cached.
+  3. **Catches** (`planTower`): of every pass over every range in 5 days (it was the first pass in 72 h), the cheapest by
+     proxy / 1e-5 + 0.5 a day waited + closeness to other catches (45 min, hard under 8) and lift-offs (10 min) in that
+     airspace + noise. A return over 1e-4 is never flown. Hard rules: the tower free of launches and ships (as below), and
+     no lift-off from a pad under 2.5 km away from 10 min before the catch to 15 min after. An hour's traffic is looked up only
+     for the passes that can still win.
+  **What it looks like**: sun-synchronous launches still cluster at dawn and dusk (06:00 / 18:00 planes: physics), but as a
+  steady 8-15 min cadence shared by the Gulf, the West Coast and, when both are full, the Cape; the 30-deg shells fill the
+  rest of the day, from the Cape at ~97-102 deg, from the Gulf and Starbase through the Florida Straits. Sun-synchronous
+  ships come home north-bound, up from the Pacific or over Mexico, not down across the US.
+  **Measured** (`launch range` + `tools/range_safety.py report`; Starship, 42 days from 2040-11-25, 41 launches a day):
+
+  | | before | after |
+  |---|---|---|
+  | ascents whose impact point crosses a place over 50 people/km^2 | 74.7 %, 3.5 s each | 23.9 %, 0.9 s |
+  | expected-casualty proxy, ascent (mean / max) | 1.7e-5 / 2.3e-4 | 4.1e-6 / 8.7e-5 |
+  | returns over such places | 81.3 %, 23.3 s each | 71.4 %, 6.4 s |
+  | proxy, return (mean / max / over 1e-4) | 5.8e-5 / 6.2e-4 / 15.8 % | 1.7e-5 / 1.9e-4 / 1.0 % |
+  | most lift-offs in 60 min, all sites / Gulf | 15 / 12 | 10 / 8 |
+  | gap at one airspace under 8 min | 524 | 15 |
+  | gap on one pad (smallest) | seconds | 3.1 h |
+  | most ship catches in 60 min | 16 | 9 |
+  | ship catches in one airspace under 8 min apart | 387 | 30 |
+  | closest catches at one tower | 0.1 min | 35 min |
+  | catches within 5 min of a neighbour's lift-off | 28 | 0 |
+  | ships ditched at sea | 0 | 1 of 1727 |
+
+  Over a year (2040-06 on, 17,302 launches): no pad reused in under 3 h, 1.3 % of the gaps in one airspace under 8 min, at
+  most 14 lift-offs in 60 min. 2036-09 (59 a day): 16 -> 10 in 60 min. In 2028 only the Cape reaches the
+  sun-synchronous planes: nearly all of the 40 in 14 days overfly Florida or Cuba, and one pad is used twice in 11 min. Of 1042 sun-synchronous
+  returns 12 % still come down over the US (28 % before): no other pass free in 5 days.
+  `launch check` over 30,505 batches: arrivals 7.7 m off their slots at most (as before), 29,292 of 29,347 ships caught;
+  `padstats` 0 / 0 / 0. Cost: prewarm 995 -> 962 ms, the background build after a jump 3.1 -> 3.3 s for 5817 batches,
+  0.32 -> 0.55 s for 733; nothing per frame (`cpu_split_ms` window / visuals within noise;
+  `hitch_check.py --scenarios A,C` within its limits, worst frame 60 ms at 1 yr/s).
+  **Not solved**: any southbound Gulf flight crosses Mexico or Central America (thinly peopled Tehuantepec is the best
+  gap); the Cape's sun-synchronous corridor crosses Florida or Cuba whatever the dogleg (6e-5 on the proxy), so it is the
+  overflow; ships that flew the same corridor come back over Starbase at the same time, so some pairs land minutes apart on
+  different towers; ships are not ferried between ranges.
+  **Sourced**: Starbase launch azimuths 40-115 deg (https://public-inspection.federalregister.gov/2026-20963.pdf, which
+  also gives the landing trajectories 155-185 and 240-340 deg); overflights of Florida, the Caymans and Jamaica going
+  out and N Mexico / S Texas coming back (https://www.govinfo.gov/content/pkg/FR-2026-02-19/html/2026-03291.htm); the
+  Western Range's 147-201 deg (https://wslfweb.org/docs/roadmap/irm/internet/spforsup/init/html/westrang.htm); the
+  expected-casualty limit 1e-4 (14 CFR 450.101, https://www.law.cornell.edu/cfr/text/14/450.101); a polar corridor from
+  the Cape over Cuba, flown since 2020; the Louisiana site's polar aim over the Gulf
+  (https://www.opportunitylouisiana.gov/news/spacex-launches-new-era-of-commercial-spaceflight-with-100-billion-louisiana-campus).
+  **Assumed**: the azimuth limits at Louisiana, the platforms and the Cape; 3 h of pad turnaround, 8 min of airspace spacing,
+  the 450 m/s of steering (a 10-satellite load leaves margin); the proxy's constants (1e-3 failures a flight spread evenly
+  over it, a 5000 m^2 casualty area, GeoNames places + 5 people/km^2 elsewhere, no debris model): good for comparing
+  corridors, not a flight-safety analysis.
 - **A returning ship takes a free tower: no launch needs it, no other ship is on it** (2026-12-19, issue_20261219_114215 "Starship taking off over landed
   starship"). `planShipLanding` scored towers by geometry alone. Now a tower is busy from 45 min after a lift-off from it
   (the booster is caught ~7 min up and held `kCaughtHoldS`) to 35 min before the next one, and is passed over: another pad
   in reach, or a later pass. The other launches' lift-offs are their DECONFLICTED ones: pad deconfliction is one function
-  (`deconflict`, used by `buildBatch` and by `padLiftoffsNear`), a pure function of the candidates, so there is no
-  recursion (a ship's landing never moves a launch). `padLiftoffsNear` looks at the pad's own candidates and those pushed
-  there from the `kPadBack` (3) pads before it.
+  (`deconflict`, used by `buildBatch` and by `manifestOf`), a pure function of the candidates, so there is no
+  recursion (a ship's landing never moves a launch). `rangeLiftoffs` gives them: the manifests of the days asked about plus
+  the other vehicles' lift-offs from the same ranges (`Manifest::rest`).
   **Ship against ship**: the ships have an ORDER of choosing (`shipChoosesBefore`), and a tower is also busy within
   `kShipClearS` (35 min) of the catch of a ship that chose before. The order cannot be time: each ship would depend on the
-  one before it, back to the start of the schedule. The launches are cut into 4-day blocks (`kShipBlockS`) by lift-off;
+  one before it, back to the start of the schedule. The launches are cut into 6-day blocks (`kShipBlockS`) by lift-off;
   even blocks choose first, then odd ones, a hash inside a block. A ship is caught less than a block after its lift-off
-  (72 h of waiting + ~3 h; `static_assert`), so two blocks of one parity never meet and a ship depends on its own block and
+  (5 days of waiting + ~3 h; `static_assert`), so two blocks of one parity never meet and a ship depends on its own block and
   its two neighbours at most: still a pure function of time. `shipsOfDay` holds a day's returning ships (`ShipRec`: the
   entry's end against the burn time, from `buildBatch(shipOnly)`, and the passes near any tower), `planTower` works out
   each landing once (`call_once`; a wait only ever goes up the order, so it cannot deadlock). A ship's record ignores the
@@ -1848,10 +1956,11 @@ launches follow per-program cadences (no real manifest).
   5464 ship landings, 5464 caught.
 - **The ship comes home to a tower; boosters are caught (2026-10-19, the user: "do Starships actually land?" — in the
   2036 setting SpaceX flies full reuse).** A returning stage's deorbit burn is TIMED for a catch (`planShipLanding`):
-  the first moment within 72 h of deployment (30-s steps, refined at 2 s) at which its entry ends (`shipEntry` at
+  a pass within 5 days of deployment (the best one since 2026-12-21, "Range safety"; the first one before, in 72 h)
+  at which its entry ends (`shipEntry` at
   te = `kShipEntryS` 480 s, 45 km) 120-450 km short of a Starship pad along its ground track and within 200 km across
   (score |cross| + 0.3 |along - 260 km|); only the phase of the burn moves the end, so it is a closed form per candidate.
-  A pure function of the batch, like everything here. No pad in 72 h: the old burn time and a touchdown on the sea
+  A pure function of the batch, like everything here. No pad in reach: the old burn time and a touchdown on the sea
   250 km past the entry's end (`landPad` -1; none measured in 1100+ batches). After the entry the descent
   (`shipDescentEcef`, Earth-fixed, in the landing pad's gnomonic plane + altitude, a cubic Hermite per axis):
   `tShipDesc` .. `tShipFlip` (T1 = 2 x the distance / the start speed, 150-1000 s: the start tangent stays under 3x the
@@ -2122,7 +2231,9 @@ launches follow per-program cadences (no real manifest).
     The schedule moved anyway: adding sites to Starship's list re-hashes every launch's pad, so the default bookmarks
     "Twilight Starship Launch" (2040-12-08 12:20:34 UTC since the re-date, from Louisiana E-1; it was 2036-11-22 12:10
     UTC, T+290 s, Sun -7.7 deg; the script searches from 11:50)
-    and "Starmind Deployment" were re-shot (tools/harness/scripts/default_bookmarks.satcmd). `launch look` prefers the
+    and "Starmind Deployment" were re-shot (tools/harness/scripts/default_bookmarks.satcmd), and again for the range-safety
+    schedule (2026-12-21): Twilight Starship Launch 2040-12-09 12:12:21 UTC (Louisiana C-2, Sun -9.9 deg), Starmind
+    Deployment 2040-12-08 02:38:48 (from Vandenberg SLC-6). `launch look` prefers the
     launch `launch next` went to (with dozens of pads the nearest stage was often another rocket on its pad).
   - **Missions window**: Ongoing opens with BUILD-OUT (DEPLOYMENT ERA) — per cohort deployed / target, launches a day
     now (first fills from the curve's slope + refreshes), complete date (`deployRows`); Upcoming tags first fills

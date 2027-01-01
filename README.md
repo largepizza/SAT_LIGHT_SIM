@@ -15,26 +15,29 @@ cities, aurora and eclipses, all rendered through Vulkan.
 
 ## Features
 
-- **Megaconstellations** — about 1.4 million satellites in the default roster (Starlink, OneWeb, Amazon
-  Leo, Guowang, Qianfan, SpaceX Starmind orbital data centers, Reflect Orbital mirrors, stations, the GEO
-  belt, debris), all propagated on the GPU, moddable through `constellations.json`.
+- **Megaconstellations** — about 1.5 million satellites in the default roster (Starlink, OneWeb, Amazon
+  Leo, Guowang, Qianfan, SpaceX Starmind and Starcloud orbital data centers, 50,000 Reflect Orbital mirrors,
+  stations, the GEO belt, debris), all propagated on the GPU, moddable through `constellations.json`.
 - **Launches and the deployment era** — rockets from real pads launch the constellations, trains of new
-  satellites climb to their slots, crews and cargo fly to the stations, old satellites re-enter; from 2019 to
-  2036 the sky fills up launch by launch.
-- **The Sun's Fury** — a scripted July 2037 solar superstorm that can set off a Kessler debris cascade,
+  satellites climb to their slots, crews and cargo fly to the stations, old satellites re-enter; from the late
+  2010s to 2040 the sky fills up launch by launch.
+- **The Sun's Fury** — a scripted May 2041 solar superstorm that can set off a Kessler debris cascade,
   with tumbling dead satellites, debris clouds and re-entry fireballs.
 - **Physical satellite brightness** — every type has a geometry model; magnitudes come from per-surface
   reflection, earthshine and atmospheric extinction, validated against published observation campaigns.
   Close up, satellites are drawn as 3D meshes reflecting the sky and Earth.
 - **Weather** — volumetric clouds from fair-weather cumulus to cumulonimbus storms with anvils, storms with a
-  life cycle, named hurricanes, tornadoes, haboobs and wildfires, rain / snow particles, lightning and thunder,
+  life cycle, named hurricanes, tornadoes and wildfires, rain / snow particles, lightning and thunder,
   fog and dust, rainbows and halos, and a Weather window with a precipitation radar.
-- **The Earth** — 3D terrain detail and erosion, lakes and beaches, a sea with weather-driven waves and
-  foam, procedural cities and farmland by day and night, solar parks at the reflector sites.
+- **The Earth** — real terrain, satellite imagery and streets streamed round you (Windows and the browser) over
+  built-in maps, lakes and beaches, a sea with weather-driven waves that mirrors the sky, the land and the city
+  lights, cities by day and night, solar parks at the reflector sites.
 - **The sky** — atmospheric scattering with refraction and mirages, the Milky Way and about 62,000 stars,
-  resolved planets and Jupiter's moons, comets, meteor showers, a 2037 Betelgeuse supernova, airglow, a
+  resolved planets and Jupiter's moons, comets, meteor showers, a 2041 Betelgeuse supernova, airglow, a
   space-weather driven aurora, and the Moon and Sun on real UTC with real eclipses; a Sky events window
   finds what to watch.
+- **In the browser too** — the same app on WebGPU (Chrome and Edge), on a computer and, with touch and tilt controls of
+  its own, on a phone: [web/README.md](web/README.md).
 - **Tools for looking** — selection info and a 3D model view, pass magnitude traces with CSV export, Go to /
   Follow / Track, bookmarks, cinematics, HQ photos, photo mode (a telescope and camera sensor), ambient sound and music.
 
@@ -49,7 +52,8 @@ cities, aurora and eclipses, all rendered through Vulkan.
 | Preset | For | What it does |
 |---|---|---|
 | Potato | very old or integrated GPUs | a separate small sky shader, no volumetric clouds |
-| Planetarium | integrated GPUs (the default on them) | the full sky with cuts, no volumetric clouds |
+| Planetarium | integrated GPUs (the default on them) | Low without the clouds, weather and rocket plumes |
+| Lite (Windows and the browser) | weak GPUs that want weather | Planetarium plus light versions of the clouds, storms, rain, plumes and beams |
 | Low | entry discrete GPUs | every effect on, rendered at 50% and temporally upscaled |
 | Medium | mid-range GPUs (the default on discrete GPUs under 6 GB) | every effect on, rendered at 67% |
 | High / Ultra | fast GPUs (High is the default with 6 GB or more) | full resolution, more samples |
@@ -191,7 +195,7 @@ shaders/
     sat_point.vert/frag          ← satellite point sprites (additive blend)
     sat_sky.vert/frag            ← sky background: atmosphere + terrain + ocean + sun + moon
                                    (+ mesh composite, Phase 4c) — build variants:
-                                   -DSKY_LITE (Planetarium) and -DSKY_ENV (env probes)
+                                   -DSKY_LITE (a photo's cheap sky) and -DSKY_ENV (env probes)
     sat_sky_minimal.frag         ← Potato-tier closed-form sky (own file, ~60 FPS on GCN1)
     sat_mesh.vert/frag           ← satellite mesh surface, depth and scene variants
     sat_mesh_bg.vert/frag        ← model viewer's sky background (SKY_ENV render)

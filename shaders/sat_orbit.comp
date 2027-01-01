@@ -136,6 +136,9 @@ layout(set = 0, binding = 5) readonly buffer SatTypeBuf {
     float   occSkyFactor;     // conservative day/twilight/moon multiplier (matches sat_flare.comp)
     float   occExtinctCoeff;  // atmospheric extinction coeff (for post-extinction occlusion pre-cull)
     uint    occSelectedSatIdx;// selected satellite index (always queued for exact GPU parity)
+    vec4    occViewR;         // the view (ENU): right / tan of its half width; w = the flux from which a satellite counts wherever it is
+    vec4    occViewU;         // up / tan of its half height; w > 0: the view's image in level water counts too (its slack)
+    vec4    occViewF;         // forward; w = 0: no view test. (SAT_NEAR, w > 1.5: a phone's picture, pictureHas)
     vec2    earthLut[EARTH_LUT_L * EARTH_LUT_C];
     vec4    earthShA[EARTH_LUT_L * EARTH_LUT_C];
     vec4    earthShB[EARTH_LUT_L * EARTH_LUT_C];
@@ -162,7 +165,11 @@ layout(set = 0, binding = 10) writeonly buffer SatOccJobBuf {
 layout(set = 0, binding = 1) writeonly buffer SatVisibleBuf {
     SatVisible visible[];
 };
+#ifdef SAT_NEAR   // (a phone's: the satellites to work through stand behind the slots, sat_near.comp)
+layout(set = 0, binding = 6) buffer SatVisibleIdxBuf {
+#else
 layout(set = 0, binding = 6) writeonly buffer SatVisibleIdxBuf {
+#endif
     uint visibleSatIdx[]; // satellite (dispatch) index of each compact slot
 };
 // GpuSatListHeader (80 bytes). Reset every frame by a vkCmdUpdateBuffer to {0, 0,1,1, 0,1,0,0,
@@ -199,11 +206,30 @@ layout(set = 0, binding = 7) buffer SatListBuf {
     uint  nearPad0, nearPad1;
     uint  nearSat[NEAR_EXACT_MAX];
     vec4  nearRel[NEAR_EXACT_MAX];
+#ifdef SAT_NEAR
+    uint  between[4];
+    uint  litCount, litBase;  // (the lit ones once more begin at litBase, where the list's room ends)
+#endif
 };
 
+#ifdef SAT_SLOTS
+// A phone's (web/MOBILE.md, "The orbit pass without shared counters"): nothing here counts what another thread counts too. Every thread
+// writes the place that is its own (enuX.w + its number) and marks in the upper bits of the place's satellite whether it has a shadow
+// job, a beam, stands near the eye; sat_slots.comp makes the counts and lists of that; then this shader once more (padMask0 =
+// SLOT_LISTS), a thread an entry of the two lists, writes the jobs and the beams.
+#include "sat_slots.glsl"
+uint gHas = 0u;                             // SLOT_JOB ...
+uint gBeamAt = SLOT_NONE, gJobAt = SLOT_NONE;   // the entry this thread writes
+#endif
+
 // ── Workgroup-aggregated append / SAT_STATS globals ───────────────────────────
+#ifndef SAT_SLOTS
 shared uint sWgCount;
 shared uint sWgBase;
+#endif
+#ifdef SAT_NEAR
+uint gStandsFor = 0u;   // the members left out for this one (a merged formation's first)
+#endif
 
 #ifdef SAT_STATS
 // ── Satellite light statistics pass (-DSAT_STATS -> sat_orbit_stats.comp.spv) ──
@@ -236,11 +262,13 @@ layout(set = 1, binding = 0) uniform SatStatsParamsUBO {
 // and its PHYSICAL flux (the reflectance model x atmospheric extinction: no eye term, no gain), as the stats pass
 // bins it. The CPU pairs a satellite's records at two boundaries into one streak segment.
 const uint SENSOR_CAP = 65536u;
+const uint SENSOR_MIRROR = 0x80000000u;   // kMirrorBit (SatelliteSimPhoto.h)
 struct SensorParams {
     vec4 axX;   // xyz = the sensor's +x (image right) in ECI
     vec4 axY;   // xyz = the sensor's +y (image up) in ECI
     vec4 axZ;   // xyz = the boresight in ECI
-    vec4 misc;  // x = cos(cull angle), y = the smallest physical flare kept
+    vec4 misc;  // x = cos(cull angle), y = the smallest physical flare kept, z = cos(cull angle of the images in the water),
+                // w = 1: the field holds water (a satellite's mirror image is a record too, SENSOR_MIRROR in satIdx)
 };
 layout(set = 1, binding = 2) uniform SensorParamsUBO {
     SensorParams sensorParams[STATS_SLOTS];
@@ -286,7 +314,13 @@ vec3  gStatsLosECI    = vec3(0.0, 0.0, 1.0);
 
 #define EVAL_DELTA_T_LO  statsParams[pc.padMask0].skyTerms.w
 #define EVAL_SCEN_NOW_S  statsParams[pc.padMask0].meta.x
+#ifdef PHONE_PIECES
+#define EVAL_BUILD_DAYS  intBitsToFloat(statsParams[pc.padMask0].meta.z)    // (of the round's moment, SatelliteSimSatStats.cpp)
 #else
+#define EVAL_BUILD_DAYS  buildDays
+#endif
+#else
+#define EVAL_BUILD_DAYS  buildDays
 #define EVAL_DELTA_T_LO  deltaTLo
 #define EVAL_SCEN_NOW_S  scenNowSec
 #endif
@@ -666,20 +700,25 @@ int findWinner(uint satIdx, vec3 satEciEval, float gmstEval)
 {
     int   best      = -1;
     float bestScore = -1.0;
+    // In the Earth's frame, where the targets stand: the satellite and the Sun are turned once, not every target, and
+    // a target whose horizon the satellite is below (nearly all of them) goes on one dot product.
+    float cg = cos(gmstEval), sg = sin(gmstEval);
+    vec3  sat = vec3(cg * satEciEval.x + sg * satEciEval.y, cg * satEciEval.y - sg * satEciEval.x, satEciEval.z);
+    vec3  sun = vec3(cg * pc.sunDirECI.x + sg * pc.sunDirECI.y, cg * pc.sunDirECI.y - sg * pc.sunDirECI.x, pc.sunDirECI.z);
     for (uint k = 0u; k < pc.targetCount; ++k) {
-        vec4  ecefR  = targetsECEF[k];
-        vec3  tDir   = rotateEcefToEci(ecefR.xyz, gmstEval); // unit
-        float sunDot = dot(tDir, pc.sunDirECI);
+        vec4  tR     = targetsECEF[k];                        // unit direction, radius
+        float up     = dot(tR.xyz, sat) - tR.w;               // the satellite's height over the site's horizon plane
+        if (up <= 0.0) continue;
+        float sunDot = dot(tR.xyz, sun);
         if (sunDot >= -0.01745) continue;                     // require Sun >= 1 deg below horizon
-        vec3  tPos   = ecefR.w * tDir;
-        vec3  toSat  = satEciEval - tPos;
+        vec3  toSat  = sat - tR.w * tR.xyz;
         float slant2 = dot(toSat, toSat);
         float invSl  = inversesqrt(max(slant2, 1.0));
-        float sinElev = dot(tDir, toSat) * invSl;
+        float sinElev = up * invSl;
         if (sinElev < pc.minBeamElevSin) continue;
         // Ground horizontal irradiance yield: cos(incidence) * sin(elev) * T_atm / slant^2
         // (for unit vectors sunDir and toTarget, |sunDir + toTarget| = 2 cos(incidence)).
-        float cosInc = clamp(0.5 * length(pc.sunDirECI - toSat * invSl), 0.0, 1.0);
+        float cosInc = clamp(0.5 * length(sun - toSat * invSl), 0.0, 1.0);
         float sCl    = max(sinElev, 0.05);
         float am     = 1.0 / (sCl + 0.025 * exp(-11.0 * sCl));
         float yield  = cosInc * sinElev * exp(-0.134 * am) / max(slant2 * 1e-12, 0.01);
@@ -781,28 +820,36 @@ float legacyFlux(vec3 surfN0, vec3 surfN1, vec3 satNadir, vec3 satToObs, float l
 // ── Phase 3 geometry-model reflectance (BRDF/EarthLight live in sat_photometry_common.glsl) ──
 float gUnfoldP = 1.0;
 
-float modelIntensity(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, vec3 s, vec3 o)
+// x: lit by the Sun, y: by the Earth. First which lobes face the observer (neither light shows on the others), then those: a
+// thread goes on to its own next one while its neighbours are at theirs. One walk for both lights: 4% of this pass (2026-12-23).
+vec2 modelIntensities(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, vec3 s, bool sunLit, EarthLight e, vec3 o)
 {
-    float I = 0.0;
+    vec2 I = vec2(0.0);
+    bool earthLit = e.E > 0.0;
     uint first = types[ti].firstLobe;
     uint count = types[ti].lobeCount;
-    for (uint li = first; li < first + count; ++li) {
-        SatLobe L = lobes[li];
-        vec3 n = pickFrame(L.group, F0, F1, F2, F3) * L.normalT;
-        I += lobeIntensityAt(n, L, s, o, buildDays, gUnfoldP);
-    }
-    return I;
-}
-
-float modelEarthIntensity(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, EarthLight e, vec3 o)
-{
-    float I = 0.0;
-    uint first = types[ti].firstLobe;
-    uint count = types[ti].lobeCount;
-    for (uint li = first; li < first + count; ++li) {
-        SatLobe L = lobes[li];
-        vec3 n = pickFrame(L.group, F0, F1, F2, F3) * L.normalT;
-        I += lobeEarthIntensityAt(n, L, e, o, buildDays, gUnfoldP);
+    if (!sunLit && !earthLit) return I;
+    vec3    oG[4] = vec3[4](o * F0, o * F1, o * F2, o * F3);   // the observer in each group's frame
+    SpecSrc sunS  = specSrc(s, o), earthS = specSrc(e.dir, o);
+    vec3    ey    = cross(e.ez, e.ex);
+    for (uint base = 0u; base < count; base += 32u) {
+        uint n32 = min(count - base, 32u), face = 0u;
+        for (uint k = 0u; k < n32; ++k) {
+            uint li = first + base + k;
+            if (dot(oG[min(lobes[li].group, 3u)], lobes[li].normalT) > 0.0) face |= 1u << k;
+        }
+#ifdef SAT_NEAR
+        for (uint turn = 0u; turn < 32u && face != 0u; ++turn) {   // (a phone's: sat_occlusion_light.comp, EACH_BIT)
+#else
+        while (face != 0u) {
+#endif
+            uint k = uint(findLSB(face));
+            face &= face - 1u;
+            SatLobe L = lobes[first + base + k];
+            vec3 n = pickFrame(L.group, F0, F1, F2, F3) * L.normalT;
+            if (sunLit)   I.x += lobeIntensityAt(n, L, sunS, o, EVAL_BUILD_DAYS, gUnfoldP);
+            if (earthLit) I.y += lobeEarthIntensityAt(n, L, e, ey, earthS, o, EVAL_BUILD_DAYS, gUnfoldP);
+        }
     }
     return I;
 }
@@ -846,11 +893,9 @@ EarthLight earthshineAt(float rOverD, vec3 satNadir)
 float modelFluxUnoccluded(uint ti, mat3 F0, mat3 F1, mat3 F2, mat3 F3, vec3 satNadir, vec3 satToObs,
                           float litFactor, float range, float rOverD, out float outTotal, out float outScale)
 {
-    float Isun = (litFactor > 0.0)
-        ? modelIntensity(ti, F0, F1, F2, F3, pc.sunDirECI, satToObs) : 0.0;
     EarthLight earth = earthshineAt(rOverD, satNadir);
-    float Iearth = (earth.E > 0.0) ? modelEarthIntensity(ti, F0, F1, F2, F3, earth, satToObs) : 0.0;
-    outTotal = Isun * litFactor + Iearth;
+    vec2 I = modelIntensities(ti, F0, F1, F2, F3, pc.sunDirECI, litFactor > 0.0, earth, satToObs);
+    outTotal = I.x * litFactor + I.y;
     outScale = K_FLUX / (range * range) * brightnessScale;
     return outTotal * outScale;
 }
@@ -881,6 +926,33 @@ float orbitPhase(float u0, float n, float dtHi, float dtLo)
     return mod(u, TWO_PI);
 }
 
+#ifdef SAT_NEAR
+#include "sat_mirror_view.glsl"
+// Between the picture's four sides, or near them (r: ENU, m)? occViewR / U: right and up x the cosine of the half angle, its sine in w;
+// occViewF: forward, 2 + the rad to spare. And 60 km: a model beside the eye, a formation drawn at its first member.
+bool pictureHas(vec3 r, float range)
+{
+    float f = dot(r, occViewF.xyz), room = (occViewF.w - 2.0) * range + 60000.0;
+    if (abs(dot(r, occViewR.xyz)) <= f * occViewR.w + room && abs(dot(r, occViewU.xyz)) <= f * occViewU.w + room) return true;
+    if (occSkyFactor <= 0.0) return false;   // (a phone has no part occlusion: these two say how far mirrored ones reach, and the eye's height)
+    float lr = length(occViewR.xyz), lu = length(occViewU.xyz);
+    return waterMayShow(r, vec3(0.0, 0.0, 1.0), occlusionFluxFloor, occViewR.xyz / lr, occViewU.xyz / lu, occViewF.xyz,
+                        occSkyFactor * (occViewR.w * lu) / (lr * occViewU.w), occSkyFactor, occViewF.w - 2.0, 60000.0);
+}
+#endif
+
+// Is d (ENU) on the screen, or close to it? (15% and ~2 deg round it: the edge of a glare; or its mirror image in water)
+bool occInView(vec3 d)
+{
+    if (occViewF.w <= 0.0) return true;
+    float f = dot(d, occViewF.xyz);
+    if (f > 0.0 && max(abs(dot(d, occViewR.xyz)), abs(dot(d, occViewU.xyz))) < 1.15 * f + 0.04) return true;
+    if (occViewU.w <= 0.0) return false;
+    d.z = -d.z;
+    f   = dot(d, occViewF.xyz) + occViewU.w;
+    return f > 0.0 && max(abs(dot(d, occViewR.xyz)), abs(dot(d, occViewU.xyz))) < 1.15 * f + 0.04;
+}
+
 // Everything per-satellite. Returns false when the satellite is culled (nothing is appended);
 // otherwise fills `rec` with its pre-photometry record. A function rather than main()'s body so
 // main() can reach its workgroup barriers in uniform control flow — the early exits live here.
@@ -895,27 +967,143 @@ vec3 poolTumbleAxis(uint j)
     return vec3(r * cos(ph), r * sin(ph), z);
 }
 
-// A dead formation member's along-track drift in turns (CPU mirror kessler::formationDriftTurns): 0.5 k tau^2 with
-// k = +-j 2^-47 turns/s^2, j 1..3 from the index, mod one turn in exact integer arithmetic (tau whole seconds dead,
-// f the second's fraction).
-float formationDrift(uint sat, uint tau, float f)
-{
-    uint h = hashU(sat * 0x51ED27F1u + 0x3C6EF372u);
-    uint j = 1u + (h % 3u);
-    float sgn = (h & 0x100u) != 0u ? -1.0 : 1.0;
-    uint hi, lo, h2, l2;
-    umulExtended(tau, tau, hi, lo);
-    umulExtended(lo, j, h2, l2);
-    uint top = (hi * j + h2) & 0xFFFFu;
-    float turns = float(top) * (1.0 / 65536.0) + float(l2) * (1.0 / 281474976710656.0);
-    turns += float(j) * (2.0 * float(tau) * f + f * f) * (1.0 / 281474976710656.0);
-    return sgn * fract(turns);
-}
-
 // Launch records (2026-10-18, SatelliteSimLaunches.cpp): the LAUNCH_CAP indices before poolBase, their words before
 // poolWord0 — trains raising and retirees deorbiting, Keplerian records the CPU rewrites as they move (born / death
 // say only whether a record is live: born = death = 0 hides it). Keep in step with SatelliteSim::kLaunchCap.
 const uint LAUNCH_CAP = 131072u;
+
+// ── A roster satellite's orbit over time (2026-12-30, issue_20261229_212049; CPU mirror kessler::applyRosterLaw) ─────
+// Five words a satellite after its born / gone seconds (kessler::RosterLaw, then the turns its cluster is moved ahead for a
+// crossing that is being shown; absent on a phone: rosterLawAt says so). Dead, it has left its slot: along its track by a
+// constant rate and by drag, which lowers it too; alive, its operator may have moved it within its ring.
+// Tens of turns after months, wanted to a metre (~2e-8 turn): sums and products of two floats (Dekker, Knuth).
+vec2 dfAdd(vec2 a, vec2 b)
+{
+    precise float s = a.x + b.x;
+    precise float v = s - a.x;
+    precise float e = (a.x - (s - v)) + (b.x - v) + a.y + b.y;
+    precise float r = s + e;
+    precise float q = e - (r - s);
+    return vec2(r, q);
+}
+vec2 dfMul(vec2 a, vec2 b)
+{
+    precise float p = a.x * b.x;
+    precise float ca = 4097.0 * a.x;
+    precise float ah = ca - (ca - a.x);
+    precise float al = a.x - ah;
+    precise float cb = 4097.0 * b.x;
+    precise float bh = cb - (cb - b.x);
+    precise float bl = b.x - bh;
+    precise float e = ((ah * bh - p) + ah * bl + al * bh) + al * bl + a.x * b.y + a.y * b.x;
+    precise float r = p + e;
+    precise float q = e - (r - p);
+    return vec2(r, q);
+}
+vec2 dfDiv(vec2 a, vec2 b)
+{
+    precise float q0 = a.x / b.x;
+    vec2 r = dfAdd(a, -dfMul(b, vec2(q0, 0.0)));
+    precise float q1 = (r.x + r.y) / b.x;
+    return dfAdd(vec2(q0, 0.0), vec2(q1, 0.0));
+}
+vec2 dfLog(vec2 y) // ln y, y in (0, 1]
+{
+    int k = 0;
+    while (y.x < 0.70710678 && k < 40) { y *= 2.0; ++k; }
+    vec2 z = dfDiv(dfAdd(y, vec2(-1.0, 0.0)), dfAdd(y, vec2(1.0, 0.0)));
+    vec2 z2 = dfMul(z, z);
+    float t = z2.x, tail = z.x * t * t * (0.2 + t * (1.0 / 7.0 + t * (1.0 / 9.0 + t * (1.0 / 11.0 + t / 13.0))));
+    vec2 l = dfAdd(z, dfAdd(dfMul(dfMul(z, z2), vec2(0.33333334, -9.934108e-9)), vec2(tail, 0.0)));
+    return dfAdd(2.0 * l, dfMul(vec2(float(-k), 0.0), vec2(0.6931472, -1.9046542e-9)));
+}
+// kessler::stormDragS (the gain is the scenario's: WorldSettings::stormDensityGain), sec after the scenario's epoch.
+vec2 stormDragS(float sec)
+{
+    const float D = 86400.0, d1 = 0.12, d2 = 0.55, tc = 0.85, m0 = 0.659, a1 = tc + (d2 - d1),
+                a2 = tc * tc + tc * (d2 - d1) + 0.5 * (d2 - d1) * (d2 - d1), gain = 7.0;
+    float d = sec / D, i1, i2;
+    if (d >= d2) {
+        float e = exp(-(d - d2) / tc);
+        i1 = tc * e;
+        i2 = tc * tc * e;
+    } else if (d >= d1) {
+        float L = d2 - d;
+        i1 = tc + L;
+        i2 = tc * tc + tc * L + 0.5 * L * L;
+    } else {
+        float L = d1 - max(d, 0.0);
+        i1 = a1 + m0 * L;
+        i2 = a2 + a1 * L + 0.5 * m0 * L * L;
+        if (d < 0.0) i2 -= d * i1;
+    }
+    return vec2(gain * i1 * D, gain * i2 * D * D);
+}
+// kessler::dragEndX
+const float kDragEnd[41] = float[41](0.835, 0.832, 0.913, 0.862, 0.914, 0.874, 0.912, 0.947, 0.968, 0.936, 0.950, 0.949,
+    0.963, 0.952, 0.963, 0.975, 0.983, 0.935, 0.940, 0.955, 0.969, 0.887, 0.888, 0.908, 0.930, 0.812, 0.801, 0.820, 0.848,
+    0.746, 0.730, 0.741, 0.764, 0.680, 0.658, 0.662, 0.678, 0.698, 0.721, 0.742, 0.765);
+uint rosterLawAt(uint i) // the satellite's first law word (0: none)
+{
+    uint nR = poolBase - LAUNCH_CAP, w0 = (4u * nR + 3u) & ~3u;
+    return poolWord0 - 16u * LAUNCH_CAP >= w0 + 5u * nR ? w0 + 5u * i : 0u;
+}
+// The orbit's elements at the scenario second nowS + fr. Returns what to add to its argument of latitude (rad).
+float rosterLaw(uint i, inout SatOrbit orb, bool dead, int nowS, float fr)
+{
+    uint w = rosterLawAt(i);
+    if (w == 0u) return 0.0;
+    uint man0 = kw[w];
+    float trim = uintBitsToFloat(kw[w + 4u]);
+    int deadS = int(kw[2u * i]);
+    if (man0 != 0xFFFFFFFFu && (orb.constIdx & FORMATION_BIT) != 0u) {
+        float at = dead ? float(deadS) : float(nowS) + fr;   // (a move takes 43200 s: a float second will do)
+        uint s1 = man0 & 0xFFFFu, s2 = man0 >> 16;
+        float p1 = s1 == 0xFFFFu ? 0.0 : smoothstep(0.0, 1.0, (at - float(s1) * 21600.0) / 43200.0);
+        float p2 = s2 == 0xFFFFu ? 0.0 : smoothstep(0.0, 1.0, (at - float(s2) * 21600.0) / 43200.0);
+        uint man1 = kw[w + 1u];
+        float a1 = float(int(man1 << 16) >> 16) * (TWO_PI / 65536.0), a2 = float(int(man1) >> 16) * (TWO_PI / 65536.0);
+        float a = mix(a1 * p1, a2, p2), f = 1.0 + p2, c = f * cos(a), s = f * sin(a);
+        float P = orb.tumbleAxisX, Q = orb.tumbleAxisY;
+        orb.tumbleAxisX = P * c - Q * s;
+        orb.tumbleAxisY = P * s + Q * c;
+    }
+    if (!dead) return TWO_PI * trim;
+    uint ts = uint(nowS - deadS);
+    vec2 tau = dfAdd(vec2(float(ts & 0xFFFFF000u), 0.0), vec2(float(ts & 0xFFFu), fr));
+    vec2 turns = dfMul(vec2(uintBitsToFloat(kw[w + 2u]), 0.0), tau);
+    uint dw = kw[w + 3u];
+    float fall = 0.0;
+    if (dw != 0u) {
+        // m 2^-(46 + e), m' 2^e' (kessler::unpackDrag)
+        float hq = float(dw & 0x7FFu) * uintBitsToFloat((127u - 46u - ((dw >> 11) & 31u)) << 23);
+        float T = float((dw >> 16) & 0x7FFu) * uintBitsToFloat((127u + (dw >> 27)) << 23);
+        vec2 eD = stormDragS(float(deadS)), eN = stormDragS(float(nowS) + fr);
+        float h = orb.R_sat - R_EARTH, y = clamp((h * 1e-3 - 200.0) / 25.0, 0.0, 39.999);
+        int k = int(y);
+        float xe = mix(kDragEnd[k], kDragEnd[k + 1], y - float(k));
+        vec2 x = dfDiv(dfAdd(tau, vec2(eD.x - eN.x, 0.0)), vec2(T, 0.0));
+        if (x.x >= xe) x = vec2(xe, 0.0);
+        vec2 y1 = dfAdd(vec2(1.0, 0.0), -x), l = dfLog(y1);
+        // hq tau^2 + q (tau E1(dead) - E2(dead) + E2(now)) + q T^2 (x + (1 - x) ln(1 - x) - x^2 / 2)
+        vec2 g = dfAdd(dfAdd(x, dfMul(y1, l)), -0.5 * dfMul(x, x));
+        vec2 b = dfAdd(dfMul(tau, dfAdd(0.5 * tau, vec2(eD.x, 0.0))), vec2(eN.y - eD.y, 0.0));
+        b = dfAdd(b, dfMul(dfMul(vec2(T, 0.0), vec2(T, 0.0)), g));
+        turns = dfAdd(turns, dfMul(vec2(2.0 * hq, 0.0), b));
+        float p = pow(x.x / xe, 12.0);
+        fall = (1.0 - p) * 2.0 * hq * T * (TWO_PI * orb.R_sat / (1.5 * orb.meanMot)) * -l.x + p * max(h - 120000.0, 0.0);
+    }
+    float rr = 6378137.0 / orb.R_sat;
+    float node = TWO_PI * turns.x * (7.0 / 3.0) * (-1.5 * 1.08262668e-3 * rr * rr * orb.cosI);
+    orb.raan += node;
+    float cn = cos(node), sn = sin(node), cR = orb.cosRaan;
+    orb.cosRaan = cR * cn - orb.sinRaan * sn;
+    orb.sinRaan = orb.sinRaan * cn + cR * sn;
+    orb.R_sat -= fall;
+    precise float whole = floor(turns.x);
+    precise float part = (turns.x - whole) + turns.y;
+    return TWO_PI * (part + trim);
+}
 
 bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
 {
@@ -1018,8 +1206,8 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
     // ── Orbital phase (epoch-delta trick + a two-float product, see orbitPhase) ─
     // orb.u0 = fmod(original_u0 + meanMot*epochT0, 2π), so phase = u0 + meanMot*deltaT.
     float u    = orbitPhase(orb.u0, orb.meanMot, pc.deltaT, EVAL_DELTA_T_LO);
-    if (deadNow && (orb.constIdx & FORMATION_BIT) != 0u)
-        u += TWO_PI * formationDrift(i, uint(EVAL_SCEN_NOW_S - int(kw[2u * i])), fract(pc.deltaT));
+    // (a dead one has left its slot, a working one's operator may have moved it: orb's plane, height and ring place follow)
+    u += rosterLaw(i, orb, deadNow, EVAL_SCEN_NOW_S, fract(fract(pc.deltaT) + EVAL_DELTA_T_LO));
     float cosU = cos(u);
     float sinU = sin(u);
 
@@ -1099,14 +1287,19 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
     // "never draws from the written record").
     {
         float d2n = dot(relPos, relPos);
-        if (d2n < nearRadiusM * nearRadiusM) {
+        // (entry 0 past the radius: the satellite Track holds, exact at any range)
+        if (d2n < nearRadiusM * nearRadiusM || (nearExactCount > 0u && nearSat[0] == i)) {
+#ifdef SAT_SLOTS
+            gHas |= SLOT_NEAR;
+#else
             uint ns = atomicAdd(nearCandCount, 1u);
             if (ns < NEAR_CAND_MAX) nearCand[ns] = i;
+#endif
             uint ne = min(nearExactCount, NEAR_EXACT_MAX);
             for (uint k = 0u; k < ne; ++k) {
                 if (nearSat[k] == i) {
                     vec3 dv = nearRel[k].xyz - relPos;
-                    if (dot(dv, dv) < 400.0) relPos = nearRel[k].xyz;
+                    if (dot(dv, dv) < (isPool ? 400.0 : 10000.0)) relPos = nearRel[k].xyz;
                     break;
                 }
             }
@@ -1142,6 +1335,24 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
     // (An elevation angle — asin of dotUp/range — used to be computed here purely so sat_flare.comp
     // could re-run the horizon cull on it. That cull now lives only above, so it's gone.)
     float range = sqrt(lenSq);
+#ifdef SAT_NEAR
+    // A phone: what cannot come into the picture ends here, before its light is worked out (SatelliteSim::phoneViewHeader says when
+    // nothing else counts). Not the mirrors that light the ground, nor the selected satellite and the one the camera rides.
+    if (occViewF.w > 1.5 && i != occSelectedSatIdx && !(nearExactCount > 0u && nearSat[0] == i) &&
+        !pictureHas(vec3(dot(relPos, pc.enuX.xyz), dot(relPos, pc.enuY.xyz), dotUp), range) && (orb.constIdx & 0x40000000u) == 0u)
+        return false;
+#ifndef SAT_SLOTS
+    // Nor the other members of a formation that is one point here (mergeF below: at a pixel or less they have no light and the first
+    // has all of it). It counts for them. occExtinctCoeff, which a phone has no use for, < 0 says so (SatelliteSim::phoneViewHeader).
+    if (occExtinctCoeff < 0.0 && (orb.constIdx & (FORMATION_BIT | 0x40000000u)) == FORMATION_BIT && ((orb.constIdx >> 8) & 255u) > 1u) {
+        float a = length(vec2(orb.tumbleAxisX, orb.tumbleAxisY));
+        if (2.0 * a * max(2.0, sqrt(1.0 + orb.tumbleAxisZ * orb.tumbleAxisZ)) <= range * pixelAngle) {
+            if (((orb.constIdx >> 16) & 255u) == 0u) gStandsFor = ((orb.constIdx >> 8) & 255u) - 1u;
+            else if (i != occSelectedSatIdx && !(nearExactCount > 0u && nearSat[0] == i)) return false;
+        }
+    }
+#endif
+#endif
 
     // ── Attitude vectors ──────────────────────────────────────────────────────
     vec3 satNadir = -normalize(satECI);
@@ -1353,6 +1564,9 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                 const float kBeamDomeScale   = 5e-5;
                 float distFade = exp(-targetDist / kBeamDomeRangeM);
                 float domeRaw  = intensity * distFade * kBeamDomeScale;
+#ifdef SAT_SLOTS
+                uvec3 dome = uvec3(0u);     // sector, its share and the next one's (sat_slots.comp adds them up)
+#endif
                 if (domeRaw > 0.0) {
                     // Split linearly across the two adjacent sector centers (-0.5 matches all readers)
                     // so moving around a site never jumps in discrete 22.5-degree steps (issue_20261206_221629).
@@ -1364,8 +1578,12 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                     uint  s1   = (s0 + 1u) & (NUM_BEAM_GLOW_SECTORS - 1u);
                     uint  fp0  = uint(clamp(domeRaw * (1.0 - frac) * 4096.0, 0.0, 4194304.0));
                     uint  fp1  = uint(clamp(domeRaw * frac * 4096.0, 0.0, 4194304.0));
+#ifdef SAT_SLOTS
+                    dome = uvec3(s0, fp0, fp1);
+#else
                     if (fp0 > 0u) atomicAdd(beamGlowDome[s0], fp0);
                     if (fp1 > 0u) atomicAdd(beamGlowDome[s1], fp1);
+#endif
                 }
 
                 // C12 follow-up #34: physically-derived footprint radius, replacing the old flat
@@ -1384,7 +1602,12 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
 
                 // No site keying, no arbitration (C12 follow-up #9) — every satellite that
                 // reaches here claims its own unique slot and writes unconditionally.
+#ifdef SAT_SLOTS
+                gHas |= SLOT_BEAM;
+                uint slot = gBeamAt;
+#else
                 uint slot = atomicAdd(beamCount, 1u);
+#endif
                 if (slot < BEAM_MAX_ACTIVE) {
                     beams[slot].satENU        = satENU;
                     beams[slot].intensity      = intensity;
@@ -1412,9 +1635,15 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                     // gives the CPU cloud-light build a stable integer cluster key, replacing the
                     // seed-dependent targetENU epsilon match. See reflect_beam.glsl's field comment.
                     beams[slot].targetIdx      = uint(bestIdx);
+#ifdef SAT_SLOTS
+                    beams[slot].pad0 = dome.x;
+                    beams[slot].pad1 = dome.y;
+                    beams[slot].pad2 = dome.z;
+#else
                     beams[slot].pad0 = 0u;
                     beams[slot].pad1 = 0u;
                     beams[slot].pad2 = 0u;
+#endif
                 }
             }
         }
@@ -1542,7 +1771,10 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
         float clusterF = max(mergeF, gateF);
         float estFlux = flare * clusterF * occSkyFactor;
         bool queueOcc = isSel || (meshPx > 0.5);
-        if (!queueOcc && estFlux >= occlusionFluxFloor) {
+        // Out of sight a satellite shows only by what it adds to the sky glow and the sea's glints, and only a bright one
+        // does (occViewR.w). By day from orbit nearly every satellite passes the flux floor, wherever it is.
+        bool seen = queueOcc || estFlux >= occViewR.w || occInView(skyDir);
+        if (!queueOcc && seen && estFlux >= occlusionFluxFloor) {
             if (occExtinctCoeff > 0.0) {
                 float extMag = atmExtinctionMag(pc.obsECI, -satToObs, range, occExtinctCoeff);
                 estFlux *= pow(10.0, -0.4 * extMag);
@@ -1550,6 +1782,12 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
             queueOcc = (estFlux >= occlusionFluxFloor);
         }
         if (queueOcc) {
+#ifdef SAT_SLOTS
+            gHas |= SLOT_JOB;
+            uint jobIdx = gJobAt;
+            if (jobIdx < SAT_OCC_MAX_JOBS) {
+                const bool enqueued = true;     // (no type is heavy on a phone)
+#else
             bool isHeavy = (ty.occluderCount & SAT_OCC_HEAVY_BIT) != 0u;
             uint jobIdx = atomicAdd(occJobCount, 1u);
             // Reserve the last slot for the selected satellite so it can never be dropped even under extreme overflow.
@@ -1576,6 +1814,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                         enqueued = true;
                     }
                 }
+#endif
                 if (enqueued) {
                     SatOccJob J;
                     J.q0 = satMat3ToQuat(F0);
@@ -1594,14 +1833,18 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
                     J.estAppMag  = 6.0 - 2.5 * log2(max(estFlux, 1e-30) / 0.008) * 0.30103;
                     J.flags      = (isSel ? SAT_OCC_JOB_SELECTED_BIT : 0u)
                                  | (orb.alignTerminator < -0.5 || gJointsLaw < 1.0 ? SAT_OCC_JOB_REST_JOINTS_BIT : 0u);
-                    J.pad0       = 0u;
+                    J.satIdx     = i;
                     occJobs[jobIdx] = J;
                     outOccJobIdx = jobIdx;
+#ifndef SAT_SLOTS
                 } else {
                     atomicAdd(occOverflowCount, 1u);
                 }
             } else {
                 atomicAdd(occOverflowCount, 1u);
+#else
+                }
+#endif
             }
         }
     }
@@ -1670,7 +1913,13 @@ void main()
 
     uint sIdx = min(pc.padMask0, STATS_SLOTS - 1u);
     float cz = dot(gStatsLosECI, sensorParams[sIdx].axZ.xyz);
-    if (cz < sensorParams[sIdx].misc.x)
+    // Its image in the water: the direction mirrored about the observer's horizon (the CPU refines it on the sphere and
+    // spreads it over the waves, SatelliteSimPhotoMirror.cpp). Only what a spread image can show: V 7 and brighter.
+    vec3  mir  = gStatsLosECI - 2.0 * dot(gStatsLosECI, pc.enuZ.xyz) * pc.enuZ.xyz;
+    float mz   = dot(mir, sensorParams[sIdx].axZ.xyz);
+    bool  mirK = sensorParams[sIdx].misc.w > 0.5 && dot(gStatsLosECI, pc.enuZ.xyz) > 0.0 && mz >= sensorParams[sIdx].misc.z;
+    bool  dirK = cz >= sensorParams[sIdx].misc.x;
+    if (!dirK && !mirK)
         return;
 
     // Atmospheric extinction (the stats pass's, which is sat_flare.comp's).
@@ -1682,6 +1931,16 @@ void main()
     if (physFlare < sensorParams[sIdx].misc.y)
         return;
 
+    if (mirK && physFlare > 0.008 * 0.3981)
+    {
+        uint m = atomicAdd(sensorCount[sIdx], 1u);
+        if (m < SENSOR_CAP)
+            sensorRecs[sIdx * SENSOR_CAP + m] =
+                SensorRec(i | SENSOR_MIRROR, dot(mir, sensorParams[sIdx].axX.xyz) / mz, dot(mir, sensorParams[sIdx].axY.xyz) / mz,
+                          physFlare, gStatsOmegaRadS, rec.rangeM, gStatsConstIdx, rec.skyDir.z);
+    }
+    if (!dirK)
+        return;
     uint n = atomicAdd(sensorCount[sIdx], 1u);
     if (n >= SENSOR_CAP)
         return;
@@ -1693,6 +1952,9 @@ void main()
 void main()
 {
     uint i = gl_GlobalInvocationID.x;
+#ifdef PHONE_PIECES
+    i += uint(pc.enuX.w);       // where this piece of the round begins (SatelliteSim::phonePieces)
+#endif
     if (i >= pc.satCount) return;
 
     SatVisible rec;
@@ -1796,9 +2058,50 @@ void main()
 void main()
 {
     uint i = gl_GlobalInvocationID.x;
+#ifdef SAT_SLOTS
+    if (pc.padMask0 == SLOT_LISTS) {    // the beams' entries, then the jobs'; each list holds the satellites' places so far
+        uint at;
+        if (i < BEAM_MAX_ACTIVE) {
+            if (i >= beamCount) return;
+            gBeamAt = i;
+            at = beams[i].targetIdx;
+        } else {
+            i -= BEAM_MAX_ACTIVE;
+            if (i >= occLightCount) return;
+            gJobAt = i;
+            at = occLightIdx[i];
+            occLightIdx[i] = i;
+        }
+        SatVisible r;
+        uint j;
+        processSatellite(visibleSatIdx[at], r, j);
+        if (gJobAt != SLOT_NONE) occJobs[gJobAt].visSlot = at;
+        return;
+    }
+#endif
+#ifdef SAT_NEAR
+#ifndef SAT_SLOTS
+    i += uint(pc.enuX.w);       // where this piece of the dispatch begins (SatelliteSim::phonePieces)
+#endif
+    // pc.padMask0: 0 every record; bit 31: from the record in the low bits; else where sat_near.comp's list begins (the
+    // word before it: 1 = it did not fit, the whole roster).
+    if ((pc.padMask0 & 0x80000000u) != 0u) i += pc.padMask0 & 0x7FFFFFFFu;
+    else if (pc.padMask0 != 0u) {
+        // (a direct dispatch has room for more than the list holds until its length has come back to the program)
+        uint k = i;
+        if (visibleSatIdx[pc.padMask0 - 1u] == 0u) i = k < visibleSatIdx[pc.padMask0 - 2u] ? visibleSatIdx[pc.padMask0 + k] : 0xFFFFFFFFu;
+        else if (i >= poolBase - LAUNCH_CAP) i = 0xFFFFFFFFu;   // (no return above the barriers)
+    }
+#endif
     SatVisible rec;
     uint occJobIdx = 0xFFFFFFFFu;
     bool vis = (i < pc.satCount) && processSatellite(i, rec, occJobIdx);
+#ifdef SAT_SLOTS
+    uint at = uint(pc.enuX.w) + gl_GlobalInvocationID.x;
+    visibleSatIdx[at] = vis ? i | gHas : SLOT_NONE;
+    if (vis) visible[at] = rec;
+    else if (pc.enuY.w == 0.0) visible[at] = SatVisible(vec3(0.0, 0.0, 1.0), 0.0, 0u, 0.0, 1.0e6, 0.0); // (it stays in the list, dark)
+#else
 
     // ── Workgroup-aggregated append into the compact list ─────────────────────
     // Every barrier() below is reached by all 64 invocations (no early return above this point).
@@ -1807,13 +2110,24 @@ void main()
     barrier();
 
     uint localSlot = 0u;
+#ifdef SAT_NEAR     // (the upper half: how many satellites those stand for that are not in the list)
+    if (vis) localSlot = atomicAdd(sWgCount, 1u + (gStandsFor << 16)) & 0xFFFFu;
+#else
     if (vis) localSlot = atomicAdd(sWgCount, 1u);
+#endif
     memoryBarrierShared();
     barrier();
 
     if (gl_LocalInvocationIndex == 0u && sWgCount > 0u) {
+#ifdef SAT_NEAR
+        uint more = sWgCount >> 16, some = sWgCount & 0xFFFFu;
+        if (more != 0u) atomicAdd(meshCandPad1, more);
+        uint base = atomicAdd(listCount, some);
+        uint end  = base + some;
+#else
         uint base = atomicAdd(listCount, sWgCount);
         uint end  = base + sWgCount;
+#endif
         atomicMax(drawVertexCount, end);
         atomicMax(dispatchX, (end + 63u) / 64u);
         sWgBase = base;
@@ -1823,10 +2137,14 @@ void main()
 
     if (vis) {
         uint slot = sWgBase + localSlot;
+#ifdef SAT_NEAR
+        if (slot >= litBase) return;    // (no room: the count goes on, and the app says so)
+#endif
         visible[slot]       = rec;
         visibleSatIdx[slot] = i;
         if (occJobIdx != 0xFFFFFFFFu)
             occJobs[occJobIdx].visSlot = slot;
     }
+#endif // SAT_SLOTS
 }
 #endif // SAT_CENSUS

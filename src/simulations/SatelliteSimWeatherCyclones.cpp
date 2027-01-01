@@ -309,7 +309,7 @@ bool SatelliteSim::weatherGoToCyclone(uint64_t id, int mode, std::string &msg)
     stopTrack();
     setObserverLatLon(latOf(standAt), lonOf(standAt));
     obsHeightOffset = alt;
-    camera.fovYDeg = fov;
+    camera.fovYDeg = viewFov(fov);
     if (down)
         aimCameraAzEl(0.0f, -89.5f);
     else
@@ -414,7 +414,7 @@ bool SatelliteSim::weatherCycloneMilestone(uint64_t id, int index, std::string &
         stopTrack();
         setObserverLatLon(latOf(stand), lonOf(stand));
         obsHeightOffset = std::max(0.0f, cpuTerrainHeightM((float)latOf(stand), (float)lonOf(stand))) + 20.0f;
-        camera.fovYDeg = std::max(camera.fovYDeg, 70.0f);
+        camera.fovYDeg = std::max(camera.fovYDeg, viewFov(70.0f));
         aimCameraAzEl((float)bearingTo(stand, now), 6.0f);
         {   // (It is what it is if the landfall comes at night: say so.)
             const glm::dvec3 si = sunDirEciAt(t);

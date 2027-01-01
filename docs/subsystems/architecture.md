@@ -270,9 +270,11 @@ pre-select; returns whether to show it) and `setBootChoice(option, askAgain)`.
   for a returning player, else the device recommendation (`deviceRecommendedBootMode`, a wrapper over
   `seedGraphicsPresetFromDevice`: integrated / CPU / virtual GPU -> Planetarium) — one tier lighter after a crash
   (the `session.lock` sentinel), with a note. "Full" keeps a full tier (or Custom) already saved, else
-  `recommendedFullPreset` (the device seed, or Low on an integrated GPU). Mouse, keys (arrows / Tab / 1-3, Enter or
+  `recommendedFullPreset` (the device seed, or Low on an integrated GPU). A Custom with both cloud marches knocked out
+  counts as Planetarium, as one with the SKY_LITE bit does (`bootModeOf`). Mouse, keys (arrows / Tab / 1-3, Enter or
   Space) and gamepad (d-pad / left stick, A or Start; X toggles "ask again"). **No timeout**: it never continues
   into Full on its own. Closing the window there quits without initialising the sim.
+- **On a phone** the first card is the phone's own Full, Planetarium with four switches on (web/MOBILE.md, "Three modes"); the numbers stay.
 - **Persisted** as `display.ask_graphics_mode` (absent = true, so first runs and upgrading players see it once; the
   chooser's "Ask on every startup" box and the Display tab's STARTUP toggle set it). A crashed last session shows
   it regardless. Shown only with the loading screen on.

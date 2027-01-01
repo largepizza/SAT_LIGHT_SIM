@@ -107,12 +107,11 @@ short text, one button. The explode warning (kessler.md "The explode warning") i
   total lunar eclipse 2040-11-18 19:05; the comet crosses Mars's orbit 2041-03-10 00:53:50; the Great African Eclipse
   2041-04-30 11:52:31 (10.0 S 12.0 E; the comet 1.65 deg from the Sun at mag -7.9, the Fury's sunspot group 19 deg
   short of the central meridian); the comet survives perihelion 2041-05-01 03:25:59; it passes the Earth 2041-05-29
-  02:29:59 and its meteor storm peaks 02:30:00; the Sun's Fury 03:00:00; the first collision 03:21:32; 10% destroyed
-  2041-07-10 21:28:49 and 50% 2041-08-17 02:03:46 (prebake 860a1d0f8478145e, 2026-12-11; 69.6% by 2041-10-15, levelling
-  off near 72%; in the 2037 history 10% came on day 57 and 50% between days 71 and 139); the partial lunar eclipse
+  02:29:59 and its meteor storm peaks 02:30:00; the Sun's Fury 03:00:00; the first collision 03:01:15; 10% destroyed
+  2041-07-25 22:27:35 and 50% 2041-09-16 07:51:04 (prebake 6bb1aa81d13975e1, 2026-12-31; 66% by 2041-12-25); the partial lunar eclipse
   2041-11-08 04:35; Betelgeuse explodes 2041-12-25 03:00, now AFTER the 50% window (it came before it in 2037); it
-  fades 2044-01-12 07:31. `tools/harness/scripts/event_windows.satcmd` (run with `--fixed-dt 0.05`) passes whole on
-  these dates (2026-12-11); its section 10 meets the 2041-11-08 lunar eclipse where it met Betelgeuse.
+  fades 2044-01-12 07:31. `tools/harness/scripts/event_windows.satcmd` (run with `--fixed-dt 0.05`) passed whole on
+  the dates before (2026-12-11) and was re-timed on 2026-12-31; its section 10 meets the 2041-11-08 lunar eclipse where it met Betelgeuse.
 - **Running vs set: one place.** `eventWinAdvance(tBefore, tAfter)` runs in recordCompute after the clock's advance and
   the Kessler frontier hold: a moment is looked for only in what the clock RAN FORWARD through this frame,
   (tBefore, tAfter], at any rate. **A clock running back opens nothing**: rewinding is navigation, and the card shows
@@ -319,7 +318,9 @@ SatelliteSimSkyEvents.cpp). Settings `meteors.enabled` (on), `meteors.rate` (1, 
   shows as before (issue 20261028_191529). Measured (RTX 3070 Ti, 1600x900, the report's place -10 148 2037-07-29 and the
   Perseid Watch, on / off interleaved, Kessler off so time runs): meteors' CPU 0.05 ms (1x), 0.2 (1 min/s), 0.55 (5 min/s),
   2.7-3.9 ms at 1 h/s (~300k draws, 6-10k candidates; generation 2.2-2.8, ranking 0.4-0.6 on the pool), frame time and GPU
-  within noise. `generate()` builds its cell list once per call and `meteorsFill` asks runs of up to 16 consecutive bins
+  within noise. The cell list is made once per band and kept while the bin cache's eye holds (`cellsInReach`, `meteorCells_`; a caller without one gets
+  it made in the call), a cell's draw is tested against the bin's largest possible rate before its radiant's height is worked out (the same meteors
+  bit for bit, 4.2 to 0.8 ms in a browser at 60 km and 1 h/s, 2026-12-26), and `meteorsFill` asks runs of up to 16 consecutive bins
   per call (`Meteor::bin` splits them back); a sporadic meteor's source longitude is its bin's (`meteors count` at the
   report's place unchanged: 906 / h). Videos: `screenshots/meteorwarp/` (rep_1h, rep_5m, rep_1m, per_1h, per_5m, stacks). **Train duration** `meteors.train_duration` (0.3,
   x the decay time, no UI; 1 = the old): drawn to 4 decay times (was 5 at x1: a -12 Taurid's train ~270 s; now ~65 s).

@@ -7,7 +7,7 @@
     python tools/harness/shader_variant.py march --tag base         # no substitutions = the current source
 
 <slot> picks the shader and its build defines; it is also the `shaders reload` keyword:
-  march (cloud_v2_march.comp), cdc (cloud_v2_cdc.comp, the occupancy clipmap's bake), resolve, lightning, composite (cloud_march.comp), weather, depth (scene_depth.comp),
+  walk, light, shade (the cloud march's three passes, cloud_v2_march.comp), march (the same as one shader), cdc (cloud_v2_cdc.comp, the occupancy clipmap's bake), resolve, lightning, composite (cloud_march.comp), weather, depth (scene_depth.comp),
   sky (sat_sky.frag), sky_taa (sat_sky.frag -DSKY_TAA). Any other shader: --src shaders/x.comp (prints no reload line).
 
 Each `-s OLD=>NEW` (or each `OLD=>NEW` line of -f, `\\n` for a newline) must match EXACTLY ONCE across the shader
@@ -31,6 +31,9 @@ SLOTS = {
     "lightning": ("cloud_v2_lightning.comp", []), "composite": ("cloud_march.comp", []),
     "weather": ("cloud_v2_weather.comp", []), "depth": ("scene_depth.comp", []),
     "sky": ("sat_sky.frag", []), "cdc": ("cloud_v2_cdc.comp", []), "sky_taa": ("sat_sky.frag", ["-DSKY_TAA"]),
+    # the cloud march's three passes (cloud_v2_march.comp CV2_STAGE); `march=` runs the one shader instead of them
+    "walk": ("cloud_v2_march.comp", ["-DCV2_STAGE=1"]), "light": ("cloud_v2_march.comp", ["-DCV2_STAGE=2"]),
+    "shade": ("cloud_v2_march.comp", ["-DCV2_STAGE=3"]),
 }
 
 
@@ -55,7 +58,7 @@ def main():
     ap.add_argument("--tag", required=True, help="variant name, part of the output file name")
     ap.add_argument("--src", help="shader source (overrides the slot's)")
     ap.add_argument("-s", "--sub", action="append", default=[], help="OLD=>NEW (repeatable)")
-    ap.add_argument("-f", "--file", help="file of OLD=>NEW lines (# comments ignored)")
+    ap.add_argument("-f", "--file", help="file of OLD=>NEW lines (# comments without => ignored)")
     ap.add_argument("-D", "--define", action="append", default=[], help="extra -D for glslc")
     ap.add_argument("--all", action="store_true", help="replace every match, not exactly one")
     ap.add_argument("--config", default="Release")
@@ -71,7 +74,8 @@ def main():
     subs = [parse_sub(s) for s in a.sub]
     if a.file:
         with open(a.file, encoding="utf-8") as f:
-            subs += [parse_sub(l.rstrip("\n")) for l in f if l.strip() and not l.lstrip().startswith("#")]
+            subs += [parse_sub(l.rstrip("\n")) for l in f
+                     if l.strip() and not (l.lstrip().startswith("#") and "=>" not in l)]   # "#define A=>#define B" is a substitution
 
     tmp = tempfile.mkdtemp(prefix="shvar_")
     try:

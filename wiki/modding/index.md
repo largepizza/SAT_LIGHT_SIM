@@ -82,7 +82,9 @@ constellations still fly, all present at every date.
 allowed by range safety; may wrap through 360). Optional: `online` (the first date anything flies from it),
 `online_for` (a later date per vehicle), `pad_kind` (0 generic, 1 Falcon-style service structure and landing zone,
 2 Starship catch tower; by default from the vehicles there), `pad_heading_deg`, `pad_history`
-(`[[date, kind], ...]`, kind −1 = nothing built: what the site's pad looks like over the years) and `fictional`.
+(`[[date, kind], ...]`, kind −1 = nothing built: what the site's pad looks like over the years), `range` (the group of
+pads that share an airspace) and `fictional`. Starship chooses its range and minute from the baked table
+`launch_corridors.json`: after moving a site, move it in the `RANGES` table of `tools/make_launch_corridors.py` too and run that script.
 Sites within 150 m share one pad.
 
 **Vehicles** list the `sites` they fly from and their flight figures: staging (`meco_s`, `meco_alt_km`,
@@ -94,8 +96,10 @@ Sites within 150 m share one pad.
 `vent_chance`) and `online`. A vehicle's id names its models: `rocket_<id>_stack`, `_booster`, `_upper` and so on in
 `satellite_models/`.
 
-**Programs** keep the constellations whose names contain one of their `match` strings flying, with the listed
-`vehicles`: every orbital plane is refreshed once per `life_years`, in launches of `payload` satellites
+**Programs** keep the constellations whose names contain one of their `match` strings (and none of their `exclude`
+strings) flying, with the listed `vehicles`. The first program that matches takes the constellation. Put a new program
+last and give it `"manifest_last": true`: its Starships then take the slots the others leave, and no existing launch
+moves. In outline: every orbital plane is refreshed once per `life_years`, in launches of `payload` satellites
 `batch_gap_days` apart, deployed at `park_km`, raised over `raise_days`, while the satellites they replace deorbit
 over `deorbit_days`. `sat_mass_kg` or `payload_mass_kg` picks the booster's recovery. Optional blocks:
 

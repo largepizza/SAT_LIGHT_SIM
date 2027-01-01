@@ -273,16 +273,76 @@ bool buildPath(Meteor &m, const glm::dvec3 &endUp, const glm::dvec3 &rad_, doubl
     return true;
 }
 
+// The 1-degree cells within a band's reach of any eye within `margin` of `eye`: the same for every bin and shower.
+struct Cells
+{
+    struct Cell
+    {
+        int i;
+        double la1, la2, dLon, area;
+        glm::dvec3 cu;
+    };
+    std::vector<Cell> v;
+    std::vector<uint64_t> mix; // a cell's share of its seed
+    double areaMax = 0.0;
+};
+std::shared_ptr<const Cells> cellsInReach(const glm::dvec3 &eye, double margin, double cullMag, int band)
+{
+    auto out = std::make_shared<Cells>();
+    Cells &C = *out;
+    const double eyeR = glm::length(eye);
+    const glm::dvec3 eyeU = eye / std::max(eyeR, 1.0);
+    const double hEye = std::max(eyeR - kR, 0.0) + std::max(margin, 0.0);
+    // The ground arc to the farthest meteor the eye can see (a meteor 120 km up on the eye's horizon), from any eye
+    // within the margin (its height + the margin; the margin again sideways).
+    const double reachArc = std::acos(kR / (kR + hEye)) + std::acos(kR / (kR + 120000.0)) + std::max(margin, 0.0) / kR;
+    // Too faint to be seen past this distance (5 mag per decade of distance from 100 km, +1 mag margin).
+    const double dMax = std::min(reachArc * kR, 1.0e5 * std::pow(10.0, (cullMag + 1.0 - kBandEdge[band]) / 5.0) + std::max(margin, 0.0));
+    if (dMax < 50000.0) return out;
+    const double arcMax = dMax / kR;
+    const double cosReach = std::cos(std::min(arcMax + rad(1.0), kPi));
+    const double eyeLat = deg(std::asin(std::clamp(eyeU.z, -1.0, 1.0))), eyeLon = deg(std::atan2(eyeU.y, eyeU.x));
+    const int j0 = std::max(0, (int)std::floor(eyeLat - deg(arcMax) + 90.0) - 1);
+    const int j1 = std::min(179, (int)std::floor(eyeLat + deg(arcMax) + 90.0) + 1);
+    for (int j = j0; j <= j1; ++j)
+    {
+        const double la1 = j - 90.0, la2 = la1 + 1.0, lac = la1 + 0.5;
+        const int nLon = std::max(1, (int)std::lround(360.0 * std::cos(rad(lac))));
+        const double dLon = 360.0 / nLon;
+        const double area = kR * kR * rad(dLon) * (std::sin(rad(la2)) - std::sin(rad(la1))) * 1e-6; // km^2
+        const double cl = std::cos(rad(lac));
+        int i0 = 0, i1 = nLon - 1;
+        if (cl > 1e-3 && std::abs(lac) < 88.0)
+        {
+            const double halfLon = std::min(180.0, deg(arcMax) / std::max(cl, 0.05) + dLon);
+            if (halfLon < 180.0)
+            {
+                i0 = (int)std::floor((eyeLon - halfLon + 180.0) / dLon);
+                i1 = (int)std::floor((eyeLon + halfLon + 180.0) / dLon);
+                if (i1 - i0 + 1 >= nLon)
+                {
+                    i0 = 0;
+                    i1 = nLon - 1;
+                }
+            }
+        }
+        for (int ii = i0; ii <= i1; ++ii)
+        {
+            const int i = ((ii % nLon) + nLon) % nLon;
+            const double loc = -180.0 + (i + 0.5) * dLon;
+            const glm::dvec3 cu(cl * std::cos(rad(loc)), cl * std::sin(rad(loc)), std::sin(rad(lac)));
+            if (glm::dot(cu, eyeU) < cosReach) continue;
+            C.v.push_back({i, la1, la2, dLon, area, cu});
+            C.mix.push_back(mix64((uint64_t)j * 4096ull + (uint64_t)i));
+            C.areaMax = std::max(C.areaMax, area);
+        }
+    }
+    return out;
+}
+
 int generate(const GenParams &p, const std::function<void(const Meteor &)> &cb)
 {
     int draws = 0;
-    const double eyeR = glm::length(p.eyeEcef);
-    const glm::dvec3 eyeU = p.eyeEcef / std::max(eyeR, 1.0);
-    const double hEye = std::max(eyeR - kR, 0.0) + std::max(p.eyeMarginM, 0.0);
-    // The ground arc to the farthest meteor the eye can see (a meteor 120 km up on the eye's horizon), from any eye
-    // within eyeMarginM of eyeEcef (its height + the margin; the margin again sideways).
-    const double reachArc = std::acos(kR / (kR + hEye)) + std::acos(kR / (kR + 120000.0)) + std::max(p.eyeMarginM, 0.0) / kR;
-    const double eyeLat = deg(std::asin(std::clamp(eyeU.z, -1.0, 1.0))), eyeLon = deg(std::atan2(eyeU.y, eyeU.x));
     for (int s = 0; s <= kSporadic; ++s)
     {
         if (p.onlyShower >= 0 && s != p.onlyShower) continue;
@@ -291,62 +351,15 @@ int generate(const GenParams &p, const std::function<void(const Meteor &)> &cb)
         {
             if (p.onlyBand >= 0 && b != p.onlyBand) continue;
             const double Mlo = kBandEdge[b], Mhi = kBandEdge[b + 1], T = kBandBinS[b];
-            // Too faint to be seen past this distance (5 mag per decade of distance from 100 km, +1 mag margin).
-            const double dMax = std::min(reachArc * kR, 1.0e5 * std::pow(10.0, (p.cullMag + 1.0 - Mlo) / 5.0) + std::max(p.eyeMarginM, 0.0));
-            if (dMax < 50000.0) continue;
-            const double arcMax = dMax / kR;
-            const double cosReach = std::cos(std::min(arcMax + rad(1.0), kPi));
             double tA = p.tA, tB = p.tB;
             if (p.maxAgeOnly > 0.0) tA = p.tB - kBandMaxAgeS[b];
             const int64_t k0 = (int64_t)std::floor(tA / T), k1 = (int64_t)std::floor((tB - 1e-6) / T);
             double frac = magFrac(Mhi, S.r, S.rb) - magFrac(Mlo, S.r, S.rb);
             if (Mhi <= -4.0 + 1e-9) frac *= p.fireballGain;
             const double F_lo = magFrac(Mlo, S.r, S.rb), F_hi = magFrac(Mhi, S.r, S.rb);
-            // The cells within reach (the same for every bin of the call: built once; 2026-10-28, time-lapse calls span
-            // many bins). Same cells, same order, same arithmetic as per bin.
-            struct Cell
-            {
-                int j, i;
-                double la1, la2, lac, dLon, area;
-                glm::dvec3 cu;
-                uint64_t cellMix;
-            };
-            std::vector<Cell> cells;
-            {
-                const int j0 = std::max(0, (int)std::floor(eyeLat - deg(arcMax) + 90.0) - 1);
-                const int j1 = std::min(179, (int)std::floor(eyeLat + deg(arcMax) + 90.0) + 1);
-                for (int j = j0; j <= j1; ++j)
-                {
-                    const double la1 = j - 90.0, la2 = la1 + 1.0, lac = la1 + 0.5;
-                    const int nLon = std::max(1, (int)std::lround(360.0 * std::cos(rad(lac))));
-                    const double dLon = 360.0 / nLon;
-                    const double area = kR * kR * rad(dLon) * (std::sin(rad(la2)) - std::sin(rad(la1))) * 1e-6; // km^2
-                    const double cl = std::cos(rad(lac));
-                    int i0 = 0, i1 = nLon - 1;
-                    if (cl > 1e-3 && std::abs(lac) < 88.0)
-                    {
-                        const double halfLon = std::min(180.0, deg(arcMax) / std::max(cl, 0.05) + dLon);
-                        if (halfLon < 180.0)
-                        {
-                            i0 = (int)std::floor((eyeLon - halfLon + 180.0) / dLon);
-                            i1 = (int)std::floor((eyeLon + halfLon + 180.0) / dLon);
-                            if (i1 - i0 + 1 >= nLon)
-                            {
-                                i0 = 0;
-                                i1 = nLon - 1;
-                            }
-                        }
-                    }
-                    for (int ii = i0; ii <= i1; ++ii)
-                    {
-                        const int i = ((ii % nLon) + nLon) % nLon;
-                        const double loc = -180.0 + (i + 0.5) * dLon;
-                        const glm::dvec3 cu(cl * std::cos(rad(loc)), cl * std::sin(rad(loc)), std::sin(rad(lac)));
-                        if (glm::dot(cu, eyeU) < cosReach) continue;
-                        cells.push_back({j, i, la1, la2, lac, dLon, area, cu, mix64((uint64_t)j * 4096ull + (uint64_t)i)});
-                    }
-                }
-            }
+            const std::shared_ptr<const Cells> own = p.cells ? nullptr : cellsInReach(p.eyeEcef, p.eyeMarginM, p.cullMag, b);
+            const Cells &cells = p.cells ? *p.cells : *own;
+            if (cells.v.empty()) continue;
             const uint64_t sbMix = mix64((uint64_t)(s == kSporadic ? 12 : s) * 0x1000193ull + (uint64_t)b); // (the sporadic row's seed index stays 12)
             for (int64_t k = k0; k <= k1; ++k)
             {
@@ -365,9 +378,18 @@ int generate(const GenParams &p, const std::function<void(const Meteor &)> &cb)
                 }
                 else if (s != kSporadic) radE = eciToEcef(radiantEci(s, lam), tm);
                 const uint64_t kMix = mix64((uint64_t)k * 0x9E3779B97F4A7C15ull);
-                for (const Cell &cell : cells)
+                // A cell's draw comes first: under this no cell of the bin has a meteor (its rate is at most the largest cell's under a
+                // radiant in its zenith, poisson()'s first test), and nearly all of them end here, before their radiant's elevation is worked out.
+                const double none = 1.0 - Q * cells.areaMax * (T / 3600.0) * frac * (s == kSporadic ? 4.0 : 1.011) * (1.0 + 1e-9) - 2e-12;
+                const uint64_t binMix = sbMix ^ kMix;
+                draws += (int)cells.v.size();
+                for (size_t c = 0; c < cells.v.size(); ++c)
                 {
-                    const int j = cell.j, i = cell.i;
+                    const uint64_t seed = mix64(binMix ^ cells.mix[c]);
+                    const double u = u01(seed, 0);
+                    if (u < none) continue;
+                    const Cells::Cell &cell = cells.v[c];
+                    const int i = cell.i;
                     const double la1 = cell.la1, la2 = cell.la2, dLon = cell.dLon;
                     const glm::dvec3 &cu = cell.cu;
                     const double lam0 = Q * cell.area * (T / 3600.0) * frac;
@@ -382,10 +404,7 @@ int generate(const GenParams &p, const std::function<void(const Meteor &)> &cb)
                             if (sh < -0.03) continue;
                             lamC = lam0 * std::max(sh + 0.01, 0.0);
                         }
-                        (void)j;
-                        const uint64_t seed = mix64(sbMix ^ cell.cellMix ^ kMix);
-                        ++draws;
-                        const int n = poisson(lamC, u01(seed, 0));
+                        const int n = poisson(lamC, u);
                         for (int q = 0; q < n; ++q)
                         {
                             const uint64_t ms = mix64(seed ^ (0xABCDull + (uint64_t)q * 0x632BE59BD9B4E019ull));

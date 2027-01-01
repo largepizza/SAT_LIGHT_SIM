@@ -5,7 +5,7 @@ observer stands in (rain, sleet, snow and diamond dust as particles in the world
 lightning and the thunder it makes, fog, dust and ice fog, the Sun hidden behind clouds, the clouds' shadows on the
 air (god rays), and how the weather cube is re-baked as time runs. The weather map itself (coverage, cloud types,
 precipitation, evolution over time) is described in [The cloud field](field.md); the clouds' shadows on each other
-in [The cloud march](march.md). Storm objects (towers, anvil shields, cyclones, tornadoes, haboobs) are on
+in [The cloud march](march.md). Storm objects (towers, anvil shields, cyclones, tornadoes) are on
 [Storms in the cloud field](storms.md).
 
 Most of these effects are fed by one compute pass, `cloud_v2_lightning.comp`, which runs before the march each
@@ -58,6 +58,11 @@ sub-degree diffraction spike plus a broad refracted lobe, with the primary and s
 edge, which is where rainbows show: at storms near the terminator, with a low Sun behind the observer. A clear bow
 needs dense shafts (controlled by "Rain", default 1.0). Where the shafts' air is below freezing they are snow,
 which shows ice optics and no bow.
+
+What stands behind a shaft, a cloud or a hill, shows through it by the shaft's transmittance alone, so rain veils the
+distance. Rain takes no part in the sky light a thin cloud lets through
+([The cloud march](march.md#the-skys-light-through-a-cloud)); counted as thin cloud, a shower would let bright clouds
+shine through it.
 
 The Reflect beams light the shafts at night by the same rule (`beamFinish()`). Their phase follows the temperature
 of the shafts' air, 500 m above the ground under the eye (`cv2.precip.w` is its liquid share): liquid rain shows the
@@ -383,7 +388,9 @@ each pixel (skipping emissive-volume texels), evaluates `fvOdFine()` (cubic B-sp
 inside distance steps, blending optical depths for flashes), and lights clouds with the cloud march's reflector-beam
 formula: distance irradiance × `(two-lobe phase × e^-od + diffuse field)` tinted to `(0.68, 0.64, 1.0)` × factor
 \(N \le 40\) from the flash's own cloud depth, confining light inside its cloud and blocking light across thick
-cloud. A sprite's head draws a flattened red glow about 15 km across through the air. The same pass, in another
+cloud. On the soft edge of a cloud in front of the storm the flash is lit at both clouds' distances and mixed by their
+shares (`boltPlaces()`, [The cloud march](march.md)), since the pixel's mean distance lies in the clear air between them.
+A sprite's head draws a flattened red glow about 15 km across through the air. The same pass, in another
 mode, lights clouds, haze and ground with burning rocket engines and pad floodlights at night
 ([Launch visuals](../launch-visuals.md)).
 
@@ -460,8 +467,7 @@ the direction at roughly 400 to 1300 km) and in plumes on the coarse cluster fie
 with height (scale "Dust height", 1500 m). Its ground extinction in a full plume is "Dust density"
 (0.00025 /m, about 15 km visibility) × "Dust amount" (0.5). Dust is mostly a terrestrial effect, so seen from
 above it fades to 8 % between 15 and 60 km of eye altitude; aircraft heights see all of it. From orbit at night
-the city-lit dust would otherwise draw a soft tan blob round every desert city. A haboob's dust wall is a separate,
-dense thing drawn as cloud ([Storms](storms.md#haboob-dust-walls)).
+the city-lit dust would otherwise draw a soft tan blob round every desert city.
 
 ### Ice fog and diamond dust
 
@@ -500,7 +506,7 @@ dropped; from above, the near end, keeping the dense part.
   below 0.01, the fog march does not run: everything beneath an opaque cloud is hidden, and the dust above it is
   faint (8 % seen from orbit). In an orbit view of a storm this saves a few ms.
 
-Knockout bit 2048 switches all three off; the Planetarium and Potato presets set it.
+Knockout bit 2048 switches all three off; the Potato preset sets it, and Planetarium has no cloud march to draw them.
 
 ## The Sun behind clouds
 
@@ -572,7 +578,7 @@ moves, for the map's evolution and for the storms stamped into it ([Storms](stor
   face's half-width) refresh at `4 × due` in four-frame row slices outside fast time warp. `cv2WxRectT[f]` tracks
   each face's last rect write (updated by both rect and full bakes) so lag tracking is symmetric in forward and
   reverse time. A settings change or a jump of more than 15 min makes every face stale; with time held, every face
-  re-bakes when uploaded storms change.
+  re-bakes when uploaded storms change. When the storm index arrives late, the cube is baked once more, paused or not.
 - **In time warp** (once six frames of sim time pass a face's due time) faces dispatch with a face mask, at most
   ceil(faces in view × frame step / tick) per frame, most behind first, in view first, plus one out-of-view face
   when quota permits. In-view faces bake levels of 128 texels and up (levels 0–4) over `weatherViewRect`: the
@@ -614,7 +620,7 @@ Weather tab (keys under `clouds_v2`):
 | Lightning bolts | `lightning_bolt` | 1.4 |
 | Lightning glow colour | `lightning_colour` | 1.0 (0-2) |
 | Lightning tendrils | `lightning_tendrils` | 1.23 |
-| Lightning sprites (chance) | `lightning_sprites` | 0.013 |
+| Lightning sprites (chance) | `lightning_sprites` | 0.01 |
 
 Without UI: `lightning_light` (`1`, 0 = distance-only glow).
 
@@ -632,7 +638,7 @@ Without UI: `lightning_light` (`1`, 0 = distance-only glow).
 | Surface wind (x) | `surface_wind_gain` | 1 |
 | Storm outflow (m/s) | `storm_outflow_mps` | 8 |
 | Gust fronts | `gust_fronts` | 1 |
-| Wind turbulence | `wind_turbulence` | 1 |
+| Wind turbulence | `wind_turbulence` | 0.83 |
 | Snow drift (x surface wind) | `snow_drift` | 0.7 |
 
 **Fog, dust & ice fog**

@@ -13,9 +13,12 @@
 // as they move (a few tens of thousands at most). Rockets are point sprites in kFireBuf, their flames emissive
 // Gaussians and their exhaust scattering Gaussians in the dust list (cloud_march.comp).
 #include "../FrameProfile.h"
+#include "../PhoneWork.h"
+#include "../Phone.h"
 #include <chrono>
 #include "SatelliteSim.h"
 #include "Launches.h"
+#include "SatelliteSimPhonePlumes.h"
 #include "Nlc.h"
 #include "../Log.h"
 #include "../Paths.h"
@@ -34,6 +37,7 @@
 #include <future>
 #include <thread>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <unordered_map>
 #include <unordered_set>
@@ -362,6 +366,8 @@ struct LBatch
     // The sea state at the ship (2026-10-21; 1 = the default sea, the drawn waves' rule: SatelliteSim::shipSeaState),
     // eased; set each frame by launchShipJobs while the ship is out (-1 = not yet: the default). Its swell (shipSwell).
     mutable float seaK = -1.0f;
+    mutable glm::dvec3 shipNearP{0.0}; // where its ship was at shipNearT, ECEF (forEachShipNear)
+    mutable double shipNearT = -1e300;
     LCrew crew; // a crew spacecraft's own flight (a crew program with a spacecraft model)
 };
 
@@ -471,8 +477,82 @@ constexpr double kShipHomeS = 12.0 * 3600.0;      // drawn until this long after
 
 // A pre-decoded R8 map's value at a place (0..255, bilinear on texel centres as the GPU filters it): the halves
 // (tools/make_raw_textures.py: "SLR8", width, total height, first row) are read four texels at a time.
+// A phone has no room for the files' bytes (the page drops a file 1 s after its last reader): every rocket stage's landing
+// looked up here, on the build job's thread, fetched and unpacked 28 MB again. The maps stay in blocks of 16 x 16 texels,
+// each its lowest value and 0, 1, 2, 4 or 8 bits a texel above it (the sea is two values): 10 of 27 MB, nothing rounded.
+// Filled while the textures load, read only after that.
+struct KeptR8
+{
+    struct Block
+    {
+        uint32_t at;
+        uint8_t low, bits;
+    };
+    const char *path = nullptr;
+    uint32_t w = 0, h = 0, bw = 0;
+    std::vector<Block> blocks;
+    std::vector<uint8_t> bytes;
+    uint8_t texel(uint32_t x, uint32_t y) const
+    {
+        const Block &b = blocks[(size_t)(y >> 4) * bw + (x >> 4)];
+        const uint32_t i = ((y & 15u) * 16 + (x & 15u)) * b.bits;
+        return b.bits ? (uint8_t)(b.low + ((bytes[b.at + (i >> 3)] >> (i & 7u)) & ((1u << b.bits) - 1u))) : b.low;
+    }
+};
+KeptR8 g_keptR8[2];
+void keepR8(const char *path, const unsigned char *px, int w, int h)
+{
+    if (!phone::active())
+        return;
+    for (KeptR8 &k : g_keptR8)
+        if (!k.path || !std::strcmp(k.path, path))
+        {
+            k = KeptR8{path, (uint32_t)w, (uint32_t)h, ((uint32_t)w + 15) >> 4, {}, {}};
+            for (uint32_t y0 = 0; y0 < k.h; y0 += 16)
+                for (uint32_t x0 = 0; x0 < k.w; x0 += 16)
+                {
+                    const uint32_t nx = std::min(16u, k.w - x0), ny = std::min(16u, k.h - y0);
+                    uint8_t lo = 255, hi = 0;
+                    for (uint32_t y = 0; y < ny; ++y)
+                        for (uint32_t x = 0; x < nx; ++x)
+                        {
+                            const uint8_t v = px[(size_t)(y0 + y) * k.w + x0 + x];
+                            lo = std::min(lo, v), hi = std::max(hi, v);
+                        }
+                    const uint32_t r = hi - lo, bits = r < 1 ? 0 : r < 2 ? 1 : r < 4 ? 2 : r < 16 ? 4 : 8;
+                    k.blocks.push_back({(uint32_t)k.bytes.size(), lo, (uint8_t)bits});
+                    k.bytes.resize(k.bytes.size() + 32 * bits);
+                    uint8_t *o = k.bytes.data() + k.blocks.back().at;
+                    for (uint32_t y = 0; y < ny && bits; ++y)
+                        for (uint32_t x = 0; x < nx; ++x)
+                        {
+                            const uint32_t i = (y * 16 + x) * bits;
+                            o[i >> 3] |= (uint8_t)((px[(size_t)(y0 + y) * k.w + x0 + x] - lo) << (i & 7u));
+                        }
+                }
+            k.bytes.shrink_to_fit();
+            Log::line(std::string("init: ") + path + " kept for the CPU: " + std::to_string((k.bytes.size() + k.blocks.size() * sizeof(KeptR8::Block)) >> 20) + " of " +
+                      std::to_string((size_t)w * h >> 20) + " MB");
+            return;
+        }
+}
+
 double rawR8At(const char *const *paths, int nParts, double latDeg, double lonDeg)
 {
+    auto sample = [&](uint32_t W, uint32_t H, auto &&texel) {
+        const double u = (glm::radians(lonDeg) + glm::pi<double>()) / glm::two_pi<double>();
+        const double vv = (0.5 * glm::pi<double>() - glm::radians(latDeg)) / glm::pi<double>();
+        const double tx = u * W - 0.5, ty = vv * H - 0.5;
+        const int x0 = (int)std::floor(tx), y0 = (int)std::floor(ty);
+        const double fx = tx - x0, fy = ty - y0;
+        return (texel(x0, y0) * (1 - fx) + texel(x0 + 1, y0) * fx) * (1 - fy) +
+               (texel(x0, y0 + 1) * (1 - fx) + texel(x0 + 1, y0 + 1) * fx) * fy;
+    };
+    for (const KeptR8 &k : g_keptR8)
+        if (k.path && !std::strcmp(k.path, paths[0]))
+            return sample(k.w, k.h, [&](int x, int y) -> double {
+                return (double)k.texel((uint32_t)(((x % (int)k.w) + (int)k.w) % (int)k.w), (uint32_t)std::clamp(y, 0, (int)k.h - 1));
+            });
     struct Part
     {
         FILE *f = nullptr;
@@ -507,13 +587,7 @@ double rawR8At(const char *const *paths, int nParts, double latDeg, double lonDe
             unsigned char b = 0;
             return std::fread(&b, 1, 1, p.f) == 1 ? (double)b : 0.0;
         };
-        const double u = (glm::radians(lonDeg) + glm::pi<double>()) / glm::two_pi<double>();
-        const double vv = (0.5 * glm::pi<double>() - glm::radians(latDeg)) / glm::pi<double>();
-        const double tx = u * W - 0.5, ty = vv * H - 0.5;
-        const int x0 = (int)std::floor(tx), y0 = (int)std::floor(ty);
-        const double fx = tx - x0, fy = ty - y0;
-        val = (texel(x0, y0) * (1 - fx) + texel(x0 + 1, y0) * fx) * (1 - fy) +
-              (texel(x0, y0 + 1) * (1 - fx) + texel(x0 + 1, y0 + 1) * fx) * fy;
+        val = sample(W, H, texel);
     }
     for (Part &p : parts)
         if (p.f)
@@ -535,6 +609,86 @@ double shoreDistCpu(double latDeg, double lonDeg)
     const double v = rawR8At(kSdf, 1, latDeg, lonDeg);
     const double kShoreSdfMaxM = 4.0 * glm::pi<double>() * 6371000.0 / 4096.0;
     return v < 0.0 ? 0.0 : (v / 255.0 - 0.5) * 2.0 * kShoreSdfMaxM;
+}
+
+// The coves and headlands at the unit ECEF direction u (terrain_detail.glsl tdShoreOffset: one octave of its value noise on the
+// 1024-m lattice of the sea-level sphere; tdRand, tdNoised): metres to add to the distance.
+double shoreCoveM(const glm::dvec3 &u)
+{
+    auto rnd = [](int x, int y, int z) {
+        uint32_t h = (uint32_t)x * 0x8da6b343u ^ (uint32_t)y * 0xd8163841u ^ (uint32_t)z * 0xcb1ab31fu;
+        h ^= h >> 16;
+        h *= 0x7feb352du;
+        h ^= h >> 15;
+        h *= 0x846ca68bu;
+        h ^= h >> 16;
+        return (double)(h >> 8) * (2.0 / 16777215.0) - 1.0;
+    };
+    const glm::dvec3 q = u * (6371000.0 / 1024.0), fl = glm::floor(q), w = q - fl;
+    const glm::dvec3 s = w * w * w * (w * (w * 6.0 - 15.0) + 10.0);
+    const int x = (int)fl.x + 7919, y = (int)fl.y + 104729, z = (int)fl.z + 1299709;
+    double v[2];
+    for (int j = 0; j < 2; ++j)
+        v[j] = glm::mix(glm::mix(rnd(x, y, z + j), rnd(x + 1, y, z + j), s.x),
+                        glm::mix(rnd(x, y + 1, z + j), rnd(x + 1, y + 1, z + j), s.x), s.y);
+    return glm::mix(v[0], v[1], s.z) * 700.0;
+}
+
+// shoreDistCpu for many calls a frame round one place (terrainStreamHeightM): the map's bytes there, kept, 128 x 128 texels (~600 km).
+// lake: the water there is a lake's (terrain_clip_bake.comp: the level's byte is over the sea's 15). A phone does not know.
+double shoreDistNearCpu(double latDeg, double lonDeg, bool &lake)
+{
+    constexpr int N = 128;
+    static thread_local std::vector<uint8_t> px, lv;
+    static thread_local int W = 0, H = 0, X0 = 0, Y0 = 0;
+    static thread_local bool none = false;
+    lake = false;
+    if (phone::active())
+        return shoreDistCpu(latDeg, lonDeg);     // (keepR8)
+    if (none)
+        return 0.0;
+    double tx = 0.0, ty = 0.0;
+    const auto at = [&] {
+        tx = (lonDeg + 180.0) / 360.0 * W - 0.5, ty = (90.0 - latDeg) / 180.0 * H - 0.5;
+        tx -= std::round((tx - (X0 + N / 2)) / W) * W;
+        return !px.empty() && tx >= X0 && tx < X0 + N - 1 && ty >= Y0 && ty < Y0 + N - 1;
+    };
+    if (W == 0 || !at())
+    {
+        for (std::vector<uint8_t> *to : {&px, &lv})
+        {
+            FILE *f = std::fopen(to == &px ? "assets/textures/earth_water_sdf.r8" : "assets/textures/earth_water_level.r8", "rb");
+            char magic[4];
+            uint32_t hdr[3];
+            none = none || !f || std::fread(magic, 1, 4, f) != 4 || std::memcmp(magic, "SLR8", 4) != 0 || std::fread(hdr, 4, 3, f) != 3;
+            if (!none)
+            {
+                W = (int)hdr[0], H = (int)hdr[1];
+                X0 = (int)std::floor((lonDeg + 180.0) / 360.0 * W) - N / 2;
+                Y0 = std::clamp((int)std::floor((90.0 - latDeg) / 180.0 * H) - N / 2, 0, H - N);
+                to->assign((size_t)N * N, 0);
+                std::vector<uint8_t> row((size_t)W);
+                for (int y = 0; y < N; ++y)
+                {
+                    std::fseek(f, (long)(16 + (size_t)(Y0 + y) * W), SEEK_SET);
+                    if (std::fread(row.data(), 1, row.size(), f) != row.size())
+                        break;
+                    for (int x = 0; x < N; ++x)
+                        (*to)[(size_t)y * N + x] = row[(size_t)(((X0 + x) % W + W) % W)];
+                }
+            }
+            if (f)
+                std::fclose(f);
+        }
+        if (none || !at())
+            return 0.0;
+    }
+    const int x = (int)(tx - X0), y = (int)(ty - Y0);
+    const double fx = tx - X0 - x, fy = ty - Y0 - y;
+    const auto at4 = [&](const uint8_t *p) { return (p[0] * (1 - fx) + p[1] * fx) * (1 - fy) + (p[N] * (1 - fx) + p[N + 1] * fx) * fy; };
+    const double v = at4(&px[(size_t)y * N + x]);
+    lake = at4(&lv[(size_t)y * N + x]) > 15.5;
+    return (v / 255.0 - 0.5) * 2.0 * (4.0 * glm::pi<double>() * 6371000.0 / 4096.0);
 }
 
 // A coast patch around coastal launch sites (2026-10-20, data/launch_coasts.json baked by tools/make_pad_coasts.py;
@@ -696,6 +850,7 @@ struct SatelliteSim::LaunchState
         int veh = -1, site = -1;
         double tL = -1.0, az = 0.0;
         double dockAfter = -1.0; // a fast-track visiting vehicle: lift-off to docking (s); < 0 the ~1-day profile
+        bool manifest = false;   // placed by its day's manifest (manifestOf): deconflicted already
     };
     std::unordered_map<uint64_t, Cand> cands;
     int buildCap = 100; // batches built a frame at most (launchUpdate's walk; follows their measured cost)
@@ -835,13 +990,75 @@ struct SatelliteSim::LaunchState
     };
     std::unordered_map<int64_t, std::shared_ptr<ShipDay>> shipDays;
     std::mutex shipMx;
+    // The day's manifest of the vehicles that fly the ranges' corridors (LaunchImpl::manifestOf, 2026-12-21): every launch
+    // whose nominal lift-off is in the day, each with its range, time, azimuth and pad. rest: the day's other lift-offs from
+    // the same ranges. A pure function of the day, worked out once by whoever asks first.
+    struct ManifestLaunch
+    {
+        uint64_t key = 0;
+        int plane = -1, b = 0;
+        int64_t k = 0;
+        double tA = 0.0, tL = -1.0, az = 0.0, ec = 0.0;
+        int site = -1, veh = -1;
+        bool last = false; // (Program::manifestLast)
+    };
+    struct Manifest
+    {
+        std::once_flag once;
+        std::vector<ManifestLaunch> e; // by lift-off
+        std::unordered_map<uint64_t, uint32_t> at; // key -> index in e
+        std::vector<std::pair<double, int>> rest;  // (lift-off, site)
+    };
+    std::unordered_map<int64_t, std::shared_ptr<Manifest>> manifests;
+    std::mutex manifestMx;
     std::vector<uint32_t> freeChunks;
     std::vector<SlotInfo> slots;
-    std::vector<SatOrbitElems> elems;
+    // Its elements, 480 bytes a slot, 60 MB for the whole block: a slot's 256 are made when one of them is first asked for
+    // (from any thread; clear() is the main thread's, with no job running).
+    struct ElemTable
+    {
+        static constexpr uint32_t kRow = 256;
+        std::unique_ptr<std::atomic<SatOrbitElems *>[]> rows;
+        uint32_t n = 0;
+        size_t size() const { return n; }
+        size_t bytes() const
+        {
+            size_t b = 0;
+            for (uint32_t i = 0; i < (n + kRow - 1) / kRow; ++i)
+                b += rows[i].load() ? kRow * sizeof(SatOrbitElems) : 0;
+            return b;
+        }
+        SatOrbitElems &operator[](size_t i) const
+        {
+            std::atomic<SatOrbitElems *> &r = rows[i / kRow];
+            SatOrbitElems *p = r.load(std::memory_order_acquire);
+            if (!p)
+            {
+                SatOrbitElems *q = new SatOrbitElems[kRow];
+                if (r.compare_exchange_strong(p, q, std::memory_order_acq_rel))
+                    p = q;
+                else
+                    delete[] q;
+            }
+            return p[i % kRow];
+        }
+        void clear(uint32_t count)
+        {
+            for (uint32_t i = 0; i < (n + kRow - 1) / kRow; ++i)
+                delete[] rows[i].load();
+            n = count;
+            rows.reset(new std::atomic<SatOrbitElems *>[(n + kRow - 1) / kRow]());
+        }
+        ElemTable() = default;
+        ElemTable(const ElemTable &) = delete;
+        ElemTable &operator=(const ElemTable &) = delete;
+        ~ElemTable() { clear(0); }
+    } elems;
     VkBuffer stage = VK_NULL_HANDLE;
     VmaAllocation stageMem = VK_NULL_HANDLE;
     void *stageMapped = nullptr;
     static constexpr uint32_t kStageRecs = 16384;
+    std::vector<GpuKepOrbit> sent; // a phone: the shared slots as the GPU has them (joinRecords), zero where never written
     uint32_t gpuGen = UINT32_MAX;
     bool clearGpu = true;         // zero the GPU block before anything is written (a reset)
     float lifeScale = -1.0f;      // the planes were built for this "life_scale"
@@ -915,10 +1132,11 @@ struct SatelliteSim::LaunchState
     uint64_t shipMeshKey[SatelliteSim::kShipMeshSlots] = {}; // the landing ships drawn, per reserved slot (batch key)
     uint32_t nShips = 0, nShipRobots = 0;
     double lastFullFreeT = -1e300; // the last full pass over the batches (launchUpdate's freeing)
-    // (2026-10-20, CPU) The window walk's result, reused while sim time stays within kWalkMarginS (300 s) of walkT:
+    // (2026-10-20, CPU) The window walk's result, reused while sim time stays within walkMargin of walkT:
     // every plane and a hash lookup per batch each frame was ~0.33 ms with Starmind's ~5300 live batches.
     std::vector<std::pair<uint64_t, LBatch *>> walkList; // sorted by key; invalid batches too (they are touched)
     double walkT = -1e300;
+    std::chrono::steady_clock::time_point walkWall{};
     bool walkOk = false;            // complete (no build budget hit) and current
     uint64_t batchEpoch = 0;        // bumped whenever a batch that may be listed is erased
     uint64_t walkEpoch = ~0ull;
@@ -934,6 +1152,9 @@ struct SatelliteSim::LaunchState
         double tD, tA, tEnd; // tEnd = the last retiree's re-entry + 1 s
     };
     std::vector<LiveTimes> liveT;
+    std::vector<double> liveTL; // ... and its liftoff (launchSoundCandidates: ~5300 look-ups into the batches otherwise)
+    std::vector<LBatch *> shipList; // ... those with a landing ship out within walkMargin of walkT, in the same order (forEachShip, several times a frame)
+    double walkMargin = 300.0;  // how far from walkT the walk stands
     // ... and the interval of t in which its last look found nothing due, with its counts then (2026-10-20, CPU).
     struct LiveSkip
     {
@@ -966,6 +1187,15 @@ struct SatelliteSim::LaunchState
 };
 
 void SatelliteSim::LaunchStateDelete::operator()(LaunchState *s) const { delete s; }
+bool SatelliteSim::launchesSettled() const { return !launchesEnabled || !launchState || (launchState->walkOk && !launchState->job); }
+// Satellites up whose record is not on the GPU yet, or records of ones that are not up (at most 1200 are written in a frame).
+int SatelliteSim::launchRecordsDue() const
+{
+    if (!launchesEnabled || !launchState)
+        return 0;
+    const auto &s = launchState->slots;
+    return std::abs((int)(launchState->nTrain + launchState->nRetire) - (int)std::count_if(s.begin(), s.end(), [](const SlotInfo &x) { return x.shown; }));
+}
 
 // ── Setup ───────────────────────────────────────────────────────────────────────────────────────
 void SatelliteSim::launchInitBlock(bool keepPlanes)
@@ -979,7 +1209,7 @@ void SatelliteSim::launchInitBlock(bool keepPlanes)
             SatOrbit &o = satOrbits[activeSatCount + s];
             o = SatOrbit{};
             o.constIdx = UINT32_MAX;
-            o.launchSlot = (int32_t)s;
+            o.setLaunchSlot((int32_t)s);
         }
     }
     if (!launchState)
@@ -1010,6 +1240,8 @@ void SatelliteSim::launchInitBlock(bool keepPlanes)
     {
         FPROF_SCOPE("launch.initBlock.parcelJobs");
         L.parcelJobs.clear(); // (waits for plume builds in flight: their batches go)
+        if (phonePlumes_)
+            phonePlumes_->trails.clear();
         L.parcelJobSeen.clear();
     }
     // (2026-10-21) A Kessler restart keeps the planes, their sites and the candidates / rival day index: they are
@@ -1051,18 +1283,19 @@ void SatelliteSim::launchInitBlock(bool keepPlanes)
             L.rivalIdx.clear();
         }
         L.planesBySite.clear();
+        L.manifests.clear();
     }
     {
         FPROF_SCOPE("launch.initBlock.slotsElems");
         L.slots.assign(kLaunchCap, SlotInfo{});
-        L.elems.assign(kLaunchCap, SatOrbitElems{});
+        L.elems.clear(kLaunchCap);
     }
     L.freeChunks.clear();
     // The last chunk holds the rocket meshes and the transient selection's slots, the two before it the pads' meshes,
     // the six before those the payload stacks' (2026-10-20).
     // The landing ships' (2026-10-20) one more below the stacks'.
-    for (uint32_t c = kNumChunks - 3 - kStackMeshSlots / kChunk - kShipMeshSlots / kChunk - kArmMeshSlots / kChunk -
-                        kCollMeshSlots / kChunk; c-- > 0;)
+    launchGpuTop_ = launchSlotsShared();
+    for (uint32_t c = launchSlotsShared() / kChunk; c-- > 0;)
         L.freeChunks.push_back(c);
     static_assert(kPadMeshSlots == 2 * kChunk, "the pads' mesh slots: two chunks");
     static_assert(kStackMeshSlots % kChunk == 0, "the stacks' mesh slots: whole chunks");
@@ -1082,6 +1315,7 @@ void SatelliteSim::launchInitBlock(bool keepPlanes)
     L.active = false;
     L.live.clear();
     L.livePtr.clear();
+    L.shipList.clear();
 }
 
 void SatelliteSim::launchDestroy(VkDevice device)
@@ -1120,6 +1354,14 @@ static void ensureCatalog(SatelliteSim::LaunchState &L)
             L.sepM.push_back(zs > 0.0 && zu > 0.0 ? std::max(zs - zu, 0.0) : 0.0);
             L.boostLenM.push_back(zb > 0.0 ? zb : 40.0);
         }
+    if (L.loaded)
+    {
+        std::string err;
+        if (!L.cat.loadCorridors((std::filesystem::path(Paths::exeDir()) / "launch_corridors.json").string(), err))
+            Log::line("launches: no launch corridors (" + err + "): every vehicle flies its sites' next pass");
+        else
+            Log::line("launches: " + std::to_string(L.cat.corridors.size()) + " corridors from " + std::to_string(L.cat.ranges.size()) + " ranges");
+    }
     loadCoasts(L);
     buildPads(L);
 }
@@ -1391,12 +1633,8 @@ static void buildPlanes(SatelliteSim::LaunchState &L, const std::vector<SatOrbit
     {
         int prog = -1;
         for (size_t p = 0; p < L.cat.programs.size() && prog < 0; ++p)
-            for (const std::string &m : L.cat.programs[p].match)
-                if (consts[c].name.find(m) != std::string::npos)
-                {
-                    prog = (int)p;
-                    break;
-                }
+            if (L.cat.programs[p].takes(consts[c].name))
+                prog = (int)p;
         if (prog < 0 || consts[c].orbitCount < (L.cat.programs[prog].crew ? 1u : 2u))
             continue;
         const launch::Program &pg = L.cat.programs[prog];
@@ -1465,15 +1703,13 @@ static void buildPlanes(SatelliteSim::LaunchState &L, const std::vector<SatOrbit
         int first = -1;
         std::vector<int> visits;
         for (size_t p = 0; p < L.cat.programs.size(); ++p)
-            for (const std::string &m : L.cat.programs[p].match)
-                if (consts[c].name.find(m) != std::string::npos)
-                {
-                    if (first < 0)
-                        first = (int)p;
-                    else if (L.cat.programs[p].crew)
-                        visits.push_back((int)p);
-                    break;
-                }
+            if (L.cat.programs[p].takes(consts[c].name))
+            {
+                if (first < 0)
+                    first = (int)p;
+                else if (L.cat.programs[p].crew)
+                    visits.push_back((int)p);
+            }
         if (first < 0 || !L.cat.programs[first].crew)
             continue;
         int crewPl = -1;
@@ -1590,7 +1826,7 @@ static void buildPlanes(SatelliteSim::LaunchState &L, const std::vector<SatOrbit
     {
         std::vector<bool> seen(L.cat.sites.size(), false);
         for (int v : L.cat.programs[L.planes[pi].prog].vehicles)
-            for (int st : L.cat.vehicles[v].sites)
+            for (int st : (L.cat.vehicles[v].corridors && !L.cat.corridors.empty() ? std::vector<int>{} : L.cat.vehicles[v].sites)) // (a manifest's launches: manifestOf)
                 if (!seen[st])
                 {
                     seen[st] = true;
@@ -1740,7 +1976,8 @@ static double standDownArrival(const SatelliteSim &sim, const launch::Program &p
 {
     if (!sim.kesslerEnabled || sim.launchAfterStorm != 0 || !standDownSkipOn())
         return std::numeric_limits<double>::infinity();
-    return sim.kesslerEpoch() + pg.raiseDays[1] * kDay + maxLeadS + 1.0;
+    // (+ a day: a manifest's launch goes on the day of its nominal lift-off, up to a day before it)
+    return sim.kesslerEpoch() + (pg.raiseDays[1] + 1.0) * kDay + maxLeadS + 1.0;
 }
 static bool standsDownAt(const SatelliteSim &sim, double tL)
 {
@@ -1867,36 +2104,79 @@ static bool crewFastD(const CrewPhaseGeom &g, double lag0, double Dlo, double Dh
     return true;
 }
 
-// A batch's launch before deconfliction: a hashed vehicle and site, the first the plane passes over after the nominal
-// time (arrival - raise - the flight to deployment). Cached.
-static SatelliteSim::LaunchState::Cand candidate(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int plane,
-                                                 int64_t k, int b)
+static constexpr double kRivalBucketS = 86400.0;
+// A batch's raise: deployment to arrival (s), a hash in the program's range.
+static double raiseOf(const launch::Program &pg, uint64_t seed)
 {
-    const uint64_t key = batchKey(plane, k, b);
+    return (pg.raiseDays[0] + (pg.raiseDays[1] - pg.raiseDays[0]) * h01(seed, 2, 1)) * kDay;
+}
+// The vehicles a plane's launch may use then. The deployment era: before a block's early_until its early vehicles (Falcon 9
+// before Starship); only vehicles and sites already flying.
+static const std::vector<int> *vehiclesAt(const SatelliteSim::LaunchState &L, const LPlane &pl, double tNom)
+{
+    const launch::Program &pg = L.cat.programs[(size_t)pl.prog];
+    if (L.deployOn && pl.cohort >= 0)
     {
-        std::shared_lock<std::shared_mutex> lk(L.candsMx);
-        auto it = L.cands.find(key);
-        if (it != L.cands.end())
-            return it->second;
+        const launch::Deployment &dp = pg.deploy[(size_t)L.cohorts[(size_t)pl.cohort].dep];
+        if (!dp.earlyVehicles.empty() && tNom < dp.earlyUntilT)
+            return &dp.earlyVehicles;
     }
+    return &pg.vehicles;
+}
+// The batch's vehicle if it flies the ranges' corridors (Vehicle::corridors: the day's manifest), else -1.
+static int manifestVehicle(const SatelliteSim::LaunchState &L, const std::vector<int> &vehs, uint64_t seed, double tNom)
+{
+    const size_t nv = vehs.size();
+    for (size_t vi = 0; vi < nv && !L.cat.corridors.empty(); ++vi)
+    {
+        const int veh = vehs[(vi + (size_t)(h01(seed, 3, 1) * nv)) % nv];
+        if (onlineAt(L, L.cat.vehicles[(size_t)veh].onlineT, tNom))
+            return L.cat.vehicles[(size_t)veh].corridors ? veh : -1;
+    }
+    return -1;
+}
+
+// A batch's launch before deconfliction: a hashed vehicle and site, the first the plane passes over after the nominal
+// time (arrival - raise - the flight to deployment). candidate() / candidatesOf() keep it, unless `keep` comes back false.
+static SatelliteSim::LaunchState::Cand workOutCandidate(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int plane, int64_t k,
+                                                        int b, bool &keep)
+{
+    keep = true;
     SatelliteSim::LaunchState::Cand c;
     const LPlane &pl = L.planes[plane];
     const launch::Program &pg = L.cat.programs[pl.prog];
     const double lifeS = progLifeS(pg, (double)sim.launchLifeScale);
     const uint64_t seed = batchSeed(pl, k, b);
     const double tA = arrivalOf(pl, k, b, lifeS);
-    const double raise = (pg.raiseDays[0] + (pg.raiseDays[1] - pg.raiseDays[0]) * h01(seed, 2, 1)) * kDay;
-    const double tNom = tA - raise;
+    const double tNom = tA - raiseOf(pg, seed);
     const int payload = payloadOf(sim, L, pl);
     auto normalAt = [&](double t) { return planeNormal(sim, pl, b, payload, t); };
-    // The deployment era: before a block's early_until its early vehicles (Falcon 9 before Starship); only vehicles
-    // and sites already flying.
-    const std::vector<int> *vehList = &pg.vehicles;
-    if (L.deployOn && pl.cohort >= 0)
+    const std::vector<int> *vehList = vehiclesAt(L, pl, tNom);
+    // A vehicle that flies the ranges' corridors: its place on its day's manifest (2026-12-21).
+    if (const int mv = manifestVehicle(L, *vehList, seed, tNom); mv >= 0)
     {
-        const launch::Deployment &dp = pg.deploy[(size_t)L.cohorts[(size_t)pl.cohort].dep];
-        if (!dp.earlyVehicles.empty() && tNom < dp.earlyUntilT)
-            vehList = &dp.earlyVehicles;
+        const double tN = tNom - (L.cat.vehicles[(size_t)mv].t2 + L.cat.vehicles[(size_t)mv].deployAfter);
+        c.veh = mv;
+        c.site = L.cat.vehicles[(size_t)mv].sites[0];
+        c.manifest = true;
+        c.tL = tN; // (stood down: the day's manifest is not worked out)
+        const int64_t day = (int64_t)std::floor(tN / kRivalBucketS);
+        if (!standsDownAt(sim, (double)day * kRivalBucketS))
+        {
+            const auto M = manifestOf(sim, L, day);
+            const auto it = M->at.find(batchKey(plane, k, b));
+            c.tL = -1.0;
+            if (it != M->at.end())
+            {
+                const SatelliteSim::LaunchState::ManifestLaunch &e = M->e[it->second];
+                c.tL = e.tL;
+                c.az = e.az;
+                c.site = e.site;
+            }
+        }
+        else
+            keep = false; // (whether launches stand down is a setting)
+        return c;
     }
     const size_t nv = vehList->size();
     for (size_t vi = 0; vi < nv && c.tL < 0.0; ++vi)
@@ -1990,88 +2270,224 @@ static SatelliteSim::LaunchState::Cand candidate(const SatelliteSim &sim, Satell
             c.dockAfter = bestDock[pick];
         }
     }
+    return c;
+}
+static SatelliteSim::LaunchState::Cand candidate(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int plane,
+                                                 int64_t k, int b)
+{
+    const uint64_t key = batchKey(plane, k, b);
+    {
+        std::shared_lock<std::shared_mutex> lk(L.candsMx);
+        auto it = L.cands.find(key);
+        if (it != L.cands.end())
+            return it->second;
+    }
+    bool keep = true;
+    const SatelliteSim::LaunchState::Cand c = workOutCandidate(sim, L, plane, k, b, keep);
+    if (!keep)
+        return c;
     std::unique_lock<std::shared_mutex> lk(L.candsMx);
     if (L.cands.size() > 200000)
         L.cands.clear();
     L.cands.emplace(key, c);
     return c;
 }
+// ... and of many batches of one plane, the cache locked twice for all of them (2026-12-22: a lock a batch was half of
+// the browser build's launch job, where a shared lock is a mutex).
+static void candidatesOf(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int plane,
+                         const std::vector<std::pair<int64_t, int>> &kb, std::vector<SatelliteSim::LaunchState::Cand> &out)
+{
+    out.resize(kb.size());
+    std::vector<size_t> miss;
+    {
+        std::shared_lock<std::shared_mutex> lk(L.candsMx);
+        for (size_t i = 0; i < kb.size(); ++i)
+        {
+            auto it = L.cands.find(batchKey(plane, kb[i].first, kb[i].second));
+            if (it != L.cands.end())
+                out[i] = it->second;
+            else
+                miss.push_back(i);
+        }
+    }
+    if (miss.empty())
+        return;
+    std::vector<char> keep(miss.size());
+    for (size_t m = 0; m < miss.size(); ++m)
+    {
+        bool kp = true;
+        out[miss[m]] = workOutCandidate(sim, L, plane, kb[miss[m]].first, kb[miss[m]].second, kp);
+        keep[m] = kp;
+    }
+    std::unique_lock<std::shared_mutex> lk(L.candsMx);
+    if (L.cands.size() > 200000)
+        L.cands.clear();
+    for (size_t m = 0; m < miss.size(); ++m)
+        if (keep[m])
+            L.cands.emplace(batchKey(plane, kb[miss[m]].first, kb[miss[m]].second), out[miss[m]]);
+}
 
 // The rivals at a site in one day of candidate launch times (LaunchState::rivalIdx): every batch of the planes flying
 // from the site whose arrival is in the widest window any query that day can ask about, kept when its candidate is at
 // the site that day. Built once, shared (a race builds it twice, identically).
-static constexpr double kRivalBucketS = 86400.0;
 // (2026-10-21b) Set on the background build's threads (LaunchState::BuildJob): their helpers run below normal
 // priority and leave two cores to the frame.
 static inline thread_local bool gBuildBg = false;
-static std::shared_ptr<const std::vector<SatelliteSim::LaunchState::RivalEntry>>
-rivalBucket(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int site, int64_t beta, bool parallel = false)
+struct BuildBgScope // (put back at the end: the browser build's threads are used again, web/vkwgpu/threads.cpp)
 {
-    const uint64_t ik = ((uint64_t)(uint32_t)site << 40) ^ ((uint64_t)beta & 0xFFFFFFFFFFull);
-    {
-        std::lock_guard<std::mutex> lk(L.rivalMx);
-        auto it = L.rivalIdx.find(ik);
-        if (it != L.rivalIdx.end())
-            return it->second;
-    }
-    auto v = std::make_shared<std::vector<SatelliteSim::LaunchState::RivalEntry>>();
-    const double b0 = (double)beta * kRivalBucketS, b1 = b0 + kRivalBucketS;
-    const std::vector<int> &sitePlanes = L.planesBySite[(size_t)site];
-    auto planeEntries = [&](int q, std::vector<SatelliteSim::LaunchState::RivalEntry> &out) {
-        const LPlane &pq = L.planes[(size_t)q];
-        const launch::Program &gq = L.cat.programs[pq.prog];
-        const double lifeQ = progLifeS(gq, (double)sim.launchLifeScale);
-        const double lo = b0 - 5400.0 + (gq.raiseDays[0] - 1.0 - gq.earlyDays()) * kDay,
-                     hi = b1 + 5400.0 + (gq.raiseDays[1] + 3.0) * kDay;
-        forBatches(L, pq, lifeQ, lo, hi, [&](int64_t k, int b) {
-            const SatelliteSim::LaunchState::Cand co = candidate(sim, L, q, k, b);
-            if (co.site != site || co.tL < b0 || co.tL >= b1)
-                return;
-            const uint64_t key = batchKey(q, k, b);
-            out.push_back({co.tL, arrivalOf(pq, k, b, lifeQ), h01(key, 9, 9), key, q, k, b});
-        });
-    };
-    // (2026-10-21) A bucket wanted on its own (at 1 mo/s - 1 yr/s, one new day a frame) is split over the planes in
-    // parallel: ~40 ms on one thread at a Starship pad (~2000 planes). Same entries in the same (plane) order.
-    const size_t hw = buildThreads();
-    const size_t workers = parallel ? std::min(hw, sitePlanes.size() / 64) : 1;
+    bool was = gBuildBg;
+    BuildBgScope() { gBuildBg = true; }
+    ~BuildBgScope() { gBuildBg = was; }
+};
+using Rivals = std::vector<SatelliteSim::LaunchState::RivalEntry>;
+static uint64_t rivalKey(int site, int64_t beta) { return ((uint64_t)(uint32_t)site << 40) ^ ((uint64_t)beta & 0xFFFFFFFFFFull); }
+static size_t buildThreads()
+{
+    // The background build (gBuildBg) leaves two cores to the frame and its other workers.
+    const size_t hw = std::max(1u, std::thread::hardware_concurrency());
+    return gBuildBg ? std::max<size_t>(1, hw > 4 ? hw - 2 : hw - 1) : hw;
+}
+// fn(0 .. n-1) over the build's threads, at least `each` items a thread.
+template <class F> static void buildParallel(size_t n, size_t each, const F &fn)
+{
+    const size_t workers = std::min(buildThreads(), n / each);
     if (workers <= 1)
     {
-        for (int q : sitePlanes)
-            planeEntries(q, *v);
+        for (size_t i = 0; i < n; ++i)
+            fn(i);
+        return;
     }
-    else
+    std::atomic<size_t> next{0};
+    const bool bg = gBuildBg;
+    auto run = [&, bg] {
+        std::optional<BuildBgScope> scope;
+        if (bg)
+        {
+            scope.emplace();
+            kessler::lowerThreadPriority();
+        }
+        for (size_t i = next.fetch_add(1); i < n; i = next.fetch_add(1))
+            fn(i);
+    };
+    std::vector<std::thread> th;
+    for (size_t w = 1; w < workers; ++w)
+        th.emplace_back(run);
+    run();
+    for (std::thread &x : th)
+        x.join();
+}
+// One plane's entries in the buckets of a site's `days` (ascending), one walk over its batches for all of them.
+static void rivalsOfPlane(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int site, const std::vector<int64_t> &days,
+                          int q, std::vector<Rivals> &out)
+{
+    const LPlane &pq = L.planes[(size_t)q];
+    const launch::Program &gq = L.cat.programs[pq.prog];
+    const double lifeQ = progLifeS(gq, (double)sim.launchLifeScale);
+    // (the arrivals a day's launches can have, from its start)
+    const double lo = -5400.0 + (gq.raiseDays[0] - 1.0 - gq.earlyDays()) * kDay,
+                 hi = kRivalBucketS + 5400.0 + (gq.raiseDays[1] + 3.0) * kDay;
+    std::vector<std::pair<int64_t, int>> kb;
+    forBatches(L, pq, lifeQ, (double)days.front() * kRivalBucketS + lo, (double)days.back() * kRivalBucketS + hi,
+               [&](int64_t k, int b) {
+                   // (the manifest's launches keep clear of these, not these of them: manifestOf asks for this bucket)
+                   const uint64_t seed = batchSeed(pq, k, b);
+                   const double tNom = arrivalOf(pq, k, b, lifeQ) - raiseOf(gq, seed);
+                   if (manifestVehicle(L, *vehiclesAt(L, pq, tNom), seed, tNom) < 0)
+                       kb.push_back({k, b});
+               });
+    std::vector<SatelliteSim::LaunchState::Cand> co;
+    candidatesOf(sim, L, q, kb, co);
+    for (size_t i = 0; i < kb.size(); ++i)
     {
-        std::vector<std::vector<SatelliteSim::LaunchState::RivalEntry>> per(sitePlanes.size());
-        std::atomic<size_t> next{0};
-        const bool bg = gBuildBg;
-        auto run = [&, bg] {
-            if (bg)
-            {
-                gBuildBg = true;
-                kessler::lowerThreadPriority();
-            }
-            for (size_t i = next.fetch_add(1); i < sitePlanes.size(); i = next.fetch_add(1))
-                planeEntries(sitePlanes[i], per[i]);
-        };
-        std::vector<std::thread> th;
-        for (size_t w = 1; w < workers; ++w)
-            th.emplace_back(run);
-        run();
-        for (std::thread &x : th)
-            x.join();
-        for (const auto &pv : per)
-            v->insert(v->end(), pv.begin(), pv.end());
+        if (co[i].site != site)
+            continue;
+        const int64_t day = (int64_t)std::floor(co[i].tL / kRivalBucketS);
+        const auto at = std::lower_bound(days.begin(), days.end(), day);
+        if (at == days.end() || *at != day)
+            continue;
+        const auto [k, b] = kb[i];
+        const double tA = arrivalOf(pq, k, b, lifeQ), d0 = (double)day * kRivalBucketS;
+        if (tA < d0 + lo || tA > d0 + hi)
+            continue;
+        const uint64_t key = batchKey(q, k, b);
+        out[(size_t)(at - days.begin())].push_back({co[i].tL, tA, h01(key, 9, 9), key, q, k, b});
     }
+}
+static std::shared_ptr<const Rivals> keepRivals(SatelliteSim::LaunchState &L, int site, int64_t beta, Rivals &&v)
+{
+    auto p = std::make_shared<const Rivals>(std::move(v));
     std::lock_guard<std::mutex> lk(L.rivalMx);
     if (L.rivalIdx.size() > 20000)
         L.rivalIdx.clear();
-    return L.rivalIdx.emplace(ik, v).first->second;
+    return L.rivalIdx.emplace(rivalKey(site, beta), std::move(p)).first->second;
+}
+static std::shared_ptr<const Rivals> rivalBucket(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int site, int64_t beta)
+{
+    {
+        std::lock_guard<std::mutex> lk(L.rivalMx);
+        auto it = L.rivalIdx.find(rivalKey(site, beta));
+        if (it != L.rivalIdx.end())
+            return it->second;
+    }
+    std::vector<Rivals> v(1);
+    const std::vector<int64_t> day{beta};
+    for (int q : L.planesBySite[(size_t)site])
+        rivalsOfPlane(sim, L, site, day, q, v);
+    return keepRivals(L, site, beta, std::move(v[0]));
+}
+// The buckets of `need` ((site, day), sorted) that are not there yet, in parallel. (2026-10-21: ~40 ms on one thread at a
+// Starship pad (~2000 planes); 2026-12-22: a site's days in one walk over its planes, not one walk a day: a day's
+// arrivals span weeks, so neighbouring days walk the same batches.)
+static void rivalBuckets(const SatelliteSim &sim, SatelliteSim::LaunchState &L, const std::vector<std::pair<int, int64_t>> &need)
+{
+    struct Run
+    {
+        int site;
+        std::vector<int64_t> days;
+        std::vector<std::vector<Rivals>> part; // by block of planes, then by day
+    };
+    constexpr size_t kBlock = 64;
+    constexpr int64_t kGap = 20; // days between two wanted ones from which two walks are less work than one
+    std::vector<Run> runs;
+    {
+        std::lock_guard<std::mutex> lk(L.rivalMx);
+        for (const auto &[site, beta] : need)
+        {
+            if (L.rivalIdx.count(rivalKey(site, beta)))
+                continue;
+            if (runs.empty() || runs.back().site != site || beta - runs.back().days.back() > kGap)
+                runs.push_back({site, {}, {}});
+            runs.back().days.push_back(beta);
+        }
+    }
+    std::vector<std::pair<size_t, size_t>> work;
+    for (size_t r = 0; r < runs.size(); ++r)
+    {
+        runs[r].part.resize((L.planesBySite[(size_t)runs[r].site].size() + kBlock - 1) / kBlock);
+        for (size_t i = 0; i < runs[r].part.size(); ++i)
+            work.push_back({r, i});
+    }
+    buildParallel(work.size(), 1, [&](size_t w) {
+        Run &r = runs[work[w].first];
+        const std::vector<int> &planes = L.planesBySite[(size_t)r.site];
+        std::vector<Rivals> &out = r.part[work[w].second];
+        out.resize(r.days.size());
+        for (size_t i = work[w].second * kBlock; i < std::min(planes.size(), (work[w].second + 1) * kBlock); ++i)
+            rivalsOfPlane(sim, L, r.site, r.days, planes[i], out);
+    });
+    for (Run &r : runs)
+        for (size_t d = 0; d < r.days.size(); ++d)
+        {
+            Rivals v;
+            for (const std::vector<Rivals> &p : r.part)
+                v.insert(v.end(), p[d].begin(), p[d].end());
+            keepRivals(L, r.site, r.days[d], std::move(v));
+        }
 }
 
 // A batch's lift-off after pad deconfliction (site, time, azimuth; tL < 0: its pad is taken on every pass): its candidate,
 // moved by the rank of the rivals for its pad. A pure function of the candidates, so a launch's own pad (buildBatch) and the
-// other launches' (padLiftoffsNear, the returning ships' towers) come from the same rule.
+// other launches' (manifestOf's rest, the returning ships' towers) come from the same rule.
 struct Liftoff
 {
     int site = -1, rivals = 0, shifts = 0;
@@ -2086,6 +2502,8 @@ static Liftoff deconflict(const SatelliteSim &sim, SatelliteSim::LaunchState &L,
     out.site = c0.site;
     out.tL = c0.tL;
     out.az = c0.az;
+    if (c0.manifest)
+        return out;
     // The launches competing for this pad around this pass (their candidates): this one waits as many passes as
     // there are rivals of higher priority (a hash), so the cluster goes out on successive passes (~a day apart).
     FPROF_SCOPE("launch.rivals");
@@ -2169,41 +2587,347 @@ static Liftoff deconflict(const SatelliteSim &sim, SatelliteSim::LaunchState &L,
     return out;
 }
 
-// The lift-offs from a site within [t0, t1], deconflicted: the batches whose candidate is there, and those whose
-// deconfliction moved them there from one of the kPadBack pads before it in the vehicle's list (a rank r moves a launch r
-// pads on; a higher rank, rare, is not looked for: `launch padstats` counts what is left).
-static constexpr int kPadBack = 3;
-static void padLiftoffsNear(const SatelliteSim &sim, SatelliteSim::LaunchState &L, int veh, int site, double t0, double t1,
-                            std::vector<double> &out)
+// ── The day's manifest: corridors, range slots, pads (2026-12-21; launches.md "Range safety") ─────────────────────────
+// A plane passes over a site twice a day, a sun-synchronous one at the same local time every day, so "the next pass over a
+// hashed pad" sent a day's launches up in two bursts and over whatever lay under the pass. A launch's DAY is what its batch
+// fixes (arrival less a hashed raise); where in the day, and from where, is worked out for the whole day at once: every
+// launch in turn takes the range, corridor and moment that cost least: the people under its impact point, its steering, and
+// how close the other launches are, in its airspace and anywhere. Even days first; an odd day sees both its neighbours, an
+// even one neither, so a day depends on two others at most: a pure function of time. The steep orbits (sun-synchronous, 53
+// deg), which cross a range for minutes, choose before the 30 deg shells, which skirt theirs for hours.
+static constexpr double kPadTurnS = 3.0 * 3600.0;      // the same pad again (assumption: 2040)
+static constexpr double kNeighbourKm = 2.5, kNeighbourS = 1200.0; // a pad this near another waits this long after its lift-off
+static constexpr double kAirMinS = 480.0;              // two lift-offs from one airspace: at least this far apart
+static constexpr double kAirSpreadS = 2700.0;          // ... and pushed apart up to this
+static constexpr double kAllSpreadS = 1800.0;          // two lift-offs anywhere
+static constexpr double kLoadCost = 1.5;               // a range's launches that day per pad of it: the work is shared by the pads
+
+struct LiftObst
 {
-    const std::vector<int> &vs = L.cat.vehicles[(size_t)veh].sites;
-    const size_t ns = vs.size();
-    size_t at = 0;
-    while (at < ns && vs[at] != site)
-        ++at;
-    for (int q = 0; q <= kPadBack && (q == 0 || (at < ns && (size_t)q < ns)); ++q)
+    double t;
+    int site, air, range;
+};
+static int airOf(const SatelliteSim::LaunchState &L, int site)
+{
+    const int r = site >= 0 ? L.cat.sites[(size_t)site].range : -1;
+    return r >= 0 ? L.cat.airspace[(size_t)r] : -1 - site;
+}
+static double spreadCost(const std::vector<LiftObst> &obst, double t, int air)
+{
+    auto it = std::lower_bound(obst.begin(), obst.end(), t - kAirSpreadS, [](const LiftObst &a, double v) { return a.t < v; });
+    double c = 0.0;
+    for (; it != obst.end() && it->t < t + kAirSpreadS; ++it)
     {
-        const int from = q == 0 ? site : vs[(at + ns - (size_t)q) % ns];
-        // (a launch moved to another pad goes on its own pass over that one: minutes away at most between neighbours)
-        const double slack = q == 0 ? 0.0 : 1800.0;
-        for (int64_t be = (int64_t)std::floor((t0 - slack) / kRivalBucketS); be <= (int64_t)std::floor((t1 + slack) / kRivalBucketS); ++be)
-            for (const SatelliteSim::LaunchState::RivalEntry &e : *rivalBucket(sim, L, from, be))
+        const double d = std::abs(it->t - t);
+        if (it->air == air)
+        {
+            const double x = 1.0 - d / kAirSpreadS;
+            c += 6.0 * x * x + (d < kAirMinS ? 15.0 + 40.0 * (1.0 - d / kAirMinS) : 0.0);
+        }
+        else if (d < kAllSpreadS)
+        {
+            const double x = 1.0 - d / kAllSpreadS;
+            c += 2.0 * x * x;
+        }
+    }
+    return c;
+}
+
+static std::shared_ptr<const SatelliteSim::LaunchState::Manifest> manifestOf(const SatelliteSim &sim, SatelliteSim::LaunchState &L,
+                                                                             int64_t day)
+{
+    std::shared_ptr<SatelliteSim::LaunchState::Manifest> M;
+    {
+        std::lock_guard<std::mutex> lk(L.manifestMx);
+        if (L.manifests.size() > 3000) // (a year's walk; the days far from this one go)
+            for (auto it = L.manifests.begin(); it != L.manifests.end();)
+                it = std::abs(it->first - day) > 400 ? L.manifests.erase(it) : std::next(it);
+        auto &slot = L.manifests[day];
+        if (!slot)
+            slot = std::make_shared<SatelliteSim::LaunchState::Manifest>();
+        M = slot;
+    }
+    std::call_once(M->once, [&] {
+        FPROF_SCOPE("launch.manifest");
+        const double d0 = (double)day * kRivalBucketS, d1 = d0 + kRivalBucketS;
+        // The day's launches.
+        struct Moment
+        {
+            double t, cost, ec, az;
+            int range;
+        };
+        struct Todo
+        {
+            SatelliteSim::LaunchState::ManifestLaunch e;
+            double incl, h;
+            int range = -1; // (none: no corridor)
+            std::vector<Moment> at;
+        };
+        std::vector<Todo> todo;
+        for (size_t pi = 0; pi < L.planes.size(); ++pi)
+        {
+            const LPlane &pl = L.planes[pi];
+            const launch::Program &pg = L.cat.programs[(size_t)pl.prog];
+            double lead = -1.0;
+            for (int v : pg.vehicles)
+                if (L.cat.vehicles[(size_t)v].corridors)
+                    lead = std::max(lead, L.cat.vehicles[(size_t)v].t2 + L.cat.vehicles[(size_t)v].deployAfter);
+            if (lead < 0.0)
+                continue;
+            const double life = progLifeS(pg, (double)sim.launchLifeScale);
+            forBatches(L, pl, life, d0 + pg.raiseDays[0] * kDay, d1 + pg.raiseDays[1] * kDay + lead, [&](int64_t k, int b) {
+                const uint64_t seed = batchSeed(pl, k, b);
+                const double tA = arrivalOf(pl, k, b, life), tNom = tA - raiseOf(pg, seed);
+                const int veh = manifestVehicle(L, *vehiclesAt(L, pl, tNom), seed, tNom);
+                if (veh < 0)
+                    return;
+                const double tN = tNom - (L.cat.vehicles[(size_t)veh].t2 + L.cat.vehicles[(size_t)veh].deployAfter);
+                if (tN < d0 || tN >= d1)
+                    return;
+                Todo q;
+                q.e.key = batchKey((int)pi, k, b);
+                q.e.plane = (int)pi;
+                q.e.k = k;
+                q.e.b = b;
+                q.e.tA = tA;
+                q.e.veh = veh;
+                q.e.last = pg.manifestLast;
+                q.incl = glm::degrees(pl.inclRad);
+                q.h = h01(q.e.key, 9, 9);
+                todo.push_back(q);
+            });
+        }
+        std::sort(todo.begin(), todo.end(), [](const Todo &a, const Todo &b) {
+            if (a.e.last != b.e.last)
+                return b.e.last;
+            const bool sa = a.incl > 40.0, sb = b.incl > 40.0;
+            return sa != sb ? sa : a.h != b.h ? a.h < b.h : a.e.key < b.e.key;
+        });
+        // What is taken: the other vehicles' lift-offs from the same ranges, and (an odd day) both neighbours' manifests.
+        std::vector<LiftObst> obst;
+        for (size_t st = 0; st < L.cat.sites.size(); ++st)
+        {
+            if (L.cat.sites[st].range < 0 || L.planesBySite[st].empty())
+                continue;
+            for (int64_t be = day - 1; be <= day + 1; ++be)
+                for (const SatelliteSim::LaunchState::RivalEntry &e : *rivalBucket(sim, L, (int)st, be))
+                {
+                    const LPlane &pl = L.planes[(size_t)e.plane];
+                    const int payload = payloadOf(sim, L, pl);
+                    const Liftoff lo = deconflict(sim, L, e.plane, e.k, e.b, batchSeed(pl, e.k, e.b), e.tA, candidate(sim, L, e.plane, e.k, e.b),
+                                                  [&](double t) { return planeNormal(sim, pl, e.b, payload, t); });
+                    if (lo.tL < d0 - kPadTurnS || lo.tL > d1 + kPadTurnS)
+                        continue;
+                    obst.push_back({lo.tL, lo.site, airOf(L, lo.site), L.cat.sites[(size_t)lo.site].range});
+                    if (lo.tL >= d0 && lo.tL < d1)
+                        M->rest.push_back({lo.tL, lo.site});
+                }
+        }
+        const auto neighbours = [&](bool last) {
+            if (day & 1)
+                for (int64_t nd : {day - 1, day + 1})
+                    for (const SatelliteSim::LaunchState::ManifestLaunch &e : manifestOf(sim, L, nd)->e)
+                        if (e.last == last && e.tL > d0 - kPadTurnS && e.tL < d1 + kPadTurnS)
+                            obst.push_back({e.tL, e.site, airOf(L, e.site), L.cat.sites[(size_t)e.site].range});
+            std::sort(obst.begin(), obst.end(), [](const LiftObst &a, const LiftObst &b) { return a.t != b.t ? a.t < b.t : a.site < b.site; });
+        };
+        neighbours(false);
+
+        std::vector<const launch::Corridor *> cs[2];
+        std::vector<int> load(L.cat.ranges.size(), 0); // the day's launches so far, by range
+        // Each vehicle's pads in use that day, by range.
+        std::vector<std::vector<int>> padsOn(L.cat.vehicles.size(), std::vector<int>(L.cat.ranges.size(), 0));
+        for (size_t v = 0; v < L.cat.vehicles.size(); ++v)
+            for (int st : L.cat.vehicles[v].sites)
+                if (L.cat.sites[(size_t)st].range >= 0 && onlineAt(L, L.cat.sites[(size_t)st].onlineForVehicle(L.cat.vehicles[v].id), d0))
+                    ++padsOn[v][(size_t)L.cat.sites[(size_t)st].range];
+        // Two rounds: the first sets each launch down among those before it, the second moves it with all the others known.
+        // The programs that go last (Program::manifestLast) take their two rounds after the others' two.
+        const size_t nFirst = (size_t)std::count_if(todo.begin(), todo.end(), [](const Todo &q) { return !q.e.last; });
+        for (size_t qj = 0; qj < 2 * todo.size(); ++qj)
+        {
+            const bool last = qj >= 2 * nFirst;
+            if (qj == 2 * nFirst)
+                neighbours(true);
+            const size_t qi = last ? qj - 2 * nFirst : qj, nq = last ? todo.size() - nFirst : nFirst;
+            Todo &q = todo[(last ? nFirst : 0) + qi % nq];
+            if (qi >= nq) // (taken off the board while it chooses again)
             {
-                if (e.tL < t0 - slack || e.tL > t1 + slack || standsDownAt(sim, e.tL))
+                if (q.range < 0)
                     continue;
-                const LPlane &pl = L.planes[(size_t)e.plane];
-                const int payload = payloadOf(sim, L, pl);
-                const SatelliteSim::LaunchState::Cand c0 = candidate(sim, L, e.plane, e.k, e.b);
-                const Liftoff lo = deconflict(sim, L, e.plane, e.k, e.b, batchSeed(pl, e.k, e.b), e.tA, c0,
-                                              [&](double t) { return planeNormal(sim, pl, e.b, payload, t); });
-                if (lo.site == site && lo.tL >= t0 && lo.tL <= t1)
-                    out.push_back(lo.tL);
+                --load[(size_t)q.range];
+                for (auto it = obst.begin(); it != obst.end(); ++it)
+                    if (it->t == q.e.tL && it->site == q.e.site)
+                    {
+                        obst.erase(it);
+                        break;
+                    }
             }
+            const LPlane &pl = L.planes[(size_t)q.e.plane];
+            const launch::Vehicle &vh = L.cat.vehicles[(size_t)q.e.veh];
+            const int payload = payloadOf(sim, L, pl);
+            if (qi < nq)
+            {
+                // Its moments: where the plane is within reach of a range's corridors.
+                // The plane's normal through the day (it turns ~a degree a day at most).
+                constexpr int kN = 5;
+                glm::dvec3 nrm[kN];
+                for (int i = 0; i < kN; ++i)
+                    nrm[i] = planeNormal(sim, pl, q.e.b, payload, d0 + kRivalBucketS * i / (kN - 1));
+                const double step = q.incl > 40.0 ? 60.0 : 240.0;
+                for (size_t r = 0; r < L.cat.ranges.size(); ++r)
+                {
+                    if (padsOn[(size_t)q.e.veh][r] == 0)
+                        continue;
+                    L.cat.corridorsOf((int)r, false, false, q.incl, cs[0]);
+                    L.cat.corridorsOf((int)r, false, true, q.incl, cs[1]);
+                    if (cs[0].empty() && cs[1].empty())
+                        continue;
+                    for (double t = d0 + step * q.h; t < d1; t += step)
+                    {
+                        const double x = (t - d0) / kRivalBucketS * (kN - 1);
+                        const int i = std::min((int)x, kN - 2);
+                        const glm::dvec3 N = glm::normalize(glm::mix(nrm[i], nrm[i + 1], x - i));
+                        const glm::dvec3 G = ecefToEci(L.cat.rangeEcef[r], t);
+                        const double sn = glm::dot(N, G);
+                        if (std::abs(sn) > 0.045) // (290 km)
+                        {
+                            // (the Earth turns the range at most 7.3e-5 rad a second: the steps that cannot be in reach)
+                            t += step * std::floor((std::abs(sn) - 0.045) / (7.5e-5 * step));
+                            continue;
+                        }
+                        const double off = std::asin(sn) * kR / 1000.0;
+                        const bool north = N.x * G.y - N.y * G.x >= 0.0; // (N x U).z
+                        Moment m{t, 1e30, 0.0, 0.0, (int)r};
+                        for (const launch::Corridor *c : cs[north ? 1 : 0])
+                        {
+                            double e = 0.0, dv = 0.0;
+                            if (!L.cat.corridorAt(*c, off, e, dv))
+                                continue;
+                            const double k = e / 5e-6 + dv / 900.0;
+                            if (k < m.cost)
+                            {
+                                m.cost = k;
+                                m.ec = e;
+                                m.az = c->azDeg;
+                            }
+                        }
+                        if (m.cost > 1e29)
+                            continue;
+                        m.cost += 0.6 * h01(q.e.key ^ (uint64_t)(int64_t)(t / 900.0), 12, 5); // (no two days alike)
+                        q.at.push_back(m);
+                    }
+                }
+            }
+            double best = 1e30, tBest = -1.0, azBest = 0.0, ecBest = 0.0;
+            int rBest = -1;
+            for (const Moment &m : q.at)
+            {
+                const int nPads = padsOn[(size_t)q.e.veh][(size_t)m.range];
+                double cost = m.cost + kLoadCost * load[(size_t)m.range] / nPads;
+                if (cost >= best)
+                    continue;
+                cost += spreadCost(obst, m.t, L.cat.airspace[(size_t)m.range]);
+                if (cost >= best)
+                    continue;
+                // Every pad of the range in its turnaround?
+                int used = 0;
+                for (auto it = std::lower_bound(obst.begin(), obst.end(), m.t - kPadTurnS, [](const LiftObst &a, double v) { return a.t < v; });
+                     it != obst.end() && it->t < m.t + kPadTurnS; ++it)
+                    used += it->range == m.range;
+                cost += used >= nPads ? 300.0 : 0.0;
+                if (cost < best)
+                {
+                    best = cost;
+                    tBest = m.t;
+                    azBest = m.az;
+                    ecBest = m.ec;
+                    rBest = m.range;
+                }
+            }
+            if (rBest < 0)
+            {
+                // No corridor (an orbit the baked ranges do not know): the next pass over a hashed pad, as the other vehicles.
+                const size_t ns = vh.sites.size();
+                for (size_t si = 0; si < ns && tBest < 0.0; ++si)
+                {
+                    const int st = vh.sites[(si + (size_t)(q.h * ns)) % ns];
+                    if (!onlineAt(L, L.cat.sites[(size_t)st].onlineForVehicle(vh.id), d0))
+                        continue;
+                    const double t = nextCrossing(L.cat.sites[(size_t)st], [&](double u) { return planeNormal(sim, pl, q.e.b, payload, u); }, d0, azBest);
+                    if (t >= 0.0 && t < d1)
+                    {
+                        tBest = t;
+                        q.e.site = st;
+                    }
+                }
+                if (tBest < 0.0)
+                    continue; // (candidate: no site reaches the plane)
+            }
+            else
+            {
+                // Its pad: rested, away from a neighbour that is flying.
+                double sBest = -1e30;
+                for (int st : vh.sites)
+                {
+                    const launch::Site &S = L.cat.sites[(size_t)st];
+                    if (S.range != rBest || !onlineAt(L, S.onlineForVehicle(vh.id), d0))
+                        continue;
+                    double own = 12.0 * 3600.0, near = 1e9;
+                    for (const LiftObst &o : obst)
+                    {
+                        const double d = std::abs(o.t - tBest);
+                        if (o.site == st)
+                            own = std::min(own, d);
+                        else if (d < kNeighbourS && glm::dot(L.cat.sites[(size_t)o.site].ecef, S.ecef) > std::cos(kNeighbourKm * 1000.0 / kR))
+                            near = std::min(near, d);
+                    }
+                    const double sc = own / 3600.0 + 6.0 * h01(q.e.key, (uint64_t)st, 13) - (own < kPadTurnS ? 100.0 : 0.0) -
+                                      (near < kNeighbourS ? 50.0 : 0.0);
+                    if (sc > sBest)
+                    {
+                        sBest = sc;
+                        q.e.site = st;
+                    }
+                }
+            }
+            q.e.tL = tBest;
+            q.e.az = azBest;
+            q.e.ec = ecBest;
+            const LiftObst o{tBest, q.e.site, airOf(L, q.e.site), L.cat.sites[(size_t)q.e.site].range};
+            q.range = rBest;
+            if (rBest >= 0)
+                ++load[(size_t)rBest];
+            obst.insert(std::upper_bound(obst.begin(), obst.end(), o, [](const LiftObst &a, const LiftObst &b) { return a.t < b.t; }), o);
+        }
+        for (const Todo &q : todo)
+            if (q.e.site >= 0)
+                M->e.push_back(q.e);
+        std::sort(M->e.begin(), M->e.end(), [](const auto &a, const auto &b) { return a.tL != b.tL ? a.tL < b.tL : a.key < b.key; });
+        for (size_t i = 0; i < M->e.size(); ++i)
+            M->at[M->e[i].key] = (uint32_t)i;
+    });
+    return M;
+}
+
+// Every lift-off from the ranges within [t0, t1]: fn(time, site).
+template <class F> static void rangeLiftoffs(const SatelliteSim &sim, SatelliteSim::LaunchState &L, double t0, double t1, F &&fn)
+{
+    for (int64_t d = (int64_t)std::floor(t0 / kRivalBucketS); d <= (int64_t)std::floor(t1 / kRivalBucketS); ++d)
+    {
+        const auto M = manifestOf(sim, L, d);
+        for (auto it = std::lower_bound(M->e.begin(), M->e.end(), t0, [](const auto &a, double v) { return a.tL < v; });
+             it != M->e.end() && it->tL <= t1; ++it)
+            if (!standsDownAt(sim, it->tL))
+                fn(it->tL, it->site);
+        for (const auto &r : M->rest)
+            if (r.first >= t0 && r.first <= t1 && !standsDownAt(sim, r.first))
+                fn(r.first, r.second);
     }
 }
 
 using ShipRec = SatelliteSim::LaunchState::ShipRec;
-static constexpr double kShipReachS = 72.0 * 3600.0; // a ship waits this long in orbit for a pass over a tower
+static constexpr double kShipReachS = 120.0 * 3600.0; // a ship waits this long in orbit for a pass over a tower (72 h to 2026-12-21)
 static constexpr double kShipReachDot = 0.98;        // the entry's end to a pad in reach: cos of the angle at most
 static constexpr double kShipDescMinS = 150.0, kShipDescMaxS = 1000.0; // the descent's T1
 
@@ -2272,6 +2996,22 @@ static void shipRecOf(const SatelliteSim::LaunchState &L, const LBatch &B, ShipR
     }
 }
 
+// The sites the returning ships fly from outside the day's manifest (*manifest: some fly on it).
+static std::vector<int> shipSites(const SatelliteSim::LaunchState &L, bool *manifest = nullptr)
+{
+    std::vector<int> sites;
+    for (const launch::Vehicle &v : L.cat.vehicles)
+        if (!v.upperDeorbit)
+        {
+            if (!v.corridors || L.cat.corridors.empty())
+                sites.insert(sites.end(), v.sites.begin(), v.sites.end());
+            else if (manifest)
+                *manifest = true;
+        }
+    std::sort(sites.begin(), sites.end());
+    sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
+    return sites;
+}
 // The returning ships whose candidate launch is in a day (worked out once, whoever asks first).
 static std::shared_ptr<SatelliteSim::LaunchState::ShipDay> shipsOfDay(SatelliteSim &sim, SatelliteSim::LaunchState &L, int64_t beta)
 {
@@ -2288,27 +3028,27 @@ static std::shared_ptr<SatelliteSim::LaunchState::ShipDay> shipsOfDay(SatelliteS
     }
     std::call_once(D->once, [&] {
         FPROF_SCOPE("launch.shipsOfDay");
-        std::vector<int> sites;
-        for (const launch::Vehicle &v : L.cat.vehicles)
-            if (!v.upperDeorbit)
-                sites.insert(sites.end(), v.sites.begin(), v.sites.end());
-        std::sort(sites.begin(), sites.end());
-        sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
+        bool manifest = false;
+        const std::vector<int> sites = shipSites(L, &manifest);
+        auto add = [&](double tL, int plane, int64_t k, int b) {
+            if (standsDownAt(sim, tL))
+                return;
+            const LPlane &pl = L.planes[(size_t)plane];
+            LBatch B;
+            B.plane = plane;
+            B.k = k;
+            B.b = b;
+            auto R = std::make_shared<ShipRec>();
+            buildBatch(sim, L, B, pl, progLifeS(L.cat.programs[pl.prog], (double)sim.launchLifeScale), R.get());
+            if (R->veh >= 0)
+                D->ships.push_back(std::move(R));
+        };
+        if (manifest && !standsDownAt(sim, (double)beta * kRivalBucketS))
+            for (const SatelliteSim::LaunchState::ManifestLaunch &e : manifestOf(sim, L, beta)->e)
+                add(e.tL, e.plane, e.k, e.b);
         for (int st : sites)
             for (const SatelliteSim::LaunchState::RivalEntry &e : *rivalBucket(sim, L, st, beta))
-            {
-                if (standsDownAt(sim, e.tL))
-                    continue;
-                const LPlane &pl = L.planes[(size_t)e.plane];
-                LBatch B;
-                B.plane = e.plane;
-                B.k = e.k;
-                B.b = e.b;
-                auto R = std::make_shared<ShipRec>();
-                buildBatch(sim, L, B, pl, progLifeS(L.cat.programs[pl.prog], (double)sim.launchLifeScale), R.get());
-                if (R->veh >= 0)
-                    D->ships.push_back(std::move(R));
-            }
+                add(e.tL, e.plane, e.k, e.b);
     });
     return D;
 }
@@ -2317,7 +3057,7 @@ static std::shared_ptr<SatelliteSim::LaunchState::ShipDay> shipsOfDay(SatelliteS
 // blocks choose first, within a block a hash decides. A ship is caught less than a block after its lift-off, so two blocks
 // of one parity never meet, and a ship depends on its own block and the two beside it at most: a pure function of time
 // that a jump to any date works out from a few days of launches.
-static constexpr double kShipBlockS = 4.0 * 86400.0;
+static constexpr double kShipBlockS = 6.0 * 86400.0;
 static_assert(kShipBlockS > kShipReachS + 6.0 * 3600.0, "a ship lands within a block of its lift-off");
 static bool shipChoosesBefore(const ShipRec &a, const ShipRec &b)
 {
@@ -2328,41 +3068,51 @@ static bool shipChoosesBefore(const ShipRec &a, const ShipRec &b)
 }
 
 // A returning ship's tower and burn time (2026-10-19; the user: SpaceX's 2036 plan is full reuse, the ship caught by the
-// tower). Its deorbit burn is timed so that its entry ends 120-450 km short of a Starship pad along its ground track (and
-// within 200 km of it across): the first such moment in the 72 h after deployment (30-s steps over the burn time, then 2-s
-// steps around the best) at a tower that is free then. A pure function of the batch. The entry itself is the same closed
-// form as before; the descent (shipDescentEcef) then bends from wherever it ends onto the pad.
+// tower). Its deorbit burn is timed so that its entry ends ~260 km short of a Starship pad along its ground track (within
+// 200 km of it across). Since 2026-12-21 it waits for a good pass, not the first: of every pass over every range in the 5 days
+// after deployment, the one that costs least (what its entry overflies: the ranges' landing corridors; how close the other
+// catches and lift-offs there are; the wait), at a tower that is free then. A pure function of the batch. The entry itself is
+// the same closed form as before; the descent (shipDescentEcef) then bends from wherever it ends onto the pad.
+static constexpr double kShipAlongM = 260e3;
+static constexpr double kShipOverlandCost = 20.0; // a south-bound polar return: the whole continent under the entry
+static constexpr double kShipMaxEc = 1e-4; // no return over more people than this (14 CFR 450.101's limit, on the proxy)
 static void planTower(SatelliteSim &sim, SatelliteSim::LaunchState &L, ShipRec &R)
 {
     std::call_once(R.once, [&] {
         FPROF_SCOPE("launch.planTower");
-        std::vector<int> pads;
+        // The towers by range (-1: a pad of none).
+        struct Tower
+        {
+            int pad, range, air;
+        };
+        std::vector<Tower> pads;
         for (size_t p = 0; p < L.pads.size(); ++p)
             if (L.pads[p].kind == 2)
-                pads.push_back((int)p);
+                pads.push_back({(int)p, L.cat.sites[(size_t)L.pads[p].site].range, airOf(L, L.pads[p].site)});
+        std::stable_sort(pads.begin(), pads.end(), [](const Tower &a, const Tower &b) { return a.range < b.range; });
         // (2026-12-19, issue_20261219_114215: a stack climbed out through a ship hanging in its own tower's arms) A tower
         // is free when no launch needs it, from kPadClearBeforeS before the catch (its booster is caught ~7 min after
         // lift-off and held kCaughtHoldS) to the ship's release, and no ship that chooses before this one is caught on it
-        // within kShipClearS. The other launches' times are their deconflicted ones (padLiftoffsNear), the other ships'
-        // their own plans. Each (pad, hour) asked about is looked up once.
+        // within kShipClearS. (2026-12-21) Nor while a pad beside it launches or takes its booster back (kNearBeforeS ..
+        // kNearAfterS). Each hour asked about is looked up once.
         constexpr double kPadClearBeforeS = kCaughtHoldS + 900.0, kPadClearAfterS = kCaughtHoldS + 300.0;
-        constexpr double kShipClearS = kCaughtHoldS + 300.0;
-        std::map<std::pair<int, int64_t>, std::vector<double>> lifts;
+        constexpr double kShipClearS = kCaughtHoldS + 300.0, kNearBeforeS = 900.0, kNearAfterS = 600.0;
+        constexpr double kCatchMinS = 480.0, kCatchSpreadS = 2700.0; // two ships into one airspace: apart, and pushed apart
+        const double near = std::cos(kNeighbourKm * 1000.0 / kR);
+        std::map<int64_t, std::vector<std::pair<double, int>>> lifts;  // by hour: (lift-off, site)
         std::map<int64_t, std::vector<std::pair<int, double>>> caught; // by hour: (pad, catch)
-        auto padBusy = [&](int p, double tc) {
-            const int64_t hr = (int64_t)std::floor(tc / 3600.0);
-            const double h0 = (double)hr * 3600.0, h1 = h0 + 3600.0;
-            const auto ins = lifts.try_emplace({p, hr});
+        auto liftsAt = [&](int64_t hr) -> const std::vector<std::pair<double, int>> & {
+            const auto ins = lifts.try_emplace(hr);
             if (ins.second)
-                padLiftoffsNear(sim, L, R.veh, L.pads[(size_t)p].site, h0 - kPadClearBeforeS, h1 + kPadClearAfterS,
-                                ins.first->second);
-            for (double t : ins.first->second)
-                if (t > tc - kPadClearBeforeS && t < tc + kPadClearAfterS)
-                    return true;
+                rangeLiftoffs(sim, L, hr * 3600.0 - kPadClearBeforeS, hr * 3600.0 + 3600.0 + kPadClearAfterS,
+                              [&](double t, int st) { ins.first->second.push_back({t, st}); });
+            return ins.first->second;
+        };
+        auto caughtAt = [&](int64_t hr) -> const std::vector<std::pair<int, double>> & {
             const auto inc = caught.try_emplace(hr);
             if (inc.second)
             {
-                const double w0 = h0 - kShipClearS, w1 = h1 + kShipClearS;
+                const double w0 = hr * 3600.0 - kCatchSpreadS, w1 = hr * 3600.0 + 3600.0 + kCatchSpreadS;
                 // (a launch lifts off within two days of its candidate)
                 const int64_t d0 = (int64_t)std::floor((w0 - kShipBlockS) / kRivalBucketS) - 2,
                               d1 = (int64_t)std::floor(w1 / kRivalBucketS) + 1;
@@ -2373,10 +3123,9 @@ static void planTower(SatelliteSim &sim, SatelliteSim::LaunchState &L, ShipRec &
                     {
                         if (o->key == R.key || o->tL > w1 || o->tL < w0 - kShipBlockS || !shipChoosesBefore(*o, R))
                             continue;
-                        bool may = false;
-                        for (const auto &w : o->passes)
-                            may = may || (w.first < w1 && w.second > w0);
-                        if (!may)
+                        const auto w = std::lower_bound(o->passes.begin(), o->passes.end(), w0,
+                                                        [](const std::pair<double, double> &a, double v) { return a.second <= v; });
+                        if (w == o->passes.end() || w->first >= w1)
                             continue;
                         planTower(sim, L, *o); // (strictly earlier in the order: it ends)
                         if (o->pad >= 0 && o->tc > w0 && o->tc < w1)
@@ -2384,73 +3133,175 @@ static void planTower(SatelliteSim &sim, SatelliteSim::LaunchState &L, ShipRec &
                     }
                 }
             }
-            for (const auto &c : inc.first->second)
-                if (c.first == p && std::abs(c.second - tc) < kShipClearS)
-                    return true;
-            return false;
+            return inc.first->second;
         };
-        auto score = [&](double Td, int &best, double &tcBest) {
+        // Where a burn at Td puts a pad: along and across its entry's end, and the catch (the entry's end + the descent's T1 and
+        // T2, to a few seconds).
+        struct Geo
+        {
+            double a = 0.0, x = 0.0, tc = 0.0, dot = -1.0;
+            bool north = false;
+        };
+        auto geoAt = [&](double Td, const glm::dvec3 &g) {
             glm::dvec3 e, dT;
             double vG = 0.0;
             shipEndAt(R, Td, e, dT, &vG);
-            const glm::dvec3 c = glm::cross(e, dT);
-            double sBest = 1e30;
-            best = -1;
-            for (int p : pads)
-            {
-                const glm::dvec3 g = L.pads[p].g;
-                if (glm::dot(g, e) < kShipReachDot || padKindAt(L.pads[p], Td, L.deployOn) != 2) // (a catch tower there by then)
-                    continue;
-                const double a = kR * glm::dot(g - e, dT), x = kR * glm::dot(g - e, c);
-                if (a < 120e3 || a > 450e3 || std::abs(x) > 200e3)
-                    continue;
-                const double sc = std::abs(x) + 0.3 * std::abs(a - 260e3);
-                // (the catch: the entry's end + the descent's T1 and T2, to a few seconds)
-                const double tc = R.tEnd0 + (Td - R.tD0) + 30.0 +
-                                  glm::clamp(2.0 * std::hypot(a - 400.0, x) / std::max(vG, 200.0), kShipDescMinS, kShipDescMaxS);
-                if (sc < sBest && !padBusy(p, tc))
-                {
-                    sBest = sc;
-                    best = p;
-                    tcBest = tc;
-                }
-            }
-            return sBest;
+            Geo o;
+            o.dot = glm::dot(g, e);
+            o.a = kR * glm::dot(g - e, dT);
+            o.x = kR * glm::dot(g - e, glm::cross(e, dT));
+            o.north = dT.z >= 0.0;
+            o.tc = R.tEnd0 + (Td - R.tD0) + 30.0 +
+                   glm::clamp(2.0 * std::hypot(o.a - 400.0, o.x) / std::max(vG, 200.0), kShipDescMinS, kShipDescMaxS);
+            return o;
         };
-        // (2026-10-20, hitches at a high warp) Exact skip: the steps that cannot reach a pad are passed over (shipSkipS; the
-        // same 30-s grid, the same additions: the same answer).
-        for (double Td = R.tD0; Td < R.tD0 + kShipReachS && R.pad < 0; Td += 30.0)
+        // The burn that ends the entry kShipAlongM short of g (two secant steps from Td; the end moves at ~the orbit's rate).
+        auto refine = [&](double Td, const glm::dvec3 &g) {
+            for (int i = 0; i < 3; ++i)
+            {
+                const double a0 = geoAt(Td, g).a, a1 = geoAt(Td + 1.0, g).a;
+                if (std::abs(a1 - a0) < 100.0)
+                    break;
+                Td += glm::clamp((kShipAlongM - a0) / (a1 - a0), -60.0, 60.0);
+            }
+            return Td;
+        };
+        const glm::dvec3 Nn = glm::normalize(glm::cross(R.U0, R.A0));
+        const double incl = glm::degrees(std::acos(glm::clamp(Nn.z, -1.0, 1.0)));
+        const bool steep = incl > 60.0 && incl < 120.0;
+        std::vector<std::vector<const launch::Corridor *>> cor(L.cat.ranges.size() * 2);
+        for (size_t r = 0; r < L.cat.ranges.size() && !L.cat.corridors.empty(); ++r)
+            for (int n = 0; n < 2; ++n)
+                L.cat.corridorsOf((int)r, true, n == 1, incl, cor[2 * r + (size_t)n]);
+        // The passes over the towers pads[i0 .. i1) of one range, and what each costs before the traffic there.
+        struct Pass
+        {
+            double T0, tc, cost;
+            size_t i0, i1;
+        };
+        std::vector<Pass> found;
+        auto pass = [&](double Td, size_t i0, size_t i1) {
+            const int r = pads[i0].range;
+            const glm::dvec3 gr = r >= 0 ? L.cat.rangeEcef[(size_t)r] : L.pads[(size_t)pads[i0].pad].g;
+            const double T0 = refine(Td, gr);
+            if (T0 < R.tD0 || T0 > R.tD0 + kShipReachS)
+                return;
+            const Geo o = geoAt(T0, gr);
+            if (std::abs(o.x) > 200e3 || std::abs(o.a - kShipAlongM) > 60e3)
+                return;
+            double cost = 1.0; // (no corridor known: neutral)
+            if (r >= 0 && !cor[2 * (size_t)r + (o.north ? 1 : 0)].empty())
+            {
+                double ec = 0.0, dv = 0.0;
+                const glm::dvec3 G = ecefToEci(gr, o.tc);
+                if (!L.cat.corridorAt(*cor[2 * (size_t)r + (o.north ? 1 : 0)][0], std::asin(glm::clamp(glm::dot(Nn, G), -1.0, 1.0)) * kR / 1000.0, ec, dv))
+                    return;
+                if (ec > kShipMaxEc)
+                    return;
+                cost = ec / 1e-5 + (steep && !o.north ? kShipOverlandCost : 0.0);
+            }
+            cost += 0.5 * (T0 - R.tD0) / kDay + 0.6 * h01(R.key, (uint64_t)(int64_t)(o.tc / 900.0), 14);
+            found.push_back({T0, o.tc, cost, i0, i1});
+        };
+        double best = 1e30;
+        auto choose = [&](const Pass &o) {
+            const double T0 = o.T0;
+            const size_t i0 = o.i0, i1 = o.i1;
+            double cost = o.cost;
+            const int64_t hr = (int64_t)std::floor(o.tc / 3600.0);
+            const auto &li = liftsAt(hr);
+            const auto &ca = caughtAt(hr);
+            for (const auto &c : ca)
+            {
+                const double d = std::abs(c.second - o.tc);
+                if (airOf(L, L.pads[(size_t)c.first].site) != pads[i0].air || d > kCatchSpreadS)
+                    continue;
+                const double u = 1.0 - d / kCatchSpreadS;
+                cost += 6.0 * u * u + (d < kCatchMinS ? 15.0 + 40.0 * (1.0 - d / kCatchMinS) : 0.0);
+            }
+            for (const auto &l : li)
+                if (airOf(L, l.second) == pads[i0].air && std::abs(l.first - o.tc) < 600.0)
+                    cost += 2.0 * (1.0 - std::abs(l.first - o.tc) / 600.0);
+            if (cost >= best)
+                return;
+            // A free tower of the range (any of them: a hash).
+            int pick = -1;
+            double hPick = 2.0, tdPick = 0.0, tcPick = 0.0;
+            for (size_t i = i0; i < i1; ++i)
+            {
+                const LPad &P = L.pads[(size_t)pads[i].pad];
+                const double h = h01(R.key, (uint64_t)pads[i].pad, 15);
+                if (h >= hPick || padKindAt(P, T0, L.deployOn) != 2) // (a catch tower there by then)
+                    continue;
+                const double tp = refine(T0, P.g);
+                const Geo q = geoAt(tp, P.g);
+                if (std::abs(q.x) > 200e3 || q.a < 120e3 || q.a > 450e3 || tp < R.tD0)
+                    continue;
+                bool busy = false;
+                for (const auto &l : li)
+                {
+                    const double d = l.first - q.tc;
+                    if (l.second == P.site || L.sitePad[(size_t)l.second] == pads[i].pad)
+                        busy = busy || (d > -kPadClearBeforeS && d < kPadClearAfterS);
+                    else if (d > -kNearBeforeS && d < kNearAfterS)
+                        busy = busy || glm::dot(L.cat.sites[(size_t)l.second].ecef, P.g) > near;
+                }
+                for (const auto &c : ca)
+                    busy = busy || (c.first == pads[i].pad && std::abs(c.second - q.tc) < kShipClearS);
+                if (busy)
+                    continue;
+                hPick = h;
+                pick = pads[i].pad;
+                tdPick = tp;
+                tcPick = q.tc;
+            }
+            if (pick < 0)
+                return;
+            best = cost;
+            R.pad = pick;
+            R.Td = tdPick;
+            R.tc = tcPick;
+        };
+        // (2026-10-20, hitches at a high warp) Exact skip: the steps that cannot reach a pad are passed over (shipSkipS).
+        std::vector<double> last; // each range's last pass (one a pass, not one a step)
+        last.assign(pads.size(), -1e300);
+        for (double Td = R.tD0; Td < R.tD0 + kShipReachS; Td += 30.0)
         {
             glm::dvec3 e, dT;
             shipEndAt(R, Td, e, dT);
             const double maxDot = nearestCatchPad(L, e);
             if (maxDot < kShipReachDot)
             {
-                for (int j = 0, nSkip = (int)std::floor(shipSkipS(R, maxDot) / 30.0); j < nSkip; ++j)
-                    Td += 30.0;
+                Td += 30.0 * std::max(0.0, std::floor(shipSkipS(R, maxDot) / 30.0));
                 continue;
             }
-            int p;
-            double tc = 0.0;
-            if (score(Td, p, tc) >= 1e29)
-                continue;
-            double sMin = 1e30;
-            for (double T2 = Td; T2 < Td + 600.0; T2 += 2.0)
+            for (size_t i0 = 0, i1 = 0; i0 < pads.size(); i0 = i1)
             {
-                const double sc = score(T2, p, tc);
-                if (sc < sMin)
-                {
-                    sMin = sc;
-                    R.Td = T2;
-                    R.pad = p;
-                    R.tc = tc;
-                }
+                for (i1 = i0 + 1; i1 < pads.size() && pads[i1].range == pads[i0].range && pads[i0].range >= 0; ++i1)
+                    ;
+                const glm::dvec3 gr = pads[i0].range >= 0 ? L.cat.rangeEcef[(size_t)pads[i0].range] : L.pads[(size_t)pads[i0].pad].g;
+                if (Td - last[i0] < 1200.0 || glm::dot(gr, e) < kShipReachDot)
+                    continue;
+                // (within a step and a half of the moment: refine finds it)
+                const double a = kR * glm::dot(gr - e, dT);
+                if (std::abs(a - kShipAlongM) > 350e3 || std::abs(kR * glm::dot(gr - e, glm::cross(e, dT))) > 300e3)
+                    continue;
+                last[i0] = Td;
+                pass(Td, i0, i1);
             }
+        }
+        // The cheapest first: the traffic of an hour is looked up only while it can still change the choice.
+        std::stable_sort(found.begin(), found.end(), [](const Pass &a, const Pass &b) { return a.cost < b.cost; });
+        for (const Pass &o : found)
+        {
+            if (o.cost >= best)
+                break;
+            choose(o);
         }
     });
 }
 
-// A returning ship's landing: its burn and tower (planTower), then its descent. With no tower free in reach in 72 h, the
+// A returning ship's landing: its burn and tower (planTower), then its descent. With no tower free in reach in 5 days, the
 // old burn time and a touchdown on the sea 250 km past the entry's end.
 template <class F> static void planShipLanding(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &B, double tCand, F &&setDeorbit)
 {
@@ -2648,6 +3499,12 @@ static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &
     {
         const glm::dvec3 Ae = eciToEcef(B.A0, tL);
         B.Eaz = glm::normalize(Ae - glm::dot(Ae, B.G0) * B.G0);
+        if (c0.manifest)
+        {
+            // Its corridor's azimuth: the pad may stand up to 240 km off the plane (the upper stage steers into it).
+            const glm::dvec3 east = glm::normalize(glm::cross(glm::dvec3(0, 0, 1), B.G0)), north = glm::cross(B.G0, east);
+            B.Eaz = std::sin(glm::radians(az)) * east + std::cos(glm::radians(az)) * north;
+        }
     }
     planRecovery(L, B, pg);
     B.rPark = kR + pg.parkKm * 1000.0;
@@ -2658,6 +3515,8 @@ static void buildBatch(SatelliteSim &sim, SatelliteSim::LaunchState &L, LBatch &
     // Members.
     const double T = B.tA - B.tD;
     B.mem.clear();
+    if (!pg.crew)
+        B.mem.reserve(m1 - m0); // (400 bytes each, thousands of launches: grown by doubling, a third of it was slack)
     for (size_t m = m0; m < m1 && !pg.crew; ++m) // a crew flight carries no train
     {
         LMember mb;
@@ -3912,7 +4771,9 @@ static bool stackSlot(const launch::Vehicle &vh, const launch::Stack &st, size_t
         R = glm::dmat3(glm::dvec3(0, 1, 0), glm::dvec3(1, 0, 0), glm::dvec3(0, 0, -1));
         if (st.layout == launch::Stack::Pez)
         {
-            slot = glm::dvec3(0.0, 0.0, vh.doorM);
+            // Two to a layer (Starcloud): side by side across the ship, along the satellite's Y = the ship's X.
+            const double s = st.perTier == 2 ? (i % 2 ? -1.0 : 1.0) : 0.0;
+            slot = glm::dvec3(s * st.offsetM, 0.0, vh.doorM);
             exitDir = glm::dvec3(0.0, 1.0, 0.0);
         }
         else
@@ -4611,6 +5472,74 @@ static void buildParcels(const SatelliteSim::LaunchState &L, LBatch &B)
             for (double tau = tv; tau < tv + 180.0; tau += 0.5)
                 emit(1, tau, 0.5, 55.0, 350.0, 4); // ~10 t over three minutes through the vents, slower
     }
+}
+
+// A phone's plumes (SatelliteSimPhonePlumes.cpp): this launch's trail, made once on a worker, and where its engines were in the last seconds.
+static void phonePlume(SatelliteSim &s, SatelliteSim::LaunchState &L, const LBatch &B, uint64_t key, double tau, const glm::dvec3 &padEci,
+                       const glm::dvec3 &eyeEci, double t)
+{
+    using PP = SatelliteSim::PhonePlumes;
+    constexpr double kGone = 3700.0; // the longest a parcel lasts (kPlumeAgeHigh), and some
+    PP &p = *s.phonePlumes_;
+    if (tau < -60.0 || tau > B.t2 + kGone)
+        return;
+    const auto c0 = std::chrono::steady_clock::now();
+    const double eyeAlt = glm::length(eyeEci) - kR;
+    double range = glm::length(padEci - eyeEci);
+    glm::dvec3 P;
+    if (rocketPos(L, B, 1, std::min(tau, B.t2), P))
+        range = std::min(range, glm::length(P - eyeEci));
+    PP::Trail *T = nullptr;
+    const auto it = p.trails.find(key);
+    if (it != p.trails.end())
+        T = &it->second;
+    if (range > 4.5e6 + 2.0 * eyeAlt)
+        return;
+    if (!T || T->growth != s.launchPlumeGrowth || T->dispersal != s.launchPlumeDispersal)
+    {
+        int jobs = 0;
+        for (const auto &[k, o] : p.trails)
+            jobs += o.job.valid();
+        const bool fast = !s.timePaused && kTimeScales[s.timeScaleIdx] > 3600.0f;
+        if (jobs < 2 && !fast && !(T && T->job.valid()) && (T || p.trails.size() < 12))
+        {
+            T = &p.trails[key];
+            T->growth = s.launchPlumeGrowth, T->dispersal = s.launchPlumeDispersal;
+            LBatch Bc = B;
+            Bc.parcels = {};
+            Bc.plumeGrow = T->growth, Bc.plumeDisp = T->dispersal;
+            const SatelliteSim::LaunchState *Lc = &L;
+            T->job = std::async(std::launch::async, [Lc, Bc = std::move(Bc)]() mutable {
+                phone::Working work(phone::Work::Launches);
+                buildParcels(*Lc, Bc);
+                return PhoneTrail::from(Bc.parcels);
+            });
+        }
+    }
+    if (!T)
+        return;
+    T->seen = p.frame;
+    if (T->job.valid() && T->job.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    {
+        T->appear = T->ready || tau < 2.0 ? 1.0f : 0.0f; // (one that is late eases in)
+        T->t = T->job.get();
+        T->ready = true;
+    }
+    if (T->ready && tau >= 0.0 && !T->t.parcels.empty())
+    {
+        T->appear = std::min(1.0f, T->appear + 1.0f / 20.0f);
+        const launch::Vehicle &vh = L.cat.vehicles[B.veh];
+        PP::View v{};
+        v.trail = T, v.tau = tau, v.t2 = B.t2, v.range = range, v.seed = B.seed;
+        v.streaks = s.launchStreakCount >= 0.5f ? std::min((int)std::lround(s.launchStreakCount), 12) : (vh.upperEngines > 1 ? std::min(vh.upperEngines, 8) : 4);
+        v.stage = tau < vh.t1 ? 0 : tau < B.t2 ? 1 : -1;
+        if (v.stage >= 0)
+            for (int i = 0; i < PP::kYoung; ++i)
+                v.nozzle[i] = rocketEcef(L, B, v.stage, std::max(tau - PP::kYoungAge[i], 0.0), v.nozzleOk[i]);
+        v.rocket = v.nozzle[0];
+        p.views.push_back(v);
+    }
+    p.visitMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
 }
 
 // ── Crew spacecraft (2026-10-20, issue 20261020_214759) ────────────────────────────────────────────────────────
@@ -5971,65 +6900,41 @@ static void crewSync(const SatelliteSim &sim, SatelliteSim::LaunchState &L)
 // they will ask for, then the builds (buildBatch is a pure function of the batch; candidate()'s cache is under
 // L.candsMx). The walk (launchUpdate, a frame's cap of them) and the load (launchPrewarm, all of them) share it.
 using ToBuild = SatelliteSim::LaunchState::BuildItem;
-static size_t buildThreads()
-{
-    // The background build (gBuildBg) leaves two cores to the frame and its other workers.
-    const size_t hw = std::max(1u, std::thread::hardware_concurrency());
-    return gBuildBg ? std::max<size_t>(1, hw > 4 ? hw - 2 : hw - 1) : hw;
-}
 static void buildMissing(SatelliteSim &sim, SatelliteSim::LaunchState &L, const std::vector<ToBuild> &toBuild,
                          std::vector<LBatch> &built)
 {
-    auto par = [](size_t n, const auto &fn) {
-        const size_t hw = buildThreads();
-        const size_t workers = std::min(hw, n / 2);
-        if (workers <= 1)
-        {
-            for (size_t i = 0; i < n; ++i)
-                fn(i);
-            return;
-        }
-        std::atomic<size_t> next{0};
-        const bool bg = gBuildBg;
-        auto run = [&, bg] {
-            if (bg)
-            {
-                gBuildBg = true;
-                kessler::lowerThreadPriority();
-            }
-            for (size_t i = next.fetch_add(1); i < n; i = next.fetch_add(1))
-                fn(i);
-        };
-        std::vector<std::thread> th;
-        for (size_t w = 1; w < workers; ++w)
-            th.emplace_back(run);
-        run();
-        for (std::thread &x : th)
-            x.join();
-    };
     const size_t n = toBuild.size();
     // Their candidates, then the rivals' day buckets they will ask for, each built once (in parallel).
     {
         std::vector<SatelliteSim::LaunchState::Cand> c0(n);
-        par(n, [&](size_t i) { c0[i] = candidate(sim, L, toBuild[i].pi, toBuild[i].k, toBuild[i].b); });
+        buildParallel(n, 2, [&](size_t i) { c0[i] = candidate(sim, L, toBuild[i].pi, toBuild[i].k, toBuild[i].b); });
         std::vector<std::pair<int, int64_t>> need;
+        std::vector<int64_t> shipDays;
         for (const SatelliteSim::LaunchState::Cand &c : c0)
             if (c.tL >= 0.0 && c.site >= 0 && !standsDownAt(sim, c.tL)) // (stood down: buildBatch asks no rivals)
+            {
                 for (int64_t be = (int64_t)std::floor((c.tL - 5400.0) / kRivalBucketS);
                      be <= (int64_t)std::floor((c.tL + 5400.0) / kRivalBucketS); ++be)
                     need.push_back({c.site, be});
+                // A returning ship's tower asks for the ships of the days from a block before its catch (planTower's
+                // padBusy), a day on one thread with the others waiting for it: those of many batches together first.
+                if (n >= 16 && !L.cat.vehicles[(size_t)c.veh].upperDeorbit)
+                    for (int64_t d = -6; d <= 2; ++d)
+                        shipDays.push_back((int64_t)std::floor(c.tL / kRivalBucketS) + d);
+            }
+        std::sort(shipDays.begin(), shipDays.end());
+        shipDays.erase(std::unique(shipDays.begin(), shipDays.end()), shipDays.end());
+        if (!shipDays.empty())
+            for (int st : shipSites(L))
+                for (int64_t d : shipDays)
+                    need.push_back({st, d});
         std::sort(need.begin(), need.end());
         need.erase(std::unique(need.begin(), need.end()), need.end());
-        // Few buckets: each one split over the threads; many: one bucket a thread.
-        const size_t hwB = buildThreads();
-        if (need.size() * 2 < hwB)
-            for (const auto &nd : need)
-                rivalBucket(sim, L, nd.first, nd.second, true);
-        else
-            par(need.size(), [&](size_t i) { rivalBucket(sim, L, need[i].first, need[i].second); });
+        rivalBuckets(sim, L, need);
+        buildParallel(shipDays.size(), 1, [&](size_t i) { shipsOfDay(sim, L, shipDays[i]); });
     }
     built.assign(n, LBatch{});
-    par(n, [&](size_t i) {
+    buildParallel(n, 2, [&](size_t i) {
         LBatch &nb = built[i];
         nb.plane = toBuild[i].pi;
         nb.k = toBuild[i].k;
@@ -6051,7 +6956,8 @@ static void startBuildJob(SatelliteSim &sim, SatelliteSim::LaunchState &L, std::
         L.jobKeys.insert(it.key);
     SatelliteSim::LaunchState::BuildJob *jp = J.get();
     J->th = std::thread([&sim, &L, jp] {
-        gBuildBg = true;
+        phone::Working work(phone::Work::Launches);
+        BuildBgScope scope;
         kessler::lowerThreadPriority();
         const size_t n = jp->items.size();
         size_t done = 0;
@@ -6070,6 +6976,52 @@ static void startBuildJob(SatelliteSim &sim, SatelliteSim::LaunchState &L, std::
     });
     ++L.jobsRun;
     L.job = std::move(J);
+}
+
+// The panels' builds (LaunchState::UpJob: the Missions window's rows, a mission's timeline): takes in what the worker has
+// finished and starts it on those of `want` nobody is building. True when all of them are in L.batches.
+static bool builtByUpJob(SatelliteSim &sim, SatelliteSim::LaunchState &L, const std::vector<ToBuild> &want)
+{
+    if (L.upJob && L.upJob->finished.load(std::memory_order_acquire))
+    {
+        if (L.upJob->th.joinable())
+            L.upJob->th.join();
+        if (L.upJob->gen == L.buildGen)
+            for (size_t q = 0; q < L.upJob->items.size(); ++q)
+            {
+                auto ins = L.batches.emplace(L.upJob->items[q].key, std::move(L.upJob->out[q]));
+                ins.first->second.touched = std::max(ins.first->second.touched, L.frame);
+            }
+        L.upJob.reset();
+        L.upKeys.clear();
+    }
+    bool pending = false;
+    std::vector<ToBuild> rest;
+    for (const ToBuild &tb : want)
+    {
+        if (L.batches.find(tb.key) != L.batches.end())
+            continue;
+        pending = true;
+        if (!L.jobKeys.count(tb.key) && !L.upKeys.count(tb.key))
+            rest.push_back(tb);
+    }
+    if (!rest.empty() && !L.upJob)
+    {
+        auto J = std::make_unique<SatelliteSim::LaunchState::UpJob>();
+        J->items = std::move(rest);
+        J->gen = L.buildGen;
+        for (const ToBuild &it : J->items)
+            L.upKeys.insert(it.key);
+        SatelliteSim::LaunchState::UpJob *jp = J.get();
+        J->th = std::thread([&sim, &L, jp] {
+            phone::Working work(phone::Work::Launches);
+            BuildBgScope scope; // (leaves two cores to the frame, as the walk's job)
+            buildMissing(sim, L, jp->items, jp->out);
+            jp->finished.store(true, std::memory_order_release);
+        });
+        L.upJob = std::move(J);
+    }
+    return !pending;
 }
 
 // Moves the background build's finished prefix into the batches (within ~maxMs); joins it when all is in.
@@ -6113,8 +7065,7 @@ static void applyBuildJob(SatelliteSim &sim, SatelliteSim::LaunchState &L, doubl
 };
 
 // Metres inland of the sea's (or a lake's) edge as the terrain draws it: the distance above plus the coves
-// (terrain_detail.glsl tdShoreOffset: one octave of its value noise on the 1024-m lattice of the sea-level sphere;
-// tdRand, tdNoised). The offset is faded out where the shader cuts it (1.6 x 700 m), so this has no step.
+// (launchsim::shoreCoveM). The offset is faded out where the shader cuts it (1.6 x 700 m), so this has no step.
 double SatelliteSim::shoreInlandM(double latDeg, double lonDeg) const
 {
     double k = 0.0;
@@ -6128,25 +7079,7 @@ double SatelliteSim::shoreInlandM(double latDeg, double lonDeg) const
     }
     const double fadeK = 1.0 - glm::smoothstep(900.0, 1120.0, std::abs(d));
     if (fadeK > 0.0 && terrainDetailStrength > 0.0f)
-    {
-        auto rnd = [](int x, int y, int z) {
-            uint32_t h = (uint32_t)x * 0x8da6b343u ^ (uint32_t)y * 0xd8163841u ^ (uint32_t)z * 0xcb1ab31fu;
-            h ^= h >> 16;
-            h *= 0x7feb352du;
-            h ^= h >> 15;
-            h *= 0x846ca68bu;
-            h ^= h >> 16;
-            return (double)(h >> 8) * (2.0 / 16777215.0) - 1.0;
-        };
-        const glm::dvec3 q = u * (6371000.0 / 1024.0), fl = glm::floor(q), w = q - fl;
-        const glm::dvec3 s = w * w * w * (w * (w * 6.0 - 15.0) + 10.0);
-        const int x = (int)fl.x + 7919, y = (int)fl.y + 104729, z = (int)fl.z + 1299709;
-        double v[2];
-        for (int j = 0; j < 2; ++j)
-            v[j] = glm::mix(glm::mix(rnd(x, y, z + j), rnd(x + 1, y, z + j), s.x),
-                            glm::mix(rnd(x, y + 1, z + j), rnd(x + 1, y + 1, z + j), s.x), s.y);
-        d += glm::mix(v[0], v[1], s.z) * 700.0 * (1.0 - 0.7 * k) * fadeK;
-    }
+        d += launchsim::shoreCoveM(u) * (1.0 - 0.7 * k) * fadeK;
     return -d; // (the field is > 0 in water)
 }
 
@@ -6205,6 +7138,12 @@ void SatelliteSim::launchPrewarm()
     Log::line(msg);
 }
 
+// The slots the trains and retirees share; those above are the meshes' and the transient selection's.
+uint32_t SatelliteSim::launchSlotsShared() const
+{
+    return kLaunchCap - 3 * kChunk - kStackMeshSlots - kShipMeshSlots - kArmMeshSlots - kCollMeshSlots;
+}
+
 void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
 {
     FPROF_SCOPE("launchUpdate");
@@ -6227,6 +7166,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     if (L.gpuGen != kesslerBufGen)
     {
         L.gpuGen = kesslerBufGen;
+        L.sent.clear();
         for (SlotInfo &s : L.slots)
         {
             s.shown = false;
@@ -6252,6 +7192,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     if (L.clearGpu)
     {
         L.clearGpu = false;
+        L.sent.clear();
         vkCmdFillBuffer(cmd, kesslerBuf, 4ull * kLaunchWord0, 64ull * kLaunchCap, 0u);
         VkBufferMemoryBarrier fb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
         fb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -6277,8 +7218,18 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
     std::vector<std::pair<uint64_t, LBatch *>> touchedP;
     auto pt = std::chrono::steady_clock::now();
-    constexpr double kWalkMarginS = 300.0;
-    const bool reuseWalk = on && L.walkOk && L.walkEpoch == L.batchEpoch && std::abs(t - L.walkT) < kWalkMarginS;
+    // A phone past 1 h/s, where every frame is more than 300 s on: 0.4 days (the window's edges are 1 and 1.5 days from anything that happens).
+    // The list is then longer than it need be, so back at a slower rate it is made again at once.
+    const double kWalkMarginS = phone::active() && !timePaused && kTimeScales[timeScaleIdx] > 3600.0f ? 0.4 * kDay : 300.0;
+    bool reuseWalk = on && L.walkOk && L.walkEpoch == L.batchEpoch && L.walkMargin <= kWalkMarginS && std::abs(t - L.walkT) < L.walkMargin;
+    // A phone's background build of the start takes ~40 s, and until it is through every frame walked all 2,628 planes again
+    // (4-14 ms of its core): what is finished is taken in twice a second there.
+    if (on && !reuseWalk && phone::active() && L.job && L.walkFrame != UINT32_MAX && L.walkEpoch == L.batchEpoch &&
+        std::abs(t - L.walkT) < kWalkMarginS && std::chrono::duration<double>(pt - L.walkWall).count() < 0.5)
+    {
+        reuseWalk = true;
+        LaunchImpl::applyBuildJob(*this, L, 1.0);
+    }
     // Reused, nothing is touched again: "listed now" is B.inWalk == L.walkFrame (the frame of the current walk).
     if (reuseWalk)
     {
@@ -6372,17 +7323,19 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
             // the job: one build whose day's rival buckets are cold is up to ~7 ms, and a handful of them were 20-30 ms of
             // the landing frame (perf4-cpu 2026-10-24). The rockets of the moment appear a few frames later.
             const bool jumped = std::abs(t - L.walkT) > 3600.0 && L.walkT > -1e299;
-            if ((toBuild.size() > kBgMin || (bgOn && (fastWarp || jumped) && toBuild.size() > (jumped ? 0u : 4u))) && !L.job)
+            // (a phone: always all of them. One build can ask for days of other launches, ~1 s of the first frame there.)
+            const bool onPhone = phone::active() && bgOn;
+            if ((toBuild.size() > kBgMin || onPhone || (bgOn && (fastWarp || jumped) && toBuild.size() > (jumped ? 0u : 4u))) && !L.job)
             {
                 // (4 here: after a jump the first builds of a day ask for its rivals' buckets, and 16 of them were ~20 ms of
                 // the landing frame — a Watch's jump; perf4-cpu 2026-10-24. The rest arrive from the job a few frames on.)
-                const size_t syncN = (fastWarp || jumped) ? 0 : 4;
+                const size_t syncN = (fastWarp || jumped || onPhone) ? 0 : 4;
                 std::vector<ToBuild> rest(toBuild.begin() + (ptrdiff_t)syncN, toBuild.end());
                 LaunchImpl::startBuildJob(*this, L, std::move(rest));
                 toBuild.resize(syncN);
                 incomplete = true;
             }
-            else if (L.job && (fastWarp || toBuild.size() > 8))
+            else if (L.job && (fastWarp || onPhone || toBuild.size() > 8))
             {
                 // The job holds the cores: these wait for the next one (the walk stays incomplete meanwhile).
                 toBuild.clear();
@@ -6462,7 +7415,8 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
         }
         std::sort(L.walkList.begin(), L.walkList.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
         L.walkOk = !incomplete && !L.job;
-        L.walkT = t;
+        L.walkT = t, L.walkMargin = kWalkMarginS;
+        L.walkWall = pt;
         L.walkFrame = L.frame;
         L.walkEpoch = L.batchEpoch;
     }
@@ -6479,6 +7433,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
         L.live.resize(touchedP.size());
         L.livePtr.resize(touchedP.size());
         L.liveT.resize(touchedP.size());
+        L.liveTL.resize(touchedP.size());
         L.liveSkip.assign(touchedP.size(), LaunchState::LiveSkip{});
         L.liveCh.resize(touchedP.size());
         for (size_t i = 0; i < touchedP.size(); ++i)
@@ -6487,6 +7442,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
             LBatch *pb = touchedP[i].second;
             L.livePtr[i] = pb;
             pb->liveIdx = (uint32_t)i;
+            L.liveTL[i] = pb->tL;
             L.liveT[i] = {pb->tD, pb->tA, pb->ends.empty() ? pb->tA : pb->ends.back() + 1.0};
             L.liveCh[i] = pb->inChunked ? 1 : 0;
         }
@@ -6507,6 +7463,10 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
             if (rocket || re)
                 L.visList.push_back({touched[i], L.livePtr[i]});
         }
+        L.shipList.clear();
+        for (LBatch *pb : L.livePtr)
+            if (pb->landKind == kLandShip && pb->ship >= 0 && t + kWalkMarginS >= pb->tShipOn && t - kWalkMarginS <= pb->tShipGone)
+                L.shipList.push_back(pb);
         // (2026-10-20) The crew spacecraft flying or docked now (a few at most).
         L.crewList.clear();
         for (size_t i = 0; i < touched.size(); ++i)
@@ -6522,11 +7482,18 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     std::vector<VkBufferCopy> copies;
     char *stage = static_cast<char *>(L.stageMapped);
     uint32_t nStage = 0;
+    const bool keepSent = phone::active();
     auto putRecord = [&](uint32_t slot, const GpuKepOrbit &g) {
         if (nStage >= LaunchState::kStageRecs)
             return false;
         memcpy(stage + 64ull * nStage, &g, 64);
         copies.push_back({64ull * nStage, 4ull * kLaunchWord0 + 64ull * slot, 64});
+        if (keepSent && slot < launchSlotsShared())
+        {
+            if (slot >= L.sent.size())
+                L.sent.resize((size_t)slot + 256, GpuKepOrbit{});
+            L.sent[slot] = g;
+        }
         ++nStage;
         return true;
     };
@@ -6681,10 +7648,15 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
         o.altM = (float)(elA - kR);
         o.R_sat = (float)elA;
         o.meanMot = (float)n;
-        o.launchSlot = (int32_t)slot;
+        o.setLaunchSlot((int32_t)slot);
         ++L.nWrites;
         if (budget > 0)
             --budget;
+        if (slot < launchSlotsShared())
+            launchGpuTop_ = std::max(launchGpuTop_, slot + 1);
+        // (a phone: 1200 records, all due at once after a jump, are 17-27 ms of its core; the rest wait for the next frames)
+        if (budget > 0 && phone::active() && writeMs > 3.0)
+            budget = 0;
         return true;
     };
     if (on && LaunchImpl::gExactElems)
@@ -6709,6 +7681,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     }
     if (on)
     {
+        FPROF_SCOPE("launch.write");
         // A batch's records are rewritten together, when due: never written, 20 s of sim time since, or a retiree's
         // re-entry passed. Idle batches cost nothing. The write budget runs round-robin from a moving start.
         uint32_t nT = 0, nR = 0;
@@ -6780,7 +7753,7 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
                     auto it = std::upper_bound(B.ends.begin(), B.ends.end(), lo);
                     due = it != B.ends.end() && *it <= hi;
                 }
-                if (!due || (budget == 0 && !ch.empty()))
+                if (!due || (budget == 0 && (!ch.empty() || phone::active())))
                 {
                     (kind == 0 ? nT : nR) += B.nUp[kind];
                     if (due)
@@ -6903,11 +7876,55 @@ void SatelliteSim::launchUpdate(VulkanContext &ctx, VkCommandBuffer cmd)
     }
     L.profAdd(3, pt);
     L.prof[8] += (writeMs - L.prof[8]) / 30.0;
-    L.active = std::any_of(L.slots.begin(), L.slots.end(), [](const SlotInfo &s) { return s.shown; });
+    uint32_t top = std::min(launchGpuTop_, launchSlotsShared()); // (only down from the last one: all 131072 were 3 MB read a frame)
+    while (top > 0 && !L.slots[top - 1].shown) --top;
+    launchGpuTop_ = top;     // (the lowest free slots are handed out first: a few thousand of the 131072 at most)
+    L.active = top > 0 || std::any_of(L.slots.begin() + launchSlotsShared(), L.slots.end(), [](const SlotInfo &s) { return s.shown; });
     L.profAdd(4, pt);
     if (copies.empty())
         return;
-    vkCmdCopyBuffer(cmd, L.stage, kesslerBuf, (uint32_t)copies.size(), copies.data());
+    // A phone: 500 records are 500 copies, each a command with a barrier of its own there (117 ms in one submit of an S22). The shared
+    // slots' go as a few runs: what lies between two of them is sent again as it is (only this function writes them).
+    if (keepSent && copies.size() > 8)
+    {
+        const uint64_t base = 4ull * kLaunchWord0;
+        std::vector<VkBufferCopy> joined;
+        std::vector<uint32_t> slots;
+        for (const VkBufferCopy &c : copies)
+            if (const uint32_t s = (uint32_t)((c.dstOffset - base) / 64); s < launchSlotsShared())
+                slots.push_back(s);
+            else
+                joined.push_back(c);
+        std::sort(slots.begin(), slots.end());
+        std::vector<glm::uvec2> runs; // first, count
+        for (const uint32_t s : slots)
+            if (!runs.empty() && s < runs.back().x + runs.back().y + 33u)
+                runs.back().y = std::max(runs.back().y, s - runs.back().x + 1u);
+            else
+                runs.push_back({s, 1u});
+        uint64_t at = nStage;
+        for (const glm::uvec2 &r : runs)
+            at += r.y;
+        // Behind the records in the stage; when a jump of years has filled it (16,380 copies one by one were 245 ms in one submit of an
+        // S22), with the commands themselves, 64 KB at a time.
+        const bool room = at <= LaunchState::kStageRecs;
+        at = nStage;
+        for (const glm::uvec2 &r : runs)
+            if (room)
+            {
+                memcpy(stage + 64ull * at, &L.sent[r.x], 64ull * r.y);
+                joined.push_back({64ull * at, base + 64ull * r.x, 64ull * r.y});
+                at += r.y;
+            }
+            else
+                for (uint32_t k = 0; k < r.y; k += 1024u)
+                    vkCmdUpdateBuffer(cmd, kesslerBuf, base + 64ull * (r.x + k), 64ull * std::min(r.y - k, 1024u), &L.sent[r.x + k]);
+        copies.swap(joined);
+    }
+    if (keepSent && followFlight != 0)
+        groundFlightDone_[3] = std::max(groundFlightDone_[3], (uint32_t)copies.size());
+    if (!copies.empty())
+        vkCmdCopyBuffer(cmd, L.stage, kesslerBuf, (uint32_t)copies.size(), copies.data());
     VkBufferMemoryBarrier bmb{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     bmb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     bmb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -7103,6 +8120,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
     } profEnd{L, pt};
     L.nRockets = L.nPlumes = L.nReentries = 0;
     L.nFairings = 0;
+    phonePlumesBegin();
     L.plumeDbg.clear();
     L.plumeGrpDbg.assign(L.visList.size(), LaunchState::PlumeGrpDbg{});
     L.plasmaDbg.clear();
@@ -7122,7 +8140,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
     const double thEye = earthRotationAngle(t);
     const double ctEye = std::cos(thEye), stEye = std::sin(thEye);
     const double obsRadD = followActive ? followRadiusM : (double)obsEyeRadiusM();
-    const glm::dvec3 obsEcefD = followActive ? followObsEcef : glm::normalize(glm::dvec3(obsDir)) * obsRadD;
+    const glm::dvec3 obsEcefD = obsEyeEcefD();
     const glm::dvec3 eye(ctEye * obsEcefD.x - stEye * obsEcefD.y, stEye * obsEcefD.x + ctEye * obsEcefD.y, obsEcefD.z);
     const glm::dvec3 enuZE = glm::normalize(glm::dvec3(obsDir));
     const glm::dvec3 enuXE = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), enuZE));
@@ -8159,6 +9177,11 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                 }
             }
         }
+        if (phonePlumesOn())
+        {
+            LaunchImpl::phonePlume(*this, L, B, L.visList[li].first, tau, ecefToEci(B.G0, t) * kR, eye, t);
+            continue;
+        }
         // Plumes: built (once) only for launches that can be seen from here, and not past 1 h/s of warp (a plume lasts
         // about an hour: building one costs a few ms, and at a day a second a dozen launches pass each second).
         // (2026-10-20) Built on a worker thread (LaunchState::parcelJobs), from up to 2 min before lift-off, so it is
@@ -8217,6 +9240,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
                         LBatch Bc = B;
                         keep.swap(B.parcels);
                         L.parcelJobs.emplace(jobKey, std::async(std::launch::async, [Lc, Bc = std::move(Bc)]() mutable {
+                                                 phone::Working work(phone::Work::Launches);
                                                  LaunchImpl::buildParcels(*Lc, Bc);
                                                  return std::move(Bc.parcels);
                                              }));
@@ -10118,7 +11142,7 @@ void SatelliteSim::launchFillVisuals(GpuDustCloud *out, uint32_t &n, double toSk
 }
 
 // ── Readouts, harness, UI ───────────────────────────────────────────────────────────────────────
-nlohmann::json SatelliteSim::launchStateJson() const
+SAT_SELDOM nlohmann::json SatelliteSim::launchStateJson() const
 {
     nlohmann::json j;
     j["enabled"] = launchesEnabled;
@@ -10562,7 +11586,7 @@ nlohmann::json SatelliteSim::launchListJson(double hours) const
         const launch::Program &pg = L.cat.programs[pl.prog];
         const double life = progLifeS(pg, (double)launchLifeScale);
         // Lift-off precedes arrival by the raise (+ under a day for the window).
-        const double lo = t + (pg.raiseDays[0] - 0.5 - pg.earlyDays()) * kDay,
+        const double lo = t + (pg.raiseDays[0] - 1.0 - pg.earlyDays()) * kDay,
                      hi = t + hours * 3600.0 + (pg.raiseDays[1] + 2.5) * kDay;
         LaunchImpl::forBatches(L, pl, life, lo, hi, [&](int64_t k, int b) {
             const uint64_t key = batchKey((int)pi, k, b);
@@ -10687,7 +11711,7 @@ bool SatelliteSim::launchWaterDeposits(double t0, double t1, std::unordered_map<
         const LPlane &pl = L.planes[pi];
         const launch::Program &pg = L.cat.programs[pl.prog];
         const double life = progLifeS(pg, (double)launchLifeScale);
-        const double lo = t0 + (pg.raiseDays[0] - 0.5 - pg.earlyDays()) * kDay, hi = t1 + (pg.raiseDays[1] + 2.5) * kDay;
+        const double lo = t0 + (pg.raiseDays[0] - 1.0 - pg.earlyDays()) * kDay, hi = t1 + (pg.raiseDays[1] + 2.5) * kDay;
         LaunchImpl::forBatches(L, pl, life, lo, hi, [&](int64_t k, int b) {
             const uint64_t key = batchKey((int)pi, k, b);
             if (known.count(key))
@@ -10718,7 +11742,8 @@ bool SatelliteSim::launchWaterDeposits(double t0, double t1, std::unordered_map<
     LaunchState::DepJob *jp = J.get();
     LaunchState *Lp = &L;
     J->th = std::thread([this, Lp, jp] {
-        LaunchImpl::gBuildBg = true;   // (below normal priority, two cores left to the frame: as the walk's job)
+        phone::Working work(phone::Work::Launches);
+        LaunchImpl::BuildBgScope scope;   // (below normal priority, two cores left to the frame: as the walk's job)
         kessler::lowerThreadPriority();
         LaunchImpl::buildMissing(*this, *Lp, jp->items, jp->out);
         jp->finished.store(true, std::memory_order_release);
@@ -10747,6 +11772,153 @@ nlohmann::json SatelliteSim::launchWhyJson(double hours) const
         j[pn][w] = j[pn].value(w, 0) + 1;
     }
     return j;
+}
+
+// Range safety (2026-12-21, harness `launch range`, tools/range_safety.py): every launch lifting off in [now, now + hours]
+// with what its flight passes over: the powered ascent's ground track with the instantaneous impact point (vacuum: where
+// it would come down if the engines stopped then, the Earth turning under it; none once it no longer comes down), the
+// thrust it takes (dv_mps: the proper acceleration integrated to SECO; amax: its peak) and the returning ship's track from
+// 100 km to its catch. tracks 0: the schedule only.
+nlohmann::json SatelliteSim::launchRangeJson(double hours, bool tracks, const std::string &vehicle) const
+{
+    nlohmann::json arr = nlohmann::json::array();
+    if (!launchState)
+        return arr;
+    LaunchState &L = const_cast<LaunchState &>(*launchState);
+    SatelliteSim &sim = const_cast<SatelliteSim &>(*this);
+    LaunchImpl::ensureCatalog(L);
+    if (!L.loaded)
+        return arr;
+    if (!L.planesBuilt)
+        LaunchImpl::buildPlanes(L, satOrbits, activeSatCount, constellations, launchLifeScale, launchDeployEra);
+    const double t = (double)simDayJ2000 * 86400.0 + simSecInDay, t1 = t + hours * 3600.0;
+    std::vector<uint64_t> keys;
+    std::vector<LaunchImpl::ToBuild> need;
+    for (size_t pi = 0; pi < L.planes.size(); ++pi)
+    {
+        const LPlane &pl = L.planes[pi];
+        const launch::Program &pg = L.cat.programs[pl.prog];
+        const double life = progLifeS(pg, (double)launchLifeScale);
+        LaunchImpl::forBatches(L, pl, life, t + (pg.raiseDays[0] - 1.0 - pg.earlyDays()) * kDay, t1 + (pg.raiseDays[1] + 2.5) * kDay,
+                               [&](int64_t k, int b) {
+                                   const uint64_t key = batchKey((int)pi, k, b);
+                                   keys.push_back(key);
+                                   if (L.batches.find(key) == L.batches.end())
+                                   {
+                                       LaunchImpl::ToBuild tb;
+                                       tb.pi = (int)pi;
+                                       tb.k = k;
+                                       tb.b = b;
+                                       tb.life = life;
+                                       tb.key = key;
+                                       need.push_back(tb);
+                                   }
+                               });
+    }
+    std::vector<LBatch> built;
+    LaunchImpl::buildMissing(sim, L, need, built);
+    for (size_t i = 0; i < need.size(); ++i)
+    {
+        built[i].touched = L.frame;
+        L.batches.emplace(need[i].key, std::move(built[i]));
+    }
+    auto latLon = [](const glm::dvec3 &e, nlohmann::json &row) {
+        const glm::dvec3 u = glm::normalize(e);
+        row.push_back(std::round(glm::degrees(std::asin(glm::clamp(u.z, -1.0, 1.0))) * 1e4) / 1e4);
+        row.push_back(std::round(glm::degrees(std::atan2(u.y, u.x)) * 1e4) / 1e4);
+    };
+    std::sort(keys.begin(), keys.end());
+    for (uint64_t key : keys)
+    {
+        const LBatch &B = L.batches.at(key);
+        if (!B.valid || B.tL < t || B.tL >= t1 || (!vehicle.empty() && L.cat.vehicles[(size_t)B.veh].id != vehicle))
+            continue;
+        const LPlane &pl = L.planes[(size_t)B.plane];
+        nlohmann::json o;
+        o["t"] = B.tL;
+        o["utc"] = fmtUtc(B.tL);
+        o["key"] = key;
+        o["program"] = L.cat.programs[(size_t)B.prog].name;
+        o["constellation"] = constellations[pl.constIdx].name;
+        o["vehicle"] = L.cat.vehicles[(size_t)B.veh].id;
+        o["site"] = L.cat.sites[(size_t)B.site].id;
+        o["azimuth_deg"] = B.azDeg;
+        o["incl_deg"] = glm::degrees(pl.inclRad);
+        o["raise_days"] = (B.tA - B.tL) / kDay;
+        // The pad's distance from the orbit's plane at lift-off (km, + on its left: the dogleg's side step).
+        o["plane_off_km"] = std::asin(glm::clamp(glm::dot(ecefToEci(B.G0, B.tL), B.N), -1.0, 1.0)) * kR / 1000.0;
+        o["booster_catch_t"] = B.landKind == kLandTower ? B.tL + LaunchImpl::boosterTr(L, B).tEnd : -1.0;
+        if (B.shipLands)
+        {
+            o["ship_catch_t"] = B.tShipCatch;
+            o["ship_pad"] = B.landPad >= 0 ? L.cat.sites[(size_t)L.pads[(size_t)B.landPad].site].id : std::string("sea");
+        }
+        const double tMeco = L.cat.vehicles[(size_t)B.veh].t1;
+        auto pos = [&](double tau, glm::dvec3 &P) { return LaunchImpl::rocketPos(L, B, tau < tMeco ? 0 : 1, tau, P); };
+        double dv = 0.0, amax = 0.0;
+        for (double tau = tMeco + 8.0; tau < B.t2 - 2.0; tau += 2.0)
+        {
+            glm::dvec3 a, b, c;
+            if (!pos(tau - 1.0, a) || !pos(tau, b) || !pos(tau + 1.0, c))
+                continue;
+            const double rr = glm::length(b);
+            const double f = glm::length(a - 2.0 * b + c + launch::kGM / (rr * rr * rr) * b);
+            dv += 2.0 * f;
+            amax = std::max(amax, f);
+        }
+        o["upper_dv_mps"] = dv;
+        o["upper_amax"] = amax;
+        if (tracks)
+        {
+            nlohmann::json up = nlohmann::json::array();
+            for (double tau = 0.0; tau <= B.t2; tau += 10.0)
+            {
+                glm::dvec3 P, P1;
+                const double tb = std::min(tau, B.t2 - 0.5);
+                if (!pos(tb, P) || !pos(tb < tMeco && tb + 0.5 >= tMeco ? tb - 0.5 : tb + 0.5, P1))
+                    continue;
+                const glm::dvec3 v = (P1 - P) * (tb < tMeco && tb + 0.5 >= tMeco ? -2.0 : 2.0);
+                nlohmann::json row = {tau};
+                latLon(eciToEcef(P, B.tL + tb), row);
+                const double r = glm::length(P);
+                row.push_back(std::round(r - kR));
+                // The impact point: the conic from (P, v) to the sea's level.
+                const double E = 0.5 * glm::dot(v, v) - launch::kGM / r, a = -0.5 * launch::kGM / E;
+                const glm::dvec3 H = glm::cross(P, v);
+                const double e = std::sqrt(std::max(0.0, 1.0 - glm::dot(H, H) / (launch::kGM * a)));
+                if (E < 0.0 && a * (1.0 - e) < kR && r > kR + 1.0)
+                {
+                    const double n = std::sqrt(launch::kGM / (a * a * a));
+                    double E0 = std::acos(glm::clamp((1.0 - r / a) / std::max(e, 1e-9), -1.0, 1.0));
+                    if (glm::dot(P, v) < 0.0)
+                        E0 = -E0;
+                    const double E1 = glm::two_pi<double>() - std::acos(glm::clamp((1.0 - kR / a) / std::max(e, 1e-9), -1.0, 1.0));
+                    const double dt = ((E1 - e * std::sin(E1)) - (E0 - e * std::sin(E0))) / n;
+                    const double dE = E1 - E0;
+                    const double f = 1.0 - a / r * (1.0 - std::cos(dE)), g = dt - (dE - std::sin(dE)) / n;
+                    latLon(eciToEcef(f * P + g * v, B.tL + tb + dt), row);
+                }
+                up.push_back(row);
+            }
+            o["ascent"] = up; // [s after lift-off, lat, lon, m, impact lat, impact lon]
+            if (B.shipLands)
+            {
+                nlohmann::json dn = nlohmann::json::array();
+                for (double tb = B.tStageGone; tb < B.tShipCatch; tb += 15.0)
+                {
+                    const glm::dvec3 P = tb < B.tShipDesc ? eciToEcef(LaunchImpl::shipEntry(B, tb - B.tStageGone, nullptr, nullptr), tb)
+                                                          : LaunchImpl::shipDescentEcef(B, tb, nullptr);
+                    nlohmann::json row = {tb - B.tStageGone};
+                    latLon(P, row);
+                    row.push_back(std::round(glm::length(P) - kR));
+                    dn.push_back(row);
+                }
+                o["ship_return"] = dn; // [s after 100 km, lat, lon, m]
+            }
+        }
+        arr.push_back(std::move(o));
+    }
+    return arr;
 }
 
 // Puts the observer near the next launch: twilight (the Sun 5-10 deg below the pad's horizon) within a week if asked,
@@ -10859,7 +12031,7 @@ bool SatelliteSim::launchGoToNextWhen(std::string &msg, int when, const std::str
     const glm::dvec3 rn = glm::normalize(rel);
     aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                   (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, up), -1.0, 1.0))));
-    camera.fovYDeg = 70.0f;
+    camera.fovYDeg = viewFov(70.0f);
     updatePositions(tStart);
     char b[300];
     snprintf(b, sizeof(b), tx(Txt::FmtFromIn30SSunDeg), (*pick)["vehicle"].get<std::string>().c_str(),
@@ -11839,7 +13011,7 @@ bool SatelliteSim::launchGoToNextReentry(std::string &msg, bool watch)
     const glm::dvec3 rn = glm::normalize(rel);
     aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                   (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, up), -1.0, 1.0))));
-    camera.fovYDeg = watch ? 35.0f : 80.0f; // (a Watch tracks it: the fireball and its train fill more of the frame)
+    camera.fovYDeg = viewFov(watch ? 35.0f : 80.0f); // (a Watch tracks it: the fireball and its train fill more of the frame)
     updatePositions(t0);
     char b[240];
     if (watch)
@@ -11906,7 +13078,7 @@ void SatelliteSim::buildLaunchSettingsSection(const UIInput &inp, UIRenderer &ui
                  tx(Txt::TipARocketsExhaustHighUpLit)))
     {
         if (launchGoToNextWhen(why, 1))
-            launchWatchKey(launchFocusKey, kWatchTwilightS, why);
+            launchWatchKey(launchFocusKey, phone::active() ? twilightWatchS() : kWatchTwilightS, why);
         snprintf(kUiMsg, sizeof(kUiMsg), "%s", why.c_str());
     }
     if (uiButton(inp, ui, "LaunchCatch", 0, tx(Txt::BtnWatchAStarshipCatch), tx(Txt::TipAStarshipShipInItsLanding)))
@@ -11984,10 +13156,10 @@ void SatelliteSim::buildLaunchGraphicsSection(const UIInput &inp, UIRenderer &ui
     buildCloudSliderRows(inp, ui, rows, (int)(sizeof(rows) / sizeof(rows[0])), false);
     if (uiButton(inp, ui, "LdGfxReset", 0, tx(Txt::BtnResetExhaustToDefaults), tx(Txt::TipEverySliderAboveBackToDefault)))
     {
-        // The compiled-in defaults (SatelliteSim.h, the 2026-10-30 tuned look, re-baked 2026-11-25). Keep the two in step.
+        // The compiled-in defaults (SatelliteSim.h, the 2026-10-30 tuned look, re-baked 2026-12-22). Keep the two in step.
         launchPlumeGain = 0.23f;
-        launchPlumeBright = 1.06334841f;
-        launchPlumeWidth = 0.877828062f;
+        launchPlumeBright = 0.25f;
+        launchPlumeWidth = 0.86f;
         launchPlumeBillows = 0.9909502f;
         launchPlumeGrowth = 0.43f;
         launchGroundCloudGain = launchRocketGain = 1.0f;
@@ -12000,7 +13172,7 @@ void SatelliteSim::buildLaunchGraphicsSection(const UIInput &inp, UIRenderer &ui
         launchStreakDiffusion = 0.5882353f;
         launchNucleusBright = 1.040724f;
         launchStagingCloud = 1.90045261f;
-        launchOrbitVent = 0.29f;
+        launchOrbitVent = 0.036f;
     }
 }
 
@@ -12014,17 +13186,16 @@ const std::vector<uint64_t> &SatelliteSim::launchSoundCandidates(double now, con
     launchSoundCandEye_ = eyeEcef;
     launchSoundCandLive_ = L.live.size();
     launchSoundCands_.clear();
-    for (uint64_t key : L.live)
+    for (size_t i = 0; i < L.live.size(); ++i)
     {
-        auto it = L.batches.find(key);
+        if (now < L.liveTL[i] - 32.0 || now > L.liveTL[i] + 1502.0)
+            continue;
+        auto it = L.batches.find(L.live[i]);
         if (it == L.batches.end())
             continue;
-        const LBatch &B = it->second;
-        if (now < B.tL - 32.0 || now > B.tL + 1502.0)
+        if (glm::length(it->second.G0 * kR - eyeEcef) > 3.0e6 + 10000.0)
             continue;
-        if (glm::length(B.G0 * kR - eyeEcef) > 3.0e6 + 10000.0)
-            continue;
-        launchSoundCands_.push_back(key);
+        launchSoundCands_.push_back(L.live[i]);
     }
     return launchSoundCands_;
 }
@@ -12540,7 +13711,7 @@ bool SatelliteSim::launchGoToStageEvent(std::string &msg, int ev, const std::str
         const glm::dvec3 rn = glm::normalize(rel);
         aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                       (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, up), -1.0, 1.0))));
-        camera.fovYDeg = 60.0f;
+        camera.fovYDeg = viewFov(60.0f);
         updatePositions(tS);
         launchFocusKey = bkey;
         if (ev >= 2)
@@ -13039,7 +14210,7 @@ void SatelliteSim::followTransientUpdate()
                 return;
             }
         if (t > followWantUntil || t < followWantUntil - 3600.0)
-            stopFollowHere("Go to ended: the object is gone. You stay here.");
+            stopFollowHere("Go to ended: target no longer exists.");
         return;
     }
     // Along the mission: staging, the ship's entry (computed from the model, not looked up).
@@ -13130,7 +14301,7 @@ void SatelliteSim::followCheckTarget()
         if (selIsTransient())
             followTakeTransient(selTransientCur, glm::dvec3(0.0), t);
         else
-            stopFollowHere("Go to ended: the object is gone. You stay here.");
+            stopFollowHere("Go to ended: target no longer exists.");
         return;
     }
     // A record that ended in a fireball: ride a coasting copy of it until the list has the fireball (kind, a).
@@ -13160,7 +14331,7 @@ void SatelliteSim::followCheckTarget()
             if (idx < kRosterDecay.size() && kRosterWords[2ull * idx + 1] == kRosterDecay[idx])
                 awaitFireball(5, idx);
             else
-                stopFollowHere("Go to ended: the satellite was destroyed. You stay here.");
+                stopFollowHere("Go to ended: satellite destroyed.");
         }
         return;
     }
@@ -13192,14 +14363,14 @@ void SatelliteSim::followCheckTarget()
             else if (followLaunchOwner % 2 == 1 && sat < activeSatCount)
                 awaitFireball(3, sat);
             else
-                stopFollowHere("Go to ended: the object is gone. You stay here.");
+                stopFollowHere("Go to ended: target no longer exists.");
         }
         return;
     }
     const uint32_t j = idx - poolIdx0();
     if (j >= kPool.size() || j >= kPoolGen.size() || kPoolGen[j] != followPoolGen || nowSec < kPool[j].bornSec)
     {
-        stopFollowHere("Go to ended: that debris piece does not exist at this time. You stay here.");
+        stopFollowHere("Go to ended: debris fragment does not exist at this time.");
         return;
     }
     if (nowSec >= kPool[j].deathSec)
@@ -13207,7 +14378,7 @@ void SatelliteSim::followCheckTarget()
         if (kPool[j].deathSec == kPool[j].decaySec)
             awaitFireball(5, idx);
         else
-            stopFollowHere("Go to ended: the piece was destroyed. You stay here.");
+            stopFollowHere("Go to ended: debris fragment destroyed.");
     }
 }
 
@@ -13319,8 +14490,8 @@ std::vector<int> SatelliteSim::launchMeshJobs(double pixAngle, const glm::dvec3 
     // The pads' static meshes (2026-10-19): those over ~1.4 px, nearest first, each kept in its reserved slot while
     // it stays. Ground-fixed: the state is the pad's at t with the Earth's rotation, the "velocity" axis its heading
     // (the model's +X), so the tower stands where the ground pattern draws its base.
-    // Not on Planetarium (2026-11-21, the meshes it draws since then): SKY_LITE draws neither the pad's ground pattern
-    // nor the relief (its ground is the sea-level sphere), so a tower at its pad's real height would hang in the air
+    // Not on SKY_LITE (2026-11-21; Planetarium until 2026-12-23), which draws neither the pad's ground pattern
+    // nor the relief (its ground is the sea-level sphere): a tower at its pad's real height would hang in the air
     // over the day map (Jiuquan ~1 km up). The rockets, like their points and plumes before, fly from the real height.
     if (launchPadGraphics && !lightSkyOn())
     {
@@ -13955,7 +15126,7 @@ void SatelliteSim::launchUpcoming(double t0, double t1, int filter, size_t maxN,
             if (filter == 1 && (!pg.crew || pg.cargo))
                 continue;
             const double life = progLifeS(pg, (double)launchLifeScale);
-            const double lo = t0 + (pg.raiseDays[0] - 0.5 - pg.earlyDays()) * kDay, hi = t1 + (pg.raiseDays[1] + 2.5) * kDay;
+            const double lo = t0 + (pg.raiseDays[0] - 1.0 - pg.earlyDays()) * kDay, hi = t1 + (pg.raiseDays[1] + 2.5) * kDay;
             LaunchImpl::forBatches(L, pl, life, lo, hi, [&](int64_t k, int b) {
                 const uint64_t key = batchKey((int)pi, k, b);
                 if (L.batches.find(key) == L.batches.end())
@@ -13968,48 +15139,7 @@ void SatelliteSim::launchUpcoming(double t0, double t1, int filter, size_t maxN,
         if (launchUpcomingBudgetMs > 0.0)
         {
             // The window's own refresh: its builds on their worker (LaunchState::UpJob), the rows when they are in.
-            if (L.upJob && L.upJob->finished.load(std::memory_order_acquire))
-            {
-                if (L.upJob->th.joinable())
-                    L.upJob->th.join();
-                if (L.upJob->gen == L.buildGen)
-                    for (size_t q = 0; q < L.upJob->items.size(); ++q)
-                    {
-                        auto ins = L.batches.emplace(L.upJob->items[q].key, std::move(L.upJob->out[q]));
-                        ins.first->second.touched = std::max(ins.first->second.touched, L.frame);
-                    }
-                L.upJob.reset();
-                L.upKeys.clear();
-            }
-            bool pending = false;
-            std::vector<LaunchImpl::ToBuild> rest;
-            for (const auto &tb : toBuild)
-            {
-                if (L.jobKeys.count(tb.key) || L.upKeys.count(tb.key))
-                    pending = true;
-                else if (L.batches.find(tb.key) == L.batches.end())
-                    rest.push_back(tb);
-            }
-            if (!rest.empty() && !L.upJob)
-            {
-                auto J = std::make_unique<LaunchState::UpJob>();
-                J->items = std::move(rest);
-                J->gen = L.buildGen;
-                for (const auto &it : J->items)
-                    L.upKeys.insert(it.key);
-                LaunchState::UpJob *jp = J.get();
-                LaunchState *Lp = &L;
-                J->th = std::thread([this, Lp, jp] {
-                    LaunchImpl::gBuildBg = true;   // (leaves two cores to the frame, as the walk's job)
-                    LaunchImpl::buildMissing(*this, *Lp, jp->items, jp->out);
-                    jp->finished.store(true, std::memory_order_release);
-                });
-                L.upJob = std::move(J);
-                pending = true;
-            }
-            else if (!rest.empty())
-                pending = true;
-            if (pending)
+            if (!LaunchImpl::builtByUpJob(*this, L, toBuild))
             {
                 launchUpcomingIncomplete = true;
                 return;
@@ -14053,7 +15183,7 @@ void SatelliteSim::launchUpcoming(double t0, double t1, int filter, size_t maxN,
             continue;
         const double life = progLifeS(pg, (double)launchLifeScale);
         // As launchListJson: lift-off precedes the nominal arrival by the raise (+ the window).
-        const double lo = t0 + (pg.raiseDays[0] - 0.5 - pg.earlyDays()) * kDay, hi = t1 + (pg.raiseDays[1] + 2.5) * kDay;
+        const double lo = t0 + (pg.raiseDays[0] - 1.0 - pg.earlyDays()) * kDay, hi = t1 + (pg.raiseDays[1] + 2.5) * kDay;
         LaunchImpl::forBatches(L, pl, life, lo, hi, [&](int64_t k, int b) {
             const uint64_t key = batchKey((int)pi, k, b);
             auto it = L.batches.find(key);
@@ -14195,7 +15325,7 @@ bool SatelliteSim::launchGoToKey(uint64_t key, bool moveObserver, double leadS, 
         east = glm::length(east) > 1e-9 ? glm::normalize(east) : glm::dvec3(1, 0, 0);
         const glm::dvec3 north = glm::cross(up, east);
         const glm::dvec3 rn = glm::normalize(rel);
-        camera.fovYDeg = 60.0f;
+        camera.fovYDeg = viewFov(60.0f);
         aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                       (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, up), -1.0, 1.0))) + 12.0f);
     }
@@ -14255,7 +15385,7 @@ bool SatelliteSim::launchWatchKey(uint64_t key, double afterS, std::string &msg)
     launchWantSelKey = (key << 3) ^ 1ull; // the stack on its pad
     launchWantTrack = false;
     launchWantSelUntil = B.tL + 120.0;
-    camera.fovYDeg = twilight ? 60.0f : 40.0f;
+    camera.fovYDeg = viewFov(twilight ? 60.0f : 40.0f);
     launchWatchLitT = -1.0;
     launchWatchScanN = 0;
     const launch::Site &st = L.cat.sites[B.site];
@@ -14263,7 +15393,7 @@ bool SatelliteSim::launchWatchKey(uint64_t key, double afterS, std::string &msg)
     char b[320];
     const std::string what = pr.crew ? (std::string("to ") + constellations[L.planes[B.plane].constIdx].name) : pr.name;
     snprintf(b, sizeof(b), tx(Txt::FmtOnThePadAtLiftOff), vh.name.c_str(), what.c_str(), st.name.c_str(),
-             leadS, twilight ? " (twilight: its exhaust will catch the Sun high up)" : "");
+             leadS, twilight ? " (twilight: high-altitude plume sunlit)" : "");
     msg = b;
     return true;
 }
@@ -14280,7 +15410,7 @@ bool SatelliteSim::launchWatchCatch(std::string &msg)
     launchWantSelKey = (launchFocusKey << 3) ^ 2ull; // the ship: the upper stage's key
     launchWantTrack = true;
     launchWantSelUntil = (double)simDayJ2000 * 86400.0 + simSecInDay + 60.0;
-    msg = "A Starship ship coming home to its tower: the flip and landing burn, then the catch";
+    msg = "Starship returning to launch tower for landing burn and catch";
     return true;
 }
 
@@ -14630,7 +15760,7 @@ static glm::dvec3 padPointEcef(const LPad &p, double u, double v, double h)
     return (kR + p.elevM + h) * p.g + u * p.u + v * p.v;
 }
 
-void SatelliteSim::launchFillPadParams(GpuCloudParams &cp)
+void SatelliteSim::launchFillPadParams(GpuCloudParams &cp, const glm::vec3 &at)
 {
     FPROF_SCOPE("launchFillPadParams");
     cp.padInfo = glm::vec4(0.0f);
@@ -14641,8 +15771,8 @@ void SatelliteSim::launchFillPadParams(GpuCloudParams &cp)
     LaunchImpl::ensureCatalog(L);
     if (L.pads.empty())
         return;
-    // The observer's ENU basis exactly as the shaders build it, from its SEA-LEVEL point (as fillSolarSites).
-    const glm::dvec3 up = glm::normalize(glm::dvec3(obsDir));
+    // The ENU basis of `at` (obsDir, or the end of a phone's flight) exactly as the shaders build it, from its SEA-LEVEL point (as fillSolarSites).
+    const glm::dvec3 up = glm::normalize(glm::dvec3(at));
     const glm::dvec3 ex = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), up));
     const glm::dvec3 ey = glm::cross(up, ex);
     auto toEnu = [&](const glm::dvec3 &v) { return glm::dvec3(glm::dot(v, ex), glm::dot(v, ey), glm::dot(v, up)); };
@@ -14952,7 +16082,7 @@ void SatelliteSim::engineLightAdd(const glm::dvec3 &posEci, double intensitySuns
     const double thL = earthRotationAngle(tL);
     const double ctL = std::cos(thL), stL = std::sin(thL);
     const double obsRadL = followActive ? followRadiusM : (double)obsEyeRadiusM();
-    const glm::dvec3 obsEcefL = followActive ? followObsEcef : glm::normalize(glm::dvec3(obsDir)) * obsRadL;
+    const glm::dvec3 obsEcefL = obsEyeEcefD();
     const glm::dvec3 eye(ctL * obsEcefL.x - stL * obsEcefL.y, stL * obsEcefL.x + ctL * obsEcefL.y, obsEcefL.z);
     const glm::dvec3 rel = posEci - eye;
     const double dist = glm::length(rel);
@@ -15337,7 +16467,7 @@ bool SatelliteSim::launchGoToLanding(int which, double leadS, double distM, std:
         const glm::dvec3 rn = glm::normalize(tgt - (kR + 30.0) * g);
         aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                       (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, g), -1.0, 1.0))));
-        camera.fovYDeg = 40.0f;
+        camera.fovYDeg = viewFov(40.0f);
         skyTaaHistValid = false;
         cv2HistoryValid = false;
         updatePositions(tS);
@@ -15379,7 +16509,7 @@ bool SatelliteSim::launchGoToLanding(int which, double leadS, double distM, std:
     const glm::dvec3 rn = glm::normalize(tgt - (kR + pd.elevM + 30.0) * g);
     aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                   (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, up), -1.0, 1.0))));
-    camera.fovYDeg = 40.0f;
+    camera.fovYDeg = viewFov(40.0f);
     updatePositions(tS);
     char b[300];
     if (which == 0)
@@ -15412,13 +16542,26 @@ glm::dvec3 shipPointEcef(const LBatch &B, double t, double u, double v, double h
 // enforce that; MSVC does not), so it is deduced from the member functions that call this.
 template <typename LS, typename F> void forEachShip(LS &L, double t, F f)
 {
-    for (LBatch *pb : L.livePtr)
+    for (LBatch *pb : std::abs(t - L.walkT) <= L.walkMargin ? L.shipList : L.livePtr) // (a time the walk did not look at: all of them)
     {
         const LBatch &B = *pb;
         if (!B.valid || B.landKind != kLandShip || B.ship < 0 || t < B.tShipOn || t > B.tShipGone)
             continue;
         f(B);
     }
+}
+// The same for the ships within maxM of the eye alone (nothing of the others can show). Where a ship is on its way costs more
+// than all that is done with a far one: it is asked every ten minutes, in which none sails 20 km. The others go to `far`.
+template <typename LS, typename F, typename G> void forEachShipNear(LS &L, double t, const glm::dvec3 &eyeE, double maxM, F f, G far)
+{
+    forEachShip(L, t, [&](const LBatch &B) {
+        if (std::abs(t - B.shipNearT) > 600.0)
+            B.shipNearP = LaunchImpl::shipEcef(B, t), B.shipNearT = t;
+        if (glm::length(B.shipNearP - eyeE) > maxM + 20e3)
+            far(B);
+        else
+            f(B);
+    });
 }
 struct ShipLight
 {
@@ -15665,7 +16808,9 @@ void SatelliteSim::launchShipJobs(double pixAngle, const glm::dvec3 &obsEci, std
     };
     std::vector<W> want;
     auto robotTi = rocketTypes.find("ship_robot");
-    forEachShip(L, t, [&](const LBatch &B) {
+    // As far as the eye can see a mast over the sea. Beyond it a ship's sea state is asked anew when it comes into sight.
+    const double rEye = glm::length(obsEci), sees = std::sqrt(std::max(rEye * rEye - 0.999 * kR * kR, 0.0)) + 100e3;
+    forEachShipNear(L, t, eciToEcef(obsEci, t), sees, [&](const LBatch &B) {
         // Its sea state (the swell, shipSwell): eased over ~20 s (the cloud map's coverage under a moving ship).
         {
             const double sk = shipSeaState(glm::normalize(LaunchImpl::shipEcef(B, t)));
@@ -15690,7 +16835,7 @@ void SatelliteSim::launchShipJobs(double pixAngle, const glm::dvec3 &obsEci, std
                 if (rpx > 1.4)
                     want.push_back({rpx, batchKey(B.plane, B.k, B.b) ^ 0x8000000000000000ull, robotTi->second, &B, true});
             }
-    });
+    }, [](const LBatch &B) { B.seaK = -1.0f; });
     std::sort(want.begin(), want.end(), [](const W &a, const W &b) { return a.px > b.px || (a.px == b.px && a.key < b.key); });
     if (want.size() > (size_t)kShipMeshSlots)
         want.resize(kShipMeshSlots);
@@ -15778,7 +16923,7 @@ void SatelliteSim::launchFillShipLights()
     const glm::dvec3 ex(eci2enuX), ey(eci2enuY), ez(eci2enuZ);
     auto toEnu = [&](const glm::dvec3 &v) { return glm::dvec3(glm::dot(v, ex), glm::dot(v, ey), glm::dot(v, ez)); };
     std::vector<ShipLight> lights;
-    forEachShip(L, t, [&](const LBatch &B) {
+    forEachShipNear(L, t, eyeE, 300e3, [&](const LBatch &B) {
         // The deck floods' light on the sea around the ship, on low cloud and haze (engineLightAdd, like a pad's: one
         // light ~15 m over the deck; the landing burn's own light is the rocket's, launchFillVisuals).
         if (glm::length(LaunchImpl::shipEcef(B, t) - eyeE) < 300e3)
@@ -15833,7 +16978,7 @@ void SatelliteSim::launchFillShipLights()
                                                  : glm::vec3(0.96f, 0.97f, 1.0f);
             fo[kFireCount++] = {glm::vec4(glm::vec3(toEnu(rel) / range), (float)flare), glm::vec4(col, (float)range)};
         }
-    });
+    }, [](const LBatch &) {});
 }
 
 nlohmann::json SatelliteSim::launchShipsJson() const
@@ -15948,7 +17093,7 @@ bool SatelliteSim::launchGoToShipLanding(double leadS, double distM, double azDe
     const glm::dvec3 rn = glm::normalize(tgt - (kR + heightM) * g);
     aimCameraAzEl((float)glm::degrees(std::atan2(glm::dot(rn, east), glm::dot(rn, north))),
                   (float)glm::degrees(std::asin(glm::clamp(glm::dot(rn, g), -1.0, 1.0))));
-    camera.fovYDeg = 40.0f;
+    camera.fovYDeg = viewFov(40.0f);
     skyTaaHistValid = false;
     cv2HistoryValid = false;
     updatePositions(tS);
@@ -16009,7 +17154,7 @@ void SatelliteSim::launchFillShipGlow(GpuDustCloud *out, uint32_t &n, double toS
                                 : glm::vec4(glm::vec3(ce / dd), (float)std::sqrt(1.0 - (R / dd) * (R / dd)));
     };
     const glm::dvec3 eyeE = eciToEcef(eye, t);
-    forEachShip(L, t, [&](const LBatch &B) {
+    forEachShipNear(L, t, eyeE, 60e3, [&](const LBatch &B) {
         glm::dvec3 bow;
         const glm::dvec3 S = LaunchImpl::shipEcef(B, t, &bow);
         if (glm::length(S - eyeE) > 60e3)
@@ -16032,7 +17177,7 @@ void SatelliteSim::launchFillShipGlow(GpuDustCloud *out, uint32_t &n, double toS
             const glm::dvec3 Pb = ecefToEci((kR + B.deckM + 21.0) * up, t);
             add(Pb, ecefToEci(up, t), 12.0, 2.2, -3.5 + dK, glm::vec3(1.0f, 0.92f, 0.8f));
         }
-    });
+    }, [](const LBatch &) {});
 }
 
 // ── Mission milestones (2026-10-20, the user: "skip to the next mission milestone", "mission activity in the info
@@ -16231,7 +17376,7 @@ void SatelliteSim::missionBatchMilestones(const LBatch &B, std::vector<MissionMi
                 addA(C.tAxis, "On the R-bar under " + stn + ", 1 km out");
                 addA(C.hold[0], "Hold at 250 m");
                 addA(C.hold[1], "Hold at 30 m: go for capture");
-                addA(C.armA0, "The arm leaves its park for the capture point");
+                addA(C.armA0, "Robotic arm moves to capture point");
                 addA(C.tCapArr, "At the capture point (" + std::to_string((int)std::lround(C.capM)) + " m): free drift");
                 addA(C.tGrapple, "Captured by the station's arm");
                 addA(C.tBerth0, "On the arm: moved to the berthing port (" + C.portName + ")");
@@ -16244,26 +17389,26 @@ void SatelliteSim::missionBatchMilestones(const LBatch &B, std::vector<MissionMi
             addA(C.hold[2], "Hold at 20 m");
             }
             if (C.abort == 2)
-                add(C.tDeath, P, stn + " is lost: the approach is called off, turning away");
+                add(C.tDeath, P, stn + " lost: approach aborted");
             else
             {
                 if (C.berth)
                 {
-                    add(C.tDock, P, "Berthed to " + stn + " (" + C.portName + "): the bolts drive");
+                    add(C.tDock, P, "Berthed to " + stn + " (" + C.portName + "): bolts driving");
                     if (C.armA2 > C.tDock && C.abort != 4)
-                        add(C.armA2, P, "The arm lets go and returns to its park");
+                        add(C.armA2, P, "Robotic arm releases and stows");
                 }
                 else
                 add(C.tDock, P, std::string(C.fast ? "Fast-track docking" : "Soft capture") + ": docked to " + stn + " (" +
                                     C.portName + ")");
                 if (C.abort == 4)
-                    add(C.tDeath, P, stn + " breaks up: " + pg.spacecraft + " is destroyed with it");
+                    add(C.tDeath, P, stn + " breaks up: " + pg.spacecraft + " destroyed");
                 else if (C.abort == 3)
-                    add(C.tUndock, P, stn + " is lost: emergency undocking");
+                    add(C.tUndock, P, stn + " lost: emergency undocking");
                 else if (C.berth)
                 {
-                    add(C.armD0, P, "The arm takes hold of " + pg.spacecraft);
-                    add(C.tUndock, P, "Unberthing: the arm lifts it off the port");
+                    add(C.armD0, P, "Robotic arm grapples " + pg.spacecraft);
+                    add(C.tUndock, P, "Unberthing: robotic arm detaches spacecraft");
                     add(C.tRelease, P, "Released by the station's arm");
                 }
                 else
@@ -16277,11 +17422,11 @@ void SatelliteSim::missionBatchMilestones(const LBatch &B, std::vector<MissionMi
             add(C.tDeorb, P, "Deorbit burn");
             if (C.burns)
             {
-                add(C.tEI, P, "Entry interface (100 km): breaks up and burns");
+                add(C.tEI, P, "Entry interface (100 km): destructive re-entry");
             }
             else if (C.runway)
             {
-                add(C.tCm, P, "Cargo module jettisoned (it burns up)");
+                add(C.tCm, P, "Cargo module jettisoned");
                 add(C.tEI, P, "Entry interface (100 km)");
                 add(C.tGlide, P, "Entry ends: gliding to the runway");
                 add(C.tTD - 90.0, P, "Final approach");
@@ -16316,8 +17461,8 @@ void SatelliteSim::missionBatchMilestones(const LBatch &B, std::vector<MissionMi
             r0 = std::min(r0, m.sRaise);
         if (r0 < B.tA)
             add(r0, Tr, "Train starts raising");
-        add(B.tA, Tr | Re, B.first ? "Arrival in the slots (first deployment: they were empty)"
-                                   : "Arrival in the slots; the old satellites retire");
+        add(B.tA, Tr | Re, B.first ? "Arrival at operational slots (initial deployment)"
+                                   : "Arrival at operational slots; outgoing satellites deorbit");
         if (!B.ends.empty())
         {
             add(B.ends.front(), Re, "First retiree re-enters");
@@ -16535,10 +17680,88 @@ void SatelliteSim::missionFacts(MissionSubject &s, int idx, double t)
 
 bool SatelliteSim::missionSubjectOfIndex(int idx, MissionSubject &out)
 {
+    FPROF_SCOPE("missionSubject");
     const bool ok = missionSubjectOfIndexRaw(idx, out);
     if (ok)
         missionFacts(out, idx, (double)simDayJ2000 * 86400.0 + simSecInDay);
     return ok;
+}
+
+// The panels' own way to a mission (the phone's Follow section, the follow HUD, the Info window), 4x a second or when the
+// object changes: its launches (a roster satellite's last and next) are built on the panels' worker, never in the frame. A
+// ship's tower plan asks for nine days of the other ships' towers: 30-60 ms on a PC the first time, 1.5-2.4 s on a phone.
+// Until they are in, `pending`, and the last answer stands if it was for the same launch.
+void SatelliteSim::missionPanelRefresh(MissionPanel &p, int idx)
+{
+    const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (!p.pending && idx == p.idx && wall - p.wall <= 0.25)
+        return;
+    uint64_t want = 0;
+    p.pending = !missionLaunchesReady(idx, want);
+    if (p.pending)
+    {
+        if (p.idx != idx || p.s.key != want)
+            p.s = MissionSubject{};
+        p.idx = idx;
+        return;
+    }
+    p.wall = wall;
+    p.idx = idx;
+    if (!missionSubjectOfIndex(idx, p.s))
+        p.s = MissionSubject{};
+}
+
+// Whether the launches missionSubjectOfIndexRaw(idx) asks for are built (true too when it asks for none); else they are on
+// their way. `want`: the launch its answer will be about.
+bool SatelliteSim::missionLaunchesReady(int idx, uint64_t &want)
+{
+    want = 0;
+    if (!launchState || !launchesEnabled || idx < 0 || idx >= (int)satOrbits.size())
+        return true;
+    LaunchState &L = *launchState;
+    LaunchImpl::ensureCatalog(L);
+    if (!L.loaded || !L.planesBuilt)
+        return true;
+    const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    uint64_t keys[2] = {0, 0};
+    int n = 0;
+    const SelTransient *tr = nullptr;
+    if ((uint32_t)idx == transientSatIdx() && selIsTransient())
+        tr = &selTransientCur;
+    else if ((uint32_t)idx == followSlotIdx() && followIsTransient() && followTrKey)
+        tr = &followTrCur;
+    int m = -1;
+    uint32_t mu = 0;
+    if (tr)
+    {
+        uint64_t kn = 0;
+        if (tr->kind == 1 || tr->kind == 2 || tr->kind == 4 || tr->kind == 8 || tr->kind == 9)
+            keys[n++] = tr->a;
+        else if (tr->kind == 3 && tr->a < activeSatCount && missionRosterBatches((int)tr->a, t, keys[0], kn, m))
+            n = 1;
+    }
+    else if ((uint32_t)idx >= activeSatCount && (uint32_t)idx < poolIdx0())
+    {
+        if (const uint64_t owner = launchSlotOwner((uint32_t)idx - activeSatCount, mu))
+            keys[n++] = owner / 2;
+    }
+    else if ((uint32_t)idx < activeSatCount && rosterFateAt((uint32_t)idx, t) == 0 && missionRosterBatches(idx, t, keys[1], keys[0], m))
+        n = 2;
+    if (!n)
+        return true;
+    want = keys[0];
+    std::vector<LaunchImpl::ToBuild> need;
+    for (int i = 0; i < n; ++i)
+    {
+        if (L.batches.find(keys[i]) != L.batches.end())
+            continue;
+        int plane = 0, b = 0;
+        int64_t k = 0;
+        batchKeyDecode(keys[i], plane, k, b);
+        if (plane >= 0 && plane < (int)L.planes.size()) // (missionBatch has none for another either)
+            need.push_back({keys[i], plane, k, b, progLifeS(L.cat.programs[L.planes[(size_t)plane].prog], (double)launchLifeScale)});
+    }
+    return need.empty() || LaunchImpl::builtByUpJob(*this, L, need);
 }
 
 bool SatelliteSim::missionSubjectOfIndexRaw(int idx, MissionSubject &out)
@@ -16886,7 +18109,7 @@ bool SatelliteSim::missionJump(const MissionSubject &s, int dir, int index, std:
     char b[200];
     snprintf(b, sizeof(b), tx(Txt::FmtInS2), m.label.c_str(), m.lead, msFmtRel(m.t - s.ms.front().t).c_str());
     msg = b;
-    infoMissionWall_ = followMissionWall_ = -1e300; // the readouts refresh now
+    infoMission_.wall = followMission_.wall = -1e300; // the readouts refresh now
     return true;
 }
 
@@ -16896,7 +18119,7 @@ bool SatelliteSim::missionJumpNow(int dir, std::string &msg)
     if (!missionSubjectNow(s))
     {
         msg = followActive || selectedSatIndex >= 0 ? "This object has no mission timeline"
-                                                    : "Select a rocket, a train or a satellite first";
+                                                    : "Select a rocket, launch train, or satellite first";
         return false;
     }
     return missionJump(s, dir, -1, msg);
@@ -18711,7 +19934,7 @@ void SatelliteSim::launchMemReport(std::vector<std::pair<std::string, double>> &
         if (kv.second)
             riv += vb(*kv.second);
     out.push_back({"launch.cands_rivals", riv});
-    out.push_back({"launch.slots_elems", vb(L.slots) + vb(L.elems)});
+    out.push_back({"launch.slots_elems", vb(L.slots) + (double)L.elems.bytes()});
 }
 
 // The colliding projectiles' stand-ins (2026-10-30, issue 20261029_213225; SatelliteSimKessler.cpp

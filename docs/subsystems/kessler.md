@@ -53,7 +53,8 @@ other agents). After the change the fingerprint above is also what Potato shows 
   kill term is modelled** (an honest estimate is 0.04-0.08% of Starmind against the CME's 1.5%). `kFuryArriveT` is in
   `worldHash`, so the epoch alone made every shipped prebake stale (`kCacheVersion` 22 unchanged). Rebaked 2026-12-11:
   `data/kessler/suns_fury_860a1d0f8478145e.pak` (43.6 MB, 1100 days, 30.1 M events, 13 min wall with
-  `tools/make_kessler_prebake.py`, whose `cme` constant follows the epoch). **The new default history**: the first
+  `tools/make_kessler_prebake.py`, whose `cme` constant follows the epoch). **The history until 2026-12-30** (today's: "The shipped
+  pack" below): the first
   collision 2041-05-29 03:21:32 (21.5 min after the arrival), 10% destroyed 2041-07-10 21:28:49 (day 42.8), 50%
   2041-08-17 02:03:46 (day 80.0), 69.6% on 2041-10-15 (day 139), 70.3% 2042-01-13, 71.2% 2042-10-15, 71.9% 2044-05-15
   (it levels off as before; the 2037 history reached 10% on day 57 and 50% between days 71 and 139). Other numbers
@@ -98,10 +99,83 @@ other agents). After the change the fingerprint above is also what Potato shows 
   one period from the scenario's whole seconds, exact at any date; CPU mirror in `orbitElemsOf`, which therefore
   depends on the current sim time for roster satellites), never manoeuvre (engine: passive), and drag sets their
   end (re-entry). The first cut made each dead satellite a pool record: the pool passed 2M records by day 120.
-  **A dead formation member drifts out of its ring** (round 2): no station keeping, so along-track by 0.5 k tau^2
-  (k = +-1..3 x 2^-47 turns/s^2 from the index: ~1-4 km after a day, ~100-400 km after ten), taken mod one turn in
-  exact integer arithmetic (`formationDrift` in sat_orbit.comp with `umulExtended`, `kessler::formationDriftTurns`
-  on the CPU, also in `World::stateOf`; GPU vs CPU ~1 m).
+  A dead one leaves its slot and sinks, whatever its constellation: "Clusters" below (`kessler::RosterLaw`).
+- **Clusters: drift, dissolution, cascades, crossings (2026-12-30, issue_20261229_212049 "How do these starminds get
+  isolated? ... two clusters that intersect each other").** A Starmind cluster is a ring of 10 within 1.5 km (3 km across).
+  The rules, each with its source or marked *assumed*:
+  - **Drift** (`RosterLaw`, 16 B a satellite, a closed form of time: `rosterDriftAt`, GPU `sat_orbit.comp rosterLaw`,
+    five words after the roster's born / gone words, `kLawWord0`). Dead, a satellite moves along its track by `kick` x tau
+    (its semi-major axis is off by a normal error of 3 m, *assumed*: the width of a kept slot; plus the push of what hit
+    it, -(m/M) v^2/(2V) for a grid hit) and by drag (Cd 2.2, mass and area of its type, a tumbling area factor 0.75-1.25
+    *assumed*, one exponential atmosphere at its height, the storm's thicker air as extra drag seconds, `stormDragS`). It
+    runs ahead of its slot, sinks (h falls by -H ln(1 - s/T)) and its plane turns with the lower orbit's J2 rate. Against
+    a Cowell integration (J2 + drag, 20 members, shells 575 / 720 / 985 km, days 1 / 10 / 60): 180 of 180 within 10 %, all
+    but one time under 1.2 %. Median way from the slot after 1 / 10 / 60 days: 90 / 3,800 / 110,900 km at 575 km, 15 / 600 /
+    15,000 at 720, 1.1 / 56 / 1,460 at 985: a low cluster's dead leave within hours, a high one's within weeks. The
+    shader (two-float sums) agrees with the CPU's doubles to 10 m (p99) at day 120; within `nearRadiusM` the CPU's place
+    is drawn.
+  - **The operator** (`World::clusterOps`, once a day; *assumed*, no operator has published its rules). For the storm phase
+    (`stormBlindS`, 3 days) nobody dodges or keeps station. After it a cluster that lost members closes ranks once (its
+    survivors evenly round the ring again), and a cluster is spread to twice its radius once, when each member can expect
+    `spreadHitsPerYear` (1) fragment hits a year. That is read from the density grid along the cluster's own plane, so it
+    follows the debris by height and inclination; a rate that drops below the limit again starts the wait anew
+    (`planeOverS`, kept in checkpoints and snapshots). Neither move comes at once: each cluster waits its own time, 3 to 30
+    days from its index (`operatorReactMinS`, `operatorReactMaxS`), and a damaged one closes ranks before it spreads. The
+    limit and both times are assumptions. A move takes half a day. Working members of one cluster never collide with each
+    other: they all fall together. Share of the clusters that has closed ranks / is spread (offline roster): day 10 2.7 / 0.3 %, day 30
+    23 / 32 %, day 60 32 / 94 %; at most 21 % spread within one week.
+  - **Contacts** (`scheduleContacts`, EV_BUMP, origin engine): a dead member on its way out can touch its own mates; the
+    law says when, each is pushed by up to 0.3 m/s and dies with p 1/2. They wait in `contacts` (journaled, in snapshots).
+  - **Impact cascades** (`cascadeHits`): a catastrophic breakup's own fragments (1 cm to 1 m; both sides' streams) are
+    flown for 15 min at the mates within 12 km, in BOTH clusters. A hit disables; one of 40 J/g or more breaks the mate up,
+    whose fragments fly in turn, until nothing more is hit. Mates disabled per breakup, against a brute-force run of every
+    fragment: 5.30 / 5.35 at 0.3 km/s, 3.68 / 3.70 at 1.3, 2.12 / 2.03 at 14.8. (It was a flat 60 % of the ring.)
+  - **Two clusters crossing** (`sampleCrossings`, `crossing`): the cube test put a pair together anywhere in a 20-km cube.
+    Two orbits in different planes meet only at the two nodes, and only when their radii there agree within the two bodies'
+    size; the chance per passage is 2 sqrt(rr^2 - dR^2) / (cos(alpha/2) 2 pi R). Drawn for every dead member against all
+    others; the pair is one that passes there together, moved along its track by the least that makes it exact (`trim`,
+    median 22 km, 90 % under 630; drifted loners up to a third of a turn). The event has the time and the place of the
+    real meeting (miss under 26 m between centres, median 12). `directPairs` adds every further pair of the two rings that
+    touches in the same passage. That is rare (one in the ~5,000 cluster pairs of 60 days): 97 % of the pairs have a loner by then, and the
+    rings of counter-rotating planes seldom line up. The hits that follow in a pair of clusters come from the fragments.
+  - **Order and replay.** `World::stepEvents` is the one way a step's engine events enter the world: crossings solved, all
+    applied in time order, what follows from them (`kEvChain`: mates hit, further pairs; contacts) between them at its own
+    time. Followers are never stored: the pack holds the (a, b) of the first hits only, and sampling, the pack's replay, a
+    rollback's re-run and applying one by one give the same bits (`World::derived`, `keyOf`). A replay loop must call
+    `stepBegin` and then `stepEvents` in EVERY step, also one without events.
+  - **What it did to the history** (made-up roster, the same for both engines, day 0 = the arrival): dead 5.8 % at day 45
+    (13.8 % before), 10 % of the Starminds destroyed at day 87.25 (63.0), 50 % at day 111.75 (79.25). The scripted chain of
+    bumps and the flat 60 % had killed several times what the fragments do. By day 60 51 % of the clusters are whole, 44 %
+    damaged, 5 % dissolving; by day 100 5 / 41 / 51 % and 3 % gone. SSO against SSO stays the largest family of cluster
+    collisions. "Destroyed" here = Starminds broken up or gone. The app's dates
+    (event windows, day 42.8 and 80.0 with the old engine) count every satellite that is dead or gone: another quantity ("The shipped pack" below).
+  - **The shipped pack** is `data/kessler/suns_fury_6bb1aa81d13975e1.pak` (baked 2026-12-31, `kCacheVersion` 23, 42.2 MB, 1101 days, about
+    29 M engine events; Starcloud and the 50,000 mirrors in the roster). `kessler prebake require=1` says whether it is this world's.
+  - **The pack before it** (baked 2026-12-30, the same version): `suns_fury_0ffa6f34664e54f3.pak`, 43.3 MB, 1100 days,
+    30.1 M engine events, 18.7 min with other builds running. Two live computations (this bake and a run at the user's
+    settings) have the same fingerprints at days 30, 45 and 100, and the replayed pack has the bake's at days 30, 45, 100 and 163 (events
+    e1fd0cdfe4eaf3a1, pool 103cd9d147d4e87d, roster f91391c5adf60539, laws 1a078d677bce15e0).
+  - **Today's default history, the app's own dates** (event windows; dead or gone, of the satellites there at the arrival; prebake
+    6bb1aa81d13975e1, baked 2026-12-31 with Starcloud and 50,000 mirrors, measured at 1 mo/s on 2026-12-31; the 2026-12-30 history
+    in brackets): first collision 2041-05-29 03:01:15, 75 s after the arrival (the same), 10 % 2041-07-25 22:27:35, day 57.8 (day 76.9),
+    50 % 2041-09-16 07:51:04, day 110.2 (day 124.9), 66.1 % on 2041-12-25, day 210. A share read right after a jump of the clock is that of
+    the replay still running (`time_held`, `frontier_days`), not of the date: let the clock run there.
+  - **Frame times against the build before** (2560x1369, the user's settings, one launch each, median of three, ms, old / new).
+    The report's view, day 43, at 1x: GPU 15.6 / 14.9, Kessler CPU 1.2 / 1.0. Day 100 at 1x: GPU 16.4 / 17.9, frame 17.0 / 18.6, Kessler
+    CPU 8.6 / 7.0, the orbit pass 6.1 / 8.2. On day 100 364,122 satellites are dead or gone, where it was 996,410.
+  - **The full record store is a known limit** (offline, made-up roster). All 5,000,000 slots hold living records from about
+    day 100 (day 73 with the old engine). A living record never loses its slot: slots are reused 300 s after their record is
+    gone. But a breakup in a full store gets no record at all (maxRec 0): its pieces over 1 m are neither drawn nor hit
+    anything, only its small fragments (the density field) go on. Slots are freed in `addRecord` only, which is then never
+    called, so the store stays shut. Freeing them in `stepBegin` as well replays exactly, but at day 125 86 % of the
+    breakups still find no slot, while the log is 78 % longer by day 160: left out, the pack would grow several times.
+  - **Drawn.** The projectile of a crossing is there itself, with whoever still flies with it: `kesslerTrimAt` glides the
+    cluster of the event's b (b alone once it is adrift) to its trim over 3 to 24 h before the impact and back after it, a
+    pure function of time and log (`kesslerTrimTick` keeps the crossings of the 50 h round the shown time). No stand-in is
+    drawn then (`KCollVis::real`). Mates hit show a flash, a sunlit puff and the "Debris hit ..." toast at their own times
+    within 100 km, or anywhere for the selected or followed satellite's cluster. The selection's panel says "Cluster damaged:
+    7 of 10 working" and "Flying with 8 mates" / "Drifted out of its cluster 12 days ago" (12 km along the track).
+    Harness: `kessler crossings`, `kessler state` -> `clusters`, `collisions_near` -> `real_projectile`, `miss_m`.
 - **Only what can be seen is a record (round 2, the user: "optimise for what is visible").** Pool records are the
   LARGE pieces, Lc >= 1 m (`WorldSettings::LcRecord`), weight 1 (beyond `maxRecordsPerEvent` 96, tapering as the
   750k pool fills, each stands for several); the largest is 0.15 x the larger object's bounding diameter (<= 25 m:
@@ -126,9 +200,9 @@ other agents). After the change the fingerprint above is also what Potato shows 
 - **Breakups: NASA Standard Breakup Model** (`breakupCollision` / `breakupExplosion`, `BreakupSizes`):
   catastrophic above 40 J/g, N(>Lc) = 0.1 M^0.75 Lc^-1.71 (explosion 6 Lc^-1.6), Lc >= 10 cm, bimodal A/m,
   lognormal dv. A hit that changes nothing visible (no large piece, a surviving projectile, no kill) is not
-  recorded. A catastrophic breakup of a formation member damages each cluster neighbour (p 0.6, `damageCluster`:
-  the cloud sweeps the ring within minutes, slowly, so they die and tumble). A cratering hit kills a satellite
-  with p 1/2.
+  recorded. A catastrophic breakup's fragments are flown at the clusters it happens in ("Clusters" above), a player's at
+  everything around it (`blastChain`, "A player breakup's debris hits its neighbours"). A cratering hit kills a
+  satellite with p 1/2.
 - **Collisions keep momentum, as two streams, exactly (2026-10-30, issue 20261029_213225; 2026-11-03,
   issue_20261030_180204, kCacheVersion 20; the shipped prebake is still version 18 until it is rebuilt, so the cascade is
   sampled live meanwhile):** a catastrophic pair collision's fragment keeps a share beta = 1 - 0.8 u^1.5 (u hashed per
@@ -162,9 +236,9 @@ other agents). After the change the fingerprint above is also what Potato shows 
   `standin_to_target_m`, target_range_m), `collision_flash`.
   - **Impact timing (2026-11-03, issue_20261030_180204):** the roster's dead / end words are whole seconds, so a target
     hit at te = 2702.14 s was drawn dead (its tumble swung the arrays into the Sun: a white "torn" shape) from 2702.0 s,
-    then gone, and so were the ring neighbours the breakup kills: "they turn into debris before the collision".
-    `kesslerRosterHold` keeps every roster satellite a collision drawn up close kills (its two bodies, and any satellite
-    whose dead or end word is that second within 200 km of the impact) at the words it had until the continuous time
+    then gone: "they turn into debris before the collision".
+    `kesslerRosterHold` keeps the two bodies of a collision drawn up close (every mate its fragments reach has an event of
+    its own) at the words they had until the continuous time
     reaches te, then puts the real words back (never over a word the worker rewrote). Pool pieces are gated by their
     event's time since 2026-10-30 (`kesslerShowGen`). Frame by frame on the report: the target drawn whole at te-0.141
     / -0.050 / -0.010 s (it was dead from te-0.142 s), 4 satellites held, the 11 new records appear at te.
@@ -177,9 +251,8 @@ other agents). After the change the fingerprint above is also what Potato shows 
     deadOp, from `orbitElemsOf` via `satDeadAttitude`), GPU `sat_orbit.comp` (deadAng / deadBack on F0-F3, so the
     occlusion job follows); pool records' forced tumble keeps the free frame. Before, the root's frame was replaced by
     the free tumble frame the instant the word flipped: 60-180 deg in one frame, -13.4 to -20.2 mag on the report.
-    `kesslerRosterHold` holds a satellite the impact only KILLS (dead word that second, end word not: the formation
-    mates `damageCluster` hits at ev.t, up to ~3 km away in a 1.5 km ring) at ceil(te + dist / 300 m/s) (at most
-    +10 s; the pair at dist 0: the next second) and keeps it held until 30 s past that (KRosterHold::tRel), so the tumble
+    `kesslerRosterHold` holds a satellite the impact only KILLS (dead word that second, end word not) at the next
+    whole second and keeps it held until 30 s past that (KRosterHold::tRel), so the tumble
     starts at 0 from a whole second on both sides. A satellite only ended (destroyed) is released at te, as before.
     Reverse play into an impact from past the release re-holds the mates at te: they step back to their law's pose by
     the tumble they had built in under a second (< ~10 deg). `refreshDeadLabels` (each frame) rewrites the followed
@@ -235,7 +308,7 @@ other agents). After the change the fingerprint above is also what Potato shows 
   `tools/harness/scripts/kessler_collision_closeup.satcmd`. Open: in that view the target ring's own sprites bloom into
   large white ellipses around the impact whether the stand-in is drawn or not (present in the report's shot 1), hiding it.
 - **Pool records** (`kessler::PoolRec`, 64-B `GpuKepOrbit` in kesslerBuf from `poolWord0`, satellite indices
-  from `activeSatCount` on; appended to the CPU's `satOrbits` with `poolSlot`, so every index-based path works).
+  from `activeSatCount` on; appended to the CPU's `satOrbits` with `poolSlot()`, so every index-based path works).
   Keplerian with **relative J2**: a child keeps its parent's rates plus the J2 DIFFERENCE between them
   (`recordFromState`), so a cloud spreads around its parent's plane without the roster needing J2 of its own.
   Drag (`decayTime`, Vallado's exponential atmosphere x the storm's heating, `stormDensityGain` 7) sets only the
@@ -476,7 +549,7 @@ other agents). After the change the fingerprint above is also what Potato shows 
   layout: roster words, deployment era, launch block, records), and the old buffers are destroyed two frames later
   (`kRetired`, `kesslerRetireTick` after the fence). Every record already up stays up and the launch block is kept
   (`kesslerBufGen` is not bumped). It was `vkDeviceWaitIdle` + a synchronous roster upload + every record re-sent:
-  20-30 ms, ~4 times a session. Restarts and the init still take the synchronous path. **(2026-10-27) Nothing in a growth waits:** the five sets binding the pool's buffers are swapped for fresh copies (`swapSatRosterDescriptors`, their own pool, retired a few frames later) — the in-place update drained both frames in flight, 24-62 ms at 1 d/s after the CME (the allocation itself is 0.5-2.6 ms) — and the sync stops at the first record past the capacity while the buffers made ahead are not ready (`kesslerGrowReady`: sim time holds at the frontier; `kessler state` -> `grow_holds`). The worker's output is
+  20-30 ms, ~4 times a session. Restarts and the init still take the synchronous path. **(2026-10-27) Nothing in a growth waits:** the sets binding the pool's buffers are swapped for fresh copies (`swapSatRosterDescriptors`, their own pool, retired a few frames later; its table holds every set `writeSatRosterDescriptors` writes with all bindings of its layout, and every count comes from the table: a count of 10 left over 8 rows crashed at the first growth, and the city lamps' tenth binding, not in the table, was undefined after one) — the in-place update drained both frames in flight, 24-62 ms at 1 d/s after the CME (the allocation itself is 0.5-2.6 ms) — and the sync stops at the first record past the capacity while the buffers made ahead are not ready (`kesslerGrowReady`: sim time holds at the frontier; `kessler state` -> `grow_holds`). The worker's output is
   mirrored within `kSyncBudgetMs` (3 ms) a frame, all of it: pool changes, then roster changes, events and small-
   fragment streams in pieces of 4096 with a look at the clock after each, resuming where it stopped
   (`SyncBatch::rdNext / evNext / stNext`; the batch's frontier is taken only once it is all in, so sim time holds
@@ -549,6 +622,50 @@ other agents). After the change the fingerprint above is also what Potato shows 
     event. It used to join the running build on the main thread (171 ms for the second of two clicks, now 0). Same
     world: `kessler state` counts identical to the joining build (two breakups before the CME, counts at day 9).
     `restart_queued` in `kessler state`.
+  - **The clock turns forward** (`infoExplodeNow`, 2026-12-28, issue_20261221_194700): a breakup is at the current
+    time, so with the clock in reverse the next frame lay before it and the satellite was whole again. An Explode
+    that succeeds in reverse sets `timeDir` to +1 at the same speed (paused stays paused) and the toast says so; both
+    UI routes (the button, the warning's Yes, after it gives the clock back) end there. The player reversing or
+    setting the time back before the breakup afterwards still undoes it. Harness `kessler breakup` leaves the clock.
+  - **A player breakup's debris hits its neighbours** (`World::blastChain`, 2026-12-29, issue_20261221_194700). The
+    engine samples encounters once per 6 h, so the minutes in which a fresh cloud crosses the satellites around it were
+    never tested: a formation got a flat 0.6 whatever the distance (dead and tumbling, no debris),
+    and nothing outside it was touched. A player's explosion / ASAT strike / catastrophic collision now flies its
+    debris against every satellite within `blastReachM` (100 km) for `blastDurS` (30 min), inside its own `apply()`.
+    - Small fragments (`blastLcMin` 1 cm .. 1 m; ~12,900 for a 3-t Starmind) as 192 expanding shells, one size and
+      speed each from the breakup model's own draws. A satellite meets shell k where |d + w t| = u_k t and takes
+      n_k A / (4 pi rho^2) x |v_rel| / |v_rel . r| hits; the count is Poisson. A satellite flying along (relative speed
+      < 3 n d) counts as at rest: on a straight line the slow shells never caught it (-39 % at 32 km), at rest the share
+      is the Clohessy-Wiltshire flux's within 5 %. Large pieces (records) singly, by closest approach.
+    - A hit is an event of its own (`Event::pad` = `kEvBlast`, origin USER) at the first whole second after it lands, so
+      the dead word, the event and its pieces agree. The struck part, by surface: an array (the satellite dies with
+      p 1/2), a radiator or the body (it dies); one to three metre-size pieces of it and its shards come off
+      (`addTornPieces`). A hit on the body bursts a tank with p `blastBurstP` (0.25): an explosion whose own debris is
+      flown at the same neighbours, in time order (a heap), at most `blastMaxEvents` (128) in all.
+    - `Event::sampleDt` of a small-fragment hit = how many events back its breakup is (its direction, `kesslerCollPair`).
+      The tracker's list of significant breakups leaves the hits out unless the satellite broke up.
+    - A pure function of the breakup's seed and the world, every change journaled. Only origin USER events come here:
+      the shipped history, its hash and `kCacheVersion` are untouched, and the new settings are NOT in `worldHash`.
+    - **The lethality is a rule, not energy.** The 1-cm limit is the hypervelocity convention; an explosion's
+      fragments leave at ~40 m/s (median), so a 1-cm one carries ~1 J. With an energy limit almost no
+      explosion would touch a neighbour 1 km away. It follows the engine's own rule that a cratering hit kills with p 1/2.
+    - Not covered: satellites that cross the cloud at km/s from further than 100 km away (~6 pass within 10 km in
+      10 min, at ~0.01 hits each).
+    - Measured without the app (200 seeds): a ring of 10 at 1.5 km takes 1.9 hits a breakup (1.2 satellites disabled; none
+      hit in 15 %), 0.6 for the nearest (927 m), 0.05 for the furthest; first hit after 33 s on average; hits against
+      distance over 0.5-32 km within 1.5 sigma of 1 / r^2. In the app (1.39M satellites) the blast takes 5-13 ms of a
+      breakup in place, which takes 68-89 ms in all (85-102 with the old rule); `blastNear` tests a formation's centre once
+      for its members. The FIRST breakup before the storm still holds its frame 0.6-0.9 s with either rule, seconds on a loaded machine
+      (`kesslerRestart` on the main thread: `launch.planTower` + `launch.buildBatch`, and `kr.stopWorker` waiting for a chunk), not this code: its blast runs on
+      the restart's thread.
+    - What says so: `kesslerBlastTell` puts "Debris hit <satellite> (and disabled it / and broke it up)" in the toast and
+      the log when a hit lands while time runs forward over it (steps up to 120 s; a jump says nothing), from `kBlastSeen`,
+      which `kesslerBlastCollect` reads out of the world after each breakup, before the worker's thread starts. The
+      Kessler tab's "Latest breakups" row of the breakup counts the satellites hit so far; before the storm that list
+      shows only once the player has made a breakup.
+    - A struck satellite is still DRAWN WHOLE (its pieces fly off, the model keeps the part); only a disabled one tumbles.
+    - Harness: `kessler state` -> `blast_hits` (all, landed or to come); the log says how many. Environment
+      `SATLIGHTSIM_KESSLER_BLAST=0` is the old flat share.
   - **Time keeps running**: sim time may lead the frontier by ~2 s of the current warp (at most one step) before it
     holds (SatelliteSim.cpp; the banner only while actually held): events published a moment late appear then.
 - **Cache and the shipped prebake** (2026-10-28): the engine's events + frontier in `<user data>/kessler/suns_fury_<hash>.pak`
@@ -559,7 +676,8 @@ other agents). After the change the fingerprint above is also what Potato shows 
   end to end, the 1100-day `kessler wait` 773 s at 0.70 s a day). `kesslerRestart` takes the longest
   of user `.pak`, shipped `.pak`, old user `.bin` whose header hash matches (no player events; with them only up to the
   first one's step; a pre-CME breakup: none); the worker opens it on its own thread (25 ms). **Rebuild it with
-  `python tools/make_kessler_prebake.py [--days 1100]` after anything that moves the hash** (~20 min; the log says
+  `python tools/make_kessler_prebake.py [--days 1100]` after anything that moves the hash, and once more with `--web`** (the browser flies
+  another roster, so another world: `data/kessler_web`, 62 days, for its cascade ends 60 days after the CME) (~20 min; the log says
   "no cache suns_fury_<hash>.pak" when it no longer matches).
   - **Roster sets** (2026-11-30, orbits.md "Roster sets"): the hash skips a set's type that no roster object
     flies, so installing set files does not move the main roster's hash; a set other than the main one is computed
@@ -663,6 +781,12 @@ other agents). After the change the fingerprint above is also what Potato shows 
     across an in-place breakup and a rewind equal to the pre-change exe's. Jump times unchanged by these (the supernova
     Watch from a fresh launch 23.6 s, the worker's replay). Left at day 1100: streams 731 MB, the pool twice (world 527,
     `kPool` 496), death buckets 224.
+- **In a browser (2026-12-31)** a page has 4 GB, address space included, and the program holds 1.85 of them before the cascade. The heap grows to
+  2.4 GB at day 57 after the CME and 3.6 at day 78-81; the page ended between day 78 and day 125. So there (`__EMSCRIPTEN__`,
+  SatelliteSimKessler.cpp) the world ends at day 60 (`tEnd`; the debris keeps its orbits, a player's breakup after that day makes no new pieces), the
+  pool grows by half instead of being reserved whole (kPool's own capacity decides: satOrbits' never counts the pool, and asking that one copied the
+  whole pool for each new record), a replay runs in chunks of 3 days with 400,000 changes waiting at most, and no snapshots are kept
+  (343 MB at day 60, in the visitor's browser storage).
 - **World snapshots (2026-10-29, branch memcompact; SatelliteSimKessler.cpp "Snapshots").** Default history only (no
   player events, the world starting at the CME; setting `kessler.snapshots`, default on, no UI). In the user cache
   (`<user data>/kessler/`): the STREAM ARCHIVE `suns_fury_<hash>.streams` (every small-fragment stream in the order made,

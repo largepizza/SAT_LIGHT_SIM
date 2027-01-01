@@ -32,7 +32,7 @@ dry-season mosaic and its texels are mottled):
 | Savanna | green within 25° | 0.85 | 0.08 |
 | Shrubland | the rest between 20° and 40° (chaparral, scrub, semi-desert) | 0.75 | up to 0.35 |
 
-The **dust** value is what a gust front can lift (see [Haboobs](haboobs.md)). Some places read oddly from the
+The **dust** value is how much loose dust the ground holds. Some places read oddly from the
 colour alone: Kansas reads shrubland (the day map's prairie is tan).
 
 ### The built-up mask
@@ -268,7 +268,7 @@ fresh trail. Pixel-size floors use each Gaussian's nearest range, and billow con
   \( 1 - e^{-0.2\,c(t)} \) (where \( c \) is the molecular column `atmColumn` from the eye) by a 14-step bisection
   between the smoke's and the cloud's distances.
 - **Dust-list sharing.** The dust list is shared dynamically between launches and weather (`clouds_v2.wildfire_dust_share`,
-  default 1): launches run first and leave what weather asked for on the previous frame (tornadoes, haboobs, the smoke's
+  default 1): launches run first and leave what weather asked for on the previous frame (tornadoes, the smoke's
   demand and the flame band's 256-entry floor; at least 256 entries left, and never below the launch plumes' 384 floor),
   and smoke uses the list up to its end minus the flames' floor. See [Storms in the clouds](../rendering/clouds/storms.md).
 
@@ -304,7 +304,7 @@ All under `clouds_v2` in settings.json; the Weather window's Controls tab, WILDF
 | UI label | settings.json key | Default | Effect |
 |---|---|---|---|
 | Wildfires x | `wildfire_rate` | 0 | × the calibrated fire rate (0 = none; 0-10) |
-| Wildfire smoke | `wildfire_smoke` | 0.93 | × the smoke's optical depth (columns, pall and layer) |
+| Wildfire smoke | `wildfire_smoke` | 0 | × the smoke's optical depth (columns, pall and layer) |
 | Smoke brightness | `wildfire_smoke_brightness` | 0.7 | × the light the smoke scatters |
 | Smoke tint (-1 blue .. +1 brown) | `wildfire_smoke_tint` | -0.52 | the smoke's own colour |
 | Smoke spread (x) | `wildfire_smoke_spread` | 1 | × the plumes' and pall's width, same mass |

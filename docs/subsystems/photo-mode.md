@@ -121,7 +121,8 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   slotted host memory copied into device-local buffers by the frame's own commands.
   `sensor set accum=compute` takes this path on a device that can blend (it rebuilds the GPU side): that is how
   it is tested, `sensor_gate.py --accum compute`. With neither feature `sensor` refuses with a message.
-- At most 4096 on the long side. `mode=window` is a crop at native scale (offset `dx`, `dy` in native pixels);
+- At most 4096 on the long side (3200 in the browser build: a page has 4 GB in all, and one 4096 x 4096 exposure takes
+  1.2 GB of it: readback, planes, calibration, display). `mode=window` is a crop at native scale (offset `dx`, `dy` in native pixels);
   `mode=binned` is the whole sensor at the smallest binning that fits. A 4096 x 4096 target is 256 MB of GPU
   memory, and `sensor stats / dump / png` map a host copy of the same size until the next exposure or `sensor off`.
 - The projection is gnomonic about the boresight: `x = cx + f xi`, `y = cy - f eta`, f = focal length / pixel.
@@ -412,6 +413,45 @@ Part of the subsystem notes (`docs/subsystems/`, map in `AGENTS.md` §4). Do not
   2-5 px apart at 380-750 km, each its own 1-px streak (`sensor sats n=400`, x 728-740). A single bright streak of the
   same frame (Reflect Orbital, 148k e- in R, 14 px long) sums to 9,700 e- per column within 0.6 % along its length:
   the swept stamps are smooth.
+
+### Video (`SatelliteSimPhotoVideo.*`; 2026-12-21)
+
+- What it is. `satphoto::photoVideo()` is the control surface of the window's Video group and of `sensor video`:
+  exposures one after another in sim time, straight into an MP4 (the Video export's encoder). `photoVideoPoll` takes
+  photoPoll's place while a run goes (Idle, Meter, Run, Drain); a worker thread resamples, stacks, displays and encodes.
+- Time. Sub k starts at T0 + k x step: the run holds `timePaused` and sets the clock before each exposure, and puts it back at
+  the end. From orbit (follow mode) the observer is placed later in the frame than photoPoll runs, so the exposure starts one
+  frame after the clock; the same after a step over 600 s. **Before the first exposure the run waits for `launchesSettled()`**:
+  after a jump of the clock the launches' satellites are built in the background for seconds, and a video begun then
+  missed some of them in its first frames (another run of the same script did not).
+- The stack is made of the exposure's noise-free electrons, one exposure's grain is added after it. A lighten stack of noisy
+  subs climbs with their number; this one has no such bias. Tail: the light above the new sub decays by
+  exp(-ln 50 x step / tail) per sub. Add: what each sub has over the darkest one seen at that pixel, summed on top of it.
+- Read-back: the target is copied into a ring of host buffers by the frame's own command buffer (`recordPhotoVideo`);
+  nothing waits for the GPU, no CPU copy, truth list or auto levels are made.
+- What a run keeps between exposures (`PhotoState::videoRun`; every owner checks it, a normal exposure is unchanged): the star
+  query, starlight and deep-sky layers (`Sky::Keep`), the nebula raster (within 0.25 px or its margin), the city lights and the
+  scene layers while the scene render is reused (`scene=`: 60 s of sim time for trails, every frame for a time-lapse).
+  `layersGen` counts `layersReset()`: a kept layer of an older generation is gone.
+- Size. `cropAspect` cuts the target to the video's shape about its centre; it is binned as far as it still has the video's
+  pixels (`windowBin` in window mode: the same field).
+- Levels are frozen from the first frame. Night: black at a tenth of the sky, the sky at `sky` (0.15), white where the frame's
+  brightest thousandth lands at 0.9, an asinh between, each band's sky offset subtracted (the trails keep their colour). Its
+  unit is the sky, or 4 sigma of the grain where the sky is under the noise (video-rate exposures). `skye` + `white` replace
+  both measurements: levels that repeat from one video to the next.
+- `source=eye`: the app's frames before the UI (`recordPreUiCopy`), decoded to linear light and averaged over the shutter's
+  `samples`, the eye's auto exposure held. It is display light, not photometry. 4 samples show separate ghosts of fast fragments.
+- Settings on disk: while a run borrows the exposure, binning and pointing, `photoPrefsJson` returns the block kept at its start.
+- Collisions (`CollisionSource`): from `kCollVis`, the projectile's approach as a point (its own photometry) and the flash with the
+  eye's light model, integrated over each batch. An exposure does not draw satellites' shapes, the micro-debris glitter or the
+  dust of a tracked run (which uses the sky model, not the scene render): the eye source has them.
+- An engineering camera rides a ring neighbour (`follow sat= offset=0,0,12`, then `camera look sel` on the target). Fragments strike
+  other members within seconds; when they hit the ridden one it tumbles and its panel fills the frame with flat grey. Check
+  that `follow sat=` does not answer "(dead)" at the clip's end time, in the same app state: which member is struck, and when,
+  changes with the other breakups staged (415778 lived 6 s with seven more staged, 4.1 s with its ring's hit alone).
+- Cost (1920x1080, landscape lens, 2040 roster, RTX 3070): 0.25-0.32 s per one-second sub, ~0.55 s at 4K, 1.7-2.7 s per 10-s time-lapse exposure (each renders its scene),
+  0.11-0.13 s per real-time sensor frame, ~0.2 s per eye frame of 12 samples; `sensor cam seq` took ~2.3 s at 1500x1000.
+  What is left is mostly the PSF's smooth wing (30-110 ms by target size) and the frames an exposure takes to travel.
 
 ### Sky background (`sensor_bg.vert` / `.frag`)
 
@@ -2254,7 +2294,8 @@ command `sensorscene` (`hdoc.py sensorscene`).
   the window's aspect, below the camera's own 0.5 degree limit), pauses time, turns sky TAA and render scale off,
   marches the clouds at full rate and restarts their history; `recordPhotoScene` (top of `recordPrePass`) draws the
   variant into an R32G32B32A32_SFLOAT image at the swapchain extent each frame; `photoSceneFinish` reads it back and
-  restores everything. **The eye's picture is wrong for those frames** (physical gains, the sensor's camera).
+  restores everything. **The eye's picture is wrong for those frames** (physical gains, the sensor's camera), so the
+  Planetarium sky (`skyBgLitePipeline`) draws it: nothing reads it, and the full one doubled the frame's sky cost.
   Alpha = the surface's distance in metres where the ray ends on terrain or sea, else -(cloud transmittance).
 - **Neither render-scale controller may lower the scale while a render runs** (issue_20261213_014255 shots 2-3).
   `recordPhotoScene` draws only at `renderScaleNow` 1, and two controllers set the scale every frame:
@@ -2540,8 +2581,8 @@ command `sensorscene` (`hdoc.py sensorscene`).
 - **Cloud and fog in front (2026-12-19, issue_20261219_193137: lights shone through thick cloud).** Each light is
   multiplied by the cloud composite's transmittance, the mean of the 3 x 3 render pixels round it
   (`sceneGroundVisible`'s `cloudT`); under 2 % it is not drawn (`sensor state` -> `city.behind_cloud`). A surface pixel's
-  alpha is its distance, so the transmittance rides in that float's 6 lowest mantissa bits (0..63; 8e-6 of the distance,
-  8 m at 1000 km): every other reader takes the alpha as the distance, unchanged. It holds only because the target is
+  alpha is its distance, so the transmittance rides in that float's 6 lowest mantissa bits (0..63; the next six mark water, "Points mirrored in water";
+  500 m at 1000 km with them): every other reader takes the alpha as the distance, unchanged. It holds only because the target is
   float32 and the pixel is read exactly: never filter or average this alpha.
   The report's view (a broken deck under a 4.4 km eye by Fuji, 14 mm, 1.3 s): of 18,283 lights past the terrain 2,322
   are behind cloud and the drawn lights' total falls from 4.40e10 to 3.41e10 e-/s in band 0; gaps keep theirs.
@@ -2555,6 +2596,32 @@ command `sensorscene` (`hdoc.py sensorscene`).
   sprite). The town is a row of PSF-stamped points (rows 1672-1676, x 2329-2437, up to 6.4e6 e- in a pixel) where
   `city=0` has one dim smear; the frame gains 3.8e7 e- in band 0 (2.3 %), the 300 rows round the horizon 31 %. An
   equatorial 10 s frame draws them as 1,600 trail segments. The scene gate passes unchanged.
+
+### Points mirrored in water (`SatelliteSimPhotoMirror.cpp`; 2026-12-21)
+
+- **What it is**: the satellites, stars and planets a lake or the sea shows, as light on the sensor. Each source and sub-step
+  becomes N Gaussian instances (`GpuSensorInst.flux.a` > 0: an exactly flux-conserving splat), one per wave facet, whose
+  slopes are drawn from the water's slope distribution: they build up, saturate and streak with the exposure as the direct
+  light does. The model is the eye's (terrain.md "Night water"): the local vertical of the water's own sphere, Fresnel,
+  Smith masking, the facet's projected area, extinction eye to water, nothing above 40 km (fading from 20 km).
+- **The render marks the water.** `sat_sky.frag -DSKY_SENSOR` returns a surface's distance in alpha; its 12 lowest mantissa
+  bits (5e-4 of the distance) carry the clouds' transmittance in front (bits 0-5), water (6) and its slope variance (7-11:
+  1e-6..0.3 in 31 log steps). `scanWater` takes the medians of the water pixels once per render: their slope variance, the
+  eye's height over that water (from their distance and direction, so a lake's level needs no lookup) and their share
+  of the frame. No scene render, `occlude=0` or no water: no mirrored points.
+- **Satellites**: `sat_orbit_sensor.comp` appends a second record for a satellite brighter than V 7 whose mirrored direction is
+  in the (widened) field, `satIdx | 0x80000000` with the mirrored direction's tangent-plane position; `collectSats` pairs them
+  like the direct ones and hands them to `mirrorSat`. **Stars and planets** to V 5.5: a source provider, up to 4 parts a batch.
+- What the scene hides: the source by `sceneTransmitM` at its own direction (terrain, clouds; outside the render unknown = clear),
+  the image by the water bit under it and the clouds in front. `sensor set mirror=0|1` (default 1) switches it;
+  `scene.mirror` in `sensor state` reports the slope variance, the height, the images drawn and the water's share of the frame.
+- **City lights** (2026-12-22): a render with water in it runs all the sprite lattice's levels, and each record carries its light as
+  the water sees it (`CityRec.light.w`; terrain.md "City lights mirrored in water" has the hiding rule). About 3,000 of them
+  (`kMirrorKeep`) go through `mirrorEmit`, each kept with a chance that goes with its light and weighted by the inverse, so
+  the sum is every light's. The mirrored ground then keeps none of the night map's light (`water_land.comp`, `cityParams.y`).
+  `sensor state` -> `city`: `mirror_seen`, `mirrored`.
+- Open: Live View does not show them; faint stars' reflections are only in the Milky Way's panorama; the slopes are the
+  frame's median, one value for all its water.
 
 ### What an exposure's light adds up to (`SatelliteSimPhotoStarlight.cpp`, `tools/harness/sensor_light_gate.py`; 2026-12-12)
 
@@ -2786,8 +2853,26 @@ command `sensorscene` (`hdoc.py sensorscene`).
       At 84 beams the reporter's pointing reads -3.84 EV in the scene render and -0.55 EV in Live View: the 84
       mirrors are in the frame, Live View draws them as points and the meter's scene render leaves satellites out
       ("Out", above); with `sats=0` the two agree to +0.05 EV.
-    - Limits: `GroundBeamsBuf` holds the 256 strongest beams in range; an aurora or the red airglow seen THROUGH a
-      shaft takes the shaft's conversion; "Beam shafts" (`cv2.beam.x`) other than 1 scales the shafts here too; the
+    - **What takes the beams' conversion (2026-12-29, `issue_20261220_233000`: solid salmon-red columns to 60 km).** The
+      conversion is 16-40x the night's, so whatever else a ray holds must not take it. (1) The red airglow band
+      (`liveRedAirglow`, the twin of cloud_march.comp's `airglowRedMarchCS`: keep them in step) is taken out of `cloudA`
+      again before the conversion: the exposure draws no airglow (`airglowGain` 0, the natural sky's background holds
+      it), and Live View, which adds that background too, counted the band twice (red +0.9 EV over the exposure in every
+      clear cell, +3 EV inside a beam's cylinder). (2) In clear air the share is held to the light the crossed beams put
+      there (`liveBeamAir` = the volume's `bvColumnLight`), 1.15x at most, per channel, so an aurora behind a shaft
+      keeps the night conversion. (3) A cloud takes it where the ray is inside the beam AT the cloud (`cloudA.a` of the
+      four texels around it, each by its own distance: one texel's drew the eye's texels as steps in a narrow field): a deck behind or under a beam's length stays with the night conversion (it was hard white columns). (4)
+      Only the beams of the light volume's sites count (`groundBeamPad1` on): a site beyond the four boxes puts no
+      shaft in `cloudA`, only the merged clusters from 15.5 km up, and those keep the night conversion (dim). And of
+      those sites' beams only what the box holds: the CPU scales `eTop` by the volume's own on-site test
+      (`beamOnSite`) and the slot's fade, 0 for a beam still slewing to its site. Slewing beams light no air and no
+      cloud by design; in Live View their cylinders were the hard white columns over the deck.
+    - The physical render's shafts use the real upper air (`atmRayScatK` in `cloud_v2_beamvol.comp`, `sensorSkyTint[0].w`
+      > 1.5): the 8-km exponential held 1.35x (25 km) to 2.2x (40 km) the air there is. The eye keeps the exponential.
+    - Not covered: a rocket's exhaust trail in `cloudA` (another light than the beams'): 1200 km off in twilight, Live View
+      drew it 4.7x the exposure (blue 150 against 32 e-/px/s; 26 with launches off), behind a beam site in the report's
+      shot 3. Compare beams there with `launches.enabled false`.
+    - Limits: `GroundBeamsBuf` holds the 256 strongest beams in range; "Beam shafts" (`cv2.beam.x`) other than 1 scales the shafts here too; the
       landing point is taken at sea level (a high site's cylinder is offset by its height / tan(elevation)).
     - Cost: the loop runs in Live View's scene render only (<= 960 px). Live View at 1920x1009 (RTX 3070 Ti), GPU
       total less the orbit bucket, one launch each: 32.1 -> 29.4 ms at 2 beams, 37.8 -> 37.3 ms at 84 (not
@@ -2860,7 +2945,8 @@ Live View, exposures and the meter's render ("The light meter" and the extended 
   disc's own rule). It is drawn only on rays that end in the sky (`tSurface <= 0`, so the Earth, terrain and the sea
   hide it), not on the Moon's disc (an eclipse), and only with the Sun above the observer's limb. A disc under a pixel
   keeps its light: it is drawn with the radius 0.564 px and 1 / that radius squared. HQ exposures, the meter's render
-  and Live View all read this one pass, so they cannot differ. It is not refracted (the eye's disc is).
+  and Live View all read this one pass, so they cannot differ. Sunspots, refraction and the Moon's edge
+  over it: "The Sun through a filter, and eclipsed" below.
 - **The flare is the instrument's, and every term is a share of the disc's own light** (no look gain). One model,
   `sensor_sun_flare.glsl`, written in the subset GLSL and C++ / glm share and compiled twice: into Live View's pass and
   into `SatelliteSimPhotoSunFlare.cpp` (`namespace sunflare`), so the two cannot drift. Its parameters are one 128-byte
@@ -2919,11 +3005,62 @@ Live View, exposures and the meter's render ("The light meter" and the extended 
   - `sat_sky_sensor.frag.spv` +1.7 KB; the eye's and SKY_LITE's SPIR-V are byte-identical (220,436 of 230,400).
   - `sensor_scene_gate.py`: every row passes (run `c10_scene_gate`).
 - **Open**: the exposure's flare is at the scene render's resolution (the window's), added to the scene image, not a
-  full-resolution layer; the disc is not refracted or flattened at the horizon; the flare's light is not taken out of
+  full-resolution layer; the flare's light is not taken out of
   the disc (2 % at f/8); the off-image estimate ignores terrain; ghost places are not from a prescription; a cropped
   target (`mode=window` with an offset) still centres the ghosts' line on its own centre; Live View and the exposure
   agree only as far as their displays do (flare / scene, exposure over Live View: 0.9 - 1.3 in display levels; not
   measured in electrons). Live View's meter and the Sun: the next section.
+
+### The Sun through a filter, and eclipsed: sunspots, corona, totality (2026-12-22)
+
+Scripts and clips: `tools/video/photo_sun/`. Everything new in the shaders is under `SKY_SENSOR`; the eye's SPIR-V is
+byte-identical.
+
+- **Solar filter** (`PhotoState::solarNd`, `Instrument::solarT()` = 10^-ND; `sensor set solar=nd5|nd3.8|none`, the
+  window's Solar filter choice, prefs `solar_nd`, FITS `SOLARND`). It is a factor on the collecting area
+  (`Instrument::lightAreaM2()`), so it takes the scene, the points, the sky and the flare alike, on every instrument.
+  With one on, the meter exposes the brightest part of the render (the disc's centre) at the highlight target and the
+  specular guard is off: the filter says the Sun is the subject.
+- **`track=sun`** (tracking mode 4): the boresight is the Sun's geometric centre (a low Sun is drawn up to half a
+  degree above it) + `sunoff=` arcsec, frame up is the ecliptic pole, so the disc keeps its orientation for days, and a comet near perihelion keeps its place beside it.
+- **The photosphere** (`sensorPhotosphere`): the eye's groups (`sunspotFactor`: the same places, sizes, umbra 0.16 and
+  penumbra 0.66-0.80 of the photosphere, the Fury's region) + what a telescope resolves: outlines displaced by 3 / 1.7 /
+  0.8 arcsec noise, penumbral threads 1.2 arcsec wide, granulation in 1.4-arcsec cells that turn over in ~10 min. Each scale
+  fades out before it is under two pixels, so a wide view is the eye's Sun and nothing aliases.
+- **The disc goes through the refraction table**, as the Moon always did: with one of the two refracted, a totality at 65
+  degrees had them 27 arcsec apart, more than its 18-arcsec margin. What shows of the photosphere in a pixel both limbs
+  cross is max(Sun's coverage - Moon's coverage, 0), the strip between them. The product of the two coverages leaked a
+  beaded ring all through totality (one percent of a pixel of photosphere is 500 u; the corona is 0.1).
+  Both limbs' ramps use one pixel angle, `gSensorPixA`, taken at the top of main: read inside the branch only part of a
+  2x2 quad takes, the derivative is undefined, and single limb pixels held 5 % of the photosphere through totality (at 155
+  arcsec a pixel 1.4 % of the clear Sun, enough for lens ghosts).
+- **The corona in radiance.** Unit: 1e-6 of the disc's centre (1.25 / r^2 u). K corona = the eye's `solarCoronaDyn`
+  structure (streamers, CMEs, polar plumes) on Baumbach's r^-7 and r^-17 terms, no display lift, no tint; F corona = the
+  zodiacal light's own power law run in to the limb (its value at 4 radii, 1.06e-4 u, is Baumbach's r^-2.5 term within
+  10 %). Source: Baumbach 1937 as in Allen, 1e-6 (0.0532 r^-2.5 + 1.425 r^-7 + 2.565 r^-17). `kSensorCorInnerK` /
+  `kSensorCorOuterK` are fitted so ring means match it: ring mean less the sky over Baumbach is
+  1.17 at 1.2 R, 1.05 at 1.5, 1.00 at 2, 1.09 at 3, 1.18 at 4, 1.42 at 5 (17 arcsec a pixel, 2041-04-30 11:52:31).
+  It has no visibility rule: the day sky is over it, the sky of totality under it, and an airless eye with the inertial
+  lock's occulter has it alone. Prominences (to ~60 arcsec) and a 7-arcsec chromosphere are finer than the eye's.
+- **The sky of totality is photometric** (`eclipse.glsl`, `kEclipseSensorFar` 0.025). The eye's shadow sky was 7.4
+  mag/arcsec^2 beside the eclipsed Sun (117 cd/m^2) and ~70 lux on the ground, which its exposure adapts to; measured
+  totalities have ~11.5-13 mag/arcsec^2 and 1-10 lux, and at 7.4 the corona past 2 radii and the comet's tail drown.
+  In photo mode a point's sky light is the Sun's share over the air within 15 km, + 1/40 of the eye's sideways share.
+  Measured beside the Sun at 2041-04-30 11:52:31: 11.4 mag/arcsec^2 (1.3e-9 of the disc's centre); the Moon's face, by earthshine, 2.3e-9. The clouds arrive marched in the eye's eclipse light and are
+  rescaled at the composite by the ratio of the two at their mean distance.
+- **A crescent's glare is the crescent's** (`sunFlareAddScene`): under an eclipse the wings within 5-9 solar radii are the
+  sum over the disc's lit parts (a 9x9 grid, each with its light, centroid and a size of at least a cell, or the arms show as stripes), eased in over the first 30 % of
+  the eclipse. As one source at the Sun's centre the veil peaked in the middle of the Moon's face; against the exact sum
+  over a 0.12 % crescent it was twice too bright on the Moon's far half and far too dim beside the crescent
+  (the parts: within 10 % from half a radius off the crescent, a third of it at the limb itself). Live
+  View's shader keeps the one source.
+- **The comet**: hidden behind the Moon's disc (`comet_composite.frag`); its tail is built at every phase of an eclipse
+  while a photo is taken (the eye builds it under a quarter of the Sun: a pop in a time-lapse).
+- **Open**: a thin crescent's light changes a little as its pixels do (a drifting Sun: the frame mean jitters 0.23 of 255
+  rms in the partial phases, 0.02 in totality); the Moon's earthlit face is about twice as bright as measured ones; the partial phases saturate to a hard-edged
+  crescent (the scene has no PSF core, only the flare's wings, which veil the Moon's face); stars and planets in photo mode
+  are not refracted while the Sun, Moon and comet are; clouds in totality are rescaled at the composite only and were not
+  checked in a cloudy scene; the airless coronagraph view, `mode=trails` and `mode=realtime` on the Sun were not run.
 
 ### Live View's meter: the scene before the points, a specular cell left out (2026-12-16; follows issue_20261215_203855, issue_20261215_194909)
 

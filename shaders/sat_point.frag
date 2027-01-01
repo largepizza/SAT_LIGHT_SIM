@@ -13,12 +13,15 @@
 #define POINT_STYLE_BINDING 11 // pointStyleBuf, descSet (shared with sat_flare.comp)
 #include "point_style.glsl"
 #include "cloud_occlusion.glsl"
+#include "mesh_hide.glsl"
 
 layout(location = 0) in vec3  fragColor;
 layout(location = 1) in float fragIntensity;
 layout(location = 2) in float fragAngSize;
 layout(location = 3) in float fragRangeM;
 layout(location = 4) flat in float fragManualDepth; // a city light: manual depth test always (sat_point.vert)
+
+layout(location = 5) flat in float fragNarrow; // < 1: narrowed in a crowd (sat_point.vert)
 
 layout(location = 0) out vec4 outColor;
 
@@ -60,6 +63,8 @@ void main() {
     vec2  c = gl_PointCoord - 0.5;
     float d = length(c);
     if (d > 0.5) discard;
+    // A city light passes the hardware test everywhere (sat_point.vert), a model's depth included (issue_20261221_000356).
+    if (fragManualDepth > 0.5 && behindMesh(gl_FragCoord.xy / pc.screenSizePx, fragRangeM)) discard;
 
     // Knockout bit 4096 (profiling-only, added 2026-08-09): this pipeline had no knockout bit at
     // all before now, unlike every other perf-sensitive block in the codebase (see CLAUDE.md's
@@ -132,6 +137,7 @@ void main() {
     // reference magnitude already applies — undone here); a city light (city_sprites.comp) is not.
     float gainMag = fragManualDepth > 0.5 ? 0.0 : pointStyle.satGainMag;
     vec2  psf  = pointPsf(satFlareToMag(fragIntensity) + gainMag);
+    psf.y *= fragNarrow;
     // A resolved satellite's sprite is wider than its point (sat_flare.comp: the object's size): same drawn flux.
     float sig  = max(psf.y, pointSpriteSigmaPx(fragAngSize));
     // Averaged over the pixel (point_style.glsl): sampled at its centre the drawn light pulsed with the sub-pixel phase.

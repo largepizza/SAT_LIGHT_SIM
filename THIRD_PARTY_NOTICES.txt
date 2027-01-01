@@ -285,6 +285,28 @@ Source:  Four MODIS true-colour scenes (Terra/Aqua Corrected Reflectance),
 License: NASA imagery, no copyright (NASA open data policy); credit as above
 
 --------------------------------------------------------------------
+Tone and fill of the streamed satellite pictures
+--------------------------------------------------------------------
+Files:   imagery_tone.png, imagery_fill.jpg (baked by tools/imagery_tone.py)
+Source:  Derived from EOxCloudless 2016 (https://cloudless.eox.at) by EOX IT
+         Services GmbH, contains modified Copernicus Sentinel data 2016, and
+         from the app's day map (above). Changed: averaged over ~40 km and
+         divided into the day map (tone); the colour beside the mosaic's
+         hole at 180 E/W, which the Landsat pictures below are matched to
+         (fill).
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+Source:  imagery_fill.jpg also: David Roy, Hankui Zhang: NASA Global
+         Web-Enabled Landsat Data Annual Global 30 m V031, NASA LP DAAC,
+         2019, https://doi.org/10.5067/MEaSUREs/GWELD/GWELDYR.031
+         (1999-2001; colours changed, gaps filled).
+         "We acknowledge the use of imagery provided by services from
+         NASA's Global Imagery Browse Services (GIBS), part of NASA's Earth
+         Science Data and Information System (ESDIS)."
+License: "The WELD products are freely available for educational, research,
+         or commercial applications." (NASA's catalogue record of the
+         product, asks for the citation above)
+
+--------------------------------------------------------------------
 Terrain material textures (close-up ground)
 --------------------------------------------------------------------
 File:    terrain_materials.rgba8 (baked by tools/make_terrain_materials.py)

@@ -168,6 +168,26 @@ times the Jacobian that keeps flux per unit sky. One formula covers an alt-az mo
 a tripod's sidereal shift; an equatorial sub, whose corners move less than 0.01 px, is not resampled.
 "Align subs on: The sensor" skips registration, which is how a tripod sequence becomes star trails.
 
+### Video: exposures in a row
+
+A video (`SatelliteSimPhotoVideo.cpp`) is a series of exposures at \( T_0 + k\,\Delta \), with the clock held still and set
+before each one. The launches' satellites must have settled before the first, or the opening frames would miss some. What does
+not change from one exposure to the next is kept: the star field, the nebulae, the city lights and, for trails, the scene
+render for 60 s of sim time.
+
+**Trails are stacked without noise.** The stack holds each exposure's noise-free electrons, and the grain of a single
+exposure is added after it. The brighter of many noisy values climbs with their number, so a stack of noisy exposures
+would turn the sky grey. *Lighten* keeps the maximum, *Add* sums what each exposure has over the darkest value seen at
+that pixel. With a trail decay, light above the new exposure falls to 1/50 over the decay time.
+
+**The levels are frozen from the first frame.** Night levels put black at a tenth of the sky, the sky at 0.15 of the
+display range and the frame's brightest thousandth at 0.9, with an asinh curve between, and take the sky's colour off as
+an offset, so the trails keep their own colour.
+
+**Collisions.** An exposure draws the approaching body as a point with its own photometry, and the flash as light: a
+thousandth of the smaller body's kinetic energy over about 0.2 s. The app-view source is display light averaged over
+12 moments of the shutter, not photometry.
+
 ## The sensor
 
 A finished exposure is noise-free mean electrons. `photo::simulateFrame()` (`src/photo/SensorModel.h`)
@@ -267,7 +287,7 @@ twilight, the Moon's scatter and the beams.
   that render, added as emission behind the clouds' transmittance, and twilight is the render's own
   scatter. The flat background is not drawn, so the sky is counted once.
 - **Without the scene** (the scene switched off, a set sky brightness, or a render that cannot start, as
-  on the Potato and Planetarium sky tiers), the model is drawn as a flat background: evaluated on a
+  on the Potato tier), the model is drawn as a flat background: evaluated on a
   33 × 21 grid over the image at mid-batch, times the pixel's \( \cos^3\theta \), with nothing in front
   of the sources. Switching "Sky background" off removes both.
 
@@ -434,6 +454,11 @@ small tap of its cell). Two rules keep sparse samples honest:
   entirely, fading back in by 1.5 cells. A sample left out stands at the mean of the others in every
   reduction. The 2 to 4 % rule above still releases the guard.
 
+### With a solar filter
+
+A filter says that the Sun is the subject, so the meter then exposes the brightest part of the render, the centre of the
+disc, at the highlight target, and the specular guard is off.
+
 ## Showing a frame
 
 The electrons are linear and unbounded; a screen is neither. Three renderings (`photo.display`) share one
@@ -507,7 +532,7 @@ exposure on the sim's clock and `DATE-AVG` its middle. The WCS is a gnomonic (TA
 matrix **for the pointing at mid-exposure** (`src/photo/Wcs.h`); `LONPOLE = 180` is always written, so a
 boresight exactly on a celestial pole reads the same in wcslib and astropy. The instrument, site and
 sensor cards follow (`EXPTIME`, `GAIN`, `RDNOISE`, `DARKCUR`, `FULLWELL`, `PEDESTAL`, `INSTRUME`,
-`FOCALLEN`, `APTDIA`, `FILTER`, `SITELAT`, `SITELONG`, `POSANGLE`, `TRACKING`, `SEEING`, `SEED`; a stack
+`FOCALLEN`, `APTDIA`, `FILTER`, `SITELAT`, `SITELONG`, `POSANGLE`, `TRACKING`, `SEEING`, `SEED`, and `SOLARND` for the solar filter's density; a stack
 adds `NCOMBINE`, `COMBINE`, `KAPPA`, `ALIGN`), then cards for the light the frame holds, its background
 and its limit (`LSCENE`, `LMILKYWY`, `LSTARS`, `LSTARCUT`, `LSATS` and their kin, `SKYFROM`, `SKYLEVn` in
 e⁻/px/s, `MAGLIMn`).

@@ -1,0 +1,11 @@
+# The Fury's sunspot group comes round the Sun's east limb: 8-inch Newtonian through ND 5, from 400 km over the pole (the
+# Sun never sets there), one frame every 20 min from 2041-05-21 18:00 to 05-28 10:00 UTC.
+sensor off
+time pause
+time set 2041-05-21T18:00:00Z
+observer lat=89.9 lon=0 alt=400000
+wait 20
+sensor use newt8 mode=binned
+sensor set track=sun sunoff=0,0 solar=nd5 sats=0 seeing=2
+wait 10
+sensor video start mode=lapse t=0.0018 gap=1199.9982 seconds=8 fps=60 size=1920x1080 settle=2 skye=3700 white=11 sky=0.10 out=sunspot_turn

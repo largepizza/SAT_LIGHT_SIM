@@ -1,0 +1,11 @@
+ui hide
+set display.dynamic_resolution false
+set display.render_scale 1
+set display.orbit_render_scale_on false
+follow off
+set clouds_v2.coverage 0
+set clouds.airglow_gain 0
+set photometry.milky_way_gain_ground 0.4
+set clouds_v2.tonemap_contrast 1.7
+set clouds_v2.auto_exposure 0
+time pause

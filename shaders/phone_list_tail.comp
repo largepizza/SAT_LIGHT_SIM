@@ -1,0 +1,48 @@
+#version 450
+layout(local_size_x = 64) in;
+// ── phone_list_tail.comp — nothing behind the visible list's end (a phone's) ──────────────────
+// The points', flares' and glare's draws take ranges of the list there, by its length some frames ago (SatelliteSim::phoneListDraw),
+// and run past its end. A record there is an earlier, longer list's: this puts it out. Where the last list ended is kept in the
+// list's header, exact, so everything from there on is dark already.
+
+struct SatVisible { // GpuSatVisible (SatelliteSim.h)
+    vec3  skyDir;
+    float flareIntensity;
+    uint  color;
+    float angularSize;
+    float rangeM;
+    float glareFlare;
+};
+layout(set = 0, binding = 1) buffer SatVisibleBuf { SatVisible satellites[]; };
+layout(set = 0, binding = 10) buffer SatListBuf { // GpuSatListHeader
+    uint listCount;
+    uint dispatchX, dispatchY, dispatchZ;
+    uint drawVertexCount, drawInstanceCount, drawFirstVertex, drawFirstInstance;
+    uint between[5012];
+    uint listEnd[2];    // this list's and the last one's, by turns
+    uint capped, cappedAt; // how often the last one's was no number a list can have, and that number (SatelliteSim::phoneListLook logs it)
+};
+layout(push_constant) uniform PC {
+    uint first;     // this piece's first thread
+    uint turn;      // which of listEnd is this list's
+    uint all;       // not 0: nothing is known of the last list, as many records as there are
+    uint room;      // the list's room: no end is past it
+} pc;
+
+void main()
+{
+    uint n = drawVertexCount;
+    uint thread = gl_GlobalInvocationID.x + pc.first;
+    uint last = pc.all != 0u ? pc.all : listEnd[1u - pc.turn];
+    if (thread == 0u) {
+        listEnd[pc.turn] = n;
+        if (pc.all != 0u) capped = 0u;
+        else if (last > pc.room) { capped += 1u; cappedAt = last; }
+    }
+    last = min(last, pc.room);          // (a broken number would be up to 2^18 steps a thread: seconds of a phone)
+    const uint stride = 256u * 64u;     // the pieces' 256 groups together
+    for (uint k = n + thread; k < last; k += stride) {
+        satellites[k].flareIntensity = 0.0;
+        satellites[k].glareFlare = 0.0;
+    }
+}

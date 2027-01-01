@@ -1,0 +1,80 @@
+#version 450
+// The satellites that can stand above the eye's horizon within the next seconds (a phone's, SatelliteSim::phoneOrbitDispatch):
+// sat_orbit.comp -DSAT_NEAR then works through this list in place of the roster. 95 in 100 satellites are below the horizon,
+// and sat_orbit's heavy path runs for all 64 of a group when one of them is above it. Conservative: the direction of each
+// satellite from the Earth's centre against the eye's, with room for both to move (pc.window, pc.reach). Nothing but the
+// place counts here: life, death and the constellations' switches stay sat_orbit's, so the list outlives their changes.
+layout(local_size_x = 64) in;
+
+struct SatOrbit {       // sat_orbit.comp's
+    float raan, u0, R_sat, meanMot;
+    float cosI, sinI, cosRaan, sinRaan;
+    float tumbleRate, tumblePhase, tumbleAxisX, tumbleAxisY;
+    float tumbleAxisZ, alignTerminator;
+    uint  typeIdx, constIdx;
+};
+layout(set = 0, binding = 0) readonly buffer SatOrbitBuf { SatOrbit orbits[]; };
+layout(set = 0, binding = 1) readonly buffer KesslerBuf { uint kw[]; };         // words 2 i: the satellite's dead second
+layout(set = 0, binding = 2) buffer ListBuf { uint list[]; };                   // satVisibleIdxBuf: two lists behind the slots
+layout(set = 0, binding = 3) buffer NearArgs { uint n0, n1, made0, made1; uint x0, y0, z0, pad2, x1, y1, z1, pad3;
+    uint wide0, wide1; };    // the satellites just outside a list, within pc.ring of it
+
+layout(push_constant) uniform PC {
+    vec4  up;           // the eye's direction from the Earth's centre (ECI); w = the horizon's dip there + the room for the eye (rad)
+    float deltaT;       // s since the orbits' epoch
+    float window;       // s the list holds for
+    float limbR;        // the sphere that hides (m)
+    int   deadBefore;   // scenario second: a formation member dead by then has left its place (sat_orbit.comp rosterLaw)
+    uint  first, end;   // this dispatch's satellites; the roster's count in the finishing one
+    uint  base, cap;    // the list's place and room in `list`; the word before it: 1 = did not fit (sat_orbit takes them all)
+    uint  which, finish; // finish: 0, or the list's number (the program waits for it with its length)
+    float ring;         // rad: how far outside the list satellites are counted (not listed): with the list's length, room for a later one
+    int   ringDead;     // .. and the scenario second up to which the dead are
+} pc;
+
+const float TWO_PI = 6.28318530718;
+const float SSO_PREC_RATE = TWO_PI / (365.25 * 86400.0);
+
+void main()
+{
+    if (pc.finish != 0u) {
+        if (gl_GlobalInvocationID.x >= 64u) return;
+        uint n = pc.which == 0u ? atomicAdd(n0, 0u) : atomicAdd(n1, 0u);
+        bool fits = n <= pc.cap;
+        uint k = n + gl_LocalInvocationIndex;             // the last group's empty places
+        if (fits && k < ((n + 63u) & ~63u)) list[pc.base + k] = 0xFFFFFFFFu;
+        if (gl_LocalInvocationIndex != 0u) return;
+        list[pc.base - 1u] = fits ? 0u : 1u;
+        list[pc.base - 2u] = n;
+        if (pc.which == 0u) made0 = pc.finish; else made1 = pc.finish;
+        uint x = ((fits ? n : pc.end) + 63u) / 64u;
+        if (pc.which == 0u) { x0 = x; y0 = 1u; z0 = 1u; } else { x1 = x; y1 = 1u; z1 = 1u; }
+        return;
+    }
+    uint i = pc.first + gl_GlobalInvocationID.x;
+    if (i >= pc.end) return;
+    SatOrbit o = orbits[i];
+    float u = o.u0 + o.meanMot * pc.deltaT;
+    u -= TWO_PI * floor(u / TWO_PI);
+    float cR = o.cosRaan, sR = o.sinRaan;
+    if (o.alignTerminator > 0.5) {
+        float r = o.raan + SSO_PREC_RATE * pc.deltaT;
+        r -= TWO_PI * floor(r / TWO_PI);
+        cR = cos(r);
+        sR = sin(r);
+    }
+    float cU = cos(u), sU = sin(u);
+    vec3  d = vec3(cR * cU - sR * sU * o.cosI, sR * cU + cR * sU * o.cosI, sU * o.sinI);
+    float lim = pc.up.w + acos(min(pc.limbR / o.R_sat, 1.0)) + o.meanMot * pc.window;
+    bool near = lim >= 3.14 || dot(d, pc.up.xyz) >= cos(lim);
+    if (!near && (o.constIdx & 0x80000000u) != 0u) near = int(kw[2u * i]) <= pc.deadBefore;
+    if (!near) {
+        float wide = lim + pc.ring;
+        if (wide >= 3.14 || dot(d, pc.up.xyz) >= cos(wide) || ((o.constIdx & 0x80000000u) != 0u && int(kw[2u * i]) <= pc.ringDead)) {
+            if (pc.which == 0u) atomicAdd(wide0, 1u); else atomicAdd(wide1, 1u);
+        }
+        return;
+    }
+    uint s = pc.which == 0u ? atomicAdd(n0, 1u) : atomicAdd(n1, 1u);
+    if (s < pc.cap) list[pc.base + s] = i;
+}

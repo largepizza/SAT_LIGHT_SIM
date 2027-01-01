@@ -8,6 +8,7 @@
 #include <iterator>
 #include <map>
 #include <thread>
+#include <unordered_map>
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -257,6 +258,7 @@ struct Catalog::Impl {
     }
     Stats st;
     int threads = 1;
+    std::unordered_map<uint64_t, bool> alone;    // standsAlone, once a storm
     std::vector<std::vector<Storm>> taskParts;   // stormsAt's per-task lists (kept for their capacity)
     // A persistent pool of threads - 1 workers (the caller is the last). A jump needs ~17 spawn bins, ~8 line bins and
     // up to 18 cyclone seasons at once; spawning threads per call cost a few hundred microseconds and kept whole bins as
@@ -283,11 +285,12 @@ struct Catalog::Impl {
                         size_t n;
                         {
                             std::unique_lock<std::mutex> lk(m);
-                            cvWork.wait(lk, [&] { return quit || gen != seen; });
+                            cvWork.wait(lk, [&] { return quit || (gen != seen && job); });
                             if (quit) return;
                             seen = gen;
                             f = job;
                             n = nJobs;
+                            ++busy;
                         }
                         for (size_t i; (i = next.fetch_add(1)) < n;) (*f)(i);
                         std::lock_guard<std::mutex> lk(m);
@@ -315,12 +318,14 @@ struct Catalog::Impl {
                 job = &f;
                 nJobs = n;
                 next = 0;
-                busy = (int)th.size();
                 ++gen;
             }
             cvWork.notify_all();
             for (size_t i; (i = next.fetch_add(1)) < n;) f(i);
+            // Everything is taken: only the workers that took some are waited for. One that has not woken yet finds no job
+            // and goes back to sleep; waiting for all of them made each call last as long as the slowest wake-up.
             std::unique_lock<std::mutex> lk(m);
+            job = nullptr;
             cvDone.wait(lk, [&] { return busy == 0; });
         }
         ~Pool() { stop(); }
@@ -408,6 +413,15 @@ struct Catalog::Impl {
         S.upperWind = (float)r.range(6.0, 18.0);
         S.linger = anvil ? (float)std::min(li, std::max(0.0, kMaxLifeS - towersEnd)) : 0.0f;
         S.life = (float)(towersEnd + S.linger);
+        // The recorded cells may outlive their towers (Settings::cellLifeS; not counted in the calibration).
+        if (set.cellLifeS > 0.0f) {
+            double end = 0.0;
+            for (int i = 0; i < S.towerCount; ++i)
+                end = std::max(end, (S.kind == StormKind::Supercell ? (double)S.towers[i].t0 + (double)S.towers[i].life
+                                                                    : (double)S.towers[i].t0 / ls) + (double)set.cellLifeS);
+            S.cellTail = (float)std::max(0.0, std::min(end, kMaxLifeS) - (double)S.life);
+            S.life += S.cellTail;
+        }
     }
 
     // A squall line or an MCS from its seed: a line (an arc for an MCS) of regenerating towers across the motion,
@@ -779,7 +793,7 @@ struct Catalog::Impl {
                 makeStorm(S, key3((uint64_t)k, (uint64_t)i, 7, 0xCA11B8ull),
                           glm::dvec3(std::cos(lat * kDeg), 0.0, std::sin(lat * kDeg)), 0.0, lat, land, 165.0);
                 if ((int)S.kind != k) continue;
-                sum += (double)S.life - (double)S.linger;   // the towers' life: the spawn rate stays as it was
+                sum += (double)S.life - (double)S.linger - (double)S.cellTail;   // the towers' life: the spawn rate stays as it was
                 ++cnt;
             }
             meanLife[k] = cnt ? sum / cnt : 3600.0;
@@ -846,6 +860,7 @@ void Catalog::configure(const Env &env, const Settings &s, const StormClimatolog
     I.binT.clear();
     I.lineBinT.clear();
     I.seasons.clear();
+    I.alone.clear();
     if (I.cells.empty()) I.buildCells();
     if (I.lineCells.empty()) I.buildLineCells();
     // The calibration (mean lives, the spawn rate's Earth integral) is a function of the settings, the climatology and
@@ -890,7 +905,9 @@ void Catalog::stormsAt(double t, std::vector<const Storm *> &out) {
     if (!I.configured) return;
     const int64_t b1 = (int64_t)std::floor(t / kBinS);
     const int64_t b0 = (int64_t)std::floor((t - kMaxLifeS) / kBinS);
-    const int64_t keepLo = (int64_t)std::floor((t - kMaxLifeS - 2.0 * kBinS) / kBinS), keepHi = b1 + 4;
+    const double look = (double)I.set.loneLookS;   // (standsAlone reads that far back)
+    const int64_t bL = (int64_t)std::floor((t - kMaxLifeS - look) / kBinS);
+    const int64_t keepLo = (int64_t)std::floor((t - kMaxLifeS - look - 2.0 * kBinS) / kBinS), keepHi = b1 + 4;
     for (auto it = I.bins.begin(); it != I.bins.end();)
         if (it->first < keepLo || it->first > keepHi) { I.binT.erase(it->first); it = I.bins.erase(it); }
         else ++it;
@@ -898,14 +915,15 @@ void Catalog::stormsAt(double t, std::vector<const Storm *> &out) {
     // The line systems' own bins (3 h, looking back kLineMaxLifeS).
     const int64_t l1 = (int64_t)std::floor(t / kLineBinS);
     const int64_t l0 = (int64_t)std::floor((t - kLineMaxLifeS) / kLineBinS);
+    const int64_t lL = (int64_t)std::floor((t - kLineMaxLifeS - look) / kLineBinS);
     for (auto it = I.lineBins.begin(); it != I.lineBins.end();)
-        if (it->first < l0 - 2 || it->first > l1 + 2) { I.lineBinT.erase(it->first); it = I.lineBins.erase(it); }
+        if (it->first < lL - 2 || it->first > l1 + 2) { I.lineBinT.erase(it->first); it = I.lineBins.erase(it); }
         else ++it;
 
     std::vector<int64_t> missing, missingL;
-    for (int64_t b = b0; b <= b1; ++b)
+    for (int64_t b = bL; b <= b1; ++b)
         if (I.bins.find(b) == I.bins.end()) missing.push_back(b);
-    for (int64_t b = l0; b <= l1; ++b)
+    for (int64_t b = lL; b <= l1; ++b)
         if (I.lineBins.find(b) == I.lineBins.end()) missingL.push_back(b);
     if (!missing.empty() || !missingL.empty()) {
         FPROF_SCOPE("wx.buildBins");
@@ -1053,6 +1071,329 @@ void Catalog::towersAt(double t, const std::vector<const Storm *> &storms, std::
         }
     }
     impl_->st.towersAlive = (int)out.size();
+}
+
+namespace {
+// Which recording: of the class wanted, else the nearest there is; by the seed. -1 none.
+int pickRecording(const CellRules &r, RecClass want, uint32_t seed, bool *own = nullptr) {
+    static const RecClass kElse[5][4] = {
+        {RecClass::Congestus, RecClass::Ordinary, RecClass::Cap, RecClass::Multicell},
+        {RecClass::Ordinary, RecClass::Multicell, RecClass::Supercell, RecClass::Congestus},
+        {RecClass::Multicell, RecClass::Ordinary, RecClass::Supercell, RecClass::Congestus},
+        {RecClass::Supercell, RecClass::Multicell, RecClass::Ordinary, RecClass::Congestus},
+        {RecClass::Cap, RecClass::Ordinary, RecClass::Congestus, RecClass::Multicell}};
+    for (int k = 0; k < 4; ++k) {
+        int n = 0;
+        for (const Recording &q : r.recs) n += q.cls == kElse[(int)want][k];
+        if (n == 0) continue;
+        int j = (int)((seed >> 3) % (uint32_t)n);
+        for (size_t i = 0; i < r.recs.size(); ++i)
+            if (r.recs[i].cls == kElse[(int)want][k] && j-- == 0) {
+                if (own) *own = k == 0;
+                return (int)i;
+            }
+    }
+    if (own) *own = false;
+    return -1;
+}
+// The recording's moment, stretch and side for a cell `age` seconds old. False: not born yet, or over.
+// slow: the most the seed may stretch it (a lone storm's next recorded cell waits for the end of this one).
+bool playCell(const CellRules &r, RecClass want, uint32_t seed, double age, double peak01, double pace, Tower &T, double slow = 1.12) {
+    if (age <= 0.0) return false;
+    bool own = false;
+    const int k = pickRecording(r, want, seed, &own);
+    if (k < 0) return false;
+    const uint64_t h = mix64((uint64_t)seed ^ 0xCE11ull);
+    const double p = pace * std::min(0.88 + 0.24 * u53(h), slow);
+    const double rt = age / p;
+    if (rt >= (double)r.recs[k].life) return false;
+    T.rec = k;
+    T.recT = (float)rt;
+    T.recRate = (float)(1.0 / p);
+    T.across = (float)(0.85 + 0.35 * u53(mix64(h ^ 1)));
+    T.up = (float)(0.94 + 0.10 * u53(mix64(h ^ 2)));
+    T.mirror = (h & 1u) != 0u;
+    if (want == RecClass::Congestus && !own) {   // no recording of its own: a storm drawn small, which never reaches the anvil
+        const double q = 0.35 + 0.35 * std::clamp(peak01 / 0.44, 0.0, 1.0);
+        T.up = (float)q;
+        T.across = (float)(T.across * std::sqrt(q));
+    }
+    return true;
+}
+constexpr double kLoneSlow = 1.08;
+
+// A recordable storm's cloud from above at its widest: a capsule from its axis downwind, its length and half width (m).
+bool recordable(const Storm &S, double &len, double &half) {
+    if (S.kind == StormKind::Multicell || S.kind == StormKind::Supercell) { len = 37e3; half = 35e3; return true; }
+    if (S.kind != StormKind::AirMass) return false;
+    float pk = 0.0f;
+    for (int i = 0; i < S.towerCount; ++i) pk = std::max(pk, S.towers[i].peak);
+    len = half = 20e3;
+    return pk >= 0.44f;                           // (a weaker one never reaches the anvil)
+}
+// How near two segments come (m, the chord; their ends unit vectors), over seven places along each.
+double segDist(const glm::dvec3 &a0, const glm::dvec3 &a1, const glm::dvec3 &b0, const glm::dvec3 &b1) {
+    double d = 1e30;
+    for (int i = 0; i < 7; ++i)
+        for (int j = 0; j < 7; ++j) d = std::min(d, glm::length(glm::mix(a0, a1, i / 6.0) - glm::mix(b0, b1, j / 6.0)));
+    return d * 6371000.0;
+}
+// A lone recording's turn from the wind (rad), the storm's own: neighbours in one wind that play the same recording look apart.
+double loneTurn(const Storm &S) { return (u53(mix64(S.id ^ 0x7A3Bull)) - 0.5) * 1.57; }
+glm::dvec3 downwind(const Storm &S, const glm::dvec3 &c, double len) {
+    glm::dvec3 sh(S.shear);
+    sh -= c * glm::dot(sh, c);
+    const double l = glm::length(sh), q = loneTurn(S);
+    return l > 1e-9 ? moveAlong(c, (sh * std::cos(q) + glm::cross(c, sh) * std::sin(q)) / l, len) : c;
+}
+} // namespace
+
+bool Catalog::standsAlone(const Storm &S) {
+    Impl &I = *impl_;
+    if (const auto it = I.alone.find(S.id); it != I.alone.end()) return it->second;
+    if (I.alone.size() > 20000) I.alone.clear();
+    I.alone[S.id] = false;
+    double lenS = 0.0, halfS = 0.0;
+    if (!recordable(S, lenS, halfS)) return false;
+    const double endS = S.t0 + (double)S.life;
+    // Three moments of the life the two share.
+    const auto meets = [&](double end, double reach, const std::function<void(double, glm::dvec3 &, glm::dvec3 &)> &seg) {
+        const double te = std::min(end, endS);
+        for (double x : {S.t0, 0.5 * (S.t0 + te), te}) {
+            const glm::dvec3 a = S.centreAt(x);
+            glm::dvec3 b0, b1;
+            seg(x, b0, b1);
+            if (segDist(a, downwind(S, a, lenS), b0, b1) < halfS + reach) return true;
+        }
+        return false;
+    };
+    for (int64_t b = (int64_t)std::floor((S.t0 - kMaxLifeS) / kBinS); b <= (int64_t)std::floor(S.t0 / kBinS); ++b) {
+        const auto it = I.bins.find(b);
+        if (it == I.bins.end()) continue;
+        const std::vector<glm::dvec2> &T = Impl::timesOf(I.binT, b, it->second);
+        for (size_t i = 0; i < T.size(); ++i) {
+            if (T[i].y <= S.t0 || T[i].x > S.t0) continue;
+            const Storm &Q = it->second[i];
+            if (T[i].x == S.t0 && Q.id >= S.id) continue;               // (the older one; of two born together the smaller number)
+            double len = 0.0, half = 0.0;
+            if (glm::dot(Q.pos0, S.pos0) < 0.98 || !recordable(Q, len, half)) continue;
+            if (meets(T[i].y, half, [&](double x, glm::dvec3 &b0, glm::dvec3 &b1) { b0 = Q.centreAt(x); b1 = downwind(Q, b0, len); })) return false;
+        }
+    }
+    for (int64_t b = (int64_t)std::floor((S.t0 - kLineMaxLifeS) / kLineBinS); b <= (int64_t)std::floor(S.t0 / kLineBinS); ++b) {
+        const auto it = I.lineBins.find(b);
+        if (it == I.lineBins.end()) continue;
+        for (const Storm &Q : it->second) {
+            if (Q.t0 > S.t0 || Q.t0 + (double)Q.life <= S.t0 || glm::dot(Q.pos0, S.pos0) < 0.9) continue;
+            if (meets(Q.t0 + (double)Q.life, 40e3, [&](double x, glm::dvec3 &b0, glm::dvec3 &b1) {
+                    const glm::dvec3 c = Q.centreAt(x);
+                    glm::dvec3 e, n;
+                    eastNorth(c, e, n);
+                    const glm::dvec3 u = e * std::cos((double)Q.lineAz) + n * std::sin((double)Q.lineAz);
+                    b0 = moveAlong(c, -u, (double)Q.lineHalfM);
+                    b1 = moveAlong(c, u, (double)Q.lineHalfM);
+                }))
+                return false;
+        }
+    }
+    for (double x : {S.t0, endS}) {
+        std::vector<CycloneState> cy;
+        cyclonesAt(x, cy);
+        for (const CycloneState &C : cy)
+            if (glm::length(C.map - S.centreAt(x)) * 6371000.0 < (double)C.cdoR + lenS + halfS) return false;
+    }
+    I.alone[S.id] = true;
+    return true;
+}
+
+void Catalog::cellsAt(double t, const std::vector<const Storm *> &storms, const CellRules &r, std::vector<Tower> &out) {
+    FPROF_SCOPE("wx.cellsAt");
+    out.clear();
+    if (r.recs.empty()) return;
+    for (const Storm *S : storms) stormCells(*S, t, r, (double)impl_->set.lifeScale, r.mix && standsAlone(*S), out);
+    impl_->st.towersAlive = (int)out.size();
+}
+
+void Catalog::stormCells(const Storm &storm, double t, const CellRules &r, double lifeScale, bool alone, std::vector<Tower> &out) {
+    if (r.recs.empty()) return;
+    const double ls = std::max(0.05, lifeScale);
+    double lifeMax = 0.0;
+    for (const Recording &q : r.recs) lifeMax = std::max(lifeMax, (double)q.life * 1.12 * (double)r.pace);
+    double ordMax = 0.0;
+    for (const Recording &q : r.recs) if (q.cls == RecClass::Ordinary) ordMax = std::max(ordMax, (double)q.life);
+    {
+        const Storm *S = &storm;
+        const glm::dvec3 c = S->centreAt(t);
+        glm::dvec3 e, n;
+        eastNorth(c, e, n);
+        const double tau = t - S->t0;
+        const double dEye = std::acos(std::clamp(glm::dot(c, r.eye), -1.0, 1.0)) * 6371000.0;
+        const bool far = dEye > r.farM;
+        // One cell: where, and what a Tower holds whatever draws it.
+        auto put = [&](int i, uint32_t seed, double offE, double offN, double age, RecClass want, double peak, double pace,
+                       const TowerSpec &ts, double share, bool lone = false) {
+            Tower T;
+            // (A supercell's cells stand and turn alike whether it is alone or not: its tornado's place is found without knowing,
+            // SatelliteSim::stormMeso.)
+            const bool super = S->kind == StormKind::Supercell;
+            if (!playCell(r, want, seed, age, peak, pace, T, lone || super ? kLoneSlow : 1.12)) return;
+            T.lone = lone;
+            const glm::dvec3 o = e * offE + n * offN;
+            const double d = glm::length(o);
+            T.dir = (d > 0.0) ? moveAlong(c, o / d, d) : c;
+            glm::dvec3 sh = glm::dvec3(S->shear);
+            sh -= T.dir * glm::dot(sh, T.dir);
+            const double sl = glm::length(sh);
+            T.shear = glm::vec3((sl > 1e-12) ? sh / sl : e);
+            if (lone && !super) {      // (its own turn off the wind, for its life: neighbours with the same recording at the same moment)
+                const double q = loneTurn(*S);
+                T.shear = glm::vec3(glm::dvec3(T.shear) * std::cos(q) + glm::cross(T.dir, glm::dvec3(T.shear)) * std::sin(q));
+            }
+            T.strength = (float)peak;
+            T.role = ts.role;
+            T.size = ts.size;
+            T.overshoot = ts.overshoot;
+            T.seed = seed;
+            T.stormId = S->id;
+            T.towerIndex = (uint8_t)(i & 255);
+            T.kind = S->kind;
+            T.age = (float)age;
+            T.growS = r.recs[T.rec].grown / T.recRate;
+            T.life = r.recs[T.rec].life / T.recRate;
+            T.flareAge = T.age - T.growS;
+            T.share = (float)share;
+            if (far) T.rec = -1;
+            out.push_back(T);
+        };
+        if (isLineSystem(S->kind)) {
+            // A line's slots each start a new cell every ~half hour (a slot's own period was a tower's whole life at the user's
+            // storm life), and stand up to ~35 km apart: between them, near the eye, further cells close the wall.
+            const double cl = std::cos((double)S->lineAz), sl = std::sin((double)S->lineAz);
+            const double gap = S->towerCount > 1 ? 2.0 * (double)S->lineHalfM / (S->towerCount - 1) : 0.0;
+            const double nearK = 1.0 - smooth01(r.nearM, 1.3 * r.nearM, dEye);
+            const int nSub = nearK > 0.0 ? std::clamp((int)std::ceil(gap / (1.9 * (double)r.cellR)), 1, 4) : 1;
+            for (int i = 0; i < S->towerCount; ++i) {
+                const TowerSpec &ts = S->towers[i];
+                for (int j = 0; j < nSub; ++j) {
+                    if (j > 0 && i + 1 == S->towerCount) break;
+                    const uint64_t hs = mix64((uint64_t)ts.seed * 0x9E3779B97F4A7C15ull + 977ull * (uint64_t)j);
+                    const double per = (32.0 + 14.0 * u53(hs)) * kMin * (double)r.pace;
+                    const double ph = per * u53(mix64(hs ^ 1));
+                    const int64_t c0 = (int64_t)std::floor((tau - ph) / per);
+                    const double f = (double)j / nSub;
+                    const TowerSpec &tn = S->towers[std::min(i + 1, S->towerCount - 1)];
+                    const double bE = ts.offE + (tn.offE - ts.offE) * f, bN = ts.offN + (tn.offN - ts.offN) * f;
+                    for (int64_t q = c0; q >= 0 && ph + (double)q * per > tau - lifeMax; --q) {
+                        const double start = ph + (double)q * per;
+                        const double env = smooth01((double)ts.sysOn, (double)ts.sysOn + (double)ts.sysRamp, start)
+                                         * (1.0 - smooth01((double)ts.sysOff - (double)ts.sysRamp, (double)ts.sysOff, start));
+                        const uint64_t h = mix64(hs + (uint64_t)q * 0x9E3779B97F4A7C15ull);
+                        if (env <= 0.15 + 0.3 * u53(h)) continue;   // (the line fills up and thins out cell by cell)
+                        // Each new cell a little along the line and ahead of the last; the old ones fall behind the line.
+                        const double al = (u53(mix64(h ^ 2)) - 0.5) * 0.9 * (double)r.cellR;
+                        const double back = 2.5 * (tau - start);
+                        const double pk = 0.75 + 0.25 * u53(mix64(h ^ 3));
+                        put(16 * i + j, (uint32_t)(h >> 32), bE + al * cl + back * glm::dot(glm::dvec3(S->shear), e),
+                            bN + al * sl + back * glm::dot(glm::dvec3(S->shear), n), tau - start,
+                            // (Now and then a whole cluster among the single cells: its towers and its longer anvil break the row.)
+                            j == 0 && (h >> 20) % 3u == 0u ? RecClass::Multicell : RecClass::Ordinary, pk, (double)r.pace, ts,
+                            j > 0 ? nearK : 1.0);
+                    }
+                }
+            }
+            return;
+        }
+        // One recording of the whole cluster, where there is one. A storm that lives longer than it (hours at a long "Storm
+        // life") starts it again upwind as the last trunk dies, under what is left of its anvil. A supercell plays the same while the
+        // library holds none of its own kind: the cluster has the wide shield.
+        bool own = false;
+        const TowerSpec &t0 = S->towers[0];
+        bool cluster = S->kind == StormKind::Multicell;
+        if (S->kind == StormKind::Supercell) { pickRecording(r, RecClass::Supercell, t0.seed, &own); cluster = !own; }
+        if (cluster) {
+            const int k = pickRecording(r, RecClass::Multicell, t0.seed, &own);
+            if (own) {
+                double end = 0.0;
+                for (int i = 0; i < S->towerCount; ++i) end = std::max(end, (double)S->towers[i].t0 + (double)S->towers[i].life);
+                const double per = 0.55 * (double)r.recs[k].life * (double)r.pace;
+                for (int64_t q = (int64_t)std::floor(tau / per); q >= 0 && (double)q * per > tau - lifeMax; --q) {
+                    const double start = (double)q * per;
+                    if (q > 0 && start + 0.7 * per > end) continue;
+                    const uint64_t h = mix64((uint64_t)t0.seed * 0x9E3779B97F4A7C15ull + (uint64_t)q);
+                    const double side = q > 0 ? (2.0 * u53(h) - 1.0) * 1.5 * (double)r.cellR : 0.0, back = 2.5 * (tau - start);
+                    const glm::dvec3 sh(S->shear);
+                    const double sE = glm::dot(sh, e), sN = glm::dot(sh, n);
+                    put((int)(q & 255), q > 0 ? (uint32_t)(h >> 32) : t0.seed, t0.offE + back * sE - side * sN, t0.offN + back * sN + side * sE, tau - start,
+                        // (At most one recording at a place: every other cell, which starts as the last recording ends.)
+                        RecClass::Multicell, t0.peak, (double)r.pace, t0, 1.0, alone && q % 2 == 0);
+                }
+                return;
+            }
+        }
+        int iRec = 0;                                    // (a lone storm's recording: its strongest tower's cells, one at a time)
+        for (int i = 1; i < S->towerCount; ++i) if (S->towers[i].peak > S->towers[iRec].peak) iRec = i;
+        for (int i = 0; i < S->towerCount; ++i) {
+            const TowerSpec &ts = S->towers[i];
+            if (S->kind == StormKind::Supercell && i == 0) {
+                const int k = pickRecording(r, RecClass::Supercell, ts.seed, &own);
+                if (own) {   // the one long storm, slowed or hurried toward the catalog's life for it
+                    const double p = std::clamp((double)ts.life / std::max((double)r.recs[k].life, 1.0), 0.7, 1.7);
+                    put(0, ts.seed, 0.0, 0.0, tau, RecClass::Supercell, ts.peak, p, ts, 1.0, alone);
+                } else {     // strong cells one after another on nearly the same place, under one anvil
+                    const double per = 30.0 * kMin * (double)r.pace;
+                    for (int64_t q = (int64_t)std::floor(tau / per); q >= 0 && (double)q * per > tau - lifeMax; --q) {
+                        if (q > 0 && (double)q * per > (double)ts.life - 40.0 * kMin) continue;
+                        const uint64_t h = mix64((uint64_t)ts.seed * 0x9E3779B97F4A7C15ull + (uint64_t)q);
+                        const double az = 2.0 * kPi * u53(h), rr = q > 0 ? 0.45 * (double)r.cellR * (0.4 + 0.6 * u53(mix64(h ^ 1))) : 0.0;
+                        put((int)(q & 255), (uint32_t)(h >> 32), rr * std::cos(az), rr * std::sin(az), tau - (double)q * per,
+                            RecClass::Ordinary, ts.peak, (double)r.pace, ts, 1.0);
+                    }
+                }
+                continue;
+            }
+            // (Birth times as drawn, not stretched by "Storm life": a multicell's daughters follow within the half hour.)
+            const double born = S->kind == StormKind::Supercell ? (double)ts.t0 : (double)ts.t0 / ls;
+            // A cell lives as long as its recording, a tower of the catalog as long as "Storm life" says (hours at the user's 5x):
+            // it renews itself. The next cell rises beside the last, upwind of it, while the old one's anvil drifts off, until the
+            // tower's time is nearly over. (Played once, a storm that the catalog calls mature stood there without a cloud.)
+            const double per = (42.0 + 12.0 * u53(mix64((uint64_t)ts.seed ^ 0x9E4ull))) * kMin * (double)r.pace;
+            const int64_t every = std::max<int64_t>(1, (int64_t)std::ceil(kLoneSlow * ordMax * (double)r.pace / per));
+            const double lastS = (double)ts.t0 + (double)ts.life - 60.0 * kMin * (double)r.pace;
+            for (int64_t q = (int64_t)std::floor((tau - born) / per); q >= 0 && born + (double)q * per > tau - lifeMax; --q) {
+                const double start = born + (double)q * per;
+                if (q > 0 && start > lastS) continue;
+                const uint64_t h = mix64((uint64_t)ts.seed * 0x9E3779B97F4A7C15ull + (uint64_t)q);
+                const double az = 2.0 * kPi * u53(h), rr = q > 0 ? (double)r.cellR * (0.3 + 0.4 * u53(mix64(h ^ 1))) : 0.0;
+                const double back = 2.5 * (tau - start) - (q > 0 ? 0.4 * (double)r.cellR : 0.0);
+                put(i + 16 * (int)(q & 15), q > 0 ? (uint32_t)(h >> 32) : ts.seed, ts.offE + rr * std::cos(az) + back * glm::dot(glm::dvec3(S->shear), e),
+                    ts.offN + rr * std::sin(az) + back * glm::dot(glm::dvec3(S->shear), n), tau - start,
+                    ts.peak < 0.44f ? RecClass::Congestus : RecClass::Ordinary, ts.peak, (double)r.pace, ts, 1.0,
+                    alone && i == iRec && S->kind == StormKind::AirMass && q % every == 0);
+            }
+        }
+    }
+}
+
+void Catalog::cycloneCellsAt(double t, const CellRules &r, std::vector<Tower> &towers) {
+    // The convection under a hurricane's overcast: the same places (they turn with the eyewall and the bands), each a run of
+    // cells whose tops push through the one shield and sink back into it.
+    for (Tower &T : towers) {
+        if (T.kind != StormKind::Tropical) continue;
+        T.rec = -1;
+        const uint64_t h0 = mix64((uint64_t)T.seed ^ 0xCAFull);
+        const int k0 = pickRecording(r, RecClass::Cap, (uint32_t)(h0 >> 32));
+        if (k0 < 0 || std::acos(std::clamp(glm::dot(T.dir, r.eye), -1.0, 1.0)) * 6371000.0 > r.farM) continue;
+        const double per = 0.9 * (double)r.recs[k0].life;
+        const double x = t / per + u53(h0);
+        const uint64_t h = mix64(h0 + (uint64_t)(int64_t)std::floor(x));
+        T.rec = k0;
+        T.recT = (float)((x - std::floor(x)) * (double)r.recs[k0].life);
+        T.recRate = (float)((double)r.recs[k0].life / per);
+        T.across = (float)(0.7 + 0.25 * u53(h));
+        T.up = (float)(1.08 + 0.08 * u53(mix64(h ^ 1)));   // (its highest top over the tropopause's height; the shield's lies 400-900 m over that)
+        T.mirror = (h & 1u) != 0u;
+        T.share = 1.0f;
+    }
 }
 
 const Storm *Catalog::find(uint64_t id) const {

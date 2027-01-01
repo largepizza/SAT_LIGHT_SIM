@@ -311,10 +311,10 @@ code size. The light march, sky probe and other secondary samples share one call
 
 Code that never runs still costs: the instructions a step executes are only part of it, and the code merely
 present in the inlined field slows every view. A uniform branch does not help; a **specialization constant**
-does, because the driver then compiles a variant without the code. The haboob dust wall is the standing example:
-the march is built twice (specialization constant 3, `kCv2DustOn` in `clouds_v2.glsl`), and the host binds the
-variant without the haboob code whenever the dust grid holds no wall (`dustGpuOn`). A feature that is absent from
-most views and lives inside the field should follow the same pattern.
+does, because the driver then compiles a variant without the code. The [storm type](../rendering/clouds/storms.md#storm-types)
+is the standing example: specialization constant 4 of the cloud march (`kCv2StormSpec`) holds which of the four ways to
+draw a storm is compiled in, and the host builds the pipelines again when the setting changes. A feature that has
+alternatives and lives inside the field should follow the same pattern.
 
 When measuring what a piece of the field costs, run its loop twice **inside** its function (an idempotent repeat,
 such as a maximum taken twice) rather than calling the function twice: a second inlined copy of a large function
@@ -385,14 +385,18 @@ Three mechanisms keep the frame's images in video memory:
   memory by priority, in both directions, so what leaves video memory under pressure returns once the budget has
   room; the frame is slow for the few seconds the memory takes to come back.
   `VulkanContext::setAllocationPriority()` sets the priority of a **dedicated** allocation only, because a shared
-  block's priority would move its neighbours with it. `SATLIGHT_NO_PAGEABLE_VRAM=1` leaves both extensions off
+  block's priority would move its neighbours with it. Priorities go by what a frame does with the memory
+  (`createImageEx()`, `createBuffer()`): images a frame writes and storage buffers 0.9, other buffers 0.6, large images
+  that are only read 0.35, photo mode's 0.25. An image of 512 × 512 texels or more gets a dedicated allocation for it. With
+  5.4 GB of an 8 GB card taken by another program, a storm view takes 17 to 18 ms (16.5 ms with the card to itself,
+  112 ms without priorities). `SATLIGHT_NO_PAGEABLE_VRAM=1` leaves both extensions off
   for an A/B, which takes two launches.
 - **Large optional images are short-lived and low priority.** [Photo mode](architecture.md#photo-mode) is the
   largest optional consumer: the exposure's image layers are about 790 MB of RGBA32F for a 4096 × 4096 sensor
   window with the scene on, and the sensor target is 256 MB. A finished exposure drops its layers at once, and
   closing the Photo mode window with nothing running frees the sensor target, the camera's display image, the
   scene render's target and the eye-hold image; the last frame waits in host memory and is put back on the next
-  open. These images carry priority 0.25 (`kPhotoVramPriority`) against the default 0.5, so they are the first
+  open. These images carry priority 0.25 (`kPhotoVramPriority`), the lowest, so they are the first
   to leave video memory. A feature that allocates hundreds of megabytes follows the same three rules: allocate
   on use, free when idle, and mark the allocation low priority.
 

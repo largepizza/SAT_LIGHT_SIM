@@ -8,6 +8,10 @@ lists its sections and topics with line numbers. New notes go next to the sectio
 
 ## Subsystem: Photometry / Shader Constants
 
+**Sizes in pixels are in MONITOR pixels** and multiplied by `pxScale()` (`photometry.point_screen_scale`, 0 = automatic: 1 on a
+desktop, 2.3 on an S22; `web/MOBILE.md` "The picture"): point sigmas, bloom and glare extents, orbit lines, water streaks,
+planet discs. `pointStyle.px.x` in the shaders.
+
 Photometry values are **runtime members** on `SatelliteSim`, synced each frame to `SatFlarePC` —
 except `brightnessScale`/`mirrorBoost`, which the reflectance model in `sat_orbit.comp` reads from
 `GpuSatTypeHeader` at the front of `satTypeBuf`. They are persisted in `settings.json` and adjustable in the settings window.
@@ -215,14 +219,26 @@ an aliased centre) and a blue anamorphic streak the sun doesn't have; both are g
   (`glareGridBuf`, a tile ~1/68 of the view's height, 3 uints a tile: the weights and the weighted position inside the
   tile, fixed point), each weighted q = (flare / the threshold's)^2 x its visibility (glare.vert's own projection and
   occlusion tests). `glare.vert` and `glare_mesh_scene.vert` then give each source w = q / (q + the others' q within
-  0.8 x its glare radius, smoothstep-windowed on each tile's centroid) and keep w^2 of its spikes (`glareSpikeWeight`,
+  0.8 x its glare radius, smoothstep-windowed on each tile's centroid) and keep w^2 of its spikes (`glareClusterKeep().x`,
   include/glare.glsl), with shorter rays and a slightly stronger halo as w falls: a lone source is unchanged (exact:
   measured <= 2 levels), the brightest of a group keeps most of its star, N equal neighbours each 1/N^2 (a soft glow).
-  Core and halo untouched. "Glare cluster merge" (Photometry, `photometry.glare_cluster_merge`, 1; 0 = as before;
+  Core untouched (the halo: "The crowd" below). "Glare cluster merge" (Photometry, `photometry.glare_cluster_merge`, 0.72; 0 = as before;
   slot 38, the photometry arrays are [39]). Bindings: descLayout's 5-7 (cloud targets, depth) are also VERTEX | COMPUTE;
   glareMeshDescLayout = 0 the glint list, 1 the grid (VERTEX | COMPUTE); glarePipeLayout / glareClusterPipeLayout =
   {descLayout, glareMeshDescLayout}. The viewer's glare (`glare_mesh.vert`, SatMeshRenderer) has no grid (gridW 0); the
   body is shared in include/glare_mesh_vert.glsl. Cost within noise (Reflect ring from 20 km: 9.7 vs 9.6 ms GPU).
+- **The crowd (2026-12-31, 50,000 mirrors).** Under a lit Reflect site hundreds of mirrors of mag -5 and brighter stand
+  within one another's halos and 6-px points, and the sum was one white sheet. `glareClusterKeep().y` narrows both by
+  (1 + (n / 6)^2)^(-1/4): n = the grid weight of the others in the window, counted in capped sources (2^12, s >= 3).
+  Counted absolutely, not against the source's own weight as the spikes are: a dim light beside one bright one keeps its
+  halo, a train (faint) has n < 1. The halo's sigma takes it in `glareProfile`; the point's in `sat_point.vert`, which
+  reads the grid through set 1 and the push-constant fields only the stars use (`GLARE_OWN_PC`), ramped in over s 0..1.5
+  and never under 1.2 px; city lights and phones (PHONE_LIST) are left out. The peak stays, so a source stays a white
+  point. Setting "Glare crowd shrink" (`photometry.glare_crowd_shrink`, 1; 0 = as before; slot 56, arrays [57]);
+  `GlarePC::clusterPk` holds it and the merge as two half-floats. `createDrawPipeline` runs after the flares' (it needs
+  `glareMeshDescLayout`). Measured (1600x900, the user's settings, Topaz 2040-10-02T02:06Z): white pixels 14.0 -> 1.7 %
+  of the frame with 50,000 mirrors (halos alone: 7.3 %), 0.70 -> 0.24 % with 5,000; a lone flare, the remote sky and the
+  Twilight Starship bookmark unchanged (within the repeat's noise); GPU 19.6 / 19.5 ms; no flicker at 1x.
 - **The glare is summed in float, then added once (2026-11-15, issue_20261115_131830 "Flare glare banding").**
   `glare.frag` and `glare_mesh.frag` draw into `glareAccumImg` (full swap extent, RGBA16F, `glareAccumRenderPass`:
   CLEAR -> SHADER_READ_ONLY, with external dependencies both ways), recorded in recordCompute right after the glare

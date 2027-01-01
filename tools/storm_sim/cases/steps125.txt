@@ -1,0 +1,50 @@
+# Ordinary storm in steps: a field of low cumulus under a weak lid at 3 km; heated pulses, wandering over 8 km, break through it. CAPE 1250.
+out E:/storm_data/steps125
+n 384 320 144
+dx 125
+coarsen 2
+fine 1
+tropopause 12500
+mixed_layer 600
+rh_top 0.35
+rh_exp 0.9
+rh_max 0.85
+cap 0.1
+cap_z 2200
+wind 0 0 0
+wind 1000 1.5 0
+wind 6000 5.5 0.5
+wind 12000 12 2
+wind 20000 12 2
+move 3.2 0
+smag 0.04
+smag_heat 1.0
+heat_noise 0.7
+noise 0.2
+edge 5000
+t_end 10800
+out_dt 60
+
+qv0 12.8
+theta_trop 346
+out_from 2400
+stable 3000 1.0 400
+stable 5800 1.0 400
+rh 0 0.95
+rh 1300 0.93
+rh 2800 0.90
+rh 4000 0.68
+rh 5500 0.55
+rh 8000 0.5
+rh 12000 0.4
+rh 13000 0.1
+rh 30000 0.1
+heat 17500 20500 7000 7000 220 560 0 5700 600     # x y rx ry(m) sensible latent(W/m2) from until ramp(s): the shared base
+heat 17000 20000 4000 4000 200 420 2100 3600 400      # then one pulse a row
+heat 19000 22000 4000 4000 200 420 2700 4200 400
+heat 15500 18500 4000 4000 200 420 3300 4800 400
+heat 18500 18500 4000 4000 200 420 3900 5400 400
+heat 15000 21500 4000 4000 200 420 4500 6000 400
+heat_blotch 1800
+# The end: the cold outflow would lift this humid air into new cumulus out to the rim, for hours; from minute 92 it runs into drier air.
+feed_end 5500 700 3000 0.5     # from(s) time scale(s) below(m) fraction of the sounding's vapour

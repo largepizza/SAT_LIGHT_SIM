@@ -9,6 +9,7 @@
 // slices and the green rim / flash come out of the same tracer), updateStars() places and twinkles the stars with it.
 #include "SatelliteSim.h"
 #include "../FrameProfile.h"
+#include "../PhoneWork.h"
 #include "Log.h"
 #include <cstdio>
 #include <algorithm>
@@ -140,8 +141,12 @@ void SatelliteSim::updateRefraction()
     const bool sunLow = std::abs(eSun - eLimb) < 0.08;
     const double dh = std::abs(h0 - refrTable.h0);
     const bool moved = dh > 0.02 * std::max(h0, 0.0) + 0.3;
-    const double interval = sunLow ? 0.1 : 1.0;
-    const int threads = std::max(1, (int)std::thread::hardware_concurrency() / 2);
+    // A phone: on two threads, and eleven times as long without. Four a second at most were still both threads' whole time while the eye rose, or
+    // with the Sun near the horizon: 0.5 to 1.9 s of work a second on a PC, on a phone's cores that the frame, the browser and the tiles need too.
+    const bool onPhone = phone::active(), paced = phoneShort_.moving;
+    const double interval = sunLow && !onPhone ? 0.1 : onPhone && paced ? std::clamp(0.012 * (double)refrBuildMs, 2.0, 4.0) : onPhone && sunLow ? 0.25 : 1.0;
+    const double soonest = onPhone ? (paced ? std::clamp(0.012 * (double)refrBuildMs, 0.25, 4.0) : 0.25) : 0.0;
+    const int threads = onPhone ? 2 : std::max(1, (int)std::thread::hardware_concurrency() / 2);
     if (!refrTable.valid)
     {
         // The first table on this frame (a start, a load): no frame without one.
@@ -154,12 +159,13 @@ void SatelliteSim::updateRefraction()
         refrLastStart = now;
         took = true;
     }
-    else if (!refrJob.valid() && (since > interval || moved))
+    else if (!refrJob.valid() && (since > interval || (moved && since > soonest)))
     {
         refrJobProfile = refrProfileAt(simT);
         refrLastStart = now;
         const refr::Profile pr = refrJobProfile;
         refrJob = std::async(std::launch::async, [pr, h0, threads, this] {
+            phone::Working work(phone::Work::Refraction, threads);
             const auto t0 = std::chrono::steady_clock::now();
             refr::Table t;
             refr::build(pr, h0, t, threads);

@@ -15,6 +15,9 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
+#ifdef __EMSCRIPTEN__
+extern "C" void vkwStep(const char *what);   // web/vkwgpu/resources.cpp: the page's notes, which outlive a dead tab
+#endif
 
 namespace
 {
@@ -99,6 +102,9 @@ namespace Log
 
     void line(const std::string &msg)
     {
+#ifdef __EMSCRIPTEN__
+        vkwStep(msg.c_str());
+#endif
         if (g_path.empty())
             return;
         // Milliseconds, UTC: tools/harness/blackbox.py samples the GPU/CPU every 100 ms in UTC, and a

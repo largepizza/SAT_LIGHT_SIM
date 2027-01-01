@@ -102,3 +102,7 @@ tools/neural/.venv/
 tools/neural/data/
 tools/neural/runs/
 tools/neural/__pycache__/
+
+# The recorded storms (tools/storm_bake, ~150 MB, generated)
+/assets/storms/*.slib
+/assets/storms/*.part

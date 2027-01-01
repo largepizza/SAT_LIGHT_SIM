@@ -11,6 +11,9 @@
 //     sum, never a disc with an edge.
 // The 2026-09-24 first cut also had a blue anamorphic streak; the sun's flare has none, so it went.
 
+#ifdef GLARE_OWN_PC // (sat_point.vert: its push constants are the points', it fills the few of these it needs)
+struct GlareParams { float sizePx, tilePx, threshold; uint gridW, gridH, clusterPk; } gpc;
+#else
 layout(push_constant) uniform GlarePC {
     mat4  skyView;
     float fovYRad;
@@ -28,8 +31,9 @@ layout(push_constant) uniform GlarePC {
     // (glare_cluster.comp), and how strongly a crowded source gives up its spikes (0 = off).
     float tilePx;       // the grid's tile, in pixels of the main view
     uint  gridW, gridH; // tiles across / down (0 = no grid: every source keeps its spikes)
-    float cluster;      // "Glare cluster merge" (0..1)
+    uint  clusterPk;    // two half-floats: x "Glare cluster merge", y "Glare crowd shrink" (both 0..1)
 } gpc;
+#endif
 
 float glareHash(float n) { return fract(sin(n * 12.9898 + 4.1414) * 43758.5453); }
 
@@ -40,12 +44,14 @@ float glareHash(float n) { return fract(sin(n * 12.9898 + 4.1414) * 43758.5453);
 // exactly 1.0, leaving every distant/ground source untouched. Cost: two ALU ops off a range the
 // record already carries (a sprite's rangeM, a glint's glintPos.w), no extra pass or buffer.
 // A range of 0 means "unknown" (a record without one) and gets no scaling.
+#ifndef GLARE_OWN_PC
 float glareNearScale(float rangeM)
 {
     if (rangeM <= 0.0 || gpc.nearRangeM <= 0.0 || gpc.nearGain <= 1.0) return 1.0;
     float t = clamp(1.0 - rangeM / gpc.nearRangeM, 0.0, 1.0);
     return mix(1.0, gpc.nearGain, t * t * (3.0 - 2.0 * t));
 }
+#endif
 
 // Unified high-dynamic-range glare response (2026-11-30): exact 0.5 * log2(flare) up to b = 6.0 (mag ~-6.7,
 // leaving ground-view satellites and distant flares untouched), then a smooth asymptotic shoulder up to 12.0
@@ -57,14 +63,16 @@ float glareLogB(float flare)
     return 6.0 + 6.0 * (1.0 - exp(-(raw - 6.0) / 6.0));
 }
 
-// d: pixels from the source; radius: the sprite's radius in pixels; spikeW: the share of its spikes it keeps
-// (glareSpikeWeight: < 1 in a cluster); srcRadiusPx: the bright region's screen radius (0 for point sources).
+#ifndef GLARE_OWN_PC
+// d: pixels from the source; radius: the sprite's radius in pixels; keep.x: the share of its spikes it keeps
+// (< 1 in a cluster), keep.y: its halo's width in a crowd (both glareClusterKeep); srcRadiusPx: the bright region's screen radius (0 for point sources).
 // Returns the corona's weight (x) and the core's (y), both already windowed.
 // For extended bright faces (srcRadiusPx > 3 px), the artificial pinpoint core fades out (the mesh's own blazing
 // surface IS the core), the halo widens to wrap the bright face, and spikes soften at the center so the flare
 // reads as an optical lens extension of the sunlit face rather than a detached spotlight.
-vec2 glareProfile(vec2 d, float radius, float spikeW, float srcRadiusPx)
+vec2 glareProfile(vec2 d, float radius, vec2 keep, float srcRadiusPx)
 {
+    float spikeW = keep.x;
     float r = length(d);
     float x = r / max(radius, 1.0);
     if (x >= 1.0) return vec2(0.0);
@@ -75,7 +83,7 @@ vec2 glareProfile(vec2 d, float radius, float spikeW, float srcRadiusPx)
     float coreSig = mix(1.5, max(2.0, 0.30 * srcRadiusPx), ext);
     float core = exp(-r * r / (2.0 * coreSig * coreSig)) * (1.0 - 0.85 * ext);
 
-    float haloBase = 0.05 * radius + 1.5;
+    float haloBase = (0.05 * radius + 1.5) * keep.y;
     float haloSig  = mix(haloBase, max(haloBase, 0.50 * srcRadiusPx), ext);
     float rHalo    = max(r - 0.25 * srcRadiusPx * ext, 0.0);
     float halo     = exp(-rHalo / haloSig);
@@ -87,7 +95,14 @@ vec2 glareProfile(vec2 d, float radius, float spikeW, float srcRadiusPx)
     float spikeWidth = mix(0.75, 0.75 + 0.055 * min(srcRadiusPx, 120.0), ext);
     float inv2W2 = 0.5 / (spikeWidth * spikeWidth);
     float spikes = 0.0;
+#ifdef GLARE_GRID_EIGHT   // (glare_phone.vert: 0 = none that shows)
+    int far = 1;             // from where the next spikes' lines pass 4 px away (they lie within 0.175 of a cell of its middle), only the cell's own
+    if (r * sin(min(0.325 * TWO_PI / n, 1.5)) > 4.0) far = 0;
+    if (spikeW > 0.0)
+    for (int j = -far; j <= far; ++j) {
+#else
     for (int j = -1; j <= 1; ++j) {
+#endif
         float k = k0 + float(j);
         float kk = mod(k, n);                                     // wraps across the -pi seam
         float centre = k + 0.5 + 0.35 * (glareHash(kk * 7.13 + 1.0) - 0.5);
@@ -103,10 +118,11 @@ vec2 glareProfile(vec2 d, float radius, float spikeW, float srcRadiusPx)
     return vec2(((0.25 + 0.15 * (1.0 - spikeW)) * halo + 0.6 * spikeW * spikes * innerSoft) * win, core * win);
 }
 
-vec2 glareProfile(vec2 d, float radius, float spikeW)
+vec2 glareProfile(vec2 d, float radius, vec2 keep)
 {
-    return glareProfile(d, radius, spikeW, 0.0);
+    return glareProfile(d, radius, keep, 0.0);
 }
+#endif
 
 // ── Glare clusters (2026-10-20, issue 20261019_222938 "Glares") ──────────────────────────────────────────
 // One glare per source drew a cluster of bright lights (a launch pad's floods, a Starlink train, the Reflect
@@ -116,7 +132,15 @@ vec2 glareProfile(vec2 d, float radius, float spikeW)
 // w = u_self / (u_self + the others' u within ~its own glare radius) of its spikes, squared: a lone source
 // keeps them all (w = 1, exactly as before), the brightest of a group most of them, N equal neighbours each
 // 1/N^2 (a soft glow). Continuous in the sources' brightness and position (the tile's own centroid, and the
-// window's edge a smoothstep), so a moving train does not flicker. The core and halo are never touched.
+// window's edge a smoothstep), so a moving train does not flicker. The core is never touched.
+//
+// The crowd (2026-12-31, 50,000 mirrors): under a Reflect site hundreds of very bright mirrors stand within one
+// another's halos, and the halos added up to a white sheet with no mirror visible in it. So a halo also narrows
+// with n, the light of the others around it counted in the brightest sources the grid knows (weight 2^12, ~mag -5
+// and up): width x (1 + (n / kCrowdN)^2)^(-1/4 x shrink). Past the crowd the width falls as 1 / sqrt(n) and a
+// halo's light as 1 / n, so a hundred mirrors add no more haze than a few tens. A lone light, a pair, a train
+// (faint: n < 1) keep theirs. The strength at the centre stays, so each source reads as a small bright point.
+// Its point (sat_point.vert) narrows by the same factor: a saturated one is 6 px of sigma, and those overlap too.
 #ifdef GLARE_GRID_SET
 #ifndef GLARE_GRID_ACCESS
 #define GLARE_GRID_ACCESS readonly
@@ -129,12 +153,15 @@ const float kGlareQ = 16.0;
 float glareClusterU(float s) { return exp2(4.0 * clamp(s, 0.0, 3.0)); }
 uint glareClusterQ(float s, float vis) { return uint(glareClusterU(s) * clamp(vis, 0.0, 1.0) * kGlareQ + 0.5); }
 
+const float kCrowdN = 6.0;
+
 // px: the source's pixel; q: its own grid weight (glareClusterQ, as glare_cluster.comp wrote it); radius: its
-// glare's radius in pixels. 1 = keep every spike.
-float glareSpikeWeight(vec2 px, uint q, float radius)
+// glare's radius in pixels. x: the share of its spikes it keeps, y: its halo's width (1, 1 = alone).
+vec2 glareClusterKeep(vec2 px, uint q, float radius)
 {
-    if (gpc.cluster <= 0.0 || gpc.gridW == 0u || gpc.gridH == 0u || q == 0u)
-        return 1.0;
+    vec2 amount = clamp(unpackHalf2x16(gpc.clusterPk), 0.0, 1.0);
+    if (amount.x + amount.y <= 0.0 || gpc.gridW == 0u || gpc.gridH == 0u || q == 0u)
+        return vec2(1.0);
     float T = max(gpc.tilePx, 1.0);
     float R = clamp(0.8 * radius, 1.5 * T, 12.0 * T);
     ivec2 g  = ivec2(gpc.gridW, gpc.gridH);
@@ -142,19 +169,37 @@ float glareSpikeWeight(vec2 px, uint q, float radius)
     ivec2 b  = clamp(ivec2(floor((px + R) / T)), ivec2(0), g - 1);
     ivec2 own = ivec2(floor(px / T));
     float sum = 0.0, kOwn = 1.0;
+#ifdef GLARE_GRID_EIGHT   // (a phone's: the same sum, but eight tiles asked for at a time. One by one, up to 625 reads each waited for the last)
+    uint end = uint(g.x * g.y) * 3u - 3u;
+    for (int y = a.y; y <= b.y; ++y)
+      for (int x0 = a.x; x0 <= b.x; x0 += 8) {
+        uint  i0 = uint(y * g.x + x0) * 3u;
+        uvec4 qa = uvec4(glareGrid[i0], glareGrid[min(i0 + 3u, end)], glareGrid[min(i0 + 6u, end)], glareGrid[min(i0 + 9u, end)]);
+        uvec4 qb = uvec4(glareGrid[min(i0 + 12u, end)], glareGrid[min(i0 + 15u, end)], glareGrid[min(i0 + 18u, end)], glareGrid[min(i0 + 21u, end)]);
+        if ((qa.x | qa.y | qa.z | qa.w | qb.x | qb.y | qb.z | qb.w) == 0u) continue;
+        for (int x = x0; x <= min(x0 + 7, b.x); ++x) {
+            uint i  = uint(y * g.x + x) * 3u;
+            uint qs = x - x0 < 4 ? qa[x - x0] : qb[x - x0 - 4];
+            if (qs == 0u) continue;
+#else
     for (int y = a.y; y <= b.y; ++y)
         for (int x = a.x; x <= b.x; ++x) {
             uint i  = uint(y * g.x + x) * 3u;
             uint qs = glareGrid[i];
             if (qs == 0u) continue;
+#endif
             vec2 c  = (vec2(x, y) + vec2(float(glareGrid[i + 1u]), float(glareGrid[i + 2u])) / (64.0 * float(qs))) * T;
             float k = 1.0 - smoothstep(0.5 * R, R, length(c - px));
             sum += float(qs) * k;
             if (x == own.x && y == own.y) kOwn = k;
         }
+#ifdef GLARE_GRID_EIGHT
+      }
+#endif
     float qf = float(q);
     float others = max(sum - qf * kOwn, 0.0);
     float w = qf / (qf + others);
-    return mix(1.0, w * w, clamp(gpc.cluster, 0.0, 1.0));
+    float n = others / (4096.0 * kGlareQ * kCrowdN);
+    return vec2(mix(1.0, w * w, amount.x), pow(1.0 + n * n, -0.25 * amount.y));
 }
 #endif

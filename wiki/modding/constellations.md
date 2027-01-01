@@ -246,7 +246,8 @@ entry carries a whole filed table of shells, and a `List` entry a set of named s
 | `cluster_incl_jitter_deg` | number ≥ 0 | 0 | Shells: each cluster's inclination is offset by up to ±this |
 | `raan_spread_deg` | 0 to 90 | 0 | Shells, sun-synchronous groups only: each plane's node is offset from its terminator node by up to ±this |
 | `raan_spread` | `even` or `random` | `even` | How the offsets of `raan_spread_deg` are chosen |
-| `ltan_h` | number | `18` | Disk with `align_terminator`: local time of the ascending node in hours (`18` = dusk node, `6` = dawn node) |
+| `ltan_h` | number | `18` | Disk with `align_terminator`, and Shells with sun-synchronous groups (each shell's first plane): local time of the ascending node in hours (`18` = dusk node, `6` = dawn node) |
+| `desktop_only` | boolean | `false` | Left out of the roster the browser and phone builds pack. The desktop app ignores it |
 | `orbit_lines` | boolean | `false` | Draw rings along this constellation's orbital planes (the ORB pill in the Constellations tab) |
 | `orbit_color` | `[r, g, b]`, 0 to 1 | auto | Optional colour for this constellation's orbit rings |
 | `type_mitigated` | string | none | A `satellite_types` name used instead of `type` when **Brightness mitigation (speculative)** is enabled |
@@ -311,7 +312,8 @@ by a fraction 1/`shells` of the gap between planes, so the planes of neighbourin
 **Sun-synchronous groups** ignore the inclination fields: each shell takes the sun-synchronous inclination for
 its own altitude, and its node precesses once a year with the Sun, as a terminator-aligned Disk does. The planes
 start at the mean Sun's **dusk node**, the node at 18:00 local time (LTAN 18:00, mean Sun right ascension + 90° at
-simulation start), and are spread evenly in right ascension from there. Two planes per shell therefore give the 18:00
+simulation start), and are spread evenly in right ascension from there. `ltan_h` moves that first node: with `6`, a
+single plane per shell is a ring whose satellites climb northward at dawn, as Starcloud's do. Two planes per shell therefore give the 18:00
 and 06:00 planes: two near-polar rings along the terminator that cross at the equator, an "X-ring" seen from the Sun.
 
 **Node spread.** `raan_spread_deg` shifts each sun-synchronous plane's node by up to ± that many degrees from its
@@ -341,7 +343,7 @@ whose groups hold no satellites is skipped, with a line in `satlight_log.txt`.
 !!! tip "Keep one filed table in one entry"
     Each entry is one Show and one Highlight switch, and one row in the Constellations tab. The switches cover the
     first 256 entries; a filing with dozens of shells reads better as one `Shells` entry than as one entry per
-    shell. The shipped roster has 30 entries.
+    shell. The shipped roster has 34 entries.
 
 ### Named satellites (List) {#named-satellites-list}
 
@@ -459,7 +461,7 @@ band's angle off the terminator.
 
 A constellation entry with `"type_mitigated"` switches its satellites to that `satellite_types` entry when **Settings
 → Constellations → Orbital data centers → Brightness mitigation (speculative)** (`photometry.brightness_mitigation`
-in `settings.json`, off by default) is enabled. The orbits do not change; only the type flown does. Both shipped
+in `settings.json`, on by default) is enabled. The orbits do not change; only the type flown does. Both shipped
 Starmind entries name mitigated variants, one per orbit family because the attitude differs:
 
 - **Surfaces.** A black bus whose nadir face is dielectric mirror film (the `dielectric_mirror_v3` preset) and a
@@ -519,9 +521,30 @@ A terminator-aligned `Disk` placing 5000 mirrors in three rings 10 km apart arou
 }
 ```
 
-The shipped Reflect Orbital constellation instead uses a `Shells` sun-synchronous X-ring: five shells evenly spaced
-from 600 to 625 km, two planes per shell (18:00 dusk and 06:00 dawn nodes), 500 mirrors per plane, `raan_spread_deg`
-`18.0` and `cluster_alt_jitter_km` `0.05` (5000 mirrors total).
+The shipped Reflect Orbital constellation instead uses four `Shells` entries of sun-synchronous X-rings. The first has
+five shells evenly spaced from 600 to 625 km, two planes per shell (18:00 dusk and 06:00 dawn nodes), 500 mirrors per
+plane, `raan_spread_deg` `18.0` and `cluster_alt_jitter_km` `0.05` (5000 mirrors). The other three are bands of 15 000
+mirrors each; see [Orbits](../simulation/orbits.md#the-reflect-orbital-roster).
+
+### Single rings at chosen heights
+
+Rings of one plane each at the dawn node, as the shipped Starcloud entry flies them. Each ring is its own group:
+
+```json
+{
+  "name": "Dawn rings",
+  "type": "Starcloud-3",
+  "distribution": "Shells",
+  "ltan_h": 6,
+  "cluster_phase_jitter": 0.02,
+  "groups": [
+    { "alt_min_km": 620.0, "sun_synchronous": true, "shells": 1, "planes_per_shell": 1, "per_plane": 17600 },
+    { "alt_min_km": 660.0, "sun_synchronous": true, "shells": 1, "planes_per_shell": 1, "per_plane": 17600 }
+  ]
+}
+```
+
+`cluster_phase_jitter` works without clusters too: here each satellite stands up to 2% of the 2.5 km gap off its place.
 
 ### A filed shell table in formation
 
@@ -603,18 +626,33 @@ model type with parts and materials, start from a shipped model; see [Satellite 
 
 ### Alternate roster sets
 
-A **roster set** is a self-contained roster file in `data/constellation_sets/<id>.json` using the same schema as
-`constellations.json` plus three metadata keys: `label` (shown in the UI), `note` and `order`. Switch sets in
+A **roster set** is a roster file in `data/constellation_sets/<id>.json` using the same schema as `constellations.json`
+plus a few keys of its own:
+
+| Key | Meaning |
+|---|---|
+| `label` | The name shown in the UI (default: the file's name) |
+| `note` | A description |
+| `order` | The place in the list |
+| `base` | `"main"`: the set flies on top of the main roster. Without it the set stands alone |
+| `replaces` | With `base`: names of main-roster entries the set leaves out |
+
+A variant of the real sky therefore lists only what differs. The shipped `reflect_5k.json` names the three later
+Reflect Orbital bands in `replaces` and has an empty `constellations` list. An entry whose name already exists in the main
+roster is skipped, so give a replacement a name of its own.
+
+ Switch sets in
 **Settings → Constellations → Roster** or with the harness command `roster set <id>|main`. Only the active set is
 flown; inactive sets cost nothing per frame.
 
-Three sets ship:
+Four sets ship:
 
 | Id | Label | Contents |
 |---|---|---|
 | `demo` | Demonstrators | 5040 satellites across seven single-effect demonstrator models and two sun-synchronous bands (see [Demonstrators](../simulation/demonstrators.md)) |
 | `mirror_disk` | Mirror disk 2M | 2 000 000 flat mirrors on a dawn-dusk sun-synchronous disk, 500 to 2000 km |
 | `bench_10m` | Benchmark 10M | 10 000 000 geometry-model satellites in four Walker shells (scale benchmark) |
+| `reflect_5k` | 5k mirrors | The main roster with the first 5000 Reflect Orbital mirrors only |
 
 Switching back to `main` restores the shipped roster bit-identically so [The Sun's Fury](../simulation/kessler.md)
 keeps its shipped precompute; in any other set the Kessler world is computed live and never cached.
@@ -630,14 +668,15 @@ cannot be parsed is ignored; `satlight_log.txt` records how many entries were ap
 
 ## The shipped roster
 
-`data/constellations.json` carries 30 types (including two brightness-mitigated Starmind variants), all geometry
-models, flown by 30 entries: about 1.39 million satellites, every entry enabled. The largest are SpaceX's Starmind
+`data/constellations.json` carries 31 types (including two brightness-mitigated Starmind variants), all geometry
+models, flown by 34 entries: about 1.52 million satellites, every entry enabled. The largest are SpaceX's Starmind
 orbital data centres: two `Shells` entries scaled from SpaceX's filing with the FCC to the 1 000 000 cap, 996 780
 satellites in rings of ten on a 1.5 km relative orbit (the sun-synchronous X-ring 500 280, the 30° shells
 496 500); see
 [Orbits](../simulation/orbits.md#the-starmind-roster) for how the table was derived. The roster also holds the
 broadband constellations (Starlink, OneWeb, Amazon Leo, Guowang, Qianfan), nine stations and a depot group,
-Reflect Orbital (5000 mirrors in a sun-synchronous X-ring), a 300 000-object debris field, Hubble, the two 2020
+Starcloud's orbital data centres (88 000 in five dawn-dusk rings), Reflect Orbital (50 000 mirrors in three
+sun-synchronous bands), a 300 000-object debris field, Hubble, the two 2020
 Starlink benchmark shells and the 398-satellite GEO belt.
 
 ## Limits
@@ -646,6 +685,7 @@ Starlink benchmark shells and the 398-satellite GEO belt.
 |---|---|---|
 | Satellites in all shells | 10 000 000 | Beyond this the roster is cut. GPU memory is about 100 bytes per satellite actually loaded |
 | Entries in the Constellations tab | 256 | Every entry loads and renders; only the first 256 have a row and their own Show and Highlight switches |
+| Reflect beams | 8192 above the horizon | Beams of mirror types at ground sites; 2048 in the browser |
 | Attitude groups | 4 per type | Parents before children in model files |
 | Lobes per model type | 48, or 256 for types flown by at most 10 000 satellites | |
 

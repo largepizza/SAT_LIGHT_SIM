@@ -32,12 +32,13 @@ the satellites themselves.
 | Page | What it covers |
 |---|---|
 | [Getting started](getting-started.md) | Download, install, build from source, the first launch, where files are kept |
+| [In a browser and on a phone](browser.md) | The version that needs no installation: what it needs and what differs, the phone's modes, screen, touch and gyroscope |
 | [Controls](controls.md) | Keyboard, mouse and gamepad, rebinding, movement speed, follow mode, typing values |
 | [Features tour](features.md) | Selecting satellites, rockets, stars, planets and the Moon, the satellite window, magnitude traces, time, launches, the Sun's Fury, satellite light statistics, bookmarks, pictures, videos, cinematics, issue reports, the settings tabs |
-| [Photo mode](photo-mode.md) | The camera and telescope simulator: instruments, the camera bar (shutter, stop, ISO, light meter), Live View, exposures and stacking, tracking, pointing and the Target lookup, saving PNG, JPG and FITS |
+| [Photo mode](photo-mode.md) | The camera and telescope simulator: instruments, the camera bar (shutter, stop, ISO, light meter), Live View, exposures and stacking, tracking, pointing and the Target lookup, video export, saving PNG, JPG and FITS |
 | [Missions](missions.md) | The Missions window: upcoming launches, what is flying, the Kessler tracker, lit reflector sites and the Mitigation Lab, each flight and site with one Watch button |
 | [Sky events](sky-events.md) | The Sky events window: eclipses, conjunctions, occultations, the Great Comet, the Sun's Fury, Betelgeuse, meteor showers and space weather |
-| [Weather](weather.md) | The Weather window: radar, storm events (tornadoes, hurricanes, haboobs, wildfires), tropical cyclones, one Watch per event |
+| [Weather](weather.md) | The Weather window: radar, storm events (tornadoes, hurricanes, wildfires), tropical cyclones, one Watch per event |
 | [Graphics settings](graphics-settings.md) | Presets, render scale, temporal anti-aliasing, frame limiter, UI themes, the sliders that cost the most |
 
 ## The screen at a glance
@@ -68,7 +69,7 @@ the satellites themselves.
 - **Tab** switches between FPS look mode (cursor hidden) and menu cursor mode; **U** hides and shows the whole
   interface.
 - Every action uses one consistent name across the interface: **Go to** flies out and rides along (where **Track**
-  toggles *Aim: locked / free*), **Track** keeps the camera aimed from where you stand, and **Watch** jumps to an
+  switches what the camera is aimed at), **Track** keeps the camera aimed from where you stand, and **Watch** jumps to an
   event. Loading a recorded view (a bookmark's **Go** or an issue shot's **Go**) ends the star reference-frame
   lock.
 

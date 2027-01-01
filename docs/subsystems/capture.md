@@ -145,6 +145,15 @@ HQ cinematic export is NOT changed: it still marches the sparse grid at `photoSt
 running mean already, but by the same rate code a pose's rays are the sparse grid's, not measured here; full rate
 there multiplies export time, a decision for the user).
 
+**A photo is marched in rounds (2026-12-29).** Its 7.7M rays do not fit the staged march's buffer, so the rows go in bands
+(`recordCv2StagedMarch`). Until every ray owned its first samples (clouds.md, "The staged march") the last 16-60 rows of a band ran
+out of sample or light entries and were drawn darker: straight horizontal strips across the picture, up to 9 levels, at every band's
+end (the user's photos of 2026-12-28; steps at rows 256 / 512 / 768). The rounds are planned by the fullest one of EACH kind of entry
+(chunks, light, probe; `cv2RayUneven`), as lit cloud bases take far more light than sample entries. `state` ->
+`clouds_v2.march_stages.short_frames` counts the first 3-4 frames of a photo that still run short (of 48; nothing visible).
+Detector: median over the columns of the brightness step at each row; before 1.0-3.0 levels at the bands of issue_20261228_181758's
+view, after nothing over the picture's own 0.5; the same at a dense base (shot 4) and with `march_mb` 176.
+
 ## Cinematics (review 17, 2026-10-01)
 
 `Cinematic.h/.cpp` (data: shots of `CineKey`s, `cineEval` — the Catmull-Rom path the harness used — JSON
@@ -169,7 +178,12 @@ target stays up for the whole export (`photoScaleActive`, saved/restored like `r
 "HQ photo settle frames" before its copy. The window's sliders hit-test their own laid-out track (the settings
 slider helper is tied to the settings window's position). A FOLLOW shot (`CineShot::followSat`) rides with a satellite: its keys
 interpolate `ox/oy/oz` (the camera's offset in the satellite's along/cross/radial frame) with follow mode's aim lock
-(`harnessApplyCam` would end follow mode, so cineApplyAt sets the sim time and `followOffset` itself). A cut resets
+(`harnessApplyCam` would end follow mode, so cineApplyAt sets the sim time and `followOffset` itself). **A follow key
+is the whole orientation** (2026-12-21): look `vx/vy/vz` (JSON `view_sat`) and up `ux/uy/uz` (`up_sat`) in the satellite's
+frame, both on the same Catmull-Rom spline as the offset, applied by `camSetRig` and held through `updateFollow`; auto-level
+is off while they play (`cineUpHeld_`). Until then the look was smoothstepped between each two keys, so the turn stopped at
+every key (a 61-key pull-out pulsed at 3.6 Hz against 3.75 keys a second), and it went through an azimuth and an elevation,
+which spin near straight down. A file without `up_sat` plays level, framed as before. A cut resets
 `skyTaaHistValid` and `cv2HistoryValid`, and a preview export pre-rolls 16 frames at each shot's first pose. "Store
 look" also stores the cloud map's DRIFT (`cloudDriftPhaseOffset`/`cloudDriftRate`, session state like a snapshot's
 view): without it a reloaded storm shot framed clear sky. The application tour: `tools/harness/scripts/tour.satcmd`. **Motion blur** ("Motion blur (subframes)", harness `blur=N`): each
@@ -366,7 +380,7 @@ follow mode is a free camera at the camera's place.
   rain 3.0 — the shipped `rain_amount` since 2026-10-06). **The list (2026-10-06, the user's picks; five re-shot on the 2026-12-10 dates: Great African Eclipse 2041-04-30
   11:52:31 with the comet beside the Sun (id `default_eclipse_solar_2041`; the old id still passes
   `defaultBookmarkNeeds`), Starmind Formation Rings 2041-01-15, The Sun's Fury 2041-05-29 06:30, Twilight Starship
-  Launch 2040-12-08 12:20:34, Starmind Deployment 2040-12-08 02:42:13; the other five keep their 2036-37 dates, whose
+  Launch 2040-12-09 12:12:21, Starmind Deployment 2040-12-08 02:38:48 (both re-shot 2026-12-21, the range-safety schedule); the other five keep their 2036-37 dates, whose
   weather and Sun they were framed on, with Starmind 65-79% built there): Great
   Australian Eclipse (now African), Blood Moon from Anchorage (14:10 UTC, the Moon ~29 deg up in the WSW over the city, 60 m up),
   Solar Storm (the old "Aurora from Orbit"), Beam-lit Snow over Antarctica (the user's "Satbow over Antartica" at

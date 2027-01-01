@@ -158,6 +158,12 @@ pixel, keeping their drawn light constant at any sub-pixel position. The paramet
 exposure, so stars and satellites dim with the sky's exposure (see
 [Atmosphere and sky](atmosphere-and-sky.md#exposure)).
 
+<a id="screen-scale"></a>
+**Screen scale.** Every size given in pixels (the points' sigmas, bloom, glare, planet discs, water streaks, orbit lines) is in
+pixels of a desktop monitor and multiplied by `SatelliteSim::pxScale()`. It is 1 on a desktop and a phone's device pixel ratio / 1.2 on a
+phone, whose pixels are seen under a smaller angle. Peaks stay, so a magnitude keeps its look and its light per solid angle of sight.
+"Point scale (0 = by screen)" (`photometry.point_screen_scale`, default 0 = automatic) sets it by hand.
+
 **Seeing, twinkle and skyglow.** `star_point.vert` modulates each star's brightness (planets off) by the
 refraction table's saturated Rytov scintillation index times three sines at 1.1–3.4 Hz × `refraction.speed`, using
 a fixed per-star phase hashed from its catalogue index. Both star twinkle and the post-pass atmospheric turbulence
@@ -193,6 +199,12 @@ would blend a real distance with the no-cloud sentinel (−60 000 km) into somet
 outline and hide every satellite in front of it.
 
 Kilometres, not metres: in an RGBA16F alpha any distance past 65.5 km would overflow to infinity.
+
+**3D models hide the lights behind them.** The shared half-resolution depth holds no models, so lights on the ground (city
+sprites, fires, lamps) and points mirrored in water ask the model pass itself: `behindMesh()` (`shaders/include/mesh_hide.glsl`)
+reads its per-pixel distance at the window's resolution, without jitter. 0 means no model, a negative value one that covers less
+than half the pixel. A light is hidden when the model stands nearer than 0.95 of the light's range (`kGroundLightNear`). The point, its bloom, its
+glare, the glare clusters and the water points all use this test.
 
 ## City sprites
 
@@ -326,10 +338,24 @@ q = \left(\frac{F}{F_\text{threshold}}\right)^2 \cdot \text{visibility}
 and the q-weighted position inside each tile. It uses `glare.vert`'s own projection, response and occlusion tests.
 When the glare is drawn, each source takes \(w = q / (q + Q_\text{others})\), where \(Q_\text{others}\) is the grid's weight
 within 0.8 of its glare radius less its own (smoothstep-windowed on each tile's centroid), and keeps \(w^2\)
-of its spikes (`glareSpikeWeight()`); as \(w\) falls its rays shorten and its halo strengthens slightly. A lone
+of its spikes (`glareClusterKeep()`); as \(w\) falls its rays shorten and its halo strengthens slightly. A lone
 source is unchanged, the brightest of a group keeps most of its star, and N equal neighbours each keep \(1/N^2\): a
-tight cluster reads as a soft glow with at most a few spikes. The core and halo are never reduced. The 3D view's
+tight cluster reads as a soft glow with at most a few spikes. The core is never reduced. The 3D view's
 glare has no grid and is unaffected. Cost is within run-to-run noise.
+
+**In a crowd the halos narrow.** Under a site lit by hundreds of Reflect mirrors, sources of magnitude −5 and brighter
+stand inside one another's halos, and the halos would add up to one white sheet. `glareClusterKeep()` therefore also
+narrows each source's halo, and the drawn point under it, by
+
+\[
+\left(1 + (n/6)^2\right)^{-1/4},
+\]
+
+with \(n\) the number of other bright sources within the same window, read from the same grid. The peak stays, so each
+source remains a white point. The crowd is counted absolutely, not relative to the source's own light as the spikes are: a
+dim light beside one bright one keeps its halo, and a faint satellite train has \(n < 1\) and does not change. The point
+never gets narrower than 1.2 px. City lights and the phone build are left out. In a view from a lit site in the 50 000
+mirror sky, white pixels fall from 14% of the frame to 1.7%.
 
 !!! note
     Mesh bloom and mesh glints are not occlusion-tested: they come from the mesh's own rendered pixels, which
@@ -350,19 +376,21 @@ of tonemapped sprites has neither. See [Photo mode](../using/photo-mode.md) for 
 | Point peak mag (Photometry) | `photometry.point_ref_mag` | 1.5 |
 | Point contrast (Photometry) | `photometry.point_gamma` | 0.8 |
 | Point limit mag (Photometry) | `photometry.point_limit_mag` | 8.0 |
-| Point size (px) (Photometry) | `photometry.point_sigma_px` | 0.45 |
+| Point size (px) (Photometry) | `photometry.point_sigma_px` | 0.4 |
 | Point max size (px) (Photometry) | `photometry.point_sigma_max_px` | 6.0 |
-| Flare glow gain (Photometry) | `photometry.flare_glow_gain` | 0.005 |
-| Flare streak (Photometry) | `photometry.flare_streak_gain` | 0.35 |
-| Glare gain (Photometry) | `photometry.glare_gain` | 0.11 |
+| Point scale (0 = by screen) (Photometry) | `photometry.point_screen_scale` | 0 (automatic) |
+| Flare glow gain (Photometry) | `photometry.flare_glow_gain` | 0.0071 |
+| Flare streak (Photometry) | `photometry.flare_streak_gain` | 0.37 |
+| Glare gain (Photometry) | `photometry.glare_gain` | 0.18 |
 | Glare size (px) (Photometry) | `photometry.glare_size_px` | 57 |
 | Glare threshold (Photometry) | `photometry.glare_threshold` | 1.9 |
 | Glare falloff (Photometry) | `photometry.glare_falloff` | 3.9 |
-| Glare spikes (Photometry) | `photometry.glare_spikes` | 8 |
+| Glare spikes (Photometry) | `photometry.glare_spikes` | 8.4 |
 | Glare near gain (Photometry) | `photometry.glare_near_gain` | 8.0 |
-| Glare near range (km) (Photometry) | `photometry.glare_near_range_km` | 1.0 |
+| Glare near range (km) (Photometry) | `photometry.glare_near_range_km` | 0.1 |
 | Glare cluster merge (Photometry) | `photometry.glare_cluster_merge` | 0.72 (0 = every light its own star) |
-| Model glare (Photometry) | `photometry.model_glare` | 1.0 (0 = off) |
+| Glare crowd shrink (Photometry) | `photometry.glare_crowd_shrink` | 1.0 (0 = halos keep their full size in a crowd) |
+| Model glare (Photometry) | `photometry.model_glare` | 4.0 (0 = off) |
 | Skyglow (Light Pollution), x calibrated (Photometry) | `photometry.skyglow_gain` | 1.0 |
 | Resolved satellites (Photometry) | `photometry.sat_resolved` | 1 |
 | Satellite adaptation (Photometry) | `photometry.sat_adaptation` | 1 (range 0-2) |
@@ -374,7 +402,8 @@ proximity scaling leaves exactly those untouched beyond the near range. City spr
 
 ## Where in the code
 
-- `shaders/include/point_style.glsl`, `shaders/include/cloud_occlusion.glsl`, `shaders/include/glare.glsl`,
+- `shaders/include/point_style.glsl`, `shaders/include/cloud_occlusion.glsl`, `shaders/include/mesh_hide.glsl`,
+  `shaders/include/glare.glsl`,
   `shaders/include/glint_list.glsl`.
 - `shaders/sat_point.vert/.frag`, `shaders/star_point.vert/.frag`, `shaders/city_sprites.comp`.
 - `shaders/flare_source.vert/.frag`, `shaders/flare_blur.comp`, `shaders/flare_composite.frag`,

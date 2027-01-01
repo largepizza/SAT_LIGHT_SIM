@@ -111,7 +111,7 @@ void SatelliteSim::weatherFillWildfires(GpuDustCloud *out, uint32_t &n, double p
     const float wildfireSmokeLayer = wildfireSmokeDrawn() ? this->wildfireSmokeLayer : 0.0f;
     if (wildfireRate <= 0.0f || !biomeMap.ready())
     {
-        if (n > aerosolFirst) smokeHdrBits = (aerosolFirst << 8u) | ((n - aerosolFirst) << 18u);
+        if (n > aerosolFirst) smokeHdrBits = (aerosolFirst << 8u) | ((n - aerosolFirst) << 19u);
         return;
     }
     const double t = (double)simDayJ2000 * 86400.0 + simSecInDay;
@@ -1633,7 +1633,7 @@ void SatelliteSim::weatherFillWildfires(GpuDustCloud *out, uint32_t &n, double p
     {
         const uint32_t f0 = std::min(first, aerosolFirst);
         const uint32_t cnt = n - f0;
-        if (cnt > 0) smokeHdrBits = (f0 << 8u) | (cnt << 18u);
+        if (cnt > 0) smokeHdrBits = (f0 << 8u) | (cnt << 19u);
     }
 
     // ── The front: points (kFireBuf), the flames close up (emissive Gaussians AFTER the smoke's range: they must not
@@ -2418,7 +2418,7 @@ nlohmann::json SatelliteSim::wildfiresJson(bool world)
     {
         const uint32_t cnt = std::min<uint32_t>(*static_cast<const uint32_t *>(kDustMapped), kMaxDustClouds);
         const GpuDustCloud *dl = reinterpret_cast<const GpuDustCloud *>(static_cast<const char *>(kDustMapped) + 16);
-        const uint32_t s0 = smokeHdrBits >> 8u & 1023u, sn = smokeHdrBits >> 18u & 1023u;
+        const uint32_t s0 = smokeHdrBits >> 8u & 2047u, sn = smokeHdrBits >> 19u & 1023u;
         nlohmann::json ga = nlohmann::json::array();
         const double eyeR = glm::length(glm::dvec3(obsECI));
         for (uint32_t i = s0; i < std::min(cnt, s0 + sn); ++i)
@@ -2458,7 +2458,7 @@ nlohmann::json SatelliteSim::wildfiresJson(bool world)
         o["smoke_gaussians"] = ga;
     }
     o["near_count"] = firesNow.size();
-    o["smoke_range"] = {smokeHdrBits >> 8u & 1023u, smokeHdrBits >> 18u & 1023u};
+    o["smoke_range"] = {smokeHdrBits >> 8u & 2047u, smokeHdrBits >> 19u & 1023u};
     o["points"] = firePointsLast;
     o["flames"] = fireFlamesLast;
     o["embers"] = fireEmbersLast;
@@ -2651,12 +2651,14 @@ void SatelliteSim::createWildfireGround(VulkanContext &ctx)
         vkAllocateDescriptorSets(ctx.device, &ai, &fireGroundDescSet);
         VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 48};
         VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pli.setLayoutCount = 1;
-        pli.pSetLayouts = &fireGroundDescLayout;
+        const VkDescriptorSetLayout lays[2] = {fireGroundDescLayout, tcSetLayout};   // (set 1: the streamed ground)
+        const bool onClip = SAT_TERRAIN_STREAM && tcSupported;
+        pli.setLayoutCount = onClip ? 2 : 1;
+        pli.pSetLayouts = lays;
         pli.pushConstantRangeCount = 1;
         pli.pPushConstantRanges = &pr;
         vkCreatePipelineLayout(ctx.device, &pli, nullptr, &fireGroundPipeLayout);
-        VkShaderModule mod = ctx.loadShader("shaders/wildfire_ground.comp.spv");
+        VkShaderModule mod = ctx.loadShader(onClip ? "shaders/wildfire_ground_clip.comp.spv" : "shaders/wildfire_ground.comp.spv");
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, mod, "main",
                     nullptr};
@@ -2672,8 +2674,8 @@ void SatelliteSim::createWildfireGround(VulkanContext &ctx)
 
 void SatelliteSim::recordWildfireGround(VkCommandBuffer cmd, VulkanContext &ctx)
 {
-    if ((firePtCount == 0 && flameCount == 0) || fireGroundFailed || !kFireBuf || !kDustBuf)
-        return;
+    if ((firePtCount == 0 && flameCount == 0) || fireGroundFailed || !kFireBuf || !kDustBuf || !tcGroundHeld_)
+        return;   // (without the drawn ground they keep the CPU's heights)
     createWildfireGround(ctx);
     if (!fireGroundPipe)
         return;
@@ -2713,6 +2715,8 @@ void SatelliteSim::recordWildfireGround(VkCommandBuffer cmd, VulkanContext &ctx)
     static_assert(sizeof(pc) == 48);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fireGroundPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fireGroundPipeLayout, 0, 1, &fireGroundDescSet, 0, nullptr);
+    if (SAT_TERRAIN_STREAM && tcSupported)
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fireGroundPipeLayout, 1, 1, &tcSet, 0, nullptr);
     vkCmdPushConstants(cmd, fireGroundPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
     vkCmdDispatch(cmd, (firePtCount + flameCount + 63) / 64, 1, 1);
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};

@@ -20,6 +20,11 @@ struct CineKey
     // at the satellite; with it the framing is the one the key was taken with (follow mode's aim is free).
     bool hasView = false;
     double vx = 0.0, vy = 0.0, vz = 0.0;
+    // The camera's up in the same frame (2026-12-21). With it the pose is the whole orientation: an azimuth and an
+    // elevation lose the heading looking straight down, where a pull-out to the globe spun and shook. Without it
+    // (older files) the camera is level.
+    bool hasUp = false;
+    double ux = 0.0, uy = 0.0, uz = 0.0;
     bool hasOffset = false;                                     // ox/oy/oz were taken while following (follow shots)
 };
 

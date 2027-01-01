@@ -35,6 +35,8 @@ layout(push_constant) uniform PC {        // == CloudMarchPC (cloud_v2_march.com
 #define CV2_SHAPE_BINDING   3
 #define CV2_DETAIL_BINDING  4
 #define CV2_MESO_BINDING    5
+#define CV2_STORM_BINDING   26   // the cyclones (cv2CdoShare)
+#define CV2_FAR_SHEET            // the hurricane's shield and outflow (clouds_v2_layers.glsl)
 #define CV2_NO_STORM_FIELD       // uses cv2FarColumn/cv2FieldLow/cv2MidSigma/cv2HighSigma only
 #include "clouds_v2.glsl"
 #include "atmosphere.glsl"
@@ -113,6 +115,13 @@ void main()
         // smoothly into the atmospheric limb haze instead of clipping at a hard 1-px circle.
         float limbW = smoothstep(0.0, 0.075, muRaw);
         CV2Pos p  = cv2Pos(rel, eyeH, enuToEcef);
+        // A cyclone's bands or outflow over this pixel? Elsewhere neither its flow nor its shield is asked for again.
+        gCv2FlowNear = false;
+        {
+            vec3 wdN = cv2Drift(p.dirE);
+            [[dont_unroll]] for (uint i = 0u; i < min(cv2CycHead.x, kCv2CycloneMax); ++i)
+                if (length(wdN - cv2Cyclones[i].b.xyz) * R_EARTH < 2.4 * max(cv2Cyclones[i].c.y, 1000.0) + cv2Cyclones[i].c.z + 60000.0) { gCv2FlowNear = true; break; }
+        }
 
         // The upper layers (altocumulus / altostratus, cirrus): thin, sampled inside their own lenses along the
         // ray (each lens placed from its own cluster field, as cv2MidSigma / cv2HighSigma place it), integrated,
@@ -121,7 +130,7 @@ void main()
         // (2026-11-30: each lit as its own slab, mid as water cloud and high as thin ice, by the march's source terms
         // (cfSlabLit), and laid over the low layer as the march composites along a ray: e^-tau of each in front.)
         float tauM = 0.0, tauH = 0.0, mB = 4500.0, mT = 800.0, hB = 9000.0;
-        const float hT = 1100.0;
+        float hT = 1100.0, hRel = 1.0;
         {
             float gl  = cv2Ground(p.dirE) * 0.8;
             vec3  sPd = cv2Drift(p.seaProjE);
@@ -135,6 +144,13 @@ void main()
             vec4  clh = textureLod(cv2MesoTex, cv2.anchorCluster.xyz + sPd * cv2.anchorCluster.w
                                    + vec3(0.41, 0.17, 0.69), cv2Lod(fp, cv2.anchorCluster.w));
             hB = 0.74 * tropTop + (clh.r - 0.5) * 1200.0;
+            // A hurricane's shield stands 2-4 km over the cirrus band this layer samples: until 2026-12-29 the layer had none, and
+            // from orbit a hurricane was its low cells alone, a white grain with a hard edge.
+            if (gCv2FlowNear) {
+                float o1, o2;
+                cv2HighSigma(cv2Pos(dir * raySphere(eye, dir, R_EARTH + hB).x, eyeH, enuToEcef), fp, o1, o2);
+                if (gCv2ShA > 0.02) { hB = gCv2ShB; hT = gCv2ShT; hRel = 1.0 + 0.6 * clamp(gCv2ShRel, -0.8, 0.8); }
+            }
             [[dont_unroll]] for (int k = 0; k < 6; ++k) {
                 bool  mid = k < 3;
                 float fk  = (float(k % 3) + 0.5) / 3.0;
@@ -150,7 +166,11 @@ void main()
 
         // The low layer.
         CV2Far c  = cv2FarColumn(p, fp);
+        // (The eye is clear, its wall smooth: the bake's own hole is a few cells wide and ragged.)
+        c.frac *= 1.0 - gCv2ShEye * (1.0 - 0.4 * cv2.hurrlook.x);
         float tau = farTau(c, cfDensityScale(dot(up, sunDir)));
+        vec3  Ls  = vec3(0.0);   // the low cloud's light, over its share fr of the pixel
+        float fr  = 0.0;
         if (tau > 1e-3) {
             // Relief: the top's slope from the strength's gradient (two more columns, a footprint away in the
             // tangent plane): a cumulus field from orbit is lit on its Sun side and shaded on the far side,
@@ -173,7 +193,7 @@ void main()
             // was one cloud of the share x the depth: reflectance is concave in depth (half of a tau-20 cloud reflects
             // ~0.4 of its pixel, a tau-10 one ~0.2), so broken cloud from orbit was a uniform translucent grey that the
             // haze in front turned blue — bluer and dimmer than the march's resolved white cells (user, 1460 km).
-            float fr = clamp(c.frac, 0.0, 1.0);
+            fr = clamp(c.frac, 0.0, 1.0);
             // Review 24: seen at a slant a broken field covers more of the view than its area (the cells' sides fill
             // the gaps): 1 - (1 - f)^(1 + k tan(zenith)), k ~ the cells' height / width ("Far cloud layer slant
             // coverage"). As an area share alone the layer was far clearer than the march at oblique views (mean
@@ -183,7 +203,7 @@ void main()
             // The march's light on the slab (its depth: farTau's thickness), its direct transmittance over the covered share.
             float thick = span * mix(max(0.3, pow(c.e, 0.83)), mix(0.5, 1.0, c.e), c.strat);
             float Ts;
-            vec3  Ls = cfSlabLit(up, dir, hTop, thick, tau, mu, relief, c.msBright, 0.0, sunDir, moonDir, pc.moonDirENU.w,
+            Ls = cfSlabLit(up, dir, hTop, thick, tau, mu, relief, c.msBright, 0.0, sunDir, moonDir, pc.moonDirENU.w,
                                  p.dirE, Ts);
             Lout = fr * Ls;
             Tout = 1.0 - fr * (1.0 - Ts);
@@ -191,12 +211,20 @@ void main()
         if (tauM > 1e-3) {
             float Tm;
             vec3  Lm = cfSlabLit(up, dir, mB + mT, mT, tauM, mu, 1.0, 1.0, 0.0, sunDir, moonDir, pc.moonDirENU.w, p.dirE, Tm);
-            Lout = Lm + Tm * Lout;
+            Lout = cfOver(Lm, Tm, Ls, fr);
             Tout *= Tm;
         }
         if (tauH > 1e-3) {
             float Th;
-            vec3  Lh = cfSlabLit(up, dir, hB + hT, hT, tauH, mu, 1.0, 1.0, 1.0, sunDir, moonDir, pc.moonDirENU.w, p.dirE, Th);
+            // (A hurricane's shield is a storm's top, 2 km of dense ice: lit as thin ice it was a grey-blue lid.)
+            float kSh = smoothstep(0.02, 0.25, gCv2ShA);
+            tauH += 7.0 * hRel * hRel * smoothstep(0.2, 0.6, gCv2ShA);   // (the convection it lies on: one body with it, not a lid with a gap below)
+            vec3  Lh  = vec3(0.0);
+            float sH  = dot(up, sunDir);
+            if (cloud.airLook.y > 0.0 && sH < 0.3 && sH > -0.12)
+                gCfIceSun = cv2HighSelfSun(p.dirE, enuToEcef * sunDir, sH, hT, hB + hT, cloud.airLook.y);
+            if (kSh < 1.0) Lh = (1.0 - kSh) * cfSlabLit(up, dir, hB + hT, hT, tauH, mu, hRel, 1.0, 1.0, sunDir, moonDir, pc.moonDirENU.w, p.dirE, Th);
+            if (kSh > 0.0) Lh += kSh * cfSlabLit(up, dir, hB + hT, hT, tauH, mu, hRel, 1.0, 0.0, sunDir, moonDir, pc.moonDirENU.w, p.dirE, Th);
             Lout = Lh + Th * Lout;
             Tout *= Th;
         }

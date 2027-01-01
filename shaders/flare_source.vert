@@ -39,6 +39,7 @@ layout(push_constant) uniform PC {
 layout(location = 0) out vec3  fragColor;
 layout(location = 1) out float fragIntensity;
 layout(location = 2) out float fragRangeM; // distance, m (5e29 = at infinity: the sun)
+layout(location = 3) flat out float fragGround; // 1 = a light on the ground (city_sprites.comp, a fire)
 
 void main() {
     vec3  skyDir;
@@ -46,6 +47,7 @@ void main() {
     vec3  baseColor;
     float angSize;
     float rangeM = 5.0e29;
+    fragGround = 0.0;
 
     // Phase 1b: the satellite draw is vkCmdDrawIndirect over the compact visible list, whose
     // length only the GPU knows, so the sun can no longer be "vertex satCount". It is a separate
@@ -87,9 +89,14 @@ void main() {
         baseColor = colA.rgb;
         angSize   = sat.angularSize;
         rangeM    = sat.rangeM > 0.0 ? sat.rangeM : 5.0e29;
+        fragGround = sat.meshPx < -0.5 ? 1.0 : 0.0;
     }
 
+#ifdef PHONE_LIST   // (a phone: how far the eye went since the list was made, SatelliteSim::phoneListView)
+    vec3 cam = (pc.skyView * vec4(skyDir, 1.0 / rangeM)).xyz;
+#else
     vec3 cam = (pc.skyView * vec4(skyDir, 0.0)).xyz;
+#endif
 
     if (intensity <= 0.0 || cam.z >= -0.001) {
         gl_Position  = vec4(0.0, 0.0, 2.0, 1.0);

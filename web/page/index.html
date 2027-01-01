@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Sat Light Sim</title>
+<link rel="icon" href="files/assets/icon.png">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; outline: none; }
+  #note { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; color: #cfd6e4;
+          font: 15px/1.5 system-ui, sans-serif; background: #000; padding: 24px; white-space: pre-wrap; }
+  #note.over { inset: auto 0 9% 0; margin: 0 auto; width: max-content; max-width: 80vw; padding: 10px 18px; border-radius: 6px;
+               background: rgba(10, 14, 22, .72); pointer-events: none; }
+  #note button { font: inherit; min-height: 48px; margin: 18px auto 0; padding: 0 22px; border-radius: 6px; border: 1px solid #ffffff30;
+                 background: #a3262e; color: #eef2fa; }
+  #look { position: fixed; left: 50%; top: 22%; transform: translateX(-50%); padding: 8px 16px; border-radius: 6px;
+          color: #eef2fa; background: rgba(10, 14, 22, .72); font: 15px/1.4 system-ui, sans-serif; pointer-events: none; }
+  #diag { position: fixed; inset: 0; overflow: auto; background: #000; color: #eef2fa; font: 16px/1.5 system-ui, sans-serif;
+          padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) 20px max(20px, env(safe-area-inset-left)); }
+  #diag > div { max-width: 640px; margin: 0 auto; }
+  #diag button { font: inherit; min-height: 48px; padding: 0 18px; margin: 0 8px 10px 0; border-radius: 6px; border: 1px solid #ffffff30;
+                 background: #1b1f29; color: #eef2fa; }
+  #diag button[name=go] { background: #a3262e; border-color: #a3262e; }
+  #diag pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.45 ui-monospace, monospace; color: #cfd6e4; user-select: text; }
+  #diag small { color: #9aa5b8; display: block; margin: 4px 0 14px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0"></canvas>
+<div id="note">Loading Sat Light Sim…</div>
+<div id="look" hidden>Click to look around &nbsp;·&nbsp; Tab for the menus</div>
+<div id="diag" hidden><div>
+<h3>Sat Light Sim</h3>
+<p></p>
+<button name="go">Start</button><button name="safe">Safe start</button><button name="copy">Copy details</button>
+<small>Safe start uses the simplest graphics and the least memory. The details stay on this device unless you copy and send them.</small>
+<details><summary>Details</summary><pre></pre></details>
+</div></div>
+<script src="diag.js"></script>
+<script src="exports.js"></script>
+<script src="boot.js"></script>
+</body>
+</html>

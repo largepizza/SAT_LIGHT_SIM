@@ -127,6 +127,11 @@
             "name": "SpaceX Starmind AI1 (mitigated, 30 deg)",
             "model": "spacex_ai_sat_mitigated_30",
             "mass_kg": 3000
+        },
+        {
+            "name": "Starcloud-3",
+            "model": "starcloud3",
+            "mass_kg": 2000
         }
     ],
     "constellations": [
@@ -541,6 +546,114 @@
                 "weather": "GEO weather satellite",
                 "spinner": "GEO spin-stabilised weather satellite"
             }
+        },
+        {
+            "name": "Starcloud",
+            "note": "FCC DA 26-1400 (2026-12-31), ICFS SAT-LOA-20260202-00073: five shells of one plane and up to 17,600 evenly spaced satellites each (one every ~2.5 km), dawn-dusk, nominal 06:00 crossing. Altitudes: the nominal ones of the May 2026 supplement. Keep this entry last: the entries after it would draw other random numbers.",
+            "category": "Orbital data centers",
+            "type": "Starcloud-3",
+            "enabled": true,
+            "distribution": "Shells",
+            "ltan_h": 6,
+            "cluster_phase_jitter": 0.02,
+            "groups": [
+                {
+                    "alt_min_km": 620.0,
+                    "sun_synchronous": true,
+                    "shells": 1,
+                    "planes_per_shell": 1,
+                    "per_plane": 17600
+                },
+                {
+                    "alt_min_km": 660.0,
+                    "sun_synchronous": true,
+                    "shells": 1,
+                    "planes_per_shell": 1,
+                    "per_plane": 17600
+                },
+                {
+                    "alt_min_km": 710.0,
+                    "sun_synchronous": true,
+                    "shells": 1,
+                    "planes_per_shell": 1,
+                    "per_plane": 17600
+                },
+                {
+                    "alt_min_km": 740.0,
+                    "sun_synchronous": true,
+                    "shells": 1,
+                    "planes_per_shell": 1,
+                    "per_plane": 17600
+                },
+                {
+                    "alt_min_km": 830.0,
+                    "sun_synchronous": true,
+                    "shells": 1,
+                    "planes_per_shell": 1,
+                    "per_plane": 17600
+                }
+            ]
+        },
+        {
+            "name": "Reflect Orbital Low Band",
+            "note": "Reflect Orbital's 2035 target of 50,000 mirrors (2026-12-31): the entry 'Reflect Orbital' is the first 5,000, these three bands are the other 45,000. The company gives counts only, no orbits; the bands are a guess (docs/subsystems/orbits.md, 'Reflect Orbital at 50,000'). Keep them after Starcloud: the entries after an entry draw other random numbers. desktop_only: left out of the browser build (web/tools/files.py), whose beam list holds 2,048.",
+            "category": "Reflectors",
+            "type": "Reflect Orbital mirror",
+            "enabled": true,
+            "desktop_only": true,
+            "distribution": "Shells",
+            "cluster_alt_jitter_km": 0.05,
+            "raan_spread_deg": 18.0,
+            "groups": [
+                {
+                    "alt_min_km": 627.0,
+                    "alt_max_km": 650.0,
+                    "sun_synchronous": true,
+                    "shells": 10,
+                    "planes_per_shell": 2,
+                    "per_plane": 750
+                }
+            ]
+        },
+        {
+            "name": "Reflect Orbital Middle Band",
+            "category": "Reflectors",
+            "type": "Reflect Orbital mirror",
+            "enabled": true,
+            "desktop_only": true,
+            "distribution": "Shells",
+            "cluster_alt_jitter_km": 0.05,
+            "raan_spread_deg": 22.0,
+            "groups": [
+                {
+                    "alt_min_km": 880.0,
+                    "alt_max_km": 900.0,
+                    "sun_synchronous": true,
+                    "shells": 5,
+                    "planes_per_shell": 2,
+                    "per_plane": 1500
+                }
+            ]
+        },
+        {
+            "name": "Reflect Orbital High Band",
+            "category": "Reflectors",
+            "type": "Reflect Orbital mirror",
+            "enabled": true,
+            "desktop_only": true,
+            "distribution": "Shells",
+            "cluster_alt_jitter_km": 0.05,
+            "raan_spread_deg": 28.0,
+            "groups": [
+                {
+                    "alt_min_km": 1245.0,
+                    "alt_max_km": 1270.0,
+                    "sun_synchronous": true,
+                    "shells": 5,
+                    "planes_per_shell": 2,
+                    "per_plane": 1500
+                }
+            ]
         }
     ]
 }

@@ -108,12 +108,17 @@ public:
         struct Option { std::string label, detail; bool small = false; };
         std::string title, subtitle, note; // note: e.g. "the last session did not close properly"
         std::vector<Option> options;
+        int  first = 0;                    // the options before it are not offered (the numbers of the others stay)
         int  defaultIdx = 0;               // pre-selected (the recommendation)
         int  recommendedIdx = 0;           // marked "recommended"
         bool askAgain = true;              // the checkbox's initial state
     };
     virtual bool prepareBootChooser(VulkanContext& /*ctx*/, BootChooserSpec& /*spec*/) { return false; }
     virtual void setBootChoice(int /*option*/, bool /*askAgain*/) {}
+
+    // After init(), with the loading screen still up: called every frame until it returns false. The browser build waits here
+    // for its shaders. `line` is what the screen says, `done` its bar (0-1).
+    virtual bool bootWait(std::string& /*line*/, float& /*done*/) { return false; }
 
     void setBootStatus(std::function<void(const char*)> fn) { bootStatus_ = std::move(fn); }
 protected:

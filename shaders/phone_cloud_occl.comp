@@ -1,0 +1,25 @@
+#version 450
+// ── A phone's clouds for the points of light (include/cloud_occlusion.glsl) ──
+// Satellites, stars and glare look for cloud in cloudMarchTargetA's alpha (its distance) and in B (what it lets through). Those two
+// images get the clouds here; A's colour, the aurora's, is handed on.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D cloudA;     // the resolved clouds
+layout(set = 0, binding = 1) uniform sampler2D cloudB;
+layout(set = 0, binding = 2) uniform sampler2D glow;       // cloudMarchTargetA as it is
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D outA;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D outB;
+layout(push_constant) uniform PC { ivec2 size; int none; } pc;   // none: they hide nothing
+void main()
+{
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= pc.size.x || px.y >= pc.size.y) return;
+    vec2  uv = (vec2(px) + 0.5) / vec2(pc.size);
+    float T = textureLod(cloudA, uv, 0.0).a;
+    if (pc.none != 0) T = 1.0;
+    float d = texelFetch(cloudB, ivec2(uv * vec2(textureSize(cloudB, 0))), 0).x;
+    float a = -60000.0;
+    if (T < 0.995 && d > 0.0) { a = -d; if (T < 0.06) a = d; }
+    a = unpackHalf2x16(packHalf2x16(vec2(a, 0.0)) & ~1u).x;   // (its last bit says "light of its own", cloudAlphaIsEmit(): left to chance, every other texel under a flame stayed dark)
+    imageStore(outA, px, vec4(texelFetch(glow, px, 0).rgb, a));
+    imageStore(outB, px, vec4(T));
+}

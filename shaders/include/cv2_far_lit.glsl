@@ -88,10 +88,19 @@ float cfMsOctaves(float od)
     return ms;
 }
 
+// The mid layer over the low one (2026-12-30, issue_20261229_192100). Seen from orbit its cloudlets are separate sheets, tau ~7: laid
+// over the low cloud as e^-tau alone they were grey-blue patches in a hurricane's white shield and in frontal decks. But the
+// light a cloud passes down on another one comes back from it: together they are never darker than the lower one (where that
+// stands above the mid layer the sheet is inside it, the same answer). fr the low cloud's share of the pixel, Ls its light;
+// over clear ground nothing changes.
+vec3 cfOver(vec3 Lm, float Tm, vec3 Ls, float fr) { return mix(Lm, max(Ls, Lm + Tm * Ls), fr); }
+
 // The light the eye gets from a uniform slab, top at hTop, span metres deep, vertical optical depth tau, seen at mu (the
 // view's cosine to the local vertical), dir the view direction. ice: 1 = thin ice (the march's "thin" high layer: octaves,
 // its HG(0.3) lobe, no diffuse field), 0 = water / mixed cloud. relief scales the key light's incidence (the top's slope).
 // Returns the radiance; T = the slab's transmittance along the view.
+// The thin ice in its own shadow at a low Sun: the caller's cv2HighSelfSun (clouds_v2_layers.glsl), 1 = none.
+float gCfIceSun = 1.0;
 vec3 cfSlabLit(vec3 up, vec3 dir, float hTop, float span, float tau, float mu, float relief, float msB, float ice,
                vec3 sunDir, vec3 moonDir, float moonW, vec3 dirE, out float T)
 {
@@ -119,6 +128,7 @@ vec3 cfSlabLit(vec3 up, vec3 dir, float hTop, float span, float tau, float mu, f
     bool  moonIsKey = false;
     if (sunVis > 0.0 && dot(sunCol, sunCol) > 0.0) {
         keyCol = sunCol * sunVis * cv2.look2.y;
+        if (ice > 0.5) keyCol *= gCfIceSun;
         if (cloud.moonMisc.y > 0.5) keyCol *= eclipseSunVis(pT * 1e-3, sunDir, 0.0);
     } else if (nightK > 0.0) {
         keyCol = moonKey * nightK * smoothstep(-0.05, 0.1, dot(up, moonDir));

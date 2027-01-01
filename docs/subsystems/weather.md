@@ -232,7 +232,8 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   against the reach + the segment's span), and the displacement is evaluated at every main step of the march (not held for 1 km of the ray: see "Held for 1 km" below). SUPERCELLS: each
   supercell's dominant tower is appended to the cyclone records as a MESOCYCLONE (`cv2CycHead.y` counts both; the
   hurricane consumers read `.x`): the same vortex on a 2-3 km RMW at 20-35 m/s (~a turn in 6-10 min), reach 5 RMW, no
-  storm lock, the nearest to the eye in the records left; the wall cloud and the base turn under the updraft.
+  storm lock, the nearest to the eye in the records left; the wall cloud and the base turn under the updraft. Its centre
+  is the tornado's place (`stormMeso`; "One place for swirl and tornado" below), and it winds up and down with the trunk there.
   ROUND-2 NUMBERS (A B interleaved alone on the GPU, 3 x 60 frames, no pre-waits): no vortex in reach ~0 (650 km orbit
   with a cyclone inside the view's cap 28.06 -> 28.03 ms; a storm-free ground view 14.38 -> 14.34); the tornado view of
   issue_20261108_173628 (a supercell 5 km off) 28.30 -> 29.10 (+0.8); the hurricane views are unchanged by all of it --
@@ -414,7 +415,7 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   (0.85) shield per cyclone to max(1.6 CDO, 0.6 outer) — the orphan-anvil look; at 0.4 it drew grey blotches between the arms.
   ARM CIRRUS (2026-10-23, the user: "wispier"): per arm a chain of 4 thin, aged (0.9) capsule shields along its crest (the
   bake's spiral), 0.75 CDO .. 0.95 outer, a quarter of the arms' spacing wide, strength 0.32 falling 55% outward: frayed ice
-  veils feathering the bands. Up to ~22 shields a cyclone, so a bin entry's count is 5 bits now (`y >> 5`, `& 31`, every
+  veils feathering the bands. Up to ~22 shields a cyclone, so a bin entry's count is 6 bits (`y >> 6`, `& 63`, every
   storm index; kShieldMaxPerBin 31; the march stays at 128 registers).
   **SHAPE (2026-11-03, issue 20261030_205220, `wx::CycloneShape`, Settings > Weather > Storm objects, slots 455-461,
   `clouds_v2.storm_cyc_*`):** "Hurricane main arms" (`arms`, default 2, 0 = by intensity as before; most satellite images
@@ -641,6 +642,31 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   rear-flank rain-free base (cloud_v2_weather.comp) was tried and changed nothing there (reverted). Three other
   tornadoes found by `storms tornado` (2037-01-16 .. 19) have bases 1.0-2.4 km up (tau above 530-1020) and draw as
   before. Harness `state` -> `weather.tornado_list[].present`.
+  **One place for swirl and tornado (2026-12-30, issue_20261230_134647, issue_20261230_134804: "nowhere near the funnel swirl",
+  "eats a huge chunk out of the main cloud above it", "Tornados float").** `SatelliteSim::stormMeso` gives the place under a
+  supercell's updraft; everything that belongs there asks it: the mesocyclone's flow map (`updateStorms`, `stormSwirls_`), the
+  funnel, wall cloud and debris (`tornadoOf`), the rain kept off it (`rainOffTrunk` in `stormCellRain`, the reach and the bins),
+  and the weather bake's rain-free patch (the vortex records after the cyclones'). The funnel used to stand 7.5 km from the
+  CATALOG tower's axis while the drawn cell had drifted 2.5 m/s x its age downwind: 20.6 and 20.9 km apart in the reports.
+  With recorded storms (storm_model 1 to 3) the place is under ONE TRUNK of the cluster's recording a supercell plays, from a
+  table (`kMulti250`, SatelliteSimStormVol.cpp: minute, x, y): from minute ~45 that recording is two trunks and its axis, where
+  the swirl stood, is clear air 7-9 km wide: the reported "chunk" is that gap, not a hole made by the swirl. The southern trunk is
+  the only one with a base over the whole time (minutes 10-86; within 1 km of the path at most 1.65 km of the column is clear, at
+  minutes 42-55 and 70-73; the lowest 1.35 km is 47-100 % cloud); the path moves at most 374 m a recorded minute, ~5 m/s. A rebaked
+  or new recording needs a new table (without one the place is the cell's axis). A tornado keeps one cell for its whole life and is
+  moved in time until minutes 16-80 of a cell hold it. No swirl outside minutes 10-86 of a cell. Where the congestus storms' map
+  draws the cell (storm_model 2, and 3's storms that do not stand alone), its tower is moved to the place. storm_model 0: the funnel
+  keeps its two places, the swirl stands between them (0.95 Rc). A waterspout: the upwind edge of its cell's trunk.
+  The foot stands on the DRAWN ground: the streamed tile's height (`terrainStreamHeightM`), the DEM only while no tile is there
+  (847 m against 498 m drawn at 32.3 S 67.5 W: the whole tornado stood 349 m too high); the step when a tile comes is eased over
+  ~1 s. The procedural detail (tens of metres) is not in it. A recorded storm's tornado is drawn whichever of its cells live (it
+  needed the first). `state` -> `weather.tornado_list[]`: `swirl_km`, `ground_m`, `cell`.
+  **Two hard edges beside it (2026-12-30).** (1) A recorded storm's lobes hang below its column's own base, where `CV2Field.hf` is 0;
+  rain with hf <= 0 is rain ALONE to the march (`CV2_RAIN_LIT`: no light march), so the body there went dark wherever the rain core was
+  over 0, cut off along the core's circle. `cv2FieldLow` keeps hf at 1e-3 at least where a storm's body stands. (2) The storm's measured
+  depth toward the Sun (`cv2StormDiffuse`) travels in the forward peak's slot of the light list; within 5 deg of the Sun both are
+  needed: there it takes the third order's place (-(1 + depth)), which the shading makes again from the first two. Without it the
+  storm's light stepped at the cone's edge, a disc round the Sun.
 - **Biome map + wildfires (2026-10-23, reworked 2026-10-24 from issue 20261023_225322 and again the same day from the
   user's QA; `Biome.h/.cpp`, `Wildfire.h/.cpp`, `SatelliteSimWildfire.cpp`, `shaders/wildfire_ground.comp`,
   `shaders/include/smoke.glsl`; plan `.plans/WEATHER_HAZARDS_PLAN.md`).** `wx::BiomeMap`
@@ -1261,6 +1287,270 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   `towerCycleAt`. Cost: closed nothing; open on the Cyclones tab `build_ui` +0.17 ms (layout of the rows), the map raster
   only on a box change.
 
+## Storm volumes (`clouds_v2.storm_model` 1, 2026-12-29; `cv2_stormvol.glsl`, `SatelliteSimStormVol.cpp`, `tools/storm_bake`)
+
+A storm's shape is a RECORDING: a simulated (or computed) storm baked to key frames of a signed margin (metres to the cloud's
+surface, positive inside) and the motion between them. `storm_model` 0 draws the towers' and shields' own formula shapes
+("Storm OBJECTS" above; clouds.md "Storms through the cumulus field"). Without a library file, on a phone and under Lite the
+old model draws whatever the setting says (`stormSpecWanted` / `stormModelNow`). The browser has the recordings without their finest level
+(web/README.md, "Recorded storms").
+
+- **Library**: `assets/storms/storms.slib` (gitignored, generated; in git as `data/storms/storms.slib.part*`, joined at configure time by `cmake/JoinStorms.cmake` where the whole one is missing; after a new bake that is to ship run `python tools/storm_bake/split.py`; `SATLIGHTSIM_STORM_LIBRARY` overrides the path).
+  `bake.py bake <storm dir> --out x.stm` (exchange format in the folder's storm.json + qc / qi / qr / u / v / w `.f16`), then
+  `bake.py pack a.stm b.stm --out assets/storms/storms.slib`; `info` prints sizes, `check` the error between keys, `synth` a test storm.
+  A frame: margin 192 x 192 x 96 R8 (curve m / (|m| + 600), -1000..+1000 m), motion 48 x 48 x 52 RGBA8 (+-32 m/s: 24 slices of the
+  SHAPE's motion, 24 of the AIR's with a = how thin and icy, 4 of top and base maps), each at three levels; delta + zlib (`deflate`: runs alone are
+  12 % shorter than the usual search; `pack --far 4` also rounds the codes beyond 360 m from the surface, 8 % more). Each frame has
+  its own box, so a young tower has 40-m voxels and an old anvil 130-170 m. shear250 (one ordinary cell, 119 min): 97 keys, 43 MB,
+  7 min to bake; multi250 (153 min): 128 keys, 67 MB, 12 min. `pack` also writes each frame's trunk (`low`: middle and radius of the cloud
+  up to 2 km over the base) and the vigour that follows from it; the file's `rlow` holds the low anvil too (up to 65 km) and is only a bound.
+- **What the baker leaves out**: detached low bits and the skin of cloud a cold pool draws along the condensation level (`kept`: what an
+  updraft feeds stays, as a young storm's small towers do); the app's cumulus field stands there. That choice is made piece by piece and
+  flips when two pieces touch, so `kept_share` carries it over minutes (error between keys 30 s either side in the lowest 1.5 km: 284 m
+  before, 31 m after). `close_low` closes the gaps between a coarse simulation's separate legs near the base (`--close`, 2.5 km, none
+  6.5 km up, and not at all until the storm is 5 km deep: young turrets on one base are separate clouds). It grows and shrinks on a level
+  widened past the box: without that the shrinking has nothing to start from there, and a slab stands to the box's side (a straight cut).
+  What the growing does not reach keeps its own distance: read off the shrinking it is `-r`, and `r` runs out with height, so clear air all
+  over the box read as "300 m from the cloud". The billows cut +-300 m, and a young storm stood in a flat-topped box of glass (ordinary
+  storm, minute 20: 27 % of the box; 1 to 7 % until minute 60). `clear_air` holds every margin outside to the true distance, one voxel
+  of grace; `pack` applies it to files baked before. The flow between two keys had been fitted to the same margins, which jumped 700 m
+  where the closing began, so it tore the small towers for 2 to 6 keys (two keys 400-690 m apart half way, 17-29 m fitted again):
+  `bake.py refit <a.stm> --out <b.stm>` fits those intervals again from the repaired margins, in 3 minutes where a bake takes 20.
+- **Endings and walls**: `--end TRUNK VEIL` ends a recording that stops early (minutes: the trunk dissolves from below, the anvil thins);
+  `--rim M` thins an anvil that ran into the simulation's walls; `--fine DIR` takes the surface from a finer run of the same storm.
+  `bake.py sides` finds straight sides: cloud in the outermost cells of a key's box, or a flat wall square to it (1 km high, 3 km and 8
+  voxels wide, within 40 m of a plane), and lifted air (more than 900 m from the surface, less than 500 m by its margin). `bake` ends with
+  it, `pack` starts and ends with it; exit 1. `bake.py check <storm folder> <file> [--name] [--until MIN]` asks the simulation itself, every
+  key: air 1200 m and more from any cloud of the source that is inside the cloud here, or within 300 m of it (over 0.2 % of the box: exit
+  1). It finds the storm's place in the source by its outline, so it needs nothing from the bake.
+- **Key spacing**: 60 s until 5 min after the last updraft over 5 m/s, then 180 s; `--dt-grow 90` for the big groups and the second ordinary storm, for the file's size (cell250_dense, rms at the surface between keys: 30 s
+  17 m, 60 s 48 m, 90 s 66 m, 120 s 104 m). The shape is moved by a motion FITTED to the two margins, never by the air's: a turret's cap
+  climbs at half its air's speed. `CV2_VOL_STILL` (a define) blends the two margins in place, one read a cell cheaper.
+- **Atlas**: 960 x 960 x 192 R8 + 240 x 240 x 104 RGBA8, about 200 MB, 50 cells: every frame's quarter level always resident (64 a cell), 16
+  cells for half levels, the rest full. A worker thread reads and unpacks; at most 12 MB and 1.5 ms are copied a frame. A cell's level
+  follows the pixels a voxel covers. The SHAPE is a function of the sim time alone; the LEVEL depends on what has arrived. While an export
+  accumulates (`cv2HqHistWeight` > 0) `stormVolWait` blocks until all wanted volumes are there, and the frame's own copy is
+  skipped, because both use the same staging buffer.
+- **Cells** (`wx::Catalog::cellsAt`, `cycloneCellsAt`): a storm is one cell or several of different age, chosen by its seed
+  (recording, mirror, stretch, age, turned to the shear); the lines and complexes are chains of cells. They fill the tower
+  list, so the lightning, the weather bake and the orbit skip follow. `Storm::cellTail` lengthens a storm for its last cells; the
+  calibration of the storm count does not see it.
+  In lines every third main cell plays the multicell recording.
+  A cell replays: when one is over, the next grows upwind of it, until the catalog storm's own life is nearly over (at "storm life" 5 a
+  storm lasts hours; one recording is two). A multicell storm plays the multicell recording whole. So does a
+  supercell: the library holds no recording of class `supercell` (the two there were, super250 and superwide250, start as smooth arms leaning
+  45 degrees in the shear and end as one bare body; 250 m cells and shear from the ground up). One packed again is played at once. Lines use the ordinary recording.
+- **Shader**: `cv2StormGeom` -> `cv2VolWalk` gives the strongest cell's margin, two-sided (`p - v s` in key A, `p + v (1 - s)` in key
+  B), cells joined by a 900-m smooth union. `cv2FieldLow` joins it with the cumulus margin before lobes, erosion and light, so there is
+  one surface and one light. The march gets model 2 by specialization constant 4.
+- **Billows** (`cv2VolSkinAt`): the recording holds what is over ~500 m; under it, lobes of 1000 / 500 / 250 m move the margin (so along the
+  surface's normal) by 150-300 m, more on rising air and the upwind flank, few on thin ice. The noise rides the AIR's motion in two
+  copies of 120 s each, half a life apart and faded out where they restart: over 240 s the shear of a rising flank drew it into strands. Old ice
+  has fibres instead, a fan from upwind of the trunk: a faint relief that only stands out, so it never cuts through a thin sheet.
+  Thin ice keeps two thirds of its lobes on the rim and underside of the anvil and 15 % on its top: with 15 % everywhere the rim was porcelain.
+  The FORMULA shield (lines, cyclones) has fibres that cut: only at its outline (`sg.cap` 0.5 .. 0.95) do they nearly open it
+  (`cv2AnvilFibre`'s `open`); over the plate, from below, they were dark slits.
+- **Old ice as a sheet** (`clouds_v2.storm_ice` 1, 2026-12-29; issue_20261106_171931: "smooth lobes"). The softness marks thin ice in air at
+  rest, and outflow a few minutes old is that already: the arms of a 38-minute storm lost their billows and had nothing in their place.
+  `bake.py age <storm folder> --out <dir>` carries "minutes since this air last rose faster than 4 m/s" along the simulation's wind (an hour a
+  storm, no need to repeat it); `bake.py ice <storm folder> <a.stm> --age <dir> --out <b.stm>` multiplies the mark by smoothstep(5, 20 min) of
+  that age, + 1 min per km from the nearest updraught (seconds; then `pack`). Same bytes. In the shader (`CV2_STORM_ICE`: bit 16 of
+  specialization constant 4, `stormU.x` 3 in the other shaders) the mark thins the column from below by up to 45 % of its depth (`cut`), its
+  density toward the underside and where the column is thin (`fade`), and tears the rim by its fibres (`rim`): the recordings' anvils are wedges
+  several km thick, real ones 0.5-1.5 km far out. The billows stand taller and lower over ~5 km and their creases are shallow: the light steps
+  read no billows, so a deep hollow filled with shadow, a grey dent. The fine fibres are as fine up and down (~1.1 km a tile) as sideways: drawn
+  tall, they hung as pleats on a deep anvil's lee side. The sheet stands on the column's base, so with the setting on the skin reads the next
+  key's OWN map and its age, crude light steps too: the file's guess of the next key's base on this key's box is off by 20-30 m at the median and
+  up to 800 m, and the underside jumped at every key (0.14 % of the pixels over 12 levels in one frame; 0.05 % now, 0.06 % with the setting off).
+  The look of before needs both the setting at 0 and a library packed without `ice`: at 0 alone the arms keep the file's younger mark.
+- **Fewer reads**: the walk reads the nearer key first and the other one only within 950 m of the surface; the light pass's steps past its
+  second read no billows (`CV2_VOL_CRUDE`).
+- **Bins** (`updateStorms`, `stormCellArea`, `KeepCell`): a cell is listed only in the bins that its cloud's box, its trunk with the cumulus
+  round it, or its rain touches. Its anvil stands downwind of its axis, so the disc round the axis held up to four times that area.
+  From orbit over lines of storms 1709 entries for 2557; march -0.1 to -0.2 ms, the same picture (`storm_index_tight` 0 / 1 in one app).
+- **Flash rate** (`wx::Tower::flash`, `CV2Cell.n.w`): "Lightning rate: Cb towers" and the kinds' factors are per catalog TOWER. A line has three
+  times as many recorded cells as towers and a cluster one, so a storm's cells share what its towers would make at that moment
+  (Sum smoothstep(0.35, 0.75, strength) over the towers / over the cells, at most 4). Without it a line or MCS flashed 5 to 10 times as often as with
+  `storm_model` 0 (320 a minute for 28), all storms in reach 994 a minute for 327; now 416-422 for 336. Flashes are not free: with one lit
+  the glow pass (inside `satellite_star_draw`) takes 0.3-0.8 ms, and at the many flashes of the old rate the walk took 0.8 ms more.
+- **What the cells cost from orbit** (report 20261109_184851 shot 5, limiter off, so that both models keep the GPU busy): cloud march +1.0 ms, wall
+  frame 14.9 -> 16.7. It goes with the number of cells over a place (with at most three a bin: -1.5 ms, but other shapes), not with
+  texture reads: half-size levels, no motion between keys, one key instead of two, no billows, and earlier rejection each gave
+  under 0.1 ms there. A compact table for the first test (one vector a cell) was SLOWER by 0.4-0.8 ms. The same holds for the light pass at a near flank (2.5 ms for 0.6).
+- **Measure it with the limiter off** (`display.fps_cap_mode` 0): under V-Sync the old storms finish inside a refresh and the new ones do not, so
+  frames overlap and `orbit_compute`, `scene_depth` and the total read 0.1-0.4 ms (the total about 0.3) too high for work that is the same.
+- **Paused time**: which storms are drawn from recordings depends on where the eye is (`CellRules::farM`), so `updateStorms` makes the list
+  again when the eye has moved 50 km with the time standing still. The clipmap holds the storms as they were when it was baked: a
+  storm that comes into sight grown, or whose volume arrives in finer voxels at the same moment, sets `stormVolMoved_`, and the clipmap is
+  off until 24 frames after the last such change, then starts a new epoch (`fillCloudsV2Params`).
+- **Hurricanes** (`cv2HighSigma`): the shield swells by up to 500 m over each tower under it (`gCv2VolLift`), and is not cut away round a
+  tower as a cirrus sheet is. A cyclone's cells carry a negative `CV2Cell.a.w` (the shader reads its size, the sign says "tropical",
+  `gCv2VolCap`); their height is measured from the recording's highest top, not its tropopause (a recording that never overshot ended
+  under the shield), and stands 8 to 16 % over the local tropopause (`cycloneCellsAt`), 0.3-1.5 km out of the shield.
+  A recorded cell under the shield is its trunk and a domed cap (`kCv2VolCapR`, `kCv2VolCapM` in `cv2VolWalk`): its own anvil is wider than the
+  recording's box and stood round the eye as plates with straight edges. The shield is whole over a tower from half its share on.
+- **Hurricanes from orbit** (`cloud_v2_far.comp`, `CV2_FAR_SHEET`): the far layer samples the cirrus band (12-13 km) and did not read the
+  cyclones, so with either storm model a hurricane from 400 km up was its low cells alone: white grain, a hard edge, a ragged eye. It now
+  asks `cv2HighSigma` where the sheet stands and samples there, clears the low cells in the eye, lights the sheet as deep cloud (as thin
+  ice it was a grey-blue lid) with the convection under it as one body, and draws the OUTFLOW past the rim: streaks that trail openly, to
+  2 CDO radii (`cv2CdoShare`, the far layer alone). `gCv2FlowNear` skips all of it where no cyclone reaches. +1.2 ms with a hurricane in
+  view, +0.5 ms elsewhere in orbit.
+- **The hand-over at 200-400 km** (`CV2_FAR_KEEP`): the march thins ordinary cloud by the far layer's share. A hurricane (its sheet, the
+  mass under it, `gCv2HurrMass`, and its towers) it draws whole or not at all, ray by ray: 20 optical depths thinned by 0.95 are still
+  opaque, and stood in the sheet's shadow as a dark hole round the eye at 300-390 km.
+- **The base** (`cv2VolSpan`): a storm stands on the condensation level of the country it is in, `cv2BaseShift`'s for a convective cloud,
+  once for the whole storm (sea and day on the CPU, `CV2Cell.l.w`; how dry the country is from the map at the storm's axis, `z.z`):
+  sample by sample it would step at a coast, and on the cumulonimbus type's fixed base the cumulus field's own cut it flat 1.7 km up.
+  The cumulus round it (`stormProx` squared: out to a trunk radius + the smaller of the cumulus reach and 2.5 radii) take that base, cover
+  toward 0.45 and up to 0.3 of the type's depth more. With 0.7 and 0.5 they closed into one smooth hill round the storm.
+- **Rain** (`cv2LowA`): the core is the recording's own (place, radius, strength; it trails behind on its way down), handed over as a
+  broad profile that the streaks cut; it thins toward the ground and has no outline of its own. A shaft that is uniform inside and
+  soft over a fraction of its radius is optically thick, so it drew as a white box. Its diffuse light is half a cloud's (`msBright` 0.3).
+- **Sliders**: tower radius, cumulus reach and cumulus top are capped to 6, 12 and 4.5 km here (the cumulus' reach also to three trunk radii); anvil sliders only shape the plates of
+  lines and cyclones. Harness: `state` -> storms.`volumes` (model, frames, wanted, missing, slots in use).
+
+## Congestus storms (`clouds_v2.storm_model` 2, 2026-12-30; `cloud_v2_stormmap.comp`, `cv2_stormmap.glsl`, `SatelliteSimStormMap.cpp`)
+
+Every storm (single cells, lines, complexes, the cloud map's own cumulonimbus, the cells under a hurricane's shield) is ONE surface of
+growing cumulus towers, made by a formula. The recordings (`storm_model` 1) stay available; Settings > Weather > Storm objects > "Storm type" chooses (Recorded 1, Mixed 3, Towers 2, Simple 0). Why: recorded storms overlap in a line, are
+read once for each storm at every sample (45 ms at issue 195724, 84 ms at 195144), repeat, and light oddly where two meet.
+
+- **The storm map**: six nested levels round the eye, 512 x 512 columns x 64 heights of 240 m each, 150 m a voxel in the finest (half width
+  38 km) and doubling (1229 km). R8 margin on the recordings' curve m / (|m| + 600), height counted from the storm's base; RGBA16 per
+  column: top, base, rain core, nearness of a large tower's foot. 115 MB, made when model 2 or 3 is first asked for. It has bindings of its own, 37 and 38 (13 and 14 in the beams' march), beside the recordings' 35 and 36
+  (`stormVolInfo(0..3)`, `writeStormVolDescriptors`). Level placement: the last six records, `cv2Cells[kCgLevelAt..]` (.o centre and half width, .e axis
+  and slot); every tower's record keeps `n.x` = its cloud (below), `r` + `n.y` = where its rain falls, how hard and its radius, and `n.w` = its flash rate's factor for the lightning pass.
+- **The march reads it once per sample** (`cv2CongWalk`, called by `cv2StormGeom`; two reads, four where two levels blend): no loop over
+  storms. Specialization constant 4: 3 (`CV2_STORM_C`; `CV2_STORM_V` holds too), the uniform `stormU.x`: 4. The margin goes through
+  `cv2FieldLow` like a recorded storm's, but the lobes, the erosion and the detail are the cumulus' own. Three things made the towers'
+  sides smooth walls, each checked in the app: (1) the stored top was the surface's, so beside a tower the read was skipped and every bulge
+  ended at the columns' edge, a straight wall with pleats: the top is stored where the lobes' reach (`kCgReach`, 1200 m) ends; (2) "Cumulus
+  core" keeps a cumulus' lobes from cutting deep, which bared the smooth surface under them: off for these storms; (3) only the 0.2-0.8 km
+  lobes were read: the 1.3-5 km ones are added (`bigL` 0.7: one more fetch). The folds of the
+  shaded flank follow `storm_flank_folds` (user: 0) as in model 1. Forced on, they let twice the light in through the face the eye looks at
+  (`CV2_FACE_SKY` 1.5 for 0.75), which an underside seen at a slant takes as well: pale bases. They also take the shade stage from 128 to 240
+  registers with this map (2026-12-30: folds 0 and 1 in one app), probably what a view with no storm paid for: +0.63 ms GPU with the folds forced
+  on, +0.05 ms (3 pairs: 0.13, 0.13, -0.11) without. Report 195724 from 2 km beside its place, 2560x1369: 50.4 -> 22.8 ms GPU, the cloud
+  pass 41.0 -> 15.1. **Open:** by day the underside of a tower is pale (displayed luminance ~160; the recorded storms 94-122; at sunset it
+  is dark, 15), whatever the folds; and in rain a soft-edged wedge stands that is gone with `ground_overcast 0` (`cv2VtUpCell`). Both are the light through
+  cloud over the sample's own top (`sDn`): a map cell half under a tower was read as thin cloud, which passes the most diffuse sunlight. For
+  this map's samples and its rain it goes by share of cover (`kCgDeckT`): the wedge is gone, a base falls from ~162 to ~120, but is still lit
+  blue by the sky light from the ground side (30 % of it reached any base, `ambLow`). That share now goes by how open the sky is round the
+  sample: mean diffuse light of the overcast map (`cv2VtAt4`) at four points 2.2 km out, `kCgGap`; 0.3 in the open, `kCgLow` (0.04) under a wide
+  storm, its colour greyer; a little Sun through the tower (`kCgSunK`) lets thin parts be lighter. Only near the base (`kCgWall`, 400-1100 m)
+  and with the Sun over ~6 degrees, so flanks and sunset keep their light. Overhead 103 -> 81, rain at 191228/1 131 -> 97 (model 1: 106).
+  The base folds are 260 m for 70 (`baseAmp`, the wet cumulus base has 450), their ceilings darker than their rims (`kCgFold`). Cost, with a
+  thinner rain that was dropped: -0.6 / -0.8 ms near storms, -0.1 without one; 128 registers. Tried and dropped: more Sun through the tower
+  (/ (1 + 0.11 tau)): pale, ~150; relief 160 m: hardly seen; rain thin between its strongest parts and dense in them: a darker curtain at
+  191228/1, but holes in it with a hard edge, and the veil with the rainbow of 195724 was gone. **Still open:** the base stays bluer than
+  grey (blue minus red ~36 near, ~48 with the air before it, model 1 the same ~48), smooth over kilometres; folds against a sunlit part show angular outlines (shaft16).
+- **The storms are model 1's** (`stormCellsOn`): the same cells at the same places with the same updraft strength
+  (`Catalog::cellsAt`, the recordings' timetable), so rain, lightning and forecast do not change with the model; no cell depends on
+  the eye (model 1 thins a line's in-between cells out from 700 km). The catalog's own towers (model 0) do not serve: at issue
+  195724 the nearest had strength 0.26 at 39 km, which builds no large tower at all; the cells make about 50 within 60 km.
+  A cell's `body` is its cloud: it grows with the recording's and sinks over the recording's last half, long after the
+  updraft has stopped (19 of the 24 nearest cells there had none left). Cloud follows `body`, rain and flashes the updraft.
+- **Flashes** (`cloud_v2_lightning.comp` `cv2FlashTower`): the cells say how often, as in model 1; the map says where. A flash takes the nearest
+  tower (margin over 0 at 0.42 of the cumulonimbus' height, ~6 km) within 9 km of its cell, 5 km for a storm region's, 20 places on a
+  spiral; none there, no flash. Tested at one drawn place, as for the recordings, 2 to 3 of 10 of the cells' flashes fell into the lanes between
+  the towers, and 3 of 4 of the regions': no anvil stands here, and few columns reach the 0.55 of the height asked there (that test is
+  model 1's alone now). Measured before (2026-12-30): 0.61 flashes a second for 1.21 at 191228/1, 0.55 for 1.74 at 195724/1.
+  `tools/storm_bench/congestus/flashes.py` counts both models from the same cells without the app: model 2 over model 1 0.50-0.53 before, 0.93-1.13
+  now (three places, four boxes of 60 km each; `kCgFlashK` 0.9 as model 1 too loses flashes that find no cloud). The heavy rain's flashes are not touched.
+  Measured in the app after it (`lightning stats` at 10x, 327-565 flashes a run, the same sim time for both): model 2 over model 1 0.58 at
+  195724/1 and 0.72 at 191228/1. Within 10 km of a storm cell 0.86 and 1.15; the rest is model 1's flashes 10 to 60 km out, in the ice shields
+  the congestus storms do not have. Do not raise `kCgFlashK` for it: that puts the shields' flashes into the towers.
+- **Rain falls where model 1's falls**: `stormCellRain` gives the recording's rain core (place, radius, strength) for both models; the map's
+  column takes the strongest core over it. Taken from the lattice's own trunks, rain fell up to kilometres from where the forecast had
+  it. (The map's own storm regions have no cell: they rain with their strength.) No rain falls from a column without cloud.
+- **Low cloud between the towers only where a cell rains** (0.06 of the span, ragged, gone at the edge of the rain), and the two small
+  sizes of tower stand in groups (`cgGroup`) with clear lanes between. A layer under the whole storm covered 91-97 % of a line at 1 km,
+  the small towers another ~35 % each: from below one even ceiling. `tools/storm_bench/congestus/cover.cpp` bakes the map on the CPU for the cells that
+  `cells.cpp` lists (the app's own list 24 of 24; tops correlate 0.9999 with `storms map`). Share of cloud within 9 km of a live
+  cell at 1 / 2 / 4 / 8 km, issue 195724: 97 / 77 / 32 / 13 % before, 61 / 49 / 31 / 13 % now, recorded storms 7 / 8 / 29 / 61 % (their anvils).
+- **The cumulus round a storm** (`stormProx`, up to 45 % cover and 0.3 of the span tall) rise only within 1.2 km of a large tower's foot (the
+  column's fourth number), as they do round a recorded trunk; by the strength they filled every gap.
+- **Undersides**: the base has the natural cumulus base's waves (~100 m), and the lobes carve almost nothing in the lowest few hundred
+  metres (`aBase` 0.04, `aRamp` 1000 m). The low mass is thinner than the ~900 m a lobe can carve: carved to its base, the seams
+  between the lumps let the sky through, bright veins on a pale blue underside.
+- **No carving deeper than ~700 m** (cv2FieldLow, the line before "Cumulus core"): a neck between two towers' lumps was cut through, a hole in the tower. That floor carries the
+  cumulus lobes (0.45 of them): smooth, it bared a piece of the envelope wherever a cut reached it, a white lens or a smooth dome beside a tower.
+- **Heights and widths** (`cgLattice`, large towers; issue_20261230_140141). Height is 0.62-1 of the span; a tower thinner than height / 3.8
+  (`kCgWide`) grows wider by 3/4 of the difference, and none is taller than about 4.8 radii (`kCgAspect`, soft). The small and middle ones keep
+  their size: the user wants them so. A crown with its bulges comes in softly under `kCgCrown` 13.2 km over the base, or 300 m under the span,
+  times 0.86-1 for each tower: the map ends 14.9 km up, and a head that reached the end was cut to a flat coin. One hard limit put every tall
+  tower of a storm at one height. The foot is 1.2 radii wide, the head 0.42, the shoulders 0.45-0.8.
+- **No tower goes out in one frame.** Two things end a tower: its own clock, and the storm's strength `a` over the size's threshold. Dropped at
+  `a` = 0.02 it still had 0.6 of its width: towers of up to 5.4 km came or went in one step (offline, one hour in 10 s steps). A large tower
+  fades with sqrt(a / 3) (the strength over the threshold, linear) between 0 and 0.12, so it stands in full from `a` = 0.05 and is gone at 0; the
+  smaller sizes between 0.08 and 0.19. The largest change is 480 m in 10 s, a tower sinking at its own end. A fade from 0.16 down shrank the lone
+  towers of weak storms to 10-40 %. Every radius also loses up to 700 m (`gone`), so the last of it is thinner than nothing.
+- **High cloud round old storms** (`cv2OutflowAt`, cv2_storms.glsl): the shield capsules of storms that are not drawn as recordings go to the
+  shaders behind the real shields with `a.w` = -1 - strength; the walks over the shields stop there. Where they lie wisps come on top of the
+  map's own cirrus: bundles of fibres (the bundle noise over 0.45-0.58), between them the layer is the map's own to the last term. A thin veil
+  (0.0003 a metre) turned into fibres (0.002) over the whole outflow made a pale sheet over the sea. The clusters are asked last: only inside the
+  layer's own 500-1600 m and where the regime's noise lets a wisp stand; the capsules are sent strongest first and the walk stops once full. Cost over a cluster of 100-130
+  towers (report 140141 shot 8, 2560x1369, 3 pairs against the old towers): GPU total +0.47 ms, march +0.70; asked for every sample +0.96, +1.05.
+  The towers' own shape costs nothing measurable. Nothing in a hurricane, whose ice is its own.
+- **The crown is not lit as a base**: `wallK` (cloud_v2_march.comp) measures the height over the base from the sample's share of the column, which
+  fails in the column's top 5 %; there the share itself decides. Without it a dark line ran round the tallest towers at ~14 km.
+- **Lumps**: 1.3-5 km (`bigL`) + 1-2.5 km (`CV2_CG_LUMP`), the cumulus' small lobes at weight only on the crowns and edges of those
+  (`CV2_CG_FINE`) and near the top of their column (`f.hf`), so not down a steep wall; everywhere at one weight they covered a sunlit flank in even crumbs.
+- **Strength** (`cgStrength`): a sum of soft hills, one for each cell of the storm index, saturated; + the map's cumulonimbus under a full
+  cover ("Storms from the cloud map"). A sum has no strongest storm to pick, so nothing jumps or creases. It packs and raises the towers.
+- **Towers** (`cgLattice`): three sizes on a jittered lattice in SPACE (cells of 7.6, 4.6, 2.6 km; the points within half a cell of the sphere
+  count), so there is no map projection, seam or row. A large tower's trunk is thinner than the pile of its turrets: they make the outline. Each point holds one tower after another on its own clock (about 50, 28 and 17 min).
+  Large ones carry eight shoulders that step down outward and 24 turrets that swell and sink on clocks of their own; the smaller sizes
+  are kept broader than tall (a lone small tower read as a pillar on the base). What starts or ends does so inside the low mass, from
+  nothing: no height moves by more than 8 m in 0.2 s (offline copy of the lattice).
+- **Clocks**: every period is a whole share of a day, phase = day x K + s x K / 86400: exact in 32-bit floats at any date.
+- **One surface**: a soft maximum as log2 of a sum of exp2 (190 m; at 130 a gap between a trunk and its turrets went through). The order of a sum does not matter; with the polynomial maximum the
+  picture depended on which thread wrote its tower first.
+- **Making it**: one level at a time into the spare slot, 8 rows of 64 tiles a frame (`storm_map_rows`), then swapped in; all six in one frame
+  after a step of more than 20 s, a change of settings, a jump of the eye, and once more 14 frames later (the weather cube follows a jump a
+  face at a time). Still when paused. Its cost by itself: `storm_map_rows` 0 against 8.
+- **The storm index lists up to 63 cells a bin here** (6 bits in the table, 31 for the recordings, whose every cell is read per sample). A
+  bin is ~39 km. With 31, 1153 entries were dropped at issue 194728: a bin's weakest cells are left out in that bin alone, so the strength
+  steps at the bin's straight border and the towers beyond it are lower or missing.
+- **Under a hurricane's ice sheet** (2026-12-30, issue_20261230_143204): the sheet does not swell over the map's towers (`gCv2VolLift` is the
+  recordings' alone). `prox` here is 1 over a whole tower foot and 0 about 1.2 km from it, so each tower raised a flat round disk of up to 500 m,
+  and a Sun at 1.2 degrees drew its rim white and its shadow 24 km long. The towers' greatest height is lower there by up to 1.3 km
+  (`cgLidDrop`: full to 1.1 CDO radii, gone at 1.5; none without "Storm mass"), so that lobes and tops stay under the sheet, whose underside is ~330 m under
+  the tropopause.
+- **A hurricane's towers at a low Sun** (2026-12-31, issue_20261230_143204; cloud_v2_march.comp, before `cv2StormPack`): their share of the storm's own
+  sunlight (`cv2StormDiffuse`) goes by `gCv2HurrMass`, wholly below a Sun of 6 deg, not at all from 20 deg. That light knows ~25 km toward the Sun, and at 1.2 deg the sheet
+  is 200 km of cloud beyond that: through thin places of the sheet every tower's top shone as a golden scrap (types 2 and 3) or a white disc (type 1).
+  Clipping the towers at 11 or 13 km does not help: the tops seen are lower. The Sun volume's depth does not either (it ends at tau 7). What is left are small, faint
+  golden ripples of the sheet itself, there without any tower. The Sun's height is the eye's: taken at the sample the walk went from 128 to 210 registers.
+- **No anvils**: shields are kept for hurricanes only. Base: `cv2BaseShift`'s rules for the cumulonimbus type, per column.
+- `storms map level=0..5` (harness): the level's tops on 128 x 128 squares and the cells it was made from; `state` ->
+  weather.volumes.map.levels: voxels with cloud, highest top, strongest input, the most shapes one tile asked for (440 fit).
+- Settings: `storm_turret_pace`, `storm_turret_size`, `storm_map_regions` (slider ids 662-664). `state` -> storms.volumes.`map`.
+
+## Mixed storms (`clouds_v2.storm_model` 3, 2026-12-30; `Weather.cpp` `standsAlone`, `clouds_v2_layers.glsl` `cv2StormGeom`)
+
+A storm that stands alone is one recording with its ice shield (model 1's picture); lines, complexes, the cloud map's storm regions and the cells
+under a hurricane are congestus towers (model 2's). At most one recording is read at any sample.
+
+- **The kind is the catalog's, for life** (`Catalog::standsAlone`, `Tower::lone`): recordable, and no older recordable storm, older line or
+  cyclone whose cloud would meet its own at any time of the life they share. The older storm wins, so no storm's kind changes when another is
+  born. Nothing of the eye, the distance, the time scale or loading enters. `Settings::loneLookS` lets the catalog look far enough back.
+  Of 135-240 single storms standing at a time 65-78 % are recordings; the weak ones and those beside an older storm are towers.
+- **One recording per storm**: a cluster's follow-up cells, and an air-mass storm's further towers, stay congestus towers until the running
+  recording has ended (`kLoneSlow` 1.08 bounds how much slower than its nominal pace a recording may run). A recorded cell's direction is turned by the storm's seed, up to 45 degrees
+  (`loneTurn`; `standsAlone` tests the turned cloud): three recordings serve 100-160 storms, and one wind turns all of a region alike.
+- **Shader** (`CV2_STORM_X`, specialization 4 = 4; `stormU.x` 5, 6 with the recorded ice): `cv2VolWalk` over the recorded cells, which come first in
+  the tower list (`cv2StormHead.w` = how many), then `cv2CongWalk`; a smooth union (`cv2VolSMax`, 900 m) where they meet. `gCv2CgK` = 1 in the
+  towers, 0 in the recording, a blend over 800 m of margin between: `CV2_CG_SEL(towers', recording's)` picks each constant of the detail and the light.
+  The sample's seven storm bits carry 4 bits of storm share and 3 of `gCv2CgK`. The map's compute pass leaves out the recorded cells and
+  builds no tower of the cloud map inside a recorded storm's box.
+- **A weak single storm is a moderate tower**: an air-mass cell's cloud (`body`) counts 0.8 beside the recorded ones.
+- **The first switch to model 3** compiles its cloud pipelines: up to ~130 s on a machine that builds something at the same time; later switches 1-2 s.
+- **Memory**: the recordings' atlas is made at start in every model, the map adds 115 MB, so the mix costs what model 2 does. With less than 180 MB of
+  the card's budget left, or if the map cannot be made, model 1 draws; without the recordings model 2 does.
+- glslang turns `!CV2_STORM_X` and `||` between these macros into spec-constant operations that spirv-opt rejects ("has not been defined"): compare the number.
+- `storms lone [km=2000]` (harness): the recorded storms near the eye with recording, age, mirror and turn, and the pairs that look alike.
+
 ## Lightning, thunder and weather evolution (from "Subsystem: Clouds v2")
 
 - **Lightning + thunder (rebuilt 2026-10-05; `cloud_v2_lightning.comp`, `SatelliteSimLightning.cpp`,
@@ -1633,6 +1923,14 @@ lists its sections and topics with line numbers. New notes go next to the sectio
   since 2026-10-25 the bake's own GPU timestamps: bake_ms, bake_faces, bake_ms_per_face; since 2026-10-27 rect_bake,
   rect_bakes, env_job_ms). **In time warp a face in view bakes its fine levels only over the rectangle the eye can see**
   (2026-10-27, `weatherViewRect`; GPU Performance Profiling "Weather perf pass 2").
+  **A bake that read another moment's storm index is done once more (2026-12-30, issue_20261229_194728).** The index is a worker's
+  job; still running 1 ms into the frame's end (`env_late`) the frame's bake reads the one before, an empty one after the start. The
+  clock running, the next tick repairs it; paused there was none, and the first view of a report kept its low clouds in shreds until
+  time ran. `recordScreenshotCopy` compares the bake with the index on the GPU (`stormEnvGpuIs`: under 30 s apart and the same counts of
+  towers, shields and cyclones; the time alone is not enough: on the first frame the catalog has no storms yet, and its empty index
+  carries the same moment); `recordWeatherEvolution` then bakes all six faces when this moment's index is there, paused or after a jump, and does not build the index again, so there is no second late one. If the bake fell on the frame that uploads
+  an older job's index (`stormEnvHoldFrame`, none is built then) it starts the job itself. Not for the plain ticks of a running clock, nor on phones,
+  which have their own repeat. One bake, ~9 ms of GPU, once per late jump.
   **Resolution and tick (2026-10-25, the user: overlooking a hurricane from space, "the square cells update and move in a
   blocky manner", clouds jumping):**
   - **2048 faces, ~5 km** (`kCv2WeatherFace`, 9 mips): the finest level matches the 8K source map. Every OTHER read names

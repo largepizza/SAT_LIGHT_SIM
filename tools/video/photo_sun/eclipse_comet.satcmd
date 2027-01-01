@@ -1,0 +1,15 @@
+# The total eclipse of 2041-04-30 off Angola with the Great Comet above the Sun: 135 mm lens at f/8 (its 8 blades draw the
+# diamond ring's star). The mount stands still, rolled to have the Sun's axis up at mid-totality: Sun and comet drift 218 px to
+# the right and pass the middle then. 2nd contact 11:51:33, 3rd 11:53:28 UTC. 190 s in 10 s.
+sensor off
+time pause
+set clouds_v2.coverage 0
+time set 2041-04-29T00:00:00Z
+eclipse solar
+time set 2041-04-30T11:50:55Z
+wait 20
+sensor use widefield mode=window
+sensor point az=336.7149 alt=62.0389 roll=-174.451
+sensor set track=fixed sats=0 solar=none seeing=2 fnum=8
+wait 10
+sensor video start mode=lapse t=0.3 gap=0.01667 seconds=10 fps=60 size=1920x1080 settle=2 skye=188,405,1320 white=2500 sky=0.10 neutral=0 out=eclipse_comet
