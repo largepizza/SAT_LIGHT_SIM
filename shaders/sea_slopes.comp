@@ -55,8 +55,8 @@ vec3 rayAt(vec2 at)
     return normalize(pc.camX.xyz * (nd.x * pc.camX.w) - pc.camY.xyz * (nd.y * pc.camY.w) - pc.camZ.xyz);
 }
 // The share of this pixel that is water, by the frame's own surface (the skyline pass marks it; the sea's level is water wherever it is
-// drawn: the water map has not got every fjord), and the skyline there. lake: the water map's level says so.
-float waterAt(vec2 at, float eyeH, bool lake, out float E)
+// drawn: the water map has not got every fjord), and the skyline there. lake, sea: the water map says so. (A low preset's ground is found to some metres only; where the map has land, the level must fit.)
+float waterAt(vec2 at, float eyeH, bool lake, bool sea, out float E)
 {
     ivec2 hs = textureSize(sceneDepthTex, 0), full = imageSize(landImg);
     int   qy = (full.y * 3 + 7) / 8, y0 = qy + (qy + 1) / 2, nR = full.y - y0;   // (== water_land.comp wlTexel)
@@ -69,7 +69,7 @@ float waterAt(vec2 at, float eyeH, bool lake, out float E)
         if (a == 0.0 && !lake) {
             vec3  r = rayAt((vec2(p) + 0.5) / vec2(hs));
             float t = texelFetch(sceneDepthTex, p, 0).r;
-            if (t < 0.5 * kNoSurfaceT && abs(eyeH + r.z * t + dot(r.xy, r.xy) * t * t / (2.0 * R_EARTH)) < 0.1 + 3.0e-6 * t) a = -1.0;
+            if (t < 0.5 * kNoSurfaceT && abs(eyeH + r.z * t + dot(r.xy, r.xy) * t * t / (2.0 * R_EARTH)) < (sea ? 2.0 + 2.0e-3 * t : 0.1 + 3.0e-6 * t)) a = -1.0;
         }
         if (a != 0.0) e += vec2(max(a, 0.0), 1.0) * ((o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y));
     }
@@ -108,7 +108,7 @@ bool water(vec2 uv, out vec4 slope, out float dist)
     if (disc <= 0.0) return false;
     t = c0 / (mb + sqrt(disc));
     float E = 0.0, share = 1.0;
-    share = waterAt(uv, eyeH, lake, E);
+    share = waterAt(uv, eyeH, lake, wm.r > 0.5 && wm.g <= 15.5 / 255.0, E);
     if (pc.landK <= 0.0 && lake) share = smoothstep(0.497, 0.503, wm.r) * step(0.9 * t, tD);   // (a lake, nothing marks it)
     share *= 1.0 - smoothstep(200000.0, 400000.0, t);
     if (share <= 0.002) return false;

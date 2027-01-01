@@ -120,15 +120,15 @@ void main()
     }
     mean /= wm0;
 
-    // The same slopes as facets: on lattices of cells two pixels wide that lie on the sea, two of a cell's facets, which lean round.
+    // The same slopes as facets: on lattices of cells 1.5 to 3 pixels wide that lie on the sea, two of a cell's facets, which lean round.
     vec4  spark = vec4(0.0);
     float az = atan(hz.y, hz.x) / 0.39269908, o0 = floor(az), fo = az - o0;
     [[dont_unroll]] for (int j = 0; j < 4; ++j) {
         float oj = o0 + float(j & 1), th = oj * 0.39269908;
         vec2  ax = vec2(cos(th), sin(th));
         float cd = abs(dot(ax, hz)), sd = sqrt(max(1.0 - cd * cd, 0.0));
-        float lu = log2(max(8.0 * sqrt(fa * fa * cd * cd + fx * fx * sd * sd), 0.03125));     // (2 pixels / 0.25 m)
-        float lv = log2(max(8.0 * sqrt(fa * fa * sd * sd + fx * fx * cd * cd), 0.03125));
+        float lu = log2(max(6.0 * sqrt(fa * fa * cd * cd + fx * fx * sd * sd), 0.03125));     // (1.5 pixels / 0.25 m)
+        float lv = log2(max(6.0 * sqrt(fa * fa * sd * sd + fx * fx * cd * cd), 0.03125));
         float fl = 0.5 * (fract(lu) + fract(lv)), ku = floor(lu) + float(j >> 1), kv = floor(lv) + float(j >> 1);
         vec2  cu = vec2(dot(q, ax), dot(q, vec2(-ax.y, ax.x))) / (0.25 * exp2(vec2(ku, kv)));
         vec4  acc = vec4(0.0);
@@ -160,7 +160,8 @@ void main()
     // What the eye sees of the patch: its facets hide each other (Smith; 1.2 = this sea's peaked crests).
     float av = nv / sqrt(max(1.2 * s2 * (1.0 - nv * nv), 1e-8));
     float gv = av < 1.6 ? (3.535 * av + 2.181 * av * av) / (1.0 + 2.276 * av + 2.577 * av * av) : 1.0;
-    vec4  m  = mix(mean, spark, 0.6) * (PI * gv * nu / nv / kSeaMapScale);   // (x pi: the sky pass's units, white paper at irradiance 1 = 1)
+    // (A pixel far out holds so many facets that single ones no longer show: the light merges into columns.)
+    vec4  m  = mix(mean, spark, mix(0.6, 0.12, smoothstep(0.0, 1.0, 0.11 * log2(max(fx * fa, 1.0))))) * (PI * gv * nu / nv / kSeaMapScale);   // (x pi: the sky pass's units, white paper at irradiance 1 = 1)
 
     vec3  L = m.yzw;
     if (m.x > 0.0) {
