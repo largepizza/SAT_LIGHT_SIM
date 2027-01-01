@@ -36,6 +36,11 @@ leaves out what the browser never opens (`UNUSED`: the original of a map that is
 `pack.py` the maps' full `.jpg` forms (31 MB: a WebGPU device has BC or ASTC textures) and the phones' BC forms (17 MB). That needs the ASTC set, made only where
 `pip install astc-encoder-py archspec` was run for the Python that runs `build.py`; without it the pack is over itch.io's size. The satellite models' bake (`model_bake_cache.bin`, 80 MB, 16 s of a first start) is copied into the build folder by hand from beside a desktop build's exe; `pack.py` stops without it.
 
+**One pack is both the computer's and the phone's version**: `page/diag.js` sees a phone by its finger and its screen and starts the phone's interface
+(`?phone=0|1` overrules it). On itch.io also tick **Mobile friendly** (embed settings): without it a phone's visitor is warned that the game
+may not work. Android's Chrome runs it; a browser without WebGPU or promise integration (`WebAssembly.Suspending`) gets a line that says so.
+The browser's Sun's Fury is a prebake of its own (`data/kessler_web`, `tools/make_kessler_prebake.py --web`): `pack.py` stops without it.
+
 **itch.io** (limits: 500 MB unpacked, 1,000 files, 200 MB a file; `pack.py` says how the pack stands against them): `pack.py
 web/build dist --zip` writes `dist.zip`, uploaded as an HTML project with **SharedArrayBuffer support** ticked (Embed options >
 Frame options): it sends the two headers below. `ITCH=1 node web/tools/serve.js dist` serves the pack the way itch.io does (a
