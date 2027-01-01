@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.4.0 — 2026-12-31
 
 ### Added
 
@@ -167,6 +167,8 @@
 
 ### Fixed
 
+- **No more false towers and pits in the streamed ground** (`issue_20261231_172138`, `issue_20261231_172344`): spikes of up to 2 km in Sydney, at Ciudad Bolivar in
+  Colombia and elsewhere were errors in the public elevation data. They are taken out as the map arrives; real peaks and walls stay.
 - **No dark outline round clouds in front of a storm** (`issue_20261230_140141`, `issue_20261229_194728`), and no thick bright outline round them when
   lightning strikes behind (`issue_20261229_210055`).
 - **Hurricanes at sunrise and sunset**: the golden scraps in the shield are down to faint traces, the white discs are gone, and so is the dark area with a straight edge (`issue_20261230_143204`).
