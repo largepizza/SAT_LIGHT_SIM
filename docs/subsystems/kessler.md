@@ -674,7 +674,8 @@ other agents). After the change the fingerprint above is also what Potato shows 
   end to end, the 1100-day `kessler wait` 773 s at 0.70 s a day). `kesslerRestart` takes the longest
   of user `.pak`, shipped `.pak`, old user `.bin` whose header hash matches (no player events; with them only up to the
   first one's step; a pre-CME breakup: none); the worker opens it on its own thread (25 ms). **Rebuild it with
-  `python tools/make_kessler_prebake.py [--days 1100]` after anything that moves the hash** (~20 min; the log says
+  `python tools/make_kessler_prebake.py [--days 1100]` after anything that moves the hash, and once more with `--web`** (the browser flies
+  another roster, so another world: `data/kessler_web`, 62 days, for its cascade ends 60 days after the CME) (~20 min; the log says
   "no cache suns_fury_<hash>.pak" when it no longer matches).
   - **Roster sets** (2026-11-30, orbits.md "Roster sets"): the hash skips a set's type that no roster object
     flies, so installing set files does not move the main roster's hash; a set other than the main one is computed

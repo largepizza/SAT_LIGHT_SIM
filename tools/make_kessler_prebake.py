@@ -6,6 +6,11 @@ compact event log with `kessler savecache out=data/kessler`. Any other suns_fury
 roster, a model mass, a Kessler setting or kCacheVersion changed the hash: the old file can never match again).
 
     python tools/make_kessler_prebake.py [--days 1100] [--exe build/Release/SAT_LIGHT_SIM_V_*.exe]
+    python tools/make_kessler_prebake.py --web      # the browser's: data/kessler_web
+
+The browser flies another roster (web/tools/files.py web_roster: no "desktop_only" entries), so its world is another one, and its
+cascade ends 60 days after the CME (SatelliteSimKessler.cpp, __EMSCRIPTEN__): --web bakes 62 days in a linked copy of the app's
+folder that has that roster.
 
 Re-run it after any change that moves the world hash (the app logs "kessler: no cache suns_fury_<hash>.pak - simulating
 from the storm" when the shipped file does not match). One run is ~20-40 min (the engine sampling the cascade); the
@@ -17,9 +22,32 @@ import json
 import os
 import subprocess
 import sys
+import shutil
 import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def web_app(a):
+    """The app's folder again, hard-linked, with the browser's roster."""
+    sys.path.insert(0, os.path.join(REPO, "web", "tools"))
+    from files import web_roster
+    exe = a.exe or max(glob.glob(os.path.join(REPO, "build", "Release", "SAT_LIGHT_SIM_V_*.exe")), key=os.path.getmtime)
+    src = os.path.dirname(os.path.abspath(exe))
+    app = os.path.join(REPO, "build", "web_roster_app")
+    shutil.rmtree(app, ignore_errors=True)
+    for d in ("assets", "shaders", "satellite_models", "default_bookmarks"):
+        shutil.copytree(os.path.join(src, d), os.path.join(app, d), copy_function=os.link)
+    for f in os.listdir(src):
+        if f == os.path.basename(exe) or f.endswith((".json", ".tsv", ".dll", ".txt")) and f != "constellations.json":
+            shutil.copyfile(os.path.join(src, f), os.path.join(app, f))
+    for f in ("model_bake_cache.bin", "pipeline_cache.bin"):
+        if os.path.exists(os.path.join(src, f)):
+            shutil.copyfile(os.path.join(src, f), os.path.join(app, f))
+    web_roster(os.path.join(REPO, "data", "constellations.json"), os.path.join(app, "constellations.json"))
+    a.exe = os.path.join(app, os.path.basename(exe))
+    a.days = min(a.days, 62.0)
+    return app
 
 
 def main():
@@ -29,9 +57,11 @@ def main():
                     "(results.jsonl of the run folder), to hold a replay of the pack against; \"\" = none")
     ap.add_argument("--exe", help="the app to run (default: run.py's choice, build/Release)")
     ap.add_argument("--out", help="harness run folder (default harness_runs/<stamp>_kessler_prebake)")
+    ap.add_argument("--web", action="store_true", help="the browser's roster and length, into data/kessler_web")
     a = ap.parse_args()
 
-    dest = os.path.join(REPO, "data", "kessler")
+    dest = os.path.join(REPO, "data", "kessler_web" if a.web else "kessler")
+    app = web_app(a) if a.web else None
     os.makedirs(dest, exist_ok=True)
     before = set(glob.glob(os.path.join(dest, "suns_fury_*.pak")))
     # Sim time at the bake's end (held there until the cascade arrives): the engine then takes every core, and the

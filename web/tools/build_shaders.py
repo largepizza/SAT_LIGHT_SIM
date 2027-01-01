@@ -748,7 +748,7 @@ def main():
     ap.add_argument("--variant", help="one more output: name=source,-DA,-DB (tests); nothing else is converted")
     ap.add_argument("names", nargs="*", help="only these outputs (e.g. sat_sky.frag)")
     a = ap.parse_args()
-    slangc = a.slangc or shutil.which("slangc") or os.path.join(os.environ.get("VULKAN_SDK", ""), "Bin", "slangc")
+    slangc = a.slangc or shutil.which("slangc") or os.path.join(os.environ.get("VULKAN_SDK", ""), "Bin" if os.name == "nt" else "bin", "slangc")
     os.makedirs(a.out, exist_ok=True)
     jobs = [(f, f, []) for f in sorted(os.listdir(SRC)) if os.path.splitext(f)[1] in STAGES] + variants()
     # Streamed elevation (shaders/include/terrain_stream.glsl): the terrain clipmap's bake and every reader of it.
