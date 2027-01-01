@@ -136,6 +136,8 @@ SHARES_SAMPLER = {"earthElevTex_sampler_0": ["earthDayTex_sampler_0", "earthNigh
                   "giTex_sampler_0": ["stLightTex_sampler_0"], "tdClipB_sampler_0": ["stNearTex_sampler_0", "stGainTex_sampler_0"]}
 DOME_AT = 164096    # GpuReflectBeams (16 + 2048 * 80 bytes) rounded up to a binding offset of 256
 PATCH = {
+    # == SatelliteSim.h kMaxActiveBeams under __EMSCRIPTEN__ (DOME_AT above is laid out for it)
+    "reflect_beam.glsl": [("const uint BEAM_MAX_ACTIVE = 8192u;", "const uint BEAM_MAX_ACTIVE = 2048u;")],
     "sat_orbit.comp": [
         (EXACT_WAS, EXACT_NOW),
         ("precise float e = ((nh * th - p) + nh * tl + nl * th) + nl * tl;",

@@ -8,6 +8,7 @@
 // Everything is a pure function of sim time: a launch is found from its plane, refresh and batch numbers through
 // hashes and closed forms, never from a history, so time warp, reverse playback and bookmarks see the same sky.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -179,6 +180,12 @@ struct Program
     std::string name;
     std::vector<Deployment> deploy;  // the deployment era (empty: always there)
     std::vector<std::string> match;  // constellation name substrings
+    std::vector<std::string> exclude; // ... but not a name with one of these (another program's)
+    bool takes(const std::string &constellation) const
+    {
+        const auto has = [&](const std::string &s) { return constellation.find(s) != std::string::npos; };
+        return std::any_of(match.begin(), match.end(), has) && std::none_of(exclude.begin(), exclude.end(), has);
+    }
     std::vector<int> vehicles;       // indices into Catalog::vehicles
     double lifeYears = 5.0;          // design life: each plane is refreshed once per life
     int payload = 40;                // satellites per launch (a multiple of the formation's cluster size)

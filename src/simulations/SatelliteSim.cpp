@@ -638,13 +638,13 @@ void SatelliteSim::init(VulkanContext &ctx)
     refreshPxScale(ctx);           // (sizes the background's resolve on a phone)
     createSkyTaaResources(ctx);    // the background's TAA (same layout)
     writeRainDescriptors(ctx);     // the rain particles' background floor reads the TAA's resolved frame
-    createDrawPipeline(ctx);
     // Flare/corona render-to-texture pipeline (flare architecture overhaul) — needs descLayout
     // (createDescriptors above, for flareSourcePipeLayout's reused descriptor set) and
     // ctx.renderPass (already valid — createSkyBgPipeline/createDrawPipeline above already use it).
     createFlareResources(ctx);
     createFlareDescriptors(ctx);
     createFlarePipelines(ctx);
+    createDrawPipeline(ctx); // (after the flares: it reads their cluster grid, glareMeshDescLayout)
     Log::line("init: mesh renderer + environment probes");
     bootStatus(tx(Txt::BootSatelliteMeshes));
     // Phase 4 mesh renderer: needs the Earth textures (createGlowResources) and the loaded models
@@ -1582,6 +1582,21 @@ bool SatelliteSim::virtualCursor(float &x, float &y, bool &lmb) const
 // table is full of strong entries); only an actual insertion pays a rescan. The result is
 // BIT-IDENTICAL to the old full scan, including tie-breaking: both pick the first index
 // holding the minimum value, and the reject path was already a no-op.
+// The most a list with room for `all` can give each of its owners, who want n[i] places: everyone gets what they want up
+// to the returned level (at most `each`), which is the highest that fits.
+static int fairShare(const std::vector<int> &n, int each, int all)
+{
+    for (int level = each; level > 1; --level)
+    {
+        int sum = 0;
+        for (int v : n)
+            sum += std::min(v, level);
+        if (sum <= all)
+            return level;
+    }
+    return 1;
+}
+
 struct TopK
 {
     uint32_t weakestIdx = 0;
@@ -2259,7 +2274,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // push-constant fill later this frame computes the identical obsEffH the same way.
         GpuBeamCloudLights cloudLights{};
         // The beam light volume's beams (2026-11-24): every converged on-site beam, its own geometry (not clustered).
-        struct BvRec { int ti; glm::dvec3 g, d; float R, I; };
+        struct BvRec { int ti; glm::dvec3 g, d; float R, I; uint32_t sat; };
         std::vector<BvRec> bvRecs;
         int gbTarget[kMaxGroundBeams];   // each ground-beam entry's reflector target (the volume's sites skip their spot)
         std::fill(std::begin(gbTarget), std::end(gbTarget), -1);
@@ -2523,6 +2538,51 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             return slot;
         };
 
+        // More beams in range than the ground-spot list holds (2026-12-31: a 50,000-mirror fleet; the top-K by intensity
+        // alone gave the places to a few sites and swapped them as intensities crossed): every site keeps its fair share
+        // of the places, taken by a hash of the satellite so the same mirrors stay from frame to frame, and those carry
+        // the light of the ones left out. gbShare: 0 = left out, else the factor on the beam's light.
+        std::vector<float> gbShare;
+        if (count > kMaxGroundBeams)
+        {
+            struct Cand { uint32_t ti, h; int s; };
+            std::vector<Cand> cands;
+            cands.reserve((size_t)count);
+            for (int s = 0; s < count; ++s)
+                if (beamsIn[s].intensity > 0.0f &&
+                    glm::length(rebasePos(beamsIn[s].targetENU)) <= beamMaxRangeM + 200000.0f) // (+ kGroundBeamFadeM)
+                    cands.push_back({beamsIn[s].targetIdx, hashKey32((uint32_t)beamsIn[s].debugPad), s});
+            if (cands.size() > (size_t)kMaxGroundBeams)
+            {
+                std::sort(cands.begin(), cands.end(), [](const Cand &a, const Cand &b)
+                          { return a.ti != b.ti ? a.ti < b.ti : a.h != b.h ? a.h < b.h : a.s < b.s; });
+                std::vector<int> want;
+                for (size_t i = 0; i < cands.size(); ++i)
+                {
+                    if (i == 0 || cands[i].ti != cands[i - 1].ti)
+                        want.push_back(0);
+                    ++want.back();
+                }
+                const int level = fairShare(want, kMaxGroundBeams, kMaxGroundBeams);
+                gbShare.assign((size_t)count, 0.0f);
+                size_t at = 0;
+                for (int n : want)
+                {
+                    double all = 0.0, kept = 0.0;
+                    for (int i = 0; i < n; ++i)
+                    {
+                        const double I = beamsIn[cands[at + i].s].intensity;
+                        all += I;
+                        if (i < level)
+                            kept += I;
+                    }
+                    for (int i = 0; i < std::min(n, level); ++i)
+                        gbShare[(size_t)cands[at + i].s] = (float)(all / kept);
+                    at += (size_t)n;
+                }
+            }
+        }
+
         phoneBeamSeen_ = false;
         for (int s = 0; s < count; ++s)
         {
@@ -2601,10 +2661,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             // entry, and only if this candidate is actually stronger. The selected set now changes
             // only as real relevance changes, not randomly every frame.
             const float kGroundBeamFadeM = 200000.0f;
-            if (intensity > 0.0f && targetDistM <= beamMaxRangeM + kGroundBeamFadeM)
+            const float gbI = intensity * (gbShare.empty() ? 1.0f : gbShare[(size_t)s]);
+            if (gbI > 0.0f && targetDistM <= beamMaxRangeM + kGroundBeamFadeM)
             {
                 uint32_t insertIdx = groundTopK.claim(
-                    groundBeams.count, (uint32_t)kMaxGroundBeams, intensity,
+                    groundBeams.count, (uint32_t)kMaxGroundBeams, gbI,
                     [&](uint32_t i)
                     { return groundBeams.entries[i].intensity; });
                 if (insertIdx != ~0u)
@@ -2652,7 +2713,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                         gb.invFootprintSq = 1.0f / (footprintR * footprintR);
                         gb.invCoreSq = 1.0f / (coreR * coreR);
                         // The beam's own irradiance (Suns, normal to it, above the air; == the light volume's B.g.w).
-                        gb.eTop = beamGain > 0.0f ? intensity / (1361.0f * beamGain) * gb.invFootprintSq * (1.0f / 3.14159265f) : 0.0f;
+                        gb.eTop = beamGain > 0.0f ? gbI / (1361.0f * beamGain) * gb.invFootprintSq * (1.0f / 3.14159265f) : 0.0f;
                         // The spot is an ellipse on the ground (circular beam cross-section stretched by 1/sinElev):
                         // cutoffSq conservatively bounds the major axis so sat_sky.frag's fast reject stays exact.
                         float majorR = footprintR * 1.15f / std::max(sinElev, 0.10f);
@@ -2665,7 +2726,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                         float tauGB = (0.10615f * atmosRayleighGain * std::exp(-hGroundGB / 7994.0f) +
                                        0.02772f * atmosMieGain * std::exp(-hGroundGB / 1200.0f)) * amGB;
                         float tAirGB = std::exp(-tauGB);
-                        gb.weight = intensity * rangeFade * elevFade * shadowAtten * tAirGB * std::max(sinElev, 0.0f);
+                        gb.weight = gbI * rangeFade * elevFade * shadowAtten * tAirGB * std::max(sinElev, 0.0f);
                         // Ground -> satellite (the beam's light comes FROM there), octahedral in two
                         // snorm16s: the solar panels' specular lobe needs it (sat_sky.frag).
                         glm::vec3 toSat = -rDir;
@@ -2685,7 +2746,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                     // the same outcome as the shader's old `continue` on those conditions —
                     // deliberately still occupying its slot rather than being skipped, so top-K
                     // membership stays a function of intensity alone and doesn't churn.
-                    gb.intensity = intensity; // ranking key only — see GpuGroundBeam's comment
+                    gb.intensity = gbI; // ranking key only — see GpuGroundBeam's comment
                     groundBeams.entries[insertIdx] = gb;
                     gbTarget[insertIdx] = (int)beamsIn[s].targetIdx;
                     gbVolume[insertIdx] = beamsIn[s].aimErrorRad <= kBeamSiteConvRad ? beamOnSite(s, tE - sE, rDir) : 0.0f;
@@ -2741,7 +2802,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                         intensity *= onSite;
                         if (beamsIn[s].targetIdx >= 0 && (int)beamsIn[s].targetIdx < reflectorTargetCount)
                             bvRecs.push_back({(int)beamsIn[s].targetIdx, enuPosToEcef(groundPosENU),
-                                              enuDirToEcef(dirToSourceCand), beamsIn[s].footprintRadM, intensity});
+                                              enuDirToEcef(dirToSourceCand), beamsIn[s].footprintRadM, intensity,
+                                              (uint32_t)beamsIn[s].debugPad});
 
                         // Geometry into Earth-fixed ECEF once, here — everything downstream (the
                         // direction bucket, the accumulators, the stored state) works in that
@@ -3074,6 +3136,46 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 bvSlotW[k] = bvSlotTarget[k] >= 0 ? f * f * (3.0f - 2.0f * f) : 0.0f;
             }
             // Slots in order; an empty slot between two sites keeps its index (the boxes are stacked by slot).
+            // Each site's share of the beams' places (2026-12-31): the volume holds kBvMaxBeams, a block of it
+            // kBvSiteBeams. Filled in list order, 700 mirrors at the first site left the other three dark and lost their
+            // own light over the 512th. A site with more keeps the same subset of its mirrors from frame to frame (a
+            // hash of the satellite), scaled up to the light of all of them.
+            std::vector<const BvRec *> bvOf[kBvSites];
+            double bvAllI[kBvSites] = {};
+            std::vector<int> bvWant;
+            for (int k = 0; k < kBvSites; ++k)
+            {
+                for (const BvRec &r : bvRecs)
+                    if (r.ti == bvSlotTarget[k] && r.I > 0.0f)
+                    {
+                        bvOf[k].push_back(&r);
+                        const double R = std::max((double)r.R, 100.0);
+                        bvAllI[k] += (double)r.I / (R * R);
+                    }
+                bvWant.push_back((int)bvOf[k].size());
+            }
+            const size_t bvLevel = (size_t)fairShare(bvWant, kBvSiteBeams, kBvMaxBeams);
+            double bvScale[kBvSites];
+            for (int k = 0; k < kBvSites; ++k)
+            {
+                bvScale[k] = 1.0;
+                if (bvOf[k].size() <= bvLevel)
+                    continue;
+                std::nth_element(bvOf[k].begin(), bvOf[k].begin() + (ptrdiff_t)bvLevel, bvOf[k].end(),
+                                 [&](const BvRec *a, const BvRec *b)
+                                 {
+                                     const uint32_t ha = hashKey32(a->sat), hb = hashKey32(b->sat);
+                                     return ha != hb ? ha < hb : a->sat < b->sat;
+                                 });
+                bvOf[k].resize(bvLevel);
+                double kept = 0.0;
+                for (const BvRec *r : bvOf[k])
+                {
+                    const double R = std::max((double)r->R, 100.0);
+                    kept += (double)r->I / (R * R);
+                }
+                bvScale[k] = bvAllI[k] / kept;
+            }
             uint32_t nb = 0, ns = 0;
             for (int k = 0; k < kBvSites; ++k)
             {
@@ -3091,11 +3193,12 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 glm::dvec3 md(0.0);
                 double Esum = 0.0;
                 uint32_t cnt = 0;
-                for (const BvRec &r : bvRecs)
+                for (const BvRec *rp : bvOf[k])
                 {
-                    if (r.ti != ti || nb >= (uint32_t)kBvMaxBeams) continue;
+                    if (nb >= (uint32_t)kBvMaxBeams) continue;
+                    const BvRec &r = *rp;
                     const double R = std::max((double)r.R, 100.0);
-                    const double E = (double)r.I * invW / (3.14159265358979 * R * R);
+                    const double E = (double)r.I * invW / (3.14159265358979 * R * R) * bvScale[k];
                     if (E <= 0.0) continue;
                     const glm::dvec3 gl = r.g - oE;
                     GpuBeamVolBeam &B = cloudLights.bvBeams[nb++];
@@ -5429,7 +5532,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // screen grid, so a crowded glare gives up its spikes (glare.vert, glare_mesh_scene.vert read it in recordDraw).
         glareGridTilePx = 0.0f;
         glareGridW = glareGridH = 0;
-        if (flaresNow && glareGain > 0.0f && glareClusterMerge > 0.0f && glareClusterPipeline != VK_NULL_HANDLE)
+        if (flaresNow && glareGain > 0.0f && (glareClusterMerge > 0.0f || glareCrowdShrink > 0.0f) && glareClusterPipeline != VK_NULL_HANDLE)
         {
             GlarePC cpc = buildGlarePC(ctx, 1.0f);
             cpc.skyView = phoneListView();
@@ -10359,13 +10462,19 @@ void SatelliteSim::recordDraw(VkCommandBuffer cmd, VulkanContext &ctx, float dt)
     // ── Pass 2: satellite points (additive blending) ──────────────────────────
     if (activeSatCount > 0)
     {
+        const VkDescriptorSet pointSets[2] = {descSet, glareMeshDescSet};
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, drawPipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                drawPipeLayout, 0, 1, &descSet, 0, nullptr);
+                                drawPipeLayout, 0, 2, pointSets, 0, nullptr);
         // C12 follow-up #33: FRAGMENT added (sat_point.frag now reads screenSizePx for cloud
         // occlusion) — must match drawPipeLayout's push constant range exactly.
         PointDrawPC listPc = pc;
         listPc.skyView = phoneListView();
+        // The glare cluster grid recordCompute filled this frame, in the fields only the stars read (sat_point.vert).
+        const GlarePC grid = buildGlarePC(ctx, 1.0f);
+        listPc.moonDirENU = glm::vec4(grid.sizePx, glareGridTilePx, glm::uintBitsToFloat(glareGridW | glareGridH << 16),
+                                      glm::uintBitsToFloat(grid.clusterPk));
+        listPc.obsECEFDir = glm::vec4(grid.threshold, 0.0f, 0.0f, 0.0f);
         vkCmdPushConstants(cmd, drawPipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(listPc), &listPc);
         // Phase 1b: only the compact visible list (length written by sat_orbit.comp).
@@ -14000,10 +14109,11 @@ bool SatelliteSim::rosterAdd(VulkanContext &ctx, const std::string &name, std::s
 // again (its hash does not see the sets), any other set is computed live and never cached.
 bool SatelliteSim::rosterSet(VulkanContext &ctx, const std::string &id, std::string *why)
 {
-    bool known = false;
+    const RosterSetInfo *info = nullptr;
     for (const RosterSetInfo &s : rosterSets_)
-        known = known || s.id == id;
-    if (!known)
+        if (s.id == id)
+            info = &s;
+    if (!info)
     {
         if (why)
             *why = "no roster set '" + id + "' (see roster sets)";
@@ -14022,7 +14132,7 @@ bool SatelliteSim::rosterSet(VulkanContext &ctx, const std::string &id, std::str
             }
     std::vector<ConstellationConfig> next;
     for (const ConstellationConfig &d : constellationDefs)
-        if ((d.set == id || d.everySet) && next.size() < kMaxConstellationBits)
+        if ((d.set == id || d.everySet || info->keepsMain(d)) && next.size() < kMaxConstellationBits)
             next.push_back(d);
     constellations = std::move(next);
     activeSet_ = id;
@@ -18384,8 +18494,9 @@ void SatelliteSim::createDrawPipeline(VulkanContext &ctx)
         // push constants at all before this).
         VkPushConstantRange drawPcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PointDrawPC)};
         VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        li.setLayoutCount = 1;
-        li.pSetLayouts = &descLayout;
+        const VkDescriptorSetLayout sets[2] = {descLayout, glareMeshDescLayout}; // (1: the glare cluster grid, sat_point.vert)
+        li.setLayoutCount = 2;
+        li.pSetLayouts = sets;
         li.pushConstantRangeCount = 1;
         li.pPushConstantRanges = &drawPcr;
         vkCreatePipelineLayout(ctx.device, &li, nullptr, &drawPipeLayout);
@@ -19086,7 +19197,7 @@ GlarePC SatelliteSim::buildGlarePC(const VulkanContext &ctx, float eyeAdapt) con
     gpc.spikes = glareSpikes;
     gpc.nearGain = glareNearGain;
     gpc.nearRangeM = glareNearRangeKm * 1000.0f;
-    gpc.cluster = glm::clamp(glareClusterMerge, 0.0f, 1.0f);
+    gpc.clusterPk = glm::packHalf2x16(glm::clamp(glm::vec2(glareClusterMerge, glareCrowdShrink), 0.0f, 1.0f));
     float T = std::max(4.0f, std::round((float)glareExtent.height / 68.0f));
     uint32_t gw = 0, gh = 0;
     for (int i = 0; i < 8; ++i, T *= 1.5f)
@@ -21117,6 +21228,9 @@ void SatelliteSim::loadDefinitions()
             info.id = files[oi].second.stem().string();
             info.label = x.value("label", info.id);
             info.note = x.value("note", std::string());
+            // "base": "main" flies the set on top of the main roster, "replaces" names the entries it stands in for.
+            info.onMain = x.value("base", std::string()) == "main";
+            info.replaces = x.value("replaces", std::vector<std::string>());
             for (const auto &jt : x.value("satellite_types", nlohmann::json::array()))
             {
                 const std::string tn = jt.value("name", std::string());
@@ -21154,6 +21268,9 @@ void SatelliteSim::loadDefinitions()
                 info.satellites += (uint64_t)std::max(c.numPlanes, 0) * (uint64_t)std::max(c.perPlane, 0);
                 setDefsPending_.push_back(std::move(c));
             }
+            for (const ConstellationConfig &c : constellations)
+                if (info.keepsMain(c))
+                    info.satellites += (uint64_t)std::max(c.numPlanes, 0) * (uint64_t)std::max(c.perPlane, 0);
             if (info.satellites > 0)
                 rosterSets_.push_back(std::move(info));
         }

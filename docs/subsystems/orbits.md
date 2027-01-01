@@ -169,6 +169,40 @@ shells). One set is flown at a time: Settings > Constellations > Roster, harness
 - A Disk with `align_terminator` takes `ltan_h` (the node's local time; 18 = dusk, 6 = dawn): the demo set's two
   sun-synchronous bands are two entries so each has its own toggles and line colour.
 
+- **A set on top of the real sky** (2026-12-31): `"base": "main"` flies the main roster's entries as well, less the ones
+  named in `"replaces"` (`RosterSetInfo::keepsMain`). Its Kessler world is computed live like any other set's.
+
+### Reflect Orbital at 50,000 (2026-12-31, the default roster)
+
+**What is known.** The company's site states counts only: 2 satellites (2026), 36 or 38 (2027), 1k+ (2028), 5k+ (2030),
+50k+ (2035). It has published no altitudes, planes or local times, and has not filed for the constellation. The one
+licensed orbit is the demonstrator's (FCC DA 26-1101: 625 +- 25 km). ESO's study (arXiv 2604.09427) says the
+architecture is not public and takes three Walker shells at 600-650 km, 55 deg, as an arbitrary choice. Timpe (arXiv
+2612.16208) designs sun-synchronous planes grouped about the terminator: 2 h of light after dusk on every night needs
+>= 1,045 km (the Earth's shadow), 1 h is possible from 500 km; a higher mirror's spot is larger and fainter.
+- **The roster** (the user's choice of three bands over one at 600-650 km): 20,000 at 600-650 km, 15,000 at 880-900,
+  15,000 at 1,245-1,270, node spreads 18 / 22 / 28 deg (each a few degrees inside its sunlit limit). The bands and the
+  split are OUR assumption. Four entries: "Reflect Orbital" is the first 5,000 (600-625 km), as it was, so its launches,
+  its Show state and every random draw after it stay; "Reflect Orbital Low / Middle / High Band" (15,000 each) stand
+  after Starcloud, at the end. `isReflectOrbital(name)` = any of them (the Mitigation Lab's switch and sky counts).
+- **The browser and the phone keep 5,000**: the bands carry `"desktop_only"`, which `web/tools/files.py` strips from the
+  roster it packs (that list holds 2,048 beams, `BEAM_MAX_ACTIVE`). Their Kessler world is therefore another one than the
+  desktop's, and the desktop's prebake does not fit it.
+- **The launches**: program "Reflect Orbital growth", 2030-01 to 2035-12, `manifest_last`; "Reflect Orbital" leaves the
+  bands to it with `"exclude"` (launches.md). Set `reflect_5k` = the real sky with the first 5,000 only, to compare.
+- **What 50,000 broke, and what holds now.** (1) `kMaxActiveBeams` 2048 -> 8192 on the desktop (2,763 / 3,600-4,430
+  beams above one horizon; the browser build is patched back to 2048). (2) The light volume's 512 places went to the first
+  site in the list: now `fairShare()` splits them, 256 a site at most (`kBvSiteBeams` == `kBvListMax`), a site with more
+  keeps a stable subset (hash of the satellite) scaled to the light of all. (3) The 256 ground spots the same way
+  (`gbShare`). (4) Beam lines (`cloud_march.comp` `beamLineShare`): past 640 beams a stable share of the mirrors draws
+  them, brighter by what is left out. Inside the beams every 16 x 16 tile overflowed its 384 places and every texel
+  scanned the whole list. At or below the caps nothing changes.
+- **Measured** (3070 Ti, 1600x900, the user's settings, 2040-10-02T02:12Z, standing at Topaz): GPU 11.8 ms at 5,000;
+  one band 40 -> 18 ms, three bands 49 -> 19.6 ms with (4). 40 km off: 10.0 / 13.8 / 14.9 ms. Remote (46.8 N): 8.2 /
+  9.3 / 9.0 ms. All satellites of mag <= 2 above the remote site, Sun -11 to -13 deg: 5-9 / 96-112 / 73-104; mag <= 4:
+  84-111 / 479-557 / 927-1,044. The schedule: 273 of 274 launches of four listed spans (2031, 2034, 2040-12) are
+  the ones of before the bands, one of Starcloud's moved. The white sheet the glares made inside the beams: photometry.md, "The crowd".
+
 ### Orbit lines (2026-11-30, `SatelliteSimOrbitLines.cpp`, `orbit_line.vert` / `.frag`)
 
 A ring per orbital plane of every constellation whose **Orbit** toggle is on (the ORB pill, `"orbit_lines"` in the
@@ -971,7 +1005,7 @@ was fixed in the occlusion math underneath it.
 
 **`beam_self_march.comp`** (2026-08-09) computes real per-BEAM cloud occlusion, replacing
 `beam_cloud_block.comp`'s per-TARGET vertical-column approximation (deleted). Dispatched over
-`BEAM_MAX_ACTIVE` (2048) threads right after `sat_orbit.comp` (needs the `satENU`/`reflectDirENU`
+`BEAM_MAX_ACTIVE` (8192; 2048 in the browser) threads right after `sat_orbit.comp` (needs the `satENU`/`reflectDirENU`
 that shader just wrote), fixed-size every frame (`beamCount` is a GPU atomic counter, not known at
 command-buffer record time — inactive slots return immediately). For each active beam it
 reconstructs the satellite's true ECEF position from `ReflectBeamsBuf`'s observer-relative ENU

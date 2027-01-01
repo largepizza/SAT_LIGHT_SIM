@@ -5,7 +5,7 @@ layout(local_size_x = 64) in;
 // floods and beacons, rockets and fireballs, plus the mesh glints glare_find.comp listed) is summed into a coarse
 // screen grid: per tile its weight q = (flare / the threshold's)^2 x its visibility (include/glare.glsl's
 // glareClusterQ) and the q-weighted position inside the tile. glare.vert / glare_mesh_scene.vert then give each
-// source its share of the spikes among the glaring sources around it (glareSpikeWeight). Same projection,
+// source its share of the spikes among the glaring sources around it (glareClusterKeep). Same projection,
 // response and occlusion as glare.vert, so a source alone in its window cancels exactly and keeps every spike.
 // A fixed grid of workgroups strides over the list (its length is GPU-side: the draw's vertex count).
 

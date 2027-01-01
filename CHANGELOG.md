@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Reflect Orbital flies its stated 2035 fleet, 50,000 mirrors**, in three bands: 600-650, 880-900 and 1,245-1,270 km. The first 5,000 are up by 2032 and the
+  rest by the end of 2035, 25 to a Starship. The company has published no orbits, so the bands are an assumption. For the old sky: Settings > Constellations > Roster, "5k mirrors".
+- **A crowd of very bright mirrors stays a crowd of points**: under a lit site their halos added up to one white sheet. They now narrow where many stand together
+  (Photometry > Bloom and glare > "Glare crowd shrink"; 0 = as before).
+- **Sites served by hundreds of mirrors are lit in full**, their neighbours too, and standing in such beams takes less than half the frame time.
 - **Starcloud's 88,000 orbital data centers**, authorised by the FCC on 31 December 2026: five rings along the day-night line, one satellite every 2.5 km. Each is a
   flat plate 220 m from tip to tip, with its solar wings and mirror radiators upright and facing the Sun. They fly 50 to a Starship from 2028 to 2040 and unfold 1.5 hours after release. At dusk and before dawn the rings show as five bright arcs. The radiators' size and place are an estimate.
 - **Storm type** in the Weather settings (Storm objects): Recorded (as before), Towers (storms as groups of growing cumulus towers, no ice

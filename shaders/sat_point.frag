@@ -21,6 +21,8 @@ layout(location = 2) in float fragAngSize;
 layout(location = 3) in float fragRangeM;
 layout(location = 4) flat in float fragManualDepth; // a city light: manual depth test always (sat_point.vert)
 
+layout(location = 5) flat in float fragNarrow; // < 1: narrowed in a crowd (sat_point.vert)
+
 layout(location = 0) out vec4 outColor;
 
 // ── Cloud occlusion (C12 follow-up #33) ───────────────────────────────────────
@@ -135,6 +137,7 @@ void main() {
     // reference magnitude already applies — undone here); a city light (city_sprites.comp) is not.
     float gainMag = fragManualDepth > 0.5 ? 0.0 : pointStyle.satGainMag;
     vec2  psf  = pointPsf(satFlareToMag(fragIntensity) + gainMag);
+    psf.y *= fragNarrow;
     // A resolved satellite's sprite is wider than its point (sat_flare.comp: the object's size): same drawn flux.
     float sig  = max(psf.y, pointSpriteSigmaPx(fragAngSize));
     // Averaged over the pixel (point_style.glsl): sampled at its centre the drawn light pulsed with the sub-pixel phase.

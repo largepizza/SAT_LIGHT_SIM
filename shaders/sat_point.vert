@@ -1,6 +1,14 @@
 #version 450
 
 #include "depth.glsl"
+#ifndef PHONE_LIST // (a phone's roster has no such crowds)
+#define POINT_STYLE_BINDING 11
+#include "point_style.glsl"
+#define GLARE_OWN_PC
+#define GLARE_GRID_SET 1
+#define GLARE_GRID_BINDING 1
+#include "glare.glsl"
+#endif
 
 // ── SSBO: written by sat_flare.comp, read here via gl_VertexIndex ─────────────
 // Since Phase 1b this is the COMPACT visible list (drawn with vkCmdDrawIndirect): gl_VertexIndex is
@@ -27,8 +35,11 @@ layout(push_constant) uniform PC {
     float fovYRad;
     float aspect;
     float waveTime, noTwinkle;       // (unread) offsets 72/76
-    vec4  moonDirENU, obsECEFDir;    // (unread) 80, 96
-    vec2  screenSizePx;              // (unread) 112
+    // Over the stars' moonDirENU / obsECEFDir, for this draw (recordDraw): the glare cluster grid (glare.glsl).
+    float glareSizePx, glareTilePx;  // 80, 84
+    uint  glareGrid, glareClusterPk; // 88 (width | height << 16; 0 = none), 92
+    float glareThreshold, free0, free1, free2; // 96
+    vec2  screenSizePx;              // 112
     uint  debugDisableMask;          // (unread) 120
     float manualTerrainTest;         // (unread) 124: the fragment shader's
 } pc;
@@ -37,10 +48,12 @@ layout(location = 0) out vec3  fragColor;
 layout(location = 1) out float fragIntensity;
 layout(location = 2) out float fragAngSize;  // sprite size in pixels, for abs-pixel glow
 layout(location = 3) out float fragRangeM;   // for the manual scene-depth test (renderScale<1, city lights)
+layout(location = 5) flat out float fragNarrow; // the width of its point in a crowd of very bright ones (glare.glsl)
 layout(location = 4) flat out float fragManualDepth; // 1: a city light, tested in the fragment shader only
 
 void main() {
     SatVisible sat = satellites[gl_VertexIndex];
+    fragNarrow = 1.0;
 
     // ── Project ENU sky direction through the camera ──────────────────────────
     // skyView transforms a direction (w=0) from ENU to camera space.
@@ -110,4 +123,24 @@ void main() {
     fragRangeM    = sat.meshPx < -0.5 ? 0.95 * sat.rangeM : sat.rangeM;
     fragIntensity = sat.flareIntensity;
     fragAngSize   = sat.angularSize;
+#ifndef PHONE_LIST
+    // A crowd of very bright points (hundreds of mirrors over a lit site): each as narrow as its halo (glare.glsl), so
+    // they stay points. From 0 at the threshold a source glares at to full 1.5 steps over it, never under 1.2 px.
+    if (!cityLight && pc.glareGrid != 0u) {
+        gpc.sizePx = pc.glareSizePx;
+        gpc.tilePx = pc.glareTilePx;
+        gpc.gridW = pc.glareGrid & 0xFFFFu;
+        gpc.gridH = pc.glareGrid >> 16;
+        gpc.clusterPk = pc.glareClusterPk;
+        float s = glareLogB(max(sat.flareIntensity * unpackUnorm4x8(sat.color).a, sat.meshPx)) - pc.glareThreshold;
+        float sigma = pointSpriteSigmaPx(sat.angularSize);
+        if (s > 0.0 && sigma > 1.2) {
+            float keep = glareClusterKeep((vec2(ndcX, ndcY) * 0.5 + 0.5) * pc.screenSizePx, glareClusterQ(s, 1.0),
+                                          gpc.sizePx * (0.6 + s)).y;
+            fragNarrow = max(mix(1.0, keep, smoothstep(0.0, 1.5, s)), 1.2 / sigma);
+            fragAngSize = pointSpriteSizePx(sigma * fragNarrow);
+            gl_PointSize = fragAngSize;
+        }
+    }
+#endif
 }

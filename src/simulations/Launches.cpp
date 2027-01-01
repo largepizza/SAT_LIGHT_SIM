@@ -274,6 +274,7 @@ bool Catalog::load(const std::string &path, std::string &err)
             pg.name = p.at("name").get<std::string>();
             for (const auto &m : p.at("match"))
                 pg.match.push_back(m.get<std::string>());
+            pg.exclude = p.value("exclude", pg.exclude);
             for (const auto &v : p.at("vehicles"))
             {
                 const int k = vehIdx(v.get<std::string>());

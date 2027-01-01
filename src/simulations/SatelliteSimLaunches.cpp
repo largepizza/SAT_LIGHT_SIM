@@ -1633,12 +1633,8 @@ static void buildPlanes(SatelliteSim::LaunchState &L, const std::vector<SatOrbit
     {
         int prog = -1;
         for (size_t p = 0; p < L.cat.programs.size() && prog < 0; ++p)
-            for (const std::string &m : L.cat.programs[p].match)
-                if (consts[c].name.find(m) != std::string::npos)
-                {
-                    prog = (int)p;
-                    break;
-                }
+            if (L.cat.programs[p].takes(consts[c].name))
+                prog = (int)p;
         if (prog < 0 || consts[c].orbitCount < (L.cat.programs[prog].crew ? 1u : 2u))
             continue;
         const launch::Program &pg = L.cat.programs[prog];
@@ -1707,15 +1703,13 @@ static void buildPlanes(SatelliteSim::LaunchState &L, const std::vector<SatOrbit
         int first = -1;
         std::vector<int> visits;
         for (size_t p = 0; p < L.cat.programs.size(); ++p)
-            for (const std::string &m : L.cat.programs[p].match)
-                if (consts[c].name.find(m) != std::string::npos)
-                {
-                    if (first < 0)
-                        first = (int)p;
-                    else if (L.cat.programs[p].crew)
-                        visits.push_back((int)p);
-                    break;
-                }
+            if (L.cat.programs[p].takes(consts[c].name))
+            {
+                if (first < 0)
+                    first = (int)p;
+                else if (L.cat.programs[p].crew)
+                    visits.push_back((int)p);
+            }
         if (first < 0 || !L.cat.programs[first].crew)
             continue;
         int crewPl = -1;

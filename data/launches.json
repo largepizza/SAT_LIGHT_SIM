@@ -251,7 +251,7 @@
     {"name": "OneWeb", "match": ["OneWeb"], "vehicles": ["falcon9", "lvm3"],
      "deployment": {"start": "2019-02-27", "complete": "2023-03-26", "present_2026": 648},
      "sat_mass_kg": 148, "life_years": 7, "payload": 36, "park_km": 450, "raise_days": [60, 110], "deorbit_days": [60, 150], "batch_gap_days": 4},
-    {"name": "Reflect Orbital", "match": ["Reflect Orbital"], "vehicles": ["starship"],
+    {"name": "Reflect Orbital", "match": ["Reflect Orbital"], "exclude": [" Band"], "vehicles": ["starship"],
      "deployment": {"start": "2028-01-01", "complete": "2032-06-01", "present_2026": 0},
      "sat_mass_kg": 300, "life_years": 5, "payload": 25, "park_km": 360, "raise_days": [10, 25], "deorbit_days": [15, 45], "batch_gap_days": 27,
      "stack": {"layout": "pez", "pitch_m": 0.87, "member_center": [0.0, 0.0, -0.405], "deploy_interval_s": 150, "sep_speed_mps": 1.0}},
@@ -288,7 +288,11 @@
     {"name": "Starcloud", "match": ["Starcloud"], "vehicles": ["starship"],
      "deployment": {"start": "2028-07-01", "complete": "2040-12-30", "present_2026": 0, "midpoint": 0.75},
      "sat_mass_kg": 2000, "life_years": 5, "payload": 50, "park_km": 350, "raise_days": [25, 50], "deorbit_days": [20, 50], "batch_gap_days": 5.18, "manifest_last": true,
-     "stack": {"layout": "pez", "per_tier": 2, "pitch_m": 0.85, "offset_m": 1.38, "member_center": [0.0, 0.0, -0.145], "deploy_interval_s": 75, "sep_speed_mps": 1.0}}
+     "stack": {"layout": "pez", "per_tier": 2, "pitch_m": 0.85, "offset_m": 1.38, "member_center": [0.0, 0.0, -0.145], "deploy_interval_s": 75, "sep_speed_mps": 1.0}},
+    {"name": "Reflect Orbital growth", "match": ["Reflect Orbital"], "vehicles": ["starship"],
+     "deployment": {"start": "2030-01-01", "complete": "2035-12-31", "present_2026": 0},
+     "sat_mass_kg": 300, "life_years": 5, "payload": 25, "park_km": 360, "raise_days": [20, 45], "deorbit_days": [20, 60], "batch_gap_days": 61, "manifest_last": true,
+     "stack": {"layout": "pez", "pitch_m": 0.87, "member_center": [0.0, 0.0, -0.405], "deploy_interval_s": 150, "sep_speed_mps": 1.0}}
   ],
   "station_arms": [
     {"match": ["International Space Station"], "model": "canadarm2", "base": [2.0, 0.0, 7.15], "base_normal": [0, 0, 1],

@@ -1238,6 +1238,26 @@ void SatelliteSim::satStatsRoundDrop()
 }
 
 // ── Per-constellation live sky readout (used by the Mitigation Lab tab) ──────────────────────
+bool SatelliteSim::satStatsLiveReflect(SatStatsConstLive &out) const
+{
+    out = SatStatsConstLive{};
+    bool any = false;
+    for (int i = 0; i < (int)constellations.size(); ++i)
+    {
+        SatStatsConstLive s{};
+        if (!isReflectOrbital(constellations[(size_t)i].name) || !satStatsLiveConst(i, s))
+            continue;
+        any = true;
+        out.aboveHoriz += s.aboveHoriz;
+        out.sunlit += s.sunlit;
+        out.visMag6Above20 += s.visMag6Above20;
+        out.visMag7Above20 += s.visMag7Above20;
+        out.glintsAbove20 += s.glintsAbove20;
+        out.peakMag = std::min(out.peakMag, s.peakMag);
+    }
+    return any; // (no median: it does not add up over entries)
+}
+
 bool SatelliteSim::satStatsLiveConst(int constIdx, SatStatsConstLive &out) const
 {
     out = SatStatsConstLive{};

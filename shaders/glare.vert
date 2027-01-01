@@ -32,7 +32,7 @@ layout(location = 0) out vec3  gColor;
 layout(location = 1) out float gStrength; // 0..1+: how far past the threshold
 layout(location = 2) out float gRadiusPx;
 layout(location = 4) flat out vec3 gSrc;  // xy = the source's screen uv, z = its range (m)
-layout(location = 5) out float gSpikeW;   // the share of its spikes it keeps (a cluster: glare.glsl)
+layout(location = 5) out vec2  gKeep;     // in a cluster: the share of its spikes it keeps, its halo's width (glare.glsl)
 #ifdef GLARE_GRID_EIGHT
 layout(location = 6) flat out vec2 gDrawn; // a phone's: half the size it is drawn at (px), the source's visibility
 #endif
@@ -45,7 +45,7 @@ void cull()
     gStrength = 0.0;
     gRadiusPx = 0.0;
     gSrc = vec3(0.0);
-    gSpikeW = 0.0;
+    gKeep = vec2(0.0);
 #ifdef GLARE_GRID_EIGHT
     gDrawn = vec2(0.0);
 #endif
@@ -85,20 +85,20 @@ void main()
     gStrength = s * gpc.gain;
     gRadiusPx = gl_PointSize * 0.5;
     gSrc  = vec3(ndc * 0.5 + 0.5, sat.rangeM > 0.0 ? sat.rangeM : 5.0e29);
-    // Its share of the spikes among the glaring sources around it (glare_cluster.comp wrote the grid with the
+    // Its share of the spikes (and its halo's width) among the glaring sources around it (glare_cluster.comp wrote the grid with the
     // same weight and visibility: alone, it keeps them all).
     float vis = cloudPointVisibilityAt(cloudTargetA, cloudTargetB, gSrc.xy, gSrc.z, 1.0);
     if (textureLod(sceneDepthTex, gSrc.xy, 0.0).r < gSrc.z) vis = 0.0;
-    gSpikeW = glareSpikeWeight(gSrc.xy * gpc.screenSizePx, glareClusterQ(s, vis), radius);
+    gKeep = glareClusterKeep(gSrc.xy * gpc.screenSizePx, glareClusterQ(s, vis), radius);
 #ifdef GLARE_GRID_EIGHT
     // Most of a glare's square is empty: its halo falls off within a third of the radius, and in a cluster it has no spikes. Drawn only as far as
     // it adds a 16384th; its shape is that of the full radius. (A crowd's halos add up: no coarser.)
     if (vis <= 0.001) { cull(); return; }
     float most = gStrength * vis;
-    if (0.6 * gSpikeW * most < 1.0 / 2048.0) gSpikeW = 0.0;
-    float halo = (0.05 * gRadiusPx + 1.5) * log(max(0.4 * most * 16384.0, 1.0)), core = 1.5 * 4.6;
+    if (0.6 * gKeep.x * most < 1.0 / 2048.0) gKeep.x = 0.0;
+    float halo = (0.05 * gRadiusPx + 1.5) * gKeep.y * log(max(0.4 * most * 16384.0, 1.0)), core = 1.5 * 4.6;
     // The longest spike ends at that share of the radius (glareProfile's len), and before it where it falls under a 4096th.
-    float spike = gSpikeW > 0.0 ? gRadiusPx * mix(0.55, 1.0, gSpikeW) * (1.0 - pow(min(1.0 / (4096.0 * 0.6 * gSpikeW * most), 1.0), 1.0 / max(gpc.falloff, 0.1))) : 0.0;
+    float spike = gKeep.x > 0.0 ? gRadiusPx * mix(0.55, 1.0, gKeep.x) * (1.0 - pow(min(1.0 / (4096.0 * 0.6 * gKeep.x * most), 1.0), 1.0 / max(gpc.falloff, 0.1))) : 0.0;
     gDrawn = vec2(min(max(max(halo, core), spike), gRadiusPx), vis);
     gl_PointSize = 2.0 * gDrawn.x;
 #endif

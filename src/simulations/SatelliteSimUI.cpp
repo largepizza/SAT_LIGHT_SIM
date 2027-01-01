@@ -5979,7 +5979,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         const char *fmt;
         int idx;
     };
-    static char photoBufs[56][12];
+    static char photoBufs[57][12];
     PhotoParam photoParams[] = {
         {tx(Txt::SldBrightness), &brightnessScale, 0.05f, 20.0f, 0.25f, "%.2f", 0},
         {tx(Txt::SldDaySuppress), &daySuppression, 5.0f, 5000.0f, 5.0f, "%.0f", 1},
@@ -6041,6 +6041,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         // Clusters (2026-10-20, include/glare.glsl): a glare among brighter / many glaring lights gives up its
         // spikes to a soft glow (a pad's floods, a train, the Reflect ring). 0 = every light its own star.
         {tx(Txt::SldGlareClusterMerge), &glareClusterMerge, 0.0f, 1.0f, 0.05f, "%.2f", 38},
+        {tx(Txt::SldGlareCrowdShrink), &glareCrowdShrink, 0.0f, 1.0f, 0.05f, "%.2f", 56},
         // Satellite display (2026-10-07, point_style.glsl / sat_flare.comp): a satellite whose model resolves takes
         // its model's surface brightness (0 = the old bright point to the hand-off); bright resolved satellites in view
         // hide faint points, as an eye adapts (0 = off); an unresolved formation is drawn as one point (0 = each member).
@@ -6192,7 +6193,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
     struct PhotoGroup
     {
         const char *title;
-        int ids[10];
+        int ids[11];
         int n;
     };
     static const PhotoGroup kGroups[] = {
@@ -6200,7 +6201,7 @@ void SatelliteSim::buildSettingsPhotometryRows(const UIInput &inp, UIRenderer &u
         {tx(Txt::LblSkyDimming), {1, 5, 6, 7, 8}, 5},
         // 35-38 (2026-10-21): in the table since 2026-10-07 / 10-20 but in no group, so never drawn (settings.json only).
         {tx(Txt::LblPointSources), {22, 23, 24, 25, 26, 27, 35, 36, 37}, 9},
-        {tx(Txt::LblBloomAndGlare), {9, 10, 28, 29, 30, 31, 32, 33, 34, 38}, 10},
+        {tx(Txt::LblBloomAndGlare), {9, 10, 28, 29, 30, 31, 32, 33, 34, 38, 56}, 11},
         {tx(Txt::LblDarkSkyMilkyWayZodiacalLight), {11, 12, 13, 14, 15, 16, 17, 18}, 8},
         // 39-53 (2026-10-28): the Milky Way's look (in the table since the morning but in no group: settings.json only)
         // and its zoomed star clouds (issue 20261028_191142).
@@ -10394,6 +10395,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         meshGlareGain = settingClamp(p.value("model_glare", meshGlareGain), 0.0f, 4.0f);
         glareNearRangeKm = p.value("glare_near_range_km", glareNearRangeKm);
         glareClusterMerge = p.value("glare_cluster_merge", glareClusterMerge);
+        glareCrowdShrink = p.value("glare_crowd_shrink", glareCrowdShrink);
         satResolvedStrength = p.value("sat_resolved", satResolvedStrength);
         satAdaptationStrength = p.value("sat_adaptation", satAdaptationStrength);
         formationMergeStrength = p.value("formation_merge", formationMergeStrength);
@@ -11637,6 +11639,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"model_glare", meshGlareGain},
         {"glare_near_range_km", glareNearRangeKm},
         {"glare_cluster_merge", glareClusterMerge},
+        {"glare_crowd_shrink", glareCrowdShrink},
         {"sat_resolved", satResolvedStrength},
         {"sat_adaptation", satAdaptationStrength},
         {"formation_merge", formationMergeStrength},

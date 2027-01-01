@@ -593,6 +593,67 @@
                     "per_plane": 17600
                 }
             ]
+        },
+        {
+            "name": "Reflect Orbital Low Band",
+            "note": "Reflect Orbital's 2035 target of 50,000 mirrors (2026-12-31): the entry 'Reflect Orbital' is the first 5,000, these three bands are the other 45,000. The company gives counts only, no orbits; the bands are a guess (docs/subsystems/orbits.md, 'Reflect Orbital at 50,000'). Keep them after Starcloud: the entries after an entry draw other random numbers. desktop_only: left out of the browser build (web/tools/files.py), whose beam list holds 2,048.",
+            "category": "Reflectors",
+            "type": "Reflect Orbital mirror",
+            "enabled": true,
+            "desktop_only": true,
+            "distribution": "Shells",
+            "cluster_alt_jitter_km": 0.05,
+            "raan_spread_deg": 18.0,
+            "groups": [
+                {
+                    "alt_min_km": 627.0,
+                    "alt_max_km": 650.0,
+                    "sun_synchronous": true,
+                    "shells": 10,
+                    "planes_per_shell": 2,
+                    "per_plane": 750
+                }
+            ]
+        },
+        {
+            "name": "Reflect Orbital Middle Band",
+            "category": "Reflectors",
+            "type": "Reflect Orbital mirror",
+            "enabled": true,
+            "desktop_only": true,
+            "distribution": "Shells",
+            "cluster_alt_jitter_km": 0.05,
+            "raan_spread_deg": 22.0,
+            "groups": [
+                {
+                    "alt_min_km": 880.0,
+                    "alt_max_km": 900.0,
+                    "sun_synchronous": true,
+                    "shells": 5,
+                    "planes_per_shell": 2,
+                    "per_plane": 1500
+                }
+            ]
+        },
+        {
+            "name": "Reflect Orbital High Band",
+            "category": "Reflectors",
+            "type": "Reflect Orbital mirror",
+            "enabled": true,
+            "desktop_only": true,
+            "distribution": "Shells",
+            "cluster_alt_jitter_km": 0.05,
+            "raan_spread_deg": 28.0,
+            "groups": [
+                {
+                    "alt_min_km": 1245.0,
+                    "alt_max_km": 1270.0,
+                    "sun_synchronous": true,
+                    "shells": 5,
+                    "planes_per_shell": 2,
+                    "per_plane": 1500
+                }
+            ]
         }
     ]
 }

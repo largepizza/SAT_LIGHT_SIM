@@ -2419,6 +2419,21 @@ const float kDebugRayMaxLenM   = 3000000.0;
 const float kDebugRayAimMaxRad = radians(10.0);
 const float kSkyBeamFadeM      = 200000.0;
 
+// How many beams get a line of their own (2026-12-31). The lines are one faint streak a mirror beside the shafts; under
+// a 50,000-mirror fleet 3,600 are listed and 1,260 cross EVERY tile round an eye standing in the beams: each tile
+// overflowed and each texel scanned the whole list (31 of 47 ms). Past this count a share of the mirrors draws them,
+// chosen by a hash of the satellite (the same ones every frame, the share's edge feathered as the count moves), each
+// brighter by what the others left.
+const float kBeamLinesMax = 640.0;
+float beamLineShare(float satId) {
+    float keep = kBeamLinesMax / float(max(beamCount, 1u));
+    if (keep >= 1.0) return 1.0;
+    uint h = uint(satId);
+    h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+    float x = float(h >> 8) * (1.0 / 16777216.0);
+    return clamp((keep - x) / (0.15 * keep) + 0.5, 0.0, 1.0) / keep;
+}
+
 vec3 tileRayDir(vec2 texel, ivec2 size, float tanHalfFov, mat3 camToENU) {
     vec2 ndc = (texel / vec2(size)) * 2.0 - 1.0;
     return normalize(camToENU * vec3(ndc.x * tanHalfFov * pc.aspect, -ndc.y * tanHalfFov, -1.0));
@@ -2468,7 +2483,7 @@ void cullBeamsForTile(vec3 cAxis, float tileHalfAngle, vec3 obsPos) {
             float rangeX    = clamp((targetDistM - (cloud.beamMaxRangeM - kSkyBeamFadeM)) / kSkyBeamFadeM, 0.0, 1.0);
             float rangeFade = 1.0 - (rangeX * rangeX * (3.0 - 2.0 * rangeX));
             float aimFade   = 1.0 - smoothstep(0.0, kDebugRayAimMaxRad, beams[bi].aimErrorRad);
-            float fade      = rangeFade * aimFade;
+            float fade      = rangeFade * aimFade * beamLineShare(beams[bi].debugPad);
             if (fade <= 0.0) continue;
 
             vec3  satENU = beams[bi].satENU;
@@ -3027,7 +3042,7 @@ void main() {
                 float rangeX = clamp((targetDistM - (cloud.beamMaxRangeM - kSkyBeamFadeM)) / kSkyBeamFadeM, 0.0, 1.0);
                 float rangeFade = 1.0 - (rangeX * rangeX * (3.0 - 2.0 * rangeX));
                 float aimFade = 1.0 - smoothstep(0.0, kDebugRayAimMaxRad, beams[bi].aimErrorRad);
-                preFade = rangeFade * aimFade;
+                preFade = rangeFade * aimFade * beamLineShare(beams[bi].debugPad);
                 vec2 groundHit = raySphere(obsPos + beams[bi].satENU, beams[bi].reflectDirENU, R_EARTH);
                 rayLen = (groundHit.x > 0.0) ? min(groundHit.x, kDebugRayMaxLenM) : kDebugRayMaxLenM;
             } else {

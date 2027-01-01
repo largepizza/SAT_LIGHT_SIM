@@ -26,6 +26,16 @@ UNUSED = {T + "terrain_materials.rgba8": T + "terrain_materials.bc7", T + "earth
 STORMS = "assets/storms/storms.slib"
 
 
+def web_roster(path, out):
+    """The roster without its "desktop_only" entries (Reflect Orbital's bands: ~4,000 beams at once; the browser's list holds 2,048)."""
+    with open(path, encoding="utf-8") as f:
+        roster = json.load(f)
+    roster["constellations"] = [c for c in roster["constellations"] if not c.get("desktop_only")]
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(roster, f, ensure_ascii=False, indent=1)
+    return out
+
+
 def main():
     build = os.path.abspath(sys.argv[1])
     src = {}
@@ -33,12 +43,14 @@ def main():
         p = os.path.join(ROOT, f)
         if os.path.exists(p):
             src[os.path.basename(f)] = p
+    src["constellations.json"] = web_roster(src["constellations.json"], os.path.join(build, "constellations_web.json"))
     for tree, dest in TREES.items():
         base = os.path.join(ROOT, tree)
         for d, _, fs in os.walk(base):
             for f in fs:
                 p = os.path.join(d, f)
                 src[dest + "/" + os.path.relpath(p, base).replace("\\", "/")] = p
+    src.pop("constellation_sets/reflect_5k.json", None)      # (the browser's roster is that one)
     for f in [f for f, used in UNUSED.items() if used in src]:
         src.pop(f, None)
     # The UI's font (src/UIRenderer.cpp looks for fonts/ui.ttf in the browser). A page cannot read the visitor's fonts, so

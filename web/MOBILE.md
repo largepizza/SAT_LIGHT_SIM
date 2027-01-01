@@ -918,7 +918,7 @@ phone never compiled; undo with `knockout -<name>`.
 - **After a model** its lighting went on over its last place until the targets were let go, 10 s later, and a model beside or behind the view kept the composite, the bloom and the
   search for glints going: a frame without one in the picture now has none of them (`sceneNone`, `sceneInView`). (The desktop keeps the first; the picture is the same.) With no model near there is no shadow
   map, no probe and a G-buffer of 1 x 1.
-- **A very bright star's neighbours** (`glareSpikeWeight`, in `glare.vert` and `glare_mesh_scene.vert`) are up to some 600 buffer reads one after another
+- **A very bright star's neighbours** (`glareClusterKeep`, in `glare.vert` and `glare_mesh_scene.vert`) are up to some 600 buffer reads one after another
   in one vertex: 0.1 ms on a 3070 Ti whenever a burning engine or a Sun glint is in view, whatever the size of the picture. It is a wait, not
   work for many threads. The browser does it six times a star (a point is two triangles there), side by side. Left as it is.
 - **A model's shadow map is kept** while nothing in it has moved by more than a fifth of its texels, seen from the satellite's body

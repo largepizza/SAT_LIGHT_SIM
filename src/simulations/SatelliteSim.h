@@ -443,6 +443,12 @@ struct OrbitLinePC
 };
 static_assert(sizeof(OrbitLinePC) == 128, "OrbitLinePC layout mismatch");
 
+// Reflect Orbital flies as several entries: the first 5,000 mirrors and the 50,000's three bands.
+inline bool isReflectOrbital(const std::string &constellation)
+{
+    return constellation.find("Reflect Orbital") != std::string::npos;
+}
+
 // A roster set a player can switch to (Settings > Constellations, harness `roster set`): the main roster ("" id)
 // and one per file in <exe dir>/constellation_sets.
 struct RosterSetInfo
@@ -451,6 +457,13 @@ struct RosterSetInfo
     std::string label; // the button's text
     std::string note;  // its tooltip
     uint64_t satellites = 0;
+    bool onMain = false;               // "base": "main": flown on top of the main roster, not instead of it
+    std::vector<std::string> replaces; // ... less these entries of it ("replaces")
+    // Does this set fly the main roster's entry `c` as well?
+    bool keepsMain(const ConstellationConfig &c) const
+    {
+        return onMain && c.set.empty() && std::find(replaces.begin(), replaces.end(), c.name) == replaces.end();
+    }
 };
 
 // ── GPU data structures ───────────────────────────────────────────────────────
@@ -939,8 +952,8 @@ static_assert(sizeof(SatDrawPC) == 128, "SatDrawPC layout mismatch");
 //   aspect     (float): offset 68   — both verts
 //   waveTime   (float): offset 72   — star_point.vert (twinkle phase)
 //   noTwinkle  (float): offset 76   — star_point.vert; 1 on the planet draw only
-//   moonDirENU (vec4):  offset 80   — star_point.vert (moon-disc star cull)
-//   obsECEFDir (vec4):  offset 96   — star_point.vert (w = obsHeightOffset for atmFrac)
+//   moonDirENU (vec4):  offset 80   — star_point.vert (moon-disc star cull); the satellites' draw puts the glare
+//   obsECEFDir (vec4):  offset 96   — star_point.vert (w = obsHeightOffset for atmFrac);  cluster grid in both
 //   screenSizePx (vec2): offset 112 — sat_point.frag / star_point.frag (cloud/depth UV; always
 //                                     ctx.swapExtent — point draws never render at renderScale<1)
 //   debugDisableMask (uint): offset 120 — sat_point.frag (knockout bit 4096 only)
@@ -1386,6 +1399,7 @@ static_assert(sizeof(GpuBeamCloudLight) == 48, "GpuBeamCloudLight layout mismatc
 // each a box fixed in the site's frame, and every converged on-site beam of those sites. Must match BeamVolSite /
 // BeamVolBeam in beam_cloud_lights.glsl.
 static constexpr int kBvSites = 4, kBvMaxBeams = 512;
+static constexpr int kBvSiteBeams = 256;   // the most beams one site brings (== cloud_v2_beamvol.comp kBvListMax)
 static constexpr int kBvNX = 128, kBvNY = 128, kBvNZ = 64, kBvRays = 20;   // == beam_vol.glsl
 static constexpr int kBvShX = 320, kBvShY = 180, kBvShZ = 64;              // the shafts' volume (== beam_vol.glsl)
 // The eye's display scale of a site's beam light (== beam_vol_warp.glsl bvSiteScale, keep in step): the display mapping
@@ -1618,7 +1632,7 @@ struct GlarePC
     // glare_cluster.comp reads maxPointSize as "the mesh glint list is valid this frame" (it draws nothing).
     float tilePx;
     uint32_t gridW, gridH;
-    float cluster; // glareClusterMerge
+    uint32_t clusterPk; // two half-floats: glareClusterMerge, glareCrowdShrink
 };
 static_assert(sizeof(GlarePC) == 128, "GlarePC layout (include/glare.glsl)");
 
@@ -1786,7 +1800,14 @@ static_assert(sizeof(SatRebakePC) == 32, "SatRebakePC must match sat_rebake.comp
 // nothing else depends on WHICH index a given satellite lands in, only that everything currently
 // eligible gets rendered, every frame. Zeroed every frame via vkCmdFillBuffer (resets beamCount
 // to 0 too), same pattern as glowBuf.
+// 2026-12-31: 8192 on the desktop. A 50,000-mirror fleet has 2,800 (one 600-650 km band) to 4,400 (bands up to
+// 1,270 km) beams above one observer's horizon, so 2048 dropped up to half of them. The browser build keeps 2048
+// (web/tools/build_shaders.py patches the shaders' BEAM_MAX_ACTIVE and lays the beam-glow dome out behind the list).
+#ifdef __EMSCRIPTEN__
 static constexpr int kMaxActiveBeams = 2048;
+#else
+static constexpr int kMaxActiveBeams = 8192;
+#endif
 struct GpuReflectBeam
 {
     glm::vec3 satENU;          // meters, observer-relative (East, North, Up)
@@ -9675,6 +9696,9 @@ private:
     // Glare clusters (2026-10-20, issue 20261019_222938): how strongly a glare in a crowd gives up its spikes to
     // the brighter / summed light around it (include/glare.glsl). 0 = every source draws its own star (as before).
     float glareClusterMerge = 0.72f; // (was 1.0, 2026-11-25 bake)
+    // A crowd (2026-12-31): how far the halo of a very bright source narrows when many others stand around it, so
+    // hundreds of mirrors stay points instead of one white sheet. 0 = every halo at full width (as before).
+    float glareCrowdShrink = 1.0f;
     // The Milky Way's look (2026-10-28, GpuCloudParams::mwLook; Photometry tab, photometry.milky_way_*). Defaults since
     // 2026-10-30 are the tuned look in the user's settings.json: a dimmer, bluer band under the air than the photograph,
     // star clouds 1.0 and zoom detail 0.99 (they started as 1.0 / 2.5 / 0.5 / 0.7 / 0.6).
@@ -12023,6 +12047,7 @@ private:
         float    medianMagAbove20 = 99.0f;
     };
     bool           satStatsLiveConst(int constIdx, SatStatsConstLive &out) const;
+    bool           satStatsLiveReflect(SatStatsConstLive &out) const; // all of Reflect Orbital's entries together
     void           buildSatStatsWindow(const UIInput &inp, UIRenderer &ui);
     void           satStatsStartSweep(int mode);
     void           satStatsPinBaseline(bool clear = false);
@@ -12573,9 +12598,10 @@ private:
     // [39] since 2026-10-20 (38: glare cluster merge).
     // [45] since 2026-10-28 (39-44: the Milky Way's look; photoBufs too).
     // [56] since 2026-10-28 (45-53: the Milky Way's zoomed star clouds; photoBufs too).
-    bool hovPhotoMinus[56] = {};
-    bool hovPhotoPlus[56] = {};
-    bool draggingPhoto[56] = {};
+    // [57] since 2026-12-31 (56: glare crowd shrink; photoBufs too).
+    bool hovPhotoMinus[57] = {};
+    bool hovPhotoPlus[57] = {};
+    bool draggingPhoto[57] = {};
     // One slot count for all four per-slider arrays (and cloudBufs in buildCloudSliderRows), so they
     // cannot drift apart again. 112-151: the clouds v2 sliders (2026-09-27).
     static constexpr int kCloudSliderSlots = 680;   // 647-679 (2026-12-30, reserved per cluster): 647-649 water mask, 650-652 flash light, 653-655 light through cloud, 656 orbit mid cloud, 657-661 sea glitter, 662-664 congestus storms, 665-667 clusters;   // 646 (2026-12-29): old storm ice as a sheet; 640-645 (2026-12-29): sunset air: 640 sunset colour, 641 cirrus self-shadow, 642 haze by place; 637-639 (2026-12-29): cloud colour: 637 sky light by cloud depth;   // 636 (2026-12-29): folds in a storm's shade; 635 (2026-12-29): sky light through thin cloud; 634 (2026-12-22): real streets (Terrain); 633 (2026-12-22): streamed ground colour, 632: streamed elevation (Terrain); 631 (2026-12-22): land reflections (sea); 630 (2026-11-23): lightning rate: heavy rain (Weather > Lightning); was 630; 629 (2026-11-22): cloud-to-ground share (Weather > Lightning); was 629; 628 (2026-11-22): lightning glow colour; was 628; 531 FREE (2026-11-18: "Fractus" removed, issue_20261118_210125; not renumbered); 627 (2026-11-18): Sun size (x real) (Sky tab); was 627; 626 (2026-11-16): mouse sensitivity (Controls); was 626; 625 (2026-11-14): auto-level up to (km) (Controls); was 625; 624 (2026-11-14): Starship orbital vent (Launches); was 624; 616-623 (2026-11-12 wave, reserved per cluster): 616-619 ocean reflections, 620-621 model glare, 622-623 storm shape; was 616; 608-615 (2026-11-11 wave, reserved per cluster): 608-611 hurricane look, 612-613 smalls, 614-615 hurricane perf; was 608; 560-607 (2026-11-10 wave, reserved per cluster): 560-567 flowmaps, 568-575 storms, 576-579 horizon, 580-583 grain, 584-591 optics, 592-595 smalls, 596-599 rainperf, 600-607 hurricane shape; was 560; 549-550 (2026-11-08, pucks): shallow cumulus heaps / depth; 544-548 (2026-11-08): single-storm anvils, storm complex spacing, cirrus flow window, (547 free: the retired CDO plate), storm mass; 522-524 free (the CDO plate's top sliders, retired 2026-11-08); 553-555 (2026-11-05): cumulus core, bubble warp, head width; 552 (2026-11-05, envelope): cumulus tower spread (552-559 reserved); 544-551 (2026-11-05, storm-above): reserved, none used; 536-538 (2026-11-05, light3): AgX range, white balance from cloud sunlight, auto exposure target; 528-535 (2026-11-05, vertical): cloud base LCL / cell / regional spread, fractus, mid wisps, orographic amount / wind / direction; 496-498 (2026-11-05, shape2): bubble hierarchy / size / base; 504-511 (2026-11-05, storm3): anvil fibres, storm bubbles, anvil erosion; 512-513 (2026-11-05, light2): white balance reference / hold; 520-524 (2026-11-05, cirrus-hurr): cirrus fibres / hooks, hurricane top smoothing / streaks / density; 496-527: the 2026-11-05 night wave; 494-495 (2026-11-04): cumulus bubbles;   // 440-441 (2026-11-03): turbulence cell size / speed; 450-452: anvil formation / decay time, tower growth time; 455-461: hurricane shape; was 435;   // 428-434 (2026-10-30): the second stage's jellyfish (streaks, nucleus, staging cloud); was 428;   // 400-427 (2026-10-28): the settings round-up (Sky tab, Weather fires / haboobs, ocean motion filter, plume dispersal, TAA weights); was 357;   // 355-356 (2026-10-27): Moon relief / shadows; 354 (2026-10-27): the Sun's sea glitter; 353 (2026-10-26): the ground's light under cloud; 352 (2026-10-26): the sky's multiple scattering; 349-351 (2026-10-26): the tonemap; 346-348 (2026-10-26): the sky's light on the clouds; 342-345 (2026-10-26): delta-Eddington multiple scattering; 341: terrain shadows at half res; 339-340 (2026-10-25): smooth tiles; 330-334 (2026-10-23): rain / snow motion (fall, surface wind, storm outflow,

@@ -205,7 +205,9 @@ launches follow per-program cadences (no real manifest).
     its launches take their two rounds of the day's manifest after everybody else's two, and an odd day's other launches
     do not see a neighbour day's. Without it Starcloud's 1.2 launches a day moved about half of all Starship launches (a
     48 h list: 42 of 93 and 42 of 78 unchanged) and the "Twilight Starship Launch" bookmark lost its rocket; with it 171
-    of 171 are unchanged. Give the flag to any program added to the finished schedule.
+    of 171 are unchanged. Give the flag to any program added to the finished schedule. **`"exclude"`** (`Program::takes`): name parts a program's
+    `match` does not take, so "Reflect Orbital growth" can stand at the end of the list (a program's index seeds the
+    stations' visits) and still have the bands "Reflect Orbital" would match first.
   - **Cost**: Starmind's launch rate x5 makes ~5300 live batches (1300 before); launch CPU 1.0 -> 2.1 ms a frame at the
     Starship bookmark (2.4 before `L.livePtr` and the 8-frame full freeing pass); 1.24-1.28 ms after the 2026-10-20 CPU
     pass (see "CPU bucket `launches`"). Guowang's model (realism pass:

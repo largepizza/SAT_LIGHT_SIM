@@ -163,7 +163,7 @@ nlohmann::json SatelliteSim::mitigationLabJson() const
             else
                 ci30 = i;
         }
-        else if (n.find("Reflect Orbital") != std::string::npos)
+        else if (ciRef < 0 && isReflectOrbital(n)) // (the first of its bands: the one the 3D view shows)
             ciRef = i;
     }
 
@@ -192,7 +192,7 @@ nlohmann::json SatelliteSim::mitigationLabJson() const
     SatStatsConstLive sSso{}, s30{}, sRef{};
     const bool hasSso = satStatsLiveConst(ciSso, sSso);
     const bool has30 = satStatsLiveConst(ci30, s30);
-    const bool hasRef = satStatsLiveConst(ciRef, sRef);
+    const bool hasRef = satStatsLiveReflect(sRef);
 
     nlohmann::json j;
     j["focus"] = mitLabFocus == 0 ? "starmind" : "reflect";
@@ -342,7 +342,7 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
             else
                 ci30 = i;
         }
-        else if (n.find("Reflect Orbital") != std::string::npos)
+        else if (ciRef < 0 && isReflectOrbital(n)) // (the first of its bands: the one the 3D view shows)
             ciRef = i;
     }
 
@@ -408,7 +408,7 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
             text("SPECULATIVE MODEL: SpaceX has not committed to optical mitigations for Starmind. SSO X-Ring and 30 deg shells have independent bus pitch & array tilt profiles below.",
                  Pal::textDim, 10, true);
         else
-            text("SPECULATIVE MODEL: Reflect Orbital's 55 m quad-sail mirror and 600-625 km SSO shells follow published plans; elevation cutoff, lock window, and sail slew rate explore yield vs glare.",
+            text("SPECULATIVE MODEL: Reflect Orbital's 55 m quad-sail mirror and first 600-625 km SSO shells follow published plans, the 50,000 mirrors in three altitude bands are a guess; elevation cutoff, lock window, and sail slew rate explore yield vs glare.",
                  Pal::textDim, 10, true);
     }
 
@@ -964,7 +964,7 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
     else
     {
         SatStatsConstLive sRef{};
-        const bool hasSky = satStatsLiveConst(ciRef, sRef);
+        const bool hasSky = satStatsLiveReflect(sRef);
         const double dutyPct = rsMirrors > 0 ? 100.0 * (double)rsLit / (double)rsMirrors : 0.0;
         const double globalMw = (double)rsLit * kReflectMeanPowerMw;
 
@@ -1023,7 +1023,9 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
             bool en = constellations[(size_t)ciRef].enabled;
             if (uiToggleRow(inp, ui, "MitRefOn", 0, "Reflect Orbital Constellation", en,
                             "Enable or disable the Reflect Orbital 55 m mirror shells"))
-                constellations[(size_t)ciRef].enabled = en;
+                for (ConstellationConfig &c : constellations)
+                    if (isReflectOrbital(c.name))
+                        c.enabled = en;
         }
         {
             bool beamsOn = showBeamDebugRays;

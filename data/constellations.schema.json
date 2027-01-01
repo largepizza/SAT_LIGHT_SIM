@@ -184,6 +184,11 @@
             "description": "Disk with align_terminator, and Shells with sun_synchronous groups (their first plane; the others are spread evenly from it): the local time of the plane's ascending node, in hours. 18 = the dusk node, 6 = the dawn node.",
             "default": 18
           },
+          "desktop_only": {
+            "type": "boolean",
+            "description": "Left out of the browser and phone builds' roster (web/tools/files.py). The desktop app ignores it.",
+            "default": false
+          },
           "orbit_lines": {
             "type": "boolean",
             "description": "Draw a line along each of the entry's orbital planes (the ORB toggle in Settings > Constellations).",

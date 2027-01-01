@@ -12,7 +12,8 @@
 // different access qualifiers (sat_orbit.comp and beam_self_march.comp write, the rest readonly).
 //
 // BEAM_MAX_ACTIVE must match kMaxActiveBeams in src/simulations/SatelliteSim.h.
-const uint BEAM_MAX_ACTIVE = 2048u;
+// (The browser build patches this line back to 2048: web/tools/build_shaders.py.)
+const uint BEAM_MAX_ACTIVE = 8192u;
 
 // GROUND_BEAM_MAX must match kMaxGroundBeams in src/simulations/SatelliteSim.h. Capacity of the
 // CPU-compacted, observer-range-culled beam list (GroundBeamsBuf in sat_sky.frag) — see that
