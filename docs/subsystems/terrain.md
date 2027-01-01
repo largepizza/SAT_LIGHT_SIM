@@ -1668,7 +1668,7 @@ trains of mirrors became one sheet, and the list and its normalisation jumped fr
 `tools/sea_bench` (`bench.py still|motion --mode ref,new`): the same height field path traced. There, flares break into dashes near the eye, and the dashes merge to columns toward the horizon.
 
 **Judge it in motion with time running.** `path key 0 simadd=0` + `path key 1.3 simadd=1.3`: a key without `sim` / `simadd` has no time channel, and a path of such keys shows a still sea,
-which every flicker test passes. Region means of six neighbouring frames, old -> new: Murmansk 125.2-128.4 -> 75.9-76.0; changes over 32-px blocks 2.4 -> 0.17 levels.
+which every flicker test passes. Region means of six neighbouring frames, old -> new: Murmansk 117.1-129.1 -> 75.0-75.1; changes over 32-px blocks 9.0 -> 0.10 levels.
 
 1. **The water under each pixel** (`sea_slopes.comp`, the glare sum's resolution, two images: slope east / north + the variance a pixel cannot show + the share of water; the distance).
    The waves are the sky pass's own (`include/sea_waves.glsl`, moved out of `sat_sky.frag`, traced in the same way) with a footprint filter of 0.7 pixel (`kFootL`): no temporal resolve follows.
