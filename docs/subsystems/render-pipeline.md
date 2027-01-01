@@ -867,6 +867,10 @@ In a browser on a computer Planetarium keeps the full sky's shaders (`kOwnCloudl
   storms, plumes, beams)? Off phones `setLite(on)` sets the four switches `phoneProtoClouds / Plumes / Beams / Weather`.
 - `skySmallNow_`: this frame draws the sky in the small target the phone's composite reads (`phoneSkyOn()`).
 
+**Only where ground is streamed** (`kHasLite` = `SAT_TERRAIN_STREAM`): without the stream `sat_sky_phone.frag -DTD_CLIPMAP` has no ground to
+read, and with `sat_sky.frag` in its place the clouds have no target (seen 2026-12-31: blue sky under Low's overcast). Linux and macOS go
+from Planetarium to Low; `tx()` swaps the five texts that send a person to Lite.
+
 **The preset Lite** (`GraphicsPreset::Lite`, appended as 7: the saved numbers of the others stay) sits between Planetarium
 and Low: Planetarium's row of values plus `setLite(true)`. It is what the first-run benchmark and `recommendedFullPreset` give a
 weak machine that asks for full graphics. `bootModeOf` counts it as Full, though its mask holds the cloud knockouts, and

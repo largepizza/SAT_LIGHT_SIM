@@ -11502,7 +11502,7 @@ GraphicsPreset SatelliteSim::introBenchDecision(float avgMs, GraphicsPreset from
         if (from == GraphicsPreset::Medium)
             to = GraphicsPreset::Low;
         else if (from == GraphicsPreset::Low)
-            to = GraphicsPreset::Lite;
+            to = kHasLite ? GraphicsPreset::Lite : GraphicsPreset::Planetarium;
         else if (from == GraphicsPreset::Lite)
             to = GraphicsPreset::Planetarium;
         else if (from == GraphicsPreset::Planetarium)
@@ -11513,7 +11513,7 @@ GraphicsPreset SatelliteSim::introBenchDecision(float avgMs, GraphicsPreset from
         if (from == GraphicsPreset::Potato)
             to = GraphicsPreset::Planetarium;
         else if (from == GraphicsPreset::Planetarium)
-            to = GraphicsPreset::Lite;
+            to = kHasLite ? GraphicsPreset::Lite : GraphicsPreset::Low;
         else if (from == GraphicsPreset::Low)
             to = GraphicsPreset::Medium;
         else if (from == GraphicsPreset::Medium)

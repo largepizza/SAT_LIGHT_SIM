@@ -5545,15 +5545,20 @@ void SatelliteSim::buildSettingsDisplayTab(const UIInput &inp, UIRenderer &ui)
                 phoneSetMode(2 - c);
             phoneSwitchRows(inp, ui);
         }
-        const int nPresets = 7;
+        // (Lite, the third, is not offered everywhere: kHasLite)
+        static const char *kNoLiteLabels[6] = {kPresetLabels[0], kPresetLabels[1], kPresetLabels[3], kPresetLabels[4], kPresetLabels[5], kPresetLabels[6]};
+        static const GraphicsPreset kNoLiteValues[6] = {kPresetValues[0], kPresetValues[1], kPresetValues[3], kPresetValues[4], kPresetValues[5], kPresetValues[6]};
+        const char *const *labels = kHasLite ? kPresetLabels : kNoLiteLabels;
+        const GraphicsPreset *values = kHasLite ? kPresetValues : kNoLiteValues;
+        const int nPresets = kHasLite ? 7 : 6;
         int cur = -1;
         for (int i = 0; i < nPresets; ++i)
-            if (graphicsPreset == kPresetValues[i])
+            if (graphicsPreset == values[i])
                 cur = i;
         if (int c = phone::active() ? -1 : uiChoiceRow(inp, ui, "PresetBtn", 0, graphicsPreset == GraphicsPreset::Custom ? tx(Txt::LblPresetCustom) : tx(Txt::LblPreset),
-                                kPresetLabels, nPresets, cur, tx(Txt::TipSetsEveryQualitySettingAtOnce));
+                                labels, nPresets, cur, tx(Txt::TipSetsEveryQualitySettingAtOnce));
             c >= 0)
-            applyGraphicsPreset(kPresetValues[c]);
+            applyGraphicsPreset(values[c]);
     }
     // Show advanced settings: one plain row under the preset (2026-10-30, issue 20261029_205237: the highlighted card
     // with a tagline was too much). Dev mode stays under SETTINGS below.
@@ -10097,6 +10102,8 @@ void SatelliteSim::applyGraphicsPreset(GraphicsPreset p)
 #ifdef __EMSCRIPTEN__
     if (!webHold.applying) webHold.active = false; // the person's own choice while a lighter mode stands in: it wins
 #endif
+    if (!kHasLite && p == GraphicsPreset::Lite)
+        p = GraphicsPreset::Low;
     if (p == GraphicsPreset::Custom)
     {
         graphicsPreset = p;
@@ -10491,7 +10498,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
             skyGrain = d.value("sky_grain", skyGrain);
             satNearList = d.value("sat_near_list", satNearList);
             skyCloudless = d.value("sky_cloudless", skyCloudless);
-            if (const bool lite = d.value("lite", liteMode); lite != liteMode)
+            if (const bool lite = kHasLite && d.value("lite", liteMode); lite != liteMode)
                 setLite(lite);
             satRestLow = d.value("sat_rest", satRestLow);
             int fpsCapVal = d.value("fps_cap_mode", (int)fpsCapMode);
@@ -10505,6 +10512,8 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
             graphicsPreset = (presetVal >= 0 && presetVal <= (int)GraphicsPreset::Lite)
                                  ? (GraphicsPreset)presetVal
                                  : GraphicsPreset::Custom;
+            if (!kHasLite && graphicsPreset == GraphicsPreset::Lite)
+                graphicsPreset = GraphicsPreset::Planetarium; // (a file from a machine that has Lite: the values are Planetarium's)
             showAdvancedSettings = d.value("show_advanced_settings", showAdvancedSettings);
             devUnboundedValues = d.value("dev_unbounded_values", devUnboundedValues);
             debugDisableMask = (uint32_t)d.value("debug_disable_mask", (int64_t)debugDisableMask);

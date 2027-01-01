@@ -53,7 +53,7 @@ cities, aurora and eclipses, all rendered through Vulkan.
 |---|---|---|
 | Potato | very old or integrated GPUs | a separate small sky shader, no volumetric clouds |
 | Planetarium | integrated GPUs (the default on them) | Low without the clouds, weather and rocket plumes |
-| Lite | weak GPUs that want weather | Planetarium plus light versions of the clouds, storms, rain, plumes and beams |
+| Lite (Windows and the browser) | weak GPUs that want weather | Planetarium plus light versions of the clouds, storms, rain, plumes and beams |
 | Low | entry discrete GPUs | every effect on, rendered at 50% and temporally upscaled |
 | Medium | mid-range GPUs (the default on discrete GPUs under 6 GB) | every effect on, rendered at 67% |
 | High / Ultra | fast GPUs (High is the default with 6 GB or more) | full resolution, more samples |

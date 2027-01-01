@@ -5935,6 +5935,8 @@ private:
 #endif
     // A phone's way of drawing on any machine (display.lite, the Lite preset): the small sky below and, with their four switches (phoneProto*), its
     // clouds, storms and rain, launch plumes and light shafts. setLite sets the switches with it.
+    // Not offered where no ground is streamed (Linux, macOS): that small sky reads the streamed ground, and the clouds are drawn into it.
+    static constexpr bool kHasLite = SAT_TERRAIN_STREAM != 0;
     bool liteMode = false;
     bool phoneSet() const { return phone::active() || liteMode; }
     void setLite(bool on);

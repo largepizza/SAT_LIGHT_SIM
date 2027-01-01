@@ -41,7 +41,7 @@
 - **Matte black booms**: a switch for the Reflect mirrors in Missions > Mitigation Lab, off by default. A mirror seen from beside its beam is about
   half a magnitude fainter.
 - **Folds in a storm's shaded side**: a clouds setting, off by default.
-- **Lite, a new graphics preset between Planetarium and Low**: clouds, thunderstorms, rain, rocket plumes and mirror beams drawn the light way
+- **Lite, a new graphics preset between Planetarium and Low** (Windows and the browser): clouds, thunderstorms, rain, rocket plumes and mirror beams drawn the light way
   the phone version draws them, in a quarter to half of Low's time. Weak graphics cards that ask for full graphics start with it.
 - **Planetarium is faster**: its sky no longer carries the clouds' code (3 to 15 % of the frame).
 - **Planetarium's mirror beams reach the ground**: they faded out on the way down.

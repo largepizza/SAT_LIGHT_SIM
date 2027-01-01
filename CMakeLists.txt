@@ -648,13 +648,17 @@ set(SKY_TAA_MIXED_CLIP_NC_SPV "${SHADER_OUT_DIR}/sat_sky_taa_nc_mixed_clip.frag.
 sat_add_shader(${SKY_TAA_MIXED_CLIP_NC_SPV} "${SHADER_SRC_DIR}/sat_sky.frag" "Compiling shader: sat_sky.frag (SKY_TAA + TD_CLIPMAP + SKY_AP_ONLY + SKY_NO_CLOUDS variant)"
                DEFINES -DSKY_TAA -DTD_CLIPMAP -DSKY_AP_TEX -DSKY_AP_ONLY -DSKY_NO_CLOUDS)
 # ... and drawn there by a small shader of its own (SatelliteSim::phoneSkyOn), with the terrain's textures and without.
-set(SKY_PHONE_CLIP_SPV "${SHADER_OUT_DIR}/sat_sky_phone_clip.frag.spv")
-sat_add_shader(${SKY_PHONE_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky_phone.frag" "Compiling shader: sat_sky_phone.frag (TD_CLIPMAP variant)"
-               DEFINES -DTD_CLIPMAP)
+# With them it reads the streamed ground, so a build without the stream (Linux, macOS) keeps sat_sky.frag for that preset.
+if(SAT_TERRAIN_STREAM)
+    set(SKY_PHONE_CLIP_SPV "${SHADER_OUT_DIR}/sat_sky_phone_clip.frag.spv")
+    sat_add_shader(${SKY_PHONE_CLIP_SPV} "${SHADER_SRC_DIR}/sat_sky_phone.frag" "Compiling shader: sat_sky_phone.frag (TD_CLIPMAP variant)"
+                   DEFINES -DTD_CLIPMAP)
+    list(APPEND SPV_FILES ${SKY_PHONE_CLIP_SPV})
+endif()
 set(SKY_PHONE_REFL_SPV "${SHADER_OUT_DIR}/sat_sky_phone_refl.frag.spv")   # (what a mirror shows there: recordDeferredReflections)
 sat_add_shader(${SKY_PHONE_REFL_SPV} "${SHADER_SRC_DIR}/sat_sky_phone.frag" "Compiling shader: sat_sky_phone.frag (PHONE_REFL variant)"
                DEFINES -DPHONE_REFL)
-list(APPEND SPV_FILES ${SKY_PHONE_CLIP_SPV} ${SKY_PHONE_REFL_SPV})
+list(APPEND SPV_FILES ${SKY_PHONE_REFL_SPV})
 list(APPEND SPV_FILES ${SKY_TAA_CLIP_NC_SPV} ${SKY_TAA_NC_SPV} ${SKY_TAA_ONLY_NC_SPV} ${SKY_TAA_OCEAN_NC_SPV} ${SKY_TAA_TERRAIN_CLIP_NC_SPV} ${SKY_TAA_MIXED_CLIP_NC_SPV})
 set(SKY_AP_NC_SPV "${SHADER_OUT_DIR}/sky_ap_nc.comp.spv")
 sat_add_shader(${SKY_AP_NC_SPV} "${SHADER_SRC_DIR}/sky_ap.comp" "Compiling shader: sky_ap.comp (SKY_NO_CLOUDS variant)"

@@ -107,7 +107,9 @@ void SatelliteSim::peekBootSettings()
             const auto &d = j["display"];
             bootPeekAsk = d.value("ask_graphics_mode", true);
             bootPeekPreset = d.value("graphics_preset", -1);
-            bootPeekLite = bootPeekPreset == (int)GraphicsPreset::Lite || (bootPeekPreset == (int)GraphicsPreset::Custom && d.value("lite", false));
+            if (!kHasLite && bootPeekPreset == (int)GraphicsPreset::Lite)
+                bootPeekPreset = (int)GraphicsPreset::Planetarium; // (a file from a machine that has Lite: the values are Planetarium's)
+            bootPeekLite = kHasLite && (bootPeekPreset == (int)GraphicsPreset::Lite || (bootPeekPreset == (int)GraphicsPreset::Custom && d.value("lite", false)));
             bootPeekMask = (uint32_t)d.value("debug_disable_mask", (int64_t)0);
             // The UI theme too, so the chooser and the loading screen already use it (Night red: no
             // bright screen before the sim is up).
@@ -139,7 +141,7 @@ GraphicsPreset SatelliteSim::recommendedFullPreset(VulkanContext &ctx) const
 {
     const GraphicsPreset seed = seedGraphicsPresetFromDevice(ctx);
     if (seed == GraphicsPreset::Planetarium || seed == GraphicsPreset::Potato)
-        return GraphicsPreset::Lite;
+        return kHasLite ? GraphicsPreset::Lite : GraphicsPreset::Low;
     return seed;
 }
 

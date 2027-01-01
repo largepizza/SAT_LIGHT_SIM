@@ -30,7 +30,8 @@ Without a connection the built-in maps stand. All three streams can be turned of
   The **Storm type** setting chooses between recorded storms, groups of growing towers, or a mix.
 - **Clouds shade each other at sunrise and sunset**, cloud undersides have structure, cumulus gathers in groups, and sunsets are no
   longer red all over.
-- **Clouds cost 10 to 35 % less GPU time**, and **Lite**, a new preset, draws clouds and weather in a quarter to half of Low's time.
+- **Clouds cost 10 to 35 % less GPU time**, and **Lite**, a new preset (Windows and the browser), draws clouds and
+  weather in a quarter to half of Low's time.
 - **Planetarium has the real ground**: it is Low without the clouds and the weather.
 
 ## Satellites
@@ -55,7 +56,7 @@ Without a connection the built-in maps stand. All three streams can be turned of
 | macOS 11+ (universal: Apple Silicon and Intel) | `SAT_LIGHT_SIM_v1.4.0_macOS_universal.tar.gz` |
 
 Unpack and run the executable inside (on macOS, the `.command` launcher). Requires a Vulkan 1.2 GPU (macOS through
-MoltenVK) with 2 GB of video memory or more; the graphics presets in Settings > Display (Potato, Planetarium, Lite,
+MoltenVK) with 2 GB of video memory or more; the graphics presets in Settings > Display (Potato, Planetarium, Lite on Windows,
 Low ... Ultra) cover older hardware. Your settings from v1.3 carry over.
 
 **The first start takes a minute or two** while your graphics driver prepares the shaders. So does the first change of the storm type. Later

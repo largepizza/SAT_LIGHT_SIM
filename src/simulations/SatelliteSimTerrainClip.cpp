@@ -627,9 +627,11 @@ void SatelliteSim::recordTerrainClip(VkCommandBuffer cmd, VulkanContext &ctx, co
                 {
                     tcBuild_ = j, tcBuildRows_ = 0;
                     tcWinX[j] = cellX[j] - kTcN / 2, tcWinY[j] = cellY[j] - kTcN / 2;
+#if SAT_TERRAIN_STREAM
                     tcDirty[j] = TcDirty{};     // (the tiles that come while it is baked count again)
                     if (tcPhoneLevel_ == j)
                         tcPhoneBake_ = TcDirty{};
+#endif
                 }
                 tcWinValid[j] = false;
             }

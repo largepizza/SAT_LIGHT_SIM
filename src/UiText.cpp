@@ -18,6 +18,17 @@ const char *const kTextNames[] = {
 
 const char *tx(Txt id)
 {
+#if !SAT_TERRAIN_STREAM // (no Lite preset there: SatelliteSim::kHasLite)
+    switch (id)
+    {
+    case Txt::FmtGraphicsSetToALightPreset: id = Txt::FmtGraphicsSetToALightPresetNoLite; break;
+    case Txt::FmtGraphicsAreOnTheFastestPreset: id = Txt::FmtGraphicsAreOnTheFastestPresetNoLite; break;
+    case Txt::TipTierNeedPlumes: id = Txt::TipTierNeedPlumesNoLite; break;
+    case Txt::NoteCloudsTabOff: id = Txt::NoteCloudsTabOffNoLite; break;
+    case Txt::NoteLaunchPlumesOff: id = Txt::NoteLaunchPlumesOffNoLite; break;
+    default: break;
+    }
+#endif
     const size_t i = (size_t)id;
     return i < kTxtCount ? kTextEn[i] : "";
 }

@@ -95,7 +95,7 @@ Lite is Planetarium with the phone version's clouds, so it has no column of its 
   aurora, the Milky Way, mirror beams and 3D models with their reflections, at a 50% render scale with the temporal upscaler. It
   has no volumetric clouds and nothing that comes with them: no weather (its Clouds and Weather settings tabs are dimmed), no
   rocket plumes and no wildfire smoke. The Sun's Fury dust clouds draw. It is the starting tier on integrated GPUs.
-- **Lite** adds simplified clouds, thunderstorms, rain, rocket plumes and mirror light to Planetarium, the ones made for the phone
+- **Lite** (Windows and the browser; Linux and macOS have no such button) adds simplified clouds, thunderstorms, rain, rocket plumes and mirror light to Planetarium, the ones made for the phone
   version, at about a quarter of Low's frame time on the ground. Fog, the weather radar and most weather settings need Low or higher.
 - **Low** keeps every effect on at a 50% render scale with reduced cloud and terrain budgets: the volumetric clouds run
   at half resolution and follow the lower render scale, and the temporal upscaler reconstructs the full frame.

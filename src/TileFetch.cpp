@@ -3,7 +3,7 @@
 // disk (%LOCALAPPDATA%/SatLightSim/tile_cache, shared by every copy of the app and by the harness; at most kCacheBytes, the
 // longest unused go first), so a place seen before needs no network.
 // A tile that cannot be had arrives empty: the ground is then the DEM and the day map, as without this file.
-#if defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#if defined(_WIN32) && !defined(__EMSCRIPTEN__) && SAT_TERRAIN_STREAM
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif

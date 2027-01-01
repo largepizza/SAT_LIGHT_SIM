@@ -29,6 +29,10 @@ Shaders: auto-detected glob (`shaders/*.vert|.frag|.comp`), compiled by `glslc`,
 `*_clip` variants of what stands on the ground, and links WinHTTP for `src/TileFetch.cpp` (8 threads, a generic user agent, tiles
 kept in `%LOCALAPPDATA%/SatLightSim/tile_cache`, 1 GB at most, oldest out first). The browser build sets the macro itself and
 fetches in `web/vkwgpu/platform.cpp`. Another system needs only a `web_tile_*` of its own.
+In C++ the header makes it 0 where it is off: test it with `#if`, never `#ifdef`. There is no Lite preset there (`kHasLite`), because
+`sat_sky_phone.frag` with the terrain's textures reads the streamed ground and Lite's clouds are drawn into its target. **Before a release build it with the option
+off once** (`cmake -B build-nostream -DSAT_TERRAIN_STREAM=OFF`, or the Linux preset in WSL): only PRs to main build Linux and macOS, and
+v1.4.0 had collected a shader and a C++ error there.
 
 Runtime files (`assets/`, `data/*.json`, `data/satellite_models/`, `THIRD_PARTY_NOTICES.txt`) land next
 to the exe via **two** mechanisms, and the second one is the one that matters day to day: the POST_BUILD

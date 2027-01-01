@@ -272,6 +272,9 @@ void SatelliteSim::setLite(bool on)
 
 bool SatelliteSim::phoneSkyOn() const
 {
+#if !SAT_TERRAIN_STREAM
+    return false;   // (Linux, macOS: with the terrain's textures that shader reads the streamed ground; sat_sky.frag draws the preset)
+#endif
     static const bool off = [] { const char *e = std::getenv("SATLIGHTSIM_PHONE_SKY"); return e && e[0] == '0'; }();
     // (`shaders reload sky_taa=<file>`: a variant of the small sky by its name, else the big one)
     return skyNc_ && skySmallNow_ && !off && !potatoSkyOn() && (skyTaaFragSpvOverride.empty() || skyTaaFragSpvOverride.find("sat_sky_phone") != std::string::npos);

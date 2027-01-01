@@ -138,6 +138,9 @@ The CPU's part is 0.4-0.9 ms, against 2.2-5.8 ms on Low.
 
 ## Lite: Planetarium with the phone's clouds
 
+Lite exists where the ground is streamed, on Windows and in the browser (`kHasLite`): its small sky reads the streamed
+ground, and its clouds are drawn into that sky. Elsewhere the presets go from Planetarium to Low, and what would choose Lite chooses Low.
+
 Lite is Planetarium's row plus the clouds, storms, rain, rocket plumes and mirror beams made for phones, drawn by their own
 small passes and the phone's sky shader (`setLite()`, [The phone's picture](phone.md)). At 1600 × 900 on an RTX 3070 Ti it takes
 1.1 ms on the ground and 3.1 ms at 400 km, where Low takes 5.3 and 5.9 ms. It is what "Full graphics" on the startup screen gives a
