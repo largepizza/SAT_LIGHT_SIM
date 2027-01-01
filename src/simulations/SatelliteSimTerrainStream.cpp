@@ -11,6 +11,7 @@
 #include "SatelliteSim.h"
 #include "../PhoneWork.h"
 #include "../Phone.h"
+#include "../TerrainNeedles.h"
 #include "Log.h"
 
 #include "stb_image.h"
@@ -164,6 +165,8 @@ void SatelliteSim::tsDecodeLoop()
             out.h.resize((size_t)kTile * kTile);
             for (int i = 0; i < kTile * kTile; ++i)
                 out.h[i] = (float)px[3 * i] * 256.0f + (float)px[3 * i + 1] + (float)px[3 * i + 2] / 256.0f - 32768.0f;
+            if (terrainDropNeedles(out.h.data(), kTile, in.z, in.y) > 0)
+                ++tsNeedles_;
         }
         if (px)
             stbi_image_free(px);
@@ -293,6 +296,7 @@ void SatelliteSim::updateEyeGround(const glm::dvec3 &up)
             gone(b.id);
             continue;
         }
+        tsPlace(b);
         tsBytesGot += (size_t)b.len;
         if (!tsThread.joinable())
             tsThread = std::thread([this] { tsDecodeLoop(); });
@@ -370,6 +374,16 @@ void SatelliteSim::updateEyeGround(const glm::dvec3 &up)
                 tsAsk(k, si, i, j);
             }
     }
+}
+
+// An elevation arrival's zoom and row, for its pixels' size. (A slot that has asked for another tile since drops this one.)
+void SatelliteSim::tsPlace(TsBytes &b) const
+{
+    const int k = b.id / 1000 % 10, si = b.id % 1000 % 100;
+    if (b.id >= kWmIdBase || k >= kTsZooms || si >= kTsTiles * kTsTiles)
+        return;
+    b.z = kTsZoomMax - k;
+    b.y = tsSlots[k][si].wantY;
 }
 
 void SatelliteSim::tsAsk(int k, int si, int x, int y)
@@ -506,7 +520,10 @@ void SatelliteSim::updateTerrainStream(VkCommandBuffer cmd, VulkanContext &ctx, 
             stBytesGot += (size_t)b.len;
         }
         else
+        {
+            tsPlace(b);
             tsBytesGot += (size_t)b.len;
+        }
         if (!tsThread.joinable())
             tsThread = std::thread([this] { tsDecodeLoop(); });
         {
@@ -670,7 +687,7 @@ nlohmann::json SatelliteSim::terrainStreamState() const
     int dirty = 0;
     for (const TcDirty &d : tcDirty)
         dirty += d.any ? 1 : 0;
-    return {{"active", terrainStreamActive()}, {"held", tcGroundHeld_}, {"loaded", tsLoaded}, {"loading", tsLoading + wmLoading}, {"missing", tsMissing + wmMissing}, {"failed", tsFailed},
+    return {{"active", terrainStreamActive()}, {"held", tcGroundHeld_}, {"loaded", tsLoaded}, {"loading", tsLoading + wmLoading}, {"missing", tsMissing + wmMissing}, {"failed", tsFailed}, {"needles", tsNeedles_.load()},
             {"shore", {{"loaded", wmLoaded}, {"failed", wmFailed}, {"missing", wmMissing}, {"fixed", wmFixed}}},
             {"mb", (double)tsBytesGot / 1048576.0}, {"levels_to_bake", dirty}, {"imagery", groundImageryState()}, {"streets", streetsState()}};
 }

@@ -9327,6 +9327,8 @@ private:
     TsSlot tsSlots[kTsZooms][kTsTiles * kTsTiles];
     TcDirty tcDirty[kTcLevels];
     void tsDirty(int k, const TsSlot &s, double m0);
+    void tsPlace(TsBytes &b) const;
+    std::atomic<int> tsNeedles_{0};      // tiles that had false towers or pits (terrainDropNeedles)
     int tcDirtyNext = 0;
     TcDirty tcPhoneBake_;                // what a phone has left to bake of tcPhoneLevel_
     int tcPhoneLevel_ = 0;

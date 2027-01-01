@@ -367,6 +367,15 @@ procedural detail. Compiled in with `SAT_TERRAIN_STREAM` / `-DTD_STREAM` where t
 `%LOCALAPPDATA%/SatLightSim/tile_cache`, 1 GB at most, shared with harness runs; CMake option `SAT_TERRAIN_STREAM`).
 `clouds.terrain_stream` 1 = on. Without the define the shaders and the clipmap do what they did.
 
+- **Needles** (2026-12-31, `src/TerrainNeedles.cpp`, called where a tile is decoded; issue_20261231_172138, _172344). The tiles hold false towers and pits:
+  a cone of 3,639 m on a 2,000-m ridge at Ciudad Bolivar at every zoom, 2,170 m beside -741 m in Sydney at zoom 12 and coarser (13 is right), a pit of
+  -24 km in Suriname. A point that stands over (or under) everything a window of 3, 5, 9, 17 or 33 pixels can be laid on by more than 3 x the
+  window's width and 250 m goes, with its foot, and the hole is filled from its rim. At zoom 10 and coarser the limit falls with the width to
+  1.3, for a needle is blurred there. In a tile that had one and is gentle (200 m between its 5th and 95th percentile) a second pass takes the lower ones (1.2 x, 60 m).
+  - Checked on 11,054 cached tiles and 28 of the steepest places on Earth: Matterhorn, Eiger, Nanga Parbat, Fitz Roy, the Troll Wall and Devils Tower
+    keep every pixel. Do NOT mirror a tile at its edge (a wall becomes a notch: the Troll Wall lost 700 m; it is continued by a turn about the edge), nor
+    use the falling limit at zoom 11 to 13 (K2 and Kinabalu lost real walls).
+  - Limits: a needle cut by the tile's edge can leave its flank; 5 ms a tile on the decoder's thread. `state` -> `terrain_clip.stream.needles` = tiles mended.
 - **Nothing finer than zoom 9 within 0.7 degrees of 180 E/W** (`tsBroken`; issue_20261230_134324): the tiles do not fit each other there. The mean
   step at a tile's edge is 50-290 m at zoom 11-13 (0.1-3 m ten degrees west), dark lines every 4 km; zoom 10 has a straight cliff of ~26 m through
   Chukotka and lacks Taveuni east of 180. Zoom 9 is whole (110 m a pixel in Chukotka, 290 m in Fiji) but for a small step at 180 itself.
