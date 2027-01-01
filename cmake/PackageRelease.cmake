@@ -62,12 +62,12 @@ endif()
 # The prebaked Sun's Fury (2026-10-28): <exe dir>/kessler_prebake/suns_fury_<hash>.pak, the default history's engine events
 # (data/kessler; tools/make_kessler_prebake.py). Required when the source tree has it: a release without it computes the
 # cascade live (minutes of "Computing the debris cascade" on a jump past the CME).
+# Taken from the source tree, not from beside the exe: a build folder keeps the prebakes of earlier rosters, 40 MB each.
 if(EXISTS "${SRC_DIR}/data/kessler")
-    if(NOT EXISTS "${RUNTIME_DIR}/kessler_prebake")
-        message(FATAL_ERROR "PackageRelease.cmake: ${RUNTIME_DIR}/kessler_prebake is missing — "
-                            "the build's POST_BUILD copy steps did not run.")
+    file(GLOB _paks "${SRC_DIR}/data/kessler/suns_fury_*.pak")
+    if(NOT _paks)
+        message(FATAL_ERROR "PackageRelease.cmake: data/kessler holds no suns_fury_*.pak (tools/make_kessler_prebake.py).")
     endif()
-    file(GLOB _paks "${RUNTIME_DIR}/kessler_prebake/suns_fury_*.pak")
     file(MAKE_DIRECTORY "${STAGE}/kessler_prebake")
     file(COPY ${_paks} DESTINATION "${STAGE}/kessler_prebake")
 endif()

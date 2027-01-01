@@ -45,7 +45,7 @@ The browser's Sun's Fury is a prebake of its own (`data/kessler_web`, `tools/mak
 web/build dist --zip` writes `dist.zip`, uploaded as an HTML project with **SharedArrayBuffer support** ticked (Embed options >
 Frame options): it sends the two headers below. `ITCH=1 node web/tools/serve.js dist` serves the pack the way itch.io does (a
 frame of another site, below a folder, its headers); the same variable works for `run.js` and `gpu_run.py`, with `--phone` too (`phone.js` disguises
-the frame as well: Chrome runs it as a page of its own, which otherwise starts as a computer's). The files are
+the frame as well: Chrome runs it as a page of its own, which otherwise starts as a computer's; its page screenshots come out cropped, the frame does not learn the phone's pixel density). The files are
 deflated without gzip's header because itch.io announces whatever begins like gzip as gzip: the browser would unpack it, and
 the page once more.
 
