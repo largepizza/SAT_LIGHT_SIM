@@ -56,6 +56,9 @@ layout(set = 1, binding = 6, rgba16f) uniform readonly image2D landImg;   // the
 
 #ifndef PHONE_PIECES
 #include "sea_glitter.glsl"
+layout(std430, set = 1, binding = 8) readonly buffer SeaBeamBits { uint bitBase, bitPad0, bitPad1, bitPad2; uint beamBits[2048]; };
+// A mirror whose own beam lies on the eye (SatelliteSim::seaBeamBits_): the map of the lights has it as a beam.
+bool beamOnEye(uint sat) { uint b = sat - bitBase; return b < 65536u && (beamBits[b >> 5] >> (b & 31u) & 1u) != 0u; }
 #endif
 layout(push_constant) uniform PC {
     mat4  skyView;
@@ -299,23 +302,25 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
     float Rw = R_EARTH + eyeH - h;
     float rest = 1.0;       // what is left of the source for these images
 #ifndef PHONE_PIECES
-    // Rough water mirrors a bright flare as glitter, drawn with the waves (sat_sky.frag seaGlitter): listed for the map of
-    // the sources here, at the rough water's share of it, and these images take the rest.
-    if (!lamp && glitShare > 0.0 && glitBright(mag) > 0.0) {
+    // The flares go into the map of the lights, and every pixel of water mirrors that in its own waves (sea_lights.frag): no images
+    // of them here while that pass runs.
+    if (!lamp && glitShare > 0.0) {
         float gk = glitBright(mag);
-        float vs = sourceVisible(l, s.rangeM, d * tHit, eyeH - h, eX, eY, eZ);
-        if (vs > 0.0) {
-            uint g = atomicAdd(wp.pad0, 1u);
-            if (g < kGlitList) {
-                uint at = uint(wp.pts.length()) - 2u * kGlitList + g;
-                float moons = pow(10.0, -0.4 * (mag + 12.74)) * gk * vs;
-                wp.pts[at].posPsf = vec4(s.skyDir, noNumber(moons) ? 0.0 : moons);   // (full Moons)
-                vec2 at2;
-                bool seen = project(l, at2) && all(lessThan(abs(at2), vec2(0.995)));   // (sourceVisible read the clouds before it)
-                wp.pts[at].color  = vec4(isSat ? unpackUnorm4x8(s.color).rgb : vec3(1.0), seen ? 0.0 : 1.0);
+        if (gk > 0.0 && !(isSat && beamOnEye(seed))) {
+            float vs = sourceVisible(l, s.rangeM, d * tHit, eyeH - h, eX, eY, eZ);
+            if (vs > 0.0) {
+                uint g = atomicAdd(wp.pad0, 1u);
+                if (g < kGlitList) {
+                    uint  at = uint(wp.pts.length()) - kGlitList + g;
+                    float moons = pow(10.0, -0.4 * (mag + 12.74)) * gk * vs;
+                    wp.pts[at].posPsf = vec4(s.skyDir, noNumber(moons) ? 0.0 : moons);   // (full Moons)
+                    vec2 at2;
+                    bool seen = project(l, at2) && all(lessThan(abs(at2), vec2(0.995)));   // (sourceVisible read the clouds before it)
+                    wp.pts[at].color  = vec4(isSat ? unpackUnorm4x8(s.color).rgb : vec3(1.0), seen ? 0.0 : 1.0);
+                }
             }
         }
-        rest = 1.0 - gk * glitShare * glitRough(s2);
+        rest = 1.0 - glitShare;
         if (rest < 0.002) return;
     }
     // At sea a city light's images stand on the water that is drawn: its waves lift the eye (sat_sky.frag seaLift).
@@ -454,7 +459,7 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
 #ifdef PHONE_PIECES
         if (slot >= uint(wp.pts.length())) return;
 #else
-        if (slot >= uint(wp.pts.length()) - 2u * kGlitList) return;   // (the tail is the glitter's lists)
+        if (slot >= uint(wp.pts.length()) - kGlitList) return;   // (the tail is the flares' list)
 #endif
         vec3 c = mix(vec3(1.0), col, isSat ? 1.0 : clamp(psf.x * 1.5, 0.0, 1.0));
         wp.pts[slot].posPsf = vec4(ndc, psf.y / pointStyle.px.x, psf.x); // (its target is in monitor pixels)

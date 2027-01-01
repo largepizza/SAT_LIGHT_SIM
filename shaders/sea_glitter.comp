@@ -1,13 +1,12 @@
 #version 450
 #extension GL_EXT_control_flow_attributes : enable
-// ── sea_glitter.comp — the map of the sources that rough water mirrors (2026-12-30; include/sea_glitter.glsl) ──
-// Two dispatches a frame, after water_points.comp has listed the frame's flares:
-//   kPass 0  (one group) the beams that light the water about the eye, each with its share of the light there: its irradiance
-//            x what the clouds on ITS path leave (its ray map, cloud_v2_beamvol.comp kMode 1), and the direction of its
-//            satellite. A listed flare whose beam lies on the eye is one of these: taken out of the flares.
-//   kPass 1  each texel sums both lists.
-layout(local_size_x = 8, local_size_y = 8) in;
-layout(constant_id = 2) const uint kPass = 0u;
+// ── sea_glitter.comp — the lights that water mirrors, added up (include/sea_glitter.glsl; 2027-01-01) ──
+// One group a frame, after water_points.comp has listed the frame's flares. Each source goes into the nine texels round its direction
+// (quadratic B-spline: it moves through the map without a step) of the sums that sea_map.comp turns into the map.
+//   The beams: those of the light volume that light the water about the eye, each with its share of the light there: its irradiance x what
+// the clouds on ITS path leave (its ray map, cloud_v2_beamvol.comp kMode 1), in the direction of its satellite.
+//   The flares: water_points.comp's list. A mirror whose beam lies on the eye is not in it (seaBeamBits): it is one of the beams.
+layout(local_size_x = 64) in;
 
 #define CLOUD_PARAMS_BINDING 0
 #include "cloud_params.glsl"
@@ -16,17 +15,36 @@ layout(std430, set = 0, binding = 8) readonly buffer TerrainFrame { vec4 terrain
 #define BEAM_CLOUD_LIGHTS_BINDING 9
 #include "beam_cloud_lights.glsl"
 #include "beam_vol.glsl"
-layout(set = 0, binding = 21, rgba16f) uniform writeonly image2D outMap;    // the far cloud layer's image
 layout(std430, set = 0, binding = 31) readonly buffer BvMapBuf { uint bvMap[]; };   // [beam][kBvNZ / 2][ray] packHalf2x16
 struct WaterPoint { vec4 posPsf; vec4 color; };
-layout(std430, set = 1, binding = 0) coherent buffer WaterPoints {   // (water_points.comp's)
+layout(std430, set = 1, binding = 0) readonly buffer WaterPoints {   // (water_points.comp's)
     uint vertexCount, instanceCount, firstVertex, firstInstance;
-    uint pointCount, flareCount, beamCount, beamSum;                 // (a phone's counters: pad0 .. pad2)
+    uint pointCount, flareCount, pad1, pad2;
     WaterPoint pts[];
 } wp;
 #include "sea_glitter.glsl"
+layout(std430, set = 1, binding = 1) buffer SeaSums { uint flareSum, beamSum, pad0, pad1; uint sums[]; };
 
-shared float sSum[64];
+shared vec4 sBeam[kBvMaxBeams];   // xyz the direction, w what its clouds leave (-1 = none)
+
+void splat(vec3 d, float beam, vec3 flare)
+{
+    vec2  uv = seaMapUv(d), t = uv * float(kSeaMapN), c = floor(t), f = t - c - 0.5;
+    vec3  wx = vec3(0.5 * (0.5 - f.x) * (0.5 - f.x), 0.75 - f.x * f.x, 0.5 * (0.5 + f.x) * (0.5 + f.x));
+    vec3  wy = vec3(0.5 * (0.5 - f.y) * (0.5 - f.y), 0.75 - f.y * f.y, 0.5 * (0.5 + f.y) * (0.5 + f.y));
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 3; ++x) {
+            ivec2 p = ivec2(c) + ivec2(x - 1, y - 1);
+            if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, ivec2(kSeaMapN)))) continue;
+            uint  i = uint(p.y * kSeaMapN + p.x) * 4u;
+            float w = wx[x] * wy[y];
+            if (beam > 0.0) atomicAdd(sums[i], uint(beam * w * kBeamUnit + 0.5));
+            else {
+                uvec3 q = uvec3(min(flare * (w * kFluxUnit), vec3(4.0e8)) + 0.5);
+                atomicAdd(sums[i + 1u], q.r); atomicAdd(sums[i + 2u], q.g); atomicAdd(sums[i + 3u], q.b);
+            }
+        }
+}
 
 // What the clouds leave of beam b at box-frame offset perp from its axis, near the ground.
 float beamThrough(uint b, vec3 perp, vec3 d, float R, float z)
@@ -45,93 +63,46 @@ float beamThrough(uint b, vec3 perp, vec3 d, float R, float z)
 
 void main()
 {
-    uint tail = uint(wp.pts.length()) - 2u * kGlitList;
-    if (kPass == 0u) {
-        uint  me = gl_LocalInvocationIndex, nB = min(bvBeamCount, kGlitList);
-        float eyeH = terrainFrame.x + 2.0;
-        float sum = 0.0;
-        for (uint b = me; b < nB; b += 64u) {
-            uint s = 0u;
-            for (uint k = 0u; k < kBvSites; ++k)
-                if (bvSites[k].o.w > 0.5 && b >= uint(bvSites[k].ax.w) && b < uint(bvSites[k].ax.w) + uint(bvSites[k].ay.w)) s = k;
-            vec4  g = bvBeams[b].g, d = bvBeams[b].d;
-            vec3  ax = bvSites[s].ax.xyz, ay = bvSites[s].ay.xyz, az = bvSites[s].az.xyz;
-            vec3  v = vec3(0.0, 0.0, -eyeH) - bvSites[s].o.xyz, L = vec3(dot(v, ax), dot(v, ay), dot(v, az));   // the eye's foot
-            float R = max(d.w, 100.0);
-            vec3  rel = L - g.xyz, perp = rel - d.xyz * dot(rel, d.xyz);
-            float off = length(perp), out1 = max(off - R, 0.0) / (1.5 * R);
-            // The satellite, from the eye's foot (its range from the footprint: R = 30 m + range x tan(the Sun's radius)).
-            vec3  t  = normalize(d.xyz * (max(R - 30.0, 100.0) * (1.0 / 0.0046505)) - rel);
-            vec3  dE = normalize(ax * t.x + ay * t.y + az * t.z);
-            // (0.02: the order of the sources stays when all are behind cloud here and a gap lights the water further off)
-            float thr = beamThrough(b, perp * min(1.0, 0.95 * R / max(off, 1.0)), d.xyz, R, g.z + 200.0);
-            float w = g.w * (0.02 + 0.98 * thr);
-            float near = 1.0 / (1.0 + out1 * out1 * out1 * out1);   // (a site far away lights none of this water)
-            w *= near;
-            if (bvSites[s].o.w < 0.5 || dE.z <= 0.01 || !(w > 0.0)) w = near = 0.0;
-            wp.pts[tail + kGlitList + b] = WaterPoint(vec4(dE, w), vec4(off < kBvDiskCut * R ? 1.0 : 0.0, thr, g.w * near, 0.0));
-            sum += w;
-        }
-        sSum[me] = sum;
-        memoryBarrierBuffer();
-        memoryBarrierShared();
-        barrier();
-        if (me == 0u) {
-            float all = 0.0;
-            for (int k = 0; k < 64; ++k) all += sSum[k];
-            wp.beamCount = nB;
-            wp.beamSum = floatBitsToUint(all);
-            float suns = 0.0;                                       // the beams about the eye without their clouds
-            for (uint b = 0u; b < nB; ++b) suns += wp.pts[tail + kGlitList + b].color.z;
-            if (nB > 0u) wp.pts[tail + kGlitList].color.w = suns;
-        }
-        uint nF = min(wp.flareCount, kGlitList);
-        for (uint i = me; i < nF; i += 64u) {
-            vec3 dF = wp.pts[tail + i].posPsf.xyz;
-            bool beam = false;
-            float cn = 0.0, tn = 1.0;                                // the clouds before a flare off the frame: as on the nearest beam's path
-            for (uint b = 0u; b < nB && !beam; ++b) {
-                WaterPoint q = wp.pts[tail + kGlitList + b];
-                float c = dot(q.posPsf.xyz, dF);
-                beam = q.color.x > 0.5 && c > 0.99995;               // (0.6 deg)
-                if (c > cn && q.posPsf.w > 0.0) { cn = c; tn = q.color.y; }
+    uint  me = gl_LocalInvocationIndex, nB = min(bvBeamCount, kBvMaxBeams);
+    uint  tail = uint(wp.pts.length()) - kGlitList;
+    float eyeH = terrainFrame.x + 2.0;
+    for (uint b = me; b < nB; b += 64u) {
+        uint s = 0u;
+        for (uint k = 0u; k < kBvSites; ++k)
+            if (bvSites[k].o.w > 0.5 && b >= uint(bvSites[k].ax.w) && b < uint(bvSites[k].ax.w) + uint(bvSites[k].ay.w)) s = k;
+        vec4  g = bvBeams[b].g, d = bvBeams[b].d;
+        vec3  ax = bvSites[s].ax.xyz, ay = bvSites[s].ay.xyz, az = bvSites[s].az.xyz;
+        vec3  v = vec3(0.0, 0.0, -eyeH) - bvSites[s].o.xyz, L = vec3(dot(v, ax), dot(v, ay), dot(v, az));   // the eye's foot
+        float R = max(d.w, 100.0);
+        vec3  rel = L - g.xyz, perp = rel - d.xyz * dot(rel, d.xyz);
+        float off = length(perp), out1 = max(off - R, 0.0) / (1.5 * R);
+        // The satellite, from the eye's foot (its range from the footprint: R = 30 m + range x tan(the Sun's radius)).
+        vec3  t  = normalize(d.xyz * (max(R - 30.0, 100.0) * (1.0 / 0.0046505)) - rel);
+        vec3  dE = normalize(ax * t.x + ay * t.y + az * t.z);
+        // (0.02: the order of the sources stays when all are behind cloud here and a gap lights the water further off)
+        float thr = beamThrough(b, perp * min(1.0, 0.95 * R / max(off, 1.0)), d.xyz, R, g.z + 200.0);
+        float w = g.w * (0.02 + 0.98 * thr) / (1.0 + out1 * out1 * out1 * out1);   // (a site far away lights none of this water)
+        sBeam[b] = vec4(dE, thr);
+        if (bvSites[s].o.w < 0.5 || dE.z <= 0.01 || !(w > 0.0)) { sBeam[b].w = -1.0; continue; }
+        splat(dE, min(w, 1.0), vec3(0.0));
+        atomicAdd(beamSum, uint(min(w, 1.0) * (kBeamUnit / 16.0) + 0.5));
+    }
+    memoryBarrierShared();
+    barrier();
+    uint nF = min(wp.flareCount, kGlitList);
+    for (uint i = me; i < nF; i += 64u) {
+        vec3  dF = wp.pts[tail + i].posPsf.xyz;
+        float w  = min(wp.pts[tail + i].posPsf.w, 4000.0);
+        if (!(w > 0.0) || dF.z <= 0.0) continue;
+        if (wp.pts[tail + i].color.w > 0.5) {                    // off the frame: the clouds before it as on the nearest beam's path
+            float cn = 0.0, tn = 1.0;
+            for (uint b = 0u; b < nB; ++b) {
+                float c = dot(sBeam[b].xyz, dF);
+                if (sBeam[b].w >= 0.0 && c > cn) { cn = c; tn = sBeam[b].w; }
             }
-            if (beam) wp.pts[tail + i].posPsf.w = 0.0;
-            else if (wp.pts[tail + i].color.w > 0.5) wp.pts[tail + i].posPsf.w *= mix(1.0, tn, smoothstep(0.966, 0.991, cn));   // (all of it within 8 deg, none from 15)
+            w *= mix(1.0, tn, smoothstep(0.966, 0.991, cn));     // (all of it within 8 deg, none from 15)
         }
-        return;
+        splat(dF, 0.0, wp.pts[tail + i].color.rgb * w);
+        atomicAdd(flareSum, uint(w * (kFluxUnit / 16.0) + 0.5));
     }
-    int   N = int(cloud.seaCycB[1].z + 0.5);
-    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
-    if (any(greaterThanEqual(p, ivec2(N)))) return;
-    if (p == ivec2(0)) {   // (outside the disc) what there is: x > 0 beams, y > 0 flares
-        float f = 0.0;
-        for (uint i = 0u; i < min(wp.flareCount, kGlitList); ++i) f += wp.pts[tail + i].posPsf.w;
-        imageStore(outMap, glitOrg(imageSize(outMap), N), vec4(uintBitsToFloat(wp.beamSum) > 0.0 ? 1.0 : 0.0, min(f, 60000.0), 0.0, 0.0));
-        return;
-    }
-    vec3  D = glitDir((vec2(p) + 0.5) / float(N) * 2.0 - 1.0);
-    const float inv = 1.0 / (kGlitBlur * kGlitBlur), norm = inv / (2.0 * PI);
-    float B = 0.0;
-    vec3  F = vec3(0.0);
-    float moons = 0.0;
-    uint  nB = min(wp.beamCount, kGlitList), nF = min(wp.flareCount, kGlitList);
-    [[dont_unroll]] for (uint b = 0u; b < nB; ++b) {
-        vec4  q = wp.pts[tail + kGlitList + b].posPsf;
-        float x = (1.0 - dot(q.xyz, D)) * inv;
-        if (x < 10.0) B += q.w * exp(-x);
-    }
-    [[dont_unroll]] for (uint i = 0u; i < nF; ++i) {
-        vec4  q = wp.pts[tail + i].posPsf;
-        moons += q.w;
-        float x = (1.0 - dot(q.xyz, D)) * inv;
-        if (x < 10.0) F += wp.pts[tail + i].color.rgb * (q.w * exp(-x));
-    }
-    // Past one full Moon, beams and flares together: the eye's display scale of the beams' light (bvSiteScale), so a mirror whose
-    // beam is in no box (still turning to its site, beams knocked out) lights this sea as it does once it is, not 250 times as much.
-    float suns = moons * kBvEyeKnee + (nB > 0u ? wp.pts[tail + kGlitList].color.w : 0.0);   // (kBvEyeKnee: one full Moon, in Suns)
-    if (suns > kBvEyeKnee) F *= bvSiteScale(suns) / bvSiteScale(kBvEyeKnee);
-    float all = uintBitsToFloat(wp.beamSum);
-    imageStore(outMap, glitOrg(imageSize(outMap), N) + p,
-               vec4(all > 0.0 ? B * norm / all : 0.0, min(F * (norm * cloud.moonGain), vec3(60000.0))));
 }

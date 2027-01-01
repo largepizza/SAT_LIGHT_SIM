@@ -322,6 +322,10 @@ float marchTexel(ivec2 pix, ivec2 hs, out Seen seen)
     if (t < kFarM) dSh = (textureLod(earthSpecTex, tdUV(P, eX, eY, eZ), 0.0).r - 0.5) * 2.0 * kShoreSdfMaxM;
     vec3  up  = normalize(vec3(P.xy, R_EARTH + P.z));
     float sinD = -dot(d, up);
+    // (The streamed ground knows fjords the map has not got, Murmansk's: there the surface itself, at the sea's level, is asked.)
+#ifdef TD_STREAM
+    if (abs(tdAltitude(P)) < 0.3 + 1.0e-5 * t && t < kFarM) dSh = max(dSh, 0.0);
+#endif
     if (dSh < -kShoreErrM || sinD < -0.01) return 0.0;
     float h0, hM3, dW;
     landH(P, 0.0, h0, hM3, dW);

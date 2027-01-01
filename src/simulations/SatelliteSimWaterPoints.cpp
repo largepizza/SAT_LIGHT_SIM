@@ -24,6 +24,16 @@ struct WaterPointsPC // water_points.comp's
     uint32_t nStars, nPlanets;
 };
 static_assert(sizeof(WaterPointsPC) == 128, "WaterPointsPC layout (water_points.comp)");
+struct SeaLightsPC // sea_lights.frag's
+{
+    glm::vec4 camX, camY, camZ, sun, obsECEFDir;
+    float waveTime, clock, landK, gain;
+};
+static_assert(sizeof(SeaLightsPC) == 96, "SeaLightsPC layout (sea_lights.frag)");
+struct SeaMapPC // sea_map.comp's
+{
+    float ease, moonGain, pad0, suns;
+};
 } // namespace
 
 void SatelliteSim::createWaterPoints(VulkanContext &ctx)
@@ -36,23 +46,39 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
     ctx.createBuffer(16 + (VkDeviceSize)kMaxCityMirror * 32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, cityMirrorBuf, cityMirrorMem);
 
-    VkDescriptorSetLayoutBinding b[9] = {};
+    // The desktop's: the map of the lights, and what sea_lights.frag reads besides.
+    const bool map = !phone::active() && cv2MarchDescLayout && cv2FlashBuf && cv2ParamsBuf && earthCloudsView;
+    if (map)
+        createSeaMap(ctx);
+    const VkShaderStageFlags both = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutBinding b[14] = {};
     b[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     b[1] = {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-    b[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-    b[3] = {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    b[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, both, nullptr};
+    b[3] = {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, both, nullptr};
     b[4] = {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT, nullptr};
-    b[5] = {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    b[5] = {5, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, both, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    b[6] = {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    b[6] = {6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, both, nullptr};
     b[7] = {7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     b[8] = {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}; // (a phone's waves: phone_sea.glsl)
-    li.bindingCount = phone::active() ? 9 : 8;
+    if (!phone::active())
+    {
+        b[8].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; // the mirrors whose beams lie on the eye (seaBeamBits_)
+        b[9] = {9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        b[10] = {10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        b[11] = {11, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        b[12] = {12, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        b[13] = {13, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        ctx.createBuffer(16 + sizeof(seaBeamBits_), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, seaBitsBuf, seaBitsMem);
+    }
+    li.bindingCount = phone::active() ? 9 : map ? 14 : 9;
     li.pBindings = b;
     vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &waterPointsLayout);
-    VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}};
+    VkDescriptorPoolSize ps[4] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 7}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1}, {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pi.poolSizeCount = 3;
+    pi.poolSizeCount = 4;
     pi.pPoolSizes = ps;
     pi.maxSets = 1;
     vkCreateDescriptorPool(ctx.device, &pi, nullptr, &waterPointsPool);
@@ -95,29 +121,121 @@ void SatelliteSim::createWaterPoints(VulkanContext &ctx)
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pcr;
     vkCreatePipelineLayout(ctx.device, &pli, nullptr, &waterPointsPipeLayout);
-    if (!phone::active() && cv2MarchDescLayout) // the satellites' glitter: the cloud march's set, and the points' buffer
+    if (!phone::active()) // (nothing in them yet: sea_lights.frag and the list run from the first frame that fills them)
     {
-        const VkDescriptorSetLayoutBinding gb{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
-        li.bindingCount = 1;
-        li.pBindings = &gb;
+        const VkDescriptorBufferInfo bits{seaBitsBuf, 0, VK_WHOLE_SIZE};
+        const VkWriteDescriptorSet wb{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, waterPointsSet, 8, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bits, nullptr};
+        frameSafeUpdateDescriptorSets(ctx.device, 1, &wb, 0, nullptr);
+    }
+    if (map)
+    {
+        const VkDescriptorImageInfo mi{seaMapSampler, seaMapView, VK_IMAGE_LAYOUT_GENERAL};
+        const VkDescriptorBufferInfo ub[3] = {{cloudParamsBuf, 0, VK_WHOLE_SIZE}, {cv2FlashBuf, 0, VK_WHOLE_SIZE}, {cv2ParamsBuf, 0, VK_WHOLE_SIZE}};
+        const VkWriteDescriptorSet wf[4] = {
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, waterPointsSet, 9, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &mi, nullptr, nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, waterPointsSet, 11, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ub[0], nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, waterPointsSet, 12, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &ub[1], nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, waterPointsSet, 13, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &ub[2], nullptr}};
+        frameSafeUpdateDescriptorSets(ctx.device, 4, wf, 0, nullptr);
+        // sea_lights.frag: these two sets, its own constants.
+        pcr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SeaLightsPC)};
+        vkCreatePipelineLayout(ctx.device, &pli, nullptr, &seaLightsPipeLayout);
+        // sea_glitter.comp: the cloud march's set (the beams and their clouds), then the flares' list and the sums.
+        const VkDescriptorSetLayoutBinding gb[2] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                                    {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+        li.bindingCount = 2;
+        li.pBindings = gb;
         vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &seaGlitterLayout);
-        ps[0].descriptorCount = 1;
-        pi.poolSizeCount = 1;
+        // sea_map.comp: a set per level of the map: the sums, the level above, the level.
+        const VkDescriptorSetLayoutBinding mb[3] = {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                                    {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+                                                    {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+        li.bindingCount = 3;
+        li.pBindings = mb;
+        vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &seaMapLayout);
+        ps[0].descriptorCount = 2 + kSeaMapMips;
+        ps[1].descriptorCount = ps[2].descriptorCount = kSeaMapMips;
+        pi.poolSizeCount = 3;
+        pi.maxSets = 1 + kSeaMapMips;
         vkCreateDescriptorPool(ctx.device, &pi, nullptr, &seaGlitterPool);
         ai.descriptorPool = seaGlitterPool;
         ai.pSetLayouts = &seaGlitterLayout;
         vkAllocateDescriptorSets(ctx.device, &ai, &seaGlitterSet);
-        const VkWriteDescriptorSet gw{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, seaGlitterSet, 0, 0, 1,
-                                      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bi[2], nullptr};
-        frameSafeUpdateDescriptorSets(ctx.device, 1, &gw, 0, nullptr);
+        const VkDescriptorBufferInfo sums{seaSumsBuf, 0, VK_WHOLE_SIZE};
+        const VkWriteDescriptorSet gw[2] = {
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, seaGlitterSet, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &bi[2], nullptr},
+            {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, seaGlitterSet, 1, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &sums, nullptr}};
+        frameSafeUpdateDescriptorSets(ctx.device, 2, gw, 0, nullptr);
+        ai.pSetLayouts = &seaMapLayout;
+        for (uint32_t m = 0; m < kSeaMapMips; ++m)
+        {
+            vkAllocateDescriptorSets(ctx.device, &ai, &seaMapSets[m]);
+            const VkDescriptorImageInfo src{seaMapFlatSampler, seaMapLevel[m == 0 ? 1 : m - 1], VK_IMAGE_LAYOUT_GENERAL}; // (level 0 reads none)
+            const VkDescriptorImageInfo dst{VK_NULL_HANDLE, seaMapLevel[m], VK_IMAGE_LAYOUT_GENERAL};
+            const VkWriteDescriptorSet mw[3] = {
+                {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, seaMapSets[m], 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &sums, nullptr},
+                {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, seaMapSets[m], 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &src, nullptr, nullptr},
+                {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, seaMapSets[m], 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &dst, nullptr, nullptr}};
+            frameSafeUpdateDescriptorSets(ctx.device, 3, mw, 0, nullptr);
+        }
         const VkDescriptorSetLayout gl[2] = {cv2MarchDescLayout, seaGlitterLayout};
         pli.pSetLayouts = gl;
         pli.pushConstantRangeCount = 0;
         vkCreatePipelineLayout(ctx.device, &pli, nullptr, &seaGlitterPipeLayout);
+        pcr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(SeaMapPC)};
+        pli.setLayoutCount = 1;
+        pli.pSetLayouts = &seaMapLayout;
+        pli.pushConstantRangeCount = 1;
+        vkCreatePipelineLayout(ctx.device, &pli, nullptr, &seaMapPipeLayout);
     }
     const std::string err = buildWaterPointsPipelines(ctx);
     if (!err.empty())
         throw std::runtime_error("SatelliteSim: " + err);
+}
+
+// The map of the lights that water mirrors (sea_glitter.comp, sea_map.comp): its levels, the sums it is made from.
+void SatelliteSim::createSeaMap(VulkanContext &ctx)
+{
+    ctx.createImage(kSeaMapSide, kSeaMapSide, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, seaMapImg, seaMapMem, kSeaMapMips);
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = seaMapImg;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, kSeaMapMips, 0, 1};
+    vkCreateImageView(ctx.device, &vi, nullptr, &seaMapView);
+    for (uint32_t m = 0; m < kSeaMapMips; ++m)
+    {
+        vi.subresourceRange.baseMipLevel = m;
+        vi.subresourceRange.levelCount = 1;
+        vkCreateImageView(ctx.device, &vi, nullptr, &seaMapLevel[m]);
+    }
+    VkPhysicalDeviceFeatures pf{};
+    vkGetPhysicalDeviceFeatures(ctx.physicalDevice, &pf);
+    VkPhysicalDeviceProperties pp{};
+    vkGetPhysicalDeviceProperties(ctx.physicalDevice, &pp);
+    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    si.maxLod = (float)kSeaMapMips;
+    si.anisotropyEnable = pf.samplerAnisotropy; // (sea_lights.frag reads long thin ellipses; without it they are round)
+    si.maxAnisotropy = std::min(16.0f, pp.limits.maxSamplerAnisotropy);
+    vkCreateSampler(ctx.device, &si, nullptr, &seaMapSampler);
+    si.anisotropyEnable = VK_FALSE;
+    si.maxAnisotropy = 1.0f;
+    si.maxLod = 0.0f;
+    vkCreateSampler(ctx.device, &si, nullptr, &seaMapFlatSampler);
+    ctx.createBuffer(16 + (VkDeviceSize)kSeaMapSide * kSeaMapSide * 24, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, seaSumsBuf, seaSumsMem);
+    VkCommandBuffer cmd = ctx.beginOneTimeCommands();
+    VkImageMemoryBarrier ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    ib.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.image = seaMapImg;
+    ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, kSeaMapMips, 0, 1};
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &ib);
+    ctx.endOneTimeCommands(cmd);
 }
 
 // Binding 6, the far cloud layer's image (water_land.comp's skylines): again whenever it is recreated
@@ -130,6 +248,12 @@ void SatelliteSim::writeWaterPointsLandImage(VkDevice device)
     const VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, waterPointsSet, 6, 0, 1,
                                  VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &ii, nullptr, nullptr};
     frameSafeUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+    if (!seaMapView) // (the desktop's sea_lights.frag: the weather cube, for the sea's state)
+        return;
+    const VkDescriptorImageInfo cube{cv2RepeatSampler, cv2WeatherView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkWriteDescriptorSet wc{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, waterPointsSet, 10, 0, 1,
+                                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &cube, nullptr, nullptr};
+    frameSafeUpdateDescriptorSets(device, 1, &wc, 0, nullptr);
 }
 
 // (Again on `shaders reload`.)
@@ -202,19 +326,35 @@ std::string SatelliteSim::buildWaterPointsPipelines(VulkanContext &ctx)
     waterPointsDraw = nd;
     if (seaGlitterPipeLayout != VK_NULL_HANDLE)
     {
-        VkShaderModule gm = ctx.loadShader("shaders/sea_glitter.comp.spv");
-        for (uint32_t pass = 0; pass < 2 && r == VK_SUCCESS; ++pass) // (specialization constant 2: kPass)
+        VkShaderModule gm = ctx.loadShader("shaders/sea_glitter.comp.spv"), mm = ctx.loadShader("shaders/sea_map.comp.spv");
+        for (uint32_t k = 0; k < 3 && r == VK_SUCCESS; ++k) // the sums; the map (sea_map.comp kPass 0) and its levels (1)
         {
-            const VkSpecializationMapEntry me{2, 0, sizeof(uint32_t)};
+            const uint32_t pass = k == 2 ? 1u : 0u;
+            const VkSpecializationMapEntry me{0, 0, sizeof(uint32_t)};
             const VkSpecializationInfo si{1, &me, sizeof(pass), &pass};
-            cc.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, gm, "main", &si};
-            cc.layout = seaGlitterPipeLayout;
+            cc.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, k == 0 ? gm : mm, "main", k == 0 ? nullptr : &si};
+            cc.layout = k == 0 ? seaGlitterPipeLayout : seaMapPipeLayout;
             VkPipeline np = VK_NULL_HANDLE;
             r = vkCreateComputePipelines(ctx.device, ctx.pipelineCache, 1, &cc, nullptr, &np);
-            vkDestroyPipeline(ctx.device, seaGlitterPipes[pass], nullptr);
-            seaGlitterPipes[pass] = np;
+            vkDestroyPipeline(ctx.device, seaGlitterPipes[k], nullptr);
+            seaGlitterPipes[k] = np;
         }
         vkDestroyShaderModule(ctx.device, gm, nullptr);
+        vkDestroyShaderModule(ctx.device, mm, nullptr);
+        if (r == VK_SUCCESS)
+        {
+            VkShaderModule lv = ctx.loadShader("shaders/flare_composite.vert.spv"), lf = ctx.loadShader("shaders/sea_lights.frag.spv");
+            st[0].module = lv;
+            st[1].module = lf;
+            ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            ci.layout = seaLightsPipeLayout;
+            VkPipeline np = VK_NULL_HANDLE;
+            r = vkCreateGraphicsPipelines(ctx.device, ctx.pipelineCache, 1, &ci, nullptr, &np);
+            vkDestroyPipeline(ctx.device, seaLightsPipe, nullptr);
+            seaLightsPipe = np;
+            vkDestroyShaderModule(ctx.device, lv, nullptr);
+            vkDestroyShaderModule(ctx.device, lf, nullptr);
+        }
         if (r != VK_SUCCESS)
             return "failed to create the sea glitter's pipelines";
     }
@@ -230,6 +370,40 @@ void SatelliteSim::destroyWaterPoints(VkDevice device)
         vkDestroyPipeline(device, p, nullptr);
         p = VK_NULL_HANDLE;
     }
+    vkDestroyPipeline(device, seaLightsPipe, nullptr);
+    vkDestroyPipelineLayout(device, seaLightsPipeLayout, nullptr);
+    vkDestroyPipelineLayout(device, seaMapPipeLayout, nullptr);
+    vkDestroyDescriptorSetLayout(device, seaMapLayout, nullptr);
+    vkDestroySampler(device, seaMapSampler, nullptr);
+    vkDestroySampler(device, seaMapFlatSampler, nullptr);
+    vkDestroyImageView(device, seaMapView, nullptr);
+    for (VkImageView &v : seaMapLevel)
+    {
+        vkDestroyImageView(device, v, nullptr);
+        v = VK_NULL_HANDLE;
+    }
+    if (seaMapImg)
+    {
+        vkDestroyImage(device, seaMapImg, nullptr);
+        vmaFreeMem(device, seaMapMem, nullptr);
+    }
+    if (seaSumsBuf)
+    {
+        vkDestroyBuffer(device, seaSumsBuf, nullptr);
+        vmaFreeMem(device, seaSumsMem, nullptr);
+    }
+    if (seaBitsBuf)
+    {
+        vkDestroyBuffer(device, seaBitsBuf, nullptr);
+        vmaFreeMem(device, seaBitsMem, nullptr);
+    }
+    seaLightsPipe = VK_NULL_HANDLE;
+    seaLightsPipeLayout = seaMapPipeLayout = VK_NULL_HANDLE;
+    seaMapLayout = VK_NULL_HANDLE;
+    seaMapSampler = seaMapFlatSampler = VK_NULL_HANDLE;
+    seaMapView = VK_NULL_HANDLE;
+    seaMapImg = VK_NULL_HANDLE;
+    seaSumsBuf = seaBitsBuf = VK_NULL_HANDLE;
     vkDestroyPipelineLayout(device, seaGlitterPipeLayout, nullptr);
     vkDestroyDescriptorPool(device, seaGlitterPool, nullptr);
     vkDestroyDescriptorSetLayout(device, seaGlitterLayout, nullptr);
@@ -274,36 +448,74 @@ float SatelliteSim::waterSlopeVar(float breeze) const
     return (0.003f + 0.00512f * 7.0f * std::clamp((float)sea, 0.2f, 2.5f)) * glm::mix(0.00015f, 1.0f, breeze * breeze) + 0.12f * amp * amp;
 }
 
-// The satellites' glitter this frame (before the uniforms are filled): the side of the map of the sources (it lies in the far
-// cloud layer's image, right of the sea's cloud reflection and above the mirrored land: a small window has no room and keeps
-// the points), its share against the round images, its brightness.
-void SatelliteSim::updateSeaGlitter(const VulkanContext &ctx)
+// The waves' clock of the lights in water: the simulation's, but no faster than real time x 4 (warped, they would be noise).
+void SatelliteSim::advanceWaterClock()
 {
-    seaGlitter_ = glm::vec3(0.0f);
-    const uint32_t W = ctx.swapExtent.width, H = ctx.swapExtent.height;
-    const float eyeH = std::max(obsTerrainH, obsHeightOffset) + 2.0f;
-    const float share = std::min(oceanSeaGlitter, 1.0f) * std::clamp(-sunDirENU.w * 10.0f, 0.0f, 1.0f) * (1.0f - glm::smoothstep(20000.0f, 40000.0f, eyeH));
-    if (phone::active() || !(share > 0.0f) || !seaGlitterPipes[0] || !seaGlitterPipes[1] || !cv2FarView || !cv2ResolvePipeline || cloudsV2Off() || cloudFarBlend() > 0.0f)
-        return;
-    seaGlitter_ = glm::vec3(W >= 1088 && H >= 456 ? 256.0f : W >= 576 && H >= 230 ? 128.0f : 0.0f, share, std::max(oceanSeaGlitter, 1.0f));
+    const double now = (double)simDayJ2000 * 86400.0 + simSecInDay;
+    const double dSim = std::abs(now - waterPointsLast_);
+    waterPointsLast_ = now;
+    const double most = 4.0 * std::clamp((double)skyTaaFrameDt, 0.0, 0.1);
+    waterPointsFast_ = dSim > most;
+    waterPointsClock_ = std::fmod(waterPointsClock_ + std::min(dSim, most), 4096.0); // (== sea_ripples.glsl kRipClock)
+    waterPointsStep_ = dSim;
 }
 
-// The map of the sources (sea_glitter.comp), after water_points.comp has listed the flares (listed) and the beam light volume
-// is baked; sat_sky.frag reads it in this frame's draw.
+// The mirrors' light on water this frame (before the uniforms are filled): x the side of the map of the lights (0 = the pass does
+// not run), y its share of the light (the night, the eye's height, the setting), z its brightness.
+void SatelliteSim::updateSeaGlitter(const VulkanContext &)
+{
+    advanceWaterClock();
+    seaGlitter_ = glm::vec3(0.0f);
+    const float eyeH = std::max(obsTerrainH, obsHeightOffset) + 2.0f;
+    const float share = std::min(oceanSeaGlitter, 1.0f) * std::clamp(-sunDirENU.w * 10.0f, 0.0f, 1.0f) * (1.0f - glm::smoothstep(20000.0f, 40000.0f, eyeH));
+    if (!(share > 0.0f) || !seaLightsPipe || !seaGlitterPipes[2] || !cv2FarView || !cv2ResolvePipeline || cloudsV2Off())
+        return;
+    seaGlitter_ = glm::vec3((float)kSeaMapSide, share, std::max(oceanSeaGlitter, 1.0f));
+}
+
+// A mirror whose beam covers the eye's foot is one of the beams in the map, not a flare as well (water_points.comp beamOnEye).
+// g, d: its beam's place on the ground and the direction to it (Earth-fixed), R the beam's radius, power its light (Suns x m^2).
+void SatelliteSim::seaBeamAdd(uint32_t sat, const glm::dvec3 &g, const glm::dvec3 &d, double R, double power)
+{
+    const glm::dvec3 up = glm::normalize(glm::dvec3(obsDir));
+    const glm::dvec3 rel = up * (6371000.0 + (double)obsTerrainH) - g;
+    R = std::max(R, 100.0);
+    if (glm::length(rel - d * glm::dot(rel, d)) > 1.06 * R)
+        return;
+    seaBeamSats_.push_back(sat);
+    seaBeamSuns_ += (float)(power / (3.14159265358979 * R * R));
+}
+
+// The map of the lights (sea_glitter.comp, sea_map.comp), after water_points.comp has listed the flares (listed) and the beam light
+// volume is baked; recordSeaLights draws with it in this frame.
 void SatelliteSim::recordSeaGlitter(VkCommandBuffer cmd, bool listed)
 {
     if (seaGlitter_.x < 0.5f || seaGlitterSet == VK_NULL_HANDLE)
+    {
+        seaMapEye_ = glm::dvec3(0.0); // (a fresh start when it comes back)
         return;
+    }
     VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     if (!listed) // (no flares: the buffer's counts are an old frame's)
     {
         const uint32_t none[4] = {};
-        mb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        mb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
         vkCmdUpdateBuffer(cmd, waterPointsBuf, 16, sizeof(none), none);
     }
-    mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+    // The map eases toward the frame's lights over 0.1 s (less when time runs fast); after a jump it starts anew.
+    const glm::dvec3 eye = glm::normalize(glm::dvec3(obsDir)) * (6371000.0 + (double)std::max(obsTerrainH, obsHeightOffset));
+    const double dt = std::clamp((double)skyTaaFrameDt, 1e-4, 0.1), rate = waterPointsStep_ / dt;
+    const bool jump = glm::length(eye - seaMapEye_) > 3000.0 || waterPointsStep_ > 30.0;
+    const bool first = glm::length(seaMapEye_) < 1.0;
+    seaMapEye_ = eye;
+    SeaMapPC mpc{};
+    mpc.ease = jump || first ? 1.0f : (float)(1.0 - std::exp(-dt / (0.1 / std::max(rate / 4.0, 1.0))));
+    mpc.moonGain = moonGain;
+    mpc.suns = seaBeamSuns_;
+    vkCmdFillBuffer(cmd, seaSumsBuf, 0, first ? VK_WHOLE_SIZE : 16, 0u); // (sea_map.comp empties the rest as it reads it)
+    mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
@@ -312,12 +524,46 @@ void SatelliteSim::recordSeaGlitter(VkCommandBuffer cmd, bool listed)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, seaGlitterPipes[0]);
     vkCmdDispatch(cmd, 1, 1, 1);
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, seaGlitterPipes[1]);
-    const uint32_t g = (uint32_t)seaGlitter_.x / 8u;
-    vkCmdDispatch(cmd, g, g, 1);
+    for (uint32_t m = 0; m < kSeaMapMips; ++m)
+    {
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        if (m < 2)
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, seaGlitterPipes[1 + m]);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, seaMapPipeLayout, 0, 1, &seaMapSets[m], 0, nullptr);
+        vkCmdPushConstants(cmd, seaMapPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(mpc), &mpc);
+        const uint32_t g = ((kSeaMapSide >> m) + 7u) / 8u;
+        vkCmdDispatch(cmd, g, g, 1);
+    }
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+}
+
+// Inside the glare sum's render pass: every pixel of water mirrors the map in its own waves (sea_lights.frag).
+void SatelliteSim::recordSeaLights(VkCommandBuffer cmd, VulkanContext &ctx)
+{
+    if (seaGlitter_.x < 0.5f || seaGlitterSet == VK_NULL_HANDLE)
+        return;
+    const glm::mat4 V = camera.viewMatrix();
+    const float th = std::tan(glm::radians(camera.fovYDeg) * 0.5f), aspect = (float)ctx.swapExtent.width / (float)ctx.swapExtent.height;
+    SeaLightsPC pc{};
+    pc.camX = glm::vec4(V[0][0], V[1][0], V[2][0], th * aspect);
+    pc.camY = glm::vec4(V[0][1], V[1][1], V[2][1], th);
+    pc.camZ = glm::vec4(V[0][2], V[1][2], V[2][2], 2.0f * th / (float)glareExtent.height);
+    pc.sun = sunDirENU;
+    pc.obsECEFDir = glm::vec4(obsDir, skyExposure());
+    pc.waveTime = (float)simSecInDay; // (the sky pass's, SatelliteSim.cpp pc.waveTime)
+    pc.clock = (float)waterPointsClock_;
+    pc.landK = waterLandNow_;
+    pc.gain = seaGlitter_.y * seaGlitter_.z;
+    const VkViewport vp{0, 0, (float)glareExtent.width, (float)glareExtent.height, 0, 1};
+    const VkRect2D sc{{0, 0}, glareExtent};
+    const VkDescriptorSet sets[2] = {descSet, waterPointsSet};
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, seaLightsPipe);
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, seaLightsPipeLayout, 0, 2, sets, 0, nullptr);
+    vkCmdPushConstants(cmd, seaLightsPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
 }
 
 // Before the glare pass (recordCompute): the list. true = recordWaterPointsDraw has something to draw.
@@ -341,15 +587,8 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
     pc.skyView = phoneListView(false); // (it mirrors about where up is now)
     pc.fovYRad = glm::radians(camera.fovYDeg);
     pc.aspect = (float)ctx.swapExtent.width / (float)ctx.swapExtent.height;
-    // The waves' clock: the simulation's, but no faster than real time x 4 (warped, the facets would be noise).
-    {
-        const double now = (double)simDayJ2000 * 86400.0 + simSecInDay;
-        const double dSim = std::abs(now - waterPointsLast_);
-        waterPointsLast_ = now;
-        const double most = 4.0 * std::clamp((double)skyTaaFrameDt, 0.0, 0.1);
-        waterPointsClock_ = std::fmod(waterPointsClock_ + std::min(dSim, most), 4096.0);
-        pc.waveTime = phone::active() && dSim <= most ? (float)simSecInDay : (float)waterPointsClock_; // (a phone's: the clock of the waves it draws, SatelliteSim.cpp pc.pad)
-    }
+    // (a phone's: the clock of the waves it draws, SatelliteSim.cpp pc.pad)
+    pc.waveTime = phone::active() && !waterPointsFast_ ? (float)simSecInDay : (float)waterPointsClock_;
     pc.landK = waterLandNow_;
     pc.obsECEFDir = glm::vec4(obsDir, sunDirENU.w);
     pc.s2 = waterPointsS2;
@@ -384,6 +623,19 @@ bool SatelliteSim::recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx)
                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     }
     vkCmdUpdateBuffer(cmd, waterPointsBuf, 0, sizeof(head), head);
+    if (seaBitsBuf) // the mirrors whose beams lie on the eye, a bit each from the first one's number
+    {
+        uint32_t base = UINT32_MAX;
+        for (uint32_t sat : seaBeamSats_)
+            base = std::min(base, sat);
+        const uint32_t bitHead[4] = {seaBeamSats_.empty() ? 0u : base, 0, 0, 0};
+        seaBeamBits_.fill(0u);
+        for (uint32_t sat : seaBeamSats_)
+            if (sat - base < 65536u)
+                seaBeamBits_[(sat - base) >> 5] |= 1u << ((sat - base) & 31u);
+        vkCmdUpdateBuffer(cmd, seaBitsBuf, 0, sizeof(bitHead), bitHead);
+        vkCmdUpdateBuffer(cmd, seaBitsBuf, 16, sizeof(seaBeamBits_), seaBeamBits_.data());
+    }
     mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
