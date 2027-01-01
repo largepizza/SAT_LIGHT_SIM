@@ -29,21 +29,22 @@ layout(set = 1, binding = 16, r32f) uniform writeonly image2D seaDistImg;
 const float kFootL = 0.7;     // the lights' own footprint filter of the waves (x a pixel): finer than the sky's, no temporal resolve follows
 
 // The ripples' slope at p (m, in the field's frame), each wave as far as the pixel (fx across the view, fa along it, m) can show it;
-// left = the slope variance (both axes) of what it cannot. var = all of them.
-vec2 rippleSlope(vec2 p, float fx, float fa, vec2 hz, float var, out float left)
+// left = the slope variance (both axes) of what it cannot. total = all of them.
+vec2 rippleSlope(vec2 p, float fx, float fa, vec2 hz, float total, out float left)
 {
     const vec2 cell = vec2(1.0 / (0.75 * kSeaFreq), 1.0 / kSeaFreq);
     vec2  s = vec2(0.0), u = fract(p / cell);
-    float each = var / float(kRipN), am = sqrt(2.0 * each);
+    float one = total / float(kRipN), am = sqrt(2.0 * one);
     // (the table goes from 5 cm to 1.2 m: those under 0.9 of a pixel cannot show. On calm water none: their slopes are under a pixel's angle.)
-    int i0 = var < 2.0e-5 ? kRipN : clamp(int(15.1 * log(18.0 * fx)), 0, kRipN);
-    left = each * float(i0);
+    int i0 = clamp(int(15.1 * log(18.0 * fx)), 0, kRipN);
+    if (total < 2.0e-5) i0 = kRipN;
+    left = one * float(i0);
     [[dont_unroll]] for (int i = i0; i < kRipN; ++i) {
         vec2  k = kRip[i].xy * 6.2831853 / cell;
         float ka = dot(k, hz) * fa, kx = (k.y * hz.x - k.x * hz.y) * fx, e = (ka * ka + kx * kx) * 0.08;
-        if (e > 4.0) { left += each; continue; }
+        if (e > 4.0) { left += one; continue; }
         float w = exp(-e);
-        left += each * (1.0 - w * w);
+        left += one * (1.0 - w * w);
         s += normalize(k) * (am * w * cos(6.2831853 * (fract(dot(kRip[i].xy, u)) + kRip[i].z - fract(kRip[i].w * (pc.clock / kRipClock)))));
     }
     return s;

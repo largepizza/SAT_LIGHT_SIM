@@ -9707,7 +9707,7 @@ private:
     float glareSpikes = 8.4f; // (was 8, 2026-12-22 bake)
     // Glare clusters (2026-10-20, issue 20261019_222938): how strongly a glare in a crowd gives up its spikes to
     // the brighter / summed light around it (include/glare.glsl). 0 = every source draws its own star (as before).
-    float glareClusterMerge = 0.72f; // (was 1.0, 2026-11-25 bake)
+    float glareClusterMerge = 0.93f; // (0.72 until 2027-01-01, when the user tuned it with the crowd shrink)
     // A crowd (2026-12-31): how far the halo of a very bright source narrows when many others stand around it, so
     // hundreds of mirrors stay points instead of one white sheet. 0 = every halo at full width (as before).
     float glareCrowdShrink = 1.0f;

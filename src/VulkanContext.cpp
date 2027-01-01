@@ -642,6 +642,7 @@ void VulkanContext::createDevice()
     VkPhysicalDeviceFeatures features{};
     features.shaderStorageImageExtendedFormats = VK_TRUE; // for rgba8 storage images
     features.largePoints = VK_TRUE;                       // for gl_PointSize in particles
+    features.samplerAnisotropy = available.samplerAnisotropy; // (the ground's pictures, the map of the lights in water)
     bcCompressionSupported = (available.textureCompressionBC == VK_TRUE);
     if (bcCompressionSupported)
         features.textureCompressionBC = VK_TRUE;
