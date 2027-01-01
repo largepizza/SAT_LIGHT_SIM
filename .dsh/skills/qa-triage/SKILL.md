@@ -85,7 +85,7 @@ particular solution (sliders, a new default) and your mechanism implies another,
 
 ## 5. Designate
 
-Per cluster: `id` (`c01`), `slug`, `branch` (`qa/<YYYYMMDD>/<slug>`), `worktree` (`.worktrees/<slug>`),
+Per cluster: `id` (`c01`), `slug`, `branch` (`qa/<YYYYMMDD>/<slug>`), `worktree` (`E:/Shader_Fun_worktrees/<slug>`),
 `owner` (short agent label), `state: "planned"`. WIP limit 3 in flight. Order: data/docs-only → UI →
 subsystem → core renderer. Never two clusters that edit the same file in one wave.
 

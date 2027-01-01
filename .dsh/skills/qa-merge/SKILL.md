@@ -19,8 +19,8 @@ data/docs-only → UI → subsystem → core renderer. Per cluster, into the **i
 `base` — the branch the user runs; `main` is stale):
 
 ```bash
-git -C .worktrees/<slug> rebase <base>
-cmake --build .worktrees/<slug>/build --config Release --target SatLightSim
+git -C E:/Shader_Fun_worktrees/<slug> rebase <base>
+cmake --build E:/Shader_Fun_worktrees/<slug>/build --config Release --target SatLightSim
 # re-run the cluster's criteria in the worktree after the rebase
 git merge --no-ff qa/<date>/<slug>
 ```
@@ -71,7 +71,7 @@ Then one short message to the user with the same core: what changed, what to loo
 ## 6. Reap
 
 ```bash
-git worktree remove .worktrees/<slug>
+git worktree remove E:/Shader_Fun_worktrees/<slug>
 git branch -d qa/<date>/<slug>
 ```
 
