@@ -77,9 +77,8 @@ wait settle
 capture betelgeuse_fades
 
 # -- the cascade (the prebake): the first collision (the Kessler tracker's Watch of the newest breakup, 40 min after
-#    the CME), 10% destroyed (a dead satellite over the Earth, day 77), 50% (the night limb from 450 km, day 126) --
-# (Prebake 0ffa6f34664e54f3, 2026-12-30: first collision 2041-05-29 03:01:15, 10% 08-14 00:08:35, 50% 10-01 00:04:32.
-#  Re-timed that day, not run since.)
+#    the CME), 10% destroyed (a dead satellite over the Earth, day 58), 50% (the night limb from 450 km, day 111) --
+# (Prebake 6bb1aa81d13975e1, 2026-12-31: first collision 2041-05-29 03:01:15, 10% 07-25 22:27:35, 50% 09-16 07:51:04.)
 # (`kessler wait` after each set: the mirror of the cascade at the new time is published over a few frames)
 time pause
 # (from 2044 straight to 03:40 the mirror showed 3 fragments and the tracker none: a stop before the CME first)
@@ -98,16 +97,16 @@ wait settle
 capture first_collision
 # (the dead satellite `kessler select dead` picks must be over the day side: on the history before it was at 04:48 and in the
 #  shadow at 04:00. Look at the picture and move the hour when it is dark)
-time set 2041-08-14T04:48:00Z
-kessler wait days=78
+time set 2041-07-26T04:48:00Z
+kessler wait days=60
 wait 10 maxs=0
 kessler select dead
 follow offset=-30,0,10
 wait settle
 capture destroyed_10
 follow off
-time set 2041-10-02T06:00:00Z
-kessler wait days=128
+time set 2041-09-17T06:00:00Z
+kessler wait days=113
 wait 10 maxs=0
 observer lat=35 lon=-110 agl=450000
 camera az=0 el=-12 fov=70

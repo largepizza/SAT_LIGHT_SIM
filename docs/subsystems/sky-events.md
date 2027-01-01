@@ -108,11 +108,10 @@ short text, one button. The explode warning (kessler.md "The explode warning") i
   2041-04-30 11:52:31 (10.0 S 12.0 E; the comet 1.65 deg from the Sun at mag -7.9, the Fury's sunspot group 19 deg
   short of the central meridian); the comet survives perihelion 2041-05-01 03:25:59; it passes the Earth 2041-05-29
   02:29:59 and its meteor storm peaks 02:30:00; the Sun's Fury 03:00:00; the first collision 03:01:15; 10% destroyed
-  2041-08-14 00:08:35 and 50% 2041-10-01 00:04:32 (prebake 0ffa6f34664e54f3, 2026-12-30; 58% by 2041-10-15, 66% on day
-  1100; the history before had 03:21:32, 07-10 21:28:49 and 08-17 02:03:46); the partial lunar eclipse
+  2041-07-25 22:27:35 and 50% 2041-09-16 07:51:04 (prebake 6bb1aa81d13975e1, 2026-12-31; 66% by 2041-12-25); the partial lunar eclipse
   2041-11-08 04:35; Betelgeuse explodes 2041-12-25 03:00, now AFTER the 50% window (it came before it in 2037); it
   fades 2044-01-12 07:31. `tools/harness/scripts/event_windows.satcmd` (run with `--fixed-dt 0.05`) passed whole on
-  the dates before (2026-12-11) and was re-timed on 2026-12-30; its section 10 meets the 2041-11-08 lunar eclipse where it met Betelgeuse.
+  the dates before (2026-12-11) and was re-timed on 2026-12-31; its section 10 meets the 2041-11-08 lunar eclipse where it met Betelgeuse.
 - **Running vs set: one place.** `eventWinAdvance(tBefore, tAfter)` runs in recordCompute after the clock's advance and
   the Kessler frontier hold: a moment is looked for only in what the clock RAN FORWARD through this frame,
   (tBefore, tAfter], at any rate. **A clock running back opens nothing**: rewinding is navigation, and the card shows

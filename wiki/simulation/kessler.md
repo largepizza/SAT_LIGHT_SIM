@@ -756,8 +756,9 @@ With the shipped roster at the physical rate (RTX 3070 Ti, 1600×900, 16 threads
 
 - **Cascade scale.** The cascade runs away as expected for about a million satellites in narrow shells. In the
   shipped history the storm kills about 82 000 satellites. Of the roster's 1.52 million objects, 136 000 are dead or
-  gone by day 45, 660 000 by day 100 and 1.16 million by day 163. The 10% milestone therefore falls between the
-  first two dates and the 50% milestone between the last two, when the last whole cluster also breaks. The pool holds about 420 000 debris records at day 47 and its full 5 million by day 100, and the prebake's
+  gone by day 45, 660 000 by day 100 and 1.16 million by day 163. 10% of the satellites
+  present at the storm are destroyed on 2041-07-25 (day 58), 50% on 2041-09-16 (day 110) and 66% by 2041-12-25
+  (day 210). The last whole cluster breaks between day 100 and day 163. The pool holds about 420 000 debris records at day 47 and its full 5 million by day 100, and the prebake's
   log is about 29 million events over 1100 days. Of the 50 000 Reflect Orbital mirrors, 95% lose control during the
   storm's first 13 hours, leaving about 2500 in control and dropping active beams worldwide by roughly 95%.
 - **Prebake replay and snapshots.** From a fresh start, jumping across the cascade replays the shipped prebake

@@ -149,15 +149,17 @@ other agents). After the change the fingerprint above is also what Potato shows 
     damaged, 5 % dissolving; by day 100 5 / 41 / 51 % and 3 % gone. SSO against SSO stays the largest family of cluster
     collisions. "Destroyed" here = Starminds broken up or gone. The app's dates
     (event windows, day 42.8 and 80.0 with the old engine) count every satellite that is dead or gone: another quantity ("The shipped pack" below).
-  - **The shipped pack** (baked 2026-12-30, `kCacheVersion` 23): `data/kessler/suns_fury_0ffa6f34664e54f3.pak`, 43.3 MB, 1100 days,
+  - **The shipped pack** is `data/kessler/suns_fury_6bb1aa81d13975e1.pak` (baked 2026-12-31, `kCacheVersion` 23, 42.2 MB, 1101 days, about
+    29 M engine events; Starcloud and the 50,000 mirrors in the roster). `kessler prebake require=1` says whether it is this world's.
+  - **The pack before it** (baked 2026-12-30, the same version): `suns_fury_0ffa6f34664e54f3.pak`, 43.3 MB, 1100 days,
     30.1 M engine events, 18.7 min with other builds running. Two live computations (this bake and a run at the user's
     settings) have the same fingerprints at days 30, 45 and 100, and the replayed pack has the bake's at days 30, 45, 100 and 163 (events
     e1fd0cdfe4eaf3a1, pool 103cd9d147d4e87d, roster f91391c5adf60539, laws 1a078d677bce15e0).
-  - **Today's default history, the app's own dates** (event windows; dead or gone, of the satellites there at the arrival; the
-    2026-12-11 history in brackets): first collision 2041-05-29 03:01:15, 75 s after the arrival (03:21:32), 10 % 2041-08-14
-    00:08:35, day 76.9 (day 42.8), 50 % 2041-10-01 00:04:32, day 124.9 (day 80.0). The share on day 139 58.3 % (69.6), on day 163
-    62.8 % (68.4), on day 1100 66.2 % (69.8, both read alike). Dead and gone together, the whole roster: 1,188,789 on day 1100
-    (1,192,313): the same end, reached later.
+  - **Today's default history, the app's own dates** (event windows; dead or gone, of the satellites there at the arrival; prebake
+    6bb1aa81d13975e1, baked 2026-12-31 with Starcloud and 50,000 mirrors, measured at 1 mo/s on 2026-12-31; the 2026-12-30 history
+    in brackets): first collision 2041-05-29 03:01:15, 75 s after the arrival (the same), 10 % 2041-07-25 22:27:35, day 57.8 (day 76.9),
+    50 % 2041-09-16 07:51:04, day 110.2 (day 124.9), 66.1 % on 2041-12-25, day 210. A share read right after a jump of the clock is that of
+    the replay still running (`time_held`, `frontier_days`), not of the date: let the clock run there.
   - **Frame times against the build before** (2560x1369, the user's settings, one launch each, median of three, ms, old / new).
     The report's view, day 43, at 1x: GPU 15.6 / 14.9, Kessler CPU 1.2 / 1.0. Day 100 at 1x: GPU 16.4 / 17.9, frame 17.0 / 18.6, Kessler
     CPU 8.6 / 7.0, the orbit pass 6.1 / 8.2. On day 100 364,122 satellites are dead or gone, where it was 996,410.
