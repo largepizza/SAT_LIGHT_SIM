@@ -47,6 +47,9 @@ foreach(d Include include)
     endif()
 endforeach()
 
+include("${REPO}/cmake/JoinStorms.cmake")
+sat_join_storms("${REPO}")       # (web/tools/storm_library.py makes the browser's from it)
+
 # ── The app ──────────────────────────────────────────────────────────────────
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "${REPO}/src/*.cpp")
 file(GLOB WEB_SOURCES CONFIGURE_DEPENDS "vkwgpu/*.cpp")

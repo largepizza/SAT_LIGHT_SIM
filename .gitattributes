@@ -1,2 +1,3 @@
 data/kessler/*.pak binary
 *.rgba8 binary
+data/storms/storms.slib.part* binary

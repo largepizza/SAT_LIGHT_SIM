@@ -1295,7 +1295,7 @@ surface, positive inside) and the motion between them. `storm_model` 0 draws the
 old model draws whatever the setting says (`stormSpecWanted` / `stormModelNow`). The browser has the recordings without their finest level
 (web/README.md, "Recorded storms").
 
-- **Library**: `assets/storms/storms.slib` (gitignored, generated; `SATLIGHTSIM_STORM_LIBRARY` overrides the path).
+- **Library**: `assets/storms/storms.slib` (gitignored, generated; in git as `data/storms/storms.slib.part*`, joined at configure time by `cmake/JoinStorms.cmake` where the whole one is missing; after a new bake that is to ship run `python tools/storm_bake/split.py`; `SATLIGHTSIM_STORM_LIBRARY` overrides the path).
   `bake.py bake <storm dir> --out x.stm` (exchange format in the folder's storm.json + qc / qi / qr / u / v / w `.f16`), then
   `bake.py pack a.stm b.stm --out assets/storms/storms.slib`; `info` prints sizes, `check` the error between keys, `synth` a test storm.
   A frame: margin 192 x 192 x 96 R8 (curve m / (|m| + 600), -1000..+1000 m), motion 48 x 48 x 52 RGBA8 (+-32 m/s: 24 slices of the

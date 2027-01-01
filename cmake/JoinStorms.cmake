@@ -1,0 +1,22 @@
+# The recorded storms (assets/storms/storms.slib, 109 MB, made by tools/storm_bake) lie in git as data/storms/storms.slib.part*:
+# GitHub takes no file over 100 MB. Joined here at configure time where the whole one is missing (a fresh clone, CI, a new
+# worktree). One that is there stays: it may be a newer bake. After a new bake: python tools/storm_bake/split.py
+function(sat_join_storms repo)
+    set(lib "${repo}/assets/storms/storms.slib")
+    file(GLOB parts "${repo}/data/storms/storms.slib.part*")
+    if(EXISTS "${lib}" OR NOT parts)
+        return()
+    endif()
+    list(SORT parts)
+    file(MAKE_DIRECTORY "${repo}/assets/storms")
+    execute_process(COMMAND ${CMAKE_COMMAND} -E cat ${parts} OUTPUT_FILE "${lib}.tmp" RESULT_VARIABLE bad)
+    file(READ "${repo}/data/storms/storms.slib.sha256" want)
+    string(STRIP "${want}" want)
+    file(SHA256 "${lib}.tmp" got)
+    if(bad OR NOT got STREQUAL want)
+        file(REMOVE "${lib}.tmp")
+        message(FATAL_ERROR "data/storms: the joined storm library is not the one that was split (${got}, should be ${want})")
+    endif()
+    file(RENAME "${lib}.tmp" "${lib}")
+    message(STATUS "Joined the recorded storms: assets/storms/storms.slib")
+endfunction()

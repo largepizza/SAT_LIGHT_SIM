@@ -895,6 +895,8 @@ endfunction()
 # the files themselves, so any content change re-syncs the output directory on the next build even
 # when no C++ changed. The `CONFIGURE_DEPENDS` globs make cmake re-run when files are added or removed
 # (a brand-new icon PNG), which a plain POST_BUILD copy also misses.
+include(cmake/JoinStorms.cmake)
+sat_join_storms("${CMAKE_CURRENT_SOURCE_DIR}")
 function(sat_sync_runtime_sources tgt)
     set(sync_files "")
     set(sync_copies "")

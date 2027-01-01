@@ -51,6 +51,10 @@ foreach(dir shaders assets satellite_models default_bookmarks)
     endif()
     file(COPY "${RUNTIME_DIR}/${dir}" DESTINATION "${STAGE}")
 endforeach()
+# The recorded storms are not in git whole (cmake/JoinStorms.cmake): without them the app quietly draws its older, simpler ones.
+if(NOT EXISTS "${STAGE}/assets/storms/storms.slib")
+    message(FATAL_ERROR "PackageRelease.cmake: assets/storms/storms.slib is missing: configure again (cmake/JoinStorms.cmake).")
+endif()
 # Roster sets (2026-11-30): <exe dir>/constellation_sets/<id>.json. Optional: a build without them has the main roster only.
 if(EXISTS "${RUNTIME_DIR}/constellation_sets")
     file(COPY "${RUNTIME_DIR}/constellation_sets" DESTINATION "${STAGE}")
