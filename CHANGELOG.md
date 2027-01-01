@@ -26,8 +26,9 @@
 - **Kessler: satellite clusters drift apart, dissolve and cascade by their own orbits.** What hits a cluster is the real satellite with the company it still has, fragments hit
   the neighbours one by one, and the info panel tells the state of a satellite's cluster. The scenario's history is computed anew: the first collision comes 75 seconds after
   the storm's arrival, a tenth of the satellites is destroyed by 2041-07-25 (was 07-10) and half by 2041-09-16 (was 08-17).
-- **Satellites and mirror beams glitter on the waves of the sea**, in place of round spots. Clouds lit by the beams are mirrored in the water too, and
-  city lights in the water stay in place. Settings > Clouds: "Sea glitter (satellites)", "City lights hold still in water", "Sun glitter from far waves" (off).
+- **Satellites, mirror beams and city lights are mirrored by the waves you see**, in place of round spots: trains of mirrors break into glints on the near waves and run together into bright paths
+  toward the horizon, and a lit shore stands in the water as long paths of light. They move with the waves and the camera and no longer flicker. Under many mirrors the frame is faster too (Anchorage: 61 to
+  50 ms on an RTX 3070 Ti). The Planetarium, Lite and Potato presets keep the simple spots. Clouds lit by the beams are mirrored as well. Settings > Clouds: "Sea glitter (satellites)", "Sun glitter from far waves" (off).
 - **True coastlines in the far north** (Greenland, Iceland, Alaska, Scandinavia): the sea and its shores come from OpenStreetMap. No more false land,
   spikes and cliffs in the water at Nuuk, Reykjavik or Helsinki. Tidal flats, as at Anchorage, are drawn as water.
 - **Cloud undersides are no longer smooth plates**: bases sit at slightly different heights, and decks and rain clouds hang in waves and folds. Strongest on

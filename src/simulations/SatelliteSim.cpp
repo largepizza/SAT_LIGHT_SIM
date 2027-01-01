@@ -1178,6 +1178,7 @@ void SatelliteSim::recreateFlareTargets(VulkanContext &ctx)
     glareMeshPipeline = VK_NULL_HANDLE;
     destroyFlareResources(ctx.device);
     createFlareResources(ctx);
+    createSeaSlopes(ctx);
     createFlarePipelines(ctx);
 
     writeFlareBlurSet(ctx);
@@ -2276,6 +2277,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // The beam light volume's beams (2026-11-24): every converged on-site beam, its own geometry (not clustered).
         struct BvRec { int ti; glm::dvec3 g, d; float R, I; uint32_t sat; };
         std::vector<BvRec> bvRecs;
+        seaBeamSats_.clear();
+        seaBeamSuns_ = 0.0f;
         int gbTarget[kMaxGroundBeams];   // each ground-beam entry's reflector target (the volume's sites skip their spot)
         std::fill(std::begin(gbTarget), std::end(gbTarget), -1);
         // The share of each entry's light that the light volume draws (2026-12-29, issue_20261220_233000): the test bvRecs
@@ -3176,6 +3179,12 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 }
                 bvScale[k] = bvAllI[k] / kept;
             }
+            // The mirrors that light the water about the eye (SatelliteSimWaterPoints.cpp).
+            for (int k = 0; k < kBvSites; ++k)
+                if (bvSlotW[k] > 0.5f)
+                    for (const BvRec &r : bvRecs)
+                        if (r.ti == bvSlotTarget[k] && r.I > 0.0f)
+                            seaBeamAdd(r.sat, r.g, r.d, (double)r.R, (double)r.I * invW);
             uint32_t nb = 0, ns = 0;
             for (int k = 0; k < kBvSites; ++k)
             {
@@ -5185,7 +5194,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                                  nullptr, 0, nullptr);
             satFlareIdleCleared = true;
         }
-        recordSeaGlitter(cmd, false);
+        recordSeaGlitter(cmd, ctx, false);
         phoneList_.of = VK_NULL_HANDLE; // (nothing draws the list, and its end is not kept)
         return;
     }
@@ -5577,7 +5586,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // composite never adds an old frame's glare.
         {
             const bool waterPts = flaresNow && recordWaterPoints(cmd, ctx); // sources mirrored in water, into the same sum
-            recordSeaGlitter(cmd, waterPts);
+            recordSeaGlitter(cmd, ctx, waterPts);
             VkClearValue glareClear{};
             glareClear.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
             VkRenderPassBeginInfo grbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -5620,6 +5629,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 phoneCut(cmd);
                 recordWaterPointsDraw(cmd, ctx);
             }
+            recordSeaLights(cmd, ctx); // the mirrors' flares and beams on the water, pixel by pixel
             vkCmdEndRenderPass(cmd);
             phoneCut(cmd);
         }

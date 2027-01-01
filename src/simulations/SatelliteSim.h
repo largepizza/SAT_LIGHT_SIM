@@ -1096,6 +1096,14 @@ struct CloudMarchPC
 }; // total: 128 bytes.
 static_assert(sizeof(CloudMarchPC) == 128, "CloudMarchPC layout mismatch");
 
+// sea_slopes.comp's, sea_lights.frag's, sea_lamps.*'s (sea_lights_pc.glsl)
+struct SeaLightsPC
+{
+    glm::vec4 camX, camY, camZ, sun, obsECEFDir;
+    float waveTime, clock, landK, gain;
+};
+static_assert(sizeof(SeaLightsPC) == 96, "SeaLightsPC layout (sea_lights_pc.glsl)");
+
 // Tier 2 bounced-ray Cloud v2 mirror reflection pass (shaders/cloud_refl.comp).
 struct CloudReflPC
 {
@@ -9699,7 +9707,7 @@ private:
     float glareSpikes = 8.4f; // (was 8, 2026-12-22 bake)
     // Glare clusters (2026-10-20, issue 20261019_222938): how strongly a glare in a crowd gives up its spikes to
     // the brighter / summed light around it (include/glare.glsl). 0 = every source draws its own star (as before).
-    float glareClusterMerge = 0.72f; // (was 1.0, 2026-11-25 bake)
+    float glareClusterMerge = 0.93f; // (0.72 until 2027-01-01, when the user tuned it with the crowd shrink)
     // A crowd (2026-12-31): how far the halo of a very bright source narrows when many others stand around it, so
     // hundreds of mirrors stay points instead of one white sheet. 0 = every halo at full width (as before).
     float glareCrowdShrink = 1.0f;
@@ -12871,18 +12879,42 @@ private:
     void destroyWaterPoints(VkDevice device);
     bool recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx);
     void recordWaterPointsDraw(VkCommandBuffer cmd, VulkanContext &ctx);
-    // ── The satellites' glitter on rough water (2026-12-30, sea_glitter.comp, sat_sky.frag seaGlitter; terrain.md) ──
+    // ── The mirrors' light on water (2027-01-01: sea_glitter.comp, sea_map.comp, sea_lights.frag; terrain.md "Lights on water") ──
     float oceanSeaGlitter = 1.0f;                       // clouds.ocean_sea_glitter: 0 = round images and a smooth lobe instead
     float oceanSunLostWaves = 0.0f;                     // clouds.ocean_sun_lost_waves: the Sun's path from the same lost waves
     float oceanLampsStand = 1.0f;                       // clouds.ocean_lamps_stand: city lights' images in water stand and flash (0 = swing)
+    static constexpr uint32_t kSeaMapSide = 1024, kSeaMapMips = 9; // the map of the lights (== sea_glitter.glsl kSeaMapN), to 4 x 4
     glm::vec3 seaGlitter_{0.0f};                        // this frame's: x the map's side (0 = not run), y its share, z its brightness
+    bool waterPointsFast_ = false;                      // time runs faster than the lights' waves follow
+    double waterPointsStep_ = 0.0;                      // the simulation's step since the last frame, s
+    void advanceWaterClock();
     void updateSeaGlitter(const VulkanContext &ctx);
-    void recordSeaGlitter(VkCommandBuffer cmd, bool listed);
-    VkDescriptorSetLayout seaGlitterLayout = VK_NULL_HANDLE;
+    void seaBeamAdd(uint32_t sat, const glm::dvec3 &g, const glm::dvec3 &d, double R, double power);
+    std::vector<uint32_t> seaBeamSats_;                 // the mirrors whose beams lie on the eye
+    std::array<uint32_t, 2048> seaBeamBits_{};
+    float seaBeamSuns_ = 0.0f;                          // the light of those beams without their clouds (Suns)
+    glm::dvec3 seaMapEye_{0.0};                         // where the eye was when the map was last made (0 = never)
+    void createSeaMap(VulkanContext &ctx);
+    void createSeaSlopes(VulkanContext &ctx);           // sized with the glare's sum: again on a resize
+    void destroySeaSlopes(VkDevice device);
+    void fillSeaLightsPC(SeaLightsPC &pc, const VulkanContext &ctx) const;
+    static constexpr uint32_t kMaxSeaPaths = 16384;     // the lamps' paths of light (== sea_path.glsl kSeaPaths), after the beams' bits in seaBitsBuf
+    bool seaPaths_ = false;                             // this frame listed them
+    void recordSeaGlitter(VkCommandBuffer cmd, VulkanContext &ctx, bool listed);
+    void recordSeaLights(VkCommandBuffer cmd, VulkanContext &ctx);
+    VkImage seaMapImg = VK_NULL_HANDLE, seaSlopeImg[2] = {}; // the map; the water under each pixel (sea_slopes.comp): slopes, distance
+    VmaAllocation seaSlopeMem[2] = {};
+    VkImageView seaSlopeView[2] = {};
+    VmaAllocation seaMapMem = VK_NULL_HANDLE, seaSumsMem = VK_NULL_HANDLE, seaBitsMem = VK_NULL_HANDLE;
+    VkImageView seaMapView = VK_NULL_HANDLE, seaMapLevel[kSeaMapMips] = {};
+    VkSampler seaMapSampler = VK_NULL_HANDLE, seaMapFlatSampler = VK_NULL_HANDLE;
+    VkBuffer seaSumsBuf = VK_NULL_HANDLE, seaBitsBuf = VK_NULL_HANDLE;
+    VkDescriptorSetLayout seaGlitterLayout = VK_NULL_HANDLE, seaMapLayout = VK_NULL_HANDLE;
     VkDescriptorPool seaGlitterPool = VK_NULL_HANDLE;
-    VkDescriptorSet seaGlitterSet = VK_NULL_HANDLE;     // waterPointsBuf alone (set 1; set 0 is the cloud march's)
-    VkPipelineLayout seaGlitterPipeLayout = VK_NULL_HANDLE;
-    VkPipeline seaGlitterPipes[2] = {};                 // the beams' list, the map
+    VkDescriptorSet seaGlitterSet = VK_NULL_HANDLE;     // waterPointsBuf and the sums (set 1; set 0 is the cloud march's)
+    VkDescriptorSet seaMapSets[kSeaMapMips] = {};
+    VkPipelineLayout seaGlitterPipeLayout = VK_NULL_HANDLE, seaMapPipeLayout = VK_NULL_HANDLE, seaLightsPipeLayout = VK_NULL_HANDLE;
+    VkPipeline seaGlitterPipes[3] = {}, seaSlopesPipe = VK_NULL_HANDLE, seaLightsPipe = VK_NULL_HANDLE, seaLampsPipe = VK_NULL_HANDLE; // the sums, the map, its levels; the water; the draws
     // ── The land mirrored in water (2026-12-22, SatelliteSimWaterLand.cpp, water_land.comp; terrain.md) ──
     float waterLandRefl = 1.0f;                         // clouds.ocean_land_reflection ("Land reflections"): 0 off .. 1
     float waterLandNow_ = 0.0f;                         // this frame's strength (CloudV2Params.ciHu.z), 0 = not run

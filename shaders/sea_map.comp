@@ -1,0 +1,39 @@
+#version 450
+// ── sea_map.comp — the map of the lights that water mirrors, from the sums of sea_glitter.comp (include/sea_glitter.glsl) ──
+//   kPass 0  the sums as radiance into level 0, eased toward over ~0.1 s (a mirror that turns on or off, or whose beam changes
+//            place in the volume's list, is a fade and not a step), and the sums cleared for the next frame.
+//   kPass 1  one level from the one above it (1 3 3 1: each level a round blur of its own texel).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(constant_id = 0) const uint kPass = 0u;
+#include "beam_vol_warp.glsl"
+#include "sea_glitter.glsl"
+layout(std430, set = 0, binding = 0) buffer SeaSums { uint flareSum, beamSum, pad0, pad1; uint sums[]; };   // (after the sums: the map as it was, two words of half floats a texel)
+layout(set = 0, binding = 1) uniform sampler2D srcMap;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D dst;
+layout(push_constant) uniform PC { float ease; float moonGain; float pad0; float suns; } pc;
+void main()
+{
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), n = imageSize(dst);
+    if (any(greaterThanEqual(p, n))) return;
+    if (kPass == 1u) {
+        vec2 uv = (vec2(p) + 0.5) / vec2(n), d = vec2(0.75) / (vec2(n) * 2.0);   // (bilinear taps between the texels: 1 3 3 1)
+        vec4 a = vec4(0.0);
+        for (int k = 0; k < 4; ++k) a += textureLod(srcMap, uv + d * vec2((k & 1) * 2 - 1, (k >> 1) * 2 - 1), 0.0);
+        imageStore(dst, p, a * 0.25);
+        return;
+    }
+    uint  i = uint(p.y * n.x + p.x) * 4u;
+    vec4  s = vec4(sums[i], sums[i + 1u], sums[i + 2u], sums[i + 3u]);
+    sums[i] = 0u; sums[i + 1u] = 0u; sums[i + 2u] = 0u; sums[i + 3u] = 0u;
+    float inv = kSeaMapScale / seaMapOmega((vec2(p) + 0.5) / vec2(n));
+    // Past one full Moon, beams and flares together: the eye's display scale of the beams' light (bvSiteScale), so a mirror whose
+    // beam is in no box lights this sea as it does once it is, not 250 times as much.
+    float suns = float(flareSum) * (16.0 / kFluxUnit) * kBvEyeKnee + pc.suns;   // (kBvEyeKnee: one full Moon, in Suns)
+    float comp = suns > kBvEyeKnee ? bvSiteScale(suns) / bvSiteScale(kBvEyeKnee) : 1.0;
+    vec4  now = vec4(beamSum > 0u ? s.x / (float(beamSum) * 16.0) : 0.0, s.yzw * (comp * pc.moonGain / kFluxUnit)) * inv;
+    uint  h = uint(kSeaMapN * kSeaMapN) * 4u + uint(p.y * n.x + p.x) * 2u;
+    if (pc.ease < 1.0) now = mix(vec4(unpackHalf2x16(sums[h]), unpackHalf2x16(sums[h + 1u])), now, pc.ease);
+    now = min(now, vec4(65000.0));
+    sums[h] = packHalf2x16(now.xy); sums[h + 1u] = packHalf2x16(now.zw);
+    imageStore(dst, p, now);
+}

@@ -16,6 +16,9 @@
 //
 // Not every consumer reads every field. Fields are kept in full regardless, because the layout is
 // what matters: dropping one a given shader does not use would shift every field after it.
+#ifndef CLOUD_PARAMS_SET
+#define CLOUD_PARAMS_SET 0
+#endif
 #ifndef CLOUD_PARAMS_BINDING
 #error "define CLOUD_PARAMS_BINDING before including cloud_params.glsl"
 #endif
@@ -35,7 +38,7 @@ struct CloudLayer {
     float pad;
 };
 
-layout(set = 0, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
+layout(set = CLOUD_PARAMS_SET, binding = CLOUD_PARAMS_BINDING) uniform CloudParams {
     float coverage;
     float density;
     float driftRate;
