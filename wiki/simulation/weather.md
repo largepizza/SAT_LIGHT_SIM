@@ -8,8 +8,7 @@ mesoscale convective systems, tornadoes and waterspouts, and the surface wind fi
 
 It does not cover how storms are drawn (the towers, anvils and stamped cloud in the volumetric clouds are on
 [Storms in the clouds](../rendering/clouds/storms.md)), tropical cyclones (their own page,
-[Tropical cyclones](tropical-cyclones.md)), wildfires ([Wildfires](wildfires.md)) or dust walls
-([Haboobs](haboobs.md)). Lightning flashes come from the towers; they are on
+[Tropical cyclones](tropical-cyclones.md)) or wildfires ([Wildfires](wildfires.md)). Lightning flashes come from the towers; they are on
 [Weather, rain, lightning, fog](../rendering/clouds/weather.md#lightning). How a player finds and watches
 storms is on [The Weather window](../using/weather.md).
 
@@ -232,7 +231,12 @@ A storm's tornado is fixed by its id like everything else about it (`tornadoOf()
 - **Terrain gate**: a supercell's tornado needs low, open ground. At its touchdown time the storm's centre and four
   points about 20 km round it (±0.18°) must all be below 1000 m with under 400 m between the highest and lowest.
   The test is made once per storm at its own touchdown time, not per frame. Waterspouts have no gate.
-- **Place**: on the rear flank of the dominant tower along \( -0.65\,\hat{s} + 0.7\,\hat{p} \) (with \( \hat{s} \) the
+- **Place**: one place that the funnel, its wall cloud and debris, the storm's rotation and the rain-free patch share
+  (`stormMeso()`), under a trunk of the storm *as it is drawn*, which depends on the
+  [storm type](../rendering/clouds/storms.md#storm-types). With recorded storms it follows one trunk of the multicell
+  recording (a table of the trunk's path by minute), and the tornado falls within minutes 16 to 80 of that recording. With
+  towers the storm map moves a tower there. A waterspout stands at the upwind edge of its cell's trunk.
+- **Place in Simple storms**: on the rear flank of the dominant tower along \( -0.65\,\hat{s} + 0.7\,\hat{p} \) (with \( \hat{s} \) the
   shear, \( \hat{p} \) across it and \( R_c \) the tower's radius at maturity). A supercell has two candidate places:
   an **outer** site at \( 1.1\,R_c \) (the rain-free base past the rain core, when the map's low deck reaches there)
   and an **inner** site at \( 0.8\,R_c \) (under the tower's own base, just inside its edge, where the rain core has
@@ -241,7 +245,7 @@ A storm's tornado is fixed by its id like everything else about it (`tornadoOf()
 
 Tornadoes are drawn for storms whose dominant tower stands within about 200 km of the eye, and only under a real
 storm base. Up to four nearby funnel columns a frame are probed by `cloud_v2_lightning.comp` (threads 2-5) for cloud
-within 3.5 km of the ground with an optical depth of at least 3 above it. For a supercell, the probe checks both the
+within 3.5 km of the ground with an optical depth of at least 3 above it. For a supercell of the Simple type, the probe checks both the
 outer and inner sites: the funnel is drawn at the outer site while a storm base stands over it, otherwise at the inner
 site, and holds its placement while that base holds. Presence (`TornadoNow::present`) eases in and out over ~0.25 s
 and scales the funnel, wall cloud, debris cloud and roar; when the volumetric clouds (and thus the lightning pass) are

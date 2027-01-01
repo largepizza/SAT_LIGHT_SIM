@@ -1,9 +1,19 @@
 # Cities, farms and solar parks
 
-The ground textures are 5 km per texel: from the ground or an aircraft a city is a smooth glow and farmland a
-flat colour. This page covers the procedural patterns that resolve them: city lights at night, city layout by
-day, the far city lights drawn as point sprites, farm fields, beaches and solar PV parks. The terrain they sit
-on is described in [Terrain](terrain.md).
+The built-in ground textures are 5 km per texel: from the ground or an aircraft a city is a smooth glow and farmland a
+flat colour. This page covers what resolves them: city lights along real streets, the cars on them, the far city lights
+drawn as point sprites, and the procedural patterns (street plans, farm fields, beaches, solar PV parks). The terrain they
+sit on is described in [Terrain](terrain.md), and the street tiles and satellite pictures in
+[Streamed ground](streamed-ground.md).
+
+Cities are drawn in one of two ways, decided per pixel:
+
+- **With real streets** (Windows and the browser, wherever the street tiles have arrived): lamps, glitter, sprites and asphalt
+  lie on OpenStreetMap's roads, and satellite pictures give the day side its colour. See [Real streets](#real-streets).
+- **Without them** (no connection, other systems, cards without the [streamed ground](streamed-ground.md), environment probes and
+  mirrors): the procedural [city layout](#city-layout) gives both the night pattern and the day albedo.
+
+Lamp colours, glitter and sprites are common to both.
 
 ## Two shared techniques
 
@@ -53,11 +63,64 @@ of letting the map's 5 km blur climb every mountainside:
 - none above 4.2-4.9 km;
 - steep ground keeps only 4% (`smoothstep(0.86, 0.96, n.up)`).
 
-The surface and the far city sprites share the same limit.
+The surface and the far city sprites share the same limit. Real streets need none of it: where there is no street there is
+no light.
+
+## Real streets
+
+`cityLightStreets()` draws a city's light from the [street tiles](streamed-ground.md#streets). Hills beside a city stay dark
+(Albuquerque's Sandias, Tucson's Catalinas), which the night map's 5 km texels cannot do.
+
+**How much light, and where.** The night map says how much light a town has and the streets say where in it. Per layer of the street
+window the map's blurred light is divided by the streets' blurred light, so a city keeps its brightness and its sky glow. Two limits hold this
+gain: a soft cap at twice the neighbourhood's usual ratio, and no more than the brightest map texel within one texel allows.
+
+**Which roads are lit.** Only where side streets or built-up land lie within about 300 m (500 m on the coarse zooms). The tiles do not
+carry OpenStreetMap's `lit` tag, and without this rule every highway across a desert would be a string of beads from orbit.
+
+**By day** the asphalt lies where the roads do, over the satellite picture, in one colour and without markings.
+
+### Street lamps
+
+Close up, each street's light is that of its lamps, and nothing stands at random on the road ("Street lamps in rows"):
+
+- **Spacing**: one lamp every 35 m, the two sides in turn; the outer edge of a one-way carriageway. A side street has every second
+  lamp at 1.5 times its light, a motorway's carriageway every second at 1.6 times. A slow wave across parallel streets keeps their rows out of
+  step.
+- **Colour**: main roads are white LEDs all along. Two in five of the blocks between main roads keep amber lamps. Colour goes by block, so
+  no road changes colour on its way, and passes into the city's mean as the pixels grow.
+- **Pools** on the ground are summed in the tile's texture, so they do not break at the line between two lamps.
+- A faint window stands on one lot in four.
+
+From about 6 m a pixel on the ground's [glitter](#glitter) comes back, and the [sprites](#city-light-sprites) begin at 30 m a pixel. With the setting
+off, the lights are scattered over the streets instead.
+
+### Cars at night
+
+From dusk to dawn headlights and tail lights drive on the same streets, out to 3 km and up to 2,500 m above the ground ("Cars at night";
+`src/simulations/SatelliteSimCars.cpp`).
+
+- **A timetable, not a simulation.** Every run of road has an endless timetable in each direction. A slot enters at its own jittered
+  time, and its car is there while the slot's hash is under the hour's traffic. Nothing is kept from frame to frame, so a pause stops the cars, time
+  runs either way, and one time gives one picture.
+- **How many**: by road class and the hour of the Sun's day, from about 14 a kilometre on a motorway's carriageway at the evening's busiest to
+  one car in some ten minutes in a side street; 40 % of that between towns. They keep to the side of the road the country drives on.
+- **At a fast clock**: a car is a stroke as long as it moves in a frame. From 10× to 60× the cars give way to a still, even stream of the
+  same light.
+- **Left out**: traffic lights, turning, stops and bridges. A car at a crossing drives through the others, and one on a bridge drives on the
+  ground below it.
+
+Not in photo mode's exposures, mirrors or probes, and not in Potato, which has no streets. Cost is below what two runs differ by.
+
+!!! warning "Invariant: no sine or cosine in the cars' ground position"
+    A GPU's sine is off by about 1e-7, which at the Earth's radius is up to a metre: each light would jerk on its own. `road_cars.vert` uses a series,
+    good to under a millimetre at this range, and a car stands at the mean of its road's line over 12 m to both sides, so that it goes round
+    the map's corners. Check changes here on moving cars; a still shows neither fault.
 
 ## City layout
 
-`cityLayout()` builds one `CityLayout` per pixel, used by both the night pattern and the day albedo.
+Where there are no street tiles, `cityLayout()` builds one `CityLayout` per pixel, used by both the night pattern and the day
+albedo.
 
 - **Districts**: jittered Voronoi cells of 4096 m (the nearest two are kept).
 - **Regions**: one street grid per region of 4 x 4 districts (16 km). Streets run straight through district
@@ -108,7 +171,7 @@ blend per pixel.
 
 ### Lamp posts and streets
 
-Close up, `cityLightPattern()` draws lamp posts along the streets: one every 35 m (30 m on arterials, 3.5 x
+Without street tiles, `cityLightPattern()` draws lamp posts along the layout's streets close up: one every 35 m (30 m on arterials, 3.5 x
 brighter), each a **head** (1.2 m, emission) and a **pool** on the road (6 m). Per post: brightness 0.5-1.5 x,
 one in ten dark, and its own lamp type, drawn from the place's lamp mix ([Lamp colours](#lamp-colours)).
 Arterials carry rare neon signs (red, blue, green) and traffic lights at their crossings, cycling with time.
@@ -172,9 +235,12 @@ offset. The tints are therefore the observer's, not each city's.
 \qquad l = 0.8\,l_\text{style},\quad w = 0.85\,(1 - \text{cool})
 \]
 
+0.8 is the look at "City lamp colour" 0, the default. At 1 the lamps are those 2040 will have: of a style's sodium lamps one in five is left
+(`kCityOldLamps`) and the rest are LEDs; in between the shares go over in a line (`cityLedShare()`). One blend serves every city light: ground, far
+points, close lamps, sprites, the light-pollution dome, lit clouds and photo mode. Potato stays at 0.
+
 `cityLedHold()` rescales the result to the mean luminance the unscaled share gives, so the constant moves a
-place's colour and not its brightness (sodium is the dimmest lamp). At 1 the light would be the styles' own
-share; 0.8 keeps cities warmer than that.
+place's colour and not its brightness (sodium is the dimmest lamp).
 
 !!! warning "Invariant"
     `kCityLedShare` exists twice: in `shaders/include/city_lamps.glsl` and as `photo::kCityLedShare` in
@@ -187,8 +253,25 @@ point, and its skyglow takes the scattered mix ([Photo mode](../simulation/photo
 
 ### Glitter
 
-A real light saturates its own pixel, so a distant city glitters rather than glowing evenly. `cityGlitter()`
-draws a world-fixed lattice of points at every distance past the lamp posts:
+A real light saturates its own pixel, so a distant city glitters rather than glowing evenly. There are two patterns: the
+fine one from about 5 to 10 m a pixel outward, and the plain lattice nearer than that, or everywhere with "Fine city lights" off.
+
+**Fine city lights** (`cityGlitterFine()`) share the light out down a tree. A cell of \( 8 \cdot 2^K \) m hands all its light to its four
+quarters in uneven shares, each of them to its own four, and so on.
+
+- A point is therefore exactly the sum of the finer level's points, and stands where the brightest of them stands. A zoom splits a point into itself
+  and fainter ones, and exchanges nothing.
+- Thin places are shared more unevenly and further up the tree, which gives clusters with dark between them, as towns have.
+- Points are about two pixel footprints apart and 0.42 of one wide, near the mean lamp colour from afar. They are read at the **jittered**
+  sample: being as wide as a footprint, every jitter phase of the [sky TAA](atmosphere-and-sky.md#sky-taa) finds them.
+- **The lit share goes by distance**, not by the pixel's size (`cityLitShare()`), so a city keeps its brightness when the view zooms: Toronto's light stays
+  within 7 % from a 120° to a 2° field of view.
+- **Along real streets** 60 % of a town's light lies on its streets, and most of that stands in points too: 75 % where a street is as bright as its
+  neighbourhood, 25 % on one three times as bright. Main roads so read as lines and the rest as points.
+- From orbit it is 0.4 ms cheaper than the plain lattice in narrow views and about 1 ms dearer in wide ones (RTX 3070 Ti, 1920 × 1009, 80 %
+  render scale).
+
+**The plain lattice** (`cityGlitter()`) is a world-fixed lattice of points past the lamp posts:
 
 - cells of \( 8 \cdot 2^k \) m, \( k \) = 0-9 (8 m to 4 km), chosen so a cell spans about four pixel footprints;
   two adjacent levels cross-fade. `cityGlitterLevel()` projects the along-view footprint `footA` into cube-face
@@ -228,13 +311,14 @@ ellipse's width across the segment, dotted into posts every 40 m close up, and f
 
 ### Layers by footprint
 
-The night layers end at ground footprints set on the Night lights tab, each fading in from about 0.4 x its value:
+The procedural night layers end at ground footprints set under *Night lights* on the Terrain tab, each fading in from about
+0.4 x its value:
 
 | Layer | Ends at (m per pixel) | Notes |
 |---|---|---|
 | Lamp posts | "Lamp posts to" (27) | close-up mix of streets vs glitter: "Street light share (near)" |
-| Street grid | "Street grid to" (400) | past it only arterials; share "Street light share (far)" |
-| Major roads | "Major roads to" (1300), capped by the layout | |
+| Street grid | "Street grid to" (310) | past it only arterials; share "Street light share (far)" |
+| Major roads | "Major roads to" (1600), capped by the layout | |
 | Street layout | "Street layout to" (2000) | past it `cityLightFar()` |
 
 ### Under clouds
@@ -285,9 +369,10 @@ no pipeline of their own.
   the last quarter of the one before, roughly one density on screen. Near levels are dispatched first, so a
   full list drops the far lights.
 - **Occupancy**: a cell holds a light with probability \( 0.6 \times \) the glitter density, not on water, and
-  passing `cityTerrainLimit()`. The light stands 6-26 m above the DEM; it must be above the horizon.
+  passing `cityTerrainLimit()`. Over real streets the sprites take their light and their chance from the street map
+  instead. The light stands 6-26 m above the ground; it must be above the horizon.
 - **Far only**: a light is drawn only where a pixel spans more than "City sprites from (m/px)" of ground (the
-  same stretched footprint the ground uses). Up close, sprites read as floating lanterns. Levels whose reach
+  same stretched footprint the ground uses), and at least 30 m over real streets with their lamps in rows. Up close, sprites read as floating lanterns. Levels whose reach
   is inside the nearest range that can qualify are not dispatched.
 - **Brightness**: `effectFlare = 8 x (cell / 64 m)^2 x w x twinkle x 10^6 / r^2 x exp(-airmass / 40 km) x gain`,
   with the air along the slant path from an 8 km scale height (40 km sea-level visibility), capped at 8 so no
@@ -306,13 +391,16 @@ no pipeline of their own.
   static terrain depth (`quarterPass = -2`) while camera and terrain settings are unchanged, preventing horizon crests
   from strobing occluded sprites; a light more than about one depth texel (~2 px) below a crest remains hidden. The
   5% range margin keeps the filtered ground around a light (standing only a few metres above it) from hiding it.
+- **3D models** in front of a light hide it: the scene depth holds no models, so `behindMesh()` reads the model pass's own
+  distance as well ([Points, bloom and glare](points-bloom-glare.md#drawing-points-and-occluding-them)).
+- **Water** mirrors the same lattice ([Reflections in water](water-reflections.md#city-lights)).
 - **Cloud**: against the cloud composite a light is tested at its **true** range (`cloudPointVisibilityAt()`, the
   0.95 undone). The margin belongs to the terrain test alone: 5% of the range exceeds the height of a 1-2 km deck
   from about 20-40 km up, and a city under an overcast would be tested in front of the deck and draw whole
   through it.
-- **Where they sit**: on the DEM plus the water map (the terrain detail is left out). With the terrain
-  knocked out (knockout bit 1, set by Planetarium) the ground is drawn as the sea-level sphere, and the
-  lights sit on it. They are not drawn under Potato: their eye height comes from the terrain frame the depth
+- **Where they sit**: on the streamed ground, or on the DEM plus the water map (the terrain detail is left out). With the
+  terrain knocked out (knockout bit 1) the ground is drawn as the sea-level sphere, and the lights sit on it. They are not
+  drawn under Potato: their eye height comes from the terrain frame the depth
   pass writes, which Potato skips.
 
 Where sprites carry the lights, the ground keeps "Ground glitter under sprites" of its glitter: a point's display
@@ -340,15 +428,12 @@ standing at the current date.
 
 ## Presets and temporal anti-aliasing
 
-The procedural city lights and the city day layout run in the full sky shader, so every preset with it (Low and
-up) draws them, independent of the procedural terrain detail switch. The `SKY_LITE` variant (Planetarium) compiles
-out the whole procedural city (layout, glitter, roads, farms, beaches, rooftop PV, solar parks) and the night city
-detail texture: its night cities are the city light sprites over a smooth `LITE_CITY_GLOW` (0.04) fraction of the
-night map where sprites draw (fading back to the full map over 100–150 km), while keeping the tiled day city detail
-texture. Potato's sky shader (`sat_sky_minimal.frag`) binds and reads no city detail textures at all, drawing the day
-map by day and the night map × 1.3 at night across the terminator (with no sprites), and the environment probes and
-mirror reflections (`SKY_ENV`) take the night map alone. Farms and beaches belong to the terrain detail
-(`tdEnabled()`), so they need "Terrain detail" above 0 (Terrain tab) and the full sky shader. See
+The city lights and the city's day side run in the full sky shader, so every preset with it (Planetarium and up) draws
+them, independent of the procedural terrain detail switch. Potato's sky shader (`sat_sky_minimal.frag`) has neither streets
+nor sprites; the environment probes and mirror reflections (`SKY_ENV`) take the night map alone. The `SKY_LITE` variant, which
+a Custom preset can select, compiles out the whole procedural city: its night cities are the sprites over a smooth
+`LITE_CITY_GLOW` (0.04) fraction of the night map, its day cities the tiled detail texture. Farms and beaches belong to the
+terrain detail (`tdEnabled()`), so they need "Terrain detail" above 0 and the full sky shader. See
 [Weak-hardware tiers](hardware-tiers.md).
 
 Under the [sky TAA](atmosphere-and-sky.md#sky-taa) a light smaller than a pixel would be caught by only some
@@ -357,7 +442,7 @@ of the sub-pixel jitter positions. Three rules keep distant city lights steady:
 - **Unjittered inputs.** Where the view meets the ground at more than about 12 deg (\( |\cos| > 0.2 \) between
   the unjittered ray and the local up), the city lights read the night map, the terrain contour of
   `cityTerrainLimit()`, their **land-versus-sea decision**, and their own pattern (layout, lamp lines, glitter) at
-  the pixel's **unjittered** point: the jittered hit moved back along the hit's tangent plane (`uvTaa0`, `taaDn`).
+  the pixel's **unjittered** point (the [fine glitter](#glitter) excepted, from 5-10 m a pixel): the jittered hit moved back along the hit's tangent plane (`uvTaa0`, `taaDn`).
   Past the terrain march, land vs. sea reads the water map at the unjittered UV; inside the march, where the water
   map's signed shore distance is within ~2 km plus jitter, it evaluates `tdDemAt()` at the unjittered point so
   coastal lights never flicker into sea samples. Toward a grazing horizon the tangent-plane point slides kilometres
@@ -375,7 +460,8 @@ of the sub-pixel jitter positions. Three rules keep distant city lights steady:
 
 ### City albedo
 
-`cityDayAlbedo()` and `cityDayGrid()` return a ratio to the pattern's mean, applied where the presence is high
+Where a [satellite picture](streamed-ground.md#ground-colour) is drawn, it is the city's day side, with the real streets' asphalt over
+it close up, and none of the patterns in this section are drawn. Elsewhere `cityDayAlbedo()` and `cityDayGrid()` return a ratio to the pattern's mean, applied where the presence is high
 and the footprint is below "Street layout to". The base map is greyed first (the city is the map's brightness,
 not its hue), and the ratio is taken against the mean's luminance on that grey base.
 
@@ -397,7 +483,7 @@ scale. Where the procedural streets stop resolving (30-120 m), the legacy tiled 
 
 ## Farms
 
-`farmDayAlbedo()` draws fields where the day map is cultivated: not forest, desert or snow, flat, outside cities,
+Without a satellite picture, `farmDayAlbedo()` draws fields where the day map is cultivated: not forest, desert or snow, flat, outside cities,
 below 2.5-3.5 km, more than 300-800 m from the shore, and **settled** (the night map at mip 5, about 160 km,
 between 0.0015 and 0.008). The settled test keeps fields off the outback, the Amazon and the Congo, which the
 colour test alone would farm.
@@ -420,7 +506,8 @@ Farms fade over 0.55-0.9 of "Ground pattern range" (800 m per pixel) and give wa
 and nearly flat (`smoothstep(0.93, 0.985, n.up)`), measured from the height function's own waterline
 (`shoreSignedDist()`, including the coves). The sand darkens and wets toward the water, and the waterline is
 anti-aliased with the sea's ([The sea](sea.md#the-shore)). Beaches also select the close-up sand texture. They
-need "Terrain materials" and fade out by a 200-350 m footprint.
+need "Terrain materials" and fade out by a 200-350 m footprint. Where a satellite picture resolves the ground (a pixel over about
+1 m), the picture's own shore stands instead.
 
 ## Solar PV parks
 
@@ -465,42 +552,51 @@ houses one array on one slope. Unresolved, the coverage is its expectation (12% 
 density), so it holds to orbit. Rooftop panels tilt about 15 deg toward the equator with +-8 deg per roof, and
 join the park's glass lighting.
 
-Toggle: `clouds.solar_arrays` (boolean, default on; settings.json only). Harness: `debugview solar` (R panel
+Toggle: "Solar parks" on the Terrain tab (`clouds.solar_arrays`, on). Harness: `debugview solar` (R panel
 coverage, G park ground, B panel normal east).
 
 ## Settings
 
-Night lights tab unless noted; all under `clouds` in `settings.json`.
+In the *Night lights* section of the Terrain tab unless noted; all under `clouds` in `settings.json`.
 
 | UI label | Key | Default | Effect |
 |---|---|---|---|
+| Real streets, streamed (0/1) (Terrain tab) | `ground_streets` | 1 | 0 = the procedural layout everywhere |
+| Street lamps in rows (Display tab) | `city_road_lamps` | on | off = lights scattered over the streets |
+| Cars at night (Display tab) | `city_cars` | on | headlights and tail lights |
+| (none) | `city_cars_gain` | 1 | x the cars' brightness (0-10) |
+| Fine city lights | `city_light_detail` | on | off = the plain lattice at every distance |
+| City lamp colour (0 amber, 1 real) | `city_lamp_colour` | 0 | from the amber look to the LED mix of 2040 |
 | City street lights | `city_lights_strength` | 1 | the procedural lights and city layout; 0 = the legacy detail textures |
 | Major road lights | `city_roads_strength` | 2 | real major roads |
 | City light sprites | `city_sprite_gain` | 4 | far city points |
-| City sprites from (m/px) | `city_sprite_start_footprint_m` | 10 | sprites only where a pixel spans more ground than this |
-| Ground glitter under sprites | `city_sprite_ground` | 0.98 | glitter kept where sprites carry the light |
+| City sprites from (m/px) | `city_sprite_start_footprint_m` | 8.3 | sprites only where a pixel spans more ground than this |
+| Ground glitter under sprites | `city_sprite_ground` | 1 | glitter kept where sprites carry the light |
 | City light twinkle rate | `city_twinkle_rate` | 4 | scintillation speed |
 | Lamp posts to (m/px) | `city_posts_footprint_m` | 27 | see [Layers by footprint](#layers-by-footprint) |
-| Street grid to (m/px) | `city_grid_footprint_m` | 400 | |
-| Major roads to (m/px) | `city_roads_footprint_m` | 1300 | |
+| Street grid to (m/px) | `city_grid_footprint_m` | 310 | |
+| Major roads to (m/px) | `city_roads_footprint_m` | 1600 | |
 | Street layout to (m/px) | `city_layout_footprint_m` | 2000 | |
-| Street light share (near) | `city_street_share_near` | 0.081 | streets vs glitter close up |
-| Street light share (far) | `city_street_share_far` | 0.036 | streets vs glitter as the grid fades |
+| Street light share (near) | `city_street_share_near` | 0.32 | streets vs glitter close up |
+| Street light share (far) | `city_street_share_far` | 0.018 | streets vs glitter as the grid fades |
 | City light on clouds | `ambient_gain` | 1 | the clouds' city glow ([Clouds](clouds/march.md)) |
-| Night sky light | `terrain_night_sky_light` | 0.2 | see [Terrain](terrain.md#lighting) |
+| Night sky light | `terrain_night_sky_light` | 0.19 | see [Terrain](terrain.md#lighting) |
 | Ground pattern range (m/px), Terrain tab | `ground_pattern_range_m` | 800 | where farms end |
-| (none) | `solar_arrays` | true | solar PV parks |
+| Solar parks (Terrain tab) | `solar_arrays` | on | solar PV parks |
 
 ## Cost
 
 Measured on an RTX 3070 Ti with the harness, the city pattern costs about +1.1 ms over Los Angeles from 10 km by
-night (pattern 0.9 ms, roads 0.2 ms) and +0.8 ms by day; farmland about +0.35-0.5 ms; solar parks within noise;
+night (pattern 0.9 ms, roads 0.2 ms) and +0.8 ms by day; the real streets up to 0.25 ms at night and nothing by day; farmland about +0.35-0.5 ms; solar parks within noise;
 city sprites about 0. On the Low preset the pattern costs about +0.7 ms over Los Angeles from 1.5 km.
 
 ## Where in the code
 
 | File | What |
 |---|---|
+| `shaders/sat_sky.frag` (streets and points) | `cityLightStreets()`, `cityGlitterFine()`, `cityLitShare()` |
+| `src/simulations/SatelliteSimStreets.cpp`, `shaders/include/ground_streets.glsl` | the street tiles, the lamps in rows, the gain against the night map |
+| `src/simulations/SatelliteSimCars.cpp`, `shaders/road_cars.vert`, `.frag` | the cars |
 | `shaders/sat_sky.frag` | `cityFrame()`, `cityLayout()`, `cityGridOf()`, `cityStyleWeights()`, `cityLightPattern()`, `cityNightGrid()`, `cityLightFar()`, `cityGlitter()`, `cityLampColor()`, `cityRoadLight()`, `cityDayAlbedo()`, `cityDayGrid()`, `cityDayFar()`, `farmDayAlbedo()`, `farmRects()`, `beachAt()`, `solarSiteAt()`, `solarGlint()` |
 | `shaders/include/terrain.glsl` | `cityTerrainLimit()` |
 | `shaders/city_sprites.comp` | the far city sprites (and their launch-pad exclusion); with `-DCITY_SENSOR`, photo mode's city points |

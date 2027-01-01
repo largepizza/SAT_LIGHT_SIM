@@ -214,9 +214,9 @@ Sky tab ("Refraction and mirages" and "Seeing (twinkle, turbulence)" folds) and 
 | Dispersion / green rim (x) (Sky) | `refraction.dispersion` | 1 | × the physical dispersion: the green rim (0-10) |
 | Sun disc brightness (x) (Sky) | `refraction.sun_disc_gain` | 1 | × the Sun disc's physical radiance (0-10) |
 | Sun size (x real) (Sky) | `clouds.sun_size` | 1 | × the Sun's true angular radius (0.25-4; true near the Moon) |
-| Turbulence strength (x) (Sky > Seeing) | `refraction.turbulence` | 1 | × \( C_n^2 \): warp amplitude and star twinkle (0-20; 0 disables both) |
-| Turbulence cell size (x) (Sky > Seeing) | `refraction.cell_size` | 1 | × the eddy cells' angular scale (0.25-4) |
-| Turbulence speed (x) (Sky > Seeing) | `refraction.speed` | 1 | × the warp drift and twinkle frequency (0-4; 0 freezes) |
+| Turbulence strength (x) (Sky > Seeing) | `refraction.turbulence` | 3 | × \( C_n^2 \): warp amplitude and star twinkle (0-20; 0 disables both) |
+| Turbulence cell size (x) (Sky > Seeing) | `refraction.cell_size` | 0.5 | × the eddy cells' angular scale (0.25-4) |
+| Turbulence speed (x) (Sky > Seeing) | `refraction.speed` | 0.31 | × the warp drift and twinkle frequency (0-4; 0 freezes) |
 | Eclipse glasses (View / Photometry) | `hud.right_panel.eclipse_glasses` | false | solar-filter view of the Sun's disc (exclusive with coronagraph) |
 | — | `refraction.fury_spot_msh` | 12000 | area of the Sun's Fury spot group in MSH (100-40000) |
 | — | `refraction.force_sea_air_dt` | -100 | forced surface-minus-air step in K; below -50 = from place and time |

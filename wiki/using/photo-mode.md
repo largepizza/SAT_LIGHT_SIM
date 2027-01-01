@@ -99,7 +99,7 @@ The live meter reads the scene (landscape, sky, clouds), not the stars and satel
 satellite crossing the frame does not pump the exposure.
 
 Live View pauses while an exposure runs, during an HQ photo and during a cinematic, and it is not available on the
-**Potato** and **Planetarium** graphics tiers.
+**Potato** graphics tier.
 
 ## Exposures and stacking
 
@@ -128,6 +128,40 @@ satellite trails) or *Live*.
 The exposure starts with a render of the scene (landscape, clouds, city lights, the sky's own light) as the sensor
 sees it, which takes about a second before the shutter opens.
 
+## Making a video
+
+The **Video** group takes exposures one after another in simulated time and writes them straight into an MP4 in
+`exports/photo/`. Set up the instrument, the pointing and the sky as for a single picture, choose a **Mode**, and press
+**Export video**. Time runs by itself during the export, and the clock goes back to where it was at the end. **Stop** ends
+early and keeps the frames made so far.
+
+| Mode | What it makes | Starting values |
+|---|---|---|
+| **Trails** (default) | Exposures stacked on top of one another, so satellites and stars draw their trails as the video plays | Exposures of 1 s, one per frame |
+| **Time-lapse** | Every frame is an exposure of its own, some time after the last | 10 s exposures with a 20 s gap |
+| **Real time** | Short exposures at the video's own pace, or slower or faster (**Speed**) | 1/60 s exposures at 1x |
+
+| Control | What it does |
+|---|---|
+| **Source** (Real time) | **Sensor** films with the instrument. **App view** films the app's own picture without the interface, wherever the camera looks, tracks or rides, with satellite models, debris, flashes and dust. **Monochrome** (on by default) makes it look like an engineering camera |
+| **Exposure (s)**, **Gap (s)** | The length of one exposure, and the time from its end to the start of the next |
+| **Exposures per frame** (Trails) | How many exposures join the stack between two video frames |
+| **Trail decay (s)** (Trails) | 0 keeps the trails; any other value fades them over that many simulated seconds |
+| **Stack** (Trails) | **Lighten** keeps the brighter value of each pixel, so the sky stays as dark as in one exposure. **Add** sums the light, so repeated crossings grow brighter |
+| **Duration (s)**, **Frames per second** | The video's length: 8 s at 30 frames per second |
+| **Size** | 1080p, 4K, Square (1080 x 1080) or Tall (1080 x 1920) |
+| **Levels** | **Night** sets a dark, neutral sky from the first frame; the other three are the display modes of the frame panel. The levels hold for the whole video, so it does not flicker |
+| **Brightness (stops)** | Brighter or darker trails at the same sky level |
+| **Auto ISO** | The light meter sets the ISO once, before the first frame (cameras with an ISO only) |
+| **Grain** | 1 is the noise of a single exposure, 0 none. It does not build up with the number of exposures |
+
+The group shows how much simulated time the video covers and how long the export will take. At 1080p a 1 s exposure of a
+sky full of satellites takes about a quarter of a second, and a time-lapse frame about two seconds, because each one
+renders its landscape again (RTX 3070).
+
+When satellites collide in view, an exposure shows the approaching satellite as a point and the flash of the impact. The
+shapes of satellites and the debris around them are in the **App view** only.
+
 ## Instruments
 
 The top of the window names the instrument, with a **Change** button that lists all of them in the **Instrument**
@@ -152,6 +186,9 @@ native pixel scale). The group's one-line summary gives the resulting field, pix
 
 A mono instrument has a **Filters** button: *As built*, the broadband filters U, B, V, R, I, L, g and r, and the
 7 nm narrowband filters H-alpha, OIII and SII. A colour sensor records R, G and B and has no filter choice.
+
+Every instrument takes a **Solar filter**, a dark film over its front; see [Photographing the
+Sun](#photographing-the-sun).
 
 ## Pointing and the frame lock
 
@@ -187,6 +224,7 @@ The **Target and pointing** group holds the rest:
 | **Alt-az** | Follows the stars | Stars are sharp; the field slowly rotates over a long sequence |
 | **Equatorial** | Follows the stars with no rotation | Stars are sharp |
 | **Satellite** | Follows one satellite | That satellite stays sharp and the stars trail |
+| **Sun** | Follows the Sun with the ecliptic's north up | The Sun's disc stays centred and upright for days |
 
 Satellite tracking needs a satellite: select one and press **Follow selected satellite**. Without one the status line
 says so. If the satellite tracked last time is not in orbit at the current date, the mount tracks the stars instead.
@@ -265,6 +303,20 @@ Photo frames and Live View draw the Sun's disc, and each instrument adds the fla
 Whatever hides the Sun's disc (terrain, the Earth's limb, the Moon in an eclipse, overcast) dims the flare by the
 same share, and a hidden Sun makes none. A Sun just outside the frame still sends some flare into it.
 
+### Photographing the Sun
+
+1. Choose an instrument and set its **Solar filter** to **ND 5**, which passes 1/100 000 of the light.
+2. Set **Tracking** to **Sun**.
+3. Leave **A** on and press the shutter. With a solar filter on, the meter exposes the centre of the disc: 1/556 s on the
+   8-inch Newtonian.
+
+The disc shows the same sunspot groups as the eye view. A telescope also resolves the threads of their penumbrae and the
+granulation between them. **ND 3.8** passes 1/6300 of the light, for shorter exposures at high magnification.
+
+For a **total solar eclipse**, take the filter off (**None**) during totality. The corona is then there to photograph,
+with its streamers, and it needs no switch: it shows whenever the sky around it is dark enough. Put the filter back on
+before the disc returns.
+
 ## The frame panel and display
 
 The frame panel shows the picture over the live sky. Its title bar carries the progress, the save state (*Not saved*,
@@ -291,6 +343,7 @@ While a frame is shown, **Esc** puts the frame away and does not quit the progra
 | What | How | File |
 |---|---|---|
 | The picture as shown | **PNG** or **JPG** on the frame panel | `exports/photo/<UTC stamp>_<instrument>_<image>.png` or `.jpg`, at the image's full resolution |
+| A video | **Export video** in the **Video** group | `exports/photo/<UTC stamp>_<instrument>_<mode>.mp4` (H.264) |
 | The data | **Export FITS** in the **Export** group | A folder `exports/photo/<UTC stamp>/` with `stack_mean.fits`, `stack_sigclip.fits` or `stack_live.fits`, `rejected.fits`, the last raw sub, and `truth.json` (the list of what is in the frame) |
 | Every sub | **Save each sub as it is taken** in the Export group (off by default) | `sub_NNNN.fits`, 16-bit, in the same folder |
 
@@ -311,12 +364,12 @@ the simulated time of the exposure, not the time on your computer.
 
 ### Graphics tiers
 
-Photo mode opens on every graphics tier, with these limits on the two lightest:
+Photo mode opens on every graphics tier, with these limits on the lightest:
 
 | Tier | Exposures | Live View |
 |---|---|---|
-| Low and up | Full: scene render, stars, planets, satellites | Yes |
-| Planetarium, Potato | Stars, planets and satellites over the flat sky model. Those tiers have no scene render, so the frame has no landscape, cloud or city lights, and the **Background** line reports the model background | No |
+| Planetarium and up | Full: scene render, stars, planets, satellites (no clouds on Planetarium) | Yes |
+| Potato | Stars, planets and satellites over the flat sky model. This tier has no scene render, so the frame has no landscape, cloud or city lights, and the **Background** line reports the model background | No |
 
 The tiers are described on [Graphics settings](graphics-settings.md).
 
@@ -336,6 +389,7 @@ The main keys:
 | Instrument (window top) | `photo.instrument` | `landscape` |
 | Sensor area (Instrument) | `photo.mode` | `binned` (Whole sensor) |
 | Filters (Instrument) | `photo.filter` | empty (As built) |
+| Solar filter (Instrument) | `photo.solar_nd` | 0 (None) |
 | Tracking (Target and pointing) | `photo.tracking` | `fixed` (Tripod) |
 | Frame lock (camera bar) | `photo.frame_locked` | off |
 | Field frame on the sky (Target and pointing) | `photo.field_frame` | on |
@@ -365,6 +419,7 @@ The main keys:
 | Image (View) | `photo.view` | `electrons` (Ideal) |
 | As shot / Auto / Manual (frame panel) | `photo.display` | empty (the instrument's own) |
 | Save each sub as it is taken (Export) | `photo.save_subs` | off |
+| The Video group | `photo.video` | Trails, 1 s exposures, 240 frames at 30 per second, 1920 x 1080 |
 | Sky content switches | `photo.stars`, `photo.deep_stars`, `photo.faint_fill`, `photo.deep_sky_objects`, `photo.nebulae`, `photo.h_alpha_underlay`, `photo.planets`, `photo.satellites`, `photo.sky`, `photo.scene`, `photo.scene_milky_way`, `photo.scene_zodiacal`, `photo.scene_occlude`, `photo.extinction` | on |
 
 ## Pitfalls
@@ -376,7 +431,7 @@ The main keys:
 - **A sub that never finishes.** With **Shutter** on *With the clock*, the exposure advances only as simulated time
   runs. Unpause, or choose *At once*.
 - **Stars trail on a telescope.** Tracking is on **Tripod**. Choose **Equatorial**.
-- **No landscape in the frame.** The graphics tier is Planetarium or Potato, or **Landscape and sky scene** is off.
+- **No landscape in the frame.** The graphics tier is Potato, or **Landscape and sky scene** is off.
 - **The picture looks different from the eye view.** The eye view adapts like an eye and scales some lights for
   display; the sensor records the physical light. A site lit by orbital mirrors, for example, is far brighter against
   moonlight in a photo than in the eye view (see [Reflectors](../simulation/reflectors.md)).
@@ -390,6 +445,7 @@ The main keys:
 - `src/simulations/SatelliteSimPhotoTargets.cpp`: the Target lookup and `photoGotoSelected()`.
 - `src/simulations/SatelliteSimPhotoScene.cpp`: the scene render behind an exposure.
 - `src/simulations/SatelliteSimPhotoExport.cpp`: FITS, PNG and JPG files.
+- `src/simulations/SatelliteSimPhotoVideo.cpp`: the Video group's exports.
 - `shaders/include/sensor_sun_flare.glsl`: the Sun's flare per instrument.
 - `data/instruments.json`: the instruments.
 - `src/text/ui_text_en.inc`: every label quoted on this page.

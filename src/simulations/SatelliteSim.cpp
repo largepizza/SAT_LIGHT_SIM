@@ -1569,7 +1569,7 @@ bool SatelliteSim::virtualCursor(float &x, float &y, bool &lmb) const
 // Three separate places below used to keep a fixed-capacity "strongest N by intensity" table and,
 // once full, found the weakest entry with a FULL LINEAR SCAN for every remaining candidate:
 // ground beams (256 slots), cloud clusters (256) and individual cloud lights (256), against
-// up to kMaxActiveBeams=2048 candidates — worst case ~1.5M comparisons per frame, all in
+// up to kMaxActiveBeams (then 2048) candidates — worst case ~1.5M comparisons per frame, all in
 // the block that measured 1.89 ms.
 //
 // 2026-08-12: only the ground-beam table still uses this. The two cloud-light tables were replaced
@@ -2204,7 +2204,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     // Same one-frame-stale, HOST_COHERENT idiom as peakMagnitude above.
     {
         // CPU timing (2026-08-10): this whole block is the prime suspect for the ~2.8 ms non-GPU
-        // remainder the Release Anchorage capture exposed — it scans up to kMaxActiveBeams (2048)
+        // remainder the Release Anchorage capture exposed — it scans up to kMaxActiveBeams
         // entries, std::sorts them, and for each one runs LINEAR scans over the 256-slot
         // ground-beam top-K and the 256-slot cluster table, so its worst case is O(n*k) with
         // n*k ~= 1e6 per frame. Measured rather than assumed, same discipline as the GPU side.
@@ -2363,7 +2363,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // only to make the old order-dependent merge deterministic frame to frame (2026-08-09 test
         // #9). Nothing below depends on scan order any more — groundTopK ranks on intensity, the
         // opacity diagnostics and `nearest` are commutative, and the tracked-pool accumulation is a
-        // sum. That removes a per-frame sort of up to kMaxActiveBeams=2048 entries whose comparator
+        // sum. That removes a per-frame sort of up to kMaxActiveBeams entries whose comparator
         // touched two records each, from a block that measured 1.89 ms.
 
         // ENU <-> Earth-fixed ECEF, in double precision. The tracked pools store geometry in ECEF

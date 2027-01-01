@@ -271,7 +271,7 @@ The last two frames (`kPhotoSceneFineFrames`) set flag 32: the air is marched wi
 samples and the aerial-perspective volume is bypassed, so every pixel runs the loop. At the eye's step a
 twilight sky, whose in-scatter changes tenfold over one step's height, shows contours of constant elevation that
 the eye's TAA hides and a photo's stretch lifts into bands. The render refuses to start while an HQ photo or a
-cinematic owns the frame, on the Potato and Planetarium sky tiers (they have no sensor variant), and before the
+cinematic owns the frame, under Potato's sky and `SKY_LITE` (they have no sensor variant), and before the
 full sky pipelines are built.
 
 !!! warning "Invariant"
@@ -366,6 +366,23 @@ A render that cannot start or never draws falls back to the flat background grid
 (`sensor state` -> `scene.status`). The clouds' history is restarted on both sides of a render, so neither the
 exposure nor the eye inherits radiance at the other's gains.
 
+### Reflections in water
+
+Satellites, stars and planets, and city lights are drawn a second time where the water mirrors them
+(`SatelliteSimPhotoMirror.cpp`). The mirror point and the light it returns are those of
+[Reflections in water](water-reflections.md); only the sharing out differs, because a sensor adds up light.
+
+- **Where the water is.** The scene render marks its water pixels in the 12 lowest bits of the alpha's mantissa: the clouds'
+  transmittance (6 bits), a water bit, and the slope variance (5 bits); a further 6 bits carry the angle of the skyline, 0 to
+  0.8 rad. `scanWater` takes medians of them over the frame.
+- **Instances.** Each source becomes, per sub-step, N Gaussian instances, one per wave facet, that together hold its
+  reflected flux exactly. Calm water gives a tight column, a rough sea a broad one, and a long exposure a streak.
+- **Which sources.** Satellites to V 7 (`sat_orbit_sensor.comp` writes a second record marked `0x80000000`), stars and planets
+  to V 5.5. About 3 000 city lights (`kMirrorKeep`) are chosen by chance in proportion to their light and weighted to the total.
+- **Control.** `sensor set mirror=0|1` (default 1); `sensor state` reports `scene.mirror`.
+
+Live View does not draw them, and one slope value stands for the whole frame.
+
 **Limits.** The render is at the window's resolution (2 to 5 target pixels per render pixel on the wide presets
 in a 1280 x 720 window), so a ridge line is the render's edge bilinearly enlarged; smooth light takes one
 instant per exposure; below about half a degree of field a cloud shows the march's dither grain.
@@ -403,6 +420,24 @@ In Live View it is one fullscreen triangle after the background, additive into t
 and the fragment shader reads no texture. In an exposure `sunFlareAddScene()` adds it to the render's CPU copy
 before the raster, and takes it out and makes it again when a reused render meets a new stop, roll or instrument
 (`sunFlareKey()`).
+
+**Solar filter.** A filter of density \(d\) (none, 3.8 or 5) multiplies the collecting area by \(10^{-d}\)
+(`Instrument::lightAreaM2()`), so the scene, the points, the sky and the flare all lose the same share.
+
+**What a telescope resolves on the disc.** `sensorPhotosphere()` starts from the eye's sunspot groups (`sunspotFactor`)
+and adds ragged outlines, penumbral threads 1.2 arcsec wide and granulation in cells of 1.4 arcsec that turn over in
+about ten minutes. Each scale fades out before it is under two pixels, so a wide view is the eye's Sun and nothing
+aliases. The disc goes through the same refraction as the Moon's.
+
+**Eclipses.** In a pixel both limbs cross, the photosphere that shows is \(\max(c_\odot - c_\text{Moon}, 0)\) of the two
+coverages. Their product would leave a beaded ring through the whole of totality. During an eclipse the flare near the
+Sun is summed over the disc's lit parts, so a crescent's glare sits on the crescent.
+
+The **corona** is drawn in radiance. Its electron part is Baumbach's profile with the simulation's streamers and coronal
+mass ejections, and its dust part is the inner end of the zodiacal light: \(1.3\times10^{-6}\) of the disc's centre at 1.1
+solar radii. No rule switches it on; the sky's own light decides whether it shows. Beside the Sun the sky of totality
+measures about 11.4 mag/arcsec², as real totalities do. The eye's picture uses a brighter one, because the eye's exposure
+adapts to it. The Moon's disc hides the photosphere, the corona and comets alike.
 
 At f/8 on the 14 mm lens the flare is about 2 % of the Sun's light inside the frame (0.9 % at f/1.8, 3.5 % at
 f/16). The flare is at the scene render's resolution, and its light is not taken out of the disc.
@@ -514,7 +549,13 @@ converts at 1 and the night sky's light at its physical 0.003 over the eye's val
   header). For the cloud targets the share that is beam light is estimated per ray from the beam list (the 256
   strongest beams in range): the beams whose cylinder the ray crosses in the air, their display irradiance
   against the eye's night light on a cloud, weighted by how much cloud the ray holds. That share takes
-  \(0.25\,E_\text{phys} / (E_\text{disp}\cdot\texttt{cv2.beam.z})\); the rest keeps the night conversion.
+  \(0.25\,E_\text{phys} / (E_\text{disp}\cdot\texttt{cv2.beam.z})\); the rest keeps the night conversion. That factor is
+  16 to 40 times the night's, so nothing else may take it. In clear air the share is held to the light the crossed beams
+  put there (`liveBeamAir`), a cloud takes it only where the ray is inside the beam at the cloud, and only beams of the
+  sites in the light volume count.
+- **The red airglow is taken out.** The cloud targets carry the eye's red airglow band, and Live View adds the night sky's
+  background, which already holds it. `liveRedAirglow()` removes the band before the conversion. It is the twin of
+  `airglowRedMarchCS()` in `cloud_march.comp`; the two must stay in step.
 - **The sea reflection** reads the eye's reflection pass (`cloud_v2_searefl.comp`) and the scene depth through
   the eye's camera, and converts the reflected cloud light by the same shares at the point where the mirrored
   ray leaves the 6 km shell. The clear reflected sky is times 1/4, as the sky's own in-scatter. See
@@ -526,7 +567,11 @@ Across twilight (Sun -2 to -12 degrees) Live View's clouds are within 0.4 EV of 
 relative to the ground or sea in the same frame; Live View as a whole reads about 0.5 EV under the exposure's
 as-shot display. Limits of one colour per ray: a cloud's Moon-lit and shaded
 sides share one split, the city's light on a cloud takes the night conversion, and twilight clouds keep the
-eye's colour, a little less red than the exposure's.
+eye's colour, a little less red than the exposure's. A rocket's exhaust trail has no conversion of its own, and in
+twilight Live View draws it several times too bright.
+
+Beam shafts in a physical render use the real density of the upper air (`atmRayScatK()` in `cloud_v2_beamvol.comp`); the
+eye's shafts use an exponential atmosphere, which holds up to 2.2 times too much air at 40 km.
 
 ### Display and auto exposure
 
@@ -652,10 +697,12 @@ command `sensorscene`. See [The harness](../development/harness.md).
 | `src/simulations/SatelliteSimPhotoSources.cpp` | the point providers, `pushInst()`, the satellite dispatch and pairing |
 | `src/simulations/SatelliteSimPhotoSky.cpp` | image layers (`layerCreate()`, `layerCreateScaled()`), whole-path drawing (`emitPaths()`) |
 | `src/simulations/SatelliteSimPhotoScene.cpp` | the scene render: `photoSceneBegin()`, `photoSceneApplyGains()`, `photoSceneLutGain()`, `photoSceneBeamGain()`, `recordPhotoScene()`, `photoSceneFinish()` |
+| `src/simulations/SatelliteSimPhotoMirror.cpp` | reflections in water: `scanWater`, the mirrored instances of satellites, stars, planets and city lights |
 | `src/simulations/SatelliteSimPhotoSceneHook.cpp` | the scene in an exposure: `scenePoll()`, `sceneAddBatch()`, `sceneTransmit()` |
 | `src/simulations/SatelliteSimPhotoCity.cpp` | far city lights as point sources |
 | `src/simulations/SatelliteSimPhotoSunFlare.cpp` | `sunFlareSetup()`, `sunFlareAddScene()` |
 | `src/simulations/SatelliteSimPhotoLive.cpp` | Live View: `liveRecordSatSnap()`, `liveRecord()`, `livePoll()`, `liveViewOverride()` |
+| `src/simulations/SatelliteSimPhotoVideo.cpp`, `.h` | the video export: the run, its stack and the encoder's worker, `recordPhotoVideo()` |
 | `src/simulations/SatelliteSim.cpp` | `recordPostPreUiDraw()`, `refreshRenderScaleNow()`, the frame-size target re-placement |
 | `shaders/sensor_splat.vert`, `.frag`, `shaders/sensor_accum.comp`, `shaders/include/sensor_psf.glsl` | points and streaks, both accumulation paths |
 | `shaders/sensor_bg.vert`, `.frag` | the background grid |

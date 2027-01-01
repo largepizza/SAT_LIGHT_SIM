@@ -102,7 +102,8 @@ The third tab follows the debris cascade of the Sun's Fury.
 - **COLLISIONS PER DAY SINCE THE CME**: a plot of all collisions (orange) and the catastrophic ones (red), with the
   peak. Over a long time the bins widen to several days.
 - **LATEST BREAKUPS**: the same numbered breakups listed with their kind (yours are marked), the objects involved,
-  when and where, the impact speed for a collision, and **Watch**.
+  when and where, the impact speed for a collision, how many satellites the debris of a breakup of yours has hit so
+  far, and **Watch**.
 
 With the scenario off, the tab says so and offers **Open the settings**.
 
@@ -121,8 +122,8 @@ data centres and the **Reflect Orbital** mirrors. A switcher at the top chooses 
 of live numbers for your sky, two views of one spacecraft, a row of presets and the sliders the presets set. Every
 change applies to the whole constellation at once, in the sky and in the numbers. A **SPECULATIVE MODEL** banner
 says what is assumed: SpaceX has not committed to optical mitigations for Starmind, and for Reflect Orbital the 55 m
-mirror and its 600 to 625 km Sun-synchronous shells follow published plans while the elevation cutoff, lock window
-and slew rate are explored here. What the attitude levers do physically is on [Attitude](../simulation/attitude.md), and the mirrors'
+mirror and the first shells, at 600 to 625 km, follow published plans, the 50 000 mirrors in three altitude bands are a
+guess, and the elevation cutoff, lock window and slew rate are explored here. What the attitude levers do physically is on [Attitude](../simulation/attitude.md), and the mirrors'
 targeting is on [Reflectors](../simulation/reflectors.md).
 
 The two views sit side by side: a labelled 2D schematic of the geometry the sliders change, and a 3D view of a real
@@ -160,14 +161,14 @@ Mitigation** is off.
 
 | UI label | `settings.json` key | Default | Range |
 |---|---|---|---|
-| Brightness Mitigation (V3 film + dark backsheet, both shells) | `photometry.brightness_mitigation` | off | on, off |
+| Brightness Mitigation (V3 film + dark backsheet, both shells) | `photometry.brightness_mitigation` | on | on, off |
 | SSO Bus Pitch | `photometry.starmind_bus_pitch_deg` | 12 deg | 0 to 40 deg |
 | SSO Array Tilt | `photometry.starmind_array_tilt_sso_deg` | 15 deg | 0 to 40 deg |
 | 30d Bus Pitch | `photometry.starmind_bus_pitch_30_deg` | 12 deg | 0 to 40 deg |
 | 30d Array Tilt (max 15) | `photometry.starmind_array_tilt_30_deg` | 15 deg | 0 to 15 deg |
 
-With mitigation off, a new settings file flies the unmitigated design: the pitch and tilt defaults above take effect
-when the switch (or a preset other than *Unmitigated*) turns it on.
+A new settings file flies the mitigated design with the pitch and tilt defaults above. With the switch off (or the
+*Unmitigated* preset) the satellites fly the published design and the four values have no effect.
 
 **FLEET POWER & ATTITUDE BREAKDOWN** lists the active fleet (with the count in each shell), each shell's pitch, tilt,
 floor and power share, the **Global Floor Override** (the *flare mitigation tilt* of Settings → Photometry; a preset
@@ -200,11 +201,15 @@ site.
 
 | UI label | `settings.json` key | Default | Range |
 |---|---|---|---|
-| Reflect Orbital Constellation | the constellation's Show switch (Constellations tab) | on | on, off |
+| Reflect Orbital Constellation | the Show switches of its four entries (Constellations tab) | on | on, off |
 | Volumetric Beam Shafts | the same setting as Settings → Display → **Beam pointing rays** | on | on, off |
 | Min Beam Elevation | `clouds.reflector_min_elev_deg` | 20 deg | 0 to 60 deg |
-| Target Lock Window | `clouds.reflector_lock_window_s` | 45 s | 10 to 300 s |
-| Mirror Max Slew Rate | `clouds.mirror_max_rate_deg_per_sec` | 0.75 deg/s | 0.05 to 3.00 deg/s |
+| Target Lock Window | `clouds.reflector_lock_window_s` | 60 s | 10 to 300 s |
+| Mirror Max Slew Rate | `clouds.mirror_max_rate_deg_per_sec` | 0.25 deg/s | 0.05 to 3.00 deg/s |
+| Matte black booms (all Reflect mirrors) | `photometry.reflect_matte_booms` | off | on, off |
+
+The last switch paints the booms of every mirror black instead of bare aluminium, which dims a mirror seen away from its
+beam. It is also in Settings → Constellations, and no preset changes it.
 
 **MIRROR & SITE DETAILS** lists the mirror's geometry (a 55 m sail), the brightest site worldwide with its mirror
 count, the beams and ground spots active near you, the current elevation, slew and lock values, and the reflected
@@ -222,8 +227,8 @@ sections, graphics first. A button at its top opens the Missions window, and the
 |---|---|---|---|
 | Launch site graphics | `launches.pad_graphics` | on | The pads on the ground: graded concrete, flame trenches, towers, landing zones, their lights at night; no city lights within about 3 km |
 | Plume opacity (x) | `launches.plume_gain` | 0.23 (0 to 5) | How thick the exhaust trails and the high bells are |
-| Plume brightness (x) | `launches.plume_brightness` | 1.06 (0 to 5) | How much light the exhaust scatters |
-| Plume width (x) | `launches.plume_width` | 0.88 (0.25 to 4) | The width of the exhaust; the same exhaust, so a wider plume is thinner |
+| Plume brightness (x) | `launches.plume_brightness` | 0.25 (0 to 5) | How much light the exhaust scatters |
+| Plume width (x) | `launches.plume_width` | 0.86 (0.25 to 4) | The width of the exhaust; the same exhaust, so a wider plume is thinner |
 | Plume billows (x) | `launches.plume_billows` | 0.99 (0 to 3) | The contrast of the exhaust's billows |
 | Plume growth (x) | `launches.plume_growth` | 0.43 (0 to 5) | How fast the exhaust spreads as it mixes with the air. Changing it rebuilds the plumes in view (a short pause) |
 | Ground clouds (x) | `launches.ground_cloud_gain` | 1 (0 to 5) | The steam cloud at lift-off and the dust or spray at a landing |

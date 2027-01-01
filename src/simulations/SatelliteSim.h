@@ -1884,7 +1884,7 @@ static_assert(sizeof(GpuReflectBeams) == 16 + kMaxActiveBeams * 80, "GpuReflectB
 // ReflectBeamsBuf's readback (the same loop that already computes lastActiveBeamCount/
 // beamProximityGlow), filtered to entries within beamMaxRangeM of the observer — the exact cull
 // sat_sky.frag's ground-spot loop used to redo per-pixel, against the FULL raw (up to
-// kMaxActiveBeams=2048) buffer, for every ground-hit pixel on screen. Consumed by sat_sky.frag
+// kMaxActiveBeams) buffer, for every ground-hit pixel on screen. Consumed by sat_sky.frag
 // instead of ReflectBeamsBuf directly, so that loop's trip count is bounded by how many beams are
 // actually within range of the CAMERA, not by how many are active anywhere across the whole
 // visible constellation (measured: disabling the "Reflect-Orbital beams" debug knockout bit nearly
@@ -7023,7 +7023,7 @@ private:
     //
     // 2026-08-10 (Anchorage worst-case profiling session) added four bits for blocks that had no
     // knockout at all and were therefore permanently invisible inside a lumped timestamp bucket:
-    // 8192 = the per-pixel Reflect-Orbital beam POINTING-RAY loop in cloud_march.comp (up to 2048
+    // 8192 = the per-pixel Reflect-Orbital beam POINTING-RAY loop in cloud_march.comp (up to kMaxActiveBeams
     // iterations per half-res pixel; bit 128 never reached it — CLAUDE.md flagged that gap and this
     // closes it), 16384 = cirrusMarchCS, 32768 = cloudMarchCS (the volumetric low/mid march itself),
     // 65536 = sat_sky.frag's unconditional 64-bin satellite sky-glow loop. 8192 and 65536 are also
@@ -9759,7 +9759,7 @@ private:
     // Replaces the per-target beam_cloud_block.comp pass (retired) — own small descriptor set/
     // pipeline, same shape (SSBO + 3 cloud textures + CloudParams UBO), but binding 0 is
     // reflectBeamsBuf itself (read+write) instead of a separate target buffer + output buffer, and
-    // it's dispatched over BEAM_MAX_ACTIVE (2048) threads instead of 201 targets. See
+    // it's dispatched over BEAM_MAX_ACTIVE threads instead of 201 targets. See
     // beam_self_march.comp's header for the full design.
     VkDescriptorSetLayout beamSelfMarchDescLayout = VK_NULL_HANDLE;
     VkDescriptorPool beamSelfMarchDescPool = VK_NULL_HANDLE;

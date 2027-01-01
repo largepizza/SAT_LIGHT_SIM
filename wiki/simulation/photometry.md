@@ -416,8 +416,8 @@ The GPU carries brightness as **effectFlare**, a linear unit anchored at 0.008 =
 K_\text{flux} = 0.008 \times 10^{0.4(6 - m_\odot)} = 9.979 \times 10^{10},
 \]
 
-where \( b \) is the global "Brightness" setting (default 0.93, so displayed magnitudes are about
-0.08 mag fainter than physical). Conversely
+where \( b \) is the global "Brightness" setting (default 1, so displayed magnitudes are the
+physical ones). Conversely
 \( m = 6 - 2.5\log_{10}(\text{effectFlare}/0.008) \). Everything downstream (sky suppression,
 extinction, the point-spread function) works in these units; see
 [Seeing a satellite from the ground](visibility.md).
@@ -480,7 +480,7 @@ at the centre) for its live Sun, earthshine and joint pose.
 
 | UI label (Photometry tab) | `settings.json` key | Default |
 |---|---|---|
-| Brightness | `photometry.brightness_scale` | 0.93 |
+| Brightness | `photometry.brightness_scale` | 1.0 |
 | Mirror boost (legacy model only) | `photometry.mirror_boost` | 1000 |
 | Satellite part occlusion | `photometry.sat_part_occlusion` | 1 (`Starmind`) |
 | Flare mitigation tilt (deg) | `photometry.flare_mitigation_tilt_deg` | 0 |

@@ -78,6 +78,7 @@ nav:
   - Using:
       - using/index.md
       - Getting started: using/getting-started.md
+      - In a browser and on a phone: using/browser.md
       - Controls: using/controls.md
       - Features tour: using/features.md
       - Photo mode: using/photo-mode.md
@@ -110,7 +111,6 @@ nav:
       - Weather and storms: simulation/weather.md
       - Tropical cyclones: simulation/tropical-cyclones.md
       - Wildfires: simulation/wildfires.md
-      - Haboobs: simulation/haboobs.md
   - Accuracy:
       - accuracy/index.md
       - Benchmark datasets: accuracy/benchmarks.md
@@ -129,7 +129,9 @@ nav:
           - Weather, rain, lightning, fog: rendering/clouds/weather.md
           - Storms in the cloud field: rendering/clouds/storms.md
       - Terrain: rendering/terrain.md
+      - Streamed ground: rendering/streamed-ground.md
       - The sea: rendering/sea.md
+      - Reflections in water: rendering/water-reflections.md
       - Cities, farms and solar parks: rendering/cities.md
       - Aurora and airglow: rendering/aurora-airglow.md
       - Noctilucent clouds: rendering/noctilucent-clouds.md
@@ -143,6 +145,7 @@ nav:
       - Deep star catalogue: rendering/deep-star-catalogue.md
       - Nebula emission layers: rendering/nebula-layers.md
       - Weak-hardware tiers: rendering/hardware-tiers.md
+      - The phone's picture: rendering/phone.md
   - Sound:
       - sound/index.md
       - Ambience: sound/ambience.md
@@ -150,6 +153,7 @@ nav:
   - Development:
       - development/index.md
       - Building and releasing: development/building.md
+      - The browser build: development/web.md
       - Code architecture: development/architecture.md
       - GPU conventions: development/gpu-conventions.md
       - UI (Clay): development/ui.md

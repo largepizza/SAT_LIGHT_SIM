@@ -1,8 +1,8 @@
 # The cloud march
 
-`shaders/cloud_v2_march.comp` ray-marches the [cloud field](field.md) on the cloud grid and lights every sample:
-the Sun or Moon through a short light march and the Sun transmittance volume beyond it, multiple scattering as the
-diffuse field of a slab, the sky's light through the cloud above, light reflected from below, city light and
+`shaders/cloud_v2_march.comp` ray-marches the [cloud field](field.md) on the cloud grid, in three compute passes, and
+lights every sample: the Sun or Moon through a short light march and the Sun transmittance volume beyond it, multiple
+scattering as the diffuse field of a slab, the sky's light through the cloud, light reflected from below, city light and
 Reflect-beam light at night, and the halos and rainbows of ice and rain. It also marches fog and dust, and
 integrates the Reflect beams' shafts through clear air. This page covers one ray. Which pixels are marched each
 frame, the cloud grid's resolution and how the results are accumulated are in
@@ -12,23 +12,30 @@ frame, the cloud grid's resolution and how the results are accumulated are in
 
 ```mermaid
 flowchart TD
-  S[ray setup: eye, direction, scene depth] --> SEG[shell segments 0..2]
-  SEG --> C{coarse step}
-  C -- clipmap: known empty --> C
-  C -- field without erosion: empty --> C
-  C -- cloud --> BK[back up, switch to a jittered fine lattice]
-  BK --> F[fine step: eroded field,<br/>surface refinement]
-  F -- cloud --> KEEP[keep the sample in the batch<br/>integrate T, depth, checkpoints]
-  KEEP --> F
-  F -- 5 empty --> C
-  KEEP -- batch of 32 full or ray done --> LT[light the batch: light march,<br/>Sun transmittance volume, diffuse field,<br/>sky, light from below, night]
-  LT --> C
-  LT --> FILL[budget left? fill with mean extinction]
-  FILL --> PROF[opacity profile]
-  PROF --> FOG[fog, dust and ice fog march]
-  FOG --> ATT[attenuate by the air in front]
-  ATT --> SH[beam shafts]
-  SH --> OUT[colour: radiance, transmittance<br/>depth: mean distance, opaque distance]
+  subgraph W[1 walk: one thread a ray]
+    S[ray setup: eye, direction, scene depth] --> SEG[shell segments 0..2]
+    SEG --> C{coarse step}
+    C -- clipmap: known empty --> C
+    C -- field without erosion: empty --> C
+    C -- cloud --> BK[back up, switch to a jittered fine lattice]
+    BK --> F[fine step: eroded field,<br/>surface refinement]
+    F -- cloud --> KEEP[keep the sample in the ray buffer<br/>integrate T, depth, checkpoints]
+    KEEP --> F
+    F -- 5 empty --> C
+  end
+  subgraph L[2 light: one thread a sample that needs one]
+    LM[light march toward the light and away from it]
+  end
+  subgraph H[3 shade: one thread a ray]
+    LT[light every sample: Sun transmittance volume,<br/>diffuse field, sky, light from below, night] --> FILL[budget left? fill with mean extinction]
+    FILL --> PROF[opacity profile]
+    PROF --> FOG[fog, dust and ice fog march]
+    FOG --> ATT[attenuate by the air in front]
+    ATT --> SH[beam shafts]
+    SH --> OUT[colour: radiance, transmittance<br/>depth: mean distance, opaque distance]
+  end
+  W -->|samples, light list| L
+  L -->|optical depths| H
 ```
 
 The march outputs radiance **already attenuated** by the air between the eye and the cloud, but adds no air
@@ -153,7 +160,7 @@ through clouds.
   (`lOdL + σ × max(lH - h, 0) / max(u·l, 0.1)`), skipping its own light march and beam occlusion march while keeping
   the sky probe.
 
-### Density first, then light, in batches
+### Three stages over one buffer
 
 A GPU runs a group of rays (32 on NVIDIA) in lockstep, so every iteration of a loop costs what its most
 expensive ray costs. A lit sample is ten or more field evaluations (the view sample, seven light steps, a far
@@ -161,19 +168,59 @@ sample, a sky probe and two steps away from the light); an empty step is one. In
 would wait out their neighbours' light marches, and the march's time would be the longest ray's step count times a
 lit sample's cost.
 
-The march therefore runs in two loops per **batch** of up to 32 samples (`kBatch`). The first walks the ray on
-the density field alone (coarse steps, the fine lattice, the surface refinement, transmittance and the depth
-statistics) and packs lit samples (non-thin samples that are not faint, plus moonlit samples where the Sun is more
-than 0.06 rad below the sample's horizon and no night volume holds the key light) from slot `0` up (`nBl`), while
-faint and thin-ice samples fill from slot `kBatch - 1` down. The second loop lights the front (`0 .. nBl - 1`) first
-and the back in ray order, keeping warps coherent when light marches run (`L += w · S`). Batches of 4 gain nothing, 16
-to 64 about the same: 32. Lighting each sample as soon as it is found ("search, then light") is slower on overcast,
-where every lit ray waits on the slowest search each time.
+The march is therefore three shaders that share a **ray buffer**. All three are compiled from
+`cloud_v2_march.comp`, which the define `CV2_STAGE` cuts to one stage, so every term is written once:
 
-!!! note "Shadowed names"
-    In the lighting loop `t`, `T`, `f`, `fp` and `detailAmt` are locals that shadow the density loop's. Anything
-    the lighting needs from the density loop must be stored in the batch arrays (`bF`, `bT`, `bTr`, `bCov`,
-    `bW`, `bH`).
+| Stage | Shader | Threads | Work |
+|---|---|---|---|
+| 1 walk | `cloud_v2_walk.comp.spv` | one a ray | the density field along the ray: empty-space skipping, the fine lattice, the surface refinement, transmittance and the depth statistics. Keeps each sample and lists those that need a light march |
+| 2 light | `cloud_v2_light.comp.spv` | one a listed sample, dispatched indirectly | the light march (`lightAmbOD()`) |
+| 3 shade | `cloud_v2_shade.comp.spv` | one a ray | the light of each sample from what the two others left, fog and dust, beam shafts, the output texels |
+
+Two things make this faster than one shader. The whole march in one shader needs 255 registers on an RTX 3070 Ti,
+which lets two groups of rays run on a GPU partition at once; each stage needs 128, which lets four run. And no thread
+waits for another ray's light march: the walk's threads are busy for 83 to 92 percent of its steps in most views, and
+every thread of the light list has a sample to light.
+
+GPU time of the cloud march and of the whole frame at 1600 × 900 on an RTX 3070 Ti, with the same image within what two
+captures of one shader differ by:
+
+| View | One shader: march / frame (ms) | Three stages: march / frame (ms) |
+|---|---|---|
+| hurricane from 164 km | 19.9 / 31.0 | 10.4 / 21.3 |
+| inside rain | 9.9 / 18.3 | 4.7 / 12.9 |
+| city at night | 9.1 / 17.1 | 5.1 / 12.9 |
+| cumulus | 5.4 / 15.0 | 3.4 / 13.0 |
+| no cloud | 1.2 / 10.7 | 1.0 / 10.5 |
+
+**The ray buffer** (`shaders/include/cv2_rays.glsl`) holds 12 words a ray, samples of 8 words in chunks of four, and 6
+words for each light march. Samples are stored as half floats and 16-bit fields, except the distance along the ray, which
+stays a full float. The walk judges a sample by its value *as stored* (`cv2SigmaKept()`), so all stages agree on which
+samples are faint or thin.
+
+- **Size.** The buffer follows what the last completed frame kept, with a quarter to spare, up to 256 MB (128 MB in
+  the browser, WebGPU's default limit for one storage binding). Chunks and light-list entries share the room by fixed
+  proportions, never by the earlier frame's: a frame of thin ice alone needs no light marches, and a split copied from it
+  would leave the deck in the next frame unlit.
+- **Rounds.** A cloud grid that needs more than the limit goes through the buffer in bands of rows, each walked, lit
+  and shaded in turn (at most 16 bands, about 0.6 ms each). Bands share nothing, so they leave no seam.
+- **A full pool.** Each ray owns its first chunk of four samples; further chunks come from the shared pool. The pool was
+  sized by an earlier frame, and a fast dive into a layer can ask for several times as much. When it is full, the ray's
+  last two samples stand for all that follow, one for thin ice and one for other cloud: each newcomer takes the place of
+  the kept one with a chance equal to its share of their weight, which is right on average and costs a little grain.
+  Losing samples instead would draw dark 32-pixel squares for a frame.
+- **Small passes beside it.** The far layer or the sea's cloud reflection and the lightning pass run beside the walk, the
+  flash volumes and the terrain's Sun map beside the light march, and the god-ray froxels and the aerial-perspective
+  volume beside the shading (`pass_overlap`, 1), which saves 0.1 to 1.3 ms a frame.
+
+`CV2_STAGE` 0 is the whole march in one shader. It serves the debug views, the field-evaluation counters and
+`march_stages` 0, and its pipelines are built when something first asks for them. There the lighting loop takes
+samples in batches of 32 (`kBatch`), marched ones first.
+
+!!! note "Adding to the march"
+    Work that every sample needs goes in the walk only if the walk decides something by it. Light goes in the shading,
+    unless it walks the field, and then in the light stage. Check the register count of all three afterwards: one stage
+    at 255 gives most of the gain back.
 
 ### Jitter
 
@@ -210,7 +257,7 @@ march binding 23):
   neighbourhood), read at the march's footprint there, plus a 16-bit stamp: its window wrap (a slot that changed hands
   as the eye moved), the epoch, and a staggered sim-time quantum of half a cell of wind slide. In its low 16 bits,
   each cell also stores a **layer mask** (`CV2_LAYER_HITS` in the bake, `gCv2LayMask` in the march) recording which of
-  `cv2Field`'s layer functions (storm towers, low, mid, high, anvils/shields; dust is never skipped) are active in the
+  `cv2Field`'s layer functions (storm towers, low, mid, high, anvils/shields) are active in the
   cell's bake points, plus bit `64` (`"some cloud"`). The march sets `gCv2LayMask` from the sample's cell before each
   view and light-march field read, skipping empty layers; unknown or outside cells, and every other shader, call all
   layers. With `clouds_v2.cdc_base_band` (default `1`), each column is read again at 30, 80, and 130 m above the low
@@ -227,8 +274,7 @@ march binding 23):
   within 15 percent.
 - **Epochs.** A new epoch (every cell unknown) starts on a teleport, a field or storm setting change,
   `cdc_base_band` change, on re-anchoring, when the low shape volume's observer rotation (`cv2ShapeFrame`) switches,
-  when the haboob dust field changes (cells baked empty under its clear air must not keep skipping cloud after the
-  march swaps to its dust-free build), on a clock step of at least 8 level-0 quanta (10 s; repeated steps such as
+  on a clock step of at least 8 level-0 quanta (10 s; repeated steps such as
   scrubbing hold the clipmap off until 64 frames after the last step), and from the motion guard below. While
   `cv2ShapeFrame` cross-fades to a new rotation over 90 frames (`shapeB`), the clipmap stays off.
 - **When.** Up to `cdc_max_rate` (4×) of time warp: faster, cells expire faster than the budget bakes them. Inside the
@@ -298,7 +344,7 @@ composed `k + 1` times (Legendre moments to the `n`-th power): the narrow diffra
 and isotropizes order by order, so thin wisps stay dark from the side and silver linings arise from physical forward
 scattering rather than a separate tuned lobe. Higher orders pass to `cv2DiffuseField()` at the sample's own droplet
 `g`, multiplied by `tCh / (tCh + 2)` (`tCh = od + odBk`, modeling side escape from small clouds) and "Droplet
-multi-scatter gain" (`droplet_ms_gain`, `2.5`).
+multi-scatter gain" (`droplet_ms_gain`, `2.4`).
 
 **Mie.** `tools/make_mie_lut.py` bakes the Lorenz-Mie phase table for water droplets
 (`assets/textures/cloud_mie.rgba16f`: 2048 angles × 12 effective radii from 4 to 30 µm, a gamma size distribution,
@@ -329,7 +375,7 @@ the Sun's.
 ### Key light
 
 The key light is the Sun, or, when the Sun is below the sample's horizon at night, the Moon through the same
-light march (`moonGain` × "Moon gain", 0.9).
+light march (`moonGain` × "Moon gain", 0.47).
 
 - **The Sun / sky table** (`cloud_v2_sunlut.comp`, `include/cv2_sunlut.glsl`): a 256 × 76 RGBA16F array of five
   layers, indexed by the cube root of the Sun's zenith cosine and by height in 800 m levels from 0 to 60 km.
@@ -368,7 +414,7 @@ extra call site inlines another copy of the whole field, roughly 60 KB of GPU co
 | nL | one far sample, jittered between 1.2 and 2.0 × the march length: the far side of a tall tower | \( \sigma \times 0.8\,L \) |
 | nL + 1 | a probe 250 m straight up (skipped stochastically past 250–500 m footprints) | `sigUp`, for the sky light |
 | nL + 2 … nL + 4 | three jittered steps (`100, 200, 300 m`, total `kBvNearM` = 600 m) along the mean Reflect-beam direction, night only | beam optical depth |
-| nL + 5, nL + 6 | two steps **away** from the light: over a quarter of "Multi-scatter reach away from light" (370 m), then the rest, jittered ±450 m vertically and ±300 m across the light | optical depth on the light's far side, for the [diffuse field](#scattering-the-key-light) |
+| nL + 5, nL + 6 | two steps **away** from the light: over a quarter of "Multi-scatter reach away from light" (280 m), then the rest, jittered ±450 m vertically and ±300 m across the light | optical depth on the light's far side, for the [diffuse field](#scattering-the-key-light) |
 
 nL is "Light steps" (7). **Why equal steps.** A sample whose `exp(−τ)` is either about 1 (a gap) or about 0
 (a cloud) is all-or-nothing, and the temporal history converges on the *mean* of `exp(−τ)`, which is far brighter
@@ -429,17 +475,29 @@ plumes and smoke in the volumetric composite ([Launch visuals](../launch-visuals
   window's centre (about 14 km to 900 km). The window is centred on the eye, or, from above mid-shell, on the point
   under the eye at mid-shell: centred on an eye in orbit, the clouds below would lie hundreds of km off the window
   across a low Sun.
-- **Knots by height.** Each ray holds the transmittance **beyond** its point at 48 heights, from sea level to
-  1 km above the shell's top, on its lightward branch: the point at height h is at
+- **Knots by height, under a high light.** Each ray holds the transmittance **beyond** its point at 48 heights, from sea
+  level to 1 km above the shell's top, on its lightward branch: the point at height h is at
   \( s = s_C + \sqrt{(R + h)^2 - c_L^2} \) along the ray (\(s_C\), \(c_L\) the ray's closest approach to the
   Earth's centre, written cancellation-free). A level therefore covers every point within its reach across the light
   at any distance along it; a point on the far side of its ray's lowest point reads the lowest knot.
+- **Knots along the ray, under a low light** ("Low Sun cloud shadows", `low_sun_shadow`, 1; `cv2StvAlong()`). Heights
+  390 m apart are 390 m / sin(elevation) apart along the ray: 22 km at 1 deg, and the clouds on that stretch would cast
+  no shadow, which lights undersides and flanks behind a storm red. So below about 22.7, 5.5 and 1.4 deg levels 0, 1 and 2
+  keep their 48 knots at equal distances along the ray instead: 1, 4 and 16 km apart. Across the ray the second axis is
+  then nearly the vertical, with cells of 125, 250 and 500 m. Past the last knot the bake goes on to the shell's top in
+  128, 64 and 32 reads, each 2 to 3 percent of the way on, so clouds beyond the window still count. Each level changes over
+  at the angle where both ways place its knots equally far apart, with half a degree of hysteresis, and refills while the
+  next level out stands in; at any other angle the change shows. After a jump level 2 is baked whole over the first two
+  frames and stands in for the finer ones.
 - **Lookup** (`cv2StvT()`). The four rays around a point, bilinear, at two knots; the finest level that reaches the
   point, blended into the next over its edge (48 to 56 cells), read from the finest level out and stopped once the
-  finer levels cover the point; lit beyond the coarsest. A cloud sample reads it where its own light march ends
-  (\(2L\) toward the light, 0 for a faint or rain-alone sample) and half a knot up, since a knot holds the sample's
-  own cloud; thin ice reads it at the middle of its layer, because at a grazing Sun one jittered height inside it
-  speckles. When a ray starts *inside* a cloud (`Tent` interior, never rain alone below a base), the share of `tauS`
+  finer levels cover the point; lit beyond the coarsest. With the light within about 3 to 5 deg of the horizon the levels
+  disagree, since a coarser one lets more light through a sheet, so each hands over to the next across most of its window (20
+  to 56 cells); blended over the last eighth, the difference is a straight dark edge across a hurricane's shield. A cloud
+  sample reads the volume where its own light march ends
+  (\(2L\) toward the light, 0 for a faint or rain-alone sample), plus half a knot (up, or toward the light when the
+  knots lie along the ray), since a knot holds the sample's own cloud; thin ice reads it at the middle of its layer,
+  because at a grazing Sun one jittered height inside it speckles. When a ray starts *inside* a cloud (`Tent` interior, never rain alone below a base), the share of `tauS`
   belonging to the sample's own cloud reaches it as diffuse transmission \( 1 / (1 + 0.11\,\tau_\text{own}) \)
   weighted by the Sun's flux on the cloud top, \( f_\mu = \min(\mu_0(2 + 3\mu_0)\cdot 0.375,\, 1) \) (1 above
   ~42 deg, 0.013 at +1 deg), keeping storm undersides dark at sunrise while avoiding black interiors at midday.
@@ -449,7 +507,11 @@ plumes and smoke in the volumetric composite ([Launch visuals](../launch-visuals
   coarse read of the thresholded field loses a cloud's optical depth. Thin ice counts as in the light march, the mid
   layer at "Mid layer shadow", and rain at **100 percent** of its extinction. Each ray is two sub-rays at jittered
   points of its cell (four on a leading edge), its 48 knots split over 8 threads joined by a prefix sum of their
-  optical depths.
+  optical depths. With knots along the ray a bake is one sub-ray, two while the level catches up. The bake holds
+  clouds only, no Earth: every reader has its own horizon.
+- **Who takes the low-light shadow.** Clouds, rain, the ground and the sea read the knots along the ray in full. The sunlit
+  air (`low_sun_haze`, 0) and the high ice (`low_sun_ice`, 0) do not: the ice keeps an estimate of its own (next
+  section), because the volume counts all light that meets a crystal as lost while ice scatters most of it forward.
 - **Night key** (`clouds_v2.night_volume`, default `1`). While the Sun is above −5.7 deg at the eye (`sinE > -0.1`),
   the volume holds the Sun; below −5.7 deg, it switches to the brighter of the Moon and the Betelgeuse supernova (when its
   horizon-gated brightness exceeds 1 percent of the full Moon, never an averaged direction). Moonlit clouds get far
@@ -466,7 +528,8 @@ are. A value records which of 8 wraps of its slot it was baked for (the eye's co
 **Running means.** A ray's stored value is the mean of its jittered bakes (1, 1/2, 1/3, then a floor), stored as
 10 bits with stochastic rounding. The floor follows how far sim time moves the clouds in one level-0 round: 1/32
 with time still or at 1×, up to 1/4 under warp. At a fixed 1/4 the stored shadow keeps a bake's noise for ever: the
-ground under an overcast wanders by a few levels and cumulus shadows shimmer with time paused.
+ground under an overcast wanders by a few levels and cumulus shadows shimmer with time paused. When the clouds change
+while the clock stands, the means start over, so a paused view looks the same whatever the way to it.
 
 **Schedule and time-lapse.** The lightning pass is 113 workgroups: the flash list and the probes at the eye, the
 rain map, the volume, and the cloud over the ground (below). The volume's level 0 bakes 512 rays a frame (every ray
@@ -481,12 +544,21 @@ photo, a render-scale step) or changing the march rate does not reset it, becaus
 
 Against a brute-force reference (the march compiled with `-DCV2_SUN_REF`, the field marched to the shell's top in
 100 m + 1 % steps), a cumulus field under a storm is within about 2.4 display levels on average. An eye-centred
-lattice of 128 rays cannot resolve a far shadow's edge sharply: shadows 100 km or more away are soft.
+lattice of 128 rays cannot resolve a far shadow's edge sharply: shadows 100 km or more away are soft. At sunset, against the
+same reference, the knots along the ray remove 68 to 97 percent of the false red that height knots leave in cloud behind a
+storm, and keep at least 93 percent of the golden light on sunlit cumulus. They cost about 0.4 ms at 2560 × 1369. What
+stays too bright is the sea under a deck with the Sun just below the horizon, and flanks that face the Sun keep up to a
+third of the false red.
 
-!!! note "Low-Sun tower leakage"
-    With the Sun within about 2 deg of the horizon, height-spaced knots span ~340 m / sin(elevation) (~19 km at 1 deg),
-    letting an orange glow leak through the base of a storm tower seen against the Sun and onto deck tops in its
-    shadow.
+### The high ice's own shadow
+
+Cirrus is too thin to shade itself when the Sun is high. Below a Sun of about 17 deg (sine 0.3) the light crosses the layer
+at a slant on a round Earth: tens of kilometres of ice at the horizon, and below the horizon the path sinks out of the layer
+and crosses it a second time. `cv2HighSelfSun()` ("Cirrus self-shadow", `clouds.cirrus_self_shadow`, 1) dims the key light on
+thin ice by that path times the layer's **mean** extinction at the near and the far crossing, read from the layer's regime.
+The sample's own density along the path would draw speckle. The depth counts at 0.4, since ice scatters mostly forward.
+Without the term a streak's far end is as orange as the end nearest the Sun. The march, the far layer and the water's
+reflection share it.
 
 ### The cloud over the ground
 
@@ -526,7 +598,7 @@ models ("Multi-scatter model").
 a cloud and leaks out of every face, so thick cores are bright and wisps and the parts near a surface are dark.
 `cv2DiffuseField()` takes it as the diffuse field of a conservative **delta-Eddington slab** along the light: its
 optical depth toward the light \( \tau_T \) is the light march's, and its depth away from the light \( \tau_B \) comes
-from the two jittered field reads away from the light (combined through the gamma model over `ms_back_m`, 370 m,
+from the two jittered field reads away from the light (combined through the gamma model over `ms_back_m`, 280 m,
 and floored by the column's own path to the base under a high Sun, `smoothstep(0.3, 0.7, u·l)`), blended smoothly
 over pixel footprints from 150 to 225 m into the capped column path to the base (also used beyond 225 m, when `T <= 0.1`,
 and for orographic lenses `f.deck < -0.5`). Delta scaling moves the droplets' forward peak (\( f = g^2 \), where \(g\)
@@ -555,7 +627,7 @@ optical depth **into the cloud the ray is in now** (reset at every empty step, s
 as interior), averaged over the sample's step (a cloud's first sample is often several optical depths thick). They
 were fitted to path-traced references (`tools/cloud_ms_reference.py`, `tools/cloud_micro_reference.py`).
 \( k_\text{ms} \) is "Multi-scatter diffuse strength" (`ms_diffuse_gain`, `1.4`) when `droplet_phase` is 0, or
-`droplet_ms_gain` (`2.5`) × `tCh / (tCh + 2)` when `droplet_phase` is 1. Thin ice keeps the octave model; a faint
+`droplet_ms_gain` (`2.4`) × `tCh / (tCh + 2)` when `droplet_phase` is 1. Thin ice keeps the octave model; a faint
 sample takes none.
 
 **The forward peak along the Sun's line.** Within 5 deg of the Sun (`kCv2FwdCos` = 0.9962; the Sun as key light,
@@ -567,7 +639,11 @@ sunward skin of a lump, arrives at the full peak a few visits in a hundred, and 
 bright samples into a stipple that does not converge. So the march averages the peak over positions it already
 has. A light read at distance \(s\) along the Sun's line lies \(s \sin\theta\) off the view ray; a read within
 `kCv2FwdPix` (4) pixels of the ray is treated as another position of the same view step, carrying its own
-extinction (the step's opacity there) and the reads beyond it (its shadow), at no extra field read. The sample's
+extinction (the step's opacity there) and the reads beyond it (its shadow), at no extra field read. A read past the
+step's own length does not count: in cloud a few to tens of km away the steps are short, and reads beyond them lie in
+the cloud behind, whose lit side the sample hides. The mean is used alone within 3.5 deg of the Sun (`kCv2FwdCosIn`)
+and fades into the sample's own light by 5 deg, so the cone has no edge; with a hard end and no length limit it is a
+bright disc of 5 deg over the clouds around a low Sun. The sample's
 \(e^{-\tau}\) and the Poisson weights of its low orders (`cv2MicroOrdersQ()`) become the mean over the sample and
 those positions. Each position counts for at most `CV2_FWD_LONE` (20) × (1 + `CV2_FWD_RISE` (8) × the share of
 the positions that are lit), in units of the phase: one lit position among dark ones is held to the phase's value
@@ -612,15 +688,20 @@ turn every large cloud's lower part a flat dark grey.
   scattering is Hillaire's function \( \Psi = L_2/(1 - f_\text{ms}) \) (EGSR 2020), baked in the table's layer 4 over
   64 directions; the sky pass uses the same function ([Atmosphere and sky](../atmosphere-and-sky.md)). Twilight and
   dusk need no terms of their own: the whole dome's light is in the table.
+- **The sky behind the cloud.** What is described so far has no view direction; the sky's light that comes *through* a
+  cloud toward the eye has one, and replaces part of it ([next section](#the-skys-light-through-a-cloud)).
 - **The deck above** (with "Ground light under cloud"). The probe and the column estimate see only the sample's own
   cloud, not a deck kilometres above it. The cloud-over-the-ground map's transmission above the sample's own top
-  (`cv2VtUpH(..., max(f.topH, p.h))`) is turned into an optical depth:
+  (`cv2VtUpH(..., max(f.topH, p.h))`; above its own height for rain, whose column's top steps where a recorded storm's
+  columns end) is turned into an optical depth:
   \( \tau_D = \max\big((1/T_\text{map} - 1)/0.11,\, 0\big) \). Both hemispheres then take the deck's diffuse
   transmission, and the sunlight it scatters down,
   \( 2\mu\,\big(\min((1/2 + 3\mu/4)\,T_D, 1) - e^{-\tau_D/\mu}\big)_+ \times \) the Sun's colour (gated by
   `eclipseSunVis()` during a solar eclipse), lights the sample from above (and × the ground albedo from below).
-  Cumulus under an overcast is neutral grey rather than lit by a clear blue sky. This costs about 0.3–0.4 ms of cloud
-  march.
+  Cumulus under an overcast is neutral grey rather than lit by a clear blue sky. Under a deep cloud (optical depth from 10 to
+  40) the light has a floor: `CV2_DECK_SIDE` (0.85) of the open sky's, taken 85 percent of the way to grey. It is the light of
+  the storm's own base, which looks out to the side; without it the low deck under a storm lies navy blue beneath a pale base.
+  Rain and the storm's own cloud do not take the floor. The term costs about 0.3–0.4 ms of cloud march.
 - **The zenith model** (0): \( L_\text{zenith} \) (layer 1, a 12-step single-scattering integral up the vertical)
   × "Sky ambient" (1.5) × (1 + "Twilight sky light" (0) × a twilight window), faded over the Sun's first ~5 deg
   below the sample's horizon so a cloud is never brighter than the sky drawn around it; from below 30 percent of its
@@ -635,6 +716,72 @@ turn every large cloud's lower part a flat dark grey.
   multiple-scattered sunlight too, or the creases would keep the Sun's colour and the lobes the sky's.
 
 Ice samples skip the transmission terms.
+
+### The sky's light through a cloud
+
+Cloud scatters light mostly forward, so a thin edge shows the sky *behind* it, a little blurred. An ambient that is one
+colour times one brightness, whatever way the eye looks, draws that edge as a pale grey outline instead. For a view ray
+of optical depth \(\tau\), three shares of the sky's light reach the eye ("Sky light through thin cloud",
+`sky_light_through`, 1; `cv2SkyThru()`):
+
+- \( e^{-\tau} \) passes straight through, which is the composite's own transmittance;
+- \( g(\tau) - e^{-\tau} \) arrives scattered forward: the sky about the view ray, blurred by a Henyey-Greenstein lobe of
+  0.85 at a thin edge to 0.4 in a thick one (`cv2SkyBehind()`);
+- \( 1 - g(\tau) \) is the hemispheres' ambient of the last section,
+
+\[
+g(\tau) = e^{-\tau} + \frac{e^{-0.04\,\tau} - e^{-\tau}}{0.96}\; e^{-(\tau/18)^2}
+\]
+
+fitted to path-traced clouds (`tools/cloud_sky_reference.py`: relative rms error 0.28, against 0.60 for the ambient alone).
+The blurred sky is 24 more layers of the Sun / sky table, by direction and azimuth from the Sun. They hold a clear sky, so
+the mean light of the high ice at that place is mixed in by its cover; without it, edges at sunset stand in a sky too blue.
+By night the light behind is the moonlit sky and the city's dome.
+
+**How deep the cloud is.** \(g\) needs the ray's whole depth, and the walk stops at 1 percent transmittance (\(\tau\) 4.6).
+"Sky light by cloud depth" (`sky_light_depth`, 1) reads the rest ahead: five steps, each twice the last, 7.75 km in all,
+each one cell of the [density clipmap](#the-density-clipmap)'s mean extinction. The cell is picked by chance from the 27 around
+the point with its quadratic B-spline weight, so the history averages to a smooth interpolation at one read a step. Past
+the clipmap's reach the coarse field is read. Four more stretches, out to 72 km, read the coarse
+cloud-over-the-ground map, so a cloud standing before a storm is as dark in its body as along its edge. A depth guessed from
+one look ahead comes to a third to a half of the true one and leaves a pale rim inside every outline.
+
+Limits that keep the term to where it holds: it fades out where a pixel spans 120 to 350 m on the cloud, so views from orbit
+have none of it; under a deck, and along a thick deck near the level, the ambient stands, since the table is a clear sky;
+a hemisphere's share is capped near the light that actually arrives.
+
+**Rain takes no part.** Rain is extinction too, and counted as thin cloud it would pass on what stands behind it scattered
+as well as straight, so that distant clouds shine through a shower. The walk sums the ray's rain depth separately, and \(g\)
+is taken over the cloud's depth alone, behind \( e^{-\tau_\text{rain}} \).
+
+A faint pale outline remains where a neutral cloud stands before blue sky: the low clouds beside the edge are not part of
+the light behind it.
+
+!!! warning "Invariant"
+    The term divides by the ray's opacity, which is exactly 0 on a ray that met only a trace of cloud. Rays under 1e-4 of
+    opacity skip it. The resolve reads a NaN as clear sky and drops the fog and haze composited on the same ray with it, so
+    any new division by the opacity needs the same limit.
+
+### The side a tower shows the eye
+
+The ambient reaches a sample down through the cloud over it, up to 10 km of it in a storm, and the bounce from below dies
+with height. A tower's wall, though, sees half the sky sideways, and the ground. In path-traced towers
+(`tools/cloud_tower_reference.py`) a shaded flank has about 40 percent of its lit side's light, nearly all of it sky and
+ground. So the sky, the lower hemisphere and the sunlit ground also enter through the face the eye looks at
+(`cv2FaceOpen()`): `CV2_FACE_SKY` (0.75) × the diffuse transmission \(1/(1 + 0.11\,\tau)\) of the depth from the eye ×
+the half sphere above or below the horizon. Where an anvil stands out over the face it takes its share of the sky
+away, not of the ground. The term applies to a storm object's cloud and to any cloud deeper than 3.5 to 7 km. At the
+traced strength (2.2) the shaded flank would be as bright as the sunlit folds and read as one flat sheet.
+
+"Folds in a storm's shaded side" (`storm_flank_folds`, 0) doubles the light and reduces it between the lobes by the cloud
+0.5 km out, read from the clipmap. Its code is compiled out at 0 (specialization constant 4), because that read takes the
+shading stage from 128 to about 240 registers.
+
+**The Sun through a storm.** A storm also takes the sunlight that has diffused around through its body
+(`cv2StormDiffuse()`): \( 6\,S^{1.5} / (1 + 2.4\,S^{1.5}) \) of the key light with \( S = 1/(1 + 0.11\,\tau) \), fitted to
+traced cylinders, so tops and edges glow while the deep side keeps the sky's colour. Under a hurricane's shield this light
+fades out for a Sun below 20 deg and is gone by 6 deg: the shield itself then stands in the way for hundreds of
+kilometres, farther than the term can see.
 
 ### Light from below
 
@@ -719,6 +866,10 @@ When the sample is on the night side (`dayness < 0.9`):
     and the column floor `odColFloor`, then applies the **droplet phase** (`droplet_phase` 1, Mie peak capped at
     `kCv2MoonMieCap`), ice/snow/rain optics via `cv2IceOptics2()` (sharing texture fetches for thin ice and snow),
     and subtle beam-lit Rayleigh sky fill plus ground bounce, scaled by "Beam light on cloud" (`32`).
+- **Flashes on clouds in front of a storm.** The composite keeps one distance a pixel, and on a front cloud's soft edge that
+  mean lies in the clear air before the storm, outside every shadow. `lightning.frag` (`boltPlaces()`) therefore lights the
+  flash at both clouds' distances, the nearest and the farthest about 7 texels around the pixel, and mixes them by
+  the share that gives the pixel's mean. Lit at the mean distance, every front cloud would wear a bright outline.
 - **Lightning flashes** (`clouds_v2.lightning_light`, default `1`) and burning rocket engines light clouds in a
   separate full-resolution pass (`lightning.frag`) after the sky TAA rather than inside the march, keeping the march
   at 128 registers and preventing temporal smearing of 35 ms strokes ([Weather](weather.md#lightning)).
@@ -731,13 +882,15 @@ When the sample is on the night side (`dayness < 0.9`):
 Burning rocket engines and launch-pad floodlights also light cloud, fog and haze at night in that separate
 full-screen pass, described in [Launch visuals](../launch-visuals.md).
 
-**Dust.** A haboob's dust share (`f.soft` < 0) multiplies the sample's sunlit light by `kCv2DustTint`
-(0.95, 0.70, 0.45) and its sky light by the tint's square ([Storms: haboob dust walls](storms.md#haboob-dust-walls)).
 
 ## Atmospheric optics
 
 Ice halos, arcs, and rainbows are added to the single-scattering phase for the Sun, the Moon, and Reflect beams
 (so moon halos and moonbows appear too).
+
+Every Reflect mirror that lights a patch of thin ice makes its own halo and sundogs there, centred on the mirror as the
+eye sees it (`beamIceOptics()`), weighted by its light. Halos in snow, rainbows and the corona of water clouds use the
+site's mean beam direction.
 
 - **Traced crystal table** ("Ice optics: traced crystal table", `ice_optics_table`, default `1`): `cv2IceOptics()`
   reads `assets/textures/ice_optics.rgba8`, a `244 × 277 × 43 RGBA8` table (`11.6 MB`) ray-traced by
@@ -845,23 +998,23 @@ beam)", 0.25).
 ## Design constraints
 
 !!! warning "Invariant: the register cliff"
-    On NVIDIA this shader compiles either to 128 registers (with a small spill) or to 220–255 (none), and the
-    high-register regime is 20 to 60 percent **slower**. Two never-taken branches (`CV2_REG_GUARD`) steer the
-    compiler into the 128-register regime, and trivial edits can flip it: a second blue-noise read live across the
+    On NVIDIA each stage of this shader compiles either to 128 registers or to 200–255, and the high-register regime is
+    20 to 60 percent **slower**. All three stages run at 128, and trivial edits can flip one (the one-shader march sits at
+    255 whatever is done): a second blue-noise read live across the
     loop, the adaptive-tile vote inside the march, a one-line debug-view exemption, any new `CV2Field` member, a
     second weather read for the far fraction, a per-step light footprint, hoisting a light step's length into a
-    variable, clearing `gCv2CycD` across `lightAmbOD()`, gating deep light on the night volume, or turning the dead
-    `godT` test into the constant 1. Check the register count (harness `shaders reload`, see
+    variable, clearing `gCv2CycD` across `lightAmbOD()`, gating deep light on the night volume, a clipmap read in the
+    shading, sums kept over the samples to mix afterwards, or the Sun's height taken at the sample instead of the eye.
+    Check the register count (harness `shaders reload`, see
     [Automation harness](../../development/harness.md)) before timing a variant, and A/B variants in one running
     app; run-to-run noise is 5 to 10 percent. Edits inside `cv2ColumnSigma()` flip it most readily; edits in the
     march file mostly do not.
 
 !!! warning "Invariant: code size"
     `cv2Field()` is inlined at every call site. There are exactly two active call sites: the view sample (coarse and
-    fine share it) and `lightAmbOD()` (plus the never-run `CV2_REG_GUARD` branch). The small fixed loops carry
-    `[[dont_unroll]]`. Code merely present costs: the haboob terms, never run, cost every view 0.5 to 1.2 ms, so the
-    march is built twice through specialization constant 3 (`kCv2DustOn`) and the host binds the build without them
-    while no dust wall is near. A smaller workgroup that forces fewer registers spills and is slower; marking the
+    fine share it) and `lightAmbOD()`. The small fixed loops carry
+    `[[dont_unroll]]`. Code merely present costs, even never run, so what a frame does not need is compiled out through
+    specialization constants: constant 4 holds the storm type, the flank folds and the thin storm ice. A smaller workgroup that forces fewer registers spills and is slower; marking the
     field functions `DontInline` in the SPIR-V is honoured by the driver and is three to four times slower. A cost
     probe that duplicates a function call is superlinear for the same reason: measure a loop by running it twice
     inside its function.
@@ -870,9 +1023,8 @@ beam)", 0.25).
   have. The adaptive rate, the smooth tiles and the tile light cull assume 16 × 16.
 - The rate, eye height and per-sample lighting are per ray, so the march has no cross-pixel state except the
   tile's light list.
-- **Measured** (RTX 3070 Ti, 1920 × 1009, High settings with full-resolution clouds, the cloud march alone): about
-  11 ms from 1.7 km under storms and 13 ms from 6.6 km; about 25 ms from 12.4 km inside the cirrus band under an
-  anvil, where the near ice haze is most of the work; about 15 ms over a tropical storm cluster at 1600 × 900. The
+- **Measured** (RTX 3070 Ti): the march's times are in the table under
+  [Three stages over one buffer](#three-stages-over-one-buffer). The
   diffuse field adds 0.1 to 0.8 ms over the octave model, the deck lookups about 0.3–0.4 ms, and the beam light
   volume costs 1.3–4.1 ms across busy night sites.
 
@@ -902,12 +1054,12 @@ Clouds tab, "Lighting" (keys under `clouds_v2`):
 | Cloud sunlight Rayleigh | `cloud_sun_rayleigh` | 0.65 |
 | Twilight sky light | `twilight_sky` | 0 (zenith model only) |
 | Sun gain | `sun_gain` | 1.0 |
-| Moon gain | `moon_gain` | 0.9 |
+| Moon gain | `moon_gain` | 0.47 |
 | Sky ambient | `ambient_gain` | 1.5 (zenith model only) |
 | Ground bounce | `bounce_gain` | 1.8 |
 | Powder | `powder` | 0.23 (octave model only) |
 | Multi-scatter reach | `ms_extinction` | 0.13 |
-| Multi-scatter strength | `ms_strength` | 0.34 |
+| Multi-scatter strength | `ms_strength` | 0.38 |
 | Optics (halos, rainbows) | `optics_gain` | 1.1 |
 | Ice optics: traced crystal table (0 = analytic lobes) | `ice_optics_table` | 1 |
 | Ice optics: column share (tangent arcs) | `ice_optics_columns` | 0.33 |
@@ -921,22 +1073,27 @@ Clouds tab, "Lighting" (keys under `clouds_v2`):
 | Multi-scatter model (0 octaves / 1 delta-Eddington) | `ms_model` | 1 |
 | Multi-scatter droplet g | `ms_diffusion_g` | 0.52 (`droplet_phase` 0 only) |
 | Multi-scatter diffuse strength | `ms_diffuse_gain` | 1.4 (`droplet_phase` 0 only) |
-| Multi-scatter reach away from light (m) | `ms_back_m` | 370 |
+| Multi-scatter reach away from light (m) | `ms_back_m` | 280 |
 | Droplet phase (0/1) | `droplet_phase` | 1 |
 | Droplet size | `droplet_size` | 0.97 |
-| Droplet multi-scatter gain | `droplet_ms_gain` | 2.5 |
+| Droplet multi-scatter gain | `droplet_ms_gain` | 2.4 |
 | Sky light model (0 zenith / 1 hemispheres + multi-scatter) | `sky_light_model` | 1 |
 | Sky light on clouds (x physical) | `sky_light_gain` | 2.3 |
 | Ground albedo (sky light) | `sky_ground_albedo` | 0.19 |
 | Ground light under cloud (0/1) | `ground_overcast` | 1 |
 | Sky light keeps its colour | `sky_light_hue` | 0.7 |
+| Sky light through thin cloud | `sky_light_through` | 1 (0–1) |
+| Sky light by cloud depth | `sky_light_depth` | 1 (0–1) |
+| Low Sun cloud shadows | `low_sun_shadow` | 1 |
+| Folds in a storm's shaded side (0/1) | `storm_flank_folds` | 0 |
 | Multi-scatter side escape | `ms_side_escape` | 0.33 (0–0.4) |
 | Lobe occlusion (sky light) | `lobe_occlusion` | 0 |
 | Silver lining | `silver_lining` | 0.2 (`droplet_phase` 0 only; 0–4) |
 
 "Sky model (0 single / 1 multi-scatter + ozone)" (`sky_multiple_scattering`) in the same section is the sky pass's
 ([Atmosphere and sky](../atmosphere-and-sky.md)); "Ground light under cloud" needs it. The scene-wide tonemap
-controls are in the Photometry tab's EXPOSURE AND MOON section, also described there. "City light on clouds"
+controls are in the Photometry tab's EXPOSURE AND MOON section, also described there. "Cirrus self-shadow"
+(`clouds.cirrus_self_shadow`, 1) is with the scattering sliders of the Sky tab. "City light on clouds"
 (`clouds.ambient_gain`, 1, Night lights tab) scales the city light from below and the dome's light from above
 ([Cities](../cities.md#settings)).
 
@@ -973,7 +1130,8 @@ Weather tab, "Rebuild experiments" (the march's rows):
 Without UI (keys under `clouds_v2`): `cdc_budget` (65536), `cdc_max_level` (6), `cdc_max_rate` (4),
 `cdc_motion_guard` (1), `cdc_motion_low_frac` (0.25), `cdc_motion_low_epoch` (4), `cdc_motion_low_max_m` (30000),
 `cdc_base_band` (1), `cdc_far_expiry` (1), `cdc_light_levels` (3), `cdc_near_m` (0), `cdc_fp` (−1: the march's own
-footprint), `deep_light_t` (0.1), `opacity_stop_t` (0), `sun_volume` (1; 0 lights clouds by the light march alone, a
+footprint), `march_stages` (1; 0 = the one-shader march), `pass_overlap` (1), `march_mb` (0 = the built-in limit of the
+ray buffer, in MB), `low_sun_ice` (0), `low_sun_haze` (0), `deep_light_t` (0.1), `opacity_stop_t` (0), `sun_volume` (1; 0 lights clouds by the light march alone, a
 diagnostic), `sun_volume_max_step_s` (1; Ultra 1e6), `sun_volume_timelapse` (1), `night_volume` (1), `beam_volume`
 (1), `lightning_light` (1).
 
@@ -986,17 +1144,20 @@ Knockout bit 32768 skips the volumetric cloud march and everything of clouds v2 
 
 ## Where in the code
 
-- `shaders/cloud_v2_march.comp`: `main()` (setup, the density and lighting loops, the opacity profile, the fog
-  march, outputs), `lightAmbOD()`, `cv2DiffuseField()`, `cv2MicroReff()`, `cv2MicroIce()`, `cv2MicroShape()`,
+- `shaders/cloud_v2_march.comp`: `main()` of each stage (`CV2_STAGE`: setup and walk, light march, shading with the
+  opacity profile, the fog march and the outputs), `lightAmbOD()`, `cv2SkyThru()`, `cv2SkyBehind()`, `cv2CdcMeanPick()`,
+  `cv2FaceOpen()`, `cv2StormDiffuse()`, `cv2FwdOrders()`, `cv2DiffuseField()`, `cv2MicroReff()`, `cv2MicroIce()`, `cv2MicroShape()`,
   `cv2MicroOrders()`, `cv2MicroOrdersQ()` and the `CV2_FWD_*` constants (the forward peak along the Sun's line),
   `cityBrightness()`, `kCityDomeUp`, `msOctaves()`, `beamGather()`, `beamFinish()`, `bvShaftAt()`, `beamShafts()`, `cv2AirOD()`,
   `cv2TAt()`, `cv2StrideU()`.
+- `shaders/include/cv2_rays.glsl`: the ray buffer the three stages share; `recordCv2StagedMarch()` and
+  `cv2EnsureRayBuffer()` in `src/simulations/SatelliteSimCloudsV2.cpp` record the stages and size it.
 - `shaders/cloud_v2_sunlut.comp`, `shaders/include/cv2_sunlut.glsl`: the Sun / sky table (`sunTransmit()`,
   `sunColorAt()`, `skyZenithAt()`, the hemispheres and \( \Psi \); copies of the first three in `cloud_v2_far.comp`
   and `cloud_v2_lightning.comp`).
 - `shaders/cloud_v2_lightning.comp`: the transmittance volume and cloud-over-the-ground bakes;
   `shaders/include/cloud_lightning.glsl`: the flash buffer's layout, `cv2SunGridAxes()`, `cv2StvT()`,
-  `cv2StvTFine()`, `cv2VtAt4()`, `cv2VtUpCell()`, `cv2VtUpH()`, `cv2CityUnderT()`, the stamps.
+  `cv2StvAlong()`, `cv2StvLevelT()`, `cv2StvTFine()`, `cv2VtAt4()`, `cv2VtUpCell()`, `cv2VtUpH()`, `cv2CityUnderT()`, the stamps.
 - `shaders/cloud_v2_beamvol.comp`, `shaders/include/beam_vol.glsl`, `shaders/include/beam_vol_warp.glsl`: the Reflect
   beam light volume (`kMode` 0–2, `bvInBox()`, `bvSiteAt()`, `bvDisk()`, `bvSiteScale()`) and shaft volume
   (`kMode` 3, `bvShaftU()`).

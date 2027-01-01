@@ -222,7 +222,7 @@ an aliased centre) and a blue anamorphic streak the sun doesn't have; both are g
   0.8 x its glare radius, smoothstep-windowed on each tile's centroid) and keep w^2 of its spikes (`glareClusterKeep().x`,
   include/glare.glsl), with shorter rays and a slightly stronger halo as w falls: a lone source is unchanged (exact:
   measured <= 2 levels), the brightest of a group keeps most of its star, N equal neighbours each 1/N^2 (a soft glow).
-  Core untouched (the halo: "The crowd" below). "Glare cluster merge" (Photometry, `photometry.glare_cluster_merge`, 1; 0 = as before;
+  Core untouched (the halo: "The crowd" below). "Glare cluster merge" (Photometry, `photometry.glare_cluster_merge`, 0.72; 0 = as before;
   slot 38, the photometry arrays are [39]). Bindings: descLayout's 5-7 (cloud targets, depth) are also VERTEX | COMPUTE;
   glareMeshDescLayout = 0 the glint list, 1 the grid (VERTEX | COMPUTE); glarePipeLayout / glareClusterPipeLayout =
   {descLayout, glareMeshDescLayout}. The viewer's glare (`glare_mesh.vert`, SatMeshRenderer) has no grid (gridW 0); the

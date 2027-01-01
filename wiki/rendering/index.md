@@ -333,9 +333,11 @@ inlining. The variants are described on [Atmosphere and sky](atmosphere-and-sky.
 | [Atmosphere and sky](atmosphere-and-sky.md) | `sat_sky.frag` as compositor: scattering, the cloud composite, Sun, stars, Milky Way, exposure, tonemap, sky TAA |
 | [The Sun as an object](refraction.md) | refraction, mirages and turbulence near the horizon, the Sun's disc and glare |
 | [Clouds](clouds/field.md) | the density field, the march, the temporal resolve and far layer, weather |
-| [Storms in the cloud field](clouds/storms.md) | towers, anvil shields, cyclones, tornadoes and dust walls drawn from the storm objects |
+| [Storms in the cloud field](clouds/storms.md) | the storm types (recorded, towers, mixed, simple), anvil shields, cyclones and tornadoes |
 | [Terrain](terrain.md) | the height function, the terrain march and its seed pyramid, land shading |
+| [Streamed ground](streamed-ground.md) | real elevation, satellite pictures and streets fetched near the eye, and what is corrected in them |
 | [The sea](sea.md) | waves, sea state, shore, reflections |
+| [Reflections in water](water-reflections.md) | the night sky, land, lights and satellites mirrored in calm and rough water |
 | [Cities, farms and solar parks](cities.md) | procedural ground detail and night lights |
 | [Aurora and airglow](aurora-airglow.md) | emissive upper-atmosphere layers |
 | [Moon and eclipses](moon-and-eclipses.md) | the Moon's disc and both kinds of eclipse |
@@ -348,7 +350,8 @@ inlining. The variants are described on [Atmosphere and sky](atmosphere-and-sky.
 | [Telescope PSF](telescope-psf.md) | the image a point of light makes after the instrument's pupil, the atmosphere and the pixels, and how the sensor draws it |
 | [Deep star catalogue](deep-star-catalogue.md) | the Gaia star tiles, the statistical faint-star fill, and the deep-sky objects drawn as physical emission |
 | [Nebula emission layers](nebula-layers.md) | calibrated emission-line images of the bright nebulae and how an exposure puts them on the sensor |
-| [Weak-hardware tiers](hardware-tiers.md) | Potato and Lite, the Vulkan limits the app needs |
+| [Weak-hardware tiers](hardware-tiers.md) | Potato, Planetarium and Lite, the Vulkan limits the app needs |
+| [The phone's picture](phone.md) | the small sky, cloud, storm, plume and beam passes of the phone version and the Lite preset, and how its work is cut into short pieces |
 
 ## Where in the code
 

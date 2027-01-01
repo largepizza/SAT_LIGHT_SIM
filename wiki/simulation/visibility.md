@@ -175,7 +175,7 @@ urban skyglow:
    \qquad \text{dayTerm} = \frac{1}{1 + D\,s_d\,a},
    \]
 
-   where \( s_d \) is "Day suppress" (default 570), \( s_m \) is "Moon suppress" (default 6.6),
+   where \( s_d \) is "Day suppress" (default 570), \( s_m \) is "Moon suppress" (default 16),
    \( M = t_m^2\,\ell \) with \( t_m = \operatorname{clamp}(\sin e_\text{moon} / 0.5, 0, 1) \), and \( a \)
    is the atmospheric fraction (1 up to 40 km, falling linearly to 0 at 100 km).
 2. **Shared naked-eye sky gate (`skyGateGrid`):** `updateStars()` in `SatelliteSim.cpp` builds a per-direction
@@ -430,14 +430,14 @@ read-only GPU compute variant of `sat_orbit.comp` compiled with `-DSAT_STATS` (`
 | UI label (Photometry tab) | `settings.json` key | Default |
 |---|---|---|
 | Day suppress | `photometry.day_suppression` | 570 |
-| Moon suppress | `photometry.moon_suppression` | 6.6 |
+| Moon suppress | `photometry.moon_suppression` | 16 |
 | Skyglow (Light Pollution), x calibrated | `photometry.skyglow_gain` | 1.0 |
 | Extinction | `photometry.extinction_coeff` | 0.18 |
 | Vis threshold | `photometry.vis_thresh` | 0.0001 |
 | Point peak mag | `photometry.point_ref_mag` | 1.5 |
 | Point contrast | `photometry.point_gamma` | 0.8 |
 | Point limit mag | `photometry.point_limit_mag` | 8.0 |
-| Point size (px) | `photometry.point_sigma_px` | 0.45 |
+| Point size (px) | `photometry.point_sigma_px` | 0.4 |
 | Point max size (px) | `photometry.point_sigma_max_px` | 6.0 |
 | Zoom aperture max (mm) | `photometry.zoom_aperture_max_mm` | 200 |
 | Faint stars only under dark skies (Sky tab, Stars) | `stars.sky_limit` | on |

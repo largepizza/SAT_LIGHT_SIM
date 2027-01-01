@@ -53,7 +53,7 @@ Per-sample brightness also follows hours \( t \) since local sunset (each curve 
   (\( |\text{geomagnetic lat}| \approx 15^\circ \)) until 3-7 h after sunset.
 
 Above 40-100 km of eye altitude, the bands multiply by the Sun's glare gate (`skyGlareVisibility`, matching the Milky
-Way), so the limb line disappears when the Sun is on screen (not in `SKY_LITE` / Planetarium).
+Way), so the limb line disappears when the Sun is on screen (not in `SKY_LITE`).
 
 **Polar boost** (red only): \( 1 + \text{"Airglow polar boost"} \times \text{ss}(45^\circ, 12^\circ, \theta) \)
 times a coverage mask, where \( \theta \) is the geomagnetic colatitude: the red line brightens toward the
@@ -79,8 +79,8 @@ auroral zones.
     air, a black gap under a hard edge. Seen from above the air the band therefore runs on down to the Earth's limb.
     Both pieces are cut at the scene depth.
 
-**Variants.** Planetarium and Potato knock out the red march (bit 16); environment probes keep green and sodium
-but have no red airglow. `SKY_LITE` (Planetarium) draws both the **green and sodium** bands in closed form once per
+**Variants.** Potato knocks out the red march (bit 16); environment probes keep green and sodium
+but have no red airglow. `SKY_LITE` draws both the **green and sodium** bands in closed form once per
 pixel at the full sky's mean level (no patches or coverage noise):
 
 - A ray that grazes a shell at tangent height \( h_T \) holds \( 1.813\sqrt{2 r_0 w}\,
@@ -542,38 +542,37 @@ the three `photometry.` keys.
 
 | UI label | Key | Default |
 |---|---|---|
-| Airglow gain | `airglow_gain` | 0.77 |
+| Airglow gain | `airglow_gain` | 0.25 |
 | Airglow green | `airglow_green_gain` | 0.053 |
 | Airglow red | `airglow_red_gain` | 0.005 |
 | Airglow sodium | `airglow_sodium_gain` | 0.095 |
 | Airglow coverage | `airglow_coverage_gain` | 0.47 |
 | Airglow polar boost (red) | `airglow_polar_gain` | 2.4 |
 | Skyglow (Light Pollution), x calibrated (Photometry) | `photometry.skyglow_gain` | 1 |
-| Milky Way gain (ground) (Photometry): also the natural sky veil's level | `photometry.milky_way_gain_ground` | 0.47 |
+| Milky Way gain (ground) (Photometry): also the natural sky veil's level | `photometry.milky_way_gain_ground` | 0.18 |
 | (no UI) photo mode's colours for the eye's night sky | `photometry.eye_photo_colours` | 0 (range 0-1) |
 | Space weather (0 manual / 1 auto) | `aurora_activity_auto` | 1 |
 | Aurora Kp (manual) | `aurora_kp_manual` | 3 (range 0-11) |
 | Storm frequency (x) | `aurora_storm_rate` | 1 (range 0-5) |
 | Aurora gain | `aurora_gain` | 0.1 |
 | — | `aurora_light` | 1 (range 0-10) |
-| Coverage freq | `aurora_coverage_freq` | 0.58 |
+| Coverage freq | `aurora_coverage_freq` | 0.42 |
 | Coverage az freq | `aurora_coverage_az_freq` | 3.1 |
 | Coverage drift | `aurora_coverage_drift_rate` | 0.0012 |
-| Fold shimmer rate | `aurora_shimmer_rate` | 0 |
-| Curtain sheets | `aurora_sheets` | 1.4 |
-| Sheet spacing (deg) | `aurora_sheet_spacing_deg` | 0.34 |
-| Crisp sheets (share) | `aurora_sheet_crisp` | 0.77 |
-| Sheet folds | `aurora_sheet_fold` | 1.1 |
+| Fold shimmer rate | `aurora_shimmer_rate` | 0.041 |
+| Curtain sheets | `aurora_sheets` | 1.7 |
+| Sheet spacing (deg) | `aurora_sheet_spacing_deg` | 0.35 |
+| Crisp sheets (share) | `aurora_sheet_crisp` | 0.61 |
+| Sheet folds | `aurora_sheet_fold` | 1.2 |
 | Arc systems | `aurora_arc_systems` | 1 (range 0-1; 0 = all sheets alike) |
 | Storm features (red / magenta) | `aurora_storm_features` | 1.2 |
-| Storm red glow | `aurora_storm_red` | 1.1 |
+| Storm red glow | `aurora_storm_red` | 0.96 |
 | Blue rays (chance) | `aurora_blue_rays` | 0.004 |
 
 "Space weather" switches between the simulated history (1) and a fixed index (0, "Aurora Kp (manual)").
 "Storm frequency" multiplies the CME arrival rate and the coronal holes' odds; 0 leaves only the background.
 
-Knockout bits: 32 the aurora march, 16 the red airglow march. The Low preset turns the aurora off; Planetarium and
-Potato turn off both.
+Knockout bits: 32 the aurora march, 16 the red airglow march. The Potato preset turns off both.
 
 !!! tip "Testing"
     Test from a dark site under the oval in winter (for example Coldfoot, 67.25 N 150.18 W, in December). A

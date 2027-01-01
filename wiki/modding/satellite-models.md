@@ -500,6 +500,7 @@ For real shapes, start from a shipped model of a similar layout:
 | `starlink_v2_mini.json` | Two wings with tracking limits, mirror film, dark paint, stowed arrays |
 | `starlink_v3.json` | A model with published dimensions and a nadir face calibrated against a benchmark |
 | `spacex_ai_sat.json` | Starmind: a folding bus, stowed radiators and wing strips |
+| `starcloud3.json` | One rigid flat plate fixed in the orbit frame (`anti_orbit_normal`), with packs that swing out and wings that run out |
 | `hubble.json` | A tube with arrays |
 | `iss.json` | A four-group tree with parallel gimbals (pivots), translucent arrays, an open truss, continuous edge-on radiators, docking ports |
 | `tiangong.json` | A station built module by module (`since`) |
@@ -522,6 +523,7 @@ silently drops the change. Each generated file says so in its `note`.
 | `tools/make_geo_models.py` | `geo_comsat_large`, `geo_comsat_medium`, `geo_weather`, `geo_spinner` |
 | `tools/make_debris_models.py` | `debris_{panel,radiator,chunk}_{s,m,l}` |
 | `tools/make_reflector_model.py` | `reflect_orbital` (55 × 55 m quad-sail on crossed telescoping booms, 2819.3 m² film; knobs `--side`, `--cant-deg`, `--outer-sag`, `--boom-sag`, `--gap`) |
+| `tools/make_starcloud_model.py` | `starcloud3` (a 6 × 220 m flat plate: a slab body, two blankets and two radiator strips that unfold in the plane); `--check` fails when the file differs from what the script writes |
 | `tools/make_starmind_mitigated.py` | `spacex_ai_sat_mitigated_sso`, `spacex_ai_sat_mitigated_30` (brightness-mitigated variants derived from `spacex_ai_sat`; below); `--check` fails when the files differ from what the script writes |
 | `tools/make_demo_models.py` | `demo_{mirror,mirror_down,radiator,two_lobe,sphere_matte,sphere_mirror,box_wings}` (the Demonstrators roster set) |
 

@@ -55,10 +55,9 @@ moves you to a suitable site preferring clear sky on the cloud map, aims the cam
 you move the camera) and prints a short status message.
 
 On **Planetarium** and **Potato**, Watches that would land on an effect absent from that graphics tier are disabled
-with the reason in the tooltip: ordinary geomagnetic storm Watches require **Low** or higher (for the aurora), and
-solar and lunar eclipse Watches are off on **Potato**. **The Sun's Fury** Watch stays available on every tier,
-showing the dying satellites, collision flashes, debris and re-entries as points (plus dust clouds on Planetarium)
-without the aurora.
+with the reason in the tooltip: on **Potato** the ordinary geomagnetic storm Watches (no aurora) and the solar and lunar
+eclipse Watches are off. **The Sun's Fury** Watch stays available on every tier;
+on Potato it shows the dying satellites, collision flashes, debris and re-entries as points, without the aurora.
 
 ## Space weather tab
 
@@ -67,7 +66,7 @@ The **Space weather** tab monitors geomagnetic activity in real time:
 - **Polar plots** of the northern and southern auroral ovals matching the renderer's own oval.
 - **Current conditions**: Kp index, geomagnetic storm scale (G1–G5), equatorward/poleward oval edges, solar cycle
   phase, active driver (CME, high-speed solar wind stream or background solar cycle) and substorm state.
-- **Watch the aurora**: jumps to the best dark site under the active auroral oval (disabled on Planetarium and Potato).
+- **Watch the aurora**: jumps to the best dark site under the active auroral oval (disabled on Potato).
 - **Next storms**: upcoming Earth-directed geomagnetic storms.
 
 ## Story event popups

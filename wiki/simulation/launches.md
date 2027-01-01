@@ -14,7 +14,8 @@ Starship's return) is on [Rockets](rockets.md); crewed and cargo flights to stat
 A **program** in `data/launches.json` keeps one or more constellations flying. Each **plane** of a matched
 constellation is refreshed once per design life, in **batches** (one launch each) of `payload` satellites.
 A batch's arrival time on its slots is a closed-form function of its plane, refresh number and batch
-number; the launch is the plane's first pass over a suitable pad before that, moved to another pad or a
+number. A Starship launch takes its place in that day's **manifest**, which weighs the people under its path, the
+steering and the traffic; any other rocket takes the plane's first pass over a suitable pad, moved to another pad or a
 later pass if a higher-priority launch wants the same pad within 90 minutes. The rocket deploys a **train**
 in a low parking orbit; each member waits there as long as its phase needs, then climbs linearly in radius
 and arrives exactly on its slot at the batch's arrival time. At that moment the satellites in those slots
@@ -41,14 +42,22 @@ roster satellite is a position in a plane, and its occupant changes at each refr
 | Guowang | Guowang | Long March 5B / 8A, Zhuque-3 | 10 | 6 y |
 | Qianfan | Qianfan | Long March 6A / 8A, Zhuque-3, Tianlong-3, Pallas-1 | 18 | 6 y |
 | OneWeb | OneWeb | Falcon 9, LVM3 | 36 | 7 y |
-| Reflect Orbital | Reflect Orbital | Starship | 25 | 5 y |
+| Reflect Orbital | Reflect Orbital (the first 5 000 mirrors) | Starship | 25 | 5 y |
+| Reflect Orbital growth | Reflect Orbital Low, Middle and High Band | Starship | 25 | 5 y |
+| Starcloud | Starcloud | Starship | 50 | 5 y |
 
 The crew and cargo programs (ISS, Tiangong, the commercial stations, Progress, Tianzhou, Cargo Dragon) use
 the same scheduler with a `crew` block; see [Crew and cargo flights](crew-flights.md).
 
-A program matches every constellation whose name contains one of its `match` strings. A constellation needs
-at least two satellites to be scheduled this way (a station, a constellation of one, is only served by crew
+A program matches every constellation whose name contains one of its `match` strings and none of its `exclude`
+strings; the first program in the file that matches takes it. A constellation needs at least two satellites to be scheduled this way (a station, a constellation of one, is only served by crew
 programs).
+
+**Adding a program without moving the others.** A program with `"manifest_last": true` takes its places in the day's
+Starship manifest after every other program has chosen. Starcloud and Reflect Orbital growth set it: without it,
+Starcloud's 1.2 launches a day would move about half of all Starship launches to other minutes and pads, and bookmarks
+that pin a launch would lose their rocket. Such a program also stands at the end of the file, because a program's
+index seeds the stations' visits.
 
 ### Planes
 
@@ -75,7 +84,55 @@ The nominal launch is \( t_A - T_r \), with the raise time \( T_r \) hashed in `
 deployment would come later than half a day before \( t_A \) does not fly ("launch window too late").
 Changing the design-life setting reshuffles the whole schedule.
 
-### Choosing a pad and a time
+### Starship: the day's manifest
+
+What a Starship batch fixes is its launch **day** (its arrival less a hashed raise time). The minute, the range, the
+azimuth and the pad are free, and `manifestOf()` chooses them for all of a day's Starship launches together. A plane
+passes over a site only twice a day, a sun-synchronous one at the same two local times every day, so launching each
+batch on the next pass over a hashed pad would bunch the day into two bursts, over whatever lies under the pass.
+
+**Corridors.** `data/launch_corridors.json` holds, for each range (a group of pads that share an airspace, `"range"` on a
+site), inclination and direction of pass, a cost against the pad's distance from the orbit's plane: an
+expected-casualty proxy for the people under the rocket's moving impact point, and for a launch also the pad azimuth
+and the steering in m/s. `tools/make_launch_corridors.py` bakes it by flying the app's own ascent, entry and descent
+over a population map. A side step of more than 450 m/s is not flown. An orbit with no corridor baked within 1.5 deg
+falls back to the next pass over a hashed pad.
+
+**Placing a launch.** Each launch in turn takes the range, corridor and minute with the lowest sum of:
+
+- the proxy, and the steering;
+- the load: the range's launches that day per pad;
+- closeness to other lift-offs, pushed apart by up to 45 minutes within one airspace (at least 8 minutes where the window
+  allows) and by up to 30 minutes anywhere;
+- a little hashed noise per quarter-hour, so no two days are alike.
+
+Steep orbits, which cross a range for minutes, choose before the 30 deg shells, which skirt theirs for hours. A second
+round moves each launch with all the others known. Then the pad: it rests 3 h between launches, and waits 20 minutes
+after a lift-off from a pad under 2.5 km away.
+
+Even days are worked out alone and odd days see both neighbours, so a day depends on two others at most and the
+manifest stays a pure function of time. Arrivals, members and payloads do not depend on it, so neither does the
+[Kessler](kessler.md) world.
+
+**What it gives**, over 42 days of late 2040 at 41 Starship launches a day (`launch range`, `tools/range_safety.py report`):
+
+| | |
+|---|---|
+| ascents whose impact point crosses populated land | 24%, for 0.9 s on average |
+| most lift-offs in any 60 minutes, all sites | 10 |
+| shortest gap on one pad | 3.1 h |
+| shortest gap between two catches at one tower | 35 min |
+| ship returns over populated land | 71%, for 6.4 s on average |
+
+Sun-synchronous launches still gather at dawn and dusk, because their planes pass over then, as a steady cadence of 8 to
+15 minutes shared by the Gulf, the West Coast and the Cape. The 30 deg shells fill the rest of the day.
+
+!!! warning "Invariant"
+    Re-bake the corridors after moving a site or changing the ascent, the entry or the descent. The proxy compares
+    corridors with each other (one failure per thousand flights, spread evenly over the flight, no debris model); it
+    is not a flight-safety analysis.
+
+### Other rockets: the next pass
 
 `candidate()` picks a vehicle (the program's list, in a hashed order, skipping vehicles not yet flying) and
 a site (the vehicle's list, in a hashed order, skipping sites not yet online). For each site,
@@ -169,6 +226,7 @@ The deploy interval is raised until consecutive members stay at least 30 m apart
 |---|---|---|
 | Starship door (Starmind, Starlink) | 0.7 m/s | 45 s |
 | Starship door (Reflect Orbital) | 1.0 m/s | 150 s |
+| Starship door (Starcloud) | 1.0 m/s | 75 s |
 | Falcon 9 dispenser point | 0.45 m/s | about 67 s |
 | Starlink Gen1 flat stack | 0.3 m/s | 100 s |
 | Guowang column | 0.4 m/s | 75 s |
@@ -177,8 +235,12 @@ The deploy interval is raised until consecutive members stay at least 30 m apart
 Reflect Orbital uses a wider 150 s interval and 1.0 m/s separation speed so consecutive 55 m quad sails (78 m tip
 to tip) stay at least 150 m apart over their 6-h free flight and unfold clear of each other, while still clearing
 the ship within 60 minutes (avoiding the drifting Clohessy-Wiltshire loop's self-crossing near 0.72 orbit). Its
-`batch_gap_days` of 27 spreads each ring's refresh across the 5-year design life (40 launches a year for 5000
-mirrors at 25 a ship).
+`batch_gap_days` of 27 spreads each ring's refresh across the 5-year design life (40 launches a year for the first
+5000 mirrors at 25 a ship; the three later bands, 61 days apart, add 360 a year).
+
+A Starcloud satellite is 220 m from tip to tip, so its wings stay stowed for 1.5 h. By the time two members' heights
+are close enough for their wings to overlap, they are at least 124 m apart along the track, against 6 m of wing width.
+Fifty releases 75 s apart also finish before the drifting loop crosses itself.
 
 !!! warning "Invariant"
     The push from a stage is never purely radial. A radial impulse is, in the Clohessy-Wiltshire solution, a
@@ -221,6 +283,7 @@ module can carry `"since"` (absent before that date). The fields are documented 
 | Starlink V2 Mini, DTC, V3 | 900 s | 240 s |
 | Starlink V1.5 | 600 s | 300 s |
 | Reflect Orbital quad sail | 600 s | 900 s (crossed telescoping booms and scalloped film) |
+| Starcloud-3 | 5400 s | 1200 s (two 107 m wings) |
 | Guowang, Qianfan | 300 s | 600 s |
 | Amazon Leo | 300 s | 480 s |
 | OneWeb | 240 s | 420 s |
@@ -255,14 +318,15 @@ A program's `"stack"` says how its satellites ride:
 
 | Layout | Used by | Geometry | Exit |
 |---|---|---|---|
-| `pez` | Starmind, Starlink, direct-to-cell, Reflect Orbital on Starship | flat across the ship at the door | out of the door, up and a little back |
+| `pez` | Starmind, Starlink, direct-to-cell, Reflect Orbital, Starcloud on Starship | flat across the ship at the door, one a layer or two side by side (`per_tier` 2) | out of the door, up and a little back |
 | `flat` | Starlink Gen1 on Falcon 9 (2 × 16), Qianfan (2 × 9) | nadir face down, one or two a tier | up and a little back, off the stack's side |
 | `column` | Guowang (two tiers of five) | around a dispenser column, nadir face out | radially |
 
 Payloads per launch follow from what fits: ten Starmind AI1 satellites (each bus folded in half, stowed
 6.2 × 5.0 × 2.1 m, `pitch_m` 2.163 m) fill 21.63 m of Starship's 8.2 × 22.04 m bay, and twenty-five 55 m Reflect
 Orbital quad-sail mirrors (~300 kg each, 7.5 t a ship; booms telescoped to 6% and film bundled radially into a
-5.45 × 5.45 × 0.81 m cross, `pitch_m` 0.87 m) fit one per layer. `tools/make_rocket_models.py` measures every model stowed,
+5.45 × 5.45 × 0.81 m cross, `pitch_m` 0.87 m) fit one per layer. Fifty Starcloud satellites (stowed 6.0 × 2.7 × 0.79 m,
+2 t each) ride two to a layer, `offset_m` putting the pair side by side, in 25 layers of 0.85 m. `tools/make_rocket_models.py` measures every model stowed,
 derives the stack numbers (`pitch_m`, `offset_m`, `member_center`, `column_radius_m`), checks the stack fits
 every fairing the program flies, writes the dispensers, and with `--check` fails when `launches.json`
 disagrees. Amazon Leo and OneWeb have no stack (no column of their stowed models fits the fairings); their
@@ -296,6 +360,9 @@ before the simulator's default start date ([Time and reference frames](time-and-
   batches get **first-fill** launches in a fill order: shells one after another (by altitude within each
   constellation, overlapping by `shell_stagger`), within a shell batch 0 of every plane, then batch 1, and so
   on. Batch \( j \) of the order arrives when the cumulative share reaches its midpoint.
+  Starcloud flies its 1760 first launches from mid-2028 to the end of 2040, centred at 0.75 (only the two dates are
+  sourced; the ramp is a guess). The first 5000 mirrors go up from 2028 to mid-2032, the other 45 000 from 2030 to the
+  end of 2035.
 - **A slot does not exist before its first fill arrives.** Its born second goes to the GPU (after the
   Kessler roster words); `sat_orbit.comp` hides it before then, it cannot be selected or exploded, and the
   [Kessler world](kessler.md) leaves it out.
@@ -408,9 +475,9 @@ rocket light, pads) are on [Launch visuals](../rendering/launch-visuals.md#setti
 
 | Section | Holds |
 |---|---|
-| `sites` | `id`, `name`, `lat`, `lon`, `azimuth` [min, max] (deg clockwise from north, may wrap), `online`, `online_for`, `pad_kind`, `pad_heading_deg`, `pad_history`, `fictional` |
+| `sites` | `id`, `name`, `lat`, `lon`, `azimuth` [min, max] (deg clockwise from north, may wrap), `range`, `online`, `online_for`, `pad_kind`, `pad_heading_deg`, `pad_history`, `fictional` |
 | `vehicles` | `sites`, phase times (`meco_s`, `meco_alt_km`, `meco_downrange_km`, `seco_s`, `deploy_after_seco_s`), release (`deploy_interval_s`, `sep_speed_mps`, `sep_spread_mps`, `door_m`), propulsion (`flow*_kg_s`, `exhaust*_m_s`, `flame*_mag_100km`, `soot`), recovery (`booster`, `droneship_km`, `rtls_max_kg`, `landing_ships`, `mount_m`, `catch_m`, `leg_m`), fairing (`fairing_sep_km`, `payload_base_m`, `fairing_center_m`), `spacecraft_dock_m`, `upper_stage_deorbit`, `upper_stage_mass_kg`, `vent_chance`, `online` |
-| `programs` | `match`, `vehicles`, `life_years`, `payload`, `park_km`, `raise_days`, `deorbit_days`, `batch_gap_days`, `sat_mass_kg` / `payload_mass_kg`, `stack`, `deployment`, `crew` |
+| `programs` | `match`, `exclude`, `manifest_last`, `vehicles`, `life_years`, `payload`, `park_km`, `raise_days`, `deorbit_days`, `batch_gap_days`, `sat_mass_kg` / `payload_mass_kg`, `stack`, `deployment`, `crew` |
 | top level | `deployment_reference`, `min_first_life`, `roster_history` |
 
 The catalogue holds 63 site entries: the real ones (Starbase and Starbase Pad 2, Kennedy 39A and LC-49, Cape
@@ -418,9 +485,7 @@ Canaveral SLC-37 / 40 / 41 / LC-36, Vandenberg SLC-4E / 6, Wallops, Kourou, Wenc
 site, Haiyang, Taiyuan, Jiuquan's pads, Xichang, Sriharikota, Tanegashima, Baikonur, Vostochny, Mahia,
 SaxaVord, the planned Starbase Louisiana pads A-E) and 25 marked `"fictional": true`, the scenario's 2030s
 Starship build-out (Louisiana F-J, Gulf, Pacific and Cape sea platforms). Vehicle figures are public
-approximations. Launch-azimuth ranges limit which planes a site can serve: Starship's sun-synchronous
-Starmind planes, for instance, pass over Vandenberg and the Louisiana pads (azimuth to 200 deg) at nearly
-the same times each day, which is why deconfliction spreads them over many pads.
+approximations. Launch-azimuth ranges limit which planes a site can serve.
 
 ## Checking it
 
@@ -428,7 +493,8 @@ The harness reports and tests all of this; see [Harness](../development/harness.
 points: `launch check` (arrival and release continuity, stage turn rates), `launch why [hours=]` (why
 batches do not fly), `launch list`, `launch jitter` (record jumps at rewrites, CPU and emulated GPU),
 `launch formation` (a ring's shape through the climb), `deploy` / `deploy stats` (the build-out),
-`launch padstats` (same-pad launches within 90 min), and `tools/harness/mission_ops.py`, which traces the next
+`launch padstats` (same-pad launches within 90 min), `launch range` with `tools/range_safety.py report` (people under
+the impact points, bursts and gaps), and `tools/harness/mission_ops.py`, which traces the next
 launch of every vehicle-program pair at three epochs and judges each phase against one threshold table.
 
 Measured with `launch jitter`: at each rewrite a member's record moves by under 0.1 m in double precision and
@@ -485,7 +551,8 @@ CPU; the aged trails it takes out of the 3D Gaussian list cost 1 to 7 ms of GPU 
 |---|---|
 | `data/launches.json` | sites, vehicles, programs, deployment blocks, roster history |
 | `src/simulations/Launches.h/.cpp` | the catalogue loader, `SCurve`, `rampPhase()`, `cwState()` / `cwFree()`, rocket tracks, exhaust parcels |
-| `src/simulations/SatelliteSimLaunches.cpp` | `buildPlanes()`, `candidate()`, `nextCrossing()`, `rivalBucket()`, `buildBatch()`, `memberState()`, `memberRecord()`, `memberUnfold()`, `stackSlot()`, `ensureFairing()`, `launchUpdate()`, `rosterLifeEnsure()`, `deployRows()`, `buildLaunchSettingsSection()` |
+| `data/launch_corridors.json`, `tools/make_launch_corridors.py`, `tools/range_safety.py` | the baked launch and landing corridors, their baker, and the report on a schedule's ground risk and spacing |
+| `src/simulations/SatelliteSimLaunches.cpp` | `buildPlanes()`, `manifestOf()`, `planTower()`, `candidate()`, `nextCrossing()`, `rivalBucket()`, `buildBatch()`, `memberState()`, `memberRecord()`, `memberUnfold()`, `stackSlot()`, `ensureFairing()`, `launchUpdate()`, `rosterLifeEnsure()`, `deployRows()`, `buildLaunchSettingsSection()` |
 | `src/simulations/SatelliteSimPlumeShell.cpp` | `plumeShellBegin()`, `plumeShellBuild()` (2.5D high-altitude plume shell maps) |
 | `src/simulations/SatModel.cpp` | `stow`, `fold`, `since`, `deployment` (`open_book_below_km`), `docking_ports` |
 | `shaders/sat_orbit.comp` | launch records, born / gone seconds, open-book, unfolding and ease flags (`gJointsLaw`) |

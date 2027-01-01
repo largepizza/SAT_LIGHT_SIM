@@ -62,7 +62,7 @@ instance), while a crew falls back to any crew port.
 ## Timing the launch to the station
 
 A visiting launch is scheduled like any other: the plane's next pass over a pad after the nominal time
-(see [Launches](launches.md#choosing-a-pad-and-a-time)). Two profiles then differ:
+(see [Launches](launches.md#other-rockets-the-next-pass)). Two profiles then differ:
 
 - **About a day** (Crew Dragon, Cargo Dragon, Gaganyaan): the pass is kept, and the phasing below absorbs the
   station's position, docking around `raise_days` after lift-off (Dragon about 1-1.4 days).

@@ -13,14 +13,16 @@ drawn (clouds, shafts, ground spots, ocean glitter) is on
 
 ## Fleet and mirror design
 
-Reflect Orbital flies 5 000 quad-sail mirrors in 5 sun-synchronous X-ring shells across 600–625 km
-altitude (2 planes per shell at the 18:00 dusk and 06:00 dawn nodes, ±18 deg golden-ratio node spread,
-±50 m station-kept altitude jitter; see [Orbits](orbits.md#the-reflect-orbital-roster)). Mirrors launch
-25 per Starship via a `pez` stack (`data/launches.json`, see [Launches](launches.md)).
+Reflect Orbital flies 50 000 quad-sail mirrors in three sun-synchronous bands near the terminator: 20 000 at 600 to
+650 km, 15 000 at 880 to 900 km and 15 000 at 1245 to 1270 km (see [Orbits](orbits.md#the-reflect-orbital-roster) for what
+of this is published and what is assumed). The roster set **5k mirrors**, and the browser and phone builds, fly only the
+first 5 000, at 600 to 625 km. Mirrors launch 25 per Starship via a `pez` stack (`data/launches.json`, see
+[Launches](launches.md)).
 
 Each mirror is a 55 m square quad sail (2 819.3 m² of vapor-deposited aluminium film on 38.7 m half-booms)
 using the ultra-sharp Beckmann `"mirror"` preset (\( F_0 = 0.90 \), roughness \( \alpha = 0.0005 \)) with
-`0.008` diffuse film/seam scatter (`data/satellite_models/reflect_orbital.json`). During
+`0.008` diffuse film/seam scatter (`data/satellite_models/reflect_orbital.json`). The film's back is matte black; see
+[Satellite meshes](../rendering/satellite-meshes.md#a-reflect-orbital-mirror-beside-its-beam). During
 [The Sun's Fury](kessler.md), 95% of ground-site-aiming mirrors lose attitude control
 (`kFuryMirrorLossP = 0.95`) and tumble without emitting beams (see
 [Attitude](attitude.md#dead-satellites)).
@@ -139,11 +141,11 @@ What an idle mirror still shows is its sunlit booms and bus, about magnitude 4 t
 
 The rule is undefined when the Sun is on the nadir line (over the subsolar point, or behind the Earth).
 There the mirror turns about the Sun line, never toward it; the code falls back to
-\( \hat{\mathbf{s}} \times \hat{\mathbf{z}} \). The roster's dawn-dusk orbits never come within 54 deg of
-that geometry, and along them the stow direction turns at 0.076 deg/s at most.
+\( \hat{\mathbf{s}} \times \hat{\mathbf{z}} \). Dawn-dusk orbits stay far from that geometry: at 600 to 625 km and
+±18 deg of node spread they never come within 54 deg of it, and the stow direction turns at 0.076 deg/s at most.
 
 Other ways to park a 2 819 m² mirror are worse for the sky. Idle mirror-hours brighter than magnitude 3
-above 10 deg of elevation, summed over the 5 000 mirrors on three nights through the year (near an
+above 10 deg of elevation, summed over 5 000 mirrors at 600 to 625 km on three nights through the year (near an
 equinox and both solstices) at two sites:
 
 | Stow | Twilight | Dark | Why |
@@ -195,7 +197,7 @@ mirror used by the selection readout, traces and the mesh renderer.
 ## The beam
 
 Every mirror satellite with an eligible target and a lit mirror appends a beam to `reflectBeamsBuf`
-(capacity 2048, `BEAM_MAX_ACTIVE`), recording the satellite and target positions relative to the
+(capacity 8192, `BEAM_MAX_ACTIVE`; 2048 in the browser), recording the satellite and target positions relative to the
 observer, the mirror's current reflected direction \( \hat{\mathbf{d}} =
 \operatorname{reflect}(-\hat{\mathbf{s}}, \hat{\mathbf{n}}) \), the target index and the quantities below.
 
@@ -237,7 +239,8 @@ with \( L \) the slant range from mirror to target and \( \theta_\odot \) the Su
 
 A 55 m square mirror at 600–625 km altitude produces a ~5.6–5.9 km nadir spot (stretching by
 \( 1/\sin e \) at lower elevations) with about \( 5.7 \times 10^{-5} \) Suns (about 23 full Moons) per
-mirror; a site served by 100–600+ mirrors at once receives the sum. Inside the solar-disc footprint, the mirror
+mirror. From a higher band the same light covers more ground: an 8.4 km spot at half the irradiance from 900 km, a
+12 km spot at a quarter from 1270 km. A site served by hundreds of mirrors at once receives the sum. Inside the solar-disc footprint, the mirror
 itself shines at ~mag \( -15 \) to \( -16.8 \) via the sharp Beckmann solar-disc convolution, dropping
 past the limb to ~mag \( +0.4 \) to \( +2.1 \) sunlit spacecraft outside the beam (see
 [Photometry](photometry.md#the-suns-disc-as-a-source)).
@@ -368,6 +371,27 @@ screen-space shaft volume:
   \( T = \prod_j e^{-\sigma_j \Delta s} \) and block altitude into `reflectBeamsBuf` for CPU readback,
   solar-park tracker aiming, and uncovered/distant `GroundBeamsBuf` spots.
 
+### Sites with hundreds of mirrors
+
+With 50 000 mirrors, 3600 to 4400 beams stand above one horizon and the busiest sites have several hundred each. Three
+lists have room for fewer, and each is shared so that no site loses light:
+
+- **The light volume** takes 512 beams in all and at most 256 a site (`kBvMaxBeams`, `kBvSiteBeams`). `fairShare()`
+  splits the places among the boxed sites. A site with more beams than places is drawn with a fixed subset of its
+  mirrors, chosen by a hash of the satellite, each scaled so the subset carries the light of all.
+- **The ground spots** share their 256 places among the sites in the same way.
+- **The drawn beam lines.** Past 640 beams a fixed share of the mirrors draws them, each brighter by what is left out
+  (`beamLineShare()` in `cloud_march.comp`).
+
+Because the subset follows the satellite's identity, it does not flicker as beams come and go. At or below the limits
+every beam is drawn. Standing at a lit site in the three bands takes 19.6 ms of GPU time a frame (RTX 3070 Ti,
+1600×900), against 11.8 ms with 5 000 mirrors.
+
+!!! warning "Invariant"
+    `BEAM_MAX_ACTIVE` in `shaders/include/reflect_beam.glsl` must equal `kMaxActiveBeams` in
+    `src/simulations/SatelliteSim.h`, and `kBvSiteBeams` must equal `kBvListMax` in `cloud_v2_beamvol.comp`. The browser
+    build patches the first pair to 2048 (`web/tools/build_shaders.py`).
+
 ### Which sites get a box
 
 Each frame the CPU ranks every site that has a lit beam and lies within the observer's geometric horizon
@@ -428,8 +452,8 @@ w = P \cdot f_\text{range} \cdot f_\text{elev} \cdot T,
 
 where \( f_\text{range} \) fades the spot out between 900 and 1100 km from the observer to the site
 ("Beam max range", default 1100 km, faded over the last 200 km) and \( f_\text{elev} \) fades it below
-5 deg of beam elevation. The 256 strongest spots (ranked by \( P \), a quantity that changes smoothly)
-are kept.
+5 deg of beam elevation. The list holds 256 spots, shared among the sites
+([above](#sites-with-hundreds-of-mirrors)).
 
 A boxed site's ground is lit from its box. A site without a box draws its ground spots from this list, at
 the physical irradiance: each beam's \( A F_0 \cos i / (\pi R_\text{spot}^2) \), times the clear-air
@@ -476,13 +500,14 @@ Each beam's glint off the panels, seen from other directions, is drawn by the te
 
 | UI label (Beams / View tab) | `settings.json` key | Default |
 |---|---|---|
-| Target lock window (s) | `clouds.reflector_lock_window_s` | 45 |
-| Mirror max slew rate (deg/s) | `clouds.mirror_max_rate_deg_per_sec` | 0.75 |
+| Target lock window (s) | `clouds.reflector_lock_window_s` | 60 |
+| Mirror max slew rate (deg/s) | `clouds.mirror_max_rate_deg_per_sec` | 0.25 |
 | Min beam elevation (deg) | `clouds.reflector_min_elev_deg` | 20 |
 | Beam gain | `clouds.beam_gain` | 0.009 |
 | Beam max range (m) | `clouds.beam_max_range_m` | 1 100 000 |
 | Beam light on cloud | `clouds_v2.beam_light` | 280 |
 | Moon gain | `clouds.moon_gain` | 0.013 |
+| Matte black booms (all Reflect mirrors) (Constellations tab, Mitigation Lab) | `photometry.reflect_matte_booms` | off |
 | (no UI) beam light volume | `clouds_v2.beam_volume` | 1 |
 | (no UI) solar parks drawn | `clouds.solar_arrays` | on |
 
@@ -493,7 +518,7 @@ elevation together through presets; see [Missions](../using/missions.md). It nev
 
 | File | Function / symbol |
 |---|---|
-| `src/simulations/SatelliteSim.cpp` | `loadReflectorTargets()`, `computeReflectorTargetElevationRadius()`, `fillSolarSites()`, `readExposureMeter()`, beam readback and volume slot assignment in `recordCompute()` |
+| `src/simulations/SatelliteSim.cpp` | `loadReflectorTargets()`, `computeReflectorTargetElevationRadius()`, `fillSolarSites()`, `readExposureMeter()`, `fairShare()`, beam readback and volume slot assignment in `recordCompute()` |
 | `src/simulations/SatelliteSimReflectorSites.cpp` | Missions > Reflectors tab (`missions reflectors`) |
 | `shaders/sat_orbit.comp` | `hashU()`, `pairScore()`, `findWinner()`, `idleStowIdeal()`, `idealTowards()`, ground-site & `-DSAT_CENSUS` passes |
 | `src/simulations/SatPhotometry.cpp` | `satGroundSiteIdeal()`, `findWinner()`, `idleStowIdeal()` (CPU mirror) |

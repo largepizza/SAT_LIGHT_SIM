@@ -27,7 +27,7 @@ cities, aurora and eclipses, all rendered through Vulkan.
   reflection, earthshine and atmospheric extinction, validated against published observation campaigns.
   Close up, satellites are drawn as 3D meshes reflecting the sky and Earth.
 - **Weather** — volumetric clouds from fair-weather cumulus to cumulonimbus storms with anvils, storms with a
-  life cycle, named hurricanes, tornadoes, haboobs and wildfires, rain / snow particles, lightning and thunder,
+  life cycle, named hurricanes, tornadoes and wildfires, rain / snow particles, lightning and thunder,
   fog and dust, rainbows and halos, and a Weather window with a precipitation radar.
 - **The Earth** — real terrain, satellite imagery and streets streamed round you (Windows and the browser) over
   built-in maps, lakes and beaches, a sea with weather-driven waves that mirrors the sky, the land and the city

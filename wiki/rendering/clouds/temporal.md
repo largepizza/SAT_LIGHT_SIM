@@ -23,7 +23,7 @@ flowchart TD
   LI --> TS[cloud_v2_terrsun.comp, cloud_v2_froxel.comp, sky_ap.comp:<br/>terrain Sun horizon, god-ray froxels, aerial perspective]
   TS --> CDC[cloud_v2_cdc.comp: clipmap check + bake]
   CDC --> TI[cloud_v2_tiles.comp:<br/>adaptive vote or smooth-tile classification]
-  TI --> A[cloud_v2_march.comp pass A<br/>+ pass F: smooth tiles]
+  TI --> A[the cloud march pass A<br/>walk, light, shade<br/>+ pass F: smooth tiles]
   A --> B[pass B: listed tiles at full rate<br/>or the smooth tiles' fill]
   B --> R[cloud_v2_resolve.comp:<br/>reproject, clamp, blend, age]
   R --> H[ping-pong resolved / history<br/>and age / age history slots]
@@ -32,6 +32,9 @@ flowchart TD
   CM --> SKY[sat_sky.frag composite]
   CB --> SKY
 ```
+
+The march is three dispatches over one buffer ([Three stages over one buffer](march.md#three-stages-over-one-buffer)); the
+far layer and the lightning pass do not depend on its walk and run on the GPU at the same time as it.
 
 The combine pass runs only with full-resolution clouds; otherwise `cloud_march.comp` writes the cloud targets
 itself.
@@ -265,6 +268,9 @@ The sky pass's edge upsample of the cloud targets gives a sky texel the same she
 weight, so a flat far horizon in rain or haze is not snapped to depth-texel blocks while a near ridge keeps its
 sharp edge ([Atmosphere and sky](../atmosphere-and-sky.md)).
 
+**In blocks of 12 × 12.** A workgroup covers 12 × 12 pixels, which holds whole blocks of 2, 3 and 4 pixels, and reads the
+new samples and history its pixels share once into shared memory (1.76 → 1.06 ms).
+
 **Per block.** On the sparse grid the pixels of a block share their new sample, so every non-class box they take
 depends on the block alone. Each workgroup works the boxes out once per block in shared memory (the 7 × 7 ring split
 over four threads and reduced, the 3 × 3 box by one thread, in the same order), and each pixel reads its block's:
@@ -395,10 +401,15 @@ On sparse grids, the resolved distance is a **per-pixel bilinear opacity-weighte
 sparse samples at continuous coordinate `posS` (or a position-weighted `dClsW / dClsWs` interpolation in the
 surface-class path), rather than a block-constant 3 × 3 average (which produces horizontal banding across curved
 horizon clouds on 3 × 3 and 4 × 4 blocks). Other rates use the 3 × 3 new samples' opacity-weighted mean distance.
-In a still view (parallax under 0.5 px, total texel shift under 0.5 px including rotation, **and** eye motion along
-the ray under 0.1% of the distance per frame, e.g. 60 m/s at 1 km) it also blends at 0.1 with the previous frame's
-value, read back in place. Without the along-ray gate, flying straight toward a cloud keeps stale depth behind the
-eye at the screen centre.
+
+**The distance keeps the colour's history.** In a view without parallax (still, turning or zooming) the distance is the
+mean of its history, read at the colour's own reprojection, and this frame's, each weighted by its share of the
+colour's opacity. Without that, a zoom keeps the colour's history while the distance is a few new samples' alone, and
+the sky pass gives a near cloud's edge pixels the far cloud's haze and the reverse: light and dark blocks of 2 to 6 px
+along every edge. Distances are averaged by **ratio** (in the logarithm): in kilometres a 5 percent share at 150 km
+would move a cloud at 10 km to 17, by ratio to 11.5, near the mean of the haze itself. In flight the distance is this
+frame's alone (`histK`: 1 up to 1 px of eye motion a frame at the nearest cloud, 0 from 2 px), because a distance
+history at speed smears a storm outward into a fan with dark holes.
 
 **The opaque distance is a vote.** The depth's second channel (`outDepth.y`) is the distance at which the ray
 turned opaque, or none; the composite tests the ground against it. On the sparse grid it is a vote of the 3 × 3
@@ -462,7 +473,7 @@ order:
 7. **Far-layer fade.** Radiance × (1 − far blend), transmittance toward 1.
 8. **Aurora and red airglow**, added to the radiance (see [Aurora and airglow](../aurora-airglow.md)).
 9. **Gaussian volumes** (`dustCloudsCS()`): Kessler debris dust clouds, rocket exhaust plumes and flames, wildfire
-   smoke, tornado funnels, haboob far-field walls and re-entry fireball trails, composited **through** the cloud by
+   smoke, tornado funnels and re-entry fireball trails, composited **through** the cloud by
    depth. The cloud's [opacity profile](march.md#integration-and-outputs) along this texel's ray, scaled to the
    resolved opacity, splits each Gaussian's optical depth and light over four depth segments (first contact, half
    opacity, last contact); front to back, each segment's cloud light is dimmed by the plumes in front of it, each
@@ -537,7 +548,7 @@ From far orbit a half-res pixel spans kilometres, and the march's sub-texel samp
 full-resolution pixel.
 
 **When.** The far blend is a smoothstep of the eye's altitude between "Far cloud layer from" (200 km) and "Far
-cloud layer full at" (600 km) (`SatelliteSim::cloudFarBlend()`). The pass is skipped while its share is below
+cloud layer full at" (400 km) (`SatelliteSim::cloudFarBlend()`). The pass is skipped while its share is below
 `far_layer_min_share` (0.03), and above that threshold the share is rescaled from 0 to 1 so the transition stays
 continuous. The layer requires the eye above 16 km.
 
@@ -547,6 +558,10 @@ the per-ray far share `gFarK`, and once `cloudFarBlend()` reaches 0.999 the marc
 shields alone (skipping rays whose path meets no storm bin and skipping `cv2FogDust` when `gFarK >= 0.999`). When
 `far_keep_storms` is 0 or no storm towers exist, `cloudFarBlend() >= 0.999` skips the march, resolve, lightning and
 Sun-volume passes altogether, and history restarts on descent.
+
+**Hurricanes** pass over to the far layer whole. The layer asks the field for a hurricane's sheet and its outflow
+(`CV2_FAR_SHEET`), and the march draws a hurricane entirely or not at all along one ray, so the two never share one
+shield between them.
 
 When the far layer is active (`baseShare > 0`), `cv2FarShareAt(baseShare, mu)` ramps the per-ray far share smoothly
 toward 1.0 as the surface-normal cosine `mu` drops from 0.28 to 0.10 (faded in over `baseShare` 0 to 0.12 so climbs
@@ -563,7 +578,7 @@ across `far_layer_from_km` stay smooth).
   widest point survives the mean erosion, so the coverage it draws moves a lot with "Erosion detail". The column
   finds the field margin at which `cv2FieldLow()`'s eroded density is positive, by a 10-step bisection on the same
   terms, and the pixel's cloud share ramps up from there over 1.25 × the cells' sub-pixel spread (plus a lobe width
-  while the cells resolve), tuned by "Far cloud layer edge softness" (1.7).
+  while the cells resolve), tuned by "Far cloud layer edge softness" (1.5).
 - **Optical depth:** \( \tau = \sigma_\text{type} \cdot \text{thickness}(e) \cdot 0.6 \cdot D \). "Coverage bias"
   (−0.19, field units) shifts the threshold. The factor \(D\) follows the Sun (`cfDensityScale()`). "Far cloud layer
   density" (0.26, fitted on views with the Sun 6° up) stands in for the 3D tops' self-shadow, which a uniform slab
@@ -601,7 +616,11 @@ samples per layer:
 
 **Mid and high layers** are sampled at three heights each inside their cluster-placed lenses (from the same cluster
 reads as the march), lit as water and thin-ice slabs via `cfSlabLit()`, and composited front-to-back over the low
-layer (`L = Lm + Tm * Lout`, `Tout *= Tm`).
+layer. Over low cloud, middle cloud is never darker than the low cloud alone (`cfOver()`:
+`L = mix(Lm, max(Ls, Lm + Tm * Ls), fr)`, with `Ls` the light from below and `fr` the low cloud's share of the pixel): the
+light one cloud passes down to another comes back from it, and with plain attenuation the middle layer's cloudlets
+show as grey-blue patches on hurricane shields and fronts. Over open ground the middle cloud attenuates as usual. The
+clouds in a satellite's mirror follow the same rule; the ones mirrored in water do not.
 
 **Composite.** `cloud_march.comp` fades non-storm clouds out by the far share, and `sat_sky.frag` reads
 `cloudFarImg` with a 4-tap bilinear `imageLoad` (nearest tap on `SKY_LITE`) and places the far layer **behind** the
@@ -665,13 +684,13 @@ Clouds tab, "Noise scales" (the far layer rows, keys under `clouds_v2`):
 | Label | Key | Default |
 |---|---|---|
 | Far cloud layer from (km) | `far_layer_from_km` | 200 |
-| Far cloud layer full at (km) | `far_layer_full_km` | 600 |
+| Far cloud layer full at (km) | `far_layer_full_km` | 400 |
 | Far cloud layer sunlight | `far_layer_sun_gain` | 0.46 |
 | Far cloud layer sky light | `far_layer_sky_gain` | 0.75 |
 | Far cloud layer slant coverage | `far_layer_slant` | 0 |
 | Far cloud layer coverage bias | `far_layer_cover_bias` | −0.19 |
 | Far cloud layer density | `far_layer_density` | 0.26 |
-| Far cloud layer edge softness | `far_layer_softness` | 1.7 |
+| Far cloud layer edge softness | `far_layer_softness` | 1.5 |
 | Far cloud layer low-Sun light | `far_layer_low_sun` | 0.21 |
 
 Without UI (`clouds_v2` keys in `settings.json`): `full_res_moving_mode` (1), `sparse_block` (2),

@@ -79,14 +79,20 @@ flicker. `SKY_LITE` and `SKY_ENV` keep the unrefracted straight ray. On a hit:
   from the Moon is full.
 - **Air.** In full sky variants, extinction uses the bent path's air columns plus haze near clouds toward the Moon;
   other variants attenuate by the camera-side Rayleigh and Mie column.
+- **A limit for the whole disc.** At the night exposure a high full Moon would fill with white. The disc is multiplied by one
+  factor, \((1 + l^4)^{-1/4}\), where \(l\) is its level from the phase, the eclipse, the limb darkening, the air and the
+  exposure. That brings the map's middle grey (0.62) to at most 1.1 before the tone curve, so the seas stay readable. One factor for the
+  disc keeps the contrast between seas and highlands. A crescent, the daytime Moon and the umbra are below the limit. Moonlight and the Moon's glow do not
+  take it, nor do photo mode's sensor and the environment probes.
 - **Occlusion.** Any terrain, sea or opaque cloud on the pixel's ray hides it.
 - **Moon-base glints.** Solar-array glints from [Lunar bases](../modding/lunar-bases.md) are pickable within 8 px of a
   drawn glint (displaying the base, magnitude, array area/rows, phase angle, glint window and lit rows).
 
-**Variants.** The environment probes (`SKY_ENV`) draw the map without relief or shadows. `SKY_LITE` (Planetarium)
+**Variants.** The environment probes (`SKY_ENV`) draw the map without relief or shadows. `SKY_LITE`
 reads the map with the implicit level and keeps Lambert × the lit fraction with the limb darkening
 \(0.35 + 0.65\sqrt{\mu}\), within its size budget. Potato's `sat_sky_minimal.frag` keeps a face-on full-Moon photo:
-`updateMoonDescriptor()` rebinds binding 2 when the minimal sky is in use.
+`updateMoonDescriptor()` rebinds binding 2 when the minimal sky is in use. The phone's sky draws the same map, frame, relief, phase
+law and eclipses as the full sky, without cast shadows ([The phone's picture](phone.md)).
 
 **Glow and sky dimming.** After the tonemap the Moon adds a tight corona and a wide diffuse halo centred on the
 refracted Moon as seen, scaled by the air the ray crosses so neither appears above the atmosphere. In full sky
@@ -301,7 +307,7 @@ simpler symmetric corona within its SPIR-V budget):
 | Moon size (x real) (Sky > The Moon) | `clouds.moon_size` | 1 (0.25-4) |
 | Moon relief (x LOLA heights) (Sky > The Moon) | `clouds.moon_relief` | 1 (0-4) |
 | Moon shadows (0/1) (Sky > The Moon) | `clouds.moon_shadows` | 1 |
-| Moon gain (Terrain) | `clouds.moon_gain` | 0.0053 |
+| Moon gain (Terrain) | `clouds.moon_gain` | 0.013 |
 | — | `clouds.moon_eclipse_floor` | 0.04 (0-1) |
 | Sun size (x real) (Sky > Refraction and mirages) | `clouds.sun_size` | 1 (0.25-4) |
 

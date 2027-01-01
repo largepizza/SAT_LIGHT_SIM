@@ -209,6 +209,7 @@ time running at 1x; a later `launch select kind=rocket|booster|upper` takes that
 |---|---|
 | `launch [state]` | planes, batches, rockets drawn, train and retiree satellites up, plume Gaussians, upper stages' timelines, boosters and ships, engine lights, ground clouds, the `launches` CPU bucket by part (`cpu_split_ms`) |
 | `launch list [hours=48]`, `launch why [hours=720]`, `launch padstats [hours=168]` | lift-offs ahead; cached batches by program and reason; launches sharing a pad within 90 min |
+| `launch range [hours=168] [tracks=1] [vehicle=<id>] [file=range]` | every launch of the next hours, from the model alone, as JSON for `tools/range_safety.py report <json>`: time, site, azimuth, catches, and with `tracks=1` the impact-point and return tracks |
 | `launch next [when=any\|twilight\|day\|night] [vehicle=] [pad_dist_m=] [lead=30] [side=1]` | 30 s before the next lift-off, the observer 60 km behind the pad; `pad_dist_m=` instead on the ground beside the pad (the ground cloud, the low trail) |
 | `launch deploy [filter=]`, `launch fairing [filter=]`, `launch deorbit`, `launch reentry`, `launch vent`, `launch ship` | the next sunlit deployment, fairing separation, upper-stage deorbit turn, retiree re-entry, propellant vent, or returning ship's entry glow (`day=1` by day); `min_members=` skips small launches. `launch state` -> `entry_plasma[]` lists the entry emitters, `state` -> `observer.follow.cam_along_motion_m` / `default_side_dot` where the follow camera sits against the motion |
 | `launch landing [booster=1\|droneship=1] [lead=90] [dist_m=2500] [day=1]`, `launch droneship [vehicle=] [day=1\|night=1]`, `launch ships` | tower catches and landings at sea; the ships at sea |
@@ -227,26 +228,27 @@ time running at 1x; a later `launch select kind=rocket|booster|upper` takes that
 
 | Command | What it does |
 |---|---|
-| `kessler [state]` | counts now and at the worker's frontier, pieces by class, the dust clouds drawn (`dust.clouds[]`, with `major_vs_vrel_deg`: the uploaded Gaussians' major axis against the pair's relative velocity), re-entries now and ahead |
+| `kessler [state]` | counts now and at the worker's frontier, pieces by class, `clusters` (whole, damaged, dissolving, gone), `blast_hits` (what the last player breakup's debris hit), the dust clouds drawn (`dust.clouds[]`, with `major_vs_vrel_deg`: the uploaded Gaussians' major axis against the pair's relative velocity), re-entries now and ahead |
 | `kessler wait [days=<d>] [done] [maxs=<s>]` | hold the script until the background worker has simulated that far past the storm (sim time holds at the frontier, so do this before a `time set` past it). Reports `prebake_hit`, `world_hash`, `cache_source`, `eta_s`, `live_s_per_day`, and fails immediately after 4 s of live computation if the ETA exceeds the remaining command budget |
 | `kessler prebake [require=1]` | check the active `world_hash` against the prebakes in `<exe>/kessler_prebake/` (`require=1` fails on mismatch) |
 | `kessler breakup <sat\|sel> [kind=explosion\|asat]`, `kessler collide <a> <b>` | a player breakup or collision at the current time; `asat` exists only for testing |
 | `kessler select [k=]`, `kessler select dead [k=] [formation=1]` | a piece of the newest player breakup; a satellite dead now |
 | `kessler reentry [watch=1]` | the Launches tab's *Watch the next re-entry* |
 | `kessler poscheck [n=6] [ev=] [pair=1 [vmax=<m/s>]] [kind=explosion]` | for the latest breakups that made records, the recorded place against where their pieces are: a check that a breakup's dust, tracker marker and Watch sit on its debris. `axes` gives the relative velocity, the drawn pieces' principal axis and the drawn dust's major axis with their angles and screen projections; `pair=1` keeps catastrophic pair collisions (no faster than `vmax`), `kind=explosion` explosions |
+| `kessler crossings [hours=24] [n=20] [mates=<n>]` | the collisions of two clusters in the next hours as they will be drawn: how close the two centres pass, how far the projectile's cluster is moved, and the mates hit |
 | `kessler fingerprint`, `kessler savecache [out=<dir or file>]`, `kessler mem` | hashes of the mirror's pool, roster deaths and events at the current second (prebake vs live parity); save the event cache; memory breakdown by structure |
 
 See [The Sun's Fury](../simulation/kessler.md).
 
 ### Weather, storms and fires
 
-Storms, tropical cyclones, tornadoes, haboobs and wildfires are pure functions of sim time
+Storms, tropical cyclones, tornadoes and wildfires are pure functions of sim time
 ([Weather](../simulation/weather.md)), so these commands find an event and set the clock to it.
 
 | Command | What it does |
 |---|---|
 | `weather [state]` | the Weather window's rows: the featured events, the storms near the observer (`near_slots`) and worldwide, with each row's milestones (`tornado_in_min`, `passage_in_min`) |
-| `weather events`, `weather event <tornado\|hurricane\|haboob\|supercell\|line\|waterspout\|wildfire> [act=0-3]` | run the featured-event search to its end; act on one card (act 0 is its Watch, the others the alternative framings) |
+| `weather events`, `weather event <tornado\|hurricane\|supercell\|line\|waterspout\|wildfire> [act=0-3]` | run the featured-event search to its end; act on one card (act 0 is its Watch, the others the alternative framings) |
 | `weather watch <k>`, `weather go <k> [list=near\|world]`, `weather tornado\|passage [k] [list=world]` | a storm row's Watch (the event already happening, at 1x, in frame); the plain placement; the moment of its tornado or of a line's passage over the observer |
 | `weather radar [range=50\|150\|400] [clouds=] [labels=] [loop=]`, `weather tab radar\|storms\|cyclones\|controls` | open the window on the radar and report the last radar frame read back |
 | `weather cyclones [basin=0-5]`, `weather cyclone <name\|id\|k\|strongest> [go=near\|orbit\|eye\|landfall] [watch=1] [milestone=]` | the named tropical cyclones: the active ones, a basin's season, the next genesis per basin; framings of one, or a jump to one of its milestones |
@@ -254,7 +256,6 @@ Storms, tropical cyclones, tornadoes, haboobs and wildfires are pure functions o
 | `storms go storm=<id>\|kind=squall\|mcs\|super [day=1]`, `storms go cyclone=<name\|id\|strongest> [dist_km=] [alt=]` | stand by a storm or a cyclone (`day=1`: the Sun above 20 deg there) |
 | `storms cyclones`, `storms season basin=<0-5> year=<y> [track=1]` | the cyclones now; a season's systems, with their tracks every 6 h |
 | `storms tornado [spout=1] [dist_km=] [alt=] [el=] [az_from=] [draw=0\|1]` | the next daylit tornado (or waterspout) among the storms alive over the next 12 h, the clock set into it, the observer on its inflow side; `draw=0` hides the funnels for an A/B of what shows through them |
-| `haboob [aloft=1]` | the Weather window's Haboob card: its search, then its Watch (`aloft=1` stands 2 km up) |
 | `fires [world=1]`, `fires go [k] [view=side\|under\|orbit] [dist_km=] [alt=] ...`, `fires look [k] [what=head\|plume] [age_h=]` | the wildfires in reach (`embers`, `near_smoke`, `flame_near_scale`, `flame_max_sub`, `flame_band_nearest`, `points_nearest_m`, `smoke_gaussians`, ground snap); stand by the k-th nearest; aim at its head or its smoke (run `look` a frame after `go`) |
 | `biome [<lat> <lon>] [export=<name>]` | the land-cover map at a place (biome, fuel, dust, the season's dryness); `export=` writes the map as a PNG |
 
@@ -319,7 +320,7 @@ frame, so a 30 s exposure takes a few frames); an ordinary `capture` records the
 |---|---|
 | `sensor [state]`, `sensor list`, `sensor use <id> [mode=window\|binned] [bin=N] [dx= dy=] [filter=<name>]`, `sensor off` | the instruments of `data/instruments.json`; `use` picks one and sizes the target (at most 4096 px on the long side: a crop at native scale, or the whole sensor at the smallest binning that fits) and turns the viewfinder on; `off` leaves photo mode |
 | `sensor point [az= alt=] \| [ra= dec=] \| [sat=<index>\|best lead=<s>] [roll=]` | the boresight (degrees; RA / Dec J2000), or where a roster satellite will be in `lead` seconds; returned both ways |
-| `sensor set [track=fixed\|altaz\|equatorial\|sat] [t=<s>] [fnum=<N>\|wide] [substep=<s>] [seeing=<arcsec>] [sky=<mag>\|model] [stars= planets= sats= bg= nebulae=0\|1] [scene=0\|1] [sunflare=0\|1] [accum=auto\|compute] ...` | tracking, the exposure time (1/32000 s to 86400 s), a camera lens's stop, the sub-step (0.5 s), the seeing, and which sources draw. `scene=1` (the default) renders the scene at the sensor's field and adds it to the exposure; `sunflare=0` leaves the instrument's Sun flare out (the disc stays; `sensor state` -> `sun_flare`); `accum=compute` takes the path of a device without float32 blending |
+| `sensor set [track=fixed\|altaz\|equatorial\|sat\|sun] [solar=nd5\|nd3.8\|none] [t=<s>] [fnum=<N>\|wide] [substep=<s>] [seeing=<arcsec>] [sky=<mag>\|model] [stars= planets= sats= bg= nebulae=0\|1] [scene=0\|1] [sunflare=0\|1] [accum=auto\|compute] ...` | tracking, the solar filter, the exposure time (1/32000 s to 86400 s), a camera lens's stop, the sub-step (0.5 s), the seeing, and which sources draw. `scene=1` (the default) renders the scene at the sensor's field and adds it to the exposure; `sunflare=0` leaves the instrument's Sun flare out (the disc stays; `sensor state` -> `sun_flare`); `accum=compute` takes the path of a device without float32 blending |
 | `sensor star ...`, `sensor expose [t=<s>] [live=1] [wait=1]`, `sensor clear` | a test source at a position or at the boresight; a stepped exposure (returns when complete), or with `live=1` one that accumulates while sim time runs |
 | `sensor stats [x= y= \| ra= dec=] [r=<px>]`, `sensor sats [n=20]`, `sensor dump [file=]`, `sensor png`, `sensor stretch`, `sensor view on\|off` | the target read back (background median against the analytic sky, total, an aperture's electrons and centroid); the truth list of satellite streaks; `captures/<file>.f32` (little-endian float32 electrons, row 0 at the top) with `<file>.sensor.json`; the stretched view and its levels |
 | `sensor psf [model=pupil\|gaussian] [defocus=] [focus_um=] [mask=] [vanes=] [blades=] [floor=] [budget=] [far=0\|1] [smooth=0\|1] [ee=<r_px,..>]` | the point-spread function ([Telescope PSF](../rendering/telescope-psf.md)): the pupil model or the Gaussian A/B, focus and masks, the tier floor and budget, and `ee`, the encircled energy inside each radius (an aperture correction is 1 / that fraction) |
@@ -328,6 +329,7 @@ frame, so a 30 s exposure takes a few frames); an ordinary `capture` records the
 | `sensor cam [state]\|on\|off\|set\|seq n=<subs>\|stop\|wait\|recombine\|view\|export\|stats\|png\|display\|hist\|save\|bench` | the camera: finished exposures become simulated raw frames (shot, dark and read noise, full well, gain, a Bayer mosaic), registered stacks and FITS files under `<user data>/exports/photo/`, on a worker thread; `display` and `hist` are how the frame is shown |
 | `sensor meter [mode=average\|centre\|highlight] [comp=<EV>] [auto=0\|1] [apply=1] [shoot=1]` | the light meter: a scene render at the target's field sampled into electrons per pixel per second, its verdict on the current exposure and its recommendation |
 | `sensor live [on\|off]` | Live View, the viewfinder redrawn every frame on the GPU (`live_view`: `enabled`, `ready`, `size`, `frames`, `star_count`) |
+| `sensor video start [mode=trails\|lapse\|realtime] [source=sensor\|eye] [t=] [gap=] [frames=] [size=<w>x<h>] ...`, `sensor video set\|wait\|stop\|[state]` | photo mode's video export into an MP4, waiting for the file; every `start` begins from the defaults unless `keep=1`. `frame_mean` in the result is the mean level of each frame (the flicker check) |
 | `sensor target find <text>`, `sensor target goto <text> [force=1]`, `sensor target [state]` | the target lookup: deep-sky objects, nebula fields, named stars, planets, the Moon, the Sun and comets by name; `goto` points the instrument at the first hit |
 | `sensorscene [state]\|render\|probe\|dump\|png\|off` | the extended scene alone as linear radiance in a float32 image (the unit u: a white diffuser under the Sun above the air), with a probe in mag/arcsec^2 and cd/m^2 |
 
@@ -374,7 +376,9 @@ stand-alone libraries, never against the app's own code:
 The harness's camera path **is** the current cinematic shot, so a path authored in a script appears in the
 in-app Cinematics window and the reverse. Between keys each channel (latitude, longitude, azimuth, elevation,
 log altitude, log field of view) follows a cubic Hermite spline with Catmull-Rom tangents; azimuth and longitude
-are unwrapped so the path turns the short way. Playback is offline: every frame is exactly 1/fps of path time
+are unwrapped so the path turns the short way. In a follow shot a key holds the camera's offset, its look (`view_sat`) and
+its up (`up_sat`) in the satellite's frame, all on one Catmull-Rom spline, so the turn neither stops at a key nor spins
+when it passes straight down. A key without `up_sat` plays level. Playback is offline: every frame is exactly 1/fps of path time
 and of frame time whatever the real frame rate, and a recording renders exactly one app frame per recorded
 frame, so a recording shows the temporal behaviour a player sees. With time paused, `path play` holds sim time
 too: `time play` first to measure a sky that moves. `path play ... video=<name>` writes the path straight into an

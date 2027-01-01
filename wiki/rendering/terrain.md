@@ -4,7 +4,8 @@ The ground is a ray-marched height field: a global elevation model (DEM) plus pr
 ridgelines, gullies and rock relief the DEM is far too coarse to hold. This page covers the height function,
 the water map, the march that finds the surface, and how land is shaded. The ocean surface has its own page,
 [The sea](sea.md); the patterns drawn on the ground (cities, farms, solar parks, beaches) are on
-[Cities, farms and solar parks](cities.md); the air in front of the ground is
+[Cities, farms and solar parks](cities.md); the real elevation, pictures and streets fetched from the internet near the eye are on
+[Streamed ground](streamed-ground.md); the air in front of the ground is
 [Atmosphere and sky](atmosphere-and-sky.md).
 
 ## Overview
@@ -25,6 +26,10 @@ flowchart LR
 The half-resolution result, `sceneDepthImg`, is the frame's shared depth: every volumetric march and
 occlusion test stops at it. Below 30 km eye altitude, the polar raster pass (`terrain_raster.vert`/`.frag`) provides
 either a conservative seed or the true surface directly, and `sat_sky.frag` resolves and shades the terrain hit.
+
+With "Real elevation, streamed" on (the default on Windows and in the browser) fine elevation tiles take the place of the DEM
+and of the procedural detail near the eye, as far as they have arrived. What this page says of the DEM and the octaves then
+holds for the ground farther out, for places without tiles, and for a machine without a connection.
 
 ## The DEM
 
@@ -205,12 +210,15 @@ observer (level `j` stores the octaves at geometry LOD \(1\,\text{m} \cdot 2^j\)
 tangent plane at an anchor point). As the observer moves, only newly entered strips are baked; jumps and terrain or
 launch-pad changes re-bake the full clipmap. Readers blend two levels with each octave's LOD weight, matching the
 procedural height up to bilinear texel interpolation. Erosion octaves stay unbaked because their gullies crease at
-pixel scale, and the shading normal's fine octaves stay procedural.
+pixel scale, and the shading normal's fine octaves stay procedural. In a build with streamed elevation the levels hold the
+ground's height itself, erosion included, and there are 13 of them ([One reader](streamed-ground.md#one-reader)).
 
 `clouds.terrain_clipmap` (default 1, no UI; 0 forces procedural shaders) controls the clipmap, which occupies 113 MB of
-VRAM (46 MB R32F heights and 67 MB RGBA16F coarse surface and gradient for terrain shadows). Because the clipmap + 3D
-aerial-perspective LUT variants bind 19 per-stage samplers (`maxPerStageDescriptorSampledImages >= 19`) and 5
-storage images (`tdRasterT`), GPUs below those limits run the procedural shaders instead. Harness `state` reports
+VRAM (46 MB R32F heights and 67 MB RGBA16F coarse surface and gradient for terrain shadows), or 317 MB with streamed elevation,
+the stores for tiles and pictures included. The shader
+variants with the clipmap bind 23 samplers and sampled images a stage (the clipmap's two, the 3D aerial-perspective LUT, the
+pictures of the ground and the streets' three on top of 16) and, with the raster, 5 storage images (`tdRasterT`). GPUs below those
+limits run the procedural shaders instead. Harness `state` reports
 `observer.terrain_clip`.
 
 **Roughness** (`tdRoughness()`) is the DEM's *signed* relief against the 21 km mean, plus elevation:
@@ -585,7 +593,8 @@ own local mean (the same total light), and the cloud composite then attenuates i
 [Cities](cities.md).
 
 Other consumers of the night map (the light-pollution dome, ambience, the clouds' city glow) read it with their
-own response curves; only the terrain emission subtracts the base. The aurora puts no light on the ground: its
+own response curves; only the terrain emission subtracts the base. Where [real streets](cities.md#real-streets) are streamed, the
+night map says how much light a district has and the streets say where it stands. The aurora puts no light on the ground: its
 light reaches the terrain through the sky ambient.
 
 ### Aerial perspective
@@ -676,12 +685,14 @@ Cost (RTX 3070 Ti, 1600 × 900, Starbase from 900 m): the sky pass within noise,
 | Variant | Terrain |
 |---|---|
 | Full sky shader | everything on this page |
-| `SKY_LITE` (Planetarium) | DEM only (`tdEnabled()` is false); no terrain shadow; 2-step sky integral |
+| Planetarium (`SKY_NO_CLOUDS`) | the same, without the clouds' shadow and overcast light |
+| `SKY_LITE` (no preset) | DEM only (`tdEnabled()` is false); no terrain shadow; 2-step sky integral |
 | `SKY_ENV` (environment probes, mirror reflections) | DEM only, its own eye height (the probe's), no seed from the shared depth |
 | Potato (`sat_sky_minimal.frag`) | no march: the flat textured Earth |
+| Phone, Lite (`sat_sky_phone.frag`) | the raster's distance with the clipmap's slopes and coasts, no march ([The phone's picture](phone.md)) |
 
-The presets turn detail, shadows, materials and close-up textures on for Medium, High and Ultra, and off for
-Low, Planetarium and Potato (`applyGraphicsPreset()`). See [Weak-hardware tiers](hardware-tiers.md).
+The presets turn detail, shadows, materials and close-up textures on for every tier but Potato
+(`applyGraphicsPreset()`). See [Weak-hardware tiers](hardware-tiers.md).
 
 ## Cost
 
@@ -702,7 +713,8 @@ km), and a per-cell erosion cull (divergence).
 
 ## Settings
 
-All on the Terrain tab, stored in `settings.json` under `clouds`. "Night sky light" is on the Night lights tab.
+All on the Terrain tab, stored in `settings.json` under `clouds`. "Night sky light" is in the tab's Night lights section. The switches
+of the streamed elevation, pictures and streets are on [Streamed ground](streamed-ground.md#settings).
 
 | UI label | Key | Default | Effect |
 |---|---|---|---|
@@ -718,10 +730,10 @@ All on the Terrain tab, stored in `settings.json` under `clouds`. "Night sky lig
 | Close-up textures | `terrain_texture_strength` | 1 | the six texture sets |
 | Terrain shadows | `terrain_shadow_strength` | 1 | the terrain sun shadow |
 | Terrain sky light | `terrain_sky_light` | 8 | x the sky ambient on the ground (0-20) |
-| Night sky light | `terrain_night_sky_light` | 0.2 | moonless night sky on the albedo, fraction of the full Moon |
+| Night sky light | `terrain_night_sky_light` | 0.19 | moonless night sky on the albedo, fraction of the full Moon |
 | Terrain shadows at half resolution (0/1) (Weather tab, Rebuild experiments) | `terrain_shadow_half_res` | 1 | the sun shadow from the half-res depth pass; 0 = marched per pixel |
 | (none, `settings.json` only) | `terrain_clipmap` | 1 | height clipmap cache for value octaves (0 = procedural shaders) |
-| (none, `settings.json` only) | `terrain_raster` | 5 (Med/High), 4 (Low), 1 (Ultra) | polar raster mode: 0 off, 1–3 conservative seed, 4 un-lifted surface, 5 refined surface |
+| (none, `settings.json` only) | `terrain_raster` | 5 (Med/High), 4 (Low, Lite, Planetarium), 1 (Ultra) | polar raster mode: 0 off, 1–3 conservative seed, 4 un-lifted surface, 5 refined surface |
 | (none, `settings.json` only) | `terrain_raster_lift` | 0.03 | conservative seed lift fraction of cell size (modes 1–3) |
 | (none, `settings.json` only) | `terrain_raster_samples` | 5 | vertex neighbourhood samples for conservative seed (1 or 5) |
 
@@ -767,7 +779,7 @@ and hit. Note that it does not run the fragment shader's classification step.
 |---|---|
 | `shaders/include/terrain.glsl` | DEM decode, `waterAdjustHeight()`, `cityTerrainLimit()`, `observerEffHeight()`, ENU basis |
 | `shaders/include/terrain_detail.glsl` | `tdDemAt()`, `tdSurgeAt()`, value and erosion octaves, LODs, `terrainMarchDetailed()`, `terrainSunShadow()`, `tdEdgeCoverage()`, `observerEffHeightDetailed()` |
-| `shaders/include/terrain_clip.glsl`, `shaders/terrain_clip_bake.comp` | toroidal 11-level height clipmap bake and lookup (`tdClipH()`) |
+| `shaders/include/terrain_clip.glsl`, `shaders/terrain_clip_bake.comp` | toroidal height clipmap bake and lookup (`tdClipH()`) |
 | `shaders/terrain_raster.vert`, `shaders/terrain_raster.frag` | polar raster terrain mesh into `tdRasterT` |
 | `shaders/scene_depth.comp` | the frame, quarter, and half depth passes, `terrainFrameBuf`, static depth hold, the half-res sun shadow |
 | `shaders/sat_sky.frag` | seeded march or raster hit/refinement, hit classification, `seaLevelDayDunk()`, `tmSample()`, land shading, `fireScarAt()`, `smokeSunTransmit()` |

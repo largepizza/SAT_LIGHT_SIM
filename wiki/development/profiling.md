@@ -288,8 +288,8 @@ means a frame is silently waiting for the GPU ([GPU conventions](gpu-conventions
 measures a still view. For the cost while moving, `path play` reports `gpu_ms_mean` over the path and the worst
 frame's buckets, since spikes hide in a mean.
 
-Finer attribution inside the cloud bucket comes from `state`: `clouds_v2.pass_ms` is the GPU time of each pass in
-the bucket (a timer of its own with nine stamps), and `clouds_v2.eval_count` the number of cloud field evaluations per
+Finer attribution inside the cloud bucket comes from `state`: `clouds_v2.pass_ms` is the GPU time of each pass (the march's three stages apart) in
+the bucket (a timer of its own with 15 stamps), and `clouds_v2.eval_count` the number of cloud field evaluations per
 caller, filled only by shader variants compiled with `-DCV2_EVAL_COUNT` and loaded with `shaders reload`. Evaluation
 counts are not cost: coarse steps through empty air are most of the evaluations and cheap. `weather.cube.bake_ms`
 (and `bake_faces`, `bake_ms_per_face`, `rect_bakes`, `env_job_ms`, `env_late`) times the weather cube's re-bakes and

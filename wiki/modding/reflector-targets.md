@@ -98,9 +98,9 @@ sites, and 1 `none` spawn pin.
 
 | Setting (Beams tab) | `settings.json` key | Default |
 |---|---|---|
-| Target lock window (s) | `clouds.reflector_lock_window_s` | 90 |
-| Min beam elevation (deg) | `clouds.reflector_min_elev_deg` | 10 |
-| Mirror max slew rate (deg/s) | `clouds.mirror_max_rate_deg_per_sec` | 0.11 |
+| Target lock window (s) | `clouds.reflector_lock_window_s` | 60 |
+| Min beam elevation (deg) | `clouds.reflector_min_elev_deg` | 20 |
+| Mirror max slew rate (deg/s) | `clouds.mirror_max_rate_deg_per_sec` | 0.25 |
 
 A mirror type casts its beams only when its geometry has a mirror face along the site-aimed axis; see
 [Constellations](constellations.md#model-types).

@@ -45,6 +45,9 @@ before handing a build to someone, or its log, traces and settings carry an olde
 | `accuracy-gate` | no | builds SatModelTool and runs every photometric check ([SatBench and the accuracy gate](../accuracy/satbench.md)) |
 | `package-release` | no | stages and archives a release into `dist/` ([Packaging](#release-packaging)) |
 
+The option `SAT_TERRAIN_STREAM` (Windows, on by default) builds the [streamed ground](../rendering/streamed-ground.md) in; with
+`-DSAT_TERRAIN_STREAM=OFF` the program never goes to the network for it.
+
 `sat_strict_warnings()` makes MSVC warning C4838 (a narrowing conversion in a braced initializer) an error.
 GCC and Clang reject that construct outright; without the flag it would pass a Windows build and fail only
 in Linux or macOS CI.
@@ -85,6 +88,14 @@ directory there at startup). Two mechanisms put them there:
 !!! warning "Invariant"
     Edit runtime files in the source tree (`data/`, `assets/`), never in the build directory: the next build
     overwrites the copies next to the executable.
+
+### The recorded storms
+
+The clouds' storm library, `assets/storms/storms.slib` (109 MB), is over GitHub's limit for one file, so the repository
+holds it as `data/storms/storms.slib.part*` with a SHA-256. Configuring joins the parts where the whole file is missing
+(`cmake/JoinStorms.cmake`) and stops if the hash does not match; a file that is there is left alone, since it may be a newer
+bake. After a new bake, `python tools/storm_bake/split.py` writes the parts again. Without the library the program runs and
+draws [simpler storms](../rendering/clouds/storms.md#storm-types); `package-release` refuses to build a release without it.
 
 ### Screenshots outlive the build tree
 
@@ -201,6 +212,12 @@ executable is built against `$VULKAN_SDK`, a path that exists only on the build 
 also bundles the Vulkan loader, MoltenVK and an ICD manifest into `lib/` and writes a launcher `.command`
 that points the process at them. The CI check fails the build if the executable or any bundled library lacks
 either architecture.
+
+## The browser version
+
+The browser version is built, checked and packed by the scripts in `web/tools/`, apart from the CMake presets above
+and from CI: see [The browser build](web.md). After a change under `shaders/` or a new Vulkan call, `python web/tools/check.py`
+says whether the browser can still use it, without a build.
 
 ## Raw textures
 

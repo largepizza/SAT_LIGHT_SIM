@@ -113,7 +113,7 @@ A satellite's panel has a row of icon buttons. Hover one to see its name.
 | **Info** (an italic *i*, `I`) | Opens the satellite window: a 3D view and the satellite's status, brightness, orbit and mission. Objects with a geometry model only |
 | **Go to** (an eye, `G`) | Flies out to the object and rides along with it ([follow mode](controls.md#follow-mode-go-to)); `G` again leaves Go to where the camera is. Objects with a geometry model only (every modelled satellite, rocket and debris piece) |
 | **Trace pass** | Plots the satellite's brightness over its current or next pass |
-| **Track** (a sight, `T`) | Keeps the camera pointed at the object while you stay where you are; during Go to, toggles **Aim: locked / free**. Works for everything selectable |
+| **Track** (a sight, `T`) | Keeps the camera pointed at the object while you stay where you are; during Go to, aims at the selected object or back at the followed one ([aiming](controls.md#aiming-during-go-to)). Works for everything selectable |
 
 A lit button means the action is active (the eye while following, the reticle while tracking). When the selected
 object is off screen, a chip at the top left of the screen, *Selected: name (out of view)*, carries the same
@@ -254,11 +254,11 @@ flight's milestones are in its satellite window. The physics is on
 
 The clouds carry real storms: thunderstorms that form, grow, flash with lightning, rain and die over a few hours,
 supercells that put down tornadoes, squall lines that sweep across a region, tropical cyclones with names, eyes and
-spiral arms that cross whole oceans over days, haboobs (walls of dust raised by a storm's outflow over a desert) and
+spiral arms that cross whole oceans over days, and
 wildfires with their smoke. Each one is fixed when it forms, so going back and forth in time shows the same storms.
 
 The **Weather** button (a cloud, bottom right) or **N** opens the [Weather](weather.md) window: a local rain radar,
-the most interesting events happening now or soon (the next tornado, the strongest hurricane, the next haboob, and
+the most interesting events happening now or soon (the next tornado, the strongest hurricane, and
 so on), the storms near you, the named tropical cyclones with their tracks, and the main storm settings. Every event
 has one **Watch** button that takes you to it while it is happening. How the storms work is on
 [Weather](../simulation/weather.md).
@@ -319,7 +319,7 @@ cascade with counts, a globe of the debris shells and the latest breakups.
 
 The cascade runs identically on every graphics tier (**Potato**, **Planetarium**, and Low–Ultra) from a shipped
 prebaked event log (`data/kessler/suns_fury_<hash>.pak`, covering about three years past the storm), so switching presets
-mid-cascade changes only what is drawn and Watch is available on every preset (without the aurora on Planetarium and
+mid-cascade changes only what is drawn and Watch is available on every preset (without the aurora on
 Potato).
 
 What you can see after it:
@@ -342,8 +342,10 @@ shows as a notice. When the cascade's history has to be rebuilt instead (always 
 been played back a long way), it is rebuilt in the background while the clock holds for a moment under the banner
 "Computing the debris cascade: the breakup". A breakup before the storm starts the cascade at that moment (and switches the scenario on if it was
 off). Until the storm arrives, working satellites dodge everything, so only the debris, the dead satellites and the
-passive junk collide; after it, the **Collision avoidance** setting applies. Going back in time before the breakup
-undoes it. A destroyed satellite is gone everywhere: it cannot be selected, and a destroyed station gets no more crew
+passive junk collide; after it, the **Collision avoidance** setting applies. The debris flies into the satellites
+around it in the first half hour: a neighbour in the same formation can lose pieces, go dead or break up in turn, and
+each hit is announced as it lands. If time was running in reverse, a breakup turns it forward at the same speed. Going
+back in time before the breakup undoes it. A destroyed satellite is gone everywhere: it cannot be selected, and a destroyed station gets no more crew
 flights. Explode is disabled for rockets, re-entries and satellites already destroyed. **Undo my breakups** in the
 settings below removes all of yours.
 
@@ -357,7 +359,7 @@ In Settings → **Launches**, sections THE SUN'S FURY and GRAPHICS: DEBRIS AND R
 | Collision rate | `kessler.rate_multiplier` | x1 | x0.1, x1, x10, x100. x1 is physical; higher is faster, not realistic. Re-simulates from the storm |
 | Collision avoidance | `kessler.avoidance` | 90% | 0%, 50%, 90%, 99%: the share of encounters a working satellite dodges. Re-simulates |
 | Simulate up to | `kessler.horizon_years` | 20 y | 5, 20 or 50 years after the storm |
-| Dust cloud brightness | `kessler.dust_gain` | x1000 | x1, x10, x30, x100, x1000. At x1 (the physical estimate) a cloud fades below the dark sky within minutes |
+| Dust cloud brightness | `kessler.dust_gain` | x30 | x1, x10, x30, x100, x1000. At x1 (the physical estimate) a cloud fades below the dark sky within minutes |
 | Fireball material colours | `kessler.fireball_colors` | Vivid | Off, Subtle, Vivid: aluminium white, copper green, titanium blue-white, sodium yellow, lithium crimson |
 | Small re-entry brightness | `kessler.small_reentry_gain` | x30 | Off, x1, x3, x10, x30, x100 for the small fragments' streaks. x1 is physical, about magnitude +1 from 100 km |
 

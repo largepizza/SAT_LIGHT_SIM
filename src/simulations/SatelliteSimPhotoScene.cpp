@@ -343,7 +343,7 @@ bool SatelliteSim::photoSceneBegin(const PhotoSceneRequest &rq, std::string *err
     PhotoSceneState &S = *photoScene_;
     if (S.active) return fail("a scene render is running");
     if (photoState != 0 || cineActive()) return fail("an HQ photo or a cinematic export owns the frame");
-    if (debugDisableMask & (262144u | 524288u)) return fail("the Potato / Planetarium sky tiers have no sensor variant");
+    if (debugDisableMask & (262144u | 524288u)) return fail("the cut-down skies (Potato) have no sensor variant");
     if (fullSkyDeferred || skyBgPipeLayout == VK_NULL_HANDLE) return fail("the full sky pipelines are not built yet");
     std::string e;
     if (!S.ensureGpu(*ctx_, terrainClipActive(), skyBgPipeLayout, e)) return fail(e);

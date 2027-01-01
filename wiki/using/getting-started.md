@@ -3,16 +3,19 @@
 This page covers installing a release, building from source in brief, what happens on the first launch, and
 where the program keeps its settings, logs and pictures. Moving around is on [Controls](controls.md).
 
+!!! tip "Without installing anything"
+    The program also runs in a browser, on a computer and on a phone: see [In a browser and on a phone](browser.md).
+
 ## What you need
 
 - A GPU and driver with **Vulkan 1.2**. On macOS, Vulkan runs through MoltenVK, which the release bundles.
 - 64-bit Windows, 64-bit Linux, or macOS 11 (Big Sur) or later on Intel or Apple Silicon.
 - Roughly 1 to 2 GB of free video memory. The Earth textures alone are several hundred MB of GPU memory, and the
-  default roster of about 1.38 million satellites adds about 130 MB. Weak and integrated GPUs work through the
+  default roster of about 1.52 million satellites adds about 150 MB. Weak and integrated GPUs work through the
   lower [graphics presets](graphics-settings.md).
 
 The default roster is the sky of late 2040: the broadband constellations (Starlink, OneWeb, Amazon Leo, Guowang,
-Qianfan), the space stations, the Starmind orbital data centers, the Reflect Orbital mirrors, Hubble, the 2020
+Qianfan), the space stations, the Starmind and Starcloud orbital data centers, 50 000 Reflect Orbital mirrors, Hubble, the 2020
 Starlink benchmark shells, a field of space junk, and the geostationary belt of about 400 real satellites, each by
 name at its slot. With the deployment era on (the default), earlier dates show only what had been launched by then.
 
@@ -52,8 +55,9 @@ start the program through the `.command` launcher: it writes the MoltenVK driver
 real path and points the dynamic loader at `lib/` before starting the executable. Launching the bare
 executable fails to find Vulkan.
 
-The program needs no installation and writes nothing outside its own folder when that folder is writable (see
-[Where files live](#where-files-live)).
+The program needs no installation. When its folder is writable it keeps its settings and pictures there (see
+[Where files live](#where-files-live)). On Windows it also fetches the ground near you from the internet and keeps up to 1 GB of it in
+`%LOCALAPPDATA%/SatLightSim/tile_cache` ([Streamed ground](../rendering/streamed-ground.md)).
 
 ## Building from source
 
@@ -71,7 +75,7 @@ details are on [Building and releasing](../development/building.md).
 
 1. **Graphics mode.** Before anything heavy loads, the loading screen asks for a graphics mode (see
    [Choosing a graphics mode at startup](graphics-settings.md#choosing-a-graphics-mode-at-startup)): **Full
-   graphics**, **Planetarium** (no clouds) or **Potato (very old hardware)**. On a first run the choice the GPU
+   graphics**, **Planetarium** (real terrain, cities and sea, without clouds and weather) or **Potato (very old hardware)**. On a first run the choice the GPU
    suits is pre-selected and marked *Recommended for this computer*: Full graphics for a discrete GPU with
    more than about 2 GB of memory, Planetarium for a smaller discrete GPU, integrated graphics or a software or
    virtual device, and Potato for a non-Apple GPU on macOS. Later launches pre-select the mode you ran last. Pick one with the mouse, the arrow keys
@@ -84,9 +88,9 @@ details are on [Building and releasing](../development/building.md).
    looking at the orbital data-centre satellites and the mirrors aimed at a nearby solar farm. Press **Space** (or
    **Start** on a gamepad) to skip it. When the graphics mode was not picked on the startup screen (the question
    is switched off), the intro also measures the GPU frame time, and if it plays to the end the preset moves one
-   step when the measurement calls for it: down when frames are slow (more than about 18 ms: Medium to Low, Low
-   to Planetarium, Planetarium to Potato), up when they are fast (under about 5 ms: Potato to Planetarium, Low to
-   Medium, Medium to High). A notice then says which preset is active. A skipped intro changes nothing.
+   step when the measurement calls for it: down when frames are slow (more than about 33 ms: Medium to Low, Low
+   to Lite, Lite to Planetarium, Planetarium to Potato), up when they are fast (under about 5 ms: Potato to Planetarium,
+   Planetarium to Lite, Low to Medium, Medium to High). A notice then says which preset is active. A skipped intro changes nothing.
 4. **First-run hints.** During and after the intro, small on-screen hints teach the controls one at a time based on
    what you have not done yet; see [First-run and contextual hints](#first-run-and-contextual-hints) below.
    Settings → Display → *Startup* → **Show hints** (`display.hints`, default on) switches all hints on or off, and
@@ -145,7 +149,7 @@ What is in it:
 | `videos/` | Recorded videos (F6), `satlight_<date>_<time>.mp4` with a stereo 48 kHz AAC audio track (`Everything`, `Ambience only` or `Off` under Settings → Display → *Video* → **Sound**). An every-frame recording (F5) goes here too, without sound |
 | `traces/` | Magnitude traces exported as CSV |
 | `exports/` | Bulk brightness exports (CSV) |
-| `exports/photo/` | [Photo mode](photo-mode.md) pictures (`<UTC stamp>_<instrument>_<image>.png` or `.jpg`) and one folder per FITS export |
+| `exports/photo/` | [Photo mode](photo-mode.md) pictures (`<UTC stamp>_<instrument>_<image>.png` or `.jpg`), its videos (`.mp4`) and one folder per FITS export |
 | `perf_profiles/profile_log.jsonl` | Performance snapshots: one line per issue shot (F9, F7) and per Settings → Performance → Save snapshot |
 | `reports/` | Issue reports, one folder per issue with its shots (see [Reporting a problem](features.md#reporting-a-problem)) |
 | `report_exports/` | Issue reports exported as zip files, ready to send |

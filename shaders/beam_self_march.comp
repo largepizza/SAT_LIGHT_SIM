@@ -12,7 +12,7 @@
 // could easily disagree with what the beam's OWN path actually crosses. This shader marches the
 // beam's REAL 3D segment (ground intersection -> satellite) through the shell instead.
 //
-// Dispatched once per active beam (up to BEAM_MAX_ACTIVE=2048), right after sat_orbit.comp (which
+// Dispatched once per active beam (up to BEAM_MAX_ACTIVE), right after sat_orbit.comp (which
 // writes each beam's satENU/targetENU this same frame) and before cloud_march.comp/sat_sky.frag
 // read blockAltM/blockOpacity from the same buffer. Fixed-size dispatch (BEAM_MAX_ACTIVE/64
 // workgroups, always) since beamCount is itself a GPU-computed atomic counter not known at
@@ -25,7 +25,7 @@
 //     beam's line, once per satellite — cost scaled with (satellites x pixels). This is a single
 //     bounded march per beam, no screen-space multiplication at all — the same shape
 //     beam_cloud_block.comp already proved cheap (0.05ms for 201 targets at up to 64 steps); this
-//     is ~10x the thread count (2048 vs 201) along a segment instead of straight up, still
+//     is ~10 to 40x the thread count (2048 or 8192 vs 201) along a segment instead of straight up, still
 //     trivial against cloud_march.comp's own ~16ms.
 //   - #16's flicker came from a LATER dedup fix that picked one "winning" satellite's geometry per
 //     target per frame, and the winner's identity flipped frame-to-frame among near-equal

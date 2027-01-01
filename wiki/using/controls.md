@@ -2,7 +2,8 @@
 
 This page lists every control with its default binding, explains how movement speed adapts to your height, and
 covers rebinding, follow mode and typing values into the settings. What the buttons in the interface do is on
-[Features tour](features.md).
+[Features tour](features.md). Touch controls and the
+gyroscope are on [In a browser and on a phone](browser.md#touch).
 
 Most controls can be rebound in Settings → **Controls**. The movement keys **W A S D** cannot; they are fixed.
 
@@ -62,7 +63,7 @@ second.
 | `I` | Open or close the selected object's **Info** window |
 | `G` | **Go to** the selected object, or leave Go to and stay where the camera is (**Stay here**) |
 | `H` | **Go to: Return** (return to the followed object's default view, or follow the last object again) |
-| `T` | **Track** on / off (during Go to, toggles **Aim: locked / free**) |
+| `T` | **Track** on / off (during Go to, changes what the camera is [aimed at](#aiming-during-go-to)) |
 | `F` | Open or close [Photo mode](photo-mode.md): the camera and telescope simulator |
 | F12 | Screenshot, without the interface (unless *Screenshots include the UI* is on) |
 | F10 | Screenshot with the interface |
@@ -174,7 +175,9 @@ to it and keeps it there, riding along (only for objects with a [geometry model]
 modelled satellites, rockets and debris pieces). From the ground the flight takes 0.8 to 2.5 s and arrives on the
 line from your ground position to the object, so you see the same side of it, and the same flare, that you saw from
 below. When you are already following something, Go to on another object flies straight from where the camera is,
-keeping the camera's direction and closing the distance, so it does not pass through the new object. Any movement
+keeping the camera's direction and closing the distance, so it does not pass through the new object. The last hundred
+kilometres close by a constant ratio, so the object grows at a steady rate. For one below your horizon the camera lands
+behind and above it. Any movement
 key during the flight skips to its end.
 
 While following:
@@ -184,7 +187,7 @@ While following:
   your last ground position is remembered for **Exit** and `settings.json`.
 - `W A S D`, `Q` and `E` fly the camera where you look, as free flight does. `W` and `S` move along the view
   direction, `A` and `D` to the camera's left and right, and `Q` and `E` up and down (along local up while the
-  horizon auto-levels, along the camera's own up when it is free). With **Aim: locked**, `W` and `S` move exactly
+  horizon auto-levels, along the camera's own up when it is free). With **Aim locked**, `W` and `S` move exactly
   along the line to the object, and a `W` step covers at most half the remaining distance, so holding `W` closes in
   without passing through it. The speed is 0.6 × the distance per second (0.5 m/s to 20 km/s), times 10 with boost
   or 0.1 in fine mode. Flying more than **100 km** from the followed object automatically ends Go to (the same as
@@ -194,7 +197,7 @@ While following:
 
 | Button | Key | What it does |
 |---|---|---|
-| **Aim: locked** / **Aim: free** | `T` | Locked keeps the object centred while you move; looking around switches to free |
+| **Aim locked** / **Aim free** / **Aim on selection** | `T` | What the camera points at; see [below](#aiming-during-go-to) |
 | **Return** | `H` | Flies back to the default view of the object: behind it along its motion over the ground (for a slow rocket, its engine end) and above it |
 | `<` and **Next: ... >** | `[` / `]` | For a launch object, the previous and next [mission milestone](missions.md#mission-milestones) |
 | **Stay here** | `G` | Leaves Go to without flying home: you become a free observer exactly where the camera is, with its view and zoom. Paused, the object stays beside you; with time running it flies on |
@@ -225,6 +228,17 @@ ground below.
 **Track** is different: it leaves you where you are and only turns the camera to keep the object centred as it
 crosses the sky. You can still walk with `W A S D` and zoom freely; mouse and stick look are ignored while it holds
 the camera. Press **Track** again, select something else, or press **Go to** to release it.
+
+### Aiming during Go to
+
+The aim button names what the camera points at while it rides along. Changing the aim never moves the camera.
+
+- **Aim locked**: the followed object stays centred while you move.
+- **Aim free**: you look where you like. Looking around switches to this.
+- **Aim on selection**: you ride with one object and watch another. Select something else, a satellite, the Moon or a
+  Moon base, and press `T`; press `T` again to aim back at the object you follow.
+
+With nothing else selected, `T` switches between locked and free.
 
 ## Rebinding
 

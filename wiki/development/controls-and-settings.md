@@ -57,7 +57,7 @@ The default table is initialised in `SatelliteSim::init()`:
 | `KB_VIDEO` | Record Video | `F6` | none | event (start or stop a video recording) |
 | `KB_SKY_EVENTS` | Sky Events | `K` | none | event (the Sky events window) |
 | `KB_INFO` | Info Window | `I` | none | event (the selected satellite's Info window) |
-| `KB_TRACK` | Track | `T` | none | event (toggle Track on/off; during Go to, toggles aim lock) |
+| `KB_TRACK` | Track | `T` | none | event (toggle Track on/off; during Go to, switches the aim: `trackToggle()`) |
 | `KB_ROLL_LEFT` | Roll Left | `Z` | none | held (roll left while the horizon is free) |
 | `KB_ROLL_RIGHT` | Roll Right | `C` | none | held (roll right while the horizon is free) |
 | `KB_VIDEO_FORCED` | Record Every Frame | `F5` | none | event (start or stop an every-frame video recording, `videoToggle(true)`) |
@@ -158,8 +158,16 @@ per-second and frame-rate independent.
 **Go to and observer.** While following an object in Go to, the camera *is* the observer for selection magnitudes, Info
 window sky coordinates, the 3D view's "you" marker, and "highest in your sky" picks; only the last ground position is
 kept for Exit/Return and `settings.json`. Player movement (WASD, Q/E, or gamepad) past 100 km (`kFollowLeaveM`) from
-the target ends Go to at the camera's location. During Go to, `Track` (`T`) toggles aim lock (`Aim: locked / free`).
+the target ends Go to at the camera's location. During Go to, `trackToggle()` (`T`, the selection panel's Track and the
+ride chip) switches the aim between the selected object, when that is another one, and the followed object. With nothing
+else selected it toggles the aim lock. The chip reads "Aim on selection", "Aim locked" or "Aim free".
 Loading any recorded view (a bookmark, an issue shot, or a snapshot) clears the star lock.
+
+**Track aims at the frame being drawn.** `buildUI()` runs before the clock advances, so an aim set there would point where
+the satellite was a frame ago: 125 m behind in LEO at 1x. Track therefore sets the camera again after sim time has
+advanced, at the satellite's double-precision direction. The tracked satellite stays within 0.4 px of the screen's
+centre from frame to frame in a half-degree field. Above 100 km the eye the satellites are drawn from is in double precision
+too, since float steps are about 0.5 m at those radii.
 
 **Go to moves in free flight's basis.** `updateFollow()` steps the follow offset along the same three directions
 free flight uses: W / S along `camFwd`, A / D along the camera's right (`camRightEcef()`, rolled with the camera),
@@ -371,8 +379,8 @@ string pointers until the frame is recorded, so a label must not live on the sta
 
 ## Graphics presets
 
-`GraphicsPreset` is `Planetarium, Low, Medium, High, Ultra, Custom, Potato`. The persisted value is the enum's
-integer, which is why Potato comes after Custom: appending kept every existing index stable.
+`GraphicsPreset` is `Planetarium, Low, Medium, High, Ultra, Custom, Potato, Lite`. The persisted value is the enum's
+integer, which is why Potato and Lite come after Custom: appending kept every existing index stable.
 `applyGraphicsPreset()` owns a fixed set of fields, set from one `PresetValues` row per preset:
 
 | Field | What |
@@ -384,12 +392,12 @@ integer, which is why Potato comes after Custom: appending kept every existing i
 | `viewSamplesMin/Max`, `lightSamples` | the atmosphere march |
 | `oceanSeaOctaves`, `oceanDetailOctaves`, `oceanReflSamples` | sea quality |
 | `terrainDistFadeStartM/EndM`, `cloudDistFadeStartM/EndM` | reach of terrain and clouds |
-| terrain detail, shadow, material and close-up texture strengths | on for Low, Medium, High and Ultra |
+| terrain detail, shadow, material and close-up texture strengths | on for every tier but Potato |
 | `cv2AdaptiveRate`, `cv2SparseWhenStill`, `computeFollowsRenderScale` | the cloud march's cheap configuration (adaptive rate, sparse when still, the half-resolution passes following the render scale): on for every tier but High and Ultra |
 | `cv2FullRes` | full-resolution clouds: on for Medium, High and Ultra |
 
-Low and Medium share every value but the render scale (50% and 67%); Planetarium and Potato are the tiers that
-switch effects off. Everything outside this list belongs to the user and is never touched by a preset, including
+Planetarium is Low's row with the clouds knocked out, Lite the same with the phone version's clouds (`setLite()`), and Potato the
+tier that switches the other effects off. Everything outside this list belongs to the user and is never touched by a preset, including
 the automatic render scale, which only moves `renderScale` while it is switched on. Satellite part occlusion,
 in particular, is opt-in and no preset or first run turns it on: it multiplies the cost of the orbit pass
 several times over at millions of satellites.
@@ -400,19 +408,17 @@ default that appears in `PresetValues` and the High row in the same edit.
 **Orbit render scale.** Above 30 km of eye altitude (turning off again below 25 km), the frame renders at
 `min(render_scale, orbit_render_scale)` and volumetric clouds follow that scale (`display.orbit_render_scale_on`
 default on; `display.orbit_render_scale` default 80%, where 100% disables the reduction). When automatic render scale
-is enabled, the orbit scale acts as its ceiling above 30 km. The reduction does not apply to HQ photos, Planetarium,
+is enabled, the orbit scale acts as its ceiling above 30 km. The reduction does not apply to HQ photos, Planetarium, Lite
 or Potato. From orbit, the cloud sparse march switches to one ray per 4 x 4 block (`clouds_v2.sparse_block_orbit` 4)
 and keeps that block rate while the camera moves (`clouds_v2.sparse_block_orbit_moving` 1). Crossing the 30 km
 threshold recreates render targets in a single ~80 ms frame.
 
 ### Keeping the light tiers light
 
-Planetarium and Potato draw the sky with their own fragment shaders (`sat_sky_lite.frag.spv`, which is
-`sat_sky.frag` compiled with `-DSKY_LITE`, and `sat_sky_minimal.frag`), and on the old GPUs they exist for, the
-compiled size of that shader is what limits occupancy ([Hardware tiers](../rendering/hardware-tiers.md)). Potato draws
-cities from the night-lights map alone at every altitude (day map by day, night map x 1.3 at night, blended across
-the terminator) and binds no city detail texture, whereas Planetarium (`SKY_LITE`) tiles the city detail textures
-over the night map. The build fails when either shader passes its SPIR-V budget: 225 KB for SKY_LITE and 46 KB for
+Two sky shaders are small on purpose: Potato's `sat_sky_minimal.frag`, and `sat_sky_lite.frag.spv`, which is
+`sat_sky.frag` compiled with `-DSKY_LITE` and which no preset selects. On the old GPUs they exist for, the
+compiled size of the shader is what limits occupancy ([Hardware tiers](../rendering/hardware-tiers.md)). Planetarium draws the
+full sky compiled without the clouds' code (`SKY_NO_CLOUDS`). The build fails when either shader passes its SPIR-V budget: 225 KB for SKY_LITE and 46 KB for
 the minimal sky (`SKY_LITE_MAX_BYTES` and `SKY_MINIMAL_MAX_BYTES` in `CMakeLists.txt`, checked by
 `cmake/CheckSpvSize.cmake`, which deletes the oversized file so the next build checks it again). A runtime knockout
 or an `if (false)` still compiles every call into the variant: a new feature must be left out of SKY_LITE with
@@ -448,8 +454,8 @@ checkbox and Start, and the amber note on the highlight row colour. The sim's ha
 `SatelliteSimBootChooser.cpp`: `prepareBootChooser()` reads `settings.json` and the crash sentinel without touching
 the GPU and pre-selects the last session's tier, or on a first run the device's recommendation. `applyBootChoice()`
 applies the pick after `loadSettings()`: Planetarium and Potato apply their presets; *Full graphics* keeps a full
-preset already loaded (Low, Medium, High, Ultra, or a Custom that draws the full sky), else applies the device's
-recommendation when that is a full tier and Low when it is not. When the chooser was shown, the intro's
+preset already loaded (Lite, Low, Medium, High, Ultra, or a Custom that draws the full sky), else applies the device's
+recommendation when that is a full tier and Lite when it is not. When the chooser was shown, the intro's
 frame-time benchmark does not change the preset afterwards.
 
 The chooser is shown when *Ask for graphics mode on startup* is on (Display tab, STARTUP, and the chooser's own
@@ -463,18 +469,17 @@ the controls inline. Over the 53.27-s caption period, the UC1 graphics benchmark
 preset down one tier above 33 ms (under ~30 FPS) and up one tier below 4.8 ms, leaving High, Ultra, and Custom
 untouched (and skipping the adjustment if the boot chooser was shown or crash recovery stepped the preset down).
 Whenever a first-run opening, boot-chooser pick, or crash recovery finishes on Planetarium or Potato,
-`GraphicsAutoNotice` displays at top centre for 20 s explaining that light presets omit clouds and simplify terrain,
-sky, and sea, and pointing to Low in Settings > Display > Preset.
+`GraphicsAutoNotice` displays at top centre for 20 s explaining that light presets omit clouds, and pointing to Low in Settings > Display > Preset.
 
 **After an unclean exit** (the previous session's `session.lock` sentinel is still in the user data folder) the
 preset steps down one tier (`crashRecoveryPreset()`): a full tier to Planetarium, Planetarium or Potato to Potato.
 With the chooser up, that tier is the pre-selection and the chooser says why; with it off, it is applied with a
 notice. Either way that launch skips the intro benchmark.
 
-**On a light tier the full sky is never compiled at startup.** `init()` defers the three full `sat_sky.frag`
-pipelines (the inline sky, the low-resolution prepass and the sky TAA) when the launch starts on Planetarium or
-Potato; `ensureFullSkyPipelines()` builds them at the top of the first frame that needs them, that is a full preset
-or a render scale below 100%.
+**A light tier compiles only what it draws.** `init()` defers the three full `sat_sky.frag`
+pipelines (the inline sky, the low-resolution prepass and the sky TAA) when the launch starts on
+Potato; `ensureFullSkyPipelines()` builds them at the top of the first frame that needs them, that is another preset
+or a render scale below 100%. On Planetarium, Lite and Potato the cloud pipelines are deferred the same way (`cloudsDeferred`).
 
 **The boot safety net** (`updateBootSafetyNet()`): after about 2 s of warm-up, if the median of the next 10 frame
 times (or of at least 3, once they add up to 5 s) is over 250 ms, the preset drops one tier (a full tier to
