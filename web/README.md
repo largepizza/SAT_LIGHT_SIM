@@ -31,7 +31,7 @@ python web/tools/pack.py web/build dist   # a static site: files deflated, in pa
 node web/tools/serve.js dist              # try it
 ```
 
-456 MB in 841 files (v1.4.0, 2026-12-31; itch.io's limit is 500 MB; the recorded storms are 19.5 of them, the browser's own Sun's Fury 0.2 where the desktop's took 44), 35 MB of them the phones' maps (`phone/`, `phone.astc/`: `tools/phone_maps.py`, MOBILE.md). `files.py`
+456 MB in 847 files (v1.4.0, 2027-01-01; itch.io's limit is 500 MB; the recorded storms are 19.5 of them, the browser's own Sun's Fury 0.3 where the desktop's took 44), 35 MB of them the phones' maps (`phone/`, `phone.astc/`: `tools/phone_maps.py`, MOBILE.md). `files.py`
 leaves out what the browser never opens (`UNUSED`: the original of a map that is there ready for the graphics card), 75 MB, and
 `pack.py` the maps' full `.jpg` forms (31 MB: a WebGPU device has BC or ASTC textures) and the phones' BC forms (17 MB). That needs the ASTC set, made only where
 `pip install astc-encoder-py archspec` was run for the Python that runs `build.py`; without it `pack.py` stops (a `phone.astc/` from an earlier build will do while the maps are the same). The satellite models' bake (`model_bake_cache.bin`, 80 MB, 16 s of a first start) is copied into the build folder by hand from beside a desktop build's exe; `pack.py` stops without it.

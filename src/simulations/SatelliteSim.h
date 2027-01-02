@@ -1096,6 +1096,14 @@ struct CloudMarchPC
 }; // total: 128 bytes.
 static_assert(sizeof(CloudMarchPC) == 128, "CloudMarchPC layout mismatch");
 
+// sea_slopes.comp's, sea_lights.frag's, sea_lamps.*'s (sea_lights_pc.glsl)
+struct SeaLightsPC
+{
+    glm::vec4 camX, camY, camZ, sun, obsECEFDir;
+    float waveTime, clock, landK, gain;
+};
+static_assert(sizeof(SeaLightsPC) == 96, "SeaLightsPC layout (sea_lights_pc.glsl)");
+
 // Tier 2 bounced-ray Cloud v2 mirror reflection pass (shaders/cloud_refl.comp).
 struct CloudReflPC
 {
@@ -1287,6 +1295,7 @@ struct GpuCloudV2Params
     // the ray (mod 192; < 0: knots by height), w the height (m) of the windows' centre over the eye.
     glm::vec4 stvS;
     glm::vec4 stvB;                     // xyz those levels' cells in b (m), w 1 = the air takes the whole shadow, + 2 = the ice cloud
+    glm::vec4 sweep[24];     // the passing beams' sweep over the clouds' history, 3 a beam (kBvSweeps; clouds_v2_params.glsl)
 };
 static_assert(offsetof(GpuCloudV2Params, prevObs) == 64, "GpuCloudV2Params layout");
 static_assert(offsetof(GpuCloudV2Params, frame) == 160, "GpuCloudV2Params layout");
@@ -1324,7 +1333,7 @@ static_assert(offsetof(GpuCloudV2Params, amb) == 1760, "sat_sky.frag SKY_REFL: C
 static_assert(offsetof(GpuCloudV2Params, beam) == 688, "sat_sky.frag SKY_REFL: CloudsV2Refl's layout(offset = 688) of beam");
 static_assert(offsetof(GpuCloudV2Params, gnd) == 288 + 48 * kCloudV2Types + 1264, "GpuCloudV2Params layout");
 static_assert(offsetof(GpuCloudV2Params, micro) == 288 + 48 * kCloudV2Types + 1280, "GpuCloudV2Params layout");
-static_assert(sizeof(GpuCloudV2Params) == 288 + 48 * kCloudV2Types + 1920, "GpuCloudV2Params layout");   // +32: stvS, stvB; +16: stvKey; +16: cloudflip; +16: storms2; +16: hurrlook; +16: hurrperf; +32: storms (stormsA, stormsB); +64: flowmaps (flowP, flowA, flowB, flowC); +16: grain; +16: optics; +16: hurricane; +16: pucks; +32: wind0, wind1; +32: cellA, cellB; +32: cirrus-hurr (ciHu, ciHu2); +32: storm3 (storm3a, storm3b); +64: vertical (vert, vert2, oro0, oro1); +80: shapeB
+static_assert(sizeof(GpuCloudV2Params) == 288 + 48 * kCloudV2Types + 2304, "GpuCloudV2Params layout");   // +32: stvS, stvB; +16: stvKey; +16: cloudflip; +16: storms2; +16: hurrlook; +16: hurrperf; +32: storms (stormsA, stormsB); +64: flowmaps (flowP, flowA, flowB, flowC); +16: grain; +16: optics; +16: hurricane; +16: pucks; +32: wind0, wind1; +32: cellA, cellB; +32: cirrus-hurr (ciHu, ciHu2); +32: storm3 (storm3a, storm3b); +64: vertical (vert, vert2, oro0, oro1); +80: shapeB
 static_assert(offsetof(GpuCloudV2Params, cu3) == 288 + 48 * kCloudV2Types + 1312, "GpuCloudV2Params layout");
 
 // ── Reflect-Orbital beam->cloud light sources (host-visible) ─────────────────────────────────
@@ -1399,6 +1408,9 @@ static_assert(sizeof(GpuBeamCloudLight) == 48, "GpuBeamCloudLight layout mismatc
 // each a box fixed in the site's frame, and every converged on-site beam of those sites. Must match BeamVolSite /
 // BeamVolBeam in beam_cloud_lights.glsl.
 static constexpr int kBvSites = 4, kBvMaxBeams = 512;
+// The box that holds no site but the single mirrors passing the eye (bvSlotTarget, a spot's gbTarget; + 1 = their spots
+// outside it), and the most of them.
+static constexpr int kBvPassing = 1 << 20, kMaxPassingSpots = 48;
 static constexpr int kBvSiteBeams = 256;   // the most beams one site brings (== cloud_v2_beamvol.comp kBvListMax)
 static constexpr int kBvNX = 128, kBvNY = 128, kBvNZ = 64, kBvRays = 20;   // == beam_vol.glsl
 static constexpr int kBvShX = 320, kBvShY = 180, kBvShZ = 64;              // the shafts' volume (== beam_vol.glsl)
@@ -1800,14 +1812,10 @@ static_assert(sizeof(SatRebakePC) == 32, "SatRebakePC must match sat_rebake.comp
 // nothing else depends on WHICH index a given satellite lands in, only that everything currently
 // eligible gets rendered, every frame. Zeroed every frame via vkCmdFillBuffer (resets beamCount
 // to 0 too), same pattern as glowBuf.
-// 2026-12-31: 8192 on the desktop. A 50,000-mirror fleet has 2,800 (one 600-650 km band) to 4,400 (bands up to
-// 1,270 km) beams above one observer's horizon, so 2048 dropped up to half of them. The browser build keeps 2048
-// (web/tools/build_shaders.py patches the shaders' BEAM_MAX_ACTIVE and lays the beam-glow dome out behind the list).
-#ifdef __EMSCRIPTEN__
-static constexpr int kMaxActiveBeams = 2048;
-#else
+// 2026-12-31: 8192. A 50,000-mirror fleet has 2,800 (one 600-650 km band) to 4,400 (bands up to
+// 1,270 km) beams above one observer's horizon, so 2048 dropped up to half of them. The browser too since 2027-01-01
+// (web/tools/build_shaders.py lays the beam-glow dome out behind the list: its BEAMS).
 static constexpr int kMaxActiveBeams = 8192;
-#endif
 struct GpuReflectBeam
 {
     glm::vec3 satENU;          // meters, observer-relative (East, North, Up)
@@ -6304,6 +6312,10 @@ private:
     } phoneBeams_;
     uint64_t cloudTargetsGen_ = 0;    // counts the composite's images made anew
     bool phoneBeamSeen_ = false;
+    float beamsHere_ = 0.0f;     // how many beams stand over the eye (1 within ~2 km of their ground, 0.1 at 6)
+    // The beams' lines without clouds or without the shafts add up with no eye that adapts to them (2027-01-01): 100 over the eye made a day's blue sky,
+    // the 1,258 of the 50,000-mirror fleet a white one. Past 120 their sum grows by the power 0.15 only. 1 = as bright as one line is.
+    float beamLineCrowd() const { return beamsHere_ > 120.0f ? std::pow(beamsHere_ / 120.0f, -0.85f) : 1.0f; }
     // The satellites near the eye's sky (sat_near.comp), two lists: one in use, one being made over kNearSlices frames.
     static constexpr int kNearSlices = 8;
     static constexpr uint32_t kNearCap = 800000;   // satellites in a list; beside a satellite at 525 km 394,000 (more: the whole roster, as without lists)
@@ -9097,6 +9109,16 @@ private:
     float bvSlotFade[kBvSites] = {1.0f, 1.0f, 1.0f, 1.0f};
     bool bvSlotLeaving[kBvSites] = {};
     glm::dvec3 bvFadePrevEye{0.0};
+    glm::dvec3 bvPassAnchor{0.0, 0.0, 1.0};                    // the passing mirrors' box (kBvPassing): its origin's direction, ECEF
+    float bvPassFade = 1.0f;       // their light by the speed of time: 1 at 1x, a quarter at 10x, 0 from 60x
+    double bvPassSimT = 0.0;       // the sim time (s) it was last taken at
+    float bvPassHoldS = 0.0f;                                  // seconds it is kept after its last beam
+    int lastPassingBeamCount = 0;
+    // Where the passing beams landed on the last frames (by satellite), and what the clouds' history is told of them.
+    struct PassSeen { uint32_t sat; glm::dvec3 g; };
+    std::deque<std::vector<PassSeen>> bvPassSeen;
+    static constexpr int kBvSweeps = 8, kBvSweepFrames = 10;
+    glm::vec4 bvSweep[kBvSweeps * 3] = {};
     int bvFadeCutFrames = 0;
     float cv2BeamVolOn = 1.0f;                                 // settings: clouds_v2.beam_volume
     bool cv2BvHdrLive = false;
@@ -9699,7 +9721,7 @@ private:
     float glareSpikes = 8.4f; // (was 8, 2026-12-22 bake)
     // Glare clusters (2026-10-20, issue 20261019_222938): how strongly a glare in a crowd gives up its spikes to
     // the brighter / summed light around it (include/glare.glsl). 0 = every source draws its own star (as before).
-    float glareClusterMerge = 0.72f; // (was 1.0, 2026-11-25 bake)
+    float glareClusterMerge = 0.93f; // (0.72 until 2027-01-01, when the user tuned it with the crowd shrink)
     // A crowd (2026-12-31): how far the halo of a very bright source narrows when many others stand around it, so
     // hundreds of mirrors stay points instead of one white sheet. 0 = every halo at full width (as before).
     float glareCrowdShrink = 1.0f;
@@ -10287,6 +10309,7 @@ private:
     float beamGain = 0.009f; // (was 0.0088, 2026-11-25 bake)
     // C12 follow-up #34: beamFootprintRadM (a flat, tunable constant) removed — the ground
     // footprint is now physically derived in sat_orbit.comp from mirror area + range to target.
+    bool passingBeamsOn = true;      // light from mirrors that are on no site (2027-01-01; settings passing_beams)
     float beamMaxRangeM = 1100000.0f; // C12 follow-up #6 — render-time "is the observer close
                                         // enough to this site" cutoff (site-referenced beams have
                                         // no observer-side write gate any more, see sat_orbit.comp)
@@ -12871,18 +12894,42 @@ private:
     void destroyWaterPoints(VkDevice device);
     bool recordWaterPoints(VkCommandBuffer cmd, VulkanContext &ctx);
     void recordWaterPointsDraw(VkCommandBuffer cmd, VulkanContext &ctx);
-    // ── The satellites' glitter on rough water (2026-12-30, sea_glitter.comp, sat_sky.frag seaGlitter; terrain.md) ──
+    // ── The mirrors' light on water (2027-01-01: sea_glitter.comp, sea_map.comp, sea_lights.frag; terrain.md "Lights on water") ──
     float oceanSeaGlitter = 1.0f;                       // clouds.ocean_sea_glitter: 0 = round images and a smooth lobe instead
     float oceanSunLostWaves = 0.0f;                     // clouds.ocean_sun_lost_waves: the Sun's path from the same lost waves
     float oceanLampsStand = 1.0f;                       // clouds.ocean_lamps_stand: city lights' images in water stand and flash (0 = swing)
+    static constexpr uint32_t kSeaMapSide = 1024, kSeaMapMips = 9; // the map of the lights (== sea_glitter.glsl kSeaMapN), to 4 x 4
     glm::vec3 seaGlitter_{0.0f};                        // this frame's: x the map's side (0 = not run), y its share, z its brightness
+    bool waterPointsFast_ = false;                      // time runs faster than the lights' waves follow
+    double waterPointsStep_ = 0.0;                      // the simulation's step since the last frame, s
+    void advanceWaterClock();
     void updateSeaGlitter(const VulkanContext &ctx);
-    void recordSeaGlitter(VkCommandBuffer cmd, bool listed);
-    VkDescriptorSetLayout seaGlitterLayout = VK_NULL_HANDLE;
+    void seaBeamAdd(uint32_t sat, const glm::dvec3 &g, const glm::dvec3 &d, double R, double power);
+    std::vector<uint32_t> seaBeamSats_;                 // the mirrors whose beams lie on the eye
+    std::array<uint32_t, 2048> seaBeamBits_{};
+    float seaBeamSuns_ = 0.0f;                          // the light of those beams without their clouds (Suns)
+    glm::dvec3 seaMapEye_{0.0};                         // where the eye was when the map was last made (0 = never)
+    void createSeaMap(VulkanContext &ctx);
+    void createSeaSlopes(VulkanContext &ctx);           // sized with the glare's sum: again on a resize
+    void destroySeaSlopes(VkDevice device);
+    void fillSeaLightsPC(SeaLightsPC &pc, const VulkanContext &ctx) const;
+    static constexpr uint32_t kMaxSeaPaths = 16384;     // the lamps' paths of light (== sea_path.glsl kSeaPaths), after the beams' bits in seaBitsBuf
+    bool seaPaths_ = false;                             // this frame listed them
+    void recordSeaGlitter(VkCommandBuffer cmd, VulkanContext &ctx, bool listed);
+    void recordSeaLights(VkCommandBuffer cmd, VulkanContext &ctx);
+    VkImage seaMapImg = VK_NULL_HANDLE, seaSlopeImg[2] = {}; // the map; the water under each pixel (sea_slopes.comp): slopes, distance
+    VmaAllocation seaSlopeMem[2] = {};
+    VkImageView seaSlopeView[2] = {};
+    VmaAllocation seaMapMem = VK_NULL_HANDLE, seaSumsMem = VK_NULL_HANDLE, seaBitsMem = VK_NULL_HANDLE;
+    VkImageView seaMapView = VK_NULL_HANDLE, seaMapLevel[kSeaMapMips] = {};
+    VkSampler seaMapSampler = VK_NULL_HANDLE, seaMapFlatSampler = VK_NULL_HANDLE;
+    VkBuffer seaSumsBuf = VK_NULL_HANDLE, seaBitsBuf = VK_NULL_HANDLE;
+    VkDescriptorSetLayout seaGlitterLayout = VK_NULL_HANDLE, seaMapLayout = VK_NULL_HANDLE;
     VkDescriptorPool seaGlitterPool = VK_NULL_HANDLE;
-    VkDescriptorSet seaGlitterSet = VK_NULL_HANDLE;     // waterPointsBuf alone (set 1; set 0 is the cloud march's)
-    VkPipelineLayout seaGlitterPipeLayout = VK_NULL_HANDLE;
-    VkPipeline seaGlitterPipes[2] = {};                 // the beams' list, the map
+    VkDescriptorSet seaGlitterSet = VK_NULL_HANDLE;     // waterPointsBuf and the sums (set 1; set 0 is the cloud march's)
+    VkDescriptorSet seaMapSets[kSeaMapMips] = {};
+    VkPipelineLayout seaGlitterPipeLayout = VK_NULL_HANDLE, seaMapPipeLayout = VK_NULL_HANDLE, seaLightsPipeLayout = VK_NULL_HANDLE;
+    VkPipeline seaGlitterPipes[3] = {}, seaSlopesPipe = VK_NULL_HANDLE, seaLightsPipe = VK_NULL_HANDLE, seaLampsPipe = VK_NULL_HANDLE; // the sums, the map, its levels; the water; the draws
     // ── The land mirrored in water (2026-12-22, SatelliteSimWaterLand.cpp, water_land.comp; terrain.md) ──
     float waterLandRefl = 1.0f;                         // clouds.ocean_land_reflection ("Land reflections"): 0 off .. 1
     float waterLandNow_ = 0.0f;                         // this frame's strength (CloudV2Params.ciHu.z), 0 = not run

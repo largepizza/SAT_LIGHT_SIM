@@ -11506,6 +11506,7 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         auroraShimmerRate = c.value("aurora_shimmer_rate", auroraShimmerRate);
         beamGain = c.value("beam_gain", beamGain);
         beamMaxRangeM = c.value("beam_max_range_m", beamMaxRangeM);
+        passingBeamsOn = c.value("passing_beams", passingBeamsOn);
         beamSkyGlowGain = c.value("beam_sky_glow_gain", beamSkyGlowGain);
         // mirror_slew_deg_per_sec: pre-2026-08-06 key, superseded by reflector_lock_window_s
         // below (rate-limited slew replaced by a fixed sim-time lock window) — absent-key default
@@ -11906,6 +11907,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"aurora_shimmer_rate", auroraShimmerRate},
         {"beam_gain", beamGain},
         {"beam_max_range_m", beamMaxRangeM},
+        {"passing_beams", passingBeamsOn},
         {"beam_sky_glow_gain", beamSkyGlowGain},
         {"reflector_lock_window_s", reflectorLockWindowS},
         {"mirror_max_rate_deg_per_sec", mirrorMaxRateDegPerSec},

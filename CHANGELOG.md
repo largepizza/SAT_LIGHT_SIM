@@ -14,6 +14,8 @@
 - **Storm type** in the Weather settings (Storm objects): Recorded (as before), Towers (storms as groups of growing cumulus towers, no ice
   shields, about half the cloud time close to a storm line), Simple, Mixed (single large storms with their ice shield, lines and clusters as
   towers). The first switch to a type takes up to two minutes.
+- **Standing under a lit site in Planetarium shows a blue sky again**, not a white one: with 50,000 mirrors a thousand beams added up over the eye.
+- **The browser version flies the same sky as the Windows one**, phones included: all 50,000 Reflect Orbital mirrors (it had 5,000) and Starcloud's 88,000 data centers.
 - **The browser version has this month's storms, sea and coasts too** (Chrome and Edge on a computer): recorded storms, Towers and Mixed, low Sun shadows, sea
   glitter, northern shores, the new Kessler history. A storm type other than Recorded compiles for some seconds behind the picture. Recorded storms are
   softer than in the Windows version: their finest detail would not fit into the download. The Kessler cascade grows for 60 days after the Sun's Fury
@@ -26,8 +28,12 @@
 - **Kessler: satellite clusters drift apart, dissolve and cascade by their own orbits.** What hits a cluster is the real satellite with the company it still has, fragments hit
   the neighbours one by one, and the info panel tells the state of a satellite's cluster. The scenario's history is computed anew: the first collision comes 75 seconds after
   the storm's arrival, a tenth of the satellites is destroyed by 2041-07-25 (was 07-10) and half by 2041-09-16 (was 08-17).
-- **Satellites and mirror beams glitter on the waves of the sea**, in place of round spots. Clouds lit by the beams are mirrored in the water too, and
-  city lights in the water stay in place. Settings > Clouds: "Sea glitter (satellites)", "City lights hold still in water", "Sun glitter from far waves" (off).
+- **Satellites, mirror beams and city lights are mirrored by the waves you see**, in place of round spots: trains of mirrors break into glints on the near waves and run together into bright paths
+  toward the horizon, and a lit shore stands in the water as long paths of light. They move with the waves and the camera and no longer flicker. Under many mirrors the frame is faster too (Anchorage: 61 to
+  50 ms on an RTX 3070 Ti). The Planetarium, Lite and Potato presets keep the simple spots. Clouds lit by the beams are mirrored as well. Settings > Clouds: "Sea glitter (satellites)", "Sun glitter from far waves" (off).
+- **A single mirror lights the land and clouds it passes over** (`issue_20270101_173637`): the pool of light, 6 km wide and some 20 times brighter than moonlight, glides over desert
+  and cloud decks with its shaft in the air, also while the mirror turns from one site to the next. With time sped up the light fades (a quarter at 10x, none from 60x), or
+  every pass would be a flash.
 - **True coastlines in the far north** (Greenland, Iceland, Alaska, Scandinavia): the sea and its shores come from OpenStreetMap. No more false land,
   spikes and cliffs in the water at Nuuk, Reykjavik or Helsinki. Tidal flats, as at Anchorage, are drawn as water.
 - **Cloud undersides are no longer smooth plates**: bases sit at slightly different heights, and decks and rain clouds hang in waves and folds. Strongest on

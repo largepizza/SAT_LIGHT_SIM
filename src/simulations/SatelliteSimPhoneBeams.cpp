@@ -15,7 +15,7 @@ struct BeamLinesPC // beam_lines.glsl
     glm::mat4 view;
     float tanHalf, aspect, width, height;
     float obsEffH, extinction, rangeM, shafts;
-    float lineGain, pad[7];
+    float lineGain, crowd, pad[6];
 };
 static_assert(sizeof(BeamLinesPC) == 128, "BeamLinesPC must be 128 bytes");
 constexpr double kEarthR = 6371000.0;
@@ -332,7 +332,8 @@ void SatelliteSim::recordPhoneBeams(VkCommandBuffer cmd, VulkanContext &ctx)
     pc.width = (float)e.width, pc.height = (float)e.height;
     pc.obsEffH = std::max(obsTerrainH, obsHeightOffset);
     pc.extinction = cp.extinctionCoeff, pc.rangeM = cp.beamMaxRangeM;
-    pc.shafts = v2.beam.x, pc.lineGain = v2.atmo.w;
+    pc.shafts = v2.beam.x, pc.lineGain = std::max(cv2BeamLines, 0.0f); // (atmo.w holds the crowd too)
+    pc.crowd = beamLineCrowd();
 
     VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     bi.renderPass = p.pass, bi.framebuffer = p.fb, bi.renderArea = {{0, 0}, e};

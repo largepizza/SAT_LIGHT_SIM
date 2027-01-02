@@ -185,13 +185,17 @@ architecture is not public and takes three Walker shells at 600-650 km, 55 deg, 
   split are OUR assumption. Four entries: "Reflect Orbital" is the first 5,000 (600-625 km), as it was, so its launches,
   its Show state and every random draw after it stay; "Reflect Orbital Low / Middle / High Band" (15,000 each) stand
   after Starcloud, at the end. `isReflectOrbital(name)` = any of them (the Mitigation Lab's switch and sky counts).
-- **The browser and the phone keep 5,000**: the bands carry `"desktop_only"`, which `web/tools/files.py` strips from the
-  roster it packs (that list holds 2,048 beams, `BEAM_MAX_ACTIVE`). Their Kessler world is therefore another one than the
-  desktop's, and the desktop's prebake does not fit it.
+- **The browser and the phone fly the same 50,000** (2027-01-01; before, 5,000, as their list held 2,048 beams). The list is the
+  desktop's 8,192 there too: `BEAMS` in `web/tools/build_shaders.py` places the beam-glow dome behind it (one buffer, for want of a
+  binding) and the conversion stops if `BEAM_MAX_ACTIVE` moves without it. Their Sun's Fury stays a prebake of its own, as it ends 60
+  days after the storm. **The lines over the eye** (`beamLineCrowd`, 2027-01-01): in a
+  cloudless sky (Planetarium everywhere, phones) or with the shafts off nothing adapts to the sum of the beams' lines; 100 at a site made a
+  blue day sky, 1,258 a white one. Past 120 over the eye their sum grows by the power 0.15 only. A phone draws at most 400 lines
+  (`beam_lines.glsl` `lineShare`, as `beamLineShare`'s 640): 2.5 -> 0.5 ms of a 3070 Ti at Topaz. `"desktop_only"` (an entry `web/tools/files.py` leaves out of the browser's roster) is used by none today.
 - **The launches**: program "Reflect Orbital growth", 2030-01 to 2035-12, `manifest_last`; "Reflect Orbital" leaves the
   bands to it with `"exclude"` (launches.md). Set `reflect_5k` = the real sky with the first 5,000 only, to compare.
-- **What 50,000 broke, and what holds now.** (1) `kMaxActiveBeams` 2048 -> 8192 on the desktop (2,763 / 3,600-4,430
-  beams above one horizon; the browser build is patched back to 2048). (2) The light volume's 512 places went to the first
+- **What 50,000 broke, and what holds now.** (1) `kMaxActiveBeams` 2048 -> 8192 (2,763 / 3,600-4,430
+  beams above one horizon). (2) The light volume's 512 places went to the first
   site in the list: now `fairShare()` splits them, 256 a site at most (`kBvSiteBeams` == `kBvListMax`), a site with more
   keeps a stable subset (hash of the satellite) scaled to the light of all. (3) The 256 ground spots the same way
   (`gbShare`). (4) Beam lines (`cloud_march.comp` `beamLineShare`): past 640 beams a stable share of the mirrors draws
@@ -842,6 +846,25 @@ azimuth / elevation from the site and the Sun's elevation there).
       A site more than 100 km from the eye that the camera looks at still gets no preference over busier sites (with
       the fade). An abrupt change of a boxed site's own light can still leave a faint trapezoid for a few frames in the
       cloud targets' history.
+- **Single mirrors light what they pass over (2027-01-01, issue_20270101_173637; `clouds.passing_beams`, on, no slider).** A
+  mirror that is not locked on a site (turning to the next one, or to its idle attitude: `stowing` in `sat_orbit.comp` writes
+  its beam too, target 0xFFFFFFFF, aim error PI) lights the ground where it really points: `passRecs` in `SatelliteSim.cpp`.
+  Before, a flare brighter than the Moon stood over ground that stayed black. One mirror is ~5.7e-5 Suns, ~23 full Moons, over ~6 km.
+  - Each beam splits by `siteShare` (`beamOnSite`): that share is the site's, the rest lies at the mirror's aim point. So a
+    sweeping mirror never drags its site's light along (the 2026-09-28 "rubber-banding", why unlocked mirrors lit nothing).
+  - The nearest `kMaxPassingSpots` (48) are kept, fading towards the first one left out. 48 of the 256 ground spots are theirs;
+    the sites share 208.
+  - Near the eye one of the light volume's four boxes holds them (`bvSlotTarget` = `kBvPassing`, anchored on the ground under the
+    eye, kept 10 s after the last beam, set up anew when the eye has moved 25 km or half its altitude). The box lights ground,
+    cloud, air and water as a site's does. Past 130-170 km from its anchor, or 100-150 km up, they are ground spots only.
+  - The eye's scale of that box is ONE mirror's light (`passE`), and the exposure's distance to the nearest site ignores it.
+  - **Clouds' history**: `cv2.sweep` names up to 8 beams that moved in the last 10 frames; `beamSwept` (`cloud_v2_resolve.comp`)
+    resolves the pixels they crossed as in motion. Without it the still view's unclamped history kept black and lit blocks for
+    ~0.5 s. A higher history weight there on top changes nothing (measured); the soft fall-off behind a beam is the beam's own edge.
+  - **Fast time**: at 10x a beam crosses in 1-2 frames and a whole deck flashed about twice a second, so the light is a quarter at
+    10x and zero from 60x (`bvPassFade`, by the sim time that really passed, eased over 0.3 s).
+  - Cost (RTX 3070 Ti, 1600x900, off -> on): desert 19.05 -> 19.36 ms, over a cloud deck 22.20 -> 22.99, Anchorage 24.85 -> 25.32.
+  - Not on the tiers without the volume (Planetarium, Lite, Potato, phones): there only the ground spots.
 - **Proposal, not built: sun spots of tumbling mirrors (2026-11-25).** A tumbling sail's Sun image (the same 0.53-deg
   cone, ~4.7 km across from 500 km, one mirror's E) sweeps the ground at 2 omega x slant: 10-800 km/s for its 40-600 s
   tumble at 500-2500 km. About 30% of sunlit tumbling mirrors aim at the Earth at any instant. Within ~25 km of the eye
@@ -1005,7 +1028,7 @@ was fixed in the occlusion math underneath it.
 
 **`beam_self_march.comp`** (2026-08-09) computes real per-BEAM cloud occlusion, replacing
 `beam_cloud_block.comp`'s per-TARGET vertical-column approximation (deleted). Dispatched over
-`BEAM_MAX_ACTIVE` (8192; 2048 in the browser) threads right after `sat_orbit.comp` (needs the `satENU`/`reflectDirENU`
+`BEAM_MAX_ACTIVE` (8192) threads right after `sat_orbit.comp` (needs the `satENU`/`reflectDirENU`
 that shader just wrote), fixed-size every frame (`beamCount` is a GPU atomic counter, not known at
 command-buffer record time — inactive slots return immediately). For each active beam it
 reconstructs the satellite's true ECEF position from `ReflectBeamsBuf`'s observer-relative ENU

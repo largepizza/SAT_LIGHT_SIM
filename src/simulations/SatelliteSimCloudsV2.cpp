@@ -2534,6 +2534,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                                 std::cos(-cv2PrevDrift), std::sin(-cv2PrevDrift));
     windShift -= up * (glm::dot(windShift, up) * (1.0 - (double)std::clamp(cv2ReprojWindVertical, 0.0f, 1.0f)));
     p.obsDelta = glm::vec4(glm::vec3(rotD(eye, cDD, sDD) - cv2PrevEye + windShift), cv2PrevAspect);
+    std::copy(std::begin(bvSweep), std::end(bvSweep), std::begin(p.sweep));
     // What is left unreprojected: the volumes' relative slide (detail 1.6, cluster 0.6 of the wind).
     p.motion = glm::vec4((float)std::abs((double)cv2WindMps * 0.7 * dSimT), std::clamp(cv2HistoryWeightMoving, 0.05f, 0.5f),
                          std::clamp(cv2CbHeadLobes, 0.0f, 1.5f),
@@ -2736,7 +2737,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                        beamGain > 0.0f ? 1.0f / (1361.0f * beamGain) : 0.0f);
     p.anchorMid = anchor(std::clamp((double)cv2MidPeriodM, 500.0, 60000.0), 1.0);
     p.atmo = glm::vec4(std::max(cv2CloudSunRayleigh, 0.0f), std::max(cv2TwilightSky, 0.0f),
-                       std::max(cv2MidDensity, 0.0f), std::max(cv2BeamLines, 0.0f));
+                       std::max(cv2MidDensity, 0.0f), (p.beam.x > 0.0f ? std::max(cv2BeamLines, 0.0f) : 1.0f) * (p.beam.x > 0.0f && !cloudlessOn() ? 1.0f : beamLineCrowd()));
     {
         const double flowP = std::clamp((double)cv2FlowPeriodKm, 200.0, 20000.0) * 1000.0;
         // The analytic flow (cv2FlowDisp): x = its slow evolution phase (cycles; the waves move about

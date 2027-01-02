@@ -1,0 +1,58 @@
+#ifndef SATLIGHTSIM_SEA_RIPPLES_GLSL
+#define SATLIGHTSIM_SEA_RIPPLES_GLSL
+// The short waves (5 cm .. 1.2 m) that the wave field has not got: 48 sines, equal shares of the slope variance over the wavelengths' logarithm,
+// spread about the wind, each at its own speed (gravity and surface tension). Whole numbers of waves in a cell of the
+// field's first octave (23.8 x 17.9 m), so they repeat with it. Written by tools/sea_bench/make_ripples.py.
+// xy the waves in that cell (east, north), z the phase (turns), w the turns in kRipClock seconds (whole: the clock wraps there).
+const int   kRipN = 48;
+const float kRipClock = 4096.0;   // == SatelliteSimWaterPoints.cpp waterPointsClock_
+const vec4 kRip[kRipN] = vec4[kRipN](
+    vec4(397.0, 169.0, 0.9425, 23605.0),
+    vec4(229.0, -268.0, 0.9223, 22608.0),
+    vec4(27.0, -312.0, 0.6490, 22372.0),
+    vec4(179.0, 241.0, 0.1132, 20819.0),
+    vec4(287.0, 155.0, 0.5739, 20363.0),
+    vec4(-53.0, 253.0, 0.2167, 19967.0),
+    vec4(-109.0, 221.0, 0.1596, 19068.0),
+    vec4(280.0, -36.0, 0.1388, 18050.0),
+    vec4(216.0, 120.0, 0.8714, 17520.0),
+    vec4(208.0, 116.0, 0.2155, 17182.0),
+    vec4(101.0, 155.0, 0.9615, 16128.0),
+    vec4(221.0, 11.0, 0.6778, 15810.0),
+    vec4(-66.0, 151.0, 0.9666, 15447.0),
+    vec4(189.0, 14.0, 0.2988, 14591.0),
+    vec4(121.0, 104.0, 0.0651, 14355.0),
+    vec4(88.0, 112.0, 0.6031, 13918.0),
+    vec4(160.0, 30.0, 0.3100, 13566.0),
+    vec4(145.0, -15.0, 0.4807, 12761.0),
+    vec4(99.0, -76.0, 0.0570, 12550.0),
+    vec4(91.0, 66.0, 0.0229, 11851.0),
+    vec4(92.0, 58.0, 0.7877, 11542.0),
+    vec4(104.0, 38.0, 0.5785, 11321.0),
+    vec4(46.0, 76.0, 0.9552, 11101.0),
+    vec4(74.0, 53.0, 0.7557, 10639.0),
+    vec4(18.0, 67.0, 0.3548, 10035.0),
+    vec4(84.0, 20.0, 0.7756, 9867.0),
+    vec4(71.0, 35.0, 0.8597, 9687.0),
+    vec4(42.0, -50.0, 0.9458, 9326.0),
+    vec4(74.0, -4.0, 0.9181, 9048.0),
+    vec4(-5.0, 51.0, 0.9242, 8672.0),
+    vec4(60.0, 14.0, 0.1775, 8323.0),
+    vec4(15.0, 44.0, 0.1489, 8170.0),
+    vec4(23.0, 37.0, 0.0486, 7744.0),
+    vec4(42.0, 21.0, 0.5335, 7457.0),
+    vec4(37.0, 23.0, 0.8263, 7276.0),
+    vec4(-11.0, 33.0, 0.4218, 7068.0),
+    vec4(30.0, 24.0, 0.4936, 6950.0),
+    vec4(34.0, 14.0, 0.1306, 6535.0),
+    vec4(-9.0, 27.0, 0.7880, 6392.0),
+    vec4(35.0, 5.0, 0.4346, 6263.0),
+    vec4(17.0, 21.0, 0.4532, 6005.0),
+    vec4(30.0, -1.0, 0.8523, 5749.0),
+    vec4(26.0, -8.0, 0.7295, 5562.0),
+    vec4(17.0, 16.0, 0.2910, 5479.0),
+    vec4(11.0, 17.0, 0.9884, 5266.0),
+    vec4(6.0, 16.0, 0.6270, 4938.0),
+    vec4(20.0, 6.0, 0.2723, 4869.0),
+    vec4(12.0, 12.0, 0.8674, 4691.0));
+#endif

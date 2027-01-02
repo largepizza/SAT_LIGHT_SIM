@@ -16,7 +16,7 @@ void main() {
     if (i >= min(beamCount, BEAM_MAX_ACTIVE)) return;
     ReflectBeam b = beams[i];
     float x    = clamp((length(b.targetENU) - (pc.rangeM - kSkyBeamFadeM)) / kSkyBeamFadeM, 0.0, 1.0);
-    float fade = (1.0 - x * x * (3.0 - 2.0 * x)) * (1.0 - smoothstep(0.0, kLineAimMaxRad, b.aimErrorRad));
+    float fade = (1.0 - x * x * (3.0 - 2.0 * x)) * (1.0 - smoothstep(0.0, kLineAimMaxRad, b.aimErrorRad)) * lineShare(b.debugPad) * pc.crowd;
     if (b.intensity <= 0.0 || fade <= 0.0) return;
 
     // The piece of it in the air that shows: under 20 km (50 with the shafts off), and 2 km for single precision.

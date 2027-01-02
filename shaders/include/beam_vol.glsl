@@ -60,11 +60,14 @@ bool bvInBox(uint s, vec3 pR, out vec3 L)
 // The first site whose box holds the point, and the point in its frame; -1 = none. Only for "is it in a box at all":
 // the boxes are +-200 km and overlap where sites are close (the Mojave's are 10-200 km apart), and each holds only ITS
 // site's beams, so a point's light is the SUM over every box holding it (beamGather, bvGroundLight), never the first's.
+// The box about the eye (o.w = 2: the single mirrors passing it, SatelliteSim.cpp kBvPassing) is no site's: a site without
+// a box of its own inside it keeps its merged lights.
 int bvSiteAt(vec3 pR, out vec3 L)
 {
     L = vec3(0.0);
     for (uint s = 0u; s < min(bvSiteCount, kBvSites); ++s)
-        if (bvInBox(s, pR, L)) return int(s);
+        if (bvSites[s].o.w < 1.5 && bvInBox(s, pR, L)) return int(s);
+    L = vec3(0.0);
     return -1;
 }
 

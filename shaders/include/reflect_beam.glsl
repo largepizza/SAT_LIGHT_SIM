@@ -12,7 +12,7 @@
 // different access qualifiers (sat_orbit.comp and beam_self_march.comp write, the rest readonly).
 //
 // BEAM_MAX_ACTIVE must match kMaxActiveBeams in src/simulations/SatelliteSim.h.
-// (The browser build patches this line back to 2048: web/tools/build_shaders.py.)
+// (And BEAMS in web/tools/build_shaders.py, which lays a second buffer out behind the list.)
 const uint BEAM_MAX_ACTIVE = 8192u;
 
 // GROUND_BEAM_MAX must match kMaxGroundBeams in src/simulations/SatelliteSim.h. Capacity of the

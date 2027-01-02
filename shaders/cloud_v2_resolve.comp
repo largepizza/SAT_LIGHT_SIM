@@ -175,6 +175,37 @@ vec4 freshAt(ivec2 p)
 vec4 cv2ToMean(vec4 v)   { return vec4(v.rgb / max(1.0 - v.a, 0.02), v.a); }
 vec4 cv2FromMean(vec4 v) { return vec4(v.rgb * max(1.0 - v.a, 0.02), v.a); }
 
+// How much a passing mirror's beam changed the light along this ray over the last frames, 0..1 (cv2.sweep: 2027-01-01,
+// issue_20270101_173637). The beam is a cylinder that moved sideways: across its axis the ray is a line, its path a line, and
+// what lies within its radius of both has gained or lost its light. rd: the ray (ECEF unit), tEnd how far it is seen.
+float segDist2(vec2 p, vec2 a, vec2 b)
+{
+    vec2 ab = b - a;
+    vec2 q  = a + ab * clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0) - p;
+    return dot(q, q);
+}
+float beamSwept(vec3 rd, float tEnd)
+{
+    float chg = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        vec4 g1 = cv2.sweep[i * 3];
+        if (g1.w <= 0.0) break;
+        vec4 g0 = cv2.sweep[i * 3 + 1];
+        vec3 d  = cv2.sweep[i * 3 + 2].xyz, e1, e2;
+        e1 = normalize(abs(d.z) < 0.9 ? cross(d, vec3(0.0, 0.0, 1.0)) : cross(d, vec3(1.0, 0.0, 0.0)));
+        e2 = cross(d, e1);
+        vec2 a = vec2(dot(g0.xyz, e1), dot(g0.xyz, e2)), b = vec2(dot(g1.xyz, e1), dot(g1.xyz, e2));
+        vec2 r = vec2(dot(rd, e1), dot(rd, e2)) * tEnd;      // (the eye is the origin)
+        vec2 ab = b - a;
+        float den = r.x * ab.y - r.y * ab.x, d2;
+        float tr = (a.x * ab.y - a.y * ab.x), tp = (a.x * r.y - a.y * r.x);
+        if (abs(den) > 1e-3 && tr * den >= 0.0 && tp * den >= 0.0 && abs(tr) <= abs(den) && abs(tp) <= abs(den)) d2 = 0.0;
+        else d2 = min(min(segDist2(a, vec2(0.0), r), segDist2(b, vec2(0.0), r)), min(segDist2(vec2(0.0), a, b), segDist2(r, a, b)));
+        chg = max(chg, g0.w * (1.0 - smoothstep(1.1, 1.3, sqrt(d2) / g1.w)));
+    }
+    return chg;
+}
+
 void enuOf(vec3 up, out mat3 m)
 {
     vec3 z = normalize(up);
@@ -601,6 +632,10 @@ void main()
             eyePx    = perp / (2.0 * tanHalf / float(halfSize.y));
             motionPx = max(motionPx, eyePx / min(ndR > 0.0 ? ndR : 1e9, capD));
         }
+        // A passing mirror's light comes and goes within a few frames: what it crosses is resolved as in motion (the clamp on,
+        // the moving weight). In a still view the history was unclamped: cloud stayed black, or lit, in blocks for ~0.5 s.
+        float swept = cv2.sweep[0].w > 0.0 ? beamSwept(vE0, ndR > 0.0 ? ndR * 1.1 : 100000.0) : 0.0;
+        motionPx = max(motionPx, 3.0 * swept);
         // Still: look2.w ("History weight", low: the history averages the quarter grid's noise away —
         // at 1 each pixel alternated between its own ray and its neighbours' estimate, a checkerboard
         // flicker). Moving: motion.y ("History weight moving"), reached from a quarter pixel of parallax:

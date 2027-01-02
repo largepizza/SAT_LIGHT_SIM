@@ -433,51 +433,7 @@ layout(set = TD_CLIP_SET, binding = 3, r32f) uniform readonly image2D tdRasterT;
 #define CV2_FLASH_BINDING 30
 #define CV2_SUN_CASC_FN
 #include "cloud_lightning.glsl"
-// The Reflect-Orbital beams' light on the ground (2026-11-24): the beam light volume (cloud_v2_beamvol.comp) at the terrain's
-// height, per busy site's box (cv2BvGround / cv2BvHdr, kMode 4), bilinear: the irradiance (Suns) with every beam's own
-// cloud shadow, and the direction toward the satellites (observer ENU). rel = the point - the eye. Box: 128 x 128
-// asinh-warped columns (beam_vol_warp.glsl: +-200 km, 0.58 km at the site).
-#include "beam_vol_warp.glsl"
-// E is the volume's value as baked: display Suns in the eye's frames (each site x its bvSiteScale), physical Suns in the
-// sensor's physical render. Ep is the PHYSICAL irradiance in either (2026-12-16, issue_20261215_194909): each box's light
-// over the display scale its header names (cv2BvHdr[s * 4 + 1].w, cloud_v2_beamvol.comp kMode 4; 1 in the physical
-// render). Live View draws in the eye's frames and lights the ground with Ep.
-bool bvGroundLight(vec3 rel, out float E, out float Ep, out vec3 L)
-{
-    E = 0.0; Ep = 0.0; L = vec3(0.0, 0.0, 1.0);
-#ifdef SKY_NO_CLOUDS   // (the beams' light volume belongs to the clouds' march)
-    return false;
-#else
-    // Every box holding the point, summed: each holds only its own site's beams, and close sites' +-200 km boxes overlap
-    // (the first box alone lit a site's ground with a neighbour's light: issue_20261203_192945, the Mojave's sites).
-    vec3 dS = vec3(0.0);
-    for (int s = 0; s < 4; ++s) {
-        vec4 o = cv2BvHdr[s * 4];
-        if (o.w < 0.5) continue;
-        vec3 v = rel - o.xyz;
-        vec2 f = bvColF(vec2(dot(v, cv2BvHdr[s * 4 + 1].xyz), dot(v, cv2BvHdr[s * 4 + 2].xyz))) - 0.5;
-        if (any(lessThan(f, vec2(0.0))) || any(greaterThan(f, vec2(126.99)))) continue;
-        ivec2 i0 = ivec2(floor(f));
-        vec2  w  = f - vec2(i0);
-        int   b  = s * 16384 + i0.y * 128 + i0.x;
-        uvec2 g00 = cv2BvGround[b], g10 = cv2BvGround[b + 1], g01 = cv2BvGround[b + 128], g11 = cv2BvGround[b + 129];
-        vec2  a00 = unpackHalf2x16(g00.x), a10 = unpackHalf2x16(g10.x), a01 = unpackHalf2x16(g01.x), a11 = unpackHalf2x16(g11.x);
-        float y00 = unpackHalf2x16(g00.y).x, y10 = unpackHalf2x16(g10.y).x, y01 = unpackHalf2x16(g01.y).x, y11 = unpackHalf2x16(g11.y).x;
-        vec2  ex = mix(mix(a00, a10, w.x), mix(a01, a11, w.x), w.y);       // (E, oct x)
-        float oy = mix(mix(y00, y10, w.x), mix(y01, y11, w.x), w.y);
-        float e  = ex.x * (1.0 / 1024.0);
-        if (e <= 0.0) continue;
-        vec3 dB = normalize(vec3(ex.y, oy, max(1.0 - abs(ex.y) - abs(oy), 0.0) + 1e-4));
-        dS += e * (cv2BvHdr[s * 4 + 1].xyz * dB.x + cv2BvHdr[s * 4 + 2].xyz * dB.y + cv2BvHdr[s * 4 + 3].xyz * dB.z);
-        E += e;
-        float kS = cv2BvHdr[s * 4 + 1].w;
-        Ep += (kS > 0.0) ? e / kS : e;
-    }
-    if (E <= 0.0) return false;
-    L = normalize(dS);
-    return true;
-#endif
-}
+#include "beam_ground.glsl"   // bvGroundLight: the beams' light on the ground and the water
 #ifdef SKY_NO_CLOUDS
 bool bvAnySite() { return false; }
 #else
@@ -3267,21 +3223,9 @@ float sunDiscSeen(vec2 uvC, float rUv, vec3 obsPos, bool flare)
 // ([2 1; -1 2], x2.24 and a 26.6 deg turn, where the original [1.6 1.2; -1.2 1.6] was x2 at 36.9 deg) and
 // each octave's extra scale is an integer (kSeaOctA), so every octave's argument moves by a whole number of
 // kSeaCells when the world point moves by one period. Arguments are reduced mod kSeaCells per octave.
-const float kSeaFreq       = 0.056;
-const float kSeaHeight     = 2;
-const float kSeaChoppy     = 3.0;   // 4.0 → 2.0: rounder crests, less plateau cliffs
-// Review 16: 0.75 (was 1.5). The longest ridges are 6 cells of 17.9 m, ~107 m: a real 107-m wave runs at
-// sqrt(g L / 2 pi) ~ 13 m/s; 1.5 moved it at ~27 m/s ("the waves move a tad fast").
-const float kSeaSpeed      = 0.75;
+#include "sea_waves.glsl"   // the field and its constants, seaLostVar, oceanSeaState
 const vec3  kSeaBase = vec3(0.01, 0.04, 0.08);   // dark, desaturated blue
 const vec3  kSeaWaterColor = vec3(0.2, 0.50, 0.85) * 0.1;
-const float kSeaCells      = 1200.0;                        // noise period, in octave-0 cells
-const float kSeaPeriodY    = kSeaCells / kSeaFreq;          // 21428.6 m (C++: kSeaPeriodYM)
-const float kSeaPeriodX    = kSeaCells / (0.75 * kSeaFreq); // 28571.4 m (x is stretched 0.75)
-const float kSeaOctA[8]    = float[8](1.0, 2.0, 3.0, 5.0, 8.0, 14.0, 24.0, 41.0);
-// Sea state (set per pixel before the wave calls): amplitude and choppiness scale from the weather.
-float gSeaAmp    = 1.0;
-float gSeaChoppy = 0.0;
 #ifndef SKY_LITE
 // Storm surge (2026-10-23): 0..1 = how much of this water is the surge over flooded land (shallow, muddy).
 float gSeaFlood  = 0.0;
@@ -3293,10 +3237,6 @@ float gTaaSeaTrail = -1.0;
 // 1 = this pixel shows a Sun-glint SPARKLE (2026-10-27): the sky TAA takes it at once (alpha 0.6) instead of averaging
 // it into the history, where a lone flash came out ~10x dimmer.
 float gSeaSpark = 0.0;
-// Review 14: the pixel footprint (m) the wave NORMAL is filtered to (0 = none). Octaves whose cells fall
-// below ~2 footprints fade out: grazing views of a rough sea under a low Sun aliased into glittering pixel
-// noise that crawled whenever the camera moved (user snapshot 4, the South Atlantic at 630 m).
-float gSeaFootM  = 0.0;
 // LAKES ARE CALM AT NIGHT (2026-12-21): 0 = a sheltered lake on a still night .. 1 = the open sea's waves (every sea;
 // a lake by day 0.15, kLakeDayBreeze). oceanSeaState is an open-sea wind sea (~7 m/s, slope sd ~0.2 with this field's steep crests): on a mountain
 // lake it scattered the mirrored sky over +-25 deg, so a night lake mirrored nothing. Over land the wind drops at dusk, and
@@ -3393,22 +3333,7 @@ vec4 waterLandAt(vec3 dir, vec3 n, vec3 up, float s2, float dist)
 float gSeaS2 = -1.0;    // >= 0: a water pixel, the total slope variance there (the tap's alpha: the mirrored points read it)
 #endif
 
-// Hash without Sine (Dave Hoskins, MIT) on the lattice cell reduced mod kSeaCells.
-float seaHash(vec2 p) {
-    p = mod(p, kSeaCells);
-    vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973) * 0.1);
-    q += dot(q, q.yzx + 33.33);
-    return fract((q.x + q.y) * q.z);
-}
-float seaNoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = p - i;
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    return -1.0 + 2.0 * mix(
-        mix(seaHash(i + vec2(0.0, 0.0)), seaHash(i + vec2(1.0, 0.0)), u.x),
-        mix(seaHash(i + vec2(0.0, 1.0)), seaHash(i + vec2(1.0, 1.0)), u.x),
-        u.y);
-}
+
 
 #ifndef SKY_LITE
 // The swell breaking on a shore: d = metres to it, open = gSurfOpen, foot = the pixel along the view (m); the share of foam. Each wave (its number
@@ -3434,21 +3359,8 @@ float seaBreakers(vec2 posM, float d, float open, float foot, float seaState) {
 
 // Review 23: 2-component value noise whose lattice repeats every `period` cells (period divides kSeaCells x the caller's scale,
 // so the field stays periodic) — for the large-scale warp below.
-vec2 seaHash2P(vec2 p, float period) {
-    p = mod(p, period);
-    vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973) * 0.1);
-    q += dot(q, q.yzx + 33.33);
-    return fract((q.xx + q.yz) * q.zy);
-}
-vec2 seaNoise2P(vec2 p, float period) {
-    vec2 i = floor(p);
-    vec2 f = p - i;
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    return -1.0 + 2.0 * mix(
-        mix(seaHash2P(i + vec2(0.0, 0.0), period), seaHash2P(i + vec2(1.0, 0.0), period), u.x),
-        mix(seaHash2P(i + vec2(0.0, 1.0), period), seaHash2P(i + vec2(1.0, 1.0), period), u.x),
-        u.y);
-}
+
+
 
 // Review 25/27: one level of the far-sea ripple (sat_sky.frag's ocean branch): cells of kRipT[k] octave-0 cells, on the
 // wave lattice and on it turned 45 deg (integer [1 1; -1 1]), so the blobs lose one lattice's axis-aligned edges. A
@@ -3464,45 +3376,9 @@ vec2 seaRippleLevel(int k, vec2 v0, float dr)
     return 0.65 * n + 0.55 * r;
 }
 
-float seaOctave(vec2 uv, float choppy) {
-    uv += seaNoise(uv);
-    const float kW = 2.0 * PI / 6.0;     // ridge period 6 cells (the original 2 pi, made commensurate)
-    vec2 a   = mod(uv, 6.0) * kW;
-    vec2 wv  = 1.0 - abs(sin(a));
-    vec2 swv = abs(cos(a));
-    wv = mix(wv, swv, wv);
-    return pow(1.0 - pow(wv.x * wv.y, 0.65), choppy);
-}
 
-float seaHeight(vec2 posM, float seaTime, int nOct) {
-    // Octave 0's argument, reduced into one period (posM is small: |hitPt.xy| + one wrapped period).
-    vec2  v   = mod(vec2(posM.x * 0.75, posM.y) * kSeaFreq, kSeaCells);
-    // Review 23: a smooth 2D warp of the whole field over several ridge lengths (24 and 8 cells: ~430 / ~140 m), so the
-    // ridges meander. The octaves' own warp (seaOctave) adds ONE scalar to both axes, a shift along the diagonal only,
-    // and the ridge lattice read as a square grid (user snap 2). Its lattices repeat every 50 / 150 cells, i.e. once
-    // per kSeaCells, so the field stays exactly periodic; the integer octave matrix carries the warp to every octave
-    // (local shear ~0.6 < 1: no folds).
-    v += cloud.seaTune.y * seaNoise2P(v / 24.0, 50.0) + cloud.seaTune.z * seaNoise2P(v / 8.0 + vec2(5.0, 41.0), 150.0);   // "Sea warp" / "detail" (review 24)
-    float amp = kSeaHeight * gSeaAmp, choppy = kSeaChoppy + gSeaChoppy, tf = 1.0;
-    float h   = 0.0;
-    [[dont_unroll]] for (int i = 0; i < nOct; i++) {
-        vec2  arg = mod(v * kSeaOctA[i], kSeaCells);
-        float ts  = mod(seaTime * tf, kSeaCells);
-        // The octave's cell: 1/kSeaFreq shrunk by |[2 1; -1 2]|^i = sqrt(5)^i and its integer scale.
-        float lodW = (gSeaFootM > 0.0)
-                   ? clamp((1.0 / kSeaFreq) / (pow(2.2360680, float(i)) * kSeaOctA[i]) / gSeaFootM - 1.0, 0.0, 1.0) : 1.0;
-        if (lodW <= 0.0) break;   // finer octaves are smaller still
-        float d   = seaOctave(arg + ts, choppy);
-        // Review 23: the second component on a lattice turned 45 degrees (the integer [1 1; -1 1], x1.41, so still
-        // periodic): on the same axes the two stacked into a square grid of ridges (user snap 2).
-              d  += seaOctave(mod(vec2(arg.x + arg.y, arg.y - arg.x), kSeaCells) - ts, choppy);
-        h  += d * amp * lodW;
-        v   = mod(vec2(2.0 * v.x + v.y, 2.0 * v.y - v.x), kSeaCells);   // integer [2 1; -1 2]
-        tf *= 1.9; amp *= 0.22;
-        choppy = mix(choppy, 1.0, 0.2);
-    }
-    return h;
-}
+
+
 
 // Geometry pass (3 octaves default): used in height-map trace. Octave count is UBO-tunable
 // (cloud.oceanSeaOctaves, perf session 24) — this is called up to 10x per ocean pixel by
@@ -3519,112 +3395,7 @@ float seaMapDetail(vec2 posM, float pHeight, float seaTime) {
 
 #if !defined(SKY_LITE) && !defined(SKY_ENV) && !defined(SKY_SENSOR) && !defined(SKY_NO_CLOUDS) && !defined(SKY_TERRAIN_ONLY)
 #define SEA_GLITTER
-#include "sea_glitter.glsl"
-// The slope variance (both axes) the wave normal drawn here lacks: seaHeight's octaves as the footprint filter (foot, m),
-// the normal's own step (eps, m) and the wave range's fade (blend) leave them. Measured on the function
-// (qa evidence issue_20261229_201906, offline/ref.py): 0.168 x amplitude^2 in all, within 12% at every footprint.
-float seaLostVar(float foot, float eps, float blend)
-{
-    vec3  w = clamp(vec3(17.857, 3.993, 1.190) / max(foot, 1e-3) - 1.0, 0.0, 1.0);   // seaHeight's lodW, octaves 0-2
-    vec3  e = eps * vec3(0.137, 0.654, 1.82);
-    float kept = dot(vec3(0.0625, 0.0543, 0.0262), w * w / (1.0 + e * e)) * (1.0 - blend) * (1.0 - blend);
-    return gSeaAmp * gSeaAmp * max(0.1677 - kept, 0.0) * (1.0 + 0.2 * gSeaChoppy);
-}
-// The satellites' glitter (terrain.md "The satellites' glitter"): eight facets of this pixel's patch of sea, of slopes round
-// the drawn normal n's with the variance s2 it lacks, each mirroring the map of the sources (sea_glitter.comp). The facets
-// stand on the Sun sparkles' lattices (posC the unjittered sea point; footX / footA the pixel across and along the view, m)
-// and lean round with time. pe = the sea point from the eye's foot. x the beams' light for a unit of irradiance, yzw the
-// flares', both in this pass's units.
-vec4 seaGlitter(vec3 dir, vec3 n, vec3 up, vec2 pe, vec2 posC, float footX, float footA, float s2, int N)
-{
-    ivec2 org = glitOrg(imageSize(cloudFarImg), N);
-    vec3  e1  = normalize(vec3(up.z, 0.0, -up.x)), e2 = cross(up, e1);
-    float nu  = max(dot(n, up), 0.05);
-    vec2  s0  = -vec2(dot(n, e1), dot(n, e2)) / nu;
-    float sg2 = max(s2 - 0.5 * kGlitBlur * kGlitBlur, 1e-5);
-    float hl  = length(dir.xy);
-    vec2  hz  = hl > 1e-6 ? dir.xy / hl : vec2(1.0, 0.0);
-    float azS = atan(hz.y, hz.x) / 0.39269908, o0 = floor(azS), frO = azS - o0;
-    vec4  sum = vec4(0.0);
-    [[dont_unroll]] for (int j = 0; j < 4; ++j) {
-        float oj = o0 + float(j & 1), th = oj * 0.39269908;
-        vec2  ax = vec2(cos(th), sin(th));
-        float cd = abs(dot(ax, hz)), sd = sqrt(max(1.0 - cd * cd, 0.0));
-        float lu = log2(max(8.0 * sqrt(footA * footA * cd * cd + footX * footX * sd * sd), 0.03125));   // (2 footprints / 0.25 m)
-        float lv = log2(max(8.0 * sqrt(footA * footA * sd * sd + footX * footX * cd * cd), 0.03125));
-        float fl = 0.5 * (fract(lu) + fract(lv));
-        float ku = floor(lu) + float(j >> 1), kv = floor(lv) + float(j >> 1);
-        ivec2 cid = ivec2(floor(vec2(dot(posC, ax), dot(posC, vec2(-ax.y, ax.x))) / (0.25 * exp2(vec2(ku, kv)))));
-        uint  hh = uint(cid.x) * 0x8da6b343u ^ uint(cid.y) * 0xd8163841u
-                 ^ (uint(ku + 7.0) * 0xcb1ab31fu + uint(kv + 7.0) * 0x165667b1u + uint(int(oj) & 15) * 0x27d4eb2du);
-        hh ^= hh >> 16; hh *= 0x7feb352du; hh ^= hh >> 15; hh *= 0x846ca68bu; hh ^= hh >> 16;
-        uint  h2 = hh * 0x9e3779b9u + 0x632be5abu;
-        h2 ^= h2 >> 15; h2 *= 0x2c1b3c6du; h2 ^= h2 >> 12;
-        vec4  u  = (vec4(float(hh & 0xFFFFu), float(hh >> 16), float(h2 & 0xFFFFu), float(h2 >> 16)) + 0.5) / 65536.0;
-        // Two of the cell's facets: their slope's size (a Beckmann radius, one from each half of its distribution) stays, its
-        // direction turns.
-        float ph = 6.2831853 * u.y + (0.4 + 1.0 * u.z) * (u.w < 0.5 ? -1.0 : 1.0) * mod(pc.waveTime, 6283.1853);
-        vec4  acc = vec4(0.0);
-        for (int k = 0; k < 2; ++k) {
-            float a = ph + 3.1415927 * float(k) + 2.0 * fract(u.w * 2.0);
-            vec2  t = s0 + sqrt(-sg2 * log(1.0 - 0.5 * (float(k) + u.x) * 0.99999)) * vec2(cos(a), sin(a));
-            float ln = sqrt(1.0 + dot(t, t));
-            vec3  f = (up - e1 * t.x - e2 * t.y) / ln;
-            float c = -dot(f, dir);
-            if (c <= 0.0) continue;                          // turned away from the eye
-            vec3  w = dir + f * (2.0 * c);
-            if (dot(w, up) <= 0.0) continue;                 // into the next wave
-            w = normalize(w + vec3(pe * (max(w.z, 0.0) / kGlitSatM), 0.0));
-            w.z = max(w.z, 0.0);
-            float sc = 1.0 - c, sc2 = sc * sc;
-            ivec2 px = clamp(ivec2((glitDisc(w) * 0.5 + 0.5) * float(N)), ivec2(0), ivec2(N - 1));
-            acc += imageLoad(cloudFarImg, org + px) * ((0.02 + 0.98 * sc2 * sc2 * sc) * c * ln);
-        }
-        sum += acc * (((j & 1) == 0 ? 1.0 - frO : frO) * ((j >> 1) == 0 ? 1.0 - fl : fl) * 0.5);
-    }
-    // What of the patch the eye sees: the facets hide each other (Smith, about the drawn normal; 1.2 = this sea's peaked
-    // crests hide more than a Gaussian field of the same variance: the ray-traced reference, 2.5 .. 50 deg within 8%).
-    float nv = max(dot(n, -dir), 0.03), av = nv / sqrt(max(1.2 * s2 * (1.0 - nv * nv), 1e-8));
-    float gv = av < 1.6 ? (3.535 * av + 2.181 * av * av) / (1.0 + 2.276 * av + 2.577 * av * av) : 1.0;
-    return sum * (PI * gv * nu / nv);
-}
 #endif
-
-// Sea state (2026-09-30): the wave amplitude as a multiple of the old fixed sea (~1 on an average day), from
-// the weather cube over ~40 km (storms: cover x convective type, and rain), the westerly belts (the roaring
-// forties/fifties) and a slow regional wind. dE = the point's ECEF direction. Scaled by "Sea state from
-// weather" (cloud.oceanState.z: 0 = always 1).
-// The map's rain over this point of the sea (~40 km, the march's own rain rule): the sky TAA's storm trails.
-float gSeaRain = 0.0;
-float oceanSeaState(vec3 dE) {
-    float g = cloud.oceanState.z;
-    gSeaRain = 0.0;
-    if (g <= 0.0) return 1.0;
-    float dph  = cloud.cloudPhase * cloud.layers[0].driftMult;
-    vec3  dMap = vec3(dE.x * cos(dph) - dE.y * sin(dph), dE.x * sin(dph) + dE.y * cos(dph), dE.z);
-    vec4  w    = textureLod(earthCloudsCube, dMap, 4.0);
-    float storm = smoothstep(0.45, 0.85, w.r) * (0.35 + 0.65 * smoothstep(0.35, 0.8, w.g)) + 0.6 * w.b;
-    gSeaRain = max(w.b, smoothstep(0.75, 1.0, w.r) * (0.3 + 0.7 * smoothstep(0.55, 0.9, w.g)));
-    float latA  = abs(dE.z);                                   // sin |lat|
-    float belt  = smoothstep(0.5, 0.71, latA) * (1.0 - smoothstep(0.87, 0.94, latA));   // ~30-45 .. 60-70 deg
-    float wind  = 0.5 + 0.28 * sin(3.1 * dE.x + 5.0 * dE.y + 1.3) + 0.22 * sin(4.7 * dE.z - 2.3 * dE.x + 0.4);
-    float s     = (0.3 + 0.35 * wind + 0.35 * belt + 0.9 * storm) / 0.65;
-    // A tropical cyclone's wind (2026-10-23, cloud.seaCyc*: the two nearest): rising to vmax at the radius of maximum
-    // wind, (rmw / r)^0.6 beyond (surfaceWindAt's profile), calm in the eye. The sea state ~ (U / 9 m/s)^1.3 (a wind sea's
-    // height goes with U^2, its slopes less), up to 5x (~10 m waves by a Category 3 eyewall): the waves, whitecaps and the surf on a coast it makes landfall on.
-    for (int k = 0; k < 2; ++k) {
-        float rmw = cloud.seaCycA[k].w;
-        if (rmw <= 0.0) continue;
-        float r = acos(clamp(dot(dE, cloud.seaCycA[k].xyz), -1.0, 1.0)) * R_EARTH;
-        float reach = cloud.seaCycB[k].y;
-        if (r >= reach) continue;
-        float U = cloud.seaCycB[k].x * (r < rmw ? smoothstep(0.2, 1.0, r / rmw) : pow(rmw / r, 0.6))
-                * (1.0 - smoothstep(0.6 * reach, reach, r));
-        s = max(s, min(pow(U / 9.0, 1.3), 5.0));
-        gSeaRain = max(gSeaRain, 0.6 * smoothstep(20.0, 40.0, U));
-    }
-    return max(0.25, 1.0 + (s - 1.0) * g);
-}
 
 // ── Thin-shell cloud layer evaluator ─────────────────────────────────────────
 // Intersects a sphere shell at R_EARTH + shellAltM, samples earthCloudsTex at the
@@ -8784,13 +8555,8 @@ void main() {
             gSeaS2 = (0.003 + 0.00512 * 7.0 * clamp(seaState, 0.2, 2.5)) * seaVarK + 0.12 * gSeaAmp * gSeaAmp;
 #endif
 #ifdef SEA_GLITTER
-            // The satellites' glitter on this water (seaGlitter) against today's points and lobe: none on a mirror (its facets
-            // within ~1.5 deg: water_points.comp draws the images), all of it from ~4 deg. The same weight as the points'.
-            float glitK = 0.0;
-            if (cloud.seaCycB[1].z > 0.5 && cloud.seaCycB[1].w > 0.0) {
-                float s2W = (0.003 + 0.00512 * 7.0 * clamp(seaState, 0.2, 2.5)) * seaVarK + 0.12 * gSeaAmp * gSeaAmp;
-                glitK = cloud.seaCycB[1].w * glitRough(s2W);
-            }
+            // The mirrors' flares and beams on this water are sea_lights.frag's while it runs: the lobe and the points below give way.
+            float glitK = cloud.seaCycB[1].z > 0.5 ? cloud.seaCycB[1].w : 0.0;
 #define GLIT_REST * (1.0 - glitK)
 #else
 #define GLIT_REST
@@ -9371,25 +9137,6 @@ void main() {
                     surfColor += bvSeaTint * bvSeaE * min(glB, 25.0) GLIT_REST;
                 }
             }
-#ifdef SEA_GLITTER
-            // The satellites' glitter (2026-12-30): beams and flares mirrored by the facets of the waves drawn here.
-            if (glitK > 0.0) {
-                int   gN = int(cloud.seaCycB[1].z + 0.5);
-                vec2  gH = imageLoad(cloudFarImg, glitOrg(imageSize(cloudFarImg), gN)).xy;   // what there is: beams, flares
-                if ((gH.x > 0.0 && bvSeaE > 1e-4) || gH.y > 0.0) {
-                    float fX = pixAngle * dist, fA = fX / max(abs(dot(dir, surfUp)), 0.02);
-                    vec2  posC = posM;                       // the unjittered ray's sea point (the Sun's sparkles, above)
-#ifdef SKY_TAA
-                    float c0 = dot(gDirTaa0, surfUp);
-                    if (c0 < -0.004) posC -= (dir * dist - gDirTaa0 * (dist * dot(dir, surfUp) / c0)).xy;
-#endif
-                    float s2G = (0.003 + 0.00512 * 7.0 * clamp(seaState, 0.2, 2.5)) * seaVarK
-                              + seaLostVar(seaFootW, max(max(0.5, dist * 0.0008), 0.5 * seaFootW), waveBlend);
-                    vec4  g   = seaGlitter(dir, waveN, surfUp, dir.xy * dist, posC, fX, fA, s2G, gN);
-                    surfColor += (bvSeaTint * (bvSeaE * g.x) + g.yzw * (1.0 - dayFrac)) * (glitK * cloud.seaCycB[0].z * (1.0 - wland.a));
-                }
-            }
-#endif
             // The engine / floodlight / ship lights mirrored by the sea FROM WHERE THEY ARE (2026-10-20, issue
             // 20261020_181339 "Rocket Ocean Flare"): the Sun glint's Beckmann lobe, but with the light's direction taken
             // from this sea point (a light kilometres away is not at infinity) and its irradiance I / d^2 there (suns; I in

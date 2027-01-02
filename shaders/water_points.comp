@@ -56,6 +56,14 @@ layout(set = 1, binding = 6, rgba16f) uniform readonly image2D landImg;   // the
 
 #ifndef PHONE_PIECES
 #include "sea_glitter.glsl"
+#include "sea_path.glsl"
+layout(std430, set = 1, binding = 8) buffer SeaBeamBits {
+    uint bitBase, bitPad0, bitPad1, bitPad2; uint beamBits[2048];
+    uint pathVerts, pathCount, pathPad0, pathPad1;   // VkDrawIndirectCommand of the lamps' paths
+    SeaPath paths[];
+};
+// A mirror whose own beam lies on the eye (SatelliteSim::seaBeamBits_): the map of the lights has it as a beam.
+bool beamOnEye(uint sat) { uint b = sat - bitBase; return b < 65536u && (beamBits[b >> 5] >> (b & 31u) & 1u) != 0u; }
 #endif
 layout(push_constant) uniform PC {
     mat4  skyView;
@@ -299,23 +307,25 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
     float Rw = R_EARTH + eyeH - h;
     float rest = 1.0;       // what is left of the source for these images
 #ifndef PHONE_PIECES
-    // Rough water mirrors a bright flare as glitter, drawn with the waves (sat_sky.frag seaGlitter): listed for the map of
-    // the sources here, at the rough water's share of it, and these images take the rest.
-    if (!lamp && glitShare > 0.0 && glitBright(mag) > 0.0) {
+    // The flares go into the map of the lights, and every pixel of water mirrors that in its own waves (sea_lights.frag): no images
+    // of them here while that pass runs.
+    if (!lamp && glitShare > 0.0) {
         float gk = glitBright(mag);
-        float vs = sourceVisible(l, s.rangeM, d * tHit, eyeH - h, eX, eY, eZ);
-        if (vs > 0.0) {
-            uint g = atomicAdd(wp.pad0, 1u);
-            if (g < kGlitList) {
-                uint at = uint(wp.pts.length()) - 2u * kGlitList + g;
-                float moons = pow(10.0, -0.4 * (mag + 12.74)) * gk * vs;
-                wp.pts[at].posPsf = vec4(s.skyDir, noNumber(moons) ? 0.0 : moons);   // (full Moons)
-                vec2 at2;
-                bool seen = project(l, at2) && all(lessThan(abs(at2), vec2(0.995)));   // (sourceVisible read the clouds before it)
-                wp.pts[at].color  = vec4(isSat ? unpackUnorm4x8(s.color).rgb : vec3(1.0), seen ? 0.0 : 1.0);
+        if (gk > 0.0 && !(isSat && beamOnEye(seed))) {
+            float vs = sourceVisible(l, s.rangeM, d * tHit, eyeH - h, eX, eY, eZ);
+            if (vs > 0.0) {
+                uint g = atomicAdd(wp.pad0, 1u);
+                if (g < kGlitList) {
+                    uint  at = uint(wp.pts.length()) - kGlitList + g;
+                    float moons = pow(10.0, -0.4 * (mag + 12.74)) * gk * vs;
+                    wp.pts[at].posPsf = vec4(s.skyDir, noNumber(moons) ? 0.0 : moons);   // (full Moons)
+                    vec2 at2;
+                    bool seen = project(l, at2) && all(lessThan(abs(at2), vec2(0.995)));   // (sourceVisible read the clouds before it)
+                    wp.pts[at].color  = vec4(isSat ? unpackUnorm4x8(s.color).rgb : vec3(1.0), seen ? 0.0 : 1.0);
+                }
             }
         }
-        rest = 1.0 - gk * glitShare * glitRough(s2);
+        rest = 1.0 - glitShare;
         if (rest < 0.002) return;
     }
     // At sea a city light's images stand on the water that is drawn: its waves lift the eye (sat_sky.frag seaLift).
@@ -328,7 +338,9 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
     float sinD = max(cosV, 0.05);
     float fpx  = 0.5 * pc.screenPx.y / tanHalf;
     float sig  = sqrt(0.5 * s2);
+    float calmAdd = 0.0;    // (what that adds to the waves, sd)
     if (lamp) {   // Seen from above, calm water's own slopes leave a lamp's images beside it, on the shore; a real one's ripples
+        calmAdd = sqrt(max(min(0.25 * cosV * cosV, 0.01) - sig * sig, 0.0));
         sig = max(sig, min(0.5 * cosV, 0.1));   // (cat's paws, wakes) draw them out toward the eye. 0.1 = a 3 m/s breeze.
         s2  = 2.0 * sig * sig;
     }
@@ -340,7 +352,27 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
         float D = length(P.xy), x = max(s.angularSize, 1e-3) * D, hl = P.z + h + D * D / (2.0 * R_EARTH);
         tail = part = tailN(0.5 * ((h - x * x / (2.0 * R_EARTH)) / x - (hl - (D - x) * (D - x) / (2.0 * R_EARTH)) / (D - x)) / sig);
     }
+#ifndef PHONE_PIECES
+    // Its path of light, drawn on the water's own waves (sea_lamps.vert / .frag) while the pass runs: no images.
+    if (lamp && glitShare > 0.0) {
+        // As far into the slopes as the best pixel is over the faintest drawn (x 4: a wave that leans right).
+        float s0  = pointStyle.sigmaPx / pointStyle.px.x, pix = 2.0 * tanHalf * pointStyle.px.x / pc.screenPx.y, e = 0.5 * s0 * pix;
+        float va  = sig * sig + e * e, vc = sig * sig + e * e / (sinD * sinD);
+        float top = 4.0 * fresnelWater(cosI) * share * part * pix * pix * 6.2831853 * s0 * s0 / (4.0 * sinD * 7.066 * sqrt(va * vc));
+        float over = pow(10.0, 0.4 * (pointStyle.limitMag - mag)) * min(top, 4.0);
+        if (over <= 1.0 || lampVisible(s) <= 0.0) return;
+        float z = clamp(max(sqrt(log(over) / 0.69), over > 6.25 ? sqrt(log(0.16 * over) / 0.20) : 0.0), 0.5, 4.0);
+        uint  g = atomicAdd(pathCount, 1u);
+        if (g < kSeaPaths) paths[g] = SeaPath(vec4(P, mag), vec4(h, sig, z, uintBitsToFloat((s.color & 0xFFFFFFu) | uint(calmAdd * 2550.0) << 24)));
+        else atomicAdd(pathCount, 0xFFFFFFFFu);
+        return;
+    }
+#endif
     // Seen from higher the images are too few and too thin to read as streaks: gone by kLampFade.y (terrain.md).
+#ifndef PHONE_PIECES
+    if (lamp && glitShare > 0.0) part *= 1.0 - smoothstep(3000.0, 6000.0, h);   // (a path of light is whole from any height)
+    else
+#endif
     if (lamp) part *= 1.0 - smoothstep(kLampFade.x, kLampFade.y, h);
     if (part <= 0.0) return;
     // As many images as facets show: one per ~4 m of the column on the water (2 sigma each way), at most 2.5 /
@@ -454,7 +486,7 @@ void mirror(SatVisible s, bool isSat, bool lamp, uint seed, vec3 eX, vec3 eY, ve
 #ifdef PHONE_PIECES
         if (slot >= uint(wp.pts.length())) return;
 #else
-        if (slot >= uint(wp.pts.length()) - 2u * kGlitList) return;   // (the tail is the glitter's lists)
+        if (slot >= uint(wp.pts.length()) - kGlitList) return;   // (the tail is the flares' list)
 #endif
         vec3 c = mix(vec3(1.0), col, isSat ? 1.0 : clamp(psf.x * 1.5, 0.0, 1.0));
         wp.pts[slot].posPsf = vec4(ndc, psf.y / pointStyle.px.x, psf.x); // (its target is in monitor pixels)
