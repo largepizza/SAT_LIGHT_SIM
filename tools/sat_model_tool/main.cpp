@@ -334,7 +334,7 @@ bool selfTestAtmosphere()
 // With the exact bake (no budget merge) the two must agree to float rounding; the app's budget
 // bake is reported alongside for information.
 // Ground-site mirror types in the self-tests: 60 fixed pseudo-random sites on the sea-level sphere and
-// the app's default lock window / slew / elevation, so the tests don't depend on reflector_targets.json.
+// the app's default dark time between sites / slew, 10 deg elevation, so the tests don't depend on reflector_targets.json.
 const SatGroundSiteAim &selfTestGroundAim()
 {
     static const SatGroundSiteAim aim = [] {
@@ -346,8 +346,8 @@ const SatGroundSiteAim &selfTestGroundAim()
             const double z = 2.0 * u() - 1.0, ph = 2.0 * satphot::kPi * u(), r = std::sqrt(1.0 - z * z);
             a.targetsEcef.emplace_back(r * std::cos(ph), r * std::sin(ph), z, satphot::kEarthRadiusM);
         }
-        a.lockWindowS = 90.0;
-        a.maxRateDegPerSec = 0.11;
+        a.gapS = 90.0;
+        a.maxRateDegPerSec = 0.75;
         a.minElevSin = std::sin(10.0 * satphot::kPi / 180.0);
         return a;
     }();
@@ -440,8 +440,8 @@ bool selfTestModel(const SatModel &m, const std::vector<SatTri> &tris, int budge
     }
     if (groundSite)
     {
-        // The aim itself: where the reflected sunbeam lands relative to the chosen site. Mid-slew
-        // (a new window's target) it lags by design; settled, it must hit the site.
+        // The aim itself: where the reflected sunbeam lands relative to the chosen site. A mirror
+        // that serves a site is on it from the first moment to the last (siteSchedule), so every one must hit.
         const SatGroundSiteAim &aim = selfTestGroundAim();
         std::vector<double> missDeg;
         int withTarget = 0, tried = 0;
@@ -473,9 +473,9 @@ bool selfTestModel(const SatModel &m, const std::vector<SatTri> &tris, int budge
             missDeg.empty()
                 ? 0.0
                 : (double)(std::lower_bound(missDeg.begin(), missDeg.end(), 0.01) - missDeg.begin()) / missDeg.size();
-        const bool aimOk = !missDeg.empty() && med < 0.01;
+        const bool aimOk = !missDeg.empty() && missDeg.back() < 0.01;
         std::printf("    %s ground-site aim: %d of %d configurations had a site; beam on the site (< 0.01 deg) in %.0f%%, "
-                    "median miss %.2g deg (the rest are mid-slew)\n",
+                    "median miss %.2g deg (gate: all)\n",
                     aimOk ? "ok  " : "FAIL", withTarget, tried, 100.0 * onSite, med);
         if (!aimOk)
             return false;
