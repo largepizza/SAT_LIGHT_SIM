@@ -1295,6 +1295,7 @@ struct GpuCloudV2Params
     // the ray (mod 192; < 0: knots by height), w the height (m) of the windows' centre over the eye.
     glm::vec4 stvS;
     glm::vec4 stvB;                     // xyz those levels' cells in b (m), w 1 = the air takes the whole shadow, + 2 = the ice cloud
+    glm::vec4 sweep[24];     // the passing beams' sweep over the clouds' history, 3 a beam (kBvSweeps; clouds_v2_params.glsl)
 };
 static_assert(offsetof(GpuCloudV2Params, prevObs) == 64, "GpuCloudV2Params layout");
 static_assert(offsetof(GpuCloudV2Params, frame) == 160, "GpuCloudV2Params layout");
@@ -1332,7 +1333,7 @@ static_assert(offsetof(GpuCloudV2Params, amb) == 1760, "sat_sky.frag SKY_REFL: C
 static_assert(offsetof(GpuCloudV2Params, beam) == 688, "sat_sky.frag SKY_REFL: CloudsV2Refl's layout(offset = 688) of beam");
 static_assert(offsetof(GpuCloudV2Params, gnd) == 288 + 48 * kCloudV2Types + 1264, "GpuCloudV2Params layout");
 static_assert(offsetof(GpuCloudV2Params, micro) == 288 + 48 * kCloudV2Types + 1280, "GpuCloudV2Params layout");
-static_assert(sizeof(GpuCloudV2Params) == 288 + 48 * kCloudV2Types + 1920, "GpuCloudV2Params layout");   // +32: stvS, stvB; +16: stvKey; +16: cloudflip; +16: storms2; +16: hurrlook; +16: hurrperf; +32: storms (stormsA, stormsB); +64: flowmaps (flowP, flowA, flowB, flowC); +16: grain; +16: optics; +16: hurricane; +16: pucks; +32: wind0, wind1; +32: cellA, cellB; +32: cirrus-hurr (ciHu, ciHu2); +32: storm3 (storm3a, storm3b); +64: vertical (vert, vert2, oro0, oro1); +80: shapeB
+static_assert(sizeof(GpuCloudV2Params) == 288 + 48 * kCloudV2Types + 2304, "GpuCloudV2Params layout");   // +32: stvS, stvB; +16: stvKey; +16: cloudflip; +16: storms2; +16: hurrlook; +16: hurrperf; +32: storms (stormsA, stormsB); +64: flowmaps (flowP, flowA, flowB, flowC); +16: grain; +16: optics; +16: hurricane; +16: pucks; +32: wind0, wind1; +32: cellA, cellB; +32: cirrus-hurr (ciHu, ciHu2); +32: storm3 (storm3a, storm3b); +64: vertical (vert, vert2, oro0, oro1); +80: shapeB
 static_assert(offsetof(GpuCloudV2Params, cu3) == 288 + 48 * kCloudV2Types + 1312, "GpuCloudV2Params layout");
 
 // ── Reflect-Orbital beam->cloud light sources (host-visible) ─────────────────────────────────
@@ -1407,6 +1408,9 @@ static_assert(sizeof(GpuBeamCloudLight) == 48, "GpuBeamCloudLight layout mismatc
 // each a box fixed in the site's frame, and every converged on-site beam of those sites. Must match BeamVolSite /
 // BeamVolBeam in beam_cloud_lights.glsl.
 static constexpr int kBvSites = 4, kBvMaxBeams = 512;
+// The box that holds no site but the single mirrors passing the eye (bvSlotTarget, a spot's gbTarget; + 1 = their spots
+// outside it), and the most of them.
+static constexpr int kBvPassing = 1 << 20, kMaxPassingSpots = 48;
 static constexpr int kBvSiteBeams = 256;   // the most beams one site brings (== cloud_v2_beamvol.comp kBvListMax)
 static constexpr int kBvNX = 128, kBvNY = 128, kBvNZ = 64, kBvRays = 20;   // == beam_vol.glsl
 static constexpr int kBvShX = 320, kBvShY = 180, kBvShZ = 64;              // the shafts' volume (== beam_vol.glsl)
@@ -9105,6 +9109,16 @@ private:
     float bvSlotFade[kBvSites] = {1.0f, 1.0f, 1.0f, 1.0f};
     bool bvSlotLeaving[kBvSites] = {};
     glm::dvec3 bvFadePrevEye{0.0};
+    glm::dvec3 bvPassAnchor{0.0, 0.0, 1.0};                    // the passing mirrors' box (kBvPassing): its origin's direction, ECEF
+    float bvPassFade = 1.0f;       // their light by the speed of time: 1 at 1x, a quarter at 10x, 0 from 60x
+    double bvPassSimT = 0.0;       // the sim time (s) it was last taken at
+    float bvPassHoldS = 0.0f;                                  // seconds it is kept after its last beam
+    int lastPassingBeamCount = 0;
+    // Where the passing beams landed on the last frames (by satellite), and what the clouds' history is told of them.
+    struct PassSeen { uint32_t sat; glm::dvec3 g; };
+    std::deque<std::vector<PassSeen>> bvPassSeen;
+    static constexpr int kBvSweeps = 8, kBvSweepFrames = 10;
+    glm::vec4 bvSweep[kBvSweeps * 3] = {};
     int bvFadeCutFrames = 0;
     float cv2BeamVolOn = 1.0f;                                 // settings: clouds_v2.beam_volume
     bool cv2BvHdrLive = false;
@@ -10295,6 +10309,7 @@ private:
     float beamGain = 0.009f; // (was 0.0088, 2026-11-25 bake)
     // C12 follow-up #34: beamFootprintRadM (a flat, tunable constant) removed — the ground
     // footprint is now physically derived in sat_orbit.comp from mirror area + range to target.
+    bool passingBeamsOn = true;      // light from mirrors that are on no site (2027-01-01; settings passing_beams)
     float beamMaxRangeM = 1100000.0f; // C12 follow-up #6 — render-time "is the observer close
                                         // enough to this site" cutoff (site-referenced beams have
                                         // no observer-side write gate any more, see sat_orbit.comp)
