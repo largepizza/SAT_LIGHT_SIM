@@ -2424,7 +2424,7 @@ const float kSkyBeamFadeM      = 200000.0;
 // overflowed and each texel scanned the whole list (31 of 47 ms). Past this count a share of the mirrors draws them,
 // chosen by a hash of the satellite (the same ones every frame, the share's edge feathered as the count moves), each
 // brighter by what the others left.
-const float kBeamLinesMax = 640.0;
+const float kBeamLinesMax = 420.0;
 float beamLineShare(float satId) {
     float keep = kBeamLinesMax / float(max(beamCount, 1u));
     if (keep >= 1.0) return 1.0;

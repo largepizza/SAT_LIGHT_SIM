@@ -191,14 +191,14 @@ architecture is not public and takes three Walker shells at 600-650 km, 55 deg, 
   days after the storm. **The lines over the eye** (`beamLineCrowd`, 2027-01-01): in a
   cloudless sky (Planetarium everywhere, phones) or with the shafts off nothing adapts to the sum of the beams' lines; 100 at a site made a
   blue day sky, 1,258 a white one. Past 120 over the eye their sum grows by the power 0.15 only. A phone draws at most 400 lines
-  (`beam_lines.glsl` `lineShare`, as `beamLineShare`'s 640): 2.5 -> 0.5 ms of a 3070 Ti at Topaz. `"desktop_only"` (an entry `web/tools/files.py` leaves out of the browser's roster) is used by none today.
+  (`beam_lines.glsl` `lineShare`, as `beamLineShare`'s 420): 2.5 -> 0.5 ms of a 3070 Ti at Topaz. `"desktop_only"` (an entry `web/tools/files.py` leaves out of the browser's roster) is used by none today.
 - **The launches**: program "Reflect Orbital growth", 2030-01 to 2035-12, `manifest_last`; "Reflect Orbital" leaves the
   bands to it with `"exclude"` (launches.md). Set `reflect_5k` = the real sky with the first 5,000 only, to compare.
 - **What 50,000 broke, and what holds now.** (1) `kMaxActiveBeams` 2048 -> 8192 (2,763 / 3,600-4,430
   beams above one horizon). (2) The light volume's 512 places went to the first
   site in the list: now `fairShare()` splits them, 256 a site at most (`kBvSiteBeams` == `kBvListMax`), a site with more
   keeps a stable subset (hash of the satellite) scaled to the light of all. (3) The 256 ground spots the same way
-  (`gbShare`). (4) Beam lines (`cloud_march.comp` `beamLineShare`): past 640 beams a stable share of the mirrors draws
+  (`gbShare`). (4) Beam lines (`cloud_march.comp` `beamLineShare`): past 420 beams (640 until 2027-01-02, when a busy site got a third more mirrors) a stable share of the mirrors draws
   them, brighter by what is left out. Inside the beams every 16 x 16 tile overflowed its 384 places and every texel
   scanned the whole list. At or below the caps nothing changes.
 - **Measured** (3070 Ti, 1600x900, the user's settings, 2040-10-02T02:12Z, standing at Topaz): GPU 11.8 ms at 5,000;
