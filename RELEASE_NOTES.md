@@ -10,8 +10,9 @@ computer or a phone.
 - **A phone gets its own interface by itself**: drag to look, pinch to zoom, tap a satellite, tap and hold for details, a stick and
   climb buttons to fly, and a gyroscope mode that turns the screen into a window on the sky. Three modes: Potato, Planetarium
   and Full (clouds, thunderstorms, launch plumes and light beams).
-- Different from the desktop app: a phone has no photo mode and no Kessler event. The browser flies the first 5,000 Reflect Orbital mirrors,
-  draws recorded storms a little softer, and its debris cascade grows for 60 days.
+- **The same sky as the desktop app**, phones included: all 50,000 Reflect Orbital mirrors and Starcloud's 88,000 data centers.
+- Different from the desktop app: a phone has no photo mode and no Kessler event. The browser draws recorded storms a little softer,
+  and its debris cascade grows for 60 days.
 
 ## The ground is real
 
@@ -21,6 +22,7 @@ computer or a phone.
   that drive on the right side for the country.
 - **True coastlines in the far north**: Greenland, Iceland, Alaska and Scandinavia.
 - **Water mirrors what is over it**: satellites, stars, mountains, city lights and clouds, broken up by the waves.
+  Bright mirrors, their beams and lit shores stand in the sea as paths of light that move with the waves.
 
 Without a connection the built-in maps stand. All three streams can be turned off in Settings > Terrain.
 
@@ -39,6 +41,7 @@ Without a connection the built-in maps stand. All three streams can be turned of
 - **Starcloud's 88,000 orbital data centers**, authorised by the FCC on 31 December 2026: five rings along the day-night line.
 - **Reflect Orbital at 50,000 mirrors**, the fleet the company states for 2035. It has published no orbits, so the three bands are an assumption.
   The 5,000-mirror sky is one click away: Settings > Constellations > Roster.
+- **A single mirror lights the land and clouds it passes over**: a pool of light some 6 km wide glides across the ground.
 - **Kessler**: clusters drift apart and cascade by their own orbits, and a satellite you explode damages its neighbours.
 - **Starship flies safe corridors** on a steady schedule, clear of cities.
 
