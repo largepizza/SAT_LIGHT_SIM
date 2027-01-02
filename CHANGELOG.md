@@ -29,6 +29,9 @@
 - **Satellites, mirror beams and city lights are mirrored by the waves you see**, in place of round spots: trains of mirrors break into glints on the near waves and run together into bright paths
   toward the horizon, and a lit shore stands in the water as long paths of light. They move with the waves and the camera and no longer flicker. Under many mirrors the frame is faster too (Anchorage: 61 to
   50 ms on an RTX 3070 Ti). The Planetarium, Lite and Potato presets keep the simple spots. Clouds lit by the beams are mirrored as well. Settings > Clouds: "Sea glitter (satellites)", "Sun glitter from far waves" (off).
+- **A single mirror lights the land and clouds it passes over** (`issue_20270101_173637`): the pool of light, 6 km wide and some 20 times brighter than moonlight, glides over desert
+  and cloud decks with its shaft in the air, also while the mirror turns from one site to the next. With time sped up the light fades (a quarter at 10x, none from 60x), or
+  every pass would be a flash.
 - **True coastlines in the far north** (Greenland, Iceland, Alaska, Scandinavia): the sea and its shores come from OpenStreetMap. No more false land,
   spikes and cliffs in the water at Nuuk, Reykjavik or Helsinki. Tidal flats, as at Anchorage, are drawn as water.
 - **Cloud undersides are no longer smooth plates**: bases sit at slightly different heights, and decks and rain clouds hang in waves and folds. Strongest on

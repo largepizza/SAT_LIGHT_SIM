@@ -842,6 +842,25 @@ azimuth / elevation from the site and the Sun's elevation there).
       A site more than 100 km from the eye that the camera looks at still gets no preference over busier sites (with
       the fade). An abrupt change of a boxed site's own light can still leave a faint trapezoid for a few frames in the
       cloud targets' history.
+- **Single mirrors light what they pass over (2027-01-01, issue_20270101_173637; `clouds.passing_beams`, on, no slider).** A
+  mirror that is not locked on a site (turning to the next one, or to its idle attitude: `stowing` in `sat_orbit.comp` writes
+  its beam too, target 0xFFFFFFFF, aim error PI) lights the ground where it really points: `passRecs` in `SatelliteSim.cpp`.
+  Before, a flare brighter than the Moon stood over ground that stayed black. One mirror is ~5.7e-5 Suns, ~23 full Moons, over ~6 km.
+  - Each beam splits by `siteShare` (`beamOnSite`): that share is the site's, the rest lies at the mirror's aim point. So a
+    sweeping mirror never drags its site's light along (the 2026-09-28 "rubber-banding", why unlocked mirrors lit nothing).
+  - The nearest `kMaxPassingSpots` (48) are kept, fading towards the first one left out. 48 of the 256 ground spots are theirs;
+    the sites share 208.
+  - Near the eye one of the light volume's four boxes holds them (`bvSlotTarget` = `kBvPassing`, anchored on the ground under the
+    eye, kept 10 s after the last beam, set up anew when the eye has moved 25 km or half its altitude). The box lights ground,
+    cloud, air and water as a site's does. Past 130-170 km from its anchor, or 100-150 km up, they are ground spots only.
+  - The eye's scale of that box is ONE mirror's light (`passE`), and the exposure's distance to the nearest site ignores it.
+  - **Clouds' history**: `cv2.sweep` names up to 8 beams that moved in the last 10 frames; `beamSwept` (`cloud_v2_resolve.comp`)
+    resolves the pixels they crossed as in motion. Without it the still view's unclamped history kept black and lit blocks for
+    ~0.5 s. A higher history weight there on top changes nothing (measured); the soft fall-off behind a beam is the beam's own edge.
+  - **Fast time**: at 10x a beam crosses in 1-2 frames and a whole deck flashed about twice a second, so the light is a quarter at
+    10x and zero from 60x (`bvPassFade`, by the sim time that really passed, eased over 0.3 s).
+  - Cost (RTX 3070 Ti, 1600x900, off -> on): desert 19.05 -> 19.36 ms, over a cloud deck 22.20 -> 22.99, Anchorage 24.85 -> 25.32.
+  - Not on the tiers without the volume (Planetarium, Lite, Potato, phones): there only the ground spots.
 - **Proposal, not built: sun spots of tumbling mirrors (2026-11-25).** A tumbling sail's Sun image (the same 0.53-deg
   cone, ~4.7 km across from 500 km, one mirror's E) sweeps the ground at 2 omega x slant: 10-800 km/s for its 40-600 s
   tumble at 500-2500 km. About 30% of sunlit tumbling mirrors aim at the Earth at any instant. Within ~25 km of the eye

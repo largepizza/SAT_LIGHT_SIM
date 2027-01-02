@@ -1379,6 +1379,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
     vec3  siteIdeal   = satNadir;
     int   bestIdx     = -1; // resolved ground-target ORIGINAL index; -1 = no beam-quality target
     float aimErrorRad = 0.0;
+    bool  stowing     = false; // no site now, still turning from the last one's to the idle attitude: its light crosses the ground
     bool  usesSite    = !isPool && !deadNow && typeUsesGroundSite(orb.typeIdx); // a dead mirror aims at nothing
     if (usesSite) {
         // 2026-08-06 reversibility rework, refined same day — see this file's header comment and
@@ -1455,6 +1456,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
         aimErrorRad    = acos(clamp(dot(ideal, liveIdeal), -1.0, 1.0));
 
         siteIdeal = ideal;
+        stowing   = bestIdx < 0 && bestIdxPrev >= 0 && blend < 1.0;
     }
 
     // ── Attitude: every group's world frame, parents first (Phase 2/3) ─────────
@@ -1506,8 +1508,17 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
         // (cloud_march.comp / sat_sky.frag) instead, using a smooth cutoff rather than a fragile
         // horizon test — see TERRAIN_PLAN.md C12 follow-up #5 for the full rationale.
 #ifndef SAT_STATS
-        if (bestIdx >= 0) {
-            vec3 targetECI    = targetLivePos(bestIdx);
+        // (2027-01-01) A mirror on its way to the idle attitude has no target but still throws its light: the "target" is
+        // where the light lands, targetIdx 0xFFFFFFFF and the aim error pi, so no site counts it.
+        vec3 stowHitECI = vec3(0.0);
+        if (stowing) {
+            vec3  rd = reflect(-pc.sunDirECI, mirrorN);
+            float bS = dot(satECI, rd), dS = bS * bS - (dot(satECI, satECI) - R_EARTH * R_EARTH);
+            stowing  = bS < 0.0 && dS > 0.0;
+            if (stowing) { stowHitECI = satECI + rd * (-bS - sqrt(dS)); aimErrorRad = PI; }
+        }
+        if (bestIdx >= 0 || stowing) {
+            vec3 targetECI    = stowing ? stowHitECI : targetLivePos(bestIdx);
             vec3 targetRelPos = targetECI - pc.obsECI;
             vec3 targetENU    = vec3(dot(targetRelPos, pc.enuX.xyz),
                                       dot(targetRelPos, pc.enuY.xyz),
