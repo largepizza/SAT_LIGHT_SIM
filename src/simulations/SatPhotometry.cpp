@@ -486,40 +486,96 @@ glm::dvec3 idealTowards(const glm::dvec3 &sat, const glm::dvec3 &target, const g
     const double len = glm::length(n);
     return len > 1e-5 ? n / len : fallback;
 }
-int findWinner(const SatGroundSiteAim &aim, uint32_t satIndex, const glm::dvec3 &sat, double gmst,
-               const glm::dvec3 &sun)
+// Which sites a mirror serves about now: the CPU mirror of sat_orbit.comp siteSchedule() (the full account stands there).
+struct SiteSchedule
 {
-    int best = -1;
-    double bestScore = -1.0;
+    int cur = -1, prev = -1, next = -1;
+    double curEnd = 0.0, prevEnd = -1e9, nextStart = 1e9; // s from now
+};
+SiteSchedule siteSchedule(const SatGroundSiteAim &aim, const SatOrbitElems &e, uint32_t satIndex, double tJ2000,
+                          const glm::dvec3 &sun)
+{
+    constexpr int kMax = 24;              // SVC_MAX
+    constexpr double kHorizonS = 1500.0;  // SVC_HORIZON
+    constexpr double kMinS = 90.0;        // SVC_MIN_S
+    struct Pass { int site; double score, a, b; };
+    std::vector<Pass> ps;
+    ps.reserve(kMax + 1);
+    const double twoPi = 2.0 * kPi;
+    const double mm = e.meanMot > 0.0 ? e.meanMot : std::sqrt(satphot::kGM / (e.rSatM * e.rSatM * e.rSatM));
+    const double u = std::fmod(e.u0 + mm * tJ2000, twoPi);
+    const double raan = e.sso ? std::fmod(e.raan + satphot::kSSOPrecRate * (tJ2000 - e.raanAnchorT), twoPi) : e.raan;
+    const double cosI = std::cos(e.incl), sinI = std::sin(e.incl);
+    const glm::dvec3 oP(std::cos(raan), std::sin(raan), 0.0), oQ(-std::sin(raan) * cosI, std::cos(raan) * cosI, sinI);
+    const double sinE = aim.minElevSin, cosE = std::sqrt(std::max(1.0 - sinE * sinE, 0.0));
+    const double gmst = earthRotationAngle(tJ2000), rot = 7.2921159e-5; // (K_OMEGA_EARTH)
     for (size_t k = 0; k < aim.targetsEcef.size(); ++k)
     {
-        const glm::dvec3 dir = ecefToEci(glm::dvec3(aim.targetsEcef[k]), gmst);
-        const double sunDot = glm::dot(dir, sun);
-        if (sunDot >= -0.01745)
-            continue; // require Sun >= 1 deg below horizon (matches sat_orbit.comp)
-        const glm::dvec3 pos = aim.targetsEcef[k].w * dir;
-        const glm::dvec3 toSat = sat - pos;
-        const double slant2 = glm::dot(toSat, toSat);
-        const double invSl = 1.0 / std::sqrt(std::max(slant2, 1.0));
-        const double sinElev = glm::dot(dir, toSat) * invSl;
-        if (sinElev < aim.minElevSin)
+        const glm::dvec3 dir(aim.targetsEcef[k]);
+        const double rS = aim.targetsEcef[k].w;
+        if (glm::dot(ecefToEci(dir, gmst), sun) >= 0.1)
             continue;
-        const double cosInc = std::clamp(0.5 * glm::length(sun - toSat * invSl), 0.0, 1.0);
-        const double sCl = std::max(sinElev, 0.05);
-        const double am = 1.0 / (sCl + 0.025 * std::exp(-11.0 * sCl));
-        const double yield = cosInc * sinElev * std::exp(-0.134 * am) / std::max(slant2 * 1e-12, 0.01);
-        const double tDusk = std::clamp((sunDot - (-0.65)) / ((-0.45) - (-0.65)), 0.0, 1.0);
-        const double duskW = 0.35 + 0.65 * (tDusk * tDusk * (3.0 - 2.0 * tDusk));
-        const double demandW = k < aim.targetWeight.size() ? std::max(aim.targetWeight[k], 0.1) : 1.0;
-        const double spread = 0.55 + 0.45 * (double)groundPairScore(satIndex, (uint32_t)k);
-        const double score = yield * duskW * demandW * spread;
-        if (score > bestScore)
+        const double cA = rS / e.rSatM * cosE, sA = std::sqrt(std::max(1.0 - cA * cA, 0.0));
+        const double cLam = cA * cosE + sA * sinE, sLam = sA * cosE - cA * sinE;
+        if (sLam <= 0.0)
+            continue;
+        glm::dvec3 g(0.0);
+        double tc = 0.0, gx = 0.0, gy = 0.0;
+        for (int it = 0; it < 3; ++it)
         {
-            bestScore = score;
-            best = (int)k;
+            g = ecefToEci(dir, gmst + rot * tc);
+            gx = glm::dot(g, oP);
+            gy = glm::dot(g, oQ);
+            double du = std::atan2(gy, gx) - u;
+            du -= twoPi * std::round((du - mm * tc) / twoPi);
+            tc = du / mm;
         }
+        const double cM = std::sqrt(gx * gx + gy * gy);
+        if (std::abs(tc) > kHorizonS || cM <= cLam)
+            continue;
+        const double hw = std::acos(std::min(cLam / cM, 1.0)) / mm;
+        const double sunDot = glm::dot(g, sun);
+        if (2.0 * hw < kMinS || sunDot >= -0.01745)
+            continue;
+        const glm::dvec3 toSat = (gx * oP + gy * oQ) * (e.rSatM / cM) - rS * g;
+        const double slant2 = glm::dot(toSat, toSat), invSl = 1.0 / std::sqrt(slant2);
+        const double sinEl = glm::dot(toSat, g) * invSl;
+        const double cosInc = std::clamp(0.5 * glm::length(sun - toSat * invSl), 0.0, 1.0);
+        const double sCl = std::max(sinEl, 0.05);
+        const double am = 1.0 / (sCl + 0.025 * std::exp(-11.0 * sCl));
+        const double yield = cosInc * sinEl * std::exp(-0.134 * am) / std::max(slant2 * 1e-12, 0.01);
+        const double duskW = 0.35 + 0.65 * smoothstep(-0.65, -0.45, sunDot);
+        const double demandW = k < aim.targetWeight.size() ? std::max(aim.targetWeight[k], 0.1) : 1.0;
+        const double score = yield * duskW * demandW * (0.55 + 0.45 * (double)groundPairScore(satIndex, (uint32_t)k));
+        ps.insert(std::find_if(ps.begin(), ps.end(), [&](const Pass &q) { return q.score < score; }),
+                  {(int)k, score, tc - hw, tc + hw});
+        if ((int)ps.size() > kMax)
+            ps.pop_back();
     }
-    return best;
+    SiteSchedule r;
+    std::vector<const Pass *> served;
+    for (const Pass &q : ps)
+    {
+        bool isFree = true;
+        for (const Pass *s : served)
+            isFree = isFree && !(q.a < s->b + aim.gapS && q.b > s->a - aim.gapS);
+        if (!isFree)
+            continue;
+        served.push_back(&q);
+        if (q.a > 0.0)
+        {
+            if (q.a < r.nextStart)
+                r.nextStart = q.a, r.next = q.site;
+        }
+        else if (q.b <= 0.0)
+        {
+            if (q.b > r.prevEnd)
+                r.prevEnd = q.b, r.prev = q.site;
+        }
+        else
+            r.cur = q.site, r.curEnd = q.b;
+    }
+    return r;
 }
 // Idle ("off") attitude: knife-edge to the Sun and to the Earth, normal = sun x nadir (matches
 // sat_orbit.comp idleStowIdeal; issue_20261210_183029).
@@ -535,67 +591,57 @@ glm::dvec3 idleStowIdeal(const glm::dvec3 &sat, const glm::dvec3 &sun)
 }
 } // namespace
 
+namespace
+{
+// The mirror between two sites: sat_orbit.comp siteTurn() (the account stands there). `turnS`: the whole turn, s.
+glm::dvec3 siteTurn(const SatGroundSiteAim &aim, const glm::dvec3 &sat, const glm::dvec3 &site, const glm::dvec3 &sun,
+                    double t, double room, double *turnS = nullptr)
+{
+    const glm::dvec3 nadir = -glm::normalize(sat), d = glm::normalize(site - sat);
+    const double cN = std::clamp(glm::dot(d, nadir), -1.0, 1.0);
+    const glm::dvec3 w = glm::normalize(d - cN * nadir);
+    const double th0 = std::acos(cN);
+    const double lift = std::max(std::asin(satphot::kEarthRadiusM / glm::length(sat)) + 0.04 - th0, 0.0);
+    const double rate = std::max(0.01, aim.maxRateDegPerSec) * kPi / 180.0;
+    const double tOff = std::clamp(0.5 * lift / rate, 2.0, 0.4 * aim.gapS);
+    const double th = th0 + lift * smoothstep(0.0, tOff, t);
+    const glm::dvec3 n = glm::normalize(sun + std::cos(th) * nadir + std::sin(th) * w);
+    const glm::dvec3 stow = idleStowIdeal(sat, sun);
+    const double tStow = std::clamp(std::acos(std::clamp(glm::dot(n, stow), -1.0, 1.0)) / rate, 1.0, std::max(room - tOff, 1.0));
+    if (turnS)
+        *turnS = tOff + tStow;
+    return glm::normalize(glm::mix(n, stow, smoothstep(0.0, tStow, t - tOff)));
+}
+} // namespace
+
+glm::dvec3 satGroundSiteIdealOn(const SatGroundSiteAim &aim, const SatOrbitElems &orbit, const SatGroundSiteResult &w,
+                                double tJ2000, const glm::dvec3 &sun, double *turnS)
+{
+    const glm::dvec3 sat = satOrbitStateAt(orbit, tJ2000).posEci;
+    const double gmst = earthRotationAngle(tJ2000);
+    auto site = [&](int k) { return aim.targetsEcef[(size_t)k].w * ecefToEci(glm::dvec3(aim.targetsEcef[(size_t)k]), gmst); };
+    if (w.target >= 0)
+        return idealTowards(sat, site(w.target), sun, -glm::normalize(sat));
+    const double since = tJ2000 - w.prevEndT, until = w.nextStartT - tJ2000;
+    const int k = until < since ? w.nextTarget : w.prevTarget;
+    if (k < 0)
+        return idleStowIdeal(sat, sun);
+    return siteTurn(aim, sat, site(k), sun, std::min(since, until), 0.5 * (w.nextStartT - w.prevEndT), turnS);
+}
+
 SatGroundSiteResult satGroundSiteIdeal(const SatGroundSiteAim &aim, const SatOrbitElems &orbit, uint32_t satIndex,
                                        double tJ2000, const glm::dvec3 &sunDirEci)
 {
+    const SiteSchedule s = siteSchedule(aim, orbit, satIndex, tJ2000, sunDirEci);
     SatGroundSiteResult r;
-    const double W = aim.lockWindowS;
-    const double Wfrac = std::max(1.0, W); // the CPU's windowFrac uses max(1, W); the shader's offsets use W
-    const double ratio = tJ2000 / Wfrac;
-    const double windowFrac = ratio - std::floor(ratio);
-    const double offset = double(groundHashU(satIndex * 0x2545F491u)) * (1.0 / 4294967296.0);
-    double fracI = windowFrac + offset;
-    fracI -= std::floor(fracI);
-    const double toStart = -fracI * W, toPrevStart = toStart - W;
-    const glm::dvec3 satCur = satOrbitStateAt(orbit, tJ2000 + toStart).posEci;
-    const glm::dvec3 satPrev = satOrbitStateAt(orbit, tJ2000 + toPrevStart).posEci;
-    const double gmstCur = earthRotationAngle(tJ2000 + toStart);
-    const double gmstPrev = earthRotationAngle(tJ2000 + toPrevStart);
-    const glm::dvec3 satNow = satOrbitStateAt(orbit, tJ2000).posEci;
-    const double gmstNow = earthRotationAngle(tJ2000);
-    const glm::dvec3 &sun = sunDirEci;
-
-    const int best = findWinner(aim, satIndex, satCur, gmstCur, sun);
-    const int bestPrev = findWinner(aim, satIndex, satPrev, gmstPrev, sun);
-    auto site = [&](int k, double gmst) { return aim.targetsEcef[k].w * ecefToEci(glm::dvec3(aim.targetsEcef[k]), gmst); };
-    const glm::dvec3 nadirCur = -glm::normalize(satCur);
-    const glm::dvec3 startAim = bestPrev >= 0 ? idealTowards(satCur, site(bestPrev, gmstCur), sun, nadirCur)
-                                              : idleStowIdeal(satCur, sun);
-    const glm::dvec3 destAtStart = best >= 0 ? idealTowards(satCur, site(best, gmstCur), sun, nadirCur)
-                                             : idleStowIdeal(satCur, sun);
-    const glm::dvec3 live = best >= 0 ? idealTowards(satNow, site(best, gmstNow), sun, -glm::normalize(satNow))
-                                      : idleStowIdeal(satNow, sun);
-    const double angle0 = std::acos(std::clamp(glm::dot(startAim, destAtStart), -1.0, 1.0));
-    const double rate = std::max(0.01, aim.maxRateDegPerSec) * kPi / 180.0;
-    const double slew = std::clamp(angle0 / rate, 0.001, W);
-    const double tIn = std::clamp(fracI * W / slew, 0.0, 1.0);
-    const double blend = tIn * tIn * (3.0 - 2.0 * tIn); // smoothstep(0, slew, fracI·W)
-    const glm::dvec3 mixed = startAim + (live - startAim) * blend;
-    const double len = glm::length(mixed);
-    r.ideal = len > 1e-5 ? mixed / len : live;
-    r.target = best;
-    r.prevTarget = bestPrev;
-    r.windowStartT = tJ2000 + toStart;
-    r.slewS = slew;
-    r.startAim = startAim;
+    r.target = s.cur;
+    r.prevTarget = s.prev;
+    r.nextTarget = s.next;
+    r.targetEndT = tJ2000 + s.curEnd;
+    r.prevEndT = tJ2000 + s.prevEnd;
+    r.nextStartT = tJ2000 + s.nextStart;
+    r.ideal = satGroundSiteIdealOn(aim, orbit, r, tJ2000, sunDirEci);
     return r;
-}
-
-glm::dvec3 satGroundSiteIdealInWindow(const SatGroundSiteAim &aim, const SatOrbitElems &orbit,
-                                      const SatGroundSiteResult &w, double tJ2000, const glm::dvec3 &sunDirEci)
-{
-    const glm::dvec3 satNow = satOrbitStateAt(orbit, tJ2000).posEci;
-    const double gmstNow = earthRotationAngle(tJ2000);
-    const glm::dvec3 live =
-        w.target >= 0 && w.target < (int)aim.targetsEcef.size()
-            ? idealTowards(satNow, aim.targetsEcef[w.target].w * ecefToEci(glm::dvec3(aim.targetsEcef[w.target]), gmstNow),
-                           sunDirEci, -glm::normalize(satNow))
-            : idleStowIdeal(satNow, sunDirEci);
-    const double tIn = std::clamp((tJ2000 - w.windowStartT) / std::max(w.slewS, 1e-9), 0.0, 1.0);
-    const double blend = tIn * tIn * (3.0 - 2.0 * tIn);
-    const glm::dvec3 mixed = w.startAim + (live - w.startAim) * blend;
-    const double len = glm::length(mixed);
-    return len > 1e-5 ? mixed / len : live;
 }
 
 double satMagnitudeTo1000km(double mag, double rangeM)

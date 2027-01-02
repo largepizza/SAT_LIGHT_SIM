@@ -3148,6 +3148,19 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             const double invW = beamGain > 0.0f ? 1.0 / (1361.0 * (double)beamGain) : 0.0;
             for (const BvRec &r : bvRecs)
                 siteE[r.ti] += (double)r.I * invW / (3.14159265358979 * std::max((double)r.R, 100.0) * std::max((double)r.R, 100.0)) * 1.0;
+            // Single mirrors beside a lit site (2027-01-02): on a scale of their own one mirror was drawn at 1/8 of a site of
+            // 1,200. The eye that looks at the site is set for it: their scale is the geometric mean of their own light and the
+            // brightest site's near the eye (whole to 50 km, none past 300 km), which draws one at ~1/100 of it. Alone: as before.
+            if (passE > 0.0)
+            {
+                const glm::dvec3 eyeE = enuPosToEcef(glm::vec3(0.0f));
+                double eRef = 0.0;
+                for (const auto &kv : siteE)
+                    if (kv.first >= 0 && kv.first < reflectorTargetCount)
+                        eRef = std::max(eRef, kv.second * (1.0 - glm::smoothstep(50000.0, 300000.0,
+                                        glm::length(glm::dvec3(reflectorTargetsECEF[kv.first]) * (double)reflectorTargetsRadiusM[kv.first] - eyeE))));
+                passE = std::sqrt(passE * std::max(passE, eRef));
+            }
             // The box about the eye stays for 10 s after its last beam (they come every few seconds: no fade and bake each time).
             if (bvPassHoldS > 0.0f && passEyeAlt < 150000.0)
                 siteE[kBvPassing] = std::max(siteE[kBvPassing], 5e-5);
@@ -4085,12 +4098,12 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         orbitPc.elevCutoff = std::min(-0.01f, limbSin);
     }
     orbitPc.beamGain = beamGain;
-    orbitPc.reflectorLockWindowS = reflectorLockWindowS;
+    orbitPc.siteGapS = std::max(reflectorGapS, 10.0f);
     orbitPc.mirrorMaxRateDegPerSec = mirrorMaxRateDegPerSec;
     orbitPc.flareMitigationTiltRad = glm::radians(flareMitigationTiltDeg);
     orbitPc.targetCount = (uint32_t)reflectorTargetCount;
     orbitPc.minBeamElevSin = sinf(glm::radians(reflectorMinElevDeg)); // S1 follow-up
-    // 2026-08-06 reversibility rework: gmstNow/windowFrac are pure functions of absolute sim time
+    // 2026-08-06 reversibility rework: gmstNow is a pure function of absolute sim time
     // (computed here in double precision, narrowed only after the periodic reduction — same
     // "epoch-delta trick" spirit as deltaT above) so sat_orbit.comp can extrapolate exactly to its
     // lock-window boundaries without any persisted GPU state. See that shader's TargetedReflector
@@ -4098,9 +4111,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     {
         double simTimeAbs = (double)simDayJ2000 * 86400.0 + simSecInDay;
         orbitPc.gmstNow = (float)earthRotationAngle(simTimeAbs);
-        double windowS = std::max(1.0f, reflectorLockWindowS);
-        double windowRatio = simTimeAbs / windowS;
-        orbitPc.windowFrac = (float)(windowRatio - floor(windowRatio));
+        orbitPc.pad116 = 0.0f;
 
         // GPU parity (benchmarking M2): remember exactly what this dispatch sees, so next frame's
         // readback can be compared against the CPU evaluator at the same instant and inputs.
@@ -9758,7 +9769,7 @@ SatGroundSiteAim SatelliteSim::groundSiteAim() const
         a.targetsEcef.emplace_back(glm::dvec3(reflectorTargetsECEF[k]), (double)reflectorTargetsRadiusM[k]);
         a.targetWeight.push_back((double)(reflectorTargetWeight[k] > 0.0f ? reflectorTargetWeight[k] : 1.0f));
     }
-    a.lockWindowS = reflectorLockWindowS;
+    a.gapS = std::max(reflectorGapS, 10.0f); // (as SatOrbitPC::siteGapS)
     a.maxRateDegPerSec = mirrorMaxRateDegPerSec;
     a.minElevSin = sinf(glm::radians(reflectorMinElevDeg)); // as SatOrbitPC::minBeamElevSin
     return a;
@@ -12985,7 +12996,7 @@ void SatelliteSim::createBuffers(VulkanContext &ctx)
     // other former reader, was retired 2026-08-09 — beam_self_march.comp doesn't need this buffer
     // at all, since it reconstructs each beam's ECEF endpoints from ReflectBeamsBuf's own ENU
     // offsets instead (see that shader's header).
-    // Second half (offset kNumReflectorTargets) stores per-site demand weights (.x) for findWinner().
+    // Second half (offset kNumReflectorTargets) stores per-site demand weights (.x) for siteSchedule().
     VkDeviceSize reflECEFSize = sizeof(glm::vec4) * (kNumReflectorTargets * 2);
     // Written rarely (target generation): its writers mark it dirty (ctx.mirrorDirtyAll).
     reflectorTargetsECEFMapped = createMirrored(ctx, reflECEFSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -22671,7 +22682,7 @@ void SatelliteSim::loadReflectorTargets()
             reflectorSolarAreaM2[count] = jt.contains("area_km2")
                                               ? jt.value("area_km2", 1.0f) * 1e6f
                                               : std::max(capMw * 2.2e4f, 1e6f);
-            // Demand weight for TargetedReflector findWinner (2026-12-06 audit): utility solar farms
+            // Demand weight for the mirrors' siteSchedule (2026-12-06 audit): utility solar farms
             // bunch mirrors to clear the ~50 W/m^2 inverter floor, scaling smoothly with capacity (using
             // area_km2 * 45 MW/km^2 when capacity_mw is 0, e.g. Mississippi Delta); lighting/daylight
             // towns need only a few mirrors so they yield when a solar park is co-overhead.
@@ -23097,7 +23108,7 @@ void SatelliteSim::updatePositions(double t, float dt)
 
     // TargetedReflector per-frame ECEF→ECI rotation + night-side compaction was removed
     // 2026-08-06 — sat_orbit.comp now does this rotation itself (reflectorTargetsECEFBuf +
-    // SatOrbitPC::gmstNow/windowFrac), scanning the full static target set every frame instead of
+    // SatOrbitPC::gmstNow), scanning the full static target set every frame instead of
     // reading a CPU-precompacted subset. See CLAUDE.md's TargetedReflector section.
 
     // ── Satellite loop runs on GPU (sat_orbit.comp + sat_flare.comp) ─────────────

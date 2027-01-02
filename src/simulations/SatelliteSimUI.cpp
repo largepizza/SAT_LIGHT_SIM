@@ -8475,10 +8475,8 @@ void SatelliteSim::buildSettingsBeamsTab(const UIInput &inp, UIRenderer &ui)
         {tx(Txt::SldMirrorMaxSlewRateDegS), &mirrorMaxRateDegPerSec, 0.001f, 3.0f, 0.01f, "%.2f", 40},
         {tx(Txt::SldBeamMaxRangeM), &beamMaxRangeM, 50000.0f, 2000000.0f, 50000.0f, "%.0f", 41},
         {tx(Txt::SldBeamSkyGlowGain), &beamSkyGlowGain, 0.0f, 0.05f, 0.001f, "%.3f", 42},
-        // 2026-08-06 reversibility rework: replaces the old rate-limited "Mirror slew rate
-        // (deg/s)" slider — target lock is now a fixed sim-time window instead of a persisted
-        // per-satellite lock, so the tunable is a duration, not a rate. Same slot (43).
-        {tx(Txt::SldTargetLockWindowS), &reflectorLockWindowS, 10.0f, 300.0f, 5.0f, "%.0f", 43},
+        // The least dark time between two sites a mirror serves (2027-01-02; slot 43 was the lock window).
+        {tx(Txt::SldMirrorGapS), &reflectorGapS, 20.0f, 300.0f, 5.0f, "%.0f", 43},
         // S1 follow-up (RELEASE_v1_1_PLAN.md): reuses slot 44, freed by C12 follow-up #44's
         // removed "Beam extinction" slider — see that removal's comment (still accurate re: why
         // the slot was empty; this is the first thing to reuse it).
@@ -11508,10 +11506,10 @@ void SatelliteSim::applySettingsJson(const nlohmann::json &j, bool isPatch)
         beamMaxRangeM = c.value("beam_max_range_m", beamMaxRangeM);
         passingBeamsOn = c.value("passing_beams", passingBeamsOn);
         beamSkyGlowGain = c.value("beam_sky_glow_gain", beamSkyGlowGain);
-        // mirror_slew_deg_per_sec: pre-2026-08-06 key, superseded by reflector_lock_window_s
-        // below (rate-limited slew replaced by a fixed sim-time lock window) — absent-key default
+        // mirror_slew_deg_per_sec: pre-2026-08-06 key, superseded, as was
+        // reflector_lock_window_s (2027-01-02: a mirror serves a site for its whole pass) — absent-key default
         // pattern means an old settings.json simply falls back to the compiled-in default here.
-        reflectorLockWindowS = c.value("reflector_lock_window_s", reflectorLockWindowS);
+        reflectorGapS = c.value("reflector_gap_s", reflectorGapS);
         mirrorMaxRateDegPerSec = c.value("mirror_max_rate_deg_per_sec", mirrorMaxRateDegPerSec);
         reflectorMinElevDeg = c.value("reflector_min_elev_deg", reflectorMinElevDeg);
         // beam_extinction_mult: C12 follow-up #44 — key deliberately no longer read; a stale
@@ -11909,7 +11907,7 @@ SAT_SELDOM nlohmann::json SatelliteSim::buildSettingsJson()
         {"beam_max_range_m", beamMaxRangeM},
         {"passing_beams", passingBeamsOn},
         {"beam_sky_glow_gain", beamSkyGlowGain},
-        {"reflector_lock_window_s", reflectorLockWindowS},
+        {"reflector_gap_s", reflectorGapS},
         {"mirror_max_rate_deg_per_sec", mirrorMaxRateDegPerSec},
         {"reflector_min_elev_deg", reflectorMinElevDeg},
         {"beam_glow_bleed_gain", beamGlowBleedGain},

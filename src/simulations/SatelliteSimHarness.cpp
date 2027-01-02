@@ -3244,9 +3244,11 @@ SAT_SELDOM Status SatelliteSim::harnessExec(harness::Active &a)
             const SatGroundSiteResult w = satGroundSiteIdeal(traceSetup.groundAim, traceSetup.orbit,
                                                              (uint32_t)traceSetup.satelliteIndex, at, sunDirEciAt(at));
             auto name = [&](int k) { return k >= 0 && k < kNumReflectorTargets ? json(reflectorName[k]) : json("stow"); };
+            const auto timeJ = [](double v) { return std::abs(v) < 1e17 ? json(v) : json(nullptr); };
             r["aim"] = {{"target", w.target}, {"target_name", name(w.target)}, {"prev_target", w.prevTarget},
-                        {"prev_name", name(w.prevTarget)}, {"window_start_t", w.windowStartT},
-                        {"turn_s", w.slewS}, {"t_in_window", at - w.windowStartT}};
+                        {"prev_name", name(w.prevTarget)}, {"next_target", w.nextTarget}, {"next_name", name(w.nextTarget)},
+                        {"target_end_t", w.target >= 0 ? json(w.targetEndT) : json(nullptr)},
+                        {"prev_end_t", timeJ(w.prevEndT)}, {"next_start_t", timeJ(w.nextStartT)}};
         }
         const double sweep = c.num("sweep", 0.0);
         if (sweep > 0.0)

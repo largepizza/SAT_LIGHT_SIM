@@ -1064,8 +1064,6 @@ void SatelliteSim::recordSatStats(VkCommandBuffer cmd, VulkanContext &ctx, const
             const float dTHi = (float)dT;
             const float dTLo = (float)(dT - (double)dTHi);
             const double gmst = earthRotationAngle(item.simT);
-            const double lockWin = (double)livePc.reflectorLockWindowS;
-            const double winFrac = (lockWin > 0.0) ? std::fmod(std::fmod(item.simT / lockWin, 1.0) + 1.0, 1.0) : 0.0;
 
             SatOrbitPC &pc = pcBatch[s];
             pc = livePc;
@@ -1077,7 +1075,6 @@ void SatelliteSim::recordSatStats(VkCommandBuffer cmd, VulkanContext &ctx, const
             pc.obsECI = glm::vec3(obsEciD);
             pc.padMask0 = s;
             pc.gmstNow = (float)gmst;
-            pc.windowFrac = (float)winFrac;
 
             GpuSatStatsParams &sp = paramsBatch[s];
             sp.moonDirECI_light = glm::vec4(glm::vec3(moonD), moonLight);

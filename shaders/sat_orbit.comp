@@ -395,11 +395,7 @@ layout(push_constant) uniform PC {
     float simDt;         // simulated seconds this frame — offset 88
     float elevCutoff;    // sin(Earth-limb angle); horizon cull threshold (≤ -0.01) — offset 92
     float beamGain;          // Reflect-Orbital ground-beam intensity multiplier — offset 96
-    float reflectorLockWindowS; // offset 100 — 2026-08-06: fixed-width sim-time window (seconds) a
-                             // TargetedReflector satellite commits to one target for; also the
-                             // extrapolation step used to reach a window's start instant from
-                             // deltaT/gmstNow (see the TargetedReflector block below). Replaces the
-                             // old rate-limited mirrorSlewDegPerSec.
+    float siteGapS;          // offset 100: a mirror is dark at least this long (s) between two sites (siteSchedule)
     uint  targetCount;      // offset 104 — total loaded reflector targets (reflectorTargetCount).
                              // Replaces the old activeTargetCount / per-frame night-side compaction
                              // — this shader now scans every loaded target itself each frame.
@@ -408,14 +404,8 @@ layout(push_constant) uniform PC {
                              // floor now; the old separate release floor/hysteresis is gone.
     float gmstNow;           // offset 112 — current-frame GMST (rad), for rotating a target's static
                              // ECEF entry to its LIVE ECI position. Replaces the old mirrorSnap flag.
-    float windowFrac;        // offset 116 — fract(simTimeAbs / reflectorLockWindowS): fractional
-                             // position within the current lock window, in [0,1). Replaces the old
-                             // minBeamElevSinRelease.
-    float mirrorMaxRateDegPerSec; // offset 120 — real angular-rate cap for the rate-limited ease in
-                             // the TargetedReflector block (2026-08-06 same-day follow-up — the
-                             // original crossfade wasn't derived from actual angular distance and
-                             // didn't cover every transition case, which read as satellites
-                             // snapping to target).
+    float pad116;            // offset 116
+    float mirrorMaxRateDegPerSec; // offset 120: how fast a mirror turns (siteTurn)
     float flareMitigationTiltRad; // offset 124 — was pad2. Global tilt read by JOINT_FLARE_TILT
                              // joints (flare mitigation for space datacenters) — see groupNormal() and
                              // AttitudeMode::SunTrackingTilted's comment in SatelliteSim.h.
@@ -483,8 +473,8 @@ float pairScore(uint a, uint b) {
 // TargetedReflector/Tumbling exactly; KnifeEdge's roll and SunTrackingTilted's tilt via the same
 // closed-form joint formulas the old code used).
 
-// A direction an attitude law or joint aims at. `siteIdeal` is the TargetedReflector lock-window
-// result (only computed when some group of this type targets ATT_T_SUN_REFLECT_SITE).
+// A direction an attitude law or joint aims at. `siteIdeal` is the mirror's aim at its site (siteSchedule, siteTurn;
+// only computed when some group of this type targets ATT_T_SUN_REFLECT_SITE).
 vec3 attTargetDir(uint t, vec3 nadir, vec3 vel, vec3 siteIdeal)
 {
     switch (t) {
@@ -618,7 +608,7 @@ void typeFrames(uint ti, SatOrbit orb, vec3 nadir, vec3 vel, vec3 siteIdeal,
 }
 
 // True when any of this type's groups aims at a ground site — the only case that needs the
-// TargetedReflector lock-window search. Uniform per type, so no divergence within a constellation.
+// Whether a type aims at ground sites. Uniform per type, so no divergence within a constellation.
 bool typeUsesGroundSite(uint typeIdx)
 {
     for (uint gi = 0u; gi < types[typeIdx].groupCount; ++gi) {
@@ -692,46 +682,99 @@ vec3 idealTowards(vec3 satEci, vec3 targetPos, vec3 fallback)
     return (len > 1e-5) ? n / len : fallback;
 }
 
-// Winning target (ORIGINAL index, or -1) for satellite satIdx at the given eval instant:
-// physics-weighted deterministic score (horizontal ground yield * dusk/dawn demand * per-pair hash spread)
-// among dark-side (Sun >= 1 deg below horizon), elevation-eligible candidates. Pure function of its arguments
-// (time-reversible; keep in step with SatPhotometry.cpp findWinner).
-int findWinner(uint satIdx, vec3 satEciEval, float gmstEval)
+// ── Which site a mirror serves, and when (2027-01-02; until then a new choice every 60-s window, which changed a mirror's site every
+// 2-3 minutes and dragged its light over the land each time) ──
+// A mirror takes a site for a whole PASS: from where it climbs over the lowest useful elevation at the site to where it drops under it
+// again, then it is dark for at least pc.siteGapS before the next. Of passes that overlap, the one with the higher score is served:
+// the score is taken at the pass's own culmination, so it is the same number whenever it is asked for, and the schedule is a pure
+// function of (sim time, satellite), forward and backward, with nothing stored. Closed form for a circular orbit: the culmination of
+// every site within SVC_HORIZON of now (three steps for the Earth's turn), then the passes in the order of their scores.
+// Keep in step with SatPhotometry.cpp siteSchedule().
+const int   SVC_MAX     = 24;       // the passes kept: with 16, 0.13 % of the services were cut short by a pass that came into reach
+const float SVC_HORIZON = 1500.0;   // s: how far a chain of overlapping passes is followed (1000: 3 %)
+const float SVC_MIN_S   = 90.0;     // s: a shorter pass is not worth the turn
+struct SiteSchedule {
+    int   cur, prev, next;          // ORIGINAL site indices, -1 = none: served now, the last one before now, the first after
+    float prevEnd, nextStart;       // s from now (<= 0, > 0)
+};
+SiteSchedule siteSchedule(uint satIdx, SatOrbit orb)
 {
-    int   best      = -1;
-    float bestScore = -1.0;
-    // In the Earth's frame, where the targets stand: the satellite and the Sun are turned once, not every target, and
-    // a target whose horizon the satellite is below (nearly all of them) goes on one dot product.
-    float cg = cos(gmstEval), sg = sin(gmstEval);
-    vec3  sat = vec3(cg * satEciEval.x + sg * satEciEval.y, cg * satEciEval.y - sg * satEciEval.x, satEciEval.z);
-    vec3  sun = vec3(cg * pc.sunDirECI.x + sg * pc.sunDirECI.y, cg * pc.sunDirECI.y - sg * pc.sunDirECI.x, pc.sunDirECI.z);
+    int   kI[SVC_MAX];
+    float kS[SVC_MAX], kA[SVC_MAX], kB[SVC_MAX];
+    int   n = 0;
+    float u    = mod(orb.u0 + orb.meanMot * pc.deltaT, TWO_PI);
+    float raan = mod(orb.raan + SSO_PREC_RATE * pc.deltaT, TWO_PI);
+    float cosR = orb.alignTerminator > 0.5 ? cos(raan) : orb.cosRaan;
+    float sinR = orb.alignTerminator > 0.5 ? sin(raan) : orb.sinRaan;
+    vec3  oP = vec3(cosR, sinR, 0.0), oQ = vec3(-sinR * orb.cosI, cosR * orb.cosI, orb.sinI), oN = cross(oP, oQ);
+    float cosE = sqrt(max(1.0 - pc.minBeamElevSin * pc.minBeamElevSin, 0.0));
+    float cg = cos(pc.gmstNow), sg = sin(pc.gmstNow);
+    // (in the Earth's frame as it stands now, where nearly all sites go on one dot product each)
+    vec3  nE   = vec3(cg * oN.x + sg * oN.y, cg * oN.y - sg * oN.x, oN.z);
+    vec3  sunE = vec3(cg * pc.sunDirECI.x + sg * pc.sunDirECI.y, cg * pc.sunDirECI.y - sg * pc.sunDirECI.x, pc.sunDirECI.z);
     for (uint k = 0u; k < pc.targetCount; ++k) {
-        vec4  tR     = targetsECEF[k];                        // unit direction, radius
-        float up     = dot(tR.xyz, sat) - tR.w;               // the satellite's height over the site's horizon plane
-        if (up <= 0.0) continue;
-        float sunDot = dot(tR.xyz, sun);
-        if (sunDot >= -0.01745) continue;                     // require Sun >= 1 deg below horizon
-        vec3  toSat  = sat - tR.w * tR.xyz;
-        float slant2 = dot(toSat, toSat);
-        float invSl  = inversesqrt(max(slant2, 1.0));
-        float sinElev = up * invSl;
-        if (sinElev < pc.minBeamElevSin) continue;
-        // Ground horizontal irradiance yield: cos(incidence) * sin(elev) * T_atm / slant^2
-        // (for unit vectors sunDir and toTarget, |sunDir + toTarget| = 2 cos(incidence)).
-        float cosInc = clamp(0.5 * length(sun - toSat * invSl), 0.0, 1.0);
-        float sCl    = max(sinElev, 0.05);
+        vec4  tR = targetsECEF[k];                            // unit direction, radius
+        if (dot(tR.xyz, sunE) >= 0.1) continue;               // (the Earth turns 6.3 deg in SVC_HORIZON)
+        // Half the pass: the angle at the Earth's centre within which the mirror stands over the lowest elevation.
+        float cA   = tR.w / orb.R_sat * cosE;
+        float sA   = sqrt(max(1.0 - cA * cA, 0.0));
+        float cLam = cA * cosE + sA * pc.minBeamElevSin;
+        float sLam = sA * cosE - cA * pc.minBeamElevSin;
+        if (sLam <= 0.0 || abs(dot(tR.xyz, nE)) > sLam + 0.11) continue;
+        vec3  g0 = vec3(cg * tR.x - sg * tR.y, sg * tR.x + cg * tR.y, tR.z), g = g0;
+        float tc = 0.0, gx = 0.0, gy = 0.0;
+        for (int it = 0; it < 3; ++it) {
+            float a = K_OMEGA_EARTH * tc, c = cos(a), s = sin(a);
+            g  = vec3(c * g0.x - s * g0.y, s * g0.x + c * g0.y, g0.z);
+            gx = dot(g, oP);
+            gy = dot(g, oQ);
+            float du = atan(gy, gx) - u;
+            du -= TWO_PI * round((du - orb.meanMot * tc) / TWO_PI);
+            tc  = du / orb.meanMot;
+        }
+        float cM = sqrt(gx * gx + gy * gy);                   // cos of the angle off the track
+        if (abs(tc) > SVC_HORIZON || cM <= cLam) continue;
+        float hw = acos(min(cLam / cM, 1.0)) / orb.meanMot;
+        if (2.0 * hw < SVC_MIN_S) continue;
+        float sunDot = dot(g, pc.sunDirECI);
+        if (sunDot >= -0.01745) continue;                     // dark at the site: Sun 1 deg below the horizon or lower
+        // The score, at the culmination: horizontal ground yield cos(incidence) * sin(elev) * T_atm / slant^2
+        // (for unit vectors sunDir and toTarget, |sunDir + toTarget| = 2 cos(incidence)) ...
+        vec3  toSat  = (gx * oP + gy * oQ) * (orb.R_sat / cM) - tR.w * g;
+        float slant2 = dot(toSat, toSat), invSl = inversesqrt(slant2);
+        float sinEl  = dot(toSat, g) * invSl;
+        float cosInc = clamp(0.5 * length(pc.sunDirECI - toSat * invSl), 0.0, 1.0);
+        float sCl    = max(sinEl, 0.05);
         float am     = 1.0 / (sCl + 0.025 * exp(-11.0 * sCl));
-        float yield  = cosInc * sinElev * exp(-0.134 * am) / max(slant2 * 1e-12, 0.01);
-        // Dusk/dawn peak demand bias (~2 h post-sunset / pre-sunrise): full weight in 1..33 deg depression,
-        // tapering to 0.35 in deep midnight so isolated polar/midnight sites are still serviced when alone.
+        float yield  = cosInc * sinEl * exp(-0.134 * am) / max(slant2 * 1e-12, 0.01);
+        // ... x dusk/dawn demand (~2 h post-sunset / pre-sunrise): full weight in 1..33 deg depression, tapering to 0.35 in
+        // deep midnight so isolated polar/midnight sites are still serviced when alone ...
         float duskW   = mix(0.35, 1.0, smoothstep(-0.65, -0.45, sunDot));
-        // Per-site demand weight stored in the second half of reflectorTargetsECEFBuf (offset 201 = kNumReflectorTargets):
-        // larger utility solar parks pull more mirrors to clear the ~50 W/m^2 inverter threshold.
+        // ... x the site's demand weight (second half of reflectorTargetsECEFBuf, offset 201 = kNumReflectorTargets): larger
+        // solar parks pull more mirrors to clear the ~50 W/m^2 inverter threshold ... x this mirror's own liking.
         float demandW = max(targetsECEF[201u + k].x, 0.1);
         float score   = yield * duskW * demandW * mix(0.55, 1.0, pairScore(satIdx, k));
-        if (score > bestScore) { bestScore = score; best = int(k); }
+        // Into the list, best first.
+        if (n == SVC_MAX && score <= kS[SVC_MAX - 1]) continue;
+        int at = n < SVC_MAX ? n++ : SVC_MAX - 1;
+        for (; at > 0 && kS[at - 1] < score; --at) {
+            kI[at] = kI[at - 1]; kS[at] = kS[at - 1]; kA[at] = kA[at - 1]; kB[at] = kB[at - 1];
+        }
+        kI[at] = int(k); kS[at] = score; kA[at] = tc - hw; kB[at] = tc + hw;
     }
-    return best;
+    SiteSchedule r = SiteSchedule(-1, -1, -1, -1e9, 1e9);
+    uint served = 0u;
+    for (int j = 0; j < n; ++j) {
+        bool free = true;
+        for (int i = 0; i < j; ++i)
+            if ((served & (1u << uint(i))) != 0u && kA[j] < kB[i] + pc.siteGapS && kB[j] > kA[i] - pc.siteGapS) { free = false; break; }
+        if (!free) continue;
+        served |= 1u << uint(j);
+        if (kA[j] > 0.0)       { if (kA[j] < r.nextStart) { r.nextStart = kA[j]; r.next = kI[j]; } }
+        else if (kB[j] <= 0.0) { if (kB[j] > r.prevEnd)   { r.prevEnd = kB[j];   r.prev = kI[j]; } }
+        else r.cur = kI[j];
+    }
+    return r;
 }
 
 // Idle ("off") attitude when no ground site is eligible: knife-edge to the Sun AND to the Earth
@@ -750,6 +793,36 @@ vec3 idleStowIdeal(vec3 satEci)
     vec3  alt  = cross(pc.sunDirECI, vec3(0.0, 0.0, 1.0)); // the Sun is never within 66 deg of the pole
     float alen = length(alt);
     return (alen > 1e-4) ? alt / alen : vec3(1.0, 0.0, 0.0);
+}
+
+// The mirror between two sites (2027-01-02). It leaves a site by lifting its light away from the ground below it, straight past the
+// site and over the horizon (the site stands at the lowest elevation then, so that is a few degrees), and turns edge-on from
+// there; it comes to the next site the same way in reverse. `t` = s since it left the site (or until it reaches it), `room` = s it has for the
+// way to edge-on. Gives the mirror's normal; `err` = the angle (rad, mirror) it is off the site's aim, `light` = the share of
+// the beam that is drawn: a beam runs over the land at 100 km/s there, and every place saw a flash of a few frames, so the light
+// goes as its ground speed passes 4..20 km/s, which is before it has left the site's own spot.
+// Keep in step with SatPhotometry.cpp siteTurn().
+vec3 siteTurn(vec3 satEci, vec3 sitePos, float t, float room, out float err, out float light)
+{
+    vec3  nadir = -normalize(satEci), toSite = sitePos - satEci;
+    float slant = length(toSite);
+    vec3  d     = toSite / slant;
+    float cN    = clamp(dot(d, nadir), -1.0, 1.0);
+    vec3  w     = normalize(d - cN * nadir);
+    float th0   = acos(cN);
+    float lift  = max(asin(R_EARTH / length(satEci)) + 0.04 - th0, 0.0);      // to 2.3 deg over the horizon, clear of the air
+    float rate  = radians(max(0.01, pc.mirrorMaxRateDegPerSec));              // (the light turns twice as fast as the mirror)
+    float tOff  = clamp(0.5 * lift / rate, 2.0, 0.4 * pc.siteGapS);
+    float x     = clamp(t / tOff, 0.0, 1.0), e = x * x * (3.0 - 2.0 * x);
+    float th    = th0 + lift * e;
+    vec3  n     = normalize(pc.sunDirECI + cos(th) * nadir + sin(th) * w);
+    err         = 0.5 * lift * e;
+    float sinEl = max(dot(d, -normalize(sitePos)), 0.05);
+    float speed = lift * 6.0 * x * (1.0 - x) / tOff * slant / sinEl;
+    light       = x < 0.5 ? 1.0 - smoothstep(4.0e3, 2.0e4, speed) : 0.0;
+    vec3  stow  = idleStowIdeal(satEci);
+    float tStow = clamp(acos(clamp(dot(n, stow), -1.0, 1.0)) / rate, 1.0, max(room - tOff, 1.0));
+    return normalize(mix(n, stow, smoothstep(0.0, tStow, t - tOff)));
 }
 
 // ── Legacy two-surface reflectance (types without a geometry model) ────────────
@@ -1377,86 +1450,26 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
     // ground site — for any type with a group targeting ATT_T_SUN_REFLECT_SITE. The surface
     // normals themselves are resolved from the attitude groups further below.
     vec3  siteIdeal   = satNadir;
-    int   bestIdx     = -1; // resolved ground-target ORIGINAL index; -1 = no beam-quality target
+    int   bestIdx     = -1; // the site its light is on (ORIGINAL index); -1 = none
     float aimErrorRad = 0.0;
-    bool  stowing     = false; // no site now, still turning from the last one's to the idle attitude: its light crosses the ground
+    float beamLight   = 1.0;   // the share of its light that is drawn (siteTurn)
     bool  usesSite    = !isPool && !deadNow && typeUsesGroundSite(orb.typeIdx); // a dead mirror aims at nothing
     if (usesSite) {
-        // 2026-08-06 reversibility rework, refined same day — see this file's header comment and
-        // CLAUDE.md's TargetedReflector section for the full design. Summary: target IDENTITY is
-        // chosen per fixed-width sim-time window (pc.reflectorLockWindowS), not by a persisted
-        // per-satellite lock — the winner for a window is a pure function of that window's own
-        // START instant, found by extrapolating this frame's deltaT/gmstNow back to it. That
-        // extrapolation is EXACT (not approximate) for both quantities in this sim's model
-        // (orbital phase and GMST are both exactly linear in time), so it is algebraically
-        // identical to recomputing them from scratch relative to the window's start — no precision
-        // or physical approximation beyond what deltaT/gmstNow already carry.
-        //
-        // Orientation is a rate-limited EASE, computed in closed form rather than integrated
-        // frame-by-frame — accumulating a persisted "current attitude" is exactly what made the
-        // old design history-dependent and irreversible. Instead, the mirror eases from a
-        // deterministic "start-of-window" anchor toward the LIVE current ideal, over a duration
-        // derived from the real angle to cover and pc.mirrorMaxRateDegPerSec — an actual rate cap,
-        // not a fixed fraction of the window. The anchor is the ideal direction toward the
-        // PREVIOUS window's own winner (itself just as deterministic as the current window's — one
-        // window of lookback, not unbounded history), evaluated at THIS window's start instant so
-        // it's directly comparable to the current window's own start-instant ideal. Every quantity
-        // here is a pure function of the current frame's push constants, so the whole thing is
-        // still reversible by construction: playing the same instant forward or backward yields
-        // the identical ease.
-        //
-        // Per-satellite phase offset (2026-08-06 same-day follow-up): pc.windowFrac is a single
-        // GLOBAL value, the same for every satellite this frame — without an offset, EVERY
-        // TargetedReflector satellite hits its window boundary at the exact same sim-time instant,
-        // so all of them ease toward a new target simultaneously, reading as one large synchronized
-        // wave of motion no matter how the lock window or slew rate are tuned. Shifting each
-        // satellite's own window schedule by a hash of its dispatch index desynchronizes that wave
-        // while staying a pure function of (sim time, satellite index) — still fully reversible,
-        // and cheap: fract(globalWindowFrac + perSatOffset) is exactly the fractional part of
-        // ((simTimeAbs + offsetSeconds) / W), i.e. this satellite's OWN window fraction, with no
-        // extra CPU-side work or push-constant fields needed.
-        float phaseOffsetFrac = float(hashU(i * 0x2545F491u)) * (1.0 / 4294967296.0);
-        float windowFracI     = fract(pc.windowFrac + phaseOffsetFrac);
-
-        float toWinStart     = -windowFracI * pc.reflectorLockWindowS; // <=0: back to this window's start
-        float toPrevWinStart = toWinStart - pc.reflectorLockWindowS;     // back to the PREVIOUS window's start
-
-        float evalDeltaTCur  = pc.deltaT + toWinStart;
-        float evalDeltaTPrev = pc.deltaT + toPrevWinStart;
-        float gmstEvalCur    = pc.gmstNow + K_OMEGA_EARTH * toWinStart;
-        float gmstEvalPrev   = pc.gmstNow + K_OMEGA_EARTH * toPrevWinStart;
-
-        vec3 satEciCur  = satEciAt(orb, evalDeltaTCur);
-        vec3 satEciPrev = satEciAt(orb, evalDeltaTPrev);
-
-        bestIdx         = findWinner(i, satEciCur,  gmstEvalCur);  // THIS window's identity
-        int bestIdxPrev = findWinner(i, satEciPrev, gmstEvalPrev); // PREVIOUS window's identity
-
-        // Where the mirror was right as this window began (previous window's target or edge-on stow),
-        // and where it needs to end up (both at window start to size the slew duration, and live now).
-        vec3 startAim = (bestIdxPrev >= 0)
-            ? idealTowards(satEciCur, targetPosAt(bestIdxPrev, gmstEvalCur), -normalize(satEciCur))
-            : idleStowIdeal(satEciCur);
-        vec3 destAtStart = (bestIdx >= 0)
-            ? idealTowards(satEciCur, targetPosAt(bestIdx, gmstEvalCur), -normalize(satEciCur))
-            : idleStowIdeal(satEciCur);
-        vec3 liveIdeal = (bestIdx >= 0)
-            ? idealTowards(satECI, targetLivePos(bestIdx), satNadir)
-            : idleStowIdeal(satECI);
-
-        float angle0       = acos(clamp(dot(startAim, destAtStart), -1.0, 1.0));
-        float slewDuration = clamp(angle0 / radians(max(0.01, pc.mirrorMaxRateDegPerSec)),
-                                    0.001, pc.reflectorLockWindowS);
-        float tSinceStart  = windowFracI * pc.reflectorLockWindowS;
-        float blend        = smoothstep(0.0, slewDuration, tSinceStart);
-
-        vec3  mixedN   = mix(startAim, liveIdeal, blend);
-        float mixedLen = length(mixedN);
-        vec3  ideal    = (mixedLen > 1e-5) ? mixedN / mixedLen : liveIdeal;
-        aimErrorRad    = acos(clamp(dot(ideal, liveIdeal), -1.0, 1.0));
-
-        siteIdeal = ideal;
-        stowing   = bestIdx < 0 && bestIdxPrev >= 0 && blend < 1.0;
+        SiteSchedule sv = siteSchedule(i, orb);
+        if (sv.cur >= 0) {
+            bestIdx   = sv.cur;
+            siteIdeal = idealTowards(satECI, targetLivePos(sv.cur), satNadir);
+        } else {
+            // Between two sites: on its way from the last or to the next, whichever is nearer in time; half the time each.
+            bool  toNext = sv.nextStart < -sv.prevEnd;
+            int   k      = toNext ? sv.next : sv.prev;
+            if (k < 0) siteIdeal = idleStowIdeal(satECI);
+            else {
+                float room = 0.5 * (sv.nextStart - sv.prevEnd);
+                siteIdeal  = siteTurn(satECI, targetLivePos(k), toNext ? sv.nextStart : -sv.prevEnd, room, aimErrorRad, beamLight);
+                if (beamLight > 0.0) bestIdx = k;
+            }
+        }
     }
 
     // ── Attitude: every group's world frame, parents first (Phase 2/3) ─────────
@@ -1508,17 +1521,8 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
         // (cloud_march.comp / sat_sky.frag) instead, using a smooth cutoff rather than a fragile
         // horizon test — see TERRAIN_PLAN.md C12 follow-up #5 for the full rationale.
 #ifndef SAT_STATS
-        // (2027-01-01) A mirror on its way to the idle attitude has no target but still throws its light: the "target" is
-        // where the light lands, targetIdx 0xFFFFFFFF and the aim error pi, so no site counts it.
-        vec3 stowHitECI = vec3(0.0);
-        if (stowing) {
-            vec3  rd = reflect(-pc.sunDirECI, mirrorN);
-            float bS = dot(satECI, rd), dS = bS * bS - (dot(satECI, satECI) - R_EARTH * R_EARTH);
-            stowing  = bS < 0.0 && dS > 0.0;
-            if (stowing) { stowHitECI = satECI + rd * (-bS - sqrt(dS)); aimErrorRad = PI; }
-        }
-        if (bestIdx >= 0 || stowing) {
-            vec3 targetECI    = stowing ? stowHitECI : targetLivePos(bestIdx);
+        if (bestIdx >= 0) {
+            vec3 targetECI    = targetLivePos(bestIdx);
             vec3 targetRelPos = targetECI - pc.obsECI;
             vec3 targetENU    = vec3(dot(targetRelPos, pc.enuX.xyz),
                                       dot(targetRelPos, pc.enuY.xyz),
@@ -1554,7 +1558,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
             float groundIrradiance = SOLAR_CONSTANT * mirrorAreaM2 * ty.mirrorFrac * cosIncidence;
             // x litFactor: a mirror in the Earth's umbra has no sunlight to reflect (it used to
             // beam at full strength from the night side, e.g. a polar winter).
-            float intensity = groundIrradiance * pc.beamGain * litFactor;
+            float intensity = groundIrradiance * pc.beamGain * litFactor * beamLight;
 
             if (intensity > 0.0) {
                 // C12 follow-up #31: contribute to the directional sky-glow suppression dome —
@@ -1867,7 +1871,7 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
 // ── The reflector-site census (2026-11-24; CMake compiles this file a second time with -DSAT_CENSUS) ───────────
 // The Missions window's Reflectors tab lists every site the Reflect mirrors are beaming at NOW, worldwide; the main
 // dispatch only resolves targets for the satellites above the observer's horizon. This entry point runs the same
-// target choice (findWinner at this window's start, the same per-satellite window offset) for every live roster
+// target choice (siteSchedule) for every live roster
 // mirror in [cFirst, cEnd) and counts, per site, the mirrors that would write a beam: a real target and sunlit.
 // Same descriptor set 0 and push constants as the main dispatch; set 1 is the census buffer (SatelliteSim
 // recordReflectorCensus, read back by the frames-in-flight readback).
@@ -1888,11 +1892,7 @@ void main()
     SatOrbit orb = orbits[i];
     if (!CONST_BIT(constEnabled, orb.constIdx) || !typeUsesGroundSite(orb.typeIdx)) return;
     atomicAdd(cMirrors, 1u);
-    // This window's identity, exactly as processSatellite resolves it.
-    float phaseOffsetFrac = float(hashU(i * 0x2545F491u)) * (1.0 / 4294967296.0);
-    float windowFracI     = fract(pc.windowFrac + phaseOffsetFrac);
-    float toWinStart      = -windowFracI * pc.reflectorLockWindowS;
-    int bestIdx = findWinner(i, satEciAt(orb, pc.deltaT + toWinStart), pc.gmstNow + K_OMEGA_EARTH * toWinStart);
+    int bestIdx = siteSchedule(i, orb).cur;                          // exactly as processSatellite resolves it
     if (bestIdx < 0) return;
     // Sunlit now (the main dispatch's soft shadow; a mirror in the umbra writes no beam).
     vec3  satECI    = satEciAt(orb, pc.deltaT);

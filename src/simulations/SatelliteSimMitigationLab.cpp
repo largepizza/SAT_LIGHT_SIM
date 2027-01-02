@@ -76,22 +76,22 @@ struct ReflectPreset
     const char *label;
     const char *tip;
     float minElevDeg;
-    float lockWindowS;
+    float gapS;
     float slewDegS;
 };
 constexpr ReflectPreset kReflectPresets[] = {
     {"baseline", "Baseline (Default)",
-     "Default model: 20 deg min elevation (~5-6 min passes), 45 s lock window, 0.75 deg/s gossamer sail slew.",
-     20.0f, 45.0f, 0.75f},
+     "Default model: 20 deg min elevation (passes of 6-11 min), 90 s dark between two sites, 0.25 deg/s sail slew.",
+     20.0f, 90.0f, 0.25f},
     {"grazing", "High-Yield Grazing",
      "Aggressive 10 deg elevation cutoff and fast 1.50 deg/s slew: longer passes & more lit sites, but heavy horizon glare.",
-     10.0f, 90.0f, 1.50f},
+     10.0f, 60.0f, 1.50f},
     {"low_impact", "Low-Impact Cutoff",
      "Strict 40 deg elevation floor: tighter ground spots and minimal grazing skyglow, with fewer simultaneously lit sites.",
-     40.0f, 30.0f, 0.75f},
+     40.0f, 90.0f, 0.75f},
     {"slow_sail", "Slow Sail Slew",
-     "Conservative 0.25 deg/s structural slew cap for a 55 m tensioned sail: slower retargeting and lower duty cycle.",
-     20.0f, 60.0f, 0.25f},
+     "Conservative 0.10 deg/s structural slew cap for a 55 m tensioned sail and 3 min dark between two sites: lower duty cycle.",
+     20.0f, 180.0f, 0.10f},
 };
 
 // Small 2D vector drawing helpers for the live schematic panel
@@ -224,7 +224,7 @@ nlohmann::json SatelliteSim::mitigationLabJson() const
     j["reflect"] = {
         {"enabled", ciRef >= 0 && constellations[(size_t)ciRef].enabled},
         {"min_elev_deg", reflectorMinElevDeg},
-        {"lock_window_s", reflectorLockWindowS},
+        {"gap_s", reflectorGapS},
         {"slew_rate_deg_s", mirrorMaxRateDegPerSec},
         {"beam_gain", beamGain},
         {"show_beams", showBeamDebugRays},
@@ -613,7 +613,7 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
             addLabel(mitLabDiagRuns, mitLabDiagQuads, 8.0f, satY + 18.0f, "SUN");
             // The sail's name stands left of it (its other side holds the numbers), TARGET under the limb.
             addLabel(mitLabDiagRuns, mitLabDiagQuads, std::max(6.0f, satX - 28.0f - wide("55m SAIL")), satY - 26.0f, "55m SAIL");
-            const char *rows[3] = {msStr("Min El %.0f deg", reflectorMinElevDeg), msStr("Lock %.0f s", reflectorLockWindowS),
+            const char *rows[3] = {msStr("Min El %.0f deg", reflectorMinElevDeg), msStr("Dark %.0f s", reflectorGapS),
                                    msStr("Slew %.2f d/s", mirrorMaxRateDegPerSec)};
             for (int i = 0; i < 3; ++i)
                 addLabel(mitLabDiagRuns, mitLabDiagQuads, dw - 6.0f - wide(rows[i]), 22.0f + labelRow * i, rows[i], true);
@@ -1005,12 +1005,12 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
             {
                 const auto &pr = kReflectPresets[i];
                 const bool match = std::abs(reflectorMinElevDeg - pr.minElevDeg) < 0.5f &&
-                                   std::abs(reflectorLockWindowS - pr.lockWindowS) < 1.0f &&
+                                   std::abs(reflectorGapS - pr.gapS) < 1.0f &&
                                    std::abs(mirrorMaxRateDegPerSec - pr.slewDegS) < 0.03f;
                 if (uiButton(inp, ui, "MitRefPre", i, pr.label, pr.tip, match, true, true))
                 {
                     reflectorMinElevDeg = pr.minElevDeg;
-                    reflectorLockWindowS = pr.lockWindowS;
+                    reflectorGapS = pr.gapS;
                     mirrorMaxRateDegPerSec = pr.slewDegS;
                 }
             }
@@ -1040,10 +1040,10 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
         }
         labSlider(10, "Min Beam Elevation", reflectorMinElevDeg, 0.0f, 60.0f, 1.0f, "%.0f deg",
                   "Minimum local elevation at a target site to acquire a beam. Higher cutoffs reduce grazing horizon glare but shorten passes.");
-        labSlider(11, "Target Lock Window", reflectorLockWindowS, 10.0f, 300.0f, 5.0f, "%.0f s",
-                  "Time-reversible window duration a mirror commits to a target before evaluating a handover.");
+        labSlider(11, "Dark Between Sites", reflectorGapS, 20.0f, 300.0f, 5.0f, "%.0f s",
+                  "A mirror serves one site for its whole pass over it, then turns edge-on: the least time it stays dark before the next site.");
         labSlider(12, "Mirror Max Slew Rate", mirrorMaxRateDegPerSec, 0.05f, 3.00f, 0.05f, "%.2f deg/s",
-                  "Physical CMG slew rate cap for a 55 m tensioned film mirror during target handovers.");
+                  "Physical CMG slew rate cap for a 55 m tensioned film mirror on the way off and onto a site.");
 
         uiSection("MitSec", 13, "MIRROR & SITE DETAILS");
         {
@@ -1053,8 +1053,8 @@ void SatelliteSim::buildMitigationLabTab(const UIInput &inp, UIRenderer &ui)
                 {"Mirror Geometry", "55 m quad-sail (2,819 m^2 aluminised film)", Pal::textPrimary},
                 {"Brightest Global Site", rsRows.empty() ? topSite : msStr("%s (%d mirrors)", topSite, topMirrors), Pal::volValue},
                 {"Local Active Beams", msStr("%d beams / %d ground spots", lastActiveBeamCount, lastGroundBeamCount), Pal::textPrimary},
-                {"Elevation / Slew", msStr(">= %.0f deg  |  %.2f deg/s  |  %.0f s window",
-                                           reflectorMinElevDeg, mirrorMaxRateDegPerSec, reflectorLockWindowS),
+                {"Elevation / Slew", msStr(">= %.0f deg  |  %.2f deg/s  |  %.0f s dark",
+                                           reflectorMinElevDeg, mirrorMaxRateDegPerSec, reflectorGapS),
                  Pal::volValue},
                 {"Global Optical Yield", msStr("%.0f MW reflected (%.1f%% fleet duty)", globalMw, dutyPct), Pal::textDim},
             };
