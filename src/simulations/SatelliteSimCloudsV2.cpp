@@ -2737,7 +2737,7 @@ void SatelliteSim::fillCloudsV2Params(VulkanContext &ctx, const CloudMarchPC &cp
                        beamGain > 0.0f ? 1.0f / (1361.0f * beamGain) : 0.0f);
     p.anchorMid = anchor(std::clamp((double)cv2MidPeriodM, 500.0, 60000.0), 1.0);
     p.atmo = glm::vec4(std::max(cv2CloudSunRayleigh, 0.0f), std::max(cv2TwilightSky, 0.0f),
-                       std::max(cv2MidDensity, 0.0f), std::max(cv2BeamLines, 0.0f));
+                       std::max(cv2MidDensity, 0.0f), (p.beam.x > 0.0f ? std::max(cv2BeamLines, 0.0f) : 1.0f) * (p.beam.x > 0.0f && !cloudlessOn() ? 1.0f : beamLineCrowd()));
     {
         const double flowP = std::clamp((double)cv2FlowPeriodKm, 200.0, 20000.0) * 1000.0;
         // The analytic flow (cv2FlowDisp): x = its slow evolution phase (cycles; the waves move about

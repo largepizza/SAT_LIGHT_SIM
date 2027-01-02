@@ -2676,7 +2676,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             return gb;
         };
 
-        phoneBeamSeen_ = false;
+        phoneBeamSeen_ = false, beamsHere_ = 0.0f;
         for (int s = 0; s < count; ++s)
         {
             // The light that is not on a site (see siteShare): kept at where the mirror points.
@@ -2732,6 +2732,8 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
 
             float intensity = beamsIn[s].intensity;
             float targetDistM = glm::length(tE);
+            if (intensity > 0.0f && targetDistM < 30000.0f)
+                beamsHere_ += std::exp(-targetDistM * targetDistM / (2.0f * 2800.0f * 2800.0f));
             if (skyNc_ && !phoneBeamSeen_ && intensity > 0.0f && targetDistM <= beamMaxRangeM + 200000.0f)
                 phoneBeamSeen_ = phoneBeamInView(sE, rebase(beamsIn[s].reflectDirENU));
             // The ground the beam lands on: its target's terrain radius (2026-10-02), not the sea-level

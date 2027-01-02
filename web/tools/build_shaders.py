@@ -134,10 +134,11 @@ EXACT_NOW = """    float p = webExact(n * dtHi);
 # there and says so if they ever differ (`//!b ... sampler`).
 SHARES_SAMPLER = {"earthElevTex_sampler_0": ["earthDayTex_sampler_0", "earthNightTex_sampler_0", "earthSpecTex_sampler_0", "milkyWayTex_sampler_0"],
                   "giTex_sampler_0": ["stLightTex_sampler_0"], "tdClipB_sampler_0": ["stNearTex_sampler_0", "stGainTex_sampler_0"]}
-DOME_AT = 164096    # GpuReflectBeams (16 + 2048 * 80 bytes) rounded up to a binding offset of 256
+BEAMS = 8192        # reflect_beam.glsl BEAM_MAX_ACTIVE == SatelliteSim.h kMaxActiveBeams
+DOME_AT = (16 + BEAMS * 80 + 255) // 256 * 256    # GpuReflectBeams rounded up to a binding offset of 256
 PATCH = {
-    # == SatelliteSim.h kMaxActiveBeams under __EMSCRIPTEN__ (DOME_AT above is laid out for it)
-    "reflect_beam.glsl": [("const uint BEAM_MAX_ACTIVE = 8192u;", "const uint BEAM_MAX_ACTIVE = 2048u;")],
+    # (named so that the conversion stops when the list's length changes: DOME_AT is laid out for it)
+    "reflect_beam.glsl": [(f"const uint BEAM_MAX_ACTIVE = {BEAMS}u;", f"const uint BEAM_MAX_ACTIVE = {BEAMS}u; ")],
     "sat_orbit.comp": [
         (EXACT_WAS, EXACT_NOW),
         ("precise float e = ((nh * th - p) + nh * tl + nl * th) + nl * tl;",
@@ -148,7 +149,7 @@ PATCH = {
         ("layout(set = 0, binding = 2) readonly buffer TargetECEFBuf {\n    vec4 targetsECEF[];",
          "layout(std140, set = 0, binding = 2) uniform TargetECEFBuf {\n    vec4 targetsECEF[402];"),
         ("    ReflectBeam  beams[BEAM_MAX_ACTIVE];\n};",
-         f"    ReflectBeam  beams[BEAM_MAX_ACTIVE];\n    uint webDomePad[{(DOME_AT - 16 - 2048 * 80) // 4}];\n    uint beamGlowDome[16];\n}};"),
+         f"    ReflectBeam  beams[BEAM_MAX_ACTIVE];\n    uint webDomePad[{(DOME_AT - 16 - BEAMS * 80) // 4}];\n    uint beamGlowDome[16];\n}};"),
         ("layout(set = 0, binding = 4) buffer BeamGlowDomeBuf {\n    uint beamGlowDome[NUM_BEAM_GLOW_SECTORS];\n};", "")],
     # an atlas of half the height: the browser's recorded storms have no full frames (SatelliteSimStormVol.cpp kCellsZ, storm_library.py)
     "cv2_stormvol.glsl": [("const vec3  kCv2VolSlots = vec3(20.0, 20.0, 8.0);", "const vec3  kCv2VolSlots = vec3(20.0, 20.0, 4.0);")],

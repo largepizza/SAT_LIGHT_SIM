@@ -14,6 +14,8 @@
 - **Storm type** in the Weather settings (Storm objects): Recorded (as before), Towers (storms as groups of growing cumulus towers, no ice
   shields, about half the cloud time close to a storm line), Simple, Mixed (single large storms with their ice shield, lines and clusters as
   towers). The first switch to a type takes up to two minutes.
+- **Standing under a lit site in Planetarium shows a blue sky again**, not a white one: with 50,000 mirrors a thousand beams added up over the eye.
+- **The browser version flies the same sky as the Windows one**, phones included: all 50,000 Reflect Orbital mirrors (it had 5,000) and Starcloud's 88,000 data centers.
 - **The browser version has this month's storms, sea and coasts too** (Chrome and Edge on a computer): recorded storms, Towers and Mixed, low Sun shadows, sea
   glitter, northern shores, the new Kessler history. A storm type other than Recorded compiles for some seconds behind the picture. Recorded storms are
   softer than in the Windows version: their finest detail would not fit into the download. The Kessler cascade grows for 60 days after the Sun's Fury

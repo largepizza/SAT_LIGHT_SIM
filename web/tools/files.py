@@ -27,7 +27,7 @@ STORMS = "assets/storms/storms.slib"
 
 
 def web_roster(path, out):
-    """The roster without its "desktop_only" entries (Reflect Orbital's bands: ~4,000 beams at once; the browser's list holds 2,048)."""
+    """The roster without its "desktop_only" entries (none today: Reflect Orbital's bands were, until 2027-01-01)."""
     with open(path, encoding="utf-8") as f:
         roster = json.load(f)
     roster["constellations"] = [c for c in roster["constellations"] if not c.get("desktop_only")]
@@ -50,7 +50,6 @@ def main():
             for f in fs:
                 p = os.path.join(d, f)
                 src[dest + "/" + os.path.relpath(p, base).replace("\\", "/")] = p
-    src.pop("constellation_sets/reflect_5k.json", None)      # (the browser's roster is that one)
     for f in [f for f, used in UNUSED.items() if used in src]:
         src.pop(f, None)
     # The UI's font (src/UIRenderer.cpp looks for fonts/ui.ttf in the browser). A page cannot read the visitor's fonts, so

@@ -2989,7 +2989,7 @@ void main() {
         bool  shaftsOn          = cv2.beam.x > 0.0;
         float kDebugRayFadeTopM = shaftsOn ? 20000.0 : 50000.0;
         float kDebugRayFadeBotM = shaftsOn ? 1000.0 : 8000.0;
-        float lineGain          = shaftsOn ? cv2.atmo.w : 1.0;
+        float lineGain          = cv2.atmo.w;   // (shafts off: 1; there and in a cloudless sky less where many lines stand over the eye, beamLineCrowd)
         vec3  lineColor         = shaftsOn ? vec3(0.29, 0.55, 1.0) * (0.004 * 0.93 / 0.55) : kDebugRayColor;
         const float kDebugRayFadeExp  = 2.0;
         // Trace to the ACTUAL ground intersection instead of a fixed length (C12 follow-up #13 —

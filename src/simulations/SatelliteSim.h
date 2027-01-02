@@ -1812,14 +1812,10 @@ static_assert(sizeof(SatRebakePC) == 32, "SatRebakePC must match sat_rebake.comp
 // nothing else depends on WHICH index a given satellite lands in, only that everything currently
 // eligible gets rendered, every frame. Zeroed every frame via vkCmdFillBuffer (resets beamCount
 // to 0 too), same pattern as glowBuf.
-// 2026-12-31: 8192 on the desktop. A 50,000-mirror fleet has 2,800 (one 600-650 km band) to 4,400 (bands up to
-// 1,270 km) beams above one observer's horizon, so 2048 dropped up to half of them. The browser build keeps 2048
-// (web/tools/build_shaders.py patches the shaders' BEAM_MAX_ACTIVE and lays the beam-glow dome out behind the list).
-#ifdef __EMSCRIPTEN__
-static constexpr int kMaxActiveBeams = 2048;
-#else
+// 2026-12-31: 8192. A 50,000-mirror fleet has 2,800 (one 600-650 km band) to 4,400 (bands up to
+// 1,270 km) beams above one observer's horizon, so 2048 dropped up to half of them. The browser too since 2027-01-01
+// (web/tools/build_shaders.py lays the beam-glow dome out behind the list: its BEAMS).
 static constexpr int kMaxActiveBeams = 8192;
-#endif
 struct GpuReflectBeam
 {
     glm::vec3 satENU;          // meters, observer-relative (East, North, Up)
@@ -6316,6 +6312,10 @@ private:
     } phoneBeams_;
     uint64_t cloudTargetsGen_ = 0;    // counts the composite's images made anew
     bool phoneBeamSeen_ = false;
+    float beamsHere_ = 0.0f;     // how many beams stand over the eye (1 within ~2 km of their ground, 0.1 at 6)
+    // The beams' lines without clouds or without the shafts add up with no eye that adapts to them (2027-01-01): 100 over the eye made a day's blue sky,
+    // the 1,258 of the 50,000-mirror fleet a white one. Past 120 their sum grows by the power 0.15 only. 1 = as bright as one line is.
+    float beamLineCrowd() const { return beamsHere_ > 120.0f ? std::pow(beamsHere_ / 120.0f, -0.85f) : 1.0f; }
     // The satellites near the eye's sky (sat_near.comp), two lists: one in use, one being made over kNearSlices frames.
     static constexpr int kNearSlices = 8;
     static constexpr uint32_t kNearCap = 800000;   // satellites in a list; beside a satellite at 525 km 394,000 (more: the whole roster, as without lists)

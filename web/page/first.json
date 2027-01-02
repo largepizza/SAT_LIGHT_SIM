@@ -364,6 +364,7 @@
  "constellation_sets/bench_10m.json",
  "satellite_models/demo_radiator.json",
  "constellation_sets/mirror_disk.json",
+ "constellation_sets/reflect_5k.json",
  "model_bake_cache.bin",
  "satellite_models/demo_box_wings.json",
  "satellite_models/demo_sphere_matte.json",
