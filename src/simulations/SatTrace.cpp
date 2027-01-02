@@ -109,7 +109,7 @@ int refineSatTraceTurns(const SatTraceSetup &setup, const std::vector<AttitudeGr
                         std::vector<SatTraceRow> &rows)
 {
     const SatGroundSiteAim &aim = setup.groundAim;
-    if (!setup.groundSite || aim.lockWindowS <= 0.0 || !(t1 > t0))
+    if (!setup.groundSite || !(t1 > t0))
         return 0;
     constexpr double kScanDeg = 0.25; // reflected ray per scan step, at the turn's fastest
     constexpr double kNearDeg = 4.0;  // a close approach within this gets rows
@@ -122,11 +122,11 @@ int refineSatTraceTurns(const SatTraceSetup &setup, const std::vector<AttitudeGr
     const double dt = std::clamp(kScanDeg / (3.0 * rate), 0.01, 1.0);
     auto angleDeg = [](const glm::dvec3 &a, const glm::dvec3 &b)
     { return glm::degrees(std::atan2(glm::length(glm::cross(a, b)), glm::dot(a, b))); };
-    // The mirror's reflected Sun ray and the direction to the observer, at t within window w.
+    // The mirror's reflected Sun ray and the direction to the observer, at t within the gap w describes.
     auto rays = [&](const SatGroundSiteResult &w, double t, glm::dvec3 &ray, glm::dvec3 &toObs)
     {
         const glm::dvec3 sun = sunDirEciAt(t);
-        ray = glm::reflect(-sun, satGroundSiteIdealInWindow(aim, setup.orbit, w, t, sun));
+        ray = glm::reflect(-sun, satGroundSiteIdealOn(aim, setup.orbit, w, t, sun));
         toObs = observerEciAt(setup.obsDirEcef, setup.obsRadiusM, t) - satOrbitStateAt(setup.orbit, t).posEci;
     };
     auto offSpec = [&](const SatGroundSiteResult &w, double t)
@@ -192,11 +192,26 @@ int refineSatTraceTurns(const SatTraceSetup &setup, const std::vector<AttitudeGr
     for (int guard = 0; t <= t1 && guard < 100000; ++guard)
     {
         const SatGroundSiteResult w = satGroundSiteIdeal(aim, setup.orbit, idx, t, sunDirEciAt(t));
-        const double a = std::max(t0, w.windowStartT), b = std::min(t1, w.windowStartT + w.slewS);
-        if (b > a + 1e-6)
-            scanTurn(w, a, b);
-        const double next = w.windowStartT + aim.lockWindowS;
-        t = next > t ? next + 1e-3 : t + 1.0;
+        if (w.target >= 0)
+        {
+            t = std::max(w.targetEndT + 1e-3, t + 1e-3);
+            continue;
+        }
+        // Between two sites: the turn off the last one, then the turn onto the next (at most the gap's half each).
+        const double mid = 0.5 * (std::max(w.prevEndT, t0 - 2000.0) + std::min(w.nextStartT, t1 + 2000.0));
+        auto turn = [&](double at, double sgn) // at: the site's end or start; sgn: where its turn lies
+        {
+            double s = 0.0;
+            satGroundSiteIdealOn(aim, setup.orbit, w, at + sgn * 1e-3, sunDirEciAt(at), &s);
+            const double a = std::max(t0, sgn > 0.0 ? at : std::max(at - 1.5 * s, mid)), b = std::min(t1, sgn > 0.0 ? std::min(at + 1.5 * s, mid) : at);
+            if (b > a + 1e-6)
+                scanTurn(w, a, b);
+        };
+        if (w.prevTarget >= 0)
+            turn(w.prevEndT, 1.0);
+        if (w.nextTarget >= 0)
+            turn(w.nextStartT, -1.0);
+        t = w.nextTarget >= 0 ? std::max(w.nextStartT, t) + 1e-3 : t + 300.0;
     }
     return (int)(rows.size() - before);
 }
@@ -306,10 +321,10 @@ bool writeSatTraceCsv(const std::string &path, const SatTraceSetup &s, const std
       << "# extinction_k: " << fmtG(s.extinctionK) << "\n";
     if (s.groundSite)
     {
-        f << "# ground_lock_window_s: " << fmtG(s.groundAim.lockWindowS) << "\n"
+        f << "# ground_gap_s: " << fmtG(s.groundAim.gapS) << "\n"
           << "# ground_max_rate_deg_s: " << fmtG(s.groundAim.maxRateDegPerSec) << "\n"
           << "# ground_min_elev_sin: " << fmtG(s.groundAim.minElevSin) << "\n";
-        // x y z radius [demand weight]: the weight (findWinner's demandW) is optional, 1 when absent (files before
+        // x y z radius [demand weight]: the weight (siteSchedule's demandW) is optional, 1 when absent (files before
         // 2026-12-11 lack it; a /1 reader that stops after four numbers still reads these).
         for (size_t k = 0; k < s.groundAim.targetsEcef.size(); ++k)
         {
@@ -393,7 +408,7 @@ bool readSatTraceCsv(const std::string &path, SatTraceSetup &s, std::vector<SatT
             else if (key == "observer_radius_m") s.obsRadiusM = d;
             else if (key == "flare_tilt_rad") s.flareTiltRad = d;
             else if (key == "extinction_k") s.extinctionK = d;
-            else if (key == "ground_lock_window_s") { s.groundSite = true; s.groundAim.lockWindowS = d; }
+            else if (key == "ground_gap_s") { s.groundSite = true; s.groundAim.gapS = d; }
             else if (key == "ground_max_rate_deg_s") s.groundAim.maxRateDegPerSec = d;
             else if (key == "ground_min_elev_sin") s.groundAim.minElevSin = d;
             else if (key == "ground_target")
@@ -403,7 +418,7 @@ bool readSatTraceCsv(const std::string &path, SatTraceSetup &s, std::vector<SatT
                 ok = (bool)(is >> tg.x >> tg.y >> tg.z >> tg.w);
                 double wt = 1.0;
                 if (!(is >> wt))
-                    wt = 1.0; // no weight written (before 2026-12-11): findWinner's default
+                    wt = 1.0; // no weight written (before 2026-12-11): siteSchedule's default
                 if (ok)
                 {
                     s.groundAim.targetsEcef.push_back(tg);

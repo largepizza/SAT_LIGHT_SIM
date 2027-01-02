@@ -1,12 +1,11 @@
 ---
 pages: [simulation/reflectors.md]
-code: [src/simulations/SatelliteSim.cpp, shaders/sat_orbit.comp, shaders/include/beam_vol.glsl, shaders/cloud_v2_resolve.comp]
+code: [src/simulations/SatPhotometry.cpp, src/simulations/SatelliteSim.cpp, shaders/sat_orbit.comp]
 ---
 ## Now
-A mirror that is not locked on a target site lights what it passes over: a pool about 6 km wide on ground, water and cloud, some 23 full Moons bright, with its shaft in the air. This covers mirrors
-turning from one site to the next and mirrors turning back to their idle attitude. The 48 nearest are kept; near the eye one of the light volume's four boxes holds them, farther out they are ground spots. At 10x time the
-light is a quarter and from 60x it is off, because each pass would be a flash of a frame or two. Setting `clouds.passing_beams` (on, no slider). Cost 0.3 to 0.8 ms a frame (RTX 3070 Ti, 1600 x 900).
-Presets without volumetric clouds show the ground spots only.
+A Reflect Orbital mirror serves one target site for its whole pass: from the moment it climbs over the minimum beam elevation (20 degrees by default) at the site until it drops under it again, about 8 minutes. Where passes over several sites overlap, the mirror takes the one with the highest score (light delivered at the middle of the pass, time of night, size of the solar park, and a fixed liking of its own). Between two sites it is dark for at least 90 seconds (Settings > Clouds, "Mirror dark time between sites"): its light fades out on the site, and it turns edge-on to the Sun and then to the next site without its light crossing the land. The choice is computed from the time alone, so it is the same when time runs backwards.
+
+A real mirror would flash observers on the ground for an instant as it leaves a site; the simulation leaves that out.
 
 ## History
-Since 2026-09-28 only mirrors locked on a site lit anything, because sweeping mirrors dragged their site's light with them. Each beam is now split between its site and the place it points at (issue 20270101_173637).
+Until 2027-01-02 each mirror chose again every 60 seconds (the "target lock window"), and its light was dragged over the land at each change.

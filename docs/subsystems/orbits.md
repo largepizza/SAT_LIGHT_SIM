@@ -191,14 +191,14 @@ architecture is not public and takes three Walker shells at 600-650 km, 55 deg, 
   days after the storm. **The lines over the eye** (`beamLineCrowd`, 2027-01-01): in a
   cloudless sky (Planetarium everywhere, phones) or with the shafts off nothing adapts to the sum of the beams' lines; 100 at a site made a
   blue day sky, 1,258 a white one. Past 120 over the eye their sum grows by the power 0.15 only. A phone draws at most 400 lines
-  (`beam_lines.glsl` `lineShare`, as `beamLineShare`'s 640): 2.5 -> 0.5 ms of a 3070 Ti at Topaz. `"desktop_only"` (an entry `web/tools/files.py` leaves out of the browser's roster) is used by none today.
+  (`beam_lines.glsl` `lineShare`, as `beamLineShare`'s 420): 2.5 -> 0.5 ms of a 3070 Ti at Topaz. `"desktop_only"` (an entry `web/tools/files.py` leaves out of the browser's roster) is used by none today.
 - **The launches**: program "Reflect Orbital growth", 2030-01 to 2035-12, `manifest_last`; "Reflect Orbital" leaves the
   bands to it with `"exclude"` (launches.md). Set `reflect_5k` = the real sky with the first 5,000 only, to compare.
 - **What 50,000 broke, and what holds now.** (1) `kMaxActiveBeams` 2048 -> 8192 (2,763 / 3,600-4,430
   beams above one horizon). (2) The light volume's 512 places went to the first
   site in the list: now `fairShare()` splits them, 256 a site at most (`kBvSiteBeams` == `kBvListMax`), a site with more
   keeps a stable subset (hash of the satellite) scaled to the light of all. (3) The 256 ground spots the same way
-  (`gbShare`). (4) Beam lines (`cloud_march.comp` `beamLineShare`): past 640 beams a stable share of the mirrors draws
+  (`gbShare`). (4) Beam lines (`cloud_march.comp` `beamLineShare`): past 420 beams (640 until 2027-01-02, when a busy site got a third more mirrors) a stable share of the mirrors draws
   them, brighter by what is left out. Inside the beams every 16 x 16 tile overflowed its 384 places and every texel
   scanned the whole list. At or below the caps nothing changes.
 - **Measured** (3070 Ti, 1600x900, the user's settings, 2040-10-02T02:12Z, standing at Topaz): GPU 11.8 ms at 5,000;
@@ -587,7 +587,7 @@ prefix it reads.
 Mirrors in `TargetedReflector` mode aim at a ground target chosen by each satellite. All
 per-satellite selection and orientation computation runs in `sat_orbit.comp`.
 
-**2026-08-06 reversibility rework.** The previous design (lock + acquire/release hysteresis in
+**The choice of site is "One site per pass" below (2027-01-02).** **2026-08-06 reversibility rework.** The previous design (lock + acquire/release hysteresis in
 `mirrorNormalsBuf`, rate-limited slew integrated frame-by-frame) was persistent, history-dependent
 GPU state: which target a satellite held and how far its mirror had slewed toward it were both a
 function of the *sequence of frames* used to reach the current sim time, not of that sim time
@@ -683,7 +683,7 @@ The main orbit dispatch resolves a mirror's target only for satellites past the 
 `sat_orbit.comp` is compiled a second time with `-DSAT_CENSUS` (`sat_orbit_census.comp.spv`, CMakeLists.txt; the normal
 SPV is byte-identical). Its `main` walks the roster range holding site-aiming types (`censusFirst..censusEnd`, found on
 the CPU with `attUsesGroundSite`), skips dead / unflown / disabled mirrors exactly as `processSatellite` does, runs
-`findWinner` at the mirror's own lock-window start, drops mirrors in the umbra (the beam's `litFactor > 0`), and
+`siteSchedule`, drops mirrors in the umbra (the beam's `litFactor > 0`), and
 `atomicAdd`s per site the count and the site->mirror ECEF direction x1024. Set 0 is `orbitDescSet` as bound for the
 orbit dispatch, set 1 the census buffer; same push constants (`recordReflectorCensus`, right after the orbit dispatch).
 It runs only while asked (`reflectorCensusWant`: the tab drawn, `missions reflectors`) and is read back by the
@@ -846,25 +846,6 @@ azimuth / elevation from the site and the Sun's elevation there).
       A site more than 100 km from the eye that the camera looks at still gets no preference over busier sites (with
       the fade). An abrupt change of a boxed site's own light can still leave a faint trapezoid for a few frames in the
       cloud targets' history.
-- **Single mirrors light what they pass over (2027-01-01, issue_20270101_173637; `clouds.passing_beams`, on, no slider).** A
-  mirror that is not locked on a site (turning to the next one, or to its idle attitude: `stowing` in `sat_orbit.comp` writes
-  its beam too, target 0xFFFFFFFF, aim error PI) lights the ground where it really points: `passRecs` in `SatelliteSim.cpp`.
-  Before, a flare brighter than the Moon stood over ground that stayed black. One mirror is ~5.7e-5 Suns, ~23 full Moons, over ~6 km.
-  - Each beam splits by `siteShare` (`beamOnSite`): that share is the site's, the rest lies at the mirror's aim point. So a
-    sweeping mirror never drags its site's light along (the 2026-09-28 "rubber-banding", why unlocked mirrors lit nothing).
-  - The nearest `kMaxPassingSpots` (48) are kept, fading towards the first one left out. 48 of the 256 ground spots are theirs;
-    the sites share 208.
-  - Near the eye one of the light volume's four boxes holds them (`bvSlotTarget` = `kBvPassing`, anchored on the ground under the
-    eye, kept 10 s after the last beam, set up anew when the eye has moved 25 km or half its altitude). The box lights ground,
-    cloud, air and water as a site's does. Past 130-170 km from its anchor, or 100-150 km up, they are ground spots only.
-  - The eye's scale of that box is ONE mirror's light (`passE`), and the exposure's distance to the nearest site ignores it.
-  - **Clouds' history**: `cv2.sweep` names up to 8 beams that moved in the last 10 frames; `beamSwept` (`cloud_v2_resolve.comp`)
-    resolves the pixels they crossed as in motion. Without it the still view's unclamped history kept black and lit blocks for
-    ~0.5 s. A higher history weight there on top changes nothing (measured); the soft fall-off behind a beam is the beam's own edge.
-  - **Fast time**: at 10x a beam crosses in 1-2 frames and a whole deck flashed about twice a second, so the light is a quarter at
-    10x and zero from 60x (`bvPassFade`, by the sim time that really passed, eased over 0.3 s).
-  - Cost (RTX 3070 Ti, 1600x900, off -> on): desert 19.05 -> 19.36 ms, over a cloud deck 22.20 -> 22.99, Anchorage 24.85 -> 25.32.
-  - Not on the tiers without the volume (Planetarium, Lite, Potato, phones): there only the ground spots.
 - **Proposal, not built: sun spots of tumbling mirrors (2026-11-25).** A tumbling sail's Sun image (the same 0.53-deg
   cone, ~4.7 km across from 500 km, one mirror's E) sweeps the ground at 2 omega x slant: 10-800 km/s for its 40-600 s
   tumble at 500-2500 km. About 30% of sunlit tumbling mirrors aim at the Earth at any instant. Within ~25 km of the eye
@@ -963,48 +944,32 @@ physical reaction-wheel tracking/slewing (~0.35 deg/s peak zenith tracking at 62
 soft umbra/penumbra, now computed before the ground-site block): until then a mirror in the Earth's shadow beamed
 at full strength (user snap: Reflect satellites lighting the Antarctic winter night).
 
-### Orientation — a rate-limited ease, not integrated slew
-2026-08-06 same-day follow-up: the first cut of this rework smoothed only ONE transition case (both
-the current and a look-AHEAD "next window" valid and different) via a fixed-fraction-of-window
-crossfade, unrelated to how far the mirror actually had to swing. Every other transition (acquiring
-a target from nothing, losing one, falling back to the nearest night-valid site) snapped instantly,
-and even the smoothed case could look abrupt for a wide swing compressed into a fixed ~13.5s —
-reported as satellites visibly snapping to target. Replaced with a genuine angular-rate cap
-(`SatOrbitPC::mirrorMaxRateDegPerSec`, settings-window "Mirror max slew rate (deg/s)") applied via a
-closed-form ease, covering every transition uniformly:
-- `bestIdxPrev` (previous window's winner — a one-window lookback, not unbounded history, so still
-  a pure function of current sim time) gives `startAim`: the ideal aim direction toward whatever the
-  mirror was presumably doing right as the CURRENT window began, evaluated AT the current window's
-  own start instant (`idealTowards(satEciCur, targetPosAt(bestIdxPrev, gmstEvalCur), ...)`).
-  `nearFallbackIdeal()` (nearest night-valid target, no elevation gate, or `FlatMirror45` if truly
-  nothing night-valid exists) substitutes whenever the relevant index is `< 0`, used identically for
-  "previous window had nothing" and "current window has nothing."
-- `destAtStart` is the same computation for `bestIdx` (current window's own winner) at that same
-  start instant — directly comparable to `startAim` since both are evaluated at the identical
-  moment, only the target differs. `angle0 = acos(dot(startAim, destAtStart))` is therefore a
-  single stable angle for the whole window, not something that recomputes every frame.
-- `slewDuration = clamp(angle0 / radians(mirrorMaxRateDegPerSec), ~0, reflectorLockWindowS)` — the
-  real time a slew at the configured max rate would take, capped at one window so a huge swing
-  can't bleed into the NEXT window's own (independently computed) ease.
-- The mirror eases from `startAim` toward `liveIdeal` (the target's true LIVE, unquantized position
-  right now — this is what makes it track exactly once caught up, not toward a stale window-start
-  snapshot) via `smoothstep(0, slewDuration, windowFrac × reflectorLockWindowS)`. When
-  `bestIdxPrev == bestIdx` (the common case — nothing actually changed), `angle0` is exactly 0, the
-  ease completes within a clamped instant, and the mirror simply tracks `liveIdeal` for the whole
-  window, matching the previous design's "once slew has caught up" steady state.
-- `bestIdx` (for beam bookkeeping — footprint, `beamCloudBlock` lookup) is always the CURRENT
-  window's winner, using its live position, regardless of ease progress — only ORIENTATION lags
-  during a transition, never where the beam is drawn. `aimErrorRad` is the residual angle between
-  the eased orientation and `liveIdeal` (0 once caught up) — same field, same downstream consumer
-  (`cloud_march.comp`'s beam debug ray fade) as before, just driven by the rate-limited ease instead
-  of window-crossfade progress.
-
-Because every one of these quantities — `windowFrac`, `evalDeltaT`/`gmstEval` (current AND
-previous), `bestIdx`/`bestIdxPrev`, `angle0`, the ease itself — is a pure function of the current
-frame's push constants (themselves pure functions of absolute sim time computed in double precision
-on the CPU), the whole pipeline remains reversible by construction: there is nothing to accumulate
-differently depending on playback direction, even though the visual result now has a genuine
-physically-motivated slew rate.
+### One site per pass (2027-01-02)
+`siteSchedule()` (`sat_orbit.comp`; the CPU's in `SatPhotometry.cpp`, in double, for the traces, the viewer and the parity check)
+says which site a mirror serves now, which it served last and which comes next. Until then every mirror chose anew each 60-s
+window.
+- **The rule.** A mirror serves a site for a whole pass: from where it climbs over `reflectorMinElevDeg` at the site to where it
+  drops under it. Of passes that overlap, the higher score is served; between two services it is dark for at least `reflectorGapS`
+  (90 s; `clouds.reflector_gap_s`, slider "Mirror dark time between sites"; the old `reflector_lock_window_s` is not read). The
+  score (yield x dusk demand x the site's weight x the mirror's own liking) is taken at the pass's culmination, so it is the same
+  number all through the pass, and the whole is a pure function of (sim time, satellite), forward and backward, with nothing stored.
+- **How.** The culmination of each site in closed form (three steps for the Earth's turn), those within 25 min of now, the 24 best in
+  order of score, each served if it is free of those before it. 16 places instead of 24 cut 0.13 % of the services short, a reach of
+  1,000 s instead of 1,500 3 % (a chain of overlapping passes that comes into reach changes the choice).
+- **Why** (the whole fleet of 50,000, a model of both rules; the app's counts agree): with 60-s windows the fleet changed sites
+  5,000 times a minute, 2,500 lights lay between sites at any moment and 430-510 of them within 1,100 km of Topaz, of which the 48
+  nearest were drawn: 18 came or went each second. Now a service lasts 8 minutes, 1,460 end a minute, none lies between sites, and
+  the light delivered is 4 % more. A busy site has more mirrors at once: Topaz 1,700 (was 1,200).
+- **On and off a site** (`siteTurn()`): the mirror's light fades in and out on the site (1.5 s, the beam's `intensity`), then the mirror
+  stands at once with its light just past the Earth's edge beyond the site (a few degrees: the site is at the lowest elevation then) and
+  turns to edge-on from there at `mirrorMaxRateDegPerSec` (0.75); it comes to the next site the same way in reverse. So no light is ever on
+  its way over the land. The step itself is not physical: a real mirror sweeps that bit, and flashes whoever stands there. It was
+  tried (the light lifted over the horizon in 5-14 s): a ring lets go of a site at one place of the sky, so from 70 km beyond the site a
+  flare or two a second came from there, more than with the old windows; slanting each mirror's way only spread them.
+- **Why it flickered worst on a phone and in the browser:** the lines in the air used to stay for a mirror up to 10 deg off its site, and
+  there a few lines stand for all, each brighter for it.
+- **Lights between sites** (`clouds.passing_beams`, `kBvPassing`; built and taken out on 2027-01-01 / 02): with none on its way there is
+  nothing left for them to draw. A single mirror was drawn at 1/8 of a site of 1,200 (its own display scale), which was far too bright.
 
 ---
 

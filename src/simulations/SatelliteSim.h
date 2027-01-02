@@ -1295,7 +1295,6 @@ struct GpuCloudV2Params
     // the ray (mod 192; < 0: knots by height), w the height (m) of the windows' centre over the eye.
     glm::vec4 stvS;
     glm::vec4 stvB;                     // xyz those levels' cells in b (m), w 1 = the air takes the whole shadow, + 2 = the ice cloud
-    glm::vec4 sweep[24];     // the passing beams' sweep over the clouds' history, 3 a beam (kBvSweeps; clouds_v2_params.glsl)
 };
 static_assert(offsetof(GpuCloudV2Params, prevObs) == 64, "GpuCloudV2Params layout");
 static_assert(offsetof(GpuCloudV2Params, frame) == 160, "GpuCloudV2Params layout");
@@ -1333,7 +1332,7 @@ static_assert(offsetof(GpuCloudV2Params, amb) == 1760, "sat_sky.frag SKY_REFL: C
 static_assert(offsetof(GpuCloudV2Params, beam) == 688, "sat_sky.frag SKY_REFL: CloudsV2Refl's layout(offset = 688) of beam");
 static_assert(offsetof(GpuCloudV2Params, gnd) == 288 + 48 * kCloudV2Types + 1264, "GpuCloudV2Params layout");
 static_assert(offsetof(GpuCloudV2Params, micro) == 288 + 48 * kCloudV2Types + 1280, "GpuCloudV2Params layout");
-static_assert(sizeof(GpuCloudV2Params) == 288 + 48 * kCloudV2Types + 2304, "GpuCloudV2Params layout");   // +32: stvS, stvB; +16: stvKey; +16: cloudflip; +16: storms2; +16: hurrlook; +16: hurrperf; +32: storms (stormsA, stormsB); +64: flowmaps (flowP, flowA, flowB, flowC); +16: grain; +16: optics; +16: hurricane; +16: pucks; +32: wind0, wind1; +32: cellA, cellB; +32: cirrus-hurr (ciHu, ciHu2); +32: storm3 (storm3a, storm3b); +64: vertical (vert, vert2, oro0, oro1); +80: shapeB
+static_assert(sizeof(GpuCloudV2Params) == 288 + 48 * kCloudV2Types + 1920, "GpuCloudV2Params layout");   // +32: stvS, stvB; +16: stvKey; +16: cloudflip; +16: storms2; +16: hurrlook; +16: hurrperf; +32: storms (stormsA, stormsB); +64: flowmaps (flowP, flowA, flowB, flowC); +16: grain; +16: optics; +16: hurricane; +16: pucks; +32: wind0, wind1; +32: cellA, cellB; +32: cirrus-hurr (ciHu, ciHu2); +32: storm3 (storm3a, storm3b); +64: vertical (vert, vert2, oro0, oro1); +80: shapeB
 static_assert(offsetof(GpuCloudV2Params, cu3) == 288 + 48 * kCloudV2Types + 1312, "GpuCloudV2Params layout");
 
 // ── Reflect-Orbital beam->cloud light sources (host-visible) ─────────────────────────────────
@@ -1408,9 +1407,6 @@ static_assert(sizeof(GpuBeamCloudLight) == 48, "GpuBeamCloudLight layout mismatc
 // each a box fixed in the site's frame, and every converged on-site beam of those sites. Must match BeamVolSite /
 // BeamVolBeam in beam_cloud_lights.glsl.
 static constexpr int kBvSites = 4, kBvMaxBeams = 512;
-// The box that holds no site but the single mirrors passing the eye (bvSlotTarget, a spot's gbTarget; + 1 = their spots
-// outside it), and the most of them.
-static constexpr int kBvPassing = 1 << 20, kMaxPassingSpots = 48;
 static constexpr int kBvSiteBeams = 256;   // the most beams one site brings (== cloud_v2_beamvol.comp kBvListMax)
 static constexpr int kBvNX = 128, kBvNY = 128, kBvNZ = 64, kBvRays = 20;   // == beam_vol.glsl
 static constexpr int kBvShX = 320, kBvShY = 180, kBvShZ = 64;              // the shafts' volume (== beam_vol.glsl)
@@ -2508,14 +2504,8 @@ struct SatOrbitPC
     float simDt;                  // simulated seconds this frame — offset 88
     float elevCutoff;             // sin(Earth-limb angle) — horizon cull threshold (≤ -0.01) — offset 92
     float beamGain;               // Reflect-Orbital ground-beam intensity multiplier — offset 96
-    float reflectorLockWindowS;   // offset 100 — 2026-08-06 reversibility rework: fixed-width sim-time
-                                  // window (seconds) a TargetedReflector satellite commits to one target
-                                  // for. Target IDENTITY is chosen per-window (see sat_orbit.comp), not
-                                  // by a persisted per-satellite lock — this is also the extrapolation
-                                  // step the shader uses to reach a window's midpoint from `deltaT`/
-                                  // `gmstNow` (see those fields below), so it doubles as "windowS".
-                                  // Replaces the old rate-limited-slew design's mirrorSlewDegPerSec
-                                  // (same push-constant slot, same settings-window slider).
+    float siteGapS;               // offset 100: reflectorGapS, the least time a mirror is dark between two sites (sat_orbit.comp
+                                  // siteSchedule)
     uint32_t targetCount;         // offset 104 — total loaded reflector targets (reflectorTargetCount).
                                   // sat_orbit.comp scans the full static ECEF set itself now (rotating
                                   // by gmstNow/derived gmstEval on the fly) instead of reading a
@@ -2528,24 +2518,8 @@ struct SatOrbitPC
                                   // static ECEF entry to its LIVE ECI position (the actual aim/beam
                                   // position — see CLAUDE.md). Replaces the old mirrorSnap flag; nothing
                                   // persists across frames anymore, so there is no snap state to force.
-    float windowFrac;             // offset 116 — fract(simTimeAbs / reflectorLockWindowS): this
-                                  // frame's fractional position within the current lock window, in
-                                  // [0,1). sat_orbit.comp uses -windowFrac*reflectorLockWindowS to
-                                  // extrapolate deltaT/gmstNow back to the current window's START
-                                  // instant (and one window further back for the previous window's),
-                                  // exact rather than approximate for the same reason deltaT/gmstNow
-                                  // themselves are (see that shader). Replaces the old
-                                  // minBeamElevSinRelease — hysteresis is gone; a rate-limited ease
-                                  // sized off windowFrac is what smooths a target change instead.
-    float mirrorMaxRateDegPerSec; // offset 120 — real angular-rate cap for the closed-form ease
-                                  // above: sat_orbit.comp derives an ease duration from the actual
-                                  // angle between the previous and current window's targets (at the
-                                  // current window's start instant) and this rate, then eases the
-                                  // live orientation over that duration — a genuine max attitude
-                                  // rate, unlike the old design's fixed-fraction-of-window crossfade
-                                  // (2026-08-06 same-day follow-up: satellites were visibly snapping
-                                  // to target because that crossfade only covered ONE of several
-                                  // transition cases and wasn't derived from real angular distance).
+    float pad116;                 // offset 116
+    float mirrorMaxRateDegPerSec; // offset 120: how fast a mirror turns on its way off and onto a site (siteTurn)
     float flareMitigationTiltRad; // offset 124 — was pad2. Global flare-mitigation tilt angle
                                   // (radians) for AttitudeMode::SunTrackingTilted satellites — see
                                   // that enum value's comment and computeNormal() in sat_orbit.comp.
@@ -9109,16 +9083,6 @@ private:
     float bvSlotFade[kBvSites] = {1.0f, 1.0f, 1.0f, 1.0f};
     bool bvSlotLeaving[kBvSites] = {};
     glm::dvec3 bvFadePrevEye{0.0};
-    glm::dvec3 bvPassAnchor{0.0, 0.0, 1.0};                    // the passing mirrors' box (kBvPassing): its origin's direction, ECEF
-    float bvPassFade = 1.0f;       // their light by the speed of time: 1 at 1x, a quarter at 10x, 0 from 60x
-    double bvPassSimT = 0.0;       // the sim time (s) it was last taken at
-    float bvPassHoldS = 0.0f;                                  // seconds it is kept after its last beam
-    int lastPassingBeamCount = 0;
-    // Where the passing beams landed on the last frames (by satellite), and what the clouds' history is told of them.
-    struct PassSeen { uint32_t sat; glm::dvec3 g; };
-    std::deque<std::vector<PassSeen>> bvPassSeen;
-    static constexpr int kBvSweeps = 8, kBvSweepFrames = 10;
-    glm::vec4 bvSweep[kBvSweeps * 3] = {};
     int bvFadeCutFrames = 0;
     float cv2BeamVolOn = 1.0f;                                 // settings: clouds_v2.beam_volume
     bool cv2BvHdrLive = false;
@@ -10309,7 +10273,6 @@ private:
     float beamGain = 0.009f; // (was 0.0088, 2026-11-25 bake)
     // C12 follow-up #34: beamFootprintRadM (a flat, tunable constant) removed — the ground
     // footprint is now physically derived in sat_orbit.comp from mirror area + range to target.
-    bool passingBeamsOn = true;      // light from mirrors that are on no site (2027-01-01; settings passing_beams)
     float beamMaxRangeM = 1100000.0f; // C12 follow-up #6 — render-time "is the observer close
                                         // enough to this site" cutoff (site-referenced beams have
                                         // no observer-side write gate any more, see sat_orbit.comp)
@@ -10318,19 +10281,10 @@ private:
     // yet). Own gain, separate from beamGain (that's the physical ground-irradiance term feeding
     // the ground spot; this purely scales the visual glow's brightness) — dim default, tunable.
     float beamSkyGlowGain = 0.0034f; // (was 0.0055, 2026-11-25 bake)
-    // 2026-08-06 reversibility rework: replaced the old rate-limited mirror slew (deg/sec,
-    // integrated frame-by-frame — inherently history-dependent, so it could not be made
-    // reversible) with a fixed-width sim-time window a satellite commits to one target for. See
-    // sat_orbit.comp's TargetedReflector block and CLAUDE.md for the full design. Same settings
-    // slider slot (Settings → Beams), retitled "Target lock window (s)".
-    float reflectorLockWindowS = 60.0f; // (2026-12-06 audit: tighter acquisition/release at 0.75 deg/s; was 90.0) (was 45, 2026-12-22 bake)
-    // 2026-08-06 same-day follow-up: real angular-rate cap for the rate-limited ease that smooths
-    // a TargetedReflector mirror's orientation across a target change — see sat_orbit.comp's
-    // TargetedReflector block (nearFallbackIdeal/startAim/destAtStart) for how the ease duration
-    // is derived from this and the actual angle to cover. The window-crossfade-only version
-    // shipped earlier the same day only covered one of several transition cases and wasn't tied to
-    // real angular distance, which read as satellites snapping to target.
-    float mirrorMaxRateDegPerSec = 0.25f; // (2026-12-06 audit: physical reaction-wheel rate; was 0.001) (was 0.75, 2026-12-22 bake)
+    // A mirror serves one site for its whole pass and is dark at least this long before the next (2027-01-02; before, a new
+    // choice every 60 s). sat_orbit.comp siteSchedule(); docs/subsystems/orbits.md "One site per pass".
+    float reflectorGapS = 90.0f;
+    float mirrorMaxRateDegPerSec = 0.75f; // how fast it turns off and onto a site (siteTurn)
     // S1 follow-up (RELEASE_v1_1_PLAN.md): minimum acceptable local elevation angle of the
     // satellite as seen FROM a candidate ground target, in degrees. Below this, a target is
     // rejected outright by sat_orbit.comp's TargetedReflector selection (grazing beams suffer
@@ -10340,7 +10294,7 @@ private:
     // SatOrbitPC::minBeamElevSin (recordCompute fills it; the sin conversion happens there, not
     // per-candidate in the shader). This is now the ONLY floor — the 2026-08-06 reversibility
     // rework removed the separate release floor/hysteresis margin along with the persisted lock it
-    // existed to protect (temporal stability now comes from reflectorLockWindowS instead).
+    // existed to protect (a service now lasts the whole pass).
     float reflectorMinElevDeg = 20.0f; // (2026-12-06 audit: ~5-6 min passes at 600-625 km; was 10.0)
     // (beamExtinctionMult lived here — user-tunable extra extinction for the deleted analytic
     // beam sky tube. Removed in C12 follow-up #44 along with the tube itself: the replacement
@@ -11777,7 +11731,7 @@ private:
     // whatever reason. Consumed by updatePositions() in place of the bare kEarthRadius constant
     // when converting reflectorTargetsECEF to a real ECI position.
     float reflectorTargetsRadiusM[kNumReflectorTargets]{};
-    float reflectorTargetWeight[kNumReflectorTargets]{}; // demand weight for findWinner (solar capacity > daylight > pin)
+    float reflectorTargetWeight[kNumReflectorTargets]{}; // demand weight for siteSchedule (solar capacity > daylight > pin)
     int beamSiteConverged[kNumReflectorTargets]{}; // converged beams per site, last beam readback (harness `beams`)
     glm::dvec3 beamSiteDirEcef[kNumReflectorTargets]{}; // their summed ground->satellite directions (ECEF)
     // Per-site local ENU frame (2026-08-12), computed once alongside the radius above and never

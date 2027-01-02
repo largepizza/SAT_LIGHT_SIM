@@ -3,7 +3,7 @@
 // The main orbit dispatch (sat_orbit.comp) resolves a Reflect mirror's ground target only for the satellites above
 // the observer's horizon, so the beams the CPU reads back are the local ones: finding a lit site meant searching the
 // night side by hand. The census is sat_orbit.comp compiled a second time with -DSAT_CENSUS (CMakeLists.txt): the
-// same target choice (findWinner at the mirror's lock-window start) for every live roster mirror, counting per site
+// same target choice (siteSchedule) for every live roster mirror, counting per site
 // the sunlit mirrors aimed at it and summing their directions. It runs only while something asks for it (the tab is
 // open, a harness query), right after the orbit dispatch with the same descriptor set and push constants, and is read
 // back by the frames-in-flight readback two frames later. ~5000 mirrors x 201 targets: a few hundredths of a ms.

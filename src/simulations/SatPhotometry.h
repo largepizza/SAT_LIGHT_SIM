@@ -233,36 +233,34 @@ inline double satRestEaseAt(const SatOrbitElems &e, double tJ2000)
 }
 
 // ── Ground-site mirror aim (TargetedReflector / SunReflectGroundSite) ─────────────────────────
-// The CPU mirror of sat_orbit.comp's ground-site block, in double: each satellite picks a target
-// per fixed sim-time lock window (offset per satellite by a hash of its index), the argmax of an
-// integer hash over the night-side sites it sees above minElevSin at that window's START; the mirror
-// eases from the previous window's aim to the live ideal at maxRateDegPerSec. A pure function of
-// (sim time, satellite index), like the GPU. Keep it in step with that block, findWinner(),
-// nearFallbackIdeal() and idealTowards().
+// The CPU mirror of sat_orbit.comp's ground-site block, in double: a mirror serves a site for a whole pass (from where it
+// climbs over minElevSin there to where it drops under it), of overlapping passes the one with the higher score, and is
+// dark for at least gapS between two; its light fades on the site, and it turns to edge-on and back at maxRateDegPerSec
+// past the Earth's edge. A pure
+// function of (sim time, satellite index), like the GPU. Keep it in step with siteSchedule() and siteTurn() there.
 struct SatGroundSiteAim
 {
     std::vector<glm::dvec4> targetsEcef; // xyz = unit ECEF direction, w = ground radius (m)
     std::vector<double> targetWeight;    // per-target demand weight (solar capacity > daylight > pin; 1.0 if empty)
-    double lockWindowS = 45.0;           // reflectorLockWindowS
+    double gapS = 90.0;                  // reflectorGapS
     double maxRateDegPerSec = 0.75;      // mirrorMaxRateDegPerSec
     double minElevSin = 0.0;             // sin(reflectorMinElevDeg)
 };
 struct SatGroundSiteResult
 {
     glm::dvec3 ideal{0.0, 0.0, -1.0}; // mirror normal, ECI (unit)
-    int target = -1;                  // this window's site, -1 = none beam-worthy (fallback aim)
-    // The lock window holding tJ2000 (the trace refines a turn from these, satGroundSiteIdealInWindow):
-    int prevTarget = -1;              // the previous window's site (-1: it was stowed)
-    double windowStartT = 0.0;        // sim time the window began
-    double slewS = 0.0;               // the turn from prevTarget's aim to target's, at maxRateDegPerSec
-    glm::dvec3 startAim{0.0, 0.0, -1.0}; // the aim the turn starts from (at windowStartT)
+    int target = -1;                  // the site it serves now, -1 = none (edge-on, or on its way)
+    // The schedule about tJ2000 (the trace refines a turn from these, satGroundSiteIdealOn):
+    int prevTarget = -1, nextTarget = -1; // the site it served before, and serves after (-1: none within 25 min)
+    double targetEndT = 0.0;          // sim time `target`'s service ends
+    double prevEndT = -1e18, nextStartT = 1e18; // sim time prevTarget's ended, nextTarget's begins
 };
 SatGroundSiteResult satGroundSiteIdeal(const SatGroundSiteAim &aim, const SatOrbitElems &orbit, uint32_t satIndex,
                                        double tJ2000, const glm::dvec3 &sunDirEci);
-// The same aim at another time t inside the window `w` describes (w from satGroundSiteIdeal), without the
-// two target searches: cheap enough to scan a turn finely. Equal to satGroundSiteIdeal(t).ideal to rounding.
-glm::dvec3 satGroundSiteIdealInWindow(const SatGroundSiteAim &aim, const SatOrbitElems &orbit,
-                                      const SatGroundSiteResult &w, double tJ2000, const glm::dvec3 &sunDirEci);
+// The same aim at another time of the same service, or of the same gap between two, as `w` (from satGroundSiteIdeal), without the
+// search: cheap enough to scan a turn finely. `turnS`: how long the turn to or from edge-on takes (s), when it is in one.
+glm::dvec3 satGroundSiteIdealOn(const SatGroundSiteAim &aim, const SatOrbitElems &orbit, const SatGroundSiteResult &w,
+                                double tJ2000, const glm::dvec3 &sunDirEci, double *turnS = nullptr);
 
 // ── Photometry ────────────────────────────────────────────────────────────────────────────────
 struct SatPhotInputs

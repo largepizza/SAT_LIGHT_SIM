@@ -41,7 +41,7 @@ Without a connection the built-in maps stand. All three streams can be turned of
 - **Starcloud's 88,000 orbital data centers**, authorised by the FCC on 31 December 2026: five rings along the day-night line.
 - **Reflect Orbital at 50,000 mirrors**, the fleet the company states for 2035. It has published no orbits, so the three bands are an assumption.
   The 5,000-mirror sky is one click away: Settings > Constellations > Roster.
-- **A single mirror lights the land and clouds it passes over**: a pool of light some 6 km wide glides across the ground.
+- **Mirrors hold their site**: each keeps its light on one place for its whole pass, about 8 minutes, then turns dark before the next.
 - **Kessler**: clusters drift apart and cascade by their own orbits, and a satellite you explode damages its neighbours.
 - **Starship flies safe corridors** on a steady schedule, clear of cities.
 

@@ -102,8 +102,6 @@ void SatelliteSim::PhotoState::dispatchSats(SatelliteSim &sim, VkCommandBuffer c
         const double dT = t - epochT0;
         const float dTHi = (float)dT;
         const float dTLo = (float)(dT - (double)dTHi);
-        const double lockWin = (double)livePc.reflectorLockWindowS;
-        const double winFrac = lockWin > 0.0 ? std::fmod(std::fmod(t / lockWin, 1.0) + 1.0, 1.0) : 0.0;
         SatOrbitPC &pc = pcs[s];
         pc = livePc;
         pc.enuX = glm::vec4(glm::vec3(fr.ex), 0.0f);
@@ -114,7 +112,6 @@ void SatelliteSim::PhotoState::dispatchSats(SatelliteSim &sim, VkCommandBuffer c
         pc.obsECI = glm::vec3(fr.obsEci);
         pc.padMask0 = s;
         pc.gmstNow = (float)earthRotationAngle(t);
-        pc.windowFrac = (float)winFrac;
         sp[s].moonDirECI_light = glm::vec4(glm::vec3(moonD), 0.0f);
         sp[s].skyTerms = glm::vec4(extinction ? sim.extinctionCoeff : 0.0f, 0.0f, 0.0f, dTLo);
         sp[s].meta = glm::ivec4((int32_t)std::clamp(std::floor(t - kEpoch), -2147483000.0, 2147483000.0), 0, 0, 0);

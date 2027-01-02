@@ -2546,47 +2546,16 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         // of the places, taken by a hash of the satellite so the same mirrors stay from frame to frame, and those carry
         // the light of the ones left out. gbShare: 0 = left out, else the factor on the beam's light.
         std::vector<float> gbShare;
-        // How much of each beam is on its site, 0..1 (2027-01-01, issue_20270101_173637). The rest is light on its way: a
-        // mirror turning between sites or to its idle attitude lights the ground where it really points (passRecs below), not
-        // a place in its site's share of the list. Off: every beam is its site's, as before.
-        std::vector<float> siteShare((size_t)count, 1.0f);
-        const int siteSpotCap = passingBeamsOn ? kMaxGroundBeams - kMaxPassingSpots : kMaxGroundBeams;
-        for (int s = 0; s < count; ++s)
-        {
-            const bool site = (int)beamsIn[s].targetIdx >= 0 && (int)beamsIn[s].targetIdx < reflectorTargetCount;
-            if (!site)
-                siteShare[(size_t)s] = 0.0f;
-            else if (passingBeamsOn)
-                siteShare[(size_t)s] = beamsIn[s].aimErrorRad <= kBeamSiteConvRad
-                                           ? beamOnSite(s, beamsIn[s].targetENU - beamsIn[s].satENU, beamsIn[s].reflectDirENU)
-                                           : 0.0f;
-        }
-        // With time sped up a passing beam is over the eye for a frame or two, and a whole cloud deck flashed with each (10x,
-        // about two a second): a quarter of the light at 10x, none from 60x. By the time that really passed (camera paths move
-        // it too), eased over 0.3 s, so a jump of the clock shows nothing.
-        {
-            const double simNow = (double)simDayJ2000 * 86400.0 + simSecInDay;
-            if (dt > 1e-5f)
-            {
-                const double rate = std::abs(simNow - bvPassSimT) / (double)dt;
-                const float want = (float)((1.0 - glm::smoothstep(20.0, 60.0, rate)) / (1.0 + std::max(rate - 1.0, 0.0) / 3.0));
-                bvPassFade += (want - bvPassFade) * (1.0f - std::exp(-dt / 0.3f));
-            }
-            bvPassSimT = simNow;
-        }
-        const bool passLit = passingBeamsOn && bvPassFade > 0.002f;
-        struct PassRec { glm::vec3 dir; glm::dvec3 g, d; float R, I, groundR; double dist; uint32_t sat; };   // (sat: the index in beamsIn)
-        std::vector<PassRec> passRecs;
-        if (count > siteSpotCap)
+        if (count > kMaxGroundBeams)
         {
             struct Cand { uint32_t ti, h; int s; };
             std::vector<Cand> cands;
             cands.reserve((size_t)count);
             for (int s = 0; s < count; ++s)
-                if (beamsIn[s].intensity * siteShare[(size_t)s] > 0.0f &&
+                if (beamsIn[s].intensity > 0.0f &&
                     glm::length(rebasePos(beamsIn[s].targetENU)) <= beamMaxRangeM + 200000.0f) // (+ kGroundBeamFadeM)
                     cands.push_back({beamsIn[s].targetIdx, hashKey32((uint32_t)beamsIn[s].debugPad), s});
-            if (cands.size() > (size_t)siteSpotCap)
+            if (cands.size() > (size_t)kMaxGroundBeams)
             {
                 std::sort(cands.begin(), cands.end(), [](const Cand &a, const Cand &b)
                           { return a.ti != b.ti ? a.ti < b.ti : a.h != b.h ? a.h < b.h : a.s < b.s; });
@@ -2597,7 +2566,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                         want.push_back(0);
                     ++want.back();
                 }
-                const int level = fairShare(want, siteSpotCap, siteSpotCap);
+                const int level = fairShare(want, kMaxGroundBeams, kMaxGroundBeams);
                 gbShare.assign((size_t)count, 0.0f);
                 size_t at = 0;
                 for (int n : want)
@@ -2605,7 +2574,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                     double all = 0.0, kept = 0.0;
                     for (int i = 0; i < n; ++i)
                     {
-                        const double I = beamsIn[cands[at + i].s].intensity * siteShare[(size_t)cands[at + i].s];
+                        const double I = beamsIn[cands[at + i].s].intensity;
                         all += I;
                         if (i < level)
                             kept += I;
@@ -2617,93 +2586,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             }
         }
 
-        // Where beam s (from sE along rDir, both in this frame's basis) meets the sphere of radius groundR; false = it misses.
-        auto beamLands = [&](const glm::vec3 &sE, const glm::vec3 &rDir, float groundR, glm::vec3 &hitENU)
-        {
-            // Real ray/ground intersection (NOT the idealized target site) via the same
-            // rotation-invariant local-frame raySphere the cloud-light block below uses.
-            const glm::vec3 satLocal = obsPosLocalForLights + sE;
-            const float b = glm::dot(satLocal, rDir), ro = glm::length(satLocal);
-            const float disc = b * b - (ro - groundR) * (ro + groundR);
-            const float t = disc >= 0.0f ? -b - std::sqrt(disc) : -1.0f;
-            hitENU = sE + rDir * t;
-            return t > 0.0f;
-        };
-        // The view-independent half of sat_sky.frag's ground-spot loop for one beam (2026-08-10: once per beam, not once per
-        // ground-hit pixel; see GpuGroundBeam's comment for the measurement that motivated this). The rebased
-        // (current-frame-basis) sE/rDir are used throughout: the raw entry carries an earlier frame's basis.
-        auto beamSpot = [&](int s, const glm::vec3 &sE, const glm::vec3 &rDir, float groundR, float I, float rangeFade, glm::vec3 &hitENU)
-        {
-            GpuGroundBeam gb{};
-            // Elevation fade — sin(5 deg) cutoff, matching the sky beam's own. rDir points
-            // satellite->ground, so -rDir.z is the sine of the beam's elevation.
-            const float sinElev = -rDir.z;
-            const float ex = glm::clamp(sinElev / 0.08716f, 0.0f, 1.0f);
-            const float elevFade = ex * ex * (3.0f - 2.0f * ex);
-            if (!beamLands(sE, rDir, groundR, hitENU) || elevFade <= 0.0f || rangeFade <= 0.0f)
-                return gb;
-            const float footprintR = std::max(beamsIn[s].footprintRadM, 1.0f);
-            const float coreR = std::max(beamsIn[s].mirrorRadiusM, 1.0f);
-            gb.groundHitX = hitENU.x;
-            gb.groundHitY = hitENU.y;
-            gb.invFootprintSq = 1.0f / (footprintR * footprintR);
-            gb.invCoreSq = 1.0f / (coreR * coreR);
-            // The beam's own irradiance (Suns, normal to it, above the air; == the light volume's B.g.w).
-            gb.eTop = beamGain > 0.0f ? I / (1361.0f * beamGain) * gb.invFootprintSq * (1.0f / 3.14159265f) : 0.0f;
-            // The spot is an ellipse on the ground (circular beam cross-section stretched by 1/sinElev):
-            // cutoffSq conservatively bounds the major axis so sat_sky.frag's fast reject stays exact.
-            const float majorR = footprintR * 1.15f / std::max(sinElev, 0.10f);
-            gb.cutoffSq = majorR * majorR;
-            // Clear-air incoming extinction (matching beam_vol_warp.glsl bvAirTransmit) and horizontal
-            // Lambertian sinElev factor so unboxed ground spots match bvGroundLight.
-            const float sCl = std::max(sinElev, 0.05f);
-            const float amGB = 1.0f / (sCl + 0.025f * std::exp(-11.0f * sCl));
-            const float hGroundGB = std::max(groundR - kEarthRadius, 0.0f);
-            const float tauGB = (0.10615f * atmosRayleighGain * std::exp(-hGroundGB / 7994.0f) +
-                                 0.02772f * atmosMieGain * std::exp(-hGroundGB / 1200.0f)) * amGB;
-            gb.weight = I * rangeFade * elevFade * (1.0f - beamsIn[s].blockOpacity) * std::exp(-tauGB) * std::max(sinElev, 0.0f);
-            // Ground -> satellite (the beam's light comes FROM there), octahedral in two
-            // snorm16s: the solar panels' specular lobe needs it (sat_sky.frag).
-            const glm::vec3 toSat = -rDir;
-            glm::vec2 oct = glm::vec2(toSat.x, toSat.y) /
-                            (std::fabs(toSat.x) + std::fabs(toSat.y) + std::fabs(toSat.z));
-            if (toSat.z < 0.0f)
-                oct = (1.0f - glm::abs(glm::vec2(oct.y, oct.x))) *
-                      glm::vec2(oct.x >= 0.0f ? 1.0f : -1.0f, oct.y >= 0.0f ? 1.0f : -1.0f);
-            auto snorm16 = [](float v)
-            { return (uint32_t)(uint16_t)(int16_t)std::lround(glm::clamp(v, -1.0f, 1.0f) * 32767.0f); };
-            gb.dirOct = snorm16(oct.x) | (snorm16(oct.y) << 16);
-            return gb;
-        };
-
         phoneBeamSeen_ = false, beamsHere_ = 0.0f;
         for (int s = 0; s < count; ++s)
         {
-            // The light that is not on a site (see siteShare): kept at where the mirror points.
-            if (passLit && beamsIn[s].intensity > 0.0f && siteShare[(size_t)s] < 1.0f)
-            {
-                const glm::vec3 pS = rebasePos(beamsIn[s].satENU), pD = rebase(beamsIn[s].reflectDirENU);
-                float gR = kEarthRadius;
-                glm::vec3 hit;
-                if (beamLands(pS, pD, gR, hit) && glm::length(hit) <= beamMaxRangeM)
-                {
-                    glm::dvec3 g = enuPosToEcef(hit);
-                    const glm::dvec3 u = glm::normalize(g);
-                    gR += std::max(0.0f, cpuTerrainHeightM((float)glm::degrees(std::asin(std::clamp(u.z, -1.0, 1.0))),
-                                                           (float)glm::degrees(std::atan2(u.y, u.x))));
-                    if (beamLands(pS, pD, gR, hit))
-                        g = enuPosToEcef(hit);
-                    const glm::dvec3 d = enuDirToEcef(-pD);
-                    // (the spot list's fade, 0..5 deg of elevation: the light volume has none of its own)
-                    const float el = (float)glm::smoothstep(0.0, 0.08716, glm::dot(d, glm::normalize(g)));
-                    if (el > 0.0f)
-                        passRecs.push_back({pD, g, d, beamsIn[s].footprintRadM,
-                                            beamsIn[s].intensity * (1.0f - siteShare[(size_t)s]) * el * bvPassFade, gR,
-                                            (double)glm::length(hit), (uint32_t)s});
-                }
-            }
-            if ((int)beamsIn[s].targetIdx < 0) // (a mirror turning to idle: no site)
-                continue;
             // C12 follow-up #41: point-to-segment distance to the beam's actual 3D LINE (target
             // to satellite), not just its ground endpoint (`length(targetENU)`, the old formula)
             // — climbing up alongside a long beam away from the ground previously read as
@@ -2781,11 +2666,11 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             // entry, and only if this candidate is actually stronger. The selected set now changes
             // only as real relevance changes, not randomly every frame.
             const float kGroundBeamFadeM = 200000.0f;
-            const float gbI = intensity * siteShare[(size_t)s] * (gbShare.empty() ? 1.0f : gbShare[(size_t)s]);
+            const float gbI = intensity * (gbShare.empty() ? 1.0f : gbShare[(size_t)s]);
             if (gbI > 0.0f && targetDistM <= beamMaxRangeM + kGroundBeamFadeM)
             {
                 uint32_t insertIdx = groundTopK.claim(
-                    groundBeams.count, (uint32_t)siteSpotCap, gbI,
+                    groundBeams.count, (uint32_t)kMaxGroundBeams, gbI,
                     [&](uint32_t i)
                     { return groundBeams.entries[i].intensity; });
                 if (insertIdx != ~0u)
@@ -2796,19 +2681,74 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                     // line below is a direct port of what that shader loop used to do per pixel;
                     // the rebased (current-frame-basis) tE/sE/rDir are used throughout, since the
                     // raw entry still carries last frame's basis for those three vectors.
+                    GpuGroundBeam gb{};
+
                     // Smooth range fade, keyed to the CHOSEN target's fixed site position rather
-                    // than the transient ray-ground point — "is the observer close enough to
+                    // than the transient ray-ground point below — "is the observer close enough to
                     // this SITE", which shouldn't flicker as a mid-slew ray briefly lands
                     // elsewhere. Same widened cutoff/shape the membership test above uses.
                     float rangeX = glm::clamp(
                         (targetDistM - (beamMaxRangeM - kGroundBeamFadeM)) / kGroundBeamFadeM, 0.0f, 1.0f);
                     float rangeFade = 1.0f - (rangeX * rangeX * (3.0f - 2.0f * rangeX));
-                    glm::vec3 hitENU(0.0f);
-                    GpuGroundBeam gb = beamSpot(s, sE, rDir, groundR, gbI, rangeFade, hitENU);
-                    if (gb.weight > 0.0f)
-                        solarBeamHits.push_back({hitENU + glm::vec3(0.0f, 0.0f, obsPosLocalForLights.z - kEarthRadius),
-                                                 -rDir, gb.weight});
-                    // A beam that misses, or is faded out: weight/cutoffSq stay 0, so the shader's own reject drops it —
+
+                    // Elevation fade — sin(5 deg) cutoff, matching the sky beam's own. rDir points
+                    // satellite->ground, so -rDir.z is the sine of the beam's elevation.
+                    float sinElev = -rDir.z;
+                    float ex = glm::clamp(sinElev / 0.08716f, 0.0f, 1.0f);
+                    float elevFade = ex * ex * (3.0f - 2.0f * ex);
+
+                    float shadowAtten = 1.0f - beamsIn[s].blockOpacity;
+
+                    // Real ray/ground intersection (NOT the idealized target site) via the same
+                    // rotation-invariant local-frame raySphere the cloud-light block below uses.
+                    glm::vec3 satPosLocalGB = obsPosLocalForLights + sE;
+                    float bGB = glm::dot(satPosLocalGB, rDir);
+                    float roLenGB = glm::length(satPosLocalGB);
+                    float cGB = (roLenGB - groundR) * (roLenGB + groundR);
+                    float discGB = bGB * bGB - cGB;
+                    float tHitGB = (discGB >= 0.0f) ? (-bGB - std::sqrt(discGB)) : -1.0f;
+
+                    if (tHitGB > 0.0f && elevFade > 0.0f && rangeFade > 0.0f)
+                    {
+                        glm::vec3 hitENU = sE + rDir * tHitGB;
+                        float footprintR = std::max(beamsIn[s].footprintRadM, 1.0f);
+                        float coreR = std::max(beamsIn[s].mirrorRadiusM, 1.0f);
+                        gb.groundHitX = hitENU.x;
+                        gb.groundHitY = hitENU.y;
+                        gb.invFootprintSq = 1.0f / (footprintR * footprintR);
+                        gb.invCoreSq = 1.0f / (coreR * coreR);
+                        // The beam's own irradiance (Suns, normal to it, above the air; == the light volume's B.g.w).
+                        gb.eTop = beamGain > 0.0f ? gbI / (1361.0f * beamGain) * gb.invFootprintSq * (1.0f / 3.14159265f) : 0.0f;
+                        // The spot is an ellipse on the ground (circular beam cross-section stretched by 1/sinElev):
+                        // cutoffSq conservatively bounds the major axis so sat_sky.frag's fast reject stays exact.
+                        float majorR = footprintR * 1.15f / std::max(sinElev, 0.10f);
+                        gb.cutoffSq = majorR * majorR;
+                        // Clear-air incoming extinction (matching beam_vol_warp.glsl bvAirTransmit) and horizontal
+                        // Lambertian sinElev factor so unboxed ground spots match bvGroundLight.
+                        float sCl = std::max(sinElev, 0.05f);
+                        float amGB = 1.0f / (sCl + 0.025f * std::exp(-11.0f * sCl));
+                        float hGroundGB = std::max(groundR - kEarthRadius, 0.0f);
+                        float tauGB = (0.10615f * atmosRayleighGain * std::exp(-hGroundGB / 7994.0f) +
+                                       0.02772f * atmosMieGain * std::exp(-hGroundGB / 1200.0f)) * amGB;
+                        float tAirGB = std::exp(-tauGB);
+                        gb.weight = gbI * rangeFade * elevFade * shadowAtten * tAirGB * std::max(sinElev, 0.0f);
+                        // Ground -> satellite (the beam's light comes FROM there), octahedral in two
+                        // snorm16s: the solar panels' specular lobe needs it (sat_sky.frag).
+                        glm::vec3 toSat = -rDir;
+                        glm::vec2 oct = glm::vec2(toSat.x, toSat.y) /
+                                        (std::fabs(toSat.x) + std::fabs(toSat.y) + std::fabs(toSat.z));
+                        if (toSat.z < 0.0f)
+                            oct = (1.0f - glm::abs(glm::vec2(oct.y, oct.x))) *
+                                  glm::vec2(oct.x >= 0.0f ? 1.0f : -1.0f, oct.y >= 0.0f ? 1.0f : -1.0f);
+                        auto snorm16 = [](float v)
+                        { return (uint32_t)(uint16_t)(int16_t)std::lround(glm::clamp(v, -1.0f, 1.0f) * 32767.0f); };
+                        gb.dirOct = snorm16(oct.x) | (snorm16(oct.y) << 16);
+                        if (gb.weight > 0.0f)
+                            solarBeamHits.push_back({hitENU + glm::vec3(0.0f, 0.0f, obsPosLocalForLights.z - kEarthRadius),
+                                                     toSat, gb.weight});
+                    }
+                    // else: weight/cutoffSq stay 0, so the shader's own reject drops it. This is
+                    // the same outcome as the shader's old `continue` on those conditions —
                     // deliberately still occupying its slot rather than being skipped, so top-K
                     // membership stays a function of intensity alone and doesn't churn.
                     gb.intensity = gbI; // ranking key only — see GpuGroundBeam's comment
@@ -2923,88 +2863,6 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 }
             }
         }
-
-        // ── The single mirrors passing the eye (2027-01-01, issue_20270101_173637) ──
-        // Until then a mirror lit nothing until it was locked on its site: a flare brighter than the Moon over ground that
-        // stayed black (6 km from the report's eye; one mirror is ~5.7e-5 Suns, ~23 full Moons, over ~6 km). Each keeps its own
-        // place, so nothing of a site is dragged along with it (the 2026-09-28 "rubber-banding"); its share passes to the
-        // site as it lands there (beamOnSite). About the eye one of the light volume's boxes holds them (bvSlotTarget
-        // kBvPassing, its origin bvPassAnchor on the ground): ground, cloud, air, water and mirrors as for a site. Farther
-        // out, or with no box, they are ground spots. The nearest kMaxPassingSpots, fading out towards the first left out.
-        const double passEyeAlt = std::max((double)obsPosLocalForLights.z - 6371000.0, 0.0);
-        const glm::dvec3 passUp = glm::normalize(glm::dvec3(obsDir));
-        bool passMove = false;     // the eye has left the box's middle: it fades out and is set up anew
-        double passE = 0.0;        // the eye's display scale of these beams: one mirror's light (they seldom overlap)
-        if (passingBeamsOn)
-        {
-            bool held = false;
-            for (int k = 0; k < kBvSites; ++k) held = held || bvSlotTarget[k] == kBvPassing;
-            if (!held) bvPassAnchor = passUp;
-            passMove = held && glm::length(passUp - bvPassAnchor) * 6371000.0 > std::max(25000.0, 0.5 * passEyeAlt);
-            std::sort(passRecs.begin(), passRecs.end(), [](const PassRec &a, const PassRec &b)
-                      { return a.dist != b.dist ? a.dist < b.dist : a.sat < b.sat; });
-            const double cut = passRecs.size() > (size_t)kMaxPassingSpots ? passRecs[kMaxPassingSpots].dist : 1e12;
-            if (passRecs.size() > (size_t)kMaxPassingSpots) passRecs.resize(kMaxPassingSpots);
-            const float boxAlt = 1.0f - (float)glm::smoothstep(100000.0, 150000.0, passEyeAlt);
-            double e1 = 0.0, e2 = 0.0;
-            for (const PassRec &r : passRecs)
-            {
-                const int s = (int)r.sat;
-                const float I = r.I * (1.0f - (float)glm::smoothstep(0.7 * cut, cut, r.dist));
-                const double away = glm::length(glm::normalize(r.g) - bvPassAnchor) * 6371000.0;
-                const float inBox = boxAlt * (1.0f - (float)glm::smoothstep(130000.0, 170000.0, away));
-                const float range = 1.0f - glm::smoothstep(beamMaxRangeM - 200000.0f, beamMaxRangeM, (float)r.dist);
-                const double R = std::max((double)r.R, 100.0), E = (double)I / (R * R);
-                e1 += E, e2 += E * E;
-                if (I * inBox > 0.0f)
-                    bvRecs.push_back({kBvPassing, r.g, r.d, r.R, I * inBox, (uint32_t)beamsIn[s].debugPad});
-                for (int part = 0; part < 2; ++part)
-                {
-                    const float Ip = I * (part == 0 ? inBox : 1.0f - inBox);
-                    if (!(Ip > 0.0f) || groundBeams.count >= (uint32_t)kMaxGroundBeams) continue;
-                    glm::vec3 hit;
-                    GpuGroundBeam gb = beamSpot(s, rebasePos(beamsIn[s].satENU), r.dir, r.groundR, Ip, range, hit);
-                    gb.intensity = Ip;
-                    gbTarget[groundBeams.count] = kBvPassing + part;
-                    gbVolume[groundBeams.count] = 1.0f;
-                    groundBeams.entries[groundBeams.count++] = gb;
-                }
-            }
-            passE = e1 > 0.0 && beamGain > 0.0f ? e2 / e1 / (1361.0 * (double)beamGain * 3.14159265358979 * (double)bvPassFade) : 0.0;   // (one whole mirror: not scaled by the fade, which it would undo)
-            bvPassHoldS = e1 > 0.0 ? 10.0f : std::max(bvPassHoldS - dt, 0.0f);
-        }
-        else bvPassHoldS = 0.0f, passRecs.clear();
-        // The clouds' history must let go where such a beam has just come or gone: its place now and kBvSweepFrames frames ago.
-        {
-            std::fill(std::begin(bvSweep), std::end(bvSweep), glm::vec4(0.0f));
-            std::vector<PassSeen> seen;
-            const glm::dvec3 eyeE = enuPosToEcef(glm::vec3(0.0f));
-            int n = 0;
-            for (const PassRec &r : passRecs)
-            {
-                const uint32_t sat = (uint32_t)beamsIn[r.sat].debugPad;
-                seen.push_back({sat, r.g});
-                if (n >= kBvSweeps) continue;
-                glm::dvec3 was = r.g;
-                for (const auto &f : bvPassSeen) // (the oldest frame first)
-                {
-                    const auto it = std::find_if(f.begin(), f.end(), [&](const PassSeen &p) { return p.sat == sat; });
-                    if (it == f.end()) continue;
-                    was = it->g;
-                    break;
-                }
-                const double R = std::max((double)r.R, 100.0);
-                const float moved = (float)glm::smoothstep(0.02, 0.2, glm::length(r.g - was) / R);
-                if (!(moved > 0.0f)) continue;
-                bvSweep[n * 3] = glm::vec4(glm::vec3(r.g - eyeE), (float)R);
-                bvSweep[n * 3 + 1] = glm::vec4(glm::vec3(was - eyeE), moved);
-                bvSweep[n * 3 + 2] = glm::vec4(glm::vec3(r.d), 0.0f);
-                ++n;
-            }
-            bvPassSeen.push_back(std::move(seen));
-            if ((int)bvPassSeen.size() > kBvSweepFrames) bvPassSeen.pop_front();
-        }
-        lastPassingBeamCount = (int)passRecs.size();
 
         // ── Finalize, ease, emit ───────────────────────────────────────────────────────────────
         // Same 1 - exp(-dt/timeConstant) idiom as mwSuppressEased/skyGlareEased. Asymmetric on
@@ -3148,25 +3006,6 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             const double invW = beamGain > 0.0f ? 1.0 / (1361.0 * (double)beamGain) : 0.0;
             for (const BvRec &r : bvRecs)
                 siteE[r.ti] += (double)r.I * invW / (3.14159265358979 * std::max((double)r.R, 100.0) * std::max((double)r.R, 100.0)) * 1.0;
-            // The box about the eye stays for 10 s after its last beam (they come every few seconds: no fade and bake each time).
-            if (bvPassHoldS > 0.0f && passEyeAlt < 150000.0)
-                siteE[kBvPassing] = std::max(siteE[kBvPassing], 5e-5);
-            // A box's origin (ECEF) and axes: its site's, or the passing mirrors' about the eye.
-            auto bvFrameOf = [&](int ti, glm::dvec3 &o, glm::dvec3 &X, glm::dvec3 &Y, glm::dvec3 &Z)
-            {
-                if (ti == kBvPassing)
-                {
-                    Z = bvPassAnchor;
-                    X = glm::normalize(glm::cross(std::fabs(Z.z) < 0.999 ? glm::dvec3(0.0, 0.0, 1.0) : glm::dvec3(1.0, 0.0, 0.0), Z));
-                    Y = glm::cross(Z, X);
-                    const double h = cpuTerrainHeightM((float)glm::degrees(std::asin(std::clamp(Z.z, -1.0, 1.0))),
-                                                       (float)glm::degrees(std::atan2(Z.y, Z.x)));
-                    o = Z * (6371000.0 + std::max(h, 0.0));
-                    return;
-                }
-                o = glm::dvec3(reflectorTargetsECEF[ti]) * (double)reflectorTargetsRadiusM[ti];
-                X = glm::dvec3(reflectorSiteEnuX[ti]), Y = glm::dvec3(reflectorSiteEnuY[ti]), Z = glm::dvec3(reflectorSiteEnuZ[ti]);
-            };
             std::vector<std::pair<double, int>> cand;
             // Geometric horizon distance to a 60 km upper-air shaft + 150 km margin: drop sites far below
             // the observer's horizon so ground/aircraft views don't waste volume slots or stretch bvShT1 to 5,000 km.
@@ -3176,8 +3015,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             for (const auto &kv : siteE)
             {
                 const int ti = kv.first;
-                glm::dvec3 sEcef, fx, fy, fz;
-                bvFrameOf(ti, sEcef, fx, fy, fz);
+                glm::dvec3 sEcef = glm::dvec3(reflectorTargetsECEF[ti]) * (double)reflectorTargetsRadiusM[ti];
                 double dist = glm::length(glm::dvec3(ecefPosToEnu(sEcef)));
                 if (dist > dSiteMaxM) continue;
                 // The eye's own site first: x 1000 to 50 km, eased (in the exponent, so the rank has no cliff a site could
@@ -3245,7 +3083,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                     if (bvOn && rk < 0) retireSiteDeadClusters(bvSlotTarget[k], false);
                     bvSlotTarget[k] = -1;   // off, or no lit beam left / out of range: nothing to fade
                 }
-                else leaving[k] = rk >= 8 || (bvSlotTarget[k] == kBvPassing && passMove);
+                else leaving[k] = rk >= 8;
             }
             for (size_t i = 0; bvOn && i < std::min(cand.size(), (size_t)kBvSites); ++i)
             {
@@ -3285,7 +3123,6 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             for (size_t i = 0; bvOn && i < cand.size(); ++i)
             {
                 int ti = cand[i].second;
-                if (ti == kBvPassing && passMove) continue;   // (its new origin is taken next frame)
                 bool have = false;
                 for (int k = 0; k < kBvSites; ++k) have = have || bvSlotTarget[k] == ti;
                 if (have) continue;
@@ -3358,9 +3195,9 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                 const int ti = bvSlotTarget[k];
                 if (ti < 0) continue;
                 ns = (uint32_t)k + 1;
-                glm::dvec3 oE, X, Y, Z;
-                bvFrameOf(ti, oE, X, Y, Z);
-                S.o = glm::vec4(ecefPosToEnu(oE), ti == kBvPassing ? 2.0f : 1.0f);   // (2: no site's box, beam_vol.glsl bvSiteAt)
+                const glm::dvec3 oE = glm::dvec3(reflectorTargetsECEF[ti]) * (double)reflectorTargetsRadiusM[ti];
+                const glm::dvec3 X(reflectorSiteEnuX[ti]), Y(reflectorSiteEnuY[ti]), Z(reflectorSiteEnuZ[ti]);
+                S.o = glm::vec4(ecefPosToEnu(oE), 1.0f);
                 S.ax = glm::vec4(ecefDirToEnu(X), (float)nb);
                 S.ay = glm::vec4(ecefDirToEnu(Y), 0.0f);
                 S.az = glm::vec4(ecefDirToEnu(Z), 0.0f);
@@ -3386,7 +3223,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                     ++cnt;
                 }
                 S.ay.w = (float)cnt;
-                S.az.w = (float)(ti == kBvPassing ? passE : Esum);
+                S.az.w = (float)Esum;
                 glm::vec3 mdE = ecefDirToEnu(md);
                 S.md = glm::vec4(glm::length(mdE) > 1e-12f ? glm::normalize(mdE) : glm::vec3(0.0f, 0.0f, 1.0f), 0.0f);
             }
@@ -3399,9 +3236,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                     const GpuBeamVolSite &S = cloudLights.bvSites[k];
                     if (S.o.w < 0.5f) continue;
                     double d = glm::length(glm::dvec3(S.o) + glm::dvec3(S.az) * 6500.0);
-                    // (the box's half diagonal, +-200 km: round 2. The eye stands in the passing mirrors' box: from 2 km, a beam
-                    // is wider than that, and the slices of a far site's shafts stay finer.)
-                    tN = std::min(tN, bvSlotTarget[k] == kBvPassing ? 3000.0 : d - 290000.0);
+                    tN = std::min(tN, d - 290000.0);   // (the box's half diagonal, +-200 km: round 2)
                     tF = std::max(tF, d + 400000.0);   // (a low beam's air past its box, to 60 km up)
                 }
                 const double T0 = std::max(50.0, 0.7 * tN);
@@ -3420,7 +3255,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
             cv2BvBeams = nb;
             double nearSiteM = 1e9;
             for (int k = 0; k < kBvSites; ++k)
-                if (cloudLights.bvSites[k].o.w > 0.5f && cloudLights.bvSites[k].o.w < 1.5f && cloudLights.bvSites[k].az.w > 0.0f)
+                if (cloudLights.bvSites[k].o.w > 0.5f && cloudLights.bvSites[k].az.w > 0.0f)
                     nearSiteM = std::min(nearSiteM, glm::length(glm::dvec3(cloudLights.bvSites[k].o)));
             cv2BeamNearestDistM = (float)nearSiteM;
             cv2BeamNearWeight = (ns > 0) ? (1.0f - glm::smoothstep(200000.0f, 350000.0f, (float)nearSiteM)) : 0.0f;
@@ -3457,9 +3292,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
                         eSite = (double)cloudLights.bvSites[k].az.w;
                         boxed = true;
                     }
-                if (gbTarget[i] >= kBvPassing)
-                    eSite = passE;
-                else if (!boxed)
+                if (!boxed)
                 {
                     const auto it = siteE.find(gbTarget[i]);
                     eSite = it != siteE.end() ? it->second : (double)groundBeams.entries[i].eTop;
@@ -4085,12 +3918,12 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
         orbitPc.elevCutoff = std::min(-0.01f, limbSin);
     }
     orbitPc.beamGain = beamGain;
-    orbitPc.reflectorLockWindowS = reflectorLockWindowS;
+    orbitPc.siteGapS = std::max(reflectorGapS, 10.0f);
     orbitPc.mirrorMaxRateDegPerSec = mirrorMaxRateDegPerSec;
     orbitPc.flareMitigationTiltRad = glm::radians(flareMitigationTiltDeg);
     orbitPc.targetCount = (uint32_t)reflectorTargetCount;
     orbitPc.minBeamElevSin = sinf(glm::radians(reflectorMinElevDeg)); // S1 follow-up
-    // 2026-08-06 reversibility rework: gmstNow/windowFrac are pure functions of absolute sim time
+    // 2026-08-06 reversibility rework: gmstNow is a pure function of absolute sim time
     // (computed here in double precision, narrowed only after the periodic reduction — same
     // "epoch-delta trick" spirit as deltaT above) so sat_orbit.comp can extrapolate exactly to its
     // lock-window boundaries without any persisted GPU state. See that shader's TargetedReflector
@@ -4098,9 +3931,7 @@ void SatelliteSim::recordCompute(VkCommandBuffer cmd, VulkanContext &ctx, float 
     {
         double simTimeAbs = (double)simDayJ2000 * 86400.0 + simSecInDay;
         orbitPc.gmstNow = (float)earthRotationAngle(simTimeAbs);
-        double windowS = std::max(1.0f, reflectorLockWindowS);
-        double windowRatio = simTimeAbs / windowS;
-        orbitPc.windowFrac = (float)(windowRatio - floor(windowRatio));
+        orbitPc.pad116 = 0.0f;
 
         // GPU parity (benchmarking M2): remember exactly what this dispatch sees, so next frame's
         // readback can be compared against the CPU evaluator at the same instant and inputs.
@@ -9758,7 +9589,7 @@ SatGroundSiteAim SatelliteSim::groundSiteAim() const
         a.targetsEcef.emplace_back(glm::dvec3(reflectorTargetsECEF[k]), (double)reflectorTargetsRadiusM[k]);
         a.targetWeight.push_back((double)(reflectorTargetWeight[k] > 0.0f ? reflectorTargetWeight[k] : 1.0f));
     }
-    a.lockWindowS = reflectorLockWindowS;
+    a.gapS = std::max(reflectorGapS, 10.0f); // (as SatOrbitPC::siteGapS)
     a.maxRateDegPerSec = mirrorMaxRateDegPerSec;
     a.minElevSin = sinf(glm::radians(reflectorMinElevDeg)); // as SatOrbitPC::minBeamElevSin
     return a;
@@ -12985,7 +12816,7 @@ void SatelliteSim::createBuffers(VulkanContext &ctx)
     // other former reader, was retired 2026-08-09 — beam_self_march.comp doesn't need this buffer
     // at all, since it reconstructs each beam's ECEF endpoints from ReflectBeamsBuf's own ENU
     // offsets instead (see that shader's header).
-    // Second half (offset kNumReflectorTargets) stores per-site demand weights (.x) for findWinner().
+    // Second half (offset kNumReflectorTargets) stores per-site demand weights (.x) for siteSchedule().
     VkDeviceSize reflECEFSize = sizeof(glm::vec4) * (kNumReflectorTargets * 2);
     // Written rarely (target generation): its writers mark it dirty (ctx.mirrorDirtyAll).
     reflectorTargetsECEFMapped = createMirrored(ctx, reflECEFSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -22671,7 +22502,7 @@ void SatelliteSim::loadReflectorTargets()
             reflectorSolarAreaM2[count] = jt.contains("area_km2")
                                               ? jt.value("area_km2", 1.0f) * 1e6f
                                               : std::max(capMw * 2.2e4f, 1e6f);
-            // Demand weight for TargetedReflector findWinner (2026-12-06 audit): utility solar farms
+            // Demand weight for the mirrors' siteSchedule (2026-12-06 audit): utility solar farms
             // bunch mirrors to clear the ~50 W/m^2 inverter floor, scaling smoothly with capacity (using
             // area_km2 * 45 MW/km^2 when capacity_mw is 0, e.g. Mississippi Delta); lighting/daylight
             // towns need only a few mirrors so they yield when a solar park is co-overhead.
@@ -23097,7 +22928,7 @@ void SatelliteSim::updatePositions(double t, float dt)
 
     // TargetedReflector per-frame ECEF→ECI rotation + night-side compaction was removed
     // 2026-08-06 — sat_orbit.comp now does this rotation itself (reflectorTargetsECEFBuf +
-    // SatOrbitPC::gmstNow/windowFrac), scanning the full static target set every frame instead of
+    // SatOrbitPC::gmstNow), scanning the full static target set every frame instead of
     // reading a CPU-precompacted subset. See CLAUDE.md's TargetedReflector section.
 
     // ── Satellite loop runs on GPU (sat_orbit.comp + sat_flare.comp) ─────────────
