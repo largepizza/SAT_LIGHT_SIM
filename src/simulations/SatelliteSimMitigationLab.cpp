@@ -81,8 +81,8 @@ struct ReflectPreset
 };
 constexpr ReflectPreset kReflectPresets[] = {
     {"baseline", "Baseline (Default)",
-     "Default model: 20 deg min elevation (passes of 6-11 min), 90 s dark between two sites, 0.25 deg/s sail slew.",
-     20.0f, 90.0f, 0.25f},
+     "Default model: 20 deg min elevation (passes of 6-11 min), 90 s dark between two sites, 0.75 deg/s sail slew.",
+     20.0f, 90.0f, 0.75f},
     {"grazing", "High-Yield Grazing",
      "Aggressive 10 deg elevation cutoff and fast 1.50 deg/s slew: longer passes & more lit sites, but heavy horizon glare.",
      10.0f, 60.0f, 1.50f},
@@ -90,8 +90,8 @@ constexpr ReflectPreset kReflectPresets[] = {
      "Strict 40 deg elevation floor: tighter ground spots and minimal grazing skyglow, with fewer simultaneously lit sites.",
      40.0f, 90.0f, 0.75f},
     {"slow_sail", "Slow Sail Slew",
-     "Conservative 0.10 deg/s structural slew cap for a 55 m tensioned sail and 3 min dark between two sites: lower duty cycle.",
-     20.0f, 180.0f, 0.10f},
+     "Conservative 0.25 deg/s structural slew cap for a 55 m tensioned sail and 3 min dark between two sites: lower duty cycle.",
+     20.0f, 180.0f, 0.25f},
 };
 
 // Small 2D vector drawing helpers for the live schematic panel

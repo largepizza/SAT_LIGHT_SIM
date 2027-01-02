@@ -315,10 +315,6 @@ layout(std140, set = 0, binding = CV2_PARAMS_BINDING) uniform CloudV2Params {
     vec4  stvS;
     // xyz those levels' cells across the rays in b (m), w what takes the clouds' whole shadow besides the clouds: 1 the air, + 2 the ice cloud
     vec4  stvB;
-    // (2027-01-01, issue_20270101_173637) The passing mirrors' beams that moved over the last frames, for the clouds' history
-    // (cloud_v2_resolve.comp beamSwept), three vec4s each: where the beam lands now (xyz, ECEF m from the eye; w its radius,
-    // 0 = none), where it landed then (xyz; w how much it moved, 0..1), and the direction toward its mirror (xyz).
-    vec4  sweep[24];
 } cv2;
 #include "wind_field.glsl"
 

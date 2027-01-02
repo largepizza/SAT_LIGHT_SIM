@@ -235,14 +235,15 @@ inline double satRestEaseAt(const SatOrbitElems &e, double tJ2000)
 // ── Ground-site mirror aim (TargetedReflector / SunReflectGroundSite) ─────────────────────────
 // The CPU mirror of sat_orbit.comp's ground-site block, in double: a mirror serves a site for a whole pass (from where it
 // climbs over minElevSin there to where it drops under it), of overlapping passes the one with the higher score, and is
-// dark for at least gapS between two; it leaves and comes over the horizon, at maxRateDegPerSec, and waits edge-on. A pure
+// dark for at least gapS between two; its light fades on the site, and it turns to edge-on and back at maxRateDegPerSec
+// past the Earth's edge. A pure
 // function of (sim time, satellite index), like the GPU. Keep it in step with siteSchedule() and siteTurn() there.
 struct SatGroundSiteAim
 {
     std::vector<glm::dvec4> targetsEcef; // xyz = unit ECEF direction, w = ground radius (m)
     std::vector<double> targetWeight;    // per-target demand weight (solar capacity > daylight > pin; 1.0 if empty)
     double gapS = 90.0;                  // reflectorGapS
-    double maxRateDegPerSec = 0.25;      // mirrorMaxRateDegPerSec
+    double maxRateDegPerSec = 0.75;      // mirrorMaxRateDegPerSec
     double minElevSin = 0.0;             // sin(reflectorMinElevDeg)
 };
 struct SatGroundSiteResult

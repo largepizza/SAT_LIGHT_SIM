@@ -593,24 +593,20 @@ glm::dvec3 idleStowIdeal(const glm::dvec3 &sat, const glm::dvec3 &sun)
 
 namespace
 {
-// The mirror between two sites: sat_orbit.comp siteTurn() (the account stands there). `turnS`: the whole turn, s.
+// The mirror between two sites: sat_orbit.comp siteTurn() (the account stands there). `turnS`: how long the turn takes, s.
 glm::dvec3 siteTurn(const SatGroundSiteAim &aim, const glm::dvec3 &sat, const glm::dvec3 &site, const glm::dvec3 &sun,
                     double t, double room, double *turnS = nullptr)
 {
     const glm::dvec3 nadir = -glm::normalize(sat), d = glm::normalize(site - sat);
-    const double cN = std::clamp(glm::dot(d, nadir), -1.0, 1.0);
-    const glm::dvec3 w = glm::normalize(d - cN * nadir);
-    const double th0 = std::acos(cN);
-    const double lift = std::max(std::asin(satphot::kEarthRadiusM / glm::length(sat)) + 0.04 - th0, 0.0);
-    const double rate = std::max(0.01, aim.maxRateDegPerSec) * kPi / 180.0;
-    const double tOff = std::clamp(0.5 * lift / rate, 2.0, 0.4 * aim.gapS);
-    const double th = th0 + lift * smoothstep(0.0, tOff, t);
+    const glm::dvec3 w = glm::normalize(d - glm::dot(d, nadir) * nadir);
+    const double th = std::asin(satphot::kEarthRadiusM / glm::length(sat)) + 0.04;
     const glm::dvec3 n = glm::normalize(sun + std::cos(th) * nadir + std::sin(th) * w);
     const glm::dvec3 stow = idleStowIdeal(sat, sun);
-    const double tStow = std::clamp(std::acos(std::clamp(glm::dot(n, stow), -1.0, 1.0)) / rate, 1.0, std::max(room - tOff, 1.0));
+    const double rate = std::max(0.01, aim.maxRateDegPerSec) * kPi / 180.0;
+    const double tStow = std::clamp(std::acos(std::clamp(glm::dot(n, stow), -1.0, 1.0)) / rate, 1.0, std::max(room, 1.0));
     if (turnS)
-        *turnS = tOff + tStow;
-    return glm::normalize(glm::mix(n, stow, smoothstep(0.0, tStow, t - tOff)));
+        *turnS = tStow;
+    return glm::normalize(glm::mix(n, stow, smoothstep(0.0, tStow, t)));
 }
 } // namespace
 

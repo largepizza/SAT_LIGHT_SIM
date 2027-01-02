@@ -846,25 +846,6 @@ azimuth / elevation from the site and the Sun's elevation there).
       A site more than 100 km from the eye that the camera looks at still gets no preference over busier sites (with
       the fade). An abrupt change of a boxed site's own light can still leave a faint trapezoid for a few frames in the
       cloud targets' history.
-- **Single mirrors light what they pass over (2027-01-01, issue_20270101_173637; `clouds.passing_beams`, on, no slider).** (Since
-  2027-01-02 a mirror between two sites is dark, "One site per pass": what is left for this is the second in which a beam leaves its spot.) A
-  mirror whose light is not on its site lights the ground where it really points: `passRecs` in `SatelliteSim.cpp`.
-  Before, a flare brighter than the Moon stood over ground that stayed black. One mirror is ~5.7e-5 Suns, ~23 full Moons, over ~6 km.
-  - Each beam splits by `siteShare` (`beamOnSite`): that share is the site's, the rest lies at the mirror's aim point. So a
-    sweeping mirror never drags its site's light along (the 2026-09-28 "rubber-banding", why unlocked mirrors lit nothing).
-  - The nearest `kMaxPassingSpots` (48) are kept, fading towards the first one left out. 48 of the 256 ground spots are theirs;
-    the sites share 208.
-  - Near the eye one of the light volume's four boxes holds them (`bvSlotTarget` = `kBvPassing`, anchored on the ground under the
-    eye, kept 10 s after the last beam, set up anew when the eye has moved 25 km or half its altitude). The box lights ground,
-    cloud, air and water as a site's does. Past 130-170 km from its anchor, or 100-150 km up, they are ground spots only.
-  - The eye's scale of that box is ONE mirror's light (`passE`), and the exposure's distance to the nearest site ignores it.
-  - **Clouds' history**: `cv2.sweep` names up to 8 beams that moved in the last 10 frames; `beamSwept` (`cloud_v2_resolve.comp`)
-    resolves the pixels they crossed as in motion. Without it the still view's unclamped history kept black and lit blocks for
-    ~0.5 s. A higher history weight there on top changes nothing (measured); the soft fall-off behind a beam is the beam's own edge.
-  - **Fast time**: at 10x a beam crosses in 1-2 frames and a whole deck flashed about twice a second, so the light is a quarter at
-    10x and zero from 60x (`bvPassFade`, by the sim time that really passed, eased over 0.3 s).
-  - Cost (RTX 3070 Ti, 1600x900, off -> on): desert 19.05 -> 19.36 ms, over a cloud deck 22.20 -> 22.99, Anchorage 24.85 -> 25.32.
-  - Not on the tiers without the volume (Planetarium, Lite, Potato, phones): there only the ground spots.
 - **Proposal, not built: sun spots of tumbling mirrors (2026-11-25).** A tumbling sail's Sun image (the same 0.53-deg
   cone, ~4.7 km across from 500 km, one mirror's E) sweeps the ground at 2 omega x slant: 10-800 km/s for its 40-600 s
   tumble at 500-2500 km. About 30% of sunlit tumbling mirrors aim at the Earth at any instant. Within ~25 km of the eye
@@ -979,15 +960,16 @@ window.
   5,000 times a minute, 2,500 lights lay between sites at any moment and 430-510 of them within 1,100 km of Topaz, of which the 48
   nearest were drawn: 18 came or went each second. Now a service lasts 8 minutes, 1,460 end a minute, none lies between sites, and
   the light delivered is 4 % more. A busy site has more mirrors at once: Topaz 1,700 (was 1,200).
-- **On and off a site** (`siteTurn()`): the mirror lifts its light straight past the site and over the horizon (it stands at the lowest
-  elevation then: 7 deg of light from 600 km, 14 s at 0.25 deg/s), and turns edge-on from there; it comes the same way in reverse. That
-  light runs at ~100 km/s, a flash of a few frames anywhere it passes, so the beam's `intensity` goes as its ground speed passes
-  4..20 km/s: about a second, before it has left its own spot. All that draws beams reads `intensity`, the lines in the air too:
-  the lines used to stay for a mirror up to 10 deg off its site, and on a phone or in the browser a few stood for all, each
-  brighter for it, which is why it flickered worst there.
-- **Single mirrors beside a lit site** are drawn on a scale between their own and the site's (`passE`): on their own one mirror in
-  1,200 came out at 1/8 of the site's brightness, now ~1/100. Alone, as before.
-
+- **On and off a site** (`siteTurn()`): the mirror's light fades in and out on the site (1.5 s, the beam's `intensity`), then the mirror
+  stands at once with its light just past the Earth's edge beyond the site (a few degrees: the site is at the lowest elevation then) and
+  turns to edge-on from there at `mirrorMaxRateDegPerSec` (0.75); it comes to the next site the same way in reverse. So no light is ever on
+  its way over the land. The step itself is not physical: a real mirror sweeps that bit, and flashes whoever stands there. It was
+  tried (the light lifted over the horizon in 5-14 s): a ring lets go of a site at one place of the sky, so from 70 km beyond the site a
+  flare or two a second came from there, more than with the old windows; slanting each mirror's way only spread them.
+- **Why it flickered worst on a phone and in the browser:** the lines in the air used to stay for a mirror up to 10 deg off its site, and
+  there a few lines stand for all, each brighter for it.
+- **Lights between sites** (`clouds.passing_beams`, `kBvPassing`; built and taken out on 2027-01-01 / 02): with none on its way there is
+  nothing left for them to draw. A single mirror was drawn at 1/8 of a site of 1,200 (its own display scale), which was far too bright.
 
 ---
 

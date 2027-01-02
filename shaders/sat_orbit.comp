@@ -405,7 +405,7 @@ layout(push_constant) uniform PC {
     float gmstNow;           // offset 112 — current-frame GMST (rad), for rotating a target's static
                              // ECEF entry to its LIVE ECI position. Replaces the old mirrorSnap flag.
     float pad116;            // offset 116
-    float mirrorMaxRateDegPerSec; // offset 120: how fast a mirror turns (siteTurn)
+    float mirrorMaxRateDegPerSec; // offset 120: how fast a mirror turns to edge-on and back (siteTurn)
     float flareMitigationTiltRad; // offset 124 — was pad2. Global tilt read by JOINT_FLARE_TILT
                              // joints (flare mitigation for space datacenters) — see groupNormal() and
                              // AttitudeMode::SunTrackingTilted's comment in SatelliteSim.h.
@@ -696,6 +696,7 @@ const float SVC_MIN_S   = 90.0;     // s: a shorter pass is not worth the turn
 struct SiteSchedule {
     int   cur, prev, next;          // ORIGINAL site indices, -1 = none: served now, the last one before now, the first after
     float prevEnd, nextStart;       // s from now (<= 0, > 0)
+    float curStart, curEnd;         // s from now (<= 0, > 0)
 };
 SiteSchedule siteSchedule(uint satIdx, SatOrbit orb)
 {
@@ -762,7 +763,7 @@ SiteSchedule siteSchedule(uint satIdx, SatOrbit orb)
         }
         kI[at] = int(k); kS[at] = score; kA[at] = tc - hw; kB[at] = tc + hw;
     }
-    SiteSchedule r = SiteSchedule(-1, -1, -1, -1e9, 1e9);
+    SiteSchedule r = SiteSchedule(-1, -1, -1, -1e9, 1e9, 0.0, 0.0);
     uint served = 0u;
     for (int j = 0; j < n; ++j) {
         bool free = true;
@@ -772,7 +773,7 @@ SiteSchedule siteSchedule(uint satIdx, SatOrbit orb)
         served |= 1u << uint(j);
         if (kA[j] > 0.0)       { if (kA[j] < r.nextStart) { r.nextStart = kA[j]; r.next = kI[j]; } }
         else if (kB[j] <= 0.0) { if (kB[j] > r.prevEnd)   { r.prevEnd = kB[j];   r.prev = kI[j]; } }
-        else r.cur = kI[j];
+        else                   { r.cur = kI[j]; r.curStart = kA[j]; r.curEnd = kB[j]; }
     }
     return r;
 }
@@ -795,34 +796,22 @@ vec3 idleStowIdeal(vec3 satEci)
     return (alen > 1e-4) ? alt / alen : vec3(1.0, 0.0, 0.0);
 }
 
-// The mirror between two sites (2027-01-02). It leaves a site by lifting its light away from the ground below it, straight past the
-// site and over the horizon (the site stands at the lowest elevation then, so that is a few degrees), and turns edge-on from
-// there; it comes to the next site the same way in reverse. `t` = s since it left the site (or until it reaches it), `room` = s it has for the
-// way to edge-on. Gives the mirror's normal; `err` = the angle (rad, mirror) it is off the site's aim, `light` = the share of
-// the beam that is drawn: a beam runs over the land at 100 km/s there, and every place saw a flash of a few frames, so the light
-// goes as its ground speed passes 4..20 km/s, which is before it has left the site's own spot.
+// The mirror between two sites (2027-01-02): from just past the Earth's edge beyond the site (the site stands at the lowest elevation
+// then, a few degrees from it) to edge-on, and the same in reverse to the next. `t` = s since it left the site (or until it
+// reaches it), `room` = s it has for the way. The step from the site to the edge is not shown: a light swept over it crosses the
+// land at 100 km/s, and as a whole ring lets go of a site at one place of the sky, whoever stood beyond the site saw a flare or two
+// a second from there. The light fades on the site instead (kSiteFadeS), and nothing of it is ever on the way.
 // Keep in step with SatPhotometry.cpp siteTurn().
-vec3 siteTurn(vec3 satEci, vec3 sitePos, float t, float room, out float err, out float light)
+const float kSiteFadeS = 1.5;
+vec3 siteTurn(vec3 satEci, vec3 sitePos, float t, float room)
 {
-    vec3  nadir = -normalize(satEci), toSite = sitePos - satEci;
-    float slant = length(toSite);
-    vec3  d     = toSite / slant;
-    float cN    = clamp(dot(d, nadir), -1.0, 1.0);
-    vec3  w     = normalize(d - cN * nadir);
-    float th0   = acos(cN);
-    float lift  = max(asin(R_EARTH / length(satEci)) + 0.04 - th0, 0.0);      // to 2.3 deg over the horizon, clear of the air
-    float rate  = radians(max(0.01, pc.mirrorMaxRateDegPerSec));              // (the light turns twice as fast as the mirror)
-    float tOff  = clamp(0.5 * lift / rate, 2.0, 0.4 * pc.siteGapS);
-    float x     = clamp(t / tOff, 0.0, 1.0), e = x * x * (3.0 - 2.0 * x);
-    float th    = th0 + lift * e;
+    vec3  nadir = -normalize(satEci), d = normalize(sitePos - satEci);
+    vec3  w     = normalize(d - dot(d, nadir) * nadir);
+    float th    = asin(R_EARTH / length(satEci)) + 0.04;                      // 2.3 deg past the edge, clear of the air
     vec3  n     = normalize(pc.sunDirECI + cos(th) * nadir + sin(th) * w);
-    err         = 0.5 * lift * e;
-    float sinEl = max(dot(d, -normalize(sitePos)), 0.05);
-    float speed = lift * 6.0 * x * (1.0 - x) / tOff * slant / sinEl;
-    light       = x < 0.5 ? 1.0 - smoothstep(4.0e3, 2.0e4, speed) : 0.0;
     vec3  stow  = idleStowIdeal(satEci);
-    float tStow = clamp(acos(clamp(dot(n, stow), -1.0, 1.0)) / rate, 1.0, max(room - tOff, 1.0));
-    return normalize(mix(n, stow, smoothstep(0.0, tStow, t - tOff)));
+    float tStow = clamp(acos(clamp(dot(n, stow), -1.0, 1.0)) / radians(max(0.01, pc.mirrorMaxRateDegPerSec)), 1.0, max(room, 1.0));
+    return normalize(mix(n, stow, smoothstep(0.0, tStow, t)));
 }
 
 // ── Legacy two-surface reflectance (types without a geometry model) ────────────
@@ -1452,23 +1441,20 @@ bool processSatellite(uint i, out SatVisible rec, out uint outOccJobIdx)
     vec3  siteIdeal   = satNadir;
     int   bestIdx     = -1; // the site its light is on (ORIGINAL index); -1 = none
     float aimErrorRad = 0.0;
-    float beamLight   = 1.0;   // the share of its light that is drawn (siteTurn)
+    float beamLight   = 1.0;   // its light fades in and out on the site
     bool  usesSite    = !isPool && !deadNow && typeUsesGroundSite(orb.typeIdx); // a dead mirror aims at nothing
     if (usesSite) {
         SiteSchedule sv = siteSchedule(i, orb);
         if (sv.cur >= 0) {
             bestIdx   = sv.cur;
             siteIdeal = idealTowards(satECI, targetLivePos(sv.cur), satNadir);
+            beamLight = smoothstep(0.0, kSiteFadeS, min(-sv.curStart, sv.curEnd));
         } else {
             // Between two sites: on its way from the last or to the next, whichever is nearer in time; half the time each.
             bool  toNext = sv.nextStart < -sv.prevEnd;
             int   k      = toNext ? sv.next : sv.prev;
             if (k < 0) siteIdeal = idleStowIdeal(satECI);
-            else {
-                float room = 0.5 * (sv.nextStart - sv.prevEnd);
-                siteIdeal  = siteTurn(satECI, targetLivePos(k), toNext ? sv.nextStart : -sv.prevEnd, room, aimErrorRad, beamLight);
-                if (beamLight > 0.0) bestIdx = k;
-            }
+            else siteIdeal = siteTurn(satECI, targetLivePos(k), toNext ? sv.nextStart : -sv.prevEnd, 0.5 * (sv.nextStart - sv.prevEnd));
         }
     }
 
